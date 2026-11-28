@@ -5,6 +5,8 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -14,6 +16,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -30,9 +33,20 @@ func Token() string {
 func Digest(data []byte) string { h := sha256.Sum256(data); return hex.EncodeToString(h[:]) }
 
 func (p PairInput) challenge() []byte {
-	p.Proof = nil
-	b, _ := json.Marshal(p)
-	return append([]byte("lever-pair-v1\n"), b...)
+	recGrant := ""
+	if p.Reciprocal != nil {
+		recGrant = p.Reciprocal.Grant
+	}
+	return []byte(strings.Join([]string{
+		"lever-pair-v2",
+		p.ID,
+		base64.RawURLEncoding.EncodeToString(p.PublicKey),
+		strings.ToUpper(strings.TrimSpace(p.Code)),
+		string(p.Role),
+		p.Name,
+		p.Platform,
+		recGrant,
+	}, "\n"))
 }
 func (p *PairInput) Sign(key ed25519.PrivateKey) { p.Proof = ed25519.Sign(key, p.challenge()) }
 func (p PairInput) Valid() bool {
@@ -67,17 +81,70 @@ func Verify(r *http.Request, key ed25519.PublicKey, body []byte, now time.Time) 
 	return err == nil && ed25519.Verify(key, signedMessage(r, body), sig)
 }
 
+var rootCAPool *x509.CertPool
+
 var Client = &http.Client{Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
+func init() {
+	if ca := os.Getenv("LEVER_CA_CERT"); ca != "" {
+		_ = ConfigureRootCA(ca)
+	}
+}
+
+func ConfigureRootCA(pemPath string) error {
+	pemPath = strings.TrimSpace(pemPath)
+	if pemPath == "" {
+		return nil
+	}
+	raw, err := os.ReadFile(pemPath)
+	if err != nil {
+		return err
+	}
+	pool, err := x509.SystemCertPool()
+	if err != nil || pool == nil {
+		pool = x509.NewCertPool()
+	}
+	if !pool.AppendCertsFromPEM(raw) {
+		return errors.New("no valid PEM certificates in CA file")
+	}
+	rootCAPool = pool
+	Client = &http.Client{
+		Timeout:       20 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		Transport:     HubTransport(),
+	}
+	return nil
+}
+
+func RootCAs() *x509.CertPool { return rootCAPool }
+
+func HubTLSConfig() *tls.Config {
+	if rootCAPool == nil {
+		return nil
+	}
+	return &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: rootCAPool}
+}
+
+func HubTransport() *http.Transport {
+	return &http.Transport{
+		Proxy:           http.ProxyFromEnvironment,
+		TLSClientConfig: HubTLSConfig(),
+	}
+}
+
 func Exchange(client *http.Client, r *http.Request, out any) error {
-	resp, err := client.Do(r)
+	resp, err := client.Do(reqOrNil(r))
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return &HTTPError{resp.StatusCode, strings.TrimSpace(string(b))}
+		return &HTTPError{
+			Status:  resp.StatusCode,
+			Message: strings.TrimSpace(string(b)),
+			Revoked: resp.Header.Get(HeaderRevoked) == "1",
+		}
 	}
 	if out == nil {
 		_, err = io.Copy(io.Discard, resp.Body)
@@ -86,12 +153,17 @@ func Exchange(client *http.Client, r *http.Request, out any) error {
 	return json.NewDecoder(resp.Body).Decode(out)
 }
 
+func reqOrNil(r *http.Request) *http.Request { return r }
+
+const HeaderRevoked = "X-Lever-Revoked"
+
 type HTTPError struct {
 	Status  int
 	Message string
+	Revoked bool
 }
 
-func (e *HTTPError) Error() string { return fmt.Sprintf("Hub HTTP %d: %s", e.Status, e.Message) }
+func (e *HTTPError) Error() string { return fmt.Sprintf("HTTP %d: %s", e.Status, e.Message) }
 func Decode(data []byte, v any) error {
 	d := json.NewDecoder(bytes.NewReader(data))
 	if err := d.Decode(v); err != nil {

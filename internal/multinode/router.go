@@ -22,20 +22,21 @@ type Target struct {
 	LAN, Hub *p.ClientState
 }
 type Status struct {
-	Denied bool `json:"-"`
+	Denied  bool `json:"-"`
+	Revoked bool `json:"-"`
 	p.NodeDescriptor
 	Route string `json:"route"`
 	RTT   int64  `json:"rttMs"`
 }
 type Node struct {
-	probeMu              sync.Mutex
-	lastRoute            string
-	mu                   sync.RWMutex
-	target               Target
-	lan                  *lanclient.Client
-	status               Status
-	lastSwitch, lastSeen time.Time
-	successes            int
+	probeMu                        sync.Mutex
+	lastRoute                      string
+	mu                             sync.RWMutex
+	target                         Target
+	lan                            *lanclient.Client
+	status                         Status
+	lastSwitch, lastSeen, lastPing time.Time
+	successes                      int
 }
 
 func New(t Target, lan *lanclient.Client) *Node { return &Node{target: t, lan: lan} }
@@ -52,6 +53,14 @@ func (n *Node) DirectGrant() string {
 		return ""
 	}
 	return n.target.LAN.DirectGrant
+}
+func (n *Node) DirectState() (p.ClientState, bool) {
+	n.mu.RLock()
+	defer n.mu.RUnlock()
+	if n.target.LAN == nil {
+		return p.ClientState{}, false
+	}
+	return *n.target.LAN, true
 }
 func (n *Node) Probe(ctx context.Context) {
 	n.probeMu.Lock()
@@ -74,7 +83,10 @@ func (n *Node) Probe(ctx context.Context) {
 	lanTime := time.Since(start)
 	hubOK := t.Hub != nil && t.Info.Online && t.Info.Node != nil && t.Info.Node.Supports(p.FeaturePeer)
 	var hubRTT int64
-	if hubOK && (direct.Node == nil || !direct.Node.Supports(p.FeaturePeer)) && t.Info.Node.Supports(p.FeatureHealth) {
+	n.mu.RLock()
+	needHubPing := n.lastRoute != "hub" || t.Info.Node != nil && t.Info.Node.RequireApproval || time.Since(n.lastPing) >= 30*time.Second
+	n.mu.RUnlock()
+	if hubOK && (direct.Node == nil || !direct.Node.Supports(p.FeaturePeer)) && t.Info.Node.Supports(p.FeatureHealth) && needHubPing {
 		ping, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
 		timer := time.Now()
 		var healthy bool
@@ -103,25 +115,28 @@ func (n *Node) Probe(ctx context.Context) {
 		route = "hub"
 		descriptor = t.Info.Node
 	}
+	var response *p.HTTPError
+	lanRevoked := t.LAN != nil && errors.As(directErr, &response) && response.Revoked
 	if route != "" {
 		if n.lastRoute != route {
 			n.lastRoute = route
 			n.lastSwitch = now
 		}
 		n.lastSeen = now
-		if hubRTT == 0 && route == "hub" && n.status.Route == "hub" {
+		if hubRTT > 0 {
+			n.lastPing = now
+		} else if route == "hub" && n.status.Route == "hub" {
 			hubRTT = n.status.RTT
 		}
-		n.status = Status{NodeDescriptor: *descriptor, Route: route, RTT: hubRTT}
+		n.status = Status{Revoked: lanRevoked, NodeDescriptor: *descriptor, Route: route, RTT: hubRTT}
 		if route == "lan" {
 			n.status.RTT = max(1, lanTime.Milliseconds())
 		}
 		n.status.Online = true
 		return
 	}
-	var response *p.HTTPError
 	if errors.As(directErr, &response) && (response.Status == 401 || response.Status == 403) {
-		n.status = Status{Denied: true, NodeDescriptor: p.NodeDescriptor{NodeID: t.Info.ID, Name: t.Info.Name, Platform: t.Info.Platform, PublicKey: t.Info.PublicKey}}
+		n.status = Status{Denied: true, Revoked: lanRevoked, NodeDescriptor: p.NodeDescriptor{NodeID: t.Info.ID, Name: t.Info.Name, Platform: t.Info.Platform, PublicKey: t.Info.PublicKey}}
 		return
 	}
 	if n.status.NodeID == "" {
@@ -185,7 +200,7 @@ func (n *Node) Open(ctx context.Context, method, path string, body []byte, heade
 		return nil, err
 	}
 	p.CopyPeerRequest(req.Header, headers, u.Path)
-	client := http.Client{CheckRedirect: p.Client.CheckRedirect}
+	client := http.Client{CheckRedirect: p.Client.CheckRedirect, Transport: p.Client.Transport}
 	return client.Do(req)
 }
 

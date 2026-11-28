@@ -75,16 +75,24 @@ func peerPathAllowed(path, dataDir string, write bool) bool {
 	if dataDir != "" && Contains(strings.ToLower(filepath.ToSlash(dataDir)), path) {
 		return false
 	}
-	parts := strings.Split(strings.TrimPrefix(path, strings.ToLower(filepath.VolumeName(path))), "/")
+	trimmed := strings.TrimPrefix(path, strings.ToLower(filepath.VolumeName(path)))
+	parts := strings.Split(trimmed, "/")
 	for i, part := range parts {
 		if shortNameAlias.MatchString(part) || strings.Contains(part, ":") || strings.HasSuffix(part, ".") || strings.HasSuffix(part, " ") {
 			return false
 		}
+		if i == 1 && strings.HasPrefix(trimmed, "/") && (part == "proc" || part == "sys" || part == "dev") {
+			return false
+		}
 		switch part {
-		case ".ssh", ".gnupg", ".aws", ".configstore", ".netrc", ".npmrc", ".git-credentials", ".password-store", ".terraform.d", ".vault-token", ".azure", ".kube", ".docker", ".git", ".lever", "keychains", "credentials", "credentials.json", "application_default_credentials.json", "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa", "proc", "sys", "dev":
+		case ".ssh", ".gnupg", ".aws", ".configstore", ".netrc", ".npmrc", ".git-credentials", ".password-store", ".terraform.d", ".vault-token", ".azure", ".kube", ".docker", ".git", ".lever", "keychains", "credentials.json", "application_default_credentials.json", "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa":
 			return false
 		case "gcloud", "gh", "op":
 			if i > 0 && parts[i-1] == ".config" {
+				return false
+			}
+		case "credentials":
+			if i > 0 && (parts[i-1] == ".aws" || parts[i-1] == ".config" || parts[i-1] == ".cargo") {
 				return false
 			}
 		}

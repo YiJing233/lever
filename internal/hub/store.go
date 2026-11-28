@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -24,17 +25,21 @@ import (
 )
 
 type Hub struct {
-	db        *sql.DB
-	dir       string
-	lock      *flock.Flock
-	identity  p.Identity
-	key       ed25519.PrivateKey
-	mu        sync.Mutex
-	links     map[deviceKey]*link
-	wakes     map[string]chan struct{}
-	limits    map[string]attempts
-	hashSlots chan struct{}
-	push      *pushProviders
+	db             *sql.DB
+	dir            string
+	lock           *flock.Flock
+	identity       p.Identity
+	key            ed25519.PrivateKey
+	startedAt      int64
+	mu             sync.Mutex
+	links          map[deviceKey]*link
+	wakes          map[string]chan struct{}
+	limits         map[string]attempts
+	noncesMu       sync.Mutex
+	nonces         map[string]int64
+	trustedProxies []netip.Prefix
+	hashSlots      chan struct{}
+	push           *pushProviders
 }
 type deviceKey struct{ space, device string }
 type attempts struct {
@@ -86,7 +91,7 @@ func Open(dir string) (*Hub, error) {
 		l.Unlock()
 		return nil, err
 	}
-	h := &Hub{db: db, dir: dir, lock: l, links: make(map[deviceKey]*link), wakes: make(map[string]chan struct{}), limits: make(map[string]attempts), hashSlots: make(chan struct{}, 4)}
+	h := &Hub{db: db, dir: dir, lock: l, startedAt: time.Now().Unix(), links: make(map[deviceKey]*link), wakes: make(map[string]chan struct{}), limits: make(map[string]attempts), nonces: make(map[string]int64), hashSlots: make(chan struct{}, 4)}
 	if err = h.init(); err != nil {
 		h.Close()
 		return nil, err
@@ -243,7 +248,33 @@ func (h *Hub) Setup(user, password string) error {
 		return err
 	})
 }
+func (h *Hub) SetTrustedProxies(raw string) error {
+	var prefixes []netip.Prefix
+	for _, item := range strings.Split(raw, ",") {
+		item = strings.TrimSpace(item)
+		if item == "" {
+			continue
+		}
+		if strings.Contains(item, "/") {
+			pfx, err := netip.ParsePrefix(item)
+			if err != nil {
+				return fmt.Errorf("invalid trusted proxy CIDR %q: %w", item, err)
+			}
+			prefixes = append(prefixes, pfx.Masked())
+			continue
+		}
+		addr, err := netip.ParseAddr(item)
+		if err != nil {
+			return fmt.Errorf("invalid trusted proxy IP %q: %w", item, err)
+		}
+		prefixes = append(prefixes, netip.PrefixFrom(addr, addr.BitLen()))
+	}
+	h.trustedProxies = prefixes
+	return nil
+}
+
 func ResetPassword(dir, user, password string) error {
+	user = strings.TrimSpace(user)
 	salt, verifier, err := credentials(password)
 	if err != nil {
 		return err

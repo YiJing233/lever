@@ -32,8 +32,16 @@ func (a *Accounts) Pair(ctx context.Context, link, name, platform string) error 
 	if err != nil {
 		return err
 	}
-	if !direct && a.Origin != "" {
-		return errors.New("已有 Hub 连接，请先解除该 Hub 配对")
+	var hubOrigin string
+	var hubCode string
+	if !direct {
+		hubOrigin, hubCode, err = p.HubPairLink(link)
+		if err != nil {
+			return err
+		}
+		if a.Origin != "" && a.Origin != hubOrigin {
+			return errors.New("已有 Hub 连接，请先解除该 Hub 配对")
+		}
 	}
 	key := a.Key
 	id := a.Membership.DeviceID
@@ -50,11 +58,6 @@ func (a *Accounts) Pair(ctx context.Context, link, name, platform string) error 
 	in := p.PairInput{Identity: p.Identity{ID: id, PublicKey: key.Public().(ed25519.PublicKey)}, Role: p.Controller, Name: name, Platform: platform}
 	var st p.ClientState
 	if direct {
-		for _, saved := range a.direct() {
-			if saved.Membership.Hub.ID == params.HostID {
-				return errors.New("该设备已配对")
-			}
-		}
 		var receipt p.DirectPairReceipt
 		st, receipt, err = p.PairDirect(ctx, params, in, key)
 		if err != nil {
@@ -62,17 +65,43 @@ func (a *Accounts) Pair(ctx context.Context, link, name, platform string) error 
 		}
 		st.DirectGrant = receipt.Grant
 	} else {
-		var base string
-		base, in.Code, err = p.HubPairLink(link)
+		in.Code = hubCode
+		st, err = p.Pair(ctx, hubOrigin, in, key)
 		if err != nil {
 			return err
 		}
-		st, err = p.Pair(ctx, base, in, key)
-		if err != nil {
-			return err
+		if a.Origin == hubOrigin && len(a.Membership.Hub.PublicKey) > 0 && !bytes.Equal(a.Membership.Hub.PublicKey, st.Membership.Hub.PublicKey) {
+			return errors.New("Hub 身份公钥已变更，请先解除旧配对")
 		}
 	}
+	targetID := st.Membership.Hub.ID
 	switch {
+	case direct && a.IsDirect() && a.Membership.Hub.ID == targetID:
+		if len(a.Membership.Hub.PublicKey) > 0 && !bytes.Equal(a.Membership.Hub.PublicKey, st.Membership.Hub.PublicKey) {
+			return errors.New("该设备公钥已变更，请先解除旧配对")
+		}
+		a.ClientState = st
+	case direct:
+		replaced := false
+		for i, saved := range a.Peers {
+			if saved.Membership.Hub.ID == targetID {
+				if len(saved.Membership.Hub.PublicKey) > 0 && !bytes.Equal(saved.Membership.Hub.PublicKey, st.Membership.Hub.PublicKey) {
+					return errors.New("该设备公钥已变更，请先解除旧配对")
+				}
+				a.Peers[i] = st
+				replaced = true
+				break
+			}
+		}
+		if !replaced {
+			if a.Membership.DeviceID == "" {
+				a.ClientState = st
+			} else {
+				a.Peers = append(a.Peers, st)
+			}
+		}
+	case !direct && a.Origin == hubOrigin:
+		a.ClientState = st
 	case id == a.Membership.DeviceID && !direct:
 		a.Peers = append([]p.ClientState{a.ClientState}, a.Peers...)
 		a.ClientState = st
@@ -82,6 +111,21 @@ func (a *Accounts) Pair(ctx context.Context, link, name, platform string) error 
 		a.Peers = append(a.Peers, st)
 	}
 	return nil
+}
+
+func (a Accounts) OwnsRouteKey(key string) bool {
+	check := func(st p.ClientState) bool {
+		return st.Membership.DeviceID != "" && strings.HasPrefix(key, st.Membership.Hub.ID+"/"+st.Membership.SpaceID+"/"+st.Membership.DeviceID+"/")
+	}
+	if check(a.ClientState) {
+		return true
+	}
+	for _, st := range a.Peers {
+		if check(st) {
+			return true
+		}
+	}
+	return false
 }
 func (a Accounts) direct() []p.ClientState {
 	if a.IsDirect() && a.Membership.DeviceID != "" {
@@ -115,7 +159,7 @@ func (a Accounts) SelectForRemoval(id string) (p.ClientState, error) {
 // reply from an old session must never remove a newly paired account.
 func Revoke(ctx context.Context, lan *lanclient.Client, st p.ClientState) error {
 	if st.IsDirect() {
-		timeout, cancel := context.WithTimeout(ctx, 2*time.Second)
+		timeout, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
 		_ = lan.UnpairDirect(timeout, st, st.Membership.Hub.ID)
 		return nil
@@ -224,7 +268,7 @@ func (a Accounts) Devices(ctx context.Context, lan *lanclient.Client, base []p.D
 
 // WatchNodes keeps native views current on both personal transports. Each
 // stream has an independent cursor and stops when the account changes.
-func (a Accounts) WatchNodes(ctx context.Context, lan *lanclient.Client, changed func()) {
+func (a Accounts) WatchNodes(ctx context.Context, lan *lanclient.Client, changed func(), onRevoked func(p.ClientState)) {
 	var wg sync.WaitGroup
 	watch := func(open func(string) (*http.Response, error)) {
 		wg.Add(1)
@@ -233,6 +277,9 @@ func (a Accounts) WatchNodes(ctx context.Context, lan *lanclient.Client, changed
 			var cursor string
 			for delay := time.Second; ctx.Err() == nil; delay = min(delay*2, 30*time.Second) {
 				response, err := open(cursor)
+				if errors.Is(err, context.Canceled) {
+					return
+				}
 				if err == nil {
 					if response.StatusCode == http.StatusOK {
 						delay = time.Second
@@ -249,7 +296,7 @@ func (a Accounts) WatchNodes(ctx context.Context, lan *lanclient.Client, changed
 		}()
 	}
 	if !a.IsDirect() && slices.Contains(a.Membership.Features, p.FeatureTunnel) {
-		client := &http.Client{CheckRedirect: p.Client.CheckRedirect}
+		client := &http.Client{CheckRedirect: p.Client.CheckRedirect, Transport: p.Client.Transport}
 		watch(func(cursor string) (*http.Response, error) {
 			req, err := a.Request(ctx, http.MethodGet, a.SpacePath()+"/node-events", nil)
 			if err != nil {
@@ -261,18 +308,34 @@ func (a Accounts) WatchNodes(ctx context.Context, lan *lanclient.Client, changed
 			return client.Do(req)
 		})
 	}
-	for _, st := range a.direct() {
+	for _, peer := range a.direct() {
+		st := peer
 		watch(func(cursor string) (*http.Response, error) {
 			probe, cancel := context.WithTimeout(ctx, 3*time.Second)
 			info, err := lan.HostInfo(probe, st, st.Membership.Hub.ID)
 			cancel()
 			if err != nil {
+				var he *p.HTTPError
+				if errors.As(err, &he) && he.Revoked {
+					if onRevoked != nil {
+						onRevoked(st)
+					}
+					return nil, context.Canceled
+				}
 				return nil, err
 			}
 			if info.Node == nil || !info.Node.Supports(p.FeaturePeer) {
 				return nil, errors.New("peer events unavailable")
 			}
-			return lan.OpenPeer(ctx, st, info.ID, http.MethodGet, "/peer/v1/events?after="+url.QueryEscape(cursor), nil, nil)
+			resp, err := lan.OpenPeer(ctx, st, info.ID, http.MethodGet, "/peer/v1/events?after="+url.QueryEscape(cursor), nil, nil)
+			if err == nil && resp.Header.Get(p.HeaderRevoked) == "1" {
+				resp.Body.Close()
+				if onRevoked != nil {
+					onRevoked(st)
+				}
+				return nil, context.Canceled
+			}
+			return resp, err
 		})
 	}
 	wg.Wait()

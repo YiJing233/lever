@@ -63,6 +63,10 @@ func TestPeerHostImageAllowed(t *testing.T) {
 		"/var/lib/lever/sessions/s1/generated-images/r1/out.png",
 		"/opt/codex/generated_images/poster.png",
 		"/opt/antigravity/brain/child-1/diagram.png",
+		"/opt/project/src/dev/preview.png",
+		"/opt/project/pkg/sys/diagram.png",
+		"/opt/project/internal/proc/flow.png",
+		"/opt/project/auth/credentials/schema.png",
 	}
 	for _, p := range allowed {
 		if !PeerHostImageAllowed(p) {
@@ -71,11 +75,14 @@ func TestPeerHostImageAllowed(t *testing.T) {
 	}
 	blocked := []string{
 		"/opt/example/.ssh/preview.png",
-		"/opt/example/.aws/credentials.png",
+		"/opt/example/.aws/credentials",
 		"/opt/example/repo/.git/logo.png",
 		"/opt/example/.lever/generated.png",
 		"/opt/example/keys/secret.key",
 		"/opt/example/keys/cert.pem",
+		"/proc/self/environ",
+		"/sys/kernel/notes",
+		"/dev/mem",
 	}
 	for _, p := range blocked {
 		if PeerHostImageAllowed(p) {

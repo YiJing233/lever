@@ -19,15 +19,19 @@ import (
 // MobileDirectory ties the same route state machine used by desktop to the
 // native foreground refresh. The two credential slots stay independent.
 type MobileDirectory struct {
-	mu    sync.RWMutex
-	nodes map[string]*Node
+	OnRevoked func(p.ClientState)
+	mu        sync.RWMutex
+	nodes     map[string]*Node
 }
 
 func (d *MobileDirectory) Refresh(ctx context.Context, accounts Accounts, lan *lanclient.Client, hub []p.Device) []p.Device {
 	targets := map[string]Target{}
+	directByID := map[string]p.ClientState{}
 	for _, peer := range accounts.direct() {
-		id := peer.Membership.Hub
-		targets[id.ID] = Target{Info: p.Device{Identity: id, SpaceID: peer.Membership.SpaceID, Name: peer.HostName, Platform: peer.HostPlatform, Role: p.Workstation}, LAN: &peer}
+		pCopy := peer
+		id := pCopy.Membership.Hub
+		directByID[id.ID] = pCopy
+		targets[id.ID] = Target{Info: p.Device{Identity: id, SpaceID: pCopy.Membership.SpaceID, Name: pCopy.HostName, Platform: pCopy.HostPlatform, Role: p.Workstation}, LAN: &pCopy}
 	}
 	result := make([]p.Device, 0, len(hub)+len(targets))
 	seen := map[string]bool{}
@@ -36,7 +40,8 @@ func (d *MobileDirectory) Refresh(ctx context.Context, accounts Accounts, lan *l
 			t := targets[dev.ID]
 			if t.Info.ID == "" || bytes.Equal(t.Info.PublicKey, dev.PublicKey) {
 				t.Info = dev
-				t.Hub = &accounts.ClientState
+				hubCopy := accounts.ClientState
+				t.Hub = &hubCopy
 				targets[dev.ID] = t
 			}
 		}
@@ -59,17 +64,35 @@ func (d *MobileDirectory) Refresh(ctx context.Context, accounts Accounts, lan *l
 	}
 	d.nodes = next
 	d.mu.Unlock()
-	var wg sync.WaitGroup
+	var (
+		wg           sync.WaitGroup
+		revokedMu    sync.Mutex
+		revokedPeers []p.ClientState
+		dropped      map[string]bool
+	)
 	for i, dev := range result {
 		n := next[dev.ID]
 		if n == nil {
 			continue
 		}
 		wg.Add(1)
-		go func() {
+		go func(i int, devID string, n *Node) {
 			defer wg.Done()
 			n.Probe(ctx)
 			st := n.Status()
+			if st.Revoked {
+				if peer, ok := directByID[devID]; ok {
+					revokedMu.Lock()
+					revokedPeers = append(revokedPeers, peer)
+					if targets[devID].Hub == nil {
+						if dropped == nil {
+							dropped = map[string]bool{}
+						}
+						dropped[devID] = true
+					}
+					revokedMu.Unlock()
+				}
+			}
 			if st.NodeID != "" {
 				result[i].Online = st.Online
 				result[i].Name = st.Name
@@ -78,9 +101,28 @@ func (d *MobileDirectory) Refresh(ctx context.Context, accounts Accounts, lan *l
 					result[i].Node = &st.NodeDescriptor
 				}
 			}
-		}()
+		}(i, dev.ID, n)
 	}
 	wg.Wait()
+	if len(dropped) > 0 {
+		d.mu.Lock()
+		for id := range dropped {
+			delete(d.nodes, id)
+		}
+		d.mu.Unlock()
+		filtered := result[:0]
+		for _, dev := range result {
+			if !dropped[dev.ID] {
+				filtered = append(filtered, dev)
+			}
+		}
+		result = filtered
+	}
+	if d.OnRevoked != nil {
+		for _, peer := range revokedPeers {
+			d.OnRevoked(peer)
+		}
+	}
 	return result
 }
 func (d *MobileDirectory) Clear() { d.mu.Lock(); d.nodes = nil; d.mu.Unlock() }
@@ -101,7 +143,13 @@ func (d *MobileDirectory) Attachment(ctx context.Context, id, attachment string)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
-		return nil, "", &p.HTTPError{Status: resp.StatusCode, Message: http.StatusText(resp.StatusCode)}
+		revoked := resp.Header.Get(p.HeaderRevoked) == "1"
+		if revoked && d.OnRevoked != nil {
+			if peer, ok := n.DirectState(); ok {
+				d.OnRevoked(peer)
+			}
+		}
+		return nil, "", &p.HTTPError{Status: resp.StatusCode, Message: http.StatusText(resp.StatusCode), Revoked: revoked}
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, model.MaxAttachmentBytes+1))
 	if len(data) > model.MaxAttachmentBytes {
@@ -135,7 +183,13 @@ func (d *MobileDirectory) Request(ctx context.Context, space, method, path, body
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return nil, true, &p.HTTPError{Status: resp.StatusCode, Message: strings.TrimSpace(string(b))}
+		revoked := resp.Header.Get(p.HeaderRevoked) == "1"
+		if revoked && d.OnRevoked != nil {
+			if peer, ok := n.DirectState(); ok {
+				d.OnRevoked(peer)
+			}
+		}
+		return nil, true, &p.HTTPError{Status: resp.StatusCode, Message: strings.TrimSpace(string(b)), Revoked: revoked}
 	}
 	var raw json.RawMessage
 	err = json.NewDecoder(resp.Body).Decode(&raw)

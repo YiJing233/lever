@@ -8,9 +8,10 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"net"
+	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -30,9 +31,24 @@ type SignedGrant struct {
 	Signature []byte `json:"signature"`
 }
 
+func (g Grant) canonical() []byte {
+	return []byte(strings.Join([]string{
+		"lever-lan-v2",
+		g.HubID,
+		g.SpaceID,
+		g.UserID,
+		g.Controller.ID,
+		base64.RawURLEncoding.EncodeToString(g.Controller.PublicKey),
+		g.Host.ID,
+		base64.RawURLEncoding.EncodeToString(g.Host.PublicKey),
+		strconv.FormatInt(g.Policy, 10),
+		strconv.FormatInt(g.Expires, 10),
+		strconv.FormatBool(g.Draining),
+	}, "\n"))
+}
+
 func IssueGrant(g Grant, key ed25519.PrivateKey) string {
-	body, _ := json.Marshal(g)
-	raw, _ := json.Marshal(SignedGrant{g, ed25519.Sign(key, append([]byte("lever-lan-v1\n"), body...))})
+	raw, _ := json.Marshal(SignedGrant{g, ed25519.Sign(key, g.canonical())})
 	return base64.RawURLEncoding.EncodeToString(raw)
 }
 func ParseGrant(token string) (SignedGrant, error) {
@@ -54,8 +70,7 @@ func (s SignedGrant) Valid(hub Identity, host, space string, policy int64, t tim
 // certificate also requires a separate, revocable authorization on the Host.
 func (s SignedGrant) Authentic(hub Identity, host, space string) bool {
 	g := s.Grant
-	b, _ := json.Marshal(g)
-	return len(hub.PublicKey) == ed25519.PublicKeySize && len(g.Controller.PublicKey) == ed25519.PublicKeySize && len(g.Host.PublicKey) == ed25519.PublicKeySize && g.Host.ID == host && g.SpaceID == space && g.HubID == hub.ID && ed25519.Verify(hub.PublicKey, append([]byte("lever-lan-v1\n"), b...), s.Signature)
+	return len(hub.PublicKey) == ed25519.PublicKeySize && len(g.Controller.PublicKey) == ed25519.PublicKeySize && len(g.Host.PublicKey) == ed25519.PublicKeySize && g.Host.ID == host && g.SpaceID == space && g.HubID == hub.ID && ed25519.Verify(hub.PublicKey, g.canonical(), s.Signature)
 }
 
 // LANCommand keeps the controller's proof with the proposed action. A Host can
@@ -68,9 +83,27 @@ type LANCommand struct {
 }
 
 func (c LANCommand) message() []byte {
-	c.Proof = nil
-	b, _ := json.Marshal(c)
-	return append([]byte("lever-lan-command-v1\n"), b...)
+	i := c.Intent
+	ansRaw, _ := json.Marshal(i.Answer)
+	return []byte(strings.Join([]string{
+		"lever-lan-command-v2",
+		c.HubID,
+		c.SpaceID,
+		i.ID,
+		i.Kind,
+		i.DeviceID,
+		i.AgentID,
+		i.ChatID,
+		i.SessionID,
+		i.RunID,
+		i.RequestID,
+		i.Operation,
+		i.ActorUserID,
+		i.OriginDeviceID,
+		strconv.FormatBool(i.Private),
+		Digest([]byte(i.Text)),
+		Digest(ansRaw),
+	}, "\n"))
 }
 func (c *LANCommand) Sign(key ed25519.PrivateKey) { c.Proof = ed25519.Sign(key, c.message()) }
 func (c LANCommand) Verify(key []byte) bool {
@@ -94,7 +127,6 @@ type DirectPairParams struct {
 func DirectPairLink(lanAddr, hostID string, hostPub ed25519.PublicKey, code, hostName string) string {
 	q := url.Values{}
 	q.Set("lan", lanAddr)
-	q.Set("host", hostID) // Compatibility with older controllers.
 	q.Set("node", hostID)
 	q.Set("feature", "reciprocal_v1")
 	q.Set("pub", base64.RawURLEncoding.EncodeToString(hostPub))
@@ -105,6 +137,14 @@ func DirectPairLink(lanAddr, hostID string, hostPub ed25519.PublicKey, code, hos
 	return "leverdevice://pair?" + q.Encode()
 }
 
+func AddressPairLink(lanAddr, code string) string {
+	q := url.Values{}
+	q.Set("addr", strings.TrimSpace(lanAddr))
+	q.Set("code", strings.TrimSpace(code))
+	q.Set("feature", "reciprocal_v1")
+	return "leverdevice://pair?" + q.Encode()
+}
+
 func ParseDirectPairLink(link string) (DirectPairParams, bool, error) {
 	var out DirectPairParams
 	u, err := url.Parse(strings.TrimSpace(link))
@@ -112,11 +152,25 @@ func ParseDirectPairLink(link string) (DirectPairParams, bool, error) {
 		return out, false, nil
 	}
 	q := u.Query()
+	if addr := strings.TrimSpace(q.Get("addr")); addr != "" && q.Get("hub") == "" {
+		if !ValidPeerAddress(addr) {
+			return out, true, errors.New("局域网配对地址格式无效")
+		}
+		_, canonical, ok := ParseLANTicketCode(q.Get("code"))
+		if !ok {
+			return out, true, errors.New("请输入完整的设备配对码（形如 ABCDE-123456）")
+		}
+		return DirectPairParams{
+			Reciprocal: q.Get("feature") == "" || q.Get("feature") == "reciprocal_v1",
+			LANAddr:    addr,
+			Code:       canonical,
+		}, true, nil
+	}
 	lanAddr := strings.TrimSpace(q.Get("lan"))
 	if lanAddr == "" {
 		return out, false, nil
 	}
-	if _, _, err := net.SplitHostPort(lanAddr); err != nil {
+	if !ValidPeerAddress(lanAddr) {
 		return out, true, errors.New("局域网配对地址格式无效")
 	}
 	hostID := strings.TrimSpace(q.Get("node"))
@@ -141,11 +195,46 @@ func ParseDirectPairLink(link string) (DirectPairParams, bool, error) {
 	return out, true, nil
 }
 
+// ResolveDirectPair probes /identity and verifies the Argon2id public-key tag
+// in params.Code before any pairing secret or reciprocal grant is transmitted.
+func ResolveDirectPair(ctx context.Context, params *DirectPairParams) error {
+	if len(params.HostPub) == ed25519.PublicKeySize && params.HostID != "" {
+		if tag, canonical, ok := ParseLANTicketCode(params.Code); ok {
+			if !VerifyLANKeyTag(params.HostPub, tag) {
+				return errors.New("配对码与目标设备公钥不匹配")
+			}
+			params.Code = canonical
+		}
+		return nil
+	}
+	tag, canonical, ok := ParseLANTicketCode(params.Code)
+	if !ok {
+		return errors.New("请输入完整的设备配对码（形如 ABCDE-123456）")
+	}
+	id, err := ProbeLANIdentity(ctx, params.LANAddr)
+	if err != nil {
+		return err
+	}
+	if !VerifyLANKeyTag(id.PublicKey, tag) {
+		return errors.New("配对码与目标设备公钥不匹配，请检查地址与配对码")
+	}
+	params.HostID = id.ID
+	params.HostPub = id.PublicKey
+	params.Code = canonical
+	if params.HostName == "" {
+		params.HostName = id.Name
+	}
+	return nil
+}
+
 // PairDirect pairs a controller directly with a Host over TLS 1.3 on the LAN
-// without requiring a Hub. The TLS certificate is pinned to hostPub from the QR.
+// without requiring a Hub. The TLS certificate is pinned to hostPub.
 func PairDirect(ctx context.Context, params DirectPairParams, in PairInput, key ed25519.PrivateKey) (ClientState, DirectPairReceipt, error) {
 	var state ClientState
 	var receipt DirectPairReceipt
+	if err := ResolveDirectPair(ctx, &params); err != nil {
+		return state, receipt, err
+	}
 	if len(params.HostPub) != ed25519.PublicKeySize {
 		return state, receipt, errors.New("invalid host public key")
 	}
@@ -176,7 +265,7 @@ func PairDirect(ctx context.Context, params DirectPairParams, in PairInput, key 
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if err = Exchange(&client, req, &receipt); err != nil {
-		return state, receipt, err
+		return state, receipt, fmt.Errorf("局域网配对失败: %w", err)
 	}
 	m := receipt.Membership
 	if m.DeviceID != in.ID || m.Hub.ID != params.HostID || !bytes.Equal(m.Hub.PublicKey, params.HostPub) || m.SpaceID == "" {

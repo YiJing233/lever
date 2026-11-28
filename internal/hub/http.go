@@ -13,7 +13,9 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -25,12 +27,16 @@ type problem struct {
 	message string
 }
 
+type revokedProblem struct{ problem }
+
 func (e problem) Error() string     { return e.message }
 func invalid(message string) error  { return problem{400, message} }
 func conflict(message string) error { return problem{409, message} }
 
 var denied = problem{403, "access denied"}
 var unauth = problem{401, "sign in or pair this device"}
+var revokedAuth = revokedProblem{unauth}
+var invalidSig = problem{401, "invalid request signature or clock skew"}
 
 type principal struct {
 	user, device, space, session, token string
@@ -39,8 +45,12 @@ type principal struct {
 type endpoint func(http.ResponseWriter, *http.Request, principal) error
 
 func fail(w http.ResponseWriter, err error) {
+	var rp revokedProblem
 	var pr problem
 	switch {
+	case errors.As(err, &rp):
+		w.Header().Set(p.HeaderRevoked, "1")
+		http.Error(w, rp.message, rp.code)
 	case errors.As(err, &pr):
 		http.Error(w, pr.message, pr.code)
 	case errors.Is(err, sql.ErrNoRows):
@@ -135,7 +145,7 @@ func (h *Hub) Handler(assets fs.FS) http.Handler {
 	m.HandleFunc("POST /api/spaces/{space}/cleared", h.handler("controller", h.markCleared))
 	m.HandleFunc("GET /ws/sync", h.handler("any", h.connect))
 	m.HandleFunc("GET /ws/tunnel", h.handler("executor", h.tunnel))
-	for _, method := range []string{"GET", "POST", "PUT"} {
+	for _, method := range []string{"GET", "POST", "PUT", "PATCH", "DELETE"} {
 		m.HandleFunc(method+" /api/spaces/{space}/nodes/{node}/{route...}", h.handler("controller", h.peer))
 		m.HandleFunc(method+" /api/nodes/{node}/{route...}", h.handler("controller", h.peer))
 	}
@@ -166,6 +176,9 @@ func (h *Hub) Handler(assets fs.FS) http.Handler {
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; worker-src 'self' blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'")
 		w.Header().Set("Cache-Control", "no-store")
+		if r.TLS != nil {
+			w.Header().Set("Strict-Transport-Security", "max-age=31536000")
+		}
 		if origin := r.Header.Get("Origin"); origin != "" {
 			u, err := url.Parse(origin)
 			if err != nil || u.Host != r.Host || (u.Scheme != "https" && !(u.Scheme == "http" && p.Loopback(u.Hostname()))) {
@@ -196,7 +209,7 @@ func (h *Hub) authenticate(r *http.Request) (principal, error) {
 		var pub []byte
 		err := h.db.QueryRowContext(r.Context(), "SELECT space_id,id,user_id,role,pub FROM devices WHERE token=? AND revoked=0", a.token).Scan(&a.space, &a.device, &a.user, &a.role, &pub)
 		if errors.Is(err, sql.ErrNoRows) {
-			return a, unauth
+			return a, revokedAuth
 		}
 		if err != nil {
 			return a, err
@@ -208,22 +221,24 @@ func (h *Hub) authenticate(r *http.Request) (principal, error) {
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		now := time.Now()
 		if !p.Verify(r, pub, body, now) {
-			return a, unauth
+			return a, invalidSig
 		}
-		_, err = h.db.Exec("DELETE FROM nonces WHERE expires<?", now.Unix())
-		if err != nil {
-			return a, err
+		nonce := r.Header.Get("X-Lever-Nonce")
+		if !h.consumeNonce(a.token, nonce, now.Unix()) {
+			return a, invalidSig
 		}
-		res, err := h.db.Exec("INSERT OR IGNORE INTO nonces VALUES(?,?,?)", a.token, r.Header.Get("X-Lever-Nonce"), now.Unix()+121)
-		if err != nil {
-			return a, err
-		}
-		n, _ := res.RowsAffected()
-		if n != 1 {
-			return a, unauth
+		if ts, _ := strconv.ParseInt(r.Header.Get("X-Lever-Time"), 10, 64); ts <= h.startedAt {
+			_, _ = h.db.Exec("DELETE FROM nonces WHERE expires<?", now.Unix())
+			res, err := h.db.Exec("INSERT OR IGNORE INTO nonces VALUES(?,?,?)", a.token, nonce, now.Unix()+121)
+			if err != nil {
+				return a, err
+			}
+			if n, _ := res.RowsAffected(); n != 1 {
+				return a, invalidSig
+			}
 		}
 		if a.role == p.Controller {
-			if _, err = h.db.Exec("UPDATE devices SET seen=? WHERE token=? AND seen<?", now.Unix(), a.token, now.Add(-15*time.Second).Unix()); err != nil {
+			if _, err = h.db.Exec("UPDATE devices SET seen=? WHERE token=? AND seen<?", now.Unix(), a.token, now.Add(-60*time.Second).Unix()); err != nil {
 				return a, err
 			}
 		}
@@ -240,7 +255,33 @@ func (h *Hub) authenticate(r *http.Request) (principal, error) {
 	a.role = p.Controller
 	return a, err
 }
-func (h *Hub) attempt(keys ...string) bool {
+func (h *Hub) consumeNonce(token, nonce string, now int64) bool {
+	if nonce == "" {
+		return false
+	}
+	key := token + ":" + nonce
+	h.noncesMu.Lock()
+	defer h.noncesMu.Unlock()
+	if len(h.nonces) > 512 {
+		for k, exp := range h.nonces {
+			if exp < now {
+				delete(h.nonces, k)
+			}
+		}
+	}
+	if exp, ok := h.nonces[key]; ok && exp >= now {
+		return false
+	}
+	h.nonces[key] = now + 121
+	return true
+}
+
+type rateBucket struct {
+	key   string
+	limit int
+}
+
+func (h *Hub) attemptBuckets(buckets ...rateBucket) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	now := time.Now()
@@ -251,26 +292,70 @@ func (h *Hub) attempt(keys ...string) bool {
 			}
 		}
 	}
-	for _, k := range keys {
-		a := h.limits[k]
-		if now.Before(a.until) && a.count >= 12 {
+	for _, b := range buckets {
+		a := h.limits[b.key]
+		if now.Before(a.until) && a.count >= b.limit {
 			return false
 		}
 	}
 	if len(h.limits) > 8192 {
 		return false
 	}
-	for _, k := range keys {
-		a := h.limits[k]
+	for _, b := range buckets {
+		a := h.limits[b.key]
 		if !now.Before(a.until) {
 			a = attempts{until: now.Add(3 * time.Minute)}
 		}
 		a.count++
-		h.limits[k] = a
+		h.limits[b.key] = a
 	}
 	return true
 }
-func clientIP(r *http.Request) string { host, _, _ := net.SplitHostPort(r.RemoteAddr); return host }
+
+func (h *Hub) isTrustedProxy(addr netip.Addr) bool {
+	addr = addr.Unmap()
+	for _, pfx := range h.trustedProxies {
+		if pfx.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
+func (h *Hub) clientIP(r *http.Request) (ip string, sharedProxy bool) {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	remoteAddr, addrErr := netip.ParseAddr(strings.TrimSpace(host))
+	if addrErr == nil {
+		remoteAddr = remoteAddr.Unmap()
+	}
+	if addrErr == nil && h.isTrustedProxy(remoteAddr) {
+		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+			parts := strings.Split(xff, ",")
+			for i := len(parts) - 1; i >= 0; i-- {
+				cand, cerr := netip.ParseAddr(strings.TrimSpace(parts[i]))
+				if cerr == nil {
+					cand = cand.Unmap()
+					if !h.isTrustedProxy(cand) {
+						return cand.String(), false
+					}
+				}
+			}
+		}
+		if xri := strings.TrimSpace(r.Header.Get("X-Real-IP")); xri != "" {
+			if cand, cerr := netip.ParseAddr(xri); cerr == nil {
+				return cand.Unmap().String(), false
+			}
+		}
+	}
+	if addrErr == nil && remoteAddr.IsLoopback() && len(h.trustedProxies) == 0 {
+		return remoteAddr.String(), true
+	}
+	return host, false
+}
+
 func (h *Hub) login(w http.ResponseWriter, r *http.Request, _ principal) error {
 	var in struct {
 		Name     string `json:"name"`
@@ -282,7 +367,12 @@ func (h *Hub) login(w http.ResponseWriter, r *http.Request, _ principal) error {
 	if len(in.Password) > 1024 || len(in.Name) > 120 {
 		return unauth
 	}
-	if !h.attempt("ip:"+clientIP(r), "user:"+in.Name) {
+	ip, sharedProxy := h.clientIP(r)
+	ipLimit := 12
+	if sharedProxy {
+		ipLimit = 120
+	}
+	if !h.attemptBuckets(rateBucket{"ip:" + ip, ipLimit}, rateBucket{"user:" + in.Name, 12}) {
 		return problem{429, "too many attempts; try again later"}
 	}
 	select {
@@ -394,6 +484,9 @@ func (h *Hub) ticket(w http.ResponseWriter, r *http.Request, a principal) error 
 	if err := read(r, &in); err != nil {
 		return err
 	}
+	if in.Role == "" {
+		in.Role = p.Workstation
+	}
 	if !in.Role.Valid() {
 		return invalid("invalid device role")
 	}
@@ -408,7 +501,12 @@ func (h *Hub) ticket(w http.ResponseWriter, r *http.Request, a principal) error 
 	return send(w, map[string]any{"code": code, "expires": expires})
 }
 func (h *Hub) pair(w http.ResponseWriter, r *http.Request, _ principal) error {
-	if !h.attempt("pair:" + clientIP(r)) {
+	ip, sharedProxy := h.clientIP(r)
+	pairLimit := 12
+	if sharedProxy {
+		pairLimit = 60
+	}
+	if !h.attemptBuckets(rateBucket{"pair:" + ip, pairLimit}) {
 		return problem{429, "too many pairing attempts"}
 	}
 	var in p.PairInput
@@ -425,7 +523,7 @@ func (h *Hub) pair(w http.ResponseWriter, r *http.Request, _ principal) error {
 		var cap p.Role
 		if err := tx.QueryRow("DELETE FROM tickets WHERE digest=? AND expires>? RETURNING space_id,user_id,role", p.Digest([]byte(code)), time.Now().Unix()).Scan(&m.SpaceID, &m.UserID, &cap); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
-				return denied
+				return problem{403, "配对码无效或已过期，请重新生成"}
 			}
 			return err
 		}
@@ -433,7 +531,7 @@ func (h *Hub) pair(w http.ResponseWriter, r *http.Request, _ principal) error {
 			return err
 		}
 		if cap != in.Role && cap != p.Workstation {
-			return denied
+			return problem{403, "此配对码仅限 " + string(cap) + " 角色使用，请重新生成通用配对码"}
 		}
 		res, err := tx.Exec(`INSERT INTO devices(space_id,id,user_id,name,platform,role,pub,token,seen) VALUES(?,?,?,?,?,?,?,?,?)
 ON CONFLICT(space_id,id) DO UPDATE SET token=excluded.token,role=excluded.role,revoked=0,draining=0,seen=excluded.seen

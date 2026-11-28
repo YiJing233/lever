@@ -15,6 +15,8 @@ package bonjour
 
 struct lever_service {
     char host[kDNSServiceMaxDomainName];
+    unsigned char txt[512];
+    int txt_len;
     int port;
     DNSServiceErrorType error;
     int done;
@@ -27,6 +29,11 @@ static void resolved(DNSServiceRef ref, DNSServiceFlags flags, uint32_t iface,
     if (!error && host) {
         strlcpy(reply->host, host, sizeof(reply->host));
         reply->port = ntohs(port);
+        if (txt && txtLen > 0) {
+            int copy_len = txtLen < (int)sizeof(reply->txt) ? (int)txtLen : (int)sizeof(reply->txt);
+            memcpy(reply->txt, txt, copy_len);
+            reply->txt_len = copy_len;
+        }
     }
     reply->done = 1;
 }
@@ -48,24 +55,39 @@ static DNSServiceErrorType lever_resolve(const char *name, int milliseconds, str
     DNSServiceRefDeallocate(ref);
     return error ? error : reply->error;
 }
-struct lever_instances {char names[64][37]; int count;};
-static void browsed(DNSServiceRef ref,DNSServiceFlags flags,uint32_t iface,DNSServiceErrorType err,
-    const char *name,const char *type,const char *domain,void *context){
-    struct lever_instances *out=context;
-    if (err || !(flags & kDNSServiceFlagsAdd) || strlen(name)!=36 || out->count>=64) return;
-    for(int i=0;i<out->count;i++) if(!strcmp(out->names[i],name)) return;
-    strlcpy(out->names[out->count++],name,37);
+struct lever_instances {
+    char names[64][37];
+    int count;
+    int settled;
+};
+static void browsed(DNSServiceRef ref, DNSServiceFlags flags, uint32_t iface, DNSServiceErrorType err,
+        const char *name, const char *type, const char *domain, void *context) {
+    struct lever_instances *out = context;
+    if (err) return;
+    if ((flags & kDNSServiceFlagsAdd) && strlen(name) == 36 && out->count < 64) {
+        int dup = 0;
+        for (int i = 0; i < out->count; i++) {
+            if (!strcmp(out->names[i], name)) { dup = 1; break; }
+        }
+        if (!dup) strlcpy(out->names[out->count++], name, 37);
+    }
+    if (!(flags & kDNSServiceFlagsMoreComing) && out->count > 0) {
+        out->settled = 1;
+    }
 }
-static DNSServiceErrorType lever_browse(int timeout,struct lever_instances *out){
+static DNSServiceErrorType lever_browse(int timeout, struct lever_instances *out) {
     DNSServiceRef ref;
-    DNSServiceErrorType err=DNSServiceBrowse(&ref,0,0,"_lever._tcp","local.",browsed,out);
-    if(err) return err;
-    struct pollfd fd={DNSServiceRefSockFD(ref),POLLIN,0};
-    uint64_t end=clock_gettime_nsec_np(CLOCK_MONOTONIC)+(uint64_t)timeout*1000000;
-    while(out->count<64){
-        uint64_t now=clock_gettime_nsec_np(CLOCK_MONOTONIC);
-        if(now>=end || poll(&fd,1,(int)((end-now)/1000000))<=0) break;
-        if((err=DNSServiceProcessResult(ref))) break;
+    DNSServiceErrorType err = DNSServiceBrowse(&ref, 0, 0, "_lever._tcp", "local.", browsed, out);
+    if (err) return err;
+    struct pollfd fd = {DNSServiceRefSockFD(ref), POLLIN, 0};
+    uint64_t end = clock_gettime_nsec_np(CLOCK_MONOTONIC) + (uint64_t)timeout * 1000000;
+    while (out->count < 64) {
+        uint64_t now = clock_gettime_nsec_np(CLOCK_MONOTONIC);
+        if (now >= end) break;
+        int wait_ms = (int)((end - now) / 1000000);
+        if (out->settled && wait_ms > 150) wait_ms = 150;
+        if (poll(&fd, 1, wait_ms) <= 0) break;
+        if ((err = DNSServiceProcessResult(ref))) break;
     }
     DNSServiceRefDeallocate(ref);
     return err;
@@ -84,6 +106,8 @@ import (
 	"net"
 	"slices"
 	"strconv"
+	"strings"
+	"sync"
 	"time"
 	"unsafe"
 )
@@ -107,33 +131,48 @@ func Advertise(id string, port int, _ []net.IP) (io.Closer, error) {
 	return a, nil
 }
 
-func Discover(ctx context.Context, id string) (string, error) {
+func resolveHint(ctx context.Context, id string) (PeerHint, error) {
+	hint := PeerHint{ID: id}
 	ctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
 	defer cancel()
 	if err := ctx.Err(); err != nil {
-		return "", err
+		return hint, err
 	}
 	deadline, _ := ctx.Deadline()
 	name := C.CString(id)
 	defer C.free(unsafe.Pointer(name))
 	var reply C.struct_lever_service
 	if status := C.lever_resolve(name, C.int(time.Until(deadline).Milliseconds()), &reply); status != 0 {
-		return "", fmt.Errorf("Bonjour could not resolve Host (%d)", status)
+		return hint, fmt.Errorf("Bonjour could not resolve Host (%d)", status)
 	}
-	ips, err := net.DefaultResolver.LookupIP(ctx, "ip4", C.GoString(&reply.host[0]))
+	if reply.txt_len > 0 {
+		raw := C.GoBytes(unsafe.Pointer(&reply.txt[0]), reply.txt_len)
+		hint.Name, hint.Platform = parseTXTBytes(raw)
+	}
+	host := C.GoString(&reply.host[0])
+	ips, err := net.DefaultResolver.LookupIP(ctx, "ip4", host)
 	if err != nil {
-		return "", err
+		return hint, err
 	}
 	for _, ip := range ips {
-		if ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() {
-			return net.JoinHostPort(ip.String(), strconv.Itoa(int(reply.port))), nil
+		if IsLocalAddr(ip) {
+			hint.Address = net.JoinHostPort(ip.String(), strconv.Itoa(int(reply.port)))
+			if hint.Name == "" {
+				hint.Name = strings.TrimSuffix(host, ".local.")
+			}
+			return hint, nil
 		}
 	}
-	return "", errors.New("Host has no local IPv4 address")
+	return hint, errors.New("Host has no local IPv4 address")
+}
+
+func Discover(ctx context.Context, id string) (string, error) {
+	hint, err := resolveHint(ctx, id)
+	return hint.Address, err
 }
 
 func Browse(ctx context.Context) ([]string, error) {
-	ctx, cancel := context.WithTimeout(ctx, 1200*time.Millisecond)
+	ctx, cancel := context.WithTimeout(ctx, 1000*time.Millisecond)
 	defer cancel()
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -151,4 +190,33 @@ func Browse(ctx context.Context) ([]string, error) {
 	}
 	slices.Sort(out)
 	return out, nil
+}
+
+func BrowsePeers(ctx context.Context) ([]PeerHint, error) {
+	ids, err := Browse(ctx)
+	if err != nil || len(ids) == 0 {
+		return []PeerHint{}, err
+	}
+	hints := make([]PeerHint, len(ids))
+	var wg sync.WaitGroup
+	resolveCtx, cancel := context.WithTimeout(ctx, 900*time.Millisecond)
+	defer cancel()
+	for i, id := range ids {
+		hints[i] = PeerHint{ID: id}
+		wg.Add(1)
+		go func(idx int, peerID string) {
+			defer wg.Done()
+			if resolved, rerr := resolveHint(resolveCtx, peerID); rerr == nil {
+				hints[idx] = resolved
+			}
+		}(i, id)
+	}
+	wg.Wait()
+	slices.SortFunc(hints, func(a, b PeerHint) int {
+		if c := strings.Compare(a.Name, b.Name); c != 0 {
+			return c
+		}
+		return strings.Compare(a.ID, b.ID)
+	})
+	return hints, nil
 }

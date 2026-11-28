@@ -87,12 +87,13 @@ func (c *Client) NetworkChanged() {
 		r.address = ""
 		c.routes[key] = r
 	}
-	old := c.transports
-	c.transports = nil
 	c.mu.Unlock()
-	for _, tr := range old {
-		tr.CloseIdleConnections()
-	}
+}
+
+func (c *Client) ClearDiscoveryBackoff() {
+	c.mu.Lock()
+	clear(c.misses)
+	c.mu.Unlock()
 }
 
 func (c *Client) pooledTransport(r route) *http.Transport {
@@ -128,25 +129,44 @@ func (c *Client) pooledTransport(r route) *http.Transport {
 	return tr
 }
 
-func (c *Client) readRoute(ctx context.Context, st p.ClientState, host string, renew, forceDiscover bool) (route, error) {
+func (c *Client) readRoute(ctx context.Context, st p.ClientState, host string, renew, forceDiscover bool) (route, bool, error) {
 	key := routeKey(st, host)
 	c.mu.Lock()
 	r := c.routes[key]
 	c.mu.Unlock()
+	discovered := false
 	if r.address == "" || forceDiscover {
 		if !forceDiscover && st.IsDirect() && st.LANAddr != "" && host == st.Membership.Hub.ID {
 			r.address = st.LANAddr
 		} else {
+			useCooldown := !forceDiscover && !st.IsDirect() && c.Discover == nil
+			if useCooldown {
+				c.mu.Lock()
+				until := c.misses[key]
+				c.mu.Unlock()
+				if time.Now().Before(until) {
+					return route{}, false, errors.New("LAN discovery cooling down")
+				}
+			}
+			discovered = true
 			discover := c.Discover
 			if discover == nil {
 				discover = bonjour.Discover
 			}
 			address, err := discover(ctx, host)
 			if err != nil {
+				if useCooldown {
+					c.mu.Lock()
+					if c.misses == nil {
+						c.misses = map[string]time.Time{}
+					}
+					c.misses[key] = time.Now().Add(15 * time.Second)
+					c.mu.Unlock()
+				}
 				if !forceDiscover && st.LANAddr != "" && host == st.Membership.Hub.ID {
 					r.address = st.LANAddr
 				} else {
-					return route{}, err
+					return route{}, discovered, err
 				}
 			} else {
 				r.address = address
@@ -166,19 +186,19 @@ func (c *Client) readRoute(ctx context.Context, st p.ClientState, host string, r
 	if r.token == "" || renew {
 		if st.IsDirect() {
 			if r.token == "" {
-				return route{}, errors.New("缺少局域网直连凭证，请重新扫码配对")
+				return route{}, discovered, errors.New("缺少局域网直连凭证，请重新扫码配对")
 			}
-			return route{}, errors.New("电脑端已撤销此设备的局域网授权")
+			return route{}, discovered, errors.New("电脑端已撤销此设备的局域网授权")
 		}
 		var out struct {
 			Grant string `json:"grant"`
 		}
 		if err := st.Do(ctx, "GET", st.SpacePath()+"/devices/"+url.PathEscape(host)+"/lan", nil, &out); err != nil {
-			return route{}, err
+			return route{}, discovered, err
 		}
 		s, err := p.ParseGrant(out.Grant)
 		if err != nil || !s.Valid(st.Membership.Hub, host, st.Membership.SpaceID, s.Grant.Policy, time.Now()) || s.Grant.Controller.ID != st.Membership.DeviceID {
-			return route{}, errors.New("invalid Hub authorization for LAN")
+			return route{}, discovered, errors.New("invalid Hub authorization for LAN")
 		}
 		r.token, r.grant = out.Grant, s
 		if c.SaveGrant != nil {
@@ -191,20 +211,20 @@ func (c *Client) readRoute(ctx context.Context, st p.ClientState, host string, r
 	}
 	c.routes[key] = r
 	c.mu.Unlock()
-	return r, nil
+	return r, discovered, nil
 }
 func (c *Client) exchange(ctx context.Context, st p.ClientState, host, method, path string, body []byte, out any) error {
-	r, err := c.readRoute(ctx, st, host, false, false)
+	r, discovered, err := c.readRoute(ctx, st, host, false, false)
 	if err != nil {
 		return err
 	}
 	err = c.direct(ctx, st, r, method, path, body, out)
 	var response *p.HTTPError
 	if errors.As(err, &response) && response.Status == 403 && response.Message == "LAN authorization expired or revoked" {
-		if st.IsDirect() {
+		if st.IsDirect() || response.Revoked {
 			return err
 		}
-		fresh, renewErr := c.readRoute(ctx, st, host, true, false)
+		fresh, _, renewErr := c.readRoute(ctx, st, host, true, false)
 		if renewErr != nil {
 			return err
 		}
@@ -212,9 +232,10 @@ func (c *Client) exchange(ctx context.Context, st p.ClientState, host, method, p
 		err = c.direct(ctx, st, r, method, path, body, out)
 	}
 	if err != nil && !errors.As(err, &response) {
-		// If a saved direct IP failed (e.g. Mac changed Wi-Fi IP), fall back to Bonjour discovery once.
-		if st.IsDirect() && st.LANAddr != "" && r.address == st.LANAddr {
-			if fresh, discErr := c.readRoute(ctx, st, host, false, true); discErr == nil && fresh.address != r.address {
+		// If a saved or cached direct IP/port failed (e.g. Host restarted on a new port
+		// or changed Wi-Fi IP), fall back to Bonjour discovery once.
+		if st.IsDirect() && !discovered {
+			if fresh, _, discErr := c.readRoute(ctx, st, host, false, true); discErr == nil && fresh.address != r.address {
 				r = fresh
 				err = c.direct(ctx, st, r, method, path, body, out)
 				if err == nil {
@@ -256,7 +277,7 @@ func (c *Client) direct(ctx context.Context, st p.ClientState, r route, method, 
 // OpenPeer keeps a streaming response on its authenticated route. Writes are
 // never retried after an ambiguous transport failure.
 func (c *Client) OpenPeer(ctx context.Context, st p.ClientState, host, method, path string, body []byte, headers http.Header) (*http.Response, error) {
-	r, err := c.readRoute(ctx, st, host, false, false)
+	r, _, err := c.readRoute(ctx, st, host, false, false)
 	if err != nil {
 		return nil, err
 	}

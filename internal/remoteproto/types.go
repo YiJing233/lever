@@ -22,10 +22,11 @@ type Identity struct {
 	PublicKey []byte `json:"publicKey"`
 }
 type DirectPairReceipt struct {
-	Membership Membership `json:"membership"`
-	Grant      string     `json:"grant"`
-	Host       Device     `json:"host"`
-	LANAddr    string     `json:"lanAddr,omitempty"`
+	PendingApproval bool       `json:"pendingApproval,omitempty"`
+	Membership      Membership `json:"membership"`
+	Grant           string     `json:"grant"`
+	Host            Device     `json:"host"`
+	LANAddr         string     `json:"lanAddr,omitempty"`
 }
 
 type PairInput struct {
@@ -79,12 +80,14 @@ type ModelOption struct {
 	Efforts       []string `json:"efforts,omitempty"`
 	DefaultEffort string   `json:"defaultEffort,omitempty"`
 	Fast          bool     `json:"fast,omitempty"`
+	Speeds        []string `json:"speeds,omitempty"`
 }
 type ModelSelection struct {
 	Provider   string `json:"provider,omitempty"`
 	Model      string `json:"model,omitempty"`
 	Effort     string `json:"effort,omitempty"`
 	Fast       bool   `json:"fast,omitempty"`
+	Speed      string `json:"speed,omitempty"`
 	Permission string `json:"permission,omitempty"`
 }
 type AttachmentRef struct {
@@ -206,6 +209,7 @@ type Record struct {
 	Model             string          `json:"model,omitempty"`
 	Effort            string          `json:"effort,omitempty"`
 	Fast              bool            `json:"fast,omitempty"`
+	Speed             string          `json:"speed,omitempty"`
 	Provider          string          `json:"provider,omitempty"`
 	Models            []ModelOption   `json:"models,omitempty"`
 	Groups            []Group         `json:"groups,omitempty"`
@@ -454,6 +458,7 @@ type NodeDescriptor struct {
 	Online                bool             `json:"online"`
 	Draining              bool             `json:"draining"`
 	CanControl            bool             `json:"canControl"`
+	RequireApproval       bool             `json:"requireApproval,omitempty"`
 	AccessLevel           AccessLevel      `json:"accessLevel"`
 	ReadOnlyFS            bool             `json:"readOnlyFs"`
 }
