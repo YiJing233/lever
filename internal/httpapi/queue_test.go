@@ -315,7 +315,7 @@ func TestSteerUsesActiveModelAndSavesNextSelection(t *testing.T) {
 			f.wait(active.ID, "running")
 			native := f.waitNative(active.SessionID).NativeID
 
-			next := model.Selection{Provider: runtime, Model: "review-model", Permission: "ask", Effort: "high", Fast: true}
+			next := model.Selection{Provider: runtime, Model: "review-model", Permission: "ask", Effort: "high", Fast: true, Speed: model.SpeedFast}
 			input := model.SendInput{CommandID: app.ID(), ChatID: chat.ID, Operation: "main", Text: "[hang] steer directly with different settings", Delivery: "steer", Selection: &next}
 			var direct model.Run
 			f.request("POST", "/messages", input, 200, &direct)
