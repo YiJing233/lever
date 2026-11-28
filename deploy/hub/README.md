@@ -8,20 +8,20 @@ docker compose run --rm hub setup --user admin
 docker compose up -d
 ```
 
-首次初始化在终端提示时输入至少 12 字节的密码。打开本机 `http://127.0.0.1:8090` 登录。反向代理向该端口转发 HTTPS、WebSocket 和 SSE，保留原始 Host 并关闭 SSE 响应缓冲。客户端使用 HTTPS 域名配对。
+首次初始化在终端提示时输入至少 12 字节的密码。打开本机 `http://127.0.0.1:8090` 登录。反向代理向该端口转发 HTTPS、WebSocket 和 SSE，保留原始 Host 并关闭 SSE 响应缓冲，通过 `LEVER_HUB_TRUSTED_PROXIES` 指定受信代理 IP/CIDR，并在 `.env` 中设置 `LEVER_HUB_PUBLIC_ORIGIN=https://你的域名`。客户端使用 HTTPS 域名配对。
 
-独立 HTTPS 部署将 `.env` 的 `LEVER_HUB_DOMAIN` 设为解析到服务器的域名，`LEVER_HUB_BIND` 设为监听网卡地址，`LEVER_HUB_PORT` 设为 443。开放公网 TCP 443 后启动 Compose。Hub 通过 TLS-ALPN-01 申请和续期证书。
+独立 HTTPS 部署可将 `.env` 的 `LEVER_HUB_ACME_DOMAIN` 设为解析到服务器的公网域名，`LEVER_HUB_BIND` 设为监听网卡地址，`LEVER_HUB_PORT` 设为 443，开放公网 TCP 443 后由 Hub 通过 TLS-ALPN-01 自动申请和续期证书；内网或自有证书部署可通过挂载证书并设置 `LEVER_HUB_TLS_CERT` 与 `LEVER_HUB_TLS_KEY` 直接开启 HTTPS（客户端可通过 `--ca-cert` 或 `LEVER_CA_CERT` 信任私有根证书）。
 
 在 Hub 的「设备」中为新机器签发配对码。在目标机器运行以下命令，输入一次性配对码。该示例允许个人设备使用这台机器的 Agent 工作区。
 
 ```sh
-lever remote pair --hub https://hub.example.com --role workstation --code-stdin --access workspace --expose-all
+lever remote pair --hub https://hub.example.com --code-stdin --access workspace --expose-all
 lever remote status --json
 ```
 
-在桌面「设置 → 远程与设备」可调整开放的 Agent、文件只读模式、允许浏览的目录和新设备确认策略。个人空间默认按目标机器配置的权限执行。选择「仅本机」后，相应 Agent 或对话仅在所属机器上显示。设备在线时可读取完整历史，离线时 Hub 提供活跃会话最近 40 轮缓存。
+在桌面「设置 → 远程与设备」可调整开放的 Agent、文件只读模式、允许浏览的目录和新设备确认策略。个人空间默认按目标机器配置的权限执行。选择「仅本机可见」后，相应 Agent 或对话仅在所属机器上显示。设备在线时可读取完整历史，离线时手机与远端设备提供最近同步的热缓存。
 
-手机和另一台电脑可通过桌面生成的局域网配对链接独立连接。已配对的设备出现在 Agents 列表里。运行、新建和文件操作都由选中的设备处理。旧版设备及已有的逐项授权可继续使用原有的信任、收件箱和共享流程。
+手机和另一台电脑可通过桌面生成的局域网配对二维码或「主机地址 + 公钥绑定配对码」独立直连。已配对的设备出现在 Agents 列表里。运行、新建和文件操作都由选中的设备处理。
 
 ## 备份与恢复
 
@@ -71,4 +71,4 @@ services:
 
 在部署目录运行 `./install.sh --with-node`。按提示输入 Hub 签发的一次性工作机配对码，或回车稍后配对。两个服务共享网络命名空间。Hub 使用 8090，Node 的加密直连接口绑定 127.0.0.1:8091，各自使用独立数据卷。已在运行的 Hub 可以直接启用此 profile。查看路由和权限可执行 `docker compose exec node lever remote status --json`。
 
-在独立 Linux 主机上，将 Lever 二进制安装到 `/usr/local/bin/lever`。个人账号可将 `systemd/lever-node-user.service` 复制到 `~/.config/systemd/user/` 并执行 `systemctl --user enable --now lever-node-user`。系统服务模板 `systemd/lever-node.service` 使用专用的 `lever` 账号。启动后，以同一运行账号执行 `lever remote pair --hub https://你的域名 --code-stdin --access admin --no-control --expose-all`，输入一次性配对码。使用自定义数据目录时向该命令传入同一个 `--data-dir`。
+在独立 Linux 主机上，将 Lever 二进制安装到 `/usr/local/bin/lever`。个人账号可将 `systemd/lever-node-user.service` 复制到 `~/.config/systemd/user/`，执行 `loginctl enable-linger "$USER"` 保持登出后常驻，并执行 `systemctl --user enable --now lever-node-user`。系统服务模板 `systemd/lever-node.service` 使用专用的 `lever` 账号。启动后，以同一运行账号执行 `lever remote pair --hub https://你的域名 --code-stdin --access admin --no-control --expose-all`，输入一次性配对码。使用自定义数据目录时向该命令传入同一个 `--data-dir`。

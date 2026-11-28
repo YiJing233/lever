@@ -43,10 +43,17 @@ func run(args []string) error {
 		}
 		defaultDir = filepath.Join(base, "LeverHub")
 	}
+	defaultDomain := os.Getenv("LEVER_HUB_ACME_DOMAIN")
+	if defaultDomain == "" {
+		defaultDomain = os.Getenv("LEVER_HUB_DOMAIN")
+	}
 	dir := fs.String("data-dir", defaultDir, "Hub data directory")
 	user := fs.String("user", "admin", "administrator name")
 	output := fs.String("o", "", "new backup tar.gz")
-	domain := fs.String("tls-domain", os.Getenv("LEVER_HUB_DOMAIN"), "ACME TLS-ALPN domain")
+	domain := fs.String("tls-domain", defaultDomain, "ACME TLS-ALPN domain")
+	tlsCert := fs.String("tls-cert", os.Getenv("LEVER_HUB_TLS_CERT"), "TLS certificate PEM file")
+	tlsKey := fs.String("tls-key", os.Getenv("LEVER_HUB_TLS_KEY"), "TLS private key PEM file")
+	trustedProxies := fs.String("trusted-proxies", os.Getenv("LEVER_HUB_TRUSTED_PROXIES"), "comma-separated reverse proxy IPs or CIDRs")
 	listen := fs.String("listen", "", "HTTP bind address (default 127.0.0.1:8090, or :443 for TLS)")
 	stdin := fs.Bool("password-stdin", false, "read administrator password from stdin")
 	if err := fs.Parse(args); err != nil {
@@ -93,14 +100,21 @@ func run(args []string) error {
 	default:
 		return fmt.Errorf("unknown subcommand %q", op)
 	}
+	if (*tlsCert == "") != (*tlsKey == "") {
+		return errors.New("both --tls-cert and --tls-key are required")
+	}
+	if *domain != "" && *tlsCert != "" {
+		return errors.New("choose either --tls-domain or --tls-cert/--tls-key")
+	}
 	h, err := hub.Open(*dir)
 	if err != nil {
 		return err
 	}
 	defer h.Close()
+	h.SetTrustedProxies(*trustedProxies)
 	if *listen == "" {
 		*listen = "127.0.0.1:8090"
-		if *domain != "" {
+		if *domain != "" || *tlsCert != "" {
 			*listen = ":443"
 		}
 	}
@@ -115,11 +129,15 @@ func run(args []string) error {
 	defer func() { stop(); <-pushDone }()
 	ended := make(chan error, 1)
 	go func() {
-		if *domain != "" {
+		switch {
+		case *domain != "":
 			manager := autocert.Manager{Prompt: autocert.AcceptTOS, HostPolicy: autocert.HostWhitelist(*domain), Cache: autocert.DirCache(filepath.Join(*dir, "tls"))}
 			server.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: manager.GetCertificate, NextProtos: []string{"h2", "http/1.1", acme.ALPNProto}}
 			ended <- server.ListenAndServeTLS("", "")
-		} else {
+		case *tlsCert != "":
+			server.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, NextProtos: []string{"h2", "http/1.1"}}
+			ended <- server.ListenAndServeTLS(*tlsCert, *tlsKey)
+		default:
 			ended <- server.ListenAndServe()
 		}
 	}()

@@ -25,8 +25,17 @@ if [[ -n "$pair_code" ]]; then
     fi
     sleep 1
   done
-  hub_domain=$(docker compose config --environment | sed -n 's/^LEVER_HUB_DOMAIN=//p')
+  cfg=$(docker compose config --environment)
+  public_origin=$(printf '%s\n' "$cfg" | sed -n 's/^LEVER_HUB_PUBLIC_ORIGIN=//p')
+  acme_domain=$(printf '%s\n' "$cfg" | sed -n 's/^LEVER_HUB_ACME_DOMAIN=//p')
+  legacy_domain=$(printf '%s\n' "$cfg" | sed -n 's/^LEVER_HUB_DOMAIN=//p')
   pair_origin=http://127.0.0.1:8090
-  if [[ -n "$hub_domain" ]]; then pair_origin="https://$hub_domain"; fi
-  printf '%s\n' "$pair_code" | docker compose exec -T node lever remote pair --hub "$pair_origin" --code-stdin --role workstation --access admin --expose-all
+  if [[ -n "$public_origin" ]]; then
+    pair_origin="$public_origin"
+  elif [[ -n "$acme_domain" ]]; then
+    pair_origin="https://$acme_domain"
+  elif [[ -n "$legacy_domain" ]]; then
+    pair_origin="https://$legacy_domain"
+  fi
+  printf '%s\n' "$pair_code" | docker compose exec -T node lever remote pair --hub "$pair_origin" --code-stdin --no-control --access admin --expose-all
 fi

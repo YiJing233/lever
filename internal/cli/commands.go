@@ -32,7 +32,7 @@ const UsageText = `Usage: lever [server flags]
        lever work-items list|get|create|update|dispatch [flags]
        lever notes list|get|create [flags]
        lever events tail [flags]
-       lever remote pair|status|devices|agents|inbox|accept|decline|unpair [flags]`
+       lever remote pair|ticket|status|devices|peers|forget-peer|access|agents|browse-roots|lan|inbox|accept|decline|unpair [flags]`
 
 func Run(args []string, dataDir string, out, errOut io.Writer) (bool, error) {
 	return RunWithInput(args, dataDir, os.Stdin, out, errOut)

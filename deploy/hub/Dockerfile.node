@@ -1,5 +1,5 @@
 FROM debian:bookworm-slim
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git && rm -rf /var/lib/apt/lists/* \
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git openssh-client procps python3 && rm -rf /var/lib/apt/lists/* \
     && useradd --uid 65532 --create-home --home-dir /var/lib/lever lever
 COPY lever /usr/local/bin/lever
 USER lever

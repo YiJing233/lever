@@ -95,9 +95,10 @@ type NodeDescriptor struct {
 	Online                bool             `json:"online"`
 	Draining              bool             `json:"draining"`              // 维护态：暂停接收新任务/新对话
 	CanControl            bool             `json:"canControl"`            // 是否允许主动控制/委派其他 Node
-	AccessLevel           AccessLevel      `json:"accessLevel"`           // 本机用户授权档位
-	ReadOnlyFS            bool             `json:"readOnlyFs,omitempty"`  // workspace 档下的可选「文件只读」限制
-	BrowseRoots           []BrowseRootInfo `json:"browseRoots,omitempty"` // 允许浏览/建 Agent 的根目录标签
+	AccessLevel           AccessLevel      `json:"accessLevel"`               // 本机用户授权档位
+	ReadOnlyFS            bool             `json:"readOnlyFs,omitempty"`      // workspace 档下的可选「文件只读」限制
+	RequireApproval       bool             `json:"requireApproval,omitempty"` // Hub 空间下是否要求本机手动允许新控制端
+	BrowseRoots           []BrowseRootInfo `json:"browseRoots,omitempty"`     // 允许浏览/建 Agent 的根目录标签
 }
 ```
 
@@ -158,15 +159,15 @@ type NodeDescriptor struct {
 
 ### 4.2 局域网发现与配对方式
 
-1. **mDNS 发现**：`internal/bonjour` 补齐 `Browse(ctx)`，发现同网段所有广播 `_lever._tcp` 的节点（TXT 仅含公开元信息：`id`、`name`、`platform`、`v`）。发现只展示列表，绝不自动信任。
-2. **二维码 / 6 位短码确认**：任意可被连接的 Node 生成 10 分钟一次性配对码与链接 `leverdevice://pair?lan=<ip:port>&node=<id>&pub=<ed25519>&code=<code>`，支持手机扫码、桌面粘贴或局域网发现列表点击后输 6 位短码互信。
-3. **支持手填 `IP:Port` 兜底**：兼容禁用组播/mDNS 的公司内网或 Tailscale/WireGuard 专网；输入地址并完成首次配对时，依然以 Ed25519 公钥指纹绑定身份。
+1. **mDNS 发现**：`internal/bonjour` 提供 `BrowsePeers(ctx)`，发现同网段（含企业内网/Tailscale CGNAT `100.64.0.0/10`）广播 `_lever._tcp` 的节点（TXT 仅含公开元信息：`id`、`name`、`platform`、`v`）。发现只展示列表，绝不自动信任。
+2. **二维码 / 公钥绑定配对码确认**：任意可被连接的 Node 生成 10 分钟一次性配对链接 `leverdevice://pair?lan=<host:port>&node=<id>&pub=<ed25519>&code=<TAG-PIN>`，其中配对码形如 `ABCDE-123456`（前 5 位为目标设备 Ed25519 公钥的 Argon2id 内存硬化校验标签），支持手机扫码、桌面粘贴或输入 `Host:Port` + 配对码一步防中间人验证互信。
+3. **支持手填 `Host:Port` 兜底**：兼容禁用组播/mDNS 的公司内网、IPv6 或 Tailscale MagicDNS（`*.ts.net:8091`）专网；输入 `leverdevice://pair?addr=<host:port>&code=<TAG-PIN>` 时，客户端先在本地核验 TLS 证书公钥与 `TAG` 一致，再发送一次性秘密与反向工作机授权。
 
 ### 4.3 云主机 C 与无头服务器 D 的部署与运维契约
 
 * **云主机 C（Hub + 可选本机 Node）**：
   * 代码与进程架构保持 `lever-hub`（薄同步/中继服务）与 `lever`（执行 Node）边界解耦，便于独立升级与依赖守卫；
-  * 在 [deploy/hub/](../deploy/hub/) 提供开箱即用的单机一体化 Compose 与安装脚本，支持一个开关同时拉起 `lever-hub` + 绑定 `127.0.0.1:8090` 的本机 `lever` Node，免去两套手工配置。
+  * 在 [deploy/hub/](../deploy/hub/) 提供开箱即用的单机一体化 Compose 与安装脚本，支持一个开关同时拉起 `lever-hub`（`8090`）+ 绑定 `127.0.0.1:8091` 的本机 `lever` Node，免去两套手工配置。
 * **无头云主机 D（纯执行 Node）**：
   * **对齐 CLI 参数**：`lever remote pair` 完整支持 `--link`、`--code`、`--code-stdin`、`--hub`、`--access chat|workspace|admin`、`--expose-all`、`--no-control`（禁止反向控个人机）；
   * **分离监听与宣告地址**：`lever serve --listen <bind> --advertise <addr> --json` 明确区分绑定地址与对外宣告地址（禁止宣告 `0.0.0.0`），启动输出单行版本化就绪 JSON 供脚本/容器集成；
