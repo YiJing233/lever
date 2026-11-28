@@ -357,7 +357,7 @@ test("ChatHistoryPopover switches, filters, splits, discloses quiet chats, and l
 
   // Quiet automation chat can be disclosed on demand.
   await dialog
-    .getByRole("button", { name: "显示 1 个静默自动化对话" })
+    .getByRole("button", { name: "显示 1 个静默后台对话" })
     .click();
   await expect(options).toHaveCount(5);
   await expect(dialog).toContainText("依赖安全周报");

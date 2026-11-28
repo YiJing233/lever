@@ -597,6 +597,16 @@ function ChatContent(props: ChatProps) {
                 const run = liveRuns.get(entry.runId) ?? runs.get(entry.runId);
                 const session = sessions.get(entry.sessionId);
                 if (!run || !session) return null;
+                const topicDelegationSource =
+                  entry.kind === "topic"
+                    ? delegations?.sources?.[session.id]
+                    : undefined;
+                const topicDelegationSenderName =
+                  topicDelegationSource && !topicDelegationSource.deviceId
+                    ? (overview.agents.find(
+                        (item) => item.id === topicDelegationSource.agentId,
+                      )?.name ?? topicDelegationSource.agentName)
+                    : topicDelegationSource?.agentName;
                 return entry.kind === "topic" ? (
                   <Topic
                     key={entry.runId}
@@ -608,6 +618,8 @@ function ChatContent(props: ChatProps) {
                     enabled={enabled}
                     selected={openTopics.includes(session.id)}
                     pinned={pinnedTopicIds.has(session.id)}
+                    delegationSource={topicDelegationSource}
+                    delegationSenderName={topicDelegationSenderName}
                     onPinnedChange={(pinned) => onPinTopic(session.id, pinned)}
                     onExpand={botChat ? undefined : () => onExpand(session.id)}
                     onOpen={() => onOpenTopic({ session, root: run })}

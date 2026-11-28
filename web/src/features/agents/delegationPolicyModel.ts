@@ -1,12 +1,54 @@
 import type {
+  DelegationChatMode,
   DelegationPolicy,
   DelegationSettings,
+  DelegationVisibility,
   Profile,
 } from "../../api/types.gen.ts";
 
+export const delegationVisibilities: readonly DelegationVisibility[] = [
+  "silent",
+  "running",
+  "always",
+];
+
+export const delegationChatModes: readonly DelegationChatMode[] = [
+  "single",
+  "bySender",
+  "newChat",
+];
+
 export const defaultDelegationSettings: DelegationSettings = {
   defaultPolicy: "none",
+  visibility: "silent",
+  chatMode: "single",
 };
+
+export function effectiveDelegationVisibility(
+  defaults?: Pick<DelegationSettings, "visibility">,
+): DelegationVisibility {
+  if (
+    defaults?.visibility === "silent" ||
+    defaults?.visibility === "running" ||
+    defaults?.visibility === "always"
+  ) {
+    return defaults.visibility;
+  }
+  return "silent";
+}
+
+export function effectiveDelegationChatMode(
+  defaults?: Pick<DelegationSettings, "chatMode">,
+): DelegationChatMode {
+  if (
+    defaults?.chatMode === "single" ||
+    defaults?.chatMode === "bySender" ||
+    defaults?.chatMode === "newChat"
+  ) {
+    return defaults.chatMode;
+  }
+  return "single";
+}
 
 export function effectiveDelegationPolicy(
   profile: Pick<Profile, "delegationPolicy" | "delegations">,

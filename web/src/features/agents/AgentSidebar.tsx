@@ -279,7 +279,7 @@ export function AgentSidebar({
       const title =
         conversation.kind === "main"
           ? displayChatTitle(chat, t)
-          : conversation.title;
+          : conversation.title || t("chat.topic");
       const unread =
         conversation.unreadSequence > (readCursors[conversation.id] ?? 0);
       const sessionRuns = runsBySession.get(conversation.id);

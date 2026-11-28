@@ -293,15 +293,53 @@ func (h *Host) delegationAllowed(ctx context.Context, scope model.SharedScope, i
 		return false, nil
 	}
 	var ok bool
-	err = h.App.Store.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM chats c
-		JOIN sessions s ON s.chat_id=c.id AND s.kind='main'
-		JOIN agents a ON a.id=c.agent_id
-		JOIN remote_memberships m ON m.hub=? AND m.space=?
-		WHERE c.id=? AND (json_type(c.data,'$.sharedScope') IS NULL OR (json_extract(c.data,'$.sharedScope.hubId')=? AND json_extract(c.data,'$.sharedScope.spaceId')=?))
-		AND json_extract(s.data,'$.delegatedFrom.deviceId')=?
-		AND (?='stop' OR (coalesce(json_extract(a.data,'$.archived'),0)=0 AND coalesce(json_extract(a.data,'$.localOnly'),0)=0
-			AND (m.expose_all=1 OR EXISTS(SELECT 1 FROM hub_exposed_agents e WHERE e.hub=m.hub AND e.space=m.space AND e.agent_id=a.id)))))`,
-		scope.HubID, scope.SpaceID, i.ChatID, scope.HubID, scope.SpaceID, i.OriginDeviceID, i.Kind).Scan(&ok)
+	switch i.Kind {
+	case "send":
+		if i.SessionID != "" {
+			err = h.App.Store.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM chats c
+				JOIN sessions s ON s.chat_id=c.id AND s.id=?
+				JOIN agents a ON a.id=c.agent_id
+				JOIN remote_memberships m ON m.hub=? AND m.space=?
+				WHERE c.id=? AND (json_type(c.data,'$.sharedScope') IS NULL OR (json_extract(c.data,'$.sharedScope.hubId')=? AND json_extract(c.data,'$.sharedScope.spaceId')=?))
+				AND json_extract(s.data,'$.delegatedFrom.deviceId')=?
+				AND coalesce(json_extract(a.data,'$.archived'),0)=0 AND coalesce(json_extract(a.data,'$.localOnly'),0)=0
+				AND (m.expose_all=1 OR EXISTS(SELECT 1 FROM hub_exposed_agents e WHERE e.hub=m.hub AND e.space=m.space AND e.agent_id=a.id)))`,
+				i.SessionID, scope.HubID, scope.SpaceID, i.ChatID, scope.HubID, scope.SpaceID, i.OriginDeviceID).Scan(&ok)
+		} else {
+			err = h.App.Store.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM chats c
+				JOIN sessions s ON s.chat_id=c.id AND s.kind='main'
+				JOIN agents a ON a.id=c.agent_id
+				JOIN remote_memberships m ON m.hub=? AND m.space=?
+				WHERE c.id=? AND (json_type(c.data,'$.sharedScope') IS NULL OR (json_extract(c.data,'$.sharedScope.hubId')=? AND json_extract(c.data,'$.sharedScope.spaceId')=?))
+				AND json_extract(s.data,'$.delegatedFrom.deviceId')=?
+				AND coalesce(json_extract(a.data,'$.archived'),0)=0 AND coalesce(json_extract(a.data,'$.localOnly'),0)=0
+				AND (m.expose_all=1 OR EXISTS(SELECT 1 FROM hub_exposed_agents e WHERE e.hub=m.hub AND e.space=m.space AND e.agent_id=a.id)))`,
+				scope.HubID, scope.SpaceID, i.ChatID, scope.HubID, scope.SpaceID, i.OriginDeviceID).Scan(&ok)
+		}
+	case "stop", "allow_run":
+		err = h.App.Store.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM chats c
+			JOIN runs r ON r.chat_id=c.id AND r.id=?
+			JOIN sessions s ON s.id=r.session_id
+			JOIN agents a ON a.id=c.agent_id
+			JOIN remote_memberships m ON m.hub=? AND m.space=?
+			WHERE c.id=? AND (json_type(c.data,'$.sharedScope') IS NULL OR (json_extract(c.data,'$.sharedScope.hubId')=? AND json_extract(c.data,'$.sharedScope.spaceId')=?))
+			AND json_extract(s.data,'$.delegatedFrom.deviceId')=?
+			AND (?='stop' OR (coalesce(json_extract(a.data,'$.archived'),0)=0 AND coalesce(json_extract(a.data,'$.localOnly'),0)=0
+				AND (m.expose_all=1 OR EXISTS(SELECT 1 FROM hub_exposed_agents e WHERE e.hub=m.hub AND e.space=m.space AND e.agent_id=a.id)))))`,
+			i.RunID, scope.HubID, scope.SpaceID, i.ChatID, scope.HubID, scope.SpaceID, i.OriginDeviceID, i.Kind).Scan(&ok)
+	case "answer":
+		err = h.App.Store.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM chats c
+			JOIN requests req ON req.chat_id=c.id AND req.id=?
+			JOIN runs r ON r.id=req.run_id
+			JOIN sessions s ON s.id=r.session_id
+			JOIN agents a ON a.id=c.agent_id
+			JOIN remote_memberships m ON m.hub=? AND m.space=?
+			WHERE c.id=? AND (json_type(c.data,'$.sharedScope') IS NULL OR (json_extract(c.data,'$.sharedScope.hubId')=? AND json_extract(c.data,'$.sharedScope.spaceId')=?))
+			AND json_extract(s.data,'$.delegatedFrom.deviceId')=?
+			AND coalesce(json_extract(a.data,'$.archived'),0)=0 AND coalesce(json_extract(a.data,'$.localOnly'),0)=0
+			AND (m.expose_all=1 OR EXISTS(SELECT 1 FROM hub_exposed_agents e WHERE e.hub=m.hub AND e.space=m.space AND e.agent_id=a.id)))`,
+			i.RequestID, scope.HubID, scope.SpaceID, i.ChatID, scope.HubID, scope.SpaceID, i.OriginDeviceID).Scan(&ok)
+	}
 	return ok, err
 }
 

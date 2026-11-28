@@ -297,6 +297,7 @@ export function ActiveDelegationsBar({
                       deviceName: run.deviceName || run.deviceId || "",
                       agentName,
                       chatId: run.chatId,
+                      sessionId: run.sessionId,
                       title: run.title,
                       status: run.status,
                     });

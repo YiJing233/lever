@@ -731,24 +731,28 @@ func (a *App) Send(ctx context.Context, input model.SendInput) (model.Run, error
 }
 
 type sendOrigin struct {
-	remote             *remoteOrigin
-	remoteDelegation   *p.DelegationOrigin
-	idleCompaction     bool
-	parentRunID        string
-	maxPermissionMode  string
-	delegationDepth    int
-	delegationMaxDepth int
-	delegationChain    []string
-	delegationScope    *delegationWorkspace
-	delegationWake     *delegationReceiptWake
-	task               *model.TaskDispatch
-	taskRecord         model.TaskRecord
-	taskQueue          *queuedTask
-	retry              *model.Run
-	channel            *channelInput
-	feishu             *feishuTurn
-	personal           *personalTurn
-	automation         *automationFire
+	remote                 *remoteOrigin
+	remoteDelegation       *p.DelegationOrigin
+	idleCompaction         bool
+	parentRunID            string
+	maxPermissionMode      string
+	delegationDepth        int
+	delegationMaxDepth     int
+	delegationChain        []string
+	delegationScope        *delegationWorkspace
+	delegationSessionTitle string
+	delegationQuiet        bool
+	delegationQuietFailure bool
+	localDelegation        bool
+	delegationWake         *delegationReceiptWake
+	task                   *model.TaskDispatch
+	taskRecord             model.TaskRecord
+	taskQueue              *queuedTask
+	retry                  *model.Run
+	channel                *channelInput
+	feishu                 *feishuTurn
+	personal               *personalTurn
+	automation             *automationFire
 }
 
 func (o sendOrigin) isZero() bool {
@@ -761,6 +765,10 @@ func (o sendOrigin) isZero() bool {
 		o.delegationMaxDepth == 0 &&
 		len(o.delegationChain) == 0 &&
 		o.delegationScope == nil &&
+		o.delegationSessionTitle == "" &&
+		!o.delegationQuiet &&
+		!o.delegationQuietFailure &&
+		!o.localDelegation &&
 		o.delegationWake == nil &&
 		o.task == nil &&
 		o.taskRecord == "" &&
@@ -874,7 +882,9 @@ LEFT JOIN channel_deliveries d ON d.run_id=r.id AND d.part='answer' WHERE r.comm
 		}
 		var destination taskDestination
 		var personalDest personalDestination
+		var delegationDest delegationDestination
 		newChat := input.AgentID != ""
+		remoteNewDelegation := origin.remoteDelegation != nil && newChat
 		if origin.personal != nil {
 			personalDest, err = origin.personal.resolve(ctx, tx, input.AgentID)
 			chat = personalDest.chat
@@ -890,6 +900,22 @@ LEFT JOIN channel_deliveries d ON d.run_id=r.id AND d.part='answer' WHERE r.comm
 			chat = destination.chat
 			input.Operation = destination.operation
 			newChat = chat.ID == ""
+		} else if remoteNewDelegation {
+			settings, settingsErr := delegationSettings(ctx, tx)
+			if settingsErr != nil {
+				return settingsErr
+			}
+			sender := &model.DelegationSender{
+				DeviceID:   origin.remoteDelegation.DeviceID,
+				DeviceName: origin.remoteDelegation.DeviceName,
+				AgentID:    origin.remoteDelegation.AgentID,
+				AgentName:  origin.remoteDelegation.AgentName,
+			}
+			delegationDest, err = resolveDelegationDestination(ctx, tx, settings.EffectiveChatMode(), input.AgentID, input.SharedScope, sender, input.Text)
+			chat = delegationDest.chat
+			input.Operation = delegationDest.operation
+			origin.delegationSessionTitle = delegationDest.sessionTitle
+			newChat = chat.ID == ""
 		} else if !newChat {
 			chat, err = store.Get[model.Chat](ctx, tx, "SELECT data FROM chats WHERE id=?", input.ChatID)
 			if errors.Is(err, sql.ErrNoRows) && origin.feishu != nil {
@@ -900,6 +926,11 @@ LEFT JOIN channel_deliveries d ON d.run_id=r.id AND d.part='answer' WHERE r.comm
 				if input.Operation == "reply" {
 					input.Operation = "topic"
 					input.SessionID = ""
+				}
+			} else if err == nil && origin.remoteDelegation != nil && input.SessionID != "" {
+				var kind string
+				if kindErr := tx.QueryRowContext(ctx, "SELECT kind FROM sessions WHERE id=? AND chat_id=?", input.SessionID, chat.ID).Scan(&kind); kindErr == nil && kind == "topic" {
+					input.Operation = "reply"
 				}
 			}
 		}
@@ -929,21 +960,27 @@ LEFT JOIN channel_deliveries d ON d.run_id=r.id AND d.part='answer' WHERE r.comm
 			}
 			if origin.remoteDelegation != nil {
 				chat.Source = "delegation"
-				if title := truncateRunes(strings.TrimSpace(input.Text), 48); title != "" {
-					chat.Title = title
-				} else {
-					chat.Title = "Delegated task"
+				chat.Title = delegationDest.chatTitle
+				chat.DelegationGroup = delegationDest.group
+				chat.DelegationSender = delegationDest.sender
+				if chat.Title == "" {
+					chat.Title = delegationTaskTitle(input.Text)
 				}
 			}
 		}
 		if input.SharedScope != nil {
 			if !newChat {
-				return invalid("Sharing can only be selected when creating a Chat")
+				if remoteNewDelegation && chat.SharedScope != nil && *chat.SharedScope == *input.SharedScope {
+					// Reusing an existing delegation aggregate Chat in the same shared space.
+				} else {
+					return invalid("Sharing can only be selected when creating a Chat")
+				}
+			} else {
+				if err := checkExposed(tx, *input.SharedScope, chat.AgentID); err != nil {
+					return err
+				}
+				chat.SharedScope = input.SharedScope
 			}
-			if err := checkExposed(tx, *input.SharedScope, chat.AgentID); err != nil {
-				return err
-			}
-			chat.SharedScope = input.SharedScope
 		}
 		if origin.remote != nil {
 			if err := origin.remote.authorize(tx, chat); err != nil {
@@ -965,7 +1002,7 @@ LEFT JOIN channel_deliveries d ON d.run_id=r.id AND d.part='answer' WHERE r.comm
 		if agent.Archived {
 			return conflict("Agent is archived")
 		}
-		if newChat && origin.remoteDelegation != nil && !agent.Profile.CanAcceptDelegations() {
+		if remoteNewDelegation && !agent.Profile.CanAcceptDelegations() {
 			return &Error{Status: 403, Message: "Agent does not accept delegated tasks"}
 		}
 		if newChat {
@@ -1138,6 +1175,9 @@ LEFT JOIN channel_deliveries d ON d.run_id=r.id AND d.part='answer' WHERE r.comm
 					src.SpaceID = origin.remote.scope.SpaceID
 				}
 				session.DelegatedFrom = src
+			}
+			if kind == "topic" && origin.delegationSessionTitle != "" {
+				session.Title = origin.delegationSessionTitle
 			}
 			if origin.personal != nil {
 				session.Channel = origin.personal.channelOrigin()
@@ -1356,7 +1396,9 @@ EXISTS(SELECT 1 FROM runs WHERE session_id=? AND status='queued')`, session.ID, 
 			}
 		}
 		run = model.Run{ID: ID(), SessionID: session.ID, ChatID: chat.ID, AgentID: agent.ID, Input: input.Text, Selection: selection, Attachments: files, References: input.References, Quote: quote, Status: "queued", Items: []model.Item{}, CreatedAt: now(), Delivery: input.Delivery, Operation: input.Operation, AfterRunIDs: afterRunIDs}
-		run.Quiet = origin.idleCompaction
+		run.Quiet = origin.idleCompaction || origin.delegationQuiet
+		run.QuietFailure = origin.delegationQuietFailure
+		run.LocalDelegation = origin.localDelegation
 		if origin.delegationWake != nil {
 			run.DelegationReceipts = origin.delegationWake.receipts
 		}
@@ -1535,7 +1577,7 @@ WHERE id=? AND state='queued' AND error=''`, run.ID, time.Now().UnixMilli(), que
 		if err := store.SeedChatTitle(tx, &chat, run, previous); err != nil {
 			return err
 		}
-		if !run.Quiet {
+		if !run.Quiet || chat.Source == "delegation" {
 			chat.UpdatedAt = now()
 		}
 		if _, err = tx.Exec("UPDATE chats SET data=json_set(data,'$.title',?,'$.updatedAt',?) WHERE id=?", chat.Title, chat.UpdatedAt, chat.ID); err != nil {

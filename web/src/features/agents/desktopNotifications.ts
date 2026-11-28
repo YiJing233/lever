@@ -33,7 +33,7 @@ export function observeAgentNotifications(
       run &&
       !run.superseded &&
       ((!run.quiet && run.status === "completed") ||
-        run.status === "failed" ||
+        (!run.quietFailure && run.status === "failed") ||
         (run.quiet && run.status === "unknown"))
     ) {
       id = run.status === "unknown" ? run.id + ":unknown" : run.id;

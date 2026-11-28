@@ -220,8 +220,12 @@ func TestCrossDeviceDelegationEndToEnd(t *testing.T) {
 	}
 	var linksB model.ChatDelegations
 	hostB.request("GET", "/chats/"+dRemote.ChatID+"/delegations", nil, 200, &linksB)
-	if linksB.Source == nil || linksB.Source.DeviceID != hostA.a.Store.DeviceID || linksB.Source.AgentID != leadA.ID {
-		t.Fatalf("unexpected remote source on Host B: %+v", linksB.Source)
+	sourceB, ok := linksB.Sources[dRemote.SessionID]
+	if !ok || sourceB.DeviceID != hostA.a.Store.DeviceID || sourceB.AgentID != leadA.ID {
+		t.Fatalf("unexpected remote source on Host B: %+v", linksB)
+	}
+	if remoteRunB.Quiet || remoteRunB.LocalDelegation {
+		t.Fatalf("incoming remote delegation must stay visible on Host B: %+v", remoteRunB)
 	}
 
 	// 2. Wait for Host A's follower to bubble Host B's pending approval into ChatDelegations.Outgoing.

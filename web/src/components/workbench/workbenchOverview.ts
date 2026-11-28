@@ -1,6 +1,20 @@
-import type { Overview } from "@/api/types.gen";
-import { conversationDraftKey } from "@/features/chat/composerDraft";
-import { isRunWaiting, isRunWaitingBlocked } from "@/features/chat/waitRuns";
+import type { Overview } from "../../api/types.gen.ts";
+import { conversationDraftKey } from "../../features/chat/composerDraft.ts";
+import { effectiveDelegationVisibility } from "../../features/agents/delegationPolicyModel.ts";
+import {
+  isRunWaiting,
+  isRunWaitingBlocked,
+} from "../../features/chat/waitRuns.ts";
+
+function isActiveRunStatus(status: string) {
+  return (
+    status === "starting" ||
+    status === "running" ||
+    status === "waiting_user" ||
+    status === "cancelling" ||
+    status === "unknown"
+  );
+}
 
 // The shell needs activity indicators and titles. A streamed change to the
 // body of a reply should only notify the conversation displaying that reply.
@@ -18,6 +32,8 @@ export function selectWorkbenchOverview({ runs, ...overview }: Overview) {
       canPause: run.canPause && !run.channel,
       nativeTurnId: run.status === "paused" ? run.nativeTurnId : undefined,
       quiet: run.quiet,
+      quietFailure: run.quietFailure,
+      localDelegation: run.localDelegation,
       operation: run.operation,
       createdAt: run.createdAt,
       title:
@@ -44,11 +60,28 @@ export function selectAgentActivity(
     !overview.runs.some((run) => run.quiet)
   )
     return overview;
+  const showRunningDelegations =
+    effectiveDelegationVisibility(overview.delegationSettings) === "running";
+  const pendingSessions = new Set(
+    overview.requests.map((request) => request.sessionId),
+  );
+  const runs = overview.runs.filter(
+    (run) =>
+      !run.quiet ||
+      run.status === "waiting_user" ||
+      run.status === "unknown" ||
+      (showRunningDelegations &&
+        Boolean(run.localDelegation) &&
+        isActiveRunStatus(run.status)),
+  );
+  const activeRunSessions = new Set(runs.map((run) => run.sessionId));
   const conversations = overview.conversations.filter(
     (item) =>
       !item.backgroundOnly ||
       pinned.has(item.id) ||
-      Boolean(draftKeys?.has(conversationDraftKey(item))),
+      Boolean(draftKeys?.has(conversationDraftKey(item))) ||
+      pendingSessions.has(item.id) ||
+      activeRunSessions.has(item.id),
   );
   const backgroundChats = new Set(
     overview.conversations
@@ -67,9 +100,6 @@ export function selectAgentActivity(
         !backgroundChats.has(chat.id) ||
         Boolean(draftKeys?.has(chat.id)),
     ),
-    runs: overview.runs.filter(
-      (run) =>
-        !run.quiet || run.status === "waiting_user" || run.status === "unknown",
-    ),
+    runs,
   };
 }

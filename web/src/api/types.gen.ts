@@ -1112,10 +1112,20 @@ export const DelegationPolicyNone = "none";
 export const DelegationPolicyAll = "all";
 export const DelegationPolicySelected = "selected";
 export type DelegationPolicy = typeof DelegationPolicyNone | typeof DelegationPolicyAll | typeof DelegationPolicySelected;
+export const DelegationVisibilitySilent = "silent";
+export const DelegationVisibilityRunningOnly = "running";
+export const DelegationVisibilityAlways = "always";
+export type DelegationVisibility = typeof DelegationVisibilitySilent | typeof DelegationVisibilityRunningOnly | typeof DelegationVisibilityAlways;
+export const DelegationChatModeSingle = "single";
+export const DelegationChatModeBySender = "bySender";
+export const DelegationChatModeNewChat = "newChat";
+export type DelegationChatMode = typeof DelegationChatModeSingle | typeof DelegationChatModeBySender | typeof DelegationChatModeNewChat;
 export interface DelegationSettings {
   defaultPolicy: 'none' | 'all';
   maxDepth?: number /* int */;
   maxConcurrent?: number /* int */;
+  visibility?: 'silent' | 'running' | 'always';
+  chatMode?: 'single' | 'bySender' | 'newChat';
 }
 export const MaxDelegationHops = 3;
 export type DefaultPermissionMode = string;
@@ -1200,6 +1210,12 @@ export interface SharedTaskRef extends SharedScope {
   taskId: string;
   dispatchId: string;
 }
+export interface DelegationSender {
+  deviceId?: string;
+  deviceName?: string;
+  agentId: string;
+  agentName?: string;
+}
 export interface Chat {
   nodeId?: string; // Assigned by the multi-device HTTP gateway.
   localOnly?: boolean;
@@ -1210,6 +1226,8 @@ export interface Chat {
   taskId?: string;
   noteId?: string;
   taskSourceId?: string;
+  delegationGroup?: string;
+  delegationSender?: DelegationSender;
   channel?: string;
   title: string;
   titleIsCustom?: boolean;
@@ -1542,6 +1560,8 @@ export interface Run {
   comparisonId?: string;
   automationId?: string;
   quiet?: boolean;
+  quietFailure?: boolean;
+  localDelegation?: boolean;
   task?: RunTask;
   taskCompletionRequested?: boolean; // Explicit delivery requested by this execution.
   sequence: number /* int64 */; // Position in the conversation timeline.
@@ -2046,6 +2066,7 @@ export interface DelegationReceipt {
   agentName: string;
   chatId: string;
   sessionId: string;
+  topic?: boolean;
   runId: string;
   turn?: number /* int */;
   status: string;
@@ -2080,6 +2101,7 @@ export interface RemoteAgentTarget {
 export interface ChatDelegations {
   outgoing: { [key: string]: DelegatedRun[]};
   source?: DelegationTarget;
+  sources?: { [key: string]: DelegationTarget};
 }
 
 //////////

@@ -62,8 +62,21 @@ WHERE id=? AND activity IS NULL`, run.AgentID, run.SessionID)
 			return err
 		}
 	}
-	if run.Quiet && run.Status != "failed" && run.Status != "unknown" && run.Status != "waiting_user" {
-		return nil
+	if run.Quiet {
+		switch run.Status {
+		case "unknown":
+			// Always surface unknown runs for manual inspection.
+		case "failed":
+			if run.QuietFailure {
+				return nil
+			}
+		case "waiting_user":
+			if run.LocalDelegation {
+				return nil
+			}
+		default:
+			return nil
+		}
 	}
 	if run.Superseded || run.Status == "steering" || run.Status == "steered" {
 		return nil
@@ -239,6 +252,11 @@ func (s *Store) backfillActivity() error {
 
 func requestActivity(tx *sql.Tx, request model.Request) error {
 	if request.Status != "pending" {
+		return nil
+	}
+	var quietLocalDelegation bool
+	if err := tx.QueryRow(`SELECT COALESCE(json_extract(data,'$.quiet'),0)=1 AND COALESCE(json_extract(data,'$.localDelegation'),0)=1
+FROM runs WHERE id=?`, request.RunID).Scan(&quietLocalDelegation); err == nil && quietLocalDelegation {
 		return nil
 	}
 	activity, err := Get[model.Conversation](context.Background(), tx, "SELECT activity FROM sessions WHERE id=?", request.SessionID)

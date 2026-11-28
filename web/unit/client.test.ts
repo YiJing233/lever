@@ -62,15 +62,21 @@ test("quiet successes suppress desktop alerts while attention and foreground res
     messageAt: "",
     unreadSequence: 0,
   };
-  function result(id: string, status: string, quiet: boolean) {
+  function result(
+    id: string,
+    status: string,
+    quiet: boolean,
+    quietFailure = false,
+  ) {
     observe({
       sequence: 1,
       type: "run",
       conversation,
-      run: { ...run, id, status, quiet },
+      run: { ...run, id, status, quiet, quietFailure },
     });
   }
   result("routine", "completed", true);
+  result("delegated-fail", "failed", true, true);
   result("problem", "unknown", true);
   result("problem", "failed", true);
   result("problem", "failed", true);

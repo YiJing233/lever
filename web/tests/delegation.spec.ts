@@ -140,7 +140,228 @@ test("Agent delegation policy defaults to off, supports global default and per-A
     expect(savedBody.defaultPolicy).toBe("all");
   } finally {
     await page.request.put("/api/settings/delegation", {
-      data: { defaultPolicy: "none" },
+      data: {
+        defaultPolicy: "none",
+        visibility: "silent",
+        chatMode: "single",
+      },
+    });
+  }
+});
+
+test("Delegation defaults to quiet sidebar and unified Topic chat, and supports 3-tier visibility and organization settings", async ({
+  page,
+}) => {
+  test.setTimeout(90_000);
+  const { url, scope } = context();
+  await page.goto(url);
+
+  const createViaAPI = async (
+    name: string,
+    extra: Partial<Agent["profile"]> = {},
+  ): Promise<Agent> => {
+    const res = await page.request.post("/api/agents", {
+      data: {
+        name,
+        profile: {
+          provider: "codex",
+          model: "",
+          permission: "ask",
+          instructions: "",
+          roots: [{ id: "root", path: scope }],
+          primaryRootId: "root",
+          skills: [],
+          delegations: [],
+          ...extra,
+        },
+      },
+    });
+    expect(res.ok()).toBeTruthy();
+    return (await res.json()) as Agent;
+  };
+
+  try {
+    await page.request.put("/api/settings/delegation", {
+      data: {
+        defaultPolicy: "none",
+        visibility: "silent",
+        chatMode: "single",
+      },
+    });
+
+    const helper = await createViaAPI("静默协作者");
+    const lead = await createViaAPI("静默主控", {
+      delegationPolicy: "selected",
+      delegations: [{ agentId: helper.id, confirm: false }],
+    });
+
+    // 1. Verify settings UI defaults (静默 + 统一对话) and 3-tier controls.
+    await page.reload();
+    await page.getByRole("button", { name: "设置", exact: true }).click();
+    const visibilityGroup = page.getByRole("radiogroup", {
+      name: "委派会话侧栏显示",
+    });
+    await expect(
+      visibilityGroup.getByRole("radio", { name: "静默", exact: true }),
+    ).toBeChecked();
+    const chatModeGroup = page.getByRole("radiogroup", {
+      name: "委派对话组织方式",
+    });
+    await expect(
+      chatModeGroup.getByRole("radio", { name: "统一对话", exact: true }),
+    ).toBeChecked();
+
+    // 2. Under default silent + single mode, delegate from lead -> helper stays quiet in sidebar,
+    //    and clicking the delegation card opens the Topic side-by-side with back navigation.
+    await page.getByRole("button", { name: "Agents", exact: true }).click();
+    const sidebar = page.locator("#agent-sidebar");
+    const helperGroup = sidebar.locator(`[data-agent-id="${helper.id}"]`);
+    await sidebar.locator(`[data-agent-id="${lead.id}"] .agent-select`).click();
+    const composer = page.locator(".chat-composer-wrap");
+    const topicToggle = composer.getByRole("button", {
+      name: "话题",
+      exact: true,
+    });
+    if ((await topicToggle.getAttribute("aria-pressed")) === "true") {
+      await topicToggle.click();
+    }
+    await composer
+      .getByRole("textbox", { name: "发送消息", exact: true })
+      .fill(`[delegate:${helper.id}] 审查默认静默委派`);
+    await composer.getByRole("button", { name: "发送", exact: true }).click();
+
+    const handoff = page
+      .locator(".chat-panel:visible")
+      .getByRole("button", { name: /静默协作者.*已完成.*打开会话/ });
+    await expect(handoff).toBeVisible();
+
+    // Helper must have NO sidebar activity sub-rows or unread indicator in silent mode.
+    await expect(helperGroup.locator(".agent-activity-item")).toHaveCount(0);
+
+    // Clicking the delegation card opens the Topic side-by-side with a back button.
+    await handoff.click();
+    const sideTopic = page
+      .locator(".topic-conversation:visible")
+      .filter({
+        has: page.getByRole("button", {
+          name: `返回 ${lead.name} 的委派消息`,
+        }),
+      });
+    await expect(sideTopic).toBeVisible();
+
+    // Switching to helper and opening Chat History discloses the quiet unified "委派" chat.
+    await sidebar
+      .locator(`[data-agent-id="${helper.id}"] .agent-select`)
+      .click();
+    await page.getByRole("button", { name: "最近对话", exact: true }).click();
+    const showQuietBtn = page.getByRole("button", {
+      name: "显示 1 个静默后台对话",
+    });
+    await expect(showQuietBtn).toBeVisible();
+    await showQuietBtn.click();
+    await expect(
+      page.getByRole("dialog").getByText("委派", { exact: true }).first(),
+    ).toBeVisible();
+    await page.keyboard.press("Escape");
+
+    // 3. Switch visibility to 仅运行中 (running) and chatMode to 按发起方 (bySender),
+    //    verify active delegation appears in sidebar while running and vanishes cleanly after completion.
+    await page.getByRole("button", { name: "设置", exact: true }).click();
+    const savedVis = page.waitForResponse(
+      (resp) =>
+        resp.url().endsWith("/api/settings/delegation") &&
+        resp.request().method() === "PUT",
+    );
+    await page
+      .getByRole("radiogroup", { name: "委派会话侧栏显示" })
+      .getByRole("radio", { name: "仅运行中", exact: true })
+      .click();
+    expect((await savedVis).ok()).toBeTruthy();
+
+    const savedMode = page.waitForResponse(
+      (resp) =>
+        resp.url().endsWith("/api/settings/delegation") &&
+        resp.request().method() === "PUT",
+    );
+    await page
+      .getByRole("radiogroup", { name: "委派对话组织方式" })
+      .getByRole("radio", { name: "按发起方", exact: true })
+      .click();
+    expect((await savedMode).ok()).toBeTruthy();
+
+    await page.getByRole("button", { name: "Agents", exact: true }).click();
+    await sidebar.locator(`[data-agent-id="${lead.id}"] .agent-select`).click();
+    const leadChatRes = await page.request.get("/api/overview");
+    const ov = (await leadChatRes.json()) as {
+      chats: { id: string; agentId: string; source: string }[];
+    };
+    const leadChat = ov.chats.find(
+      (c) => c.agentId === lead.id && (!c.source || c.source === "user"),
+    )!;
+
+    // 3a. Verify a genuinely running delegation ([hang]) surfaces under helper in 仅运行中 mode,
+    //     and disappears cleanly with no unread dot once stopped.
+    const hangCalls = JSON.stringify([
+      {
+        name: "delegate_start",
+        arguments: {
+          agentId: helper.id,
+          requestKey: "running-only-hang",
+          task: "[hang] 仅运行中可见的长任务",
+          autoWake: false,
+        },
+      },
+    ]);
+    await page.request.post("/api/messages", {
+      data: {
+        commandId: crypto.randomUUID(),
+        chatId: leadChat.id,
+        operation: "main",
+        text: `[chat-context] ${hangCalls}`,
+      },
+    });
+    await expect(helperGroup.locator(".agent-activity-item")).toHaveCount(1);
+    const activeBar = page.getByRole("region", { name: "后台委派任务" });
+    await expect(activeBar).toBeVisible();
+    await activeBar.getByRole("button").first().click();
+    await activeBar.getByRole("button", { name: "停止后台任务" }).click();
+    await expect(helperGroup.locator(".agent-activity-item")).toHaveCount(0);
+
+    // 3b. Verify an approval delegation surfaces while waiting and vanishes after inline approval.
+    const approvalCalls = JSON.stringify([
+      {
+        name: "delegate_start",
+        arguments: {
+          agentId: helper.id,
+          requestKey: "running-only-approval",
+          task: "[approval] 审批后不留红点",
+          autoWake: false,
+        },
+      },
+    ]);
+    await page.request.post("/api/messages", {
+      data: {
+        commandId: crypto.randomUUID(),
+        chatId: leadChat.id,
+        operation: "main",
+        text: `[chat-context] ${approvalCalls}`,
+      },
+    });
+    await expect(helperGroup.locator(".agent-activity-item")).toHaveCount(1);
+    const approveBtn = page
+      .locator(".chat-panel:visible")
+      .getByRole("button", { name: "仅允许此操作" })
+      .first();
+    await expect(approveBtn).toBeVisible();
+    await approveBtn.click();
+    await expect(helperGroup.locator(".agent-activity-item")).toHaveCount(0);
+  } finally {
+    await page.request.put("/api/settings/delegation", {
+      data: {
+        defaultPolicy: "none",
+        visibility: "silent",
+        chatMode: "single",
+      },
     });
   }
 });

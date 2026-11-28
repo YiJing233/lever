@@ -944,11 +944,34 @@ export default function App() {
     title: string,
     options?: { sideBySide?: boolean; sourceSessionId?: string },
   ) {
-    if (options?.sideBySide && !run.topic && page === "agents" && agent) {
-      const chat = overview.data?.chats.find((item) => item.id === run.chatId);
+    if (options?.sideBySide && page === "agents" && agent) {
       const pane = companionPaneFor(agent.id, options.sourceSessionId);
+      if (run.topic) {
+        const topic = overview.data?.conversations.find(
+          ({ id }) => id === run.sessionId,
+        );
+        const id = "topic:" + run.sessionId;
+        openTab(
+          {
+            id,
+            kind: "topic",
+            title: topic?.title || title,
+            topic: { chatId: run.chatId, sessionId: run.sessionId },
+          },
+          agent.id,
+          pane,
+        );
+        setFocusComposer(undefined);
+        if (run.runId) requestReveal({ tabId: id, runId: run.runId });
+        return;
+      }
+      const chat = overview.data?.chats.find((item) => item.id === run.chatId);
       openTab(
-        { id: run.chatId, kind: "chat", title: chat?.title ?? title },
+        {
+          id: run.chatId,
+          kind: "chat",
+          title: chat ? displayChatTitle(chat, t) : title,
+        },
         agent.id,
         pane,
       );

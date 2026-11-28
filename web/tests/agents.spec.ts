@@ -6292,15 +6292,21 @@ test("a delegation opens its Agent's Chat while native subagents stay in the Top
     topic.getByText("Checked both source references.", { exact: false }),
   ).toBeVisible();
 
-  const handoff = topic.getByRole("button", {
-    name: /采购 Agent.*已完成.*打开会话/,
-  });
+  const handoff = topic
+    .first()
+    .getByRole("button", {
+      name: /采购 Agent.*已完成.*打开会话/,
+    });
   await page.screenshot({
     path: test.info().outputPath("delegation-and-subagents.png"),
     animations: "disabled",
   });
   await handoff.click();
-  const receiver = page.locator(".chat-panel:visible");
+  const receiver = page
+    .locator(".topic-conversation:visible")
+    .filter({
+      has: page.getByRole("button", { name: "返回 供应商评审 Agent 的委派消息" }),
+    });
   await expect(
     receiver.getByText("Review the implementation", { exact: true }).first(),
   ).toBeVisible();

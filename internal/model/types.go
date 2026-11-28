@@ -92,10 +92,36 @@ func (p DelegationPolicy) Valid() bool {
 	return p == "" || p == DelegationPolicyNone || p == DelegationPolicyAll || p == DelegationPolicySelected
 }
 
+type DelegationVisibility string
+
+const (
+	DelegationVisibilitySilent      DelegationVisibility = "silent"
+	DelegationVisibilityRunningOnly DelegationVisibility = "running"
+	DelegationVisibilityAlways      DelegationVisibility = "always"
+)
+
+func (v DelegationVisibility) Valid() bool {
+	return v == "" || v == DelegationVisibilitySilent || v == DelegationVisibilityRunningOnly || v == DelegationVisibilityAlways
+}
+
+type DelegationChatMode string
+
+const (
+	DelegationChatModeSingle   DelegationChatMode = "single"
+	DelegationChatModeBySender DelegationChatMode = "bySender"
+	DelegationChatModeNewChat  DelegationChatMode = "newChat"
+)
+
+func (m DelegationChatMode) Valid() bool {
+	return m == "" || m == DelegationChatModeSingle || m == DelegationChatModeBySender || m == DelegationChatModeNewChat
+}
+
 type DelegationSettings struct {
-	DefaultPolicy DelegationPolicy `json:"defaultPolicy" tstype:"'none' | 'all'"`
-	MaxDepth      int              `json:"maxDepth,omitempty"`
-	MaxConcurrent int              `json:"maxConcurrent,omitempty"`
+	DefaultPolicy DelegationPolicy     `json:"defaultPolicy" tstype:"'none' | 'all'"`
+	MaxDepth      int                  `json:"maxDepth,omitempty"`
+	MaxConcurrent int                  `json:"maxConcurrent,omitempty"`
+	Visibility    DelegationVisibility `json:"visibility,omitempty" tstype:"'silent' | 'running' | 'always'"`
+	ChatMode      DelegationChatMode   `json:"chatMode,omitempty" tstype:"'single' | 'bySender' | 'newChat'"`
 }
 
 const MaxDelegationHops = 3
@@ -109,6 +135,24 @@ func (s DelegationSettings) EffectiveMaxConcurrent() int {
 		return s.MaxConcurrent
 	}
 	return 5
+}
+
+func (s DelegationSettings) EffectiveVisibility() DelegationVisibility {
+	switch s.Visibility {
+	case DelegationVisibilitySilent, DelegationVisibilityRunningOnly, DelegationVisibilityAlways:
+		return s.Visibility
+	default:
+		return DelegationVisibilitySilent
+	}
+}
+
+func (s DelegationSettings) EffectiveChatMode() DelegationChatMode {
+	switch s.ChatMode {
+	case DelegationChatModeSingle, DelegationChatModeBySender, DelegationChatModeNewChat:
+		return s.ChatMode
+	default:
+		return DelegationChatModeSingle
+	}
 }
 
 type DefaultPermissionMode string
@@ -245,23 +289,32 @@ type SharedTaskRef struct {
 	TaskID      string `json:"taskId"`
 	DispatchID  string `json:"dispatchId"`
 }
+type DelegationSender struct {
+	DeviceID   string `json:"deviceId,omitempty"`
+	DeviceName string `json:"deviceName,omitempty"`
+	AgentID    string `json:"agentId"`
+	AgentName  string `json:"agentName,omitempty"`
+}
+
 type Chat struct {
 	NodeID string `json:"nodeId,omitempty"` // Assigned by the multi-device HTTP gateway.
 
-	LocalOnly     bool           `json:"localOnly,omitempty"`
-	SharedScope   *SharedScope   `json:"sharedScope,omitempty"`
-	SharedTaskRef *SharedTaskRef `json:"sharedTaskRef,omitempty"`
-	ID            string         `json:"id"`
-	AgentID       string         `json:"agentId"`
-	TaskID        string         `json:"taskId,omitempty"`
-	NoteID        string         `json:"noteId,omitempty"`
-	TaskSourceID  string         `json:"taskSourceId,omitempty"`
-	Channel       string         `json:"channel,omitempty"`
-	Title         string         `json:"title"`
-	TitleIsCustom bool           `json:"titleIsCustom,omitempty"`
-	Source        string         `json:"source"`
-	CreatedAt     string         `json:"createdAt"`
-	UpdatedAt     string         `json:"updatedAt"`
+	LocalOnly        bool              `json:"localOnly,omitempty"`
+	SharedScope      *SharedScope      `json:"sharedScope,omitempty"`
+	SharedTaskRef    *SharedTaskRef    `json:"sharedTaskRef,omitempty"`
+	ID               string            `json:"id"`
+	AgentID          string            `json:"agentId"`
+	TaskID           string            `json:"taskId,omitempty"`
+	NoteID           string            `json:"noteId,omitempty"`
+	TaskSourceID     string            `json:"taskSourceId,omitempty"`
+	DelegationGroup  string            `json:"delegationGroup,omitempty"`
+	DelegationSender *DelegationSender `json:"delegationSender,omitempty"`
+	Channel          string            `json:"channel,omitempty"`
+	Title            string            `json:"title"`
+	TitleIsCustom    bool              `json:"titleIsCustom,omitempty"`
+	Source           string            `json:"source"`
+	CreatedAt        string            `json:"createdAt"`
+	UpdatedAt        string            `json:"updatedAt"`
 }
 
 // Conversation is the sidebar projection of a main or Topic session. Its
@@ -635,6 +688,8 @@ type Run struct {
 	ComparisonID            string         `json:"comparisonId,omitempty"`
 	AutomationID            string         `json:"automationId,omitempty"`
 	Quiet                   bool           `json:"quiet,omitempty"`
+	QuietFailure            bool           `json:"quietFailure,omitempty"`
+	LocalDelegation         bool           `json:"localDelegation,omitempty"`
 	Task                    *RunTask       `json:"task,omitempty"`
 	TaskCompletionRequested bool           `json:"taskCompletionRequested,omitempty"` // Explicit delivery requested by this execution.
 	Sequence                int64          `json:"sequence"`                          // Position in the conversation timeline.
@@ -1192,6 +1247,7 @@ type DelegationReceipt struct {
 	AgentName    string `json:"agentName"`
 	ChatID       string `json:"chatId"`
 	SessionID    string `json:"sessionId"`
+	Topic        bool   `json:"topic,omitempty"`
 	RunID        string `json:"runId"`
 	Turn         int    `json:"turn,omitempty"`
 	Status       string `json:"status"`
@@ -1227,8 +1283,9 @@ type RemoteAgentTarget struct {
 }
 
 type ChatDelegations struct {
-	Outgoing map[string][]DelegatedRun `json:"outgoing"`
-	Source   *DelegationTarget         `json:"source,omitempty"`
+	Outgoing map[string][]DelegatedRun   `json:"outgoing"`
+	Source   *DelegationTarget           `json:"source,omitempty"`
+	Sources  map[string]DelegationTarget `json:"sources,omitempty"`
 }
 
 func Active(status string) bool {

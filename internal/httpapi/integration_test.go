@@ -648,8 +648,9 @@ func TestDelegationIsScopedAndIdempotent(t *testing.T) {
 	}
 	var receiver model.ChatDelegations
 	f.request("GET", "/chats/"+delegated[0].ChatID+"/delegations", nil, 200, &receiver)
-	if receiver.Source == nil || receiver.Source.RunID != run.ID || receiver.Source.ChatID != chat.ID {
-		t.Fatalf("delegated chat has no source link: %+v", receiver)
+	source, ok := receiver.Sources[delegated[0].SessionID]
+	if !ok || source.RunID != run.ID || source.ChatID != chat.ID || !delegated[0].Topic {
+		t.Fatalf("delegated chat has no topic source link: %+v (delegated=%+v)", receiver, delegated[0])
 	}
 	followup := f.send(delegated[0].ChatID, "main", "", "[hang]")
 	f.wait(followup.ID, "running")

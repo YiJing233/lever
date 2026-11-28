@@ -98,6 +98,7 @@ export function DelegatedTasks({
                     deviceName: run.deviceName || run.deviceId || "",
                     agentName,
                     chatId: run.chatId,
+                    sessionId: run.sessionId,
                     title: run.title,
                     status: run.status,
                   });
@@ -329,6 +330,7 @@ export function DelegationReceiptsBanner({
                   deviceName: receipt.deviceName || receipt.deviceId || "",
                   agentName: name,
                   chatId: receipt.chatId,
+                  sessionId: receipt.sessionId,
                   title,
                   status: receipt.status,
                 });
@@ -340,6 +342,7 @@ export function DelegationReceiptsBanner({
                   sessionId: receipt.sessionId,
                   chatId: receipt.chatId,
                   agentId: receipt.agentId,
+                  topic: receipt.topic,
                 },
                 title,
                 { sideBySide: true, sourceSessionId },

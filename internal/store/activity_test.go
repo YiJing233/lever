@@ -280,3 +280,85 @@ func TestActivityRepairsLegacyMessageTitles(t *testing.T) {
 		t.Fatalf("explicit title changed from %q to %q", namedTitle, got)
 	}
 }
+
+func TestQuietLocalDelegationActivitySuppressionAndEscalation(t *testing.T) {
+	s := activityStore(t)
+	save := func(run *model.Run, status string) {
+		t.Helper()
+		run.Status = status
+		if !model.Active(status) {
+			run.FinishedAt = time.Now().UTC().Format(time.RFC3339Nano)
+		}
+		if err := s.Write(t.Context(), func(tx *sql.Tx) error {
+			if run.Sequence == 0 {
+				return InsertRun(tx, run, run.ID, run.ID)
+			}
+			return SaveRun(tx, *run)
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Seed a topic session with an explicit task title.
+	if err := s.Write(t.Context(), func(tx *sql.Tx) error {
+		_, err := tx.Exec("INSERT INTO sessions(id,chat_id,kind,data) VALUES ('del-topic','chat','topic',?)", JSON(model.Session{Title: "Investigate timeout"}))
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Quiet local delegation completing normally, even after an approval, keeps BackgroundOnly and UnreadSequence=0.
+	run1 := model.Run{ID: "del-1", ChatID: "chat", SessionID: "del-topic", AgentID: "agent", Input: "Investigate timeout", Quiet: true, QuietFailure: true, LocalDelegation: true}
+	save(&run1, "queued")
+	save(&run1, "running")
+	req := model.Request{ID: "del-req-1", ChatID: "chat", SessionID: "del-topic", RunID: run1.ID, Title: "Allow shell?", Status: "pending"}
+	if err := s.Write(t.Context(), func(tx *sql.Tx) error { return SaveRequest(tx, req) }); err != nil {
+		t.Fatal(err)
+	}
+	save(&run1, "waiting_user")
+	req.Status = "answered"
+	if err := s.Write(t.Context(), func(tx *sql.Tx) error { return SaveRequest(tx, req) }); err != nil {
+		t.Fatal(err)
+	}
+	save(&run1, "completed")
+	if v := activity(t, s, "del-topic"); !v.BackgroundOnly || v.UnreadSequence != 0 || v.Title != "Investigate timeout" {
+		t.Fatalf("quiet local delegation should stay backgroundOnly without lingering unread: %+v", v)
+	}
+
+	// 2. Failure with QuietFailure=true (autoWake enabled) stays quiet because parent receives the receipt.
+	run2 := model.Run{ID: "del-2", ChatID: "chat", SessionID: "del-topic", AgentID: "agent", Input: "Retry build", Quiet: true, QuietFailure: true, LocalDelegation: true}
+	save(&run2, "running")
+	run2.Error = "build failed"
+	save(&run2, "failed")
+	if v := activity(t, s, "del-topic"); !v.BackgroundOnly || v.UnreadSequence != 0 {
+		t.Fatalf("quietFailure local delegation should not create unread: %+v", v)
+	}
+
+	// 3. Failure with QuietFailure=false (autoWake disabled) surfaces with unreadSequence > 0.
+	run3 := model.Run{ID: "del-3", ChatID: "chat", SessionID: "del-topic", AgentID: "agent", Input: "Manual task", Quiet: true, QuietFailure: false, LocalDelegation: true}
+	save(&run3, "running")
+	run3.Error = "tool crashed"
+	save(&run3, "failed")
+	if v := activity(t, s, "del-topic"); v.BackgroundOnly || v.UnreadSequence == 0 || v.Preview != "tool crashed" {
+		t.Fatalf("non-autoWake quiet delegation failure should surface: %+v", v)
+	}
+
+	// 4. Human takeover on a fresh quiet delegation topic promotes it to normal foreground.
+	if err := s.Write(t.Context(), func(tx *sql.Tx) error {
+		_, err := tx.Exec("INSERT INTO sessions(id,chat_id,kind,data) VALUES ('del-takeover','chat','topic',?)", JSON(model.Session{Title: "Takeover task"}))
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	bg := model.Run{ID: "del-bg", ChatID: "chat", SessionID: "del-takeover", AgentID: "agent", Input: "Background step", Quiet: true, QuietFailure: true, LocalDelegation: true}
+	save(&bg, "running")
+	save(&bg, "completed")
+	if v := activity(t, s, "del-takeover"); !v.BackgroundOnly || v.UnreadSequence != 0 {
+		t.Fatalf("expected initial quiet delegation to be backgroundOnly: %+v", v)
+	}
+	human := model.Run{ID: "del-human", ChatID: "chat", SessionID: "del-takeover", AgentID: "agent", Input: "I will take it from here"}
+	save(&human, "running")
+	save(&human, "completed")
+	if v := activity(t, s, "del-takeover"); v.BackgroundOnly || v.UnreadSequence == 0 {
+		t.Fatalf("human reply should promote quiet delegation to foreground: %+v", v)
+	}
+}

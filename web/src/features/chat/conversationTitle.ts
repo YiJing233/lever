@@ -17,7 +17,10 @@ export function formatChannelOrigin(
 }
 
 export function displayChatTitle(
-  chat: Pick<Chat, "title" | "titleIsCustom" | "source">,
+  chat: Pick<
+    Chat,
+    "title" | "titleIsCustom" | "source" | "delegationGroup" | "delegationSender"
+  >,
   t: TFunction,
 ) {
   if (
@@ -32,6 +35,27 @@ export function displayChatTitle(
     (!chat.title || chat.title === "Work items")
   )
     return t("tasks.workItemsChat");
+  if (chat.source === "delegation" && !chat.titleIsCustom) {
+    if (
+      chat.delegationGroup === "all" &&
+      (!chat.title || chat.title === "Delegations")
+    ) {
+      return t("chat.delegationsChat");
+    }
+    if (chat.delegationSender) {
+      const sender = chat.delegationSender.deviceId
+        ? [
+            chat.delegationSender.deviceName || chat.delegationSender.deviceId,
+            chat.delegationSender.agentName || chat.delegationSender.agentId,
+          ]
+            .filter(Boolean)
+            .join(" · ")
+        : chat.delegationSender.agentName || chat.delegationSender.agentId;
+      if (sender) {
+        return t("chat.delegationsFromChat", { sender });
+      }
+    }
+  }
   return !chat.title || (chat.title === "New chat" && !chat.titleIsCustom)
     ? t("workspace.newChat")
     : chat.title;

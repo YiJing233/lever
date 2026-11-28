@@ -14,6 +14,8 @@ const delegationSettingsKey = "delegation_settings"
 
 var defaultDelegationSettings = model.DelegationSettings{
 	DefaultPolicy: model.DelegationPolicyNone,
+	Visibility:    model.DelegationVisibilitySilent,
+	ChatMode:      model.DelegationChatModeSingle,
 }
 
 func delegationSettings(ctx context.Context, q store.Queryer) (model.DelegationSettings, error) {
@@ -38,6 +40,8 @@ func delegationSettings(ctx context.Context, q store.Queryer) (model.DelegationS
 	if parsed.MaxConcurrent < 0 || parsed.MaxConcurrent > 20 {
 		parsed.MaxConcurrent = 0
 	}
+	parsed.Visibility = parsed.EffectiveVisibility()
+	parsed.ChatMode = parsed.EffectiveChatMode()
 	return parsed, nil
 }
 
@@ -55,6 +59,14 @@ func (a *App) SaveDelegationSettings(ctx context.Context, input model.Delegation
 	if input.MaxConcurrent != 0 && (input.MaxConcurrent < 1 || input.MaxConcurrent > 20) {
 		return model.DelegationSettings{}, invalid("Max concurrent delegations must be between 1 and 20")
 	}
+	if !input.Visibility.Valid() {
+		return model.DelegationSettings{}, invalid("Delegation visibility must be 'silent', 'running', or 'always'")
+	}
+	if !input.ChatMode.Valid() {
+		return model.DelegationSettings{}, invalid("Delegation chat mode must be 'single', 'bySender', or 'newChat'")
+	}
+	input.Visibility = input.EffectiveVisibility()
+	input.ChatMode = input.EffectiveChatMode()
 	err := a.Store.Write(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `
 INSERT INTO settings(key,value) VALUES(?,?)

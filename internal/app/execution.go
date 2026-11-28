@@ -104,7 +104,7 @@ func (e *execution) BindTurn(id string) error {
 		run.TurnDiff = nil
 	}
 	run.NativeTurnID = &id
-	run.CanPause = id != "" && (!run.Quiet || run.AutomationID != "") && e.providerInput(run).CanPauseTurn()
+	run.CanPause = id != "" && (!run.Quiet || run.AutomationID != "" || run.LocalDelegation) && e.providerInput(run).CanPauseTurn()
 	if id != "" && run.Status == "starting" {
 		run.Status = "running"
 	}
@@ -475,7 +475,7 @@ func (e *execution) execute() error {
 		input.ContextToken = e.contextToken
 		input.DelegationEnabled = e.canDelegate()
 		input.RequireMCP = slices.ContainsFunc(run.References, model.Reference.RequiresMCP)
-		if err == nil && !run.Quiet && e.canDelegate() {
+		if err == nil && (!run.Quiet || run.LocalDelegation) && e.canDelegate() {
 			if cmdName, _ := provider.Command(run.Input, len(run.Attachments) != 0, len(run.References) != 0); cmdName == "" {
 				input.DelegationContext = e.app.sessionDelegationSnapshot(e.ctx, e.session.ID)
 			}

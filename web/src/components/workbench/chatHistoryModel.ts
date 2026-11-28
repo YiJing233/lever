@@ -1,4 +1,10 @@
-import type { Chat, Conversation, Request } from "../../api/types.gen.ts";
+import type {
+  Chat,
+  Conversation,
+  DelegationSettings,
+  Request,
+} from "../../api/types.gen.ts";
+import { effectiveDelegationVisibility } from "../../features/agents/delegationPolicyModel.ts";
 
 export type ChatSourceGroup =
   | "user"
@@ -38,6 +44,7 @@ export type ChatHistoryRun = {
   waiting?: boolean;
   waitingBlocked?: boolean;
   quiet?: boolean;
+  localDelegation?: boolean;
 };
 
 export type ChatHistoryOverview = {
@@ -45,6 +52,7 @@ export type ChatHistoryOverview = {
   conversations: readonly Conversation[];
   runs: readonly ChatHistoryRun[];
   requests: readonly Pick<Request, "chatId" | "sessionId">[];
+  delegationSettings?: Pick<DelegationSettings, "visibility">;
 };
 
 export type ChatHistoryEntry = {
@@ -137,6 +145,7 @@ export function preferredAgentChat<
 function aggregateStatus(
   runs: readonly ChatHistoryRun[],
   hasPendingRequest: boolean,
+  showRunningDelegations: boolean,
 ): ChatHistoryStatus | undefined {
   if (hasPendingRequest) return "waiting_user";
   let best: ChatHistoryStatus | undefined;
@@ -165,6 +174,13 @@ function aggregateStatus(
     } else if (run.status === "unknown") {
       consider("unknown");
     } else if (run.quiet) {
+      if (
+        showRunningDelegations &&
+        run.localDelegation &&
+        workingStatuses.has(run.status)
+      ) {
+        consider("running");
+      }
       continue;
     } else if (run.waiting) {
       consider(run.waitingBlocked ? "waiting_blocked" : "waiting");
@@ -218,6 +234,8 @@ export function buildChatHistory({
   }
 
   const pendingChats = new Set(overview.requests.map((req) => req.chatId));
+  const showRunningDelegations =
+    effectiveDelegationVisibility(overview.delegationSettings) === "running";
 
   const entries: ChatHistoryEntry[] = [];
   for (const chat of overview.chats) {
@@ -227,7 +245,11 @@ export function buildChatHistory({
     const { group, badge } = classifyChatSource(chat);
     const title = titleOf(chat);
     const sourceLabel = sourceLabelOf(badge);
-    const status = aggregateStatus(runs, pendingChats.has(chat.id));
+    const status = aggregateStatus(
+      runs,
+      pendingChats.has(chat.id),
+      showRunningDelegations,
+    );
     const tabState: ChatHistoryTabState =
       activeTabId === chat.id
         ? "active"
@@ -279,12 +301,17 @@ export function buildChatHistory({
       chat.source !== "user" &&
       conversations.length > 0 &&
       conversations.every((conversation) => conversation.backgroundOnly);
-    // Keep currently open or attention-needing chats visible even if their runs were quiet.
+    // Keep currently open, attention-needing, or running-visible delegation chats visible even if their runs were quiet.
     const quiet =
       isBackgroundOnly &&
       tabState === "closed" &&
       status !== "waiting_user" &&
-      status !== "unknown";
+      status !== "unknown" &&
+      !(
+        showRunningDelegations &&
+        chat.source === "delegation" &&
+        status === "running"
+      );
 
     entries.push({
       chat,

@@ -86,6 +86,10 @@ import {
 } from "@/features/tasks/taskDispatchSettings";
 import {
   defaultDelegationSettings,
+  delegationChatModes,
+  delegationVisibilities,
+  effectiveDelegationChatMode,
+  effectiveDelegationVisibility,
   useDelegationSettings,
   useSaveDelegationSettings,
 } from "@/features/agents/delegationPolicy";
@@ -164,6 +168,16 @@ const sectionGroups = [
           "agentDefaultsDescription",
           "defaultDelegationPolicy",
           "defaultDelegationPolicyDescription",
+          "delegationVisibility",
+          "delegationVisibilityDescription",
+          "delegationVisibility.silent",
+          "delegationVisibility.running",
+          "delegationVisibility.always",
+          "delegationChatMode",
+          "delegationChatModeDescription",
+          "delegationChatMode.single",
+          "delegationChatMode.bySender",
+          "delegationChatMode.newChat",
           "nestedDelegation",
           "nestedDelegationDescription",
           "permissions",
@@ -831,6 +845,55 @@ export function SettingsPage({
                   {[1,2,3].map(depth=><ToggleGroupItem key={depth} value={String(depth)}>{depth}</ToggleGroupItem>)}
                 </ToggleGroup>
               </SettingsRow>
+              <SettingsChoiceRow
+                title={t("settings.delegationVisibility")}
+                description={t("settings.delegationVisibilityDescription")}
+                value={effectiveDelegationVisibility(delegationSettings)}
+                disabled={saveDelegationSettings.isPending}
+                onChange={(value) => {
+                  const visibility = delegationVisibilities.find(
+                    (mode) => mode === value,
+                  );
+                  if (
+                    visibility &&
+                    visibility !==
+                      effectiveDelegationVisibility(delegationSettings)
+                  ) {
+                    saveDelegationSettings.mutate(
+                      { ...delegationSettings, visibility },
+                      { onError: (error) => toast.error(error.message) },
+                    );
+                  }
+                }}
+                options={delegationVisibilities.map((value) => ({
+                  value,
+                  label: t(`settings.delegationVisibility.${value}`),
+                }))}
+              />
+              <SettingsChoiceRow
+                title={t("settings.delegationChatMode")}
+                description={t("settings.delegationChatModeDescription")}
+                value={effectiveDelegationChatMode(delegationSettings)}
+                disabled={saveDelegationSettings.isPending}
+                onChange={(value) => {
+                  const chatMode = delegationChatModes.find(
+                    (mode) => mode === value,
+                  );
+                  if (
+                    chatMode &&
+                    chatMode !== effectiveDelegationChatMode(delegationSettings)
+                  ) {
+                    saveDelegationSettings.mutate(
+                      { ...delegationSettings, chatMode },
+                      { onError: (error) => toast.error(error.message) },
+                    );
+                  }
+                }}
+                options={delegationChatModes.map((value) => ({
+                  value,
+                  label: t(`settings.delegationChatMode.${value}`),
+                }))}
+              />
               <SettingsRow
                 title={t("settings.agentDefaults")}
                 description={t("settings.agentDefaultsDescription")}

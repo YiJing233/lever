@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"strings"
 
 	"lever/internal/model"
@@ -46,7 +45,7 @@ func (s *Store) ChatDelegations(ctx context.Context, chatID string) (model.ChatD
 
 	// Collect delegated runs recorded in delegation_runs (multi-turn aware) and
 	// fall back to legacy delegations rows created before delegation_runs existed.
-	rows, err := tx.QueryContext(ctx, `SELECT parent_run_id, parent_session_id, delegation_id, run_id, session_id, chat_id, agent_id, title, status,
+	rows, err := tx.QueryContext(ctx, `SELECT parent_run_id, parent_session_id, delegation_id, run_id, session_id, chat_id, agent_id, is_topic, title, status,
   turn, turns, provider, model, workspace, working_copy_name, run_data
 FROM (
   SELECT dr.parent_run_id AS parent_run_id,
@@ -56,7 +55,8 @@ FROM (
     child.session_id AS session_id,
     child.chat_id AS chat_id,
     child.agent_id AS agent_id,
-    json_extract(chat.data,'$.title') AS title,
+    COALESCE(cs.kind,'')='topic' AS is_topic,
+    COALESCE(NULLIF(json_extract(cs.data,'$.title'),''), json_extract(chat.data,'$.title')) AS title,
     child.status AS status,
     dr.turn AS turn,
     (SELECT COUNT(*) FROM delegation_runs x WHERE x.delegation_id=dr.delegation_id) AS turns,
@@ -82,7 +82,8 @@ FROM (
     child.session_id AS session_id,
     child.chat_id AS chat_id,
     child.agent_id AS agent_id,
-    json_extract(chat.data,'$.title') AS title,
+    COALESCE(cs.kind,'')='topic' AS is_topic,
+    COALESCE(NULLIF(json_extract(cs.data,'$.title'),''), json_extract(chat.data,'$.title')) AS title,
     child.status AS status,
     1 AS turn,
     1 AS turns,
@@ -110,7 +111,7 @@ FROM (
 		var child model.DelegatedRun
 		if err := rows.Scan(
 			&parentID, &child.ParentSessionID, &child.DelegationID, &child.RunID, &child.SessionID, &child.ChatID,
-			&child.AgentID, &child.Title, &child.Status, &child.Turn, &child.Turns,
+			&child.AgentID, &child.Topic, &child.Title, &child.Status, &child.Turn, &child.Turns,
 			&child.Provider, &child.Model, &child.Workspace, &child.WorkingCopyName, &rawRun,
 		); err != nil {
 			return view, err
@@ -164,38 +165,80 @@ ORDER BY dr.created_at, dr.turn`, chatID)
 		return view, err
 	}
 
-	var source model.DelegationTarget
-	err = tx.QueryRowContext(ctx, `SELECT parent.id, parent.session_id, parent.chat_id,
-  parent.agent_id, json_extract(chat.data,'$.title'), owner.kind='topic'
-FROM sessions child JOIN runs parent ON parent.id=json_extract(child.data,'$.parentRunId')
-JOIN chats chat ON chat.id=parent.chat_id JOIN sessions owner ON owner.id=parent.session_id
-WHERE child.chat_id=? AND child.kind='main'`, chatID).Scan(&source.RunID, &source.SessionID, &source.ChatID, &source.AgentID, &source.Title, &source.Topic)
-	if err == nil {
-		view.Source = &source
-	} else if errors.Is(err, sql.ErrNoRows) {
-		var rawFrom string
-		if fromErr := tx.QueryRowContext(ctx, `SELECT json_extract(data,'$.delegatedFrom') FROM sessions WHERE chat_id=? AND kind='main' AND json_type(data,'$.delegatedFrom')='object'`, chatID).Scan(&rawFrom); fromErr == nil && rawFrom != "" {
-			var from model.RemoteDelegationSource
-			if json.Unmarshal([]byte(rawFrom), &from) == nil && from.DeviceID != "" {
-				view.Source = &model.DelegationTarget{
-					RunLocation: model.RunLocation{
-						RunID:     from.RunID,
-						SessionID: from.SessionID,
-						ChatID:    from.ChatID,
-					},
-					HubID:      from.HubID,
-					SpaceID:    from.SpaceID,
-					DeviceID:   from.DeviceID,
-					DeviceName: from.DeviceName,
-					AgentID:    from.AgentID,
-					AgentName:  from.AgentName,
-				}
-			}
-		} else if fromErr != nil && !errors.Is(fromErr, sql.ErrNoRows) {
-			return view, fromErr
-		}
-	} else {
+	sources := map[string]model.DelegationTarget{}
+	localSourceRows, err := tx.QueryContext(ctx, `SELECT child.id, child.kind, parent.id, parent.session_id, parent.chat_id,
+  parent.agent_id, COALESCE(json_extract(pa.data,'$.name'),''), json_extract(chat.data,'$.title'), owner.kind='topic'
+FROM sessions child
+JOIN runs parent ON parent.id=json_extract(child.data,'$.parentRunId')
+JOIN chats chat ON chat.id=parent.chat_id
+JOIN sessions owner ON owner.id=parent.session_id
+LEFT JOIN agents pa ON pa.id=parent.agent_id
+WHERE child.chat_id=?`, chatID)
+	if err != nil {
 		return view, err
+	}
+	defer localSourceRows.Close()
+	for localSourceRows.Next() {
+		var childID, childKind string
+		var source model.DelegationTarget
+		if err := localSourceRows.Scan(&childID, &childKind, &source.RunID, &source.SessionID, &source.ChatID, &source.AgentID, &source.AgentName, &source.Title, &source.Topic); err != nil {
+			return view, err
+		}
+		sources[childID] = source
+		if childKind == "main" {
+			copied := source
+			view.Source = &copied
+		}
+	}
+	if err := localSourceRows.Err(); err != nil {
+		return view, err
+	}
+	if err := localSourceRows.Close(); err != nil {
+		return view, err
+	}
+
+	remoteSourceRows, err := tx.QueryContext(ctx, `SELECT id, kind, json_extract(data,'$.delegatedFrom')
+FROM sessions
+WHERE chat_id=? AND json_type(data,'$.delegatedFrom')='object'`, chatID)
+	if err != nil {
+		return view, err
+	}
+	defer remoteSourceRows.Close()
+	for remoteSourceRows.Next() {
+		var childID, childKind, rawFrom string
+		if err := remoteSourceRows.Scan(&childID, &childKind, &rawFrom); err != nil {
+			return view, err
+		}
+		var from model.RemoteDelegationSource
+		if json.Unmarshal([]byte(rawFrom), &from) == nil && from.DeviceID != "" {
+			target := model.DelegationTarget{
+				RunLocation: model.RunLocation{
+					RunID:     from.RunID,
+					SessionID: from.SessionID,
+					ChatID:    from.ChatID,
+				},
+				HubID:      from.HubID,
+				SpaceID:    from.SpaceID,
+				DeviceID:   from.DeviceID,
+				DeviceName: from.DeviceName,
+				AgentID:    from.AgentID,
+				AgentName:  from.AgentName,
+			}
+			sources[childID] = target
+			if childKind == "main" && view.Source == nil {
+				copied := target
+				view.Source = &copied
+			}
+		}
+	}
+	if err := remoteSourceRows.Err(); err != nil {
+		return view, err
+	}
+	if err := remoteSourceRows.Close(); err != nil {
+		return view, err
+	}
+	if len(sources) > 0 {
+		view.Sources = sources
 	}
 	return view, tx.Commit()
 }

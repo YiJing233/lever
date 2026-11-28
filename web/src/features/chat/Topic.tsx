@@ -11,12 +11,14 @@ import {
   CornerUpLeft,
   Maximize2,
   MessageCircle,
+  Monitor,
   Pin,
   UserRound,
 } from "lucide-react";
 import { active, api } from "@/api/client";
 import type {
   Agent,
+  DelegationTarget,
   Overview,
   Run,
   Session,
@@ -124,6 +126,8 @@ export function topicTitle(session: Session, root?: Run) {
 export function Topic({
   selected,
   pinned,
+  delegationSource,
+  delegationSenderName,
   onPinnedChange,
   onExpand,
   onOpen,
@@ -136,6 +140,8 @@ export function Topic({
   MessageActionHandlers & {
     selected: boolean;
     pinned: boolean;
+    delegationSource?: DelegationTarget;
+    delegationSenderName?: string;
     onPinnedChange: (pinned: boolean) => void;
     onExpand?: () => void;
     onOpen: () => void;
@@ -211,15 +217,29 @@ export function Topic({
     (latest.channel.status !== "pending" || !active(latest.status))
       ? latest.channel
       : undefined;
+  const delegationOriginLabel = delegationSource
+    ? delegationSource.deviceId
+      ? t("chat.delegatedFromRemote", {
+          device: delegationSource.deviceName || delegationSource.deviceId,
+          agent: delegationSource.agentName || t("chat.delegationAgent"),
+        })
+      : t("chat.delegatedFromAgent", {
+          agent:
+            delegationSenderName ||
+            delegationSource.agentName ||
+            t("chat.delegationAgent"),
+        })
+    : "";
   return (
     <MessageScrollerItem
       className={cn("topic-thread", selected && "is-selected")}
       data-session-id={session.id}
       data-status={latest.status}
     >
-      {(channelSource || root.channel) && (
+      {(channelSource || root.channel || delegationOriginLabel) && (
         <p className="text-right text-xs text-muted-foreground">
-          {channelSource || t("channels.fromChannel")}
+          {channelSource ||
+            (root.channel ? t("channels.fromChannel") : delegationOriginLabel)}
         </p>
       )}
       <UserMessage
@@ -578,12 +598,53 @@ function TopicConversationContent({
   const handoffLabelTitle =
     handoffSourceTitle ||
     (handoffFrom?.kind === "topic" ? t("chat.topic") : t("workspace.chat"));
+  const delegationSource = delegations?.sources?.[session.id];
+  const delegationSender =
+    delegationSource && !delegationSource.deviceId
+      ? overview.agents.find((item) => item.id === delegationSource.agentId)
+      : undefined;
   return (
     <section
       ref={panel}
       className="topic-conversation"
       aria-label={t("chat.topic")}
     >
+      {delegationSource && (
+        <div className="flex shrink-0 items-center border-b px-3 py-1">
+          {delegationSource.deviceId ? (
+            <span className="inline-flex min-w-0 items-center gap-1.5 py-1 text-xs text-muted-foreground">
+              <Monitor className="size-3.5 shrink-0" aria-hidden />
+              <span className="truncate">
+                {t("chat.delegatedFromRemote", {
+                  device:
+                    delegationSource.deviceName || delegationSource.deviceId,
+                  agent:
+                    delegationSource.agentName || t("chat.delegationAgent"),
+                })}
+              </span>
+            </span>
+          ) : (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="min-w-0"
+              onClick={() =>
+                onOpenRun(delegationSource, delegationSource.title)
+              }
+            >
+              <ArrowLeft data-icon="inline-start" />
+              <span className="truncate">
+                {delegationSender || delegationSource.agentName
+                  ? t("chat.backToDelegationBy", {
+                      agent:
+                        delegationSender?.name ?? delegationSource.agentName,
+                    })
+                  : t("chat.backToDelegation")}
+              </span>
+            </Button>
+          )}
+        </div>
+      )}
       {channelOrigin && (
         <div className="flex shrink-0 items-center justify-between gap-2 border-b px-3 py-1">
           <span

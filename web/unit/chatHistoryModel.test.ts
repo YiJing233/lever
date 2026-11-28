@@ -299,3 +299,72 @@ test("buildChatHistory omits source filter bar when Agent only has normal user C
   assert.deepEqual(result.sourceFilters, []);
   assert.equal(result.triggerAlert, undefined);
 });
+
+test("buildChatHistory keeps silent delegations quiet until running-only visibility surfaces active runs", () => {
+  const baseOverview: ChatHistoryOverview = {
+    chats: [
+      makeChat({ id: "c-user", title: "日常对话", source: "user" }),
+      makeChat({
+        id: "c-del",
+        title: "Delegations",
+        source: "delegation",
+        delegationGroup: "all",
+        updatedAt: "2026-11-28T10:05:00Z",
+      }),
+    ],
+    conversations: [
+      makeConversation({
+        id: "s-del-t1",
+        chatId: "c-del",
+        kind: "topic",
+        title: "检查接口权限",
+        backgroundOnly: true,
+        unreadSequence: 0,
+      }),
+    ],
+    runs: [
+      {
+        chatId: "c-del",
+        sessionId: "s-del-t1",
+        status: "running",
+        quiet: true,
+        localDelegation: true,
+      },
+    ],
+    requests: [],
+  };
+
+  const silent = buildChatHistory({
+    agentId: "agent-1",
+    overview: {
+      ...baseOverview,
+      delegationSettings: { visibility: "silent" },
+    },
+    readCursors: {},
+    openTabIds: new Set(["c-user"]),
+    activeTabId: "c-user",
+    titleOf: (chat) => chat.title,
+    sourceLabelOf: (badge) => (badge === "delegation" ? "委派" : ""),
+  });
+  const silentDel = silent.entries.find((e) => e.chat.id === "c-del")!;
+  assert.equal(silentDel.quiet, true);
+  assert.equal(silentDel.status, undefined);
+  assert.equal(silent.triggerAlert, undefined);
+
+  const runningOnly = buildChatHistory({
+    agentId: "agent-1",
+    overview: {
+      ...baseOverview,
+      delegationSettings: { visibility: "running" },
+    },
+    readCursors: {},
+    openTabIds: new Set(["c-user"]),
+    activeTabId: "c-user",
+    titleOf: (chat) => chat.title,
+    sourceLabelOf: (badge) => (badge === "delegation" ? "委派" : ""),
+  });
+  const runningDel = runningOnly.entries.find((e) => e.chat.id === "c-del")!;
+  assert.equal(runningDel.quiet, false);
+  assert.equal(runningDel.status, "running");
+  assert.equal(runningOnly.triggerAlert, "running");
+});

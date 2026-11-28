@@ -21,9 +21,85 @@ import (
 )
 
 const (
-	sessionTypingTTL      = 8 * time.Second
-	maxTypingReceiptDefer = 60 * time.Second
+	sessionTypingTTL       = 8 * time.Second
+	maxTypingReceiptDefer  = 60 * time.Second
+	delegationGroupAll     = "all"
+	delegationUnifiedTitle = "Delegations"
 )
+
+type delegationDestination struct {
+	chat         model.Chat
+	operation    string
+	group        string
+	sender       *model.DelegationSender
+	chatTitle    string
+	sessionTitle string
+}
+
+func delegationTaskTitle(task string) string {
+	title := truncateRunes(strings.TrimSpace(task), 48)
+	if title == "" {
+		return "Delegated task"
+	}
+	return title
+}
+
+func resolveDelegationDestination(ctx context.Context, q store.Queryer, mode model.DelegationChatMode, targetAgentID string, sharedScope *model.SharedScope, sender *model.DelegationSender, task string) (delegationDestination, error) {
+	taskTitle := delegationTaskTitle(task)
+	if mode == model.DelegationChatModeNewChat {
+		return delegationDestination{
+			operation: "main",
+			chatTitle: taskTitle,
+		}, nil
+	}
+	group := delegationGroupAll
+	chatTitle := delegationUnifiedTitle
+	var storedSender *model.DelegationSender
+	if mode == model.DelegationChatModeBySender && sender != nil && sender.AgentID != "" {
+		cp := *sender
+		storedSender = &cp
+		if cp.DeviceID != "" {
+			group = "remote:" + cp.DeviceID + ":" + cp.AgentID
+			label := cp.AgentName
+			if label == "" {
+				label = cp.AgentID
+			}
+			if cp.DeviceName != "" {
+				label = cp.DeviceName + " · " + label
+			}
+			chatTitle = delegationUnifiedTitle + " · " + label
+		} else {
+			group = "agent:" + cp.AgentID
+			label := cp.AgentName
+			if label == "" {
+				label = cp.AgentID
+			}
+			chatTitle = delegationUnifiedTitle + " · " + label
+		}
+	}
+	hubID, spaceID := "", ""
+	if sharedScope != nil {
+		hubID, spaceID = sharedScope.HubID, sharedScope.SpaceID
+	}
+	chat, err := store.Get[model.Chat](ctx, q, `SELECT data FROM chats
+WHERE agent_id=?
+  AND json_extract(data,'$.source')='delegation'
+  AND COALESCE(json_extract(data,'$.delegationGroup'),'')=?
+  AND COALESCE(json_extract(data,'$.sharedScope.hubId'),'')=?
+  AND COALESCE(json_extract(data,'$.sharedScope.spaceId'),'')=?
+LIMIT 1`, targetAgentID, group, hubID, spaceID)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = nil
+	}
+	return delegationDestination{
+		chat:         chat,
+		operation:    "topic",
+		group:        group,
+		sender:       storedSender,
+		chatTitle:    chatTitle,
+		sessionTitle: taskTitle,
+	}, err
+}
 
 type delegationWorkspace struct {
 	projectID       string
@@ -654,13 +730,18 @@ func (a *App) delegate(ctx context.Context, parent *execution, in delegateInput)
 	if err != nil {
 		return d, err
 	}
+	settings, _ := delegationSettings(ctx, a.Store.DB)
+	chatMode := settings.EffectiveChatMode()
+	quiet := settings.EffectiveVisibility() != model.DelegationVisibilityAlways
+	quietFailure := quiet && autoWake
+	operation := "main"
+	sessionTitle := ""
 	if d.ID == "" {
 		d = model.Delegation{
 			ID:              ID(),
 			ParentSessionID: parent.session.ID,
 			ParentRunID:     parent.run.ID,
 			AgentID:         in.AgentID,
-			ChatID:          ID(),
 			Workspace:       wsMode,
 			AutoWake:        autoWake,
 		}
@@ -680,11 +761,6 @@ func (a *App) delegate(ctx context.Context, parent *execution, in delegateInput)
 				return invalid("Target agent does not accept delegated tasks")
 			}
 			d.AgentName = target.Name
-			title := []rune(strings.TrimSpace(in.Task))
-			if len(title) > 48 {
-				title = title[:48]
-			}
-			chat := model.Chat{ID: d.ChatID, AgentID: target.ID, Title: string(title), Source: "delegation", CreatedAt: now(), UpdatedAt: now()}
 			parentChat, err := store.Get[model.Chat](ctx, tx, "SELECT data FROM chats WHERE id=?", parent.session.ChatID)
 			if err != nil {
 				return err
@@ -693,10 +769,38 @@ func (a *App) delegate(ctx context.Context, parent *execution, in delegateInput)
 				if err = checkExposed(tx, *parentChat.SharedScope, target.ID); err != nil {
 					return err
 				}
-				chat.SharedScope = parentChat.SharedScope
 			}
-			if _, err = tx.Exec("INSERT INTO chats(id,agent_id,data) VALUES(?,?,?)", chat.ID, chat.AgentID, store.JSON(chat)); err != nil {
+			senderName := ""
+			if parentAgent, err := store.Get[model.Agent](ctx, tx, "SELECT data FROM agents WHERE id=?", parent.session.AgentID); err == nil {
+				senderName = parentAgent.Name
+			}
+			dest, err := resolveDelegationDestination(ctx, tx, chatMode, target.ID, parentChat.SharedScope, &model.DelegationSender{
+				AgentID:   parent.session.AgentID,
+				AgentName: senderName,
+			}, in.Task)
+			if err != nil {
 				return err
+			}
+			operation = dest.operation
+			sessionTitle = dest.sessionTitle
+			if dest.chat.ID != "" {
+				d.ChatID = dest.chat.ID
+			} else {
+				d.ChatID = ID()
+				chat := model.Chat{
+					ID:               d.ChatID,
+					AgentID:          target.ID,
+					Title:            dest.chatTitle,
+					Source:           "delegation",
+					DelegationGroup:  dest.group,
+					DelegationSender: dest.sender,
+					SharedScope:      parentChat.SharedScope,
+					CreatedAt:        now(),
+					UpdatedAt:        now(),
+				}
+				if _, err = tx.Exec("INSERT INTO chats(id,agent_id,data) VALUES(?,?,?)", chat.ID, chat.AgentID, store.JSON(chat)); err != nil {
+					return err
+				}
 			}
 			_, err = tx.Exec("INSERT INTO delegations(id,parent_run_id,request_key,input_hash,data) VALUES(?,?,?,?,?)", d.ID, parent.run.ID, in.RequestKey, digest, store.JSON(d))
 			return err
@@ -704,19 +808,28 @@ func (a *App) delegate(ctx context.Context, parent *execution, in delegateInput)
 		if err != nil {
 			return d, err
 		}
+	} else {
+		if existingChat, chatErr := store.Get[model.Chat](ctx, a.Store.DB, "SELECT data FROM chats WHERE id=?", d.ChatID); chatErr == nil && existingChat.DelegationGroup != "" {
+			operation = "topic"
+			sessionTitle = delegationTaskTitle(in.Task)
+		}
 	}
 	run, err := a.sendLocked(ctx, model.SendInput{
 		CommandID: model.DelegationCommandPrefix + d.ID,
 		ChatID:    d.ChatID,
-		Operation: "main",
+		Operation: operation,
 		Text:      in.Task,
 	}, sendOrigin{
-		parentRunID:        parent.run.ID,
-		delegationScope:    delegationScope,
-		maxPermissionMode:  maxPerm,
-		delegationDepth:    parent.session.EffectiveDelegationDepth() + 1,
-		delegationMaxDepth: min(parent.delegationMaxDepth, model.MaxDelegationHops),
-		delegationChain:    parent.nextDelegationChain(),
+		parentRunID:            parent.run.ID,
+		delegationScope:        delegationScope,
+		delegationSessionTitle: sessionTitle,
+		delegationQuiet:        quiet,
+		delegationQuietFailure: quietFailure,
+		localDelegation:        true,
+		maxPermissionMode:      maxPerm,
+		delegationDepth:        parent.session.EffectiveDelegationDepth() + 1,
+		delegationMaxDepth:     min(parent.delegationMaxDepth, model.MaxDelegationHops),
+		delegationChain:        parent.nextDelegationChain(),
 	})
 	if err != nil {
 		return d, err
@@ -812,13 +925,32 @@ func (a *App) delegateReply(ctx context.Context, parent *execution, in delegateR
 	if err != nil {
 		return d, err
 	}
+	settings, _ := delegationSettings(ctx, a.Store.DB)
+	quiet := settings.EffectiveVisibility() != model.DelegationVisibilityAlways
+	quietFailure := quiet && autoWake
+	replyOp := "main"
+	replySessionID := ""
+	if d.SessionID != "" {
+		var kind string
+		if kindErr := a.Store.DB.QueryRowContext(ctx, "SELECT kind FROM sessions WHERE id=?", d.SessionID).Scan(&kind); kindErr == nil && kind == "topic" {
+			replyOp = "reply"
+			replySessionID = d.SessionID
+		}
+	}
 	cmdID := fmt.Sprintf("%s%s:%d:%s", model.DelegationCommandPrefix, d.ID, nextTurn, ID())
 	run, err := a.sendLocked(ctx, model.SendInput{
 		CommandID: cmdID,
 		ChatID:    d.ChatID,
-		Operation: "main",
+		SessionID: replySessionID,
+		Operation: replyOp,
 		Text:      in.Message,
-	}, sendOrigin{parentRunID: parent.run.ID, maxPermissionMode: maxPerm})
+	}, sendOrigin{
+		parentRunID:            parent.run.ID,
+		maxPermissionMode:      maxPerm,
+		localDelegation:        true,
+		delegationQuiet:        quiet,
+		delegationQuietFailure: quietFailure,
+	})
 	if err != nil {
 		return d, err
 	}
@@ -1329,15 +1461,19 @@ func (a *App) deliverPendingDelegationReceiptsLocked(parentSessionID string) {
 		parentRunID  string
 		turn         int
 		chatTitle    string
+		isTopic      bool
 		agentName    string
 		childRaw     string
 	}
 	rows, err := a.Store.DB.QueryContext(a.ctx, `SELECT dr.id, dr.delegation_id, dr.parent_run_id, dr.turn,
-  COALESCE(json_extract(c.data,'$.title'),''), COALESCE(json_extract(ag.data,'$.name'),''), child.data
+  COALESCE(NULLIF(json_extract(cs.data,'$.title'),''), COALESCE(json_extract(c.data,'$.title'),'')),
+  COALESCE(cs.kind,'')='topic',
+  COALESCE(json_extract(ag.data,'$.name'),''), child.data
 FROM delegation_runs dr
 JOIN runs parent ON parent.id=dr.parent_run_id
 JOIN runs child ON child.id=dr.child_run_id
 JOIN chats c ON c.id=child.chat_id
+LEFT JOIN sessions cs ON cs.id=child.session_id
 LEFT JOIN agents ag ON ag.id=child.agent_id
 WHERE dr.parent_session_id=? AND dr.auto_wake=1 AND dr.receipt_consumed=0 AND dr.wake_run_id=''
   AND parent.status IN ('completed','interrupted')
@@ -1349,7 +1485,7 @@ ORDER BY dr.created_at`, parentSessionID)
 	var pendingLocal []pendingLocalRow
 	for rows.Next() {
 		var row pendingLocalRow
-		if err := rows.Scan(&row.drID, &row.delegationID, &row.parentRunID, &row.turn, &row.chatTitle, &row.agentName, &row.childRaw); err != nil {
+		if err := rows.Scan(&row.drID, &row.delegationID, &row.parentRunID, &row.turn, &row.chatTitle, &row.isTopic, &row.agentName, &row.childRaw); err != nil {
 			rows.Close()
 			return
 		}
@@ -1445,6 +1581,7 @@ ORDER BY dr.created_at`, parentSessionID)
 			AgentName:    row.agentName,
 			ChatID:       child.ChatID,
 			SessionID:    child.SessionID,
+			Topic:        row.isTopic,
 			RunID:        child.ID,
 			Turn:         row.turn,
 			Status:       child.Status,
@@ -1681,13 +1818,14 @@ func (a *App) sessionDelegationSnapshot(ctx context.Context, sessionID string) s
 	}
 	var activeItems, finishedItems []snapItem
 
-	rows, err := a.Store.DB.QueryContext(ctx, `SELECT d.data, r.data, COALESCE(json_extract(ag.data,'$.name'),''), COALESCE(json_extract(c.data,'$.title'),''),
+	rows, err := a.Store.DB.QueryContext(ctx, `SELECT d.data, r.data, COALESCE(json_extract(ag.data,'$.name'),''), COALESCE(NULLIF(json_extract(cs.data,'$.title'),''), COALESCE(json_extract(c.data,'$.title'),'')),
 (SELECT COUNT(*) FROM requests req WHERE req.run_id=r.id AND req.status='pending')
 FROM delegations d
 JOIN runs parent ON parent.id=d.parent_run_id
 JOIN runs r ON r.id=json_extract(d.data,'$.runId')
 LEFT JOIN agents ag ON ag.id=r.agent_id
 LEFT JOIN chats c ON c.id=r.chat_id
+LEFT JOIN sessions cs ON cs.id=r.session_id
 WHERE COALESCE(json_extract(d.data,'$.deviceId'),'')='' AND (COALESCE(json_extract(d.data,'$.parentSessionId'),'')=? OR parent.session_id=?)
 ORDER BY COALESCE(json_extract(r.data,'$.createdAt'),'') DESC`, sessionID, sessionID)
 	if err == nil {

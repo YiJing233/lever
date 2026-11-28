@@ -38,7 +38,8 @@ func runMCPTurn(f *fixture, chatID, operation, suffix string, calls ...mcpCall) 
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	text := "[chat-context] " + string(payload)
+	// Escape child-only fixture directives so the parent turn does not trip them before invoking MCP.
+	text := "[chat-context] " + strings.ReplaceAll(string(payload), "[fail-after-partial]", `\u005bfail-after-partial\u005d`)
 	if suffix != "" {
 		text += " " + suffix
 	}
@@ -1207,5 +1208,211 @@ func TestDelegationFeishuChannelAsyncReceiptLoop(t *testing.T) {
 	}
 	if parsedMeta.ReplyStyle != "card" || parsedMeta.ReactionAck || parsedMeta.ReactionID != "" {
 		t.Fatalf("expected wake feishu meta with replyStyle=card and reaction cleared, got %+v", parsedMeta)
+	}
+}
+
+func TestDelegationSettingsVisibilityAndChatModes(t *testing.T) {
+	f := newFixture(t)
+
+	// 1. Defaults and validation on /settings/delegation.
+	var settings model.DelegationSettings
+	f.request("GET", "/settings/delegation", nil, 200, &settings)
+	if settings.Visibility != model.DelegationVisibilitySilent || settings.ChatMode != model.DelegationChatModeSingle {
+		t.Fatalf("unexpected default delegation settings: %+v", settings)
+	}
+	f.request("PUT", "/settings/delegation", model.DelegationSettings{
+		DefaultPolicy: model.DelegationPolicyNone,
+		Visibility:    "bogus",
+	}, 400, nil)
+	f.request("PUT", "/settings/delegation", model.DelegationSettings{
+		DefaultPolicy: model.DelegationPolicyNone,
+		ChatMode:      "bogus",
+	}, 400, nil)
+
+	leadA := f.agent("codex")
+	leadA.Name = "Architect"
+	leadB := f.agent("codex")
+	leadB.Name = "Planner"
+	worker := f.agent("codex")
+	worker.Name = "Reviewer"
+	f.request("PUT", "/agents/"+worker.ID, worker, 200, &worker)
+	leadA.Profile.Delegations = []model.DelegationRule{{AgentID: worker.ID}}
+	leadB.Profile.Delegations = []model.DelegationRule{{AgentID: worker.ID}}
+	f.request("PUT", "/agents/"+leadA.ID, leadA, 200, &leadA)
+	f.request("PUT", "/agents/"+leadB.ID, leadB, 200, &leadB)
+
+	chatA := f.chat(leadA)
+	chatB := f.chat(leadB)
+
+	// 2. Default mode (silent + single): delegations from different leads share ONE unified Delegations Chat as separate Topics.
+	turnA, rA := runMCPTurn(f, chatA.ID, "main", "",
+		mcpCall{Name: "delegate_start", Arguments: map[string]any{
+			"agentId": worker.ID, "requestKey": "single-1", "task": "Review API schema", "autoWake": false,
+		}},
+		mcpCall{Name: "delegate_start", Arguments: map[string]any{
+			"agentId": worker.ID, "requestKey": "single-fail-wake", "task": "[fail-after-partial] silent autoWake failure", "autoWake": true,
+		}},
+		mcpCall{Name: "delegate_start", Arguments: map[string]any{
+			"agentId": worker.ID, "requestKey": "single-fail-nowake", "task": "[fail-after-partial] loud manual failure", "autoWake": false,
+		}},
+	)
+	turnB, rB := runMCPTurn(f, chatB.ID, "main", "",
+		mcpCall{Name: "delegate_start", Arguments: map[string]any{
+			"agentId": worker.ID, "requestKey": "single-2", "task": "Audit permissions", "autoWake": false,
+		}},
+	)
+	var dA1, dAFailWake, dAFailNoWake, dB1 model.Delegation
+	_ = json.Unmarshal(rA.Results[0].Body, &dA1)
+	_ = json.Unmarshal(rA.Results[1].Body, &dAFailWake)
+	_ = json.Unmarshal(rA.Results[2].Body, &dAFailNoWake)
+	_ = json.Unmarshal(rB.Results[0].Body, &dB1)
+
+	if dA1.ChatID != dB1.ChatID || dA1.ChatID != dAFailWake.ChatID {
+		t.Fatalf("single mode should reuse one unified chat across senders: dA1=%s dB1=%s dFail=%s", dA1.ChatID, dB1.ChatID, dAFailWake.ChatID)
+	}
+	if dA1.SessionID == dB1.SessionID {
+		t.Fatalf("each delegation must get its own topic session: %s", dA1.SessionID)
+	}
+	runA1 := f.wait(dA1.RunID, "completed")
+	runFailWake := f.wait(dAFailWake.RunID, "failed")
+	runFailNoWake := f.wait(dAFailNoWake.RunID, "failed")
+	f.wait(dB1.RunID, "completed")
+	if !runA1.Quiet || !runA1.LocalDelegation || runA1.QuietFailure {
+		t.Fatalf("unexpected quiet flags on autoWake=false run: %+v", runA1)
+	}
+	if !runFailWake.Quiet || !runFailWake.LocalDelegation || !runFailWake.QuietFailure {
+		t.Fatalf("unexpected quiet flags on autoWake=true failed run: %+v", runFailWake)
+	}
+	if !runFailNoWake.Quiet || runFailNoWake.QuietFailure {
+		t.Fatalf("unexpected quiet flags on autoWake=false failed run: %+v", runFailNoWake)
+	}
+
+	var overview model.Overview
+	f.request("GET", "/overview", nil, 200, &overview)
+	convByID := map[string]model.Conversation{}
+	for _, c := range overview.Conversations {
+		convByID[c.ID] = c
+	}
+	if c := convByID[dA1.SessionID]; !c.BackgroundOnly || c.UnreadSequence != 0 || c.Kind != "topic" || c.Title != "Review API schema" {
+		t.Fatalf("silent completed delegation topic should stay backgroundOnly without unread: %+v", c)
+	}
+	if c := convByID[dAFailWake.SessionID]; !c.BackgroundOnly || c.UnreadSequence != 0 {
+		t.Fatalf("autoWake failed delegation should stay quiet without child unread: %+v", c)
+	}
+	if c := convByID[dAFailNoWake.SessionID]; c.BackgroundOnly || c.UnreadSequence == 0 {
+		t.Fatalf("non-autoWake failed delegation should surface with unread: %+v", c)
+	}
+
+	// Verify ChatDelegations exposes Topic=true, per-topic title, and per-session Sources map.
+	var linksA model.ChatDelegations
+	f.request("GET", "/chats/"+chatA.ID+"/delegations", nil, 200, &linksA)
+	foundA1 := false
+	for _, item := range linksA.Outgoing[turnA.ID] {
+		if item.DelegationID == dA1.ID {
+			foundA1 = true
+			if !item.Topic || item.Title != "Review API schema" {
+				t.Fatalf("expected outgoing topic link with task title, got %+v", item)
+			}
+		}
+	}
+	if !foundA1 {
+		t.Fatalf("missing dA1 in outgoing links: %+v", linksA.Outgoing)
+	}
+	var unifiedLinks model.ChatDelegations
+	f.request("GET", "/chats/"+dA1.ChatID+"/delegations", nil, 200, &unifiedLinks)
+	if srcA := unifiedLinks.Sources[dA1.SessionID]; srcA.AgentID != leadA.ID || srcA.RunID != turnA.ID {
+		t.Fatalf("unexpected source for dA1 topic: %+v", srcA)
+	}
+	if srcB := unifiedLinks.Sources[dB1.SessionID]; srcB.AgentID != leadB.ID || srcB.RunID != turnB.ID {
+		t.Fatalf("unexpected source for dB1 topic: %+v", srcB)
+	}
+
+	// Verify delegate_reply continues the same Topic session.
+	_, rReply := runMCPTurn(f, chatA.ID, "main", "",
+		mcpCall{Name: "delegate_reply", Arguments: map[string]any{
+			"id": dA1.ID, "requestKey": "single-1-r2", "message": "Double-check error codes", "autoWake": false,
+		}},
+	)
+	var dA1Reply model.Delegation
+	_ = json.Unmarshal(rReply.Results[0].Body, &dA1Reply)
+	if dA1Reply.ChatID != dA1.ChatID || dA1Reply.SessionID != dA1.SessionID || dA1Reply.Turn != 2 {
+		t.Fatalf("delegate_reply broke topic continuity: %+v vs %+v", dA1Reply, dA1)
+	}
+	f.wait(dA1Reply.RunID, "completed")
+
+	// 3. Switch to bySender + running: each sender gets its own grouped Chat with Topics, still quiet after finish.
+	f.request("PUT", "/settings/delegation", model.DelegationSettings{
+		DefaultPolicy: model.DelegationPolicyNone,
+		Visibility:    model.DelegationVisibilityRunningOnly,
+		ChatMode:      model.DelegationChatModeBySender,
+	}, 200, &settings)
+	if settings.Visibility != model.DelegationVisibilityRunningOnly || settings.ChatMode != model.DelegationChatModeBySender {
+		t.Fatalf("settings did not persist: %+v", settings)
+	}
+	_, rByA := runMCPTurn(f, chatA.ID, "main", "",
+		mcpCall{Name: "delegate_start", Arguments: map[string]any{
+			"agentId": worker.ID, "requestKey": "bysender-a1", "task": "Check A1", "autoWake": false,
+		}},
+		mcpCall{Name: "delegate_start", Arguments: map[string]any{
+			"agentId": worker.ID, "requestKey": "bysender-a2", "task": "Check A2", "autoWake": false,
+		}},
+	)
+	_, rByB := runMCPTurn(f, chatB.ID, "main", "",
+		mcpCall{Name: "delegate_start", Arguments: map[string]any{
+			"agentId": worker.ID, "requestKey": "bysender-b1", "task": "Check B1", "autoWake": false,
+		}},
+	)
+	var dByA1, dByA2, dByB1 model.Delegation
+	_ = json.Unmarshal(rByA.Results[0].Body, &dByA1)
+	_ = json.Unmarshal(rByA.Results[1].Body, &dByA2)
+	_ = json.Unmarshal(rByB.Results[0].Body, &dByB1)
+	f.wait(dByA1.RunID, "completed")
+	f.wait(dByA2.RunID, "completed")
+	f.wait(dByB1.RunID, "completed")
+	if dByA1.ChatID != dByA2.ChatID || dByA1.ChatID == dA1.ChatID || dByA1.ChatID == dByB1.ChatID {
+		t.Fatalf("bySender should group per sender separately from unified chat: unified=%s A1=%s A2=%s B1=%s", dA1.ChatID, dByA1.ChatID, dByA2.ChatID, dByB1.ChatID)
+	}
+	f.request("GET", "/overview", nil, 200, &overview)
+	for _, c := range overview.Conversations {
+		if c.ID == dByA1.SessionID && (!c.BackgroundOnly || c.UnreadSequence != 0) {
+			t.Fatalf("running-only visibility should leave no unread after finish: %+v", c)
+		}
+	}
+
+	// 4. Switch to newChat + always: every delegation creates a fresh standalone main Chat with normal unread.
+	f.request("PUT", "/settings/delegation", model.DelegationSettings{
+		DefaultPolicy: model.DelegationPolicyNone,
+		Visibility:    model.DelegationVisibilityAlways,
+		ChatMode:      model.DelegationChatModeNewChat,
+	}, 200, &settings)
+	_, rNew := runMCPTurn(f, chatA.ID, "main", "",
+		mcpCall{Name: "delegate_start", Arguments: map[string]any{
+			"agentId": worker.ID, "requestKey": "newchat-1", "task": "Standalone 1", "autoWake": false,
+		}},
+		mcpCall{Name: "delegate_start", Arguments: map[string]any{
+			"agentId": worker.ID, "requestKey": "newchat-2", "task": "Standalone 2", "autoWake": false,
+		}},
+	)
+	var dNew1, dNew2 model.Delegation
+	_ = json.Unmarshal(rNew.Results[0].Body, &dNew1)
+	_ = json.Unmarshal(rNew.Results[1].Body, &dNew2)
+	runNew1 := f.wait(dNew1.RunID, "completed")
+	f.wait(dNew2.RunID, "completed")
+	if dNew1.ChatID == dNew2.ChatID || dNew1.ChatID == dA1.ChatID {
+		t.Fatalf("newChat mode should create distinct standalone chats: new1=%s new2=%s unified=%s", dNew1.ChatID, dNew2.ChatID, dA1.ChatID)
+	}
+	if runNew1.Quiet {
+		t.Fatalf("always visibility run must not be quiet: %+v", runNew1)
+	}
+	var newLinks model.ChatDelegations
+	f.request("GET", "/chats/"+dNew1.ChatID+"/delegations", nil, 200, &newLinks)
+	if newLinks.Source == nil || newLinks.Source.AgentID != leadA.ID {
+		t.Fatalf("newChat mode should populate main Chat Source: %+v", newLinks)
+	}
+	f.request("GET", "/overview", nil, 200, &overview)
+	for _, c := range overview.Conversations {
+		if c.ID == dNew1.SessionID && (c.BackgroundOnly || c.UnreadSequence == 0 || c.Kind != "main") {
+			t.Fatalf("always+newChat delegation should be foreground main session with unread: %+v", c)
+		}
 	}
 }

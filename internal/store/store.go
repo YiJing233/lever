@@ -125,6 +125,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS note_chat ON chats(agent_id,json_extract(data,
 CREATE UNIQUE INDEX IF NOT EXISTS task_source_chat ON chats(agent_id,json_extract(data,'$.taskSourceId')) WHERE json_type(data,'$.taskSourceId')='text';
 CREATE UNIQUE INDEX IF NOT EXISTS work_item_chat ON chats(agent_id) WHERE json_extract(data,'$.source')='workItem';
 CREATE UNIQUE INDEX IF NOT EXISTS works_chat ON chats(agent_id) WHERE json_extract(data,'$.source')='works';
+CREATE UNIQUE INDEX IF NOT EXISTS delegation_group_chat ON chats(agent_id,json_extract(data,'$.delegationGroup'),COALESCE(json_extract(data,'$.sharedScope.hubId'),''),COALESCE(json_extract(data,'$.sharedScope.spaceId'),'')) WHERE json_type(data,'$.delegationGroup')='text' AND json_extract(data,'$.delegationGroup')<>'';
 CREATE TABLE IF NOT EXISTS note_handovers(
   note_id TEXT PRIMARY KEY, agent_id TEXT REFERENCES agents(id) ON DELETE CASCADE, chat_id TEXT REFERENCES chats(id) ON DELETE SET NULL
 );

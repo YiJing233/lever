@@ -26,6 +26,7 @@ export interface RemoteDelegationTarget {
   deviceName: string;
   agentName: string;
   chatId: string;
+  sessionId?: string;
   title: string;
   status: string;
 }
@@ -118,16 +119,30 @@ export function RemoteDelegationDialog({
   const runs = useMemo(
     () =>
       (archive.data ?? [])
-        .filter((rec) => rec.kind === "run" && !rec.superseded)
+        .filter(
+          (rec) =>
+            rec.kind === "run" &&
+            !rec.superseded &&
+            (!target?.sessionId ||
+              !rec.sessionId ||
+              rec.sessionId === target.sessionId),
+        )
         .sort((a, b) => (a.sequence ?? 0) - (b.sequence ?? 0)),
-    [archive.data],
+    [archive.data, target?.sessionId],
   );
   const pendingRequests = useMemo(
     () =>
       (archive.data ?? [])
-        .filter((rec) => rec.kind === "request" && rec.status === "pending")
+        .filter(
+          (rec) =>
+            rec.kind === "request" &&
+            rec.status === "pending" &&
+            (!target?.sessionId ||
+              !rec.sessionId ||
+              rec.sessionId === target.sessionId),
+        )
         .map(recordToRequest),
-    [archive.data],
+    [archive.data, target?.sessionId],
   );
   const latestStatus = runs.at(-1)?.status || target?.status || "";
   const isRunning = active(latestStatus);

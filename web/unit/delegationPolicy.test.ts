@@ -4,7 +4,9 @@ import {
   allowsRemoteDelegation,
   canAcceptDelegations,
   defaultDelegationSettings,
+  effectiveDelegationChatMode,
   effectiveDelegationPolicy,
+  effectiveDelegationVisibility,
   effectiveMaxDelegationDepth,
 } from "../src/features/agents/delegationPolicyModel.ts";
 
@@ -68,4 +70,33 @@ test("effectiveMaxDelegationDepth defaults to 1, inherits global 2, and honors p
     effectiveMaxDelegationDepth({ maxDelegationDepth: 2 }, { maxDepth: 1 }),
     2,
   );
+});
+
+test("effectiveDelegationVisibility and effectiveDelegationChatMode default to silent and single", () => {
+  assert.equal(effectiveDelegationVisibility(undefined), "silent");
+  assert.equal(effectiveDelegationVisibility({}), "silent");
+  assert.equal(
+    effectiveDelegationVisibility(defaultDelegationSettings),
+    "silent",
+  );
+  assert.equal(
+    effectiveDelegationVisibility({ visibility: "running" }),
+    "running",
+  );
+  assert.equal(
+    effectiveDelegationVisibility({ visibility: "always" }),
+    "always",
+  );
+
+  assert.equal(effectiveDelegationChatMode(undefined), "single");
+  assert.equal(effectiveDelegationChatMode({}), "single");
+  assert.equal(
+    effectiveDelegationChatMode(defaultDelegationSettings),
+    "single",
+  );
+  assert.equal(
+    effectiveDelegationChatMode({ chatMode: "bySender" }),
+    "bySender",
+  );
+  assert.equal(effectiveDelegationChatMode({ chatMode: "newChat" }), "newChat");
 });

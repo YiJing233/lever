@@ -489,6 +489,7 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'starting',?,0,'',0,?,?)`,
 		DeviceID:  d.DeviceID,
 		AgentID:   d.AgentID,
 		ChatID:    d.ChatID,
+		SessionID: d.SessionID,
 		Operation: "main",
 		Text:      in.Message,
 		Delegation: &p.DelegationOrigin{
