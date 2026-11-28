@@ -70,7 +70,12 @@ func (h *Host) descriptor(ctx context.Context, m p.Membership) (p.NodeDescriptor
 			n.LeverVersion = build.Main.Version
 		}
 	}
-	err := h.App.Store.DB.QueryRowContext(ctx, `SELECT substr(key,33,32),coalesce(x.level,'none'),coalesce(x.read_only,0),CASE WHEN x.confirm=0 AND (m.origin='' OR json_extract(m.credential,'$.spaceKind')='personal') THEN m.epoch||':'||clock.visibility ELSE '' END,clock.revision FROM remote_identity,peer_clock clock,remote_memberships m LEFT JOIN remote_access x USING(hub,space) WHERE m.hub=? AND m.space=?`, m.Hub.ID, m.SpaceID).Scan(&n.PublicKey, &n.AccessLevel, &n.ReadOnlyFS, &n.CacheEpoch, &n.CacheRevision)
+	var confirm bool
+	var direct bool
+	err := h.App.Store.DB.QueryRowContext(ctx, `SELECT substr(key,33,32),coalesce(x.level,'none'),coalesce(x.read_only,0),coalesce(x.confirm,0),m.origin='',CASE WHEN x.hub IS NOT NULL AND (m.origin='' OR (x.confirm=0 AND json_extract(m.credential,'$.spaceKind')='personal')) THEN m.epoch||':'||clock.visibility ELSE '' END,clock.revision FROM remote_identity,peer_clock clock,remote_memberships m LEFT JOIN remote_access x USING(hub,space) WHERE m.hub=? AND m.space=?`, m.Hub.ID, m.SpaceID).Scan(&n.PublicKey, &n.AccessLevel, &n.ReadOnlyFS, &confirm, &direct, &n.CacheEpoch, &n.CacheRevision)
+	if !direct && confirm {
+		n.RequireApproval = true
+	}
 	if n.CacheEpoch == "" {
 		n.CacheRevision = 0
 	}

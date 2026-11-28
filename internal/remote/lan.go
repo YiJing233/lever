@@ -21,6 +21,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"lever/internal/bonjour"
@@ -113,6 +114,26 @@ func collectLANIPs() []net.IP {
 	return fallback
 }
 
+func issueSelfSignedCert(priv ed25519.PrivateKey) (*tls.Certificate, time.Time, error) {
+	sn, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	now := time.Now()
+	leaf := x509.Certificate{
+		SerialNumber: sn,
+		NotBefore:    now.Add(-time.Minute),
+		NotAfter:     now.Add(90 * 24 * time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, &leaf, &leaf, priv.Public(), priv)
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	return &tls.Certificate{Certificate: [][]byte{der}, PrivateKey: priv}, now.Add(60 * 24 * time.Hour), nil
+}
+
 func (h *Host) listenLAN() (*lanServer, error) {
 	var key []byte
 	if err := h.App.Store.DB.QueryRow("SELECT key FROM remote_identity").Scan(&key); err != nil {
@@ -122,14 +143,23 @@ func (h *Host) listenLAN() (*lanServer, error) {
 		return nil, errors.New("invalid Host identity")
 	}
 	priv := ed25519.PrivateKey(key)
-	sn, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
+	initialCert, initialRotateAt, err := issueSelfSignedCert(priv)
 	if err != nil {
 		return nil, err
 	}
-	leaf := x509.Certificate{SerialNumber: sn, NotBefore: time.Now().Add(-time.Minute), NotAfter: time.Now().AddDate(1, 0, 0), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
-	der, err := x509.CreateCertificate(rand.Reader, &leaf, &leaf, priv.Public(), priv)
-	if err != nil {
-		return nil, err
+	var certMu sync.Mutex
+	cachedCert := initialCert
+	rotateAt := initialRotateAt
+	getCert := func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+		certMu.Lock()
+		defer certMu.Unlock()
+		if time.Now().After(rotateAt) {
+			if fresh, nextRotate, err := issueSelfSignedCert(priv); err == nil {
+				cachedCert = fresh
+				rotateAt = nextRotate
+			}
+		}
+		return cachedCert, nil
 	}
 	bind := h.listenAddr
 	if bind == "" {
@@ -164,7 +194,7 @@ func (h *Host) listenLAN() (*lanServer, error) {
 		ad, _ = bonjour.Advertise(h.App.Store.DeviceID, actual.Port, ips)
 	}
 	s := &http.Server{Handler: http.HandlerFunc(h.ServeLAN), ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 8 * time.Second, WriteTimeout: 20 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10}
-	go s.Serve(tls.NewListener(l, &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: priv}}}))
+	go s.Serve(tls.NewListener(l, &tls.Config{MinVersion: tls.VersionTLS13, GetCertificate: getCert}))
 	return &lanServer{http: s, mdns: ad, addr: addr}, nil
 }
 
@@ -187,10 +217,11 @@ func (h *Host) IssueLANTicket(ctx context.Context) (LANTicketResult, error) {
 		return out, err
 	}
 	h.reload()
-	code, err := randomTicketCode()
+	secret, err := randomTicketCode()
 	if err != nil {
 		return out, err
 	}
+	code := p.FormatLANTicketCode(pub, secret)
 	expires := time.Now().Add(10 * time.Minute).Unix()
 	digest := p.Digest([]byte(code))
 	h.mu.Lock()
@@ -219,7 +250,11 @@ func (h *Host) consumeLANTicket(code string) bool {
 	if code == "" {
 		return false
 	}
-	digest := p.Digest([]byte(strings.ToUpper(strings.TrimSpace(code))))
+	normalized := strings.ToUpper(strings.TrimSpace(code))
+	if _, canonical, ok := p.ParseLANTicketCode(normalized); ok {
+		normalized = canonical
+	}
+	digest := p.Digest([]byte(normalized))
 	now := time.Now().Unix()
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -274,28 +309,23 @@ func (h *Host) handleDirectPair(w http.ResponseWriter, r *http.Request, body []b
 		return
 	}
 	var policy, version int64
-	if err := h.App.Store.DB.QueryRowContext(r.Context(), "SELECT policy,version FROM remote_memberships WHERE hub=? AND space=?", scope.HubID, scope.SpaceID).Scan(&policy, &version); err != nil {
-		http.Error(w, "direct LAN scope unavailable", 500)
-		return
-	}
 	h.configMu.Lock()
 	err = h.App.Store.Write(r.Context(), func(tx *sql.Tx) error {
-		var confirm, trusted bool
-		if err := tx.QueryRow("SELECT confirm,EXISTS(SELECT 1 FROM remote_trusted_controllers t WHERE (t.hub,t.space,t.controller,t.pub)=(x.hub,x.space,?,?)) FROM remote_access x WHERE x.hub=? AND x.space=?", in.ID, []byte(in.PublicKey), scope.HubID, scope.SpaceID).Scan(&confirm, &trusted); err != nil {
+		// Scanning or entering a host-issued one-time LAN pairing ticket authorizes
+		// the device directly without requiring secondary host confirmation.
+		if err := tx.QueryRow("SELECT policy,version FROM remote_memberships WHERE hub=? AND space=?", scope.HubID, scope.SpaceID).Scan(&policy, &version); err != nil {
 			return err
 		}
-		pending := confirm && !trusted
-		if err := saveLANController(tx, scope, in.Identity, name, pending); err != nil {
+		if err := saveLANController(tx, scope, in.Identity, name, false); err != nil {
+			return err
+		}
+		if _, err := tx.Exec("DELETE FROM remote_pending_controllers WHERE hub=? AND space=? AND controller=?", scope.HubID, scope.SpaceID, in.ID); err != nil {
 			return err
 		}
 		if in.Reciprocal == nil {
 			return nil
 		}
-		if !pending {
-			return savePeer(tx, *in.Reciprocal)
-		}
-		_, err := tx.Exec("INSERT INTO remote_pending_peers VALUES(?,?,?,?) ON CONFLICT(hub,space,controller) DO UPDATE SET receipt=excluded.receipt", scope.HubID, scope.SpaceID, in.ID, store.JSON(in.Reciprocal))
-		return err
+		return savePeer(tx, *in.Reciprocal)
 	})
 	h.configMu.Unlock()
 	if err != nil {
@@ -350,8 +380,16 @@ func saveLANController(tx *sql.Tx, scope model.SharedScope, controller p.Identit
 	if pending {
 		table = "remote_pending_controllers"
 	}
-	result, err := tx.Exec("INSERT INTO "+table+` VALUES(?,?,?,?,?)
-			ON CONFLICT(hub,space,controller) DO UPDATE SET name=excluded.name WHERE pub=excluded.pub`,
+	// A returning controller keeps the permissions the owner assigned to it.
+	result, err := tx.Exec("UPDATE "+table+" SET name=? WHERE hub=? AND space=? AND controller=? AND pub=?",
+		name, scope.HubID, scope.SpaceID, controller.ID, []byte(controller.PublicKey))
+	if err != nil {
+		return err
+	}
+	if n, _ := result.RowsAffected(); n == 1 {
+		return nil
+	}
+	result, err = tx.Exec("INSERT INTO "+table+" VALUES(?,?,?,?,?) ON CONFLICT(hub,space,controller) DO NOTHING",
 		scope.HubID, scope.SpaceID, controller.ID, []byte(controller.PublicKey), name)
 	if err != nil {
 		return err
@@ -359,7 +397,7 @@ func saveLANController(tx *sql.Tx, scope model.SharedScope, controller p.Identit
 	if n, _ := result.RowsAffected(); n != 1 {
 		return errors.New("paired controller public key changed")
 	}
-	if table == "remote_pending_controllers" {
+	if pending {
 		return nil
 	}
 	for _, op := range []string{"send", "answer", "allow_run", "resume_queue", "resolve_unknown", "stop", "dispatch_task"} {
@@ -425,31 +463,58 @@ func (h *Host) ServeLAN(w http.ResponseWriter, r *http.Request) {
 	}
 	g := grant.Grant
 	var m p.Membership
+	isDirect := g.HubID == h.App.Store.DeviceID && g.SpaceID == h.App.Store.DeviceID
+	isUnpair := r.Method == http.MethodPost && r.URL.Path == "/unpair"
+	revoked := false
 	{
 		var policy int64
 		var raw string
-		err = h.App.Store.DB.QueryRowContext(r.Context(), "SELECT credential,policy FROM remote_memberships WHERE hub=? AND space=? AND lan=1", g.HubID, g.SpaceID).Scan(&raw, &policy)
 		now := time.Now()
+		err = h.App.Store.DB.QueryRowContext(r.Context(), "SELECT credential,policy FROM remote_memberships WHERE hub=? AND space=? AND lan=1", g.HubID, g.SpaceID).Scan(&raw, &policy)
+		if errors.Is(err, sql.ErrNoRows) && isDirect {
+			var lanFlag int
+			if qerr := h.App.Store.DB.QueryRowContext(r.Context(), "SELECT lan FROM remote_memberships WHERE hub=? AND space=?", g.HubID, g.SpaceID).Scan(&lanFlag); errors.Is(qerr, sql.ErrNoRows) {
+				var key []byte
+				if kerr := h.App.Store.DB.QueryRowContext(r.Context(), "SELECT key FROM remote_identity WHERE singleton=1").Scan(&key); kerr == nil && len(key) == ed25519.PrivateKeySize {
+					hostID := p.Identity{ID: h.App.Store.DeviceID, PublicKey: ed25519.PrivateKey(key).Public().(ed25519.PublicKey)}
+					if grant.Authentic(hostID, h.App.Store.DeviceID, h.App.Store.DeviceID) && p.Verify(r, g.Controller.PublicKey, body, now) && h.consumeLANNonce(r.Header.Get("X-Lever-Nonce"), now.Unix()) {
+						revoked = true
+					}
+				}
+			}
+		}
 		if err == nil {
 			if json.Unmarshal([]byte(raw), &m) != nil || !m.Role.Executes() || policy <= 0 || policy != g.Policy || !grant.Authentic(m.Hub, h.App.Store.DeviceID, m.SpaceID) || !p.Verify(r, g.Controller.PublicKey, body, now) {
 				err = errors.New("invalid LAN authorization")
 			}
 		}
+		if err == nil && !h.consumeLANNonce(r.Header.Get("X-Lever-Nonce"), now.Unix()) {
+			err = errors.New("replayed LAN nonce")
+		}
 		if err == nil {
 			if g.Expires <= now.Unix() {
 				var trusted bool
 				if err = h.App.Store.DB.QueryRowContext(r.Context(), "SELECT EXISTS(SELECT 1 FROM remote_trusted_controllers WHERE hub=? AND space=? AND controller=? AND pub=?)", g.HubID, g.SpaceID, g.Controller.ID, g.Controller.PublicKey).Scan(&trusted); err == nil && (!trusted || m.UserID != g.UserID) {
-					err = errors.New("expired LAN grant")
+					var pending bool
+					if isDirect && m.UserID == g.UserID {
+						_ = h.App.Store.DB.QueryRowContext(r.Context(), "SELECT EXISTS(SELECT 1 FROM remote_pending_controllers WHERE hub=? AND space=? AND controller=? AND pub=?)", g.HubID, g.SpaceID, g.Controller.ID, g.Controller.PublicKey).Scan(&pending)
+					}
+					if !(isUnpair && pending) {
+						err = errors.New("expired LAN grant")
+						if isDirect && m.UserID == g.UserID && !pending {
+							revoked = true
+						}
+					}
 				}
 			} else if g.Expires > now.Add(5*time.Minute+5*time.Second).Unix() {
 				err = errors.New("invalid LAN expiry")
 			}
 		}
-		if err == nil && !h.consumeLANNonce(r.Header.Get("X-Lever-Nonce"), now.Unix()) {
-			err = errors.New("replayed LAN nonce")
-		}
 	}
 	if err != nil {
+		if revoked {
+			w.Header().Set(p.HeaderRevoked, "1")
+		}
 		http.Error(w, "LAN authorization expired or revoked", 403)
 		return
 	}
@@ -460,20 +525,40 @@ func (h *Host) ServeLAN(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
-	if r.Method == http.MethodPost && r.URL.Path == "/unpair" {
+	if isUnpair {
+		var droppedPeer bool
 		err := h.App.Store.Write(r.Context(), func(tx *sql.Tx) error {
 			if _, err := tx.Exec("DELETE FROM remote_trusted_controllers WHERE hub=? AND space=? AND controller=?", g.HubID, g.SpaceID, g.Controller.ID); err != nil {
 				return err
 			}
-			if g.HubID == h.App.Store.DeviceID {
-				_, err := tx.Exec("DELETE FROM remote_peers WHERE node_id=? AND json_extract(membership,'$.hub.publicKey')=?", g.Controller.ID, base64.StdEncoding.EncodeToString(g.Controller.PublicKey))
+			if _, err := tx.Exec("DELETE FROM remote_pending_controllers WHERE hub=? AND space=? AND controller=?", g.HubID, g.SpaceID, g.Controller.ID); err != nil {
 				return err
+			}
+			if _, err := tx.Exec("DELETE FROM remote_private_chats WHERE hub=? AND space=? AND controller=?", g.HubID, g.SpaceID, g.Controller.ID); err != nil {
+				return err
+			}
+			if isDirect {
+				res, err := tx.Exec("DELETE FROM remote_peers WHERE node_id=? AND json_extract(membership,'$.hub.publicKey')=?", g.Controller.ID, base64.StdEncoding.EncodeToString(g.Controller.PublicKey))
+				if err != nil {
+					return err
+				}
+				if n, _ := res.RowsAffected(); n > 0 {
+					droppedPeer = true
+				}
 			}
 			return nil
 		})
 		if err != nil {
 			peerError(w, err)
 			return
+		}
+		if droppedPeer {
+			h.nodesMu.Lock()
+			if n := h.nodes[g.Controller.ID]; n != nil {
+				n.cancel()
+				delete(h.nodes, g.Controller.ID)
+			}
+			h.nodesMu.Unlock()
 		}
 		h.reload()
 		_ = json.NewEncoder(w).Encode(true)

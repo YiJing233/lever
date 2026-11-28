@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -215,12 +216,13 @@ func TestDirectLANPairingWithoutHub(t *testing.T) {
 	}
 	phonePub, phoneKey, _ := ed25519.GenerateKey(rand.Reader)
 	phoneID := p.NewID()
-	st, receipt, err := p.PairDirect(ctx, params, p.PairInput{
+	phone := p.PairInput{
 		Identity: p.Identity{ID: phoneID, PublicKey: phonePub},
 		Name:     "iPhone 16",
 		Platform: "ios",
 		Role:     p.Controller,
-	}, phoneKey)
+	}
+	st, receipt, err := p.PairDirect(ctx, params, phone, phoneKey)
 	if err != nil {
 		t.Fatalf("PairDirect failed: %v", err)
 	}
@@ -229,13 +231,13 @@ func TestDirectLANPairingWithoutHub(t *testing.T) {
 	}
 
 	// 3. Reusing the one-time code must be rejected.
-	if _, _, err := p.PairDirect(ctx, params, p.PairInput{
-		Identity: p.Identity{ID: p.NewID(), PublicKey: phonePub},
-		Name:     "Replay",
-		Platform: "ios",
-		Role:     p.Controller,
-	}, phoneKey); err == nil {
-		t.Fatal("reused direct LAN ticket was accepted")
+	_, _, err = p.PairDirect(ctx, params, phone, phoneKey)
+	var failure *p.HTTPError
+	if !errors.As(err, &failure) || failure.Status != http.StatusForbidden {
+		t.Fatalf("expected a forbidden response for the reused ticket, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "局域网配对") || strings.Contains(err.Error(), "Hub") {
+		t.Fatalf("expected a LAN pairing error for the reused ticket, got %v", err)
 	}
 
 	// 4. Read host info, shared archive (exposed agents), and local desktop private chats directly over LAN.
@@ -258,12 +260,43 @@ func TestDirectLANPairingWithoutHub(t *testing.T) {
 		t.Fatalf("direct private archive missing local desktop chat: ok=%v err=%v body=%s", ok, err, privRaw)
 	}
 
-	// 5. Revoking trust on the Host immediately revokes direct LAN access with no Hub needed.
+	// A fresh ticket for the same phone must respect permissions edited after pairing.
+	if _, err := h.Manage(ctx, Management{Action: "set_permissions", Scope: ticket.Scope, ControllerID: phoneID}); err != nil {
+		t.Fatal(err)
+	}
+	ticket, err = h.IssueLANTicket(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	params, _, err = p.ParseDirectPairLink(ticket.Link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = p.PairDirect(ctx, params, phone, phoneKey); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err := s.DB.QueryRow("SELECT count(*) FROM remote_control_permissions WHERE controller=?", phoneID).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("pairing restored removed permissions: count=%d err=%v", count, err)
+	}
+
+	// Temporarily disabling LAN must reject without flagging the pairing as revoked.
+	if _, err := s.DB.Exec("UPDATE remote_memberships SET lan=0 WHERE hub=? AND space=?", ticket.Scope.HubID, ticket.Scope.SpaceID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.HostInfo(ctx, st, s.DeviceID); !errors.As(err, &failure) || failure.Status != http.StatusForbidden || failure.Revoked {
+		t.Fatalf("expected non-revoked 403 when LAN disabled, got %v", err)
+	}
+	if _, err := s.DB.Exec("UPDATE remote_memberships SET lan=1 WHERE hub=? AND space=?", ticket.Scope.HubID, ticket.Scope.SpaceID); err != nil {
+		t.Fatal(err)
+	}
+
+	// Revoking trust on the Host immediately revokes direct LAN access with an authoritative revoked marker.
 	if _, err := h.Manage(ctx, Management{Action: "untrust", Scope: ticket.Scope, ControllerID: phoneID}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := client.HostInfo(ctx, st, s.DeviceID); err == nil {
-		t.Fatal("revoked direct controller was still allowed")
+	if _, err := client.HostInfo(ctx, st, s.DeviceID); !errors.As(err, &failure) || failure.Status != http.StatusForbidden || !failure.Revoked {
+		t.Fatalf("expected revoked 403 after untrust, got %v", err)
 	}
 }
 

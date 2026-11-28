@@ -2,6 +2,7 @@ package remote
 
 import (
 	"context"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/url"
@@ -15,11 +16,15 @@ import (
 
 func (h *Host) maintainTunnel(ctx context.Context, st p.ClientState, link string) {
 	for delay := time.Second; ctx.Err() == nil; delay = min(delay*2, 30*time.Second) {
+		start := time.Now()
 		h.runTunnel(ctx, st, link)
+		if time.Since(start) > 30*time.Second {
+			delay = time.Second
+		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(delay):
+		case <-time.After(delay + time.Duration(rand.IntN(500))*time.Millisecond):
 		}
 	}
 }
@@ -30,7 +35,7 @@ func (h *Host) runTunnel(ctx context.Context, st p.ClientState, link string) {
 		return
 	}
 	dial, cancel := context.WithTimeout(ctx, 10*time.Second)
-	ws, _, err := websocket.Dial(dial, req.URL.String(), &websocket.DialOptions{HTTPHeader: req.Header, HTTPClient: &http.Client{CheckRedirect: p.Client.CheckRedirect}})
+	ws, _, err := websocket.Dial(dial, req.URL.String(), &websocket.DialOptions{HTTPHeader: req.Header, HTTPClient: &http.Client{CheckRedirect: p.Client.CheckRedirect, Transport: p.Client.Transport}})
 	cancel()
 	if err != nil {
 		return

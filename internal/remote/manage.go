@@ -46,14 +46,16 @@ type Management struct {
 
 func (h *Host) Paired() bool {
 	var paired bool
-	_ = h.App.Store.DB.QueryRow("SELECT EXISTS(SELECT 1 FROM remote_memberships)").Scan(&paired)
+	_ = h.App.Store.DB.QueryRow(`SELECT EXISTS(SELECT 1 FROM remote_memberships WHERE origin<>'' OR lan=1)
+		OR EXISTS(SELECT 1 FROM remote_trusted_controllers)
+		OR EXISTS(SELECT 1 FROM remote_peers)`).Scan(&paired)
 	return paired
 }
 func (h *Host) Manage(ctx context.Context, in Management) (any, error) {
 	switch in.Action {
 	case "discover_peers":
-		ids, err := bonjour.Browse(ctx)
-		return slices.DeleteFunc(ids, func(id string) bool { return id == h.App.Store.DeviceID }), err
+		peers, err := bonjour.BrowsePeers(ctx)
+		return slices.DeleteFunc(peers, func(peer bonjour.PeerHint) bool { return peer.ID == h.App.Store.DeviceID }), err
 	case "probe_peer":
 		if in.ID != "" {
 			var err error
@@ -69,7 +71,15 @@ func (h *Host) Manage(ctx context.Context, in Management) (any, error) {
 		if in.ID != "" && in.ID != id.ID {
 			return nil, errors.New("discovered device identity changed")
 		}
-		return map[string]any{"address": in.Path, "name": id.Name, "fingerprint": p.Fingerprint(id.PublicKey), "link": p.DirectPairLink(in.Path, id.ID, id.PublicKey, "confirm", id.Name)}, nil
+		return map[string]any{
+			"address":     in.Path,
+			"id":          id.ID,
+			"name":        id.Name,
+			"platform":    id.Platform,
+			"keyTag":      p.LANKeyTag(id.PublicKey),
+			"fingerprint": p.Fingerprint(id.PublicKey),
+			"link":        p.DirectPairLink(in.Path, id.ID, id.PublicKey, "confirm", id.Name),
+		}, nil
 	case "browse_roots":
 		return h.browseRoots(ctx)
 	case "add_browse_root", "remove_browse_root":
@@ -111,11 +121,7 @@ func (h *Host) Manage(ctx context.Context, in Management) (any, error) {
 		if in.ID == "" {
 			return nil, errors.New("select a paired peer")
 		}
-		var key []byte
-		if err := h.App.Store.DB.QueryRowContext(ctx, "SELECT key FROM remote_identity").Scan(&key); err != nil {
-			return nil, err
-		}
-		peers, err := h.directPeers(ctx)
+		key, peers, err := h.directPeerLookup(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -124,9 +130,10 @@ func (h *Host) Manage(ctx context.Context, in Management) (any, error) {
 			if peer.Membership.Hub.ID == in.ID {
 				matched = true
 				peer.Key = key
-				short, cancel := context.WithTimeout(ctx, 2*time.Second)
+				short, cancel := context.WithTimeout(ctx, 5*time.Second)
 				_ = h.lanClient.UnpairDirect(short, peer, in.ID)
 				cancel()
+				h.lanClient.Forget(peer)
 				break
 			}
 		}
@@ -135,6 +142,12 @@ func (h *Host) Manage(ctx context.Context, in Management) (any, error) {
 		}
 		err = h.App.Store.Write(ctx, func(tx *sql.Tx) error {
 			if _, err := tx.Exec("DELETE FROM remote_trusted_controllers WHERE hub=? AND space=? AND controller=?", h.App.Store.DeviceID, h.App.Store.DeviceID, in.ID); err != nil {
+				return err
+			}
+			if _, err := tx.Exec("DELETE FROM remote_pending_controllers WHERE hub=? AND space=? AND controller=?", h.App.Store.DeviceID, h.App.Store.DeviceID, in.ID); err != nil {
+				return err
+			}
+			if _, err := tx.Exec("DELETE FROM remote_private_chats WHERE hub=? AND space=? AND controller=?", h.App.Store.DeviceID, h.App.Store.DeviceID, in.ID); err != nil {
 				return err
 			}
 			_, err := tx.Exec("DELETE FROM remote_peers WHERE node_id=?", in.ID)
@@ -169,6 +182,7 @@ func (h *Host) Manage(ctx context.Context, in Management) (any, error) {
 			"loginSupported": runtime.GOOS == "darwin" || runtime.GOOS == "windows",
 			"lanAddr":        lanAddr,
 			"lanError":       lanError,
+			"policy":         readLocalPolicy(ctx, h.App.Store.DB),
 		}, nil
 	case "login":
 		return true, device.SetLogin(h.App.Store.Dir, in.Enabled)
@@ -181,13 +195,26 @@ func (h *Host) Manage(ctx context.Context, in Management) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		if direct && params.Reciprocal && in.Pair.Role == p.Workstation && !in.Pair.NoControl && params.HostID != h.App.Store.DeviceID {
+		var wasLAN bool
+		_ = h.App.Store.DB.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM remote_memberships WHERE lan=1)").Scan(&wasLAN)
+		if direct && params.Reciprocal && in.Pair.Role == p.Workstation && !in.Pair.NoControl {
+			if err = p.ResolveDirectPair(ctx, &params); err != nil {
+				return nil, err
+			}
+			if params.HostID == h.App.Store.DeviceID {
+				return nil, errors.New("cannot pair this device with itself")
+			}
+			in.Pair.Link = p.DirectPairLink(params.LANAddr, params.HostID, params.HostPub, params.Code, params.HostName)
 			in.Pair.reciprocal, err = h.returnGrant(ctx, p.Identity{ID: params.HostID, PublicKey: params.HostPub})
 			if err != nil {
 				return nil, err
 			}
 		}
 		v, err := PairStore(ctx, h.App.Store, in.Pair)
+		if err != nil && !wasLAN && in.Pair.reciprocal != nil {
+			_, _ = h.App.Store.DB.ExecContext(ctx, "UPDATE remote_memberships SET lan=0 WHERE hub=? AND space=?", h.App.Store.DeviceID, h.App.Store.DeviceID)
+			_, _ = h.syncLAN(false)
+		}
 		h.reload()
 		return v, err
 	}
@@ -196,22 +223,76 @@ func (h *Host) Manage(ctx context.Context, in Management) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		if len(bindings) == 0 && (in.Action == "access" || in.Action == "lan" || in.Action == "expose_all" || in.Action == "expose" || in.Action == "hide") {
-			scope, _, err := h.ensureDirectScope(ctx, in.Action == "lan" && in.Enabled)
-			if err != nil {
-				return nil, err
+		switch in.Action {
+		case "access", "lan", "expose_all", "expose", "hide", "allow_delegation":
+			var chosen *Binding
+			for i := range bindings {
+				if bindings[i].Role.Executes() && (chosen == nil || bindings[i].Direct) {
+					chosen = &bindings[i]
+				}
 			}
-			in.Scope = scope
-		} else if len(bindings) == 1 {
-			in.Scope = bindings[0].SharedScope
-		} else {
-			return nil, errors.New("select a paired Hub and space")
+			if chosen != nil {
+				in.Scope = chosen.SharedScope
+			} else if len(bindings) == 0 {
+				scope, _, err := h.ensureDirectScope(ctx, in.Action == "lan" && in.Enabled)
+				if err != nil {
+					return nil, err
+				}
+				in.Scope = scope
+			} else {
+				in.Scope = bindings[0].SharedScope
+			}
+		case "unpair", "devices", "control", "share_note", "preview_note":
+			var hubs []Binding
+			for _, b := range bindings {
+				if !b.Direct {
+					hubs = append(hubs, b)
+				}
+			}
+			if len(hubs) == 1 {
+				in.Scope = hubs[0].SharedScope
+			} else if len(bindings) == 1 {
+				in.Scope = bindings[0].SharedScope
+			} else {
+				return nil, errors.New("select a paired Hub and space")
+			}
+		default:
+			if len(bindings) == 1 {
+				in.Scope = bindings[0].SharedScope
+			} else if in.ControllerID != "" {
+				for _, b := range bindings {
+					var match bool
+					_ = h.App.Store.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM remote_trusted_controllers WHERE hub=?1 AND space=?2 AND controller=?3)
+						OR EXISTS(SELECT 1 FROM remote_pending_controllers WHERE hub=?1 AND space=?2 AND controller=?3)`,
+						b.HubID, b.SpaceID, in.ControllerID).Scan(&match)
+					if match {
+						in.Scope = b.SharedScope
+						break
+					}
+				}
+				if in.Scope.HubID == "" && in.Action == "trust" {
+					var hubs []Binding
+					for _, b := range bindings {
+						if !b.Direct {
+							hubs = append(hubs, b)
+						}
+					}
+					if len(hubs) == 1 {
+						in.Scope = hubs[0].SharedScope
+					}
+				}
+			}
+			if in.Scope.HubID == "" || in.Scope.SpaceID == "" {
+				return nil, errors.New("select a paired Hub and space")
+			}
 		}
 	}
 	st, err := stateFor(ctx, h.App.Store, in.Scope)
 	if err != nil {
 		return nil, err
 	}
+	isPersonal := st.Origin == "" || st.Membership.SpaceKind == "personal"
+	const personalExecCond = `(origin='' OR coalesce(json_extract(credential,'$.spaceKind'),'personal')='personal') AND json_extract(credential,'$.role') IN ('workstation','executor')`
 	switch in.Action {
 	case "access":
 		if !st.Membership.Role.Executes() {
@@ -225,10 +306,24 @@ func (h *Host) Manage(ctx context.Context, in Management) (any, error) {
 		if in.RequireApproval != nil && !*in.RequireApproval && st.Origin != "" && st.Membership.SpaceKind != "personal" {
 			return nil, errors.New("automatic trust requires a personal space")
 		}
-		_, err := h.App.Store.DB.ExecContext(ctx, `INSERT INTO remote_access(hub,space,level,read_only,confirm)
-			VALUES(?,?,coalesce(nullif(?,''),'workspace'),coalesce(?,0),coalesce(?,1))
-			ON CONFLICT(hub,space) DO UPDATE SET level=coalesce(nullif(?,''),level),read_only=coalesce(?,read_only),confirm=coalesce(?,confirm)`,
-			in.Scope.HubID, in.Scope.SpaceID, in.AccessLevel, in.ReadOnlyFS, in.RequireApproval, in.AccessLevel, in.ReadOnlyFS, in.RequireApproval)
+		if !isPersonal {
+			_, err := h.App.Store.DB.ExecContext(ctx, `INSERT INTO remote_access(hub,space,level,read_only,confirm)
+				VALUES(?,?,coalesce(nullif(?,''),'workspace'),coalesce(?,0),coalesce(?,1))
+				ON CONFLICT(hub,space) DO UPDATE SET level=coalesce(nullif(?,''),level),read_only=coalesce(?,read_only),confirm=coalesce(?,confirm)`,
+				in.Scope.HubID, in.Scope.SpaceID, in.AccessLevel, in.ReadOnlyFS, in.RequireApproval, in.AccessLevel, in.ReadOnlyFS, in.RequireApproval)
+			return true, err
+		}
+		err = h.App.Store.Write(ctx, func(tx *sql.Tx) error {
+			_, err := tx.Exec(`INSERT INTO remote_access(hub,space,level,read_only,confirm)
+				SELECT m.hub,m.space,coalesce(nullif(?1,''),'workspace'),coalesce(?2,0),CASE WHEN m.origin='' THEN 0 ELSE coalesce(?3,0) END
+				FROM remote_memberships m WHERE `+personalExecCond+`
+				ON CONFLICT(hub,space) DO UPDATE SET
+					level=coalesce(nullif(?1,''),remote_access.level),
+					read_only=coalesce(?2,remote_access.read_only),
+					confirm=CASE WHEN (SELECT origin FROM remote_memberships WHERE hub=remote_access.hub AND space=remote_access.space)='' THEN 0 ELSE coalesce(?3,remote_access.confirm) END`,
+				in.AccessLevel, in.ReadOnlyFS, in.RequireApproval)
+			return err
+		})
 		return true, err
 	case "pending_controllers", "discard_controller", "trust", "untrust", "rename_trusted", "permission", "set_permissions", "trusted":
 		return h.manageController(ctx, st, in)
@@ -240,7 +335,11 @@ func (h *Host) Manage(ctx context.Context, in Management) (any, error) {
 		}
 		h.configMu.Lock()
 		defer h.configMu.Unlock()
-		_, err = h.App.Store.DB.ExecContext(ctx, "UPDATE remote_memberships SET allow_delegation=? WHERE hub=? AND space=?", in.Enabled, in.Scope.HubID, in.Scope.SpaceID)
+		if isPersonal {
+			_, err = h.App.Store.DB.ExecContext(ctx, "UPDATE remote_memberships SET allow_delegation=? WHERE "+personalExecCond, in.Enabled)
+		} else {
+			_, err = h.App.Store.DB.ExecContext(ctx, "UPDATE remote_memberships SET allow_delegation=? WHERE hub=? AND space=?", in.Enabled, in.Scope.HubID, in.Scope.SpaceID)
+		}
 		return true, err
 	case "expose_all":
 		if !st.Membership.Role.Executes() {
@@ -249,6 +348,21 @@ func (h *Host) Manage(ctx context.Context, in Management) (any, error) {
 		h.configMu.Lock()
 		defer h.configMu.Unlock()
 		err = h.App.Store.Write(ctx, func(tx *sql.Tx) error {
+			if in.Enabled {
+				if _, err := tx.Exec("UPDATE agents SET data=json_remove(data,'$.localOnly') WHERE coalesce(json_extract(data,'$.archived'),0)=0 AND coalesce(json_extract(data,'$.localOnly'),0)!=0"); err != nil {
+					return err
+				}
+			}
+			if isPersonal {
+				if _, err := tx.Exec("UPDATE remote_memberships SET expose_all=?,version=version+1 WHERE "+personalExecCond, in.Enabled); err != nil {
+					return err
+				}
+				_, err := tx.Exec(`INSERT INTO shared_sync_log(hub,space,kind,object_id,version,chat_id)
+SELECT m.hub,m.space,'agent',a.id,m.version,'' FROM remote_memberships m CROSS JOIN agents a
+WHERE `+personalExecCond+`
+ON CONFLICT(hub,space,kind,object_id) DO UPDATE SET version=excluded.version,chat_id=''`)
+				return err
+			}
 			if _, err := tx.Exec("UPDATE remote_memberships SET expose_all=?,version=version+1 WHERE hub=? AND space=?", in.Enabled, in.Scope.HubID, in.Scope.SpaceID); err != nil {
 				return err
 			}
@@ -267,11 +381,22 @@ ON CONFLICT(hub,space,kind,object_id) DO UPDATE SET version=excluded.version,cha
 		defer h.configMu.Unlock()
 		err = h.App.Store.Write(ctx, func(tx *sql.Tx) error {
 			if in.Action == "hide" {
+				if isPersonal {
+					_, err := tx.Exec("DELETE FROM hub_exposed_agents WHERE agent_id=? AND EXISTS(SELECT 1 FROM remote_memberships m WHERE m.hub=hub_exposed_agents.hub AND m.space=hub_exposed_agents.space AND "+personalExecCond+")", in.AgentID)
+					return err
+				}
 				_, err := tx.Exec("DELETE FROM hub_exposed_agents WHERE hub=? AND space=? AND agent_id=?", in.Scope.HubID, in.Scope.SpaceID, in.AgentID)
 				return err
 			}
 			var id string
 			if err := tx.QueryRow("SELECT id FROM agents WHERE id=? AND coalesce(json_extract(data,'$.archived'),0)=0", in.AgentID).Scan(&id); err != nil {
+				return err
+			}
+			if _, err := tx.Exec("UPDATE agents SET data=json_remove(data,'$.localOnly') WHERE id=? AND coalesce(json_extract(data,'$.localOnly'),0)!=0", id); err != nil {
+				return err
+			}
+			if isPersonal {
+				_, err := tx.Exec("INSERT OR IGNORE INTO hub_exposed_agents SELECT hub,space,? FROM remote_memberships WHERE "+personalExecCond, id)
 				return err
 			}
 			_, err := tx.Exec("INSERT OR IGNORE INTO hub_exposed_agents VALUES(?,?,?)", in.Scope.HubID, in.Scope.SpaceID, id)
@@ -306,7 +431,14 @@ ON CONFLICT(hub,space,kind,object_id) DO UPDATE SET version=excluded.version,cha
 		if !st.Membership.Role.Executes() {
 			return nil, errors.New("executor role required")
 		}
-		_, err = h.App.Store.DB.ExecContext(ctx, "UPDATE remote_memberships SET lan=? WHERE hub=? AND space=?", in.Enabled, in.Scope.HubID, in.Scope.SpaceID)
+		if isPersonal {
+			if in.Enabled {
+				_, _, _ = h.ensureDirectScope(ctx, true)
+			}
+			_, err = h.App.Store.DB.ExecContext(ctx, "UPDATE remote_memberships SET lan=? WHERE "+personalExecCond, in.Enabled)
+		} else {
+			_, err = h.App.Store.DB.ExecContext(ctx, "UPDATE remote_memberships SET lan=? WHERE hub=? AND space=?", in.Enabled, in.Scope.HubID, in.Scope.SpaceID)
+		}
 		if err == nil && in.Enabled {
 			_, _ = h.syncLAN(true)
 		}
@@ -344,6 +476,12 @@ ON CONFLICT(hub,space,kind,object_id) DO UPDATE SET version=excluded.version,cha
 	case "devices":
 		var result json.RawMessage
 		err := st.Do(ctx, "GET", st.SpacePath()+"/"+in.Action, nil, &result)
+		if err == nil {
+			var devs []p.Device
+			if json.Unmarshal(result, &devs) == nil {
+				h.pruneRevokedHubControllers(ctx, in.Scope, devs)
+			}
+		}
 		return result, err
 	case "accept", "decline":
 		h.configMu.Lock()
@@ -359,7 +497,14 @@ ON CONFLICT(hub,space,kind,object_id) DO UPDATE SET version=excluded.version,cha
 		if out, ok, err := h.lanClient.Local(ctx, st, in.Method, in.Path, in.Body); ok {
 			return out, err
 		}
-		return Control(ctx, st, in.Method, in.Path, in.Body)
+		out, err := Control(ctx, st, in.Method, in.Path, in.Body)
+		if err == nil && in.Method == http.MethodDelete {
+			if id, ok := strings.CutPrefix(in.Path, st.SpacePath()+"/devices/"); ok && id != "" && !strings.Contains(id, "/") {
+				h.pruneRevokedHubControllers(ctx, in.Scope, []p.Device{{Identity: p.Identity{ID: id}, Revoked: true}})
+				h.reload()
+			}
+		}
+		return out, err
 	default:
 		return nil, errors.New("unknown device management action")
 	}

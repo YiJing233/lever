@@ -8,12 +8,14 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"math/rand/v2"
 	"net/http"
 	"net/url"
 	"os"
 	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -59,16 +61,15 @@ type connection struct {
 	detail string
 }
 type Binding struct {
-	LegacyPermissions bool          `json:"legacyPermissions,omitempty"`
-	AccessLevel       p.AccessLevel `json:"accessLevel"`
-	ReadOnlyFS        bool          `json:"readOnlyFs"`
-	RequireApproval   bool          `json:"requireApproval"`
-	Login             bool          `json:"login"`
-	LoginSupported    bool          `json:"loginSupported"`
-	LAN               bool          `json:"lan"`
-	LANAddr           string        `json:"lanAddr,omitempty"`
-	LANError          string        `json:"lanError,omitempty"`
-	Direct            bool          `json:"direct,omitempty"`
+	AccessLevel     p.AccessLevel `json:"accessLevel"`
+	ReadOnlyFS      bool          `json:"readOnlyFs"`
+	RequireApproval bool          `json:"requireApproval"`
+	Login           bool          `json:"login"`
+	LoginSupported  bool          `json:"loginSupported"`
+	LAN             bool          `json:"lan"`
+	LANAddr         string        `json:"lanAddr,omitempty"`
+	LANError        string        `json:"lanError,omitempty"`
+	Direct          bool          `json:"direct,omitempty"`
 	model.SharedScope
 	Origin          string   `json:"origin"`
 	SpaceKind       string   `json:"spaceKind,omitempty"`
@@ -81,6 +82,40 @@ type Binding struct {
 	Agents          []string `json:"agents"`
 	Acked           int64    `json:"acked"`
 	Version         int64    `json:"version"`
+}
+
+type LocalPolicy struct {
+	AccessLevel     p.AccessLevel `json:"accessLevel"`
+	ReadOnlyFS      bool          `json:"readOnlyFs"`
+	RequireApproval bool          `json:"requireApproval"`
+	ExposeAll       bool          `json:"exposeAll"`
+	AllowDelegation bool          `json:"allowDelegation"`
+	Agents          []string      `json:"agents"`
+	LAN             bool          `json:"lan"`
+}
+
+func readLocalPolicy(ctx context.Context, db *sql.DB) LocalPolicy {
+	out := LocalPolicy{
+		AccessLevel:     p.AccessWorkspace,
+		ExposeAll:       true,
+		AllowDelegation: true,
+		Agents:          []string{},
+	}
+	var hubID, spaceID string
+	err := db.QueryRowContext(ctx, `SELECT m.hub,m.space,m.lan,m.expose_all,m.allow_delegation,coalesce(x.level,'workspace'),coalesce(x.read_only,0)
+		FROM remote_memberships m LEFT JOIN remote_access x USING(hub,space)
+		WHERE json_extract(m.credential,'$.role') IN ('workstation','executor')
+		AND (m.origin='' OR coalesce(json_extract(m.credential,'$.spaceKind'),'personal')='personal')
+		ORDER BY (m.origin='') DESC, m.rowid LIMIT 1`).Scan(&hubID, &spaceID, &out.LAN, &out.ExposeAll, &out.AllowDelegation, &out.AccessLevel, &out.ReadOnlyFS)
+	if err == nil {
+		if agents, aerr := store.List[string](ctx, db, "SELECT json_quote(agent_id) FROM hub_exposed_agents WHERE hub=? AND space=? ORDER BY agent_id", hubID, spaceID); aerr == nil && agents != nil {
+			out.Agents = agents
+		}
+	}
+	_ = db.QueryRowContext(ctx, `SELECT coalesce(x.confirm,0) FROM remote_memberships m JOIN remote_access x USING(hub,space)
+		WHERE m.origin<>'' AND coalesce(json_extract(m.credential,'$.spaceKind'),'personal')='personal'
+		ORDER BY m.rowid LIMIT 1`).Scan(&out.RequireApproval)
+	return out
 }
 
 func Start(a *app.App) *Host {
@@ -114,14 +149,14 @@ func stateFor(ctx context.Context, s *store.Store, scope model.SharedScope) (p.C
 	return st, err
 }
 func (h *Host) Bindings(ctx context.Context) ([]Binding, error) {
-	rows, err := h.App.Store.DB.QueryContext(ctx, "SELECT hub,space,origin,coalesce(json_extract(credential,'$.spaceKind'),'personal'),json_extract(credential,'$.role'),acked,version,lan,expose_all,allow_delegation,coalesce(level,'workspace'),coalesce(read_only,0),coalesce(confirm,1),level IS NULL FROM remote_memberships LEFT JOIN remote_access USING(hub,space) ORDER BY origin,space")
+	rows, err := h.App.Store.DB.QueryContext(ctx, "SELECT hub,space,origin,coalesce(json_extract(credential,'$.spaceKind'),'personal'),json_extract(credential,'$.role'),acked,version,lan,expose_all,allow_delegation,coalesce(level,'workspace'),coalesce(read_only,0),CASE WHEN origin='' THEN 0 ELSE coalesce(confirm,0) END FROM remote_memberships LEFT JOIN remote_access USING(hub,space) ORDER BY origin,space")
 	if err != nil {
 		return nil, err
 	}
 	list := []Binding{}
 	for rows.Next() {
 		var v Binding
-		if err = rows.Scan(&v.HubID, &v.SpaceID, &v.Origin, &v.SpaceKind, &v.Role, &v.Acked, &v.Version, &v.LAN, &v.ExposeAll, &v.AllowDelegation, &v.AccessLevel, &v.ReadOnlyFS, &v.RequireApproval, &v.LegacyPermissions); err != nil {
+		if err = rows.Scan(&v.HubID, &v.SpaceID, &v.Origin, &v.SpaceKind, &v.Role, &v.Acked, &v.Version, &v.LAN, &v.ExposeAll, &v.AllowDelegation, &v.AccessLevel, &v.ReadOnlyFS, &v.RequireApproval); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -293,7 +328,7 @@ func (h *Host) sync(ctx context.Context, c *connection) error {
 	if slices.Contains(m.Features, p.FeatureTunnel) {
 		syncPath = "/ws/sync"
 	}
-	dialer := websocket.Dialer{HandshakeTimeout: 10 * time.Second, Proxy: http.ProxyFromEnvironment}
+	dialer := websocket.Dialer{HandshakeTimeout: 10 * time.Second, Proxy: http.ProxyFromEnvironment, TLSClientConfig: p.HubTLSConfig()}
 	dial := func(path string) (*websocket.Conn, *http.Response, error) {
 		req, err := st.Request(ctx, "GET", path, nil)
 		if err != nil {
@@ -314,7 +349,18 @@ func (h *Host) sync(ctx context.Context, c *connection) error {
 	}
 
 	if resp != nil {
-		if resp.StatusCode == 401 || resp.StatusCode == 403 {
+		var body string
+		if resp.StatusCode == 401 {
+			b, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+			body = string(b)
+		}
+		if resp.StatusCode == 401 && (resp.Header.Get(p.HeaderRevoked) == "1" || !strings.Contains(body, "clock skew")) {
+			_ = h.App.Store.Write(ctx, func(tx *sql.Tx) error {
+				_, err := tx.Exec("DELETE FROM remote_memberships WHERE hub=? AND space=? AND json_extract(credential,'$.token')=?", m.Hub.ID, m.SpaceID, m.Token)
+				return err
+			})
+			h.reload()
+		} else if resp.StatusCode == 401 || resp.StatusCode == 403 {
 			_, _ = h.App.Store.DB.ExecContext(ctx, "UPDATE remote_memberships SET policy=-1 WHERE hub=? AND space=? AND json_extract(credential,'$.token')=?", m.Hub.ID, m.SpaceID, m.Token)
 		}
 		resp.Body.Close()
@@ -489,8 +535,13 @@ func (h *Host) sync(ctx context.Context, c *connection) error {
 					h.acceptOffer(ctx, st, f)
 				}
 			case "refresh":
+				h.lanClient.ClearDiscoveryBackoff()
 				if _, err = h.App.Store.DB.ExecContext(ctx, "UPDATE remote_memberships SET policy=? WHERE hub=? AND space=? AND json_extract(credential,'$.token')=? AND policy<>?", f.Policy, m.Hub.ID, m.SpaceID, m.Token, f.Policy); err != nil {
 					return err
+				}
+				select {
+				case h.nodesChanged <- struct{}{}:
+				default:
 				}
 			case "ack":
 				if f.Version != pending || f.Epoch != epoch {
@@ -585,8 +636,10 @@ func PairStore(ctx context.Context, s *store.Store, in PairConfig) (model.Shared
 	if len(key) != ed25519.PrivateKeySize {
 		return scope, errors.New("invalid Host private key")
 	}
-	if in.Access == "" {
-		in.Access = p.AccessWorkspace
+	existing := readLocalPolicy(ctx, s.DB)
+	explicitAccess := in.Access != ""
+	if !explicitAccess {
+		in.Access = existing.AccessLevel
 	}
 	if !in.Access.Allows(p.AccessChat) {
 		return scope, errors.New("access must be chat, workspace or admin")
@@ -611,7 +664,6 @@ func PairStore(ctx context.Context, s *store.Store, in PairConfig) (model.Shared
 			if params.HostID == s.DeviceID {
 				return scope, errors.New("cannot pair this device with itself")
 			}
-			// Use the controller wire role for compatibility with older LAN Hosts.
 			pi.Role = p.Controller
 			pi.Reciprocal = in.reciprocal
 			st, receipt, err := p.PairDirect(ctx, params, pi, priv)
@@ -625,7 +677,25 @@ func PairStore(ctx context.Context, s *store.Store, in PairConfig) (model.Shared
 					return err
 				}
 				if in.reciprocal != nil {
-					return saveLANController(tx, model.SharedScope{HubID: s.DeviceID, SpaceID: s.DeviceID}, m.Hub, st.HostName, false)
+					localScope := model.SharedScope{HubID: s.DeviceID, SpaceID: s.DeviceID}
+					if err := saveLANController(tx, localScope, m.Hub, st.HostName, false); err != nil {
+						return err
+					}
+					if explicitAccess {
+						if _, err := tx.Exec("INSERT INTO remote_access(hub,space,level,confirm) VALUES(?,?,?,0) ON CONFLICT(hub,space) DO UPDATE SET level=excluded.level", localScope.HubID, localScope.SpaceID, in.Access); err != nil {
+							return err
+						}
+					}
+					if in.ExposeAll != nil {
+						if _, err := tx.Exec("UPDATE remote_memberships SET expose_all=?,version=version+1 WHERE hub=? AND space=?", *in.ExposeAll, localScope.HubID, localScope.SpaceID); err != nil {
+							return err
+						}
+					}
+					for _, id := range in.AgentIDs {
+						if _, err := tx.Exec("INSERT OR IGNORE INTO hub_exposed_agents SELECT ?,?,id FROM agents WHERE id=?", localScope.HubID, localScope.SpaceID, id); err != nil {
+							return err
+						}
+					}
 				}
 				return nil
 			})
@@ -644,27 +714,35 @@ func PairStore(ctx context.Context, s *store.Store, in PairConfig) (model.Shared
 	m := state.Membership
 	scope = model.SharedScope{HubID: m.Hub.ID, SpaceID: m.SpaceID}
 	err = s.Write(ctx, func(tx *sql.Tx) error {
-		expose := m.SpaceKind == "personal" && m.Role.Executes()
+		personalExec := m.SpaceKind == "personal" && m.Role.Executes()
+		expose := personalExec && existing.ExposeAll
 		if in.ExposeAll != nil {
 			expose = *in.ExposeAll && m.Role.Executes()
 		}
-		result, err := tx.Exec(`INSERT INTO remote_memberships(hub,space,origin,credential,epoch,expose_all) VALUES(?,?,?,?,?,?)
+		allowDelegation := personalExec && existing.AllowDelegation
+		result, err := tx.Exec(`INSERT INTO remote_memberships(hub,space,origin,credential,epoch,expose_all,allow_delegation,lan) VALUES(?,?,?,?,?,?,?,?)
 			ON CONFLICT(hub,space) DO UPDATE SET origin=excluded.origin,credential=excluded.credential,epoch=excluded.epoch,acked=0
-			WHERE json_extract(remote_memberships.credential,'$.hub.publicKey')=json_extract(excluded.credential,'$.hub.publicKey') AND json_extract(remote_memberships.credential,'$.userId')=json_extract(excluded.credential,'$.userId')`, scope.HubID, scope.SpaceID, state.Origin, store.JSON(m), p.NewID(), expose)
+			WHERE json_extract(remote_memberships.credential,'$.hub.publicKey')=json_extract(excluded.credential,'$.hub.publicKey') AND json_extract(remote_memberships.credential,'$.userId')=json_extract(excluded.credential,'$.userId')`, scope.HubID, scope.SpaceID, state.Origin, store.JSON(m), p.NewID(), expose, allowDelegation, personalExec && existing.LAN)
 		if err != nil {
 			return err
 		}
 		if n, _ := result.RowsAffected(); n != 1 {
 			return errors.New("paired Hub identity or owner changed")
 		}
+		agentIDs := in.AgentIDs
+		if in.ExposeAll == nil && len(agentIDs) == 0 && personalExec {
+			agentIDs = existing.Agents
+		}
 		if !expose && m.Role.Executes() {
-			for _, id := range in.AgentIDs {
+			for _, id := range agentIDs {
 				if _, err = tx.Exec("INSERT OR IGNORE INTO hub_exposed_agents SELECT ?,?,id FROM agents WHERE id=?", scope.HubID, scope.SpaceID, id); err != nil {
 					return err
 				}
 			}
 		}
-		_, err = tx.Exec("INSERT OR IGNORE INTO remote_access(hub,space,level,confirm) VALUES(?,?,?,?)", scope.HubID, scope.SpaceID, in.Access, m.SpaceKind != "personal")
+		confirm := m.SpaceKind != "personal" || existing.RequireApproval
+		_, err = tx.Exec(`INSERT INTO remote_access(hub,space,level,read_only,confirm) VALUES(?,?,?,?,?)
+			ON CONFLICT(hub,space) DO UPDATE SET level=CASE WHEN ?=1 THEN excluded.level ELSE remote_access.level END`, scope.HubID, scope.SpaceID, in.Access, personalExec && existing.ReadOnlyFS, confirm, explicitAccess)
 		return err
 	})
 	return scope, err
@@ -681,7 +759,17 @@ func (h *Host) Unpair(ctx context.Context, scope model.SharedScope) error {
 			return fmt.Errorf("revoking Hub credential: %w", err)
 		}
 	}
-	_, err = h.App.Store.DB.ExecContext(ctx, "DELETE FROM remote_memberships WHERE hub=? AND space=?", scope.HubID, scope.SpaceID)
+	h.lanClient.Forget(st)
+	err = h.App.Store.Write(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.Exec("DELETE FROM remote_commands WHERE hub=? AND space=?", scope.HubID, scope.SpaceID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec("DELETE FROM remote_note_tasks WHERE hub=? AND space=?", scope.HubID, scope.SpaceID); err != nil {
+			return err
+		}
+		_, err := tx.Exec("DELETE FROM remote_memberships WHERE hub=? AND space=?", scope.HubID, scope.SpaceID)
+		return err
+	})
 	h.reload()
 	return err
 }
@@ -695,6 +783,7 @@ func (h *Host) ensureDirectScope(ctx context.Context, enableLAN bool) (model.Sha
 	if len(key) != ed25519.PrivateKeySize {
 		return scope, nil, errors.New("invalid Host private key")
 	}
+	existing := readLocalPolicy(ctx, h.App.Store.DB)
 	pub := ed25519.PrivateKey(key).Public().(ed25519.PublicKey)
 	m := p.Membership{
 		Hub:       p.Identity{ID: h.App.Store.DeviceID, PublicKey: pub},
@@ -709,21 +798,27 @@ func (h *Host) ensureDirectScope(ctx context.Context, enableLAN bool) (model.Sha
 		lanVal = 1
 	}
 	err := h.App.Store.Write(ctx, func(tx *sql.Tx) error {
-		var existing bool
-		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM remote_memberships WHERE hub=? AND space=?)", scope.HubID, scope.SpaceID).Scan(&existing); err != nil {
+		var wasPresent bool
+		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM remote_memberships WHERE hub=? AND space=?)", scope.HubID, scope.SpaceID).Scan(&wasPresent); err != nil {
 			return err
 		}
-		_, err := tx.Exec(`INSERT INTO remote_memberships(hub,space,origin,credential,epoch,lan,policy,expose_all) VALUES(?,?,'',?,?,?,1,1)
+		_, err := tx.Exec(`INSERT INTO remote_memberships(hub,space,origin,credential,epoch,lan,policy,expose_all,allow_delegation) VALUES(?,?,'',?,?,?,1,?,?)
 			ON CONFLICT(hub,space) DO UPDATE SET credential=excluded.credential,policy=max(policy,1),lan=CASE WHEN ?=1 THEN 1 ELSE lan END`,
-			scope.HubID, scope.SpaceID, store.JSON(m), p.NewID(), lanVal, lanVal)
+			scope.HubID, scope.SpaceID, store.JSON(m), p.NewID(), lanVal, existing.ExposeAll, existing.AllowDelegation, lanVal)
 		if err != nil {
 			return err
 		}
-		if existing {
-			return nil
-		} // Preserve the original per-controller policy on upgrade.
-		_, err = tx.Exec("INSERT OR IGNORE INTO remote_access(hub,space,level) VALUES(?,?,'workspace')", scope.HubID, scope.SpaceID)
-		return err
+		if _, err = tx.Exec("INSERT OR IGNORE INTO remote_access(hub,space,level,read_only,confirm) VALUES(?,?,?,?,0)", scope.HubID, scope.SpaceID, existing.AccessLevel, existing.ReadOnlyFS); err != nil {
+			return err
+		}
+		if !wasPresent && !existing.ExposeAll {
+			for _, id := range existing.Agents {
+				if _, err = tx.Exec("INSERT OR IGNORE INTO hub_exposed_agents SELECT ?,?,id FROM agents WHERE id=?", scope.HubID, scope.SpaceID, id); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
 	})
 	return scope, pub, err
 }

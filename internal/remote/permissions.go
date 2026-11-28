@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"lever/internal/model"
@@ -80,7 +81,45 @@ func (h *Host) manageController(ctx context.Context, st p.ClientState, in Manage
 		}
 		return true, nil
 	case "untrust":
-		_, err := h.App.Store.DB.ExecContext(ctx, "DELETE FROM remote_trusted_controllers WHERE hub=? AND space=? AND controller=?", args...)
+		if st.Origin == "" {
+			if key, peers, perr := h.directPeerLookup(ctx); perr == nil {
+				for _, peer := range peers {
+					if peer.Membership.Hub.ID == in.ControllerID {
+						peer.Key = key
+						short, cancel := context.WithTimeout(ctx, 5*time.Second)
+						_ = h.lanClient.UnpairDirect(short, peer, in.ControllerID)
+						cancel()
+						h.lanClient.Forget(peer)
+						break
+					}
+				}
+			}
+		}
+		err := h.App.Store.Write(ctx, func(tx *sql.Tx) error {
+			if _, err := tx.Exec("DELETE FROM remote_trusted_controllers WHERE hub=? AND space=? AND controller=?", args...); err != nil {
+				return err
+			}
+			if _, err := tx.Exec("DELETE FROM remote_pending_controllers WHERE hub=? AND space=? AND controller=?", args...); err != nil {
+				return err
+			}
+			if _, err := tx.Exec("DELETE FROM remote_private_chats WHERE hub=? AND space=? AND controller=?", args...); err != nil {
+				return err
+			}
+			if st.Origin == "" {
+				_, err := tx.Exec("DELETE FROM remote_peers WHERE node_id=?", in.ControllerID)
+				return err
+			}
+			return nil
+		})
+		if err == nil && st.Origin == "" {
+			h.nodesMu.Lock()
+			if n := h.nodes[in.ControllerID]; n != nil {
+				n.cancel()
+				delete(h.nodes, in.ControllerID)
+			}
+			h.nodesMu.Unlock()
+			h.reload()
+		}
 		return true, err
 	case "rename_trusted":
 		name := strings.TrimSpace(in.Name)

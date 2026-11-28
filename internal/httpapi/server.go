@@ -111,7 +111,7 @@ func New(a *app.App, address, devOrigin string, assets fs.FS) (*Server, error) {
 	api := http.NewServeMux()
 	api.Handle("POST /api/remote", s.Remote.Handler())
 	api.HandleFunc("GET /api/nodes", func(w http.ResponseWriter, _ *http.Request) { respond(w, s.Remote.Nodes(), nil) })
-	for _, method := range []string{"GET", "PUT", "POST"} {
+	for _, method := range []string{"GET", "POST", "PUT", "PATCH", "DELETE"} {
 		api.HandleFunc(method+" /api/nodes/{node}/{route...}", func(w http.ResponseWriter, r *http.Request) {
 			if r.PathValue("node") == a.Store.DeviceID {
 				path := r.PathValue("route")

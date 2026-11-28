@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -12,6 +14,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"lever/internal/model"
@@ -21,9 +25,32 @@ import (
 )
 
 type connectedNode struct {
-	router *multinode.Node
-	cancel context.CancelFunc
-	view   NodeOverview
+	router    *multinode.Node
+	cancel    context.CancelFunc
+	view      NodeOverview
+	consumers atomic.Int32
+	watchMu   sync.Mutex
+	stopWatch context.CancelFunc
+	watchWake chan struct{}
+}
+
+func (n *connectedNode) cancelBackgroundWatch() {
+	n.watchMu.Lock()
+	stop := n.stopWatch
+	n.watchMu.Unlock()
+	if stop != nil {
+		stop()
+	}
+}
+
+func (n *connectedNode) wakeWatch() {
+	if n.watchWake == nil {
+		return
+	}
+	select {
+	case n.watchWake <- struct{}{}:
+	default:
+	}
 }
 type NodeView struct {
 	NodeOverview
@@ -33,6 +60,91 @@ type NodeView struct {
 
 func (h *Host) directPeers(ctx context.Context) ([]p.ClientState, error) {
 	return store.List[p.ClientState](ctx, h.App.Store.DB, `SELECT json_object('membership',json(membership),'directGrant',grant,'lanAddr',address,'hostName',name,'hostPlatform',platform,'direct',json('true')) FROM remote_peers ORDER BY node_id`)
+}
+
+func (h *Host) directPeerLookup(ctx context.Context) ([]byte, []p.ClientState, error) {
+	var key []byte
+	if err := h.App.Store.DB.QueryRowContext(ctx, "SELECT key FROM remote_identity").Scan(&key); err != nil {
+		return nil, nil, err
+	}
+	peers, err := h.directPeers(ctx)
+	return key, peers, err
+}
+
+func (h *Host) pruneRevokedHubControllers(ctx context.Context, scope model.SharedScope, devices []p.Device) {
+	var revoked []string
+	for _, d := range devices {
+		if d.Revoked && d.ID != "" && d.ID != h.App.Store.DeviceID {
+			revoked = append(revoked, d.ID)
+		}
+	}
+	if len(revoked) == 0 {
+		return
+	}
+	var toDelete []string
+	for _, id := range revoked {
+		var exists bool
+		err := h.App.Store.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM remote_trusted_controllers WHERE hub=?1 AND space=?2 AND controller=?3)
+			OR EXISTS(SELECT 1 FROM remote_pending_controllers WHERE hub=?1 AND space=?2 AND controller=?3)
+			OR EXISTS(SELECT 1 FROM remote_private_chats WHERE hub=?1 AND space=?2 AND controller=?3)`,
+			scope.HubID, scope.SpaceID, id).Scan(&exists)
+		if err == nil && exists {
+			toDelete = append(toDelete, id)
+		}
+	}
+	if len(toDelete) == 0 {
+		return
+	}
+	_ = h.App.Store.Write(ctx, func(tx *sql.Tx) error {
+		for _, id := range toDelete {
+			if _, err := tx.Exec("DELETE FROM remote_trusted_controllers WHERE hub=? AND space=? AND controller=?", scope.HubID, scope.SpaceID, id); err != nil {
+				return err
+			}
+			if _, err := tx.Exec("DELETE FROM remote_pending_controllers WHERE hub=? AND space=? AND controller=?", scope.HubID, scope.SpaceID, id); err != nil {
+				return err
+			}
+			if _, err := tx.Exec("DELETE FROM remote_private_chats WHERE hub=? AND space=? AND controller=?", scope.HubID, scope.SpaceID, id); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func (h *Host) forgetRevokedDirectPeer(ctx context.Context, nodeID string, pub []byte) {
+	if nodeID == "" || len(pub) == 0 {
+		return
+	}
+	if _, peers, err := h.directPeerLookup(ctx); err == nil {
+		for _, peer := range peers {
+			if peer.Membership.Hub.ID == nodeID && bytes.Equal(peer.Membership.Hub.PublicKey, pub) {
+				h.lanClient.Forget(peer)
+				break
+			}
+		}
+	}
+	pubB64 := base64.StdEncoding.EncodeToString(pub)
+	_ = h.App.Store.Write(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.Exec("DELETE FROM remote_peers WHERE node_id=? AND json_extract(membership,'$.hub.publicKey')=?", nodeID, pubB64); err != nil {
+			return err
+		}
+		if _, err := tx.Exec("DELETE FROM remote_trusted_controllers WHERE hub=? AND space=? AND controller=? AND pub=?", h.App.Store.DeviceID, h.App.Store.DeviceID, nodeID, pub); err != nil {
+			return err
+		}
+		if _, err := tx.Exec("DELETE FROM remote_pending_controllers WHERE hub=? AND space=? AND controller=? AND pub=?", h.App.Store.DeviceID, h.App.Store.DeviceID, nodeID, pub); err != nil {
+			return err
+		}
+		_, err := tx.Exec("DELETE FROM remote_private_chats WHERE hub=? AND space=? AND controller=?", h.App.Store.DeviceID, h.App.Store.DeviceID, nodeID)
+		return err
+	})
+	h.clearPeerCache(ctx, nodeID)
+	h.nodesMu.Lock()
+	if n := h.nodes[nodeID]; n != nil {
+		n.cancel()
+		delete(h.nodes, nodeID)
+	}
+	h.nodesMu.Unlock()
+	h.reload()
 }
 
 func (h *Host) pollNodes() {
@@ -82,7 +194,9 @@ func (h *Host) refreshNodes(ctx context.Context) {
 		var devices []p.Device
 		err = st.Do(probe, "GET", st.SpacePath()+"/devices", nil, &devices)
 		cancel()
-		if err != nil {
+		if err == nil {
+			h.pruneRevokedHubControllers(ctx, b.SharedScope, devices)
+		} else {
 			var he *p.HTTPError
 			if errors.As(err, &he) && (he.Status == 401 || he.Status == 403) {
 				continue
@@ -128,7 +242,7 @@ func (h *Host) refreshNodes(ctx context.Context) {
 				t.Info.Node = &cached.Node
 			}
 		}
-		n := &connectedNode{router: multinode.New(t, &h.lanClient), cancel: cancel, view: cached}
+		n := &connectedNode{router: multinode.New(t, &h.lanClient), cancel: cancel, view: cached, watchWake: make(chan struct{}, 1)}
 		h.nodes[id] = n
 		h.wg.Add(1)
 		go h.followNode(child, n)
@@ -139,18 +253,28 @@ func (h *Host) followNode(ctx context.Context, n *connectedNode) {
 	var watched string
 	var stop context.CancelFunc
 	var watchDone chan struct{}
-	defer func() {
+	stopCurrentWatch := func() {
 		if stop != nil {
+			n.watchMu.Lock()
+			n.stopWatch = nil
+			n.watchMu.Unlock()
 			stop()
 			<-watchDone
+			stop = nil
+			watchDone = nil
 		}
-	}()
+	}
+	defer stopCurrentWatch()
 	var revision int64
 	var epoch, previousRoute string
 	var previousLevel p.AccessLevel
 	for ctx.Err() == nil {
 		n.router.Probe(ctx)
 		status := n.router.Status()
+		if status.Revoked {
+			h.forgetRevokedDirectPeer(ctx, status.NodeID, status.PublicKey)
+			return
+		}
 		if status.Denied {
 			h.clearPeerCache(ctx, status.NodeID)
 			h.nodesMu.Lock()
@@ -158,17 +282,19 @@ func (h *Host) followNode(ctx context.Context, n *connectedNode) {
 			h.nodesMu.Unlock()
 			revision, epoch, previousRoute = 0, "", ""
 		}
-		if watched != status.Route || (watchDone != nil && closed(watchDone)) {
-			if stop != nil {
-				stop()
-				<-watchDone
-				stop = nil
-				watchDone = nil
-			}
-			watched = status.Route
+		wantRoute := status.Route
+		if n.consumers.Load() > 0 {
+			wantRoute = ""
+		}
+		if watched != wantRoute || (watchDone != nil && closed(watchDone)) {
+			stopCurrentWatch()
+			watched = wantRoute
 			if watched != "" {
 				var child context.Context
 				child, stop = context.WithCancel(ctx)
+				n.watchMu.Lock()
+				n.stopWatch = stop
+				n.watchMu.Unlock()
 				watchDone = make(chan struct{})
 				h.nodesMu.RLock()
 				cursor := n.view.Cursor
@@ -219,6 +345,7 @@ func (h *Host) followNode(ctx context.Context, n *connectedNode) {
 		select {
 		case <-ctx.Done():
 			return
+		case <-n.watchWake:
 		case <-time.After(4 * time.Second):
 		}
 	}
@@ -291,6 +418,13 @@ func (h *Host) EventSources(ctx context.Context) map[string]eventstream.Source {
 			continue
 		}
 		sources[id] = func(ctx context.Context, after int64, emit func(eventstream.Record) error) error {
+			node.consumers.Add(1)
+			node.cancelBackgroundWatch()
+			defer func() {
+				if node.consumers.Add(-1) == 0 {
+					node.wakeWatch()
+				}
+			}()
 			resp, err := node.router.Open(ctx, "GET", "/events?after="+strconv.FormatInt(after, 10), nil, nil)
 			if err != nil {
 				return err
@@ -299,7 +433,10 @@ func (h *Host) EventSources(ctx context.Context) map[string]eventstream.Source {
 			if resp.StatusCode != 200 {
 				return errors.New(resp.Status)
 			}
-			return eventstream.Consume(ctx, resp.Body, emit)
+			return eventstream.Consume(ctx, resp.Body, func(rec eventstream.Record) error {
+				h.App.RemoteNodeChanged()
+				return emit(rec)
+			})
 		}
 	}
 	return sources
