@@ -519,7 +519,15 @@ struct TopicDetailView: View {
 
             Spacer(minLength: 4)
 
-            WorkspaceActions(device: store.devices.first { $0.id == route.deviceId }, agent: route.agentId, chat: route.chatId, session: route.topicId)
+            WorkspaceActions(
+                device: store.devices.first { $0.id == route.deviceId },
+                agent: route.agentId,
+                agentName: agentName,
+                agentRoots: agentRecord?.workspaceRoots ?? [],
+                primaryRootId: agentRecord?.primaryRootId,
+                chat: route.chatId,
+                session: route.topicId
+            )
 
             HStack(spacing: 6) {
                 if let topic {

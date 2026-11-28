@@ -529,7 +529,15 @@ struct ChatDetailView: View {
 
             Spacer(minLength: 4)
 
-            WorkspaceActions(device: store.devices.first { $0.id == route.deviceId }, agent: route.agentId, chat: currentChatId, session: snapshot.mainSession?.id)
+            WorkspaceActions(
+                device: store.devices.first { $0.id == route.deviceId },
+                agent: route.agentId,
+                agentName: agentName,
+                agentRoots: agentRecord?.workspaceRoots ?? [],
+                primaryRootId: agentRecord?.primaryRootId,
+                chat: currentChatId,
+                session: snapshot.mainSession?.id
+            )
 
             // Right Drawer Trigger Button (also accessible by swiping left from right edge!)
             Button {

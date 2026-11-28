@@ -14,7 +14,7 @@ struct RunChangesSheetView: View {
     @State private var groups: [Group]?
     @State private var error: String?
     @State private var retry = 0
-    @State private var workspace: WorkspaceLocation?
+    @State private var showWorkspace = false
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -22,38 +22,76 @@ struct RunChangesSheetView: View {
             List {
                 if let error {
                     Text(error)
+                        .foregroundStyle(LeverTheme.inkSecondary)
                     Button("重试") { retry += 1 }
                 } else if let groups {
-                    if groups.allSatisfy({ ($0.files ?? []).isEmpty }) { Text("本轮没有可查看的文件变更") }
+                    if groups.allSatisfy({ ($0.files ?? []).isEmpty }) {
+                        Text("本轮没有可查看的文件变更")
+                            .foregroundStyle(LeverTheme.inkTertiary)
+                    }
                     ForEach(groups, id: \.root.id) { group in
                         Section {
                             ForEach(group.files ?? [], id: \.path) { file in
                                 NavigationLink {
                                     WorkingFileDiff(device: device, agent: agent, root: group.root.id, file: file)
                                 } label: {
-                                    VStack(alignment: .leading) {
-                                        Text(file.path).font(.body.monospaced()).lineLimit(3)
-                                        Text("\(file.status)   +\(file.additions)  −\(file.deletions)").font(.caption.monospacedDigit())
+                                    HStack(spacing: 10) {
+                                        VStack(alignment: .leading, spacing: 3) {
+                                            Text(file.path)
+                                                .font(.system(size: 13.5, design: .monospaced))
+                                                .foregroundStyle(LeverTheme.inkPrimary)
+                                                .lineLimit(3)
+                                            HStack(spacing: 8) {
+                                                Text(file.status)
+                                                    .foregroundStyle(LeverTheme.inkTertiary)
+                                                if file.binary == true {
+                                                    Text("二进制")
+                                                        .foregroundStyle(LeverTheme.inkTertiary)
+                                                } else {
+                                                    if file.additions > 0 {
+                                                        Text("+\(file.additions)")
+                                                            .foregroundStyle(LeverTheme.runningEmerald)
+                                                    }
+                                                    if file.deletions > 0 {
+                                                        Text("−\(file.deletions)")
+                                                            .foregroundStyle(LeverTheme.unreadRed)
+                                                    }
+                                                }
+                                            }
+                                            .font(.system(size: 12, design: .monospaced).monospacedDigit())
+                                        }
                                     }
                                 }
+                                .listRowBackground(LeverTheme.surface)
                             }
                         } header: {
                             if groups.count > 1 { Text(group.root.id) }
                         }
                     }
-                } else { ProgressView("正在读取本轮变更") }
+                } else {
+                    HStack(spacing: 10) {
+                        ProgressView()
+                        Text("正在读取本轮变更")
+                            .foregroundStyle(LeverTheme.inkSecondary)
+                    }
+                }
             }
+            .scrollContentBackground(.hidden)
+            .background(LeverTheme.canvas)
             .navigationTitle("本轮文件变更")
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
-                if NodeAction.workspace.unavailable(on: device) == nil, let device {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }
+                        .foregroundStyle(LeverTheme.inkPrimary)
+                }
+                if NodeAction.workspace.unavailable(on: device) == nil, device != nil {
                     ToolbarItem(placement: .primaryAction) {
                         Button("工作区") {
-                            Task {
-                                do { workspace = try await .open(device: device.id, agent: agent, chat: run.chatId) }
-                                catch { self.error = error.localizedDescription }
-                            }
+                            Haptics.light()
+                            showWorkspace = true
                         }
+                        .foregroundStyle(LeverTheme.inkPrimary)
                     }
                 }
             }
@@ -61,12 +99,21 @@ struct RunChangesSheetView: View {
                 error = NodeAction.changes.unavailable(on: device)
                 guard error == nil, let device else { return }
                 do {
-                    let review: Review = try await LeverBridge.shared.request("GET", path: peerGitPath(device.id, agent, "changes", ["run":run.id]))
+                    let review: Review = try await LeverBridge.shared.request("GET", path: peerGitPath(device.id, agent, "changes", ["run": run.id]))
                     groups = review.changes
                 } catch { self.error = error.localizedDescription }
             }
         }
-        .sheet(item: $workspace) { PeerWorkspaceBrowser(location: $0).ignoresSafeArea() }
+        .tint(LeverTheme.inkPrimary)
+        .sheet(isPresented: $showWorkspace) {
+            if let device {
+                WorkspaceSheetView(
+                    device: device,
+                    agentId: agent,
+                    initialTab: .changes
+                )
+            }
+        }
     }
 }
 
@@ -85,30 +132,44 @@ private struct WorkingFileDiff: View {
     @State private var patch: String?
     @State private var message: String?
     @State private var retry = 0
+
     var body: some View {
-        ScrollView {
+        Group {
             if let message {
-                Text(message)
-                if NodeAction.workspace.unavailable(on: device) == nil && file.binary != true {
-                    Button("重试") { retry += 1 }
+                VStack(spacing: 12) {
+                    Text(message)
+                        .font(.system(size: 13.5))
+                        .foregroundStyle(LeverTheme.inkSecondary)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 24)
+                    if NodeAction.workspace.unavailable(on: device) == nil && file.binary != true {
+                        Button("重试") { retry += 1 }
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(LeverTheme.surface)
+                            .padding(.horizontal, 18)
+                            .frame(height: 34)
+                            .background(LeverTheme.inkPrimary, in: Capsule())
+                            .buttonStyle(.plain)
+                    }
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(LeverTheme.canvas)
             } else if let patch {
-                if patch.isEmpty { Text("此文件当前没有工作区差异") }
-                else {
-                    // Choose a fence longer than any line in the patch can close.
-                    let longest = patch.components(separatedBy: CharacterSet.newlines).map { $0.prefix(while: { $0 == "~" }).count }.max() ?? 0
-                    let fence = String(repeating: "~", count: max(3, longest + 1))
-                    MarkdownContentView(text: "\(fence)diff\n\(patch)\n\(fence)", foreground: .primary)
-                }
-            } else { ProgressView() }
+                UnifiedDiffView(patch: patch, emptyMessage: "此文件当前没有工作区差异")
+            } else {
+                ProgressView("正在读取差异…")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(LeverTheme.canvas)
+            }
         }
-        .padding().navigationTitle("当前工作区差异").navigationBarTitleDisplayMode(.inline)
+        .navigationTitle((file.path as NSString).lastPathComponent)
+        .navigationBarTitleDisplayMode(.inline)
         .task(id: retry) {
             message = NodeAction.workspace.unavailable(on: device)
             guard message == nil, let device else { return }
             if file.binary == true { message = "二进制文件没有文本差异"; return }
             do {
-                let result: Response = try await LeverBridge.shared.request("GET", path: peerGitPath(device.id, agent, "diff", ["root":root,"mode":"working","path":file.path]))
+                let result: Response = try await LeverBridge.shared.request("GET", path: peerGitPath(device.id, agent, "diff", ["root": root, "mode": "working", "path": file.path]))
                 patch = result.patch
             } catch { message = error.localizedDescription }
         }

@@ -1,0 +1,772 @@
+import Photos
+import SwiftUI
+import Textual
+import UIKit
+import WebKit
+
+struct WorkspaceFileView: View {
+    let device: DeviceInfo
+    let agentId: String
+    let root: WorkspaceRoot
+    let filePath: String
+    var highlightLine: Int? = nil
+
+    @State private var fileKind: WorkspaceFileKind
+    @State private var content: WorkspaceFileContent?
+    @State private var image: UIImage?
+    @State private var tempFileURL: URL?
+    @State private var isLoading = true
+    @State private var errorMessage: String?
+    @State private var retryToken = 0
+
+    // Display & edit modes
+    @State private var markdownPreviewMode = true
+    @State private var htmlPreviewMode = false
+    @State private var isEditing = false
+    @State private var draftText = ""
+    @State private var isSaving = false
+    @State private var showLineNumbers: Bool
+    @State private var wordWrap = false
+    @State private var zoomed = false
+    @State private var toastMessage: String?
+    @State private var alertMessage: String?
+    @State private var showDiscardAlert = false
+    @State private var showConflictAlert = false
+
+    private var fileName: String {
+        (filePath as NSString).lastPathComponent
+    }
+
+    private var isReadOnly: Bool {
+        device.node?.readOnlyFs == true
+    }
+
+    private var canEdit: Bool {
+        guard !isReadOnly, let content, !content.truncated else { return false }
+        return fileKind == .text || fileKind == .markdown || fileKind == .html
+    }
+
+    private var hasUnsavedChanges: Bool {
+        isEditing && draftText != (content?.content ?? "")
+    }
+
+    init(
+        device: DeviceInfo,
+        agentId: String,
+        root: WorkspaceRoot,
+        filePath: String,
+        highlightLine: Int? = nil
+    ) {
+        self.device = device
+        self.agentId = agentId
+        self.root = root
+        self.filePath = filePath
+        self.highlightLine = highlightLine
+        let kind = WorkspaceFileKind.classify(path: filePath)
+        _fileKind = State(initialValue: kind)
+        _showLineNumbers = State(initialValue: highlightLine != nil)
+    }
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            Group {
+                if isLoading {
+                    VStack(spacing: 10) {
+                        ProgressView()
+                            .tint(LeverTheme.inkSecondary)
+                        Text("正在读取文件…")
+                            .font(.system(size: 13))
+                            .foregroundStyle(LeverTheme.inkTertiary)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(LeverTheme.canvas)
+                } else if let errorMessage {
+                    VStack(spacing: 12) {
+                        Image(systemName: "exclamationmark.triangle")
+                            .font(.system(size: 26, weight: .light))
+                            .foregroundStyle(LeverTheme.inkTertiary)
+                        Text(errorMessage)
+                            .font(.system(size: 13.5))
+                            .foregroundStyle(LeverTheme.inkSecondary)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 24)
+                        Button {
+                            Haptics.light()
+                            retryToken &+= 1
+                        } label: {
+                            Text("重试")
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .foregroundStyle(LeverTheme.surface)
+                                .padding(.horizontal, 18)
+                                .frame(height: 34)
+                                .background(LeverTheme.inkPrimary, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(LeverTheme.canvas)
+                } else {
+                    fileBody
+                }
+            }
+
+            if let toastMessage {
+                Text(toastMessage)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(LeverTheme.surface)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(LeverTheme.inkPrimary.opacity(0.92), in: Capsule())
+                    .padding(.bottom, 18)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .navigationTitle(fileName)
+        .navigationBarTitleDisplayMode(.inline)
+        .navigationBarBackButtonHidden(isEditing)
+        .interactiveDismissDisabled(hasUnsavedChanges)
+        .toolbar {
+            if isEditing {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") {
+                        if hasUnsavedChanges {
+                            showDiscardAlert = true
+                        } else {
+                            isEditing = false
+                        }
+                    }
+                    .foregroundStyle(LeverTheme.inkSecondary)
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        Task { await saveFile() }
+                    } label: {
+                        if isSaving {
+                            ProgressView().scaleEffect(0.75)
+                        } else {
+                            Text("保存")
+                                .fontWeight(.semibold)
+                        }
+                    }
+                    .disabled(!hasUnsavedChanges || isSaving)
+                    .foregroundStyle(hasUnsavedChanges ? LeverTheme.inkPrimary : LeverTheme.inkTertiary)
+                }
+            } else {
+                ToolbarItemGroup(placement: .primaryAction) {
+                    if fileKind == .markdown, content != nil {
+                        Button {
+                            Haptics.light()
+                            markdownPreviewMode.toggle()
+                        } label: {
+                            Image(systemName: markdownPreviewMode ? "chevron.left.forwardslash.chevron.right" : "doc.richtext")
+                                .font(.system(size: 14, weight: .medium))
+                        }
+                        .accessibilityLabel(markdownPreviewMode ? "查看源码" : "渲染预览")
+                    } else if fileKind == .html, content != nil {
+                        Button {
+                            Haptics.light()
+                            htmlPreviewMode.toggle()
+                        } label: {
+                            Image(systemName: htmlPreviewMode ? "chevron.left.forwardslash.chevron.right" : "eye")
+                                .font(.system(size: 14, weight: .medium))
+                        }
+                        .accessibilityLabel(htmlPreviewMode ? "查看源码" : "预览 HTML")
+                    }
+
+                    if canEdit {
+                        Button {
+                            Haptics.light()
+                            draftText = content?.content ?? ""
+                            markdownPreviewMode = false
+                            htmlPreviewMode = false
+                            isEditing = true
+                        } label: {
+                            Image(systemName: "pencil")
+                                .font(.system(size: 14, weight: .medium))
+                        }
+                        .accessibilityLabel("编辑文件")
+                    }
+
+                    fileMoreMenu
+                }
+            }
+        }
+        .task(id: retryToken) {
+            await loadFile()
+        }
+        .onDisappear {
+            if let tempFileURL {
+                try? FileManager.default.removeItem(at: tempFileURL.deletingLastPathComponent())
+            }
+        }
+        .alert("放弃未保存的修改？", isPresented: $showDiscardAlert) {
+            Button("继续编辑", role: .cancel) {}
+            Button("放弃修改", role: .destructive) {
+                isEditing = false
+                draftText = content?.content ?? ""
+            }
+        } message: {
+            Text("当前文件的修改尚未保存到电脑端。")
+        }
+        .alert("文件已被修改", isPresented: $showConflictAlert) {
+            Button("保留当前编辑", role: .cancel) {}
+            Button("重新加载最新版本", role: .destructive) {
+                isEditing = false
+                retryToken &+= 1
+            }
+        } message: {
+            Text("电脑端该文件已被其他程序更新，重新加载后可基于最新版本继续编辑。")
+        }
+        .alert("文件操作", isPresented: Binding(get: { alertMessage != nil }, set: { if !$0 { alertMessage = nil } })) {
+            Button("好") {}
+        } message: {
+            Text(alertMessage ?? "")
+        }
+    }
+
+    // MARK: - Body Dispatch
+
+    @ViewBuilder
+    private var fileBody: some View {
+        if isEditing {
+            NativeCodeEditorView(text: $draftText)
+                .background(LeverTheme.surface)
+                .ignoresSafeArea(.container, edges: .bottom)
+        } else if fileKind == .image, let image {
+            ZoomImage(image: image, zoomed: $zoomed)
+                .background(LeverTheme.canvas)
+        } else if fileKind == .quickLook, let tempFileURL {
+            FileQuickLook(url: tempFileURL)
+                .ignoresSafeArea(.container, edges: .bottom)
+        } else if let content {
+            VStack(spacing: 0) {
+                if content.truncated {
+                    HStack(spacing: 6) {
+                        Image(systemName: "info.circle")
+                            .font(.system(size: 12))
+                        Text("文件较大，当前仅显示前段内容（只读）")
+                            .font(.system(size: 12))
+                        Spacer()
+                    }
+                    .foregroundStyle(LeverTheme.inkSecondary)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(LeverTheme.surfaceElevated)
+                    .overlay(alignment: .bottom) {
+                        Rectangle().fill(LeverTheme.hairline).frame(height: 0.5)
+                    }
+                }
+
+                if fileKind == .markdown && markdownPreviewMode {
+                    ScrollView {
+                        MarkdownContentView(text: content.content, foreground: LeverTheme.inkPrimary)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 14)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .background(LeverTheme.surface)
+                } else if fileKind == .html && htmlPreviewMode {
+                    SandboxedHTMLPreview(html: content.content)
+                        .ignoresSafeArea(.container, edges: .bottom)
+                } else {
+                    codeViewer(content.content)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func codeViewer(_ text: String) -> some View {
+        let isLarge = text.utf8.count > 60_000 || text.components(separatedBy: "\n").count > 1200
+        if showLineNumbers || highlightLine != nil || isLarge {
+            LineNumberedCodeView(
+                text: text,
+                wordWrap: wordWrap,
+                showLineNumbers: showLineNumbers || highlightLine != nil,
+                highlightLine: highlightLine
+            )
+        } else {
+            HighlightedCodeView(
+                text: text,
+                language: WorkspaceFileKind.syntaxLanguage(for: filePath),
+                wordWrap: wordWrap
+            )
+        }
+    }
+
+    @ViewBuilder
+    private var fileMoreMenu: some View {
+        Menu {
+            if let content {
+                Button {
+                    UIPasteboard.general.string = content.content
+                    Haptics.light()
+                    showToast("已复制文件内容")
+                } label: {
+                    Label("复制全部内容", systemImage: "doc.on.doc")
+                }
+
+                Button {
+                    UIPasteboard.general.string = filePath
+                    Haptics.light()
+                    showToast("已复制相对路径")
+                } label: {
+                    Label("复制路径", systemImage: "link")
+                }
+
+                Divider()
+
+                Toggle(isOn: $wordWrap) {
+                    Label("自动换行", systemImage: "text.alignleft")
+                }
+
+                Toggle(isOn: $showLineNumbers) {
+                    Label("显示行号", systemImage: "list.number")
+                }
+            }
+
+            if fileKind == .image, let tempFileURL {
+                Button {
+                    Task { await saveImageToPhotos(tempFileURL) }
+                } label: {
+                    Label("保存到相册", systemImage: "square.and.arrow.down")
+                }
+            }
+
+            if let tempFileURL {
+                ShareLink(item: tempFileURL) {
+                    Label("分享文件", systemImage: "square.and.arrow.up")
+                }
+            } else if let content {
+                ShareLink(item: content.content) {
+                    Label("分享文本", systemImage: "square.and.arrow.up")
+                }
+            }
+
+            Divider()
+
+            Button {
+                Haptics.light()
+                retryToken &+= 1
+            } label: {
+                Label("重新加载", systemImage: "arrow.clockwise")
+            }
+        } label: {
+            Image(systemName: "ellipsis.circle")
+                .font(.system(size: 15, weight: .medium))
+        }
+        .foregroundStyle(LeverTheme.inkPrimary)
+    }
+
+    // MARK: - Networking
+
+    private func loadFile() async {
+        isLoading = true
+        errorMessage = nil
+        do {
+            if fileKind == .image || fileKind == .quickLook {
+                try await loadBinaryFile()
+            } else {
+                do {
+                    let path = WorkspaceAPI.agentPath(
+                        device: device.id,
+                        agent: agentId,
+                        resource: "file",
+                        query: [("root", root.id), ("path", filePath)]
+                    )
+                    let loaded: WorkspaceFileContent = try await LeverBridge.shared.request("GET", path: path)
+                    guard !Task.isCancelled else { return }
+                    content = loaded
+                    draftText = loaded.content
+                } catch let LeverCoreError.http(code, _) where code == 400 {
+                    // Server rejected non-UTF8 / binary file for text read — transparently fall back to binary QuickLook!
+                    fileKind = .quickLook
+                    try await loadBinaryFile()
+                }
+            }
+            if !Task.isCancelled {
+                isLoading = false
+            }
+        } catch {
+            if !Task.isCancelled {
+                errorMessage = error.localizedDescription
+                isLoading = false
+            }
+        }
+    }
+
+    private func loadBinaryFile() async throws {
+        let binaryPath = WorkspaceAPI.rawFileBinaryPath(
+            device: device.id,
+            agent: agentId,
+            rootId: root.id,
+            path: filePath
+        )
+        let data = try await LeverBridge.shared.fetchBinary(binaryPath)
+        try Task.checkCancellation()
+        if fileKind == .image, let decoded = UIImage(data: data) {
+            image = decoded
+        } else if fileKind == .image {
+            fileKind = .quickLook
+        }
+        let targetName = fileName
+        let localURL = try await Task.detached {
+            try Self.writeTemporaryFile(data, named: targetName)
+        }.value
+        guard !Task.isCancelled else {
+            try? FileManager.default.removeItem(at: localURL.deletingLastPathComponent())
+            return
+        }
+        if let old = tempFileURL {
+            try? FileManager.default.removeItem(at: old.deletingLastPathComponent())
+        }
+        tempFileURL = localURL
+    }
+
+    private func saveFile() async {
+        guard let current = content, !isSaving else { return }
+        isSaving = true
+        defer { isSaving = false }
+        do {
+            let path = WorkspaceAPI.agentPath(
+                device: device.id,
+                agent: agentId,
+                resource: "file",
+                query: [("root", root.id), ("path", filePath)]
+            )
+            let body = WorkspaceFileWriteRequest(
+                content: draftText,
+                version: current.version,
+                rootPath: root.path
+            )
+            let saved: WorkspaceFileContent = try await LeverBridge.shared.request("PUT", path: path, body: body)
+            content = saved
+            draftText = saved.content
+            isEditing = false
+            Haptics.success()
+            showToast("已保存到电脑")
+        } catch let LeverCoreError.http(code, _) where code == 409 {
+            showConflictAlert = true
+        } catch {
+            alertMessage = "保存失败：\(error.localizedDescription)"
+        }
+    }
+
+    private func saveImageToPhotos(_ fileURL: URL) async {
+        do {
+            try await PHPhotoLibrary.shared().performChanges {
+                PHAssetCreationRequest.forAsset().addResource(with: .photo, fileURL: fileURL, options: nil)
+            }
+            Haptics.success()
+            showToast("已保存到相册")
+        } catch {
+            alertMessage = error.localizedDescription
+        }
+    }
+
+    private func showToast(_ text: String) {
+        withAnimation(.easeOut(duration: 0.2)) {
+            toastMessage = text
+        }
+        Task {
+            try? await Task.sleep(for: .seconds(2))
+            withAnimation(.easeOut(duration: 0.2)) {
+                if toastMessage == text { toastMessage = nil }
+            }
+        }
+    }
+
+    private nonisolated static func writeTemporaryFile(_ data: Data, named: String) throws -> URL {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+        let base = (named as NSString).lastPathComponent
+        let safe = ["", ".", "..", "/"].contains(base) ? "file" : base
+        let url = dir.appendingPathComponent(safe)
+        try data.write(to: url, options: [.atomic, .completeFileProtection])
+        return url
+    }
+}
+
+// MARK: - Prism Syntax-Highlighted Full-Bleed Code View (Textual)
+
+private struct PreparedCodeMarkup: MarkupParser {
+    let source: String
+    let value: AttributedString
+    func attributedString(for input: String) throws -> AttributedString { value }
+}
+
+private struct HighlightedCodeView: View {
+    let text: String
+    let language: String
+    let wordWrap: Bool
+
+    @State private var prepared: PreparedCodeMarkup?
+
+    private struct ParseKey: Hashable {
+        let text: String
+        let language: String
+    }
+
+    var body: some View {
+        ScrollView(.vertical) {
+            if let prepared {
+                StructuredText(prepared.source, parser: prepared)
+                    .font(.system(size: 13, design: .monospaced))
+                    .foregroundStyle(LeverTheme.inkPrimary)
+                    .textual.highlighterTheme(Self.theme)
+                    .textual.codeBlockStyle(FullBleedCodeBlockStyle(wordWrap: wordWrap))
+                    .textual.textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                Text(verbatim: text)
+                    .font(.system(size: 13, design: .monospaced))
+                    .foregroundStyle(LeverTheme.inkPrimary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
+            }
+        }
+        .background(LeverTheme.surface)
+        .task(id: ParseKey(text: text, language: language)) {
+            let sourceText = text
+            let lang = language
+            let work = Task.detached(priority: .userInitiated) { () -> PreparedCodeMarkup? in
+                let longest = sourceText
+                    .components(separatedBy: .newlines)
+                    .map { $0.prefix(while: { $0 == "~" }).count }
+                    .max() ?? 0
+                let fence = String(repeating: "~", count: max(3, longest + 1))
+                let fenced = "\(fence)\(lang)\n\(sourceText)\n\(fence)"
+                try Task.checkCancellation()
+                guard let parsed = try? AttributedString(markdown: fenced, including: \.textual) else {
+                    return nil
+                }
+                return PreparedCodeMarkup(source: fenced, value: parsed)
+            }
+            let result = await withTaskCancellationHandler { try? await work.value } onCancel: { work.cancel() }
+            if !Task.isCancelled {
+                prepared = result
+            }
+        }
+    }
+
+    private static let theme = StructuredText.HighlighterTheme(
+        foregroundColor: .init(LeverTheme.inkPrimary),
+        backgroundColor: .init(LeverTheme.surface),
+        tokenProperties: [
+            .keyword: AnyTextProperty(.fontWeight(.semibold)),
+            .comment: AnyTextProperty(.foregroundColor(LeverTheme.inkTertiary)),
+            .string: AnyTextProperty(.foregroundColor(LeverTheme.inkSecondary)),
+            "inserted": AnyTextProperty(.foregroundColor(LeverTheme.runningEmerald)),
+            "deleted": AnyTextProperty(.foregroundColor(LeverTheme.unreadRed)),
+        ]
+    )
+}
+
+private struct FullBleedCodeBlockStyle: StructuredText.CodeBlockStyle {
+    let wordWrap: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        if wordWrap {
+            configuration.label
+                .textual.lineSpacing(.fontScaled(0.28))
+                .monospaced()
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+        } else {
+            Overflow { state in
+                configuration.label
+                    .textual.lineSpacing(.fontScaled(0.28))
+                    .monospaced()
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: true, vertical: true)
+                    .frame(minWidth: state.containerWidth, alignment: .leading)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
+            }
+        }
+    }
+}
+
+// MARK: - Fast LazyVStack Line-Numbered Code View (Large Files & Search Jump)
+
+private struct LineNumberedCodeView: View {
+    let text: String
+    let wordWrap: Bool
+    let showLineNumbers: Bool
+    let highlightLine: Int?
+
+    private var lines: [String] {
+        text.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
+    }
+
+    var body: some View {
+        let allLines = lines
+        let gutterDigits = max(2, String(allLines.count).count)
+        let gutterWidth = CGFloat(gutterDigits) * 8 + 14
+
+        ScrollViewReader { proxy in
+            Group {
+                if wordWrap {
+                    ScrollView(.vertical) {
+                        linesStack(allLines, gutterWidth: gutterWidth, wrap: true)
+                    }
+                } else {
+                    ScrollView([.vertical, .horizontal]) {
+                        linesStack(allLines, gutterWidth: gutterWidth, wrap: false)
+                            .frame(minWidth: UIScreen.main.bounds.width, alignment: .leading)
+                    }
+                }
+            }
+            .background(LeverTheme.surface)
+            .onAppear {
+                if let target = highlightLine, target >= 1, target <= allLines.count {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                        withAnimation(.easeOut(duration: 0.2)) {
+                            proxy.scrollTo(target, anchor: .center)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func linesStack(_ allLines: [String], gutterWidth: CGFloat, wrap: Bool) -> some View {
+        LazyVStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(allLines.enumerated()), id: \.offset) { idx, line in
+                let number = idx + 1
+                let isHit = highlightLine == number
+                HStack(alignment: .top, spacing: 0) {
+                    if showLineNumbers {
+                        Text("\(number)")
+                            .font(.system(size: 11, design: .monospaced).monospacedDigit())
+                            .foregroundStyle(isHit ? LeverTheme.inkPrimary : LeverTheme.inkTertiary)
+                            .frame(width: gutterWidth, alignment: .trailing)
+                            .padding(.trailing, 10)
+                            .padding(.vertical, 2.5)
+                    }
+
+                    Text(verbatim: line.isEmpty ? " " : line)
+                        .font(.system(size: 12.5, design: .monospaced))
+                        .foregroundStyle(LeverTheme.inkPrimary)
+                        .fixedSize(horizontal: !wrap, vertical: true)
+                        .frame(maxWidth: wrap ? .infinity : nil, alignment: .leading)
+                        .textSelection(.enabled)
+                        .padding(.leading, showLineNumbers ? 0 : 14)
+                        .padding(.trailing, 14)
+                        .padding(.vertical, 2.5)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(isHit ? LeverTheme.approvalAmberSoft : Color.clear)
+                .id(number)
+            }
+        }
+        .padding(.vertical, 10)
+    }
+}
+
+// MARK: - Native UIKit Monospace Code Editor
+
+private struct NativeCodeEditorView: UIViewRepresentable {
+    @Binding var text: String
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(text: $text)
+    }
+
+    func makeUIView(context: Context) -> UITextView {
+        let tv = UITextView()
+        tv.delegate = context.coordinator
+        tv.font = .monospacedSystemFont(ofSize: 13.5, weight: .regular)
+        tv.textColor = UIColor.label
+        tv.backgroundColor = .clear
+        tv.autocorrectionType = .no
+        tv.autocapitalizationType = .none
+        tv.smartQuotesType = .no
+        tv.smartDashesType = .no
+        tv.smartInsertDeleteType = .no
+        tv.spellCheckingType = .no
+        tv.keyboardDismissMode = .interactive
+        tv.alwaysBounceVertical = true
+        tv.textContainerInset = UIEdgeInsets(top: 12, left: 10, bottom: 24, right: 10)
+        tv.text = text
+        tv.inputAccessoryView = context.coordinator.makeToolbar(for: tv)
+        return tv
+    }
+
+    func updateUIView(_ uiView: UITextView, context: Context) {
+        if uiView.text != text {
+            let selected = uiView.selectedRange
+            uiView.text = text
+            if selected.location <= (text as NSString).length {
+                uiView.selectedRange = selected
+            }
+        }
+    }
+
+    final class Coordinator: NSObject, UITextViewDelegate {
+        @Binding var text: String
+        weak var textView: UITextView?
+
+        init(text: Binding<String>) {
+            _text = text
+        }
+
+        func textViewDidChange(_ textView: UITextView) {
+            text = textView.text
+        }
+
+        func makeToolbar(for textView: UITextView) -> UIToolbar {
+            self.textView = textView
+            let bar = UIToolbar(frame: CGRect(x: 0, y: 0, width: UIScreen.main.bounds.width, height: 42))
+            bar.barStyle = .default
+            let tab = UIBarButtonItem(title: "Tab", style: .plain, target: self, action: #selector(insertTab))
+            let undo = UIBarButtonItem(image: UIImage(systemName: "arrow.uturn.backward"), style: .plain, target: self, action: #selector(triggerUndo))
+            let redo = UIBarButtonItem(image: UIImage(systemName: "arrow.uturn.forward"), style: .plain, target: self, action: #selector(triggerRedo))
+            let flex = UIBarButtonItem(barButtonSystemItem: .flexibleSpace, target: nil, action: nil)
+            let done = UIBarButtonItem(title: "完成", style: .done, target: self, action: #selector(dismissKeyboard))
+            bar.items = [tab, undo, redo, flex, done]
+            bar.tintColor = .label
+            bar.sizeToFit()
+            return bar
+        }
+
+        @objc private func insertTab() {
+            textView?.insertText("  ")
+        }
+
+        @objc private func triggerUndo() {
+            textView?.undoManager?.undo()
+        }
+
+        @objc private func triggerRedo() {
+            textView?.undoManager?.redo()
+        }
+
+        @objc private func dismissKeyboard() {
+            textView?.resignFirstResponder()
+        }
+    }
+}
+
+// MARK: - Inline Chrome-Free Sandboxed HTML Preview (Zero Localhost, Zero Safari Bar)
+
+private struct SandboxedHTMLPreview: UIViewRepresentable {
+    let html: String
+
+    func makeUIView(context: Context) -> WKWebView {
+        let config = WKWebViewConfiguration()
+        config.defaultWebpagePreferences.allowsContentJavaScript = false
+        config.websiteDataStore = .nonPersistent()
+        let web = WKWebView(frame: .zero, configuration: config)
+        web.isOpaque = false
+        web.backgroundColor = .systemBackground
+        web.scrollView.backgroundColor = .systemBackground
+        web.loadHTMLString(html, baseURL: nil)
+        return web
+    }
+
+    func updateUIView(_ uiView: WKWebView, context: Context) {}
+}

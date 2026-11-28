@@ -86,6 +86,10 @@ D8298818B7734E0834D62B26 = {isa = XCBuildConfiguration; buildSettings = {
 		6F0398DDE8A160733FB7E905 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 448F490B3A677FC4BC317678 /* SettingsView.swift */; };
 		E9740669978FD82FF13185DF /* RemoteTerminalClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = FEEDC9359C55B23CCF55965E /* RemoteTerminalClient.swift */; };
 		55B9446F3696A6CA52C5AD28 /* TerminalSheetView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D06E9840FD68B20AF3485808 /* TerminalSheetView.swift */; };
+		30276A299265320B20F03B87 /* UnifiedDiffView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 403E3A9FB1F38F6896AD2003 /* UnifiedDiffView.swift */; };
+		2476B065D494EEC08B3AB73E /* WorkspaceFileView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DBF29AE21838B9DABA3B5241 /* WorkspaceFileView.swift */; };
+		EA2ED75A1EDFDB5900840583 /* WorkspaceModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3E92E5D60E993BEE12BEDC62 /* WorkspaceModels.swift */; };
+		1B631794EEBF58B40BF0E002 /* WorkspaceSheetView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 627C1DE7E44BC67F2E094234 /* WorkspaceSheetView.swift */; };
 		FDB8FECF592A2912541057F4 /* LeverLiveActivity.swift in Sources */ = {isa = PBXBuildFile; fileRef = 556391837C0034A3348D9622 /* LeverLiveActivity.swift */; };
 		FC97AAE2B8275CF30109D778 = {isa = PBXBuildFile; fileRef = 556391837C0034A3348D9622; };
 		F03F173B140B24387EEC546A /* LeverActivityAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = 702C9A022AFA7410991C8D52 /* LeverActivityAttributes.swift */; };
@@ -134,6 +138,10 @@ D8298818B7734E0834D62B26 = {isa = XCBuildConfiguration; buildSettings = {
 		448F490B3A677FC4BC317678 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SettingsView.swift"; path = "Lever/Views/Settings/SettingsView.swift"; sourceTree = "<group>"; };
 		FEEDC9359C55B23CCF55965E /* RemoteTerminalClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "RemoteTerminalClient.swift"; path = "Lever/Views/Terminal/RemoteTerminalClient.swift"; sourceTree = "<group>"; };
 		D06E9840FD68B20AF3485808 /* TerminalSheetView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "TerminalSheetView.swift"; path = "Lever/Views/Terminal/TerminalSheetView.swift"; sourceTree = "<group>"; };
+		403E3A9FB1F38F6896AD2003 /* UnifiedDiffView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "UnifiedDiffView.swift"; path = "Lever/Views/Workspace/UnifiedDiffView.swift"; sourceTree = "<group>"; };
+		DBF29AE21838B9DABA3B5241 /* WorkspaceFileView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "WorkspaceFileView.swift"; path = "Lever/Views/Workspace/WorkspaceFileView.swift"; sourceTree = "<group>"; };
+		3E92E5D60E993BEE12BEDC62 /* WorkspaceModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "WorkspaceModels.swift"; path = "Lever/Views/Workspace/WorkspaceModels.swift"; sourceTree = "<group>"; };
+		627C1DE7E44BC67F2E094234 /* WorkspaceSheetView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "WorkspaceSheetView.swift"; path = "Lever/Views/Workspace/WorkspaceSheetView.swift"; sourceTree = "<group>"; };
 		556391837C0034A3348D9622 /* LeverLiveActivity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "LeverLiveActivity.swift"; path = "LeverLiveActivity/LeverLiveActivity.swift"; sourceTree = "<group>"; };
 		702C9A022AFA7410991C8D52 /* LeverActivityAttributes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "LeverActivityAttributes.swift"; path = "Shared/LeverActivityAttributes.swift"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -201,6 +209,10 @@ D8298818B7734E0834D62B26 = {isa = XCBuildConfiguration; buildSettings = {
 				448F490B3A677FC4BC317678 /* SettingsView.swift */,
 				FEEDC9359C55B23CCF55965E /* RemoteTerminalClient.swift */,
 				D06E9840FD68B20AF3485808 /* TerminalSheetView.swift */,
+				403E3A9FB1F38F6896AD2003 /* UnifiedDiffView.swift */,
+				DBF29AE21838B9DABA3B5241 /* WorkspaceFileView.swift */,
+				3E92E5D60E993BEE12BEDC62 /* WorkspaceModels.swift */,
+				627C1DE7E44BC67F2E094234 /* WorkspaceSheetView.swift */,
 				556391837C0034A3348D9622 /* LeverLiveActivity.swift */,
 				702C9A022AFA7410991C8D52 /* LeverActivityAttributes.swift */,
 			);
@@ -333,6 +345,10 @@ D8298818B7734E0834D62B26 = {isa = XCBuildConfiguration; buildSettings = {
 				6F0398DDE8A160733FB7E905 /* SettingsView.swift in Sources */,
 				E9740669978FD82FF13185DF /* RemoteTerminalClient.swift in Sources */,
 				55B9446F3696A6CA52C5AD28 /* TerminalSheetView.swift in Sources */,
+				30276A299265320B20F03B87 /* UnifiedDiffView.swift in Sources */,
+				2476B065D494EEC08B3AB73E /* WorkspaceFileView.swift in Sources */,
+				EA2ED75A1EDFDB5900840583 /* WorkspaceModels.swift in Sources */,
+				1B631794EEBF58B40BF0E002 /* WorkspaceSheetView.swift in Sources */,
 				F03F173B140B24387EEC546A /* LeverActivityAttributes.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

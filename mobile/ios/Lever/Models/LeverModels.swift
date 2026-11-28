@@ -173,6 +173,19 @@ struct DirectoryGroup: Codable, Sendable, Equatable, Identifiable {
     let state: String?
 }
 
+struct WorkspaceRoot: Codable, Sendable, Equatable, Hashable, Identifiable {
+    let id: String
+    let path: String
+
+    var displayName: String {
+        let trimmed = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        if let last = trimmed.split(separator: "/").last, !last.isEmpty {
+            return String(last)
+        }
+        return path.isEmpty ? id : path
+    }
+}
+
 struct RunItem: Codable, Sendable, Equatable, Identifiable {
     let id: String
     let kind: String
@@ -245,6 +258,8 @@ struct ArchiveRecord: Codable, Sendable, Equatable, Identifiable {
     var avatarSpec: AvatarSpec?
     var description: String?
     var permission: String?
+    var workspaceRoots: [WorkspaceRoot]?
+    var primaryRootId: String?
     var groups: [DirectoryGroup]?
     var attachments: [AttachmentRef]?
     var text: String?
@@ -280,6 +295,7 @@ struct ArchiveRecord: Codable, Sendable, Equatable, Identifiable {
     enum CodingKeys: String, CodingKey {
         case kind, id, agentId, chatId, sessionId, runId, taskId, dispatchId
         case title, status, type, model, effort, fast, speed, provider, models, avatar, avatarSpec, description, permission
+        case workspaceRoots, primaryRootId
         case groups, attachments, text, items, stepCount, files, diff, error, truncated, superseded, canSteer
         case queuePaused, workingCopyId, workingCopyName, answeredByUserId
         case unreadSequence, readSequence, clearedSequence, preview, messageAt, activeStatus
@@ -865,7 +881,11 @@ struct PeerNodeInfo: Codable, Sendable, Equatable {
 
 struct PeerIndex: Decodable {
     struct Agent: Decodable {
-        struct Profile: Decodable { let description, provider, model, permission: String? }
+        struct Profile: Decodable {
+            let description, provider, model, permission: String?
+            let roots: [WorkspaceRoot]?
+            let primaryRootId: String?
+        }
         let id, name: String
         let avatar: AvatarSpec?
         let profile: Profile
@@ -873,6 +893,7 @@ struct PeerIndex: Decodable {
             var r = ArchiveRecord(kind: "agent", id: id)
             r.title = name; r.avatarSpec = avatar; r.description = profile.description
             r.provider = profile.provider; r.model = profile.model; r.permission = profile.permission
+            r.workspaceRoots = profile.roots; r.primaryRootId = profile.primaryRootId
             return r
         }
     }

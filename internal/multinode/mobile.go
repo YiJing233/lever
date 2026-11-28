@@ -133,11 +133,15 @@ func (d *MobileDirectory) node(id string) *Node {
 }
 
 func (d *MobileDirectory) Attachment(ctx context.Context, id, attachment string) ([]byte, string, error) {
+	return d.Binary(ctx, id, "/attachments/"+attachment)
+}
+
+func (d *MobileDirectory) Binary(ctx context.Context, id, route string) ([]byte, string, error) {
 	n := d.node(id)
 	if n == nil {
 		return nil, "", &p.HTTPError{Status: 404, Message: "unknown device"}
 	}
-	resp, err := n.Open(ctx, "GET", "/attachments/"+attachment, nil, nil)
+	resp, err := n.Open(ctx, "GET", route, nil, nil)
 	if err != nil {
 		return nil, "", err
 	}
@@ -153,7 +157,7 @@ func (d *MobileDirectory) Attachment(ctx context.Context, id, attachment string)
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, model.MaxAttachmentBytes+1))
 	if len(data) > model.MaxAttachmentBytes {
-		return nil, "", errors.New("附件超过大小限制")
+		return nil, "", errors.New("文件超过大小限制")
 	}
 	return data, resp.Header.Get("Content-Type"), err
 }

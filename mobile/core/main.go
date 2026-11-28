@@ -807,6 +807,25 @@ func (c *core) media(path string) ([]byte, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
+	u, err := url.ParseRequestURI(path)
+	if err != nil || u.IsAbs() || u.Host != "" || u.Fragment != "" {
+		return nil, "", errors.New("无效的媒体路径")
+	}
+	rawPath := u.Path
+	if suffix, ok := strings.CutPrefix(rawPath, "/api/nodes/"); ok && !strings.ContainsAny(suffix, "%\\") && !strings.Contains(suffix, "..") {
+		parts := strings.Split(suffix, "/")
+		if len(parts) == 4 && parts[0] != "" && parts[1] == "agents" && parts[2] != "" && parts[3] == "file" {
+			q := u.Query()
+			root, filePath := q.Get("root"), q.Get("path")
+			if root == "" || filePath == "" || q.Get("raw") != "true" {
+				return nil, "", errors.New("无效的工作区文件路径")
+			}
+			cleanQuery := url.Values{"root": {root}, "path": {filePath}, "raw": {"true"}}.Encode()
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			return c.directory.Binary(ctx, parts[0], "/agents/"+parts[2]+"/file?"+cleanQuery)
+		}
+	}
 	suffix, ok := strings.CutPrefix(path, accounts.SpacePath()+"/")
 	parts := strings.Split(suffix, "/")
 	if !ok || strings.ContainsAny(suffix, "%?#\\\\") || strings.Contains(suffix, "..") {

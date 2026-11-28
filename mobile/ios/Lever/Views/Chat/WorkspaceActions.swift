@@ -1,4 +1,3 @@
-import SafariServices
 import SwiftUI
 
 enum NodeAction {
@@ -20,62 +19,62 @@ enum NodeAction {
             guard node.readOnlyFs != true else { return "设备当前为只读" }
             guard !device.draining && node.draining != true else { return "设备正在停止接受新任务" }
         case .workspace, .attachment:
-            guard ["workspace","admin"].contains(node.accessLevel) else { return "需要电脑端授予工作区权限" }
+            guard ["workspace", "admin"].contains(node.accessLevel) else { return "需要电脑端授予工作区权限" }
         case .changes:
-            guard ["chat","workspace","admin"].contains(node.accessLevel) else { return "需要电脑端授予对话权限" }
+            guard ["chat", "workspace", "admin"].contains(node.accessLevel) else { return "需要电脑端授予对话权限" }
         }
         return nil
-    }
-}
-
-struct WorkspaceLocation: Identifiable {
-    let url: URL
-    var id: URL { url }
-
-    static func open(device: String, agent: String, chat: String?) async throws -> Self {
-        let location: String = try await LeverBridge.shared.request("POST", path: "/native/workspace",
-            body: ["node": device, "agent": agent, "chat": chat ?? ""])
-        guard let url = URL(string: location), url.host == "127.0.0.1", url.port != nil else { throw LeverCoreError.invalidResponse }
-        return Self(url: url)
-    }
-}
-
-struct PeerWorkspaceBrowser: UIViewControllerRepresentable {
-    let location: WorkspaceLocation
-    func makeUIViewController(context: Context) -> SFSafariViewController { SFSafariViewController(url: location.url) }
-    func updateUIViewController(_ controller: SFSafariViewController, context: Context) {}
-    func makeCoordinator() -> String { "127.0.0.1:\(location.url.port!)" }
-    static func dismantleUIViewController(_ controller: SFSafariViewController, coordinator host: String) {
-        Task { try? await LeverBridge.shared.requestVoid("POST", path: "/native/workspace/close", body: ["host":host]) }
     }
 }
 
 struct WorkspaceActions: View {
     let device: DeviceInfo?
     let agent: String
+    var agentName: String? = nil
+    var agentRoots: [WorkspaceRoot] = []
+    var primaryRootId: String? = nil
     let chat, session: String?
-    @State private var workspace: WorkspaceLocation?
+
+    @State private var showWorkspace = false
     @State private var terminal = false
     @State private var error: String?
 
     var body: some View {
         HStack(spacing: 3) {
             Button {
-                guard let device, check(.workspace) else { return }
-                Task {
-                    do { workspace = try await .open(device: device.id, agent: agent, chat: chat) }
-                    catch { self.error = error.localizedDescription }
-                }
-            } label: { Image(systemName: "folder").frame(width: 36, height: 40) }
+                Haptics.light()
+                if check(.workspace) { showWorkspace = true }
+            } label: {
+                Image(systemName: "folder")
+                    .font(.system(size: 16, weight: .medium))
+                    .frame(width: 36, height: 40)
+            }
+            .buttonStyle(.plain)
             .accessibilityLabel("打开工作区")
 
             Button {
+                Haptics.light()
                 if check(.terminal) { terminal = true }
-            } label: { Image(systemName: "terminal").frame(width: 36, height: 40) }
+            } label: {
+                Image(systemName: "terminal")
+                    .font(.system(size: 16, weight: .medium))
+                    .frame(width: 36, height: 40)
+            }
+            .buttonStyle(.plain)
             .accessibilityLabel("远程终端")
         }
         .foregroundStyle(LeverTheme.inkPrimary)
-        .sheet(item: $workspace) { PeerWorkspaceBrowser(location: $0).ignoresSafeArea() }
+        .sheet(isPresented: $showWorkspace) {
+            if let device {
+                WorkspaceSheetView(
+                    device: device,
+                    agentId: agent,
+                    agentName: agentName,
+                    initialRoots: agentRoots,
+                    initialPrimaryRootId: primaryRootId
+                )
+            }
+        }
         .fullScreenCover(isPresented: $terminal) {
             if let device { TerminalSheetView(device: device.id, agent: agent, session: session) }
         }

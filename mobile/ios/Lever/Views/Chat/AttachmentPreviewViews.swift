@@ -141,7 +141,7 @@ private struct AttachmentViewer: View {
     private static func remove(_ url: URL) { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
 }
 
-private struct FileQuickLook: UIViewControllerRepresentable {
+struct FileQuickLook: UIViewControllerRepresentable {
     let url: URL
     final class Source: NSObject, QLPreviewControllerDataSource {
         let url: URL
@@ -156,7 +156,7 @@ private struct FileQuickLook: UIViewControllerRepresentable {
     func updateUIViewController(_ view: QLPreviewController, context: Context) {}
 }
 
-private struct ZoomImage: UIViewRepresentable {
+struct ZoomImage: UIViewRepresentable {
     let image: UIImage
     @Binding var zoomed: Bool
     final class Coordinator: NSObject, UIScrollViewDelegate {
