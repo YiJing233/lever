@@ -189,3 +189,81 @@ func TestMarkSessionsClearedStopsPausedRuns(t *testing.T) {
 		t.Fatalf("expected queuePaused to be cleared when clearing idle session")
 	}
 }
+
+func TestMarkSessionsClearedSkipsRunningAndPendingSessions(t *testing.T) {
+	dir := t.TempDir()
+	a, err := app.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	ctx := context.Background()
+
+	err = a.Store.Write(ctx, func(tx *sql.Tx) error {
+		ag := model.Agent{ID: "ag-1", Name: "Agent"}
+		if _, err := tx.Exec("INSERT INTO agents(id,data) VALUES(?,?)", ag.ID, store.JSON(ag)); err != nil {
+			return err
+		}
+		ch := model.Chat{ID: "ch-1", AgentID: ag.ID, Title: "Chat"}
+		if _, err := tx.Exec("INSERT INTO chats(id,agent_id,data) VALUES(?,?,?)", ch.ID, ch.AgentID, store.JSON(ch)); err != nil {
+			return err
+		}
+		insertSess := func(id, title string) error {
+			sess := model.Session{ID: id, ChatID: ch.ID, AgentID: ag.ID, Kind: "topic", Title: title}
+			act := model.Conversation{ID: id, ChatID: ch.ID, AgentID: ag.ID, Kind: "topic", Title: title, UnreadSequence: 10, ReadSequence: 10}
+			_, err := tx.Exec("INSERT INTO sessions(id,chat_id,kind,data,activity) VALUES(?,?,?,?,?)", sess.ID, sess.ChatID, sess.Kind, store.JSON(sess), store.JSON(act))
+			return err
+		}
+		insertRun := func(id, sessID, status string, seq int64) error {
+			run := model.Run{ID: id, SessionID: sessID, ChatID: ch.ID, AgentID: ag.ID, Status: status, Sequence: seq, Input: "work"}
+			_, err := tx.Exec("INSERT INTO runs(id,session_id,chat_id,agent_id,command_id,input_hash,status,data) VALUES(?,?,?,?,?,?,?,?)",
+				run.ID, run.SessionID, run.ChatID, run.AgentID, "c-"+id, "h-"+id, run.Status, store.JSON(run))
+			return err
+		}
+		for i, tc := range []struct{ sess, run, status string }{
+			{"sess-running", "run-running", "running"},
+			{"sess-queued", "run-queued", "queued"},
+			{"sess-waiting", "run-waiting", "waiting_user"},
+			{"sess-done", "run-done", "completed"},
+		} {
+			if err := insertSess(tc.sess, tc.sess); err != nil {
+				return err
+			}
+			if err := insertRun(tc.run, tc.sess, tc.status, int64(i+1)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = a.MarkSessionsCleared(ctx, []model.ClearMark{
+		{SessionID: "sess-running", Sequence: 10},
+		{SessionID: "sess-queued", Sequence: 10},
+		{SessionID: "sess-waiting", Sequence: 10},
+		{SessionID: "sess-done", Sequence: 10},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	clearedSeq := func(sessID string) int64 {
+		t.Helper()
+		var seq int64
+		if err := a.Store.DB.QueryRowContext(ctx, "SELECT coalesce(json_extract(activity,'$.clearedSequence'),0) FROM sessions WHERE id=?", sessID).Scan(&seq); err != nil {
+			t.Fatal(err)
+		}
+		return seq
+	}
+
+	for _, id := range []string{"sess-running", "sess-queued", "sess-waiting"} {
+		if seq := clearedSeq(id); seq != 0 {
+			t.Fatalf("expected active session %s not to be cleared, got clearedSequence=%d", id, seq)
+		}
+	}
+	if seq := clearedSeq("sess-done"); seq != 10 {
+		t.Fatalf("expected completed session sess-done to be cleared to 10, got %d", seq)
+	}
+}

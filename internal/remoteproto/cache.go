@@ -86,7 +86,10 @@ func SliceCachedPage(data []byte, path string, params url.Values) ([]byte, error
 				}
 				page.Runs = slices.DeleteFunc(page.Runs, func(r model.Run) bool { return r.Sequence >= before })
 			}
-			page.Runs = page.Runs[:min(len(page.Runs), size)]
+			if len(page.Runs) > size {
+				page.Runs = page.Runs[:size]
+				page.NextBefore = page.Runs[size-1].Sequence
+			}
 			page.Requests = slices.DeleteFunc(page.Requests, func(q model.Request) bool {
 				return q.Status != "pending" && !slices.ContainsFunc(page.Runs, func(run model.Run) bool { return run.ID == q.RunID })
 			})

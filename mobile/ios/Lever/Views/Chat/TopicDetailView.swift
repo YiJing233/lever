@@ -20,13 +20,12 @@ struct TopicDetailView: View {
     @State private var selectedProviderId: String?
     @State private var selectedModelId: String?
     @State private var selectedEffort: String?
-    @State private var selectedFast: Bool?
+    @State private var selectedSpeed: String?
     @State private var showModelPicker = false
     @State private var visibleRunLimit = 25
     @State private var isSending = false
     @State private var inlineError: String?
     @State private var followRequest = 0
-    @State private var paginationAnchor: String?
     @State private var initialLoadFinished = false
 
     // Attachments, `@` Mentions & `/` Skills
@@ -74,52 +73,57 @@ struct TopicDetailView: View {
         store.isLoadingOlderTopic(deviceId: route.deviceId, chatId: route.chatId, isPrivate: route.isPrivate, topicId: route.topicId)
     }
 
-    private var visibleRuns: [ArchiveRecord] {
+    private var contiguousRuns: [ArchiveRecord] {
         guard let runs = topic?.runs else { return [] }
+        if let floor = store.topicContiguousMinSequence(
+            deviceId: route.deviceId,
+            chatId: route.chatId,
+            isPrivate: route.isPrivate,
+            topicId: route.topicId
+        ) {
+            let filtered = runs.filter { ($0.sequence ?? Int64.max) >= floor }
+            if !filtered.isEmpty { return filtered }
+        }
+        return runs
+    }
+
+    private var visibleRuns: [ArchiveRecord] {
+        let runs = contiguousRuns
         if runs.count <= visibleRunLimit { return runs }
         return Array(runs.suffix(visibleRunLimit))
     }
 
     private var remainingOlderCount: Int {
-        guard let runs = topic?.runs else { return 0 }
-        return max(0, runs.count - visibleRunLimit)
+        max(0, contiguousRuns.count - visibleRunLimit)
+    }
+
+    private var latestRunToken: String? {
+        guard let last = visibleRuns.last else { return nil }
+        let itemsLen = (last.items ?? []).reduce(0) { $0 + ($1.text?.count ?? 0) }
+        return "\(last.id)|\(last.status ?? "")|\(itemsLen)|\(last.stepCount ?? 0)|\(last.error?.count ?? 0)"
+    }
+
+    private var resolvedComposerModel: ResolvedComposerModel {
+        ResolvedComposerModel.resolve(
+            providers: store.providerCatalogs(deviceId: route.deviceId, fallbackAgent: agentRecord),
+            fallbackAgent: agentRecord,
+            selectedProviderId: selectedProviderId,
+            selectedModelId: selectedModelId,
+            selectedEffort: selectedEffort,
+            selectedSpeed: selectedSpeed,
+            defaultProviderId: topic?.provider,
+            defaultModelId: topic?.model,
+            defaultEffort: topic?.effort,
+            defaultSpeed: topic?.speed ?? ""
+        )
     }
 
     private var effectiveProviderId: String? {
-        selectedProviderId ?? topic?.provider ?? agentRecord?.provider
+        resolvedComposerModel.providerId
     }
 
     private var effectiveProviderCatalog: ProviderCatalog? {
-        let all = store.providerCatalogs(deviceId: route.deviceId, fallbackAgent: agentRecord)
-        if let pid = effectiveProviderId {
-            return all.first(where: { $0.id == pid })
-        }
-        return all.first
-    }
-
-    private var effectiveModelId: String? {
-        selectedModelId ?? topic?.model ?? agentRecord?.model
-    }
-
-    private var effectiveEffort: String? {
-        if let eff = selectedEffort { return eff }
-        if selectedModelId == nil && selectedProviderId == nil { return topic?.effort }
-        return nil
-    }
-
-    private var effectiveFast: Bool {
-        selectedFast ?? (selectedModelId == nil && selectedProviderId == nil ? (topic?.fast ?? false) : false)
-    }
-
-    private var effectiveModelName: String {
-        let rawModel = effectiveModelId ?? "默认模型"
-        if let match = effectiveProviderCatalog?.models?.first(where: { $0.id == rawModel }) {
-            return match.displayName
-        }
-        if let match = agentRecord?.models?.first(where: { $0.id == rawModel }) {
-            return match.displayName
-        }
-        return rawModel
+        resolvedComposerModel.providerCatalog
     }
 
     private var activeTrigger: ComposerTrigger? {
@@ -152,160 +156,155 @@ struct TopicDetailView: View {
                 .transition(.move(edge: .top).combined(with: .opacity))
             }
 
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 14) {
-                        if let topic {
-                            if topic.runs.isEmpty {
-                                if isLoadingTopic || !initialLoadFinished {
-                                    ConversationLoadingSkeleton(message: "正在从电脑同步话题消息…")
-                                } else if let loadErr = topicLoadError {
-                                    VStack(spacing: 12) {
-                                        Text("加载话题失败")
-                                            .font(.system(size: 15, weight: .semibold))
-                                            .foregroundStyle(LeverTheme.inkPrimary)
-                                        Text(loadErr)
-                                            .font(.system(size: 12.5))
-                                            .foregroundStyle(LeverTheme.inkTertiary)
-                                            .multilineTextAlignment(.center)
-                                        Button {
-                                            Haptics.light()
-                                            initialLoadFinished = false
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    if let topic {
+                        if visibleRuns.isEmpty {
+                            if isLoadingTopic || !initialLoadFinished {
+                                ConversationLoadingSkeleton(message: "正在从电脑同步话题消息…")
+                            } else if let loadErr = topicLoadError {
+                                VStack(spacing: 12) {
+                                    Text("加载话题失败")
+                                        .font(.system(size: 15, weight: .semibold))
+                                        .foregroundStyle(LeverTheme.inkPrimary)
+                                    Text(loadErr)
+                                        .font(.system(size: 12.5))
+                                        .foregroundStyle(LeverTheme.inkTertiary)
+                                        .multilineTextAlignment(.center)
+                                    Button {
+                                        Haptics.light()
+                                        initialLoadFinished = false
+                                        Task {
+                                            await store.loadTopic(
+                                                deviceId: route.deviceId,
+                                                chatId: route.chatId,
+                                                isPrivate: route.isPrivate,
+                                                topicId: route.topicId
+                                            )
+                                            initialLoadFinished = true
+                                        }
+                                    } label: {
+                                        Text("重试")
+                                            .font(.system(size: 13.5, weight: .semibold))
+                                            .foregroundStyle(LeverTheme.surface)
+                                            .padding(.horizontal, 18)
+                                            .frame(height: 34)
+                                            .background(LeverTheme.inkPrimary)
+                                            .clipShape(Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 56)
+                            } else {
+                                VStack(spacing: 8) {
+                                    Image(systemName: "bubble.left.and.text.bubble.right")
+                                        .font(.system(size: 28, weight: .light))
+                                        .foregroundStyle(LeverTheme.inkTertiary)
+                                    Text("暂无话题消息")
+                                        .font(.system(size: 14.5, weight: .medium))
+                                        .foregroundStyle(LeverTheme.inkSecondary)
+                                    Text("在下方输入内容即可继续此话题")
+                                        .font(.system(size: 12.5))
+                                        .foregroundStyle(LeverTheme.inkTertiary)
+                                }
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 64)
+                            }
+                        } else {
+                            if remainingOlderCount > 0 || hasMoreRemote {
+                                HStack {
+                                    Spacer()
+                                    Button {
+                                        Haptics.light()
+                                        let prevRemaining = remainingOlderCount
+                                        visibleRunLimit += 25
+                                        if prevRemaining <= 25 && hasMoreRemote {
                                             Task {
-                                                await store.loadTopic(
+                                                await store.loadOlderTopicRuns(
                                                     deviceId: route.deviceId,
                                                     chatId: route.chatId,
                                                     isPrivate: route.isPrivate,
                                                     topicId: route.topicId
                                                 )
-                                                initialLoadFinished = true
                                             }
-                                        } label: {
-                                            Text("重试")
-                                                .font(.system(size: 13.5, weight: .semibold))
-                                                .foregroundStyle(LeverTheme.surface)
-                                                .padding(.horizontal, 18)
-                                                .frame(height: 34)
-                                                .background(LeverTheme.inkPrimary)
-                                                .clipShape(Capsule())
                                         }
-                                        .buttonStyle(.plain)
-                                    }
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 56)
-                                } else {
-                                    VStack(spacing: 8) {
-                                        Image(systemName: "bubble.left.and.text.bubble.right")
-                                            .font(.system(size: 28, weight: .light))
-                                            .foregroundStyle(LeverTheme.inkTertiary)
-                                        Text("暂无话题消息")
-                                            .font(.system(size: 14.5, weight: .medium))
-                                            .foregroundStyle(LeverTheme.inkSecondary)
-                                        Text("在下方输入内容即可继续此话题")
-                                            .font(.system(size: 12.5))
-                                            .foregroundStyle(LeverTheme.inkTertiary)
-                                    }
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 64)
-                                }
-                            } else {
-                                if remainingOlderCount > 0 || hasMoreRemote {
-                                    HStack {
-                                        Spacer()
-                                        Button {
-                                            Haptics.light()
-                                            paginationAnchor = visibleRuns.first?.id
-                let prevRemaining = remainingOlderCount
-                                            visibleRunLimit += 25
-                                            if prevRemaining <= 25 && hasMoreRemote {
-                                                Task {
-                                                    await store.loadOlderTopicRuns(
-                                                        deviceId: route.deviceId,
-                                                        chatId: route.chatId,
-                                                        isPrivate: route.isPrivate,
-                                                        topicId: route.topicId
-                                                    )
-                                                }
+                                    } label: {
+                                        HStack(spacing: 6) {
+                                            if isLoadingOlder {
+                                                ProgressView()
+                                                    .scaleEffect(0.68)
+                                                    .tint(LeverTheme.inkSecondary)
+                                            } else {
+                                                Image(systemName: "arrow.up")
+                                                    .font(.system(size: 11, weight: .semibold))
                                             }
-                                        } label: {
-                                            HStack(spacing: 6) {
-                                                if isLoadingOlder {
-                                                    ProgressView()
-                                                        .scaleEffect(0.68)
-                                                        .tint(LeverTheme.inkSecondary)
-                                                } else {
-                                                    Image(systemName: "arrow.up")
-                                                        .font(.system(size: 11, weight: .semibold))
-                                                }
-                                                Text(
-                                                    isLoadingOlder
-                                                        ? "正在加载更早的消息…"
-                                                        : (remainingOlderCount > 0 ? "加载更早的 \(remainingOlderCount) 轮消息" : "加载更早的云端历史消息")
-                                                )
-                                                .font(.system(size: 12, weight: .medium))
-                                            }
-                                            .foregroundStyle(LeverTheme.inkSecondary)
-                                            .padding(.horizontal, 14)
-                                            .padding(.vertical, 7)
-                                            .background(LeverTheme.surfaceInset)
-                                            .clipShape(Capsule())
+                                            Text(
+                                                isLoadingOlder
+                                                    ? "正在加载更早的消息…"
+                                                    : (remainingOlderCount > 0 ? "加载更早的 \(remainingOlderCount) 轮消息" : "加载更早的云端历史消息")
+                                            )
+                                            .font(.system(size: 12, weight: .medium))
                                         }
-                                        .buttonStyle(.plain)
-                                        .disabled(isLoadingOlder)
-                                        Spacer()
+                                        .foregroundStyle(LeverTheme.inkSecondary)
+                                        .padding(.horizontal, 14)
+                                        .padding(.vertical, 7)
+                                        .background(LeverTheme.surfaceInset)
+                                        .clipShape(Capsule())
                                     }
-                                }
-
-                                ForEach(visibleRuns) { run in
-                                    RunTurnView(
-                                        run: run,
-                                        requests: topic.requestsByRun[run.id] ?? [],
-                                        agentName: agentName,
-                                        agentAvatar: agentRecord?.avatar,
-                                        agentAvatarSpec: agentRecord?.avatarSpec,
-                                        deviceId: route.deviceId,
-                                        store: store,
-                                        agentId: route.agentId,
-                                        agentSeed: agentSeed,
-                                        isBusy: isSending,
-                                        isSessionCleared: topic.isCleared,
-                                        lazySteps: store.runSteps(deviceId: route.deviceId, runId: run.id),
-                                        isLoadingSteps: store.isLoadingRunSteps(deviceId: route.deviceId, runId: run.id),
-                                        onLoadSteps: { runId in
-                                            let expected = run.stepCount ?? 0
-                                            Task {
-                                                await store.loadRunSteps(deviceId: route.deviceId, runId: runId, expectedCount: expected)
-                                            }
-                                        },
-                                        onAnswer: { req, ans, allowRun in
-                                            handleAnswer(request: req, answer: ans, allowRun: allowRun)
-                                        },
-                                        onStop: { runId in
-                                            handleStop(runId: runId)
-                                        }
-                                    )
-                                    .equatable()
-                                    .id(run.id)
+                                    .buttonStyle(.plain)
+                                    .disabled(isLoadingOlder)
+                                    Spacer()
                                 }
                             }
-                            Color.clear.frame(height: 6).id("topic-bottom")
-                        } else {
-                            ConversationLoadingSkeleton(message: "正在从电脑同步话题消息…")
+
+                            ForEach(visibleRuns) { run in
+                                RunTurnView(
+                                    run: run,
+                                    requests: topic.requestsByRun[run.id] ?? [],
+                                    agentName: agentName,
+                                    agentAvatar: agentRecord?.avatar,
+                                    agentAvatarSpec: agentRecord?.avatarSpec,
+                                    deviceId: route.deviceId,
+                                    store: store,
+                                    agentId: route.agentId,
+                                    agentSeed: agentSeed,
+                                    isBusy: isSending,
+                                    isSessionCleared: topic.isCleared,
+                                    lazySteps: store.runSteps(deviceId: route.deviceId, runId: run.id),
+                                    isLoadingSteps: store.isLoadingRunSteps(deviceId: route.deviceId, runId: run.id),
+                                    onLoadSteps: { runId in
+                                        let expected = run.stepCount ?? 0
+                                        Task {
+                                            await store.loadRunSteps(deviceId: route.deviceId, runId: runId, expectedCount: expected)
+                                        }
+                                    },
+                                    onAnswer: { req, ans, allowRun in
+                                        handleAnswer(request: req, answer: ans, allowRun: allowRun)
+                                    },
+                                    onStop: { runId in
+                                        handleStop(runId: runId)
+                                    }
+                                )
+                                .equatable()
+                                .id(run.id)
+                            }
                         }
+                        Color.clear.frame(height: 6).id("topic-bottom")
+                    } else {
+                        ConversationLoadingSkeleton(message: "正在从电脑同步话题消息…")
                     }
-                    .scrollTargetLayout()
-                    .padding(.horizontal, 15)
-                    .padding(.vertical, 12)
                 }
-                .scrollDismissesKeyboard(.interactively)
-                .background(LeverTheme.canvas)
-                .modifier(TimelineScrollAnchor(firstID: visibleRuns.first?.id, followRequest: followRequest))
-                .onChange(of: visibleRuns.first?.id) { _, _ in
-                    guard let anchor = paginationAnchor else { return }
-                    proxy.scrollTo(anchor, anchor: .top)
-                    paginationAnchor = nil
-                }
+                .padding(.horizontal, 15)
+                .padding(.vertical, 12)
             }
+            .scrollDismissesKeyboard(.interactively)
+            .background(LeverTheme.canvas)
+            .modifier(TimelineScrollAnchor(
+                firstID: visibleRuns.first?.id,
+                latestToken: latestRunToken,
+                followRequest: followRequest
+            ))
 
             if let err = inlineError, !err.isEmpty {
                 HStack(spacing: 8) {
@@ -465,15 +464,15 @@ struct TopicDetailView: View {
                 defaultProviderId: topic?.provider ?? agentRecord?.provider,
                 defaultModelId: topic?.model ?? agentRecord?.model,
                 defaultEffort: topic?.effort,
-                defaultFast: topic?.fast ?? false,
+                defaultSpeed: topic?.speed ?? "",
                 defaultBadgeText: topic?.model != nil ? "当前话题模型" : "Agent 默认模型",
                 fallbackAgent: agentRecord,
                 selectedProviderId: $selectedProviderId,
                 selectedModelId: $selectedModelId,
                 selectedEffort: $selectedEffort,
-                selectedFast: $selectedFast
+                selectedSpeed: $selectedSpeed
             )
-            .presentationDetents([.medium, .large])
+            .presentationDetents([.fraction(0.72), .large])
             .presentationDragIndicator(.visible)
         }
     }
@@ -691,25 +690,36 @@ struct TopicDetailView: View {
 
                     Spacer()
 
+                    let modelState = resolvedComposerModel
                     ComposerModelTriggerPill(
-                        provider: effectiveProviderCatalog,
-                        providerId: effectiveProviderId,
-                        modelName: effectiveModelName,
-                        effort: effectiveEffort,
-                        fast: effectiveFast
-                    ) {
-                        Haptics.light()
-                        showModelPicker = true
-                        Task {
-                            await store.loadComposerMeta(
-                                deviceId: route.deviceId,
-                                agentId: route.agentId,
-                                chatId: route.chatId,
-                                sessionId: route.topicId,
-                                providerId: effectiveProviderId
-                            )
+                        provider: modelState.providerCatalog,
+                        providerId: modelState.providerId,
+                        modelName: modelState.modelName,
+                        effort: modelState.effort,
+                        availableEfforts: modelState.availableEfforts,
+                        speed: modelState.speed,
+                        availableSpeeds: modelState.availableSpeeds,
+                        onSelectEffort: { next in
+                            selectedEffort = next
+                        },
+                        onSelectSpeed: { next in
+                            selectedSpeed = next
+                        },
+                        action: {
+                            Haptics.light()
+                            inputFocused = false
+                            showModelPicker = true
+                            Task {
+                                await store.loadComposerMeta(
+                                    deviceId: route.deviceId,
+                                    agentId: route.agentId,
+                                    chatId: route.chatId,
+                                    sessionId: route.topicId,
+                                    providerId: effectiveProviderId
+                                )
+                            }
                         }
-                    }
+                    )
 
                     let hasUploading = draftAttachments.contains(where: \.isUploading)
                     let hasUploadedAttachments = draftAttachments.contains(where: { $0.uploaded != nil })
@@ -766,12 +776,15 @@ struct TopicDetailView: View {
     }
 
     private func buildSelection() -> ModelSelection? {
-        guard selectedProviderId != nil || selectedModelId != nil || selectedEffort != nil || selectedFast != nil else { return nil }
+        guard selectedProviderId != nil || selectedModelId != nil || selectedEffort != nil || selectedSpeed != nil else { return nil }
+        let modelState = resolvedComposerModel
+        let speed = selectedSpeed ?? modelState.speed
         return ModelSelection(
             provider: selectedProviderId ?? topic?.provider ?? agentRecord?.provider,
             model: selectedModelId ?? topic?.model ?? agentRecord?.model,
-            effort: selectedEffort ?? effectiveEffort,
-            fast: selectedFast ?? effectiveFast,
+            effort: selectedEffort ?? modelState.effort,
+            fast: speed == "fast",
+            speed: speed.isEmpty ? nil : speed,
             permission: nil
         )
     }

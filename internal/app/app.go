@@ -677,6 +677,22 @@ SET activity=json_remove(activity,'$.clearedSequence')
 WHERE id=?1 AND activity IS NOT NULL AND json_extract(activity,'$.clearedSequence') IS NOT NULL`,
 					item.SessionID)
 			} else {
+				// Running, waiting-for-approval, or queued sessions cannot be cleared.
+				var blocked bool
+				if err := tx.QueryRow(`SELECT EXISTS(
+  SELECT 1 FROM runs r
+  WHERE r.session_id=?1
+    AND coalesce(json_extract(r.data,'$.superseded'),0)=0
+    AND r.status IN ('starting','running','waiting_user','cancelling','unknown','queued')
+) OR EXISTS(
+  SELECT 1 FROM requests q JOIN runs r ON r.id=q.run_id
+  WHERE r.session_id=?1 AND q.status='pending'
+)`, item.SessionID).Scan(&blocked); err != nil {
+					return err
+				}
+				if blocked {
+					continue
+				}
 				res, err = tx.Exec(`UPDATE sessions
 SET activity=json_set(activity,'$.clearedSequence',max(?1,COALESCE(json_extract(activity,'$.unreadSequence'),0),1))
 WHERE id=?2 AND activity IS NOT NULL

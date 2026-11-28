@@ -1,4 +1,3 @@
-import SafariServices
 import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
@@ -29,7 +28,7 @@ struct ChatDetailView: View {
     @State private var selectedProviderId: String?
     @State private var selectedModelId: String?
     @State private var selectedEffort: String?
-    @State private var selectedFast: Bool?
+    @State private var selectedSpeed: String?
     @State private var selectedWorkingCopyId: String?
     @State private var draftAttachments: [DraftAttachmentItem] = []
     @State private var draftReferences: [MessageReference] = []
@@ -42,7 +41,6 @@ struct ChatDetailView: View {
     @State private var isSending = false
     @State private var inlineError: String?
     @State private var followRequest = 0
-    @State private var paginationAnchor: String?
     @State private var initialLoadFinished = false
     @FocusState private var inputFocused: Bool
 
@@ -108,6 +106,17 @@ struct ChatDetailView: View {
         max(0, snapshot.entries.count - visibleEntryLimit)
     }
 
+    private var latestEntryToken: String? {
+        guard let last = visibleEntries.last else { return nil }
+        switch last {
+        case .mainRun(let run, let requests):
+            let itemsLen = (run.items ?? []).reduce(0) { $0 + ($1.text?.count ?? 0) }
+            return "run:\(run.id)|\(run.status ?? "")|\(itemsLen)|\(run.stepCount ?? 0)|\(run.error?.count ?? 0)|\(requests.count)"
+        case .topicCard(let topic):
+            return "topic:\(topic.id)|\(topic.status)|\(topic.replyCount)|\(topic.latestReplyText.count)|\(topic.pendingRequest?.id ?? "")"
+        }
+    }
+
     private var otherUnreadCount: Int {
         let currentAgentUnread = store.cachedFeedRows
             .first { $0.device.id == route.deviceId && $0.agentId == route.agentId }?
@@ -115,41 +124,27 @@ struct ChatDetailView: View {
         return max(0, store.cachedTotalUnread - currentAgentUnread)
     }
 
+    private var resolvedComposerModel: ResolvedComposerModel {
+        ResolvedComposerModel.resolve(
+            providers: store.providerCatalogs(deviceId: route.deviceId, fallbackAgent: agentRecord),
+            fallbackAgent: agentRecord,
+            selectedProviderId: selectedProviderId,
+            selectedModelId: selectedModelId,
+            selectedEffort: selectedEffort,
+            selectedSpeed: selectedSpeed,
+            defaultProviderId: snapshot.mainProvider,
+            defaultModelId: snapshot.mainModel,
+            defaultEffort: snapshot.mainEffort,
+            defaultSpeed: snapshot.mainSpeed
+        )
+    }
+
     private var effectiveProviderId: String? {
-        selectedProviderId ?? snapshot.mainProvider ?? agentRecord?.provider
+        resolvedComposerModel.providerId
     }
 
     private var effectiveProviderCatalog: ProviderCatalog? {
-        let all = store.providerCatalogs(deviceId: route.deviceId, fallbackAgent: agentRecord)
-        if let pid = effectiveProviderId {
-            return all.first(where: { $0.id == pid })
-        }
-        return all.first
-    }
-
-    private var effectiveModelId: String? {
-        selectedModelId ?? snapshot.mainModel ?? agentRecord?.model
-    }
-
-    private var effectiveEffort: String? {
-        if let eff = selectedEffort { return eff }
-        if selectedModelId == nil && selectedProviderId == nil { return snapshot.mainEffort }
-        return nil
-    }
-
-    private var effectiveFast: Bool {
-        selectedFast ?? (selectedModelId == nil && selectedProviderId == nil ? snapshot.mainFast : false)
-    }
-
-    private var effectiveModelName: String {
-        let rawModel = effectiveModelId ?? "默认模型"
-        if let match = effectiveProviderCatalog?.models?.first(where: { $0.id == rawModel }) {
-            return match.displayName
-        }
-        if let match = agentRecord?.models?.first(where: { $0.id == rawModel }) {
-            return match.displayName
-        }
-        return rawModel
+        resolvedComposerModel.providerCatalog
     }
 
     private var activeTrigger: ComposerTrigger? {
@@ -182,134 +177,130 @@ struct ChatDetailView: View {
                     .transition(.move(edge: .top).combined(with: .opacity))
                 }
 
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 14) {
-                            if let cid = currentChatId {
-                                let entries = visibleEntries
-                                if entries.isEmpty {
-                                    if isLoadingCurrentChat || !initialLoadFinished {
-                                        ConversationLoadingSkeleton(message: "正在从电脑同步消息…")
-                                    } else if let loadErr = currentChatLoadError {
-                                        errorChatPlaceholder(loadErr, chatId: cid)
-                                    } else {
-                                        emptyChatPlaceholder
-                                    }
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        if let cid = currentChatId {
+                            let entries = visibleEntries
+                            if entries.isEmpty {
+                                if isLoadingCurrentChat || !initialLoadFinished {
+                                    ConversationLoadingSkeleton(message: "正在从电脑同步消息…")
+                                } else if let loadErr = currentChatLoadError {
+                                    errorChatPlaceholder(loadErr, chatId: cid)
                                 } else {
-                                    if remainingOlderCount > 0 || hasMoreRemoteMain {
-                                        loadOlderButton(chatId: cid)
-                                    }
+                                    emptyChatPlaceholder
+                                }
+                            } else {
+                                if remainingOlderCount > 0 || hasMoreRemoteMain {
+                                    loadOlderButton(chatId: cid)
+                                }
 
-                                    ForEach(entries) { entry in
-                                        switch entry {
-                                        case .mainRun(let run, let requests):
-                                            RunTurnView(
-                                                run: run,
-                                                requests: requests,
-                                                agentName: agentName,
-                                                agentAvatar: agentRecord?.avatar,
-                                                agentAvatarSpec: agentRecord?.avatarSpec,
-                                                deviceId: route.deviceId,
-                                                store: store,
-                                                agentId: route.agentId,
-                                                agentSeed: agentSeed,
-                                                isBusy: isSending,
-                                                isSessionCleared: snapshot.mainSession.map { store.isSessionCleared(deviceId: route.deviceId, session: $0) } ?? false,
-                                                lazySteps: store.runSteps(deviceId: route.deviceId, runId: run.id),
-                                                isLoadingSteps: store.isLoadingRunSteps(deviceId: route.deviceId, runId: run.id),
-                                                onLoadSteps: { runId in
-                                                    let expected = run.stepCount ?? 0
-                                                    Task {
-                                                        await store.loadRunSteps(deviceId: route.deviceId, runId: runId, expectedCount: expected)
-                                                    }
-                                                },
-                                                onAnswer: { req, ans, allowRun in
-                                                    handleAnswer(chatId: cid, request: req, answer: ans, allowRun: allowRun)
-                                                },
-                                                onStop: { runId in
-                                                    handleStop(chatId: cid, runId: runId)
+                                ForEach(entries) { entry in
+                                    switch entry {
+                                    case .mainRun(let run, let requests):
+                                        RunTurnView(
+                                            run: run,
+                                            requests: requests,
+                                            agentName: agentName,
+                                            agentAvatar: agentRecord?.avatar,
+                                            agentAvatarSpec: agentRecord?.avatarSpec,
+                                            deviceId: route.deviceId,
+                                            store: store,
+                                            agentId: route.agentId,
+                                            agentSeed: agentSeed,
+                                            isBusy: isSending,
+                                            isSessionCleared: snapshot.mainSession.map { store.isSessionCleared(deviceId: route.deviceId, session: $0) } ?? false,
+                                            lazySteps: store.runSteps(deviceId: route.deviceId, runId: run.id),
+                                            isLoadingSteps: store.isLoadingRunSteps(deviceId: route.deviceId, runId: run.id),
+                                            onLoadSteps: { runId in
+                                                let expected = run.stepCount ?? 0
+                                                Task {
+                                                    await store.loadRunSteps(deviceId: route.deviceId, runId: runId, expectedCount: expected)
                                                 }
-                                            )
-                                            .equatable()
-                                            .id(entry.id)
+                                            },
+                                            onAnswer: { req, ans, allowRun in
+                                                handleAnswer(chatId: cid, request: req, answer: ans, allowRun: allowRun)
+                                            },
+                                            onStop: { runId in
+                                                handleStop(chatId: cid, runId: runId)
+                                            }
+                                        )
+                                        .equatable()
+                                        .id(entry.id)
 
-                                        case .topicCard(let topic):
-                                            InlineTopicCardView(
-                                                topic: topic,
-                                                agentName: agentName,
-                                                agentAvatar: agentRecord?.avatar,
-                                                agentAvatarSpec: agentRecord?.avatarSpec,
-                                                deviceId: route.deviceId,
-                                                store: store,
-                                                agentSeed: agentSeed,
-                                                onOpen: {
-                                                    Haptics.light()
-                                                    onOpenTopic(TopicRoute(
-                                                        deviceId: route.deviceId,
-                                                        agentId: route.agentId,
-                                                        chatId: cid,
-                                                        isPrivate: currentIsPrivate,
-                                                        topicId: topic.id
-                                                    ))
-                                                }
-                                            )
-                                            .contextMenu {
+                                    case .topicCard(let topic):
+                                        InlineTopicCardView(
+                                            topic: topic,
+                                            agentName: agentName,
+                                            agentAvatar: agentRecord?.avatar,
+                                            agentAvatarSpec: agentRecord?.avatarSpec,
+                                            deviceId: route.deviceId,
+                                            store: store,
+                                            agentSeed: agentSeed,
+                                            onOpen: {
+                                                Haptics.light()
+                                                onOpenTopic(TopicRoute(
+                                                    deviceId: route.deviceId,
+                                                    agentId: route.agentId,
+                                                    chatId: cid,
+                                                    isPrivate: currentIsPrivate,
+                                                    topicId: topic.id
+                                                ))
+                                            }
+                                        )
+                                        .contextMenu {
+                                            Button {
+                                                onOpenTopic(TopicRoute(
+                                                    deviceId: route.deviceId,
+                                                    agentId: route.agentId,
+                                                    chatId: cid,
+                                                    isPrivate: currentIsPrivate,
+                                                    topicId: topic.id
+                                                ))
+                                            } label: {
+                                                Label("打开话题", systemImage: "arrow.up.right.square")
+                                            }
+                                            if topic.isCleared {
                                                 Button {
-                                                    onOpenTopic(TopicRoute(
+                                                    store.restoreSessions(
                                                         deviceId: route.deviceId,
-                                                        agentId: route.agentId,
-                                                        chatId: cid,
-                                                        isPrivate: currentIsPrivate,
-                                                        topicId: topic.id
-                                                    ))
+                                                        sessionIds: [topic.id],
+                                                        banner: "已恢复话题「\(topic.title)」"
+                                                    )
                                                 } label: {
-                                                    Label("打开话题", systemImage: "arrow.up.right.square")
+                                                    Label("恢复话题", systemImage: "arrow.uturn.backward")
                                                 }
-                                                if topic.isCleared {
-                                                    Button {
-                                                        store.restoreSessions(
-                                                            deviceId: route.deviceId,
-                                                            sessionIds: [topic.id],
-                                                            banner: "已恢复话题「\(topic.title)」"
-                                                        )
-                                                    } label: {
-                                                        Label("恢复话题", systemImage: "arrow.uturn.backward")
-                                                    }
-                                                } else if topic.canClear {
-                                                    Button {
-                                                        store.clearSingleTopic(
-                                                            deviceId: route.deviceId,
-                                                            topicId: topic.id,
-                                                            unreadSequence: topic.unreadSequence,
-                                                            title: topic.title
-                                                        )
-                                                    } label: {
-                                                        Label("清理话题", systemImage: "archivebox")
-                                                    }
+                                            } else if topic.canClear {
+                                                Button {
+                                                    store.clearSingleTopic(
+                                                        deviceId: route.deviceId,
+                                                        topicId: topic.id,
+                                                        unreadSequence: topic.unreadSequence,
+                                                        title: topic.title
+                                                    )
+                                                } label: {
+                                                    Label("清理话题", systemImage: "archivebox")
                                                 }
                                             }
-                                            .id(entry.id)
                                         }
+                                        .id(entry.id)
                                     }
                                 }
-                                Color.clear.frame(height: 6).id("bottom-anchor")
-                            } else {
-                                emptyChatPlaceholder
                             }
+                            Color.clear.frame(height: 6).id("bottom-anchor")
+                        } else {
+                            emptyChatPlaceholder
                         }
-                        .scrollTargetLayout()
-                        .padding(.horizontal, 15)
-                        .padding(.vertical, 12)
                     }
-                    .scrollDismissesKeyboard(.interactively)
-                    .background(LeverTheme.canvas)
-                    .modifier(TimelineScrollAnchor(firstID: visibleEntries.first?.id, followRequest: followRequest))
-                    .onChange(of: visibleEntries.first?.id) { _, _ in
-                        guard let anchor = paginationAnchor else { return }
-                        proxy.scrollTo(anchor, anchor: .top)
-                        paginationAnchor = nil
-                    }
+                    .padding(.horizontal, 15)
+                    .padding(.vertical, 12)
                 }
+                .scrollDismissesKeyboard(.interactively)
+                .background(LeverTheme.canvas)
+                .modifier(TimelineScrollAnchor(
+                    firstID: visibleEntries.first?.id,
+                    latestToken: latestEntryToken,
+                    followRequest: followRequest
+                ))
 
                 if let loadErr = currentChatLoadError, !visibleEntries.isEmpty, let cid = currentChatId {
                     syncRetryBanner(loadErr, chatId: cid)
@@ -373,7 +364,7 @@ struct ChatDetailView: View {
                     selectedProviderId = nil
                     selectedModelId = nil
                     selectedEffort = nil
-                    selectedFast = nil
+                    selectedSpeed = nil
                     draftAttachments = []
                     draftReferences = []
                     Task {
@@ -392,7 +383,7 @@ struct ChatDetailView: View {
                     selectedProviderId = nil
                     selectedModelId = nil
                     selectedEffort = nil
-                    selectedFast = nil
+                    selectedSpeed = nil
                     draftAttachments = []
                     draftReferences = []
                     store.activeChatKey = nil
@@ -470,15 +461,15 @@ struct ChatDetailView: View {
                 defaultProviderId: snapshot.mainProvider ?? agentRecord?.provider,
                 defaultModelId: snapshot.mainModel ?? agentRecord?.model,
                 defaultEffort: snapshot.mainEffort,
-                defaultFast: snapshot.mainFast,
+                defaultSpeed: snapshot.mainSpeed,
                 defaultBadgeText: snapshot.mainModel != nil ? "当前会话" : "默认",
                 fallbackAgent: agentRecord,
                 selectedProviderId: $selectedProviderId,
                 selectedModelId: $selectedModelId,
                 selectedEffort: $selectedEffort,
-                selectedFast: $selectedFast
+                selectedSpeed: $selectedSpeed
             )
-            .presentationDetents([.medium, .large])
+            .presentationDetents([.fraction(0.72), .large])
             .presentationDragIndicator(.visible)
         }
     }
@@ -578,7 +569,6 @@ struct ChatDetailView: View {
             Spacer()
             Button {
                 Haptics.light()
-                paginationAnchor = visibleEntries.first?.id
                 let prevRemaining = remainingOlderCount
                 visibleEntryLimit += 24
                 if prevRemaining <= 24 && hasMoreRemoteMain {
@@ -735,19 +725,30 @@ struct ChatDetailView: View {
                         .frame(height: 30)
                         .background(composeNewTopic ? LeverTheme.inkPrimary : LeverTheme.surfaceInset)
                         .clipShape(Capsule())
+                        .fixedSize(horizontal: true, vertical: false)
                     }
                     .buttonStyle(.plain)
 
                     Spacer(minLength: 4)
 
+                    let modelState = resolvedComposerModel
                     ComposerModelTriggerPill(
-                        provider: effectiveProviderCatalog,
-                        providerId: effectiveProviderId,
-                        modelName: effectiveModelName,
-                        effort: effectiveEffort,
-                        fast: effectiveFast,
+                        provider: modelState.providerCatalog,
+                        providerId: modelState.providerId,
+                        modelName: modelState.modelName,
+                        effort: modelState.effort,
+                        availableEfforts: modelState.availableEfforts,
+                        speed: modelState.speed,
+                        availableSpeeds: modelState.availableSpeeds,
+                        onSelectEffort: { next in
+                            selectedEffort = next
+                        },
+                        onSelectSpeed: { next in
+                            selectedSpeed = next
+                        },
                         action: {
                             Haptics.light()
+                            inputFocused = false
                             showModelPicker = true
                         }
                     )
@@ -950,12 +951,15 @@ struct ChatDetailView: View {
     }
 
     private func buildSelection() -> ModelSelection? {
-        guard selectedProviderId != nil || selectedModelId != nil || selectedEffort != nil || selectedFast != nil else { return nil }
+        guard selectedProviderId != nil || selectedModelId != nil || selectedEffort != nil || selectedSpeed != nil else { return nil }
+        let modelState = resolvedComposerModel
+        let speed = selectedSpeed ?? modelState.speed
         return ModelSelection(
             provider: selectedProviderId ?? snapshot.mainProvider ?? agentRecord?.provider,
             model: selectedModelId ?? snapshot.mainModel ?? agentRecord?.model,
-            effort: selectedEffort ?? effectiveEffort,
-            fast: selectedFast ?? effectiveFast,
+            effort: selectedEffort ?? modelState.effort,
+            fast: speed == "fast",
+            speed: speed.isEmpty ? nil : speed,
             permission: nil
         )
     }

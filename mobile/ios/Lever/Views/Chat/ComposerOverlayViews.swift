@@ -52,57 +52,258 @@ enum ComposerTrigger: Equatable {
     }
 }
 
-// MARK: - Composer Bottom Model Trigger Pill (Desktop-Aligned: Provider Icon + Name + Effort Icon + Fast)
+// MARK: - Resolved Composer Model / Effort / Speed State
+
+struct ResolvedComposerModel {
+    let providerId: String?
+    let providerCatalog: ProviderCatalog?
+    let modelId: String?
+    let modelOption: ModelOption?
+    let modelName: String
+    let availableEfforts: [String]
+    let effort: String?
+    let availableSpeeds: [String]
+    let speed: String
+
+    static func resolve(
+        providers: [ProviderCatalog],
+        fallbackAgent: ArchiveRecord?,
+        selectedProviderId: String?,
+        selectedModelId: String?,
+        selectedEffort: String?,
+        selectedSpeed: String?,
+        defaultProviderId: String?,
+        defaultModelId: String?,
+        defaultEffort: String?,
+        defaultSpeed: String
+    ) -> ResolvedComposerModel {
+        let providerId = selectedProviderId ?? defaultProviderId ?? fallbackAgent?.provider
+        let providerCatalog: ProviderCatalog? = {
+            if let pid = providerId, let match = providers.first(where: { $0.id == pid }) {
+                return match
+            }
+            return providers.first
+        }()
+        let modelId = selectedModelId ?? defaultModelId ?? fallbackAgent?.model
+        let modelOption: ModelOption? = {
+            guard let mid = modelId, !mid.isEmpty else { return nil }
+            if let match = providerCatalog?.models?.first(where: { $0.id == mid }) {
+                return match
+            }
+            if providerId == nil || providerId == fallbackAgent?.provider,
+               let match = fallbackAgent?.models?.first(where: { $0.id == mid }) {
+                return match
+            }
+            return nil
+        }()
+        let modelName = modelOption?.displayName ?? ((modelId?.isEmpty == false) ? modelId! : "默认模型")
+        let availableEfforts = modelOption?.efforts ?? []
+        let availableSpeeds = modelOption?.availableSpeeds ?? []
+
+        let effort: String? = {
+            if let e = selectedEffort, !e.isEmpty {
+                if availableEfforts.isEmpty { return modelOption == nil ? e : nil }
+                if let exact = availableEfforts.first(where: { $0.lowercased() == e.lowercased() }) {
+                    return exact
+                }
+                return e
+            }
+            if selectedModelId == nil && selectedProviderId == nil,
+               let def = defaultEffort, !def.isEmpty {
+                if let modelOption, (modelOption.efforts ?? []).isEmpty {
+                    return nil
+                }
+                if let exact = availableEfforts.first(where: { $0.lowercased() == def.lowercased() }) {
+                    return exact
+                }
+                return def
+            }
+            if !availableEfforts.isEmpty {
+                if let def = modelOption?.defaultEffort, !def.isEmpty {
+                    return def
+                }
+                return availableEfforts.last
+            }
+            return nil
+        }()
+
+        let candidateSpeed = selectedSpeed ?? (selectedModelId == nil && selectedProviderId == nil ? defaultSpeed : "")
+        let speed: String = {
+            guard !candidateSpeed.isEmpty else { return "" }
+            if availableSpeeds.isEmpty {
+                return modelOption == nil ? candidateSpeed : ""
+            }
+            return availableSpeeds.contains(candidateSpeed) ? candidateSpeed : ""
+        }()
+
+        return ResolvedComposerModel(
+            providerId: providerId,
+            providerCatalog: providerCatalog,
+            modelId: modelId,
+            modelOption: modelOption,
+            modelName: modelName,
+            availableEfforts: availableEfforts,
+            effort: effort,
+            availableSpeeds: availableSpeeds,
+            speed: speed
+        )
+    }
+}
+
+// MARK: - Composer Bottom Model + Direct Effort/Speed Quick-Switch Pills
 
 struct ComposerModelTriggerPill: View {
     let provider: ProviderCatalog?
     let providerId: String?
     let modelName: String
     let effort: String?
-    let fast: Bool
+    let availableEfforts: [String]
+    let speed: String
+    let availableSpeeds: [String]
+    let onSelectEffort: (String) -> Void
+    let onSelectSpeed: (String) -> Void
     let action: () -> Void
 
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 5) {
-                ProviderIconView(
-                    providerId: provider?.id ?? providerId,
-                    providerType: provider?.type,
-                    pluginId: provider?.pluginId,
-                    size: 13.5
-                )
-                .foregroundStyle(LeverTheme.inkSecondary)
+    private var hasQuickMenu: Bool {
+        !availableEfforts.isEmpty || !availableSpeeds.isEmpty
+    }
 
-                Text(modelName)
-                    .font(.system(size: 12, weight: .medium))
+    private var showEffortPill: Bool {
+        hasQuickMenu || (effort?.isEmpty == false) || !speed.isEmpty
+    }
+
+    private var matchedEffortTag: String {
+        guard let effort, !effort.isEmpty else { return "" }
+        return availableEfforts.first(where: { $0.lowercased() == effort.lowercased() }) ?? effort
+    }
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Button(action: action) {
+                HStack(spacing: 5) {
+                    ProviderIconView(
+                        providerId: provider?.id ?? providerId,
+                        providerType: provider?.type,
+                        pluginId: provider?.pluginId,
+                        size: 13.5
+                    )
+                    .foregroundStyle(LeverTheme.inkSecondary)
+
+                    Text(modelName)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(LeverTheme.inkPrimary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 8.5, weight: .semibold))
+                        .foregroundStyle(LeverTheme.inkTertiary)
+                }
+                .padding(.horizontal, 9)
+                .frame(height: 30)
+                .background(LeverTheme.surfaceInset)
+                .clipShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .layoutPriority(0)
+            .accessibilityLabel("选择模型，当前 \(modelName)")
+
+            if showEffortPill {
+                if hasQuickMenu {
+                    Menu {
+                        if !availableEfforts.isEmpty {
+                            Picker("推理强度", selection: Binding(
+                                get: { matchedEffortTag },
+                                set: { next in
+                                    guard !next.isEmpty else { return }
+                                    Haptics.light()
+                                    onSelectEffort(next)
+                                }
+                            )) {
+                                ForEach(availableEfforts, id: \.self) { item in
+                                    Text(formatEffortLabel(item)).tag(item)
+                                }
+                            }
+                            .pickerStyle(.inline)
+                        }
+
+                        if !availableSpeeds.isEmpty {
+                            Picker("响应速度", selection: Binding(
+                                get: { speed },
+                                set: { next in
+                                    Haptics.light()
+                                    onSelectSpeed(next)
+                                }
+                            )) {
+                                Text("标准").tag("")
+                                if availableSpeeds.contains("fast") {
+                                    Label("快速", systemImage: "bolt.fill").tag("fast")
+                                }
+                                if availableSpeeds.contains("ultrafast") {
+                                    Label("极速", systemImage: "bolt.fill").tag("ultrafast")
+                                }
+                            }
+                            .pickerStyle(.inline)
+                        }
+                    } label: {
+                        effortPillLabel
+                    }
+                    .menuOrder(.fixed)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .layoutPriority(1)
+                    .accessibilityLabel("切换推理强度")
+                } else {
+                    Button(action: action) {
+                        effortPillLabel
+                    }
+                    .buttonStyle(.plain)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .layoutPriority(1)
+                }
+            }
+        }
+    }
+
+    private var effortPillLabel: some View {
+        HStack(spacing: 4) {
+            if let effort, !effort.isEmpty {
+                EffortIconView(effort: effort, size: 10.5)
+                    .foregroundStyle(LeverTheme.inkSecondary)
+                Text(formatEffortLabel(effort))
+                    .font(.system(size: 11.5, weight: .medium))
                     .foregroundStyle(LeverTheme.inkPrimary)
                     .lineLimit(1)
+            }
 
-                if let effort, !effort.isEmpty {
-                    HStack(spacing: 3) {
-                        EffortIconView(effort: effort, size: 10.5)
-                        Text(formatEffortLabel(effort))
-                            .font(.system(size: 11, weight: .regular))
-                    }
-                    .foregroundStyle(LeverTheme.inkTertiary)
-                }
-
-                if fast {
-                    Image(systemName: "bolt.fill")
-                        .font(.system(size: 10.5, weight: .semibold))
+            if !speed.isEmpty {
+                SpeedIconView(speed: speed, size: 10.5)
+                    .foregroundStyle(LeverTheme.inkPrimary)
+                if effort?.isEmpty != false {
+                    Text(speed == "ultrafast" ? "极速" : "快速")
+                        .font(.system(size: 11.5, weight: .medium))
                         .foregroundStyle(LeverTheme.inkPrimary)
+                        .lineLimit(1)
                 }
+            } else if effort?.isEmpty != false {
+                Image(systemName: "bolt")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(LeverTheme.inkSecondary)
+                Text("标准")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(LeverTheme.inkPrimary)
+                    .lineLimit(1)
+            }
 
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 9, weight: .semibold))
+            if hasQuickMenu {
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 8, weight: .semibold))
                     .foregroundStyle(LeverTheme.inkTertiary)
             }
-            .padding(.horizontal, 9)
-            .frame(height: 30)
-            .background(LeverTheme.surfaceInset)
-            .clipShape(Capsule())
         }
-        .buttonStyle(.plain)
+        .padding(.horizontal, 8.5)
+        .frame(height: 30)
+        .background(LeverTheme.surfaceInset)
+        .clipShape(Capsule())
     }
 }
 

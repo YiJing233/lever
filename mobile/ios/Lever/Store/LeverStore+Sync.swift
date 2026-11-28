@@ -116,8 +116,18 @@ extension LeverStore {
         return node.supportsChat && ["chat", "workspace", "admin"].contains(node.accessLevel)
     }
 
-    private func ownerHistory(device: String, space: String, chat: String, topic: String? = nil, before: Int64? = nil, after: Int64 = 0, legacy: String) async throws -> [ArchiveRecord] {
-        guard hasNativeOwner(device) else { return try await bridge.request("GET", path: legacy) }
+    private struct HistoryPage {
+        let records: [ArchiveRecord]
+        let hasMore: Bool?
+        let nextBefore: Int64?
+        let minEntrySequence: Int64?
+    }
+
+    private func ownerHistory(device: String, space: String, chat: String, topic: String? = nil, before: Int64? = nil, after: Int64 = 0, legacy: String) async throws -> HistoryPage {
+        guard hasNativeOwner(device) else {
+            let records: [ArchiveRecord] = try await bridge.request("GET", path: legacy)
+            return HistoryPage(records: records, hasMore: nil, nextBefore: nil, minEntrySequence: nil)
+        }
         let resource = topic.map { "sessions/\($0)/runs" } ?? "chats/\(chat)"
         var path = "\(space)/nodes/\(device)/\(resource)?limit=\(pageSize)&before=\(before ?? 0)&steps=lazy"
         if after > 0 {
@@ -125,7 +135,8 @@ extension LeverStore {
         }
         do {
             let page: PeerHistory = try await bridge.request("GET", path: path)
-            return page.records
+            let minEntry = page.entries?.compactMap(\.sequence).filter { $0 > 0 }.min()
+            return HistoryPage(records: page.records, hasMore: page.hasMore, nextBefore: page.nextBefore, minEntrySequence: minEntry)
         } catch {
             if case LeverCoreError.http(let code, _) = error, [401,403,404].contains(code) {
                 forgetHistory(device: device, chat: chat)
@@ -160,9 +171,15 @@ extension LeverStore {
     private func forgetHistory(device: String, chat: String) {
         for isPrivate in [false, true] {
             let key = chatKey(deviceId: device, chatId: chat, isPrivate: isPrivate)
+            let topicPrefix = "\(key)|"
             chatRecordsByKey.removeValue(forKey: key)
             chatCursorsByKey.removeValue(forKey: key)
+            hasMoreMainByKey.removeValue(forKey: key)
+            chatNextBeforeByKey.removeValue(forKey: key)
             loadedTailKeys.remove(key)
+            loadedTailKeys = loadedTailKeys.filter { !$0.hasPrefix(topicPrefix) }
+            hasMoreTopicByKey = hasMoreTopicByKey.filter { !$0.key.hasPrefix(topicPrefix) }
+            topicNextBeforeByKey = topicNextBeforeByKey.filter { !$0.key.hasPrefix(topicPrefix) }
             db.deleteScope("chat:\(key)")
             db.deleteKV("chat_cursor:\(key)")
             invalidateChatCache(forKey: key)
@@ -172,9 +189,9 @@ extension LeverStore {
     private func syncDeviceIndex(deviceId: String, spacePath: String) async -> Bool {
         if hasNativeOwner(deviceId) {
             do {
-                let progress = lockScreenProgress ? "?progress=1" : ""
-                let index: PeerIndex = try await bridge.request("GET", path: "\(spacePath)/nodes/\(deviceId)/overview\(progress)")
-                liveRunsByDevice[deviceId] = index.activeRuns
+                let index: PeerIndex = try await bridge.request("GET", path: "\(spacePath)/nodes/\(deviceId)/overview?progress=1")
+                let prevLiveRuns = liveRunsByDevice[deviceId]
+                liveRunsByDevice[deviceId] = index.activeRuns ?? []
                 if var active = index.activeRuns, let tracked = activities.current, tracked.node == deviceId,
                    !active.contains(where: { $0.id == tracked.run }), index.chats?.contains(where: { $0.id == tracked.chat }) == true,
                    let detail: PeerHistory.RunEnvelope = try? await bridge.request("GET", path: "\(spacePath)/nodes/\(deviceId)/runs/\(urlEncode(tracked.run))") {
@@ -182,7 +199,7 @@ extension LeverStore {
                     liveRunsByDevice[deviceId] = active
                 }
                 let rows = sortRecords(index.records)
-                let changed = indexByDevice[deviceId] != rows || !(privateIndexByDevice[deviceId] ?? []).isEmpty
+                let changed = indexByDevice[deviceId] != rows || !(privateIndexByDevice[deviceId] ?? []).isEmpty || prevLiveRuns != liveRunsByDevice[deviceId]
                 if changed {
                     let visible = Set(rows.filter { $0.kind == "chat" }.map(\.id))
                     for old in indexByDevice[deviceId] ?? [] where old.kind == "chat" && !visible.contains(old.id) {
@@ -303,6 +320,13 @@ extension LeverStore {
         return hasMoreTopicByKey[topicPageKey(chatKey: key, topicId: topicId)] ?? false
     }
 
+    func topicContiguousMinSequence(deviceId: String, chatId: String, isPrivate: Bool, topicId: String) -> Int64? {
+        let key = chatKey(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate)
+        let tKey = topicPageKey(chatKey: key, topicId: topicId)
+        guard hasMoreTopicByKey[tKey] == true, let floor = topicNextBeforeByKey[tKey], floor > 0 else { return nil }
+        return floor
+    }
+
     func loadChat(deviceId: String, chatId: String, isPrivate: Bool) async {
         let revision = workspaceRevision
         let key = chatKey(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate)
@@ -375,12 +399,14 @@ extension LeverStore {
         }
 
         do {
-            let incoming = try await ownerHistory(device: parsed.deviceId, space: sPath, chat: parsed.chatId, after: afterSeq, legacy: path)
+            let page = try await ownerHistory(device: parsed.deviceId, space: sPath, chat: parsed.chatId, after: afterSeq, legacy: path)
+            let incoming = page.records
             prewarmMarkdown(from: incoming)
             let merged = mergeRecords(existing: chatRecordsByKey[key] ?? [], incoming: incoming)
             if chatRecordsByKey[key] != merged {
                 chatRecordsByKey[key] = merged
                 invalidateChatCache(forKey: key)
+                drawerDataCache.removeAll(keepingCapacity: true)
                 db.upsertRecords(scope: "chat:\(key)", records: incoming)
             }
             if chatLoadErrorByKey[key] != nil {
@@ -394,14 +420,34 @@ extension LeverStore {
             loadedTailKeys.insert(key)
 
             if wasInitialTail || hasMoreMainByKey[key] == nil {
-                let mainSessId = incoming.first(where: { $0.kind == "session" && $0.type == "main" })?.id
-                    ?? merged.first(where: { $0.kind == "session" && $0.type == "main" })?.id
-                if let mainSessId {
-                    let mainRuns = incoming.filter { $0.kind == "run" && $0.sessionId == mainSessId && $0.superseded != true }
-                    let minSeq = mainRuns.compactMap(\.sequence).min() ?? 0
-                    hasMoreMainByKey[key] = mainRuns.count >= pageSize && minSeq > 1
+                if let explicitMore = page.hasMore {
+                    if explicitMore,
+                       let cursor = page.minEntrySequence
+                        ?? incoming.filter({ $0.kind == "run" && $0.superseded != true }).compactMap(\.sequence).min(),
+                       cursor > 1 {
+                        hasMoreMainByKey[key] = true
+                        chatNextBeforeByKey[key] = cursor
+                    } else {
+                        hasMoreMainByKey[key] = false
+                        chatNextBeforeByKey.removeValue(forKey: key)
+                    }
                 } else {
-                    hasMoreMainByKey[key] = false
+                    let mainSessId = incoming.first(where: { $0.kind == "session" && $0.type == "main" })?.id
+                        ?? merged.first(where: { $0.kind == "session" && $0.type == "main" })?.id
+                    if let mainSessId {
+                        let mainRuns = incoming.filter { $0.kind == "run" && $0.sessionId == mainSessId && $0.superseded != true }
+                        let minSeq = mainRuns.compactMap(\.sequence).min() ?? 0
+                        let more = mainRuns.count >= pageSize && minSeq > 1
+                        hasMoreMainByKey[key] = more
+                        if more {
+                            chatNextBeforeByKey[key] = minSeq
+                        } else {
+                            chatNextBeforeByKey.removeValue(forKey: key)
+                        }
+                    } else {
+                        hasMoreMainByKey[key] = false
+                        chatNextBeforeByKey.removeValue(forKey: key)
+                    }
                 }
             }
         } catch {
@@ -417,8 +463,9 @@ extension LeverStore {
         guard !loadingOlderKeys.contains(key) else { return }
 
         let snapshot = timelineSnapshot(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate)
-        guard let oldestSeq = snapshot.oldestMainSequence, oldestSeq > 1 else {
+        guard let oldestSeq = chatNextBeforeByKey[key] ?? snapshot.oldestMainSequence, oldestSeq > 1 else {
             hasMoreMainByKey[key] = false
+            chatNextBeforeByKey.removeValue(forKey: key)
             return
         }
 
@@ -428,7 +475,8 @@ extension LeverStore {
         let endpoint = isPrivate ? "private-archive" : "archive"
         let path = "\(sPath)/\(endpoint)/\(deviceId)?chat=\(urlEncode(chatId))&before=\(oldestSeq)&limit=\(pageSize)&steps=lazy"
         do {
-            let incoming = try await ownerHistory(device: deviceId, space: sPath, chat: chatId, before: oldestSeq, legacy: path)
+            let page = try await ownerHistory(device: deviceId, space: sPath, chat: chatId, before: oldestSeq, legacy: path)
+            let incoming = page.records
             prewarmMarkdown(from: incoming)
             let mainId = snapshot.mainSession?.id
             let olderMainRuns = incoming.filter {
@@ -438,11 +486,27 @@ extension LeverStore {
             if chatRecordsByKey[key] != merged {
                 chatRecordsByKey[key] = merged
                 invalidateChatCache(forKey: key)
+                drawerDataCache.removeAll(keepingCapacity: true)
                 db.upsertRecords(scope: "chat:\(key)", records: incoming)
             }
-            let minReturned = olderMainRuns.compactMap(\.sequence).min() ?? 0
-            if olderMainRuns.count < pageSize || minReturned <= 1 {
-                hasMoreMainByKey[key] = false
+            if let explicitMore = page.hasMore {
+                let nextCursor = page.minEntrySequence
+                    ?? incoming.filter { $0.kind == "run" && $0.superseded != true && ($0.sequence ?? Int64.max) < oldestSeq }.compactMap(\.sequence).min()
+                if explicitMore, let nextCursor, nextCursor > 1, nextCursor < oldestSeq {
+                    hasMoreMainByKey[key] = true
+                    chatNextBeforeByKey[key] = nextCursor
+                } else {
+                    hasMoreMainByKey[key] = false
+                    chatNextBeforeByKey.removeValue(forKey: key)
+                }
+            } else {
+                let minReturned = olderMainRuns.compactMap(\.sequence).min() ?? 0
+                if olderMainRuns.count < pageSize || minReturned <= 1 || minReturned >= oldestSeq {
+                    hasMoreMainByKey[key] = false
+                    chatNextBeforeByKey.removeValue(forKey: key)
+                } else {
+                    chatNextBeforeByKey[key] = minReturned
+                }
             }
         } catch {
             chatLoadErrorByKey[key] = error.localizedDescription
@@ -517,12 +581,14 @@ extension LeverStore {
         }
 
         do {
-            let incoming = try await ownerHistory(device: deviceId, space: sPath, chat: chatId, topic: topicId, after: afterSeq, legacy: path)
+            let page = try await ownerHistory(device: deviceId, space: sPath, chat: chatId, topic: topicId, after: afterSeq, legacy: path)
+            let incoming = page.records
             prewarmMarkdown(from: incoming)
             let merged = mergeRecords(existing: chatRecordsByKey[key] ?? [], incoming: incoming)
             if chatRecordsByKey[key] != merged {
                 chatRecordsByKey[key] = merged
                 invalidateChatCache(forKey: key)
+                drawerDataCache.removeAll(keepingCapacity: true)
                 db.upsertRecords(scope: "chat:\(key)", records: incoming)
             }
             if chatLoadErrorByKey[tKey] != nil {
@@ -534,7 +600,16 @@ extension LeverStore {
             if wasInitialTail || hasMoreTopicByKey[tKey] == nil {
                 let topicRuns = incoming.filter { $0.kind == "run" && $0.sessionId == topicId && $0.superseded != true }
                 let minSeq = topicRuns.compactMap(\.sequence).min() ?? 0
-                hasMoreTopicByKey[tKey] = topicRuns.count >= pageSize && minSeq > 1
+                if let explicitNext = page.nextBefore, explicitNext > 0 {
+                    topicNextBeforeByKey[tKey] = explicitNext
+                    hasMoreTopicByKey[tKey] = true
+                } else if topicRuns.count >= pageSize && minSeq > 1 {
+                    topicNextBeforeByKey[tKey] = minSeq
+                    hasMoreTopicByKey[tKey] = true
+                } else {
+                    topicNextBeforeByKey.removeValue(forKey: tKey)
+                    hasMoreTopicByKey[tKey] = false
+                }
             }
         } catch {
             if showLoading {
@@ -642,9 +717,10 @@ extension LeverStore {
 
         let snapshot = timelineSnapshot(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate)
         guard let topic = snapshot.topics.first(where: { $0.id == topicId }),
-              let oldestSeq = topic.oldestRunSequence,
+              let oldestSeq = topicNextBeforeByKey[tKey] ?? topic.oldestRunSequence,
               oldestSeq > 1 else {
             hasMoreTopicByKey[tKey] = false
+            topicNextBeforeByKey.removeValue(forKey: tKey)
             return
         }
 
@@ -654,7 +730,8 @@ extension LeverStore {
         let endpoint = isPrivate ? "private-archive" : "archive"
         let path = "\(sPath)/\(endpoint)/\(deviceId)?chat=\(urlEncode(chatId))&session=\(urlEncode(topicId))&before=\(oldestSeq)&limit=\(pageSize)&steps=lazy"
         do {
-            let incoming = try await ownerHistory(device: deviceId, space: sPath, chat: chatId, topic: topicId, before: oldestSeq, legacy: path)
+            let page = try await ownerHistory(device: deviceId, space: sPath, chat: chatId, topic: topicId, before: oldestSeq, legacy: path)
+            let incoming = page.records
             prewarmMarkdown(from: incoming)
             let olderTopicRuns = incoming.filter {
                 $0.kind == "run" && $0.sessionId == topicId && $0.superseded != true && ($0.sequence ?? Int64.max) < oldestSeq
@@ -663,10 +740,18 @@ extension LeverStore {
             if chatRecordsByKey[key] != merged {
                 chatRecordsByKey[key] = merged
                 invalidateChatCache(forKey: key)
+                drawerDataCache.removeAll(keepingCapacity: true)
                 db.upsertRecords(scope: "chat:\(key)", records: incoming)
             }
             let minReturned = olderTopicRuns.compactMap(\.sequence).min() ?? 0
-            if olderTopicRuns.count < pageSize || minReturned <= 1 {
+            if let explicitNext = page.nextBefore, explicitNext > 0, explicitNext < oldestSeq {
+                topicNextBeforeByKey[tKey] = explicitNext
+                hasMoreTopicByKey[tKey] = true
+            } else if page.nextBefore == nil && olderTopicRuns.count >= pageSize && minReturned > 1 && minReturned < oldestSeq {
+                topicNextBeforeByKey[tKey] = minReturned
+                hasMoreTopicByKey[tKey] = true
+            } else {
+                topicNextBeforeByKey.removeValue(forKey: tKey)
                 hasMoreTopicByKey[tKey] = false
             }
         } catch {

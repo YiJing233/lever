@@ -70,6 +70,15 @@ struct ModelOption: Codable, Sendable, Equatable, Identifiable, Hashable {
     let efforts: [String]?
     let defaultEffort: String?
     let fast: Bool?
+    let speeds: [String]?
+
+    var availableSpeeds: [String] {
+        let raw = (speeds?.isEmpty == false ? speeds! : (fast == true ? ["fast"] : []))
+        var out: [String] = []
+        if raw.contains("fast") || raw.contains("priority") { out.append("fast") }
+        if raw.contains("ultrafast") { out.append("ultrafast") }
+        return out
+    }
 
     var displayName: String {
         if let name, !name.isEmpty { return name }
@@ -92,6 +101,7 @@ struct ModelSelection: Codable, Sendable, Equatable, Hashable {
     var model: String?
     var effort: String?
     var fast: Bool?
+    var speed: String?
     var permission: String?
 }
 
@@ -228,6 +238,7 @@ struct ArchiveRecord: Codable, Sendable, Equatable, Identifiable {
     var model: String?
     var effort: String?
     var fast: Bool?
+    var speed: String?
     var provider: String?
     var models: [ModelOption]?
     var avatar: String?
@@ -268,7 +279,7 @@ struct ArchiveRecord: Codable, Sendable, Equatable, Identifiable {
 
     enum CodingKeys: String, CodingKey {
         case kind, id, agentId, chatId, sessionId, runId, taskId, dispatchId
-        case title, status, type, model, effort, fast, provider, models, avatar, avatarSpec, description, permission
+        case title, status, type, model, effort, fast, speed, provider, models, avatar, avatarSpec, description, permission
         case groups, attachments, text, items, stepCount, files, diff, error, truncated, superseded, canSteer
         case queuePaused, workingCopyId, workingCopyName, answeredByUserId
         case unreadSequence, readSequence, clearedSequence, preview, messageAt, activeStatus
@@ -278,6 +289,14 @@ struct ArchiveRecord: Codable, Sendable, Equatable, Identifiable {
     }
 
     var isPrivate: Bool { privateFlag == true }
+
+    var resolvedSpeed: String {
+        let raw = (speed ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if raw == "ultrafast" { return "ultrafast" }
+        if raw == "fast" { return "fast" }
+        if raw == "standard" || raw == "default" { return "" }
+        return fast == true ? "fast" : ""
+    }
 
     /// Simplified aggregate file diff (+additions / -deletions), preferring backend `diff`
     /// and seamlessly falling back to aggregating legacy per-file `files`.
@@ -498,6 +517,9 @@ struct AgentFeedRow: Identifiable, Equatable {
     let isPrivate: Bool
     let activeTopics: [ActiveTopicCue]
     let unreadSessionMarks: [ReadMark]
+    let clearableMarks: [ClearMark]
+    let clearableReadMarks: [ReadMark]
+    let clearableCount: Int
 }
 
 struct AgentDrawerTopicItem: Identifiable, Equatable {
@@ -626,6 +648,7 @@ struct TopicSummary: Identifiable, Equatable {
     let model: String?
     let effort: String?
     let fast: Bool
+    let speed: String
     let provider: String?
     let replyCount: Int
     let unreadSequence: Int64
@@ -648,6 +671,7 @@ struct TimelineSnapshot: Equatable {
     let mainModel: String?
     let mainEffort: String?
     let mainFast: Bool
+    let mainSpeed: String
     let oldestMainSequence: Int64?
 
     static let empty = TimelineSnapshot(
@@ -659,6 +683,7 @@ struct TimelineSnapshot: Equatable {
         mainModel: nil,
         mainEffort: nil,
         mainFast: false,
+        mainSpeed: "",
         oldestMainSequence: nil
     )
 }
@@ -743,12 +768,17 @@ enum LeverDate {
 }
 
 func formatEffortLabel(_ raw: String) -> String {
-    switch raw.lowercased() {
+    switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+    case "default": return "Default"
+    case "none": return "None"
+    case "off": return "Off"
+    case "minimal": return "Minimal"
     case "low": return "Low"
-    case "medium": return "Medium"
+    case "medium", "med": return "Medium"
     case "high": return "High"
-    case "xhigh": return "XHigh"
+    case "xhigh", "extra_high", "extra-high", "extra high": return "XHigh"
     case "max": return "Max"
+    case "ultra": return "Ultra"
     default: return raw.capitalized
     }
 }
@@ -777,6 +807,28 @@ func isActiveRunStatus(_ status: String?) -> Bool {
         return true
     default:
         return false
+    }
+}
+
+func blocksClearingRunStatus(_ status: String?) -> Bool {
+    switch status {
+    case "starting", "running", "waiting_user", "cancelling", "unknown", "queued":
+        return true
+    default:
+        return false
+    }
+}
+
+func runStatusPriority(_ status: String?) -> Int {
+    switch status {
+    case "waiting_user": return 6
+    case "running": return 5
+    case "starting": return 4
+    case "cancelling": return 3
+    case "unknown": return 2
+    case "queued": return 1
+    case "paused": return 0
+    default: return -1
     }
 }
 
@@ -848,7 +900,34 @@ struct PeerIndex: Decodable {
     let conversations: [Session]?
     let activeRuns: [ArchiveRecord]?
     var records: [ArchiveRecord] {
-        (agents ?? []).map(\.record) + (chats ?? []).map(\.record) + (conversations ?? []).map(\.record)
+        var activeBySession: [String: (status: String, pending: Int)] = [:]
+        for run in activeRuns ?? [] where run.superseded != true {
+            guard let sid = run.sessionId, !sid.isEmpty else { continue }
+            let st = run.status ?? ""
+            let pending = run.pendingCount ?? 0
+            let prev = activeBySession[sid]
+            let bestStatus: String
+            if let prev, runStatusPriority(prev.status) > runStatusPriority(st) {
+                bestStatus = prev.status
+            } else {
+                bestStatus = st
+            }
+            activeBySession[sid] = (bestStatus, (prev?.pending ?? 0) + pending)
+        }
+        let sessions = (conversations ?? []).map { sess -> ArchiveRecord in
+            var r = sess.record
+            if let active = activeBySession[sess.id] {
+                let alreadyCleared = (sess.clearedSequence ?? 0) > 0 && (sess.clearedSequence ?? 0) >= (sess.unreadSequence ?? 0)
+                if !(alreadyCleared && active.status == "paused") && !active.status.isEmpty {
+                    r.activeStatus = active.status
+                }
+                if active.pending > 0 {
+                    r.pendingCount = active.pending
+                }
+            }
+            return r
+        }
+        return (agents ?? []).map(\.record) + (chats ?? []).map(\.record) + sessions
     }
 }
 
@@ -866,7 +945,7 @@ struct PeerHistory: Decodable {
             var r = ArchiveRecord(kind: "run", id: id, chatId: chatId, sessionId: sessionId, status: status)
             r.superseded = superseded; r.text = input; r.items = items; r.stepCount = stepCount; r.sequence = sequence; r.unreadSequence = unreadSequence
             r.attachments = attachments; r.error = error; r.createdAt = createdAt; r.updatedAt = updatedAt
-            r.provider = selection?.provider; r.model = selection?.model; r.effort = selection?.effort; r.fast = selection?.fast
+            r.provider = selection?.provider; r.model = selection?.model; r.effort = selection?.effort; r.fast = selection?.fast; r.speed = selection?.speed
             return r
         }
     }
@@ -884,10 +963,16 @@ struct PeerHistory: Decodable {
                           status: status, type: kind, text: detail, questions: questions, options: options, answer: answer, allowOnce: allowOnce)
         }
     }
+    struct Entry: Decodable {
+        let sequence: Int64?
+    }
     let chat: PeerIndex.Chat?
     let sessions: [PeerIndex.Session]?
+    let entries: [Entry]?
     let runs: [Run]?
     let requests: [Request]?
+    let hasMore: Bool?
+    let nextBefore: Int64?
     var records: [ArchiveRecord] {
         let turns = (runs ?? []).map(\.record)
         let prompts = (requests ?? []).map(\.record)

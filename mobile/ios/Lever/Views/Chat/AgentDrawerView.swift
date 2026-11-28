@@ -371,13 +371,23 @@ struct AgentDrawerView: View {
                             .lineLimit(1)
 
                         HStack(spacing: 5) {
+                            if !clearedStyle && item.pendingCount > 0 {
+                                Text("待审批")
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(LeverTheme.approvalAmber)
+                            } else if !clearedStyle && item.isRunning {
+                                Text("运行中")
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(LeverTheme.runningEmerald)
+                            }
                             if item.topicCount > 0 {
                                 Text("\(item.topicCount) 话题")
                                     .font(.system(size: 11))
                                     .foregroundStyle(LeverTheme.inkTertiary)
                             }
                             if !item.timeText.isEmpty {
-                                Text(item.topicCount > 0 ? "· \(item.timeText)" : item.timeText)
+                                let hasPrefix = (!clearedStyle && (item.pendingCount > 0 || item.isRunning)) || item.topicCount > 0
+                                Text(hasPrefix ? "· \(item.timeText)" : item.timeText)
                                     .font(.system(size: 11).monospacedDigit())
                                     .foregroundStyle(LeverTheme.inkTertiary)
                             }

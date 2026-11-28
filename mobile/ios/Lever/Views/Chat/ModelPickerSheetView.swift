@@ -8,19 +8,20 @@ struct ModelPickerSheetView: View {
     let defaultProviderId: String?
     let defaultModelId: String?
     let defaultEffort: String?
-    let defaultFast: Bool
+    let defaultSpeed: String
     let defaultBadgeText: String
     let fallbackAgent: ArchiveRecord?
 
     @Binding var selectedProviderId: String?
     @Binding var selectedModelId: String?
     @Binding var selectedEffort: String?
-    @Binding var selectedFast: Bool?
+    @Binding var selectedSpeed: String?
 
     @Environment(\.dismiss) private var dismiss
     @State private var activeTab: ProviderRailTab = .provider("")
     @State private var searchText = ""
     @State private var didInitTab = false
+    @FocusState private var searchFocused: Bool
 
     private enum ProviderRailTab: Hashable {
         case favorites
@@ -46,8 +47,13 @@ struct ModelPickerSheetView: View {
         selectedModelId ?? defaultModelId ?? ""
     }
 
-    private var effectiveFast: Bool {
-        selectedFast ?? defaultFast
+    private var availableSpeeds: [String] {
+        activeModelOption?.availableSpeeds ?? []
+    }
+
+    private var effectiveSpeed: String {
+        let candidate = selectedSpeed ?? defaultSpeed
+        return availableSpeeds.contains(candidate) ? candidate : ""
     }
 
     private var starredMap: [String: Set<String>] {
@@ -63,8 +69,29 @@ struct ModelPickerSheetView: View {
     }
 
     private var activeModelOption: ModelOption? {
-        guard let prov = activeProvider else { return nil }
-        return (prov.models ?? []).first(where: { $0.id == effectiveModelId })
+        guard !effectiveModelId.isEmpty else { return nil }
+        if let prov = activeProvider,
+           let match = (prov.models ?? []).first(where: { $0.id == effectiveModelId }) {
+            return match
+        }
+        if effectiveProviderId.isEmpty || effectiveProviderId == fallbackAgent?.provider,
+           let match = (fallbackAgent?.models ?? []).first(where: { $0.id == effectiveModelId }) {
+            return match
+        }
+        return nil
+    }
+
+    private var activeModelDisplayName: String {
+        if let opt = activeModelOption { return opt.displayName }
+        return effectiveModelId
+    }
+
+    private var activeEntryId: String {
+        "\(effectiveProviderId):\(effectiveModelId)"
+    }
+
+    private var hasDockControls: Bool {
+        !availableEfforts.isEmpty || !availableSpeeds.isEmpty
     }
 
     private var visibleEntries: [ModelRowEntry] {
@@ -90,7 +117,7 @@ struct ModelPickerSheetView: View {
             var list = prov.models ?? []
             if !onlyStarred && prov.id == effectiveProviderId && !effectiveModelId.isEmpty && !list.contains(where: { $0.id == effectiveModelId }) {
                 list.insert(
-                    ModelOption(id: effectiveModelId, name: effectiveModelId, description: nil, resolvedModel: nil, efforts: nil, defaultEffort: nil, fast: nil),
+                    ModelOption(id: effectiveModelId, name: effectiveModelId, description: nil, resolvedModel: nil, efforts: nil, defaultEffort: nil, fast: nil, speeds: nil),
                     at: 0
                 )
             }
@@ -122,7 +149,10 @@ struct ModelPickerSheetView: View {
         if selectedModelId == nil && selectedProviderId == nil, let def = defaultEffort, !def.isEmpty {
             return def
         }
-        return activeModelOption?.defaultEffort ?? availableEfforts.last ?? ""
+        if let def = activeModelOption?.defaultEffort, !def.isEmpty {
+            return def
+        }
+        return availableEfforts.last ?? ""
     }
 
     var body: some View {
@@ -132,47 +162,51 @@ struct ModelPickerSheetView: View {
                 searchBar
                 Rectangle().fill(LeverTheme.hairline).frame(height: 0.5)
 
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        if visibleEntries.isEmpty {
-                            emptyState
-                        } else {
-                            ForEach(Array(visibleEntries.enumerated()), id: \.element.id) { idx, entry in
-                                modelRow(entry)
-                                if idx < visibleEntries.count - 1 {
-                                    Rectangle()
-                                        .fill(LeverTheme.hairline)
-                                        .frame(height: 0.5)
-                                        .padding(.leading, 16)
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            if visibleEntries.isEmpty {
+                                emptyState
+                            } else {
+                                ForEach(Array(visibleEntries.enumerated()), id: \.element.id) { idx, entry in
+                                    modelRow(entry)
+                                        .id(entry.id)
+                                    if idx < visibleEntries.count - 1 {
+                                        Rectangle()
+                                            .fill(LeverTheme.hairline)
+                                            .frame(height: 0.5)
+                                            .padding(.leading, 16)
+                                    }
                                 }
                             }
                         }
+                        .background(LeverTheme.surface)
+                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .strokeBorder(LeverTheme.hairline, lineWidth: 0.5)
+                        )
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 12)
                     }
-                    .background(LeverTheme.surface)
-                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .strokeBorder(LeverTheme.hairline, lineWidth: 0.5)
-                    )
-                    .padding(.horizontal, 14)
-                    .padding(.top, 12)
-
-                    if !availableEfforts.isEmpty {
-                        effortSection
-                            .padding(.horizontal, 14)
-                            .padding(.top, 14)
+                    .scrollDismissesKeyboard(.interactively)
+                    .background(LeverTheme.canvas)
+                    .onChange(of: activeTab) { _, _ in
+                        scrollToSelectedModel(proxy: proxy)
                     }
-
-                    if activeModelOption?.fast == true {
-                        speedSection
-                            .padding(.horizontal, 14)
-                            .padding(.top, 12)
+                    .onChange(of: didInitTab) { _, initialized in
+                        if initialized {
+                            scrollToSelectedModel(proxy: proxy)
+                        }
                     }
-
-                    Color.clear.frame(height: 24)
                 }
-                .background(LeverTheme.canvas)
+
+                if !searchFocused && hasDockControls {
+                    pinnedControlsDock
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
             }
+            .animation(.easeInOut(duration: 0.16), value: searchFocused)
             .background(LeverTheme.canvas)
             .navigationTitle("模型与推理强度")
             .navigationBarTitleDisplayMode(.inline)
@@ -185,7 +219,6 @@ struct ModelPickerSheetView: View {
             }
             .task {
                 if !didInitTab {
-                    didInitTab = true
                     if starredMap[effectiveProviderId]?.contains(effectiveModelId) == true && totalStarredCount > 0 {
                         activeTab = .favorites
                     } else if !effectiveProviderId.isEmpty {
@@ -193,12 +226,21 @@ struct ModelPickerSheetView: View {
                     } else if let first = providers.first {
                         activeTab = .provider(first.id)
                     }
+                    didInitTab = true
                 }
                 await store.loadComposerMeta(deviceId: deviceId, agentId: agentId)
                 if case .provider(let pid) = activeTab, pid.isEmpty, let first = providers.first {
                     activeTab = .provider(first.id)
                 }
             }
+        }
+    }
+
+    private func scrollToSelectedModel(proxy: ScrollViewProxy) {
+        let targetId = activeEntryId
+        guard visibleEntries.contains(where: { $0.id == targetId }) else { return }
+        DispatchQueue.main.async {
+            proxy.scrollTo(targetId, anchor: .center)
         }
     }
 
@@ -276,6 +318,7 @@ struct ModelPickerSheetView: View {
                 .foregroundStyle(LeverTheme.inkPrimary)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
+                .focused($searchFocused)
             if !searchText.isEmpty {
                 Button {
                     searchText = ""
@@ -384,87 +427,158 @@ struct ModelPickerSheetView: View {
         .padding(.vertical, 10)
     }
 
-    // MARK: - Reasoning Effort Section (With Effort Icons)
+    // MARK: - Pinned Bottom Controls Dock (Always Visible Without Scrolling)
+
+    private var pinnedControlsDock: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if !availableEfforts.isEmpty {
+                effortSection
+            }
+            if !availableSpeeds.isEmpty {
+                speedSection
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.top, 11)
+        .padding(.bottom, 12)
+        .background(LeverTheme.surface, ignoresSafeAreaEdges: .bottom)
+        .overlay(alignment: .top) {
+            Rectangle()
+                .fill(LeverTheme.hairline)
+                .frame(height: 0.5)
+        }
+    }
+
+    // MARK: - Reasoning Effort Section
 
     private var effortSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 6) {
                 EffortIconView(effort: effectiveEffort, size: 12)
                     .foregroundStyle(LeverTheme.inkSecondary)
                 Text("推理强度")
                     .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(LeverTheme.inkTertiary)
-            }
-            .padding(.horizontal, 4)
+                    .foregroundStyle(LeverTheme.inkSecondary)
 
-            HStack(spacing: 7) {
-                ForEach(availableEfforts, id: \.self) { effort in
-                    let isSelected = effort.lowercased() == effectiveEffort.lowercased()
-                    Button {
-                        Haptics.light()
-                        selectedEffort = effort
-                    } label: {
-                        HStack(spacing: 5) {
-                            EffortIconView(effort: effort, size: 11)
-                            Text(formatEffortLabel(effort))
-                                .font(.system(size: 12.5, weight: isSelected ? .semibold : .medium))
-                                .lineLimit(1)
-                        }
-                        .foregroundStyle(isSelected ? LeverTheme.surface : LeverTheme.inkSecondary)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 36)
-                        .background(isSelected ? LeverTheme.inkPrimary : LeverTheme.surface)
-                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .strokeBorder(isSelected ? Color.clear : LeverTheme.hairline, lineWidth: 0.5)
-                        )
+                Spacer(minLength: 8)
+
+                if !activeModelDisplayName.isEmpty {
+                    Text(activeModelDisplayName)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(LeverTheme.inkTertiary)
+                        .lineLimit(1)
+                }
+            }
+            .padding(.horizontal, 2)
+
+            if availableEfforts.count <= 5 {
+                HStack(spacing: 3) {
+                    ForEach(availableEfforts, id: \.self) { effort in
+                        effortSegment(effort, expands: true)
                     }
-                    .buttonStyle(.plain)
+                }
+                .padding(3)
+                .background(LeverTheme.surfaceInset)
+                .clipShape(RoundedRectangle(cornerRadius: 10.5, style: .continuous))
+            } else {
+                ScrollViewReader { proxy in
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 4) {
+                            ForEach(availableEfforts, id: \.self) { effort in
+                                effortSegment(effort, expands: false)
+                                    .id(effort.lowercased())
+                            }
+                        }
+                        .padding(3)
+                    }
+                    .background(LeverTheme.surfaceInset)
+                    .clipShape(RoundedRectangle(cornerRadius: 10.5, style: .continuous))
+                    .onAppear {
+                        let target = effectiveEffort.lowercased()
+                        if !target.isEmpty {
+                            proxy.scrollTo(target, anchor: .center)
+                        }
+                    }
                 }
             }
         }
     }
 
-    // MARK: - Speed Section (Standard / Fast)
-
-    private var speedSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("响应速度")
-                .font(.system(size: 12.5, weight: .semibold))
-                .foregroundStyle(LeverTheme.inkTertiary)
-                .padding(.horizontal, 4)
-
-            HStack(spacing: 8) {
-                speedChip(title: "标准", fast: false, icon: nil)
-                speedChip(title: "快速", fast: true, icon: "bolt.fill")
-            }
-        }
-    }
-
-    private func speedChip(title: String, fast: Bool, icon: String?) -> some View {
-        let isSelected = effectiveFast == fast
+    private func effortSegment(_ effort: String, expands: Bool) -> some View {
+        let isSelected = effort.lowercased() == effectiveEffort.lowercased()
         return Button {
             Haptics.light()
-            selectedFast = fast
+            withAnimation(.easeInOut(duration: 0.14)) {
+                selectedEffort = effort
+            }
         } label: {
-            HStack(spacing: 5) {
-                if let icon {
-                    Image(systemName: icon)
-                        .font(.system(size: 11.5, weight: .semibold))
+            Text(formatEffortLabel(effort))
+                .font(.system(size: 12.5, weight: isSelected ? .semibold : .medium))
+                .lineLimit(1)
+                .minimumScaleFactor(0.82)
+                .foregroundStyle(isSelected ? LeverTheme.surface : LeverTheme.inkSecondary)
+                .padding(.horizontal, expands ? 4 : 12)
+                .frame(maxWidth: expands ? .infinity : nil)
+                .frame(height: 32)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(isSelected ? LeverTheme.inkPrimary : Color.clear)
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - Speed Section (Compact Inline Row: Standard / Fast / Ultrafast)
+
+    private var speedSection: some View {
+        HStack(spacing: 10) {
+            Text("响应速度")
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundStyle(LeverTheme.inkSecondary)
+                .padding(.leading, 2)
+
+            Spacer(minLength: 6)
+
+            HStack(spacing: 3) {
+                speedChip(title: "标准", speed: "")
+                if availableSpeeds.contains("fast") {
+                    speedChip(title: "快速", speed: "fast")
+                }
+                if availableSpeeds.contains("ultrafast") {
+                    speedChip(title: "极速", speed: "ultrafast")
+                }
+            }
+            .padding(3)
+            .background(LeverTheme.surfaceInset)
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+    }
+
+    private func speedChip(title: String, speed: String) -> some View {
+        let isSelected = effectiveSpeed == speed
+        return Button {
+            Haptics.light()
+            withAnimation(.easeInOut(duration: 0.14)) {
+                selectedSpeed = speed
+            }
+        } label: {
+            HStack(spacing: 4) {
+                if !speed.isEmpty {
+                    SpeedIconView(speed: speed, size: 11)
                 }
                 Text(title)
-                    .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
+                    .font(.system(size: 12.5, weight: isSelected ? .semibold : .medium))
+                    .lineLimit(1)
             }
             .foregroundStyle(isSelected ? LeverTheme.surface : LeverTheme.inkSecondary)
-            .frame(maxWidth: .infinity)
-            .frame(height: 36)
-            .background(isSelected ? LeverTheme.inkPrimary : LeverTheme.surface)
-            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(isSelected ? Color.clear : LeverTheme.hairline, lineWidth: 0.5)
+            .padding(.horizontal, 11)
+            .frame(height: 30)
+            .background(
+                RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                    .fill(isSelected ? LeverTheme.inkPrimary : Color.clear)
             )
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }
@@ -486,30 +600,35 @@ struct ModelPickerSheetView: View {
 
     private func selectModel(_ entry: ModelRowEntry) {
         Haptics.light()
+        let previousEffort = effectiveEffort
+        let previousSpeed = effectiveSpeed
+        searchFocused = false
         selectedProviderId = entry.provider.id
         selectedModelId = entry.model.id
 
-        // Harmonize effort for the newly chosen model
+        // Harmonize effort for the newly chosen model while preserving the user's current level when supported.
         let efforts = entry.model.efforts ?? []
         if efforts.isEmpty {
             selectedEffort = nil
-        } else if let cur = selectedEffort, efforts.contains(where: { $0.lowercased() == cur.lowercased() }) {
-            // keep current effort
+        } else if !previousEffort.isEmpty,
+                  let matched = efforts.first(where: { $0.lowercased() == previousEffort.lowercased() }) {
+            selectedEffort = matched
         } else if let def = entry.model.defaultEffort, !def.isEmpty {
             selectedEffort = def
         } else {
             selectedEffort = efforts.last
         }
 
-        if entry.model.fast != true {
-            selectedFast = false
+        let nextSpeeds = entry.model.availableSpeeds
+        if !previousSpeed.isEmpty && !nextSpeeds.contains(previousSpeed) {
+            selectedSpeed = ""
         }
 
         // Refresh skills for the newly selected provider in background
         Task {
             await store.loadComposerMeta(deviceId: deviceId, agentId: agentId, providerId: entry.provider.id)
         }
-        if efforts.isEmpty {
+        if efforts.isEmpty && nextSpeeds.isEmpty {
             dismiss()
         }
     }

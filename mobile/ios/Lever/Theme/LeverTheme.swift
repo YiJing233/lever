@@ -34,6 +34,12 @@ enum LeverTheme {
             : UIColor(red: 0.918, green: 0.925, blue: 0.937, alpha: 1) // #EAECEF
     })
 
+    static let segmentedThumb = Color(UIColor { tc in
+        tc.userInterfaceStyle == .dark
+            ? UIColor(red: 0.212, green: 0.212, blue: 0.243, alpha: 1) // #36363E elevated dark pill
+            : UIColor.white
+    })
+
     static let inkPrimary = Color(UIColor { tc in
         tc.userInterfaceStyle == .dark
             ? UIColor(red: 0.957, green: 0.957, blue: 0.965, alpha: 1) // #F4F4F6
@@ -359,7 +365,6 @@ struct AgentAvatarView: View {
     }
 
     var body: some View {
-        let corner = size * 0.27
         ZStack {
             if let spec = effectiveSpec, spec.kind == "preset", spec.value == "lever" {
                 Image("LeverPresetLogo")
@@ -375,10 +380,10 @@ struct AgentAvatarView: View {
             }
         }
         .frame(width: size, height: size)
-        .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
+        .clipShape(Circle())
         .overlay(
-            RoundedRectangle(cornerRadius: corner, style: .continuous)
-                .strokeBorder(Color.black.opacity(0.08), lineWidth: 0.5)
+            Circle()
+                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
         )
         .task(id: imageTaskKey) {
             loadedImage = nil

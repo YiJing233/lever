@@ -268,7 +268,14 @@ func (q *peerRequest) overview(_ http.ResponseWriter, r *http.Request) (any, err
             'agentId',r.agent_id,'sessionId',r.session_id,'createdAt',json_extract(r.data,'$.createdAt'),'status',r.status,
             'pendingCount',(SELECT count(*) FROM requests WHERE run_id=r.id AND status='pending'),
             'stepCount',(SELECT count(*) FROM json_each(r.data,'$.items') WHERE value->>'kind' NOT IN ('text','user')))
-            FROM runs r WHERE r.status IN ('starting','running','waiting_user','cancelling','paused')
+            FROM runs r WHERE (
+                r.status IN ('starting','running','waiting_user','cancelling','unknown','queued')
+                OR (r.status='paused' AND NOT EXISTS(
+                    SELECT 1 FROM sessions s WHERE s.id=r.session_id
+                      AND coalesce(json_extract(s.activity,'$.clearedSequence'),0) > 0
+                      AND coalesce(json_extract(s.activity,'$.clearedSequence'),0) >= coalesce(json_extract(s.activity,'$.unreadSequence'),0)
+                ))
+            )
             AND coalesce(json_extract(r.data,'$.superseded'),0)=0 AND r.chat_id IN `+visible+` ORDER BY r.sequence DESC`, args...)
 		if err != nil {
 			return nil, err

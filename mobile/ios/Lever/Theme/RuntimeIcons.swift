@@ -61,12 +61,12 @@ struct EffortIconView: View {
     var size: CGFloat = 13
 
     private var level: Int {
-        switch (effort ?? "").lowercased() {
+        switch (effort ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
         case "none", "off": return 0
         case "minimal", "low": return 1
         case "medium", "med": return 2
         case "high": return 3
-        case "xhigh", "max", "ultra": return 4
+        case "xhigh", "extra_high", "extra-high", "extra high", "max", "ultra": return 4
         default: return 2
         }
     }
@@ -82,5 +82,28 @@ struct EffortIconView: View {
             }
         }
         .frame(height: size, alignment: .bottom)
+    }
+}
+
+/// Lightning icon for Fast / Ultrafast response speeds.
+struct SpeedIconView: View {
+    let speed: String
+    var size: CGFloat = 11
+
+    var body: some View {
+        if speed == "fast" {
+            Image(systemName: "bolt.fill")
+                .font(.system(size: size, weight: .semibold))
+        } else if speed == "ultrafast" {
+            ZStack(alignment: .leading) {
+                Image(systemName: "bolt.fill")
+                    .font(.system(size: size, weight: .semibold))
+                    .opacity(0.4)
+                    .offset(x: size * 0.38)
+                Image(systemName: "bolt.fill")
+                    .font(.system(size: size, weight: .semibold))
+            }
+            .frame(width: size * 1.35, alignment: .leading)
+        }
     }
 }

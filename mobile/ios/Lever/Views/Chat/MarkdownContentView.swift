@@ -15,6 +15,10 @@ final class CachedMarkdownParser: @unchecked Sendable {
         cache.totalCostLimit = 24 * 1024 * 1024
     }
 
+    func cached(_ input: String) -> AttributedString? {
+        cache.object(forKey: input as NSString)?.value
+    }
+
     func parse(_ input: String, cacheFinal: Bool) async throws -> AttributedString {
         let key = input as NSString
         if cacheFinal, let hit = cache.object(forKey: key) { return hit.value }
@@ -80,6 +84,14 @@ private struct LeverMarkdown: View {
     @Environment(\.leverMarkdownMedia) private var media
     private struct Input: Hashable { let text: String; let streaming: Bool }
 
+    init(text: String, streaming: Bool) {
+        self.text = text
+        self.streaming = streaming
+        if !streaming, let hit = CachedMarkdownParser.shared.cached(text) {
+            _prepared = State(initialValue: PreparedMarkdown(source: text, value: hit))
+        }
+    }
+
     var body: some View {
         Group {
             if let prepared { StructuredText(prepared.source, parser: prepared) }
@@ -89,6 +101,12 @@ private struct LeverMarkdown: View {
         .textual.emojiAttachmentLoader(MarkdownMediaLoader())
         .textual.highlighterTheme(Self.theme)
         .task(id: Input(text: text, streaming: streaming)) {
+            if !streaming, let hit = CachedMarkdownParser.shared.cached(text) {
+                if prepared?.source != text {
+                    prepared = PreparedMarkdown(source: text, value: hit)
+                }
+                return
+            }
             let work = Task.detached(priority: .userInitiated) {
                 let source = streaming ? StreamingMarkdownNormalizer.normalize(text) : text
                 try Task.checkCancellation()
@@ -96,7 +114,7 @@ private struct LeverMarkdown: View {
                 return PreparedMarkdown(source: source, value: parsed)
             }
             let result = await withTaskCancellationHandler { try? await work.value } onCancel: { work.cancel() }
-            if !Task.isCancelled { prepared = result }
+            if !Task.isCancelled, let result { prepared = result }
         }
     }
 

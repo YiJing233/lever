@@ -45,6 +45,8 @@ final class LeverStore {
     var chatLoadErrorByKey: [String: String] = [:]
     var hasMoreMainByKey: [String: Bool] = [:]
     var hasMoreTopicByKey: [String: Bool] = [:]
+    var chatNextBeforeByKey: [String: Int64] = [:]
+    var topicNextBeforeByKey: [String: Int64] = [:]
 
     // Two-stage lazy tool steps hydration (keyed by "\(deviceId):\(runId)")
     var runStepsByKey: [String: [RunItem]] = [:]
@@ -427,6 +429,8 @@ final class LeverStore {
         chatLoadErrorByKey = [:]
         hasMoreMainByKey = [:]
         hasMoreTopicByKey = [:]
+        chatNextBeforeByKey = [:]
+        topicNextBeforeByKey = [:]
         runStepsByKey = [:]
         loadingRunStepsKeys = []
         hubReadCursors = [:]

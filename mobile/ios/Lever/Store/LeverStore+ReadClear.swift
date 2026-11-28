@@ -26,10 +26,86 @@ extension LeverStore {
         return max(session.clearedSequence ?? 0, hubClearedCursors[deviceId]?[session.id] ?? 0)
     }
 
+    // MARK: - Active Session Protection (Running / Pending / Queued Cannot Be Cleared)
+
+    func activeSessionOverlay(for deviceId: String) -> [String: (status: String, pending: Int)] {
+        var map: [String: (status: String, pending: Int)] = [:]
+        func merge(sessionId: String, status: String, pending: Int) {
+            guard !sessionId.isEmpty else { return }
+            let prev = map[sessionId]
+            let bestStatus: String
+            if let prev, runStatusPriority(prev.status) > runStatusPriority(status) {
+                bestStatus = prev.status
+            } else {
+                bestStatus = status
+            }
+            map[sessionId] = (bestStatus, (prev?.pending ?? 0) + pending)
+        }
+
+        for run in liveRunsByDevice[deviceId] ?? [] where run.superseded != true {
+            guard let sid = run.sessionId else { continue }
+            let st = run.status ?? ""
+            let pending = run.pendingCount ?? 0
+            if blocksClearingRunStatus(st) || pending > 0 {
+                merge(sessionId: sid, status: st, pending: pending)
+            }
+        }
+
+        // Also overlay the currently open conversation's freshly loaded runs/requests
+        // so newly started runs immediately block clearing before the next overview poll.
+        if let activeKey = activeChatKey,
+           let parsed = parseChatKey(activeKey),
+           parsed.deviceId == deviceId,
+           let records = chatRecordsByKey[activeKey] {
+            var pendingBySession: [String: Int] = [:]
+            for req in records where req.kind == "request" && req.status == "pending" {
+                if let sid = req.sessionId, !sid.isEmpty {
+                    pendingBySession[sid, default: 0] += 1
+                }
+            }
+            for run in records where run.kind == "run" && run.superseded != true {
+                guard let sid = run.sessionId, !sid.isEmpty else { continue }
+                let st = run.status ?? ""
+                if blocksClearingRunStatus(st) {
+                    merge(sessionId: sid, status: st, pending: 0)
+                }
+            }
+            for (sid, count) in pendingBySession where count > 0 {
+                merge(sessionId: sid, status: "waiting_user", pending: count)
+            }
+        }
+        return map
+    }
+
+    func effectiveSessionActiveState(
+        deviceId: String,
+        session: ArchiveRecord,
+        overlay: [String: (status: String, pending: Int)]? = nil
+    ) -> (status: String, pending: Int, blocked: Bool) {
+        let ov = (overlay ?? activeSessionOverlay(for: deviceId))[session.id]
+        let baseStatus = session.activeStatus ?? ""
+        let overlayStatus = ov?.status ?? ""
+        let status = runStatusPriority(overlayStatus) > runStatusPriority(baseStatus) ? overlayStatus : baseStatus
+        let pending = max(session.pendingCount ?? 0, ov?.pending ?? 0)
+        let blocked = pending > 0 || blocksClearingRunStatus(status)
+        return (status, pending, blocked)
+    }
+
+    func isSessionBlockedFromClearing(deviceId: String, sessionId: String) -> Bool {
+        guard !sessionId.isEmpty else { return false }
+        let overlay = activeSessionOverlay(for: deviceId)
+        if let ov = overlay[sessionId], ov.pending > 0 || blocksClearingRunStatus(ov.status) {
+            return true
+        }
+        if let sess = mergedIndex(for: deviceId).first(where: { $0.kind == "session" && $0.id == sessionId }) {
+            return effectiveSessionActiveState(deviceId: deviceId, session: sess, overlay: overlay).blocked
+        }
+        return false
+    }
+
     func isSessionCleared(deviceId: String, session: ArchiveRecord, isActiveRun: Bool = false) -> Bool {
-        let pending = (session.pendingCount ?? 0) > 0
-        let running = isActiveRun || isActiveRunStatus(session.activeStatus)
-        if pending || running || isSessionUnread(deviceId: deviceId, session: session) {
+        let state = effectiveSessionActiveState(deviceId: deviceId, session: session)
+        if isActiveRun || state.blocked || isSessionUnread(deviceId: deviceId, session: session) {
             return false
         }
         let cleared = effectiveClearedCursor(deviceId: deviceId, session: session)
@@ -44,16 +120,42 @@ extension LeverStore {
         alsoMarkRead readMarks: [ReadMark] = [],
         banner: String? = nil
     ) {
+        let overlay = activeSessionOverlay(for: deviceId)
+        let sessionsById = Dictionary(
+            mergedIndex(for: deviceId)
+                .filter { $0.kind == "session" }
+                .map { ($0.id, $0) },
+            uniquingKeysWith: { _, new in new }
+        )
+        var skippedActive = 0
         let normalized = marks.compactMap { m -> ClearMark? in
             guard !m.sessionId.isEmpty else { return nil }
+            let blocked: Bool
+            if let sess = sessionsById[m.sessionId] {
+                blocked = effectiveSessionActiveState(deviceId: deviceId, session: sess, overlay: overlay).blocked
+            } else if let ov = overlay[m.sessionId] {
+                blocked = ov.pending > 0 || blocksClearingRunStatus(ov.status)
+            } else {
+                blocked = false
+            }
+            if blocked {
+                skippedActive += 1
+                return nil
+            }
             return ClearMark(sessionId: m.sessionId, sequence: max(m.sequence, 1))
         }
-        guard !normalized.isEmpty else { return }
+        guard !normalized.isEmpty else {
+            if skippedActive > 0 {
+                showBanner("运行中的会话或话题暂不支持清理")
+            }
+            return
+        }
+        let allowedSessionIds = Set(normalized.map(\.sessionId))
         Haptics.light()
 
         // Mark unread idle sessions read atomically so Desktop & Mobile agree on readAndIdle + cleared
         let filteredReadMarks = readMarks.filter { mark in
-            guard !mark.sessionId.isEmpty, mark.sequence > 0 else { return false }
+            guard !mark.sessionId.isEmpty, mark.sequence > 0, allowedSessionIds.contains(mark.sessionId) else { return false }
             let key = "\(deviceId):\(mark.sessionId)"
             let current = max(
                 localReadCursors[key] ?? 0,
@@ -85,6 +187,28 @@ extension LeverStore {
             }
             try? await bridge.requestVoid("POST", path: "\(sPath)/cleared", body: clearPayload)
         }
+    }
+
+    func clearAgentCompleted(_ row: AgentFeedRow) {
+        guard !row.clearableMarks.isEmpty else {
+            if row.isRunning || row.pendingApprovalCount > 0 {
+                showBanner("「\(row.name)」运行中的会话暂不支持清理")
+            } else {
+                showBanner("「\(row.name)」暂无可清理的已完成会话")
+            }
+            return
+        }
+        let count = row.clearableMarks.count
+        let hasActive = row.isRunning || row.pendingApprovalCount > 0
+        let banner = hasActive
+            ? "已清理「\(row.name)」\(count) 个已完成会话（运行中已保留）"
+            : "已清理「\(row.name)」\(count) 个已完成会话并同步桌面"
+        clearSessions(
+            deviceId: row.device.id,
+            marks: row.clearableMarks,
+            alsoMarkRead: row.clearableReadMarks,
+            banner: banner
+        )
     }
 
     func clearSingleTopic(deviceId: String, topicId: String, unreadSequence: Int64, title: String) {
@@ -155,9 +279,10 @@ extension LeverStore {
         )
     }
 
-    func markAllRead() {
+    func markAllRead(deviceId: String? = nil) {
         var grouped: [String: [ReadMark]] = [:]
         for row in cachedFeedRows where !row.unreadSessionMarks.isEmpty {
+            if let deviceId, row.device.id != deviceId { continue }
             grouped[row.device.id, default: []].append(contentsOf: row.unreadSessionMarks)
         }
         guard !grouped.isEmpty else { return }
@@ -165,7 +290,11 @@ extension LeverStore {
         for (devId, marks) in grouped {
             markSessionsRead(deviceId: devId, marks: marks)
         }
-        showBanner("全部已读状态已同步至桌面")
+        if let deviceId, let name = hostDevices.first(where: { $0.id == deviceId })?.name {
+            showBanner("「\(name)」已全部标为已读并同步至桌面")
+        } else {
+            showBanner("全部已读状态已同步至桌面")
+        }
     }
 
     // MARK: - Pinning

@@ -354,7 +354,7 @@ struct InlineTopicCardView: View {
                                         .foregroundStyle(LeverTheme.inkSecondary)
                                         .frame(width: 18, height: 18)
                                         .background(LeverTheme.surfaceInset)
-                                        .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                                        .clipShape(Circle())
                                 } else {
                                     AgentAvatarView(
                                         name: agentName,

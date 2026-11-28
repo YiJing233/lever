@@ -17,9 +17,45 @@ struct FeedView: View {
     @State private var navPath: [NavDestination] = []
     @State private var manuallyCollapsedAgentIds: Set<String> = []
     @State private var manuallyExpandedAgentIds: Set<String> = []
+    @State private var selectedDeviceId: String? = nil
+    @State private var openSwipeRowId: String? = nil
+    @Namespace private var deviceFilterNamespace
+
+    private var hasMultipleDevices: Bool {
+        store.hostDevices.count > 1
+    }
+
+    private var activeSelectedDeviceId: String? {
+        guard let id = selectedDeviceId,
+              store.hostDevices.contains(where: { $0.id == id }) else {
+            return nil
+        }
+        return id
+    }
 
     private var allRows: [AgentFeedRow] {
+        guard let deviceId = activeSelectedDeviceId else {
+            return store.cachedFeedRows
+        }
+        return store.cachedFeedRows.filter { $0.device.id == deviceId }
+    }
+
+    private var displayedUnreadCount: Int {
+        guard let deviceId = activeSelectedDeviceId else {
+            return store.cachedTotalUnread
+        }
+        return unreadCount(forDevice: deviceId)
+    }
+
+    private func unreadCount(forDevice deviceId: String) -> Int {
         store.cachedFeedRows
+            .filter { $0.device.id == deviceId }
+            .reduce(0) { $0 + $1.unreadSessionCount }
+    }
+
+    private var filteredSearchHits: [GlobalSearchHit] {
+        guard let deviceId = activeSelectedDeviceId else { return searchHits }
+        return searchHits.filter { $0.deviceId == deviceId }
     }
 
     private var trimmedQuery: String {
@@ -82,10 +118,14 @@ struct FeedView: View {
                                     row: row,
                                     isPinned: store.isPinned(row.id),
                                     isTopicsExpanded: expanded,
+                                    showDeviceBadge: hasMultipleDevices && activeSelectedDeviceId == nil,
+                                    openSwipeRowId: $openSwipeRowId,
                                     onOpenChat: {
+                                        openSwipeRowId = nil
                                         openAgent(row, topicId: nil)
                                     },
                                     onOpenTopic: { cue in
+                                        openSwipeRowId = nil
                                         openAgent(
                                             row,
                                             topicId: cue.id,
@@ -95,35 +135,11 @@ struct FeedView: View {
                                     },
                                     onToggleTopics: {
                                         toggleAgentTopics(row)
+                                    },
+                                    onClearCompleted: {
+                                        store.clearAgentCompleted(row)
                                     }
                                 )
-                                .contextMenu {
-                                    if row.unreadSessionCount > 0 {
-                                        Button {
-                                            store.markAgentRead(row)
-                                        } label: {
-                                            Label("标为已读", systemImage: "checkmark.circle")
-                                        }
-                                    }
-                                    Button {
-                                        store.togglePin(row.id)
-                                    } label: {
-                                        Label(
-                                            store.isPinned(row.id) ? "取消置顶" : "置顶",
-                                            systemImage: store.isPinned(row.id) ? "pin.slash" : "pin"
-                                        )
-                                    }
-                                    if !row.activeTopics.isEmpty {
-                                        Button {
-                                            toggleAgentTopics(row)
-                                        } label: {
-                                            Label(
-                                                expanded ? "收起话题" : "展开话题",
-                                                systemImage: expanded ? "chevron.up" : "chevron.down"
-                                            )
-                                        }
-                                    }
-                                }
 
                                 if index < allRows.count - 1 {
                                     Rectangle()
@@ -143,8 +159,19 @@ struct FeedView: View {
                 }
                 .background(LeverTheme.canvas)
                 .scrollDismissesKeyboard(.interactively)
+                .onScrollPhaseChange { _, newPhase in
+                    if newPhase == .interacting, openSwipeRowId != nil {
+                        openSwipeRowId = nil
+                    }
+                }
                 .refreshable {
+                    openSwipeRowId = nil
                     await store.refreshAll(silent: false)
+                }
+            }
+            .onChange(of: store.hostDevices) { _, hosts in
+                if let current = selectedDeviceId, !hosts.contains(where: { $0.id == current }) {
+                    selectedDeviceId = nil
                 }
             }
             .background(LeverTheme.canvas)
@@ -222,9 +249,10 @@ struct FeedView: View {
 
                 Spacer(minLength: 6)
 
-                if store.cachedTotalUnread > 0 {
+                if displayedUnreadCount > 0 {
                     Button {
-                        store.markAllRead()
+                        openSwipeRowId = nil
+                        store.markAllRead(deviceId: activeSelectedDeviceId)
                     } label: {
                         Image(systemName: "checkmark")
                             .font(.system(size: 13, weight: .semibold))
@@ -285,6 +313,10 @@ struct FeedView: View {
             .frame(height: 36)
             .background(LeverTheme.surfaceInset)
             .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+
+            if hasMultipleDevices {
+                deviceFilterStrip
+            }
         }
         .padding(.horizontal, 16)
         .padding(.top, 8)
@@ -293,6 +325,93 @@ struct FeedView: View {
         .overlay(alignment: .bottom) {
             Rectangle().fill(LeverTheme.hairline).frame(height: 0.5)
         }
+    }
+
+    private var deviceFilterStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 4) {
+                deviceFilterTab(
+                    id: nil,
+                    title: "全部",
+                    online: nil,
+                    unreadCount: 0
+                )
+
+                ForEach(store.hostDevices) { host in
+                    deviceFilterTab(
+                        id: host.id,
+                        title: host.name,
+                        online: host.online,
+                        unreadCount: unreadCount(forDevice: host.id)
+                    )
+                }
+            }
+            .padding(3)
+        }
+        .background(LeverTheme.surfaceInset)
+        .clipShape(Capsule())
+        .overlay(
+            Capsule()
+                .strokeBorder(LeverTheme.hairline, lineWidth: 0.5)
+        )
+    }
+
+    private func deviceFilterTab(
+        id: String?,
+        title: String,
+        online: Bool?,
+        unreadCount: Int
+    ) -> some View {
+        let selected = activeSelectedDeviceId == id
+        return Button {
+            guard activeSelectedDeviceId != id else { return }
+            Haptics.light()
+            openSwipeRowId = nil
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                selectedDeviceId = id
+            }
+        } label: {
+            HStack(spacing: 5) {
+                if let online {
+                    Circle()
+                        .fill(online ? LeverTheme.runningEmerald : LeverTheme.inkTertiary.opacity(0.5))
+                        .frame(width: 5.5, height: 5.5)
+                }
+
+                Text(title)
+                    .font(.system(size: 13.5, weight: selected ? .semibold : .medium))
+                    .foregroundStyle(selected ? LeverTheme.inkPrimary : LeverTheme.inkSecondary)
+                    .lineLimit(1)
+
+                if unreadCount > 0 {
+                    Text(unreadCount > 99 ? "99+" : "\(unreadCount)")
+                        .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(selected ? LeverTheme.surface : LeverTheme.inkSecondary)
+                        .padding(.horizontal, unreadCount > 9 ? 5.5 : 0)
+                        .frame(minWidth: 18, minHeight: 18)
+                        .background(
+                            selected ? LeverTheme.inkPrimary : LeverTheme.surfacePill,
+                            in: Capsule()
+                        )
+                }
+            }
+            .padding(.horizontal, 12)
+            .frame(height: 31)
+            .background {
+                if selected {
+                    Capsule()
+                        .fill(LeverTheme.segmentedThumb)
+                        .overlay(
+                            Capsule()
+                                .strokeBorder(LeverTheme.hairlineStrong, lineWidth: 0.5)
+                        )
+                        .shadow(color: Color.black.opacity(0.06), radius: 3, x: 0, y: 1)
+                        .matchedGeometryEffect(id: "deviceFilterPill", in: deviceFilterNamespace)
+                }
+            }
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
     }
 
     private var connectionDotPill: some View {
@@ -334,7 +453,8 @@ struct FeedView: View {
 
     @ViewBuilder
     private var searchResultsSection: some View {
-        if searchHits.isEmpty {
+        let hits = filteredSearchHits
+        if hits.isEmpty {
             VStack(spacing: 8) {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 28, weight: .light))
@@ -342,12 +462,27 @@ struct FeedView: View {
                 Text("未找到与「\(trimmedQuery)」相关的内容")
                     .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(LeverTheme.inkSecondary)
+                if activeSelectedDeviceId != nil && !searchHits.isEmpty {
+                    Button("在全部设备中查看 (\(searchHits.count))") {
+                        Haptics.light()
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                            selectedDeviceId = nil
+                        }
+                    }
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(LeverTheme.inkPrimary)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(LeverTheme.surfaceInset, in: Capsule())
+                    .buttonStyle(.plain)
+                    .padding(.top, 4)
+                }
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, 64)
             .padding(.horizontal, 24)
         } else {
-            ForEach(Array(searchHits.enumerated()), id: \.element.id) { idx, hit in
+            ForEach(Array(hits.enumerated()), id: \.element.id) { idx, hit in
                 Button {
                     openSearchHit(hit)
                 } label: {
@@ -397,7 +532,7 @@ struct FeedView: View {
                 }
                 .buttonStyle(.plain)
 
-                if idx < searchHits.count - 1 {
+                if idx < hits.count - 1 {
                     Rectangle()
                         .fill(LeverTheme.hairline)
                         .frame(height: 0.5)
@@ -409,17 +544,33 @@ struct FeedView: View {
     }
 
     private var emptyFeedView: some View {
-        VStack(spacing: 10) {
-            Image(systemName: "bubble.left.and.bubble.right")
+        let selectedHost = activeSelectedDeviceId.flatMap { id in store.hostDevices.first { $0.id == id } }
+        return VStack(spacing: 10) {
+            Image(systemName: "message")
                 .font(.system(size: 32, weight: .light))
                 .foregroundStyle(LeverTheme.inkTertiary)
-            Text("暂无已开放的 Agent 对话")
+            Text(selectedHost.map { "「\($0.name)」暂无已开放的 Agent 对话" } ?? "暂无已开放的 Agent 对话")
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(LeverTheme.inkPrimary)
             Text("在电脑端开放 Agent 或新建对话后下拉刷新即可同步")
                 .font(.system(size: 13))
                 .foregroundStyle(LeverTheme.inkTertiary)
                 .multilineTextAlignment(.center)
+            if selectedHost != nil {
+                Button("查看全部设备") {
+                    Haptics.light()
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                        selectedDeviceId = nil
+                    }
+                }
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(LeverTheme.inkPrimary)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 7)
+                .background(LeverTheme.surfaceInset, in: Capsule())
+                .buttonStyle(.plain)
+                .padding(.top, 4)
+            }
         }
         .frame(maxWidth: .infinity)
     }
@@ -504,113 +655,248 @@ private struct AgentWeChatGroupView: View {
     let row: AgentFeedRow
     let isPinned: Bool
     let isTopicsExpanded: Bool
+    let showDeviceBadge: Bool
+    @Binding var openSwipeRowId: String?
     let onOpenChat: () -> Void
     let onOpenTopic: (ActiveTopicCue) -> Void
     let onToggleTopics: () -> Void
+    let onClearCompleted: () -> Void
+
+    private var leadingSwipeActions: [SwipeActionItem] {
+        var actions: [SwipeActionItem] = []
+        if row.unreadSessionCount > 0 {
+            actions.append(
+                SwipeActionItem(
+                    id: "read",
+                    title: "已读",
+                    systemImage: "checkmark.circle.fill",
+                    background: LeverTheme.surfacePill,
+                    foreground: LeverTheme.inkPrimary,
+                    action: { store.markAgentRead(row) }
+                )
+            )
+        }
+        actions.append(
+            SwipeActionItem(
+                id: "pin",
+                title: isPinned ? "取消置顶" : "置顶",
+                systemImage: isPinned ? "pin.slash.fill" : "pin.fill",
+                background: LeverTheme.inkPrimary,
+                foreground: LeverTheme.surface,
+                action: { store.togglePin(row.id) }
+            )
+        )
+        return actions
+    }
+
+    private var trailingSwipeActions: [SwipeActionItem] {
+        var actions: [SwipeActionItem] = []
+        if !row.activeTopics.isEmpty {
+            actions.append(
+                SwipeActionItem(
+                    id: "toggle-topics",
+                    title: isTopicsExpanded ? "收起" : "展开",
+                    systemImage: isTopicsExpanded ? "chevron.up" : "chevron.down",
+                    background: LeverTheme.surfacePill,
+                    foreground: LeverTheme.inkPrimary,
+                    action: onToggleTopics
+                )
+            )
+        }
+        if row.clearableCount > 0 {
+            actions.append(
+                SwipeActionItem(
+                    id: "clear",
+                    title: "清理",
+                    systemImage: "archivebox.fill",
+                    background: LeverTheme.inkPrimary,
+                    foreground: LeverTheme.surface,
+                    action: onClearCompleted
+                )
+            )
+        } else if row.isRunning || row.pendingApprovalCount > 0 {
+            actions.append(
+                SwipeActionItem(
+                    id: "clear-busy",
+                    title: "运行中",
+                    systemImage: "archivebox",
+                    background: LeverTheme.surfaceInset,
+                    foreground: LeverTheme.inkTertiary,
+                    labelColor: LeverTheme.inkTertiary,
+                    action: onClearCompleted
+                )
+            )
+        } else {
+            actions.append(
+                SwipeActionItem(
+                    id: "clear-empty",
+                    title: "已清空",
+                    systemImage: "checkmark.circle",
+                    background: LeverTheme.surfaceInset,
+                    foreground: LeverTheme.inkTertiary,
+                    labelColor: LeverTheme.inkTertiary,
+                    action: onClearCompleted
+                )
+            )
+        }
+        return actions
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .center, spacing: 12) {
-                Button(action: onOpenChat) {
-                    ZStack(alignment: .topTrailing) {
-                        AgentAvatarView(
-                            name: row.name,
-                            avatar: row.avatar,
-                            avatarSpec: row.avatarSpec,
-                            deviceId: row.device.id,
-                            store: store,
-                            seed: row.id,
-                            size: 48
-                        )
-
-                        if row.unreadSessionCount > 0 {
-                            UnreadBadgePill(count: row.unreadSessionCount)
-                                .offset(x: 6, y: -5)
-                        }
-                    }
-                }
-                .buttonStyle(.plain)
-
-                VStack(alignment: .leading, spacing: 4) {
-                    // Row 1: Name + Pin + Right-aligned Timestamp (aligns uniformly across all rows)
+            SwipeableAgentRow(
+                rowId: row.id,
+                openRowId: $openSwipeRowId,
+                leadingActions: leadingSwipeActions,
+                trailingActions: trailingSwipeActions
+            ) {
+                HStack(alignment: .center, spacing: 12) {
                     Button(action: onOpenChat) {
-                        HStack(alignment: .firstTextBaseline, spacing: 6) {
-                            Text(row.name)
-                                .font(.system(size: 16, weight: .semibold))
-                                .foregroundStyle(LeverTheme.inkPrimary)
-                                .lineLimit(1)
+                        ZStack(alignment: .topTrailing) {
+                            AgentAvatarView(
+                                name: row.name,
+                                avatar: row.avatar,
+                                avatarSpec: row.avatarSpec,
+                                deviceId: row.device.id,
+                                store: store,
+                                seed: row.id,
+                                size: 48
+                            )
 
-                            if isPinned {
-                                Image(systemName: "pin.fill")
-                                    .font(.system(size: 10))
-                                    .foregroundStyle(LeverTheme.inkTertiary)
-                            }
-
-                            Spacer(minLength: 6)
-
-                            if !row.timeText.isEmpty {
-                                Text(row.timeText)
-                                    .font(.system(size: 12).monospacedDigit())
-                                    .foregroundStyle(LeverTheme.inkTertiary)
+                            if row.unreadSessionCount > 0 {
+                                UnreadBadgePill(count: row.unreadSessionCount)
+                                    .offset(x: 4, y: -3)
                             }
                         }
-                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
 
-                    // Row 2: Status + Preview + Independent right-aligned Topic fold/unfold pill
-                    HStack(alignment: .center, spacing: 6) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        // Row 1: Name + Pin + Optional Device Tag + Right-aligned Timestamp
                         Button(action: onOpenChat) {
-                            HStack(spacing: 5) {
-                                if row.pendingApprovalCount > 0 {
-                                    Circle()
-                                        .fill(LeverTheme.approvalAmberDot)
-                                        .frame(width: 6.5, height: 6.5)
-                                    Text("[待审批]")
-                                        .font(.system(size: 13.5, weight: .medium))
-                                        .foregroundStyle(LeverTheme.approvalAmber)
-                                        .fixedSize()
-                                } else if row.isRunning {
-                                    Circle()
-                                        .fill(LeverTheme.runningEmerald)
-                                        .frame(width: 6.5, height: 6.5)
-                                }
-
-                                Text(stripMarkdownPreview(row.preview))
-                                    .font(.system(size: 13.5))
-                                    .foregroundStyle(LeverTheme.inkTertiary)
+                            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                Text(row.name)
+                                    .font(.system(size: 16, weight: .semibold))
+                                    .foregroundStyle(LeverTheme.inkPrimary)
                                     .lineLimit(1)
 
-                                Spacer(minLength: 4)
+                                if isPinned {
+                                    Image(systemName: "pin.fill")
+                                        .font(.system(size: 10))
+                                        .foregroundStyle(LeverTheme.inkTertiary)
+                                }
+
+                                if showDeviceBadge {
+                                    Text(row.device.name)
+                                        .font(.system(size: 10.5, weight: .medium))
+                                        .foregroundStyle(LeverTheme.inkTertiary)
+                                        .lineLimit(1)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 1.5)
+                                        .background(LeverTheme.surfaceInset, in: Capsule())
+                                }
+
+                                Spacer(minLength: 6)
+
+                                if !row.timeText.isEmpty {
+                                    Text(row.timeText)
+                                        .font(.system(size: 12).monospacedDigit())
+                                        .foregroundStyle(LeverTheme.inkTertiary)
+                                }
                             }
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
 
-                        if !row.activeTopics.isEmpty {
-                            Button(action: onToggleTopics) {
-                                HStack(spacing: 3) {
-                                    Text("\(row.activeTopics.count)")
-                                        .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                                    Image(systemName: "chevron.down")
-                                        .font(.system(size: 9, weight: .semibold))
-                                        .rotationEffect(.degrees(isTopicsExpanded ? 0 : -90))
+                        // Row 2: Status + Preview + Independent right-aligned Topic fold/unfold pill
+                        HStack(alignment: .center, spacing: 6) {
+                            Button(action: onOpenChat) {
+                                HStack(spacing: 5) {
+                                    if row.pendingApprovalCount > 0 {
+                                        Circle()
+                                            .fill(LeverTheme.approvalAmberDot)
+                                            .frame(width: 6.5, height: 6.5)
+                                        Text("[待审批]")
+                                            .font(.system(size: 13.5, weight: .medium))
+                                            .foregroundStyle(LeverTheme.approvalAmber)
+                                            .fixedSize()
+                                    } else if row.isRunning {
+                                        Circle()
+                                            .fill(LeverTheme.runningEmerald)
+                                            .frame(width: 6.5, height: 6.5)
+                                    }
+
+                                    Text(stripMarkdownPreview(row.preview))
+                                        .font(.system(size: 13.5))
+                                        .foregroundStyle(LeverTheme.inkTertiary)
+                                        .lineLimit(1)
+
+                                    Spacer(minLength: 4)
                                 }
-                                .foregroundStyle(LeverTheme.inkSecondary)
-                                .padding(.horizontal, 7.5)
-                                .frame(height: 22)
-                                .background(LeverTheme.surfaceInset)
-                                .clipShape(Capsule())
-                                .contentShape(Capsule())
+                                .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
-                            .accessibilityLabel(isTopicsExpanded ? "收起 \(row.name) 的话题" : "展开 \(row.name) 的话题")
+
+                            if !row.activeTopics.isEmpty {
+                                Button(action: onToggleTopics) {
+                                    HStack(spacing: 3) {
+                                        Text("\(row.activeTopics.count)")
+                                            .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                                        Image(systemName: "chevron.down")
+                                            .font(.system(size: 9, weight: .semibold))
+                                            .rotationEffect(.degrees(isTopicsExpanded ? 0 : -90))
+                                    }
+                                    .foregroundStyle(LeverTheme.inkSecondary)
+                                    .padding(.horizontal, 7.5)
+                                    .frame(height: 22)
+                                    .background(LeverTheme.surfaceInset)
+                                    .clipShape(Capsule())
+                                    .contentShape(Capsule())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel(isTopicsExpanded ? "收起 \(row.name) 的话题" : "展开 \(row.name) 的话题")
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 13)
+                .background(LeverTheme.surface)
+                .contextMenu {
+                    if row.unreadSessionCount > 0 {
+                        Button {
+                            store.markAgentRead(row)
+                        } label: {
+                            Label("标为已读", systemImage: "checkmark.circle")
+                        }
+                    }
+                    Button {
+                        store.togglePin(row.id)
+                    } label: {
+                        Label(
+                            isPinned ? "取消置顶" : "置顶",
+                            systemImage: isPinned ? "pin.slash" : "pin"
+                        )
+                    }
+                    if row.clearableCount > 0 {
+                        Button {
+                            onClearCompleted()
+                        } label: {
+                            Label("清理已完成 (\(row.clearableCount))", systemImage: "archivebox")
+                        }
+                    }
+                    if !row.activeTopics.isEmpty {
+                        Button {
+                            onToggleTopics()
+                        } label: {
+                            Label(
+                                isTopicsExpanded ? "收起话题" : "展开话题",
+                                systemImage: isTopicsExpanded ? "chevron.up" : "chevron.down"
+                            )
                         }
                     }
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 13)
 
             // Smooth in-place expandable sub-topics (no UITableView jump!)
             if isTopicsExpanded && !row.activeTopics.isEmpty {

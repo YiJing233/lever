@@ -135,7 +135,7 @@ private struct RootContainerView: View {
     @ViewBuilder
     private var nativeTabView: some View {
         let baseTabView = TabView(selection: $selectedTab) {
-            Tab("聊天", systemImage: "bubble.left.and.bubble.right", value: RootTab.chats) {
+            Tab("聊天", systemImage: "message", value: RootTab.chats) {
                 FeedView(store: store)
             }
             .badge(store.cachedTotalUnread)

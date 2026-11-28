@@ -41,6 +41,7 @@ extension LeverStore {
 
         for device in hostDevices where !device.revoked {
             let records = mergedIndex(for: device.id)
+            let activeOverlay = activeSessionOverlay(for: device.id)
             var agentsMap: [String: ArchiveRecord] = [:]
             var chatsByAgent: [String: [ArchiveRecord]] = [:]
             var sessionsByChat: [String: [ArchiveRecord]] = [:]
@@ -75,6 +76,8 @@ extension LeverStore {
                 var pendingApprovals = 0
                 var isRunning = false
                 var unreadMarks: [ReadMark] = []
+                var clearableMarks: [ClearMark] = []
+                var clearableReadMarks: [ReadMark] = []
                 var bestSessionTime: TimeInterval = 0
                 var bestSessionPreview: String = ""
                 var bestTimeRaw: String?
@@ -84,17 +87,30 @@ extension LeverStore {
                     let chatSessions = sessionsByChat[chat.id] ?? []
                     for sess in chatSessions {
                         let unread = isSessionUnread(deviceId: device.id, session: sess)
+                        let uSeq = sess.unreadSequence ?? 0
                         if unread {
                             unreadSessions += 1
-                            if let uSeq = sess.unreadSequence, uSeq > 0 {
+                            if uSeq > 0 {
                                 unreadMarks.append(ReadMark(sessionId: sess.id, sequence: uSeq))
                             }
                         }
-                        let pending = sess.pendingCount ?? 0
+                        let state = effectiveSessionActiveState(deviceId: device.id, session: sess, overlay: activeOverlay)
+                        let pending = state.pending
+                        let status = state.status
                         pendingApprovals += pending
-                        let status = sess.activeStatus ?? ""
-                        if status == "running" || status == "starting" || status == "cancelling" {
+                        if status == "waiting_user" && pending == 0 {
+                            pendingApprovals += 1
+                        }
+                        if isActiveRunStatus(status) || status == "queued" {
                             isRunning = true
+                        }
+
+                        let cleared = isSessionCleared(deviceId: device.id, session: sess, isActiveRun: state.blocked)
+                        if !cleared && !state.blocked {
+                            clearableMarks.append(ClearMark(sessionId: sess.id, sequence: max(uSeq, 1)))
+                            if unread && uSeq > 0 {
+                                clearableReadMarks.append(ReadMark(sessionId: sess.id, sequence: uSeq))
+                            }
                         }
 
                         let sessTimeRaw = (sess.messageAt?.isEmpty == false) ? sess.messageAt : sess.createdAt
@@ -107,13 +123,13 @@ extension LeverStore {
                             }
                         }
 
-                        if sess.type == "topic" && !isSessionCleared(deviceId: device.id, session: sess) {
+                        if sess.type == "topic" && !cleared {
                             let priority: Int
                             let cueStatus: String
                             if pending > 0 || status == "waiting_user" {
                                 priority = 4
                                 cueStatus = "approval"
-                            } else if status == "running" || status == "starting" {
+                            } else if isActiveRunStatus(status) || status == "queued" {
                                 priority = 3
                                 cueStatus = "running"
                             } else if unread {
@@ -123,7 +139,7 @@ extension LeverStore {
                                 priority = 1
                                 cueStatus = "idle"
                             }
-                            let cueCanClear = pending == 0 && !isActiveRunStatus(status)
+                            let cueCanClear = !state.blocked
                             let cue = ActiveTopicCue(
                                 id: sess.id,
                                 chatId: chat.id,
@@ -132,7 +148,7 @@ extension LeverStore {
                                 status: cueStatus,
                                 pendingCount: pending,
                                 isUnread: unread,
-                                unreadSequence: sess.unreadSequence ?? 0,
+                                unreadSequence: uSeq,
                                 canClear: cueCanClear,
                                 replyCount: sess.replyCount ?? 0,
                                 preview: sess.preview ?? "",
@@ -187,7 +203,10 @@ extension LeverStore {
                     preview: preview,
                     isPrivate: latestChat?.isPrivate ?? false,
                     activeTopics: Array(sortedTopics),
-                    unreadSessionMarks: unreadMarks
+                    unreadSessionMarks: unreadMarks,
+                    clearableMarks: clearableMarks,
+                    clearableReadMarks: clearableReadMarks,
+                    clearableCount: clearableMarks.count
                 ))
             }
         }
@@ -280,6 +299,7 @@ extension LeverStore {
         }
 
         let records = mergedIndex(for: deviceId)
+        let activeOverlay = activeSessionOverlay(for: deviceId)
         let chats = chatsForAgent(deviceId: deviceId, agentId: agentId)
         var sessionsByChat: [String: [ArchiveRecord]] = [:]
         for r in records where r.kind == "session" {
@@ -319,17 +339,18 @@ extension LeverStore {
 
             var mainUnread = false
             var mainPending = 0
-            var mainRunning = false
+            var mainBlocked = false
             var mainCleared = false
 
             if let mainSess {
                 mainUnread = isSessionUnread(deviceId: deviceId, session: mainSess)
-                mainPending = mainSess.pendingCount ?? 0
-                mainRunning = isActiveRunStatus(mainSess.activeStatus)
-                mainCleared = isSessionCleared(deviceId: deviceId, session: mainSess)
+                let mainState = effectiveSessionActiveState(deviceId: deviceId, session: mainSess, overlay: activeOverlay)
+                mainPending = mainState.pending + (mainState.status == "waiting_user" && mainState.pending == 0 ? 1 : 0)
+                mainBlocked = mainState.blocked
+                mainCleared = isSessionCleared(deviceId: deviceId, session: mainSess, isActiveRun: mainBlocked)
                 if mainUnread { chatUnreadCount += 1 }
                 chatPendingCount += mainPending
-                if mainRunning { chatRunning = true }
+                if mainBlocked { chatRunning = true }
                 if let p = mainSess.preview, !p.isEmpty { bestPreview = p }
                 let mt = LeverDate.timestamp(mainSess.messageAt ?? mainSess.createdAt)
                 if mt > bestTime {
@@ -340,13 +361,14 @@ extension LeverStore {
 
             for sess in topicSessions {
                 let unread = isSessionUnread(deviceId: deviceId, session: sess)
-                let pending = sess.pendingCount ?? 0
-                let running = isActiveRunStatus(sess.activeStatus)
+                let state = effectiveSessionActiveState(deviceId: deviceId, session: sess, overlay: activeOverlay)
+                let pending = state.pending + (state.status == "waiting_user" && state.pending == 0 ? 1 : 0)
+                let blocked = state.blocked
                 if unread { chatUnreadCount += 1 }
                 chatPendingCount += pending
-                if running { chatRunning = true }
+                if blocked { chatRunning = true }
 
-                let cleared = isSessionCleared(deviceId: deviceId, session: sess)
+                let cleared = isSessionCleared(deviceId: deviceId, session: sess, isActiveRun: blocked)
                 let tRaw = (sess.messageAt?.isEmpty == false) ? sess.messageAt : sess.createdAt
                 let tSort = LeverDate.timestamp(tRaw)
                 if tSort > bestTime {
@@ -361,7 +383,7 @@ extension LeverStore {
                     }
                 } else {
                     chatActiveTopicCount += 1
-                    if !running && pending == 0 {
+                    if !blocked {
                         let uSeq = sess.unreadSequence ?? 0
                         activeTopicClearMarks.append(ClearMark(sessionId: sess.id, sequence: max(uSeq, 1)))
                         if unread && uSeq > 0 {
@@ -371,9 +393,9 @@ extension LeverStore {
                 }
 
                 let status: String
-                if pending > 0 || sess.activeStatus == "waiting_user" {
+                if pending > 0 || state.status == "waiting_user" {
                     status = "approval"
-                } else if running {
+                } else if blocked {
                     status = "running"
                 } else if unread {
                     status = "unread"
@@ -381,8 +403,8 @@ extension LeverStore {
                     status = "idle"
                 }
 
-                // Allow clearing any idle (non-running, non-pending) topic even if unread (auto-marks read)
-                let canClear = !running && pending == 0 && !cleared
+                // Allow clearing any idle (non-running, non-pending, non-queued) topic even if unread (auto-marks read)
+                let canClear = !blocked && !cleared
 
                 let item = AgentDrawerTopicItem(
                     id: sess.id,
@@ -408,17 +430,21 @@ extension LeverStore {
             }
 
             // Evaluate Chat cleared status 1:1 with Lever Desktop:
-            // - Normal Chat (has mainSess): reflects mainSess's own cleared state independently of Topics!
+            // - Normal Chat (has mainSess): reflects mainSess's own cleared & running state independently of Topics!
             // - Topic-only Chat (mainSess == nil): cleared once all its Topics are cleared!
             let chatIsCleared: Bool
             let chatCanClear: Bool
+            let chatDisplaysRunning: Bool
+            let chatDisplaysPending: Int
             let clearMarksForChat: [ClearMark]
             let clearReadMarksForChat: [ReadMark]
             let restoreSessionIds: [String]
 
             if let mainSess {
                 chatIsCleared = mainCleared
-                chatCanClear = !mainCleared && !mainRunning && mainPending == 0
+                chatCanClear = !mainCleared && !mainBlocked
+                chatDisplaysRunning = mainBlocked
+                chatDisplaysPending = mainPending
                 let uSeq = mainSess.unreadSequence ?? 0
                 clearMarksForChat = [ClearMark(sessionId: mainSess.id, sequence: max(uSeq, 1))]
                 clearReadMarksForChat = (mainUnread && uSeq > 0) ? [ReadMark(sessionId: mainSess.id, sequence: uSeq)] : []
@@ -426,6 +452,8 @@ extension LeverStore {
             } else {
                 chatIsCleared = chatActiveTopicCount == 0 && !chatRunning && chatPendingCount == 0
                 chatCanClear = !chatIsCleared && !chatRunning && chatPendingCount == 0 && !activeTopicClearMarks.isEmpty
+                chatDisplaysRunning = chatRunning
+                chatDisplaysPending = chatPendingCount
                 clearMarksForChat = activeTopicClearMarks
                 clearReadMarksForChat = activeTopicReadMarks
                 restoreSessionIds = latestClearedTopicId.map { [$0] } ?? []
@@ -439,8 +467,8 @@ extension LeverStore {
                 preview: bestPreview.isEmpty ? (topicSessions.isEmpty ? "暂无消息" : "\(topicSessions.count) 个话题") : bestPreview,
                 topicCount: topicSessions.count,
                 unreadCount: chatUnreadCount,
-                isRunning: chatRunning,
-                pendingCount: chatPendingCount,
+                isRunning: chatDisplaysRunning,
+                pendingCount: chatDisplaysPending,
                 isCleared: chatIsCleared,
                 canClear: chatCanClear,
                 clearMarks: clearMarksForChat,
@@ -564,7 +592,8 @@ extension LeverStore {
         let mainProvider = latestMainModelRun?.provider ?? ((mainSess?.provider?.isEmpty == false) ? mainSess?.provider : nil)
         let mainModel = latestMainModelRun?.model ?? ((mainSess?.model?.isEmpty == false) ? mainSess?.model : nil)
         let mainEffort = latestMainModelRun?.effort ?? ((mainSess?.effort?.isEmpty == false) ? mainSess?.effort : nil)
-        let mainFast = latestMainModelRun?.fast ?? (mainSess?.fast ?? false)
+        let mainSpeed = latestMainModelRun?.resolvedSpeed ?? (mainSess?.resolvedSpeed ?? "")
+        let mainFast = mainSpeed == "fast"
         let oldestMainSeq = mainRuns.compactMap(\.sequence).min()
 
         var topics: [TopicSummary] = []
@@ -618,10 +647,12 @@ extension LeverStore {
                 latestReplyText = p
             }
 
+            let sessActiveState = effectiveSessionActiveState(deviceId: deviceId, session: sess)
+            let hasBlockedDetailRun = tRuns.contains { blocksClearingRunStatus($0.status) }
             let status: String
-            if pendingReq != nil || lastRun?.status == "waiting_user" || (sess.pendingCount ?? 0) > 0 {
+            if pendingReq != nil || lastRun?.status == "waiting_user" || sessActiveState.pending > 0 || sessActiveState.status == "waiting_user" {
                 status = "approval"
-            } else if isActiveRunStatus(lastRun?.status) || isActiveRunStatus(sess.activeStatus) {
+            } else if hasBlockedDetailRun || sessActiveState.blocked {
                 status = "running"
             } else if lastRun?.status == "failed" {
                 status = "failed"
@@ -632,7 +663,8 @@ extension LeverStore {
             let latestModelRun = tRuns.last { $0.model?.isEmpty == false }
             let topicModel = latestModelRun?.model ?? ((sess.model?.isEmpty == false) ? sess.model : nil)
             let topicEffort = latestModelRun?.effort ?? ((sess.effort?.isEmpty == false) ? sess.effort : nil)
-            let topicFast = latestModelRun?.fast ?? (sess.fast ?? false)
+            let topicSpeed = latestModelRun?.resolvedSpeed ?? sess.resolvedSpeed
+            let topicFast = topicSpeed == "fast"
             let topicProvider = latestModelRun?.provider ?? ((sess.provider?.isEmpty == false) ? sess.provider : nil)
             let oldestTopicSeq = tRuns.compactMap(\.sequence).min()
 
@@ -666,6 +698,7 @@ extension LeverStore {
                 model: topicModel,
                 effort: topicEffort,
                 fast: topicFast,
+                speed: topicSpeed,
                 provider: topicProvider,
                 replyCount: max(tRuns.count, sess.replyCount ?? 0),
                 unreadSequence: sess.unreadSequence ?? 0,
@@ -693,6 +726,7 @@ extension LeverStore {
             mainModel: mainModel,
             mainEffort: mainEffort,
             mainFast: mainFast,
+            mainSpeed: mainSpeed,
             oldestMainSequence: oldestMainSeq
         )
     }
