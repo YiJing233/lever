@@ -3,13 +3,10 @@ import { findPermission } from "./permissionPolicy";
 import { useModels } from "./queries";
 
 export {
-  AGENT_PERMISSION_POLICIES,
   findPermission,
   isAskPermission,
-  normalizeAgentPermissionPolicy,
   recommendedUnattendedPermission,
   resolveAgentPermissionForCatalog,
-  type AgentPermissionPolicy,
 } from "./permissionPolicy";
 
 export type PermissionSource = Pick<Selection, "provider" | "permission">;

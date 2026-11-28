@@ -49,6 +49,9 @@ func validateClaudeCommandAndSkills(command string, plan SkillPlan, commands []m
 }
 
 func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
+	if in.Selection.EffectiveSpeed() == model.SpeedUltrafast {
+		return errors.New("Claude Code does not support Ultrafast mode")
+	}
 	stateDir, _ := ctx.Value(stateDirKey{}).(string)
 	prev := defaultClaudePool.take(stateDir, in.Session.ID)
 
@@ -147,7 +150,8 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 		if in.Selection.Effort != "" {
 			args = append(args, "--effort", in.Selection.Effort)
 		}
-		settings := object{"fastMode": in.Selection.Fast}
+		fastMode := in.Selection.EffectiveSpeed() == model.SpeedFast
+		settings := object{"fastMode": fastMode}
 		if in.Provider.IdleCompaction == "off" {
 			settings["idleCompaction"] = false
 		}
@@ -460,7 +464,7 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 				if err := validateClaudeCommandAndSkills(command, in.Skills, commands); err != nil {
 					return err
 				}
-				if in.Selection.Fast {
+				if in.Selection.EffectiveSpeed() == model.SpeedFast {
 					if reason := str(state["fast_mode_disabled_reason"]); reason != "" {
 						return fmt.Errorf("Claude Fast is unavailable: %s", reason)
 					}

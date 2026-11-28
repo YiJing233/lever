@@ -8,7 +8,6 @@ import (
 	"unicode/utf8"
 
 	"lever/internal/model"
-	"lever/internal/provider"
 	p "lever/internal/remoteproto"
 	"lever/internal/store"
 )
@@ -121,8 +120,6 @@ AND (m.expose_all=1 OR EXISTS(SELECT 1 FROM hub_exposed_agents e WHERE e.hub=m.h
 		r.Description, _ = clipped(a.Profile.Description, 512)
 		r.Provider = a.Profile.Provider
 		r.Model = a.Profile.Model
-		var providerType string
-		_ = tx.QueryRowContext(ctx, "SELECT coalesce(json_extract(data,'$.type'),'') FROM providers WHERE id=?", a.Profile.Provider).Scan(&providerType)
 		effectivePermission := a.Profile.Permission
 		if effectivePermission == "" {
 			var defaultMode string
@@ -133,7 +130,7 @@ AND (m.expose_all=1 OR EXISTS(SELECT 1 FROM hub_exposed_agents e WHERE e.hub=m.h
 				effectivePermission = "auto"
 			}
 		}
-		r.Permission = provider.NormalizePermissionMode(providerType, effectivePermission)
+		r.Permission = string(effectivePermission)
 		if a.Profile.Provider != "" {
 			hidden := map[string]bool{}
 			if prov, err := store.Get[model.Provider](ctx, tx, "SELECT data FROM providers WHERE id=?", a.Profile.Provider); err == nil {
@@ -157,6 +154,7 @@ AND (m.expose_all=1 OR EXISTS(SELECT 1 FROM hub_exposed_agents e WHERE e.hub=m.h
 						Efforts:       mInfo.Efforts,
 						DefaultEffort: mInfo.DefaultEffort,
 						Fast:          mInfo.Fast,
+						Speeds:        mInfo.EffectiveSpeeds(),
 					})
 				}
 			}
@@ -205,7 +203,8 @@ AND (m.expose_all=1 OR EXISTS(SELECT 1 FROM hub_exposed_agents e WHERE e.hub=m.h
 		r.Provider = s.Selection.Provider
 		r.Model = s.Selection.Model
 		r.Effort = s.Selection.Effort
-		r.Fast = s.Selection.Fast
+		r.Speed = s.Selection.EffectiveSpeed()
+		r.Fast = r.Speed == model.SpeedFast
 		var preview, messageAt, activityTitle string
 		if err = tx.QueryRow(`SELECT
 			coalesce(json_extract(activity,'$.unreadSequence'),0),
@@ -251,7 +250,8 @@ AND (m.expose_all=1 OR EXISTS(SELECT 1 FROM hub_exposed_agents e WHERE e.hub=m.h
 		r.Provider = run.Selection.Provider
 		r.Model = run.Selection.Model
 		r.Effort = run.Selection.Effort
-		r.Fast = run.Selection.Fast
+		r.Speed = run.Selection.EffectiveSpeed()
+		r.Fast = r.Speed == model.SpeedFast
 		for _, att := range run.Attachments {
 			name, _ := clipped(att.Name, 256)
 			r.Attachments = append(r.Attachments, p.AttachmentRef{

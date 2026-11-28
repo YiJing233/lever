@@ -33,8 +33,9 @@ function stripPermission({
   model,
   effort,
   fast,
+  speed,
 }: Selection): Selection {
-  return { provider, model, effort, fast };
+  return { provider, model, effort, fast, ...(speed ? { speed } : {}) };
 }
 
 export async function resolveTaskSelection(

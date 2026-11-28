@@ -360,7 +360,45 @@ func (e *execution) Ask(ctx context.Context, r model.Request) (model.Answer, err
 	}
 }
 
+// Cold ACP discovery can launch a process. Resolve it outside the admission
+// lock, before a prompt is sent, and persist the native selection atomically.
+func (e *execution) resolvePendingPermission() error {
+	e.mu.Lock()
+	selection := e.run.Selection
+	e.mu.Unlock()
+	if selection.PendingPermission == (model.PendingPermission{}) {
+		return nil
+	}
+	catalog, _, err := e.app.runtimeCatalog(e.ctx, e.provider.ID, workspace.CWD(e.session.Scope), false)
+	if err != nil {
+		return err
+	}
+	if catalog == nil {
+		return invalid("The selected runtime is unavailable")
+	}
+	if err := applyPendingPermission(&selection, e.provider, catalog); err != nil {
+		return err
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	err = e.app.Store.Write(e.ctx, func(tx *sql.Tx) error {
+		data := store.JSON(selection)
+		if _, err := tx.Exec("UPDATE runs SET data=json_set(data,'$.selection',json(?)) WHERE id=?", data, e.run.ID); err != nil {
+			return err
+		}
+		_, err := tx.Exec("UPDATE sessions SET data=json_set(data,'$.selection',json(?)) WHERE id=?", data, e.session.ID)
+		return err
+	})
+	if err == nil {
+		e.run.Selection, e.session.Selection = selection, selection
+	}
+	return err
+}
+
 func (e *execution) execute() error {
+	if err := e.resolvePendingPermission(); err != nil {
+		return err
+	}
 	assets := filepath.Join(e.app.Store.Dir, "sessions", e.session.ID)
 	plan, cleanup, err := e.app.prepareSkillPlan(e.ctx, e.session.Scope, e.profile, e.provider, assets)
 	defer func() {

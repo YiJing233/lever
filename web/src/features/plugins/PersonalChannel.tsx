@@ -238,11 +238,12 @@ function RouteModel({
   const [open, setOpen] = useState(false);
   const providers = useProviders();
   const profile = agent.profile;
-  const base = {
+  const base: Selection = {
     provider: profile.provider,
     model: profile.model,
     effort: profile.effort ?? "",
     fast: Boolean(profile.fast),
+    ...(profile.speed ? { speed: profile.speed } : {}),
   };
   const selected = choice ?? base;
   const cwd =

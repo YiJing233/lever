@@ -114,6 +114,7 @@ type selectionFlags struct {
 	effort     string
 	permission string
 	fast       optionalBool
+	speed      string
 }
 
 func (f *selectionFlags) register(fs *flag.FlagSet) {
@@ -122,18 +123,29 @@ func (f *selectionFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&f.effort, "effort", "", "Reasoning effort override (e.g. low, medium, high, xhigh, max)")
 	fs.StringVar(&f.permission, "permission", "", "Permission policy override (e.g. ask, auto_review, accept_edits, full_access)")
 	fs.Var(&f.fast, "fast", "Enable fast mode (true/false)")
+	fs.StringVar(&f.speed, "speed", "", "Speed mode override (standard, fast, ultrafast)")
 }
 
 func (f *selectionFlags) toSelection() *model.Selection {
+	speed := strings.TrimSpace(f.speed)
 	sel := model.Selection{
 		Provider:   strings.TrimSpace(f.provider),
 		Model:      strings.TrimSpace(f.model),
 		Effort:     strings.TrimSpace(f.effort),
 		Permission: strings.TrimSpace(f.permission),
 		Fast:       f.fast.set && f.fast.value,
+		Speed:      speed,
 	}
-	if sel == (model.Selection{}) && !f.fast.set {
+	if sel == (model.Selection{}) && !f.fast.set && speed == "" {
 		return nil
+	}
+	if normalized, ok := model.NormalizeSpeed(speed); ok {
+		if speed != "" {
+			sel.Speed = normalized
+			sel.Fast = normalized == model.SpeedFast
+		} else if sel.Fast {
+			sel.Speed = model.SpeedFast
+		}
 	}
 	return &sel
 }

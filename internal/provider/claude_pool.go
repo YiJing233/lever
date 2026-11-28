@@ -413,7 +413,7 @@ func claudeLaunchFingerprint(in Input, executablePath, cwd, entrypoint string, a
 		CWD:                  cwd,
 		Model:                in.Selection.Model,
 		Effort:               in.Selection.Effort,
-		Fast:                 in.Selection.Fast,
+		Fast:                 in.Selection.EffectiveSpeed() == model.SpeedFast,
 		Instructions:          in.Profile.Instructions,
 		Delegations:           in.Profile.Delegations,
 		DelegationEnabled:     in.DelegationEnabled,

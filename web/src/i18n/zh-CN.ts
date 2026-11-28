@@ -1634,6 +1634,7 @@ export const zhCN: Record<keyof typeof enUS, string> = {
   "composer.unsupportedDelegation": "此运行时不支持委派所需的 MCP 连接。",
   "composer.runtimeDisabled":
     "此连接不可用。请选择其他连接，或在「设置 → 运行时」查看状态。",
+  "permissions.policyUnavailable": "当前运行时无法应用此 Agent 的权限策略，请选择其他权限或运行时。",
   "composer.modelUnavailable": "所选模型不可用，请重新选择模型或运行时。",
   "queue.title": "消息队列",
   "queue.toChat": "将排队消息改为对话",
@@ -1731,8 +1732,10 @@ export const zhCN: Record<keyof typeof enUS, string> = {
   "models.speed": "速度",
   "models.standard": "标准",
   "models.fast": "快速",
+  "models.ultrafast": "极速",
   "models.fastUnavailable": "此模型或账户暂不支持快速模式",
   "models.fastCost": "优先处理，可能产生额外用量费用",
+  "models.ultrafastCost": "最快响应，将产生更高额外用量费用",
   "models.handoff": "{{runtime}} 新会话 · 携带已有对话",
   "context.title": "上下文窗口",
   "context.triggerUsed": "上下文窗口 {{percent}}%（{{used}} / {{window}}）",
@@ -2565,22 +2568,19 @@ export const zhCN: Record<keyof typeof enUS, string> = {
   "profile.defaultModel": "使用运行时默认模型",
   "profile.permission": "权限",
   "profile.permissionPolicyHint":
-    "用于委派、外部通道、工作页派发及新会话，切换运行时会自动映射。",
+    "新会话、委派、外部通道和工作项派发在执行时应用此策略。",
   "profile.permissionPolicy.inherit": "跟随全局",
-  "profile.permissionPolicy.read_only": "只读",
   "profile.permissionPolicy.ask": "询问",
   "profile.permissionPolicy.auto": "自动",
   "profile.permissionPolicy.full_access": "完全访问",
   "profile.permissionPolicy.inheritHint":
     "跟随全局默认权限（当前：{{mode}}）。",
   "profile.permissionPolicy.read_onlyHint":
-    "仅读取与规划，禁止直接修改文件或执行写操作（跨运行时映射为只读/计划模式）。",
+    "此 Agent 沿用旧版只读策略。选择新的权限后将替换它。",
   "profile.permissionPolicy.askHint":
-    "涉及编辑或敏感操作前由你确认。",
-  "profile.permissionPolicy.autoHint":
-    "常规编辑与安全操作自动执行，高风险操作前询问。",
-  "profile.permissionPolicy.full_accessHint":
-    "跳过常规审批与沙箱限制，直接执行。",
+    "使用运行时的交互审批模式，需要授权时由你确认。",
+  "profile.permissionPolicy.autoHint": "使用运行时的自动审批或自动编辑模式。",
+  "profile.permissionPolicy.full_accessHint": "使用运行时的完全访问模式。",
   "profile.modelSwitchInComposer": "在对话输入框中切换",
   "permissions.codex.ask": "按需审批",
   "permissions.codex.ask.detail": "可在工作区沙箱内写入，超出范围时由你审批。",

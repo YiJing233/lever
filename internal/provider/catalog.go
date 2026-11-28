@@ -47,6 +47,7 @@ func discoverNative(ctx context.Context, config model.Provider, cwd string) (mod
 			// models can still be selected without assuming their capabilities.
 			entry.Fast, _ = m["supportsFastMode"].(bool)
 			entry.Fast = entry.Fast && catalog.FastUnavailable == ""
+			entry.Speeds = model.CanonicalSpeeds(nil, entry.Fast)
 			catalog.Models = append(catalog.Models, entry)
 		}
 		for _, ref := range claudeSkillReferences(r, config.ID) {

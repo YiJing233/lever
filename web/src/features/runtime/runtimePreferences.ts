@@ -5,10 +5,11 @@ import {
   isMeaningfulEffortSource,
   type EffortSource,
 } from "./effortMapping.ts";
+import { selectionSpeed, withSpeed } from "./speed.ts";
 
 export type RuntimePreferences = {
   provider?: string;
-  models: Record<string, Pick<Selection, "model" | "effort" | "fast">>;
+  models: Record<string, Pick<Selection, "model" | "effort" | "fast" | "speed">>;
   favoriteSelections?: Record<string, string>;
   permissions?: Record<string, string>;
   effortHabit?: EffortSource;
@@ -53,45 +54,63 @@ export function readRuntimePreferences(agentId: string) {
 }
 
 export function agentProfileSelection(
-  profile: Pick<Agent["profile"], "provider" | "model" | "effort" | "fast">,
+  profile: Pick<
+    Agent["profile"],
+    "provider" | "model" | "effort" | "fast" | "speed"
+  >,
 ): Selection {
-  return {
-    provider: profile.provider,
-    model: profile.model,
-    effort: profile.effort ?? "",
-    fast: Boolean(profile.fast),
-  };
+  return withSpeed(
+    {
+      provider: profile.provider,
+      model: profile.model,
+      effort: profile.effort ?? "",
+      fast: false,
+    },
+    selectionSpeed(profile),
+  );
 }
 
 export function selectionForAgentProvider(
-  profile: Pick<Agent["profile"], "provider" | "model" | "effort" | "fast">,
+  profile: Pick<
+    Agent["profile"],
+    "provider" | "model" | "effort" | "fast" | "speed"
+  >,
   provider: string,
   preferences?: RuntimePreferences,
   previous?: Selection,
 ): Selection {
   if (previous) {
-    return {
-      provider: previous.provider,
-      model: previous.model,
-      effort: previous.effort,
-      fast: previous.fast,
-    };
+    return withSpeed(
+      {
+        provider: previous.provider,
+        model: previous.model,
+        effort: previous.effort,
+        fast: false,
+      },
+      selectionSpeed(previous),
+    );
   }
   const fallback: Selection =
     provider === profile.provider
       ? agentProfileSelection(profile)
       : { provider, model: "", effort: "", fast: false };
   const remembered = preferences?.models[provider];
-  return {
-    provider,
-    model: remembered?.model ?? fallback.model,
-    effort: remembered?.effort ?? fallback.effort,
-    fast: remembered?.fast ?? fallback.fast,
-  };
+  return withSpeed(
+    {
+      provider,
+      model: remembered?.model ?? fallback.model,
+      effort: remembered?.effort ?? fallback.effort,
+      fast: false,
+    },
+    selectionSpeed(remembered ?? fallback),
+  );
 }
 
 export function recentAgentSelection(
-  profile: Pick<Agent["profile"], "provider" | "model" | "effort" | "fast">,
+  profile: Pick<
+    Agent["profile"],
+    "provider" | "model" | "effort" | "fast" | "speed"
+  >,
   preferences?: RuntimePreferences,
 ): Selection | undefined {
   if (!preferences?.provider) return undefined;
@@ -227,10 +246,11 @@ export function toggleModelStar(provider: string, model: string) {
 
 export function rememberModel(
   agentId: string,
-  { provider, model, effort, fast }: Selection,
+  { provider, model, effort, fast, speed }: Selection,
   fromFavorites?: boolean,
   modelEfforts?: readonly string[],
 ) {
+  const effectiveSpeed = selectionSpeed({ fast, speed });
   updatePreferences(agentId, (previous) => {
     const favoriteSelections = { ...previous.favoriteSelections };
     if (fromFavorites) favoriteSelections[provider] = model;
@@ -245,7 +265,10 @@ export function rememberModel(
     return {
       ...previous,
       provider,
-      models: { ...previous.models, [provider]: { model, effort, fast } },
+      models: {
+        ...previous.models,
+        [provider]: withSpeed({ model, effort, fast: false }, effectiveSpeed),
+      },
       favoriteSelections,
       effortHabit,
     };

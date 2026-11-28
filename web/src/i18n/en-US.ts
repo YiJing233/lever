@@ -1710,6 +1710,7 @@ export const enUS = {
     "This runtime does not support the MCP connection required for delegation.",
   "composer.runtimeDisabled":
     "This connection is unavailable. Choose another connection or check its status in Settings → Providers.",
+  "permissions.policyUnavailable": "This runtime cannot apply the Agent permission policy. Choose another permission or runtime.",
   "composer.modelUnavailable":
     "The selected model is unavailable. Choose another model or runtime.",
   "queue.title": "Message queue",
@@ -1813,8 +1814,10 @@ export const enUS = {
   "models.speed": "Speed",
   "models.standard": "Standard",
   "models.fast": "Fast",
+  "models.ultrafast": "Ultrafast",
   "models.fastUnavailable": "Fast is not available for this model or account",
   "models.fastCost": "Priority processing; additional usage charges may apply",
+  "models.ultrafastCost": "Fastest processing; higher additional usage charges apply",
   "models.handoff":
     "Continuing with {{runtime}} · conversation history included",
   "context.title": "Context window",
@@ -2676,22 +2679,19 @@ export const enUS = {
   "profile.defaultModel": "Runtime default",
   "profile.permission": "Permissions",
   "profile.permissionPolicyHint":
-    "Applies to delegations, external channels, task dispatches, and new conversations across runtimes.",
+    "New conversations, delegations, external channels, and dispatched work apply this policy when they run.",
   "profile.permissionPolicy.inherit": "Follow global",
-  "profile.permissionPolicy.read_only": "Read-only",
   "profile.permissionPolicy.ask": "Ask",
   "profile.permissionPolicy.auto": "Auto",
   "profile.permissionPolicy.full_access": "Full access",
   "profile.permissionPolicy.inheritHint":
     "Follows the global default permission mode (currently {{mode}}).",
   "profile.permissionPolicy.read_onlyHint":
-    "Read and plan only without editing files (maps to Read-only / Plan across runtimes).",
+    "This Agent uses the legacy read-only policy. Selecting a new policy replaces it.",
   "profile.permissionPolicy.askHint":
-    "Asks for approval before edits or sensitive actions.",
-  "profile.permissionPolicy.autoHint":
-    "Handles routine edits automatically and asks before risky actions.",
-  "profile.permissionPolicy.full_accessHint":
-    "Skips routine approval prompts and sandbox restrictions.",
+    "Uses the runtime’s interactive approval mode and asks when authorization is required.",
+  "profile.permissionPolicy.autoHint": "Let the runtime handle routine approvals or edits automatically.",
+  "profile.permissionPolicy.full_accessHint": "Use the runtime’s full access mode.",
   "profile.modelSwitchInComposer": "Switch in chat composer",
   "permissions.codex.ask": "Ask for approval",
   "permissions.codex.ask.detail":

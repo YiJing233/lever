@@ -190,7 +190,8 @@ func discoverPi(ctx context.Context, config model.Provider, cwd string) (model.C
 			continue
 		}
 		seen[id] = true
-		entry := model.ModelInfo{ID: id, Name: str(m["name"]), Images: new(piModelImages(m)), Default: id == active, Efforts: piEfforts(m), Fast: piModelFast(m)}
+		speeds := piModelSpeeds(m)
+		entry := model.ModelInfo{ID: id, Name: str(m["name"]), Images: new(piModelImages(m)), Default: id == active, Efforts: piEfforts(m), Fast: slices.Contains(speeds, model.SpeedFast), Speeds: speeds}
 		if entry.Name == "" {
 			entry.Name = id
 		}
@@ -328,7 +329,10 @@ func runPi(ctx context.Context, in Input, sink Sink) error {
 			return errors.New("Pi did not load the requested tool or service-tier policy; no prompt was sent")
 		}
 	}
-	if in.Selection.Fast && !piModelFast(obj(state["model"])) {
+	if speed := in.Selection.EffectiveSpeed(); speed != model.SpeedStandard && !piModelSupportsSpeed(obj(state["model"]), speed) {
+		if speed == model.SpeedUltrafast {
+			return errors.New("The selected Pi model does not advertise an Ultrafast service tier")
+		}
 		return errors.New("The selected Pi model does not advertise a Fast service tier")
 	}
 	if in.RequireMCP {

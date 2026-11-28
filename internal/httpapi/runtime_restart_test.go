@@ -101,7 +101,7 @@ func TestProviderSurvivesBackendExit(t *testing.T) {
 		{"pi", "", "[pi-question]"},
 	} {
 		profile := agent.Profile
-		profile.Provider, profile.Permission = runtime.id, runtime.permission
+		profile.Provider, profile.Permission = runtime.id, model.AgentPermissionPolicy(runtime.permission)
 		var saved model.Agent
 		f.request("POST", "/agents", model.Agent{Name: runtime.id, Profile: profile}, 200, &saved)
 		r := f.send(f.chat(saved).ID, "main", "", runtime.input)

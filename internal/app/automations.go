@@ -77,15 +77,16 @@ func normalizeAutomationSelection(s *model.Selection) (*model.Selection, error) 
 		Permission: strings.TrimSpace(s.Permission),
 		Effort:     strings.TrimSpace(s.Effort),
 		Fast:       s.Fast,
+		Speed:      strings.TrimSpace(s.Speed),
+	}
+	if err := validateSelection(&v); err != nil {
+		return nil, err
 	}
 	if v == (model.Selection{}) {
 		return nil, nil
 	}
 	if len(v.Provider) > 256 || strings.ContainsAny(v.Provider, "\x00\r\n") {
 		return nil, invalid("Invalid runtime options")
-	}
-	if err := validateSelection(&v); err != nil {
-		return nil, err
 	}
 	return &v, nil
 }
@@ -95,6 +96,7 @@ func mergeAutomationSelection(override *model.Selection, base model.Selection) *
 		return nil
 	}
 	sel := *override
+	sel.SyncSpeed()
 	if sel.Provider == "" {
 		sel.Provider = base.Provider
 	}
@@ -104,8 +106,10 @@ func mergeAutomationSelection(override *model.Selection, base model.Selection) *
 			if sel.Effort == "" {
 				sel.Effort = base.Effort
 			}
-			if !sel.Fast {
+			if sel.EffectiveSpeed() == model.SpeedStandard {
 				sel.Fast = base.Fast
+				sel.Speed = base.Speed
+				sel.SyncSpeed()
 			}
 		}
 		if sel.Permission == "" {
@@ -351,25 +355,18 @@ func (a *App) validateAutomationDestination(ctx context.Context, destination *mo
 	if err != nil {
 		return err
 	}
+	scope := agent.Profile.Scope
 	if destination.WorkingCopyID != "" {
-		if _, err = a.selectGroup(ctx, a.Store.DB, agent, destination.WorkingCopyID); err != nil {
-			return err
-		}
-	}
-	if selection != nil {
-		base, err := agentDefaultSelection(ctx, a.Store.DB, agent)
+		copy, err := a.selectGroup(ctx, a.Store.DB, agent, destination.WorkingCopyID)
 		if err != nil {
 			return err
 		}
+		scope = copy.Scope
+	}
+	if selection != nil {
+		base := profileRuntimeSelection(agent.Profile)
 		merged := mergeAutomationSelection(selection, base)
-		if merged.Permission == "" && merged.Provider != "" && merged.Provider != base.Provider {
-			if targetCfg, err := configuredProvider(ctx, a.Store.DB, merged.Provider); err == nil {
-				if perm, err := agentPermissionForProvider(ctx, a.Store.DB, agent.Profile, targetCfg); err == nil && perm != "" {
-					merged.Permission = perm
-				}
-			}
-		}
-		if _, _, err := resolveSelection(ctx, a.Store.DB, *merged, base); err != nil {
+		if _, _, err := resolveSelection(ctx, a.Store.DB, *merged, base, agent.Profile.Permission, scope, ""); err != nil {
 			return err
 		}
 	}

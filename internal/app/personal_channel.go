@@ -15,9 +15,7 @@ import (
 	"lever/internal/model"
 	"lever/internal/plugin"
 	"lever/internal/plugin/builtin/larkx"
-	"lever/internal/provider"
 	"lever/internal/store"
-	"lever/internal/workspace"
 )
 
 type personalConfig struct {
@@ -162,9 +160,13 @@ func (a *App) ConfigurePersonal(ctx context.Context, id string, settings model.P
 		}
 		if choice := route.Selection; choice != nil {
 			if choice.Provider == "" || len(choice.Provider) > 256 || len(choice.Model) > 4096 || len(choice.Effort) > 200 ||
-				choice.Permission != "" || strings.ContainsAny(choice.Provider+choice.Model+choice.Effort, "\x00\r\n") {
+				choice.Permission != "" || choice.PendingPermission != (model.PendingPermission{}) || strings.ContainsAny(choice.Provider+choice.Model+choice.Effort, "\x00\r\n") {
 				return invalid("Choose a channel runtime and model. Permissions come from the Agent.")
 			}
+			if _, ok := model.NormalizeSpeed(choice.Speed); !ok {
+				return invalid("Unsupported speed mode")
+			}
+			choice.SyncSpeed()
 			if route.Enabled {
 				if _, err := a.personalSelection(ctx, route, agent.Profile); err != nil {
 					return err
@@ -186,85 +188,12 @@ func (a *App) ConfigurePersonal(ctx context.Context, id string, settings model.P
 // Resolve every command from its route and current Agent, even in an existing thread.
 // The desktop session's last choice and earlier channel overrides are not defaults.
 func (a *App) personalSelection(ctx context.Context, route model.PersonalChannelRoute, profile model.Profile) (model.Selection, error) {
-	base, err := agentDefaultSelection(ctx, a.Store.DB, model.Agent{Profile: profile})
-	if err != nil {
-		return model.Selection{}, err
+	var choice model.Selection
+	if route.Selection != nil {
+		choice = *route.Selection
 	}
-	if route.Selection == nil {
-		choice, _, err := resolveSelection(ctx, a.Store.DB, base, base)
-		return choice, err
-	}
-	choice := *route.Selection
-	target, err := configuredProvider(ctx, a.Store.DB, choice.Provider)
-	if err != nil {
-		return choice, err
-	}
-	choice.Permission, err = a.personalPermission(ctx, profile, target)
-	if err != nil {
-		return choice, err
-	}
-	choice, err = provider.ResolveSelection(choice, base, target)
-	if err != nil {
-		return choice, invalid(err.Error())
-	}
-	return choice, nil
-}
-
-func (a *App) personalPermission(ctx context.Context, profile model.Profile, target model.Provider) (string, error) {
-	if profile.Permission == "" || profile.Provider == target.ID {
-		return agentPermissionForProvider(ctx, a.Store.DB, profile, target)
-	}
-	source, err := store.Get[model.Provider](ctx, a.Store.DB, "SELECT data FROM providers WHERE id=?", profile.Provider)
-	if err != nil {
-		return "", err
-	}
-	if source.Type == target.Type {
-		return agentPermissionForProvider(ctx, a.Store.DB, profile, target)
-	}
-	from := a.personalPermissionCatalog(source, profile.Scope)
-	permission := profile.Permission
-	mode := ""
-	if provider.IsCanonicalPermissionPolicy(permission) {
-		mode = permission
-	} else {
-		for _, option := range slices.Concat(from.Permissions, from.LegacyPermissions) {
-			if option.ID == permission {
-				mode = option.Mode
-				break
-			}
-		}
-	}
-	ask := ""
-	for _, option := range a.personalPermissionCatalog(target, profile.Scope).Permissions {
-		if mode != "" && option.Mode == mode {
-			return option.ID, nil
-		}
-		if option.Mode == "ask" {
-			ask = option.ID
-		}
-	}
-	switch {
-	case mode == "full_access":
-		return agentPermissionForProvider(ctx, a.Store.DB, profile, target)
-	case ask != "" && (mode == "auto" || mode == "accept_edits"):
-		return ask, nil
-	default:
-		return "", invalid("The selected runtime cannot apply the Agent's permission policy")
-	}
-}
-
-func (a *App) personalPermissionCatalog(config model.Provider, scope model.Scope) model.Catalog {
-	catalog := provider.NormalizeCatalog(config, model.Catalog{})
-	if config.Type == "acp" || config.Type == "antigravity" {
-		key := catalogKey{config.ID, provider.ConfigurationDirectory(config), workspace.CWD(scope)}
-		if cached := a.catalogEntryLocked(key, config).value; cached != nil {
-			catalog = *cached
-		}
-	}
-	if settings, err := permissionSettings(a.ctx, a.Store.DB); err == nil {
-		catalog = provider.ApplyDefaultPermission(config, catalog, settings.DefaultMode)
-	}
-	return catalog
+	selection, _, err := resolveSelection(ctx, a.Store.DB, choice, profileRuntimeSelection(profile), profile.Permission, profile.Scope, "")
+	return selection, err
 }
 
 func personalBinding(install string, config personalConfig) string {

@@ -39,11 +39,90 @@ func TestMergeCatalogKeepsRuntimeAliasesAndCapabilities(t *testing.T) {
 	if m := byID["claude-current"]; m.Name != "Runtime name" || !slices.Equal(m.Efforts, []string{"low"}) || m.Fast {
 		t.Fatalf("bundled metadata overrode the runtime: %+v", m)
 	}
-	if byID["opus"].ResolvedModel != "gateway/custom" || byID["claude-extra"].Fast || byID["claude-extra"].RequiresVersion != "" {
+	if byID["opus"].ResolvedModel != "gateway/custom" || byID["claude-extra"].Fast || len(byID["claude-extra"].Speeds) != 0 || byID["claude-extra"].RequiresVersion != "" {
 		t.Fatal("alias, account capability or numeric version comparison changed")
 	}
-	if byID["claude-future"].RequiresVersion != "2.1.11" || byID["claude-future"].Fast {
+	if byID["claude-future"].RequiresVersion != "2.1.11" || byID["claude-future"].Fast || len(byID["claude-future"].Speeds) != 0 {
 		t.Fatal("unsupported model was advertised as available")
+	}
+}
+
+func TestCodexCatalogServiceTiersAndSelectionValidation(t *testing.T) {
+	models, err := listCodexModels(func(object) (object, error) {
+		return object{"data": []any{
+			object{
+				"model": "gpt-6.2-sol",
+				"serviceTiers": []any{
+					object{"id": "priority", "name": "Fast"},
+					object{"id": "ultrafast", "name": "Ultrafast"},
+					object{"id": "flex", "name": "Flex"},
+				},
+			},
+			object{
+				"model":        "gpt-6-astra",
+				"serviceTiers": []any{object{"id": "priority", "name": "Fast"}},
+			},
+			object{
+				"model":        "gpt-ultra-only",
+				"serviceTiers": []any{object{"id": "ultrafast", "name": "Ultrafast"}},
+			},
+			object{
+				"model": "gpt-standard",
+			},
+		}}, nil
+	})
+	if err != nil || len(models) != 4 {
+		t.Fatalf("unexpected models: %+v, %v", models, err)
+	}
+	if !models[0].Fast || !slices.Equal(models[0].Speeds, []string{"fast", "ultrafast"}) {
+		t.Fatalf("expected fast+ultrafast on sol, got %+v", models[0])
+	}
+	if !models[1].Fast || !slices.Equal(models[1].Speeds, []string{"fast"}) {
+		t.Fatalf("expected fast only on astra, got %+v", models[1])
+	}
+	if models[2].Fast || !slices.Equal(models[2].Speeds, []string{"ultrafast"}) {
+		t.Fatalf("expected ultrafast only, got %+v", models[2])
+	}
+	if models[3].Fast || len(models[3].Speeds) != 0 {
+		t.Fatalf("expected standard only, got %+v", models[3])
+	}
+
+	normalized := NormalizeCatalog(model.Provider{Type: "codex"}, model.Catalog{
+		Provider: "codex",
+		Models:   []model.ModelInfo{{ID: "legacy-fast", Fast: true}},
+	})
+	if !normalized.Models[0].Fast || !slices.Equal(normalized.Models[0].Speeds, []string{"fast"}) {
+		t.Fatalf("NormalizeCatalog did not backfill legacy fast speed: %+v", normalized.Models[0])
+	}
+
+	codexCfg := model.Provider{ID: "codex", Type: "codex"}
+	claudeCfg := model.Provider{ID: "claude", Type: "claude"}
+	piCfg := model.Provider{ID: "pi", Type: "pi"}
+	acpCfg := model.Provider{ID: "acp", Type: "acp"}
+
+	sel, err := ResolveSelectionWithDefault(model.Selection{Provider: "codex", Fast: true}, model.Selection{}, codexCfg, "ask")
+	if err != nil || sel.Speed != model.SpeedFast || !sel.Fast {
+		t.Fatalf("legacy fast flag did not normalize: %+v, %v", sel, err)
+	}
+	sel, err = ResolveSelectionWithDefault(model.Selection{Provider: "codex", Speed: model.SpeedUltrafast}, model.Selection{}, codexCfg, "ask")
+	if err != nil || sel.Speed != model.SpeedUltrafast || sel.Fast {
+		t.Fatalf("codex ultrafast rejected: %+v, %v", sel, err)
+	}
+	sel, err = ResolveSelectionWithDefault(model.Selection{Provider: "pi", Speed: model.SpeedUltrafast}, model.Selection{}, piCfg, "ask")
+	if err != nil || sel.Speed != model.SpeedUltrafast || sel.Fast {
+		t.Fatalf("pi ultrafast rejected: %+v, %v", sel, err)
+	}
+	if _, err := ResolveSelectionWithDefault(model.Selection{Provider: "claude", Speed: model.SpeedUltrafast}, model.Selection{}, claudeCfg, "ask"); err == nil {
+		t.Fatal("claude must reject ultrafast")
+	}
+	if _, err := ResolveSelectionWithDefault(model.Selection{Provider: "acp", Speed: model.SpeedFast}, model.Selection{}, acpCfg, ""); err == nil {
+		t.Fatal("acp must reject fast")
+	}
+	if _, err := ResolveSelectionWithDefault(model.Selection{Provider: "acp", Speed: model.SpeedUltrafast}, model.Selection{}, acpCfg, ""); err == nil {
+		t.Fatal("acp must reject ultrafast")
+	}
+	if _, err := ResolveSelectionWithDefault(model.Selection{Provider: "codex", Speed: "hyper"}, model.Selection{}, codexCfg, "ask"); err == nil {
+		t.Fatal("unknown speed must be rejected")
 	}
 }
 

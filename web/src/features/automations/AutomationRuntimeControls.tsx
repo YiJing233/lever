@@ -7,7 +7,6 @@ import type {
   Agent,
   Catalog,
   Overview,
-  ProviderInfo,
   Selection,
 } from "@/api/types.gen";
 import { Button } from "@/components/ui/button";
@@ -23,12 +22,13 @@ import {
   resolveAgentPermissionForCatalog,
 } from "@/features/runtime/permissionMapping";
 import { PermissionMenu, permissionLabel } from "@/features/runtime/Permissions";
-import { modelsQuery, providersQuery } from "@/features/runtime/queries";
+import { modelsQuery } from "@/features/runtime/queries";
 import {
   agentProfileSelection,
   selectionForAgentProvider,
   useRuntimePreferences,
 } from "@/features/runtime/runtimePreferences";
+import { selectionSpeed, withSpeed } from "@/features/runtime/speed";
 import { primaryDirectory } from "@/features/worktrees/scope";
 
 function resolveCandidate(agent: Agent, value?: Selection): Selection {
@@ -38,44 +38,22 @@ function resolveCandidate(agent: Agent, value?: Selection): Selection {
   const sameProvider = provider === base.provider;
   const model = value.model || (sameProvider ? base.model : "");
   const sameModel = sameProvider && (!value.model || value.model === base.model);
-  return {
-    provider,
-    model,
-    permission: value.permission || "",
-    effort: value.effort || (sameModel ? base.effort : ""),
-    fast: value.fast ?? (sameModel ? base.fast : false),
-  };
-}
-
-function fallbackPermissionForAgent(
-  agent: Agent,
-  catalog: Catalog | null | undefined,
-  providerType?: string,
-) {
-  if (agent.profile.permission) {
-    return resolveAgentPermissionForCatalog(
-      agent.profile.permission,
-      catalog,
-      providerType,
-    );
-  }
-  if (catalog?.defaultPermission) return catalog.defaultPermission;
-  const defaultMode =
-    queryClient.getQueryData<Overview>(["overview"])?.permissionSettings
-      ?.defaultMode ?? "auto";
-  if (
-    providerType === "codex" ||
-    providerType === "claude" ||
-    providerType === "pi" ||
-    providerType === "antigravity"
-  ) {
-    return resolveAgentPermissionForCatalog(
-      defaultMode === "yolo" ? "full_access" : "auto",
-      undefined,
-      providerType,
-    );
-  }
-  return "";
+  const speed =
+    value.speed !== undefined || value.fast !== undefined
+      ? selectionSpeed(value)
+      : sameModel
+        ? selectionSpeed(base)
+        : "";
+  return withSpeed(
+    {
+      provider,
+      model,
+      permission: value.permission || "",
+      effort: value.effort || (sameModel ? base.effort : ""),
+      fast: false,
+    },
+    speed,
+  );
 }
 
 export function snapshotAgentSelection(
@@ -84,10 +62,6 @@ export function snapshotAgentSelection(
 ): Selection {
   const cwd = cwdOverride ?? primaryDirectory(agent.profile);
   const base = agentProfileSelection(agent.profile);
-  const providers = queryClient.getQueryData<ProviderInfo[]>(
-    providersQuery.queryKey,
-  );
-  const runtime = providers?.find((item) => item.id === base.provider);
   const catalog = base.provider
     ? queryClient.getQueryData<Catalog | null>(
         modelsQuery(base.provider, cwd).queryKey,
@@ -98,14 +72,20 @@ export function snapshotAgentSelection(
     model && (!base.model || !catalog?.provisional)
       ? modelSelection(base, model)
       : base;
-  const permission = fallbackPermissionForAgent(agent, catalog, runtime?.type);
-  return {
-    provider: resolved.provider,
-    model: resolved.model,
-    effort: resolved.effort,
-    fast: Boolean(resolved.fast),
-    permission,
-  };
+  const permission = resolveAgentPermissionForCatalog(
+    agent.profile.permission,
+    catalog,
+  );
+  return withSpeed(
+    {
+      provider: resolved.provider,
+      model: resolved.model,
+      effort: resolved.effort,
+      fast: false,
+      permission,
+    },
+    selectionSpeed(resolved),
+  );
 }
 
 export function lockAutomationSelection(
@@ -116,10 +96,6 @@ export function lockAutomationSelection(
   if (!agent) return value;
   const cwd = cwdOverride ?? primaryDirectory(agent.profile);
   const candidate = resolveCandidate(agent, value);
-  const providers = queryClient.getQueryData<ProviderInfo[]>(
-    providersQuery.queryKey,
-  );
-  const runtime = providers?.find((item) => item.id === candidate.provider);
   const catalog = candidate.provider
     ? queryClient.getQueryData<Catalog | null>(
         modelsQuery(candidate.provider, cwd).queryKey,
@@ -132,14 +108,17 @@ export function lockAutomationSelection(
       : candidate;
   const permission =
     candidate.permission ||
-    fallbackPermissionForAgent(agent, catalog, runtime?.type);
-  return {
-    provider: resolved.provider,
-    model: resolved.model,
-    effort: resolved.effort,
-    fast: Boolean(resolved.fast),
-    permission,
-  };
+    resolveAgentPermissionForCatalog(agent.profile.permission, catalog);
+  return withSpeed(
+    {
+      provider: resolved.provider,
+      model: resolved.model,
+      effort: resolved.effort,
+      fast: false,
+      permission,
+    },
+    selectionSpeed(resolved),
+  );
 }
 
 export function hasSelectionOverride(value?: Selection): boolean {
@@ -149,7 +128,7 @@ export function hasSelectionOverride(value?: Selection): boolean {
       value.model ||
       value.permission ||
       value.effort ||
-      value.fast,
+      selectionSpeed(value),
   );
 }
 
@@ -176,13 +155,10 @@ export function useAutomationRuntime(
       ? resolveAgentPermissionForCatalog(
           agent.profile.permission,
           modelState.catalog.data,
-          modelState.runtime?.type,
         )
-      : "") ||
-    modelState.catalog.data?.defaultPermission ||
-    "";
+      : "");
   const askMode = Boolean(
-    agent && isAskPermission(modelState.catalog.data, effectivePermission),
+    effectivePermission && isAskPermission(modelState.catalog.data, effectivePermission),
   );
   const recommended = recommendedUnattendedPermission(
     modelState.catalog.data,
@@ -292,7 +268,7 @@ export function AutomationRuntimeControls({
     selection.provider !== agentLatest.provider ||
     selection.model !== agentLatest.model ||
     selection.effort !== agentLatest.effort ||
-    Boolean(selection.fast) !== Boolean(agentLatest.fast) ||
+    selectionSpeed(selection) !== selectionSpeed(agentLatest) ||
     effectivePermission !== agentLatest.permission;
   const showSyncButton =
     showReset && (lockOnReset ? differsFromAgent : hasSelectionOverride(value));
@@ -304,40 +280,50 @@ export function AutomationRuntimeControls({
     const providerChanged = next.provider !== candidate.provider;
     let nextPermission = value?.permission || effectivePermission;
     if (providerChanged) {
-      const nextRuntime = providers?.find((item) => item.id === next.provider);
       const nextCatalog = queryClient.getQueryData<Catalog | null>(
         modelsQuery(next.provider, cwd).queryKey,
       );
       nextPermission = resolveAgentPermissionForCatalog(
         agent!.profile.permission,
         nextCatalog,
-        nextRuntime?.type,
       );
     }
-    onChange({
-      provider: next.provider,
-      model: next.model,
-      effort: next.effort,
-      fast: next.fast,
-      permission: nextPermission,
-    });
+    onChange(
+      withSpeed(
+        {
+          provider: next.provider,
+          model: next.model,
+          effort: next.effort,
+          fast: false,
+          permission: nextPermission,
+        },
+        selectionSpeed(next),
+      ),
+    );
   }
 
   function applyPermission(nextPermission: string) {
-    onChange({
-      provider: selection.provider,
-      model: selection.model,
-      effort: selection.effort,
-      fast: Boolean(selection.fast),
-      permission: nextPermission,
-    });
+    onChange(
+      withSpeed(
+        {
+          provider: selection.provider,
+          model: selection.model,
+          effort: selection.effort,
+          fast: false,
+          permission: nextPermission,
+        },
+        selectionSpeed(selection),
+      ),
+    );
   }
 
   const runtimeError = runtimeUnavailable
     ? t("composer.runtimeDisabled")
     : modelUnavailable
       ? t("composer.modelUnavailable")
-      : "";
+      : agent.profile.permission && !effectivePermission && catalog.data && !catalog.data.provisional
+        ? t("permissions.policyUnavailable")
+        : "";
 
   return (
     <>

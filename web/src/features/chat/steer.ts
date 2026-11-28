@@ -1,8 +1,13 @@
 import type { TFunction } from "i18next";
 import type { Catalog, Selection } from "@/api/types.gen";
+import { selectionSpeed } from "@/features/runtime/speed";
 
 export function hasDifferentModelSettings(a: Selection, b: Selection) {
-  return a.model !== b.model || a.effort !== b.effort || a.fast !== b.fast;
+  return (
+    a.model !== b.model ||
+    a.effort !== b.effort ||
+    selectionSpeed(a) !== selectionSpeed(b)
+  );
 }
 
 function selectionModelName(

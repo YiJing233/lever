@@ -152,6 +152,10 @@ func validateSelection(selection *model.Selection) error {
 	if len(selection.Effort) > 200 || strings.ContainsAny(selection.Effort+selection.Permission, "\x00\r\n") || len(selection.Permission) > 200 {
 		return invalid("Invalid runtime options")
 	}
+	if _, ok := model.NormalizeSpeed(selection.Speed); !ok {
+		return invalid("Unsupported speed mode")
+	}
+	selection.SyncSpeed()
 	return nil
 }
 

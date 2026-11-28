@@ -150,6 +150,7 @@ export function TaskDispatchPanel({
                   model: selection.model,
                   effort: selection.effort,
                   fast: selection.fast,
+                  ...(selection.speed ? { speed: selection.speed } : {}),
                 }
               : undefined,
             note: note.trim() || undefined,
@@ -218,6 +219,7 @@ export function TaskDispatchPanel({
                       model: next.model,
                       effort: next.effort,
                       fast: next.fast,
+                      ...(next.speed ? { speed: next.speed } : {}),
                     })
                   }
                   disabled={sending}

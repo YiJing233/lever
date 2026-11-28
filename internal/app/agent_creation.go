@@ -76,12 +76,14 @@ func (a *App) createAgentFromRun(ctx context.Context, owner *execution, input ag
 			scope.PrimaryRootID = id
 		}
 	}
+	ownerSpeed := owner.run.Selection.EffectiveSpeed()
 	agent := model.Agent{Name: input.Name, Profile: model.Profile{
 		Scope:        scope,
 		Provider:     owner.run.Selection.Provider,
 		Model:        owner.run.Selection.Model,
 		Effort:       owner.run.Selection.Effort,
-		Fast:         owner.run.Selection.Fast,
+		Fast:         ownerSpeed == model.SpeedFast,
+		Speed:        ownerSpeed,
 		Instructions: input.Instructions,
 		Skills:       []string{},
 		Delegations:  []model.DelegationRule{},

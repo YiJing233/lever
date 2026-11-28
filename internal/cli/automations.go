@@ -314,8 +314,16 @@ func runAutomationSave(mode string, args []string, dataDir string, in io.Reader,
 				if setFlags["permission"] {
 					merged.Permission = s.Permission
 				}
-				if sel.fast.set {
+				if setFlags["speed"] {
+					merged.Speed = s.Speed
+					merged.Fast = s.Fast
+				} else if sel.fast.set {
 					merged.Fast = sel.fast.value
+					if sel.fast.value {
+						merged.Speed = model.SpeedFast
+					} else {
+						merged.Speed = model.SpeedStandard
+					}
 				}
 				input.Selection = &merged
 			}
@@ -932,7 +940,7 @@ func runImportCodexAutomations(args []string, dataDir string, out, errOut io.Wri
 					Scope:       model.Scope{Roots: roots},
 					Provider:    providerID,
 					Model:       rec.Model,
-					Permission:  agentPerm,
+					Permission:  model.AgentPermissionPolicy(agentPerm),
 					Skills:      []string{},
 					Delegations: []model.DelegationRule{},
 				},
@@ -970,8 +978,8 @@ func runImportCodexAutomations(args []string, dataDir string, out, errOut io.Wri
 			item.AgentName = targetAgent.Name
 			item.AgentMatch = matchReason
 			effectivePerm := permission
-			if effectivePerm == "" && (sel == nil || sel.Provider == "" || sel.Provider == targetAgent.Profile.Provider) {
-				effectivePerm = targetAgent.Profile.Permission
+			if effectivePerm == "" {
+				effectivePerm = string(targetAgent.Profile.Permission)
 			}
 			if effectivePerm == "ask" {
 				item.Warnings = append(item.Warnings, "Effective permission is ask (unattended runs will pause for approval); pass --permission auto_review or --permission full_access, or switch in Lever UI")

@@ -11,7 +11,7 @@ function isBuiltin(pi, name) {
 }
 
 export default function register(pi) {
-  const { LEVER_PI_POLICY: mode, LEVER_PI_POLICY_READY: ready, LEVER_PI_FAST_TIERS } = process.env;
+  const { LEVER_PI_POLICY: mode, LEVER_PI_POLICY_READY: ready, LEVER_PI_SERVICE_TIERS } = process.env;
   if (mode !== 'full_access') {
     pi.on('tool_call', async ({ toolName, input }, ctx) => {
       if ((readOnly.has(toolName) || (mode === 'accept_edits' && edits.has(toolName))) && isBuiltin(pi, toolName)) return;
@@ -21,8 +21,8 @@ export default function register(pi) {
       return { block: true, reason: `${toolName} was not approved in Lever.` };
     });
   }
-  if (LEVER_PI_FAST_TIERS) {
-    const tiers = LEVER_PI_FAST_TIERS.split(',');
+  if (LEVER_PI_SERVICE_TIERS) {
+    const tiers = LEVER_PI_SERVICE_TIERS.split(',');
     pi.on('before_provider_request', ({ payload }, ctx) => {
       const tier = tiers.find(id => ctx.model?.serviceTiers?.some(option => option?.id === id));
       if (tier) return { ...payload, service_tier: tier };

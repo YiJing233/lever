@@ -6,6 +6,61 @@ import (
 	"lever/internal/model"
 )
 
+func TestAgentPermissionAtTargetRuntime(t *testing.T) {
+	for _, tc := range []struct {
+		provider                model.Provider
+		ask, auto, full, legacy string
+	}{
+		{model.Provider{Type: "codex"}, "ask", "auto_review", "full_access", "read_only"},
+		{model.Provider{Type: "claude"}, "ask", "auto", "full_access", "plan"},
+		{model.Provider{Type: "pi"}, "ask", "accept_edits", "full_access", "ask"},
+		{model.Provider{Type: "antigravity", Command: "agy"}, "default", "auto", "turbo", "request-review"},
+	} {
+		catalog := NormalizeCatalog(tc.provider, model.Catalog{Permissions: []model.PermissionInfo{{ID: "default"}, {ID: "auto"}}})
+		advertised := ApplyDefaultPermission(tc.provider, catalog, model.DefaultPermissionYOLO)
+		for policy, want := range map[model.AgentPermissionPolicy]string{
+			model.AgentPermissionAsk: tc.ask, model.AgentPermissionAuto: tc.auto,
+			model.AgentPermissionFullAccess: tc.full, model.AgentPermissionReadOnly: tc.legacy,
+		} {
+			for _, discovered := range []*model.Catalog{nil, &catalog} {
+				if got, ok := PermissionForPolicy(tc.provider, discovered, policy, model.DefaultPermissionYOLO); !ok || got != want {
+					t.Errorf("%s %s: got (%q, %t), want %q", tc.provider.Type, policy, got, ok, want)
+				}
+			}
+			if got := advertised.PolicyPermissions[string(policy)]; got != want {
+				t.Errorf("%s advertises %q for %s, want %q", tc.provider.Type, got, policy, want)
+			}
+		}
+	}
+	config := model.Provider{Type: "acp"}
+	catalog := model.Catalog{DefaultPermission: "native-default", Permissions: []model.PermissionInfo{
+		{ID: "p1", Name: "Ask"}, {ID: "p2", Mode: "full_access"},
+	}}
+	for _, tc := range []struct {
+		policy model.AgentPermissionPolicy
+		want   string
+		ok     bool
+	}{{"", "p2", true}, {"ask", "p1", true}, {"auto", "", false}, {"full_access", "p2", true}} {
+		if got, ok := PermissionForPolicy(config, &catalog, tc.policy, model.DefaultPermissionYOLO); got != tc.want || ok != tc.ok {
+			t.Errorf("ACP %s: got (%q, %t), want (%q, %t)", tc.policy, got, ok, tc.want, tc.ok)
+		}
+	}
+}
+
+func TestACPDelegationUsesDeclaredModesForOpaqueIDs(t *testing.T) {
+	config := model.Provider{Type: "acp"}
+	catalog := model.Catalog{Permissions: []model.PermissionInfo{{ID: "p1", Name: "Ask"}, {ID: "p2", Mode: "full_access"}}}
+	if got := DelegationPermissionMode(config, &catalog, "p1"); got != "ask" {
+		t.Fatal("wrong parent limit", got)
+	}
+	if id, ok := CapPermission(config, &catalog, "p2", "ask"); !ok || id != "p1" {
+		t.Fatal("child exceeded parent limit", id, ok)
+	}
+	if _, ok := CapPermission(config, &catalog, "p2", "read_only"); ok {
+		t.Fatal("target does not offer a read-only mode")
+	}
+}
+
 func TestDefaultPermissionForModeAcrossProviders(t *testing.T) {
 	cases := []struct {
 		name     string

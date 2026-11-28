@@ -157,12 +157,13 @@ func (a *App) reviewRemote(ctx context.Context, scope model.SharedScope, i p.Int
 				})
 			}
 		}
-		if i.Selection != nil && (i.Selection.Provider != "" || i.Selection.Model != "" || i.Selection.Effort != "" || i.Selection.Fast || i.Selection.Permission != "") {
+		if i.Selection != nil && (i.Selection.Provider != "" || i.Selection.Model != "" || i.Selection.Effort != "" || i.Selection.Fast || i.Selection.Speed != "" || i.Selection.Permission != "") {
 			in.Selection = &model.Selection{
 				Provider:   i.Selection.Provider,
 				Model:      i.Selection.Model,
 				Effort:     i.Selection.Effort,
 				Fast:       i.Selection.Fast,
+				Speed:      i.Selection.Speed,
 				Permission: i.Selection.Permission,
 			}
 		}

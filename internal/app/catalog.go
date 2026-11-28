@@ -34,6 +34,11 @@ const catalogRetry = 30 * time.Second
 
 // Catalog returns no catalog when the configured runtime is absent.
 func (a *App) Catalog(ctx context.Context, id, cwd string, refresh bool) (*model.Catalog, error) {
+	value, config, err := a.runtimeCatalog(ctx, id, cwd, refresh)
+	return a.catalogWithPermissions(ctx, config, value), err
+}
+
+func (a *App) runtimeCatalog(ctx context.Context, id, cwd string, refresh bool) (*model.Catalog, model.Provider, error) {
 	var err error
 	if cwd == "" {
 		cwd, err = os.UserHomeDir()
@@ -42,24 +47,24 @@ func (a *App) Catalog(ctx context.Context, id, cwd string, refresh bool) (*model
 		cwd, err = workspace.Canonical(cwd)
 	}
 	if err != nil {
-		return nil, invalid("Working directory is unavailable")
+		return nil, model.Provider{}, invalid("Working directory is unavailable")
 	}
 	a.mu.Lock()
 	if a.closed {
 		a.mu.Unlock()
-		return nil, context.Canceled
+		return nil, model.Provider{}, context.Canceled
 	}
 	config, err := configuredProvider(ctx, a.Store.DB, id)
 	if err != nil {
 		a.mu.Unlock()
-		return nil, err
+		return nil, config, err
 	}
 	key := catalogKey{id: id, configDir: provider.ConfigurationDirectory(config), cwd: cwd}
 	entry := a.catalogEntryLocked(key, config)
 	cached := entry.value
 	if !refresh && cached != nil && time.Now().Before(entry.expires) {
 		a.mu.Unlock()
-		return a.catalogWithPermissions(ctx, config, cached), nil
+		return cached, config, nil
 	}
 	load := entry.loading
 	if load == nil {
@@ -76,14 +81,14 @@ func (a *App) Catalog(ctx context.Context, id, cwd string, refresh bool) (*model
 		if _, err := provider.Executable(a.ctx, config); !provider.IsExecutableMissing(err) {
 			pending := *cached
 			pending.Provisional = true
-			return a.catalogWithPermissions(ctx, config, &pending), nil
+			return &pending, config, nil
 		}
 	}
 	select {
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return nil, config, ctx.Err()
 	case <-load.done:
-		return a.catalogWithPermissions(ctx, config, load.value), load.err
+		return load.value, config, load.err
 	}
 }
 

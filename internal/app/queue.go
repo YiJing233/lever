@@ -88,7 +88,7 @@ func (a *App) advanceQueueLocked(sessionID string) error {
 		}
 		// Older queued messages can omit permissions. Resolve them before saving
 		// the session so its own policy remains the fallback for the next run.
-		run.Selection, config, err = resolveSelection(ctx, tx, run.Selection, session.Selection)
+		run.Selection, config, err = resolveSelection(ctx, tx, run.Selection, session.Selection, model.AgentPermissionInherit, session.Scope, "")
 		if err != nil {
 			return invalid(err.Error())
 		}
@@ -308,9 +308,10 @@ func (a *App) QueueAction(ctx context.Context, runID, action, target string) err
 func saveSteerSelection(tx *sql.Tx, run model.Run) error {
 	// Save the next turn's model settings with the accepted steer. The active
 	// turn keeps its own selection, and permissions can change independently.
+	speed := run.Selection.EffectiveSpeed()
 	_, err := tx.Exec(`UPDATE sessions SET data=json_set(data,
-'$.selection.model',?,'$.selection.effort',?,'$.selection.fast',json(?)) WHERE id=?`,
-		run.Selection.Model, run.Selection.Effort, store.JSON(run.Selection.Fast), run.SessionID)
+'$.selection.model',?,'$.selection.effort',?,'$.selection.fast',json(?),'$.selection.speed',?) WHERE id=?`,
+		run.Selection.Model, run.Selection.Effort, store.JSON(speed == model.SpeedFast), speed, run.SessionID)
 	return err
 }
 

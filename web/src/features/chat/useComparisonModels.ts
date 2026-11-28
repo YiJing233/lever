@@ -13,6 +13,7 @@ import {
   useAgentRuntimePreferences,
 } from "@/features/runtime/runtimePreferences";
 import { primaryDirectory } from "@/features/worktrees/scope";
+import { selectionSpeed, speedDisplayLabel } from "@/features/runtime/speed";
 import { modelSelection, selectedModel } from "./useComposerModel";
 
 export function comparisonModelLabel(
@@ -34,7 +35,7 @@ export function comparisonModelLabel(
     runtime,
     model || t("comparison.unreportedModel"),
     effort,
-    choice.fast && "Fast",
+    speedDisplayLabel(t, selectionSpeed(choice)),
   ]
     .filter(Boolean)
     .join(" · ");
@@ -113,6 +114,7 @@ export function useComparisonModels(
           model: id,
           effort,
           fast,
+          speed,
           permission,
         } = modelSelection(choice, model);
         selection = {
@@ -120,6 +122,7 @@ export function useComparisonModels(
           model: id,
           effort,
           fast,
+          ...(speed ? { speed } : {}),
           permission,
           modelName: model.resolvedModel || model.name,
         };

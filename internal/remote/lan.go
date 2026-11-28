@@ -1086,6 +1086,7 @@ func (h *Host) composerMeta(ctx context.Context, g p.Grant, agentID, chatID, ses
 					Efforts:       mInfo.Efforts,
 					DefaultEffort: mInfo.DefaultEffort,
 					Fast:          mInfo.Fast,
+					Speeds:        mInfo.EffectiveSpeeds(),
 				})
 			}
 			for _, cmd := range cat.Commands {

@@ -8,6 +8,7 @@ import type {
   Selection,
 } from "@/api/types.gen";
 import { connectionName } from "@/features/runtime/connections";
+import { selectionSpeed, speedDisplayLabel } from "@/features/runtime/speed";
 
 export interface FeishuInitialConfig {
   dmAccess: "admin" | "whitelist" | "all";
@@ -124,6 +125,7 @@ export function baseSelectionForAgent(agent?: Agent): Selection {
     model: agent?.profile.model ?? "",
     effort: agent?.profile.effort ?? "",
     fast: Boolean(agent?.profile.fast),
+    ...(agent?.profile.speed ? { speed: agent.profile.speed } : {}),
   };
 }
 
@@ -151,6 +153,8 @@ export function formatSelectionLabel(
   const modelName = effective.model || t("profile.defaultModel");
   const parts = [providerName, modelName].filter(Boolean);
   if (effective.effort) parts.push(effective.effort);
+  const speed = speedDisplayLabel(t, selectionSpeed(effective));
+  if (speed) parts.push(speed);
   return parts.join(" · ") || t("profile.defaultModel");
 }
 

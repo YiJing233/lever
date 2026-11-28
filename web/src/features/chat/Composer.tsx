@@ -388,6 +388,7 @@ export function Composer({
       selection.model,
       selection.effort,
       selection.fast,
+      selection.speed ?? "",
     ]);
     if (pendingEffortSyncRef.current === sig) return;
     pendingEffortSyncRef.current = sig;
@@ -679,18 +680,17 @@ export function Composer({
     selection.provider === sessionSelection?.provider
       ? sessionSelection.permission
       : undefined;
+  const policy =
+    sessionSelection?.provider === selection.provider
+      ? sessionSelection.pendingPermission?.policy
+      : profile.permission;
   const profilePermission = resolveAgentPermissionForCatalog(
-    profile.permission,
+    policy,
     catalog.data,
-    runtime?.type,
   );
-  const permission =
-    mapped.permission ||
-    selection.permission ||
-    sessionPermission ||
-    profilePermission ||
-    catalog.data?.defaultPermission ||
-    "";
+  const nativePermission =
+    mapped.permission || selection.permission || sessionPermission;
+  const permission = nativePermission || profilePermission;
   const send = useMutation({
     mutationKey: ["message", key],
     mutationFn: ({
@@ -998,6 +998,10 @@ export function Composer({
     : modelUnavailable && !replaySelection
       ? t("composer.modelUnavailable")
       : "";
+  const permissionError =
+    policy && !permission && catalog.data && !catalog.data.provisional
+      ? t("permissions.policyUnavailable")
+      : "";
   const imageError = !capabilities?.images
     ? t("composer.unsupportedImages")
     : model?.images === false
@@ -1023,6 +1027,7 @@ export function Composer({
     (comparisonAgents
       ? ""
       : modelError ||
+        permissionError ||
         (catalog.data && capabilities
           ? imageError &&
             draft.files.some((file) => file.mediaType.startsWith("image/"))
@@ -1111,8 +1116,8 @@ export function Composer({
       (alternate ? alternateDelivery : undefined) ?? defaultDelivery;
     const nextSelection =
       replaySelection ??
-      (permission && permission !== selection.permission
-        ? { ...selection, permission }
+      (nativePermission && nativePermission !== selection.permission
+        ? { ...selection, permission: nativePermission }
         : selection);
     const input: SendInput = {
       sharedScope,
@@ -1278,7 +1283,7 @@ export function Composer({
           afterRunIds: undefined,
           comparisonSelection: {
             ...selection,
-            permission: permission || undefined,
+            permission: nativePermission || undefined,
           },
           comparisonAgents: runtimeUnavailable ? [] : [agentId],
           comparisonModels: undefined,

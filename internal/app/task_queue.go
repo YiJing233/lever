@@ -23,8 +23,8 @@ type queuedTask struct {
 }
 
 type taskDelivery struct {
-	Images      []NoteAsset        `json:"images,omitempty"`
-	Task        *model.RunTask     `json:"completionTask,omitempty"`
+	Images      []NoteAsset    `json:"images,omitempty"`
+	Task        *model.RunTask `json:"completionTask,omitempty"`
 	noteTitle   string
 	sourceID    string
 	sourceTitle string
@@ -388,25 +388,6 @@ func (a *App) prepareQueuedTask(ctx context.Context, tx *sql.Tx, note model.Task
 	if agent.Archived {
 		return conflict("Agent is archived")
 	}
-	if entry.Selection != nil {
-		fallback, err := agentDefaultSelection(ctx, tx, agent)
-		if err != nil {
-			return err
-		}
-		sel := *entry.Selection
-		if sel.Permission == "" && sel.Provider != "" && sel.Provider != fallback.Provider {
-			if targetCfg, err := configuredProvider(ctx, tx, sel.Provider); err == nil {
-				if perm, err := agentPermissionForProvider(ctx, tx, agent.Profile, targetCfg); err == nil && perm != "" {
-					sel.Permission = perm
-				}
-			}
-		}
-		resolved, _, err := resolveSelection(ctx, tx, sel, fallback)
-		if err != nil {
-			return err
-		}
-		entry.Selection = &resolved
-	}
 	entry.Scope = agent.Profile.Scope
 	if entry.WorkingCopyID != "" {
 		copy, err := a.selectGroup(ctx, tx, agent, entry.WorkingCopyID)
@@ -414,6 +395,13 @@ func (a *App) prepareQueuedTask(ctx context.Context, tx *sql.Tx, note model.Task
 			return err
 		}
 		entry.Scope = copy.Scope
+	}
+	if entry.Selection != nil {
+		resolved, _, err := resolveSelection(ctx, tx, *entry.Selection, profileRuntimeSelection(agent.Profile), agent.Profile.Permission, entry.Scope, "")
+		if err != nil {
+			return err
+		}
+		entry.Selection = &resolved
 	}
 	return a.checkSessionScope(model.Session{Scope: entry.Scope})
 }

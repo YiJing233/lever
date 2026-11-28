@@ -11,7 +11,7 @@ Lever 有五种驱动、六类用户可选连接：DeepSeek Harness 与自定义
 | DeepSeek Harness | 实测 `deepseek-harness-acp` 0.0.1 未声明 Steer，仅 Queue | 未提供同轮恢复 | 按 ACP 握手 | 按 ACP 握手 | 显式引用 |
 | 自定义 ACP | 已声明并具备可靠回执的适配器支持；其余仅 Queue | ACP v1 无通用同轮恢复 | 按 ACP 握手 | 按 ACP 握手 | 显式引用 |
 
-所有连接均支持 Queue、停止、Chat / Topic 历史和流式执行记录。**Steer 是给指定的当前轮次补充输入；Queue 是等它结束再开下一轮。** 支持 Steer 的连接启动时，可以先选「当前执行就绪后追加」。消息绑定该轮，原生就绪后才投递；主动 Queue 的消息不会自动变成 Steer。若目标轮在点击前已结束，保留草稿并提示重新选择；已接受但尚未领取或明确拒绝的追加回到普通队列，送达不明则不重发。等待审批、切换连接或权限、引用需要独立授权的 Lever 资源时只能 Queue。模型、推理和 Fast 的更改留给下一轮。
+所有连接均支持 Queue、停止、Chat / Topic 历史和流式执行记录。**Steer 是给指定的当前轮次补充输入；Queue 是等它结束再开下一轮。** 支持 Steer 的连接启动时，可以先选「当前执行就绪后追加」。消息绑定该轮，原生就绪后才投递；主动 Queue 的消息不会自动变成 Steer。若目标轮在点击前已结束，保留草稿并提示重新选择；已接受但尚未领取或明确拒绝的追加回到普通队列，送达不明则不重发。等待审批、切换连接或权限、引用需要独立授权的 Lever 资源时只能 Queue。模型、推理和速度档位的更改留给下一轮。
 
 | 无法统一的能力 | 实际边界 |
 | --- | --- |
@@ -21,7 +21,7 @@ Lever 有五种驱动、六类用户可选连接：DeepSeek Harness 与自定义
 | 本机 Antigravity 的 401 | 普通请求因 `UNAUTHENTICATED` 结束，且原生记录能确认本次输入、错误位置和工具状态时，Lever 用新的 `agy` 进程在原会话发一次接续消息，保留同一条 Lever 回复，不重发原请求或附件。这不是 ACP 的同轮恢复接口。若仍需 Google 登录，运行 `agy acp --login` 后在原会话发「继续」。 |
 | 附件与多目录 | ACP 声明 `promptCapabilities.audio` 时发送支持格式的原生音频块；否则只发文件引用，不声称模型已听取。本机实测 `agy acp` 1.5.12 声明 `audio: false`，即使支持嵌入一般文件也不会绕过此限制。多目录不受支持时只提供路径，不授予目录访问权。Pi 图像输入取决于所选模型。 |
 | 技能策略 | ACP 没有统一的技能目录注入及逐项禁用契约。AGY 的项目清单可发现工作区内的包，不能借 `inherits`、绝对路径或符号链接授权读取其他目录。独立配置的用户清单可以显式指定外部包。 |
-| 权限、推理与 Fast | Pi 提供询问、自动接受内置编辑、完全访问三种工具策略，下一轮生效；这不是操作系统沙箱或 AI 审核。监督模式加载失败不会发送提示。Pi 只在模型声明 `priority` 或 `fast` 服务档位时提供 Fast，普通请求不改写档位。AGY 权限预设下轮生效；其他 ACP 按会话声明暴露模式，不能等价映射就不展示。 |
+| 权限、推理与 Fast | Pi 提供询问、自动接受内置编辑、完全访问三种工具策略，下一轮生效；这不是操作系统沙箱或 AI 审核。监督模式加载失败不会发送提示。Pi 按模型声明的 `serviceTiers` 提供对应速度档位（`priority` / `fast` 对应 Fast，`ultrafast` 对应 Ultrafast），普通请求不改写档位。AGY 权限预设下轮生效；其他 ACP 按会话声明暴露模式，不能等价映射就不展示。 |
 | Lever 工具 | ACP 按握手走 HTTP 或 stdio。Pi 有原生 MCP 注册时用原生服务，否则将**本轮授权**的 MCP 工具注册为 Pi 工具。显式禁用 MCP 或工具时不提供依赖它们的操作；独立的历史 CLI 凭据不能拿来调用这些工具。 |
 
 原生契约：[Google Antigravity ACP](https://antigravity.google/docs/ide/extensions/acp/)、[Pi RPC](https://docs.pi.dev/latest/rpc-commands)、[ACP Prompt Turn](https://agentclientprotocol.com/protocol/prompt-turn)、[Codex ACP steering](https://github.com/agentclientprotocol/codex-acp/blob/main/docs/steering.md)。

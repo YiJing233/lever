@@ -85,7 +85,7 @@ func runAgent(args []string, dataDir string, in io.Reader, out, errOut io.Writer
 		flags.StringVar(&providerID, "provider", "", "Provider ID, e.g. codex, claude, pi, antigravity (required without --json)")
 		flags.Var(&roots, "root", "Scope directory path (repeatable; at least one required without --json)")
 		flags.StringVar(&modelID, "model", "", "Default model ID")
-		flags.StringVar(&permission, "permission", "", "Default permission policy")
+		flags.StringVar(&permission, "permission", "", "Agent policy: ask, auto, full_access, or empty to follow global")
 		flags.StringVar(&instructions, "instructions", "", "Agent instructions")
 		if err := parseFlags(flags, args[1:]); err != nil {
 			if errors.Is(err, flag.ErrHelp) {
@@ -112,7 +112,7 @@ func runAgent(args []string, dataDir string, in io.Reader, out, errOut io.Writer
 					Scope:        model.Scope{Roots: scopeRoots},
 					Provider:     strings.TrimSpace(providerID),
 					Model:        strings.TrimSpace(modelID),
-					Permission:   strings.TrimSpace(permission),
+					Permission:   model.AgentPermissionPolicy(strings.TrimSpace(permission)),
 					Instructions: instructions,
 					Skills:       []string{},
 					Delegations:  []model.DelegationRule{},
@@ -132,7 +132,7 @@ func runAgent(args []string, dataDir string, in io.Reader, out, errOut io.Writer
 		flags.StringVar(&name, "name", "", "Updated Agent name")
 		flags.StringVar(&providerID, "provider", "", "Updated provider ID")
 		flags.StringVar(&modelID, "model", "", "Updated default model ID")
-		flags.StringVar(&permission, "permission", "", "Updated permission policy")
+		flags.StringVar(&permission, "permission", "", "Agent policy: ask, auto, full_access, or empty to follow global")
 		flags.StringVar(&instructions, "instructions", "", "Updated instructions")
 		flags.Var(&roots, "root", "Replace scope roots (repeatable)")
 		flags.Var(&archive, "archive", "Archive or unarchive Agent (true/false)")
@@ -174,7 +174,7 @@ func runAgent(args []string, dataDir string, in io.Reader, out, errOut io.Writer
 				agent.Profile.Model = strings.TrimSpace(modelID)
 			}
 			if setFlags["permission"] {
-				agent.Profile.Permission = strings.TrimSpace(permission)
+				agent.Profile.Permission = model.AgentPermissionPolicy(strings.TrimSpace(permission))
 			}
 			if setFlags["instructions"] {
 				agent.Profile.Instructions = instructions

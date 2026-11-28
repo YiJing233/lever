@@ -52,10 +52,10 @@ func TestOverlappingProviderRunsPreventIdleSleep(t *testing.T) {
 		{"pi", "", "[pi-question]"},
 		{"antigravity", "request-review", "[approval]"},
 		{"dsh", "", "[approval]"},
-		{f.acpProvider("awake").ID, "review-mode", "[approval]"},
+		{f.acpProvider("awake").ID, "", "[approval]"},
 	} {
 		var agent model.Agent
-		profile := model.Profile{Scope: scope, Provider: tc.provider, Permission: tc.permission}
+		profile := model.Profile{Scope: scope, Provider: tc.provider, Permission: model.AgentPermissionPolicy(tc.permission)}
 		f.request("POST", "/agents", model.Agent{Name: tc.provider, Profile: profile}, 200, &agent)
 		run := f.send(f.chat(agent).ID, "main", "", tc.prompt)
 		f.wait(run.ID, "waiting_user")

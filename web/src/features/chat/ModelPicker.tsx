@@ -58,6 +58,13 @@ import {
   toggleModelStar,
   useStarredModelsByProvider,
 } from "@/features/runtime/runtimePreferences";
+import {
+  modelSpeeds,
+  resolveModelSpeed,
+  selectionSpeed,
+  withSpeed,
+  type SpeedTier,
+} from "@/features/runtime/speed";
 import { modelSelection, selectedModel } from "./useComposerModel";
 import {
   connectionName,
@@ -71,6 +78,31 @@ function normalizedLabel(label: string) {
 
 function revealCurrent(item: HTMLButtonElement | null) {
   item?.scrollIntoView({ block: "nearest", inline: "nearest" });
+}
+
+function UltrafastIcon({
+  size = 14,
+  className,
+  "data-speed": dataSpeed,
+}: {
+  size?: number;
+  className?: string;
+  "data-speed"?: string;
+}) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      width={size}
+      height={size}
+      fill="currentColor"
+      aria-hidden="true"
+      data-speed={dataSpeed}
+      className={className}
+    >
+      <path d="m17 2-10 12h7l-1 8 10-12h-7l1-8Z" opacity="0.4" />
+      <path d="m11 2-10 12h7l-1 8 10-12h-7l1-8Z" />
+    </svg>
+  );
 }
 
 type ModelEntry = {
@@ -401,7 +433,7 @@ export function ModelPicker({
     }
     pendingEffort.current = undefined;
     onChange(next, browsingFavorites, { modelEfforts: model.efforts });
-    if (!model.efforts.length) returnToComposer();
+    if (!model.efforts.length && !modelSpeeds(model).length) returnToComposer();
     else if (focusEffort)
       requestAnimationFrame(() => effortList.current?.focus());
   }
@@ -458,8 +490,16 @@ export function ModelPicker({
     changeOpen(false);
     action();
   }
-  const fastUnavailable = catalog.data?.fastUnavailable;
-  const fast = !!selected?.fast && value.fast;
+  const availableSpeeds = modelSpeeds(selected);
+  const currentSpeed = selected
+    ? resolveModelSpeed(value, selected)
+    : selectionSpeed(value);
+  const triggerSpeed =
+    selected && !catalog.data?.provisional
+      ? resolveModelSpeed(value, selected)
+      : selectionSpeed(value);
+  const showFooter =
+    !needsSetup && (availableSpeeds.length > 0 || !!catalog.data);
   return (
     <Popover open={open} onOpenChange={changeOpen}>
       <PopoverTrigger asChild>
@@ -483,8 +523,20 @@ export function ModelPicker({
                 {effortLabel(value.effort)}
               </span>
             )}
-            {value.fast && (
-              <Zap size={14} className="fast-icon composer-action-detail" />
+            {triggerSpeed === "fast" && (
+              <Zap
+                size={14}
+                aria-hidden="true"
+                data-speed="fast"
+                className="fast-icon composer-action-detail"
+              />
+            )}
+            {triggerSpeed === "ultrafast" && (
+              <UltrafastIcon
+                size={14}
+                data-speed="ultrafast"
+                className="fast-icon ultrafast-icon composer-action-detail"
+              />
             )}
             <ChevronDown size={12} className="composer-action-detail" />
           </InputGroupButton>
@@ -739,35 +791,44 @@ export function ModelPicker({
             </div>
           </div>
         </div>
-        {!needsSetup && (
+        {showFooter && (
           <div className="model-picker-footer">
-            <span className="model-option-label">{t("models.speed")}</span>
-            <RadioGroup.Root
-              className="model-options"
-              aria-label={t("models.speed")}
-              orientation="horizontal"
-              disabled={disabled}
-              value={fast ? "fast" : "standard"}
-              onValueChange={(speed) =>
-                onChange({ ...value, fast: speed === "fast" })
-              }
-            >
-              <RadioGroup.Item value="standard">
-                {t("models.standard")}
-              </RadioGroup.Item>
-              <RadioGroup.Item
-                value="fast"
-                disabled={!selected?.fast}
-                title={
-                  !selected?.fast
-                    ? `${t("models.fastUnavailable")}${fastUnavailable ? ` (${fastUnavailable})` : ""}`
-                    : t("models.fastCost")
-                }
-              >
-                <Zap size={14} />
-                {t("models.fast")}
-              </RadioGroup.Item>
-            </RadioGroup.Root>
+            {availableSpeeds.length > 0 && (
+              <>
+                <span className="model-option-label">{t("models.speed")}</span>
+                <RadioGroup.Root
+                  className="model-options"
+                  aria-label={t("models.speed")}
+                  orientation="horizontal"
+                  disabled={disabled}
+                  value={currentSpeed || "standard"}
+                  onValueChange={(next) => {
+                    const speed: SpeedTier =
+                      next === "fast" || next === "ultrafast" ? next : "";
+                    onChange(withSpeed(value, speed));
+                  }}
+                >
+                  <RadioGroup.Item value="standard">
+                    {t("models.standard")}
+                  </RadioGroup.Item>
+                  {availableSpeeds.includes("fast") && (
+                    <RadioGroup.Item value="fast" title={t("models.fastCost")}>
+                      <Zap size={14} aria-hidden="true" />
+                      {t("models.fast")}
+                    </RadioGroup.Item>
+                  )}
+                  {availableSpeeds.includes("ultrafast") && (
+                    <RadioGroup.Item
+                      value="ultrafast"
+                      title={t("models.ultrafastCost")}
+                    >
+                      <UltrafastIcon size={14} />
+                      {t("models.ultrafast")}
+                    </RadioGroup.Item>
+                  )}
+                </RadioGroup.Root>
+              </>
+            )}
             {catalog.data && (
               <span className="model-runtime-name" title={runtimeName}>
                 {runtimeName}

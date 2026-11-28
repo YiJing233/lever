@@ -333,9 +333,13 @@ func TestLegacyProfilesUpgradeWithoutChangingSessionSettings(t *testing.T) {
 			}
 			f.request("PUT", "/agents/"+agent.ID, agent, 200, &agent)
 			original := agent.Profile
+			if runtime == "claude" {
+				// Pre-upgrade Profile snapshots held the native Claude mode.
+				original.Permission = "accept_edits"
+			}
 			chat := f.chat(agent)
 			var first model.Run
-			selection := model.Selection{Provider: runtime, Model: "session-model", Permission: original.Permission, Effort: "high", Fast: true}
+			selection := model.Selection{Provider: runtime, Model: "session-model", Permission: string(original.Permission), Effort: "high", Fast: true}
 			f.request("POST", "/messages", model.SendInput{CommandID: app.ID(), ChatID: chat.ID, Operation: "main", Text: "[wire] original", Selection: &selection}, 200, &first)
 			f.wait(first.ID, "completed")
 			bound := f.waitNative(first.SessionID)
@@ -399,7 +403,7 @@ func TestLegacyProfilesUpgradeWithoutChangingSessionSettings(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				want := model.Selection{Provider: runtime, Permission: original.Permission}
+				want := model.Selection{Provider: runtime, Permission: string(original.Permission)}
 				if i == 1 {
 					want = model.Selection{Provider: other, Model: "other-model", Permission: "ask"}
 				}

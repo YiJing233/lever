@@ -54,45 +54,9 @@ var (
 		"auto_edit",
 		"workspace_edit",
 	}
-	yoloPermissionPreference = []string{
-		"full_access",
-		"bypass_permissions",
-		"yolo",
-		"turbo",
-		"auto",
-		"auto_review",
-		"accept_edits",
-		"auto_edit",
-		"workspace_edit",
-	}
+	fullPermissionPreference = []string{"full_access", "bypass_permissions", "yolo", "turbo"}
+	yoloPermissionPreference = slices.Concat(fullPermissionPreference, autoPermissionPreference)
 )
-
-// IsCanonicalPermissionPolicy reports whether permission is a provider-agnostic
-// Agent profile policy. Empty means inherit the global default permission mode.
-func IsCanonicalPermissionPolicy(permission string) bool {
-	switch permission {
-	case "", "read_only", "ask", "auto", "full_access":
-		return true
-	default:
-		return false
-	}
-}
-
-// ValidateAgentPermission accepts provider-agnostic permission policies as well
-// as legacy native permission IDs supported by the provider.
-func ValidateAgentPermission(config model.Provider, permission string) error {
-	if IsCanonicalPermissionPolicy(permission) {
-		return nil
-	}
-	driver := drivers[config.Type]
-	if driver.acp {
-		return nil
-	}
-	if (permission != "" || driver.defaultPermission != "") && !slices.Contains(Permissions(config.Type), permission) {
-		return errors.New("Unsupported permission policy for this provider")
-	}
-	return nil
-}
 
 func catalogPermissionMatch(options []model.PermissionInfo, prefs []string) string {
 	for _, target := range prefs {
@@ -111,138 +75,55 @@ func catalogPermissionMatch(options []model.PermissionInfo, prefs []string) stri
 	return ""
 }
 
-func canonicalPermissionPolicy(policy string) string {
-	switch NormalizePermissionMode("", policy) {
-	case "read_only", "plan":
-		return "read_only"
-	case "accept_edits", "auto":
-		return "auto"
-	case "full_access":
-		return "full_access"
-	default:
-		return "ask"
-	}
+func NeedsPermissionDiscovery(config model.Provider) bool {
+	return drivers[config.Type].acp && !(config.Type == "antigravity" && IsAntigravityCLI(config, config.Command))
 }
 
-// PermissionForPolicy resolves a provider-agnostic Agent permission policy (or
-// legacy provider-native ID) into a concrete native permission ID for config.
-func PermissionForPolicy(config model.Provider, catalog *model.Catalog, policy string, globalMode model.DefaultPermissionMode, sameProvider bool) string {
-	if policy == "" {
-		if catalog != nil && len(catalog.Permissions) > 0 {
-			if resolved := DefaultPermissionForCatalog(*catalog, globalMode); resolved != "" {
-				return resolved
-			}
-		}
-		return DefaultPermissionForMode(config, globalMode)
+// permissionCatalog supplies built-in adapter modes before a runtime has been probed.
+// Other ACP runtimes advertise their modes during discovery.
+func permissionCatalog(config model.Provider, discovered *model.Catalog) model.Catalog {
+	if discovered != nil {
+		return *discovered
 	}
-	if !IsCanonicalPermissionPolicy(policy) {
-		driver := drivers[config.Type]
-		if !driver.acp {
-			if slices.Contains(Permissions(config.Type), policy) {
-				return policy
-			}
-		} else {
-			if catalog != nil {
-				for _, option := range slices.Concat(catalog.Permissions, catalog.LegacyPermissions) {
-					if option.ID == policy {
-						return policy
-					}
-				}
-			}
-			if sameProvider {
-				return policy
-			}
+	if config.Type == "antigravity" && IsAntigravityCLI(config, config.Command) {
+		catalog := model.Catalog{DefaultPermission: "default"}
+		for _, preset := range antigravityPresets {
+			catalog.Permissions = append(catalog.Permissions, model.PermissionInfo{ID: preset.id, Mode: preset.mode})
 		}
-		policy = canonicalPermissionPolicy(policy)
+		return catalog
 	}
-	if drivers[config.Type].acp && catalog != nil && (len(catalog.Permissions) > 0 || len(catalog.LegacyPermissions) > 0) {
-		var prefs []string
-		switch policy {
-		case "read_only":
-			prefs = readOnlyPermissionPreference
-		case "ask":
-			prefs = askPermissionPreference
-		case "auto":
-			prefs = autoPermissionPreference
-		case "full_access":
-			prefs = yoloPermissionPreference
-		}
-		if resolved := catalogPermissionMatch(catalog.Permissions, prefs); resolved != "" {
-			return resolved
-		}
-		if resolved := catalogPermissionMatch(catalog.LegacyPermissions, prefs); resolved != "" {
-			return resolved
-		}
-	}
+	return NormalizeCatalog(config, model.Catalog{})
+}
+
+// PermissionForPolicy resolves an Agent policy against the target runtime only.
+// An empty native ID is valid for an inherited, runtime-managed default.
+func PermissionForPolicy(config model.Provider, discovered *model.Catalog, policy model.AgentPermissionPolicy, globalMode model.DefaultPermissionMode) (string, bool) {
+	catalog := permissionCatalog(config, discovered)
+	var prefs []string
 	switch policy {
-	case "read_only":
-		switch config.Type {
-		case "codex":
-			return "read_only"
-		case "claude":
-			return "plan"
-		case "pi":
-			return "ask"
-		case "antigravity":
-			if IsAntigravityCLI(config, config.Command) {
-				return "request-review"
-			}
-			return ""
-		default:
-			return drivers[config.Type].defaultPermission
+	case model.AgentPermissionInherit:
+		return DefaultPermissionForCatalog(catalog, globalMode), true
+	case model.AgentPermissionAsk:
+		prefs = askPermissionPreference
+	case model.AgentPermissionAuto:
+		prefs = autoPermissionPreference
+	case model.AgentPermissionFullAccess:
+		prefs = fullPermissionPreference
+	case model.AgentPermissionReadOnly:
+		prefs = readOnlyPermissionPreference
+		if config.Type == "antigravity" && IsAntigravityCLI(config, catalog.Path) {
+			prefs = []string{"read_only", "request_review", "plan", "ask"}
 		}
-	case "ask":
-		switch config.Type {
-		case "codex", "claude", "pi":
-			return "ask"
-		case "antigravity":
-			if IsAntigravityCLI(config, config.Command) {
-				return "default"
-			}
-			return ""
-		default:
-			return drivers[config.Type].defaultPermission
-		}
-	case "auto":
-		return DefaultPermissionForMode(config, model.DefaultPermissionAuto)
-	case "full_access":
-		return DefaultPermissionForMode(config, model.DefaultPermissionYOLO)
 	default:
-		return DefaultPermissionForMode(config, globalMode)
+		return "", false
 	}
+	id := catalogPermissionMatch(slices.Concat(catalog.Permissions, catalog.LegacyPermissions), prefs)
+	return id, id != ""
 }
 
-// DefaultPermissionForMode returns the static permission ID corresponding to
-// the user's global Auto or YOLO default mode when no catalog is available.
+// DefaultPermissionForMode is the global default before runtime discovery.
 func DefaultPermissionForMode(config model.Provider, mode model.DefaultPermissionMode) string {
-	if mode == model.DefaultPermissionYOLO {
-		switch config.Type {
-		case "codex", "claude", "pi":
-			return "full_access"
-		case "antigravity":
-			if IsAntigravityCLI(config, config.Command) {
-				return antigravityTurbo
-			}
-			return ""
-		default:
-			return ""
-		}
-	}
-	switch config.Type {
-	case "codex":
-		return "auto_review"
-	case "claude":
-		return "auto"
-	case "pi":
-		return "accept_edits"
-	case "antigravity":
-		if IsAntigravityCLI(config, config.Command) {
-			return "auto"
-		}
-		return ""
-	default:
-		return drivers[config.Type].defaultPermission
-	}
+	return DefaultPermissionForCatalog(permissionCatalog(config, nil), mode)
 }
 
 // DefaultPermissionForCatalog picks the permission option in catalog that best
@@ -253,18 +134,8 @@ func DefaultPermissionForCatalog(catalog model.Catalog, mode model.DefaultPermis
 	if mode == model.DefaultPermissionYOLO {
 		prefs = yoloPermissionPreference
 	}
-	for _, target := range prefs {
-		for _, option := range catalog.Permissions {
-			if option.Mode != "" {
-				if option.Mode == target {
-					return option.ID
-				}
-				continue
-			}
-			if normalizePermissionKey(option.ID) == target || normalizePermissionKey(option.Name) == target {
-				return option.ID
-			}
-		}
+	if id := catalogPermissionMatch(catalog.Permissions, prefs); id != "" {
+		return id
 	}
 	return catalog.DefaultPermission
 }
@@ -276,107 +147,71 @@ func ApplyDefaultPermission(config model.Provider, catalog model.Catalog, mode m
 	if catalog.DefaultPermission == "" {
 		catalog.DefaultPermission = DefaultPermissionForMode(config, mode)
 	}
+	catalog.PolicyPermissions = make(map[string]string)
+	for _, policy := range []model.AgentPermissionPolicy{model.AgentPermissionAsk, model.AgentPermissionAuto, model.AgentPermissionFullAccess, model.AgentPermissionReadOnly} {
+		if id, ok := PermissionForPolicy(config, &catalog, policy, mode); ok {
+			catalog.PolicyPermissions[string(policy)] = id
+		}
+	}
 	return catalog
 }
 
-// NormalizePermissionMode maps provider-specific permission identifiers to a
-// canonical cross-provider mode for permission ceilings and capability summaries.
-func NormalizePermissionMode(providerType, permission string) string {
-	if permission == "" {
-		if d, ok := drivers[providerType]; ok && d.defaultPermission != "" {
-			permission = d.defaultPermission
-		} else {
+// A declared mode takes precedence over an option's name and native ID.
+func delegationMode(option model.PermissionInfo) string {
+	keys := []string{option.Mode}
+	if option.Mode == "" {
+		keys = []string{option.ID, option.Name}
+	}
+	for _, key := range keys {
+		switch normalizePermissionKey(key) {
+		case "read_only", "plan":
+			return "read_only"
+		case "ask", "request_review", "default", "dont_ask":
 			return "ask"
+		case "accept_edits", "auto_edit", "workspace_edit":
+			return "accept_edits"
+		case "auto", "auto_review":
+			return "auto"
+		case "full_access", "bypass_permissions", "turbo", "yolo":
+			return "full_access"
 		}
 	}
-	switch permission {
-	case "read_only", "plan":
-		return permission
-	case "ask", "request_review", "request-review", "dont_ask":
-		return "ask"
-	case "default":
-		if providerType == "antigravity" || providerType == "acp" {
-			return "ask"
-		}
-		return "ask"
-	case "accept_edits", "accept-edits", "auto_edit":
-		return "accept_edits"
-	case "auto", "auto_review":
-		return "auto"
-	case "full_access", "turbo", "yolo":
-		return "full_access"
-	default:
-		return "ask"
-	}
+	return ""
 }
 
-// PermissionRank orders normalized permission modes from narrowest to broadest.
-// Unknown modes rank conservatively as "ask" (1).
-func PermissionRank(mode string) int {
-	switch NormalizePermissionMode("", mode) {
-	case "read_only", "plan":
-		return 0
-	case "ask":
-		return 1
-	case "accept_edits":
-		return 2
-	case "auto":
-		return 3
-	case "full_access":
-		return 4
-	default:
-		return 1
+var delegationModes = []string{"read_only", "ask", "accept_edits", "auto", "full_access"}
+
+func DelegationPermissionMode(config model.Provider, discovered *model.Catalog, id string) string {
+	catalog := permissionCatalog(config, discovered)
+	if id == "" {
+		id = catalog.DefaultPermission
 	}
+	for _, option := range slices.Concat(catalog.Permissions, catalog.LegacyPermissions) {
+		if option.ID == id {
+			return delegationMode(option)
+		}
+	}
+	return ""
 }
 
-// CapPermission narrows desiredPermission so a delegated execution cannot exceed
-// ceilingMode. If the target provider lacks an exact equivalent for ceilingMode,
-// it steps down to the broadest supported mode within the ceiling.
-func CapPermission(providerType, desiredPermission, ceilingMode string) string {
-	if ceilingMode == "" {
-		return desiredPermission
-	}
-	d, ok := drivers[providerType]
-	effective := desiredPermission
-	if effective == "" && ok {
-		effective = d.defaultPermission
-	}
-	desiredRank := PermissionRank(NormalizePermissionMode(providerType, effective))
-	ceilingRank := PermissionRank(ceilingMode)
-	if desiredRank <= ceilingRank {
-		return desiredPermission
-	}
-	if !ok {
-		return ""
-	}
-	if d.acp {
-		if providerType == "antigravity" {
-			switch {
-			case ceilingRank <= 0:
-				return "request-review"
-			case ceilingRank <= 2:
-				return "default"
-			case ceilingRank == 3:
-				return "auto"
-			default:
-				return desiredPermission
-			}
+// CapPermission selects a native mode at or below the delegating run's ceiling.
+func CapPermission(config model.Provider, discovered *model.Catalog, desired, ceiling string) (string, bool) {
+	catalog := permissionCatalog(config, discovered)
+	limit := slices.Index(delegationModes, delegationMode(model.PermissionInfo{ID: ceiling}))
+	best, bestRank := "", -1
+	for _, option := range slices.Concat(catalog.Permissions, catalog.LegacyPermissions) {
+		rank := slices.Index(delegationModes, delegationMode(option))
+		if rank < 0 || rank > limit {
+			continue
 		}
-		return ""
-	}
-	best := ""
-	bestRank := -1
-	for _, candidate := range d.permissions {
-		rank := PermissionRank(NormalizePermissionMode(providerType, candidate))
-		if rank <= ceilingRank && rank > bestRank {
-			best = candidate
-			bestRank = rank
+		if option.ID == desired {
+			return desired, true
+		}
+		if rank > bestRank {
+			best, bestRank = option.ID, rank
 		}
 	}
-	if best == "" {
-		return "ask"
-	}
-	return best
+	return best, best != ""
 }
 
 // NormalizeCatalog applies the current adapter's capabilities and permission
@@ -409,6 +244,15 @@ func NormalizeCatalog(config model.Provider, catalog model.Catalog) model.Catalo
 				catalog.Permissions = append(catalog.Permissions, option)
 			}
 		}
+	}
+	if len(catalog.Models) > 0 {
+		models := make([]model.ModelInfo, len(catalog.Models))
+		for i, entry := range catalog.Models {
+			entry.Speeds = model.CanonicalSpeeds(entry.Speeds, entry.Fast)
+			entry.Fast = slices.Contains(entry.Speeds, model.SpeedFast)
+			models[i] = entry
+		}
+		catalog.Models = models
 	}
 	if config.Type == "antigravity" {
 		return antigravityPermissions(config, catalog)
@@ -449,8 +293,22 @@ func ResolveSelectionWithDefault(selection, fallback model.Selection, config mod
 	if !isACP && selection.Effort != "" && !slices.Contains(efforts, selection.Effort) {
 		return selection, errors.New("Unsupported reasoning effort")
 	}
-	if isACP && selection.Fast {
-		return selection, errors.New("This runtime does not support Fast mode")
+	if _, ok := model.NormalizeSpeed(selection.Speed); !ok {
+		return selection, errors.New("Unsupported speed mode")
+	}
+	selection.SyncSpeed()
+	switch selection.Speed {
+	case model.SpeedFast:
+		if isACP {
+			return selection, errors.New("This runtime does not support Fast mode")
+		}
+	case model.SpeedUltrafast:
+		if isACP {
+			return selection, errors.New("This runtime does not support Ultrafast mode")
+		}
+		if config.Type == "claude" {
+			return selection, errors.New("Claude Code does not support Ultrafast mode")
+		}
 	}
 	return selection, nil
 }

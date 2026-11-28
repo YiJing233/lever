@@ -417,6 +417,20 @@ func TestComposerRuntimeAndAttachments(t *testing.T) {
 	if v2["native"] != value["native"] || v2["tier"] != "default" || v2["model"] != "gpt-review" {
 		t.Fatal("model switch reset session or retained Fast", v2)
 	}
+	command.CommandID = app.ID()
+	command.Text = "[wire] enable ultrafast"
+	command.Selection = &model.Selection{Provider: "codex", Model: "gpt-review", Effort: "high", Speed: model.SpeedUltrafast}
+	var ultra model.Run
+	f.request("POST", "/messages", command, 200, &ultra)
+	ultra = f.wait(ultra.ID, "completed")
+	vUltra := wire(ultra)
+	if vUltra["native"] != value["native"] || vUltra["tier"] != "ultrafast" || ultra.Selection.Speed != model.SpeedUltrafast || ultra.Selection.Fast {
+		t.Fatalf("Codex did not send ultrafast serviceTier: wire=%v sel=%+v", vUltra, ultra.Selection)
+	}
+	f.request("POST", "/messages", model.SendInput{
+		CommandID: app.ID(), ChatID: chat.ID, Operation: "main", Text: "invalid claude ultrafast",
+		Selection: &model.Selection{Provider: "claude", Model: "default", Speed: model.SpeedUltrafast},
+	}, 400, nil)
 	topic := f.send(chat.ID, "topic", "", "topic-only-marker")
 	f.wait(topic.ID, "completed")
 	// A runtime switch starts a native session with portable history from this

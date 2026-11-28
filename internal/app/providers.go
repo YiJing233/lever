@@ -36,7 +36,7 @@ func configuredProvider(ctx context.Context, q store.Queryer, id string) (model.
 	return config, err
 }
 
-func resolveSelection(ctx context.Context, q store.Queryer, selection, fallback model.Selection) (model.Selection, model.Provider, error) {
+func resolveSelection(ctx context.Context, q store.Queryer, selection, fallback model.Selection, policy model.AgentPermissionPolicy, scope model.Scope, ceiling string) (model.Selection, model.Provider, error) {
 	if selection.Provider == "" {
 		if selection == (model.Selection{}) {
 			selection = fallback
@@ -44,9 +44,6 @@ func resolveSelection(ctx context.Context, q store.Queryer, selection, fallback 
 			selection.Provider = fallback.Provider
 			if selection.Model == "" {
 				selection.Model = fallback.Model
-			}
-			if selection.Permission == "" {
-				selection.Permission = fallback.Permission
 			}
 			if selection.Effort == "" {
 				selection.Effort = fallback.Effort
@@ -57,16 +54,58 @@ func resolveSelection(ctx context.Context, q store.Queryer, selection, fallback 
 	if err != nil {
 		return selection, config, err
 	}
-	permSettings, err := permissionSettings(ctx, q)
-	if err != nil {
-		return selection, config, err
+	if selection.Permission == "" && selection.PendingPermission == (model.PendingPermission{}) && selection.Provider == fallback.Provider {
+		selection.Permission = fallback.Permission
+		selection.PendingPermission = fallback.PendingPermission
 	}
-	defaultPerm := defaultPermissionForProvider(ctx, q, config, permSettings.DefaultMode)
-	selection, err = provider.ResolveSelectionWithDefault(selection, fallback, config, defaultPerm)
+	if ceiling != "" {
+		selection.PendingPermission.Ceiling = ceiling
+	}
+	if selection.Permission == "" && selection.PendingPermission.DefaultMode == "" {
+		settings, err := permissionSettings(ctx, q)
+		if err != nil {
+			return selection, config, err
+		}
+		selection.PendingPermission.Policy = policy
+		selection.PendingPermission.DefaultMode = settings.DefaultMode
+	}
+	if selection.PendingPermission != (model.PendingPermission{}) {
+		catalog, err := cachedCatalogForProvider(ctx, q, config, scope)
+		if err != nil {
+			return selection, config, err
+		}
+		if catalog == nil && provider.NeedsPermissionDiscovery(config) {
+			// A queued policy takes precedence over a previous native session mode.
+			fallback.Permission = ""
+		} else if err := applyPendingPermission(&selection, config, catalog); err != nil {
+			return selection, config, err
+		}
+	}
+	selection, err = provider.ResolveSelectionWithDefault(selection, fallback, config, "")
 	if err != nil {
 		err = invalid(err.Error())
 	}
 	return selection, config, err
+}
+
+func applyPendingPermission(selection *model.Selection, config model.Provider, catalog *model.Catalog) error {
+	pending := selection.PendingPermission
+	if selection.Permission == "" {
+		id, ok := provider.PermissionForPolicy(config, catalog, pending.Policy, pending.DefaultMode)
+		if !ok {
+			return invalid("The selected runtime cannot apply the Agent's permission policy")
+		}
+		selection.Permission = id
+	}
+	if pending.Ceiling != "" {
+		id, ok := provider.CapPermission(config, catalog, selection.Permission, pending.Ceiling)
+		if !ok {
+			return invalid("The target runtime has no permission mode within the delegating run's limit")
+		}
+		selection.Permission = id
+	}
+	selection.PendingPermission = model.PendingPermission{}
+	return nil
 }
 
 func (a *App) providerConfigs(ctx context.Context) ([]model.Provider, error) {

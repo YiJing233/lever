@@ -16,7 +16,7 @@ import (
 func piFixture() {
 	models := []object{
 		{"provider": "local", "id": "plain", "name": "Plain", "input": []string{"text"}},
-		{"provider": "gateway", "id": "org/reasoner", "name": "Reasoner", "input": []string{"text", "image"}, "reasoning": true, "thinkingLevelMap": object{"minimal": nil, "xhigh": "extra"}, "serviceTiers": []object{{"id": "priority"}}},
+		{"provider": "gateway", "id": "org/reasoner", "name": "Reasoner", "input": []string{"text", "image"}, "reasoning": true, "thinkingLevelMap": object{"minimal": nil, "xhigh": "extra"}, "serviceTiers": []object{{"id": "priority"}, {"id": "ultrafast"}}},
 	}
 	path, thinking, active := "", "off", models[0]
 	var systemPrompt string

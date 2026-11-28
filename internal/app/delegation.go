@@ -129,6 +129,21 @@ type delegationListResult struct {
 	Delegations []delegationSummaryItem `json:"delegations"`
 }
 
+func (a *App) delegationPermissionMode(ctx context.Context, parent *execution) (string, error) {
+	parent.mu.Lock()
+	permission := parent.run.Selection.Permission
+	parent.mu.Unlock()
+	catalog, err := cachedCatalogForProvider(ctx, a.Store.DB, parent.provider, parent.session.Scope)
+	if err != nil {
+		return "", err
+	}
+	mode := provider.DelegationPermissionMode(parent.provider, catalog, permission)
+	if mode == "" {
+		return "", invalid("The delegating runtime does not report a permission limit for this mode")
+	}
+	return mode, nil
+}
+
 func findDelegationRule(rules []model.DelegationRule, deviceID, agentID string) (model.DelegationRule, bool) {
 	for _, rule := range rules {
 		if rule.DeviceID == deviceID && rule.AgentID == agentID {
@@ -349,7 +364,7 @@ func (a *App) listEligibleTargets(ctx context.Context, owner *execution, query, 
 				if err := a.Store.DB.QueryRowContext(ctx, `SELECT json_type(c.data,'$.sharedScope') IS NULL OR EXISTS(SELECT 1 FROM remote_memberships m WHERE m.hub=json_extract(c.data,'$.sharedScope.hubId') AND m.space=json_extract(c.data,'$.sharedScope.spaceId') AND (m.expose_all=1 OR EXISTS(SELECT 1 FROM hub_exposed_agents e WHERE e.hub=m.hub AND e.space=m.space AND e.agent_id=?))) FROM chats c WHERE c.id=?`, target.ID, owner.session.ChatID).Scan(&visible); err != nil || !visible {
 					continue
 				}
-				effectivePerm := target.Profile.Permission
+				effectivePerm := string(target.Profile.Permission)
 				if defSel, err := agentDefaultSelection(ctx, a.Store.DB, target); err == nil && defSel.Permission != "" {
 					effectivePerm = defSel.Permission
 				}
@@ -635,6 +650,10 @@ func (a *App) delegate(ctx context.Context, parent *execution, in delegateInput)
 			workingCopyName: parent.session.WorkingCopyName,
 		}
 	}
+	maxPerm, err := a.delegationPermissionMode(ctx, parent)
+	if err != nil {
+		return d, err
+	}
 	if d.ID == "" {
 		d = model.Delegation{
 			ID:              ID(),
@@ -686,9 +705,6 @@ func (a *App) delegate(ctx context.Context, parent *execution, in delegateInput)
 			return d, err
 		}
 	}
-	parent.mu.Lock()
-	maxPerm := provider.NormalizePermissionMode(parent.provider.Type, parent.run.Selection.Permission)
-	parent.mu.Unlock()
 	run, err := a.sendLocked(ctx, model.SendInput{
 		CommandID: model.DelegationCommandPrefix + d.ID,
 		ChatID:    d.ChatID,
@@ -792,9 +808,10 @@ func (a *App) delegateReply(ctx context.Context, parent *execution, in delegateR
 	if nextTurn < 2 {
 		nextTurn = 2
 	}
-	parent.mu.Lock()
-	maxPerm := provider.NormalizePermissionMode(parent.provider.Type, parent.run.Selection.Permission)
-	parent.mu.Unlock()
+	maxPerm, err := a.delegationPermissionMode(ctx, parent)
+	if err != nil {
+		return d, err
+	}
 	cmdID := fmt.Sprintf("%s%s:%d:%s", model.DelegationCommandPrefix, d.ID, nextTurn, ID())
 	run, err := a.sendLocked(ctx, model.SendInput{
 		CommandID: cmdID,

@@ -1776,9 +1776,13 @@ test("the Board follows a dispatched Agent without closing task detail", async (
   await activity
     .getByRole("button", { name: /Export Reviewer.*打开会话/ })
     .click();
-  const receivingChat = page.locator(".chat-panel:visible");
+  const receivingTopic = page
+    .locator(".topic-conversation:visible")
+    .filter({
+      has: page.getByRole("button", { name: `返回 ${name} 的委派消息` }),
+    });
   await expect(
-    receivingChat.getByRole("button", { name: `返回 ${name} 的委派消息` }),
+    receivingTopic.getByRole("button", { name: `返回 ${name} 的委派消息` }),
   ).toBeVisible();
   await expect(detail).not.toBeVisible();
 });

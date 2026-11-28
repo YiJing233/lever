@@ -223,7 +223,10 @@ func TestAntigravityFallsBackWhenProcessPerSessionIsUnknown(t *testing.T) {
 	t.Setenv("LEVER_FIXTURE_AGY_LEGACY_ACP", "1")
 	f := newFixture(t)
 	chat := f.chat(f.acpAgent(model.Provider{ID: "antigravity", Name: "Legacy agy"}))
-	first := f.wait(f.send(chat.ID, "main", "", "Legacy agy context marker").ID, "completed")
+	var first model.Run
+	f.request("POST", "/messages", model.SendInput{CommandID: app.ID(), ChatID: chat.ID, Operation: "main", Text: "Legacy agy context marker",
+		Selection: &model.Selection{Provider: "antigravity", Permission: "review-mode"}}, 200, &first)
+	first = f.wait(first.ID, "completed")
 	receipt := acpReceipt(t, first)
 	args, _ := json.Marshal(receipt["args"])
 	servers, _ := receipt["servers"].([]any)

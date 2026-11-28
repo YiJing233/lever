@@ -207,12 +207,28 @@ test("agent creation omits runtime config, composer persists latest selection, a
     permGroup.getByRole("radio", { name: "跟随全局", exact: true }),
   ).toBeChecked();
 
+  await expect(permGroup.getByRole("radio")).toHaveCount(4);
+  await expect(permGroup.getByRole("radio", { name: "只读" })).toHaveCount(0);
   const savingPerm = page.waitForResponse(
     (res) =>
       res.url().endsWith(`/api/agents/${createdAgent.id}`) &&
       res.request().method() === "PUT",
   );
-  await permGroup.getByRole("radio", { name: "只读", exact: true }).click();
+  await permGroup.getByRole("radio", { name: "完全访问", exact: true }).click();
   const savedPermAgent: Agent = await (await savingPerm).json();
-  expect(savedPermAgent.profile.permission).toBe("read_only");
+  expect(savedPermAgent.profile.permission).toBe("full_access");
+  const fullAccess = permGroup.getByRole("radio", { name: "完全访问" });
+  await expect(fullAccess).toBeChecked();
+
+  const changedRuntime = await page.request.put(
+    `/api/agents/${createdAgent.id}/selection`,
+    { data: { provider: "antigravity", permission: "turbo" } },
+  );
+  expect(changedRuntime.ok()).toBeTruthy();
+  expect((await changedRuntime.json()).profile.permission).toBe("full_access");
+  await page.reload();
+  if (!(await profile.isVisible())) {
+    await page.getByRole("button", { name: `打开 ${createdAgent.name} 的配置` }).click();
+  }
+  await expect(fullAccess).toBeChecked();
 });

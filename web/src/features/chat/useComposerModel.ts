@@ -4,6 +4,11 @@ import {
   type EffortSource,
 } from "@/features/runtime/effortMapping";
 import { useModels, useProviders } from "@/features/runtime/queries";
+import {
+  resolveModelSpeed,
+  selectionSpeed,
+  withSpeed,
+} from "@/features/runtime/speed";
 
 export function isModelUnavailable(
   selection: Selection,
@@ -33,12 +38,15 @@ export function modelSelection(
   model: ModelInfo,
   effortSource?: EffortSource,
 ): Selection {
-  return {
-    ...choice,
-    model: model.id,
-    effort: resolveEffort(effortSource ?? choice.effort, model),
-    fast: choice.fast && model.fast,
-  };
+  const speed = resolveModelSpeed(choice, model);
+  return withSpeed(
+    {
+      ...choice,
+      model: model.id,
+      effort: resolveEffort(effortSource ?? choice.effort, model),
+    },
+    speed,
+  );
 }
 
 export function useComposerModel<T extends Selection>(
@@ -79,7 +87,9 @@ export function useComposerModel<T extends Selection>(
     model &&
     ((!choice.model && model.id) ||
       (!!activeEffortSource && !choice.effort) ||
-      (profileFallback && !useFallback && !catalog.data?.provisional))
+      (profileFallback && !useFallback && !catalog.data?.provisional) ||
+      (!catalog.data?.provisional &&
+        selectionSpeed(choice) !== resolveModelSpeed(choice, model)))
       ? modelSelection(choice, model, activeEffortSource)
       : choice;
 

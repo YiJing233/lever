@@ -5,11 +5,13 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 
 	"lever/internal/model"
 	"lever/internal/provider"
 	"lever/internal/store"
+	"lever/internal/workspace"
 )
 
 const lastRuntimeSelectionKey = "last_runtime_selection"
@@ -28,6 +30,7 @@ func lastRuntimeSelection(ctx context.Context, q store.Queryer) (*model.Selectio
 		return nil, nil
 	}
 	parsed.Permission = ""
+	parsed.SyncSpeed()
 	return &parsed, nil
 }
 
@@ -40,7 +43,9 @@ func saveLastRuntimeSelection(ctx context.Context, tx *sql.Tx, sel model.Selecti
 		Model:    sel.Model,
 		Effort:   sel.Effort,
 		Fast:     sel.Fast,
+		Speed:    sel.Speed,
 	}
+	stored.SyncSpeed()
 	_, err := tx.ExecContext(ctx, `
 INSERT INTO settings(key,value) VALUES(?,?)
 ON CONFLICT(key) DO UPDATE SET value=excluded.value`, lastRuntimeSelectionKey, store.JSON(stored))
@@ -56,6 +61,7 @@ func defaultRuntimeSelectionForNewAgent(ctx context.Context, q store.Queryer) (m
 			if _, err := provider.ResolveSelectionWithDefault(candidate, model.Selection{}, config, ""); err != nil {
 				candidate.Effort = ""
 				candidate.Fast = false
+				candidate.Speed = ""
 			}
 			candidate.Permission = ""
 			return candidate, nil
@@ -87,49 +93,80 @@ func defaultRuntimeSelectionForNewAgent(ctx context.Context, q store.Queryer) (m
 	return model.Selection{}, invalid("Enable a runtime before creating an Agent")
 }
 
-func cachedCatalogForProvider(ctx context.Context, q store.Queryer, config model.Provider) *model.Catalog {
+func cachedCatalogForProvider(ctx context.Context, q store.Queryer, config model.Provider, scope model.Scope) (*model.Catalog, error) {
 	if config.Type != "acp" && config.Type != "antigravity" {
-		return nil
+		return nil, nil
 	}
 	saved, err := store.Get[model.Catalog](ctx, q,
-		"SELECT data FROM provider_catalogs WHERE provider_id=? AND config_dir=? ORDER BY rowid DESC LIMIT 1",
-		config.ID, provider.ConfigurationDirectory(config))
-	if err != nil || saved.Provider != config.ID || (len(saved.Permissions) == 0 && len(saved.LegacyPermissions) == 0) {
-		return nil
+		"SELECT data FROM provider_catalogs WHERE provider_id=? AND config_dir=? AND cwd=?",
+		config.ID, provider.ConfigurationDirectory(config), workspace.CWD(scope))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if saved.Provider != config.ID {
+		return nil, nil
 	}
 	normalized := provider.NormalizeCatalog(config, saved)
-	return &normalized
+	return &normalized, nil
 }
 
-func agentPermissionForProvider(ctx context.Context, q store.Queryer, profile model.Profile, target model.Provider) (string, error) {
-	settings, err := permissionSettings(ctx, q)
-	if err != nil {
-		return "", err
-	}
-	catalog := cachedCatalogForProvider(ctx, q, target)
-	return provider.PermissionForPolicy(target, catalog, profile.Permission, settings.DefaultMode, profile.Provider == target.ID), nil
+func migrateAgentPermissionPolicies(ctx context.Context, s *store.Store) error {
+	return s.Write(ctx, func(tx *sql.Tx) error {
+		agents, err := store.List[model.Agent](ctx, tx, `SELECT data FROM agents WHERE
+COALESCE(json_extract(data,'$.profile.permission'), '') NOT IN (?,?,?,?,?)`,
+			model.AgentPermissionInherit, model.AgentPermissionAsk, model.AgentPermissionAuto, model.AgentPermissionFullAccess, model.AgentPermissionReadOnly)
+		if err != nil {
+			return err
+		}
+		for _, agent := range agents {
+			raw := string(agent.Profile.Permission)
+			policy, known := model.ParseAgentPermissionPolicy(raw)
+			if !known {
+				// Old ACP profiles could store opaque IDs. Prefer the semantics the
+				// runtime advertised. An unidentifiable mode migrates to Ask.
+				config, err := store.Get[model.Provider](ctx, tx, "SELECT data FROM providers WHERE id=?", agent.Profile.Provider)
+				if err != nil && !errors.Is(err, sql.ErrNoRows) {
+					return err
+				}
+				catalog, err := cachedCatalogForProvider(ctx, tx, config, agent.Profile.Scope)
+				if err != nil {
+					return err
+				}
+				if catalog != nil {
+					for _, option := range slices.Concat(catalog.Permissions, catalog.LegacyPermissions) {
+						if option.ID == raw {
+							meaning := option.Mode
+							if meaning == "" {
+								meaning = option.Name
+							}
+							if meaning != "" {
+								policy, _ = model.ParseAgentPermissionPolicy(meaning)
+							}
+							break
+						}
+					}
+				}
+			}
+			if _, err := tx.ExecContext(ctx, "UPDATE agents SET data=json_set(data,'$.profile.permission',?) WHERE id=?", policy, agent.ID); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func profileRuntimeSelection(profile model.Profile) model.Selection {
+	sel := model.Selection{Provider: profile.Provider, Model: profile.Model, Effort: profile.Effort, Fast: profile.Fast, Speed: profile.Speed}
+	sel.SyncSpeed()
+	return sel
 }
 
 func agentDefaultSelection(ctx context.Context, q store.Queryer, agent model.Agent) (model.Selection, error) {
-	sel := model.Selection{
-		Provider: agent.Profile.Provider,
-		Model:    agent.Profile.Model,
-		Effort:   agent.Profile.Effort,
-		Fast:     agent.Profile.Fast,
-	}
-	if sel.Provider == "" {
-		return sel, nil
-	}
-	config, err := store.Get[model.Provider](ctx, q, "SELECT data FROM providers WHERE id=?", sel.Provider)
-	if errors.Is(err, sql.ErrNoRows) {
-		sel.Permission = agent.Profile.Permission
-		return sel, nil
-	}
-	if err != nil {
-		return sel, err
-	}
-	sel.Permission, err = agentPermissionForProvider(ctx, q, agent.Profile, config)
-	return sel, err
+	selection, _, err := resolveSelection(ctx, q, model.Selection{}, profileRuntimeSelection(agent.Profile), agent.Profile.Permission, agent.Profile.Scope, "")
+	return selection, err
 }
 
 func (a *App) SaveAgentSelection(ctx context.Context, id string, input model.Selection) (model.Agent, error) {
@@ -142,6 +179,7 @@ func (a *App) SaveAgentSelection(ctx context.Context, id string, input model.Sel
 		Model:    strings.TrimSpace(input.Model),
 		Effort:   strings.TrimSpace(input.Effort),
 		Fast:     input.Fast,
+		Speed:    strings.TrimSpace(input.Speed),
 	}
 	if clean.Provider == "" {
 		return model.Agent{}, invalid("Runtime is required")
@@ -174,7 +212,8 @@ func (a *App) SaveAgentSelection(ctx context.Context, id string, input model.Sel
 		changed := agent.Profile.Provider != clean.Provider ||
 			agent.Profile.Model != clean.Model ||
 			agent.Profile.Effort != clean.Effort ||
-			agent.Profile.Fast != clean.Fast
+			agent.Profile.Fast != clean.Fast ||
+			agent.Profile.Speed != clean.Speed
 		if !changed {
 			return nil
 		}
@@ -182,6 +221,7 @@ func (a *App) SaveAgentSelection(ctx context.Context, id string, input model.Sel
 		agent.Profile.Model = clean.Model
 		agent.Profile.Effort = clean.Effort
 		agent.Profile.Fast = clean.Fast
+		agent.Profile.Speed = clean.Speed
 		agent.UpdatedAt = now()
 		if _, err := tx.ExecContext(ctx, "UPDATE agents SET data=? WHERE id=?", store.JSON(agent), agent.ID); err != nil {
 			return err

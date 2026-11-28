@@ -395,3 +395,227 @@ test("model switching maps effort by user habit (Carbon high / Neon xhigh -> GPT
   ).toBeChecked();
   await expect(trigger).toContainText("Gemini Neon更高");
 });
+
+test("model picker adapts speed controls per provider, model, and subscription", async ({
+  page,
+}) => {
+  const { url, scope } = context();
+
+  const codexCatalog: Catalog = {
+    provider: "codex",
+    defaultPermission: "auto_review",
+    permissions: [
+      { id: "ask", name: "", mode: "ask" },
+      { id: "auto_review", name: "", mode: "auto" },
+      { id: "full_access", name: "", mode: "full_access" },
+    ],
+    capabilities: {
+      steering: true,
+      images: true,
+      files: true,
+      multiRoot: true,
+      mcp: true,
+      skills: true,
+      resume: true,
+    },
+    models: [
+      {
+        id: "gpt-6.2-sol",
+        name: "GPT-6.2 Sol",
+        default: true,
+        efforts: ["low", "medium", "high", "xhigh"],
+        defaultEffort: "high",
+        fast: true,
+        speeds: ["fast", "ultrafast"],
+      },
+      {
+        id: "gpt-6-astra",
+        name: "GPT-6 Astra",
+        default: false,
+        efforts: ["low", "medium", "high"],
+        defaultEffort: "medium",
+        fast: true,
+        speeds: ["fast"],
+      },
+      {
+        id: "gpt-standard",
+        name: "GPT Standard",
+        default: false,
+        efforts: ["low", "medium"],
+        defaultEffort: "low",
+        fast: false,
+      },
+    ],
+  };
+
+  let claudeHasFastSubscription = true;
+  const makeClaudeCatalog = (): Catalog => ({
+    provider: "claude",
+    defaultPermission: "auto",
+    fastUnavailable: claudeHasFastSubscription ? undefined : "subscription",
+    permissions: [
+      { id: "ask", name: "", mode: "ask" },
+      { id: "auto", name: "", mode: "auto" },
+      { id: "full_access", name: "", mode: "full_access" },
+    ],
+    capabilities: {
+      steering: true,
+      images: true,
+      files: true,
+      multiRoot: true,
+      mcp: true,
+      skills: true,
+      resume: true,
+    },
+    models: [
+      {
+        id: "claude-opus-5-5",
+        name: "Claude Opus 5.5",
+        default: true,
+        efforts: ["low", "medium", "high", "max"],
+        defaultEffort: "high",
+        fast: claudeHasFastSubscription,
+        speeds: claudeHasFastSubscription ? ["fast"] : undefined,
+      },
+      {
+        id: "claude-sonnet-5-5",
+        name: "Claude Sonnet 5.5",
+        default: false,
+        efforts: ["low", "medium", "high"],
+        defaultEffort: "medium",
+        fast: false,
+      },
+    ],
+  });
+
+  const agyCatalog: Catalog = {
+    provider: "antigravity",
+    defaultPermission: "auto",
+    permissions: [
+      { id: "ask", name: "", mode: "ask" },
+      { id: "auto", name: "", mode: "auto" },
+    ],
+    capabilities: {
+      steering: true,
+      images: true,
+      files: true,
+      multiRoot: true,
+      mcp: true,
+      skills: true,
+      resume: true,
+    },
+    models: [
+      {
+        id: "gemini-4-neon",
+        name: "Gemini 4 Neon",
+        default: true,
+        efforts: ["low", "medium", "high"],
+        defaultEffort: "medium",
+        fast: false,
+      },
+    ],
+  };
+
+  await page.route("**/api/providers/codex/models*", (route) =>
+    route.fulfill({ json: codexCatalog }),
+  );
+  await page.route("**/api/providers/claude/models*", (route) =>
+    route.fulfill({ json: makeClaudeCatalog() }),
+  );
+  await page.route("**/api/providers/antigravity/models*", (route) =>
+    route.fulfill({ json: agyCatalog }),
+  );
+
+  await page.goto(url);
+  await page.waitForURL((address) => !address.hash);
+
+  const created = await page.request.post("/api/agents", {
+    data: {
+      name: "Speed Tier Agent",
+      profile: {
+        provider: "codex",
+        model: "gpt-6.2-sol",
+        permission: "auto",
+        instructions: "",
+        roots: [{ id: "root", path: scope }],
+        primaryRootId: "root",
+        skills: [],
+        delegations: [],
+      },
+    },
+  });
+  expect(created.ok()).toBeTruthy();
+  const agent = (await created.json()) as Agent;
+
+  await page.reload();
+  await page.getByRole("button", { name: agent.name, exact: true }).click();
+
+  const composer = page.locator(".chat-composer-wrap:visible");
+  const trigger = composer.getByRole("button", { name: "选择模型和运行时" });
+  const picker = page.getByRole("dialog", { name: "选择模型和运行时" });
+  const speedGroup = picker.getByRole("radiogroup", { name: "速度", exact: true });
+  const rail = picker.getByRole("radiogroup", { name: "运行时", exact: true });
+
+  // 1. Codex GPT-6.2 Sol with fast + ultrafast shows Standard / Fast / Ultrafast.
+  await trigger.click();
+  await expect(speedGroup).toBeVisible();
+  await expect(speedGroup.getByRole("radio")).toHaveCount(3);
+  await expect(speedGroup.getByRole("radio", { name: "标准", exact: true })).toBeChecked();
+  await expect(speedGroup.getByRole("radio", { name: "快速", exact: true })).toBeVisible();
+  await expect(speedGroup.getByRole("radio", { name: "极速", exact: true })).toBeVisible();
+
+  const saveUltrafast = page.waitForRequest(
+    (req) =>
+      req.method() === "PUT" &&
+      req.url().endsWith(`/api/agents/${agent.id}/selection`),
+  );
+  await speedGroup.getByRole("radio", { name: "极速", exact: true }).click();
+  const savedPayload = (await saveUltrafast).postDataJSON() as {
+    speed?: string;
+    fast?: boolean;
+  };
+  expect(savedPayload.speed).toBe("ultrafast");
+  expect(savedPayload.fast).toBe(false);
+  await expect(composer.locator('.ultrafast-icon[data-speed="ultrafast"]')).toBeVisible();
+
+  // Capture light & dark visual inspection screenshots of the 3-tier speed picker.
+  await page.screenshot({ path: "../output/e2e/model-picker-ultrafast-light.png" });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.screenshot({ path: "../output/e2e/model-picker-ultrafast-dark.png" });
+  await page.emulateMedia({ colorScheme: "light" });
+
+  // Persists across reload.
+  await page.reload();
+  await page.getByRole("button", { name: agent.name, exact: true }).click();
+  await expect(composer.locator('.ultrafast-icon[data-speed="ultrafast"]')).toBeVisible();
+
+  // 2. Switching to Fast-only model hides Ultrafast and clears unsupported speed.
+  await trigger.click();
+  await picker.getByRole("button", { name: "GPT-6 Astra", exact: true }).click();
+  await expect(speedGroup.getByRole("radio")).toHaveCount(2);
+  await expect(speedGroup.getByRole("radio", { name: "极速", exact: true })).toHaveCount(0);
+  await expect(speedGroup.getByRole("radio", { name: "标准", exact: true })).toBeChecked();
+  await expect(composer.locator(".fast-icon")).toHaveCount(0);
+
+  // 3. Switching to a model with no speed tiers hides the speed control completely.
+  await picker.getByRole("button", { name: "GPT Standard", exact: true }).click();
+  await expect(speedGroup).toHaveCount(0);
+
+  // 4. Claude Code with Fast subscription: Opus shows Standard/Fast only, Sonnet hides speed.
+  await rail.getByRole("radio", { name: "Claude Code", exact: true }).click();
+  await expect(speedGroup.getByRole("radio")).toHaveCount(2);
+  await expect(speedGroup.getByRole("radio", { name: "极速", exact: true })).toHaveCount(0);
+  await picker.getByRole("button", { name: "Claude Sonnet 5.5", exact: true }).click();
+  await expect(speedGroup).toHaveCount(0);
+
+  // 5. Claude Code without Fast subscription hides speed even on Opus.
+  claudeHasFastSubscription = false;
+  await picker.getByRole("button", { name: "Claude Opus 5.5", exact: true }).click();
+  await picker.getByRole("button", { name: "刷新模型列表", exact: true }).click();
+  await expect(speedGroup).toHaveCount(0);
+
+  // 6. Antigravity hides speed control completely.
+  await rail.getByRole("radio", { name: "Antigravity", exact: true }).click();
+  await expect(speedGroup).toHaveCount(0);
+  await page.screenshot({ path: "../output/e2e/model-picker-no-speed.png" });
+});

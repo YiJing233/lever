@@ -204,6 +204,8 @@ func TestComposerInlineSkillReferences(t *testing.T) {
 func TestMessageAdaptsDraftSkillToSelectedRuntime(t *testing.T) {
 	f := newFixture(t)
 	agent := f.agent("claude")
+	agent.Profile.Permission = model.AgentPermissionInherit
+	f.request("PUT", "/agents/"+agent.ID, agent, 200, &agent)
 	var skill model.Skill
 	f.request("POST", "/skills", map[string]string{"name": "draft-review"}, 200, &skill)
 	entry := filepath.Join(skill.Path, model.SkillEntry)

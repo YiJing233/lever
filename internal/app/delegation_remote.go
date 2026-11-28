@@ -14,7 +14,6 @@ import (
 
 	"github.com/google/uuid"
 	"lever/internal/model"
-	"lever/internal/provider"
 	p "lever/internal/remoteproto"
 	"lever/internal/store"
 )
@@ -317,6 +316,10 @@ func (a *App) delegateRemote(ctx context.Context, parent *execution, in delegate
 		wakeInt = 1
 	}
 	ts := now()
+	maxPerm, err := a.delegationPermissionMode(ctx, parent)
+	if err != nil {
+		return d, err
+	}
 	err = a.Store.Write(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.Exec("INSERT INTO delegations(id,parent_run_id,request_key,input_hash,data) VALUES(?,?,?,?,?)", d.ID, parent.run.ID, in.RequestKey, digest, store.JSON(d)); err != nil {
 			return err
@@ -337,9 +340,6 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'starting',?,0,'',0,?,?)`,
 		return d, err
 	}
 
-	parent.mu.Lock()
-	maxPerm := provider.NormalizePermissionMode(parent.provider.Type, parent.run.Selection.Permission)
-	parent.mu.Unlock()
 	intent := p.Intent{
 		ID:            cmdID,
 		Kind:          "send",
@@ -462,6 +462,10 @@ func (a *App) delegateReplyRemote(ctx context.Context, parent *execution, d mode
 	ts := now()
 	var prevProvider, prevModel string
 	_ = a.Store.DB.QueryRowContext(ctx, "SELECT provider, model FROM remote_delegation_runs WHERE delegation_id=? ORDER BY turn DESC LIMIT 1", d.ID).Scan(&prevProvider, &prevModel)
+	maxPerm, err := a.delegationPermissionMode(ctx, parent)
+	if err != nil {
+		return d, err
+	}
 	err = a.Store.Write(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.Exec(`INSERT INTO remote_delegation_runs(
 id,delegation_id,parent_session_id,parent_run_id,command_id,request_key,input_hash,turn,
@@ -479,9 +483,6 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'starting',?,0,'',0,?,?)`,
 		return d, err
 	}
 
-	parent.mu.Lock()
-	maxPerm := provider.NormalizePermissionMode(parent.provider.Type, parent.run.Selection.Permission)
-	parent.mu.Unlock()
 	intent := p.Intent{
 		ID:        cmdID,
 		Kind:      "send",

@@ -9,6 +9,7 @@ import type {
   ProviderInfo,
   Selection,
 } from "@/api/types.gen";
+import { selectionSpeed, withSpeed } from "./speed";
 
 export const providersQuery = queryOptions({
   queryKey: ["providers"],
@@ -144,15 +145,19 @@ const agentSelectionSeq = new Map<string, number>();
 
 export async function persistAgentSelection(
   agentId: string,
-  selection: Pick<Selection, "provider" | "model" | "effort" | "fast">,
+  selection: Pick<Selection, "provider" | "model" | "effort" | "fast" | "speed">,
 ) {
   if (!agentId || !selection.provider) return;
-  const clean: Selection = {
-    provider: selection.provider,
-    model: selection.model,
-    effort: selection.effort,
-    fast: Boolean(selection.fast),
-  };
+  const speed = selectionSpeed(selection);
+  const clean: Selection = withSpeed(
+    {
+      provider: selection.provider,
+      model: selection.model,
+      effort: selection.effort,
+      fast: false,
+    },
+    speed,
+  );
   const seq = (agentSelectionSeq.get(agentId) ?? 0) + 1;
   agentSelectionSeq.set(agentId, seq);
   queryClient.setQueryData<Overview>(["overview"], (current) => {
@@ -170,6 +175,7 @@ export async function persistAgentSelection(
                 model: clean.model,
                 effort: clean.effort || undefined,
                 fast: clean.fast || undefined,
+                speed: clean.speed || undefined,
               },
             }
           : item,

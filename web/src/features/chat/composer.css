@@ -452,6 +452,7 @@ button.inline-reference > span {
   color: var(--muted-foreground);
   font-weight: 400;
 }
+.model-trigger .fast-icon,
 .fast-icon {
   color: var(--foreground);
 }
@@ -599,15 +600,16 @@ button.inline-reference > span {
   color: var(--muted-foreground);
 }
 .model-picker-footer {
-  display: grid;
-  grid-template-columns: max-content auto minmax(0, 1fr);
+  display: flex;
   align-items: center;
-  gap: 3px 8px;
+  gap: 8px;
   flex: none;
+  min-height: 37px;
   padding: 6px 8px;
   border-top: 1px solid var(--border);
 }
 .model-option-label {
+  flex: none;
   font-size: 12px;
   color: var(--muted-foreground);
 }
@@ -629,6 +631,8 @@ button.inline-reference > span {
   color: var(--muted-foreground);
 }
 .model-runtime-name {
+  margin-inline-start: auto;
+  min-width: 0;
   font-size: 11px;
   color: var(--muted-foreground);
   overflow: hidden;

@@ -43,6 +43,7 @@ import type {
 } from "@/api/types.gen";
 import { api, queryClient } from "@/api/client";
 import { Dialogs } from "@/api/desktop.gen";
+import { selectionSpeed, speedDisplayLabel } from "@/features/runtime/speed";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -99,11 +100,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { ErrorNotice, Loading } from "@/components/common";
-import {
-  AGENT_PERMISSION_POLICIES,
-  normalizeAgentPermissionPolicy,
-  type AgentPermissionPolicy,
-} from "@/features/runtime/permissionMapping";
+import { AGENT_PERMISSION_POLICIES } from "@/features/runtime/permissionPolicy";
 import { useProviders } from "@/features/runtime/queries";
 import { displayPath } from "@/lib/paths";
 import { RuntimeIcon } from "@/components/RuntimeIcon";
@@ -231,6 +228,7 @@ function rebaseProfileDraft(draft: Agent, previous: Agent, latest: Agent) {
       model,
       effort,
       fast,
+      speed,
       disabledSkills,
       taskConcurrency,
       taskStartIntervalMinutes,
@@ -241,6 +239,7 @@ function rebaseProfileDraft(draft: Agent, previous: Agent, latest: Agent) {
     void model;
     void effort;
     void fast;
+    void speed;
     return JSON.stringify({ identity, settings });
   };
   if (contents(previous) !== contents(latest)) return latest;
@@ -272,6 +271,7 @@ function rebaseProfileDraft(draft: Agent, previous: Agent, latest: Agent) {
       model: latest.profile.model,
       effort: latest.profile.effort,
       fast: latest.profile.fast,
+      speed: latest.profile.speed,
       disabledSkills,
       taskConcurrency: latest.profile.taskConcurrency,
       taskStartIntervalMinutes: latest.profile.taskStartIntervalMinutes,
@@ -500,6 +500,7 @@ export function Profile({
                 model: "",
                 effort: "",
                 fast: false,
+                speed: undefined,
               },
             }
           : value;
@@ -1308,10 +1309,7 @@ export function Profile({
       onBlur={creating ? undefined : () => autoSave.flush()}
     />
   );
-  const normalizedPermissionPolicy = normalizeAgentPermissionPolicy(
-    p.permission,
-  );
-  const permissionToggleValue = normalizedPermissionPolicy || "inherit";
+  const permissionToggleValue = p.permission || "inherit";
   const currentRuntimeLabel = installed
     ? connectionName(installed, providers.data ?? [], t)
     : p.provider;
@@ -1321,7 +1319,7 @@ export function Profile({
     p.effort
       ? t(`models.effort.${p.effort}`, { defaultValue: p.effort })
       : "",
-    p.fast ? "Fast" : "",
+    speedDisplayLabel(t, selectionSpeed(p)),
   ]
     .filter(Boolean)
     .join(" · ");
@@ -1342,13 +1340,11 @@ export function Profile({
             aria-label={t("profile.permission")}
             disabled={busy}
             onValueChange={(value) => {
-              if (!value) return;
-              const nextPolicy: AgentPermissionPolicy =
-                value === "inherit"
-                  ? ""
-                  : (value as Exclude<AgentPermissionPolicy, "">);
-              if (!AGENT_PERMISSION_POLICIES.includes(nextPolicy)) return;
-              change({ permission: nextPolicy }, "immediate");
+              const policy = AGENT_PERMISSION_POLICIES.find(
+                (item) => (item || "inherit") === value,
+              );
+              if (policy !== undefined)
+                change({ permission: policy }, "immediate");
             }}
           >
             {AGENT_PERMISSION_POLICIES.map((policy) => {
@@ -1372,15 +1368,6 @@ export function Profile({
               : t(`profile.permissionPolicy.${permissionToggleValue}Hint`)}
           </p>
         </div>
-        {currentSelectionSummary && (
-          <p className="profile-runtime-status profile-note">
-            {installed && <RuntimeIcon provider={installed} />}
-            <span className="truncate">{currentSelectionSummary}</span>
-            <span className="text-muted-foreground/75">
-              · {t("profile.modelSwitchInComposer")}
-            </span>
-          </p>
-        )}
       </CardContent>
     </Card>
   );
@@ -1911,6 +1898,15 @@ export function Profile({
                     onKeyDown={flushOnEnter}
                   />
                 </Field>
+                {currentSelectionSummary && (
+                  <p className="profile-runtime-status profile-note">
+                    {installed && <RuntimeIcon provider={installed} />}
+                    <span className="truncate">{currentSelectionSummary}</span>
+                    <span className="text-muted-foreground/75">
+                      · {t("profile.modelSwitchInComposer")}
+                    </span>
+                  </p>
+                )}
               </div>
             </CardContent>
           </Card>

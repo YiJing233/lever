@@ -412,10 +412,12 @@ func main() {
 				continue
 			}
 			id, name, cursor := "gpt-test", "GPT Test", "page-2"
+			tiers := []object{{"id": "priority", "name": "Fast"}}
 			if str(p["cursor"]) != "" {
 				id, name, cursor = "gpt-review", "GPT Review", ""
+				tiers = append(tiers, object{"id": "ultrafast", "name": "Ultrafast"})
 			}
-			models := []object{{"model": id, "displayName": name, "isDefault": cursor != "", "defaultReasoningEffort": "low", "supportedReasoningEfforts": []object{{"reasoningEffort": "low"}, {"reasoningEffort": "medium"}, {"reasoningEffort": "high"}, {"reasoningEffort": "xhigh"}}, "serviceTiers": []object{{"id": "priority", "name": "Fast"}}}}
+			models := []object{{"model": id, "displayName": name, "isDefault": cursor != "", "defaultReasoningEffort": "low", "supportedReasoningEfforts": []object{{"reasoningEffort": "low"}, {"reasoningEffort": "medium"}, {"reasoningEffort": "high"}, {"reasoningEffort": "xhigh"}}, "serviceTiers": tiers}}
 			if cursor == "" {
 				for i := 0; i < 6; i++ {
 					models = append(models, object{"model": fmt.Sprintf("gpt-fixture-%d", i), "displayName": fmt.Sprintf("GPT Fixture %d", i), "defaultReasoningEffort": "low", "supportedReasoningEfforts": []object{{"reasoningEffort": "low"}}})

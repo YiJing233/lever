@@ -69,6 +69,8 @@ func mergeCatalog(catalog *model.Catalog, builtins []catalogModel) {
 		if entry.Efforts == nil {
 			entry.Efforts = []string{}
 		}
+		entry.Speeds = model.CanonicalSpeeds(entry.Speeds, entry.Fast)
+		entry.Fast = slices.Contains(entry.Speeds, model.SpeedFast)
 		catalog.Models = append(catalog.Models, entry)
 	}
 	for _, entry := range native {
@@ -88,7 +90,10 @@ func mergeCatalog(catalog *model.Catalog, builtins []catalogModel) {
 			// Codex's account catalog remains authoritative for selectable models.
 			continue
 		}
-		entry.Fast = entry.Fast && catalog.FastUnavailable == "" && entry.RequiresVersion == ""
+		if catalog.FastUnavailable != "" || entry.RequiresVersion != "" {
+			entry.Fast = false
+			entry.Speeds = nil
+		}
 		add(entry)
 	}
 	for _, entry := range native {
@@ -115,16 +120,15 @@ func listCodexModels(request func(object) (object, error)) ([]model.ModelInfo, e
 			for _, e := range arr(m["supportedReasoningEfforts"]) {
 				entry.Efforts = append(entry.Efforts, str(obj(e)["reasoningEffort"]))
 			}
+			var rawSpeeds []string
 			for _, tier := range arr(m["serviceTiers"]) {
-				if str(obj(tier)["id"]) == "fast" || str(obj(tier)["id"]) == "priority" {
-					entry.Fast = true
-				}
+				rawSpeeds = append(rawSpeeds, str(obj(tier)["id"]))
 			}
 			for _, tier := range arr(m["additionalSpeedTiers"]) {
-				if str(tier) == "fast" {
-					entry.Fast = true
-				}
+				rawSpeeds = append(rawSpeeds, str(tier))
 			}
+			entry.Speeds = model.CanonicalSpeeds(rawSpeeds, false)
+			entry.Fast = slices.Contains(entry.Speeds, model.SpeedFast)
 			models = append(models, entry)
 		}
 		cursor := str(r["nextCursor"])

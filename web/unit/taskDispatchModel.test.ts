@@ -31,8 +31,28 @@ test("recentAgentSelection returns the Agent's recent model without inheriting p
     model: "claude-opus-4-6",
     effort: "high",
     fast: true,
+    speed: "fast",
   });
   assert.equal("permission" in (recent ?? {}), false);
+
+  const ultraPrefs: RuntimePreferences = {
+    provider: "codex",
+    models: {
+      codex: {
+        model: "gpt-6.2-sol",
+        effort: "high",
+        fast: false,
+        speed: "ultrafast",
+      },
+    },
+  };
+  assert.deepEqual(recentAgentSelection(profile, ultraPrefs), {
+    provider: "codex",
+    model: "gpt-6.2-sol",
+    effort: "high",
+    fast: false,
+    speed: "ultrafast",
+  });
 });
 
 test("selectionForAgentProvider prefers in-picker previous choice, then remembered, then profile fallback", () => {

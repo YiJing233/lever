@@ -7411,6 +7411,7 @@ test("composer uploads, pastes and drops files, persists choices, switches runti
     permission: "auto_review",
     effort: "high",
     fast: true,
+    speed: "fast",
   });
   expect(runs[1].selection.provider).toBe("claude");
   expect(runs[1].handoff).toBe(true);

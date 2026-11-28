@@ -14,11 +14,11 @@ func TestRuntimeDefaultsAndChatPermissionOverrides(t *testing.T) {
 		t.Run(runtime, func(t *testing.T) {
 			f := newFixture(t)
 			agent := f.agent(runtime)
-			defaultPermission, override, other, otherDefault, invalidPermission := "read_only", "full_access", "claude", "auto", "accept_edits"
+			defaultPermission, override, other, otherDefault, invalidPermission := "read_only", "full_access", "claude", "plan", "accept_edits"
 			if runtime == "claude" {
-				defaultPermission, other, otherDefault, invalidPermission = "accept_edits", "codex", "auto_review", "read_only"
+				defaultPermission, other, otherDefault, invalidPermission = "auto", "codex", "auto_review", "read_only"
 			}
-			agent.Profile.Permission = defaultPermission
+			agent.Profile.Permission = model.AgentPermissionPolicy(defaultPermission)
 			agent.Profile.Model = "profile-model"
 			f.request("PUT", "/agents/"+agent.ID, agent, 200, &agent)
 			firstChat, secondChat := f.chat(agent), f.chat(agent)
@@ -78,14 +78,14 @@ func TestRuntimeDefaultsAndChatPermissionOverrides(t *testing.T) {
 				t.Fatal("lowering permissions reset the native session")
 			}
 			assertPolicy(send(secondChat, nil), defaultPermission)
-			// A provider switch cannot inherit an incompatible or elevated policy.
+			// Switching runtimes without an explicit native mode reapplies the Agent policy.
 			switched := send(firstChat, &model.Selection{Provider: other, Model: "other-model"})
 			assertPolicy(switched, otherDefault)
 			if !switched.Handoff || switched.SessionID != first.SessionID {
 				t.Fatal("provider change did not preserve the logical Chat")
 			}
 			if runtime == "claude" {
-				for _, mode := range []string{"auto", "plan", "dont_ask"} {
+				for _, mode := range []string{"accept_edits", "auto", "plan", "dont_ask"} {
 					assertPolicy(send(secondChat, &model.Selection{Provider: runtime, Model: "profile-model", Permission: mode}), mode)
 				}
 				assertPolicy(send(secondChat, &model.Selection{Provider: runtime, Model: "profile-model", Permission: defaultPermission}), defaultPermission)

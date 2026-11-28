@@ -162,23 +162,24 @@ type Profile struct {
 	ProjectID                string `json:"projectId,omitempty"`
 	Description              string `json:"description,omitempty"`
 	Scope                    `tstype:",extends"`
-	Instructions             string            `json:"instructions"`
-	Provider                 string            `json:"provider"`
-	Model                    string            `json:"model"`
-	Effort                   string            `json:"effort,omitempty"`
-	Fast                     bool              `json:"fast,omitempty"`
-	Permission               string            `json:"permission"`
-	Skills                   []string          `json:"skills"`
-	DisabledSkills           []string          `json:"disabledSkills,omitempty"`
-	DelegationPolicy         DelegationPolicy  `json:"delegationPolicy,omitempty" tstype:"'' | 'none' | 'all' | 'selected'"`
-	Delegations              []DelegationRule  `json:"delegations"`
-	AcceptDelegations        *bool             `json:"acceptDelegations,omitempty"`
-	AllowRemoteDelegation    *bool             `json:"allowRemoteDelegation,omitempty"`
-	MaxDelegationDepth       int               `json:"maxDelegationDepth,omitempty"`
-	WorktreeSetup            map[string]string `json:"worktreeSetup,omitempty"` // Keyed by the Git common directory.
-	TaskConcurrency          int               `json:"taskConcurrency,omitempty"`
-	TaskStartIntervalMinutes int               `json:"taskStartIntervalMinutes,omitempty"`
-	TaskQueuePaused          bool              `json:"taskQueuePaused,omitempty"`
+	Instructions             string                `json:"instructions"`
+	Provider                 string                `json:"provider"`
+	Model                    string                `json:"model"`
+	Effort                   string                `json:"effort,omitempty"`
+	Fast                     bool                  `json:"fast,omitempty"`
+	Speed                    string                `json:"speed,omitempty" tstype:"'' | 'fast' | 'ultrafast'"`
+	Permission               AgentPermissionPolicy `json:"permission" tstype:"'' | 'ask' | 'auto' | 'full_access' | 'read_only'"`
+	Skills                   []string              `json:"skills"`
+	DisabledSkills           []string              `json:"disabledSkills,omitempty"`
+	DelegationPolicy         DelegationPolicy      `json:"delegationPolicy,omitempty" tstype:"'' | 'none' | 'all' | 'selected'"`
+	Delegations              []DelegationRule      `json:"delegations"`
+	AcceptDelegations        *bool                 `json:"acceptDelegations,omitempty"`
+	AllowRemoteDelegation    *bool                 `json:"allowRemoteDelegation,omitempty"`
+	MaxDelegationDepth       int                   `json:"maxDelegationDepth,omitempty"`
+	WorktreeSetup            map[string]string     `json:"worktreeSetup,omitempty"` // Keyed by the Git common directory.
+	TaskConcurrency          int                   `json:"taskConcurrency,omitempty"`
+	TaskStartIntervalMinutes int                   `json:"taskStartIntervalMinutes,omitempty"`
+	TaskQueuePaused          bool                  `json:"taskQueuePaused,omitempty"`
 }
 
 func (p Profile) EffectiveDelegationPolicy(defaults DelegationSettings) DelegationPolicy {
@@ -295,11 +296,13 @@ type ClearMark struct {
 
 // Selection belongs to a turn. Runtime overrides do not change the Agent profile.
 type Selection struct {
-	Provider   string `json:"provider"`
-	Model      string `json:"model"`
-	Permission string `json:"permission,omitempty"`
-	Effort     string `json:"effort"`
-	Fast       bool   `json:"fast"`
+	Provider          string            `json:"provider"`
+	Model             string            `json:"model"`
+	Permission        string            `json:"permission,omitempty"`
+	PendingPermission PendingPermission `json:"pendingPermission,omitempty,omitzero"`
+	Effort            string            `json:"effort"`
+	Fast              bool              `json:"fast"`
+	Speed             string            `json:"speed,omitempty" tstype:"'' | 'fast' | 'ultrafast'"`
 }
 
 type ModelInfo struct {
@@ -312,6 +315,7 @@ type ModelInfo struct {
 	Efforts         []string `json:"efforts"`
 	DefaultEffort   string   `json:"defaultEffort"`
 	Fast            bool     `json:"fast"`
+	Speeds          []string `json:"speeds,omitempty"`
 }
 
 type Catalog struct {
@@ -325,6 +329,7 @@ type Catalog struct {
 	Permissions       []PermissionInfo     `json:"permissions"`
 	LegacyPermissions []PermissionInfo     `json:"legacyPermissions,omitempty"`
 	DefaultPermission string               `json:"defaultPermission"`
+	PolicyPermissions map[string]string    `json:"policyPermissions,omitempty"` // Supported Agent policies and their native permission IDs.
 	Capabilities      ProviderCapabilities `json:"capabilities"`
 }
 

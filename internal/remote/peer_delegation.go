@@ -109,7 +109,7 @@ func targetSummary(a model.Agent) model.RemoteAgentTarget {
 	if a.Avatar != nil && a.Avatar.Kind == "emoji" {
 		avatar = a.Avatar.Value
 	}
-	return model.RemoteAgentTarget{AgentID: a.ID, Name: a.Name, Description: a.Profile.Description, Provider: a.Profile.Provider, Model: a.Profile.Model, PermissionMode: a.Profile.Permission, Avatar: avatar}
+	return model.RemoteAgentTarget{AgentID: a.ID, Name: a.Name, Description: a.Profile.Description, Provider: a.Profile.Provider, Model: a.Profile.Model, PermissionMode: string(a.Profile.Permission), Avatar: avatar}
 }
 
 func (q *peerRequest) delegationTargets(_ http.ResponseWriter, r *http.Request) (any, error) {

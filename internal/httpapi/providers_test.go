@@ -26,7 +26,7 @@ func (f *fixture) acpProvider(identity string, flags ...string) model.Provider {
 
 func (f *fixture) acpAgent(config model.Provider) model.Agent {
 	f.t.Helper()
-	agent := model.Agent{Name: config.Name, Profile: model.Profile{Provider: config.ID, Model: "acp-model", Permission: "review-mode", Instructions: "Keep the native context marker.", Scope: model.Scope{Roots: []model.Root{{ID: "root", Path: f.root}}, PrimaryRootID: "root"}, Skills: []string{}, Delegations: []model.DelegationRule{}}}
+	agent := model.Agent{Name: config.Name, Profile: model.Profile{Provider: config.ID, Model: "acp-model", Instructions: "Keep the native context marker.", Scope: model.Scope{Roots: []model.Root{{ID: "root", Path: f.root}}, PrimaryRootID: "root"}, Skills: []string{}, Delegations: []model.DelegationRule{}}}
 	f.request("POST", "/agents", agent, 200, &agent)
 	return agent
 }
@@ -377,8 +377,10 @@ func TestPiModelsAndNativeResume(t *testing.T) {
 	for _, permission := range catalog.Permissions {
 		policies = append(policies, permission.ID)
 	}
-	if catalog.DefaultPermission != "accept_edits" || !slices.Equal(policies, []string{"ask", "accept_edits", "full_access"}) || catalog.Models[0].Fast || !reasoner.Fast {
-		t.Fatal("Pi policy or model-specific Fast did not match the runtime", catalog)
+	if catalog.DefaultPermission != "accept_edits" || !slices.Equal(policies, []string{"ask", "accept_edits", "full_access"}) ||
+		catalog.Models[0].Fast || len(catalog.Models[0].Speeds) != 0 ||
+		!reasoner.Fast || !slices.Equal(reasoner.Speeds, []string{"fast", "ultrafast"}) {
+		t.Fatal("Pi policy or model-specific speed tiers did not match the runtime", catalog)
 	}
 	if !catalog.Capabilities.Images || catalog.Models[0].Images == nil || *catalog.Models[0].Images ||
 		reasoner.Images == nil || !*reasoner.Images {
@@ -492,7 +494,7 @@ func TestDeepSeekHarnessUsesBuiltInACPProfile(t *testing.T) {
 	var switched model.Run
 	f.request("POST", "/messages", model.SendInput{
 		CommandID: app.ID(), ChatID: codexChat.ID, Operation: "main", Text: "switch to DSH",
-		Selection: &model.Selection{Provider: "dsh"},
+		Selection: &model.Selection{Provider: "dsh", Permission: "review-mode"},
 	}, 200, &switched)
 	switched = f.wait(switched.ID, "completed")
 	receipt := acpReceipt(t, switched)

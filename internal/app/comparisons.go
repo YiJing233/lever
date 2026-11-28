@@ -160,26 +160,10 @@ func (a *App) SendComparison(ctx context.Context, input model.ComparisonInput) (
 func (a *App) addComparisonTopic(ctx context.Context, tx *sql.Tx, comparisonID string, source model.Chat, sourceSession model.Session, ownerProfile model.Profile, agent model.Agent, input model.ComparisonInput, files []model.Attachment, quote *model.MessageQuote) (model.Run, error) {
 	var run model.Run
 	profile := agent.Profile
-	defaults, err := agentDefaultSelection(ctx, tx, agent)
-	if err != nil {
-		return run, err
-	}
 	choice := input.Selections[agent.ID]
-	sel := choice.Selection
-	if sel.Permission == "" && sel.Provider != "" && sel.Provider != defaults.Provider {
-		if targetCfg, err := configuredProvider(ctx, tx, sel.Provider); err == nil {
-			if perm, err := agentPermissionForProvider(ctx, tx, profile, targetCfg); err == nil && perm != "" {
-				sel.Permission = perm
-			}
-		}
-	}
-	selection, config, err := resolveSelection(ctx, tx, sel, defaults)
-	if err != nil {
-		return run, err
-	}
 	session := model.Session{
 		ID: ID(), ChatID: source.ID, AgentID: agent.ID, Kind: "topic", ProjectID: profile.ProjectID, Scope: profile.Scope,
-		Selection: selection, CreatedAt: source.UpdatedAt,
+		CreatedAt:  source.UpdatedAt,
 		Comparison: &model.ComparisonOrigin{ID: comparisonID, ChatID: source.ID, ModelName: choice.ModelName},
 	}
 	if input.SharedScope {
@@ -188,6 +172,11 @@ func (a *App) addComparisonTopic(ctx context.Context, tx *sql.Tx, comparisonID s
 		session.WorkingCopyID = sourceSession.WorkingCopyID
 		session.WorkingCopyName = sourceSession.WorkingCopyName
 	}
+	selection, config, err := resolveSelection(ctx, tx, choice.Selection, profileRuntimeSelection(profile), profile.Permission, session.Scope, "")
+	if err != nil {
+		return run, err
+	}
+	session.Selection = selection
 	if err := a.checkSessionScope(session); err != nil {
 		return run, err
 	}

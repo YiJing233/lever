@@ -689,8 +689,11 @@ func codex(ctx context.Context, in Input, sink Sink) (err error) {
 	if in.Selection.Effort != "" {
 		turnParams["effort"] = in.Selection.Effort
 	}
-	if in.Selection.Fast {
+	switch in.Selection.EffectiveSpeed() {
+	case model.SpeedFast:
 		turnParams["serviceTier"] = "priority"
+	case model.SpeedUltrafast:
+		turnParams["serviceTier"] = "ultrafast"
 	}
 	startingEvents = make(map[[2]string]object)
 	if compacting {

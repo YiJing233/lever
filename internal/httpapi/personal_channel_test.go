@@ -90,7 +90,7 @@ done
 	first.Profile.Permission = "read_only"
 	f.request("PUT", "/agents/"+first.ID, first, 200, &first)
 	settings.Routes[0].Selection = &model.Selection{Provider: "claude", Model: "claude-review"}
-	f.request("PUT", path, settings, 400, nil)
+	f.request("PUT", path, settings, 200, nil)
 	first.Profile.Permission = "ask"
 	f.request("PUT", "/agents/"+first.ID, first, 200, &first)
 	settings.Routes[0].Selection = nil

@@ -102,6 +102,10 @@ func acpFixture() {
 				{"id": "native-mode-key", "name": "Mode", "type": "select", "category": "mode", "currentValue": mode, "options": []object{{"value": "review-mode", "name": "Review safely"}, {"value": "build-mode", "name": "Build changes", "description": "Allows workspace edits."}}},
 				{"id": "native-effort-key", "name": "Reasoning", "type": "select", "category": "thought_level", "currentValue": effort, "options": []object{{"value": "balanced", "name": "Balanced"}, {"value": "deep", "name": "Deep"}}},
 			}
+			if slices.Contains(os.Args, "--named-permissions") {
+				options := result["configOptions"].([]object)[1]["options"].([]object)
+				options[0]["name"], options[1]["name"] = "Ask", "Auto"
+			}
 			if modelEfforts {
 				options := result["configOptions"].([]object)
 				options[0]["options"] = append(options[0]["options"].([]object), object{"value": "acp-plain", "name": "ACP Plain"})

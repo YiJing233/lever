@@ -125,6 +125,11 @@ func open(dir string, independent bool) (*App, error) {
 		questionTimers:           make(map[string]*questionTimer),
 		delegationCoalesceWindow: 1500 * time.Millisecond,
 	}
+	if err = migrateAgentPermissionPolicies(ctx, s); err != nil {
+		cancel()
+		s.Close()
+		return nil, err
+	}
 	if err = a.migrateWorkingCopies(ctx); err != nil {
 		cancel()
 		s.Close()
@@ -406,7 +411,16 @@ func (a *App) saveAgentLocked(ctx context.Context, agent model.Agent, afterSave 
 	p.Provider = strings.TrimSpace(p.Provider)
 	p.Model = strings.TrimSpace(p.Model)
 	p.Effort = strings.TrimSpace(p.Effort)
-	p.Permission = strings.TrimSpace(p.Permission)
+	p.Speed = strings.TrimSpace(p.Speed)
+	if _, ok := model.NormalizeSpeed(p.Speed); !ok {
+		return agent, invalid("Unsupported speed mode")
+	}
+	p.SyncSpeed()
+	policy, knownPolicy := model.ParseAgentPermissionPolicy(string(p.Permission))
+	if !knownPolicy {
+		return agent, invalid("Choose a valid Agent permission policy")
+	}
+	p.Permission = policy
 	if creating && p.Provider == "" {
 		defSel, err := defaultRuntimeSelectionForNewAgent(ctx, a.Store.DB)
 		if err != nil {
@@ -419,18 +433,17 @@ func (a *App) saveAgentLocked(ctx context.Context, agent model.Agent, afterSave 
 		if p.Effort == "" {
 			p.Effort = defSel.Effort
 		}
-		if !p.Fast {
+		if p.EffectiveSpeed() == model.SpeedStandard {
 			p.Fast = defSel.Fast
+			p.Speed = defSel.Speed
+			p.SyncSpeed()
 		}
 	}
 	config, err := store.Get[model.Provider](ctx, a.Store.DB, "SELECT data FROM providers WHERE id=?", p.Provider)
 	if err != nil {
 		return agent, err
 	}
-	if err := provider.ValidateAgentPermission(config, p.Permission); err != nil {
-		return agent, invalid(err.Error())
-	}
-	if _, err := provider.ResolveSelectionWithDefault(model.Selection{Provider: p.Provider, Model: p.Model, Effort: p.Effort, Fast: p.Fast}, model.Selection{}, config, ""); err != nil {
+	if _, err := provider.ResolveSelectionWithDefault(model.Selection{Provider: p.Provider, Model: p.Model, Effort: p.Effort, Fast: p.Fast, Speed: p.Speed}, model.Selection{}, config, ""); err != nil {
 		return agent, invalid(err.Error())
 	}
 	_, available, err := runtimeProvider(ctx, a.Store.DB, config)
@@ -1094,11 +1107,7 @@ LEFT JOIN channel_deliveries d ON d.run_id=r.id AND d.part='answer' WHERE r.comm
 		}
 		if create {
 			kind := input.Operation
-			defaultSel, err := agentDefaultSelection(ctx, tx, agent)
-			if err != nil {
-				return err
-			}
-			session = model.Session{ID: ID(), ChatID: chat.ID, AgentID: agent.ID, Kind: kind, ParentRunID: origin.parentRunID, ProjectID: agent.Profile.ProjectID, Scope: agent.Profile.Scope, Selection: defaultSel, CreatedAt: now()}
+			session = model.Session{ID: ID(), ChatID: chat.ID, AgentID: agent.ID, Kind: kind, ParentRunID: origin.parentRunID, ProjectID: agent.Profile.ProjectID, Scope: agent.Profile.Scope, Selection: profileRuntimeSelection(agent.Profile), CreatedAt: now()}
 			if origin.parentRunID != "" && origin.remoteDelegation == nil {
 				session.DelegationDepth = max(origin.delegationDepth, 1)
 				session.DelegationMaxDepth = min(origin.delegationMaxDepth, model.MaxDelegationHops)
@@ -1241,24 +1250,13 @@ ORDER BY position DESC LIMIT 1`, sourceSession.ID).Scan(&upToRunID, &upTo)
 		} else if replaced.ID != "" {
 			selection = replaced.Selection
 		}
-		if create && selection.Permission == "" && selection.Provider != "" && selection.Provider != session.Selection.Provider {
-			if targetCfg, err := configuredProvider(ctx, tx, selection.Provider); err == nil {
-				if perm, err := agentPermissionForProvider(ctx, tx, agent.Profile, targetCfg); err == nil && perm != "" {
-					selection.Permission = perm
-				}
-			}
+		policy := model.AgentPermissionInherit
+		if create || (selection.Provider != "" && selection.Provider != session.Selection.Provider) {
+			policy = agent.Profile.Permission
 		}
-		selection, config, err := resolveSelection(ctx, tx, selection, session.Selection)
+		selection, config, err := resolveSelection(ctx, tx, selection, session.Selection, policy, session.Scope, origin.maxPermissionMode)
 		if err != nil {
 			return err
-		}
-		if origin.maxPermissionMode != "" {
-			if capped := provider.CapPermission(config.Type, selection.Permission, origin.maxPermissionMode); capped != "" {
-				selection.Permission = capped
-				if create {
-					session.Selection.Permission = capped
-				}
-			}
 		}
 		if delivery.origin != nil && a.supportsMCP(session, config) {
 			originRef, err := originConversationReference(ctx, tx, delivery.origin)
@@ -1352,6 +1350,7 @@ EXISTS(SELECT 1 FROM runs WHERE session_id=? AND status='queued')`, session.ID, 
 			}
 		}
 		if create {
+			session.Selection = selection
 			if _, err = tx.Exec("INSERT INTO sessions(id,chat_id,kind,data) VALUES(?,?,?,?)", session.ID, chat.ID, session.Kind, store.JSON(session)); err != nil {
 				return err
 			}

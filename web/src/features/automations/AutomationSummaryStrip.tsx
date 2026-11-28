@@ -9,9 +9,9 @@ import { Button } from "@/components/ui/button";
 import { AgentAvatar } from "@/features/agents/AgentAvatar";
 import {
   isAskPermission,
-  resolveAgentPermissionForCatalog,
 } from "@/features/runtime/permissionMapping";
 import { permissionLabel } from "@/features/runtime/Permissions";
+import { selectionSpeed, withSpeed } from "@/features/runtime/speed";
 import { AutomationPlanIcon } from "./AutomationPlanIcon";
 import {
   AutomationAskWarning,
@@ -43,9 +43,7 @@ export function usePlanConfigAttention(plan: Automation, agents: Agent[]) {
       const targetAgent = agents.find((a) => a.id === target.agentId);
       if (!targetAgent) return false;
       const effectiveSelection = target.selection ?? plan.selection;
-      const perm =
-        effectiveSelection?.permission ||
-        resolveAgentPermissionForCatalog(targetAgent.profile.permission, undefined);
+      const perm = effectiveSelection?.permission || targetAgent.profile.permission;
       return isAskPermission(undefined, perm);
     });
 
@@ -292,13 +290,16 @@ export function AutomationSummaryStrip({
               onSwitch={
                 primaryRuntime.recommended && primaryAgent
                   ? () => {
-                      const nextSel: Selection = {
-                        provider: primaryRuntime.selection.provider,
-                        model: primaryRuntime.selection.model,
-                        effort: primaryRuntime.selection.effort,
-                        fast: Boolean(primaryRuntime.selection.fast),
-                        permission: primaryRuntime.recommended!.id,
-                      };
+                      const nextSel: Selection = withSpeed(
+                        {
+                          provider: primaryRuntime.selection.provider,
+                          model: primaryRuntime.selection.model,
+                          effort: primaryRuntime.selection.effort,
+                          fast: false,
+                          permission: primaryRuntime.recommended!.id,
+                        },
+                        selectionSpeed(primaryRuntime.selection),
+                      );
                       quickFixPermission.mutate(nextSel);
                     }
                   : undefined
