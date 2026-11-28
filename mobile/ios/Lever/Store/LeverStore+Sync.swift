@@ -27,8 +27,24 @@ extension LeverStore {
             let fetchedDevices: [DeviceInfo] = try await bridge.request("GET", path: "\(sPath)/devices")
             guard revision == workspaceRevision else { return }
             if devices != fetchedDevices {
+                let oldIds = Set(hostDevices.map(\.id))
                 devices = fetchedDevices
                 db.saveKV(fetchedDevices, forKey: "devices")
+                let activeIds = Set(hostDevices.map(\.id))
+                for removedId in oldIds.subtracting(activeIds) {
+                    liveRunsByDevice[removedId] = nil
+                    for old in indexByDevice[removedId] ?? [] where old.kind == "chat" {
+                        forgetHistory(device: removedId, chat: old.id)
+                    }
+                    indexByDevice.removeValue(forKey: removedId)
+                    privateIndexByDevice.removeValue(forKey: removedId)
+                    indexCursors.removeValue(forKey: removedId)
+                    providersByDevice.removeValue(forKey: removedId)
+                    starredModelsByDevice.removeValue(forKey: removedId)
+                    db.deleteScope("index:\(removedId)")
+                    db.deleteScope("priv:\(removedId)")
+                    db.deleteKV("index_cursor:\(removedId)")
+                }
                 projectionsDirty = true
             }
 
@@ -96,7 +112,8 @@ extension LeverStore {
     }
 
     func hasNativeOwner(_ deviceId: String) -> Bool {
-        devices.first { $0.id == deviceId }?.node?.supportsChat == true
+        guard let node = devices.first(where: { $0.id == deviceId })?.node else { return false }
+        return node.supportsChat && ["chat", "workspace", "admin"].contains(node.accessLevel)
     }
 
     private func ownerHistory(device: String, space: String, chat: String, topic: String? = nil, before: Int64? = nil, after: Int64 = 0, legacy: String) async throws -> [ArchiveRecord] {
@@ -730,7 +747,8 @@ extension LeverStore {
                 case "refresh":
                     self.scheduleCoalescedRefresh()
                 case "unpaired":
-                    await self.reloadAfterUnpair()
+                    let removed = ev.payload.isEmpty ? nil : ev.payload
+                    await self.reloadAfterUnpair(removed: removed)
                 default:
                     break
                 }

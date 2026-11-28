@@ -50,7 +50,7 @@ import type {
   Task,
 } from "@/api/hub.gen";
 import { NodeAgentForm, NodeTargetSelect, canManage } from "@/features/nodes/NodeAgentForm";
-import { clearNodeState, type NodeOverview } from "@/features/nodes/nodes";
+import { canUsePeerChat, clearNodeState, type NodeOverview } from "@/features/nodes/nodes";
 import { fetchArchive, savedArchive } from "./archive";
 import {
   clearSaved,
@@ -148,17 +148,38 @@ function Entry({
     }
   };
   const [link, setLink] = useState("");
+  const submitPairLink = (pairLink: string) =>
+    void act(async () => {
+      await pairPhone(pairLink);
+      const account = await transport.request<Account>("/api/me");
+      const status = await transport
+        .request<{
+          available: boolean;
+        }>("/api/spaces/" + account.spaces[0].id + "/push")
+        .catch(() => null);
+      if (status?.available)
+        void call("Mobile.SetPush", true).catch(() => {});
+      await qc.invalidateQueries();
+    });
+  const pairedRef = useRef(false);
+  pairedRef.current = !!me.data;
   useEffect(() => {
     if (transport.kind !== "mobile") return;
     const check = () =>
       void call<string>("Mobile.PairingLink")
         .then((v) => {
-          if (v) setLink(v);
+          if (!v) return;
+          if (pairedRef.current) {
+            submitPairLink(v);
+          } else {
+            setLink(v);
+          }
         })
         .catch(() => {});
     check();
     const timer = setInterval(check, 1200);
     return () => clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [transport]);
 
   if (me.isLoading) {
@@ -179,24 +200,16 @@ function Entry({
           className="hub-login-card"
           onSubmit={(e) => {
             e.preventDefault();
+            if (transport.kind === "mobile") {
+              submitPairLink(link);
+              return;
+            }
             const f = new FormData(e.currentTarget);
             void act(async () => {
-              if (transport.kind === "mobile") {
-                await pairPhone(link);
-                const account = await transport.request<Account>("/api/me");
-                const status = await transport
-                  .request<{
-                    available: boolean;
-                  }>("/api/spaces/" + account.spaces[0].id + "/push")
-                  .catch(() => null);
-                if (status?.available)
-                  void call("Mobile.SetPush", true).catch(() => {});
-              } else {
-                await transport.request("/api/login", "POST", {
-                  name: f.get("user"),
-                  password: f.get("password"),
-                });
-              }
+              await transport.request("/api/login", "POST", {
+                name: f.get("user"),
+                password: f.get("password"),
+              });
               await qc.invalidateQueries({ queryKey: ["me"] });
             });
           }}
@@ -217,7 +230,12 @@ function Entry({
 
           {transport.kind === "mobile" ? (
             <div className="flex flex-col gap-3.5">
-              <ScanPairing onLink={setLink} />
+              <ScanPairing
+                onLink={(scanned) => {
+                  setLink(scanned);
+                  submitPairLink(scanned);
+                }}
+              />
               <div className="flex items-center gap-2.5 text-[11px] text-muted-foreground">
                 <span className="h-px flex-1 bg-border" />
                 <span>或粘贴配对链接</span>
@@ -586,7 +604,7 @@ function Workbench({
         (devices.data ?? [])
           .filter((d) => !d.revoked && d.role !== "controller")
           .map(async (d) => {
-            if (d.node?.features?.includes("peer_v1")) {
+            if (d.node && canUsePeerChat(d.node)) {
               const resource = "/nodes/" + encodeURIComponent(d.id) + "/overview";
               try {
                 const view = await transport.request<NodeOverview>(
@@ -630,7 +648,8 @@ function Workbench({
                 return [d.id, [] as Shared[]] as const;
               }
             }
-            epochs.set(d.id, "legacy");
+            const epoch = epochFor(d);
+            if (epoch) epochs.set(d.id, epoch);
             const previous =
               savedArchive(key, d.id)?.records ??
               readLocal<Shared[]>(key + ":index:" + d.id, []).filter(
@@ -654,6 +673,7 @@ function Workbench({
             const records = [
               ...(await shared.catch((e) => {
                 if (!native) throw e;
+                if (!epoch) return [];
                 return previous.filter((v) => !v.private);
               })),
               ...(await privateRows),
@@ -863,6 +883,14 @@ function Workbench({
   const onlineExecutors = list.filter(
     (d) => d.role !== "controller" && d.online && !d.revoked,
   ).length;
+  const approvalGatedDevices = list.filter(
+    (d) =>
+      !d.revoked &&
+      d.online &&
+      d.role !== "controller" &&
+      d.node?.requireApproval &&
+      (index[d.id]?.length ?? 0) === 0,
+  );
 
   const hasSidebar = section === "agents" || section === "tasks";
   const detail = !!(
@@ -1216,14 +1244,20 @@ function Workbench({
                             ? "还没有已配对的电脑"
                             : search || unread
                               ? "没有匹配的 Agent"
-                              : "暂无已开放的 Agent"}
+                              : approvalGatedDevices.length > 0
+                                ? "等待目标电脑允许接入"
+                                : "暂无已开放的 Agent"}
                         </div>
                         <p className="text-xs leading-relaxed text-muted-foreground">
                           {list.length === 0
                             ? "先在设备页生成配对码，将你的工作电脑接入此空间。"
                             : search || unread
                               ? "尝试更换关键词或清除未读筛选。"
-                              : "请在电脑端 Lever「设置 → 远程与设备」开放 Agent。"}
+                              : approvalGatedDevices.length > 0
+                                ? transport.kind === "web"
+                                  ? "目标电脑开启了「新设备接入需本机确认」。浏览器无独立设备密钥，请在目标电脑「设置 → 远程与设备」关闭该开关，或使用手机/桌面端接入。"
+                                  : "请在目标电脑 Lever「设置 → 远程与设备」中允许本设备接入。"
+                                : "请在电脑端 Lever「设置 → 远程与设备」开放 Agent。"}
                         </p>
                       </div>
                       {list.length === 0 && (
@@ -1522,7 +1556,7 @@ function Workbench({
             </div>
           )
         ) : (transport.kind === "web" || transport.kind==="mobile") &&
-          device?.node?.features?.includes("peer_v1") &&
+          device?.node && canUsePeerChat(device.node) &&
           (device.online || !!device.node.cacheEpoch) &&
           activeAgentId ? (
           <Suspense fallback={null}>

@@ -100,6 +100,8 @@ func (m *Mobile) Pair(link string) error {
 	if err = mygo.Secrets.Set(accountKey, raw); err != nil {
 		return err
 	}
+	m.lan.NetworkChanged()
+	m.directory.Clear()
 	m.mu.Lock()
 	if m.stopWatch != nil {
 		m.stopWatch()
@@ -110,6 +112,10 @@ func (m *Mobile) Pair(link string) error {
 }
 func (m *Mobile) requestDirect(ctx context.Context, st p.ClientState, method, path, body string) (string, error) {
 	if out, ok, err := m.lan.Local(ctx, st, method, path, []byte(body)); ok {
+		var he *p.HTTPError
+		if errors.As(err, &he) && he.Revoked {
+			m.handleDirectRevoked(st)
+		}
 		return string(out), err
 	}
 	mb := st.Membership
@@ -149,6 +155,11 @@ func (m *Mobile) requestDirect(ctx context.Context, st p.ClientState, method, pa
 		defer cancel()
 		if live, err := m.lan.HostInfo(pingCtx, st, mb.Hub.ID); err == nil {
 			hostDev = live
+		} else {
+			var he *p.HTTPError
+			if errors.As(err, &he) && he.Revoked {
+				m.handleDirectRevoked(st)
+			}
 		}
 		selfDev := p.Device{
 			Identity: p.Identity{ID: mb.DeviceID},
@@ -218,14 +229,18 @@ func (m *Mobile) Request(method, path, body string) (string, error) {
 	if err != nil {
 		var response *p.HTTPError
 		if errors.As(err, &response) {
-			if response.Status == 401 {
+			if response.Status == 401 && (response.Revoked || !strings.Contains(response.Message, "clock skew")) {
+				var unpaired bool
 				m.accountMu.Lock()
 				current, readErr := paired()
 				if readErr == nil && current.Membership.Token == st.Membership.Token {
-					_ = m.forget(st)
-					m.signal("unpaired")
+					removed, ferr := m.forget(st)
+					unpaired = ferr == nil && removed
 				}
 				m.accountMu.Unlock()
+				if unpaired {
+					m.signal("unpaired")
+				}
 			}
 			return "", err
 		}
@@ -317,18 +332,28 @@ func (m *Mobile) unpair(id string) error {
 	}
 	m.accountMu.Lock()
 	defer m.accountMu.Unlock()
-	return m.forget(st)
+	_, err = m.forget(st)
+	return err
+}
+
+func (m *Mobile) handleDirectRevoked(st p.ClientState) {
+	m.accountMu.Lock()
+	removed, err := m.forget(st)
+	m.accountMu.Unlock()
+	if err == nil && removed {
+		m.signal("unpaired")
+	}
 }
 
 // Called under accountMu so an old HTTP response cannot erase a new pairing.
-func (m *Mobile) forget(st p.ClientState) error {
+func (m *Mobile) forget(st p.ClientState) (bool, error) {
 	a, err := accounts()
 	if err != nil {
-		return err
+		return false, err
 	}
 	removed, remaining := a.Remove(st)
 	if !removed {
-		return nil
+		return false, nil
 	}
 	m.lan.Forget(st)
 	m.workspace.Close()
@@ -343,20 +368,23 @@ func (m *Mobile) forget(st p.ClientState) error {
 	if remaining {
 		raw, err := json.Marshal(a)
 		if err != nil {
-			return err
+			return false, err
 		}
 		if err = mygo.Secrets.Set(accountKey, raw); err != nil {
-			return err
+			return false, err
 		}
 		if !st.IsDirect() {
 			_ = mygo.Secrets.Delete(pushKey)
 			_ = mygo.Secrets.Delete(grantsKey)
 		}
-		return nil
+		return true, nil
 	}
 	_ = mygo.Secrets.Delete(grantsKey)
 	_ = mygo.Secrets.Delete(pushKey)
-	return mygo.Secrets.Delete(accountKey)
+	if err := mygo.Secrets.Delete(accountKey); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func (m *Mobile) OpenWorkspace(node, agent, chat string) error {
@@ -392,6 +420,7 @@ func main() {
 	}
 	m.lan.LoadGrant = m.loadGrant
 	m.lan.SaveGrant = m.saveGrant
+	m.directory.OnRevoked = m.handleDirectRevoked
 	m.listenPush()
 	mygo.Network.OnChanged(func(mygo.NetworkStatus) { m.lan.NetworkChanged(); m.signal("refresh") })
 	mygo.SetFrontend(hubassets.Assets())

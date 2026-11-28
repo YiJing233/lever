@@ -25,6 +25,10 @@ export const nodeApi = <T>(
   signal?: AbortSignal,
 ) => api<T>(nodePath(id, path), body, method, signal);
 
+export const canUsePeerChat = (n: NodeDescriptor) =>
+  n.features?.includes("peer_v1") &&
+  ["chat", "workspace", "admin"].includes(n.accessLevel);
+
 export const canUseFiles = (n: NodeDescriptor) =>
   n.features?.includes("fs_v1") &&
   ["workspace", "admin"].includes(n.accessLevel);

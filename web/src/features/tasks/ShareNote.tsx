@@ -4,6 +4,13 @@ import type { TaskNote } from "@/api/types.gen";
 import { useRemoteBindings } from "@/features/settings/RemoteDevices";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 type Preview = {
   assets?: number;
   title: string;
@@ -13,7 +20,8 @@ type Preview = {
 };
 export function ShareNote({ note }: { note: TaskNote }) {
   const { data } = useRemoteBindings();
-  const choices = data?.filter((b) => b.role !== "executor") ?? [];
+  const choices =
+    data?.filter((b) => !b.direct && !!b.origin && b.role !== "executor") ?? [];
   const [open, setOpen] = useState(false);
   const [preview, setPreview] = useState<Preview>();
   const [error, setError] = useState("");
@@ -57,23 +65,27 @@ export function ShareNote({ note }: { note: TaskNote }) {
         <DialogContent>
           <DialogTitle>从已保存的笔记创建共享任务</DialogTitle>
           {choices.length > 1 && (
-            <select
-              aria-label="目标空间"
+            <Select
               value={selected.hubId + "/" + selected.spaceId}
-              onChange={(e) => {
-                setChoice(e.target.value);
+              onValueChange={(value) => {
+                setChoice(value);
                 setPreview(undefined);
               }}
             >
-              {choices.map((b) => (
-                <option
-                  key={b.hubId + b.spaceId}
-                  value={b.hubId + "/" + b.spaceId}
-                >
-                  {b.origin} · {b.spaceId}
-                </option>
-              ))}
-            </select>
+              <SelectTrigger aria-label="目标空间">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {choices.map((b) => (
+                  <SelectItem
+                    key={b.hubId + b.spaceId}
+                    value={b.hubId + "/" + b.spaceId}
+                  >
+                    {b.origin} · {b.spaceId}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
           )}
           {preview ? (
             <>

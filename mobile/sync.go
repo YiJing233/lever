@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -41,8 +40,8 @@ func (m *Mobile) loadGrant(key string) string {
 func (m *Mobile) saveGrant(key, token string) {
 	m.accountMu.Lock()
 	defer m.accountMu.Unlock()
-	st, err := paired()
-	if err != nil || !strings.HasPrefix(key, st.Membership.Hub.ID+"/"+st.Membership.SpaceID+"/"+st.Membership.DeviceID+"/") {
+	a, err := accounts()
+	if err != nil || !a.OwnsRouteKey(key) {
 		return
 	}
 	grants := savedGrants()
@@ -73,7 +72,7 @@ func (m *Mobile) Watch(active bool) error {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	m.stopWatch = cancel
-	go slots.WatchNodes(ctx, &m.lan, func() { m.signal("refresh") })
+	go slots.WatchNodes(ctx, &m.lan, func() { m.signal("refresh") }, m.handleDirectRevoked)
 	if !slots.IsDirect() {
 		go m.watch(ctx, slots.ClientState)
 		go m.restorePush(ctx, slots.ClientState)

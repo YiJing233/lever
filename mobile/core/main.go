@@ -100,6 +100,7 @@ func newCore() *core {
 	c := &core{memStore: map[string]string{}}
 	c.lan.LoadGrant = c.loadGrant
 	c.lan.SaveGrant = c.saveGrant
+	c.directory.OnRevoked = c.handleDirectRevoked
 	return c
 }
 
@@ -217,8 +218,8 @@ func (c *core) loadGrant(key string) string {
 func (c *core) saveGrant(key, token string) {
 	c.accountMu.Lock()
 	defer c.accountMu.Unlock()
-	st, err := c.paired()
-	if err != nil || !strings.HasPrefix(key, st.Membership.Hub.ID+"/"+st.Membership.SpaceID+"/"+st.Membership.DeviceID+"/") {
+	a, err := c.accounts()
+	if err != nil || !a.OwnsRouteKey(key) {
 		return
 	}
 	grants := c.savedGrants()
@@ -251,14 +252,14 @@ func isValidPairLink(link string) bool {
 	return err == nil
 }
 
-func (c *core) forget(st p.ClientState) error {
+func (c *core) forget(st p.ClientState) (bool, error) {
 	a, err := c.accounts()
 	if err != nil {
-		return err
+		return false, err
 	}
 	removed, remaining := a.Remove(st)
 	if !removed {
-		return nil
+		return false, nil
 	}
 	c.lan.Forget(st)
 	c.workspace.Close()
@@ -273,20 +274,32 @@ func (c *core) forget(st p.ClientState) error {
 	if remaining {
 		raw, err := json.Marshal(a)
 		if err != nil {
-			return err
+			return false, err
 		}
 		if err = c.secretSet(accountKey, raw); err != nil {
-			return err
+			return false, err
 		}
 		if !st.IsDirect() {
 			_ = c.secretDelete(pushKey)
 			_ = c.secretDelete(grantsKey)
 		}
-		return nil
+		return true, nil
 	}
 	_ = c.secretDelete(grantsKey)
 	_ = c.secretDelete(pushKey)
-	return c.secretDelete(accountKey)
+	if err := c.secretDelete(accountKey); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (c *core) handleDirectRevoked(st p.ClientState) {
+	c.accountMu.Lock()
+	removed, err := c.forget(st)
+	c.accountMu.Unlock()
+	if err == nil && removed {
+		c.emit("unpaired", st.Membership.Hub.ID)
+	}
 }
 
 func (c *core) pair(link, deviceName string) error {
@@ -312,6 +325,8 @@ func (c *core) pair(link, deviceName string) error {
 	if err = c.secretSet(accountKey, raw); err != nil {
 		return err
 	}
+	c.lan.NetworkChanged()
+	c.directory.Clear()
 	c.mu.Lock()
 	if c.stopWatch != nil {
 		c.stopWatch()
@@ -340,11 +355,16 @@ func (c *core) unpair(id string) error {
 	}
 	c.accountMu.Lock()
 	defer c.accountMu.Unlock()
-	return c.forget(st)
+	_, err = c.forget(st)
+	return err
 }
 
 func (c *core) requestDirect(ctx context.Context, st p.ClientState, method, path, body string) (json.RawMessage, error) {
 	if out, ok, err := c.lan.Local(ctx, st, method, path, []byte(body)); ok {
+		var he *p.HTTPError
+		if errors.As(err, &he) && he.Revoked {
+			c.handleDirectRevoked(st)
+		}
 		return out, err
 	}
 	mb := st.Membership
@@ -384,6 +404,11 @@ func (c *core) requestDirect(ctx context.Context, st p.ClientState, method, path
 		defer cancel()
 		if live, err := c.lan.HostInfo(pingCtx, st, mb.Hub.ID); err == nil {
 			hostDev = live
+		} else {
+			var he *p.HTTPError
+			if errors.As(err, &he) && he.Revoked {
+				c.handleDirectRevoked(st)
+			}
 		}
 		selfDev := p.Device{
 			Identity: p.Identity{ID: mb.DeviceID},
@@ -500,14 +525,18 @@ func (c *core) request(method, path, body string) (json.RawMessage, error) {
 	if err != nil {
 		var response *p.HTTPError
 		if errors.As(err, &response) {
-			if response.Status == 401 {
+			if response.Status == 401 && (response.Revoked || !strings.Contains(response.Message, "clock skew")) {
+				var unpaired bool
 				c.accountMu.Lock()
 				current, readErr := c.paired()
 				if readErr == nil && current.Membership.Token == st.Membership.Token {
-					_ = c.forget(st)
-					c.emit("unpaired", "")
+					removed, ferr := c.forget(st)
+					unpaired = ferr == nil && removed
 				}
 				c.accountMu.Unlock()
+				if unpaired {
+					c.emit("unpaired", "")
+				}
 			}
 			return nil, err
 		}
@@ -583,7 +612,7 @@ func (c *core) watch(active bool) error {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	c.stopWatch = cancel
-	go slots.WatchNodes(ctx, &c.lan, func() { c.emit("refresh", "") })
+	go slots.WatchNodes(ctx, &c.lan, func() { c.emit("refresh", "") }, c.handleDirectRevoked)
 	if !slots.IsDirect() {
 		go c.watchEvents(ctx, slots.ClientState)
 	}

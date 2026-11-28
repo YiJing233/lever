@@ -5,8 +5,43 @@ import UIKit
 struct PairingView: View {
     @Environment(\.dismiss) private var dismiss
     @Bindable var store: LeverStore
+    @State private var inputMode: InputMode = .link
     @State private var linkText = ""
+    @State private var addressText = ""
+    @State private var codeText = ""
     @State private var showScanner = false
+
+    private enum InputMode: String, CaseIterable, Identifiable {
+        case link = "配对链接"
+        case manual = "地址与配对码"
+        var id: String { rawValue }
+    }
+
+    private var effectivePairLink: String {
+        switch inputMode {
+        case .link:
+            return linkText.trimmingCharacters(in: .whitespacesAndNewlines)
+        case .manual:
+            let addr = addressText.trimmingCharacters(in: .whitespacesAndNewlines)
+            let code = codeText.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !addr.isEmpty, !code.isEmpty else { return "" }
+            var comps = URLComponents()
+            comps.scheme = "leverdevice"
+            comps.host = "pair"
+            if addr.lowercased().hasPrefix("http://") || addr.lowercased().hasPrefix("https://") {
+                comps.queryItems = [
+                    URLQueryItem(name: "hub", value: addr),
+                    URLQueryItem(name: "code", value: code),
+                ]
+            } else {
+                comps.queryItems = [
+                    URLQueryItem(name: "addr", value: addr),
+                    URLQueryItem(name: "code", value: code),
+                ]
+            }
+            return comps.string ?? ""
+        }
+    }
 
     var body: some View {
         NavigationStack {
@@ -49,45 +84,76 @@ struct PairingView: View {
 
                             HStack(spacing: 12) {
                                 Rectangle().fill(LeverTheme.hairline).frame(height: 0.5)
-                                Text("或粘贴配对链接")
+                                Text("或手动输入")
                                     .font(.system(size: 12))
                                     .foregroundStyle(LeverTheme.inkTertiary)
                                 Rectangle().fill(LeverTheme.hairline).frame(height: 0.5)
                             }
 
+                            Picker("输入方式", selection: $inputMode) {
+                                ForEach(InputMode.allCases) { mode in
+                                    Text(mode.rawValue).tag(mode)
+                                }
+                            }
+                            .pickerStyle(.segmented)
+
                             VStack(alignment: .leading, spacing: 8) {
-                                HStack {
-                                    TextField("leverdevice://pair?...", text: $linkText)
+                                if inputMode == .link {
+                                    HStack {
+                                        TextField("leverdevice://pair?...", text: $linkText)
+                                            .textInputAutocapitalization(.never)
+                                            .autocorrectionDisabled()
+                                            .font(.system(size: 14, design: .monospaced))
+                                            .foregroundStyle(LeverTheme.inkPrimary)
+
+                                        if linkText.isEmpty {
+                                            Button("粘贴") {
+                                                if let pasted = UIPasteboard.general.string {
+                                                    linkText = pasted.trimmingCharacters(in: .whitespacesAndNewlines)
+                                                    Haptics.light()
+                                                }
+                                            }
+                                            .font(.system(size: 13, weight: .medium))
+                                            .foregroundStyle(LeverTheme.inkSecondary)
+                                        } else {
+                                            Button {
+                                                linkText = ""
+                                            } label: {
+                                                Image(systemName: "xmark.circle.fill")
+                                                    .foregroundStyle(LeverTheme.inkTertiary)
+                                            }
+                                        }
+                                    }
+                                    .padding(.horizontal, 14)
+                                    .frame(height: 46)
+                                    .background(LeverTheme.surfaceInset)
+                                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                } else {
+                                    TextField("电脑 IP:端口 或 https://hub.example.com", text: $addressText)
                                         .textInputAutocapitalization(.never)
+                                        .autocorrectionDisabled()
+                                        .keyboardType(.URL)
+                                        .font(.system(size: 14, design: .monospaced))
+                                        .foregroundStyle(LeverTheme.inkPrimary)
+                                        .padding(.horizontal, 14)
+                                        .frame(height: 46)
+                                        .background(LeverTheme.surfaceInset)
+                                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+                                    TextField("配对码（如 ABCDE-123456）", text: $codeText)
+                                        .textInputAutocapitalization(.characters)
                                         .autocorrectionDisabled()
                                         .font(.system(size: 14, design: .monospaced))
                                         .foregroundStyle(LeverTheme.inkPrimary)
-
-                                    if linkText.isEmpty {
-                                        Button("粘贴") {
-                                            if let pasted = UIPasteboard.general.string {
-                                                linkText = pasted.trimmingCharacters(in: .whitespacesAndNewlines)
-                                                Haptics.light()
-                                            }
-                                        }
-                                        .font(.system(size: 13, weight: .medium))
-                                        .foregroundStyle(LeverTheme.inkSecondary)
-                                    } else {
-                                        Button {
-                                            linkText = ""
-                                        } label: {
-                                            Image(systemName: "xmark.circle.fill")
-                                                .foregroundStyle(LeverTheme.inkTertiary)
-                                        }
-                                    }
+                                        .padding(.horizontal, 14)
+                                        .frame(height: 46)
+                                        .background(LeverTheme.surfaceInset)
+                                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                                 }
-                                .padding(.horizontal, 14)
-                                .frame(height: 46)
-                                .background(LeverTheme.surfaceInset)
-                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
 
                                 Button {
-                                    Task { await store.pair(link: linkText) }
+                                    let resolved = effectivePairLink
+                                    Task { await store.pair(link: resolved) }
                                 } label: {
                                     HStack(spacing: 8) {
                                         if store.isPairing {
@@ -104,8 +170,8 @@ struct PairingView: View {
                                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                                 }
                                 .buttonStyle(.plain)
-                                .disabled(store.isPairing || linkText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                                .opacity(linkText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.55 : 1)
+                                .disabled(store.isPairing || effectivePairLink.isEmpty)
+                                .opacity(effectivePairLink.isEmpty ? 0.55 : 1)
                             }
 
                             if let err = store.errorMessage, !err.isEmpty {
@@ -139,9 +205,13 @@ struct PairingView: View {
                     .padding(.bottom, 32)
                 }
             }
+            .onAppear {
+                store.errorMessage = nil
+            }
             .sheet(isPresented: $showScanner) {
                 QRScannerSheet { scanned in
                     showScanner = false
+                    inputMode = .link
                     linkText = scanned
                     Task { await store.pair(link: scanned) }
                 }

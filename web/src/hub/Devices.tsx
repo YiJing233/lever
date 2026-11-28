@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { call } from "mygo-runtime";
 import { useQuery } from "@tanstack/react-query";
 import { QRCodeSVG } from "qrcode.react";
@@ -29,6 +29,12 @@ import { deviceLink } from "./client";
 import { deviceStatus, type Workspace } from "./HubApp";
 import { HubDeviceIcon, LeverMark, roleLabel } from "./ui";
 
+const ACCESS_LABELS: Record<string, string> = {
+  chat: "对话",
+  workspace: "工作区",
+  admin: "管理",
+};
+
 export function DevicesPanel({
   ws,
   devices,
@@ -43,10 +49,22 @@ export function DevicesPanel({
   initialPairOpen?: boolean;
 }) {
   const [pairOpen, setPairOpen] = useState(initialPairOpen);
-  const [role, setRole] = useState("controller");
+  const [role, setRole] = useState("workstation");
   const [ticket, setTicket] = useState<{ code: string; expires: number }>();
   const [copiedKey, setCopiedKey] = useState("");
   const [editingId, setEditingId] = useState<string>();
+  const [confirmRevokeId, setConfirmRevokeId] = useState<string>();
+  const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
+
+  useEffect(() => {
+    if (!pairOpen) return;
+    setNowSec(Math.floor(Date.now() / 1000));
+    const timer = setInterval(
+      () => setNowSec(Math.floor(Date.now() / 1000)),
+      1000,
+    );
+    return () => clearInterval(timer);
+  }, [pairOpen]);
 
   const copy = async (text: string, key: string) => {
     try {
@@ -70,6 +88,14 @@ export function DevicesPanel({
   };
 
   const isDirect = ws.transport.kind === "mobile" && !ws.origin;
+
+  useEffect(() => {
+    if (initialPairOpen && !isDirect && !ticket) {
+      generateTicket(role);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialPairOpen, isDirect]);
+
   const onlineCount = devices.filter((d) => d.online && !d.revoked).length;
   const activeDevices = [...devices].sort((a, b) => {
     if (a.id === ownDevice) return -1;
@@ -81,8 +107,9 @@ export function DevicesPanel({
 
   const link = ticket ? deviceLink(ws.origin, ticket.code) : "";
   const cliCommand = ticket
-    ? `lever remote pair --hub ${ws.origin} --code ${ticket.code} --role ${role}`
+    ? `lever remote pair --hub ${ws.origin} --code-stdin${role === "executor" ? " --no-control" : ""} --access admin --expose-all`
     : "";
+  const ticketExpired = !!ticket && ticket.expires <= nowSec;
 
   return (
     <div className="hub-pane-scroll">
@@ -160,7 +187,11 @@ export function DevicesPanel({
             {ticket ? (
               <div className="flex flex-col items-center gap-4 sm:flex-row sm:items-start">
                 {role !== "executor" && (
-                  <div className="shrink-0 rounded-xl border border-border bg-white p-3">
+                  <div
+                    className={`shrink-0 rounded-xl border border-border bg-white p-3 ${
+                      ticketExpired ? "opacity-40" : ""
+                    }`}
+                  >
                     <QRCodeSVG value={link} size={148} marginSize={1} />
                   </div>
                 )}
@@ -169,8 +200,13 @@ export function DevicesPanel({
                     <span className="font-mono text-lg font-semibold tracking-wider tabular-nums">
                       {ticket.code}
                     </span>
-                    <Badge variant="outline" className="tabular-nums">
-                      {new Date(ticket.expires * 1000).toLocaleTimeString()} 失效
+                    <Badge
+                      variant={ticketExpired ? "destructive" : "outline"}
+                      className="tabular-nums"
+                    >
+                      {ticketExpired
+                        ? "已过期，请刷新"
+                        : `${new Date(ticket.expires * 1000).toLocaleTimeString()} 失效`}
                     </Badge>
                   </div>
                   {role === "executor" ? (
@@ -181,13 +217,14 @@ export function DevicesPanel({
                     <p className="text-xs leading-relaxed text-muted-foreground">
                       {role === "controller"
                         ? "在另一台手机的 Lever 中扫码或粘贴配对链接即可加入。"
-                        : "在电脑 Lever「设置 → 远程与设备」直接粘贴配对链接。"}
+                        : "在电脑 Lever「设置 → 远程与设备」粘贴配对链接，或用手机直接扫码加入。"}
                     </p>
                   )}
                   <div className="flex flex-wrap items-center gap-2">
                     <Button
                       type="button"
                       size="sm"
+                      disabled={ticketExpired}
                       onClick={() =>
                         void copy(
                           role === "executor" ? cliCommand : link,
@@ -208,6 +245,22 @@ export function DevicesPanel({
                           ? "复制 CLI 命令"
                           : "复制配对链接"}
                     </Button>
+                    {role === "executor" && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={ticketExpired}
+                        onClick={() => void copy(ticket.code, "ticket-code")}
+                      >
+                        {copiedKey === "ticket-code" ? (
+                          <Check data-icon="inline-start" />
+                        ) : (
+                          <Copy data-icon="inline-start" />
+                        )}
+                        {copiedKey === "ticket-code" ? "已复制" : "复制配对码"}
+                      </Button>
+                    )}
                     <Button
                       type="button"
                       size="sm"
@@ -306,10 +359,27 @@ export function DevicesPanel({
                               )}
                               {deviceStatus(d)}
                             </Badge>
+                            {d.node?.accessLevel &&
+                              d.node.accessLevel !== "none" &&
+                              d.role !== "controller" && (
+                                <Badge variant="outline">
+                                  {ACCESS_LABELS[d.node.accessLevel] ??
+                                    d.node.accessLevel}
+                                </Badge>
+                              )}
+                            {d.node?.requireApproval && (
+                              <Badge variant="outline">需本机确认</Badge>
+                            )}
                           </div>
                           <div className="mt-0.5 text-xs text-muted-foreground">
-                            {roleLabel(d.role)} · {d.platform || "unknown"} ·
-                            同步版本 {d.version}
+                            {[
+                              roleLabel(d.role),
+                              d.platform || "unknown",
+                              d.node?.leverVersion,
+                              `同步版本 ${d.version}`,
+                            ]
+                              .filter(Boolean)
+                              .join(" · ")}
                           </div>
                         </div>
                       </div>
@@ -319,9 +389,10 @@ export function DevicesPanel({
                           type="button"
                           size="xs"
                           variant="ghost"
-                          onClick={() =>
-                            setEditingId(isEditing ? undefined : d.id)
-                          }
+                          onClick={() => {
+                            setEditingId(isEditing ? undefined : d.id);
+                            setConfirmRevokeId(undefined);
+                          }}
                         >
                           {isEditing ? "收起" : "管理"}
                         </Button>
@@ -379,24 +450,46 @@ export function DevicesPanel({
                           ) : (
                             <span />
                           )}
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="destructive"
-                            onClick={() => {
-                              if (confirm(`撤销「${d.name}」的访问权限？`))
-                                void ws.act(async () => {
-                                  await ws.transport.request(
-                                    ws.path + "/devices/" + d.id,
-                                    "DELETE",
-                                  );
-                                  setEditingId(undefined);
-                                });
-                            }}
-                          >
-                            <Trash2 data-icon="inline-start" />
-                            撤销设备
-                          </Button>
+                          {!isSelf &&
+                            (confirmRevokeId === d.id ? (
+                              <div className="flex items-center gap-2">
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="ghost"
+                                  onClick={() => setConfirmRevokeId(undefined)}
+                                >
+                                  取消
+                                </Button>
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="destructive"
+                                  onClick={() =>
+                                    void ws.act(async () => {
+                                      await ws.transport.request(
+                                        ws.path + "/devices/" + d.id,
+                                        "DELETE",
+                                      );
+                                      setConfirmRevokeId(undefined);
+                                      setEditingId(undefined);
+                                    })
+                                  }
+                                >
+                                  确认撤销
+                                </Button>
+                              </div>
+                            ) : (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="destructive"
+                                onClick={() => setConfirmRevokeId(d.id)}
+                              >
+                                <Trash2 data-icon="inline-start" />
+                                撤销设备
+                              </Button>
+                            ))}
                         </div>
                       </div>
                     )}

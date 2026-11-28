@@ -18,6 +18,7 @@ export interface Identity {
   publicKey: string /* []byte */;
 }
 export interface DirectPairReceipt {
+  pendingApproval?: boolean;
   membership: Membership;
   grant: string;
   host: Device;
@@ -72,12 +73,14 @@ export interface ModelOption {
   efforts?: string[];
   defaultEffort?: string;
   fast?: boolean;
+  speeds?: string[];
 }
 export interface ModelSelection {
   provider?: string;
   model?: string;
   effort?: string;
   fast?: boolean;
+  speed?: string;
   permission?: string;
 }
 export interface AttachmentRef {
@@ -200,6 +203,7 @@ export interface Record {
   model?: string;
   effort?: string;
   fast?: boolean;
+  speed?: string;
   provider?: string;
   models?: ModelOption[];
   groups?: Group[];
@@ -441,6 +445,7 @@ export interface NodeDescriptor {
   online: boolean;
   draining: boolean;
   canControl: boolean;
+  requireApproval?: boolean;
   accessLevel: AccessLevel;
   readOnlyFs: boolean;
 }

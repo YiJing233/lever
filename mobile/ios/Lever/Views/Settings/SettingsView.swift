@@ -119,6 +119,15 @@ struct SettingsView: View {
                                         .font(.system(size: 12.5))
                                         .foregroundStyle(host.online ? LeverTheme.runningEmerald : LeverTheme.inkTertiary)
                                 }
+
+                                if store.coreStatus.directPeerIds?.contains(host.id) == true {
+                                    Button("解除", role: .destructive) {
+                                        unpairTarget = host.id
+                                        confirmUnpair = true
+                                    }
+                                    .font(.system(size: 12.5, weight: .medium))
+                                    .buttonStyle(.borderless)
+                                }
                             }
                             .padding(.vertical, 2)
                             .swipeActions {
@@ -208,9 +217,10 @@ struct SettingsView: View {
                     }
 
                     Button(role: .destructive) {
+                        unpairTarget = nil
                         confirmUnpair = true
                     } label: {
-                        Label("解除当前设备配对", systemImage: "link.badge.plus")
+                        Label(store.isDirectMode ? "解除当前设备配对" : "退出当前 Hub 连接", systemImage: "link.badge.plus")
                     }
                 }
             }
@@ -226,15 +236,15 @@ struct SettingsView: View {
             .sheet(isPresented: $pairAnother) {
                 PairingView(store: store)
             }
-            .alert("解除设备配对？", isPresented: $confirmUnpair) {
+            .alert(unpairTarget != nil || store.isDirectMode ? "解除设备配对？" : "退出当前 Hub 连接？", isPresented: $confirmUnpair) {
                 Button("取消", role: .cancel) { unpairTarget = nil }
-                Button("解除配对", role: .destructive) {
+                Button(unpairTarget != nil || store.isDirectMode ? "解除配对" : "退出连接", role: .destructive) {
                     let id = unpairTarget
                     unpairTarget = nil
                     Task { await store.unpair(peer: id) }
                 }
             } message: {
-                Text("将移除当前连接。其他独立配对的电脑仍可使用。")
+                Text(unpairTarget != nil ? "将解除与该直连电脑的配对。" : store.isDirectMode ? "将解除当前电脑直连配对。" : "将退出当前 Hub 空间连接；其他独立直连的电脑仍保留。")
             }
         }
     }

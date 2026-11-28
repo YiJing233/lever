@@ -147,7 +147,7 @@ final class LeverStore {
     }
 
     var hostDevices: [DeviceInfo] {
-        devices.filter { $0.role != "controller" }
+        devices.filter { $0.role != "controller" && !$0.revoked }
     }
 
     var anyDesktopActive: Bool {
@@ -372,6 +372,10 @@ final class LeverStore {
     }
 
     func reloadAfterUnpair(removed: String? = nil) async {
+        pollTask?.cancel()
+        pollTask = nil
+        refreshDebounceTask?.cancel()
+        refreshDebounceTask = nil
         guard let remaining = try? await bridge.status(), remaining.paired else {
             await resetWorkspaceState()
             return
@@ -390,6 +394,10 @@ final class LeverStore {
     }
 
     private func resetWorkspaceState(clearDisk: Bool = true) async {
+        pollTask?.cancel()
+        pollTask = nil
+        refreshDebounceTask?.cancel()
+        refreshDebounceTask = nil
         workspaceRevision &+= 1
         bridge.invalidateRequests()
         inFlightRefresh = false
