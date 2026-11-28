@@ -356,7 +356,7 @@ func TestLegacyProfilesUpgradeWithoutChangingSessionSettings(t *testing.T) {
 			agent.Profile.Scope = model.Scope{Roots: []model.Root{{ID: "new-root", Path: t.TempDir()}}, PrimaryRootID: "new-root"}
 			f.request("PUT", "/agents/"+agent.ID, agent, 200, &agent)
 			// Recreate the old persisted shape, including an omitted permission.
-			if _, err := f.a.Store.DB.Exec(`UPDATE sessions SET data=json_remove(json_set(data,'$.revision',1,'$.profile',json(?)),'$.roots','$.primaryRootId','$.selection.permission') WHERE id=?`, store.JSON(original), first.SessionID); err != nil {
+			if _, err := f.a.Store.DB.Exec(`UPDATE sessions SET data=json_remove(json_set(data,'$.revision',1,'$.profile',json(?)),'$.roots','$.primaryRootId','$.selection.permission','$.selection.speed') WHERE id=?`, store.JSON(original), first.SessionID); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := f.a.Store.DB.Exec(`UPDATE agents SET data=json_set(data,'$.revision',3) WHERE id=?`, agent.ID); err != nil {
@@ -421,7 +421,9 @@ func TestLegacyProfilesUpgradeWithoutChangingSessionSettings(t *testing.T) {
 			if len(next.Items) != 1 || json.Unmarshal([]byte(strings.TrimPrefix(next.Items[0].Text, "wire:")), &receipt) != nil {
 				t.Fatal("resumed execution did not report its native settings")
 			}
-			if receipt["native"] != bound.NativeID || receipt["cwd"] != original.Roots[0].Path || receipt["instructions"] != agent.Profile.Instructions || next.Selection != selection || next.Handoff {
+			resumedSelection := selection
+			resumedSelection.SyncSpeed()
+			if receipt["native"] != bound.NativeID || receipt["cwd"] != original.Roots[0].Path || receipt["instructions"] != agent.Profile.Instructions || next.Selection != resumedSelection || next.Handoff {
 				t.Fatal("upgraded conversation did not resume with current instructions and its original settings", receipt)
 			}
 		})
