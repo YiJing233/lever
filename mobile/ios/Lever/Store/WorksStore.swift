@@ -13,6 +13,71 @@ struct NoteDraft: Codable, Sendable {
     var conflict = false
 }
 
+/// Urgency level of a task deadline, aligned with Desktop `taskDeadlineLogic.ts`.
+enum DeadlineUrgency: Hashable {
+    case overdue
+    case today
+    case soon
+    case normal
+}
+
+/// Primary reason a task surfaces in the Works Inbox, aligned with Desktop `taskBoardModel.ts`.
+enum InboxReason: String, CaseIterable, Identifiable, Hashable {
+    case request
+    case attention
+    case deadline
+    case review
+    case unconfirmed
+
+    var id: String { rawValue }
+
+    var rank: Int {
+        switch self {
+        case .request: 0
+        case .attention: 1
+        case .deadline: 2
+        case .review: 3
+        case .unconfirmed: 4
+        }
+    }
+
+    var label: String {
+        switch self {
+        case .request: "需审批"
+        case .attention: "执行失败"
+        case .deadline: "即将截止"
+        case .review: "待验收"
+        case .unconfirmed: "待确认"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .request: "hand.raised.fill"
+        case .attention: "exclamationmark.triangle.fill"
+        case .deadline: "clock.badge.exclamationmark"
+        case .review: "checkmark.seal.fill"
+        case .unconfirmed: "sparkles"
+        }
+    }
+}
+
+/// Per-Agent live queue & slot telemetry, aligned with Desktop `TaskAgentDock`.
+struct AgentQueueMetric: Identifiable, Hashable {
+    var id: String { "\(deviceId)|\(agentId)" }
+    let deviceId: String
+    let agentId: String
+    let name: String
+    let avatar: String?
+    let avatarSpec: AvatarSpec?
+    var running: Int
+    var concurrency: Int
+    var queued: Int
+    var attention: Int
+    var paused: Bool
+    var intervalMinutes: Int
+}
+
 /// A task as the Works board shows it, from any record kind and device.
 struct BoardTask: Identifiable, Hashable {
     enum Status: String { case unconfirmed, todo, queued, running, attention, review, done, closed }
@@ -23,20 +88,82 @@ struct BoardTask: Identifiable, Hashable {
     var title: String
     var status: Status
     var noteId: String? = nil
+    var noteTitle: String? = nil
     var agentId: String? = nil
     var project = ""
     var priority = ""
     var source = ""
     var kind = ""
+    var reference = ""
+    var remoteState = ""
+    var createdByAgentId: String? = nil
     var body = ""
     var url: String? = nil
     var execution: TaskExecution? = nil
     var queue: TaskQueueEntry? = nil
     var dueAt: Int64? = nil
     var dueDate: String? = nil
+    var remindOffsets: [Int]? = nil
+    var snoozedUntil: Int64? = nil
     var automationId: String? = nil
 
-    var needsAttention: Bool { status == .attention || status == .review || status == .unconfirmed }
+    var needsAttention: Bool {
+        status == .attention || status == .review || status == .unconfirmed || (queue?.error?.isEmpty == false)
+    }
+
+    var canHandOff: Bool {
+        guard record != "automation", status == .todo || status == .unconfirmed else { return false }
+        guard let st = execution?.status else { return true }
+        return !["queued", "starting", "running", "cancelling", "paused"].contains(st)
+    }
+
+    func resolvedDueDate(allDayTime: String = "09:00") -> Date? {
+        if let dueAt, dueAt > 0 {
+            return Date(timeIntervalSince1970: Double(dueAt) / 1000)
+        }
+        guard let dueDate, !dueDate.isEmpty else { return nil }
+        let parts = allDayTime.split(separator: ":").compactMap { Int($0) }
+        let hh = parts.count >= 1 ? parts[0] : 9
+        let mm = parts.count >= 2 ? parts[1] : 0
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd HH:mm"
+        return f.date(from: String(format: "%@ %02d:%02d", dueDate, hh, mm))
+    }
+
+    func deadlineUrgency(now: Date = .now, allDayTime: String = "09:00") -> DeadlineUrgency? {
+        guard status != .done && status != .closed, let d = resolvedDueDate(allDayTime: allDayTime) else {
+            return nil
+        }
+        if let snoozed = snoozedUntil, Double(snoozed) / 1000 > now.timeIntervalSince1970, d <= now {
+            return .soon
+        }
+        if d < now { return .overdue }
+        if Calendar.current.isDateInToday(d) { return .today }
+        if d.timeIntervalSince(now) <= 48 * 3600 { return .soon }
+        return .normal
+    }
+
+    func deadlineLabel(now: Date = .now, allDayTime: String = "09:00") -> String? {
+        guard let d = resolvedDueDate(allDayTime: allDayTime) else { return nil }
+        let cal = Calendar.current
+        let hasExactTime = (dueAt ?? 0) > 0 && (dueDate == nil || dueDate?.isEmpty == true)
+        if status != .done && status != .closed && d < now {
+            let mins = max(1, Int(now.timeIntervalSince(d) / 60))
+            if mins < 60 { return "逾期 \(mins)分" }
+            let hours = mins / 60
+            if hours < 24 { return "逾期 \(hours)h" }
+            return "逾期 \(max(1, hours / 24))天"
+        }
+        let tf = DateFormatter()
+        tf.dateFormat = "HH:mm"
+        let timeSuffix = hasExactTime ? " \(tf.string(from: d))" : ""
+        if cal.isDateInToday(d) { return "今天\(timeSuffix)" }
+        if cal.isDateInTomorrow(d) { return "明天\(timeSuffix)" }
+        let df = DateFormatter()
+        df.dateFormat = cal.component(.year, from: d) == cal.component(.year, from: now) ? "M/d" : "yy/M/d"
+        return df.string(from: d) + (hasExactTime ? timeSuffix : "")
+    }
 }
 
 /// Works and Automations of every paired device. Changes that can wait are
@@ -54,6 +181,7 @@ final class WorksStore {
 
     var works: [String: WorksSnapshot] = [:]
     var automations: [String: AutomationSnapshot] = [:]
+    var planHistory: [String: [AutomationRun]] = [:]
     var notes: [String: TaskNote] = [:]
     var handovers: [String: NoteHandover] = [:]
     var drafts: [String: NoteDraft] = [:]
@@ -224,6 +352,7 @@ final class WorksStore {
         let workflows = Dictionary(snapshot.workflows.map { ($0.taskId, $0) }, uniquingKeysWith: { a, _ in a })
         let deadlines = Dictionary(snapshot.deadlines.map { ($0.taskId, $0) }, uniquingKeysWith: { a, _ in a })
         let projects = Dictionary(snapshot.notes.map { ($0.id, $0.project ?? "") }, uniquingKeysWith: { a, _ in a })
+        let noteTitles = Dictionary(snapshot.notes.map { ($0.id, $0.title) }, uniquingKeysWith: { a, _ in a })
         func status(_ id: String, done: Bool, proposed: Bool = false) -> BoardTask.Status {
             let workflow = workflows[id], execution = executions[id]
             if workflow?.closed == true { return .closed }
@@ -239,33 +368,57 @@ final class WorksStore {
             return proposed && workflow?.accepted != true ? .unconfirmed : .todo
         }
         func card(_ id: String, _ record: String, _ title: String, done: Bool, agent: String?, proposed: Bool = false) -> BoardTask {
-            let execution = executions[id], queue = workflows[id]?.queue
-            return BoardTask(deviceId: device, taskId: id, record: record, title: title, status: status(id, done: done, proposed: proposed),
-                             agentId: execution?.agentId ?? queue?.agentId ?? agent, execution: execution, queue: queue,
-                             dueAt: deadlines[id]?.dueAt, dueDate: deadlines[id]?.dueDate)
+            let execution = executions[id], queue = workflows[id]?.queue, dl = deadlines[id]
+            return BoardTask(
+                deviceId: device,
+                taskId: id,
+                record: record,
+                title: title,
+                status: status(id, done: done, proposed: proposed),
+                agentId: execution?.agentId ?? queue?.agentId ?? agent,
+                execution: execution,
+                queue: queue,
+                dueAt: dl?.dueAt,
+                dueDate: dl?.dueDate,
+                remindOffsets: dl?.remindOffsets,
+                snoozedUntil: dl?.snoozedUntil
+            )
         }
         var out: [BoardTask] = []
         for item in snapshot.workItems {
             var task = card(item.id, "workItem", item.title, done: item.done, agent: item.assigneeAgentId, proposed: item.createdByAgentId != nil)
-            task.project = item.project ?? ""; task.priority = item.priority ?? ""; task.body = item.body ?? ""; task.kind = "workItem"
+            task.project = item.project ?? ""
+            task.priority = item.priority ?? ""
+            task.body = item.body ?? ""
+            task.kind = "workItem"
+            task.createdByAgentId = item.createdByAgentId
             out.append(task)
         }
         for note in snapshot.noteTasks {
             var task = card(note.id, "note", note.title, done: note.done == true, agent: note.agentId)
-            task.noteId = note.noteId; task.kind = "note"
+            task.noteId = note.noteId
+            task.noteTitle = noteTitles[note.noteId]
+            task.kind = "note"
             task.project = note.repository ?? projects[note.noteId] ?? ""
             out.append(task)
         }
         for external in snapshot.externalTasks {
             var task = card(external.id, "external", external.title, done: external.done, agent: nil)
-            task.project = external.project; task.source = external.source; task.kind = external.kind
-            task.body = external.body ?? ""; task.url = external.url
-            task.dueAt = task.dueAt ?? external.dueAt; task.dueDate = task.dueDate ?? external.dueDate
+            task.project = external.project
+            task.source = external.source
+            task.kind = external.kind
+            task.reference = external.reference
+            task.remoteState = external.state
+            task.body = external.body ?? ""
+            task.url = external.url
+            task.dueAt = task.dueAt ?? external.dueAt
+            task.dueDate = task.dueDate ?? external.dueDate
             out.append(task)
         }
         for execution in snapshot.executions where execution.automationId != nil && execution.title != nil {
             var task = card(execution.taskId, "automation", execution.title ?? "", done: execution.done, agent: execution.agentId)
-            task.automationId = execution.automationId; task.kind = "automation"
+            task.automationId = execution.automationId
+            task.kind = "automation"
             out.append(task)
         }
         return out.filter { workflows[$0.taskId]?.disposition != "deleted" }
@@ -863,5 +1016,385 @@ final class WorksStore {
 
     func markRunDone(_ device: String, _ run: AutomationRun) {
         queue(device, "PATCH", "/tasks/automation-runs/\(run.id)", body: .object(["done": .bool(true)]))
+        if let idx = automations[device]?.runs.firstIndex(where: { $0.id == run.id }) {
+            automations[device]?.runs[idx].execution?.done = true
+        }
+        let hKey = Self.key(device, run.automationId)
+        if let idx = planHistory[hKey]?.firstIndex(where: { $0.id == run.id }) {
+            planHistory[hKey]?[idx].execution?.done = true
+        }
+    }
+
+    // MARK: - Desktop-Aligned Inbox, Queue Telemetry & Automation Intelligence
+
+    func allDayTime(for device: String) -> String {
+        works[device]?.reminderSettings.allDayReminderTime ?? "09:00"
+    }
+
+    func pendingRequest(deviceId: String, runId: String?) -> ArchiveRecord? {
+        guard let runId, !runId.isEmpty else { return nil }
+        let prefix = "\(deviceId)|"
+        for (key, records) in store.chatRecordsByKey where key.hasPrefix(prefix) {
+            if let req = records.first(where: { $0.kind == "request" && $0.status == "pending" && $0.runId == runId }) {
+                return req
+            }
+        }
+        return store.mergedIndex(for: deviceId).first {
+            $0.kind == "request" && $0.status == "pending" && $0.runId == runId
+        }
+    }
+
+    func hasPendingRequest(deviceId: String, execution: TaskExecution?) -> Bool {
+        if pendingRequest(deviceId: deviceId, runId: execution?.runId) != nil {
+            return true
+        }
+        return execution?.status == "waiting_user"
+    }
+
+    func inboxReason(for task: BoardTask, now: Date = .now) -> InboxReason? {
+        guard task.status != .closed && task.status != .done else { return nil }
+        if let runId = task.execution?.runId, pendingRequest(deviceId: task.deviceId, runId: runId) != nil {
+            return .request
+        }
+        if task.execution?.status == "waiting_user" {
+            return .request
+        }
+        if task.status == .attention || (task.queue?.error?.isEmpty == false) {
+            return .attention
+        }
+        if let urgency = task.deadlineUrgency(now: now, allDayTime: allDayTime(for: task.deviceId)),
+           urgency == .overdue || urgency == .today {
+            return .deadline
+        }
+        if task.status == .review {
+            return .review
+        }
+        if task.status == .unconfirmed {
+            return .unconfirmed
+        }
+        return nil
+    }
+
+    var inboxCount: Int {
+        let now = Date()
+        return tasks.reduce(0) { count, task in
+            count + (inboxReason(for: task, now: now) != nil ? 1 : 0)
+        }
+    }
+
+    func sortedInboxTasks(_ list: [BoardTask], now: Date = .now) -> [(task: BoardTask, reason: InboxReason)] {
+        let pairs: [(task: BoardTask, reason: InboxReason)] = list.compactMap { task in
+            guard let reason = inboxReason(for: task, now: now) else { return nil }
+            return (task, reason)
+        }
+        return pairs.sorted { lhs, rhs in
+            if lhs.reason.rank != rhs.reason.rank { return lhs.reason.rank < rhs.reason.rank }
+            let dueA = lhs.task.dueAt ?? 0
+            let dueB = rhs.task.dueAt ?? 0
+            if dueA > 0 && dueB > 0 && dueA != dueB { return dueA < dueB }
+            if dueA > 0 && dueB == 0 { return true }
+            if dueB > 0 && dueA == 0 { return false }
+            let pA = Self.priorityRank(lhs.task.priority)
+            let pB = Self.priorityRank(rhs.task.priority)
+            if pA != pB { return pA < pB }
+            return (lhs.task.execution?.activityAt ?? "") > (rhs.task.execution?.activityAt ?? "")
+        }
+    }
+
+    static func priorityRank(_ p: String) -> Int {
+        switch p {
+        case "urgent": 0
+        case "high": 1
+        case "medium": 2
+        case "low": 3
+        default: 4
+        }
+    }
+
+    func existingProjects(on device: String) -> [String] {
+        var set = Set<String>()
+        if let snap = works[device] {
+            for item in snap.workItems {
+                if let p = item.project?.trimmingCharacters(in: .whitespacesAndNewlines), !p.isEmpty { set.insert(p) }
+            }
+            for note in snap.notes {
+                if let p = note.project?.trimmingCharacters(in: .whitespacesAndNewlines), !p.isEmpty { set.insert(p) }
+            }
+        }
+        return set.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
+
+    func agentQueueMetrics(for scopedDevices: [String]) -> [AgentQueueMetric] {
+        var result: [AgentQueueMetric] = []
+        for dev in scopedDevices {
+            let devTasks = boardTasks(dev)
+            let records = store.mergedIndex(for: dev).filter { $0.kind == "agent" }
+            for rec in records {
+                let q = agentQueue(dev, rec.id)
+                let concurrency = max(1, q.taskConcurrency ?? 1)
+                let paused = q.taskQueuePaused ?? false
+                let interval = max(0, q.taskStartIntervalMinutes ?? 0)
+                var running = 0
+                var queued = 0
+                var attention = 0
+                for t in devTasks where t.agentId == rec.id {
+                    if let st = t.execution?.status, ["queued", "starting", "running", "cancelling"].contains(st) {
+                        running += 1
+                    } else if t.status == .queued {
+                        queued += 1
+                    }
+                    if t.status == .attention || t.execution?.status == "waiting_user" {
+                        attention += 1
+                    }
+                }
+                result.append(AgentQueueMetric(
+                    deviceId: dev,
+                    agentId: rec.id,
+                    name: rec.title ?? "Agent",
+                    avatar: rec.avatar,
+                    avatarSpec: rec.avatarSpec,
+                    running: running,
+                    concurrency: concurrency,
+                    queued: queued,
+                    attention: attention,
+                    paused: paused,
+                    intervalMinutes: interval
+                ))
+            }
+        }
+        return result
+    }
+
+    func queueWaitSummary(for task: BoardTask) -> String? {
+        guard let q = task.queue else { return nil }
+        if let err = q.error, !err.isEmpty { return err }
+        let settings = agentQueue(task.deviceId, q.agentId)
+        if settings.taskQueuePaused == true { return "队列已暂停消费" }
+        let concurrency = max(1, settings.taskConcurrency ?? 1)
+        let activeCount = boardTasks(task.deviceId).filter {
+            $0.agentId == q.agentId && ["queued", "starting", "running", "cancelling"].contains($0.execution?.status ?? "")
+        }.count
+        if activeCount >= concurrency {
+            return "槽位已满 (\(activeCount)/\(concurrency))"
+        }
+        return "准备启动"
+    }
+
+    func patchWorkItem(
+        _ device: String,
+        id: String,
+        title: String? = nil,
+        body: String? = nil,
+        project: String? = nil,
+        priority: String? = nil,
+        assignee: String?? = nil
+    ) {
+        var fields: [String: JSONValue] = [:]
+        if let title { fields["title"] = .string(title) }
+        if let body { fields["body"] = .string(body) }
+        if let project { fields["project"] = .string(project) }
+        if let priority { fields["priority"] = .string(priority) }
+        if let assignee { fields["assigneeAgentId"] = .string(assignee ?? "") }
+        guard !fields.isEmpty else { return }
+        queue(device, "PATCH", "/tasks/work-items/\(id)", body: .object(fields))
+        if let index = works[device]?.workItems.firstIndex(where: { $0.id == id }) {
+            if let title { works[device]?.workItems[index].title = title }
+            if let body { works[device]?.workItems[index].body = body }
+            if let project { works[device]?.workItems[index].project = project }
+            if let priority { works[device]?.workItems[index].priority = priority }
+            if let assignee { works[device]?.workItems[index].assigneeAgentId = assignee }
+        }
+    }
+
+    @discardableResult
+    func createWorkItem(_ device: String, title: String, body: String, project: String, priority: String, assignee: String?) -> WorkItem {
+        let id = UUID().uuidString.lowercased()
+        var fields: [String: JSONValue] = [
+            "id": .string(id),
+            "title": .string(title),
+            "body": .string(body),
+            "project": .string(project),
+            "priority": .string(priority),
+        ]
+        if let assignee, !assignee.isEmpty { fields["assigneeAgentId"] = .string(assignee) }
+        queue(device, "POST", "/tasks/work-items", body: .object(fields))
+        let item = WorkItem(
+            id: id,
+            title: title,
+            body: body,
+            project: project,
+            priority: priority,
+            assigneeAgentId: assignee,
+            createdAt: ISO8601DateFormatter().string(from: Date()),
+            done: false
+        )
+        works[device]?.workItems.insert(item, at: 0)
+        return item
+    }
+
+    func sendFollowUp(deviceId: String, execution: TaskExecution, text: String) async throws {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let mode: SendTargetMode = execution.topic == true ? .topicReply(execution.sessionId) : .main
+        let isBusy = ["queued", "starting", "running", "cancelling"].contains(execution.status)
+        _ = try await store.sendMessage(
+            deviceId: deviceId,
+            agentId: execution.agentId,
+            chatId: execution.chatId,
+            isPrivate: false,
+            text: trimmed,
+            mode: mode,
+            delivery: isBusy ? "queue" : nil
+        )
+        Task { await refresh() }
+    }
+
+    func workItem(_ device: String, _ id: String) -> WorkItem? {
+        works[device]?.workItems.first { $0.id == id }
+    }
+
+    func workflow(_ device: String, _ taskId: String) -> TaskWorkflow? {
+        works[device]?.workflows.first { $0.taskId == taskId }
+    }
+
+    func execution(_ device: String, _ taskId: String) -> TaskExecution? {
+        works[device]?.executions.first { $0.taskId == taskId }
+    }
+
+    func notifyPolicy(of plan: Automation) -> String {
+        if let p = plan.notifyPolicy, ["always", "actionable", "silent"].contains(p) { return p }
+        return plan.quiet == true ? "silent" : "always"
+    }
+
+    func deliveryMode(of plan: Automation) -> String {
+        if let m = plan.deliveryMode, ["deliver", "audit", "propose", "curate"].contains(m) { return m }
+        return plan.workItem == true ? "propose" : "deliver"
+    }
+
+    func plan(_ device: String, _ planId: String) -> Automation? {
+        automations[device]?.automations.first { $0.id == planId }
+    }
+
+    func isSilentOutcome(_ run: AutomationRun, plan: Automation?) -> Bool {
+        if run.status == "failed" || run.status == "waiting_user" { return false }
+        if let ids = run.workItemIds, !ids.isEmpty { return false }
+        if run.status == "skipped" { return true }
+        if let plan, notifyPolicy(of: plan) == "silent", run.status == "completed" { return true }
+        return false
+    }
+
+    func hasPendingRunWorkItems(_ device: String, _ run: AutomationRun) -> Bool {
+        for id in run.workItemIds ?? [] {
+            guard let item = workItem(device, id), !item.done else { continue }
+            let wf = workflow(device, id)
+            let ex = execution(device, id)
+            if wf?.accepted != true && wf?.closed != true && wf?.queue == nil && ex == nil {
+                return true
+            }
+        }
+        return false
+    }
+
+    func runNeedsAttention(_ device: String, _ run: AutomationRun) -> Bool {
+        if run.execution?.done == true { return false }
+        if run.status == "failed" || run.status == "waiting_user" { return true }
+        if let runId = run.execution?.runId, pendingRequest(deviceId: device, runId: runId) != nil {
+            return true
+        }
+        return hasPendingRunWorkItems(device, run)
+    }
+
+    static func isAskPermissionString(_ raw: String?) -> Bool {
+        guard let raw, !raw.isEmpty else { return false }
+        let normalized = raw.lowercased().replacingOccurrences(of: "-", with: "_").replacingOccurrences(of: " ", with: "_")
+        return normalized == "ask" || normalized == "request_review"
+    }
+
+    func planHasAskPermission(_ device: String, _ plan: Automation) -> Bool {
+        for target in plan.effectiveTargets where target.enabled != false {
+            let effectivePerm = target.selection?.permission ?? plan.selection?.permission ?? agentRecord(device, target.agentId)?.permission
+            if Self.isAskPermissionString(effectivePerm) {
+                return true
+            }
+        }
+        return false
+    }
+
+    func planNeedsAttention(_ device: String, _ plan: Automation) -> Bool {
+        if plan.error != nil || plan.sourceError != nil || plan.sourceDisabled == true {
+            return true
+        }
+        if plan.enabled && planHasAskPermission(device, plan) {
+            return true
+        }
+        return (automations[device]?.runs ?? []).contains { $0.automationId == plan.id && runNeedsAttention(device, $0) }
+    }
+
+    var attentionAutomationCount: Int {
+        var count = 0
+        for entry in runs where runNeedsAttention(entry.device, entry.run) {
+            count += 1
+        }
+        for entry in plans {
+            if entry.plan.error != nil || entry.plan.sourceError != nil || entry.plan.sourceDisabled == true {
+                count += 1
+            }
+        }
+        return count
+    }
+
+    @discardableResult
+    func switchPlanToAutoPermission(_ device: String, _ plan: Automation) async throws -> Automation {
+        var next = plan.input
+        if var targets = next.targets, !targets.isEmpty {
+            for idx in targets.indices where targets[idx].enabled != false {
+                let effective = targets[idx].selection?.permission ?? plan.selection?.permission ?? agentRecord(device, targets[idx].agentId)?.permission
+                if Self.isAskPermissionString(effective) {
+                    var sel = targets[idx].selection ?? AutomationSelection()
+                    sel.permission = "auto"
+                    targets[idx].selection = sel
+                }
+            }
+            next.targets = targets
+        } else {
+            var sel = next.selection ?? AutomationSelection()
+            sel.permission = "auto"
+            next.selection = sel
+        }
+        return try await savePlan(device, id: plan.id, next)
+    }
+
+    func loadPlanHistory(_ device: String, _ planId: String) async {
+        guard let fetched: [AutomationRun] = try? await bridge.request("GET", path: "/api/nodes/\(device)/tasks/automations/\(planId)/history") else {
+            return
+        }
+        planHistory[Self.key(device, planId)] = fetched
+    }
+
+    func runsForPlan(_ device: String, _ planId: String) -> [AutomationRun] {
+        let hKey = Self.key(device, planId)
+        let snapRuns = (automations[device]?.runs ?? []).filter { $0.automationId == planId }
+        guard let hist = planHistory[hKey], !hist.isEmpty else { return snapRuns }
+        var map = Dictionary(uniqueKeysWithValues: hist.map { ($0.id, $0) })
+        for r in snapRuns {
+            map[r.id] = r
+        }
+        return map.values.sorted { $0.createdAt > $1.createdAt }
+    }
+
+    func resolveRunAgentRecord(_ device: String, run: AutomationRun, plan: Automation?) -> ArchiveRecord? {
+        if let aid = run.agentId ?? run.execution?.agentId, let rec = agentRecord(device, aid) {
+            return rec
+        }
+        if let plan {
+            if let tid = run.targetId, let target = plan.effectiveTargets.first(where: { $0.id == tid }),
+               let rec = agentRecord(device, target.agentId) {
+                return rec
+            }
+            if let firstAid = plan.effectiveTargets.first?.agentId, let rec = agentRecord(device, firstAid) {
+                return rec
+            }
+        }
+        return nil
     }
 }

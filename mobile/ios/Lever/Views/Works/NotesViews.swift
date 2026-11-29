@@ -3,21 +3,28 @@ import SwiftUI
 import UIKit
 import WebKit
 
-/// Notes of the selected devices, supporting offline full-text search and archive/trash lifecycle.
+/// Notes of the selected devices, supporting offline full-text search, project badges, and archive/trash lifecycle.
 struct NotesListView: View {
     @Bindable var works: WorksStore
     let devices: [String]
     let search: String
     let open: (NoteRoute) -> Void
+    var onCreateNote: (() -> Void)? = nil
 
     @State private var stateFilter = "active"
 
-    private var term: String { search.trimmingCharacters(in: .whitespaces).lowercased() }
+    private var term: String { search.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+
+    private var archivedCount: Int {
+        devices.reduce(0) { $0 + (works.works[$1]?.notes.filter { $0.state == "archived" }.count ?? 0) }
+    }
+
+    private var deletedCount: Int {
+        devices.reduce(0) { $0 + (works.works[$1]?.notes.filter { $0.state == "deleted" }.count ?? 0) }
+    }
 
     private var hasNonActive: Bool {
-        devices.contains { dev in
-            (works.works[dev]?.notes ?? []).contains { $0.state == "archived" || $0.state == "deleted" }
-        }
+        archivedCount > 0 || deletedCount > 0 || stateFilter != "active"
     }
 
     private var notes: [(device: String, note: TaskNoteSummary)] {
@@ -30,92 +37,217 @@ struct NotesListView: View {
     }
 
     var body: some View {
-        List {
-            if hasNonActive || stateFilter != "active" {
-                Section {
-                    Picker("状态", selection: $stateFilter) {
-                        Text("活跃").tag("active")
-                        Text("已归档").tag("archived")
-                        Text("回收站").tag("deleted")
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 12) {
+                if hasNonActive {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 7) {
+                            noteFilterPill("活跃", tag: "active", count: nil)
+                            if archivedCount > 0 || stateFilter == "archived" {
+                                noteFilterPill("已归档", tag: "archived", count: archivedCount)
+                            }
+                            if deletedCount > 0 || stateFilter == "deleted" {
+                                noteFilterPill("最近删除", tag: "deleted", count: deletedCount)
+                            }
+                        }
+                        .padding(.horizontal, 16)
                     }
-                    .pickerStyle(.segmented)
-                    .listRowBackground(Color.clear)
-                    .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+                }
+
+                if notes.isEmpty {
+                    emptyNotesView
+                        .padding(.top, 44)
+                        .padding(.horizontal, 20)
+                } else {
+                    VStack(spacing: 0) {
+                        ForEach(Array(notes.enumerated()), id: \.element.note.id) { idx, entry in
+                            noteRow(entry)
+                            if idx < notes.count - 1 {
+                                Rectangle()
+                                    .fill(LeverTheme.hairline)
+                                    .frame(height: 0.5)
+                                    .padding(.leading, 48)
+                            }
+                        }
+                    }
+                    .background(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .fill(LeverTheme.surface)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .strokeBorder(LeverTheme.hairline, lineWidth: 0.5)
+                            )
+                    )
+                    .padding(.horizontal, 16)
                 }
             }
+            .padding(.top, 4)
+            .padding(.bottom, 28)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .refreshable { await works.refresh() }
+    }
 
-            if notes.isEmpty {
-                Text(stateFilter == "active" ? "没有笔记" : "列表为空")
-                    .foregroundStyle(LeverTheme.inkTertiary)
-                    .listRowBackground(Color.clear)
+    private func noteFilterPill(_ label: String, tag: String, count: Int?) -> some View {
+        let active = stateFilter == tag
+        return Button {
+            Haptics.light()
+            withAnimation(.spring(response: 0.25, dampingFraction: 0.86)) {
+                stateFilter = tag
             }
+        } label: {
+            HStack(spacing: 4.5) {
+                Text(label)
+                    .font(.system(size: 12.5, weight: active ? .semibold : .medium))
+                if let count, count > 0 {
+                    Text("\(count)")
+                        .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                        .opacity(active ? 0.85 : 0.65)
+                }
+            }
+            .foregroundStyle(active ? LeverTheme.canvas : LeverTheme.inkPrimary)
+            .padding(.horizontal, 12)
+            .frame(height: 30)
+            .background(
+                Capsule()
+                    .fill(active ? LeverTheme.inkPrimary : LeverTheme.surface)
+                    .overlay(Capsule().strokeBorder(active ? Color.clear : LeverTheme.hairline, lineWidth: 0.5))
+            )
+        }
+        .buttonStyle(.plain)
+    }
 
-            ForEach(notes, id: \.note.id) { entry in
-                let key = WorksStore.key(entry.device, entry.note.id)
-                let shownTitle = works.drafts[key]?.title ?? entry.note.title
-                let shownProject = works.drafts[key]?.project ?? entry.note.project
-                let snippet = works.noteBodySnippet(entry.device, entry.note.id, matching: term)
+    private func noteRow(_ entry: (device: String, note: TaskNoteSummary)) -> some View {
+        let key = WorksStore.key(entry.device, entry.note.id)
+        let shownTitle = works.drafts[key]?.title ?? entry.note.title
+        let shownProject = works.drafts[key]?.project ?? entry.note.project
+        let snippet = works.noteBodySnippet(entry.device, entry.note.id, matching: term)
+        let previewLine: String? = {
+            if let snippet, snippet != shownTitle { return snippet }
+            let raw = (works.drafts[key]?.content ?? works.notes[key]?.content)?.plainText ?? ""
+            let first = raw.split(whereSeparator: \.isNewline)
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+                .first { !$0.isEmpty && $0 != shownTitle }
+            return first
+        }()
+        let canManage = entry.note.markdown != true && works.canEditNotes(entry.device)
 
-                Button { open(NoteRoute(deviceId: entry.device, noteId: entry.note.id)) } label: {
-                    HStack(alignment: .top, spacing: 10) {
-                        Image(systemName: entry.note.markdown == true ? "doc.plaintext" : "doc.text")
-                            .foregroundStyle(LeverTheme.inkTertiary)
-                            .padding(.top, 2)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(shownTitle.isEmpty ? "未命名笔记" : shownTitle)
-                                .foregroundStyle(LeverTheme.inkPrimary)
-                                .lineLimit(1)
-                            if let snippet, snippet != shownTitle {
-                                Text(snippet)
-                                    .font(.system(size: 12.5))
-                                    .foregroundStyle(LeverTheme.inkSecondary)
-                                    .lineLimit(1)
-                            }
-                            HStack(spacing: 6) {
-                                if let project = shownProject, !project.isEmpty { Text("#" + project) }
-                                if devices.count > 1, let name = works.device(entry.device)?.name { Text(name) }
-                                if entry.note.conflict != nil {
-                                    Text("文件冲突").foregroundStyle(LeverTheme.approvalAmber)
-                                }
-                            }
-                            .font(.system(size: 12))
-                            .foregroundStyle(LeverTheme.inkTertiary)
-                        }
-                        Spacer()
+        return Button {
+            Haptics.light()
+            open(NoteRoute(deviceId: entry.device, noteId: entry.note.id))
+        } label: {
+            HStack(alignment: .center, spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(LeverTheme.surfaceInset)
+                        .frame(width: 32, height: 32)
+                    Image(systemName: entry.note.markdown == true ? "doc.plaintext" : "doc.text")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(LeverTheme.inkSecondary)
+                }
+
+                VStack(alignment: .leading, spacing: 3.5) {
+                    HStack(spacing: 6) {
+                        Text(shownTitle.isEmpty ? "未命名笔记" : shownTitle)
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundStyle(LeverTheme.inkPrimary)
+                            .lineLimit(1)
+
                         if works.drafts[key] != nil {
-                            Circle().fill(LeverTheme.approvalAmber).frame(width: 7, height: 7).padding(.top, 6)
+                            WorkbenchStatusPill(text: "待同步", showDot: true, tone: .attention)
+                        } else if entry.note.conflict != nil {
+                            WorkbenchStatusPill(text: "冲突", tone: .danger)
                         }
                     }
-                }
-                .swipeActions(edge: .trailing) {
-                    if entry.note.markdown != true && works.canEditNotes(entry.device) {
-                        if entry.note.state == "active" {
-                            Button(role: .destructive) {
-                                works.setNoteState(entry.device, entry.note.id, state: "deleted")
-                            } label: { Label("删除", systemImage: "trash") }
-                            Button {
-                                works.setNoteState(entry.device, entry.note.id, state: "archived")
-                            } label: { Label("归档", systemImage: "archivebox") }
-                            .tint(LeverTheme.inkSecondary)
-                        } else {
-                            Button {
-                                works.setNoteState(entry.device, entry.note.id, state: "active")
-                            } label: { Label("恢复", systemImage: "arrow.uturn.backward") }
-                            .tint(LeverTheme.runningEmerald)
+
+                    if let previewLine, !previewLine.isEmpty {
+                        Text(previewLine)
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(LeverTheme.inkSecondary)
+                            .lineLimit(1)
+                    }
+
+                    if (shownProject?.isEmpty == false) || (devices.count > 1 && works.device(entry.device) != nil) || entry.note.markdown == true {
+                        HStack(spacing: 6) {
+                            if entry.note.markdown == true {
+                                Text("Markdown")
+                            }
+                            if let project = shownProject, !project.isEmpty {
+                                Text("#\(project)")
+                            }
+                            if devices.count > 1, let devName = works.device(entry.device)?.name {
+                                Text(devName)
+                            }
                         }
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(LeverTheme.inkTertiary)
+                        .lineLimit(1)
+                    }
+                }
+
+                Spacer(minLength: 4)
+
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(LeverTheme.inkTertiary)
+            }
+            .padding(.horizontal, 13)
+            .padding(.vertical, 11)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            if canManage {
+                if entry.note.state == "active" {
+                    Button {
+                        works.setNoteState(entry.device, entry.note.id, state: "archived")
+                    } label: {
+                        Label("归档笔记", systemImage: "archivebox")
+                    }
+                    Button(role: .destructive) {
+                        works.setNoteState(entry.device, entry.note.id, state: "deleted")
+                    } label: {
+                        Label("移入最近删除", systemImage: "trash")
+                    }
+                } else {
+                    Button {
+                        works.setNoteState(entry.device, entry.note.id, state: "active")
+                    } label: {
+                        Label("恢复为活跃笔记", systemImage: "arrow.uturn.backward")
                     }
                 }
             }
         }
-        .listStyle(.insetGrouped)
-        .scrollContentBackground(.hidden)
-        .refreshable { await works.refresh() }
-        .modifier(SoftBottomScrollEdgeModifier())
+    }
+
+    private var emptyNotesView: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "doc.text")
+                .font(.system(size: 32, weight: .light))
+                .foregroundStyle(LeverTheme.inkTertiary)
+
+            Text(stateFilter == "active" ? (term.isEmpty ? "还没有工作笔记" : "没有匹配的笔记") : "此列表为空")
+                .font(.system(size: 15.5, weight: .semibold))
+                .foregroundStyle(LeverTheme.inkPrimary)
+
+            if stateFilter == "active" && term.isEmpty {
+                Text("在笔记中记录需求、拆解待办并直接 @Agent 交接执行；离线修改会在恢复连接后自动同步。")
+                    .font(.system(size: 13))
+                    .foregroundStyle(LeverTheme.inkSecondary)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 12)
+
+                if let onCreateNote {
+                    LiquidGlassProminentButton(title: "新建工作笔记", systemImage: "square.and.pencil", size: .sm, action: onCreateNote)
+                        .padding(.top, 4)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity)
     }
 }
 
-/// Edits a note with the desktop editor. Edits are saved to the phone first
-/// and reach the computer directly, through the Hub, or once it is online.
+/// Edits a note with the desktop editor, Liquid Glass top header, and floating Liquid Glass formatting bar.
 struct NoteEditorView: View {
     @Bindable var works: WorksStore
     let deviceId: String
@@ -139,35 +271,46 @@ struct NoteEditorView: View {
     }
     private var editable: Bool { works.canEditNotes(deviceId) && currentState != "deleted" }
 
+    private var syncSubtitle: String? {
+        if draft?.conflict == true { return "冲突" }
+        if !works.isOnline(deviceId) { return "离线编辑" }
+        if works.changes.contains(where: { $0.noteId == noteId }) { return "正在同步" }
+        return nil
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             if draft?.conflict == true { conflictBanner }
             if currentState == "deleted" { deletedBanner }
             if let note {
-                VStack(alignment: .leading, spacing: 4) {
-                    TextField("标题", text: $title)
+                VStack(alignment: .leading, spacing: 5) {
+                    TextField("未命名笔记", text: $title)
                         .font(.system(size: 22, weight: .bold))
+                        .foregroundStyle(LeverTheme.inkPrimary)
                         .disabled(!editable || note.isMarkdown)
                         .onChange(of: title) { _, _ in save() }
 
                     if !note.isMarkdown {
                         HStack(spacing: 4) {
-                            Text("#").foregroundStyle(LeverTheme.inkTertiary)
-                            TextField("项目标签（可选）", text: $project)
+                            Text("#")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(LeverTheme.inkTertiary)
+                            TextField("添加项目标签（可选）", text: $project)
+                                .font(.system(size: 13))
+                                .foregroundStyle(LeverTheme.inkSecondary)
                                 .disabled(!editable)
                                 .onChange(of: project) { _, _ in save() }
                         }
-                        .font(.system(size: 13))
-                        .foregroundStyle(LeverTheme.inkSecondary)
                     }
                 }
                 .padding(.horizontal, 16)
-                .padding(.top, 10)
+                .padding(.top, 8)
                 .padding(.bottom, 6)
 
                 if note.isMarkdown {
                     TextEditor(text: $markdown)
                         .font(.system(size: 14, design: .monospaced))
+                        .scrollContentBackground(.hidden)
                         .padding(.horizontal, 12)
                         .disabled(!editable)
                         .onChange(of: markdown) { _, source in
@@ -179,59 +322,91 @@ struct NoteEditorView: View {
                         .onAppear { editor.onChange = { _ in save() } }
                 }
             } else {
-                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                ProgressView()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .background(LeverTheme.surface)
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .principal) {
-                if !works.isOnline(deviceId) || works.changes.contains(where: { $0.noteId == noteId }) {
-                    Text(works.isOnline(deviceId) ? "正在同步" : "离线编辑")
-                        .font(.system(size: 12))
-                        .foregroundStyle(LeverTheme.inkTertiary)
-                }
-            }
-            if works.canEditNotes(deviceId), let note, !note.isMarkdown {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Menu {
-                        Button { showingHandover = true } label: {
-                            Label("任务交接设置", systemImage: "person.badge.clock")
+        .background(LeverTheme.surface.ignoresSafeArea())
+        .floatingTopBar {
+            LiquidGlassNavHeader(
+                title: title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "工作笔记" : title,
+                subtitle: syncSubtitle,
+                onBack: { dismiss() }
+            ) {
+                if works.canEditNotes(deviceId), let note, !note.isMarkdown {
+                    HStack(spacing: 8) {
+                        LiquidGlassIconButton(
+                            systemImage: "person.badge.clock",
+                            accessibilityLabel: "任务交接设置",
+                            size: 38
+                        ) {
+                            showingHandover = true
                         }
-                        Divider()
-                        if currentState == "active" {
-                            Button {
-                                works.setNoteState(deviceId, noteId, state: "archived")
-                                dismiss()
-                            } label: { Label("归档笔记", systemImage: "archivebox") }
-                            Button(role: .destructive) {
-                                works.setNoteState(deviceId, noteId, state: "deleted")
-                                dismiss()
-                            } label: { Label("移入回收站", systemImage: "trash") }
-                        } else {
-                            Button {
-                                works.setNoteState(deviceId, noteId, state: "active")
-                            } label: { Label("恢复为活跃笔记", systemImage: "arrow.uturn.backward") }
-                        }
-                    } label: {
-                        Image(systemName: "ellipsis.circle")
+
+                        noteOverflowMenu
                     }
                 }
             }
         }
-        .safeAreaInset(edge: .bottom) { if editable && note?.isMarkdown == false { formatBar } }
+        .floatingBottomBar {
+            if editable && note?.isMarkdown == false {
+                liquidFormatBar
+            }
+        }
+        .background(InteractivePopEnabler())
+        .toolbar(.hidden, for: .navigationBar)
         .sheet(isPresented: $mentioning) {
             NavigationStack {
-                List(works.agents(on: deviceId), id: \.id) { agent in
-                    Button(agent.name) {
-                        editor.run(["name": "agent", "agent": ["id": agent.id, "name": agent.name]])
-                        mentioning = false
+                ScrollView {
+                    VStack(spacing: 0) {
+                        let list = works.store.mergedIndex(for: deviceId).filter { $0.kind == "agent" }
+                        ForEach(Array(list.enumerated()), id: \.element.id) { idx, rec in
+                            Button {
+                                Haptics.light()
+                                let aName = rec.title ?? "Agent"
+                                editor.run(["name": "agent", "agent": ["id": rec.id, "name": aName]])
+                                mentioning = false
+                            } label: {
+                                HStack(spacing: 12) {
+                                    AgentAvatarView(
+                                        name: rec.title ?? "AG",
+                                        avatar: rec.avatar,
+                                        avatarSpec: rec.avatarSpec,
+                                        deviceId: deviceId,
+                                        store: works.store,
+                                        seed: rec.id,
+                                        size: 32
+                                    )
+                                    Text(rec.title ?? "Agent")
+                                        .font(.system(size: 15, weight: .medium))
+                                        .foregroundStyle(LeverTheme.inkPrimary)
+                                    Spacer()
+                                }
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 11)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+
+                            if idx < list.count - 1 {
+                                Divider().overlay(LeverTheme.hairline).padding(.leading, 60)
+                            }
+                        }
                     }
+                    .background(LeverTheme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .padding(16)
                 }
+                .background(LeverTheme.canvas.ignoresSafeArea())
                 .navigationTitle("提及 Agent")
                 .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("关闭") { mentioning = false }
+                    }
+                }
             }
             .presentationDetents([.medium])
+            .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $showingHandover) {
             NoteHandoverSheet(works: works, deviceId: deviceId, noteId: noteId)
@@ -242,6 +417,46 @@ struct NoteEditorView: View {
             photo = nil
         }
         .task(id: key) { await load() }
+    }
+
+    private var noteOverflowMenu: some View {
+        let icon = Image(systemName: "ellipsis")
+            .font(.system(size: 15, weight: .semibold))
+            .foregroundStyle(LeverTheme.inkPrimary)
+            .frame(width: 38, height: 38)
+            .contentShape(Circle())
+
+        return Menu {
+            Button {
+                showingHandover = true
+            } label: {
+                Label("任务交接设置", systemImage: "person.badge.clock")
+            }
+            Divider()
+            if currentState == "active" {
+                Button {
+                    works.setNoteState(deviceId, noteId, state: "archived")
+                    dismiss()
+                } label: { Label("归档笔记", systemImage: "archivebox") }
+                Button(role: .destructive) {
+                    works.setNoteState(deviceId, noteId, state: "deleted")
+                    dismiss()
+                } label: { Label("移入最近删除", systemImage: "trash") }
+            } else {
+                Button {
+                    works.setNoteState(deviceId, noteId, state: "active")
+                } label: { Label("恢复为活跃笔记", systemImage: "arrow.uturn.backward") }
+            }
+        } label: {
+            if #available(iOS 26.0, *) {
+                icon.glassEffect(.regular.interactive(), in: Circle())
+            } else {
+                icon
+                    .background(LeverTheme.surfaceInset, in: Circle())
+                    .overlay(Circle().strokeBorder(LeverTheme.hairline, lineWidth: 0.5))
+            }
+        }
+        .accessibilityLabel("更多笔记操作")
     }
 
     private func load() async {
@@ -281,74 +496,128 @@ struct NoteEditorView: View {
     }
 
     private var deletedBanner: some View {
-        HStack {
-            Text("此笔记位于回收站，恢复后可编辑")
+        HStack(spacing: 10) {
+            Image(systemName: "trash")
+                .font(.system(size: 13.5))
+                .foregroundStyle(LeverTheme.inkSecondary)
+            Text("此笔记位于最近删除，恢复后可继续编辑")
                 .font(.system(size: 13))
                 .foregroundStyle(LeverTheme.inkSecondary)
             Spacer()
             if works.canEditNotes(deviceId) {
-                Button("恢复") {
+                LiquidGlassProminentButton(title: "恢复", size: .xs) {
                     works.setNoteState(deviceId, noteId, state: "active")
                     if let note { apply(note) }
                 }
-                .font(.system(size: 13, weight: .medium))
-                .buttonStyle(.bordered)
             }
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 8)
-        .background(LeverTheme.surfacePill)
+        .padding(.vertical, 9)
+        .background(LeverTheme.surfaceInset)
     }
 
     private var conflictBanner: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("这篇笔记在电脑上也改了同一处内容").font(.system(size: 13, weight: .semibold))
-            HStack {
-                Button("另存一份") { Task { await works.keepNoteCopy(deviceId, noteId); await load() } }
-                Button("用手机版本") { Task { await works.overwriteNote(deviceId, noteId) } }
-                Button("放弃修改", role: .destructive) { works.discardDraft(deviceId, noteId); Task { await load() } }
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(LeverTheme.approvalAmber)
+                Text("这篇笔记在电脑端也有重叠修改")
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(LeverTheme.inkPrimary)
             }
-            .font(.system(size: 13))
-            .buttonStyle(.bordered)
+
+            LiquidGlassGroup(spacing: 8) {
+                HStack(spacing: 8) {
+                    LiquidGlassProminentButton(title: "另存恢复副本", size: .xs) {
+                        Task { await works.keepNoteCopy(deviceId, noteId); await load() }
+                    }
+                    LiquidGlassCapsuleButton(title: "覆盖为手机版", size: .xs) {
+                        Task { await works.overwriteNote(deviceId, noteId) }
+                    }
+                    LiquidGlassCapsuleButton(title: "放弃修改", size: .xs, role: .destructive) {
+                        works.discardDraft(deviceId, noteId)
+                        Task { await load() }
+                    }
+                }
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(12)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 11)
         .background(LeverTheme.approvalAmberSoft)
     }
 
-    private var formatBar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 4) {
-                bar("checklist", active: editor.block == "task") { editor.run(["name": "block", "block": "task"]) }
-                bar("textformat.size", active: editor.block == "2") { editor.run(["name": "block", "block": 2]) }
-                bar("list.bullet", active: editor.block == "bulletList") { editor.run(["name": "block", "block": "bulletList"]) }
-                bar("list.number", active: editor.block == "orderedList") { editor.run(["name": "block", "block": "orderedList"]) }
-                bar("bold", active: editor.marks.contains("bold")) { editor.run(["name": "mark", "mark": "bold"]) }
-                bar("italic", active: editor.marks.contains("italic")) { editor.run(["name": "mark", "mark": "italic"]) }
-                bar("strikethrough", active: editor.marks.contains("strike")) { editor.run(["name": "mark", "mark": "strike"]) }
-                bar("chevron.left.forwardslash.chevron.right", active: editor.marks.contains("code")) { editor.run(["name": "mark", "mark": "code"]) }
-                bar("text.quote", active: editor.block == "blockquote") { editor.run(["name": "block", "block": "blockquote"]) }
-                bar("at", active: false) { mentioning = true }
+    @ViewBuilder
+    private var liquidFormatBar: some View {
+        let strip = ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 3) {
+                formatButton("checklist", label: "待办", active: editor.block == "task") { editor.run(["name": "block", "block": "task"]) }
+                formatButton("textformat.size", label: "标题", active: editor.block == "2") { editor.run(["name": "block", "block": 2]) }
+                formatButton("list.bullet", label: "无序列表", active: editor.block == "bulletList") { editor.run(["name": "block", "block": "bulletList"]) }
+                formatButton("list.number", label: "有序列表", active: editor.block == "orderedList") { editor.run(["name": "block", "block": "orderedList"]) }
+
+                Divider().frame(height: 18).padding(.horizontal, 2)
+
+                formatButton("bold", label: "粗体", active: editor.marks.contains("bold")) { editor.run(["name": "mark", "mark": "bold"]) }
+                formatButton("italic", label: "斜体", active: editor.marks.contains("italic")) { editor.run(["name": "mark", "mark": "italic"]) }
+                formatButton("strikethrough", label: "删除线", active: editor.marks.contains("strike")) { editor.run(["name": "mark", "mark": "strike"]) }
+                formatButton("chevron.left.forwardslash.chevron.right", label: "代码", active: editor.marks.contains("code")) { editor.run(["name": "mark", "mark": "code"]) }
+                formatButton("text.quote", label: "引用", active: editor.block == "blockquote") { editor.run(["name": "block", "block": "blockquote"]) }
+
+                Divider().frame(height: 18).padding(.horizontal, 2)
+
+                formatButton("at", label: "提及 Agent", active: false) { mentioning = true }
+
                 PhotosPicker(selection: $photo, matching: .images) {
-                    Image(systemName: "photo").frame(width: 38, height: 36)
+                    Image(systemName: "photo")
+                        .font(.system(size: 14.5, weight: .medium))
+                        .frame(width: 36, height: 34)
                 }
-                bar("arrow.uturn.backward", active: false) { editor.run(["name": "undo"]) }.disabled(!editor.canUndo)
-                bar("arrow.uturn.forward", active: false) { editor.run(["name": "redo"]) }.disabled(!editor.canRedo)
-                bar("keyboard.chevron.compact.down", active: false) { editor.run(["name": "blur"]) }
+                .accessibilityLabel("插入图片")
+
+                formatButton("arrow.uturn.backward", label: "撤销", active: false) { editor.run(["name": "undo"]) }
+                    .disabled(!editor.canUndo)
+                    .opacity(editor.canUndo ? 1 : 0.35)
+
+                formatButton("arrow.uturn.forward", label: "重做", active: false) { editor.run(["name": "redo"]) }
+                    .disabled(!editor.canRedo)
+                    .opacity(editor.canRedo ? 1 : 0.35)
+
+                formatButton("keyboard.chevron.compact.down", label: "收起键盘", active: false) { editor.run(["name": "blur"]) }
             }
             .foregroundStyle(LeverTheme.inkPrimary)
             .padding(.horizontal, 8)
-            .padding(.vertical, 4)
+            .padding(.vertical, 5)
         }
-        .background(.bar)
+
+        if #available(iOS 26.0, *) {
+            strip
+                .glassEffect(.regular, in: Capsule())
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+        } else {
+            strip
+                .background(.ultraThinMaterial, in: Capsule())
+                .overlay(Capsule().strokeBorder(LeverTheme.hairlineStrong, lineWidth: 0.5))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+        }
     }
 
-    private func bar(_ symbol: String, active: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+    private func formatButton(_ symbol: String, label: String, active: Bool, action: @escaping () -> Void) -> some View {
+        Button {
+            Haptics.light()
+            action()
+        } label: {
             Image(systemName: symbol)
-                .frame(width: 38, height: 36)
-                .background(active ? LeverTheme.surfacePill : .clear, in: RoundedRectangle(cornerRadius: 8))
+                .font(.system(size: 14.5, weight: active ? .semibold : .medium))
+                .foregroundStyle(active ? LeverTheme.canvas : LeverTheme.inkPrimary)
+                .frame(width: 36, height: 34)
+                .background(active ? LeverTheme.inkPrimary : .clear, in: Capsule())
+                .contentShape(Capsule())
         }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
     }
 }
 
@@ -362,44 +631,85 @@ private struct NoteHandoverSheet: View {
     @State private var chatId = ""
     @State private var oneClick = false
 
+    private var agentRecords: [ArchiveRecord] {
+        works.store.mergedIndex(for: deviceId).filter { $0.kind == "agent" }
+    }
     private var chats: [(id: String, title: String)] {
         agentId.isEmpty ? [] : works.chats(deviceId, agentId)
     }
 
     var body: some View {
         NavigationStack {
-            Form {
-                Section {
-                    Picker("默认交接 Agent", selection: $agentId) {
-                        Text("每次选择").tag("")
-                        ForEach(works.agents(on: deviceId), id: \.id) { Text($0.name).tag($0.id) }
-                    }
-                    .onChange(of: agentId) { _, _ in chatId = "" }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        WorkbenchSectionHeader(title: "默认交接 Agent", subtitle: "优先使用行内提及的 @Agent")
 
-                    if !agentId.isEmpty && !chats.isEmpty {
-                        Picker("投递对话", selection: $chatId) {
-                            Text("默认任务对话").tag("")
-                            ForEach(chats, id: \.id) { Text($0.title).tag($0.id) }
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                handoverAgentChip(id: "", name: "每次询问", rec: nil)
+                                ForEach(agentRecords) { rec in
+                                    handoverAgentChip(id: rec.id, name: rec.title ?? "Agent", rec: rec)
+                                }
+                            }
                         }
                     }
 
-                    Toggle("一键直接派发", isOn: $oneClick)
+                    if !agentId.isEmpty && !chats.isEmpty {
+                        WorkbenchCard {
+                            HStack {
+                                Text("投递会话")
+                                    .font(.system(size: 14, weight: .medium))
+                                    .foregroundStyle(LeverTheme.inkPrimary)
+                                Spacer()
+                                Picker("投递会话", selection: $chatId) {
+                                    Text("默认任务对话").tag("")
+                                    ForEach(chats, id: \.id) { Text($0.title).tag($0.id) }
+                                }
+                                .labelsHidden()
+                            }
+                        }
+                    }
+
+                    WorkbenchCard {
+                        Toggle(isOn: $oneClick) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("一键交接")
+                                    .font(.system(size: 14.5, weight: .medium))
+                                    .foregroundStyle(LeverTheme.inkPrimary)
+                                Text("已确定接手 Agent 时，点击待办交接按钮即直接派发执行，无需重复确认。")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(LeverTheme.inkTertiary)
+                            }
+                        }
+                        .tint(LeverTheme.switchTint)
+                    }
                 }
+                .padding(.horizontal, 16)
+                .padding(.top, 12)
+                .padding(.bottom, 28)
+            }
+            .background(LeverTheme.canvas.ignoresSafeArea())
+            .floatingBottomBar {
+                LiquidGlassProminentButton(title: "保存交接设置", systemImage: "checkmark", size: .md, fullWidth: true) {
+                    let next = NoteHandover(
+                        agentId: agentId.isEmpty ? nil : agentId,
+                        chatId: chatId.isEmpty ? nil : chatId,
+                        oneClick: oneClick ? true : nil
+                    )
+                    works.saveNoteHandover(deviceId, noteId, next)
+                    works.store.showBanner("已保存笔记交接设置")
+                    dismiss()
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
             }
             .navigationTitle("笔记任务交接")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("保存") {
-                        let next = NoteHandover(
-                            agentId: agentId.isEmpty ? nil : agentId,
-                            chatId: chatId.isEmpty ? nil : chatId,
-                            oneClick: oneClick ? true : nil
-                        )
-                        works.saveNoteHandover(deviceId, noteId, next)
-                        dismiss()
-                    }
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                        .foregroundStyle(LeverTheme.inkSecondary)
                 }
             }
             .task {
@@ -409,7 +719,45 @@ private struct NoteHandoverSheet: View {
                 oneClick = loaded.oneClick ?? false
             }
         }
-        .presentationDetents([.medium])
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+    }
+
+    private func handoverAgentChip(id: String, name: String, rec: ArchiveRecord?) -> some View {
+        let active = agentId == id
+        return Button {
+            Haptics.light()
+            agentId = id
+            chatId = ""
+        } label: {
+            HStack(spacing: 7) {
+                if let rec {
+                    AgentAvatarView(
+                        name: name,
+                        avatar: rec.avatar,
+                        avatarSpec: rec.avatarSpec,
+                        deviceId: deviceId,
+                        store: works.store,
+                        seed: rec.id,
+                        size: 22
+                    )
+                } else {
+                    Image(systemName: "questionmark.circle")
+                        .font(.system(size: 13))
+                }
+                Text(name)
+                    .font(.system(size: 13, weight: active ? .semibold : .medium))
+            }
+            .foregroundStyle(active ? LeverTheme.canvas : LeverTheme.inkPrimary)
+            .padding(.horizontal, 12)
+            .frame(height: 34)
+            .background(
+                Capsule()
+                    .fill(active ? LeverTheme.inkPrimary : LeverTheme.surface)
+                    .overlay(Capsule().strokeBorder(active ? Color.clear : LeverTheme.hairline, lineWidth: 0.5))
+            )
+        }
+        .buttonStyle(.plain)
     }
 }
 

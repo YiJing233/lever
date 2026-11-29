@@ -53,6 +53,8 @@ struct TaskNoteSummary: Codable, Sendable, Hashable, Identifiable {
     var version: String? = nil
     var state: String
     var markdown: Bool? = nil
+    var links: [String]? = nil
+    var directory: String? = nil
     var conflict: String? = nil
 }
 
@@ -311,8 +313,10 @@ struct Automation: Codable, Sendable, Hashable, Identifiable {
     var eventUrl: String? = nil
     var eventToken: String? = nil
     var error: String? = nil
+    var sourceReady: Bool? = nil
     var sourceError: String? = nil
     var sourceDisabled: Bool? = nil
+    var sourceSecrets: [String]? = nil
     var boundChatId: String? = nil
     var boundChats: [String: String]? = nil
     var recentRuns: [AutomationRunSummary]? = nil
@@ -343,6 +347,7 @@ struct AutomationChangeSummary: Codable, Sendable, Hashable {
 }
 
 struct AutomationRun: Codable, Sendable, Hashable, Identifiable {
+    var canPause: Bool? = nil
     let id: String
     let automationId: String
     var targetId: String? = nil
@@ -353,12 +358,15 @@ struct AutomationRun: Codable, Sendable, Hashable, Identifiable {
     var finishedAt: String? = nil
     var plannedAt: Int64? = nil
     var eventCount: Int? = nil
+    var eventPayload: String? = nil
     var status: String
     var error: String? = nil
     var summary: String? = nil
     var pullRequests: [AutomationPullRequest]? = nil
     var reportItems: [String]? = nil
     var changeSummary: AutomationChangeSummary? = nil
+    var scopePath: String? = nil
+    var replyCount: Int? = nil
     var workItemIds: [String]? = nil
     var execution: TaskExecution? = nil
 }

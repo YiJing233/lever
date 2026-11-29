@@ -1,7 +1,9 @@
 import SwiftUI
 
 private enum WorksSection: String, CaseIterable, Identifiable {
-    case inbox = "收件箱", board = "看板", notes = "笔记"
+    case inbox = "需处理"
+    case board = "看板"
+    case notes = "笔记"
     var id: String { rawValue }
 }
 
@@ -17,25 +19,38 @@ private struct EditingTaskView: Identifiable {
     var id: String { view?.id ?? "new:\(deviceId)" }
 }
 
-/// Works across every paired device: inbox decisions, saved board views, notes, queues and sources.
+private struct QueueQuickTarget: Identifiable {
+    let metric: AgentQueueMetric
+    var id: String { metric.id }
+}
+
+/// Works across every paired device: Desktop-aligned Inbox triage, Agent Queue Dock, Saved Board Views, Notes, and Task Sources.
 struct WorksView: View {
     @Bindable var works: WorksStore
     let onOpenNote: (NoteRoute) -> Void
 
     @State private var section: WorksSection = .inbox
     @State private var deviceFilter: String?
+    @State private var isSearchOpen = false
     @State private var search = ""
+    @State private var inboxReasonFilter: InboxReason? = nil
+
     @State private var selected: BoardTask?
+    @State private var dispatchingTask: BoardTask?
     @State private var editingItem: EditingWorkItem?
     @State private var editingView: EditingTaskView?
     @State private var showingManage = false
-    @State private var showDone = false
+    @State private var showingAccessGuide = false
+    @State private var quickQueueTarget: QueueQuickTarget?
 
     // Board view / grouping / sorting / quick filters
     @State private var activeView: SelectedTaskView?
     @State private var boardGroup = "status"
-    @State private var boardSort = ""
+    @State private var boardSort = "deadline"
     @State private var dueFilter = ""
+    @State private var agentFilterId: String? = nil
+    @State private var showDone = false
+    @State private var collapsedGroups: Set<String> = []
 
     private var devices: [DeviceInfo] { works.devices }
     private var scopedDevices: [String] { deviceFilter.map { [$0] } ?? devices.map(\.id) }
@@ -59,23 +74,61 @@ struct WorksView: View {
     private var effectiveSort: String { resolvedTaskView?.view.sort ?? boardSort }
 
     private var searchedTasks: [BoardTask] {
-        let term = search.trimmingCharacters(in: .whitespaces).lowercased()
-        return scopedDevices.flatMap(works.boardTasks).filter {
-            term.isEmpty
-                || $0.title.lowercased().contains(term)
-                || $0.project.lowercased().contains(term)
-                || $0.body.lowercased().contains(term)
+        let term = search.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let base = scopedDevices.flatMap(works.boardTasks)
+        guard !term.isEmpty else { return base }
+        return base.filter { task in
+            task.title.lowercased().contains(term)
+                || task.project.lowercased().contains(term)
+                || task.body.lowercased().contains(term)
+                || task.reference.lowercased().contains(term)
+                || (task.noteTitle?.lowercased().contains(term) == true)
+                || (works.agentName(task.deviceId, task.agentId)?.lowercased().contains(term) == true)
         }
+    }
+
+    private var allScopedInbox: [(task: BoardTask, reason: InboxReason)] {
+        works.sortedInboxTasks(searchedTasks)
+    }
+
+    private var filteredInbox: [(task: BoardTask, reason: InboxReason)] {
+        guard let reason = inboxReasonFilter else { return allScopedInbox }
+        return allScopedInbox.filter { $0.reason == reason }
+    }
+
+    private var hasUrgentInbox: Bool {
+        allScopedInbox.contains { $0.reason == .request || $0.reason == .attention || $0.reason == .deadline }
+    }
+
+    private var activeConsumingCount: Int {
+        scopedDevices.flatMap(works.boardTasks).filter {
+            $0.status == .running || $0.status == .queued
+        }.count
+    }
+
+    private var hasSourceWarning: Bool {
+        scopedDevices.contains { dev in
+            (works.works[dev]?.sources ?? []).contains { $0.error?.isEmpty == false }
+        }
+    }
+
+    private var queueMetrics: [AgentQueueMetric] {
+        works.agentQueueMetrics(for: scopedDevices)
     }
 
     private var boardFilteredTasks: [BoardTask] {
         let list: [BoardTask]
         if let resolved = resolvedTaskView {
-            list = searchedTasks.filter { $0.deviceId == resolved.device && matches($0, filters: resolved.view.filters) }
+            list = searchedTasks.filter {
+                $0.deviceId == resolved.device
+                    && matches($0, filters: resolved.view.filters)
+                    && (agentFilterId == nil || $0.agentId == agentFilterId)
+            }
         } else {
             list = searchedTasks.filter { task in
                 if !showDone && (task.status == .done || task.status == .closed) { return false }
                 if !dueFilter.isEmpty && !matchesDue(task, due: [dueFilter]) { return false }
+                if let agentFilterId, task.agentId != agentFilterId { return false }
                 return true
             }
         }
@@ -83,11 +136,27 @@ struct WorksView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            header
-            content
+        Group {
+            switch section {
+            case .inbox:
+                inboxScrollView
+            case .board:
+                boardScrollView
+            case .notes:
+                NotesListView(
+                    works: works,
+                    devices: scopedDevices,
+                    search: search,
+                    open: onOpenNote,
+                    onCreateNote: createNoteAction
+                )
+            }
         }
-        .background(LeverTheme.canvas)
+        .background(LeverTheme.canvas.ignoresSafeArea())
+        .floatingTopBar {
+            worksFloatingHeader
+        }
+        .modifier(SoftBottomScrollEdgeModifier())
         .sheet(item: $selected) { task in
             TaskDetailView(works: works, task: task) { noteId in
                 let deviceId = task.deviceId
@@ -95,11 +164,20 @@ struct WorksView: View {
                 onOpenNote(NoteRoute(deviceId: deviceId, noteId: noteId))
             }
         }
+        .sheet(item: $dispatchingTask) { task in
+            DispatchSheet(works: works, task: task)
+        }
         .sheet(item: $editingItem) { editing in
             WorkItemEditor(works: works, editing: editing)
         }
         .sheet(item: $editingView) { editing in
-            TaskViewEditorSheet(works: works, deviceId: editing.deviceId, existing: editing.view, initialGroup: effectiveGroup, initialSort: effectiveSort) { saved in
+            TaskViewEditorSheet(
+                works: works,
+                deviceId: editing.deviceId,
+                existing: editing.view,
+                initialGroup: effectiveGroup,
+                initialSort: effectiveSort
+            ) { saved in
                 if let saved {
                     activeView = SelectedTaskView(deviceId: editing.deviceId, viewId: saved.id)
                 } else {
@@ -109,6 +187,12 @@ struct WorksView: View {
         }
         .sheet(isPresented: $showingManage) {
             WorksManageSheet(works: works, initialDevice: deviceFilter)
+        }
+        .sheet(isPresented: $showingAccessGuide) {
+            AdminAccessGuideSheet(store: works.store)
+        }
+        .sheet(item: $quickQueueTarget) { target in
+            AgentQueueQuickSheet(works: works, metric: target.metric)
         }
         .overlay(alignment: .bottom) { noticeBanner }
         .onChange(of: works.store.pendingWorksTaskRoute, initial: true) { _, pending in
@@ -127,266 +211,692 @@ struct WorksView: View {
         }
     }
 
-    // MARK: Header
+    private var createNoteAction: (() -> Void)? {
+        let targets = (deviceFilter.flatMap(works.device).map { [$0] } ?? writableDevices).filter { works.canEditNotes($0.id) }
+        guard let dev = targets.first?.id else { return nil }
+        return {
+            Haptics.light()
+            let note = works.createNote(dev, title: "未命名笔记")
+            onOpenNote(NoteRoute(deviceId: dev, noteId: note.id))
+        }
+    }
 
-    private var header: some View {
-        VStack(spacing: 8) {
-            HStack(alignment: .center, spacing: 10) {
+    // MARK: - Floating Liquid Glass Header
+
+    private var worksFloatingHeader: some View {
+        VStack(spacing: 10) {
+            HStack(alignment: .center, spacing: 8) {
                 Text("工作")
                     .font(.system(size: 27, weight: .bold))
                     .foregroundStyle(LeverTheme.inkPrimary)
+                    .fixedSize()
 
                 if !works.changes.isEmpty {
-                    HStack(spacing: 4) {
-                        Image(systemName: "arrow.triangle.2.circlepath")
-                        Text("\(works.changes.count) 待同步")
+                    WorkbenchStatusPill(
+                        text: "\(works.changes.count) 待同步",
+                        systemImage: "arrow.triangle.2.circlepath",
+                        tone: .neutral
+                    )
+                }
+
+                Spacer(minLength: 4)
+
+                headerActions
+            }
+
+            if isSearchOpen {
+                LiquidGlassSearchField(
+                    placeholder: section == .notes ? "搜索笔记标题或正文…" : "搜索任务、项目或 Agent…",
+                    text: $search,
+                    onClose: {
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                            isSearchOpen = false
+                        }
                     }
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(LeverTheme.inkSecondary)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3.5)
-                    .background(LeverTheme.surfacePill, in: Capsule())
+                )
+                .transition(.opacity.combined(with: .move(edge: .top)))
+            } else {
+                LiquidGlassSegmentedBar(
+                    items: [
+                        SegmentedOptionItem(
+                            value: WorksSection.inbox,
+                            title: "需处理",
+                            badge: allScopedInbox.count,
+                            badgeTone: hasUrgentInbox ? .attention : .neutral
+                        ),
+                        SegmentedOptionItem(
+                            value: WorksSection.board,
+                            title: "看板",
+                            badge: activeConsumingCount,
+                            badgeTone: .running
+                        ),
+                        SegmentedOptionItem(
+                            value: WorksSection.notes,
+                            title: "笔记"
+                        ),
+                    ],
+                    selection: $section
+                )
+            }
+
+            if devices.count > 1 && !isSearchOpen {
+                DeviceFilterStrip(
+                    hosts: devices,
+                    selectedDeviceId: $deviceFilter,
+                    unreadCount: { devId in
+                        works.sortedInboxTasks(works.boardTasks(devId)).count
+                    },
+                    onSelect: {
+                        if let activeView, let deviceFilter, activeView.deviceId != deviceFilter {
+                            self.activeView = nil
+                        }
+                        agentFilterId = nil
+                    }
+                )
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+        .padding(.bottom, 10)
+    }
+
+    private var headerActions: some View {
+        LiquidGlassGroup(spacing: 8) {
+            HStack(spacing: 8) {
+                LiquidGlassIconButton(
+                    systemImage: "magnifyingglass",
+                    accessibilityLabel: "搜索工作内容",
+                    size: 36,
+                    activeTint: (!search.isEmpty || isSearchOpen) ? LeverTheme.inkPrimary : nil
+                ) {
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                        isSearchOpen.toggle()
+                        if !isSearchOpen { search = "" }
+                    }
                 }
 
-                Spacer()
-
-                Button { showingManage = true } label: {
-                    Image(systemName: "slider.horizontal.3")
-                        .font(.system(size: 15, weight: .medium))
-                        .foregroundStyle(LeverTheme.inkPrimary)
-                        .frame(width: 32, height: 32)
-                        .background(LeverTheme.surfacePill, in: Circle())
+                LiquidGlassIconButton(
+                    systemImage: "tray.2",
+                    accessibilityLabel: "队列并发与外部任务源",
+                    size: 36,
+                    badgeDotColor: hasSourceWarning ? LeverTheme.approvalAmber : (activeConsumingCount > 0 ? LeverTheme.runningEmerald : nil)
+                ) {
+                    showingManage = true
                 }
-                .buttonStyle(.plain)
 
                 if primaryWritableDevice != nil {
-                    Menu {
-                        createMenuItems
-                    } label: {
-                        Image(systemName: "plus")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(LeverTheme.inkPrimary)
-                            .frame(width: 32, height: 32)
-                            .background(LeverTheme.surfacePill, in: Circle())
+                    createTriggerButton
+                } else {
+                    LiquidGlassIconButton(
+                        systemImage: "plus",
+                        accessibilityLabel: "新建工作项或笔记",
+                        size: 36
+                    ) {
+                        showingAccessGuide = true
                     }
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 8)
+        }
+    }
 
-            if devices.count > 1 { deviceBar }
+    @ViewBuilder
+    private var createTriggerButton: some View {
+        let menuGlyph = Image(systemName: "plus")
+            .font(.system(size: 15, weight: .semibold))
+            .foregroundStyle(LeverTheme.inkPrimary)
+            .frame(width: 36, height: 36)
+            .contentShape(Circle())
 
-            HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 13.5))
-                    .foregroundStyle(LeverTheme.inkTertiary)
-                TextField(section == .notes ? "搜索笔记标题或正文" : "搜索任务", text: $search)
-                    .font(.system(size: 14.5))
-                    .textInputAutocapitalization(.never)
-                if !search.isEmpty {
-                    Button { search = "" } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 14))
-                            .foregroundStyle(LeverTheme.inkTertiary)
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(.horizontal, 11)
-            .padding(.vertical, 7)
-            .background(LeverTheme.surfacePill, in: RoundedRectangle(cornerRadius: 10))
-            .padding(.horizontal, 16)
-
-            Picker("", selection: $section) {
-                ForEach(WorksSection.allCases) { Text($0.rawValue).tag($0) }
-            }
-            .pickerStyle(.segmented)
-            .padding(.horizontal, 16)
-
-            if section == .board {
-                boardControlsBar
+        Menu {
+            createMenuItems
+        } label: {
+            if #available(iOS 26.0, *) {
+                menuGlyph.glassEffect(.regular.interactive(), in: Circle())
+            } else {
+                menuGlyph
+                    .background(LeverTheme.surfaceInset, in: Circle())
+                    .overlay(Circle().strokeBorder(LeverTheme.hairline, lineWidth: 0.5))
             }
         }
-        .padding(.bottom, 8)
-        .background(LeverTheme.surface)
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(LeverTheme.hairline).frame(height: 0.5)
-        }
+        .accessibilityLabel("新建待办或笔记")
     }
 
     @ViewBuilder
     private var createMenuItems: some View {
         let targets = deviceFilter.flatMap(works.device).map { [$0] } ?? writableDevices
         if targets.count <= 1, let dev = targets.first?.id {
-            Button { editingItem = EditingWorkItem(deviceId: dev, item: nil) } label: {
-                Label("新建待办", systemImage: "checklist")
+            Button {
+                editingItem = EditingWorkItem(deviceId: dev, item: nil)
+            } label: {
+                Label("新建工作项", systemImage: "checklist")
             }
             if works.canEditNotes(dev) {
                 Button {
                     let note = works.createNote(dev, title: "未命名笔记")
                     onOpenNote(NoteRoute(deviceId: dev, noteId: note.id))
                 } label: {
-                    Label("新建笔记", systemImage: "square.and.pencil")
+                    Label("新建工作笔记", systemImage: "square.and.pencil")
                 }
             }
         } else {
-            Menu("新建待办") {
+            Menu {
                 ForEach(targets) { dev in
                     Button(dev.name) { editingItem = EditingWorkItem(deviceId: dev.id, item: nil) }
                 }
+            } label: {
+                Label("新建工作项", systemImage: "checklist")
             }
             let noteTargets = targets.filter { works.canEditNotes($0.id) }
             if !noteTargets.isEmpty {
-                Menu("新建笔记") {
+                Menu {
                     ForEach(noteTargets) { dev in
                         Button(dev.name) {
                             let note = works.createNote(dev.id, title: "未命名笔记")
                             onOpenNote(NoteRoute(deviceId: dev.id, noteId: note.id))
                         }
                     }
+                } label: {
+                    Label("新建工作笔记", systemImage: "square.and.pencil")
                 }
             }
         }
     }
 
+    // MARK: - Section 1: Inbox (Reason-Classified Triage)
+
+    private var inboxScrollView: some View {
+        let counts = Dictionary(grouping: allScopedInbox, by: \.reason).mapValues(\.count)
+        let activeReasons = InboxReason.allCases.filter { (counts[$0] ?? 0) > 0 }
+
+        return ScrollView {
+            LazyVStack(alignment: .leading, spacing: 12) {
+                if activeReasons.count > 1 {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            filterCapsule(
+                                title: "全部",
+                                count: allScopedInbox.count,
+                                selected: inboxReasonFilter == nil
+                            ) {
+                                inboxReasonFilter = nil
+                            }
+                            ForEach(activeReasons) { reason in
+                                filterCapsule(
+                                    title: reason.label,
+                                    count: counts[reason] ?? 0,
+                                    selected: inboxReasonFilter == reason
+                                ) {
+                                    inboxReasonFilter = (inboxReasonFilter == reason) ? nil : reason
+                                }
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                    }
+                    .padding(.bottom, 2)
+                }
+
+                if filteredInbox.isEmpty {
+                    inboxEmptyView
+                        .padding(.top, 44)
+                        .padding(.horizontal, 20)
+                } else {
+                    ForEach(filteredInbox, id: \.task.id) { entry in
+                        InboxTaskCard(
+                            works: works,
+                            task: entry.task,
+                            reason: entry.reason,
+                            showDevice: devices.count > 1 && deviceFilter == nil,
+                            onTap: { selected = entry.task },
+                            onDispatch: { dispatchingTask = entry.task }
+                        )
+                        .padding(.horizontal, 16)
+                    }
+                }
+            }
+            .padding(.top, 6)
+            .padding(.bottom, 28)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .refreshable { await works.refresh() }
+    }
+
+    private var inboxEmptyView: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "checkmark.circle")
+                .font(.system(size: 34, weight: .light))
+                .foregroundStyle(LeverTheme.inkTertiary)
+
+            Text(search.isEmpty ? "目前没有需要你处理的事项" : "没有匹配的待处理事项")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(LeverTheme.inkPrimary)
+
+            if search.isEmpty {
+                Text("当 Agent 等待审批或提问、执行异常、交付待验收或任务即将截止时，会集中出现在这里。")
+                    .font(.system(size: 13))
+                    .foregroundStyle(LeverTheme.inkSecondary)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 12)
+
+                LiquidGlassGroup(spacing: 10) {
+                    HStack(spacing: 10) {
+                        LiquidGlassCapsuleButton(title: "查看全部看板", systemImage: "rectangle.split.3x1", size: .sm) {
+                            withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                                section = .board
+                            }
+                        }
+
+                        LiquidGlassProminentButton(title: "新建工作项", systemImage: "plus", size: .sm) {
+                            if let dev = primaryWritableDevice {
+                                editingItem = EditingWorkItem(deviceId: dev, item: nil)
+                            } else {
+                                showingAccessGuide = true
+                            }
+                        }
+                    }
+                }
+                .padding(.top, 4)
+            }
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    // MARK: - Section 2: Board (Agent Queue Dock + Saved Views + Grouped Cards)
+
+    private var boardScrollView: some View {
+        let groups = groupedSections(boardFilteredTasks, by: effectiveGroup)
+
+        return ScrollView {
+            LazyVStack(alignment: .leading, spacing: 14) {
+                boardControlsBar
+
+                if !queueMetrics.isEmpty {
+                    agentQueueDockStrip
+                }
+
+                if groups.isEmpty {
+                    boardEmptyView
+                        .padding(.top, 40)
+                        .padding(.horizontal, 20)
+                } else {
+                    ForEach(groups, id: \.title) { sec in
+                        let isCollapsed = collapsedGroups.contains(sec.title)
+                        VStack(alignment: .leading, spacing: 8) {
+                            Button {
+                                Haptics.light()
+                                withAnimation(.spring(response: 0.26, dampingFraction: 0.88)) {
+                                    if isCollapsed {
+                                        collapsedGroups.remove(sec.title)
+                                    } else {
+                                        collapsedGroups.insert(sec.title)
+                                    }
+                                }
+                            } label: {
+                                HStack(spacing: 6) {
+                                    if let st = sec.status {
+                                        TaskStatusDot(status: st)
+                                            .padding(.top, -5)
+                                    }
+                                    Text(sec.title)
+                                        .font(.system(size: 13.5, weight: .semibold))
+                                        .foregroundStyle(LeverTheme.inkSecondary)
+                                    Text("\(sec.items.count)")
+                                        .font(.system(size: 12, weight: .medium).monospacedDigit())
+                                        .foregroundStyle(LeverTheme.inkTertiary)
+                                    Spacer()
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundStyle(LeverTheme.inkTertiary)
+                                        .rotationEffect(.degrees(isCollapsed ? 0 : 90))
+                                }
+                                .padding(.horizontal, 4)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+
+                            if !isCollapsed {
+                                VStack(spacing: 0) {
+                                    ForEach(Array(sec.items.enumerated()), id: \.element.id) { idx, task in
+                                        BoardTaskRowView(
+                                            works: works,
+                                            task: task,
+                                            showDevice: devices.count > 1 && deviceFilter == nil,
+                                            onOpen: { selected = task },
+                                            onDispatch: { dispatchingTask = task }
+                                        )
+                                        if idx < sec.items.count - 1 {
+                                            Rectangle()
+                                                .fill(LeverTheme.hairline)
+                                                .frame(height: 0.5)
+                                                .padding(.leading, 44)
+                                        }
+                                    }
+                                }
+                                .background(
+                                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                        .fill(LeverTheme.surface)
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                                .strokeBorder(LeverTheme.hairline, lineWidth: 0.5)
+                                        )
+                                )
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                    }
+                }
+            }
+            .padding(.top, 4)
+            .padding(.bottom, 28)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .refreshable { await works.refresh() }
+    }
+
     private var boardControlsBar: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
-                chip("全部", selected: activeView == nil) { activeView = nil }
+            HStack(spacing: 7) {
+                filterCapsule(title: "全部", count: nil, selected: activeView == nil) {
+                    activeView = nil
+                }
+
                 ForEach(savedViews, id: \.view.id) { entry in
                     let label = devices.count > 1 && deviceFilter == nil
                         ? "\(entry.view.name) · \(works.device(entry.device)?.name ?? "")"
                         : entry.view.name
                     let sel = SelectedTaskView(deviceId: entry.device, viewId: entry.view.id)
-                    chip(label, selected: activeView == sel) { activeView = sel }
+                    filterCapsule(title: label, count: nil, selected: activeView == sel) {
+                        activeView = sel
+                    }
                 }
 
-                Divider().frame(height: 16).padding(.horizontal, 2)
-
                 if let resolved = resolvedTaskView, works.canEditWorks(resolved.device) {
-                    Button {
+                    LiquidGlassCapsuleButton(title: "编辑视图", systemImage: "slider.horizontal.3", size: .xs) {
                         editingView = EditingTaskView(deviceId: resolved.device, view: resolved.view)
-                    } label: {
-                        Label("编辑视图", systemImage: "slider.horizontal.below.rectangle")
-                            .font(.system(size: 12.5, weight: .medium))
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5.5)
-                            .foregroundStyle(LeverTheme.inkPrimary)
-                            .background(LeverTheme.surfacePill, in: Capsule())
                     }
-                    .buttonStyle(.plain)
                 } else {
-                    Menu {
-                        Picker("分组", selection: $boardGroup) {
-                            Text("按状态").tag("status")
-                            Text("按项目").tag("project")
-                            Text("按 Agent").tag("agent")
-                        }
-                        Picker("排序", selection: $boardSort) {
-                            Text("默认排序").tag("")
-                            Text("按截止时间").tag("deadline")
-                            Text("按优先级").tag("priority")
-                        }
-                        Picker("截止筛选", selection: $dueFilter) {
-                            Text("全部时间").tag("")
-                            Text("已逾期").tag("overdue")
-                            Text("今天截止").tag("today")
-                            Text("7 天内").tag("week")
-                            Text("设有截止").tag("hasDue")
-                        }
-                        Toggle("显示已完成", isOn: $showDone)
-                        if let dev = primaryWritableDevice {
-                            Divider()
-                            Button {
-                                editingView = EditingTaskView(deviceId: dev, view: nil)
-                            } label: {
-                                Label("保存为视图", systemImage: "plus.square.on.square")
-                            }
-                        }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Text(groupMenuTitle)
-                            Image(systemName: "chevron.down").font(.system(size: 10, weight: .semibold))
-                        }
-                        .font(.system(size: 12.5, weight: .medium))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5.5)
-                        .foregroundStyle(LeverTheme.inkPrimary)
-                        .background(LeverTheme.surfacePill, in: Capsule())
-                    }
+                    boardFilterMenu
                 }
             }
             .padding(.horizontal, 16)
         }
     }
 
+    private var boardFilterMenu: some View {
+        let labelView = HStack(spacing: 4.5) {
+            Image(systemName: "line.3.horizontal.decrease")
+                .font(.system(size: 11, weight: .semibold))
+            Text(groupMenuTitle)
+                .font(.system(size: 12.5, weight: .medium))
+                .lineLimit(1)
+            Image(systemName: "chevron.down")
+                .font(.system(size: 9.5, weight: .semibold))
+                .foregroundStyle(LeverTheme.inkTertiary)
+        }
+        .foregroundStyle(LeverTheme.inkPrimary)
+        .padding(.horizontal, 11)
+        .frame(height: 30)
+        .contentShape(Capsule())
+
+        return Menu {
+            Section("分组方式") {
+                Picker("分组", selection: $boardGroup) {
+                    Label("按状态", systemImage: "circle.dotted").tag("status")
+                    Label("按项目", systemImage: "folder").tag("project")
+                    Label("按 Agent", systemImage: "cpu").tag("agent")
+                }
+            }
+            Section("排序方式") {
+                Picker("排序", selection: $boardSort) {
+                    Text("截止优先").tag("deadline")
+                    Text("优先级").tag("priority")
+                    Text("默认排序").tag("")
+                }
+            }
+            Section("截止时间") {
+                Picker("截止筛选", selection: $dueFilter) {
+                    Text("全部时间").tag("")
+                    Text("已逾期").tag("overdue")
+                    Text("今天截止").tag("today")
+                    Text("7 天内").tag("week")
+                    Text("设有截止").tag("hasDue")
+                }
+            }
+            Toggle("显示已完成与已归档", isOn: $showDone)
+
+            if agentFilterId != nil || !dueFilter.isEmpty || showDone {
+                Button(role: .destructive) {
+                    agentFilterId = nil
+                    dueFilter = ""
+                    showDone = false
+                } label: {
+                    Label("重置筛选", systemImage: "arrow.counterclockwise")
+                }
+            }
+
+            if let dev = primaryWritableDevice {
+                Divider()
+                Button {
+                    editingView = EditingTaskView(deviceId: dev, view: nil)
+                } label: {
+                    Label("保存为视图…", systemImage: "plus.square.on.square")
+                }
+            }
+        } label: {
+            if #available(iOS 26.0, *) {
+                labelView.glassEffect(.regular.interactive(), in: Capsule())
+            } else {
+                labelView
+                    .background(LeverTheme.surfaceInset, in: Capsule())
+                    .overlay(Capsule().strokeBorder(LeverTheme.hairline, lineWidth: 0.5))
+            }
+        }
+    }
+
+    private var agentQueueDockStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(queueMetrics) { metric in
+                    let isFiltered = agentFilterId == metric.agentId
+                    HStack(spacing: 0) {
+                        Button {
+                            Haptics.light()
+                            withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
+                                agentFilterId = isFiltered ? nil : metric.agentId
+                            }
+                        } label: {
+                            HStack(spacing: 8) {
+                                AgentAvatarView(
+                                    name: metric.name,
+                                    avatar: metric.avatar,
+                                    avatarSpec: metric.avatarSpec,
+                                    deviceId: metric.deviceId,
+                                    store: works.store,
+                                    seed: metric.agentId,
+                                    size: 26
+                                )
+
+                                VStack(alignment: .leading, spacing: 1.5) {
+                                    Text(metric.name)
+                                        .font(.system(size: 12.5, weight: .semibold))
+                                        .foregroundStyle(isFiltered ? LeverTheme.canvas : LeverTheme.inkPrimary)
+                                        .lineLimit(1)
+
+                                    HStack(spacing: 4) {
+                                        slotPips(metric: metric, inverted: isFiltered)
+
+                                        Text("\(metric.running)/\(metric.concurrency)")
+                                            .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+
+                                        if metric.queued > 0 {
+                                            Text("· +\(metric.queued)排")
+                                                .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                                        }
+                                        if metric.paused {
+                                            Text("· 暂停")
+                                                .font(.system(size: 10.5, weight: .semibold))
+                                                .foregroundStyle(isFiltered ? LeverTheme.canvas.opacity(0.85) : LeverTheme.approvalAmber)
+                                        }
+                                    }
+                                    .foregroundStyle(isFiltered ? LeverTheme.canvas.opacity(0.8) : LeverTheme.inkTertiary)
+                                }
+                            }
+                            .padding(.leading, 8)
+                            .padding(.trailing, 7)
+                            .padding(.vertical, 6)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+
+                        Rectangle()
+                            .fill(isFiltered ? LeverTheme.canvas.opacity(0.18) : LeverTheme.hairline)
+                            .frame(width: 0.5, height: 22)
+
+                        Button {
+                            Haptics.light()
+                            quickQueueTarget = QueueQuickTarget(metric: metric)
+                        } label: {
+                            Image(systemName: metric.paused ? "play.fill" : "slider.horizontal.3")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(isFiltered ? LeverTheme.canvas : (metric.paused ? LeverTheme.approvalAmber : LeverTheme.inkSecondary))
+                                .frame(width: 30, height: 38)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("\(metric.name) 队列设置")
+                    }
+                    .background(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(isFiltered ? LeverTheme.inkPrimary : LeverTheme.surface)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .strokeBorder(isFiltered ? Color.clear : LeverTheme.hairline, lineWidth: 0.5)
+                            )
+                    )
+                }
+            }
+            .padding(.horizontal, 16)
+        }
+    }
+
+    private func slotPips(metric: AgentQueueMetric, inverted: Bool) -> some View {
+        let count = min(max(1, metric.concurrency), 4)
+        return HStack(spacing: 2.5) {
+            ForEach(0..<count, id: \.self) { idx in
+                let filled = idx < metric.running
+                let isAttn = filled && idx < metric.attention
+                Circle()
+                    .fill(
+                        metric.paused
+                            ? LeverTheme.approvalAmber.opacity(0.75)
+                            : isAttn
+                                ? LeverTheme.approvalAmber
+                                : filled
+                                    ? LeverTheme.runningEmerald
+                                    : (inverted ? LeverTheme.canvas.opacity(0.3) : LeverTheme.inkTertiary.opacity(0.28))
+                    )
+                    .frame(width: 5, height: 5)
+            }
+        }
+    }
+
+    private var boardEmptyView: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "checklist")
+                .font(.system(size: 32, weight: .light))
+                .foregroundStyle(LeverTheme.inkTertiary)
+
+            Text(agentFilterId != nil || !dueFilter.isEmpty || !search.isEmpty ? "没有匹配筛选条件的任务" : "当前看板还没有任务")
+                .font(.system(size: 15.5, weight: .semibold))
+                .foregroundStyle(LeverTheme.inkPrimary)
+
+            LiquidGlassGroup(spacing: 10) {
+                HStack(spacing: 10) {
+                    if agentFilterId != nil || !dueFilter.isEmpty || !search.isEmpty {
+                        LiquidGlassCapsuleButton(title: "清除筛选", systemImage: "xmark", size: .sm) {
+                            agentFilterId = nil
+                            dueFilter = ""
+                            search = ""
+                        }
+                    }
+                    LiquidGlassProminentButton(title: "新建工作项", systemImage: "plus", size: .sm) {
+                        if let dev = primaryWritableDevice {
+                            editingItem = EditingWorkItem(deviceId: dev, item: nil)
+                        } else {
+                            showingAccessGuide = true
+                        }
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private func filterCapsule(title: String, count: Int?, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button {
+            Haptics.light()
+            withAnimation(.spring(response: 0.25, dampingFraction: 0.86)) {
+                action()
+            }
+        } label: {
+            HStack(spacing: 4.5) {
+                Text(title)
+                    .font(.system(size: 12.5, weight: selected ? .semibold : .medium))
+                    .lineLimit(1)
+                if let count {
+                    Text("\(count)")
+                        .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                        .opacity(selected ? 0.85 : 0.65)
+                }
+            }
+            .foregroundStyle(selected ? LeverTheme.canvas : LeverTheme.inkPrimary)
+            .padding(.horizontal, 12)
+            .frame(height: 30)
+            .background(
+                Capsule()
+                    .fill(selected ? LeverTheme.inkPrimary : LeverTheme.surface)
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(selected ? Color.clear : LeverTheme.hairline, lineWidth: 0.5)
+                    )
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
     private var groupMenuTitle: String {
         var parts = [boardGroup == "project" ? "按项目" : boardGroup == "agent" ? "按 Agent" : "按状态"]
-        if boardSort == "deadline" { parts.append("截止") }
+        if boardSort == "deadline" { parts.append("截止优先") }
         else if boardSort == "priority" { parts.append("优先级") }
-        if !dueFilter.isEmpty { parts.append("已筛选") }
+        if !dueFilter.isEmpty || showDone { parts.append("已筛选") }
         return parts.joined(separator: " · ")
     }
 
-    // MARK: Content
-
-    @ViewBuilder
-    private var content: some View {
-        switch section {
-        case .inbox:
-            let inbox = searchedTasks.filter(\.needsAttention)
-            taskList(inbox, empty: "没有需要处理的任务", groupMode: nil)
-        case .board:
-            taskList(boardFilteredTasks, empty: "看板为空", groupMode: effectiveGroup)
-        case .notes:
-            NotesListView(works: works, devices: scopedDevices, search: search, open: onOpenNote)
-        }
-    }
-
-    private func taskList(_ list: [BoardTask], empty: String, groupMode: String?) -> some View {
-        List {
-            if list.isEmpty {
-                Text(empty).foregroundStyle(LeverTheme.inkTertiary).listRowBackground(Color.clear)
-            } else if let groupMode {
-                ForEach(groupedSections(list, by: groupMode), id: \.title) { sec in
-                    Section(sec.title) {
-                        ForEach(sec.items) { row($0) }
-                    }
-                }
-            } else {
-                ForEach(list.sorted { inboxRank($0) < inboxRank($1) }) { row($0) }
-            }
-        }
-        .listStyle(.insetGrouped)
-        .scrollContentBackground(.hidden)
-        .refreshable { await works.refresh() }
-        .modifier(SoftBottomScrollEdgeModifier())
-    }
+    // MARK: - Grouping, Filtering & Sorting
 
     private let statusOrder: [BoardTask.Status] = [.unconfirmed, .attention, .review, .running, .queued, .todo, .done, .closed]
 
-    private func groupedSections(_ list: [BoardTask], by mode: String) -> [(title: String, items: [BoardTask])] {
+    private func groupedSections(_ list: [BoardTask], by mode: String) -> [(title: String, status: BoardTask.Status?, items: [BoardTask])] {
         switch mode {
         case "project":
-            let buckets = Dictionary(grouping: list) { $0.project.isEmpty ? "未分类项目" : $0.project }
+            let buckets = Dictionary(grouping: list) { $0.project.isEmpty ? "未归项目" : $0.project }
             return buckets.keys.sorted { a, b in
-                if a == "未分类项目" { return false }
-                if b == "未分类项目" { return true }
+                if a == "未归项目" { return false }
+                if b == "未归项目" { return true }
                 return a.localizedStandardCompare(b) == .orderedAscending
-            }.map { ($0, buckets[$0] ?? []) }
+            }.map { ($0, nil, buckets[$0] ?? []) }
         case "agent":
             let buckets = Dictionary(grouping: list) { task in
-                works.agentName(task.deviceId, task.agentId) ?? "未指派"
+                works.agentName(task.deviceId, task.agentId) ?? "未分配"
             }
             return buckets.keys.sorted { a, b in
-                if a == "未指派" { return false }
-                if b == "未指派" { return true }
+                if a == "未分配" { return false }
+                if b == "未分配" { return true }
                 return a.localizedStandardCompare(b) == .orderedAscending
-            }.map { ($0, buckets[$0] ?? []) }
+            }.map { ($0, nil, buckets[$0] ?? []) }
         default:
             return statusOrder.compactMap { status in
                 let items = list.filter { $0.status == status }
-                return items.isEmpty ? nil : (status.label, items)
+                return items.isEmpty ? nil : (status.label, status, items)
             }
         }
     }
@@ -414,19 +924,18 @@ struct WorksView: View {
     }
 
     private func matchesDue(_ task: BoardTask, due: [String]) -> Bool {
-        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        let now = Date()
         let cal = Calendar.current
-        let endOfTodayMs = Int64((cal.date(byAdding: .day, value: 1, to: cal.startOfDay(for: .now)) ?? .now).timeIntervalSince1970 * 1000)
-        let weekMs = nowMs + 7 * 86_400_000
-        let ts = task.dueAt ?? 0
-        let hasAny = ts > 0 || (task.dueDate?.isEmpty == false)
+        let endOfToday = cal.date(byAdding: .day, value: 1, to: cal.startOfDay(for: now)) ?? now
+        let weekEnd = now.addingTimeInterval(7 * 86_400)
+        let resolved = task.resolvedDueDate(allDayTime: works.allDayTime(for: task.deviceId))
         return due.contains { token in
             switch token {
-            case "overdue": return ts > 0 && ts < nowMs
-            case "today": return ts > 0 && ts < endOfTodayMs
-            case "week": return ts > 0 && ts <= weekMs
-            case "hasDue": return hasAny
-            case "noDue", "none": return !hasAny
+            case "overdue": return resolved != nil && resolved! < now
+            case "today": return resolved != nil && resolved! < endOfToday
+            case "week": return resolved != nil && resolved! <= weekEnd
+            case "hasDue": return resolved != nil
+            case "noDue", "none": return resolved == nil
             default: return true
             }
         }
@@ -436,113 +945,26 @@ struct WorksView: View {
         switch sort {
         case "deadline":
             return list.sorted { a, b in
-                let da = a.dueAt ?? Int64.max
-                let db = b.dueAt ?? Int64.max
-                if da != db { return da < db }
+                let da = a.resolvedDueDate(allDayTime: works.allDayTime(for: a.deviceId))?.timeIntervalSince1970 ?? .greatestFiniteMagnitude
+                let db = b.resolvedDueDate(allDayTime: works.allDayTime(for: b.deviceId))?.timeIntervalSince1970 ?? .greatestFiniteMagnitude
+                if abs(da - db) > 0.5 { return da < db }
+                let pa = WorksStore.priorityRank(a.priority)
+                let pb = WorksStore.priorityRank(b.priority)
+                if pa != pb { return pa < pb }
                 return a.title < b.title
             }
         case "priority":
-            func rank(_ p: String) -> Int {
-                switch p {
-                case "urgent": 0
-                case "high": 1
-                case "medium": 2
-                case "low": 3
-                default: 4
-                }
-            }
             return list.sorted { a, b in
-                let ra = rank(a.priority), rb = rank(b.priority)
-                if ra != rb { return ra < rb }
-                return (a.dueAt ?? Int64.max) < (b.dueAt ?? Int64.max)
+                let pa = WorksStore.priorityRank(a.priority)
+                let pb = WorksStore.priorityRank(b.priority)
+                if pa != pb { return pa < pb }
+                let da = a.resolvedDueDate(allDayTime: works.allDayTime(for: a.deviceId))?.timeIntervalSince1970 ?? .greatestFiniteMagnitude
+                let db = b.resolvedDueDate(allDayTime: works.allDayTime(for: b.deviceId))?.timeIntervalSince1970 ?? .greatestFiniteMagnitude
+                return da < db
             }
         default:
             return list
         }
-    }
-
-    private func inboxRank(_ task: BoardTask) -> Int {
-        switch task.status {
-        case .attention: 0
-        case .review: 1
-        default: 2
-        }
-    }
-
-    private func row(_ task: BoardTask) -> some View {
-        Button { selected = task } label: {
-            HStack(alignment: .top, spacing: 10) {
-                TaskStatusDot(status: task.status)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(task.title)
-                        .font(.system(size: 15))
-                        .foregroundStyle(task.status == .done || task.status == .closed ? LeverTheme.inkTertiary : LeverTheme.inkPrimary)
-                        .strikethrough(task.status == .done)
-                        .lineLimit(2)
-                    HStack(spacing: 6) {
-                        if !task.priority.isEmpty, let pLabel = priorityBadge(task.priority) {
-                            Text(pLabel).fontWeight(.medium)
-                        }
-                        if let agent = works.agentName(task.deviceId, task.agentId) { Text("@" + agent) }
-                        if let pos = task.queue?.position { Text("队列 #\(pos)") }
-                        if !task.project.isEmpty { Text(task.project) }
-                        if let due = task.dueAt, due > 0 {
-                            Text(Date(timeIntervalSince1970: Double(due) / 1000), style: .date)
-                        } else if let dueDate = task.dueDate, !dueDate.isEmpty {
-                            Text(dueDate)
-                        }
-                        if devices.count > 1, deviceFilter == nil, let name = works.device(task.deviceId)?.name { Text(name) }
-                    }
-                    .font(.system(size: 12))
-                    .foregroundStyle(LeverTheme.inkTertiary)
-                    .lineLimit(1)
-                }
-                Spacer(minLength: 0)
-            }
-        }
-        .swipeActions(edge: .leading) {
-            if task.status != .done, works.canEditWorks(task.deviceId) {
-                Button { works.setDone(task, true) } label: { Label("完成", systemImage: "checkmark") }
-                    .tint(LeverTheme.runningEmerald)
-            }
-        }
-    }
-
-    private func priorityBadge(_ p: String) -> String? {
-        switch p {
-        case "urgent": "紧急"
-        case "high": "高优"
-        case "medium": "中"
-        case "low": "低"
-        default: nil
-        }
-    }
-
-    private var deviceBar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                chip("全部", selected: deviceFilter == nil) { deviceFilter = nil }
-                ForEach(devices) { device in
-                    chip(device.name, selected: deviceFilter == device.id, dimmed: !works.isOnline(device.id)) {
-                        deviceFilter = device.id
-                        if let activeView, activeView.deviceId != device.id { self.activeView = nil }
-                    }
-                }
-            }
-            .padding(.horizontal, 16)
-        }
-    }
-
-    private func chip(_ title: String, selected: Bool, dimmed: Bool = false, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.system(size: 13, weight: .medium))
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .foregroundStyle(selected ? LeverTheme.canvas : dimmed ? LeverTheme.inkTertiary : LeverTheme.inkPrimary)
-                .background(selected ? LeverTheme.inkPrimary : LeverTheme.surfacePill, in: Capsule())
-        }
-        .buttonStyle(.plain)
     }
 
     @ViewBuilder
@@ -550,6 +972,8 @@ struct WorksView: View {
         if let notice = works.notice {
             LeverFloatingToast(message: notice)
                 .padding(.bottom, 12)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+                .allowsHitTesting(false)
                 .task {
                     try? await Task.sleep(for: .seconds(4))
                     works.notice = nil
@@ -558,7 +982,621 @@ struct WorksView: View {
     }
 }
 
-// MARK: - Saved View Editor
+// MARK: - Inbox Triage Card (Desktop `TaskInbox` Parity + Native Liquid Glass Quick Actions)
+
+private struct InboxTaskCard: View {
+    @Bindable var works: WorksStore
+    let task: BoardTask
+    let reason: InboxReason
+    let showDevice: Bool
+    let onTap: () -> Void
+    let onDispatch: () -> Void
+
+    private var editable: Bool { works.canEditWorks(task.deviceId) }
+    private var online: Bool { works.isOnline(task.deviceId) }
+    private var agentRec: ArchiveRecord? { works.agentRecord(task.deviceId, task.agentId) }
+    private var allDay: String { works.allDayTime(for: task.deviceId) }
+
+    private var reasonPill: (text: String, tone: StatusPillTone) {
+        if reason == .deadline, task.deadlineUrgency(allDayTime: allDay) == .overdue {
+            return ("已逾期", .danger)
+        }
+        switch reason {
+        case .request: return ("需审批", .attention)
+        case .attention: return ("执行失败", .danger)
+        case .deadline: return ("即将截止", .attention)
+        case .review: return ("待验收", .running)
+        case .unconfirmed: return ("待确认提议", .neutral)
+        }
+    }
+
+    private var previewText: String? {
+        if reason == .request, let req = works.pendingRequest(deviceId: task.deviceId, runId: task.execution?.runId) {
+            if let t = req.text?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty { return t }
+            if let title = req.title, !title.isEmpty { return title }
+        }
+        if let qErr = task.queue?.error, !qErr.isEmpty { return qErr }
+        if !task.body.isEmpty {
+            let firstLine = task.body.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
+            if !firstLine.isEmpty { return firstLine }
+        }
+        if let noteTitle = task.noteTitle, !noteTitle.isEmpty {
+            return "来自笔记：\(noteTitle)"
+        }
+        return nil
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Button(action: onTap) {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 6) {
+                        WorkbenchStatusPill(text: reasonPill.text, systemImage: reason.icon, tone: reasonPill.tone)
+
+                        if let dlText = task.deadlineLabel(allDayTime: allDay) {
+                            let urg = task.deadlineUrgency(allDayTime: allDay)
+                            WorkbenchStatusPill(
+                                text: dlText,
+                                systemImage: "calendar.badge.clock",
+                                tone: urg == .overdue ? .danger : (urg == .today ? .attention : .neutral)
+                            )
+                        }
+
+                        if !task.project.isEmpty || !task.reference.isEmpty {
+                            Text([task.project, task.reference].filter { !$0.isEmpty }.joined(separator: " "))
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(LeverTheme.inkTertiary)
+                                .lineLimit(1)
+                        }
+
+                        Spacer(minLength: 4)
+
+                        if let rec = agentRec {
+                            AgentAvatarView(
+                                name: rec.title ?? "AG",
+                                avatar: rec.avatar,
+                                avatarSpec: rec.avatarSpec,
+                                deviceId: task.deviceId,
+                                store: works.store,
+                                seed: rec.id,
+                                size: 24
+                            )
+                        } else if showDevice, let devName = works.device(task.deviceId)?.name {
+                            Text(devName)
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(LeverTheme.inkTertiary)
+                        }
+                    }
+
+                    Text(task.title)
+                        .font(.system(size: 15.5, weight: .semibold))
+                        .foregroundStyle(LeverTheme.inkPrimary)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+
+                    if let previewText {
+                        Text(previewText)
+                            .font(.system(size: 13))
+                            .foregroundStyle(LeverTheme.inkSecondary)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                    }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            LiquidGlassGroup(spacing: 8) {
+                HStack(spacing: 8) {
+                    quickActions
+                    Spacer(minLength: 0)
+                }
+            }
+        }
+        .padding(14)
+        .background(
+            RoundedRectangle(cornerRadius: 15, style: .continuous)
+                .fill(LeverTheme.surface)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 15, style: .continuous)
+                        .strokeBorder(LeverTheme.hairline, lineWidth: 0.5)
+                )
+        )
+    }
+
+    @ViewBuilder
+    private var quickActions: some View {
+        switch reason {
+        case .unconfirmed:
+            if editable {
+                LiquidGlassProminentButton(title: "收下", systemImage: "checkmark", size: .xs) {
+                    works.workflow(task, "accept")
+                }
+                if online {
+                    LiquidGlassCapsuleButton(title: "交给 Agent", systemImage: "paperplane", size: .xs, action: onDispatch)
+                }
+                LiquidGlassCapsuleButton(title: "忽略", size: .xs) {
+                    works.workflow(task, "close")
+                }
+            }
+
+        case .review:
+            if editable {
+                LiquidGlassProminentButton(title: "验收完成", systemImage: "checkmark.circle.fill", size: .xs) {
+                    works.setDone(task, true)
+                }
+            }
+            if let execution = task.execution {
+                LiquidGlassCapsuleButton(title: "查看对话", systemImage: "bubble.left", size: .xs) {
+                    openChat(execution)
+                }
+            }
+            if editable {
+                LiquidGlassCapsuleButton(title: "退回待办", size: .xs) {
+                    works.workflow(task, "todo")
+                }
+            }
+
+        case .request, .attention:
+            if let execution = task.execution {
+                LiquidGlassProminentButton(
+                    title: reason == .request ? "前往审批" : "查看对话",
+                    systemImage: "arrow.up.right",
+                    size: .xs
+                ) {
+                    openChat(execution)
+                }
+            } else if editable && online && task.canHandOff {
+                LiquidGlassProminentButton(title: "交给 Agent", systemImage: "paperplane", size: .xs, action: onDispatch)
+            }
+            if editable {
+                LiquidGlassCapsuleButton(title: "标记完成", systemImage: "checkmark", size: .xs) {
+                    works.setDone(task, true)
+                }
+            }
+
+        case .deadline:
+            if editable && online && task.canHandOff {
+                LiquidGlassProminentButton(title: "交给 Agent", systemImage: "paperplane", size: .xs, action: onDispatch)
+            }
+            if editable {
+                LiquidGlassCapsuleButton(title: "顺延明天", systemImage: "calendar.badge.plus", size: .xs) {
+                    postponeTomorrow()
+                }
+                LiquidGlassCapsuleButton(title: "完成", systemImage: "checkmark", size: .xs) {
+                    works.setDone(task, true)
+                }
+            }
+        }
+    }
+
+    private func openChat(_ execution: TaskExecution) {
+        works.store.pendingNavigationRoute = ChatRoute(
+            deviceId: task.deviceId,
+            agentId: execution.agentId,
+            chatId: execution.chatId,
+            isPrivate: false,
+            initialTopicId: execution.topic == true ? execution.sessionId : nil
+        )
+    }
+
+    private func postponeTomorrow() {
+        let cal = Calendar.current
+        let tomorrow = cal.date(byAdding: .day, value: 1, to: Date()) ?? Date()
+        let due = cal.date(bySettingHour: 18, minute: 0, second: 0, of: tomorrow) ?? tomorrow
+        works.setDeadline(task, due)
+        works.store.showBanner("已顺延至明天 18:00")
+    }
+}
+
+// MARK: - Board Task Row (Clean Hierarchy + Agent Avatar + Deadline Badge)
+
+private struct BoardTaskRowView: View {
+    @Bindable var works: WorksStore
+    let task: BoardTask
+    let showDevice: Bool
+    let onOpen: () -> Void
+    let onDispatch: () -> Void
+
+    private var editable: Bool { works.canEditWorks(task.deviceId) }
+    private var agentRec: ArchiveRecord? { works.agentRecord(task.deviceId, task.agentId) }
+    private var allDay: String { works.allDayTime(for: task.deviceId) }
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 11) {
+            statusToggleButton
+
+            Button(action: onOpen) {
+                HStack(alignment: .center, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(task.title)
+                            .font(.system(size: 15, weight: task.status == .done || task.status == .closed ? .regular : .medium))
+                            .foregroundStyle(task.status == .done || task.status == .closed ? LeverTheme.inkTertiary : LeverTheme.inkPrimary)
+                            .strikethrough(task.status == .done)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+
+                        metadataRow
+                    }
+
+                    Spacer(minLength: 4)
+
+                    trailingAccessory
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 13)
+        .padding(.vertical, 11)
+        .contextMenu {
+            if editable {
+                if task.canHandOff && works.isOnline(task.deviceId) {
+                    Button(action: onDispatch) {
+                        Label("交给 Agent / 入队…", systemImage: "paperplane")
+                    }
+                }
+                if task.status != .done {
+                    Button {
+                        works.setDone(task, true)
+                    } label: {
+                        Label("标记完成", systemImage: "checkmark.circle")
+                    }
+                } else {
+                    Button {
+                        works.setDone(task, false)
+                    } label: {
+                        Label("重新打开", systemImage: "arrow.uturn.backward")
+                    }
+                }
+                if task.record != "automation" && task.status != .done && task.status != .closed {
+                    Button {
+                        let cal = Calendar.current
+                        let tomorrow = cal.date(byAdding: .day, value: 1, to: Date()) ?? Date()
+                        let due = cal.date(bySettingHour: 18, minute: 0, second: 0, of: tomorrow) ?? tomorrow
+                        works.setDeadline(task, due)
+                    } label: {
+                        Label("顺延至明天", systemImage: "calendar.badge.plus")
+                    }
+                }
+                if task.status != .closed && task.status != .done {
+                    Divider()
+                    Button(role: .destructive) {
+                        works.workflow(task, "close")
+                    } label: {
+                        Label("关闭归档", systemImage: "archivebox")
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var statusToggleButton: some View {
+        let canToggleDone = editable && [.todo, .review, .done].contains(task.status)
+        if canToggleDone {
+            Button {
+                Haptics.light()
+                works.setDone(task, task.status != .done)
+            } label: {
+                TaskStatusGlyph(status: task.status)
+                    .frame(width: 24, height: 24)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(task.status == .done ? "重新打开任务" : "完成任务")
+        } else {
+            TaskStatusGlyph(status: task.status)
+                .frame(width: 24, height: 24)
+        }
+    }
+
+    @ViewBuilder
+    private var metadataRow: some View {
+        let dlLabel = task.deadlineLabel(allDayTime: allDay)
+        let pBadge = priorityMeta(task.priority)
+        let hasMeta = pBadge != nil || dlLabel != nil || task.queue != nil || !task.project.isEmpty || !task.source.isEmpty || (showDevice && works.device(task.deviceId) != nil)
+
+        if hasMeta {
+            HStack(spacing: 6) {
+                if let pBadge {
+                    HStack(spacing: 2.5) {
+                        Image(systemName: "flag.fill")
+                            .font(.system(size: 9.5))
+                        Text(pBadge.label)
+                    }
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(pBadge.color)
+                }
+
+                if let dlLabel {
+                    let urg = task.deadlineUrgency(allDayTime: allDay)
+                    Text(dlLabel)
+                        .font(.system(size: 11.5, weight: urg == .overdue || urg == .today ? .semibold : .regular).monospacedDigit())
+                        .foregroundStyle(
+                            urg == .overdue
+                                ? LeverTheme.unreadRed
+                                : urg == .today
+                                    ? LeverTheme.approvalAmber
+                                    : LeverTheme.inkTertiary
+                        )
+                }
+
+                if let pos = task.queue?.position {
+                    Text("队列 #\(pos)")
+                        .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                        .foregroundStyle(LeverTheme.runningEmerald)
+                }
+
+                if !task.source.isEmpty {
+                    Text(sourceShortLabel)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(LeverTheme.inkTertiary)
+                } else if task.record == "note" {
+                    Image(systemName: "doc.text")
+                        .font(.system(size: 10))
+                        .foregroundStyle(LeverTheme.inkTertiary)
+                }
+
+                if !task.project.isEmpty {
+                    Text("#\(task.project)")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(LeverTheme.inkTertiary)
+                        .lineLimit(1)
+                }
+
+                if showDevice, let devName = works.device(task.deviceId)?.name {
+                    Text(devName)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(LeverTheme.inkTertiary)
+                        .lineLimit(1)
+                }
+            }
+            .lineLimit(1)
+        }
+    }
+
+    @ViewBuilder
+    private var trailingAccessory: some View {
+        if let rec = agentRec {
+            AgentAvatarView(
+                name: rec.title ?? "AG",
+                avatar: rec.avatar,
+                avatarSpec: rec.avatarSpec,
+                deviceId: task.deviceId,
+                store: works.store,
+                seed: rec.id,
+                size: 25
+            )
+        } else if editable && works.isOnline(task.deviceId) && task.canHandOff {
+            Button {
+                Haptics.light()
+                onDispatch()
+            } label: {
+                Image(systemName: "paperplane")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(LeverTheme.inkSecondary)
+                    .frame(width: 28, height: 28)
+                    .background(LeverTheme.surfaceInset, in: Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("交给 Agent")
+        }
+    }
+
+    private var sourceShortLabel: String {
+        let base = task.source == "github" ? "GitHub" : (task.source == "lark-todos" ? "飞书" : task.source)
+        return task.reference.isEmpty ? base : "\(base) \(task.reference)"
+    }
+
+    private func priorityMeta(_ p: String) -> (label: String, color: Color)? {
+        switch p {
+        case "urgent": ("紧急", LeverTheme.unreadRed)
+        case "high": ("高", LeverTheme.approvalAmber)
+        case "medium": ("中", LeverTheme.inkSecondary)
+        case "low": ("低", LeverTheme.inkTertiary)
+        default: nil
+        }
+    }
+}
+
+struct TaskStatusGlyph: View {
+    let status: BoardTask.Status
+
+    var body: some View {
+        switch status {
+        case .done:
+            Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: 17, weight: .medium))
+                .foregroundStyle(LeverTheme.inkTertiary)
+        case .closed:
+            Image(systemName: "xmark.circle.fill")
+                .font(.system(size: 16.5, weight: .medium))
+                .foregroundStyle(LeverTheme.inkTertiary.opacity(0.7))
+        case .running:
+            Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
+                .font(.system(size: 17, weight: .medium))
+                .foregroundStyle(LeverTheme.runningEmerald)
+        case .queued:
+            Image(systemName: "clock.fill")
+                .font(.system(size: 16, weight: .medium))
+                .foregroundStyle(LeverTheme.runningEmerald)
+        case .attention:
+            Image(systemName: "exclamationmark.circle.fill")
+                .font(.system(size: 17, weight: .medium))
+                .foregroundStyle(LeverTheme.approvalAmber)
+        case .review:
+            Image(systemName: "checkmark.circle.badge.questionmark")
+                .font(.system(size: 16.5, weight: .medium))
+                .foregroundStyle(LeverTheme.approvalAmber)
+        case .unconfirmed:
+            Circle()
+                .strokeBorder(LeverTheme.approvalAmber, style: StrokeStyle(lineWidth: 1.6, dash: [3, 2.5]))
+                .frame(width: 16, height: 16)
+        case .todo:
+            Circle()
+                .strokeBorder(LeverTheme.inkTertiary, lineWidth: 1.6)
+                .frame(width: 16, height: 16)
+        }
+    }
+}
+
+// MARK: - Quick Agent Queue Sheet (Desktop `TaskAgentDock` Popover Parity)
+
+private struct AgentQueueQuickSheet: View {
+    @Bindable var works: WorksStore
+    let metric: AgentQueueMetric
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var paused: Bool = false
+    @State private var concurrency: Int = 1
+    @State private var interval: Int = 0
+    @State private var error: String?
+
+    private var adminOnline: Bool {
+        works.isAdmin(metric.deviceId) && works.isOnline(metric.deviceId)
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    WorkbenchCard {
+                        HStack(spacing: 12) {
+                            AgentAvatarView(
+                                name: metric.name,
+                                avatar: metric.avatar,
+                                avatarSpec: metric.avatarSpec,
+                                deviceId: metric.deviceId,
+                                store: works.store,
+                                seed: metric.agentId,
+                                size: 42
+                            )
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(metric.name)
+                                    .font(.system(size: 16, weight: .semibold))
+                                    .foregroundStyle(LeverTheme.inkPrimary)
+                                Text("运行中 \(metric.running)/\(concurrency) · 排队 \(metric.queued)")
+                                    .font(.system(size: 12.5).monospacedDigit())
+                                    .foregroundStyle(LeverTheme.inkSecondary)
+                            }
+                            Spacer()
+                        }
+                    }
+
+                    if !adminOnline {
+                        Text(works.isAdmin(metric.deviceId) ? "设备当前离线，连接后可调整队列参数。" : "修改队列并发需在桌面端「远程与设备」开放管理权限。")
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(LeverTheme.inkSecondary)
+                            .padding(.horizontal, 4)
+                    }
+
+                    WorkbenchCard {
+                        VStack(alignment: .leading, spacing: 14) {
+                            Toggle(isOn: Binding(
+                                get: { !paused },
+                                set: { autoConsume in
+                                    paused = !autoConsume
+                                    apply(AgentTaskQueueSettings(taskQueuePaused: paused))
+                                }
+                            )) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("自动消费队列")
+                                        .font(.system(size: 14.5, weight: .medium))
+                                        .foregroundStyle(LeverTheme.inkPrimary)
+                                    Text("暂停后排队中的任务会保留，恢复后继续按顺序执行")
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(LeverTheme.inkTertiary)
+                                }
+                            }
+                            .tint(LeverTheme.switchTint)
+                            .disabled(!adminOnline)
+
+                            Divider().overlay(LeverTheme.hairline)
+
+                            VStack(alignment: .leading, spacing: 7) {
+                                Text("最大并发槽位")
+                                    .font(.system(size: 13, weight: .medium))
+                                    .foregroundStyle(LeverTheme.inkSecondary)
+                                MonochromeSegmentedControl(
+                                    options: [1, 2, 3, 4].map { ($0, "\($0) 并发") },
+                                    selection: Binding(
+                                        get: { concurrency },
+                                        set: { val in
+                                            concurrency = val
+                                            apply(AgentTaskQueueSettings(taskConcurrency: val))
+                                        }
+                                    )
+                                )
+                                .disabled(!adminOnline)
+                                .opacity(adminOnline ? 1 : 0.5)
+                            }
+
+                            VStack(alignment: .leading, spacing: 7) {
+                                Text("任务启动间隔")
+                                    .font(.system(size: 13, weight: .medium))
+                                    .foregroundStyle(LeverTheme.inkSecondary)
+                                MonochromeSegmentedControl(
+                                    options: [(0, "不限"), (1, "1 分"), (5, "5 分"), (15, "15 分"), (30, "30 分")],
+                                    selection: Binding(
+                                        get: { [0, 1, 5, 15, 30].contains(interval) ? interval : 15 },
+                                        set: { val in
+                                            interval = val
+                                            apply(AgentTaskQueueSettings(taskStartIntervalMinutes: val))
+                                        }
+                                    )
+                                )
+                                .disabled(!adminOnline)
+                                .opacity(adminOnline ? 1 : 0.5)
+                            }
+                        }
+                    }
+
+                    if let error {
+                        Text(error)
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(LeverTheme.unreadRed)
+                            .padding(.horizontal, 4)
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 10)
+                .padding(.bottom, 24)
+            }
+            .background(LeverTheme.canvas.ignoresSafeArea())
+            .navigationTitle("队列消费设置")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
+                        .fontWeight(.semibold)
+                        .foregroundStyle(LeverTheme.inkPrimary)
+                }
+            }
+            .onAppear {
+                let q = works.agentQueue(metric.deviceId, metric.agentId)
+                paused = q.taskQueuePaused ?? metric.paused
+                concurrency = max(1, q.taskConcurrency ?? metric.concurrency)
+                interval = max(0, q.taskStartIntervalMinutes ?? metric.intervalMinutes)
+            }
+        }
+        .presentationDetents([.height(390), .large])
+        .presentationDragIndicator(.visible)
+    }
+
+    private func apply(_ settings: AgentTaskQueueSettings) {
+        Task {
+            do {
+                try await works.updateAgentQueue(metric.deviceId, agentId: metric.agentId, settings)
+                error = nil
+            } catch {
+                self.error = error.localizedDescription
+            }
+        }
+    }
+}
+
+// MARK: - Saved View Editor (Workbench Cards + Direct Segmented & Chip Pickers)
 
 private struct TaskViewEditorSheet: View {
     @Bindable var works: WorksStore
@@ -571,7 +1609,7 @@ private struct TaskViewEditorSheet: View {
 
     @State private var name = ""
     @State private var group = "status"
-    @State private var sort = ""
+    @State private var sort = "deadline"
     @State private var statuses: Set<String> = []
     @State private var kinds: Set<String> = []
     @State private var due = ""
@@ -581,60 +1619,92 @@ private struct TaskViewEditorSheet: View {
         ("running", "进行中"), ("queued", "排队中"), ("todo", "待办"), ("done", "已完成"),
     ]
     private let kindChoices: [(String, String)] = [
-        ("workItem", "待办"), ("note", "笔记任务"), ("external", "外部任务"), ("automation", "自动化"),
+        ("workItem", "工作项"), ("note", "笔记任务"), ("external", "外部任务"), ("automation", "自动化"),
+    ]
+    private let dueChoices: [(String, String)] = [
+        ("", "不限"), ("overdue", "已逾期"), ("today", "今天"), ("week", "7 天内"), ("hasDue", "有截止"),
     ]
 
     var body: some View {
         NavigationStack {
-            Form {
-                Section {
-                    TextField("视图名称", text: $name)
-                    Picker("分组方式", selection: $group) {
-                        Text("按状态").tag("status")
-                        Text("按项目").tag("project")
-                        Text("按 Agent").tag("agent")
-                    }
-                    Picker("排序方式", selection: $sort) {
-                        Text("默认").tag("")
-                        Text("截止时间").tag("deadline")
-                        Text("优先级").tag("priority")
-                    }
-                    Picker("截止范围", selection: $due) {
-                        Text("不限").tag("")
-                        Text("已逾期").tag("overdue")
-                        Text("今天截止").tag("today")
-                        Text("7 天内").tag("week")
-                        Text("设有截止").tag("hasDue")
-                    }
-                }
-                Section("任务类型（不选为全部）") {
-                    ForEach(kindChoices, id: \.0) { item in
-                        toggleRow(item.1, isOn: kinds.contains(item.0)) {
-                            if kinds.contains(item.0) { kinds.remove(item.0) } else { kinds.insert(item.0) }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    WorkbenchCard {
+                        VStack(alignment: .leading, spacing: 12) {
+                            TextField("视图名称（如：本周重点、待验收）", text: $name)
+                                .font(.system(size: 16, weight: .medium))
+                                .foregroundStyle(LeverTheme.inkPrimary)
+
+                            Divider().overlay(LeverTheme.hairline)
+
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text("分组方式")
+                                    .font(.system(size: 12.5, weight: .medium))
+                                    .foregroundStyle(LeverTheme.inkSecondary)
+                                MonochromeSegmentedControl(
+                                    options: [("status", "按状态"), ("project", "按项目"), ("agent", "按 Agent")],
+                                    selection: $group
+                                )
+                            }
+
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text("排序方式")
+                                    .font(.system(size: 12.5, weight: .medium))
+                                    .foregroundStyle(LeverTheme.inkSecondary)
+                                MonochromeSegmentedControl(
+                                    options: [("deadline", "截止优先"), ("priority", "优先级"), ("", "默认")],
+                                    selection: $sort
+                                )
+                            }
                         }
                     }
-                }
-                Section("状态筛选（不选默认隐藏已完成）") {
-                    ForEach(statusChoices, id: \.0) { item in
-                        toggleRow(item.1, isOn: statuses.contains(item.0)) {
-                            if statuses.contains(item.0) { statuses.remove(item.0) } else { statuses.insert(item.0) }
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        WorkbenchSectionHeader(title: "截止时间范围")
+                        WorkbenchCard(padding: 12) {
+                            FlowChipWrap(items: dueChoices, isSelected: { due == $0 }) { due = $0 }
                         }
                     }
-                }
-                if let existing {
-                    Section {
-                        Button("删除视图", role: .destructive) {
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        WorkbenchSectionHeader(title: "任务类型", subtitle: "不选默认包含全部")
+                        WorkbenchCard(padding: 12) {
+                            FlowChipWrap(items: kindChoices, isSelected: { kinds.contains($0) }) { id in
+                                if kinds.contains(id) { kinds.remove(id) } else { kinds.insert(id) }
+                            }
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        WorkbenchSectionHeader(title: "包含状态", subtitle: "不选默认隐藏已完成")
+                        WorkbenchCard(padding: 12) {
+                            FlowChipWrap(items: statusChoices, isSelected: { statuses.contains($0) }) { id in
+                                if statuses.contains(id) { statuses.remove(id) } else { statuses.insert(id) }
+                            }
+                        }
+                    }
+
+                    if let existing {
+                        LiquidGlassCapsuleButton(title: "删除此视图", systemImage: "trash", size: .md, role: .destructive, fullWidth: true) {
                             works.deleteView(deviceId, existing)
                             onSaved(nil)
                             dismiss()
                         }
+                        .padding(.top, 4)
                     }
                 }
+                .padding(.horizontal, 16)
+                .padding(.top, 12)
+                .padding(.bottom, 28)
             }
+            .background(LeverTheme.canvas.ignoresSafeArea())
             .navigationTitle(existing == nil ? "新建看板视图" : "编辑看板视图")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                        .foregroundStyle(LeverTheme.inkSecondary)
+                }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("保存") {
                         var filters = existing?.filters ?? TaskViewFilters()
@@ -654,6 +1724,7 @@ private struct TaskViewEditorSheet: View {
                         onSaved(view)
                         dismiss()
                     }
+                    .fontWeight(.semibold)
                     .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
@@ -671,20 +1742,43 @@ private struct TaskViewEditorSheet: View {
                 }
             }
         }
+        .presentationDetents([.large])
+        .presentationDragIndicator(.visible)
     }
+}
 
-    private func toggleRow(_ label: String, isOn: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack {
-                Text(label).foregroundStyle(LeverTheme.inkPrimary)
-                Spacer()
-                if isOn { Image(systemName: "checkmark").foregroundStyle(LeverTheme.inkPrimary) }
+/// Wrapping chip grid for compact multi/single selection without dropdowns.
+struct FlowChipWrap: View {
+    let items: [(String, String)]
+    let isSelected: (String) -> Bool
+    let onTap: (String) -> Void
+
+    var body: some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 78), spacing: 8)], alignment: .leading, spacing: 8) {
+            ForEach(items, id: \.0) { item in
+                let active = isSelected(item.0)
+                Button {
+                    Haptics.light()
+                    onTap(item.0)
+                } label: {
+                    Text(item.1)
+                        .font(.system(size: 12.5, weight: active ? .semibold : .medium))
+                        .foregroundStyle(active ? LeverTheme.canvas : LeverTheme.inkPrimary)
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 32)
+                        .background(
+                            Capsule()
+                                .fill(active ? LeverTheme.inkPrimary : LeverTheme.surfaceInset)
+                        )
+                }
+                .buttonStyle(.plain)
             }
         }
     }
 }
 
-// MARK: - Lightweight TaskSources & Agent Queue Settings
+// MARK: - Task Sources & Agent Queue Management Sheet
 
 private struct WorksManageSheet: View {
     @Bindable var works: WorksStore
@@ -696,128 +1790,251 @@ private struct WorksManageSheet: View {
     private var devices: [DeviceInfo] { works.devices }
     private var adminOnline: Bool { works.isAdmin(selectedDevice) && works.isOnline(selectedDevice) }
     private var sources: [TaskSource] { works.works[selectedDevice]?.sources ?? [] }
-    private var agents: [(id: String, name: String)] { works.agents(on: selectedDevice) }
+    private var metrics: [AgentQueueMetric] { selectedDevice.isEmpty ? [] : works.agentQueueMetrics(for: [selectedDevice]) }
 
     var body: some View {
         NavigationStack {
-            Form {
-                if devices.count > 1 {
-                    Picker("设备", selection: $selectedDevice) {
-                        ForEach(devices) { Text($0.name).tag($0.id) }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    if devices.count > 1 {
+                        DeviceFilterStrip(
+                            hosts: devices,
+                            selectedDeviceId: Binding(
+                                get: { selectedDevice },
+                                set: { if let id = $0 { selectedDevice = id } }
+                            )
+                        )
                     }
-                }
-                if !works.isAdmin(selectedDevice) {
-                    Section {
-                        Text("当前设备未开启管理员权限，仅供查看；如需修改队列并发或同步外部任务源，请在桌面「远程与设备」设为管理员。")
-                            .font(.system(size: 13))
-                            .foregroundStyle(LeverTheme.inkTertiary)
-                    }
-                }
-                if let error {
-                    Section { Text(error).foregroundStyle(LeverTheme.unreadRed).font(.system(size: 13)) }
-                }
 
-                Section("外部任务源") {
-                    if sources.isEmpty {
-                        Text("尚未连接外部任务源（可在桌面端接入 GitHub / 飞书等来源）")
-                            .font(.system(size: 13))
-                            .foregroundStyle(LeverTheme.inkTertiary)
-                    }
-                    ForEach(sources) { source in
-                        VStack(alignment: .leading, spacing: 6) {
-                            HStack {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(source.name).font(.system(size: 15, weight: .medium))
-                                    if let summary = source.summary, !summary.isEmpty {
-                                        Text(summary).font(.system(size: 12)).foregroundStyle(LeverTheme.inkTertiary)
-                                    }
-                                }
-                                Spacer()
-                                Toggle("", isOn: Binding(
-                                    get: { source.enabled },
-                                    set: { on in run { try await works.setSourceEnabled(selectedDevice, source, on) } }
-                                ))
-                                .labelsHidden()
-                                .disabled(!adminOnline)
-                            }
-                            if let err = source.error, !err.isEmpty {
-                                Text(err).font(.system(size: 12)).foregroundStyle(LeverTheme.approvalAmber)
-                            }
-                            HStack(spacing: 12) {
-                                if source.syncPending {
-                                    Text("正在同步…").font(.system(size: 12)).foregroundStyle(LeverTheme.runningEmerald)
-                                } else if let ts = source.lastSyncedAt, ts > 0 {
-                                    Text("上次同步 \(Date(timeIntervalSince1970: Double(ts) / 1000).formatted(.relative(presentation: .named)))")
-                                        .font(.system(size: 12)).foregroundStyle(LeverTheme.inkTertiary)
-                                }
-                                Spacer()
-                                if adminOnline {
-                                    Button("立即同步") {
-                                        run { try await works.syncSource(selectedDevice, source) }
-                                    }
-                                    .font(.system(size: 12.5, weight: .medium))
-                                    .buttonStyle(.borderless)
-                                    .disabled(source.syncPending)
-
-                                    Button("移除", role: .destructive) {
-                                        run { try await works.deleteSource(selectedDevice, source) }
-                                    }
+                    if !works.isAdmin(selectedDevice) {
+                        WorkbenchCard(padding: 12) {
+                            HStack(alignment: .top, spacing: 8) {
+                                Image(systemName: "lock.circle")
+                                    .font(.system(size: 15))
+                                    .foregroundStyle(LeverTheme.inkSecondary)
+                                Text("当前设备未开启管理权限，仅供查看。如需修改队列并发或同步外部来源，请在电脑端「设置 → 远程与设备」设为管理权限。")
                                     .font(.system(size: 12.5))
-                                    .buttonStyle(.borderless)
+                                    .foregroundStyle(LeverTheme.inkSecondary)
+                            }
+                        }
+                    }
+
+                    if let error {
+                        Text(error)
+                            .font(.system(size: 13))
+                            .foregroundStyle(LeverTheme.unreadRed)
+                            .padding(.horizontal, 4)
+                    }
+
+                    // External Task Sources
+                    VStack(alignment: .leading, spacing: 8) {
+                        WorkbenchSectionHeader(title: "外部任务来源", count: sources.count)
+
+                        if sources.isEmpty {
+                            WorkbenchCard {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text("尚未连接外部任务源")
+                                        .font(.system(size: 14, weight: .medium))
+                                        .foregroundStyle(LeverTheme.inkPrimary)
+                                    Text("可在桌面端工作页接入 GitHub Issues / PR 或飞书待办，同步后将自动汇入手机看板。")
+                                        .font(.system(size: 12.5))
+                                        .foregroundStyle(LeverTheme.inkTertiary)
+                                }
+                            }
+                        } else {
+                            ForEach(sources) { source in
+                                WorkbenchCard {
+                                    VStack(alignment: .leading, spacing: 10) {
+                                        HStack(alignment: .center, spacing: 10) {
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                HStack(spacing: 6) {
+                                                    Text(source.name)
+                                                        .font(.system(size: 15, weight: .semibold))
+                                                        .foregroundStyle(LeverTheme.inkPrimary)
+                                                    if !source.pluginEnabled {
+                                                        WorkbenchStatusPill(text: "插件已停用", tone: .attention)
+                                                    } else if source.syncPending {
+                                                        WorkbenchStatusPill(text: "同步中…", showDot: true, tone: .running)
+                                                    }
+                                                }
+                                                if let summary = source.summary, !summary.isEmpty {
+                                                    Text(summary)
+                                                        .font(.system(size: 12))
+                                                        .foregroundStyle(LeverTheme.inkSecondary)
+                                                }
+                                            }
+                                            Spacer()
+                                            Toggle("", isOn: Binding(
+                                                get: { source.enabled },
+                                                set: { on in run { try await works.setSourceEnabled(selectedDevice, source, on) } }
+                                            ))
+                                            .labelsHidden()
+                                            .tint(LeverTheme.switchTint)
+                                            .disabled(!adminOnline)
+                                        }
+
+                                        if let err = source.error, !err.isEmpty {
+                                            Text(err)
+                                                .font(.system(size: 12))
+                                                .foregroundStyle(LeverTheme.approvalAmber)
+                                        }
+
+                                        HStack(spacing: 8) {
+                                            if let ts = source.lastSyncedAt, ts > 0 {
+                                                Text("上次同步 \(Date(timeIntervalSince1970: Double(ts) / 1000).formatted(.relative(presentation: .named)))")
+                                                    .font(.system(size: 11.5))
+                                                    .foregroundStyle(LeverTheme.inkTertiary)
+                                            }
+                                            Spacer()
+                                            if adminOnline {
+                                                LiquidGlassGroup(spacing: 8) {
+                                                    HStack(spacing: 8) {
+                                                        LiquidGlassCapsuleButton(
+                                                            title: "立即同步",
+                                                            systemImage: "arrow.triangle.2.circlepath",
+                                                            size: .xs,
+                                                            isLoading: source.syncPending
+                                                        ) {
+                                                            run { try await works.syncSource(selectedDevice, source) }
+                                                        }
+                                                        .disabled(source.syncPending)
+
+                                                        LiquidGlassCapsuleButton(title: "移除", size: .xs, role: .destructive) {
+                                                            run { try await works.deleteSource(selectedDevice, source) }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
-                        .padding(.vertical, 2)
                     }
-                }
 
-                Section("Agent 任务队列") {
-                    if agents.isEmpty {
-                        Text("暂无可用 Agent").font(.system(size: 13)).foregroundStyle(LeverTheme.inkTertiary)
-                    }
-                    ForEach(agents, id: \.id) { agent in
-                        let q = works.agentQueue(selectedDevice, agent.id)
-                        let concurrency = max(1, q.taskConcurrency ?? 1)
-                        let interval = max(0, q.taskStartIntervalMinutes ?? 0)
-                        let paused = q.taskQueuePaused ?? false
-                        VStack(alignment: .leading, spacing: 8) {
-                            HStack {
-                                Text(agent.name).font(.system(size: 15, weight: .medium))
-                                Spacer()
-                                Toggle("暂停队列", isOn: Binding(
-                                    get: { paused },
-                                    set: { on in run { try await works.updateAgentQueue(selectedDevice, agentId: agent.id, AgentTaskQueueSettings(taskQueuePaused: on)) } }
-                                ))
-                                .font(.system(size: 13))
-                                .disabled(!adminOnline)
+                    // Agent Task Queues
+                    VStack(alignment: .leading, spacing: 8) {
+                        WorkbenchSectionHeader(title: "Agent 任务消费队列", count: metrics.count)
+
+                        if metrics.isEmpty {
+                            WorkbenchCard {
+                                Text("暂无可用 Agent")
+                                    .font(.system(size: 13.5))
+                                    .foregroundStyle(LeverTheme.inkTertiary)
                             }
-                            Stepper("并发上限：\(concurrency)", value: Binding(
-                                get: { concurrency },
-                                set: { val in run { try await works.updateAgentQueue(selectedDevice, agentId: agent.id, AgentTaskQueueSettings(taskConcurrency: val)) } }
-                            ), in: 1...8)
-                            .font(.system(size: 13.5))
-                            .disabled(!adminOnline)
+                        } else {
+                            ForEach(metrics) { metric in
+                                WorkbenchCard {
+                                    VStack(alignment: .leading, spacing: 11) {
+                                        HStack(spacing: 10) {
+                                            AgentAvatarView(
+                                                name: metric.name,
+                                                avatar: metric.avatar,
+                                                avatarSpec: metric.avatarSpec,
+                                                deviceId: metric.deviceId,
+                                                store: works.store,
+                                                seed: metric.agentId,
+                                                size: 34
+                                            )
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                Text(metric.name)
+                                                    .font(.system(size: 15, weight: .semibold))
+                                                    .foregroundStyle(LeverTheme.inkPrimary)
+                                                Text("进行中 \(metric.running)/\(metric.concurrency) · 排队 \(metric.queued)")
+                                                    .font(.system(size: 12).monospacedDigit())
+                                                    .foregroundStyle(LeverTheme.inkSecondary)
+                                            }
+                                            Spacer()
+                                            Toggle("自动消费", isOn: Binding(
+                                                get: { !metric.paused },
+                                                set: { auto in
+                                                    run {
+                                                        try await works.updateAgentQueue(
+                                                            selectedDevice,
+                                                            agentId: metric.agentId,
+                                                            AgentTaskQueueSettings(taskQueuePaused: !auto)
+                                                        )
+                                                    }
+                                                }
+                                            ))
+                                            .labelsHidden()
+                                            .tint(LeverTheme.switchTint)
+                                            .disabled(!adminOnline)
+                                        }
 
-                            Stepper(interval == 0 ? "启动间隔：无间隔" : "启动间隔：\(interval) 分钟", value: Binding(
-                                get: { interval },
-                                set: { val in run { try await works.updateAgentQueue(selectedDevice, agentId: agent.id, AgentTaskQueueSettings(taskStartIntervalMinutes: val)) } }
-                            ), in: 0...120, step: 5)
-                            .font(.system(size: 13.5))
-                            .disabled(!adminOnline)
+                                        HStack(spacing: 8) {
+                                            Text("并发")
+                                                .font(.system(size: 12, weight: .medium))
+                                                .foregroundStyle(LeverTheme.inkSecondary)
+                                                .frame(width: 34, alignment: .leading)
+                                            MonochromeSegmentedControl(
+                                                options: [1, 2, 3, 4].map { ($0, "\($0)") },
+                                                selection: Binding(
+                                                    get: { min(4, max(1, metric.concurrency)) },
+                                                    set: { val in
+                                                        run {
+                                                            try await works.updateAgentQueue(
+                                                                selectedDevice,
+                                                                agentId: metric.agentId,
+                                                                AgentTaskQueueSettings(taskConcurrency: val)
+                                                            )
+                                                        }
+                                                    }
+                                                )
+                                            )
+                                            .disabled(!adminOnline)
+                                            .opacity(adminOnline ? 1 : 0.5)
+                                        }
+
+                                        HStack(spacing: 8) {
+                                            Text("间隔")
+                                                .font(.system(size: 12, weight: .medium))
+                                                .foregroundStyle(LeverTheme.inkSecondary)
+                                                .frame(width: 34, alignment: .leading)
+                                            MonochromeSegmentedControl(
+                                                options: [(0, "不限"), (1, "1m"), (5, "5m"), (15, "15m"), (30, "30m")],
+                                                selection: Binding(
+                                                    get: { [0, 1, 5, 15, 30].contains(metric.intervalMinutes) ? metric.intervalMinutes : 15 },
+                                                    set: { val in
+                                                        run {
+                                                            try await works.updateAgentQueue(
+                                                                selectedDevice,
+                                                                agentId: metric.agentId,
+                                                                AgentTaskQueueSettings(taskStartIntervalMinutes: val)
+                                                            )
+                                                        }
+                                                    }
+                                                )
+                                            )
+                                            .disabled(!adminOnline)
+                                            .opacity(adminOnline ? 1 : 0.5)
+                                        }
+                                    }
+                                }
+                            }
                         }
-                        .padding(.vertical, 2)
                     }
                 }
+                .padding(.horizontal, 16)
+                .padding(.top, 12)
+                .padding(.bottom, 28)
             }
-            .navigationTitle("队列与任务源")
+            .background(LeverTheme.canvas.ignoresSafeArea())
+            .navigationTitle("队列与外部来源")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
+                        .fontWeight(.semibold)
+                        .foregroundStyle(LeverTheme.inkPrimary)
+                }
             }
             .onAppear {
                 selectedDevice = initialDevice ?? devices.first(where: { works.isAdmin($0.id) })?.id ?? devices.first?.id ?? ""
             }
         }
+        .presentationDetents([.large])
+        .presentationDragIndicator(.visible)
     }
 
     private func run(_ op: @escaping () async throws -> Void) {
@@ -837,7 +2054,15 @@ extension BoardTask.Status {
         case .attention: "需处理"
         case .review: "待验收"
         case .done: "已完成"
-        case .closed: "已关闭"
+        case .closed: "已归档"
+        }
+    }
+
+    var pillTone: StatusPillTone {
+        switch self {
+        case .running, .queued: .running
+        case .attention, .review, .unconfirmed: .attention
+        case .done, .closed, .todo: .neutral
         }
     }
 }

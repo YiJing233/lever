@@ -1,8 +1,10 @@
 import SwiftUI
 import UIKit
 
-private enum AutomationSection: String, CaseIterable, Identifiable {
-    case inbox = "运行", plans = "计划"
+private enum AutomationWorkbenchTab: String, CaseIterable, Identifiable {
+    case inbox = "产物"
+    case attention = "需处理"
+    case plans = "计划"
     var id: String { rawValue }
 }
 
@@ -16,263 +18,908 @@ struct RunRoute: Hashable {
     let runId: String
 }
 
-private struct NewPlan: Identifiable {
+private struct NewPlanTarget: Identifiable {
     let deviceId: String
     var id: String { deviceId }
 }
 
-/// Automation runs and plans of every paired device.
+/// Desktop-aligned Automation Workbench across every paired device:
+/// - Deliverable Inbox (auto-collapses silent healthy runs, grouped by day)
+/// - Attention Center (failed runs, pending approvals, unaccepted work items, and plan warnings)
+/// - Plans Monitor (KPI summary + grouped plan cards with Agent avatars, 7-dot pulse bar, and 1-tap Liquid Glass run trigger)
 struct AutomationsView: View {
     @Bindable var works: WorksStore
     let onOpenPlan: (PlanRoute) -> Void
     let onOpenRun: (RunRoute) -> Void
 
-    @State private var section: AutomationSection = .inbox
+    @State private var tab: AutomationWorkbenchTab = .inbox
     @State private var deviceFilter: String?
+    @State private var isSearchOpen = false
     @State private var search = ""
-    @State private var creating: NewPlan?
+    @State private var showSilentInInbox = false
+    @State private var creating: NewPlanTarget?
+    @State private var showAdminGuide = false
+    @State private var dispatchingTask: BoardTask?
+    @State private var runningPlanIds: Set<String> = []
 
     private var devices: [DeviceInfo] { works.devices }
-    private var adminOnlineDevices: [DeviceInfo] { devices.filter { works.isAdmin($0.id) && works.isOnline($0.id) } }
-    private func inScope(_ device: String) -> Bool { deviceFilter == nil || deviceFilter == device }
+    private var adminOnlineDevices: [DeviceInfo] {
+        devices.filter { works.isAdmin($0.id) && works.isOnline($0.id) }
+    }
+    private func inScope(_ device: String) -> Bool {
+        deviceFilter == nil || deviceFilter == device
+    }
+
+    private var scopedPlans: [(device: String, plan: Automation)] {
+        let term = search.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return works.plans.filter { entry in
+            guard inScope(entry.device) else { return false }
+            guard !term.isEmpty else { return true }
+            let agentNames = entry.plan.effectiveTargets
+                .compactMap { works.agentName(entry.device, $0.agentId) }
+                .joined(separator: " ")
+            let hay = "\(entry.plan.name) \(entry.plan.prompt) \(agentNames) \(scheduleSummary(entry.plan.trigger))".lowercased()
+            return hay.contains(term)
+        }
+    }
+
+    private var scopedRuns: [(device: String, run: AutomationRun)] {
+        let term = search.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return works.runs.filter { entry in
+            guard inScope(entry.device) else { return false }
+            guard !term.isEmpty else { return true }
+            let plan = works.plan(entry.device, entry.run.automationId)
+            let agentName = works.resolveRunAgentRecord(entry.device, run: entry.run, plan: plan)?.title ?? ""
+            let findings = (entry.run.reportItems ?? []).joined(separator: " ")
+            let hay = "\(entry.run.name) \(entry.run.summary ?? "") \(entry.run.error ?? "") \(agentName) \(findings)".lowercased()
+            return hay.contains(term)
+        }
+    }
+
+    private var nonSilentRuns: [(device: String, run: AutomationRun)] {
+        scopedRuns.filter { !works.isSilentOutcome($0.run, plan: works.plan($0.device, $0.run.automationId)) }
+    }
+
+    private var hiddenSilentCount: Int {
+        max(0, scopedRuns.count - nonSilentRuns.count)
+    }
+
+    private var attentionRuns: [(device: String, run: AutomationRun)] {
+        scopedRuns.filter { works.runNeedsAttention($0.device, $0.run) }
+    }
+
+    private var attentionPlans: [(device: String, plan: Automation)] {
+        scopedPlans.filter { entry in
+            entry.plan.error != nil
+                || entry.plan.sourceError != nil
+                || entry.plan.sourceDisabled == true
+                || (entry.plan.enabled && works.planHasAskPermission(entry.device, entry.plan))
+        }
+    }
+
+    private var totalAttentionBadge: Int {
+        attentionRuns.count + attentionPlans.count
+    }
+
+    private var activePlanCount: Int {
+        scopedPlans.filter(\.plan.enabled).count
+    }
 
     var body: some View {
-        VStack(spacing: 0) {
-            header
-            List {
-                switch section {
-                case .inbox: runList
-                case .plans: planList
-                }
+        Group {
+            switch tab {
+            case .inbox:
+                inboxFeedView
+            case .attention:
+                attentionFeedView
+            case .plans:
+                plansOverviewView
             }
-            .listStyle(.insetGrouped)
-            .scrollContentBackground(.hidden)
-            .refreshable { await works.refresh() }
-            .modifier(SoftBottomScrollEdgeModifier())
         }
-        .background(LeverTheme.canvas)
+        .background(LeverTheme.canvas.ignoresSafeArea())
+        .floatingTopBar {
+            automationsFloatingHeader
+        }
+        .modifier(SoftBottomScrollEdgeModifier())
         .sheet(item: $creating) { item in
             AutomationEditor(works: works, deviceId: item.deviceId, plan: nil) { created in
                 onOpenPlan(created)
             }
         }
+        .sheet(isPresented: $showAdminGuide) {
+            AdminAccessGuideSheet(store: works.store)
+        }
+        .sheet(item: $dispatchingTask) { task in
+            DispatchSheet(works: works, task: task)
+        }
     }
 
-    private var header: some View {
-        VStack(spacing: 8) {
-            HStack(alignment: .center, spacing: 10) {
+    // MARK: - Floating Liquid Glass Top Chrome
+
+    private var automationsFloatingHeader: some View {
+        VStack(spacing: 10) {
+            HStack(alignment: .center, spacing: 8) {
                 Text("自动化")
                     .font(.system(size: 27, weight: .bold))
                     .foregroundStyle(LeverTheme.inkPrimary)
+                    .fixedSize()
 
-                Spacer()
+                if totalAttentionBadge > 0 {
+                    WorkbenchStatusPill(
+                        text: "\(totalAttentionBadge) 需处理",
+                        showDot: true,
+                        tone: .attention
+                    )
+                } else if activePlanCount > 0 {
+                    WorkbenchStatusPill(
+                        text: "\(activePlanCount) 运行中",
+                        showDot: true,
+                        tone: .running
+                    )
+                }
 
-                createButton
-            }
-            .padding(.horizontal, 16)
-            .padding(.top, 8)
+                Spacer(minLength: 4)
 
-            if devices.count > 1 {
-                ScrollView(.horizontal, showsIndicators: false) {
+                LiquidGlassGroup(spacing: 8) {
                     HStack(spacing: 8) {
-                        filterChip("全部", nil)
-                        ForEach(devices) { filterChip($0.name, $0.id, dimmed: !works.isOnline($0.id)) }
+                        LiquidGlassIconButton(
+                            systemImage: "magnifyingglass",
+                            accessibilityLabel: "搜索自动化",
+                            size: 36,
+                            activeTint: (!search.isEmpty || isSearchOpen) ? LeverTheme.inkPrimary : nil
+                        ) {
+                            withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                                isSearchOpen.toggle()
+                                if !isSearchOpen { search = "" }
+                            }
+                        }
+
+                        createHeaderButton
                     }
+                }
+            }
+
+            if isSearchOpen {
+                LiquidGlassSearchField(
+                    placeholder: "搜索计划、运行产物或 Agent…",
+                    text: $search,
+                    onClose: {
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                            isSearchOpen = false
+                        }
+                    }
+                )
+                .transition(.opacity.combined(with: .move(edge: .top)))
+            } else {
+                LiquidGlassSegmentedBar(
+                    items: [
+                        SegmentedOptionItem(
+                            value: AutomationWorkbenchTab.inbox,
+                            title: "产物",
+                            badge: nonSilentRuns.count,
+                            badgeTone: .neutral
+                        ),
+                        SegmentedOptionItem(
+                            value: AutomationWorkbenchTab.attention,
+                            title: "需处理",
+                            badge: totalAttentionBadge,
+                            badgeTone: .attention
+                        ),
+                        SegmentedOptionItem(
+                            value: AutomationWorkbenchTab.plans,
+                            title: "计划",
+                            badge: scopedPlans.count,
+                            badgeTone: .neutral
+                        ),
+                    ],
+                    selection: $tab
+                )
+            }
+
+            if devices.count > 1 && !isSearchOpen {
+                DeviceFilterStrip(
+                    hosts: devices,
+                    selectedDeviceId: $deviceFilter,
+                    unreadCount: { devId in
+                        let devRuns = (works.automations[devId]?.runs ?? []).filter { works.runNeedsAttention(devId, $0) }.count
+                        let devPlans = (works.automations[devId]?.automations ?? []).filter {
+                            $0.error != nil || $0.sourceError != nil || $0.sourceDisabled == true
+                        }.count
+                        return devRuns + devPlans
+                    }
+                )
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+        .padding(.bottom, 10)
+    }
+
+    @ViewBuilder
+    private var createHeaderButton: some View {
+        if let dev = deviceFilter {
+            LiquidGlassIconButton(
+                systemImage: "plus",
+                accessibilityLabel: "新建自动化",
+                size: 36
+            ) {
+                if works.isAdmin(dev) && works.isOnline(dev) {
+                    creating = NewPlanTarget(deviceId: dev)
+                } else {
+                    showAdminGuide = true
+                }
+            }
+        } else if adminOnlineDevices.count == 1, let dev = adminOnlineDevices.first {
+            LiquidGlassIconButton(
+                systemImage: "plus",
+                accessibilityLabel: "新建自动化",
+                size: 36
+            ) {
+                creating = NewPlanTarget(deviceId: dev.id)
+            }
+        } else if adminOnlineDevices.count > 1 {
+            let plusGlyph = Image(systemName: "plus")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(LeverTheme.inkPrimary)
+                .frame(width: 36, height: 36)
+                .contentShape(Circle())
+
+            Menu {
+                ForEach(adminOnlineDevices) { dev in
+                    Button(dev.name) { creating = NewPlanTarget(deviceId: dev.id) }
+                }
+            } label: {
+                if #available(iOS 26.0, *) {
+                    plusGlyph.glassEffect(.regular.interactive(), in: Circle())
+                } else {
+                    plusGlyph
+                        .background(LeverTheme.surfaceInset, in: Circle())
+                        .overlay(Circle().strokeBorder(LeverTheme.hairline, lineWidth: 0.5))
+                }
+            }
+            .accessibilityLabel("选择设备新建自动化")
+        } else {
+            LiquidGlassIconButton(
+                systemImage: "plus",
+                accessibilityLabel: "新建自动化",
+                size: 36
+            ) {
+                showAdminGuide = true
+            }
+        }
+    }
+
+    // MARK: - View 1: Deliverable Runs Inbox (Day-Grouped + Silent Filter)
+
+    private var inboxFeedView: some View {
+        let shownRuns = showSilentInInbox ? scopedRuns : nonSilentRuns
+        let dayGroups = groupRunsByDay(shownRuns)
+
+        return ScrollView {
+            LazyVStack(alignment: .leading, spacing: 14) {
+                if hiddenSilentCount > 0 {
+                    HStack {
+                        HStack(spacing: 6) {
+                            Image(systemName: "bell.slash")
+                                .font(.system(size: 12))
+                                .foregroundStyle(LeverTheme.inkTertiary)
+                            Text(showSilentInInbox ? "正在显示全部记录（含 \(hiddenSilentCount) 次静默守护）" : "已自动折叠 \(hiddenSilentCount) 次无异常静默运行")
+                                .font(.system(size: 12.5))
+                                .foregroundStyle(LeverTheme.inkSecondary)
+                        }
+                        Spacer()
+                        LiquidGlassCapsuleButton(title: showSilentInInbox ? "隐藏静默" : "显示", size: .xs) {
+                            withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
+                                showSilentInInbox.toggle()
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 18)
+                }
+
+                if dayGroups.isEmpty {
+                    emptyInboxState
+                        .padding(.top, 44)
+                        .padding(.horizontal, 20)
+                } else {
+                    ForEach(dayGroups, id: \.dayLabel) { group in
+                        VStack(alignment: .leading, spacing: 8) {
+                            WorkbenchSectionHeader(
+                                title: group.dayLabel,
+                                subtitle: "\(group.entries.count) 次运行"
+                            )
+                            .padding(.horizontal, 16)
+
+                            ForEach(group.entries, id: \.run.id) { entry in
+                                AutomationRunCardView(
+                                    works: works,
+                                    deviceId: entry.device,
+                                    run: entry.run,
+                                    plan: works.plan(entry.device, entry.run.automationId),
+                                    showDevice: devices.count > 1 && deviceFilter == nil,
+                                    onOpen: { onOpenRun(RunRoute(deviceId: entry.device, runId: entry.run.id)) },
+                                    onDispatchWorkItem: { itemTask in dispatchingTask = itemTask }
+                                )
+                                .padding(.horizontal, 16)
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(.top, 6)
+            .padding(.bottom, 28)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .refreshable { await works.refresh() }
+    }
+
+    private var emptyInboxState: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "sparkles")
+                .font(.system(size: 32, weight: .light))
+                .foregroundStyle(LeverTheme.inkTertiary)
+
+            Text(search.isEmpty ? "暂无待消费的运行产物" : "没有匹配的运行记录")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(LeverTheme.inkPrimary)
+
+            if search.isEmpty {
+                Text(scopedPlans.isEmpty
+                     ? "创建定时或事件驱动的自动化，让 Agent 定期执行巡检、汇报或提议待办。"
+                     : "主动交付与重要运行产物会按天汇总在这里。")
+                    .font(.system(size: 13))
+                    .foregroundStyle(LeverTheme.inkSecondary)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 12)
+
+                HStack(spacing: 10) {
+                    if !scopedPlans.isEmpty {
+                        LiquidGlassCapsuleButton(title: "查看自动化计划", systemImage: "list.bullet", size: .sm) {
+                            withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                                tab = .plans
+                            }
+                        }
+                    }
+                    LiquidGlassProminentButton(title: "新建自动化", systemImage: "plus", size: .sm) {
+                        triggerCreateAutomation()
+                    }
+                }
+                .padding(.top, 4)
+            }
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    // MARK: - View 2: Attention Center (Failed / Pending Approval / Config Alerts)
+
+    private var attentionFeedView: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 16) {
+                if attentionPlans.isEmpty && attentionRuns.isEmpty {
+                    VStack(spacing: 12) {
+                        Image(systemName: "checkmark.shield")
+                            .font(.system(size: 34, weight: .light))
+                            .foregroundStyle(LeverTheme.runningEmerald)
+                        Text("全部自动化运行健康")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(LeverTheme.inkPrimary)
+                        Text("当前没有失败冒泡、等待确认的权限审批或配置异常。")
+                            .font(.system(size: 13))
+                            .foregroundStyle(LeverTheme.inkSecondary)
+                            .multilineTextAlignment(.center)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 48)
+                    .padding(.horizontal, 24)
+                } else {
+                    if !attentionPlans.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            WorkbenchSectionHeader(title: "配置与权限需关注", count: attentionPlans.count)
+                                .padding(.horizontal, 16)
+
+                            ForEach(attentionPlans, id: \.plan.id) { entry in
+                                AutomationPlanCardView(
+                                    works: works,
+                                    deviceId: entry.device,
+                                    plan: entry.plan,
+                                    showDevice: devices.count > 1 && deviceFilter == nil,
+                                    isTriggering: runningPlanIds.contains(entry.plan.id),
+                                    onOpen: { onOpenPlan(PlanRoute(deviceId: entry.device, planId: entry.plan.id)) },
+                                    onRunNow: { triggerPlanNow(entry.device, entry.plan) }
+                                )
+                                .padding(.horizontal, 16)
+                            }
+                        }
+                    }
+
+                    if !attentionRuns.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            WorkbenchSectionHeader(title: "运行需处理", count: attentionRuns.count)
+                                .padding(.horizontal, 16)
+
+                            ForEach(attentionRuns, id: \.run.id) { entry in
+                                AutomationRunCardView(
+                                    works: works,
+                                    deviceId: entry.device,
+                                    run: entry.run,
+                                    plan: works.plan(entry.device, entry.run.automationId),
+                                    showDevice: devices.count > 1 && deviceFilter == nil,
+                                    onOpen: { onOpenRun(RunRoute(deviceId: entry.device, runId: entry.run.id)) },
+                                    onDispatchWorkItem: { itemTask in dispatchingTask = itemTask }
+                                )
+                                .padding(.horizontal, 16)
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(.top, 6)
+            .padding(.bottom, 28)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .refreshable { await works.refresh() }
+    }
+
+    // MARK: - View 3: Plans Monitor & Grouped List
+
+    private var plansOverviewView: some View {
+        let deliveryPlans = scopedPlans.filter { $0.plan.enabled && works.notifyPolicy(of: $0.plan) != "silent" }
+        let silentPlans = scopedPlans.filter { $0.plan.enabled && works.notifyPolicy(of: $0.plan) == "silent" }
+        let pausedPlans = scopedPlans.filter { !$0.plan.enabled }
+
+        return ScrollView {
+            LazyVStack(alignment: .leading, spacing: 16) {
+                if !scopedPlans.isEmpty {
+                    kpiStrip(
+                        active: activePlanCount,
+                        total: scopedPlans.count,
+                        silent: silentPlans.count,
+                        attention: totalAttentionBadge
+                    )
+                    .padding(.horizontal, 16)
+                }
+
+                if scopedPlans.isEmpty {
+                    VStack(spacing: 12) {
+                        Image(systemName: "infinity")
+                            .font(.system(size: 32, weight: .light))
+                            .foregroundStyle(LeverTheme.inkTertiary)
+                        Text(search.isEmpty ? "还没有自动化计划" : "没有匹配的自动化计划")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(LeverTheme.inkPrimary)
+                        if search.isEmpty {
+                            Text("支持按天/周/月/固定间隔或 Webhook 事件自动驱动一个或多个 Agent 执行任务。")
+                                .font(.system(size: 13))
+                                .foregroundStyle(LeverTheme.inkSecondary)
+                                .multilineTextAlignment(.center)
+                                .padding(.horizontal, 16)
+                            LiquidGlassProminentButton(title: "新建第一个自动化", systemImage: "plus", size: .sm) {
+                                triggerCreateAutomation()
+                            }
+                            .padding(.top, 4)
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 44)
+                    .padding(.horizontal, 20)
+                } else {
+                    planGroupSection(title: "主动推送 / 交付", items: deliveryPlans)
+                    planGroupSection(title: "静默守护", items: silentPlans)
+                    planGroupSection(title: "已暂停", items: pausedPlans)
+                }
+            }
+            .padding(.top, 6)
+            .padding(.bottom, 28)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .refreshable { await works.refresh() }
+    }
+
+    private func kpiStrip(active: Int, total: Int, silent: Int, attention: Int) -> some View {
+        HStack(spacing: 8) {
+            kpiCell(label: "启用计划", value: "\(active)", sub: "共 \(total) 条", tone: .neutral)
+            kpiCell(label: "静默守护", value: "\(silent)", sub: "零打扰巡检", tone: .neutral)
+            kpiCell(
+                label: "需处理",
+                value: "\(attention)",
+                sub: attention == 0 ? "全部健康" : "异常或待审",
+                tone: attention > 0 ? .attention : .running
+            )
+        }
+    }
+
+    private func kpiCell(label: String, value: String, sub: String, tone: StatusPillTone) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(label)
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(LeverTheme.inkSecondary)
+            Text(value)
+                .font(.system(size: 20, weight: .bold).monospacedDigit())
+                .foregroundStyle(
+                    tone == .attention ? LeverTheme.approvalAmber
+                        : tone == .running ? LeverTheme.runningEmerald
+                        : LeverTheme.inkPrimary
+                )
+            Text(sub)
+                .font(.system(size: 11))
+                .foregroundStyle(LeverTheme.inkTertiary)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                .fill(LeverTheme.surface)
+                .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).strokeBorder(LeverTheme.hairline, lineWidth: 0.5))
+        )
+    }
+
+    @ViewBuilder
+    private func planGroupSection(title: String, items: [(device: String, plan: Automation)]) -> some View {
+        if !items.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                WorkbenchSectionHeader(title: title, count: items.count)
+                    .padding(.horizontal, 16)
+
+                ForEach(items, id: \.plan.id) { entry in
+                    AutomationPlanCardView(
+                        works: works,
+                        deviceId: entry.device,
+                        plan: entry.plan,
+                        showDevice: devices.count > 1 && deviceFilter == nil,
+                        isTriggering: runningPlanIds.contains(entry.plan.id),
+                        onOpen: { onOpenPlan(PlanRoute(deviceId: entry.device, planId: entry.plan.id)) },
+                        onRunNow: { triggerPlanNow(entry.device, entry.plan) }
+                    )
                     .padding(.horizontal, 16)
                 }
             }
-
-            HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 13.5))
-                    .foregroundStyle(LeverTheme.inkTertiary)
-                TextField(section == .inbox ? "搜索运行记录或摘要" : "搜索自动化计划", text: $search)
-                    .font(.system(size: 14.5))
-                    .textInputAutocapitalization(.never)
-                if !search.isEmpty {
-                    Button { search = "" } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 14))
-                            .foregroundStyle(LeverTheme.inkTertiary)
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(.horizontal, 11)
-            .padding(.vertical, 7)
-            .background(LeverTheme.surfacePill, in: RoundedRectangle(cornerRadius: 10))
-            .padding(.horizontal, 16)
-
-            Picker("", selection: $section) {
-                ForEach(AutomationSection.allCases) { Text($0.rawValue).tag($0) }
-            }
-            .pickerStyle(.segmented)
-            .padding(.horizontal, 16)
-        }
-        .padding(.bottom, 8)
-        .background(LeverTheme.surface)
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(LeverTheme.hairline).frame(height: 0.5)
         }
     }
 
-    @ViewBuilder
-    private var createButton: some View {
+    // MARK: - Actions & Grouping Helpers
+
+    private func triggerCreateAutomation() {
         if let dev = deviceFilter {
-            if works.isAdmin(dev) {
-                Button { creating = NewPlan(deviceId: dev) } label: { plusIcon }
-                    .buttonStyle(.plain)
-                    .disabled(!works.isOnline(dev))
-                    .opacity(works.isOnline(dev) ? 1 : 0.4)
+            if works.isAdmin(dev) && works.isOnline(dev) {
+                creating = NewPlanTarget(deviceId: dev)
+            } else {
+                showAdminGuide = true
             }
-        } else if adminOnlineDevices.count == 1, let dev = adminOnlineDevices.first {
-            Button { creating = NewPlan(deviceId: dev.id) } label: { plusIcon }
-                .buttonStyle(.plain)
-        } else if adminOnlineDevices.count > 1 {
-            Menu {
-                ForEach(adminOnlineDevices) { dev in
-                    Button(dev.name) { creating = NewPlan(deviceId: dev.id) }
-                }
-            } label: { plusIcon }
+        } else if let first = adminOnlineDevices.first {
+            creating = NewPlanTarget(deviceId: first.id)
+        } else {
+            showAdminGuide = true
         }
     }
 
-    private var plusIcon: some View {
-        Image(systemName: "plus")
-            .font(.system(size: 15, weight: .semibold))
-            .foregroundStyle(LeverTheme.inkPrimary)
-            .frame(width: 32, height: 32)
-            .background(LeverTheme.surfacePill, in: Circle())
+    private func triggerPlanNow(_ deviceId: String, _ plan: Automation) {
+        guard !runningPlanIds.contains(plan.id) else { return }
+        runningPlanIds.insert(plan.id)
+        Task {
+            do {
+                try await works.runNow(deviceId, plan)
+                works.store.showBanner("已触发「\(plan.name)」立即运行")
+            } catch {
+                works.store.showBanner("运行失败：\(error.localizedDescription)")
+            }
+            runningPlanIds.remove(plan.id)
+        }
     }
 
-    @ViewBuilder
-    private var runList: some View {
-        let term = search.trimmingCharacters(in: .whitespaces).lowercased()
-        let runs = works.runs.filter {
-            inScope($0.device) && (term.isEmpty || $0.run.name.lowercased().contains(term) || ($0.run.summary ?? $0.run.error ?? "").lowercased().contains(term))
-        }
-        if runs.isEmpty { Text("暂无运行记录").foregroundStyle(LeverTheme.inkTertiary).listRowBackground(Color.clear) }
-        ForEach(runs, id: \.run.id) { entry in
-            Button {
-                onOpenRun(RunRoute(deviceId: entry.device, runId: entry.run.id))
-            } label: {
-                RunRow(run: entry.run, device: devices.count > 1 && deviceFilter == nil ? works.device(entry.device)?.name : nil)
+    private func groupRunsByDay(_ list: [(device: String, run: AutomationRun)]) -> [(dayLabel: String, entries: [(device: String, run: AutomationRun)])] {
+        var groups: [(dayLabel: String, entries: [(device: String, run: AutomationRun)])] = []
+        var indexByLabel: [String: Int] = [:]
+        for entry in list {
+            let label = formatAutomationDayLabel(entry.run.createdAt)
+            if let idx = indexByLabel[label] {
+                groups[idx].entries.append(entry)
+            } else {
+                indexByLabel[label] = groups.count
+                groups.append((label, [entry]))
             }
         }
-    }
-
-    @ViewBuilder
-    private var planList: some View {
-        let term = search.trimmingCharacters(in: .whitespaces).lowercased()
-        let plans = works.plans.filter {
-            inScope($0.device) && (term.isEmpty || $0.plan.name.lowercased().contains(term) || $0.plan.prompt.lowercased().contains(term))
-        }
-        if plans.isEmpty { Text("还没有自动化计划").foregroundStyle(LeverTheme.inkTertiary).listRowBackground(Color.clear) }
-        ForEach(plans, id: \.plan.id) { entry in
-            Button {
-                onOpenPlan(PlanRoute(deviceId: entry.device, planId: entry.plan.id))
-            } label: {
-                HStack {
-                    VStack(alignment: .leading, spacing: 3) {
-                        HStack(spacing: 6) {
-                            Text(entry.plan.name).foregroundStyle(entry.plan.enabled ? LeverTheme.inkPrimary : LeverTheme.inkTertiary)
-                            if entry.plan.error != nil || entry.plan.sourceError != nil {
-                                Image(systemName: "exclamationmark.triangle.fill")
-                                    .foregroundStyle(LeverTheme.approvalAmber)
-                                    .font(.system(size: 12))
-                            }
-                        }
-                        HStack(spacing: 6) {
-                            Text(scheduleSummary(entry.plan.trigger) + (entry.plan.enabled ? "" : " · 已暂停"))
-                            if devices.count > 1 && deviceFilter == nil, let devName = works.device(entry.device)?.name {
-                                Text(devName)
-                            }
-                        }
-                        .font(.system(size: 12))
-                        .foregroundStyle(LeverTheme.inkTertiary)
-                    }
-                    Spacer()
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(LeverTheme.inkTertiary)
-                }
-            }
-        }
-    }
-
-    private func filterChip(_ title: String, _ id: String?, dimmed: Bool = false) -> some View {
-        Button { deviceFilter = id } label: {
-            Text(title)
-                .font(.system(size: 13, weight: .medium))
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .foregroundStyle(deviceFilter == id ? LeverTheme.canvas : dimmed ? LeverTheme.inkTertiary : LeverTheme.inkPrimary)
-                .background(deviceFilter == id ? LeverTheme.inkPrimary : LeverTheme.surfacePill, in: Capsule())
-        }
-        .buttonStyle(.plain)
+        return groups
     }
 }
 
-private struct RunRow: View {
-    let run: AutomationRun
-    let device: String?
+// MARK: - Rich Automation Plan Card (Avatars + Next Countdown + 7-Dot Pulse + Liquid Glass Quick Run)
+
+private struct AutomationPlanCardView: View {
+    @Bindable var works: WorksStore
+    let deviceId: String
+    let plan: Automation
+    let showDevice: Bool
+    let isTriggering: Bool
+    let onOpen: () -> Void
+    let onRunNow: () -> Void
+
+    private var adminOnline: Bool {
+        works.isAdmin(deviceId) && works.isOnline(deviceId)
+    }
+    private var hasAskWarning: Bool {
+        plan.enabled && works.planHasAskPermission(deviceId, plan)
+    }
+    private var warningText: String? {
+        if let err = plan.error, !err.isEmpty { return err }
+        if let sErr = plan.sourceError, !sErr.isEmpty { return sErr }
+        if plan.sourceDisabled == true { return "事件插件已停用" }
+        if hasAskWarning { return "当前为询问权限，无人值守运行遇操作会暂停" }
+        return nil
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack {
-                Text(run.name).foregroundStyle(LeverTheme.inkPrimary).lineLimit(1)
-                Spacer()
-                Text(runStatus(run.status)).font(.system(size: 12)).foregroundStyle(runColor(run.status))
+        HStack(alignment: .center, spacing: 11) {
+            Button(action: onOpen) {
+                HStack(alignment: .center, spacing: 11) {
+                    AgentAvatarStack(
+                        store: works.store,
+                        deviceId: deviceId,
+                        agentIds: plan.effectiveTargets.map(\.agentId),
+                        size: 32
+                    )
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 6) {
+                            Text(plan.name)
+                                .font(.system(size: 15.5, weight: .semibold))
+                                .foregroundStyle(plan.enabled ? LeverTheme.inkPrimary : LeverTheme.inkTertiary)
+                                .lineLimit(1)
+
+                            if works.notifyPolicy(of: plan) == "silent" {
+                                Image(systemName: "bell.slash.fill")
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(LeverTheme.inkTertiary)
+                            }
+                        }
+
+                        HStack(spacing: 5) {
+                            Image(systemName: triggerSymbol(plan.trigger))
+                                .font(.system(size: 10.5, weight: .medium))
+                            Text(scheduleSummary(plan.trigger))
+                            Text("·")
+                            Text(nextRunSummary(plan))
+                            if showDevice, let devName = works.device(deviceId)?.name {
+                                Text("· \(devName)")
+                            }
+                        }
+                        .font(.system(size: 12).monospacedDigit())
+                        .foregroundStyle(LeverTheme.inkSecondary)
+                        .lineLimit(1)
+
+                        if let warningText {
+                            HStack(spacing: 4) {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .font(.system(size: 10.5))
+                                Text(warningText)
+                                    .lineLimit(1)
+                            }
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(LeverTheme.approvalAmber)
+                        }
+                    }
+
+                    Spacer(minLength: 4)
+
+                    if let recent = plan.recentRuns, !recent.isEmpty {
+                        AutomationPulseDots(runs: recent)
+                    }
+                }
+                .contentShape(Rectangle())
             }
-            if let summary = run.summary ?? run.error, !summary.isEmpty {
-                Text(summary).font(.system(size: 13)).foregroundStyle(LeverTheme.inkSecondary).lineLimit(2)
+            .buttonStyle(.plain)
+
+            if adminOnline {
+                LiquidGlassIconButton(
+                    systemImage: "play.fill",
+                    accessibilityLabel: "立即运行 \(plan.name)",
+                    size: 34,
+                    iconSize: 12,
+                    isLoading: isTriggering,
+                    action: onRunNow
+                )
             }
-            HStack(spacing: 6) {
-                Text(run.createdAt.prefix(16).replacingOccurrences(of: "T", with: " "))
-                if let device { Text(device) }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .background(
+            RoundedRectangle(cornerRadius: 15, style: .continuous)
+                .fill(LeverTheme.surface)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 15, style: .continuous)
+                        .strokeBorder(LeverTheme.hairline, lineWidth: 0.5)
+                )
+        )
+        .contextMenu {
+            Button(action: onOpen) {
+                Label("查看计划详情", systemImage: "doc.text.magnifyingglass")
             }
-            .font(.system(size: 12))
-            .foregroundStyle(LeverTheme.inkTertiary)
+            if adminOnline {
+                Button(action: onRunNow) {
+                    Label("立即运行", systemImage: "play.fill")
+                }
+                Button {
+                    Task { try? await works.setPlanEnabled(deviceId, plan, !plan.enabled) }
+                } label: {
+                    Label(plan.enabled ? "暂停计划" : "启用计划", systemImage: plan.enabled ? "pause.circle" : "play.circle")
+                }
+            }
         }
     }
 }
 
-private func runStatus(_ status: String) -> String {
-    switch status {
-    case "completed": "完成"
-    case "failed": "失败"
-    case "running", "starting": "运行中"
-    case "queued": "排队"
-    case "waiting_user": "待处理"
-    case "cancelled", "interrupted": "已停止"
-    default: status
+// MARK: - Rich Automation Run Card (Agent Avatar + Diff + Linked WorkItems Quick Triage)
+
+struct AutomationRunCardView: View {
+    @Bindable var works: WorksStore
+    let deviceId: String
+    let run: AutomationRun
+    let plan: Automation?
+    let showDevice: Bool
+    let onOpen: () -> Void
+    var onDispatchWorkItem: ((BoardTask) -> Void)? = nil
+
+    private var agentRec: ArchiveRecord? {
+        works.resolveRunAgentRecord(deviceId, run: run, plan: plan)
+    }
+    private var silent: Bool {
+        works.isSilentOutcome(run, plan: plan)
+    }
+    private var linkedItems: [WorkItem] {
+        (run.workItemIds ?? []).compactMap { works.workItem(deviceId, $0) }
+    }
+    private var pendingLinkedItems: [WorkItem] {
+        linkedItems.filter { item in
+            guard !item.done else { return false }
+            let wf = works.workflow(deviceId, item.id)
+            let ex = works.execution(deviceId, item.id)
+            return wf?.accepted != true && wf?.closed != true && wf?.queue == nil && ex == nil
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Button(action: onOpen) {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) {
+                        if let rec = agentRec {
+                            AgentAvatarView(
+                                name: rec.title ?? "AG",
+                                avatar: rec.avatar,
+                                avatarSpec: rec.avatarSpec,
+                                deviceId: deviceId,
+                                store: works.store,
+                                seed: rec.id,
+                                size: 24
+                            )
+                        }
+
+                        Text(run.name)
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(LeverTheme.inkPrimary)
+                            .lineLimit(1)
+
+                        Spacer(minLength: 4)
+
+                        let statusInfo = runStatusMeta(run.status, silent: silent)
+                        WorkbenchStatusPill(
+                            text: statusInfo.label,
+                            showDot: true,
+                            tone: statusInfo.tone
+                        )
+                    }
+
+                    if let rawText = run.error ?? run.summary {
+                        let cleaned = cleanRunPreview(rawText)
+                        if !cleaned.isEmpty {
+                            Text(cleaned)
+                                .font(.system(size: 13.5))
+                                .foregroundStyle(run.error != nil ? LeverTheme.approvalAmber : LeverTheme.inkSecondary)
+                                .lineLimit(2)
+                                .multilineTextAlignment(.leading)
+                        }
+                    }
+
+                    HStack(spacing: 7) {
+                        Text(formatCompactRunTime(run.createdAt))
+                            .monospacedDigit()
+
+                        if let dur = formatRunDuration(start: run.createdAt, end: run.finishedAt) {
+                            Text("· \(dur)")
+                                .monospacedDigit()
+                        }
+
+                        if let changes = run.changeSummary, changes.files > 0 {
+                            HStack(spacing: 3) {
+                                Text("+\(changes.additions)")
+                                    .foregroundStyle(LeverTheme.runningEmerald)
+                                Text("-\(changes.deletions)")
+                                    .foregroundStyle(LeverTheme.unreadRed)
+                            }
+                            .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                        }
+
+                        if let prs = run.pullRequests, let firstPR = prs.first {
+                            Text("PR #\(firstPR.number)")
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(LeverTheme.inkSecondary)
+                        }
+
+                        if let findings = run.reportItems, !findings.isEmpty {
+                            Text("\(findings.count) 条发现")
+                        }
+
+                        if showDevice, let devName = works.device(deviceId)?.name {
+                            Text(devName)
+                        }
+                    }
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(LeverTheme.inkTertiary)
+                    .lineLimit(1)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if !pendingLinkedItems.isEmpty && works.canEditWorks(deviceId) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Divider().overlay(LeverTheme.hairline)
+
+                    ForEach(pendingLinkedItems.prefix(2)) { item in
+                        HStack(spacing: 8) {
+                            Image(systemName: "sparkles")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(LeverTheme.approvalAmber)
+                            Text(item.title)
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(LeverTheme.inkPrimary)
+                                .lineLimit(1)
+                            Spacer(minLength: 4)
+
+                            LiquidGlassGroup(spacing: 6) {
+                                HStack(spacing: 6) {
+                                    LiquidGlassProminentButton(title: "采纳", size: .xs) {
+                                        let bTask = BoardTask(deviceId: deviceId, taskId: item.id, record: "workItem", title: item.title, status: .unconfirmed)
+                                        works.workflow(bTask, "accept")
+                                        works.store.showBanner("已采纳进看板")
+                                    }
+                                    if let onDispatchWorkItem, works.isOnline(deviceId) {
+                                        LiquidGlassCapsuleButton(title: "派发", size: .xs) {
+                                            let bTask = BoardTask(
+                                                deviceId: deviceId,
+                                                taskId: item.id,
+                                                record: "workItem",
+                                                title: item.title,
+                                                status: .unconfirmed,
+                                                agentId: item.assigneeAgentId,
+                                                project: item.project ?? "",
+                                                priority: item.priority ?? "",
+                                                body: item.body ?? ""
+                                            )
+                                            onDispatchWorkItem(bTask)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .padding(14)
+        .background(
+            RoundedRectangle(cornerRadius: 15, style: .continuous)
+                .fill(LeverTheme.surface)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 15, style: .continuous)
+                        .strokeBorder(LeverTheme.hairline, lineWidth: 0.5)
+                )
+        )
     }
 }
 
-private func runColor(_ status: String) -> Color {
-    switch status {
-    case "running", "starting", "queued": LeverTheme.runningEmerald
-    case "failed", "waiting_user": LeverTheme.approvalAmber
-    default: LeverTheme.inkTertiary
-    }
-}
-
-private let weekdayNames = ["日", "一", "二", "三", "四", "五", "六"]
-
-private func scheduleSummary(_ trigger: AutomationTrigger) -> String {
-    guard trigger.kind == "schedule", let s = trigger.schedule else {
-        if let src = trigger.source { return "事件 · \(src.contributionId)" }
-        return "Webhook 事件"
-    }
-    if let minutes = s.intervalMinutes { return minutes % 60 == 0 ? "每 \(minutes / 60) 小时" : "每 \(minutes) 分钟" }
-    let time = s.time ?? ""
-    let tzSuffix = (s.timezone != nil && s.timezone != TimeZone.current.identifier) ? " (\(s.timezone!))" : ""
-    if let date = s.date { return "\(date) \(time)\(tzSuffix)" }
-    if let day = s.dayOfMonth { return "每月 \(day) 日 \(time)\(tzSuffix)" }
-    if let days = s.weekdays, !days.isEmpty { return "每周" + days.map { weekdayNames[$0] }.joined(separator: "、") + " \(time)\(tzSuffix)" }
-    return "每天 \(time)\(tzSuffix)"
-}
-
-// MARK: - Plan Detail
+// MARK: - Plan Detail View (Desktop `AutomationSummaryStrip` + Runs/Config Dual Mode + Liquid Glass)
 
 struct PlanDetailView: View {
     @Bindable var works: WorksStore
@@ -280,127 +927,671 @@ struct PlanDetailView: View {
     let planId: String
     let onOpenRun: (RunRoute) -> Void
 
-    @State private var editing = false
-    @State private var error: String?
-    @Environment(\.dismiss) private var dismiss
+    private enum PlanSubTab: String, Hashable {
+        case runs = "运行记录"
+        case config = "规则配置"
+    }
 
-    private var plan: Automation? { works.automations[deviceId]?.automations.first { $0.id == planId } }
-    private var runs: [AutomationRun] { (works.automations[deviceId]?.runs ?? []).filter { $0.automationId == planId } }
-    private var admin: Bool { works.isAdmin(deviceId) && works.isOnline(deviceId) }
+    @Environment(\.dismiss) private var dismiss
+    @State private var subTab: PlanSubTab = .runs
+    @State private var scopeFilter: String = "all"
+    @State private var configForm = AutomationFormModel()
+    @State private var loadedConfigPlanVersion: String = ""
+    @State private var pendingJumpSection: AutomationConfigSectionID? = nil
+    @State private var savingConfig = false
+    @State private var isRunningNow = false
+    @State private var isFixingPermission = false
+    @State private var confirmArchive = false
+    @State private var dispatchingTask: BoardTask?
+    @State private var error: String?
+
+    private var plan: Automation? { works.plan(deviceId, planId) }
+    private var allPlanRuns: [AutomationRun] { works.runsForPlan(deviceId, planId) }
+    private var adminOnline: Bool { works.isAdmin(deviceId) && works.isOnline(deviceId) }
+    private var eventTypes: [AutomationEventType] { works.automations[deviceId]?.eventTypes ?? [] }
+
+    private var filteredRuns: [AutomationRun] {
+        guard let plan, scopeFilter != "all", plan.effectiveTargets.count > 1 else { return allPlanRuns }
+        return allPlanRuns.filter { run in
+            if let tid = run.targetId { return tid == scopeFilter }
+            if let target = plan.effectiveTargets.first(where: { $0.id == scopeFilter }) {
+                return run.agentId == target.agentId
+            }
+            return false
+        }
+    }
+
+    private var isConfigDirty: Bool {
+        guard let plan else { return false }
+        return configForm.buildInput(eventTypes: eventTypes) != plan.input
+    }
 
     var body: some View {
-        List {
+        ScrollViewReader { proxy in
+            ScrollView {
+                if let plan {
+                    VStack(alignment: .leading, spacing: 14) {
+                        summaryHeroCard(plan, proxy: proxy)
+
+                        alertsAndWebhookStack(plan)
+
+                        LiquidGlassSegmentedBar(
+                            items: [
+                                SegmentedOptionItem(value: PlanSubTab.runs, title: "运行记录", badge: allPlanRuns.count),
+                                SegmentedOptionItem(value: PlanSubTab.config, title: "规则配置"),
+                            ],
+                            selection: $subTab
+                        )
+
+                        if let error {
+                            Text(error)
+                                .font(.system(size: 13))
+                                .foregroundStyle(LeverTheme.unreadRed)
+                                .padding(.horizontal, 4)
+                        }
+
+                        switch subTab {
+                        case .runs:
+                            planRunsContent(plan)
+                        case .config:
+                            if adminOnline {
+                                AutomationConfigSectionsView(works: works, form: configForm)
+                            } else {
+                                readOnlyConfigSummary(plan)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 8)
+                    .padding(.bottom, 36)
+                } else {
+                    VStack(spacing: 12) {
+                        Image(systemName: "infinity")
+                            .font(.system(size: 30, weight: .light))
+                            .foregroundStyle(LeverTheme.inkTertiary)
+                        Text("该自动化计划已归档或不存在")
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundStyle(LeverTheme.inkSecondary)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 72)
+                }
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .onChange(of: subTab) { _, nextTab in
+                if nextTab == .config, let section = pendingJumpSection {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                        withAnimation(.easeInOut(duration: 0.25)) {
+                            proxy.scrollTo(section, anchor: .top)
+                        }
+                        pendingJumpSection = nil
+                    }
+                }
+            }
+        }
+        .background(LeverTheme.canvas.ignoresSafeArea())
+        .floatingTopBar {
+            LiquidGlassNavHeader(
+                title: plan?.name ?? "自动化计划",
+                subtitle: plan.map { $0.enabled ? "已启用" : "已暂停" },
+                onBack: { dismiss() }
+            ) {
+                if let plan, adminOnline {
+                    HStack(spacing: 8) {
+                        LiquidGlassIconButton(
+                            systemImage: "play.fill",
+                            accessibilityLabel: "立即运行",
+                            size: 38,
+                            iconSize: 13.5,
+                            isLoading: isRunningNow
+                        ) {
+                            runPlan(plan, targetId: nil)
+                        }
+
+                        planOverflowMenu(plan)
+                    }
+                }
+            }
+        }
+        .floatingBottomBar {
+            if let plan, adminOnline {
+                bottomBar(for: plan)
+            }
+        }
+        .background(InteractivePopEnabler())
+        .toolbar(.hidden, for: .navigationBar)
+        .confirmationDialog("归档此自动化计划？", isPresented: $confirmArchive, titleVisibility: .visible) {
             if let plan {
-                Section {
-                    Toggle("启用", isOn: Binding(get: { plan.enabled }, set: { on in act { try await works.setPlanEnabled(deviceId, plan, on) } }))
-                        .disabled(!admin)
-                    LabeledContent("触发", value: scheduleSummary(plan.trigger))
-                    if let next = plan.nextAt, plan.enabled {
-                        LabeledContent("下次运行") { Text(Date(timeIntervalSince1970: Double(next)), style: .relative) }
+                Button("归档计划", role: .destructive) {
+                    Task {
+                        do {
+                            try await works.archivePlan(deviceId, plan)
+                            works.store.showBanner("已归档「\(plan.name)」")
+                            dismiss()
+                        } catch {
+                            self.error = error.localizedDescription
+                        }
                     }
-                    if plan.pendingEvents > 0 {
-                        LabeledContent("待消费事件", value: "\(plan.pendingEvents)")
-                    }
-                    if let message = plan.error ?? plan.sourceError {
-                        Text(message).foregroundStyle(LeverTheme.approvalAmber).font(.system(size: 13))
-                    }
-                    Text(plan.prompt).font(.system(size: 14)).foregroundStyle(LeverTheme.inkSecondary)
                 }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("归档后不再定时或响应事件触发，已生成的历史运行与对话将保留。")
+        }
+        .sheet(item: $dispatchingTask) { task in
+            DispatchSheet(works: works, task: task)
+        }
+        .task(id: "\(deviceId)|\(planId)") {
+            syncConfigFormIfNeeded(force: true)
+            await works.loadPlanHistory(deviceId, planId)
+        }
+        .onChange(of: plan) { _, _ in
+            if !isConfigDirty {
+                syncConfigFormIfNeeded(force: true)
+            }
+        }
+    }
 
-                if plan.trigger.kind == "event", plan.trigger.source == nil,
-                   let eventUrl = plan.eventUrl, !eventUrl.isEmpty,
-                   let eventToken = plan.eventToken, !eventToken.isEmpty {
-                    Section("Webhook 接入") {
-                        Text("POST \(eventUrl)")
-                            .font(.system(size: 12.5, design: .monospaced))
+    private func syncConfigFormIfNeeded(force: Bool) {
+        guard let plan else { return }
+        let sig = "\(plan.id):\(plan.name):\(plan.enabled)"
+        if force || loadedConfigPlanVersion != sig {
+            configForm.load(deviceId: deviceId, plan: plan, works: works)
+            loadedConfigPlanVersion = sig
+        }
+    }
+
+    private func jumpToConfig(_ section: AutomationConfigSectionID, proxy: ScrollViewProxy) {
+        Haptics.light()
+        if subTab == .config {
+            withAnimation(.easeInOut(duration: 0.25)) {
+                proxy.scrollTo(section, anchor: .top)
+            }
+        } else {
+            pendingJumpSection = section
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                subTab = .config
+            }
+        }
+    }
+
+    // MARK: - Summary Strip Card
+
+    private func summaryHeroCard(_ plan: Automation, proxy: ScrollViewProxy) -> some View {
+        let targets = plan.effectiveTargets
+        let delivery = deliveryLabel(works.deliveryMode(of: plan))
+        let notify = notifyLabel(works.notifyPolicy(of: plan))
+
+        return WorkbenchCard {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(alignment: .center, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(plan.name)
+                            .font(.system(size: 19, weight: .bold))
                             .foregroundStyle(LeverTheme.inkPrimary)
-                            .textSelection(.enabled)
-                        HStack(spacing: 12) {
-                            Button("复制 URL") { copyText(eventUrl, toast: "已复制 Webhook URL") }
-                            Button("复制 Token") { copyText(eventToken, toast: "已复制 Bearer Token") }
-                            Button("复制 curl") {
-                                let cmd = "curl -X POST \"\(eventUrl)\" -H \"Authorization: Bearer \(eventToken)\" -H \"Content-Type: application/json\" -d '{\"type\":\"example\"}'"
-                                copyText(cmd, toast: "已复制 curl 命令")
-                            }
-                        }
-                        .font(.system(size: 13, weight: .medium))
-                        .buttonStyle(.borderless)
+                        Text(plan.prompt)
+                            .font(.system(size: 13))
+                            .foregroundStyle(LeverTheme.inkSecondary)
+                            .lineLimit(2)
                     }
-                }
-
-                let targets = plan.effectiveTargets
-                if !targets.isEmpty {
-                    Section("执行目标") {
-                        ForEach(targets) { target in
-                            HStack {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(works.agentName(deviceId, target.agentId) ?? target.agentId)
-                                        .font(.system(size: 14.5, weight: .medium))
-                                        .foregroundStyle(target.enabled == false ? LeverTheme.inkTertiary : LeverTheme.inkPrimary)
-                                    let meta = targetSummary(target)
-                                    if !meta.isEmpty {
-                                        Text(meta).font(.system(size: 12)).foregroundStyle(LeverTheme.inkTertiary)
-                                    }
-                                }
-                                Spacer()
-                                if admin && targets.count > 1 && target.enabled != false {
-                                    Button("试跑") {
-                                        act { try await works.runNow(deviceId, plan, target: target.id) }
-                                    }
-                                    .font(.system(size: 12.5, weight: .medium))
-                                    .buttonStyle(.borderless)
+                    Spacer()
+                    Toggle("", isOn: Binding(
+                        get: { plan.enabled },
+                        set: { on in
+                            Task {
+                                do {
+                                    try await works.setPlanEnabled(deviceId, plan, on)
+                                    error = nil
+                                } catch {
+                                    self.error = error.localizedDescription
                                 }
                             }
                         }
-                    }
+                    ))
+                    .labelsHidden()
+                    .tint(LeverTheme.switchTint)
+                    .disabled(!adminOnline)
                 }
 
-                if admin {
-                    Section {
-                        Button("立即运行") { act { try await works.runNow(deviceId, plan) } }
-                        Button("编辑") { editing = true }
-                        Button("归档", role: .destructive) { act { try await works.archivePlan(deviceId, plan); dismiss() } }
-                    }
-                } else if !works.isAdmin(deviceId) {
-                    Section { Text("修改自动化需要在电脑的「远程与设备」中开放管理员权限").font(.system(size: 13)).foregroundStyle(LeverTheme.inkTertiary) }
-                }
+                // Tappable Summary Chips matching Desktop `AutomationSummaryStrip`
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 7) {
+                        summaryChip(icon: triggerSymbol(plan.trigger), text: "\(scheduleSummary(plan.trigger)) · \(nextRunSummary(plan))") {
+                            jumpToConfig(.trigger, proxy: proxy)
+                        }
 
-                if let error { Text(error).foregroundStyle(LeverTheme.unreadRed) }
-
-                Section("最近运行") {
-                    if runs.isEmpty {
-                        Text("暂无运行记录").foregroundStyle(LeverTheme.inkTertiary)
-                    }
-                    ForEach(runs) { run in
                         Button {
-                            onOpenRun(RunRoute(deviceId: deviceId, runId: run.id))
+                            jumpToConfig(.targets, proxy: proxy)
                         } label: {
-                            RunRow(run: run, device: nil)
+                            HStack(spacing: 6) {
+                                AgentAvatarStack(
+                                    store: works.store,
+                                    deviceId: deviceId,
+                                    agentIds: targets.map(\.agentId),
+                                    size: 18
+                                )
+                                Text(targets.count > 1 ? "\(targets.count) 个范围" : (works.agentName(deviceId, targets.first?.agentId) ?? "未分配"))
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundStyle(LeverTheme.inkPrimary)
+                            }
+                            .padding(.horizontal, 10)
+                            .frame(height: 29)
+                            .background(LeverTheme.surfaceInset, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+
+                        summaryChip(
+                            icon: works.notifyPolicy(of: plan) == "silent" ? "bell.slash" : "tray.and.arrow.down",
+                            text: "\(delivery) · \(notify)"
+                        ) {
+                            jumpToConfig(.output, proxy: proxy)
                         }
                     }
                 }
             }
         }
-        .navigationTitle(plan?.name ?? "")
-        .navigationBarTitleDisplayMode(.inline)
-        .sheet(isPresented: $editing) { if let plan { AutomationEditor(works: works, deviceId: deviceId, plan: plan) } }
     }
 
-    private func targetSummary(_ target: AutomationTarget) -> String {
-        var parts: [String] = []
-        if target.enabled == false { parts.append("已停用") }
-        if let wc = target.workingCopyId, !wc.isEmpty {
-            let name = works.workingCopies(deviceId, target.agentId).first(where: { $0.id == wc })?.name ?? wc
-            parts.append("目录: \(name)")
+    private func summaryChip(icon: String, text: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: icon)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(LeverTheme.inkSecondary)
+                Text(text)
+                    .font(.system(size: 12, weight: .medium).monospacedDigit())
+                    .foregroundStyle(LeverTheme.inkPrimary)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 29)
+            .background(LeverTheme.surfaceInset, in: Capsule())
         }
-        if let model = target.selection?.model, !model.isEmpty {
-            let mName = works.models(deviceId, target.agentId).first(where: { $0.id == model })?.displayName ?? model
-            parts.append(mName)
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - Smart Alerts & Webhook Card
+
+    @ViewBuilder
+    private func alertsAndWebhookStack(_ plan: Automation) -> some View {
+        if works.planHasAskPermission(deviceId, plan) {
+            WorkbenchCard(padding: 12) {
+                HStack(alignment: .center, spacing: 10) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 15))
+                        .foregroundStyle(LeverTheme.approvalAmber)
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("执行权限为「询问确认」")
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(LeverTheme.inkPrimary)
+                        Text("无人值守运行遇到操作时会暂停等待审批，建议切换为自动权限。")
+                            .font(.system(size: 12))
+                            .foregroundStyle(LeverTheme.inkSecondary)
+                    }
+
+                    Spacer(minLength: 4)
+
+                    if adminOnline {
+                        LiquidGlassProminentButton(
+                            title: "切为自动",
+                            size: .xs,
+                            isLoading: isFixingPermission
+                        ) {
+                            fixAskPermission(plan)
+                        }
+                    }
+                }
+            }
         }
-        if let effort = target.selection?.effort, !effort.isEmpty { parts.append(effort) }
-        if let perm = target.selection?.permission, !perm.isEmpty { parts.append(perm) }
-        if let prompt = target.prompt, !prompt.isEmpty { parts.append("附带独立指令") }
-        return parts.joined(separator: " · ")
+
+        if let errText = plan.error ?? plan.sourceError, !errText.isEmpty {
+            WorkbenchCard(padding: 12) {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.circle.fill")
+                        .foregroundStyle(LeverTheme.unreadRed)
+                    Text(errText)
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(LeverTheme.inkPrimary)
+                }
+            }
+        }
+
+        if plan.trigger.kind == "event", plan.trigger.source == nil,
+           let eventUrl = plan.eventUrl, !eventUrl.isEmpty,
+           let eventToken = plan.eventToken, !eventToken.isEmpty {
+            WorkbenchCard(padding: 13) {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Label("Webhook 事件接入", systemImage: "link")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(LeverTheme.inkSecondary)
+                        Spacer()
+                        if plan.pendingEvents > 0 {
+                            WorkbenchStatusPill(text: "待消费 \(plan.pendingEvents)", tone: .attention)
+                        }
+                    }
+
+                    Text("POST \(eventUrl)")
+                        .font(.system(size: 12, design: .monospaced))
+                        .foregroundStyle(LeverTheme.inkPrimary)
+                        .lineLimit(2)
+                        .textSelection(.enabled)
+                        .padding(9)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(LeverTheme.surfaceInset, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+
+                    LiquidGlassGroup(spacing: 8) {
+                        HStack(spacing: 8) {
+                            LiquidGlassCapsuleButton(title: "复制 URL", systemImage: "doc.on.doc", size: .xs) {
+                                copyText(eventUrl, toast: "已复制 Webhook URL")
+                            }
+                            LiquidGlassCapsuleButton(title: "复制 Token", systemImage: "key", size: .xs) {
+                                copyText(eventToken, toast: "已复制 Bearer Token")
+                            }
+                            LiquidGlassCapsuleButton(title: "复制 cURL", systemImage: "terminal", size: .xs) {
+                                let cmd = "curl -X POST \"\(eventUrl)\" -H \"Authorization: Bearer \(eventToken)\" -H \"Content-Type: application/json\" -d '{\"type\":\"example\"}'"
+                                copyText(cmd, toast: "已复制 cURL 命令")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Runs Tab Content
+
+    @ViewBuilder
+    private func planRunsContent(_ plan: Automation) -> some View {
+        let targets = plan.effectiveTargets
+        if targets.count > 1 {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 7) {
+                    scopeFilterPill(id: "all", label: "全部 (\(allPlanRuns.count))", agentId: nil)
+                    ForEach(targets) { t in
+                        let name = works.agentName(deviceId, t.agentId) ?? "Agent"
+                        scopeFilterPill(id: t.id, label: name, agentId: t.agentId)
+                    }
+                }
+            }
+        }
+
+        if filteredRuns.isEmpty {
+            WorkbenchCard {
+                VStack(spacing: 10) {
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 26, weight: .light))
+                        .foregroundStyle(LeverTheme.inkTertiary)
+                    Text("还没有运行记录")
+                        .font(.system(size: 14.5, weight: .medium))
+                        .foregroundStyle(LeverTheme.inkSecondary)
+                    if adminOnline {
+                        LiquidGlassProminentButton(title: "立即试跑一次", systemImage: "play.fill", size: .xs, isLoading: isRunningNow) {
+                            runPlan(plan, targetId: scopeFilter == "all" ? nil : scopeFilter)
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 14)
+            }
+        } else {
+            let grouped = groupPlanRunsByDay(filteredRuns)
+            ForEach(grouped, id: \.dayLabel) { group in
+                VStack(alignment: .leading, spacing: 8) {
+                    WorkbenchSectionHeader(title: group.dayLabel, subtitle: "\(group.runs.count) 次运行")
+
+                    ForEach(group.runs) { run in
+                        AutomationRunCardView(
+                            works: works,
+                            deviceId: deviceId,
+                            run: run,
+                            plan: plan,
+                            showDevice: false,
+                            onOpen: { onOpenRun(RunRoute(deviceId: deviceId, runId: run.id)) },
+                            onDispatchWorkItem: { itemTask in dispatchingTask = itemTask }
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private func scopeFilterPill(id: String, label: String, agentId: String?) -> some View {
+        let active = scopeFilter == id
+        let rec = works.agentRecord(deviceId, agentId)
+        return Button {
+            Haptics.light()
+            scopeFilter = id
+        } label: {
+            HStack(spacing: 6) {
+                if let rec {
+                    AgentAvatarView(
+                        name: rec.title ?? "AG",
+                        avatar: rec.avatar,
+                        avatarSpec: rec.avatarSpec,
+                        deviceId: deviceId,
+                        store: works.store,
+                        seed: rec.id,
+                        size: 18
+                    )
+                }
+                Text(label)
+                    .font(.system(size: 12.5, weight: active ? .semibold : .medium))
+            }
+            .foregroundStyle(active ? LeverTheme.canvas : LeverTheme.inkPrimary)
+            .padding(.horizontal, 11)
+            .frame(height: 30)
+            .background(
+                Capsule()
+                    .fill(active ? LeverTheme.inkPrimary : LeverTheme.surface)
+                    .overlay(Capsule().strokeBorder(active ? Color.clear : LeverTheme.hairline, lineWidth: 0.5))
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func readOnlyConfigSummary(_ plan: Automation) -> some View {
+        WorkbenchCard {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("当前设备未开启管理权限或处于离线状态，仅供查看配置。")
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(LeverTheme.inkTertiary)
+                Divider().overlay(LeverTheme.hairline)
+                Text("执行指令")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(LeverTheme.inkSecondary)
+                Text(plan.prompt)
+                    .font(.system(size: 14))
+                    .foregroundStyle(LeverTheme.inkPrimary)
+                    .textSelection(.enabled)
+            }
+        }
+    }
+
+    // MARK: - Bottom Bar & Overflow Menu
+
+    @ViewBuilder
+    private func bottomBar(for plan: Automation) -> some View {
+        if subTab == .config {
+            if isConfigDirty {
+                LiquidGlassGroup(spacing: 10) {
+                    HStack(spacing: 10) {
+                        LiquidGlassCapsuleButton(title: "撤销", size: .md) {
+                            configForm.load(deviceId: deviceId, plan: plan, works: works)
+                        }
+                        LiquidGlassProminentButton(
+                            title: "保存规则更改",
+                            systemImage: "checkmark",
+                            size: .md,
+                            isLoading: savingConfig,
+                            fullWidth: true
+                        ) {
+                            saveInlineConfig(plan)
+                        }
+                        .disabled(!configForm.canSave(eventTypes: eventTypes) || savingConfig)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 8)
+                    .padding(.bottom, 10)
+                }
+            }
+        } else {
+            LiquidGlassGroup(spacing: 10) {
+                HStack(spacing: 10) {
+                    let targets = plan.effectiveTargets.filter { $0.enabled != false }
+                    if targets.count > 1 {
+                        Menu {
+                            Button {
+                                runPlan(plan, targetId: nil)
+                            } label: {
+                                Label("运行全部 \(targets.count) 个目标", systemImage: "play.fill")
+                            }
+                            Divider()
+                            ForEach(targets) { t in
+                                let name = works.agentName(deviceId, t.agentId) ?? t.agentId
+                                Button("单跑：\(name)") {
+                                    runPlan(plan, targetId: t.id)
+                                }
+                            }
+                        } label: {
+                            let menuLabel = HStack(spacing: 6) {
+                                if isRunningNow {
+                                    ProgressView().controlSize(.mini).tint(LeverTheme.canvas)
+                                } else {
+                                    Image(systemName: "play.fill").font(.system(size: 13.5, weight: .semibold))
+                                }
+                                Text("立即运行")
+                                    .font(.system(size: 14.5, weight: .semibold))
+                                Image(systemName: "chevron.up")
+                                    .font(.system(size: 10.5, weight: .bold))
+                            }
+                            .foregroundStyle(LeverTheme.canvas)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 42)
+                            .contentShape(Capsule())
+
+                            if #available(iOS 26.0, *) {
+                                menuLabel.glassEffect(.regular.tint(LeverTheme.inkPrimary).interactive(), in: Capsule())
+                            } else {
+                                menuLabel.background(LeverTheme.inkPrimary, in: Capsule())
+                            }
+                        }
+                    } else {
+                        LiquidGlassProminentButton(
+                            title: "立即运行",
+                            systemImage: "play.fill",
+                            size: .md,
+                            isLoading: isRunningNow,
+                            fullWidth: true
+                        ) {
+                            runPlan(plan, targetId: nil)
+                        }
+                    }
+
+                    LiquidGlassCapsuleButton(title: "规则配置", systemImage: "slider.horizontal.3", size: .md) {
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                            subTab = .config
+                        }
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                .padding(.bottom, 10)
+            }
+        }
+    }
+
+    private func planOverflowMenu(_ plan: Automation) -> some View {
+        let icon = Image(systemName: "ellipsis")
+            .font(.system(size: 15, weight: .semibold))
+            .foregroundStyle(LeverTheme.inkPrimary)
+            .frame(width: 38, height: 38)
+            .contentShape(Circle())
+
+        return Menu {
+            Button {
+                withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                    subTab = (subTab == .runs) ? .config : .runs
+                }
+            } label: {
+                Label(subTab == .runs ? "切换到规则配置" : "切换到运行记录", systemImage: "slider.horizontal.3")
+            }
+
+            Button {
+                Task { try? await works.setPlanEnabled(deviceId, plan, !plan.enabled) }
+            } label: {
+                Label(plan.enabled ? "暂停计划" : "启用计划", systemImage: plan.enabled ? "pause.circle" : "play.circle")
+            }
+
+            Divider()
+
+            Button(role: .destructive) {
+                confirmArchive = true
+            } label: {
+                Label("归档自动化…", systemImage: "archivebox")
+            }
+        } label: {
+            if #available(iOS 26.0, *) {
+                icon.glassEffect(.regular.interactive(), in: Circle())
+            } else {
+                icon
+                    .background(LeverTheme.surfaceInset, in: Circle())
+                    .overlay(Circle().strokeBorder(LeverTheme.hairline, lineWidth: 0.5))
+            }
+        }
+        .accessibilityLabel("更多计划操作")
+    }
+
+    // MARK: - Actions
+
+    private func runPlan(_ plan: Automation, targetId: String?) {
+        guard !isRunningNow else { return }
+        isRunningNow = true
+        Task {
+            do {
+                try await works.runNow(deviceId, plan, target: targetId)
+                error = nil
+                works.store.showBanner("已触发运行")
+                if subTab != .runs {
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) { subTab = .runs }
+                }
+                await works.loadPlanHistory(deviceId, planId)
+            } catch {
+                self.error = error.localizedDescription
+            }
+            isRunningNow = false
+        }
+    }
+
+    private func saveInlineConfig(_ plan: Automation) {
+        let input = configForm.buildInput(eventTypes: eventTypes)
+        savingConfig = true
+        Task {
+            do {
+                let saved = try await works.savePlan(deviceId, id: plan.id, input)
+                configForm.load(deviceId: deviceId, plan: saved, works: works)
+                error = nil
+                works.store.showBanner("已保存规则更改")
+            } catch {
+                self.error = error.localizedDescription
+            }
+            savingConfig = false
+        }
+    }
+
+    private func fixAskPermission(_ plan: Automation) {
+        isFixingPermission = true
+        Task {
+            do {
+                let saved = try await works.switchPlanToAutoPermission(deviceId, plan)
+                configForm.load(deviceId: deviceId, plan: saved, works: works)
+                works.store.showBanner("已切换为自动执行权限")
+            } catch {
+                self.error = error.localizedDescription
+            }
+            isFixingPermission = false
+        }
     }
 
     private func copyText(_ value: String, toast: String) {
@@ -408,14 +1599,23 @@ struct PlanDetailView: View {
         works.store.showBanner(toast)
     }
 
-    private func act(_ work: @escaping () async throws -> Void) {
-        Task {
-            do { try await work(); error = nil } catch { self.error = error.localizedDescription }
+    private func groupPlanRunsByDay(_ list: [AutomationRun]) -> [(dayLabel: String, runs: [AutomationRun])] {
+        var groups: [(dayLabel: String, runs: [AutomationRun])] = []
+        var idxMap: [String: Int] = [:]
+        for run in list {
+            let label = formatAutomationDayLabel(run.createdAt)
+            if let idx = idxMap[label] {
+                groups[idx].runs.append(run)
+            } else {
+                idxMap[label] = groups.count
+                groups.append((label, [run]))
+            }
         }
+        return groups
     }
 }
 
-// MARK: - Run Detail
+// MARK: - Run Detail Reader (`AutomationRunReader` Parity + Linked WorkItems + Follow-Up)
 
 struct RunDetailView: View {
     @Bindable var works: WorksStore
@@ -423,539 +1623,567 @@ struct RunDetailView: View {
     let runId: String
     @Environment(\.dismiss) private var dismiss
 
-    private var run: AutomationRun? { works.automations[deviceId]?.runs.first { $0.id == runId } }
+    @State private var dispatchingTask: BoardTask?
+    @State private var followUpText = ""
+    @State private var isSendingFollowUp = false
+    @State private var followUpError: String?
+
+    private var run: AutomationRun? {
+        if let match = works.automations[deviceId]?.runs.first(where: { $0.id == runId }) {
+            return match
+        }
+        for (_, hist) in works.planHistory {
+            if let match = hist.first(where: { $0.id == runId }) { return match }
+        }
+        return nil
+    }
+    private var plan: Automation? {
+        guard let run else { return nil }
+        return works.plan(deviceId, run.automationId)
+    }
+    private var agentRec: ArchiveRecord? {
+        guard let run else { return nil }
+        return works.resolveRunAgentRecord(deviceId, run: run, plan: plan)
+    }
+    private var linkedWorkItems: [WorkItem] {
+        guard let run else { return [] }
+        return (run.workItemIds ?? []).compactMap { works.workItem(deviceId, $0) }
+    }
 
     var body: some View {
-        List {
+        ScrollView {
             if let run {
-                Section {
-                    LabeledContent("状态", value: runStatus(run.status))
-                    LabeledContent("开始", value: run.createdAt.prefix(16).replacingOccurrences(of: "T", with: " "))
-                    if let agent = works.agentName(deviceId, run.agentId ?? run.execution?.agentId) { LabeledContent("Agent", value: agent) }
-                    if let changes = run.changeSummary {
-                        LabeledContent("变更", value: "\(changes.files) 个文件 +\(changes.additions) -\(changes.deletions)")
+                VStack(alignment: .leading, spacing: 14) {
+                    runHeroCard(run)
+
+                    if let text = run.summary ?? run.error, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        summaryCard(run: run, text: text)
+                    }
+
+                    if !linkedWorkItems.isEmpty {
+                        linkedWorkItemsCard(linkedWorkItems)
+                    }
+
+                    if let findings = run.reportItems, !findings.isEmpty {
+                        findingsCard(findings)
+                    }
+
+                    if let prs = run.pullRequests, !prs.isEmpty {
+                        pullRequestsCard(prs)
+                    }
+
+                    if let ex = run.execution, works.isOnline(deviceId) {
+                        followUpCard(execution: ex)
                     }
                 }
-                if let text = run.summary ?? run.error, !text.isEmpty {
-                    Section("摘要") { Text((try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text)) }
-                }
-                if let items = run.reportItems, !items.isEmpty {
-                    Section("发现") {
-                        ForEach(items, id: \.self) { item in
-                            HStack {
-                                Text(item).font(.system(size: 14))
-                                Spacer()
-                                if works.canEditWorks(deviceId) {
-                                    Button("转为待办") {
-                                        works.saveWorkItem(deviceId, id: nil, title: String(item.prefix(80)), body: item, project: "", priority: "", assignee: nil)
-                                        works.store.showBanner("已添加至待办")
-                                    }
-                                    .font(.system(size: 13))
-                                    .buttonStyle(.borderless)
-                                }
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                .padding(.bottom, 36)
+            } else {
+                ProgressView()
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 72)
+            }
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .background(LeverTheme.canvas.ignoresSafeArea())
+        .floatingTopBar {
+            LiquidGlassNavHeader(
+                title: run?.name ?? "运行详情",
+                subtitle: run.map { formatCompactRunTime($0.createdAt) },
+                onBack: { dismiss() }
+            ) {
+                EmptyView()
+            }
+        }
+        .floatingBottomBar {
+            if let run, (run.execution != nil || (works.canEditWorks(deviceId) && run.execution?.done != true)) {
+                LiquidGlassGroup(spacing: 10) {
+                    HStack(spacing: 10) {
+                        if let execution = run.execution {
+                            LiquidGlassProminentButton(
+                                title: "打开执行对话",
+                                systemImage: "bubble.left.and.bubble.right.fill",
+                                size: .md,
+                                fullWidth: true
+                            ) {
+                                works.store.pendingNavigationRoute = ChatRoute(
+                                    deviceId: deviceId,
+                                    agentId: execution.agentId,
+                                    chatId: execution.chatId,
+                                    isPrivate: false,
+                                    initialTopicId: execution.topic == true ? execution.sessionId : nil
+                                )
+                            }
+                        }
+
+                        if works.canEditWorks(deviceId), run.execution?.done != true {
+                            LiquidGlassCapsuleButton(title: "标为已处理", systemImage: "checkmark", size: .md) {
+                                works.markRunDone(deviceId, run)
+                                works.store.showBanner("已标为已处理")
+                                dismiss()
                             }
                         }
                     }
-                }
-                if let prs = run.pullRequests, !prs.isEmpty {
-                    Section("Pull Request") {
-                        ForEach(prs, id: \.self) { Text("\($0.repository) #\($0.number) \($0.label ?? "")") }
-                    }
-                }
-                Section {
-                    if let execution = run.execution {
-                        Button("打开对话") {
-                            works.store.pendingNavigationRoute = ChatRoute(
-                                deviceId: deviceId, agentId: execution.agentId, chatId: execution.chatId,
-                                isPrivate: false, initialTopicId: execution.topic == true ? execution.sessionId : nil
-                            )
-                        }
-                    }
-                    if works.canEditWorks(deviceId), run.execution?.done != true {
-                        Button("标为已处理") { works.markRunDone(deviceId, run); dismiss() }
-                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 8)
+                    .padding(.bottom, 10)
                 }
             }
         }
-        .navigationTitle(run?.name ?? "")
-        .navigationBarTitleDisplayMode(.inline)
-    }
-}
-
-// MARK: - Automation Editor
-
-/// Creates or edits an automation with full schedule/timezone, webhook/event, multi-target runtime & working copy configuration.
-struct AutomationEditor: View {
-    @Bindable var works: WorksStore
-    let deviceId: String
-    let plan: Automation?
-    var onCreated: ((PlanRoute) -> Void)? = nil
-    @Environment(\.dismiss) private var dismiss
-
-    enum Frequency: String, CaseIterable, Identifiable {
-        case once = "一次", daily = "每天", weekdays = "工作日", weekly = "每周", monthly = "每月", interval = "间隔"
-        var id: String { rawValue }
+        .background(InteractivePopEnabler())
+        .toolbar(.hidden, for: .navigationBar)
+        .sheet(item: $dispatchingTask) { task in
+            DispatchSheet(works: works, task: task)
+        }
     }
 
-    @State private var targetDevice = ""
-    @State private var input = AutomationInput(name: "", prompt: "", trigger: AutomationTrigger(kind: "schedule"), destination: AutomationDestination(mode: "topic"))
-    @State private var targets: [AutomationTarget] = []
-    @State private var editingTargetIndex: Int?
-    @State private var frequency: Frequency = .daily
-    @State private var date = Date()
-    @State private var time = Calendar.current.date(bySettingHour: 9, minute: 0, second: 0, of: .now)!
-    @State private var timezone = TimeZone.current.identifier
-    @State private var weekdays: Set<Int> = [1]
-    @State private var dayOfMonth = 1
-    @State private var intervalMinutes = 60
-    @State private var sourceKey = "webhook"
-    @State private var sourceFields: [String: String] = [:]
-    @State private var saving = false
-    @State private var error: String?
+    // MARK: - Cards
 
-    private var adminDevices: [DeviceInfo] { works.devices.filter { works.isAdmin($0.id) && works.isOnline($0.id) } }
-    private var eventTypes: [AutomationEventType] { works.automations[targetDevice]?.eventTypes ?? [] }
-    private var source: AutomationEventType? { eventTypes.first { $0.pluginId + "/" + $0.contribution.id == sourceKey } }
+    private func runHeroCard(_ run: AutomationRun) -> some View {
+        let silent = works.isSilentOutcome(run, plan: plan)
+        let statusInfo = runStatusMeta(run.status, silent: silent)
 
-    private static let commonTimezones: [String] = {
-        var list = [TimeZone.current.identifier, "Asia/Shanghai", "Asia/Tokyo", "Asia/Singapore", "UTC", "Europe/London", "America/Los_Angeles", "America/New_York"]
-        var seen = Set<String>()
-        return list.filter { seen.insert($0).inserted }
-    }()
+        return WorkbenchCard {
+            VStack(alignment: .leading, spacing: 11) {
+                HStack(spacing: 8) {
+                    WorkbenchStatusPill(text: statusInfo.label, showDot: true, tone: statusInfo.tone)
 
-    var body: some View {
-        NavigationStack {
-            Form {
-                if plan == nil && adminDevices.count > 1 {
-                    Picker("目标设备", selection: $targetDevice) {
-                        ForEach(adminDevices) { Text($0.name).tag($0.id) }
+                    WorkbenchStatusPill(text: runTriggerLabel(run.trigger), tone: .neutral)
+
+                    if let dur = formatRunDuration(start: run.createdAt, end: run.finishedAt) {
+                        Text(dur)
+                            .font(.system(size: 12, weight: .medium).monospacedDigit())
+                            .foregroundStyle(LeverTheme.inkSecondary)
                     }
-                    .onChange(of: targetDevice) { _, nextDev in
-                        if let first = works.agents(on: nextDev).first {
-                            targets = [AutomationTarget(id: UUID().uuidString.lowercased(), agentId: first.id, enabled: true)]
+
+                    Spacer()
+                }
+
+                HStack(spacing: 10) {
+                    if let rec = agentRec {
+                        AgentAvatarView(
+                            name: rec.title ?? "AG",
+                            avatar: rec.avatar,
+                            avatarSpec: rec.avatarSpec,
+                            deviceId: deviceId,
+                            store: works.store,
+                            seed: rec.id,
+                            size: 32
+                        )
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(agentRec?.title ?? run.name)
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(LeverTheme.inkPrimary)
+                        if let scope = run.scopePath, !scope.isEmpty {
+                            Text(scope)
+                                .font(.system(size: 11.5, design: .monospaced))
+                                .foregroundStyle(LeverTheme.inkTertiary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
                         } else {
-                            targets = []
-                        }
-                    }
-                }
-
-                Section {
-                    TextField("名称", text: $input.name)
-                    TextField("执行指令", text: $input.prompt, axis: .vertical).lineLimit(4...12)
-                }
-
-                targetsSection
-
-                Section("触发") {
-                    Picker("方式", selection: $input.trigger.kind) {
-                        Text("定时").tag("schedule")
-                        Text("事件").tag("event")
-                    }
-                    .pickerStyle(.segmented)
-                    if input.trigger.kind == "schedule" { scheduleFields } else { eventFields }
-                }
-
-                Section("交付与通知") {
-                    Picker("发到", selection: $input.destination.mode) {
-                        Text("新话题").tag("topic")
-                        Text("同一对话").tag("chat")
-                        Text("每次新建对话").tag("newChat")
-                    }
-                    Picker("交付模式", selection: Binding(get: { input.deliveryMode ?? "deliver" }, set: { input.deliveryMode = $0 })) {
-                        Text("交付").tag("deliver")
-                        Text("审查").tag("audit")
-                        Text("提议").tag("propose")
-                        Text("整理").tag("curate")
-                    }
-                    Picker("通知策略", selection: Binding(get: { input.notifyPolicy ?? "always" }, set: { input.notifyPolicy = $0; input.quiet = $0 == "silent" })) {
-                        Text("总是").tag("always")
-                        Text("需要处理时").tag("actionable")
-                        Text("静默").tag("silent")
-                    }
-                    Toggle("生成待办事项", isOn: Binding(get: { input.workItem ?? true }, set: { input.workItem = $0 }))
-                }
-
-                if let error { Text(error).foregroundStyle(LeverTheme.unreadRed) }
-            }
-            .navigationTitle(plan == nil ? "新建自动化" : "编辑自动化")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("保存") { save() }
-                        .disabled(saving || input.name.trimmingCharacters(in: .whitespaces).isEmpty || input.prompt.trimmingCharacters(in: .whitespaces).isEmpty || targets.filter { $0.enabled != false }.isEmpty)
-                }
-            }
-            .sheet(isPresented: Binding(
-                get: { editingTargetIndex != nil },
-                set: { if !$0 { editingTargetIndex = nil } }
-            )) {
-                if let idx = editingTargetIndex, targets.indices.contains(idx) {
-                    AutomationTargetEditorSheet(
-                        works: works,
-                        deviceId: targetDevice,
-                        destinationMode: input.destination.mode,
-                        target: $targets[idx]
-                    )
-                }
-            }
-            .onAppear(perform: load)
-        }
-    }
-
-    @ViewBuilder
-    private var targetsSection: some View {
-        if targets.count == 1 {
-            Section("Agent 与运行时") {
-                let agentId = targets[0].agentId
-                Picker("Agent", selection: Binding(
-                    get: { targets[0].agentId },
-                    set: { nextAgent in
-                        targets[0].agentId = nextAgent
-                        targets[0].workingCopyId = nil
-                        targets[0].chatId = nil
-                        targets[0].selection = nil
-                    }
-                )) {
-                    ForEach(works.agents(on: targetDevice), id: \.id) { Text($0.name).tag($0.id) }
-                }
-
-                let copies = works.workingCopies(targetDevice, agentId)
-                if !copies.isEmpty {
-                    Picker("工作目录", selection: Binding(
-                        get: { targets[0].workingCopyId ?? "" },
-                        set: { targets[0].workingCopyId = $0.isEmpty ? nil : $0 }
-                    )) {
-                        Text("默认目录").tag("")
-                        ForEach(copies) { Text($0.name).tag($0.id) }
-                    }
-                }
-
-                let chats = works.chats(targetDevice, agentId)
-                if input.destination.mode != "newChat" && !chats.isEmpty {
-                    Picker("投递对话", selection: Binding(
-                        get: { targets[0].chatId ?? "" },
-                        set: { targets[0].chatId = $0.isEmpty ? nil : $0 }
-                    )) {
-                        Text("自动创建专属对话").tag("")
-                        ForEach(chats, id: \.id) { Text($0.title).tag($0.id) }
-                    }
-                }
-
-                RuntimeSelectionControls(
-                    works: works,
-                    deviceId: targetDevice,
-                    agentId: agentId,
-                    selection: Binding(
-                        get: { targets[0].selection ?? AutomationSelection() },
-                        set: { targets[0].selection = $0.cleaned }
-                    )
-                )
-
-                Button {
-                    if let first = works.agents(on: targetDevice).first {
-                        targets.append(AutomationTarget(id: UUID().uuidString.lowercased(), agentId: first.id, enabled: true))
-                    }
-                } label: {
-                    Label("添加更多执行目标", systemImage: "plus.circle")
-                }
-            }
-        } else {
-            Section("执行目标（多目标并行）") {
-                ForEach(Array(targets.enumerated()), id: \.element.id) { idx, target in
-                    Button {
-                        editingTargetIndex = idx
-                    } label: {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(works.agentName(targetDevice, target.agentId) ?? target.agentId)
-                                    .foregroundStyle(target.enabled == false ? LeverTheme.inkTertiary : LeverTheme.inkPrimary)
-                                Text(targetRowSubtitle(target))
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(LeverTheme.inkTertiary)
-                            }
-                            Spacer()
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 12))
+                            Text(run.createdAt.prefix(16).replacingOccurrences(of: "T", with: " "))
+                                .font(.system(size: 12).monospacedDigit())
                                 .foregroundStyle(LeverTheme.inkTertiary)
                         }
                     }
-                }
-                .onDelete { offsets in
-                    targets.remove(atOffsets: offsets)
-                }
+                    Spacer()
 
-                Button {
-                    if let first = works.agents(on: targetDevice).first {
-                        let added = AutomationTarget(id: UUID().uuidString.lowercased(), agentId: first.id, enabled: true)
-                        targets.append(added)
-                        editingTargetIndex = targets.count - 1
+                    if let changes = run.changeSummary, changes.files > 0 {
+                        HStack(spacing: 5) {
+                            Text("\(changes.files) 文件")
+                                .foregroundStyle(LeverTheme.inkSecondary)
+                            Text("+\(changes.additions)")
+                                .foregroundStyle(LeverTheme.runningEmerald)
+                            Text("-\(changes.deletions)")
+                                .foregroundStyle(LeverTheme.unreadRed)
+                        }
+                        .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(LeverTheme.surfaceInset, in: Capsule())
                     }
-                } label: {
-                    Label("添加执行目标", systemImage: "plus.circle")
                 }
             }
         }
     }
 
-    private func targetRowSubtitle(_ t: AutomationTarget) -> String {
-        var items: [String] = []
-        if t.enabled == false { items.append("已停用") }
-        if let wc = t.workingCopyId, !wc.isEmpty {
-            items.append(works.workingCopies(targetDevice, t.agentId).first(where: { $0.id == wc })?.name ?? wc)
-        } else {
-            items.append("默认目录")
+    private func summaryCard(run: AutomationRun, text: String) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            WorkbenchSectionHeader(title: run.error != nil ? "执行异常" : "运行报告摘要")
+            WorkbenchCard {
+                MarkdownContentView(
+                    text: text,
+                    foreground: LeverTheme.inkPrimary
+                )
+            }
         }
-        if let model = t.selection?.model, !model.isEmpty {
-            items.append(works.models(targetDevice, t.agentId).first(where: { $0.id == model })?.displayName ?? model)
-        }
-        if let prompt = t.prompt, !prompt.isEmpty { items.append("含补充指令") }
-        return items.joined(separator: " · ")
     }
 
-    @ViewBuilder
-    private var scheduleFields: some View {
-        Picker("频率", selection: $frequency) {
-            ForEach(Frequency.allCases) { Text($0.rawValue).tag($0) }
-        }
-        switch frequency {
-        case .once: DatePicker("日期", selection: $date, displayedComponents: .date)
-        case .weekly:
-            HStack {
-                ForEach([1, 2, 3, 4, 5, 6, 0], id: \.self) { day in
-                    Button(weekdayNames[day]) {
-                        if weekdays.contains(day) {
-                            if weekdays.count > 1 { weekdays.remove(day) }
-                        } else {
-                            weekdays.insert(day)
+    private func linkedWorkItemsCard(_ items: [WorkItem]) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            WorkbenchSectionHeader(title: "关联工作项", count: items.count)
+            WorkbenchCard(padding: 0) {
+                VStack(spacing: 0) {
+                    ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
+                        let wf = works.workflow(deviceId, item.id)
+                        let ex = works.execution(deviceId, item.id)
+                        let isPending = !item.done && wf?.accepted != true && wf?.closed != true && wf?.queue == nil && ex == nil
+
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(alignment: .top, spacing: 8) {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(item.title)
+                                        .font(.system(size: 14.5, weight: .semibold))
+                                        .foregroundStyle(item.done || wf?.closed == true ? LeverTheme.inkTertiary : LeverTheme.inkPrimary)
+                                        .strikethrough(item.done)
+                                    if let body = item.body, !body.isEmpty {
+                                        Text(body)
+                                            .font(.system(size: 12.5))
+                                            .foregroundStyle(LeverTheme.inkSecondary)
+                                            .lineLimit(2)
+                                    }
+                                }
+                                Spacer(minLength: 4)
+                                if !isPending {
+                                    WorkbenchStatusPill(
+                                        text: item.done ? "已完成" : (wf?.closed == true ? "已忽略" : (ex != nil || wf?.queue != nil ? "已派发" : "已在看板")),
+                                        tone: item.done ? .running : .neutral
+                                    )
+                                }
+                            }
+
+                            if isPending && works.canEditWorks(deviceId) {
+                                LiquidGlassGroup(spacing: 8) {
+                                    HStack(spacing: 8) {
+                                        LiquidGlassProminentButton(title: "采纳进看板", systemImage: "checkmark", size: .xs) {
+                                            let bTask = BoardTask(deviceId: deviceId, taskId: item.id, record: "workItem", title: item.title, status: .unconfirmed)
+                                            works.workflow(bTask, "accept")
+                                            works.store.showBanner("已采纳进看板")
+                                        }
+                                        if works.isOnline(deviceId) {
+                                            LiquidGlassCapsuleButton(title: "派发", systemImage: "paperplane", size: .xs) {
+                                                dispatchingTask = BoardTask(
+                                                    deviceId: deviceId,
+                                                    taskId: item.id,
+                                                    record: "workItem",
+                                                    title: item.title,
+                                                    status: .unconfirmed,
+                                                    agentId: item.assigneeAgentId,
+                                                    project: item.project ?? "",
+                                                    priority: item.priority ?? "",
+                                                    body: item.body ?? ""
+                                                )
+                                            }
+                                        }
+                                        LiquidGlassCapsuleButton(title: "忽略", size: .xs) {
+                                            let bTask = BoardTask(deviceId: deviceId, taskId: item.id, record: "workItem", title: item.title, status: .unconfirmed)
+                                            works.workflow(bTask, "close")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        .padding(13)
+
+                        if idx < items.count - 1 {
+                            Divider().overlay(LeverTheme.hairline).padding(.leading, 13)
                         }
                     }
-                    .buttonStyle(.bordered)
-                    .tint(weekdays.contains(day) ? LeverTheme.inkPrimary : LeverTheme.inkTertiary)
                 }
             }
-        case .monthly: Stepper("每月 \(dayOfMonth) 日", value: $dayOfMonth, in: 1...31)
-        case .interval:
-            Stepper(
-                intervalMinutes % 60 == 0 ? "每 \(intervalMinutes / 60) 小时" : "每 \(intervalMinutes) 分钟",
-                value: $intervalMinutes,
-                in: 5...(24 * 60),
-                step: intervalMinutes < 60 ? 5 : 60
-            )
-        default: EmptyView()
-        }
-        if frequency != .interval {
-            DatePicker("时间", selection: $time, displayedComponents: .hourAndMinute)
-            let zones = Self.commonTimezones.contains(timezone) ? Self.commonTimezones : ([timezone] + Self.commonTimezones)
-            Picker("时区", selection: $timezone) {
-                ForEach(zones, id: \.self) { Text($0).tag($0) }
-            }
         }
     }
 
-    @ViewBuilder
-    private var eventFields: some View {
-        Picker("事件来源", selection: $sourceKey) {
-            Text("Webhook").tag("webhook")
-            ForEach(eventTypes, id: \.contribution.id) { Text($0.label).tag($0.pluginId + "/" + $0.contribution.id) }
-        }
-        if let source {
-            ForEach(source.contribution.fields, id: \.id) { field in
-                if field.kind == "secret" {
-                    SecureField(field.label, text: binding(field))
-                } else {
-                    TextField(field.label, text: binding(field), prompt: field.placeholder.map { Text($0) })
+    private func findingsCard(_ findings: [String]) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            WorkbenchSectionHeader(title: "发现项", count: findings.count)
+            WorkbenchCard(padding: 0) {
+                VStack(spacing: 0) {
+                    ForEach(Array(findings.enumerated()), id: \.offset) { idx, item in
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(item)
+                                .font(.system(size: 14))
+                                .foregroundStyle(LeverTheme.inkPrimary)
+                                .textSelection(.enabled)
+
+                            if works.canEditWorks(deviceId) {
+                                LiquidGlassGroup(spacing: 8) {
+                                    HStack(spacing: 8) {
+                                        LiquidGlassCapsuleButton(title: "转为待办", systemImage: "plus.circle", size: .xs) {
+                                            works.saveWorkItem(deviceId, id: nil, title: String(item.prefix(80)), body: item, project: "", priority: "", assignee: nil)
+                                            works.store.showBanner("已转入工作看板")
+                                        }
+                                        if works.isOnline(deviceId) {
+                                            LiquidGlassCapsuleButton(title: "直接派发", systemImage: "paperplane", size: .xs) {
+                                                let created = works.createWorkItem(
+                                                    deviceId,
+                                                    title: String(item.prefix(80)),
+                                                    body: item,
+                                                    project: "",
+                                                    priority: "",
+                                                    assignee: agentRec?.id
+                                                )
+                                                dispatchingTask = BoardTask(
+                                                    deviceId: deviceId,
+                                                    taskId: created.id,
+                                                    record: "workItem",
+                                                    title: created.title,
+                                                    status: .todo,
+                                                    agentId: agentRec?.id,
+                                                    body: item
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        .padding(13)
+
+                        if idx < findings.count - 1 {
+                            Divider().overlay(LeverTheme.hairline).padding(.leading, 13)
+                        }
+                    }
                 }
             }
-        } else if plan == nil {
-            Text("保存后将生成专属 Webhook 地址与 Bearer Token")
-                .font(.system(size: 12.5))
-                .foregroundStyle(LeverTheme.inkTertiary)
-        }
-        Stepper(
-            "每批 \(input.trigger.batchSize ?? 1) 个事件",
-            value: Binding(get: { input.trigger.batchSize ?? 1 }, set: { input.trigger.batchSize = $0 }),
-            in: 1...50
-        )
-    }
-
-    private func binding(_ field: EventSourceField) -> Binding<String> {
-        Binding(get: { sourceFields[field.id] ?? field.default ?? "" }, set: { sourceFields[field.id] = $0 })
-    }
-
-    private func load() {
-        targetDevice = deviceId
-        guard let plan else {
-            if let first = works.agents(on: deviceId).first {
-                targets = [AutomationTarget(id: UUID().uuidString.lowercased(), agentId: first.id, enabled: true)]
-            }
-            return
-        }
-        input = plan.input
-        targets = plan.effectiveTargets.map { t in
-            var copy = t
-            if copy.id == "primary" { copy.id = UUID().uuidString.lowercased() }
-            return copy
-        }
-        let s = plan.trigger.schedule
-        if let tz = s?.timezone, !tz.isEmpty { timezone = tz }
-        if let minutes = s?.intervalMinutes { frequency = .interval; intervalMinutes = minutes }
-        else if let day = s?.date { frequency = .once; date = Self.dayFormat.date(from: day) ?? .now }
-        else if let day = s?.dayOfMonth { frequency = .monthly; dayOfMonth = day }
-        else if let days = s?.weekdays, !days.isEmpty {
-            weekdays = Set(days)
-            frequency = Set(days) == [1, 2, 3, 4, 5] ? .weekdays : .weekly
-        }
-        if let t = s?.time, let parsed = Self.timeFormat.date(from: t) { time = parsed }
-        if let source = plan.trigger.source {
-            sourceKey = source.pluginId + "/" + source.contributionId
-            sourceFields = source.config ?? [:]
         }
     }
 
-    private static let dayFormat: DateFormatter = { let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"; f.locale = Locale(identifier: "en_US_POSIX"); return f }()
-    private static let timeFormat: DateFormatter = { let f = DateFormatter(); f.dateFormat = "HH:mm"; f.locale = Locale(identifier: "en_US_POSIX"); return f }()
+    private func pullRequestsCard(_ prs: [AutomationPullRequest]) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            WorkbenchSectionHeader(title: "Pull Requests", count: prs.count)
+            WorkbenchCard(padding: 0) {
+                VStack(spacing: 0) {
+                    ForEach(Array(prs.enumerated()), id: \.offset) { idx, pr in
+                        let url = URL(string: "https://github.com/\(pr.repository)/pull/\(pr.number)")
+                        HStack(spacing: 10) {
+                            Image(systemName: "arrow.triangle.pull")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(LeverTheme.runningEmerald)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("\(pr.repository) #\(pr.number)")
+                                    .font(.system(size: 14, weight: .medium))
+                                    .foregroundStyle(LeverTheme.inkPrimary)
+                                if let label = pr.label, !label.isEmpty {
+                                    Text(label)
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(LeverTheme.inkSecondary)
+                                }
+                            }
+                            Spacer()
+                            if let url {
+                                Link(destination: url) {
+                                    Image(systemName: "arrow.up.right.circle.fill")
+                                        .font(.system(size: 20))
+                                        .foregroundStyle(LeverTheme.inkSecondary)
+                                }
+                            }
+                        }
+                        .padding(13)
 
-    private func save() {
-        var next = input
-        if next.trigger.kind == "schedule" {
-            var s = AutomationSchedule()
-            if frequency == .interval {
-                s.intervalMinutes = intervalMinutes
-            } else {
-                s.time = Self.timeFormat.string(from: time)
-                s.timezone = timezone
-                switch frequency {
-                case .once: s.date = Self.dayFormat.string(from: date)
-                case .weekdays: s.weekdays = [1, 2, 3, 4, 5]
-                case .weekly: s.weekdays = weekdays.sorted()
-                case .monthly: s.dayOfMonth = dayOfMonth
-                default: break
+                        if idx < prs.count - 1 {
+                            Divider().overlay(LeverTheme.hairline).padding(.leading, 13)
+                        }
+                    }
                 }
             }
-            next.trigger = AutomationTrigger(kind: "schedule", schedule: s)
-        } else {
-            next.trigger.schedule = nil
-            next.trigger.source = source.map { AutomationEventSource(pluginId: $0.pluginId, contributionId: $0.contribution.id, config: sourceFields) }
         }
+    }
 
-        let isNewChat = next.destination.mode == "newChat"
-        let cleanedTargets: [AutomationTarget] = targets.map { t in
-            var copy = t
-            copy.selection = t.selection?.cleaned
-            if isNewChat { copy.chatId = nil }
-            if let prompt = copy.prompt?.trimmingCharacters(in: .whitespacesAndNewlines), !prompt.isEmpty {
-                copy.prompt = prompt
-            } else {
-                copy.prompt = nil
+    private func followUpCard(execution: TaskExecution) -> some View {
+        WorkbenchCard(padding: 12) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("原地继续追问")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(LeverTheme.inkSecondary)
+
+                HStack(spacing: 8) {
+                    TextField("针对本次运行继续追问或补充指令…", text: $followUpText, axis: .vertical)
+                        .font(.system(size: 13.5))
+                        .lineLimit(1...4)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 8)
+                        .background(LeverTheme.surfaceInset, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+                    LiquidGlassIconButton(
+                        systemImage: "arrow.up",
+                        accessibilityLabel: "发送追问",
+                        size: 34,
+                        activeTint: followUpText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : LeverTheme.inkPrimary,
+                        isLoading: isSendingFollowUp
+                    ) {
+                        sendRunFollowUp(execution)
+                    }
+                    .disabled(followUpText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isSendingFollowUp)
+                }
+
+                if let followUpError {
+                    Text(followUpError)
+                        .font(.system(size: 12))
+                        .foregroundStyle(LeverTheme.unreadRed)
+                }
             }
-            return copy
         }
+    }
 
-        if cleanedTargets.count == 1, cleanedTargets[0].prompt == nil, cleanedTargets[0].enabled != false {
-            let primary = cleanedTargets[0]
-            next.destination.agentId = primary.agentId
-            next.destination.workingCopyId = primary.workingCopyId
-            next.destination.chatId = isNewChat ? nil : primary.chatId
-            next.selection = primary.selection
-            next.targets = nil
-        } else {
-            next.targets = cleanedTargets
-            next.destination.agentId = cleanedTargets.first(where: { $0.enabled != false })?.agentId ?? cleanedTargets.first?.agentId
-            next.destination.workingCopyId = nil
-            next.destination.chatId = nil
-            next.selection = nil
-        }
-
-        saving = true
+    private func sendRunFollowUp(_ execution: TaskExecution) {
+        let text = followUpText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        isSendingFollowUp = true
+        followUpError = nil
         Task {
             do {
-                let saved = try await works.savePlan(targetDevice, id: plan?.id, next)
-                dismiss()
-                if plan == nil {
-                    onCreated?(PlanRoute(deviceId: targetDevice, planId: saved.id))
-                }
+                try await works.sendFollowUp(deviceId: deviceId, execution: execution, text: text)
+                followUpText = ""
+                works.store.showBanner("已发送追问")
             } catch {
-                self.error = error.localizedDescription
+                followUpError = error.localizedDescription
             }
-            saving = false
+            isSendingFollowUp = false
         }
     }
 }
 
-private struct AutomationTargetEditorSheet: View {
-    let works: WorksStore
-    let deviceId: String
-    let destinationMode: String
-    @Binding var target: AutomationTarget
-    @Environment(\.dismiss) private var dismiss
+// MARK: - Formatting & Display Helpers
 
-    private var copies: [DirectoryGroup] { works.workingCopies(deviceId, target.agentId) }
-    private var chats: [(id: String, title: String)] { works.chats(deviceId, target.agentId) }
+private let weekdayShortNames = ["日", "一", "二", "三", "四", "五", "六"]
 
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    Toggle("启用此目标", isOn: Binding(
-                        get: { target.enabled ?? true },
-                        set: { target.enabled = $0 }
-                    ))
-                    Picker("Agent", selection: $target.agentId) {
-                        ForEach(works.agents(on: deviceId), id: \.id) { Text($0.name).tag($0.id) }
-                    }
-                    .onChange(of: target.agentId) { _, _ in
-                        target.workingCopyId = nil
-                        target.chatId = nil
-                        target.selection = nil
-                    }
+private func triggerSymbol(_ trigger: AutomationTrigger) -> String {
+    if trigger.kind == "schedule" { return "clock" }
+    return trigger.source == nil ? "link" : "bolt.horizontal"
+}
 
-                    if !copies.isEmpty {
-                        Picker("工作目录", selection: Binding(
-                            get: { target.workingCopyId ?? "" },
-                            set: { target.workingCopyId = $0.isEmpty ? nil : $0 }
-                        )) {
-                            Text("默认目录").tag("")
-                            ForEach(copies) { Text($0.name).tag($0.id) }
-                        }
-                    }
-
-                    if destinationMode != "newChat" && !chats.isEmpty {
-                        Picker("投递对话", selection: Binding(
-                            get: { target.chatId ?? "" },
-                            set: { target.chatId = $0.isEmpty ? nil : $0 }
-                        )) {
-                            Text("自动创建专属对话").tag("")
-                            ForEach(chats, id: \.id) { Text($0.title).tag($0.id) }
-                        }
-                    }
-                }
-
-                Section("运行时覆盖") {
-                    RuntimeSelectionControls(
-                        works: works,
-                        deviceId: deviceId,
-                        agentId: target.agentId,
-                        selection: Binding(
-                            get: { target.selection ?? AutomationSelection() },
-                            set: { target.selection = $0.cleaned }
-                        )
-                    )
-                }
-
-                Section("目标补充指令") {
-                    TextField("仅对该目标附加的说明（可选）", text: Binding(
-                        get: { target.prompt ?? "" },
-                        set: { target.prompt = $0.isEmpty ? nil : $0 }
-                    ), axis: .vertical)
-                    .lineLimit(3...8)
-                }
-            }
-            .navigationTitle("配置执行目标")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
-            }
-        }
+private func scheduleSummary(_ trigger: AutomationTrigger) -> String {
+    guard trigger.kind == "schedule", let s = trigger.schedule else {
+        if let src = trigger.source { return "事件 · \(src.contributionId)" }
+        return "Webhook 事件"
     }
+    if let minutes = s.intervalMinutes, minutes > 0 {
+        return minutes % 60 == 0 ? "每 \(minutes / 60) 小时" : "每 \(minutes) 分钟"
+    }
+    let time = s.time ?? ""
+    let tzSuffix = (s.timezone != nil && s.timezone != TimeZone.current.identifier) ? " (\(s.timezone!))" : ""
+    if let date = s.date, !date.isEmpty { return "\(date) \(time)\(tzSuffix)" }
+    if let day = s.dayOfMonth, day > 0 { return "每月 \(day) 日 \(time)\(tzSuffix)" }
+    if let days = s.weekdays, !days.isEmpty {
+        if Set(days) == [1, 2, 3, 4, 5] { return "工作日 \(time)\(tzSuffix)" }
+        let ordered = [1, 2, 3, 4, 5, 6, 0].filter { days.contains($0) }.map { weekdayShortNames[$0] }
+        return "每周\(ordered.joined(separator: "、")) \(time)\(tzSuffix)"
+    }
+    return "每天 \(time)\(tzSuffix)"
+}
+
+private func nextRunSummary(_ plan: Automation) -> String {
+    if !plan.enabled { return "已暂停" }
+    if plan.sourceDisabled == true { return "插件已停用" }
+    if plan.sourceError != nil { return "来源异常" }
+    if plan.trigger.kind == "event" {
+        return plan.pendingEvents > 0 ? "待处理 \(plan.pendingEvents) 条" : "监听中"
+    }
+    guard let nextAt = plan.nextAt, nextAt > 0 else { return "已结束" }
+    let delta = Double(nextAt) - Date().timeIntervalSince1970
+    if delta < 60 { return "即将运行" }
+    let mins = Int(ceil(delta / 60))
+    if mins < 60 { return "\(mins) 分钟后" }
+    let hours = mins / 60
+    if hours < 24 { return "\(hours) 小时后" }
+    return "\(hours / 24) 天后"
+}
+
+private func runStatusMeta(_ status: String, silent: Bool) -> (label: String, tone: StatusPillTone) {
+    if silent && status == "completed" { return ("静默完成", .neutral) }
+    switch status {
+    case "completed": return ("已完成", .running)
+    case "failed": return ("失败", .danger)
+    case "running", "starting": return ("运行中", .running)
+    case "queued": return ("排队中", .running)
+    case "waiting_user": return ("待确认", .attention)
+    case "skipped": return ("已跳过", .neutral)
+    case "cancelled", "interrupted": return ("已停止", .neutral)
+    default: return (status, .neutral)
+    }
+}
+
+private func runTriggerLabel(_ trigger: String) -> String {
+    switch trigger {
+    case "schedule": "定时触发"
+    case "event": "事件触发"
+    case "manual": "手动运行"
+    default: trigger
+    }
+}
+
+private func deliveryLabel(_ mode: String) -> String {
+    switch mode {
+    case "audit": "审计汇报"
+    case "propose": "提议工作项"
+    case "curate": "整理工作"
+    default: "直接交付"
+    }
+}
+
+private func notifyLabel(_ policy: String) -> String {
+    switch policy {
+    case "actionable": "仅重要产物"
+    case "silent": "静默守护"
+    default: "始终进收件箱"
+    }
+}
+
+private func cleanRunPreview(_ text: String) -> String {
+    text
+        .replacingOccurrences(of: #"\*\*(.+?)\*\*"#, with: "$1", options: .regularExpression)
+        .replacingOccurrences(of: #"__(.+?)__"#, with: "$1", options: .regularExpression)
+        .replacingOccurrences(of: #"`([^`]+)`"#, with: "$1", options: .regularExpression)
+        .replacingOccurrences(of: #"(?m)^#{1,6}\s+"#, with: "", options: .regularExpression)
+        .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+}
+
+private func parseISODate(_ raw: String?) -> Date? {
+    guard let raw, !raw.isEmpty else { return nil }
+    let f1 = ISO8601DateFormatter()
+    f1.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    if let d = f1.date(from: raw) { return d }
+    let f2 = ISO8601DateFormatter()
+    return f2.date(from: raw)
+}
+
+private func formatRunDuration(start: String?, end: String?) -> String? {
+    guard let d1 = parseISODate(start), let d2 = parseISODate(end) else { return nil }
+    let sec = Int(round(d2.timeIntervalSince(d1)))
+    guard sec >= 0 else { return nil }
+    if sec < 60 { return "\(sec)s" }
+    let m = sec / 60
+    let r = sec % 60
+    return r > 0 ? "\(m)m \(r)s" : "\(m)m"
+}
+
+private func formatCompactRunTime(_ iso: String) -> String {
+    guard let d = parseISODate(iso) else {
+        return String(iso.prefix(16)).replacingOccurrences(of: "T", with: " ")
+    }
+    let cal = Calendar.current
+    let f = DateFormatter()
+    if cal.isDateInToday(d) {
+        f.dateFormat = "HH:mm"
+    } else if cal.component(.year, from: d) == cal.component(.year, from: .now) {
+        f.dateFormat = "M/d HH:mm"
+    } else {
+        f.dateFormat = "yy/M/d HH:mm"
+    }
+    return f.string(from: d)
+}
+
+private func formatAutomationDayLabel(_ iso: String) -> String {
+    guard let d = parseISODate(iso) else { return "更早" }
+    let cal = Calendar.current
+    if cal.isDateInToday(d) { return "今天" }
+    if cal.isDateInYesterday(d) { return "昨天" }
+    let f = DateFormatter()
+    f.locale = Locale(identifier: "zh_CN")
+    f.dateFormat = cal.component(.year, from: d) == cal.component(.year, from: .now) ? "M 月 d 日" : "yyyy 年 M 月 d 日"
+    return f.string(from: d)
 }

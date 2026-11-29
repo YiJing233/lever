@@ -117,6 +117,7 @@ D8298818B7734E0834D62B26 = {isa = XCBuildConfiguration; buildSettings = {
 		C3298E3B37E788BBC158F011 /* AgentSkillsAndCollaboratorsViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = D41FCA401479336E69B5DFEC /* AgentSkillsAndCollaboratorsViews.swift */; };
 		1FA700A2B408B1EDEC73DA35 /* AvatarPickerSheetView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1AE6F2DD253045E43C418AC /* AvatarPickerSheetView.swift */; };
 		FC2F7C4F4E9EE703CE7B01C1 /* RemoteDirectoryPickerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5FEFE6274D77E91491773B26 /* RemoteDirectoryPickerView.swift */; };
+		B5EEF03B693D9B6EA235C050 /* AutomationEditorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 817416B9B19345A840B04F84 /* AutomationEditorView.swift */; };
 		9872ADDCCA174C4B2CB86BF2 /* AutomationsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3205C57BFAB3DBE4AF2BDC1A /* AutomationsView.swift */; };
 		DA8FD62F592E323D0F98D7BF /* AgentDrawerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 95CB66199240AF6885D30A99 /* AgentDrawerView.swift */; };
 		B46755B233755AA691684AF9 /* AttachmentPreviewViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0FDEB6407B1DD527B08F918E /* AttachmentPreviewViews.swift */; };
@@ -148,6 +149,7 @@ D8298818B7734E0834D62B26 = {isa = XCBuildConfiguration; buildSettings = {
 		6F0398DDE8A160733FB7E905 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 448F490B3A677FC4BC317678 /* SettingsView.swift */; };
 		E9740669978FD82FF13185DF /* RemoteTerminalClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = FEEDC9359C55B23CCF55965E /* RemoteTerminalClient.swift */; };
 		55B9446F3696A6CA52C5AD28 /* TerminalSheetView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D06E9840FD68B20AF3485808 /* TerminalSheetView.swift */; };
+		7ED866ED6BA8C8E1A5C2AC44 /* LiquidGlassControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = 413571EA39889A08E45D12B5 /* LiquidGlassControls.swift */; };
 		0A360C455C7E7E181177CD6B /* NotesViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = A4361E1B4ED63F27FAEB7F65 /* NotesViews.swift */; };
 		03D401D761120F5A43A01617 /* TaskDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD57AB27F8AB712CD346C12E /* TaskDetailView.swift */; };
 		BA3C19F23602F91A4520DBC2 /* WorksView.swift in Sources */ = {isa = PBXBuildFile; fileRef = EB8B77069A42C77F77B2FA90 /* WorksView.swift */; };
@@ -199,6 +201,7 @@ D8298818B7734E0834D62B26 = {isa = XCBuildConfiguration; buildSettings = {
 		D41FCA401479336E69B5DFEC /* AgentSkillsAndCollaboratorsViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "AgentSkillsAndCollaboratorsViews.swift"; path = "Lever/Views/Agents/AgentSkillsAndCollaboratorsViews.swift"; sourceTree = "<group>"; };
 		E1AE6F2DD253045E43C418AC /* AvatarPickerSheetView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "AvatarPickerSheetView.swift"; path = "Lever/Views/Agents/AvatarPickerSheetView.swift"; sourceTree = "<group>"; };
 		5FEFE6274D77E91491773B26 /* RemoteDirectoryPickerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "RemoteDirectoryPickerView.swift"; path = "Lever/Views/Agents/RemoteDirectoryPickerView.swift"; sourceTree = "<group>"; };
+		817416B9B19345A840B04F84 /* AutomationEditorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "AutomationEditorView.swift"; path = "Lever/Views/Automations/AutomationEditorView.swift"; sourceTree = "<group>"; };
 		3205C57BFAB3DBE4AF2BDC1A /* AutomationsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "AutomationsView.swift"; path = "Lever/Views/Automations/AutomationsView.swift"; sourceTree = "<group>"; };
 		95CB66199240AF6885D30A99 /* AgentDrawerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "AgentDrawerView.swift"; path = "Lever/Views/Chat/AgentDrawerView.swift"; sourceTree = "<group>"; };
 		0FDEB6407B1DD527B08F918E /* AttachmentPreviewViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "AttachmentPreviewViews.swift"; path = "Lever/Views/Chat/AttachmentPreviewViews.swift"; sourceTree = "<group>"; };
@@ -230,6 +233,7 @@ D8298818B7734E0834D62B26 = {isa = XCBuildConfiguration; buildSettings = {
 		448F490B3A677FC4BC317678 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SettingsView.swift"; path = "Lever/Views/Settings/SettingsView.swift"; sourceTree = "<group>"; };
 		FEEDC9359C55B23CCF55965E /* RemoteTerminalClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "RemoteTerminalClient.swift"; path = "Lever/Views/Terminal/RemoteTerminalClient.swift"; sourceTree = "<group>"; };
 		D06E9840FD68B20AF3485808 /* TerminalSheetView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "TerminalSheetView.swift"; path = "Lever/Views/Terminal/TerminalSheetView.swift"; sourceTree = "<group>"; };
+		413571EA39889A08E45D12B5 /* LiquidGlassControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "LiquidGlassControls.swift"; path = "Lever/Views/Works/LiquidGlassControls.swift"; sourceTree = "<group>"; };
 		A4361E1B4ED63F27FAEB7F65 /* NotesViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "NotesViews.swift"; path = "Lever/Views/Works/NotesViews.swift"; sourceTree = "<group>"; };
 		FD57AB27F8AB712CD346C12E /* TaskDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "TaskDetailView.swift"; path = "Lever/Views/Works/TaskDetailView.swift"; sourceTree = "<group>"; };
 		EB8B77069A42C77F77B2FA90 /* WorksView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "WorksView.swift"; path = "Lever/Views/Works/WorksView.swift"; sourceTree = "<group>"; };
@@ -297,6 +301,7 @@ D8298818B7734E0834D62B26 = {isa = XCBuildConfiguration; buildSettings = {
 				D41FCA401479336E69B5DFEC /* AgentSkillsAndCollaboratorsViews.swift */,
 				E1AE6F2DD253045E43C418AC /* AvatarPickerSheetView.swift */,
 				5FEFE6274D77E91491773B26 /* RemoteDirectoryPickerView.swift */,
+				817416B9B19345A840B04F84 /* AutomationEditorView.swift */,
 				3205C57BFAB3DBE4AF2BDC1A /* AutomationsView.swift */,
 				95CB66199240AF6885D30A99 /* AgentDrawerView.swift */,
 				0FDEB6407B1DD527B08F918E /* AttachmentPreviewViews.swift */,
@@ -328,6 +333,7 @@ D8298818B7734E0834D62B26 = {isa = XCBuildConfiguration; buildSettings = {
 				448F490B3A677FC4BC317678 /* SettingsView.swift */,
 				FEEDC9359C55B23CCF55965E /* RemoteTerminalClient.swift */,
 				D06E9840FD68B20AF3485808 /* TerminalSheetView.swift */,
+				413571EA39889A08E45D12B5 /* LiquidGlassControls.swift */,
 				A4361E1B4ED63F27FAEB7F65 /* NotesViews.swift */,
 				FD57AB27F8AB712CD346C12E /* TaskDetailView.swift */,
 				EB8B77069A42C77F77B2FA90 /* WorksView.swift */,
@@ -463,6 +469,7 @@ D8298818B7734E0834D62B26 = {isa = XCBuildConfiguration; buildSettings = {
 				C3298E3B37E788BBC158F011 /* AgentSkillsAndCollaboratorsViews.swift in Sources */,
 				1FA700A2B408B1EDEC73DA35 /* AvatarPickerSheetView.swift in Sources */,
 				FC2F7C4F4E9EE703CE7B01C1 /* RemoteDirectoryPickerView.swift in Sources */,
+				B5EEF03B693D9B6EA235C050 /* AutomationEditorView.swift in Sources */,
 				9872ADDCCA174C4B2CB86BF2 /* AutomationsView.swift in Sources */,
 				DA8FD62F592E323D0F98D7BF /* AgentDrawerView.swift in Sources */,
 				B46755B233755AA691684AF9 /* AttachmentPreviewViews.swift in Sources */,
@@ -494,6 +501,7 @@ D8298818B7734E0834D62B26 = {isa = XCBuildConfiguration; buildSettings = {
 				6F0398DDE8A160733FB7E905 /* SettingsView.swift in Sources */,
 				E9740669978FD82FF13185DF /* RemoteTerminalClient.swift in Sources */,
 				55B9446F3696A6CA52C5AD28 /* TerminalSheetView.swift in Sources */,
+				7ED866ED6BA8C8E1A5C2AC44 /* LiquidGlassControls.swift in Sources */,
 				0A360C455C7E7E181177CD6B /* NotesViews.swift in Sources */,
 				03D401D761120F5A43A01617 /* TaskDetailView.swift in Sources */,
 				BA3C19F23602F91A4520DBC2 /* WorksView.swift in Sources */,

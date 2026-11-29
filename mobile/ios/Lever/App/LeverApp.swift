@@ -345,7 +345,6 @@ private struct RootContainerView: View {
                         case .note(let noteRoute):
                             if let works {
                                 NoteEditorView(works: works, deviceId: noteRoute.deviceId, noteId: noteRoute.noteId)
-                                    .toolbar(.visible, for: .navigationBar)
                                     .id(noteRoute)
                             }
                         case .automationPlan(let planRoute):
@@ -353,13 +352,11 @@ private struct RootContainerView: View {
                                 PlanDetailView(works: works, deviceId: planRoute.deviceId, planId: planRoute.planId) { runRoute in
                                     navPath.append(.automationRun(runRoute))
                                 }
-                                .toolbar(.visible, for: .navigationBar)
                                 .id(planRoute)
                             }
                         case .automationRun(let runRoute):
                             if let works {
                                 RunDetailView(works: works, deviceId: runRoute.deviceId, runId: runRoute.runId)
-                                    .toolbar(.visible, for: .navigationBar)
                                     .id(runRoute)
                             }
                         }
@@ -434,6 +431,11 @@ private struct RootContainerView: View {
         }
         .onChange(of: store.pendingTabSelection, initial: true) { _, tab in
             guard let tab else { return }
+            if (tab == "works" || tab == "automations"), works == nil {
+                let started = WorksStore(store: store)
+                works = started
+                Task { await started.start() }
+            }
             searchPresentation.dismissImmediately()
             switch tab {
             case "works":
@@ -484,7 +486,7 @@ private struct RootTabView: View {
             .badge(store.cachedTotalUnread)
 
             if let works {
-                Tab("工作", systemImage: "checklist", value: RootTab.works) {
+                Tab("工作", systemImage: "list.bullet.clipboard.fill", value: RootTab.works) {
                     WorksView(works: works, onOpenNote: onOpenNote)
                         .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.bottom } action: { inset in
                             if selectedTab == .works, inset > 0 {
@@ -492,9 +494,9 @@ private struct RootTabView: View {
                             }
                         }
                 }
-                .badge(works.tasks.filter(\.needsAttention).count)
+                .badge(works.inboxCount)
 
-                Tab("自动化", systemImage: "clock.arrow.2.circlepath", value: RootTab.automations) {
+                Tab("自动化", systemImage: "infinity", value: RootTab.automations) {
                     AutomationsView(works: works, onOpenPlan: onOpenPlan, onOpenRun: onOpenRun)
                         .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.bottom } action: { inset in
                             if selectedTab == .automations, inset > 0 {
@@ -502,6 +504,7 @@ private struct RootTabView: View {
                             }
                         }
                 }
+                .badge(works.attentionAutomationCount)
             }
 
             Tab("设置", systemImage: "gearshape", value: RootTab.settings) {

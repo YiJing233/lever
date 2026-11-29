@@ -1,277 +1,1237 @@
 import SwiftUI
 
-/// One task with the actions its record and the device grant allow.
+/// Desktop-aligned Task Workbench Sheet (`BoardTaskDetail`):
+/// - In-place property pills (Status, Assignee Avatar, Priority, Project)
+/// - 1-tap Liquid Glass deadline presets + custom DatePicker
+/// - Live execution / queue telemetry + inline quick follow-up composer
+/// - Context-aware floating Liquid Glass action bar
 struct TaskDetailView: View {
     @Bindable var works: WorksStore
     let task: BoardTask
     let openNote: (String) -> Void
     @Environment(\.dismiss) private var dismiss
+
     @State private var dispatching = false
+    @State private var dispatchInitialQueued = false
     @State private var editing: EditingWorkItem?
-    @State private var due: Date
-    @State private var hasDue: Bool
+    @State private var showCustomDatePicker = false
+    @State private var customDueDate: Date = .now
+    @State private var editingProjectAlert = false
+    @State private var projectDraft = ""
+    @State private var followUpText = ""
+    @State private var isSendingFollowUp = false
+    @State private var followUpError: String?
+    @State private var confirmDelete = false
 
-    init(works: WorksStore, task: BoardTask, openNote: @escaping (String) -> Void) {
-        self.works = works
-        self.task = task
-        self.openNote = openNote
-        let date = task.dueAt.flatMap { $0 > 0 ? Date(timeIntervalSince1970: Double($0) / 1000) : nil }
-        _due = State(initialValue: date ?? Calendar.current.date(byAdding: .day, value: 1, to: .now)!)
-        _hasDue = State(initialValue: date != nil)
+    private var current: BoardTask {
+        works.boardTasks(task.deviceId).first { $0.taskId == task.taskId } ?? task
     }
-
     private var editable: Bool { works.canEditWorks(task.deviceId) }
-    private var current: BoardTask { works.boardTasks(task.deviceId).first { $0.taskId == task.taskId } ?? task }
+    private var online: Bool { works.isOnline(task.deviceId) }
     private var workItem: WorkItem? { works.works[task.deviceId]?.workItems.first { $0.id == task.taskId } }
+    private var allDay: String { works.allDayTime(for: task.deviceId) }
+    private var agentRec: ArchiveRecord? { works.agentRecord(task.deviceId, current.agentId) }
 
     var body: some View {
         NavigationStack {
-            Form {
-                Section {
-                    Text(current.title).font(.system(size: 17, weight: .semibold))
-                    LabeledContent("状态", value: current.status.label)
-                    if let agent = works.agentName(task.deviceId, current.agentId) { LabeledContent("Agent", value: agent) }
-                    if let pos = current.queue?.position { LabeledContent("队列位置", value: "#\(pos)") }
-                    if let qErr = current.queue?.error, !qErr.isEmpty {
-                        Text(qErr).font(.system(size: 13)).foregroundStyle(LeverTheme.approvalAmber)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    heroCard
+
+                    propertiesCard
+
+                    if editable && current.record != "automation" {
+                        deadlineCard
                     }
-                    if !current.project.isEmpty { LabeledContent("项目", value: current.project) }
-                    if let device = works.device(task.deviceId), works.devices.count > 1 { LabeledContent("设备", value: device.name) }
-                    if !current.body.isEmpty { Text(current.body).font(.system(size: 14)).foregroundStyle(LeverTheme.inkSecondary) }
-                    if let url = current.url.flatMap(URL.init(string:)) { Link("打开原始任务", destination: url) }
+
+                    if current.execution != nil || current.queue != nil {
+                        executionAndFollowUpCard
+                    }
                 }
-                if editable && task.record != "automation" {
-                    Section("截止时间") {
-                        Toggle("设置截止时间", isOn: $hasDue)
-                            .onChange(of: hasDue) { _, on in works.setDeadline(current, on ? due : nil) }
-                        if hasDue {
-                            DatePicker("截止", selection: $due)
-                                .onChange(of: due) { _, date in works.setDeadline(current, date) }
+                .padding(.horizontal, 16)
+                .padding(.top, 10)
+                .padding(.bottom, 32)
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .background(LeverTheme.canvas.ignoresSafeArea())
+            .floatingBottomBar {
+                if editable || current.execution != nil {
+                    bottomActionBar
+                }
+            }
+            .navigationTitle("任务详情")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    if editable {
+                        moreMenuButton
+                    }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("完成") { dismiss() }
+                        .fontWeight(.semibold)
+                        .foregroundStyle(LeverTheme.inkPrimary)
+                }
+            }
+            .sheet(isPresented: $dispatching) {
+                DispatchSheet(works: works, task: current, initialQueued: dispatchInitialQueued)
+            }
+            .sheet(item: $editing) {
+                WorkItemEditor(works: works, editing: $0)
+            }
+            .alert("设置项目标签", isPresented: $editingProjectAlert) {
+                TextField("项目名称（留空清除）", text: $projectDraft)
+                Button("取消", role: .cancel) {}
+                Button("保存") {
+                    works.patchWorkItem(
+                        current.deviceId,
+                        id: current.taskId,
+                        project: projectDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                    )
+                }
+            }
+            .confirmationDialog("从工作台删除此任务？", isPresented: $confirmDelete, titleVisibility: .visible) {
+                Button("从工作台删除", role: .destructive) {
+                    works.workflow(current, "delete")
+                    dismiss()
+                }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("排队中的派发会撤回；原始笔记、外部记录和已有对话历史会保留。")
+            }
+            .onAppear {
+                if let resolved = current.resolvedDueDate(allDayTime: allDay) {
+                    customDueDate = resolved
+                } else {
+                    customDueDate = Calendar.current.date(byAdding: .day, value: 1, to: .now) ?? .now
+                }
+            }
+        }
+        .presentationDetents([.large])
+        .presentationDragIndicator(.visible)
+    }
+
+    // MARK: - Hero Title & Body Card
+
+    private var heroCard: some View {
+        WorkbenchCard {
+            VStack(alignment: .leading, spacing: 11) {
+                HStack(spacing: 6) {
+                    WorkbenchStatusPill(
+                        text: current.status.label,
+                        showDot: true,
+                        tone: current.status.pillTone
+                    )
+
+                    WorkbenchStatusPill(
+                        text: recordBadgeLabel,
+                        systemImage: recordBadgeIcon,
+                        tone: .neutral
+                    )
+
+                    if works.devices.count > 1, let dev = works.device(current.deviceId) {
+                        Text(dev.name)
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(LeverTheme.inkTertiary)
+                            .lineLimit(1)
+                    }
+
+                    Spacer(minLength: 4)
+
+                    if let item = workItem, editable {
+                        LiquidGlassCapsuleButton(title: "编辑", systemImage: "pencil", size: .xs) {
+                            editing = EditingWorkItem(deviceId: current.deviceId, item: item)
                         }
                     }
                 }
-                if editable { actions }
+
+                Text(current.title)
+                    .font(.system(size: 18, weight: .bold))
+                    .foregroundStyle(LeverTheme.inkPrimary)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                if !current.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Divider().overlay(LeverTheme.hairline)
+                    let attr = (try? AttributedString(
+                        markdown: current.body,
+                        options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+                    )) ?? AttributedString(current.body)
+                    Text(attr)
+                        .font(.system(size: 14.5))
+                        .foregroundStyle(LeverTheme.inkSecondary)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                if current.noteId != nil || current.url != nil {
+                    LiquidGlassGroup(spacing: 8) {
+                        HStack(spacing: 8) {
+                            if let noteId = current.noteId {
+                                LiquidGlassCapsuleButton(
+                                    title: current.noteTitle.map { "笔记：\($0)" } ?? "在笔记中查看",
+                                    systemImage: "doc.text",
+                                    size: .xs
+                                ) {
+                                    openNote(noteId)
+                                }
+                            }
+                            if let urlStr = current.url, let url = URL(string: urlStr) {
+                                Link(destination: url) {
+                                    HStack(spacing: 4) {
+                                        Image(systemName: "arrow.up.right.square")
+                                            .font(.system(size: 11.5, weight: .semibold))
+                                        Text("打开原始记录")
+                                            .font(.system(size: 12, weight: .medium))
+                                    }
+                                    .foregroundStyle(LeverTheme.inkPrimary)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .background(LeverTheme.surfaceInset, in: Capsule())
+                                }
+                            }
+                        }
+                    }
+                }
             }
-            .navigationTitle("任务")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
-            }
-            .sheet(isPresented: $dispatching) { DispatchSheet(works: works, task: current) }
-            .sheet(item: $editing) { WorkItemEditor(works: works, editing: $0) }
         }
     }
 
-    @ViewBuilder
-    private var actions: some View {
-        let task = current
-        Section {
-            if let execution = task.execution {
-                Button("打开对话") {
-                    works.store.pendingNavigationRoute = ChatRoute(
-                        deviceId: task.deviceId, agentId: execution.agentId, chatId: execution.chatId,
-                        isPrivate: false, initialTopicId: execution.topic == true ? execution.sessionId : nil
-                    )
-                    dismiss()
+    private var recordBadgeLabel: String {
+        switch current.record {
+        case "note": return "笔记待办"
+        case "external":
+            let src = current.source == "github" ? "GitHub" : (current.source == "lark-todos" ? "飞书待办" : current.source)
+            return current.reference.isEmpty ? src : "\(src) \(current.reference)"
+        case "automation": return "自动化产出"
+        default: return current.createdByAgentId != nil ? "Agent 提议" : "工作项"
+        }
+    }
+
+    private var recordBadgeIcon: String {
+        switch current.record {
+        case "note": return "doc.text"
+        case "external": return current.kind == "pr" ? "arrow.triangle.pull" : "link"
+        case "automation": return "infinity"
+        default: return current.createdByAgentId != nil ? "sparkles" : "checklist"
+        }
+    }
+
+    // MARK: - In-Place Properties Grid
+
+    private var propertiesCard: some View {
+        let canPatchWorkItem = editable && current.record == "workItem" && workItem != nil
+
+        return WorkbenchCard(padding: 0) {
+            VStack(spacing: 0) {
+                // Assignee Row
+                HStack {
+                    Label("负责人", systemImage: "cpu")
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(LeverTheme.inkSecondary)
+                    Spacer()
+                    if canPatchWorkItem {
+                        Menu {
+                            Button {
+                                works.patchWorkItem(current.deviceId, id: current.taskId, assignee: .some(nil))
+                            } label: {
+                                Label("未分配", systemImage: current.agentId == nil ? "checkmark" : "person.slash")
+                            }
+                            Divider()
+                            ForEach(works.agents(on: current.deviceId), id: \.id) { ag in
+                                Button {
+                                    works.patchWorkItem(current.deviceId, id: current.taskId, assignee: .some(ag.id))
+                                } label: {
+                                    HStack {
+                                        Text(ag.name)
+                                        if current.agentId == ag.id { Image(systemName: "checkmark") }
+                                    }
+                                }
+                            }
+                        } label: {
+                            assigneeValueView(interactive: true)
+                        }
+                    } else {
+                        assigneeValueView(interactive: false)
+                    }
                 }
-            }
-            if let noteId = task.noteId { Button("在笔记中查看") { openNote(noteId) } }
-            if let item = workItem, task.execution == nil { Button("编辑") { editing = EditingWorkItem(deviceId: task.deviceId, item: item) } }
-            if task.record != "automation", [.todo, .unconfirmed].contains(task.status), task.queue == nil {
-                Button("交给 Agent / 排入队列") { dispatching = true }
-                    .disabled(!works.isOnline(task.deviceId))
-            }
-            if task.queue != nil {
-                Button("移出任务队列") { works.workflow(task, "withdraw") }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 11)
+
+                Divider().overlay(LeverTheme.hairline).padding(.leading, 14)
+
+                // Priority Row
+                HStack {
+                    Label("优先级", systemImage: "flag")
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(LeverTheme.inkSecondary)
+                    Spacer()
+                    if canPatchWorkItem {
+                        Menu {
+                            ForEach([("", "无优先级"), ("urgent", "紧急"), ("high", "高"), ("medium", "中"), ("low", "低")], id: \.0) { item in
+                                Button {
+                                    works.patchWorkItem(current.deviceId, id: current.taskId, priority: item.0)
+                                } label: {
+                                    HStack {
+                                        Text(item.1)
+                                        if current.priority == item.0 { Image(systemName: "checkmark") }
+                                    }
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 5) {
+                                Text(priorityDisplay(current.priority).label)
+                                    .font(.system(size: 13.5, weight: .medium))
+                                    .foregroundStyle(priorityDisplay(current.priority).color)
+                                Image(systemName: "chevron.up.chevron.down")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(LeverTheme.inkTertiary)
+                            }
+                        }
+                    } else {
+                        Text(priorityDisplay(current.priority).label)
+                            .font(.system(size: 13.5, weight: .medium))
+                            .foregroundStyle(priorityDisplay(current.priority).color)
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 11)
+
+                Divider().overlay(LeverTheme.hairline).padding(.leading, 14)
+
+                // Project Row
+                HStack {
+                    Label("项目", systemImage: "folder")
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(LeverTheme.inkSecondary)
+                    Spacer()
+                    if canPatchWorkItem {
+                        let projects = works.existingProjects(on: current.deviceId)
+                        Menu {
+                            if !current.project.isEmpty {
+                                Button(role: .destructive) {
+                                    works.patchWorkItem(current.deviceId, id: current.taskId, project: "")
+                                } label: {
+                                    Label("清除项目", systemImage: "xmark")
+                                }
+                            }
+                            if !projects.isEmpty {
+                                Section("已有项目") {
+                                    ForEach(projects, id: \.self) { proj in
+                                        Button {
+                                            works.patchWorkItem(current.deviceId, id: current.taskId, project: proj)
+                                        } label: {
+                                            HStack {
+                                                Text(proj)
+                                                if current.project == proj { Image(systemName: "checkmark") }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            Button {
+                                projectDraft = current.project
+                                editingProjectAlert = true
+                            } label: {
+                                Label("输入新项目名…", systemImage: "pencil")
+                            }
+                        } label: {
+                            HStack(spacing: 5) {
+                                Text(current.project.isEmpty ? "未归项目" : "#\(current.project)")
+                                    .font(.system(size: 13.5, weight: .medium))
+                                    .foregroundStyle(current.project.isEmpty ? LeverTheme.inkTertiary : LeverTheme.inkPrimary)
+                                Image(systemName: "chevron.up.chevron.down")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(LeverTheme.inkTertiary)
+                            }
+                        }
+                    } else {
+                        Text(current.project.isEmpty ? "未归项目" : "#\(current.project)")
+                            .font(.system(size: 13.5, weight: .medium))
+                            .foregroundStyle(current.project.isEmpty ? LeverTheme.inkTertiary : LeverTheme.inkPrimary)
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 11)
             }
         }
-        Section {
-            switch task.status {
-            case .unconfirmed:
-                Button("确认") { works.workflow(task, "accept") }
-            case .review:
-                Button("验收完成") { works.setDone(task, true) }
-                Button("退回待办") { works.workflow(task, "todo") }
-            case .done:
-                Button("重新打开") { works.setDone(task, false) }
-            case .closed:
-                Button("重新打开") { works.workflow(task, "reopen") }
-            default:
-                Button("标为完成") { works.setDone(task, true) }
+    }
+
+    private func assigneeValueView(interactive: Bool) -> some View {
+        HStack(spacing: 6) {
+            if let rec = agentRec {
+                AgentAvatarView(
+                    name: rec.title ?? "AG",
+                    avatar: rec.avatar,
+                    avatarSpec: rec.avatarSpec,
+                    deviceId: current.deviceId,
+                    store: works.store,
+                    seed: rec.id,
+                    size: 20
+                )
+                Text(rec.title ?? "Agent")
+                    .font(.system(size: 13.5, weight: .medium))
+                    .foregroundStyle(LeverTheme.inkPrimary)
+            } else {
+                Text("未分配")
+                    .font(.system(size: 13.5, weight: .medium))
+                    .foregroundStyle(LeverTheme.inkTertiary)
             }
-            if task.status != .closed && task.status != .done { Button("关闭") { works.workflow(task, "close") } }
-            if task.record == "workItem" || task.record == "external" {
-                Button("从工作中删除", role: .destructive) { works.workflow(task, "delete"); dismiss() }
+            if interactive {
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(LeverTheme.inkTertiary)
             }
+        }
+    }
+
+    private func priorityDisplay(_ p: String) -> (label: String, color: Color) {
+        switch p {
+        case "urgent": ("紧急", LeverTheme.unreadRed)
+        case "high": ("高", LeverTheme.approvalAmber)
+        case "medium": ("中", LeverTheme.inkPrimary)
+        case "low": ("低", LeverTheme.inkSecondary)
+        default: ("无", LeverTheme.inkTertiary)
+        }
+    }
+
+    // MARK: - Smart Deadline Card (1-Tap Presets + Custom Picker)
+
+    private var deadlineCard: some View {
+        let resolved = current.resolvedDueDate(allDayTime: allDay)
+        let urgency = current.deadlineUrgency(allDayTime: allDay)
+
+        return WorkbenchCard {
+            VStack(alignment: .leading, spacing: 11) {
+                HStack {
+                    Label("截止时间", systemImage: "calendar.badge.clock")
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(LeverTheme.inkSecondary)
+
+                    Spacer()
+
+                    if let label = current.deadlineLabel(allDayTime: allDay) {
+                        WorkbenchStatusPill(
+                            text: label,
+                            tone: urgency == .overdue ? .danger : (urgency == .today ? .attention : .neutral)
+                        )
+                    } else {
+                        Text("未设置")
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(LeverTheme.inkTertiary)
+                    }
+                }
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LiquidGlassGroup(spacing: 7) {
+                        HStack(spacing: 7) {
+                            LiquidGlassCapsuleButton(title: "今天 18:00", size: .xs) {
+                                applyDeadlinePreset(.todayEvening)
+                            }
+                            LiquidGlassCapsuleButton(title: "明天", size: .xs) {
+                                applyDeadlinePreset(.tomorrow)
+                            }
+                            LiquidGlassCapsuleButton(title: "本周五", size: .xs) {
+                                applyDeadlinePreset(.thisFriday)
+                            }
+                            LiquidGlassCapsuleButton(title: "下周一", size: .xs) {
+                                applyDeadlinePreset(.nextMonday)
+                            }
+                            LiquidGlassCapsuleButton(
+                                title: showCustomDatePicker ? "收起选择" : "自定义…",
+                                systemImage: "calendar",
+                                size: .xs
+                            ) {
+                                withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
+                                    if let resolved { customDueDate = resolved }
+                                    showCustomDatePicker.toggle()
+                                }
+                            }
+                            if resolved != nil {
+                                LiquidGlassCapsuleButton(title: "清除", size: .xs, role: .destructive) {
+                                    showCustomDatePicker = false
+                                    works.setDeadline(current, nil)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if showCustomDatePicker {
+                    Divider().overlay(LeverTheme.hairline)
+                    DatePicker(
+                        "精确时间",
+                        selection: $customDueDate,
+                        displayedComponents: [.date, .hourAndMinute]
+                    )
+                    .font(.system(size: 13.5, weight: .medium))
+                    .onChange(of: customDueDate) { _, nextDate in
+                        works.setDeadline(current, nextDate)
+                    }
+                }
+            }
+        }
+    }
+
+    private enum DeadlinePreset {
+        case todayEvening, tomorrow, thisFriday, nextMonday
+    }
+
+    private func applyDeadlinePreset(_ preset: DeadlinePreset) {
+        let cal = Calendar.current
+        let now = Date()
+        var target = now
+        switch preset {
+        case .todayEvening:
+            let sixPM = cal.date(bySettingHour: 18, minute: 0, second: 0, of: now) ?? now
+            target = sixPM > now ? sixPM : (cal.date(bySettingHour: 23, minute: 59, second: 0, of: now) ?? now)
+        case .tomorrow:
+            let tom = cal.date(byAdding: .day, value: 1, to: now) ?? now
+            target = cal.date(bySettingHour: 18, minute: 0, second: 0, of: tom) ?? tom
+        case .thisFriday:
+            let weekday = cal.component(.weekday, from: now) // 1=Sun..6=Fri..7=Sat
+            let delta = weekday <= 6 ? (6 - weekday) : 6
+            let fri = cal.date(byAdding: .day, value: max(1, delta), to: now) ?? now
+            target = cal.date(bySettingHour: 18, minute: 0, second: 0, of: fri) ?? fri
+        case .nextMonday:
+            let weekday = cal.component(.weekday, from: now) // 1=Sun, 2=Mon..7=Sat
+            let daysUntilMonday = weekday == 1 ? 1 : (9 - weekday)
+            let mon = cal.date(byAdding: .day, value: daysUntilMonday, to: now) ?? now
+            target = cal.date(bySettingHour: 10, minute: 0, second: 0, of: mon) ?? mon
+        }
+        customDueDate = target
+        works.setDeadline(current, target)
+    }
+
+    // MARK: - Execution Telemetry & Inline Follow-Up Composer
+
+    private var executionAndFollowUpCard: some View {
+        let pendingReq = works.pendingRequest(deviceId: current.deviceId, runId: current.execution?.runId)
+
+        return WorkbenchCard {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 10) {
+                    if let rec = agentRec {
+                        AgentAvatarView(
+                            name: rec.title ?? "AG",
+                            avatar: rec.avatar,
+                            avatarSpec: rec.avatarSpec,
+                            deviceId: current.deviceId,
+                            store: works.store,
+                            seed: rec.id,
+                            size: 32
+                        )
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(agentRec?.title ?? "执行动态")
+                            .font(.system(size: 14.5, weight: .semibold))
+                            .foregroundStyle(LeverTheme.inkPrimary)
+
+                        if let q = current.queue {
+                            let wait = works.queueWaitSummary(for: current) ?? "排队中"
+                            Text(q.position.map { "队列第 \($0) 位 · \(wait)" } ?? wait)
+                                .font(.system(size: 12).monospacedDigit())
+                                .foregroundStyle(q.error != nil ? LeverTheme.approvalAmber : LeverTheme.inkSecondary)
+                        } else if let ex = current.execution {
+                            Text("会话状态：\(executionStatusLabel(ex.status))")
+                                .font(.system(size: 12))
+                                .foregroundStyle(LeverTheme.inkSecondary)
+                        }
+                    }
+                    Spacer()
+                    if let ex = current.execution {
+                        LiquidGlassCapsuleButton(title: "打开对话", systemImage: "arrow.up.right", size: .xs) {
+                            jumpToChat(ex)
+                        }
+                    }
+                }
+
+                if pendingReq != nil || current.execution?.status == "waiting_user" {
+                    HStack(spacing: 8) {
+                        Image(systemName: "hand.raised.fill")
+                            .font(.system(size: 13))
+                            .foregroundStyle(LeverTheme.approvalAmber)
+                        Text(pendingReq?.text ?? pendingReq?.title ?? "Agent 正在等待你确认权限或回答问题")
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(LeverTheme.inkPrimary)
+                            .lineLimit(2)
+                        Spacer(minLength: 4)
+                        if let ex = current.execution {
+                            LiquidGlassProminentButton(title: "处理", size: .xs, tint: LeverTheme.approvalAmber, foreground: .black) {
+                                jumpToChat(ex)
+                            }
+                        }
+                    }
+                    .padding(10)
+                    .background(LeverTheme.approvalAmberSoft, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+
+                if let ex = current.execution, online {
+                    Divider().overlay(LeverTheme.hairline)
+
+                    HStack(spacing: 8) {
+                        TextField("继续向 Agent 追问或补充说明…", text: $followUpText, axis: .vertical)
+                            .font(.system(size: 13.5))
+                            .lineLimit(1...4)
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 8)
+                            .background(LeverTheme.surfaceInset, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+                        LiquidGlassIconButton(
+                            systemImage: "arrow.up",
+                            accessibilityLabel: "发送追问",
+                            size: 34,
+                            activeTint: followUpText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : LeverTheme.inkPrimary,
+                            isLoading: isSendingFollowUp
+                        ) {
+                            submitFollowUp(ex)
+                        }
+                        .disabled(followUpText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isSendingFollowUp)
+                    }
+
+                    if let followUpError {
+                        Text(followUpError)
+                            .font(.system(size: 12))
+                            .foregroundStyle(LeverTheme.unreadRed)
+                    }
+                }
+            }
+        }
+    }
+
+    private func executionStatusLabel(_ raw: String) -> String {
+        switch raw {
+        case "running", "starting": "运行中"
+        case "queued": "排队中"
+        case "completed": "已完成交付"
+        case "waiting_user": "等待确认"
+        case "failed": "执行失败"
+        case "cancelled", "interrupted": "已中止"
+        default: raw
+        }
+    }
+
+    private func submitFollowUp(_ execution: TaskExecution) {
+        let text = followUpText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        isSendingFollowUp = true
+        followUpError = nil
+        Task {
+            do {
+                try await works.sendFollowUp(deviceId: current.deviceId, execution: execution, text: text)
+                followUpText = ""
+                works.store.showBanner("已发送追问")
+            } catch {
+                followUpError = error.localizedDescription
+            }
+            isSendingFollowUp = false
+        }
+    }
+
+    private func jumpToChat(_ execution: TaskExecution) {
+        works.store.pendingNavigationRoute = ChatRoute(
+            deviceId: current.deviceId,
+            agentId: execution.agentId,
+            chatId: execution.chatId,
+            isPrivate: false,
+            initialTopicId: execution.topic == true ? execution.sessionId : nil
+        )
+        dismiss()
+    }
+
+    // MARK: - Floating Liquid Glass Bottom Action Bar & Overflow Menu
+
+    private var bottomActionBar: some View {
+        LiquidGlassGroup(spacing: 10) {
+            HStack(spacing: 10) {
+                switch current.status {
+                case .unconfirmed:
+                    if editable {
+                        LiquidGlassProminentButton(title: "收下待办", systemImage: "checkmark", size: .md, fullWidth: true) {
+                            works.workflow(current, "accept")
+                        }
+                        if online {
+                            LiquidGlassCapsuleButton(title: "交给 Agent", systemImage: "paperplane", size: .md) {
+                                dispatchInitialQueued = false
+                                dispatching = true
+                            }
+                        }
+                    }
+
+                case .review:
+                    if editable {
+                        LiquidGlassProminentButton(title: "验收完成", systemImage: "checkmark.circle.fill", size: .md, fullWidth: true) {
+                            works.setDone(current, true)
+                            dismiss()
+                        }
+                        LiquidGlassCapsuleButton(title: "退回待办", systemImage: "arrow.uturn.backward", size: .md) {
+                            works.workflow(current, "todo")
+                        }
+                    } else if let ex = current.execution {
+                        LiquidGlassProminentButton(title: "打开对话", systemImage: "bubble.left.fill", size: .md, fullWidth: true) {
+                            jumpToChat(ex)
+                        }
+                    }
+
+                case .queued:
+                    if editable {
+                        LiquidGlassCapsuleButton(title: "撤回待办", systemImage: "arrow.uturn.backward", size: .md) {
+                            works.workflow(current, "withdraw")
+                        }
+                        if online {
+                            LiquidGlassProminentButton(title: "立即开始", systemImage: "play.fill", size: .md, fullWidth: true) {
+                                dispatchInitialQueued = false
+                                dispatching = true
+                            }
+                        }
+                    }
+
+                case .running, .attention:
+                    if let ex = current.execution {
+                        LiquidGlassProminentButton(title: "打开对话", systemImage: "bubble.left.and.bubble.right.fill", size: .md, fullWidth: true) {
+                            jumpToChat(ex)
+                        }
+                    }
+                    if editable {
+                        LiquidGlassCapsuleButton(title: "标记完成", systemImage: "checkmark", size: .md) {
+                            works.setDone(current, true)
+                            dismiss()
+                        }
+                    }
+
+                case .done:
+                    if editable {
+                        LiquidGlassCapsuleButton(title: "重新打开任务", systemImage: "arrow.uturn.backward", size: .md, fullWidth: true) {
+                            works.setDone(current, false)
+                        }
+                    }
+
+                case .closed:
+                    if editable {
+                        LiquidGlassCapsuleButton(title: "取消归档", systemImage: "arrow.uturn.backward", size: .md, fullWidth: true) {
+                            works.workflow(current, "reopen")
+                        }
+                    }
+
+                case .todo:
+                    if editable {
+                        if online && current.record != "automation" {
+                            LiquidGlassProminentButton(title: "交给 Agent", systemImage: "paperplane.fill", size: .md, fullWidth: true) {
+                                dispatchInitialQueued = false
+                                dispatching = true
+                            }
+                            LiquidGlassCapsuleButton(title: "入队", systemImage: "clock.badge.checkmark", size: .md) {
+                                dispatchInitialQueued = true
+                                dispatching = true
+                            }
+                        }
+                        LiquidGlassIconButton(
+                            systemImage: "checkmark",
+                            accessibilityLabel: "标记完成",
+                            size: 40
+                        ) {
+                            works.setDone(current, true)
+                            dismiss()
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+            .padding(.bottom, 10)
+        }
+    }
+
+    private var moreMenuButton: some View {
+        Menu {
+            if let item = workItem {
+                Button {
+                    editing = EditingWorkItem(deviceId: current.deviceId, item: item)
+                } label: {
+                    Label("编辑标题与描述", systemImage: "pencil")
+                }
+            }
+            if let noteId = current.noteId {
+                Button {
+                    openNote(noteId)
+                } label: {
+                    Label("在笔记中查看", systemImage: "doc.text")
+                }
+            }
+            if current.status != .closed && current.status != .done {
+                Button {
+                    works.workflow(current, "close")
+                    dismiss()
+                } label: {
+                    Label("关闭归档", systemImage: "archivebox")
+                }
+            }
+            if current.record == "workItem" || current.record == "external" {
+                Divider()
+                Button(role: .destructive) {
+                    confirmDelete = true
+                } label: {
+                    Label("从工作台删除…", systemImage: "trash")
+                }
+            }
+        } label: {
+            Image(systemName: "ellipsis.circle")
+                .font(.system(size: 16.5, weight: .medium))
+                .foregroundStyle(LeverTheme.inkSecondary)
         }
     }
 }
 
-/// Dispatches a task immediately or enqueues it onto an Agent's task queue. Needs the device online.
+// MARK: - Redesigned Task Dispatch & Queue Sheet
+
 struct DispatchSheet: View {
     @Bindable var works: WorksStore
     let task: BoardTask
+    var initialQueued: Bool = false
     @Environment(\.dismiss) private var dismiss
+
     @State private var queued = false
-    @State private var agentId: String?
+    @State private var agentId: String = ""
     @State private var workingCopyId = ""
     @State private var selection = AutomationSelection()
     @State private var note = ""
     @State private var sending = false
     @State private var error: String?
 
+    private var metrics: [AgentQueueMetric] {
+        works.agentQueueMetrics(for: [task.deviceId])
+    }
     private var copies: [DirectoryGroup] {
-        guard let agentId else { return [] }
+        guard !agentId.isEmpty else { return [] }
         return works.workingCopies(task.deviceId, agentId)
     }
 
     var body: some View {
         NavigationStack {
-            Form {
-                Section {
-                    Picker("方式", selection: $queued) {
-                        Text("立即开始").tag(false)
-                        Text("排入队列").tag(true)
-                    }
-                    .pickerStyle(.segmented)
-
-                    Picker("Agent", selection: $agentId) {
-                        ForEach(works.agents(on: task.deviceId), id: \.id) { Text($0.name).tag(Optional($0.id)) }
-                    }
-                    .onChange(of: agentId) { _, _ in
-                        workingCopyId = ""
-                        selection = AutomationSelection()
-                    }
-
-                    if !copies.isEmpty {
-                        Picker("工作目录", selection: $workingCopyId) {
-                            Text("默认目录").tag("")
-                            ForEach(copies) { Text($0.name).tag($0.id) }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    // Task Summary Banner
+                    WorkbenchCard(padding: 12) {
+                        HStack(spacing: 10) {
+                            TaskStatusGlyph(status: task.status)
+                            Text(task.title)
+                                .font(.system(size: 14.5, weight: .semibold))
+                                .foregroundStyle(LeverTheme.inkPrimary)
+                                .lineLimit(2)
                         }
                     }
-                }
 
-                if let agentId {
-                    Section("运行时覆盖（可选）") {
-                        RuntimeSelectionControls(works: works, deviceId: task.deviceId, agentId: agentId, selection: $selection)
+                    // Mode Switcher
+                    MonochromeSegmentedControl(
+                        options: [(false, "立即开始"), (true, "排入 Agent 队列")],
+                        selection: $queued
+                    )
+
+                    // Agent Cards with Live Load Telemetry
+                    VStack(alignment: .leading, spacing: 8) {
+                        WorkbenchSectionHeader(
+                            title: "选择接手 Agent",
+                            subtitle: queued ? "按空闲槽位自动消费" : "立即发起新会话执行"
+                        )
+
+                        if metrics.isEmpty {
+                            WorkbenchCard {
+                                Text("当前设备暂无可用 Agent")
+                                    .font(.system(size: 13.5))
+                                    .foregroundStyle(LeverTheme.inkTertiary)
+                            }
+                        } else {
+                            WorkbenchCard(padding: 0) {
+                                VStack(spacing: 0) {
+                                    ForEach(Array(metrics.enumerated()), id: \.element.id) { idx, metric in
+                                        let isSelected = metric.agentId == agentId
+                                        Button {
+                                            guard agentId != metric.agentId else { return }
+                                            Haptics.light()
+                                            agentId = metric.agentId
+                                            workingCopyId = ""
+                                            selection = AutomationSelection()
+                                        } label: {
+                                            HStack(spacing: 11) {
+                                                AgentAvatarView(
+                                                    name: metric.name,
+                                                    avatar: metric.avatar,
+                                                    avatarSpec: metric.avatarSpec,
+                                                    deviceId: metric.deviceId,
+                                                    store: works.store,
+                                                    seed: metric.agentId,
+                                                    size: 34
+                                                )
+
+                                                VStack(alignment: .leading, spacing: 2) {
+                                                    Text(metric.name)
+                                                        .font(.system(size: 14.5, weight: isSelected ? .semibold : .medium))
+                                                        .foregroundStyle(LeverTheme.inkPrimary)
+                                                    Text(agentLoadSubtitle(metric))
+                                                        .font(.system(size: 12).monospacedDigit())
+                                                        .foregroundStyle(metric.paused ? LeverTheme.approvalAmber : LeverTheme.inkTertiary)
+                                                }
+
+                                                Spacer()
+
+                                                if isSelected {
+                                                    Image(systemName: "checkmark.circle.fill")
+                                                        .font(.system(size: 17, weight: .semibold))
+                                                        .foregroundStyle(LeverTheme.inkPrimary)
+                                                } else {
+                                                    Circle()
+                                                        .strokeBorder(LeverTheme.hairlineStrong, lineWidth: 1.2)
+                                                        .frame(width: 18, height: 18)
+                                                }
+                                            }
+                                            .padding(.horizontal, 14)
+                                            .padding(.vertical, 10)
+                                            .contentShape(Rectangle())
+                                        }
+                                        .buttonStyle(.plain)
+
+                                        if idx < metrics.count - 1 {
+                                            Divider().overlay(LeverTheme.hairline).padding(.leading, 59)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Working Directory Capsules
+                    if !copies.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            WorkbenchSectionHeader(title: "工作目录范围")
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 8) {
+                                    scopeChip(id: "", label: "默认目录")
+                                    ForEach(copies) { copy in
+                                        scopeChip(id: copy.id, label: copy.name)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Shared Searchable Runtime & Permission Card
+                    if !agentId.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            WorkbenchSectionHeader(title: "模型与权限覆盖", subtitle: "可选")
+                            WorkbenchRuntimeOverrideCard(
+                                works: works,
+                                deviceId: task.deviceId,
+                                agentId: agentId,
+                                warnOnAskPermission: false,
+                                selection: $selection
+                            )
+                        }
+                    }
+
+                    // Supplementary Note
+                    VStack(alignment: .leading, spacing: 8) {
+                        WorkbenchSectionHeader(title: "交接备注", subtitle: "可选")
+                        WorkbenchCard(padding: 12) {
+                            TextField("补充上下文、相关路径或验收要求…", text: $note, axis: .vertical)
+                                .font(.system(size: 14))
+                                .lineLimit(3...8)
+                        }
+                    }
+
+                    if let error {
+                        Text(error)
+                            .font(.system(size: 13))
+                            .foregroundStyle(LeverTheme.unreadRed)
+                            .padding(.horizontal, 4)
                     }
                 }
-
-                Section("补充说明") { TextField("可选", text: $note, axis: .vertical).lineLimit(3...8) }
-                if let error { Text(error).foregroundStyle(LeverTheme.unreadRed) }
+                .padding(.horizontal, 16)
+                .padding(.top, 12)
+                .padding(.bottom, 32)
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .background(LeverTheme.canvas.ignoresSafeArea())
+            .floatingBottomBar {
+                LiquidGlassGroup(spacing: 10) {
+                    LiquidGlassProminentButton(
+                        title: queued ? "加入任务队列" : "立即交给 Agent",
+                        systemImage: queued ? "clock.badge.checkmark" : "paperplane.fill",
+                        size: .md,
+                        isLoading: sending,
+                        fullWidth: true
+                    ) {
+                        submitDispatch()
+                    }
+                    .disabled(agentId.isEmpty || sending)
+                    .opacity(agentId.isEmpty ? 0.5 : 1)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 8)
+                    .padding(.bottom, 10)
+                }
             }
             .navigationTitle(queued ? "排入任务队列" : "交给 Agent")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(queued ? "入队" : "开始") {
-                        guard let agentId else { return }
-                        sending = true
-                        Task {
-                            do {
-                                try await works.dispatch(
-                                    task,
-                                    agentId: agentId,
-                                    note: note,
-                                    workingCopyId: workingCopyId.isEmpty ? nil : workingCopyId,
-                                    selection: selection.cleaned,
-                                    queued: queued
-                                )
-                                dismiss()
-                            } catch {
-                                self.error = error.localizedDescription
-                            }
-                            sending = false
-                        }
-                    }
-                    .disabled(agentId == nil || sending)
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                        .foregroundStyle(LeverTheme.inkSecondary)
                 }
             }
-            .onAppear { agentId = agentId ?? task.agentId ?? works.agents(on: task.deviceId).first?.id }
+            .onAppear {
+                queued = initialQueued
+                if agentId.isEmpty {
+                    agentId = task.agentId ?? works.agents(on: task.deviceId).first?.id ?? ""
+                }
+            }
+        }
+        .presentationDetents([.large])
+        .presentationDragIndicator(.visible)
+    }
+
+    private func agentLoadSubtitle(_ m: AgentQueueMetric) -> String {
+        var parts = ["并发 \(m.running)/\(m.concurrency)"]
+        if m.queued > 0 { parts.append("排队 +\(m.queued)") }
+        if m.paused { parts.append("队列已暂停") }
+        return parts.joined(separator: " · ")
+    }
+
+    private func scopeChip(id: String, label: String) -> some View {
+        let active = workingCopyId == id
+        return Button {
+            Haptics.light()
+            workingCopyId = id
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: id.isEmpty ? "folder" : "arrow.triangle.branch")
+                    .font(.system(size: 11.5, weight: .semibold))
+                Text(label)
+                    .font(.system(size: 13, weight: active ? .semibold : .medium))
+            }
+            .foregroundStyle(active ? LeverTheme.canvas : LeverTheme.inkPrimary)
+            .padding(.horizontal, 12)
+            .frame(height: 32)
+            .background(
+                Capsule()
+                    .fill(active ? LeverTheme.inkPrimary : LeverTheme.surface)
+                    .overlay(Capsule().strokeBorder(active ? Color.clear : LeverTheme.hairline, lineWidth: 0.5))
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func submitDispatch() {
+        guard !agentId.isEmpty else { return }
+        sending = true
+        Task {
+            do {
+                try await works.dispatch(
+                    task,
+                    agentId: agentId,
+                    note: note,
+                    workingCopyId: workingCopyId.isEmpty ? nil : workingCopyId,
+                    selection: selection.cleaned,
+                    queued: queued
+                )
+                works.store.showBanner(queued ? "已加入队列" : "已交给 Agent 执行")
+                dismiss()
+            } catch {
+                self.error = error.localizedDescription
+            }
+            sending = false
         }
     }
 }
 
-/// Shared runtime override controls for task dispatch and automation targets.
-struct RuntimeSelectionControls: View {
+// MARK: - Shared Searchable Runtime & Permission Card (Reuses Chat `ModelPickerSheetView`)
+
+struct WorkbenchRuntimeOverrideCard: View {
     let works: WorksStore
     let deviceId: String
     let agentId: String
+    var warnOnAskPermission: Bool = false
     @Binding var selection: AutomationSelection
 
+    @State private var showingModelPicker = false
+
     private var agent: ArchiveRecord? { works.agentRecord(deviceId, agentId) }
-    private var models: [ModelOption] { works.models(deviceId, agentId) }
-    private var activeModel: ModelOption? {
-        let targetId = selection.model ?? agent?.model
-        return models.first { $0.id == targetId }
+
+    private var effectiveProviderId: String? {
+        selection.provider ?? agent?.provider
     }
-    private var efforts: [String] { activeModel?.efforts ?? [] }
-    private var speeds: [String] { activeModel?.availableSpeeds ?? [] }
+
+    private var effectiveModelDisplay: String {
+        if let mid = selection.model, !mid.isEmpty {
+            if let match = works.models(deviceId, agentId).first(where: { $0.id == mid }) {
+                return match.compactDisplayName
+            }
+            return compactModelDisplayName(mid)
+        }
+        if let defModel = agent?.model, !defModel.isEmpty {
+            return "默认 (\(compactModelDisplayName(defModel)))"
+        }
+        return "跟随 Agent 默认模型"
+    }
+
+    private var hasModelOverride: Bool {
+        (selection.model?.isEmpty == false) || (selection.effort?.isEmpty == false) || (selection.speed?.isEmpty == false)
+    }
+
+    private var effectivePermission: String {
+        selection.permission ?? ""
+    }
+
+    private var isEffectiveAsk: Bool {
+        let resolved = effectivePermission.isEmpty ? (agent?.permission ?? "") : effectivePermission
+        return WorksStore.isAskPermissionString(resolved)
+    }
+
+    private let permissionChoices: [(String, String)] = [
+        ("", "默认"),
+        ("auto", "自动"),
+        ("full_access", "完全访问"),
+        ("read_only", "只读"),
+        ("ask", "询问"),
+    ]
 
     var body: some View {
-        if !models.isEmpty {
-            Picker("模型", selection: Binding(
-                get: { selection.model ?? "" },
-                set: { val in
-                    selection.model = val.isEmpty ? nil : val
-                    selection.provider = val.isEmpty ? nil : agent?.provider
-                    selection.effort = nil
-                    selection.speed = nil
-                    selection.fast = nil
+        WorkbenchCard(padding: 13) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 8) {
+                    Button {
+                        Haptics.light()
+                        showingModelPicker = true
+                    } label: {
+                        HStack(spacing: 8) {
+                            ProviderIconView(providerId: effectiveProviderId, size: 16)
+                                .foregroundStyle(LeverTheme.inkPrimary)
+
+                            Text(effectiveModelDisplay)
+                                .font(.system(size: 13.5, weight: .medium))
+                                .foregroundStyle(LeverTheme.inkPrimary)
+                                .lineLimit(1)
+
+                            if let eff = selection.effort, !eff.isEmpty {
+                                EffortIconView(effort: eff, size: 11.5)
+                            }
+                            if let spd = selection.speed, !spd.isEmpty {
+                                SpeedIconView(speed: spd, size: 10.5)
+                                    .foregroundStyle(LeverTheme.inkPrimary)
+                            }
+
+                            Spacer(minLength: 4)
+
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(LeverTheme.inkTertiary)
+                        }
+                        .padding(.horizontal, 11)
+                        .frame(height: 36)
+                        .background(LeverTheme.surfaceInset, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+
+                    if hasModelOverride {
+                        Button {
+                            Haptics.light()
+                            selection.provider = nil
+                            selection.model = nil
+                            selection.effort = nil
+                            selection.speed = nil
+                            selection.fast = nil
+                        } label: {
+                            Image(systemName: "arrow.counterclockwise")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(LeverTheme.inkSecondary)
+                                .frame(width: 34, height: 36)
+                                .background(LeverTheme.surfaceInset, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("恢复默认模型")
+                    }
                 }
-            )) {
-                Text("跟随 Agent 默认").tag("")
-                ForEach(models) { m in
-                    Text(m.displayName).tag(m.id)
+
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("执行权限")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(LeverTheme.inkSecondary)
+                        Spacer()
+                        Text(permissionHint(effectivePermission))
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(LeverTheme.inkTertiary)
+                    }
+
+                    MonochromeSegmentedControl(
+                        options: permissionChoices,
+                        selection: Binding(
+                            get: { selection.permission ?? "" },
+                            set: { selection.permission = $0.isEmpty ? nil : $0 }
+                        )
+                    )
+                }
+
+                if warnOnAskPermission && isEffectiveAsk {
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(LeverTheme.approvalAmber)
+                            .padding(.top, 1)
+                        Text("当前为「询问确认」权限，无人值守自动运行遇到写操作时会暂停等待审批，建议切换为「自动」。")
+                            .font(.system(size: 12))
+                            .foregroundStyle(LeverTheme.inkSecondary)
+                        Spacer(minLength: 4)
+                        LiquidGlassCapsuleButton(title: "切为自动", size: .xs) {
+                            selection.permission = "auto"
+                        }
+                    }
+                    .padding(10)
+                    .background(LeverTheme.approvalAmberSoft, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
             }
         }
-        if !efforts.isEmpty {
-            Picker("思考强度", selection: Binding(
-                get: { selection.effort ?? "" },
-                set: { selection.effort = $0.isEmpty ? nil : $0 }
-            )) {
-                Text("默认").tag("")
-                ForEach(efforts, id: \.self) { e in
-                    Text(effortLabel(e)).tag(e)
-                }
-            }
-        }
-        if !speeds.isEmpty {
-            Picker("速度", selection: Binding(
-                get: { selection.speed ?? "" },
-                set: { val in
-                    selection.speed = val.isEmpty ? nil : val
-                    selection.fast = val.isEmpty ? nil : true
-                }
-            )) {
-                Text("标准").tag("")
-                ForEach(speeds, id: \.self) { s in
-                    Text(s == "ultrafast" ? "极速" : "快速").tag(s)
-                }
-            }
-        }
-        Picker("权限", selection: Binding(
-            get: { selection.permission ?? "" },
-            set: { selection.permission = $0.isEmpty ? nil : $0 }
-        )) {
-            Text("跟随 Agent 默认").tag("")
-            Text("自动（安全范围内）").tag("auto")
-            Text("需要询问").tag("ask")
-            Text("完全访问").tag("full_access")
-            Text("只读").tag("read_only")
+        .sheet(isPresented: $showingModelPicker) {
+            ModelPickerSheetView(
+                store: works.store,
+                deviceId: deviceId,
+                agentId: agentId,
+                defaultProviderId: agent?.provider,
+                defaultModelId: agent?.model,
+                defaultEffort: agent?.effort,
+                defaultSpeed: agent?.resolvedSpeed ?? "",
+                defaultBadgeText: "Agent 默认",
+                fallbackAgent: agent,
+                selectedProviderId: Binding(
+                    get: { selection.provider },
+                    set: { selection.provider = $0 }
+                ),
+                selectedModelId: Binding(
+                    get: { selection.model },
+                    set: { selection.model = $0 }
+                ),
+                selectedEffort: Binding(
+                    get: { selection.effort },
+                    set: { selection.effort = $0 }
+                ),
+                selectedSpeed: Binding(
+                    get: { selection.speed },
+                    set: {
+                        selection.speed = ($0?.isEmpty == true) ? nil : $0
+                        selection.fast = ($0 == "fast" || $0 == "ultrafast") ? true : nil
+                    }
+                )
+            )
+            .presentationDetents([.fraction(0.78), .large])
+            .presentationDragIndicator(.visible)
         }
     }
 
-    private func effortLabel(_ e: String) -> String {
-        switch e.lowercased() {
-        case "minimal": "极低"
-        case "low": "低"
-        case "medium": "中"
-        case "high": "高"
-        case "xhigh", "max": "极高"
-        default: e
+    private func permissionHint(_ p: String) -> String {
+        switch p {
+        case "auto": "工作区内自动执行，高危需确认"
+        case "full_access": "免确认完全访问"
+        case "read_only": "仅允许只读分析"
+        case "ask": "每次操作均询问"
+        default: "继承 Agent 默认设置"
         }
     }
 }
@@ -283,67 +1243,290 @@ extension AutomationSelection {
     }
 }
 
+// MARK: - Redesigned WorkItem Creator / Editor (`TaskQuickCreate` Parity)
+
 struct WorkItemEditor: View {
     @Bindable var works: WorksStore
     let editing: EditingWorkItem
     @Environment(\.dismiss) private var dismiss
+
     @State private var targetDevice = ""
     @State private var title = ""
     @State private var detail = ""
     @State private var project = ""
     @State private var priority = ""
     @State private var assignee: String?
+    @State private var enqueuing = false
+    @State private var error: String?
 
-    private let priorities = [("", "无"), ("urgent", "紧急"), ("high", "高"), ("medium", "中"), ("low", "低")]
+    private let priorities = [("", "无"), ("low", "低"), ("medium", "中"), ("high", "高"), ("urgent", "紧急")]
     private var writableDevices: [DeviceInfo] { works.devices.filter { works.canEditWorks($0.id) } }
+    private var existingProjects: [String] { works.existingProjects(on: targetDevice) }
+    private var agentsOnDevice: [ArchiveRecord] {
+        works.store.mergedIndex(for: targetDevice).filter { $0.kind == "agent" }
+    }
+
+    private var trimmedTitle: String {
+        title.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var canSubmit: Bool {
+        !trimmedTitle.isEmpty && trimmedTitle.count <= 120 && !enqueuing
+    }
 
     var body: some View {
         NavigationStack {
-            Form {
-                if editing.item == nil && writableDevices.count > 1 {
-                    Picker("目标设备", selection: $targetDevice) {
-                        ForEach(writableDevices) { Text($0.name).tag($0.id) }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    if editing.item == nil && writableDevices.count > 1 {
+                        DeviceFilterStrip(
+                            hosts: writableDevices,
+                            selectedDeviceId: Binding(
+                                get: { targetDevice },
+                                set: { if let id = $0 { targetDevice = id; assignee = nil } }
+                            )
+                        )
                     }
-                    .onChange(of: targetDevice) { _, _ in assignee = nil }
+
+                    WorkbenchCard(padding: 0) {
+                        VStack(spacing: 0) {
+                            TextField("工作项标题", text: $title)
+                                .font(.system(size: 16.5, weight: .semibold))
+                                .foregroundStyle(LeverTheme.inkPrimary)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 13)
+
+                            Divider().overlay(LeverTheme.hairline).padding(.leading, 14)
+
+                            TextField("详细说明、上下文或验收标准（可选）", text: $detail, axis: .vertical)
+                                .font(.system(size: 14.5))
+                                .foregroundStyle(LeverTheme.inkPrimary)
+                                .lineLimit(4...10)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 12)
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        WorkbenchSectionHeader(title: "优先级")
+                        MonochromeSegmentedControl(options: priorities, selection: $priority)
+                    }
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        WorkbenchSectionHeader(title: "所属项目", subtitle: "可选")
+                        WorkbenchCard(padding: 12) {
+                            VStack(alignment: .leading, spacing: 10) {
+                                HStack(spacing: 6) {
+                                    Text("#")
+                                        .font(.system(size: 14, weight: .semibold))
+                                        .foregroundStyle(LeverTheme.inkTertiary)
+                                    TextField("输入项目标识…", text: $project)
+                                        .font(.system(size: 14))
+                                    if !project.isEmpty {
+                                        Button { project = "" } label: {
+                                            Image(systemName: "xmark.circle.fill")
+                                                .font(.system(size: 14))
+                                                .foregroundStyle(LeverTheme.inkTertiary)
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+
+                                if !existingProjects.isEmpty {
+                                    ScrollView(.horizontal, showsIndicators: false) {
+                                        HStack(spacing: 6) {
+                                            ForEach(existingProjects, id: \.self) { proj in
+                                                let active = project == proj
+                                                Button {
+                                                    Haptics.light()
+                                                    project = active ? "" : proj
+                                                } label: {
+                                                    Text("#\(proj)")
+                                                        .font(.system(size: 12, weight: active ? .semibold : .medium))
+                                                        .foregroundStyle(active ? LeverTheme.canvas : LeverTheme.inkSecondary)
+                                                        .padding(.horizontal, 10)
+                                                        .padding(.vertical, 5)
+                                                        .background(active ? LeverTheme.inkPrimary : LeverTheme.surfaceInset, in: Capsule())
+                                                }
+                                                .buttonStyle(.plain)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if !agentsOnDevice.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            WorkbenchSectionHeader(title: "指派负责人")
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 8) {
+                                    assigneeChip(id: nil, name: "不指派", record: nil)
+                                    ForEach(agentsOnDevice) { rec in
+                                        assigneeChip(id: rec.id, name: rec.title ?? "Agent", record: rec)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if let error {
+                        Text(error)
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(LeverTheme.unreadRed)
+                            .padding(.horizontal, 4)
+                    }
                 }
-                TextField("标题", text: $title)
-                TextField("描述", text: $detail, axis: .vertical).lineLimit(3...10)
-                TextField("项目", text: $project)
-                Picker("优先级", selection: $priority) {
-                    ForEach(priorities, id: \.0) { Text($0.1).tag($0.0) }
-                }
-                .pickerStyle(.segmented)
-                Picker("指派给", selection: $assignee) {
-                    Text("不指派").tag(String?.none)
-                    ForEach(works.agents(on: targetDevice), id: \.id) { Text($0.name).tag(Optional($0.id)) }
+                .padding(.horizontal, 16)
+                .padding(.top, 12)
+                .padding(.bottom, 32)
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .background(LeverTheme.canvas.ignoresSafeArea())
+            .floatingBottomBar {
+                LiquidGlassGroup(spacing: 10) {
+                    HStack(spacing: 10) {
+                        if editing.item == nil,
+                           let targetAgent = assignee ?? agentsOnDevice.first?.id,
+                           works.isOnline(targetDevice) {
+                            LiquidGlassCapsuleButton(title: "仅存待办", systemImage: "checkmark", size: .md) {
+                                saveOnly()
+                            }
+                            .disabled(!canSubmit)
+
+                            LiquidGlassProminentButton(
+                                title: "创建并入队",
+                                systemImage: "clock.badge.checkmark",
+                                size: .md,
+                                isLoading: enqueuing,
+                                fullWidth: true
+                            ) {
+                                createAndEnqueue(agentId: targetAgent)
+                            }
+                            .disabled(!canSubmit)
+                        } else {
+                            LiquidGlassProminentButton(
+                                title: editing.item == nil ? "创建工作项" : "保存修改",
+                                systemImage: "checkmark",
+                                size: .md,
+                                fullWidth: true
+                            ) {
+                                saveOnly()
+                            }
+                            .disabled(!canSubmit)
+                        }
+                    }
+                    .opacity(canSubmit ? 1 : 0.45)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 8)
+                    .padding(.bottom, 10)
                 }
             }
-            .navigationTitle(editing.item == nil ? "新建待办" : "编辑待办")
+            .navigationTitle(editing.item == nil ? "新建工作项" : "编辑工作项")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("保存") {
-                        works.saveWorkItem(
-                            targetDevice,
-                            id: editing.item?.id,
-                            title: title.trimmingCharacters(in: .whitespacesAndNewlines),
-                            body: detail,
-                            project: project.trimmingCharacters(in: .whitespacesAndNewlines),
-                            priority: priority,
-                            assignee: assignee
-                        )
-                        dismiss()
-                    }
-                    .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || title.count > 80)
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                        .foregroundStyle(LeverTheme.inkSecondary)
                 }
             }
             .onAppear {
                 targetDevice = editing.deviceId
                 guard let item = editing.item else { return }
-                title = item.title; detail = item.body ?? ""; project = item.project ?? ""
-                priority = item.priority ?? ""; assignee = item.assigneeAgentId
+                title = item.title
+                detail = item.body ?? ""
+                project = item.project ?? ""
+                priority = item.priority ?? ""
+                assignee = item.assigneeAgentId
             }
+        }
+        .presentationDetents([.large])
+        .presentationDragIndicator(.visible)
+    }
+
+    private func assigneeChip(id: String?, name: String, record: ArchiveRecord?) -> some View {
+        let active = assignee == id
+        return Button {
+            Haptics.light()
+            assignee = id
+        } label: {
+            HStack(spacing: 7) {
+                if let record {
+                    AgentAvatarView(
+                        name: name,
+                        avatar: record.avatar,
+                        avatarSpec: record.avatarSpec,
+                        deviceId: targetDevice,
+                        store: works.store,
+                        seed: record.id,
+                        size: 22
+                    )
+                } else {
+                    Image(systemName: "person.slash")
+                        .font(.system(size: 11.5, weight: .medium))
+                }
+                Text(name)
+                    .font(.system(size: 13, weight: active ? .semibold : .medium))
+            }
+            .foregroundStyle(active ? LeverTheme.canvas : LeverTheme.inkPrimary)
+            .padding(.horizontal, 12)
+            .frame(height: 34)
+            .background(
+                Capsule()
+                    .fill(active ? LeverTheme.inkPrimary : LeverTheme.surface)
+                    .overlay(Capsule().strokeBorder(active ? Color.clear : LeverTheme.hairline, lineWidth: 0.5))
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func saveOnly() {
+        works.saveWorkItem(
+            targetDevice,
+            id: editing.item?.id,
+            title: trimmedTitle,
+            body: detail,
+            project: project.trimmingCharacters(in: .whitespacesAndNewlines),
+            priority: priority,
+            assignee: assignee
+        )
+        works.store.showBanner(editing.item == nil ? "已添加到待办" : "已保存修改")
+        dismiss()
+    }
+
+    private func createAndEnqueue(agentId: String) {
+        enqueuing = true
+        let cleanProject = project.trimmingCharacters(in: .whitespacesAndNewlines)
+        let created = works.createWorkItem(
+            targetDevice,
+            title: trimmedTitle,
+            body: detail,
+            project: cleanProject,
+            priority: priority,
+            assignee: agentId
+        )
+        let boardTask = BoardTask(
+            deviceId: targetDevice,
+            taskId: created.id,
+            record: "workItem",
+            title: created.title,
+            status: .todo,
+            agentId: agentId,
+            project: cleanProject,
+            priority: priority,
+            body: detail
+        )
+        Task {
+            do {
+                try await works.dispatch(boardTask, agentId: agentId, note: "", queued: true)
+                let aName = works.agentName(targetDevice, agentId) ?? "Agent"
+                works.store.showBanner("已创建并排入 \(aName) 队列")
+                dismiss()
+            } catch {
+                self.error = error.localizedDescription
+            }
+            enqueuing = false
         }
     }
 }
