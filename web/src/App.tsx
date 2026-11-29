@@ -426,7 +426,12 @@ export default function App() {
   } = useConversationReadState(overview.data?.conversations);
   useEffect(() => {
     recentState.syncServerCleared(overview.data?.conversations);
-  }, [overview.data?.conversations, recentState.syncServerCleared]);
+    recentState.syncServerPinned(overview.data?.conversations);
+  }, [
+    overview.data?.conversations,
+    recentState.syncServerCleared,
+    recentState.syncServerPinned,
+  ]);
   const seenTaskReminders = useRef(new Set<string>());
   const notifyTaskReminder = useEffectEvent((notice: TaskReminderNotice) => {
     if (seenTaskReminders.current.has(notice.id)) return;

@@ -168,6 +168,7 @@ func (h *Host) peerRoutes() http.Handler {
 	handle("POST /peer/v1/requests/{id}/cancel-timeout", p.AccessChat, "request", (*peerRequest).cancelRequestTimeout)
 	handle("POST /peer/v1/sessions/{id}/queue/resume", p.AccessChat, "session", (*peerRequest).resumeQueue)
 	handle("POST /peer/v1/read", p.AccessChat, "", (*peerRequest).read)
+	handle("POST /peer/v1/pinned", p.AccessChat, "", (*peerRequest).pinned)
 	handle("POST /peer/v1/chats/{id}/attachments", p.AccessWorkspace, "chat", (*peerRequest).upload)
 	handle("POST /peer/v1/agents/{id}/attachments", p.AccessWorkspace, "agent", (*peerRequest).upload)
 	handle("GET /peer/v1/runs/{id}/preview", p.AccessWorkspace, "run", (*peerRequest).runPreview)
@@ -293,6 +294,7 @@ func (q *peerRequest) overview(_ http.ResponseWriter, r *http.Request) (any, err
                 r.status IN ('starting','running','waiting_user','cancelling','unknown','queued')
                 OR (r.status='paused' AND NOT EXISTS(
                     SELECT 1 FROM sessions s WHERE s.id=r.session_id
+                      AND NOT (s.kind='topic' AND coalesce(json_extract(s.activity,'$.pinnedAt'),0) > 0)
                       AND coalesce(json_extract(s.activity,'$.clearedSequence'),0) > 0
                       AND coalesce(json_extract(s.activity,'$.clearedSequence'),0) >= coalesce(json_extract(s.activity,'$.unreadSequence'),0)
                 ))
@@ -803,6 +805,24 @@ func (q *peerRequest) read(w http.ResponseWriter, r *http.Request) (any, error) 
 		}
 	}
 	return true, q.host.App.MarkSessionsRead(r.Context(), in.Items)
+}
+
+func (q *peerRequest) pinned(w http.ResponseWriter, r *http.Request) (any, error) {
+	var in struct {
+		Items []model.PinMark `json:"items"`
+	}
+	if e := peerBody(w, r, &in); e != nil {
+		return nil, e
+	}
+	if len(in.Items) > 500 {
+		return nil, &app.Error{Status: 400, Message: "too many pin updates"}
+	}
+	for _, mark := range in.Items {
+		if _, e := q.target(r.Context(), "session", mark.SessionID); e != nil {
+			return nil, e
+		}
+	}
+	return true, q.host.App.MarkSessionsPinned(r.Context(), in.Items)
 }
 
 func (q *peerRequest) events(w http.ResponseWriter, r *http.Request) (any, error) {

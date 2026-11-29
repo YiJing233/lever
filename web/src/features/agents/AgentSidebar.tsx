@@ -67,8 +67,10 @@ import {
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuLabel,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import {
@@ -90,6 +92,7 @@ import {
 } from "./AgentSidebarMenus";
 import { pinId, type useRecentState } from "./useRecentState";
 import type { AgentSort, useAgentOrder } from "./useAgentOrder";
+import { compareSidebarConversations } from "./topicOrder";
 import { isWorking } from "@/features/chat/RunStatus";
 import { useEventCallback } from "@/hooks/useEventCallback";
 import { cn } from "@/lib/utils";
@@ -100,6 +103,7 @@ import { toolTab } from "@/components/workbench/WorkspaceActions";
 import {
   usePreferences,
   type AgentSidebarLayout,
+  type AgentTopicSort,
 } from "@/features/settings/Preferences";
 import {
   ariaShortcut,
@@ -230,7 +234,7 @@ export function AgentSidebar({
     (anchor: MenuAnchor, target: MenuTarget) => setMenu({ anchor, target }),
     [],
   );
-  const { preferences } = usePreferences();
+  const { preferences, updatePreferences } = usePreferences();
   const searchShortcut = binding(preferences.shortcutOverrides, "search");
   const [filter, setFilter] = useState<AgentView>(() =>
     localStorage.getItem("lever:agent-view") === "recent" ? "recent" : "all",
@@ -312,7 +316,7 @@ export function AgentSidebar({
         },
       ];
     });
-    // Show pinned topics first and keep the order of the other activity rows.
+    // Show pinned topics first, then sort remaining rows by creation time or latest activity.
     const activityItems = conversationItems
       .filter(
         ({ conversation, unread, run, pending, hasDraft, pinIndex }) =>
@@ -324,15 +328,22 @@ export function AgentSidebar({
           conversation.unreadSequence >
             (recent.cleared[conversation.id] ?? 0),
       )
-      .sort(
-        (a, b) => (a.pinIndex ?? unpinnedIndex) - (b.pinIndex ?? unpinnedIndex),
+      .sort((a, b) =>
+        compareSidebarConversations(
+          a,
+          b,
+          preferences.agentTopicSort,
+          unpinnedIndex,
+        ),
       );
     const itemsByAgent = groupBy(activityItems, ({ agent }) => agent.id);
     // Clear records cover the activity seen at the time, until new work arrives.
     const cleared = conversationItems
       .filter(
-        ({ readAndIdle, conversation: { id, unreadSequence } }) =>
-          readAndIdle && unreadSequence <= (recent.cleared[id] ?? -1),
+        ({ readAndIdle, pinIndex, conversation: { id, unreadSequence } }) =>
+          readAndIdle &&
+          pinIndex === undefined &&
+          unreadSequence <= (recent.cleared[id] ?? -1),
       )
       .map((item) => ({
         ...item,
@@ -413,6 +424,7 @@ export function AgentSidebar({
     recent.cleared,
     recent.pins,
     draftKeys,
+    preferences.agentTopicSort,
     t,
   ]);
 
@@ -694,7 +706,8 @@ export function AgentSidebar({
                   <ArrowDownWideNarrow />
                 </Button>
               </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="min-w-40">
+              <DropdownMenuContent align="end" className="min-w-44">
+                <DropdownMenuLabel>{t("agents.sort")}</DropdownMenuLabel>
                 <DropdownMenuRadioGroup
                   value={sort}
                   onValueChange={(value) => setSort(value as AgentSort)}
@@ -707,6 +720,23 @@ export function AgentSidebar({
                   </DropdownMenuRadioItem>
                   <DropdownMenuRadioItem value="manual">
                     {t("agents.sortManual")}
+                  </DropdownMenuRadioItem>
+                </DropdownMenuRadioGroup>
+                <DropdownMenuSeparator />
+                <DropdownMenuLabel>{t("agents.topicSort")}</DropdownMenuLabel>
+                <DropdownMenuRadioGroup
+                  value={preferences.agentTopicSort}
+                  onValueChange={(value) =>
+                    updatePreferences({
+                      agentTopicSort: value as AgentTopicSort,
+                    })
+                  }
+                >
+                  <DropdownMenuRadioItem value="created">
+                    {t("agents.topicSortCreated")}
+                  </DropdownMenuRadioItem>
+                  <DropdownMenuRadioItem value="recent">
+                    {t("agents.topicSortRecent")}
                   </DropdownMenuRadioItem>
                 </DropdownMenuRadioGroup>
               </DropdownMenuContent>

@@ -51,6 +51,7 @@ import { changeLanguage, languages } from "@/i18n";
 import type { Theme } from "@/hooks/useTheme";
 import {
   agentSidebarLayouts,
+  agentTopicSorts,
   chatFontSizes,
   chatWidths,
   followUpBehaviors,
@@ -153,6 +154,10 @@ const sectionGroups = [
           "agentListLayout.two-line",
           "agentActivity",
           "agentActivityDescription",
+          "agentTopicSort",
+          "agentTopicSortDescription",
+          "agentTopicSort.created",
+          "agentTopicSort.recent",
           "maxWorkspaceTabs",
           "maxWorkspaceTabsDescription",
           "notifications",
@@ -724,6 +729,21 @@ export function SettingsPage({
                   </ToggleGroupItem>
                 </ToggleGroup>
               </SettingsRow>
+              <SettingsChoiceRow
+                title={t("settings.agentTopicSort")}
+                description={t("settings.agentTopicSortDescription")}
+                value={preferences.agentTopicSort}
+                onChange={(value) => {
+                  const agentTopicSort = agentTopicSorts.find(
+                    (option) => option === value,
+                  );
+                  if (agentTopicSort) preference.mutate({ agentTopicSort });
+                }}
+                options={agentTopicSorts.map((value) => ({
+                  value,
+                  label: t(`settings.agentTopicSort.${value}`),
+                }))}
+              />
               <WorkspaceTabLimitSetting
                 value={preferences.maxWorkspaceTabs}
                 onChange={(maxWorkspaceTabs) =>

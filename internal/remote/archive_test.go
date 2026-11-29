@@ -296,3 +296,87 @@ func TestMarkSessionsClearedSkipsRunningAndPendingSessions(t *testing.T) {
 		t.Fatalf("expected completed session sess-done to be cleared to 10, got %d", seq)
 	}
 }
+
+func TestMarkSessionsPinnedSyncAndBlocksTopicClear(t *testing.T) {
+	dir := t.TempDir()
+	a, err := app.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	ctx := context.Background()
+
+	err = a.Store.Write(ctx, func(tx *sql.Tx) error {
+		ag := model.Agent{ID: "ag-1", Name: "Agent"}
+		if _, err := tx.Exec("INSERT INTO agents(id,data) VALUES(?,?)", ag.ID, store.JSON(ag)); err != nil {
+			return err
+		}
+		ch := model.Chat{ID: "ch-1", AgentID: ag.ID, Title: "Chat"}
+		if _, err := tx.Exec("INSERT INTO chats(id,agent_id,data) VALUES(?,?,?)", ch.ID, ch.AgentID, store.JSON(ch)); err != nil {
+			return err
+		}
+		for _, id := range []string{"topic-1", "topic-2"} {
+			sess := model.Session{ID: id, ChatID: ch.ID, AgentID: ag.ID, Kind: "topic", Title: id}
+			act := model.Conversation{ID: id, ChatID: ch.ID, AgentID: ag.ID, Kind: "topic", Title: id, UnreadSequence: 5, ReadSequence: 5}
+			if _, err := tx.Exec("INSERT INTO sessions(id,chat_id,kind,data,activity) VALUES(?,?,?,?,?)", sess.ID, sess.ChatID, sess.Kind, store.JSON(sess), store.JSON(act)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.MarkSessionsPinned(ctx, []model.PinMark{{SessionID: "topic-1", PinnedAt: 1700000001000}}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Clearing both topics must skip pinned topic-1 and clear unpinned topic-2.
+	if err := a.MarkSessionsCleared(ctx, []model.ClearMark{
+		{SessionID: "topic-1", Sequence: 5},
+		{SessionID: "topic-2", Sequence: 5},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	ov, err := a.Overview(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID := map[string]model.Conversation{}
+	for _, c := range ov.Conversations {
+		byID[c.ID] = c
+	}
+	if byID["topic-1"].PinnedAt != 1700000001000 {
+		t.Fatalf("expected topic-1 pinnedAt=1700000001000, got %d", byID["topic-1"].PinnedAt)
+	}
+	if byID["topic-1"].ClearedSequence != 0 {
+		t.Fatalf("expected pinned topic-1 not to be cleared, got clearedSequence=%d", byID["topic-1"].ClearedSequence)
+	}
+	if byID["topic-2"].ClearedSequence != 5 {
+		t.Fatalf("expected unpinned topic-2 to be cleared, got clearedSequence=%d", byID["topic-2"].ClearedSequence)
+	}
+
+	// Unpinning topic-1 removes pinnedAt and allows clearing.
+	if err := a.MarkSessionsPinned(ctx, []model.PinMark{{SessionID: "topic-1", PinnedAt: 0}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.MarkSessionsCleared(ctx, []model.ClearMark{{SessionID: "topic-1", Sequence: 5}}); err != nil {
+		t.Fatal(err)
+	}
+	ov, err = a.Overview(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range ov.Conversations {
+		if c.ID == "topic-1" {
+			if c.PinnedAt != 0 {
+				t.Fatalf("expected topic-1 unpinned, got pinnedAt=%d", c.PinnedAt)
+			}
+			if c.ClearedSequence != 5 {
+				t.Fatalf("expected unpinned topic-1 to clear, got clearedSequence=%d", c.ClearedSequence)
+			}
+		}
+	}
+}

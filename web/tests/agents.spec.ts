@@ -3413,7 +3413,7 @@ for (const [view, sameAgent] of [
       sameAgent ? firstChat : await seedChat("第二个分组"),
       "第二个话题",
     );
-    const [target, previous] = sameAgent ? [second, first] : [first, second];
+    const [target, previous] = [first, second];
     const sidebar = page.locator("#agent-sidebar");
     await sidebar.getByRole("tab", { name: view, exact: true }).click();
     const list = sidebar.getByRole("tabpanel");
@@ -3499,6 +3499,144 @@ for (const [view, sameAgent] of [
     await expect(row(previous)).toHaveAttribute("aria-current", "true");
   });
 }
+
+test("Agents sidebar Topic list defaults to newest created and supports moving recently active to top", async ({
+  page,
+}) => {
+  await page.goto(context().url);
+  const overview: Overview = await (
+    await page.request.get("/api/overview")
+  ).json();
+  const createdAgent = await page.request.post("/api/agents", {
+    data: {
+      name: "话题排序测试",
+      profile: { ...overview.agents[0].profile, provider: "codex" },
+    },
+  });
+  expect(createdAgent.ok()).toBe(true);
+  const agent = (await createdAgent.json()) as Agent;
+  const createdChat = await page.request.post("/api/chats", {
+    data: { agentId: agent.id, title: "话题排序测试对话" },
+  });
+  expect(createdChat.ok()).toBe(true);
+  const chatId = ((await createdChat.json()) as { id: string }).id;
+
+  const postAndWait = async (
+    text: string,
+    sessionId?: string,
+  ): Promise<Run> => {
+    const response = await page.request.post("/api/messages", {
+      data: {
+        chatId,
+        sessionId,
+        text,
+        commandId: randomUUID(),
+        operation: sessionId ? "reply" : "topic",
+      },
+    });
+    expect(response.ok()).toBe(true);
+    const run = (await response.json()) as Run;
+    await expect
+      .poll(async () => {
+        const history = await (
+          await page.request.get(`/api/sessions/${run.sessionId}/runs`)
+        ).json();
+        return history.runs.find((item: Run) => item.id === run.id)?.status;
+      })
+      .toBe("completed");
+    return run;
+  };
+
+  const topic1 = await postAndWait("第一条话题");
+  const topic2 = await postAndWait("第二条话题");
+  const topic3 = await postAndWait("第三条话题");
+
+  const sidebar = page.locator("#agent-sidebar");
+  const group = sidebar.locator(`[data-agent-id="${agent.id}"]`);
+  const sessionIds = () =>
+    group
+      .locator(".agent-activity-item[data-session-id]")
+      .evaluateAll((nodes) =>
+        nodes.map((node) => node.getAttribute("data-session-id")),
+      );
+
+  // Default order: most recently created topic on top.
+  await expect
+    .poll(sessionIds)
+    .toEqual([topic3.sessionId, topic2.sessionId, topic1.sessionId]);
+
+  // Replying to the oldest topic keeps creation order by default.
+  await postAndWait("旧话题的新回复", topic1.sessionId);
+  await expect
+    .poll(sessionIds)
+    .toEqual([topic3.sessionId, topic2.sessionId, topic1.sessionId]);
+
+  // Pinned topic stays at the top regardless of sort preference.
+  await group
+    .locator(`[data-session-id="${topic2.sessionId}"]`)
+    .click({ button: "right" });
+  await page.getByRole("menuitem", { name: "置顶话题", exact: true }).click();
+  await expect
+    .poll(sessionIds)
+    .toEqual([topic2.sessionId, topic3.sessionId, topic1.sessionId]);
+
+  // Switch to "最近活跃上移" from sidebar sort menu: topic1 (latest reply) moves above topic3.
+  const sortMenu = sidebar.getByRole("button", {
+    name: "Agent 排序",
+    exact: true,
+  });
+  await sortMenu.click();
+  await expect(
+    page.getByRole("menuitemradio", { name: "最近创建", exact: true }),
+  ).toHaveAttribute("aria-checked", "true");
+  await page
+    .getByRole("menuitemradio", { name: "最近活跃上移", exact: true })
+    .click();
+  await expect
+    .poll(sessionIds)
+    .toEqual([topic2.sessionId, topic1.sessionId, topic3.sessionId]);
+
+  // Preference persists across reload.
+  await page.reload();
+  await expect
+    .poll(sessionIds)
+    .toEqual([topic2.sessionId, topic1.sessionId, topic3.sessionId]);
+
+  // Settings reflects the preference and switching back to "最近创建" restores creation order.
+  await page.getByRole("button", { name: "设置", exact: true }).click();
+  await page
+    .getByRole("navigation", { name: "设置分类" })
+    .getByRole("button", { name: "常规", exact: true })
+    .click();
+  const topicSortGroup = page.getByRole("radiogroup", {
+    name: "话题子列表排序",
+    exact: true,
+  });
+  await expect(
+    topicSortGroup.getByRole("radio", { name: "最近活跃上移", exact: true }),
+  ).toHaveAttribute("aria-checked", "true");
+  await topicSortGroup
+    .getByRole("radio", { name: "最近创建", exact: true })
+    .click();
+  await page
+    .getByRole("navigation", { name: "主导航" })
+    .getByRole("button", { name: "智能体", exact: true })
+    .click();
+  await expect
+    .poll(sessionIds)
+    .toEqual([topic2.sessionId, topic3.sessionId, topic1.sessionId]);
+
+  // Creating a new topic places it right below pinned topics.
+  const topic4 = await postAndWait("第四条最新话题");
+  await expect
+    .poll(sessionIds)
+    .toEqual([
+      topic2.sessionId,
+      topic4.sessionId,
+      topic3.sessionId,
+      topic1.sessionId,
+    ]);
+});
 
 test("a slow Topic cannot take selection back from a sidebar Chat", async ({
   page,

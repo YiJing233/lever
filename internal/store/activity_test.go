@@ -392,3 +392,51 @@ func TestQuietLocalDelegationActivitySuppressionAndEscalation(t *testing.T) {
 		t.Fatalf("human reply should promote quiet delegation to foreground: %+v", v)
 	}
 }
+
+func TestConversationQueryProjectsCreatedAt(t *testing.T) {
+	s := activityStore(t)
+	ctx := t.Context()
+	const (
+		chatCreated   = "2026-11-29T08:00:00Z"
+		topic1Created = "2026-11-29T09:00:00.123456789Z"
+		topic2Created = "2026-11-29T10:00:00Z"
+	)
+	if err := s.Write(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.Exec(`UPDATE chats SET data=json_set(data,'$.createdAt',?) WHERE id='chat'`, chatCreated); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`INSERT INTO sessions(id,chat_id,kind,data,activity) VALUES
+			('topic-1','chat','topic',?,?),
+			('topic-2','chat','topic',?,?)`,
+			JSON(model.Session{ID: "topic-1", ChatID: "chat", AgentID: "agent", Kind: "topic", Title: "Topic 1", CreatedAt: topic1Created}),
+			JSON(model.Conversation{ID: "topic-1", ChatID: "chat", AgentID: "agent", Kind: "topic", Title: "Topic 1", MessageAt: "2026-11-29T11:00:00Z"}),
+			JSON(model.Session{ID: "topic-2", ChatID: "chat", AgentID: "agent", Kind: "topic", Title: "Topic 2", CreatedAt: topic2Created}),
+			JSON(model.Conversation{ID: "topic-2", ChatID: "chat", AgentID: "agent", Kind: "topic", Title: "Topic 2", MessageAt: "2026-11-29T10:05:00Z"}),
+		); err != nil {
+			return err
+		}
+		// Seed main activity without session.createdAt so it exercises chat.createdAt fallback.
+		_, err := tx.Exec(`UPDATE sessions SET activity=? WHERE id='main'`,
+			JSON(model.Conversation{ID: "main", ChatID: "chat", AgentID: "agent", Kind: "main", MessageAt: "2026-11-29T08:05:00Z"}))
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	list, err := List[model.Conversation](ctx, s.DB, ConversationQuery+" WHERE s.activity IS NOT NULL")
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID := map[string]model.Conversation{}
+	for _, item := range list {
+		byID[item.ID] = item
+	}
+	if got := byID["main"].CreatedAt; got != chatCreated {
+		t.Fatalf("main createdAt = %q, want %q", got, chatCreated)
+	}
+	if got := byID["topic-1"].CreatedAt; got != topic1Created {
+		t.Fatalf("topic-1 createdAt = %q, want %q", got, topic1Created)
+	}
+	if got := byID["topic-2"].CreatedAt; got != topic2Created {
+		t.Fatalf("topic-2 createdAt = %q, want %q", got, topic2Created)
+	}
+}

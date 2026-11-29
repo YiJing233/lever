@@ -302,6 +302,7 @@ LEFT JOIN channel_deliveries d ON d.run_id=r.id AND d.part='answer'
 WHERE r.status IN ('starting','running','waiting_user','cancelling','unknown','queued')
    OR (r.status='paused' AND NOT EXISTS(
        SELECT 1 FROM sessions s WHERE s.id=r.session_id
+         AND NOT (s.kind='topic' AND coalesce(json_extract(s.activity,'$.pinnedAt'),0) > 0)
          AND coalesce(json_extract(s.activity,'$.clearedSequence'),0) > 0
          AND coalesce(json_extract(s.activity,'$.clearedSequence'),0) >= coalesce(json_extract(s.activity,'$.unreadSequence'),0)
    ))
@@ -677,7 +678,7 @@ SET activity=json_remove(activity,'$.clearedSequence')
 WHERE id=?1 AND activity IS NOT NULL AND json_extract(activity,'$.clearedSequence') IS NOT NULL`,
 					item.SessionID)
 			} else {
-				// Running, waiting-for-approval, or queued sessions cannot be cleared.
+				// Running, waiting-for-approval, queued sessions, and pinned topics cannot be cleared.
 				var blocked bool
 				if err := tx.QueryRow(`SELECT EXISTS(
   SELECT 1 FROM runs r
@@ -687,6 +688,9 @@ WHERE id=?1 AND activity IS NOT NULL AND json_extract(activity,'$.clearedSequenc
 ) OR EXISTS(
   SELECT 1 FROM requests q JOIN runs r ON r.id=q.run_id
   WHERE r.session_id=?1 AND q.status='pending'
+) OR EXISTS(
+  SELECT 1 FROM sessions s
+  WHERE s.id=?1 AND s.kind='topic' AND coalesce(json_extract(s.activity,'$.pinnedAt'),0) > 0
 )`, item.SessionID).Scan(&blocked); err != nil {
 					return err
 				}
@@ -737,6 +741,54 @@ WHERE id=?1 AND json_extract(data,'$.queuePaused')=1
 			return nil
 		}
 		return store.Event(tx, model.Event{Type: "conversation-cleared"})
+	})
+}
+
+// MarkSessionsPinned synchronizes pinned/unpinned session timestamps between
+// Desktop and paired mobile controllers. PinnedAt > 0 pins the session with that
+// timestamp (descending order matches Desktop most-recently-pinned first);
+// PinnedAt <= 0 unpins the session.
+func (a *App) MarkSessionsPinned(ctx context.Context, items []model.PinMark) error {
+	if len(items) == 0 {
+		return nil
+	}
+	if len(items) > 500 {
+		return invalid("Too many pin updates in one request")
+	}
+	return a.Store.Write(ctx, func(tx *sql.Tx) error {
+		for _, item := range items {
+			if item.SessionID == "" {
+				continue
+			}
+			var chatID string
+			var err error
+			if item.PinnedAt <= 0 {
+				err = tx.QueryRow(`UPDATE sessions
+SET activity=json_remove(activity,'$.pinnedAt')
+WHERE id=?1 AND activity IS NOT NULL AND json_extract(activity,'$.pinnedAt') IS NOT NULL
+RETURNING chat_id`, item.SessionID).Scan(&chatID)
+			} else {
+				err = tx.QueryRow(`UPDATE sessions
+SET activity=json_set(activity,'$.pinnedAt',?1)
+WHERE id=?2 AND activity IS NOT NULL
+  AND COALESCE(json_extract(activity,'$.pinnedAt'),0) <> ?1
+RETURNING chat_id`, item.PinnedAt, item.SessionID).Scan(&chatID)
+			}
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			if err = store.Event(tx, model.Event{
+				Type:      "conversation-pinned",
+				ChatID:    chatID,
+				SessionID: item.SessionID,
+			}); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 }
 

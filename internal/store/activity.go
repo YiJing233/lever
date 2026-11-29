@@ -13,12 +13,20 @@ import (
 // the variable-precision timestamps used by older versions.
 const activityTime = "2006-01-02T15:04:05.000000000Z"
 
-// Read the main Chat name and comparison origin from their owners, including
-// for activity saved by older versions and for incremental event delivery.
+// Read the main Chat name, session creation time and comparison origin from
+// their owners, including for activity saved by older versions and for
+// incremental event delivery.
 const ConversationQuery = `SELECT COALESCE(CASE
-  WHEN s.kind='main' THEN json_set(s.activity,'$.title',json_extract(c.data,'$.title'))
-  WHEN json_type(s.data,'$.comparison')='object' THEN json_set(s.activity,'$.comparison',json_extract(s.data,'$.comparison'))
-  ELSE s.activity END,'null') FROM sessions s JOIN chats c ON c.id=s.chat_id`
+  WHEN s.activity IS NULL THEN NULL
+  ELSE json_set(
+    CASE
+      WHEN s.kind='main' THEN json_set(s.activity,'$.title',json_extract(c.data,'$.title'))
+      WHEN json_type(s.data,'$.comparison')='object' THEN json_set(s.activity,'$.comparison',json_extract(s.data,'$.comparison'))
+      ELSE s.activity
+    END,
+    '$.createdAt', COALESCE(NULLIF(json_extract(s.data,'$.createdAt'),''), CASE WHEN s.kind='main' THEN NULLIF(json_extract(c.data,'$.createdAt'),'') END, '')
+  )
+END,'null') FROM sessions s JOIN chats c ON c.id=s.chat_id`
 
 type sidebarMessage struct{ key, preview string }
 

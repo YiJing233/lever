@@ -226,6 +226,7 @@ export interface Record {
   unreadSequence?: number /* int64 */;
   readSequence?: number /* int64 */;
   clearedSequence?: number /* int64 */;
+  pinnedAt?: number /* int64 */;
   preview?: string;
   messageAt?: string;
   finishedAt?: string;

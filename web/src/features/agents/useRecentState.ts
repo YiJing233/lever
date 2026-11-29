@@ -32,6 +32,14 @@ export function useRecentState() {
   const unsaved = useRef<RecentState>(undefined);
   const serverClearedRef = useRef<Record<string, number>>({});
   const pushedClearedRef = useRef<Record<string, number>>({});
+  const serverPinnedRef = useRef<Record<string, number>>({});
+  const pushedPinnedRef = useRef<Record<string, number>>({});
+  const lastPinAtRef = useRef(0);
+  const nextPinTimestamp = useCallback(() => {
+    const next = Math.max(Date.now(), lastPinAtRef.current + 1);
+    lastPinAtRef.current = next;
+    return next;
+  }, []);
   const updateState = useCallback(
     (change: (current: RecentState) => RecentState) => {
       // Read storage again to preserve clears and pins saved by another window.
@@ -58,6 +66,16 @@ export function useRecentState() {
         pushedClearedRef.current[item.sessionId] = item.sequence;
       }
       void api("/sessions/cleared", { items }).catch(() => undefined);
+    },
+    [],
+  );
+  const pushPinnedMarks = useCallback(
+    (items: { sessionId: string; pinnedAt: number }[]) => {
+      if (!items.length) return;
+      for (const item of items) {
+        pushedPinnedRef.current[item.sessionId] = item.pinnedAt;
+      }
+      void api("/sessions/pinned", { items }).catch(() => undefined);
     },
     [],
   );
@@ -95,13 +113,95 @@ export function useRecentState() {
     },
     [pushClearedMarks, updateState],
   );
+  const syncServerPinned = useCallback(
+    (conversations: Conversation[] | undefined) => {
+      if (!conversations) return;
+      const toPush: { sessionId: string; pinnedAt: number }[] = [];
+      updateState((current) => {
+        const localIndex = new Map<string, number>();
+        current.pins.forEach((pin, idx) => {
+          if (typeof pin === "string") localIndex.set(pin, idx);
+        });
+        const remoteAdded: { id: string; pinnedAt: number }[] = [];
+        const remoteRemoved = new Set<string>();
+        for (const item of conversations) {
+          const serverPinned = item.pinnedAt ?? 0;
+          if (serverPinned > lastPinAtRef.current) {
+            lastPinAtRef.current = serverPinned;
+          }
+          const hadPrev = Object.hasOwn(serverPinnedRef.current, item.id);
+          const prevServer = hadPrev
+            ? serverPinnedRef.current[item.id]
+            : undefined;
+          const hasLocal = localIndex.has(item.id);
+          const pushed = pushedPinnedRef.current[item.id];
+          serverPinnedRef.current[item.id] = serverPinned;
+
+          if (!hadPrev) {
+            if (serverPinned > 0) {
+              if (!hasLocal && pushed !== 0) {
+                remoteAdded.push({ id: item.id, pinnedAt: serverPinned });
+              }
+              if (pushed === serverPinned)
+                delete pushedPinnedRef.current[item.id];
+            } else if (hasLocal && pushed === undefined) {
+              toPush.push({ sessionId: item.id, pinnedAt: 0 });
+            }
+          } else if (serverPinned !== prevServer) {
+            if (serverPinned > 0) {
+              delete pushedPinnedRef.current[item.id];
+              if (!hasLocal) {
+                remoteAdded.push({ id: item.id, pinnedAt: serverPinned });
+              }
+            } else {
+              if (pushed === 0) {
+                delete pushedPinnedRef.current[item.id];
+              } else if (hasLocal && !(pushed !== undefined && pushed > 0)) {
+                remoteRemoved.add(item.id);
+              }
+            }
+          }
+        }
+        if (toPush.length > 0) {
+          toPush.sort(
+            (a, b) =>
+              (localIndex.get(a.sessionId) ?? 0) -
+              (localIndex.get(b.sessionId) ?? 0),
+          );
+          const base = Math.max(
+            Date.now(),
+            lastPinAtRef.current + toPush.length,
+          );
+          lastPinAtRef.current = base;
+          toPush.forEach((entry, idx) => {
+            entry.pinnedAt = base - idx;
+          });
+        }
+        if (!remoteAdded.length && !remoteRemoved.size) return current;
+        remoteAdded.sort((a, b) => b.pinnedAt - a.pinnedAt);
+        const addedIds = new Set(remoteAdded.map((entry) => entry.id));
+        const kept = current.pins.filter((pin) => {
+          const id = pinId(pin);
+          return !remoteRemoved.has(id) && !addedIds.has(id);
+        });
+        return {
+          ...current,
+          pins: [...remoteAdded.map((entry) => entry.id), ...kept],
+        };
+      });
+      if (toPush.length) pushPinnedMarks(toPush);
+    },
+    [pushPinnedMarks, updateState],
+  );
   const pinnedIds = useMemo(() => new Set(state.pins.map(pinId)), [state.pins]);
   const setPinned = useCallback(
     (entry: PinEntry, pinned: boolean) => {
       const id = pinId(entry);
+      let changed = false;
       updateState((current) => {
         if (current.pins.some((pin) => pinId(pin) === id) === pinned)
           return current;
+        changed = true;
         const pin =
           typeof entry === "string"
             ? entry
@@ -113,8 +213,13 @@ export function useRecentState() {
             : current.pins.filter((p) => pinId(p) !== id),
         };
       });
+      if (changed && typeof entry === "string") {
+        pushPinnedMarks([
+          { sessionId: entry, pinnedAt: pinned ? nextPinTimestamp() : 0 },
+        ]);
+      }
     },
-    [updateState],
+    [nextPinTimestamp, pushPinnedMarks, updateState],
   );
   function clearConversations(
     items: Pick<Conversation, "id" | "unreadSequence">[],
@@ -147,5 +252,6 @@ export function useRecentState() {
     clearConversations,
     restoreConversation,
     syncServerCleared,
+    syncServerPinned,
   };
 }

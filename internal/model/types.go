@@ -330,11 +330,13 @@ type Conversation struct {
 	Kind            string            `json:"kind"`
 	Title           string            `json:"title"`
 	Preview         string            `json:"preview"`
+	CreatedAt       string            `json:"createdAt,omitempty"`
 	MessageAt       string            `json:"messageAt"`
 	FinishedAt      string            `json:"finishedAt,omitempty"`
 	UnreadSequence  int64             `json:"unreadSequence"`
 	ReadSequence    int64             `json:"readSequence,omitempty"`
 	ClearedSequence int64             `json:"clearedSequence,omitempty"`
+	PinnedAt        int64             `json:"pinnedAt,omitempty"`
 }
 
 type ReadMark struct {
@@ -345,6 +347,11 @@ type ReadMark struct {
 type ClearMark struct {
 	SessionID string `json:"sessionId"`
 	Sequence  int64  `json:"sequence"`
+}
+
+type PinMark struct {
+	SessionID string `json:"sessionId"`
+	PinnedAt  int64  `json:"pinnedAt"`
 }
 
 // Selection belongs to a turn. Runtime overrides do not change the Agent profile.

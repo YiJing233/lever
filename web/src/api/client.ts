@@ -144,11 +144,13 @@ function sameConversation(a: Conversation, b: Conversation) {
     a.kind === b.kind &&
     a.title === b.title &&
     a.preview === b.preview &&
+    a.createdAt === b.createdAt &&
     a.messageAt === b.messageAt &&
     a.finishedAt === b.finishedAt &&
     a.unreadSequence === b.unreadSequence &&
     a.readSequence === b.readSequence &&
     a.clearedSequence === b.clearedSequence &&
+    a.pinnedAt === b.pinnedAt &&
     Boolean(a.backgroundOnly) === Boolean(b.backgroundOnly) &&
     a.comparison?.id === b.comparison?.id
   );

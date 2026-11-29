@@ -214,11 +214,12 @@ AND (m.expose_all=1 OR EXISTS(SELECT 1 FROM hub_exposed_agents e WHERE e.hub=m.h
 			coalesce(json_extract(activity,'$.unreadSequence'),0),
 			coalesce(json_extract(activity,'$.readSequence'),0),
 			coalesce(json_extract(activity,'$.clearedSequence'),0),
+			coalesce(json_extract(activity,'$.pinnedAt'),0),
 			coalesce(json_extract(activity,'$.preview'),''),
 			coalesce(json_extract(activity,'$.messageAt'),''),
 			coalesce(json_extract(activity,'$.finishedAt'),''),
 			coalesce(json_extract(activity,'$.title'),'')
-			FROM sessions WHERE id=?`, s.ID).Scan(&r.UnreadSequence, &r.ReadSequence, &r.ClearedSequence, &preview, &messageAt, &finishedAt, &activityTitle); err != nil {
+			FROM sessions WHERE id=?`, s.ID).Scan(&r.UnreadSequence, &r.ReadSequence, &r.ClearedSequence, &r.PinnedAt, &preview, &messageAt, &finishedAt, &activityTitle); err != nil {
 			return r, err
 		}
 		if r.Title == "" && activityTitle != "" {
@@ -227,7 +228,7 @@ AND (m.expose_all=1 OR EXISTS(SELECT 1 FROM hub_exposed_agents e WHERE e.hub=m.h
 		r.Preview, _ = clipped(preview, 512)
 		r.MessageAt = messageAt
 		r.FinishedAt = finishedAt
-		sessionCleared := r.ClearedSequence > 0 && r.ClearedSequence >= r.UnreadSequence
+		sessionCleared := !(s.Kind == "topic" && r.PinnedAt > 0) && r.ClearedSequence > 0 && r.ClearedSequence >= r.UnreadSequence
 		var activeStatus string
 		if sessionCleared {
 			// A paused session that has already been cleared is treated as stopped & cleared,
@@ -270,9 +271,10 @@ AND (m.expose_all=1 OR EXISTS(SELECT 1 FROM hub_exposed_agents e WHERE e.hub=m.h
 		r.CanSteer = run.CanSteer || run.SteerPending
 		r.Status = run.Status
 		if r.Status == "paused" {
-			var unreadSeq, clearedSeq int64
-			if err := tx.QueryRow(`SELECT coalesce(json_extract(activity,'$.unreadSequence'),0), coalesce(json_extract(activity,'$.clearedSequence'),0) FROM sessions WHERE id=?`, run.SessionID).Scan(&unreadSeq, &clearedSeq); err == nil {
-				if clearedSeq > 0 && clearedSeq >= unreadSeq {
+			var kind string
+			var unreadSeq, clearedSeq, pinnedAt int64
+			if err := tx.QueryRow(`SELECT kind, coalesce(json_extract(activity,'$.unreadSequence'),0), coalesce(json_extract(activity,'$.clearedSequence'),0), coalesce(json_extract(activity,'$.pinnedAt'),0) FROM sessions WHERE id=?`, run.SessionID).Scan(&kind, &unreadSeq, &clearedSeq, &pinnedAt); err == nil {
+				if !(kind == "topic" && pinnedAt > 0) && clearedSeq > 0 && clearedSeq >= unreadSeq {
 					r.Status = "interrupted"
 				}
 			}

@@ -291,6 +291,54 @@ func TestPersonalNodeTunnel(t *testing.T) {
 		if !seen {
 			t.Fatal("the second viewer missed the read cursor")
 		}
+		// Peer pinning updates sessions.activity.pinnedAt, surfaces in overview, and broadcasts an event.
+		var pinTarget string
+		for _, c := range index.Conversations {
+			if c.ChatID == older.ID {
+				pinTarget = c.ID
+				break
+			}
+		}
+		var afterRead p.NodeOverview
+		expect("GET", base+"overview", nil, &afterRead)
+		pinStream, err := client.Get(fmt.Sprintf("%s%sevents?chat=%s&after=%d", server.URL, base, older.ID, afterRead.Cursor))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer pinStream.Body.Close()
+		const pinTs int64 = 1700000123456
+		expect("POST", base+"pinned", map[string]any{"items": []model.PinMark{{SessionID: pinTarget, PinnedAt: pinTs}}}, nil)
+		pinSeen := false
+		_ = eventstream.Consume(t.Context(), pinStream.Body, func(record eventstream.Record) error {
+			var event model.Event
+			if json.Unmarshal(record.Data, &event) == nil && event.Type == "conversation-pinned" && event.ChatID == older.ID && event.SessionID == pinTarget {
+				pinSeen = true
+				return io.EOF
+			}
+			return nil
+		})
+		if !pinSeen {
+			t.Fatal("the second viewer missed the pin event")
+		}
+		var afterPin p.NodeOverview
+		expect("GET", base+"overview", nil, &afterPin)
+		var gotPin int64
+		for _, c := range afterPin.Conversations {
+			if c.ID == pinTarget {
+				gotPin = c.PinnedAt
+			}
+		}
+		if gotPin != pinTs {
+			t.Fatalf("expected overview pinnedAt=%d, got %d", pinTs, gotPin)
+		}
+		expect("POST", base+"pinned", map[string]any{"items": []model.PinMark{{SessionID: pinTarget, PinnedAt: 0}}}, nil)
+		var afterUnpin p.NodeOverview
+		expect("GET", base+"overview", nil, &afterUnpin)
+		for _, c := range afterUnpin.Conversations {
+			if c.ID == pinTarget && c.PinnedAt != 0 {
+				t.Fatalf("expected unpinned overview pinnedAt=0, got %d", c.PinnedAt)
+			}
+		}
 	})
 	yes := true
 	if _, err = f.s.Remote.Manage(t.Context(), remote.Management{Scope: scope, Action: "access", RequireApproval: &yes}); err != nil {

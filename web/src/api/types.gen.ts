@@ -1311,11 +1311,13 @@ export interface Conversation {
   kind: string;
   title: string;
   preview: string;
+  createdAt?: string;
   messageAt: string;
   finishedAt?: string;
   unreadSequence: number /* int64 */;
   readSequence?: number /* int64 */;
   clearedSequence?: number /* int64 */;
+  pinnedAt?: number /* int64 */;
 }
 export interface ReadMark {
   sessionId: string;
@@ -1324,6 +1326,10 @@ export interface ReadMark {
 export interface ClearMark {
   sessionId: string;
   sequence: number /* int64 */;
+}
+export interface PinMark {
+  sessionId: string;
+  pinnedAt: number /* int64 */;
 }
 /**
  * Selection belongs to a turn. Runtime overrides do not change the Agent profile.

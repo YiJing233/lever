@@ -232,6 +232,7 @@ type Record struct {
 	UnreadSequence    int64           `json:"unreadSequence,omitempty"`
 	ReadSequence      int64           `json:"readSequence,omitempty"`
 	ClearedSequence   int64           `json:"clearedSequence,omitempty"`
+	PinnedAt          int64           `json:"pinnedAt,omitempty"`
 	Preview           string          `json:"preview,omitempty"`
 	MessageAt         string          `json:"messageAt,omitempty"`
 	FinishedAt        string          `json:"finishedAt,omitempty"`

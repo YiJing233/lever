@@ -2149,6 +2149,9 @@ export const enUS = {
   "agents.sortRecent": "Recently active",
   "agents.sortName": "Name",
   "agents.sortManual": "Manual order",
+  "agents.topicSort": "Sort Topics",
+  "agents.topicSortCreated": "Recently created",
+  "agents.topicSortRecent": "Move active to top",
   "agents.toggleActivity": "Expand or collapse {{name}} activity",
   "agents.dragInstructions":
     "Press Space to start sorting, use the up and down arrows to move, press Space again to confirm, or Escape to cancel.",
@@ -2492,6 +2495,11 @@ export const enUS = {
   "settings.agentActivity": "Expand Agent activity by default",
   "settings.agentActivityDescription":
     "Show ongoing and unread Chats / Topics under each Agent.",
+  "settings.agentTopicSort": "Topic list order",
+  "settings.agentTopicSortDescription":
+    "Show newly created Topics at the top by default, or automatically move recently active Topics to the top.",
+  "settings.agentTopicSort.created": "Recently created",
+  "settings.agentTopicSort.recent": "Move active to top",
   "settings.expanded": "Expanded",
   "settings.collapsed": "Collapsed",
   "settings.theme": "Theme",

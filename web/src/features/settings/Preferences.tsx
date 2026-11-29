@@ -18,6 +18,8 @@ export const sendShortcuts = ["enter", "mod-enter"] as const;
 export const followUpBehaviors = ["queue", "steer"] as const;
 export const agentSidebarLayouts = ["single", "two-line"] as const;
 export type AgentSidebarLayout = (typeof agentSidebarLayouts)[number];
+export const agentTopicSorts = ["created", "recent"] as const;
+export type AgentTopicSort = (typeof agentTopicSorts)[number];
 export const workspaceTools = [
   "files",
   "diff",
@@ -45,6 +47,7 @@ type Preferences = {
   openNewTopicOnCreate: boolean;
   desktopNotifications: boolean;
   agentSidebarLayout: AgentSidebarLayout;
+  agentTopicSort: AgentTopicSort;
   expandAgentActivity: boolean;
   secondarySidebarWidth: number | null;
   maxWorkspaceTabs: number | null;
@@ -62,6 +65,7 @@ const defaults: Preferences = {
   openNewTopicOnCreate: true,
   desktopNotifications: false,
   agentSidebarLayout: "single",
+  agentTopicSort: "created",
   expandAgentActivity: true,
   secondarySidebarWidth: null,
   maxWorkspaceTabs: 5,
@@ -109,6 +113,9 @@ function readPreferences(): Preferences {
       agentSidebarLayout: agentSidebarLayouts.includes(saved?.agentSidebarLayout)
         ? saved.agentSidebarLayout
         : defaults.agentSidebarLayout,
+      agentTopicSort: agentTopicSorts.includes(saved?.agentTopicSort)
+        ? saved.agentTopicSort
+        : defaults.agentTopicSort,
       expandAgentActivity:
         saved?.expandAgentActivity ?? defaults.expandAgentActivity,
       secondarySidebarWidth:
