@@ -374,6 +374,7 @@ func TestAntigravityBackgroundRePollsWhileDBStillGenerating(t *testing.T) {
 		peer.command("cmd-1", "in_progress", false)
 		peer.usage()
 		peer.endPrompt()
+		peer.checkRunning()
 		peer.exitCommand("cmd-1")
 		peer.update(object{"sessionUpdate": "agent_message_chunk", "content": object{"type": "text", "text": "Done."}})
 		peer.usage()
@@ -496,7 +497,7 @@ func TestAntigravitySessionDBBackgroundProbe(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if _, err := db.Exec(`PRAGMA journal_mode=WAL; CREATE TABLE steps(idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER);`); err != nil {
+	if _, err := db.Exec(`PRAGMA journal_mode=WAL; CREATE TABLE steps(idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, step_payload BLOB);`); err != nil {
 		t.Fatal(err)
 	}
 
@@ -512,24 +513,50 @@ func TestAntigravitySessionDBBackgroundProbe(t *testing.T) {
 
 	cases := []struct {
 		idx, stepType, status int
+		payload               []byte
 		want                  antigravityProbeState
 	}{
-		{0, 14, 3, antigravityProbePending},    // USER_INPUT
-		{1, 15, 8, antigravityProbeGenerating}, // PLANNER_RESPONSE generating
-		{2, 132, 2, antigravityProbePending},   // tool running
-		{3, 15, 3, antigravityProbeIdle},       // PLANNER_RESPONSE done
-		{4, 101, 3, antigravityProbePending},   // SYSTEM_MESSAGE wakeup
-		{5, 132, 3, antigravityProbePending},   // tool done awaiting planner
-		{6, 132, 6, antigravityProbeIdle},      // canceled tool
-		{7, 17, 3, antigravityProbeIdle},       // provider error (handled by outcome)
-		{8, 15, 3, antigravityProbeIdle},       // final PLANNER_RESPONSE done
+		{0, 14, 3, nil, antigravityProbePending},                                        // USER_INPUT
+		{1, 15, 8, nil, antigravityProbeGenerating},                                     // PLANNER_RESPONSE generating
+		{2, 132, 2, nil, antigravityProbePending},                                       // tool running
+		{3, 15, 3, nil, antigravityProbeIdle},                                           // PLANNER_RESPONSE done
+		{4, 101, 3, []byte("priority=MESSAGE_PRIORITY_HIGH"), antigravityProbePending},  // SYSTEM_MESSAGE wakeup
+		{5, 101, 3, []byte("priority=MESSAGE_PRIORITY_LOW"), antigravityProbeIdle},      // low-priority notice does not wake
+		{6, 132, 3, nil, antigravityProbePending},                                       // tool done awaiting planner
+		{7, 132, 6, nil, antigravityProbeIdle},                                          // canceled tool
+		{8, 17, 3, nil, antigravityProbeIdle},                                           // provider error (handled by outcome)
+		{9, 15, 3, nil, antigravityProbeIdle},                                           // final PLANNER_RESPONSE done
 	}
 	for _, tc := range cases {
-		if _, err := db.Exec("INSERT INTO steps(idx, step_type, status) VALUES(?, ?, ?)", tc.idx, tc.stepType, tc.status); err != nil {
+		if _, err := db.Exec("INSERT INTO steps(idx, step_type, status, step_payload) VALUES(?, ?, ?, ?)", tc.idx, tc.stepType, tc.status, tc.payload); err != nil {
 			t.Fatal(err)
 		}
 		if got := probe(context.Background()); got != tc.want {
 			t.Fatalf("step (%d, type=%d, status=%d): got %v, want %v", tc.idx, tc.stepType, tc.status, got, tc.want)
 		}
+	}
+
+	// Unread high-priority inbox wake keeps the session pending even when steps are idle.
+	msgDir := filepath.Join(geminiHome, "antigravity-cli", "brain", "sess-123", ".system_generated", "messages")
+	if err := os.MkdirAll(msgDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(msgDir, "low-1.json"), []byte(`{"id":"low-1","priority":"MESSAGE_PRIORITY_LOW"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := probe(context.Background()); got != antigravityProbeIdle {
+		t.Fatalf("low-priority unread message should stay idle, got %v", got)
+	}
+	if err := os.WriteFile(filepath.Join(msgDir, "wake-1.json"), []byte(`{"id":"wake-1","priority":"MESSAGE_PRIORITY_HIGH"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := probe(context.Background()); got != antigravityProbePending {
+		t.Fatalf("high-priority unread message should report pending, got %v", got)
+	}
+	if err := os.WriteFile(filepath.Join(msgDir, "read.json"), []byte(`{"wake-1":true}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := probe(context.Background()); got != antigravityProbeIdle {
+		t.Fatalf("read high-priority message should return to idle, got %v", got)
 	}
 }

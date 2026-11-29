@@ -1,8 +1,11 @@
 package provider
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
+	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -152,6 +155,28 @@ func (s *antigravitySessionDB) open() (*sql.DB, error) {
 	return sql.Open("sqlite", uri.String())
 }
 
+func (s *antigravitySessionDB) conversationID() string {
+	if s == nil {
+		return ""
+	}
+	id, ok := strings.CutSuffix(filepath.Base(s.path), ".db")
+	if !ok || !antigravitySessionID.MatchString(id) {
+		return ""
+	}
+	return id
+}
+
+func (s *antigravitySessionDB) forConversation(id string) *antigravitySessionDB {
+	if s == nil || !antigravitySessionID.MatchString(id) {
+		return nil
+	}
+	return &antigravitySessionDB{
+		profile: s.profile,
+		dataDir: s.dataDir,
+		path:    filepath.Join(s.dataDir, "conversations", id+".db"),
+	}
+}
+
 func (s *antigravitySessionDB) watchBackground() func(context.Context) antigravityProbeState {
 	if s == nil {
 		return nil
@@ -162,29 +187,191 @@ func (s *antigravitySessionDB) watchBackground() func(context.Context) antigravi
 			return nil
 		}
 	}
+	parentID := s.conversationID()
 	return func(ctx context.Context) antigravityProbeState {
 		after := s.regular()
 		if after == nil || (before != nil && !os.SameFile(before, after)) {
 			return antigravityProbeIdle
 		}
-		db, err := s.open()
+		if parentID != "" {
+			if root, err := os.OpenRoot(s.dataDir); err == nil {
+				unread := hasUnreadAntigravityWake(root, parentID)
+				_ = root.Close()
+				if unread {
+					return antigravityProbePending
+				}
+			}
+		}
+		return s.probeSteps(ctx, false)
+	}
+}
+
+func (s *antigravitySessionDB) probeSteps(ctx context.Context, checkBackgroundSteps bool) antigravityProbeState {
+	db, err := s.open()
+	if err != nil {
+		return antigravityProbeIdle
+	}
+	defer db.Close()
+	readCtx, cancel := context.WithTimeout(ctx, antigravitySettleTimeout)
+	defer cancel()
+	var latestIdx, stepType, status int
+	var payload []byte
+	err = db.QueryRowContext(readCtx,
+		"SELECT idx, step_type, status, CASE WHEN step_type = 101 THEN substr(step_payload, 1, 1024) END FROM steps ORDER BY idx DESC LIMIT 1",
+	).Scan(&latestIdx, &stepType, &status, &payload)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return antigravityProbeIdle
+		}
+		// Minimal schemas (older trajectories or tests) may omit step_payload.
+		if err = db.QueryRowContext(readCtx, "SELECT idx, step_type, status FROM steps ORDER BY idx DESC LIMIT 1").Scan(&latestIdx, &stepType, &status); err != nil {
+			return antigravityProbeIdle
+		}
+	}
+	if state := classifyAntigravityStepPayload(stepType, status, payload); state != antigravityProbeIdle {
+		return state
+	}
+	if !checkBackgroundSteps {
+		return antigravityProbeIdle
+	}
+	return probeAntigravityBackgroundSteps(readCtx, db, latestIdx)
+}
+
+func probeAntigravityBackgroundSteps(ctx context.Context, db *sql.DB, latestIdx int) antigravityProbeState {
+	rows, err := db.QueryContext(ctx,
+		"SELECT step_type, status, CASE WHEN length(metadata) <= 262144 THEN metadata END FROM steps WHERE status IN (2, 8) AND idx < ? ORDER BY idx DESC LIMIT 64",
+		latestIdx,
+	)
+	hasMetadata := true
+	if err != nil {
+		hasMetadata = false
+		rows, err = db.QueryContext(ctx,
+			"SELECT step_type, status FROM steps WHERE status IN (2, 8) AND idx < ? ORDER BY idx DESC LIMIT 64",
+			latestIdx,
+		)
 		if err != nil {
 			return antigravityProbeIdle
 		}
-		defer db.Close()
-		readCtx, cancel := context.WithTimeout(ctx, time.Second)
-		defer cancel()
+	}
+	defer rows.Close()
+	for rows.Next() {
 		var stepType, status int
-		if err := db.QueryRowContext(readCtx, "SELECT step_type, status FROM steps ORDER BY idx DESC LIMIT 1").Scan(&stepType, &status); err != nil {
+		var metadata []byte
+		if hasMetadata {
+			if err := rows.Scan(&stepType, &status, &metadata); err != nil {
+				return antigravityProbeIdle
+			}
+		} else if err := rows.Scan(&stepType, &status); err != nil {
 			return antigravityProbeIdle
 		}
-		return classifyAntigravityStep(stepType, status)
+		if status == 8 || stepType != 132 {
+			return antigravityProbeGenerating
+		}
+		if !hasMetadata || len(metadata) == 0 {
+			return antigravityProbeGenerating
+		}
+		name, argsJSON, ok := antigravityStepToolCall(metadata)
+		if !ok || antigravityArgsIsDaemon(argsJSON) {
+			continue
+		}
+		if antigravityStepOutlivesTurn(name) {
+			return antigravityProbeGenerating
+		}
+	}
+	return antigravityProbeIdle
+}
+
+// antigravityStepToolCall extracts the tool name and JSON arguments from a
+// native step's protobuf metadata (metadata.tool_call = field 4: name = 2, arguments = 3).
+func antigravityStepToolCall(metadata []byte) (name, argsJSON string, ok bool) {
+	toolCall, found := protoFieldBytes(metadata, 4)
+	if !found {
+		return "", "", false
+	}
+	nameBytes, hasName := protoFieldBytes(toolCall, 2)
+	if !hasName {
+		return "", "", false
+	}
+	argsBytes, _ := protoFieldBytes(toolCall, 3)
+	return string(nameBytes), string(argsBytes), true
+}
+
+func protoFieldBytes(data []byte, target uint64) ([]byte, bool) {
+	for len(data) > 0 {
+		tag, n := binary.Uvarint(data)
+		if n <= 0 {
+			return nil, false
+		}
+		data = data[n:]
+		fieldNum := tag >> 3
+		wireType := tag & 7
+		switch wireType {
+		case 0: // varint
+			_, m := binary.Uvarint(data)
+			if m <= 0 {
+				return nil, false
+			}
+			data = data[m:]
+		case 1: // 64-bit
+			if len(data) < 8 {
+				return nil, false
+			}
+			data = data[8:]
+		case 2: // length-delimited
+			length, m := binary.Uvarint(data)
+			if m <= 0 || length > uint64(len(data)-m) {
+				return nil, false
+			}
+			val := data[m : m+int(length)]
+			if fieldNum == target {
+				return val, true
+			}
+			data = data[m+int(length):]
+		case 5: // 32-bit
+			if len(data) < 4 {
+				return nil, false
+			}
+			data = data[4:]
+		default:
+			return nil, false
+		}
+	}
+	return nil, false
+}
+
+func antigravityArgsIsDaemon(argsJSON string) bool {
+	if strings.TrimSpace(argsJSON) == "" {
+		return false
+	}
+	var args struct {
+		IsDaemon      bool `json:"IsDaemon"`
+		IsDaemonSnake bool `json:"is_daemon"`
+	}
+	return json.Unmarshal([]byte(argsJSON), &args) == nil && (args.IsDaemon || args.IsDaemonSnake)
+}
+
+func antigravityStepOutlivesTurn(toolName string) bool {
+	switch strings.ToLower(strings.TrimSpace(toolName)) {
+	case "run_command", "bash", "shell", "execute_command",
+		"schedule", "invoke_subagent", "start_subagent", "run_workflow", "swarm":
+		return true
+	default:
+		return false
 	}
 }
 
 func classifyAntigravityStep(stepType, status int) antigravityProbeState {
+	return classifyAntigravityStepPayload(stepType, status, nil)
+}
+
+func classifyAntigravityStepPayload(stepType, status int, payload []byte) antigravityProbeState {
 	switch stepType {
-	case 14, 101: // USER_INPUT or SYSTEM_MESSAGE (background command/subagent/timer wakeup)
+	case 14: // USER_INPUT
+		return antigravityProbePending
+	case 101: // SYSTEM_MESSAGE (background command/subagent/timer wakeup)
+		if bytes.Contains(payload, []byte("priority=MESSAGE_PRIORITY_LOW")) {
+			return antigravityProbeIdle
+		}
 		return antigravityProbePending
 	case 132: // Tool step awaiting a planner response (unless canceled)
 		if status == 6 {

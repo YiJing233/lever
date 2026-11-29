@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"database/sql"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -462,5 +463,240 @@ func TestAntigravityDetachedSubagentRejectsSymlinkedInbox(t *testing.T) {
 	}
 	if len(outcomes) != 0 {
 		t.Fatalf("symlinked inbox file should be ignored, got %+v", outcomes)
+	}
+}
+
+func encodeTestProtoBytes(field uint64, val []byte) []byte {
+	var out []byte
+	out = binary.AppendUvarint(out, (field<<3)|2)
+	out = binary.AppendUvarint(out, uint64(len(val)))
+	return append(out, val...)
+}
+
+func encodeTestToolMetadata(id, name, argsJSON string) []byte {
+	var toolCall []byte
+	toolCall = append(toolCall, encodeTestProtoBytes(1, []byte(id))...)
+	toolCall = append(toolCall, encodeTestProtoBytes(2, []byte(name))...)
+	if argsJSON != "" {
+		toolCall = append(toolCall, encodeTestProtoBytes(3, []byte(argsJSON))...)
+	}
+	return encodeTestProtoBytes(4, toolCall)
+}
+
+func (f *antigravityChildFixture) openChildDB(child string) *sql.DB {
+	f.Helper()
+	dbPath := filepath.Join(f.store.dataDir, "conversations", child+".db")
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		f.Fatal(err)
+	}
+	f.Cleanup(func() { _ = db.Close() })
+	if _, err := db.Exec("PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS steps(idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB, step_payload BLOB)"); err != nil {
+		f.Fatal(err)
+	}
+	return db
+}
+
+func (f *antigravityChildFixture) setChildStep(db *sql.DB, idx, stepType, status int, metadata, payload []byte) {
+	f.Helper()
+	if _, err := db.Exec("INSERT OR REPLACE INTO steps(idx, step_type, status, metadata, step_payload) VALUES(?,?,?,?,?)", idx, stepType, status, metadata, payload); err != nil {
+		f.Fatal(err)
+	}
+}
+
+func TestAntigravityDetachedSubagentInterimProgressStaysRunning(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newAntigravityChildFixture(t)
+		p := startAntigravityPromptWithProbe(t, f.store.watchBackground())
+		p.runtime.background.childProbe = f.store.watchSubagents("test-session")
+
+		f.declare(1, "launch", "harness", "SUBAGENT_STATE_ALIVE")
+		childDB := f.openChildDB("harness")
+		f.setChildStep(childDB, 10, 132, 2, encodeTestToolMetadata("cmd-bg", "run_command", `{"CommandLine":"pnpm test:perf"}`), nil)
+		f.setChildStep(childDB, 11, 132, 2, encodeTestToolMetadata("sched-bg", "schedule", `{"DurationSeconds":120}`), nil)
+		f.setChildStep(childDB, 12, 132, 2, encodeTestToolMetadata("srv", "run_command", `{"CommandLine":"npm run dev","IsDaemon":true}`), nil)
+		f.setChildStep(childDB, 13, 132, 2, encodeTestToolMetadata("read-orphan", "read_file", `{"Path":"README.md"}`), nil)
+
+		p.tool("launch", "other", "Run invoke_subagent", "in_progress")
+		p.completeTool("launch")
+		p.tool("timer-parent", "other", "Run schedule", "in_progress")
+		p.message("Waiting for harness.")
+		p.endPrompt()
+		p.checkRunning()
+
+		// Child sends an interim progress update while still working: tool error step
+		// awaiting planner, plus active background run_command and schedule.
+		f.setChildStep(childDB, 14, 132, 3, encodeTestToolMetadata("msg-1", "send_message", `{"Message":"Status: first run in progress"}`), nil)
+		f.setChildStep(childDB, 15, 132, 7, encodeTestToolMetadata("sched-dup", "schedule", `{"DurationSeconds":90}`), nil)
+		f.report(2, "harness", "test-session", "Status: first run in progress")
+		// Parent's timer cancels early on the progress message; parent replies and goes idle.
+		p.completeTool("timer-parent")
+		f.step(5, 15, nil, nil)
+		p.message("Waiting for baseline numbers.")
+
+		// Must stay alive while child step 15 awaits planner response.
+		p.settle()
+		p.checkRunning()
+		if child := p.sink.byID["subagent:launch"]; child.Status != "running" || child.Subagent.Progress != "Status: first run in progress" {
+			t.Fatalf("interim progress prematurely finished subagent: %+v", child)
+		}
+
+		// Even after child yields its turn (PLANNER_RESPONSE DONE), its non-daemon
+		// background command (step 10) and schedule (step 11) keep it running.
+		f.setChildStep(childDB, 16, 15, 3, nil, nil)
+		p.settle()
+		p.checkRunning()
+
+		// Background command & schedule finish, but an unread high-priority wake is
+		// sitting in child's inbox before agy dequeues it into steps.
+		f.setChildStep(childDB, 10, 132, 3, encodeTestToolMetadata("cmd-bg", "run_command", `{"CommandLine":"pnpm test:perf"}`), nil)
+		f.setChildStep(childDB, 11, 132, 3, encodeTestToolMetadata("sched-bg", "schedule", `{"DurationSeconds":120}`), nil)
+		f.writeJSON(
+			filepath.Join(f.store.dataDir, "brain", "harness", ".system_generated", "messages", "wake-task.json"),
+			object{"id": "wake-task", "sender": "harness/task-10", "recipient": "harness", "priority": "MESSAGE_PRIORITY_HIGH", "content": "Command exited with code 0"},
+		)
+		p.settle()
+		p.checkRunning()
+
+		// Child consumes the wake, sends final baseline report, and finishes its turn.
+		// Both the daemon command (step 12) and orphaned read_file (step 13) remain
+		// status=2 and must NOT hold the completed child open.
+		f.writeJSON(
+			filepath.Join(f.store.dataDir, "brain", "harness", ".system_generated", "messages", "read.json"),
+			object{"wake-task": true},
+		)
+		f.setChildStep(childDB, 17, 15, 3, nil, nil)
+		f.writeJSON(
+			filepath.Join(f.store.dataDir, "brain", "test-session", ".system_generated", "messages", "020-final.json"),
+			object{
+				"id":        "020-final",
+				"sender":    "harness",
+				"recipient": "test-session",
+				"priority":  "MESSAGE_PRIORITY_HIGH",
+				"timestamp": f.nextTimestamp(),
+				"content":   "Baseline: typing p95=42ms",
+			},
+		)
+		p.settle()
+		p.checkRunning()
+		if child := p.sink.byID["subagent:launch"]; child.Status != "completed" || child.Text != "Baseline: typing p95=42ms" {
+			t.Fatalf("child did not finish with final report: %+v", child)
+		}
+
+		// Parent reads the high-priority report, answers, and settles cleanly.
+		f.writeJSON(
+			filepath.Join(f.store.dataDir, "brain", "test-session", ".system_generated", "messages", "read.json"),
+			object{"020-final": true},
+		)
+		p.message("\n\nOptimized based on baseline.")
+		p.settle()
+		p.checkResult(nil)
+		if last := p.sink.items[len(p.sink.items)-1]; !strings.HasSuffix(last.Text, "Optimized based on baseline.") {
+			t.Fatalf("missing parent final synthesis: %+v", last)
+		}
+	})
+}
+
+func TestAntigravityDetachedSubagentIdleSystemNoticeSettles(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newAntigravityChildFixture(t)
+		p := startAntigravityPromptWithProbe(t, f.store.watchBackground())
+		p.runtime.background.childProbe = f.store.watchSubagents("test-session")
+
+		f.declare(1, "launch", "quiet-child", "SUBAGENT_STATE_ALIVE")
+		childDB := f.openChildDB("quiet-child")
+		f.setChildStep(childDB, 1, 15, 3, nil, nil)
+
+		p.tool("launch", "other", "Run invoke_subagent", "in_progress")
+		p.completeTool("launch")
+		p.message("Waiting for child.")
+		p.endPrompt()
+		p.settle()
+		p.checkRunning()
+
+		// Child goes idle without send_message; agy writes a system notice with
+		// sourceMetadata.conversationId pointing to the child.
+		f.writeJSON(
+			filepath.Join(f.store.dataDir, "brain", "test-session", ".system_generated", "messages", "idle.json"),
+			object{
+				"id":        "idle",
+				"recipient": "test-session",
+				"sender":    "system",
+				"priority":  "MESSAGE_PRIORITY_HIGH",
+				"timestamp": f.nextTimestamp(),
+				"content":   "Subagent quiet-child has gone idle. This was the subagent's most recent response: PONG",
+				"sourceMetadata": object{
+					"conversationId": "quiet-child",
+				},
+			},
+		)
+		f.writeJSON(
+			filepath.Join(f.store.dataDir, "brain", "test-session", ".system_generated", "messages", "read.json"),
+			object{"idle": true},
+		)
+		p.settle()
+		p.checkRunning()
+		p.message("\n\nChild answered PONG.")
+		p.settle()
+		p.checkResult(nil)
+		if child := p.sink.byID["subagent:launch"]; child.Status != "completed" || !strings.Contains(child.Text, "PONG") {
+			t.Fatalf("idle system notice did not complete child: %+v", child)
+		}
+	})
+}
+
+func TestAntigravityDetachedSubagentNestedGrandchildStaysRunning(t *testing.T) {
+	f := newAntigravityChildFixture(t)
+	f.declare(1, "launch", "child-1", "SUBAGENT_STATE_ALIVE")
+	childDB := f.openChildDB("child-1")
+	f.setChildStep(childDB, 1, 15, 3, nil, nil)
+	f.report(2, "child-1", "test-session", "Delegated to grandchild.")
+
+	// child-1 launched grandchild-1 which has not reported yet.
+	f.writeJSON(
+		filepath.Join(f.store.dataDir, "brain", "child-1", ".system_generated", "subagents", "grandchild-1.json"),
+		antigravityChildRecord{ConversationID: "grandchild-1", State: "SUBAGENT_STATE_ALIVE"},
+	)
+	f.writeJSON(
+		filepath.Join(f.store.dataDir, "brain", "grandchild-1", ".system_generated", "messages", "001-launch.json"),
+		object{
+			"sender":    "child-1",
+			"recipient": "grandchild-1",
+			"timestamp": f.nextTimestamp(),
+			"content":   "Do sub-task",
+			"sourceMetadata": object{
+				"tool": object{
+					"conversationId": "child-1",
+					"toolCall":       object{"id": "grand-launch", "name": "invoke_subagent"},
+				},
+			},
+		},
+	)
+
+	probe := f.store.watchSubagents("test-session")
+	outcomes, err := probe(context.Background(), map[string]int{"launch": 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if outcomes["launch"].status != "running" {
+		t.Fatalf("expected child with active grandchild to stay running, got %+v", outcomes["launch"])
+	}
+
+	// Once grandchild reports and goes idle, child-1 becomes reported.
+	f.writeJSON(
+		filepath.Join(f.store.dataDir, "brain", "child-1", ".system_generated", "messages", "002-grand-report.json"),
+		object{
+			"sender":    "grandchild-1",
+			"recipient": "child-1",
+			"timestamp": f.nextTimestamp(),
+			"content":   "Grandchild done.",
+		},
+	)
+	outcomes, err = probe(context.Background(), map[string]int{"launch": 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if outcomes["launch"].status != "reported" {
+		t.Fatalf("expected child to report once grandchild finished, got %+v", outcomes["launch"])
 	}
 }
