@@ -1,4 +1,11 @@
-import { Bot, MessagesSquare, Puzzle, Rss, Zap } from "lucide-react";
+import {
+  Bot,
+  LayoutGrid,
+  MessagesSquare,
+  Puzzle,
+  Rss,
+  Zap,
+} from "lucide-react";
 import type { TFunction } from "i18next";
 import type { Plugin, PluginContributions } from "@/api/types.gen";
 import { pluginDescription, pluginName } from "./PluginCard";
@@ -8,6 +15,7 @@ const kinds = {
   taskSources: { label: "plugins.kind.taskSources", icon: Rss },
   channels: { label: "plugins.kind.channels", icon: MessagesSquare },
   eventSources: { label: "plugins.kind.eventSources", icon: Zap },
+  views: { label: "plugins.kind.views", icon: LayoutGrid },
 } as const satisfies Record<
   keyof PluginContributions,
   { label: string; icon: typeof Bot }

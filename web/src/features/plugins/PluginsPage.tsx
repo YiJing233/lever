@@ -71,6 +71,7 @@ import {
 import { PluginIndex } from "./PluginIndex";
 import { PluginTaskSourcesPanel } from "./PluginTaskSourcesPanel";
 import { PluginEventSourcesPanel } from "./PluginEventSourcesPanel";
+import { PluginViewsPanel } from "./PluginViewsPanel";
 import { PluginSubscriptionsView } from "./PluginSubscriptionsView";
 import { groupPlugins, pluginKindLabel } from "./pluginGroups";
 import "./plugins.css";
@@ -101,6 +102,9 @@ export default function PluginsPage({
   onOpenPersonalReceipt,
   onOpenWorks,
   onOpenAutomations,
+  onOpenPrimaryView,
+  onOpenWorkspaceTab,
+  onReloadView,
 }: {
   agents: Agent[];
   initialPlugin?: string;
@@ -112,6 +116,9 @@ export default function PluginsPage({
   ) => void;
   onOpenWorks?: () => void;
   onOpenAutomations?: (automationId?: string) => void;
+  onOpenPrimaryView?: (pluginId: string, viewId: string) => void;
+  onOpenWorkspaceTab?: (pluginId: string, viewId: string) => void;
+  onReloadView?: (pluginId: string, viewId: string) => void;
 }) {
   const { t, i18n } = useTranslation();
   const plugins = useQuery({
@@ -400,10 +407,11 @@ export default function PluginsPage({
   const hasProviders = !!plugin?.manifest.contributes.providers?.length;
   const hasTaskSources = !!plugin?.manifest.contributes.taskSources?.length;
   const hasEventSources = !!plugin?.manifest.contributes.eventSources?.length;
+  const hasViews = !!plugin?.manifest.contributes.views?.length;
   const isChannel =
     !!plugin && (isFeishuPlugin(plugin) || isPersonalChannelPlugin(plugin));
   const hasRichConfig =
-    isChannel || hasProviders || hasTaskSources || hasEventSources;
+    isChannel || hasProviders || hasTaskSources || hasEventSources || hasViews;
 
   return (
     <main
@@ -887,6 +895,14 @@ export default function PluginsPage({
                     plugin={plugin}
                     agents={agents}
                     onOpenAutomations={onOpenAutomations}
+                  />
+                )}
+                {hasViews && (
+                  <PluginViewsPanel
+                    plugin={plugin}
+                    onOpenPrimaryView={onOpenPrimaryView}
+                    onOpenWorkspaceTab={onOpenWorkspaceTab}
+                    onReloadView={onReloadView}
                   />
                 )}
               </div>

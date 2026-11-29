@@ -16,8 +16,34 @@ import {
   useReducedMotion,
   type MotionStyle,
 } from "motion/react";
+import {
+  DndContext,
+  PointerSensor,
+  closestCenter,
+  useSensor,
+  useSensors,
+} from "@dnd-kit/core";
+import {
+  SortableContext,
+  arrayMove,
+  useSortable,
+  verticalListSortingStrategy,
+} from "@dnd-kit/sortable";
+import { CSS } from "@dnd-kit/utilities";
 import { cn } from "@/lib/utils";
 import type { ProviderInfo } from "@/api/types.gen";
+import {
+  ActionContextMenu,
+  rowMenuHandlers,
+  type MenuAction,
+  type MenuAnchor,
+} from "@/components/ui/action-context-menu";
+import { PluginViewIcon } from "@/features/plugins/views/PluginViewIcon";
+import {
+  pluginPrimaryPage,
+  type PluginPrimaryPage,
+  type PluginViewDescriptor,
+} from "@/features/plugins/views/pluginViewsModel";
 import { SubscriptionUsage } from "@/features/runtime/SubscriptionUsage";
 import { usePreferences } from "@/features/settings/Preferences";
 import {
@@ -218,7 +244,7 @@ function useNavigationSizing(continuousResize: boolean) {
   };
 }
 
-export type PrimaryPage =
+export type BuiltinPrimaryPage =
   | "agents"
   | "tasks"
   | "automations"
@@ -226,12 +252,15 @@ export type PrimaryPage =
   | "plugins"
   | "settings";
 
+export type PrimaryPage = BuiltinPrimaryPage | PluginPrimaryPage;
+
 type NavigationProps = {
   page: PrimaryPage;
   providers: ProviderInfo[];
+  pluginViews?: readonly PluginViewDescriptor[];
   taskAlert?: boolean;
   settingsAlert?: boolean;
-  onPreview: (page: PrimaryPage) => void;
+  onPreview: (page: BuiltinPrimaryPage) => void;
   onAgents: () => void;
   onTasks: () => void;
   onAutomations: () => void;
@@ -239,6 +268,11 @@ type NavigationProps = {
   onUsageStats: () => void;
   onSettings: () => void;
   onPlugins: () => void;
+  onSelectPluginView?: (item: PluginViewDescriptor) => void;
+  onReloadPluginView?: (item: PluginViewDescriptor) => void;
+  onUnpinPluginView?: (item: PluginViewDescriptor) => void;
+  onOpenPluginSettings?: (pluginId: string) => void;
+  onReorderPluginViews?: (orderedKeys: string[]) => void;
 };
 
 export function WorkbenchShell({
@@ -287,7 +321,7 @@ function NavIcon({
   name,
   size = 19,
 }: {
-  name: PrimaryPage;
+  name: BuiltinPrimaryPage;
   size?: number;
 }) {
   const maskId = useId();
@@ -411,9 +445,114 @@ function NavIcon({
   }
 }
 
+function SortablePluginNavItem({
+  item,
+  active,
+  onSelect,
+  onReload,
+  onUnpin,
+  onOpenSettings,
+}: {
+  item: PluginViewDescriptor;
+  active: boolean;
+  onSelect: () => void;
+  onReload?: () => void;
+  onUnpin?: () => void;
+  onOpenSettings?: () => void;
+}) {
+  const { t } = useTranslation();
+  const reduceMotion = useReducedMotion();
+  const [menu, setMenu] = useState<MenuAnchor>();
+  const {
+    attributes,
+    listeners,
+    setNodeRef,
+    transform,
+    transition,
+    isDragging,
+  } = useSortable({
+    id: item.key,
+    transition: reduceMotion
+      ? null
+      : { duration: 160, easing: "cubic-bezier(0.23, 1, 0.32, 1)" },
+  });
+
+  const actions: (MenuAction | null)[] = [];
+  if (menu) {
+    if (onReload) {
+      actions.push({
+        id: "reload",
+        label: t("plugins.views.reload"),
+        run: onReload,
+      });
+    }
+    if (onUnpin) {
+      actions.push({
+        id: "unpin",
+        label: t("plugins.views.unpin"),
+        run: onUnpin,
+      });
+    }
+    if (onOpenSettings) {
+      if (actions.length) actions.push(null);
+      actions.push({
+        id: "settings",
+        label: t("plugins.views.pluginSettings"),
+        run: onOpenSettings,
+      });
+    }
+  }
+
+  return (
+    <>
+      <button
+        ref={setNodeRef}
+        type="button"
+        {...attributes}
+        {...listeners}
+        {...rowMenuHandlers(setMenu)}
+        className={cn(
+          "navigation-item",
+          active && "active",
+          isDragging && "navigation-item-dragging",
+        )}
+        style={{
+          transform: CSS.Translate.toString(transform),
+          transition,
+        }}
+        aria-label={item.view.title}
+        title={item.view.title}
+        onClick={onSelect}
+        aria-current={active ? "page" : undefined}
+      >
+        <PluginViewIcon
+          pluginId={item.pluginId}
+          viewId={item.view.id}
+          revision={item.pluginRevision}
+          icon={item.view.icon}
+          size={19}
+        />
+        <span>{item.view.title}</span>
+      </button>
+      {menu && actions.length > 0 && (
+        <ActionContextMenu
+          point={menu}
+          label={item.view.title}
+          actions={actions}
+          onClose={(restoreFocus) => {
+            setMenu(undefined);
+            if (restoreFocus) menu.trigger.focus({ preventScroll: true });
+          }}
+        />
+      )}
+    </>
+  );
+}
+
 function PrimaryNavigation({
   page,
   providers,
+  pluginViews = [],
   taskAlert = false,
   settingsAlert = false,
   onPreview,
@@ -424,6 +563,11 @@ function PrimaryNavigation({
   onUsageStats,
   onSettings,
   onPlugins,
+  onSelectPluginView,
+  onReloadPluginView,
+  onUnpinPluginView,
+  onOpenPluginSettings,
+  onReorderPluginViews,
   navigation,
 }: NavigationProps & { navigation: ReturnType<typeof useNavigationSizing> }) {
   const { t } = useTranslation();
@@ -432,6 +576,10 @@ function PrimaryNavigation({
     preferences.shortcutOverrides,
     "openSettings",
   );
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
+  );
+  const pluginViewKeys = pluginViews.map((item) => item.key);
   const { sizing, restingWidth, width, resizing, toggle, handleProps } =
     navigation;
   return (
@@ -508,6 +656,59 @@ function PrimaryNavigation({
         <NavIcon name="plugins" />
         <span>{t("nav.plugins")}</span>
       </button>
+      {pluginViews.length > 0 && (
+        <>
+          <div className="navigation-divider" role="separator" />
+          <div className="navigation-plugin-group">
+            <DndContext
+              sensors={sensors}
+              collisionDetection={closestCenter}
+              modifiers={[
+                ({ transform }) => ({ ...transform, x: 0 }),
+              ]}
+              onDragEnd={({ active, over }) => {
+                if (!over || active.id === over.id || !onReorderPluginViews)
+                  return;
+                const oldIndex = pluginViewKeys.indexOf(String(active.id));
+                const newIndex = pluginViewKeys.indexOf(String(over.id));
+                if (oldIndex < 0 || newIndex < 0) return;
+                onReorderPluginViews(
+                  arrayMove(pluginViewKeys, oldIndex, newIndex),
+                );
+              }}
+            >
+              <SortableContext
+                items={pluginViewKeys}
+                strategy={verticalListSortingStrategy}
+              >
+                {pluginViews.map((item) => (
+                  <SortablePluginNavItem
+                    key={item.key}
+                    item={item}
+                    active={page === pluginPrimaryPage(item.pluginId, item.view.id)}
+                    onSelect={() => onSelectPluginView?.(item)}
+                    onReload={
+                      onReloadPluginView
+                        ? () => onReloadPluginView(item)
+                        : undefined
+                    }
+                    onUnpin={
+                      onUnpinPluginView
+                        ? () => onUnpinPluginView(item)
+                        : undefined
+                    }
+                    onOpenSettings={
+                      onOpenPluginSettings
+                        ? () => onOpenPluginSettings(item.pluginId)
+                        : undefined
+                    }
+                  />
+                ))}
+              </SortableContext>
+            </DndContext>
+          </div>
+        </>
+      )}
       <div className="flex-1" />
       <SubscriptionUsage
         providers={providers}

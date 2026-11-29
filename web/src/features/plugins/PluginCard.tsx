@@ -1,4 +1,11 @@
-import { ChevronRight, Mail, MessagesSquare, Rss, Zap } from "lucide-react";
+import {
+  ChevronRight,
+  LayoutGrid,
+  Mail,
+  MessagesSquare,
+  Rss,
+  Zap,
+} from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import type { ReactNode } from "react";
@@ -6,6 +13,7 @@ import type { ChannelView, Plugin, ProviderInfo } from "@/api/types.gen";
 import { RuntimeIcon } from "@/components/RuntimeIcon";
 import { Button } from "@/components/ui/button";
 import { feishuStatus } from "./channelQuery";
+import { PluginViewIcon } from "./views/PluginViewIcon";
 import larkMark from "./icons/lark.svg";
 
 function pluginRuntimeStatus(
@@ -130,6 +138,7 @@ export function PluginIcon({ plugin, size }: { plugin: Plugin; size: number }) {
   }
   const driver = plugin.manifest.contributes.providers?.[0]?.driver;
   const eventSource = plugin.manifest.contributes.eventSources?.[0];
+  const firstView = plugin.manifest.contributes.views?.[0];
   const EventIcon =
     plugin.id === "lever.imap-mail" && eventSource?.id === "new-email"
       ? Mail
@@ -140,8 +149,18 @@ export function PluginIcon({ plugin, size }: { plugin: Plugin; size: number }) {
     <MessagesSquare width={size} height={size} aria-hidden="true" />
   ) : eventSource ? (
     <EventIcon width={size} height={size} aria-hidden="true" />
-  ) : (
+  ) : plugin.manifest.contributes.taskSources?.length ? (
     <Rss width={size} height={size} aria-hidden="true" />
+  ) : firstView ? (
+    <PluginViewIcon
+      pluginId={plugin.id}
+      viewId={firstView.id}
+      revision={plugin.revision}
+      icon={firstView.icon}
+      size={size}
+    />
+  ) : (
+    <LayoutGrid width={size} height={size} aria-hidden="true" />
   );
 }
 
@@ -202,6 +221,7 @@ export function PluginCard({
       : "plugins.local";
   const hasTaskSources = !!plugin.manifest.contributes.taskSources?.length;
   const hasEventSources = !!plugin.manifest.contributes.eventSources?.length;
+  const viewCount = plugin.manifest.contributes.views?.length ?? 0;
 
   const metric = [
     plugin.manifest.contributes.providers?.length && connections
@@ -219,6 +239,7 @@ export function PluginCard({
     hasEventSources && eventConsumerCount !== undefined
       ? t("plugins.eventSource.count", { count: eventConsumerCount })
       : undefined,
+    viewCount > 0 ? t("plugins.views.count", { count: viewCount }) : undefined,
     route,
   ]
     .filter(Boolean)

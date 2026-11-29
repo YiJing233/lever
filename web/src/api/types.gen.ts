@@ -592,6 +592,50 @@ export interface LocalStats {
 }
 
 //////////
+// source: plugin_views.go
+
+export interface ViewContribution {
+  id: string;
+  title: string;
+  surface: 'primary' | 'workspaceTab';
+  icon?: string;
+  entry: string;
+  backend?: ViewBackend;
+  permissions?: string[];
+  connectOrigins?: string[];
+}
+export interface ViewBackend {
+  driver: 'action-stdio-v1';
+  command: string;
+}
+export interface PluginViewSession {
+  url: string;
+  origin: string;
+  token: string;
+  nonce: string;
+  parentOrigin: string;
+}
+export interface PluginViewContext {
+  surface: 'primary' | 'workspaceTab';
+  agentId?: string;
+  chatId?: string;
+  sessionId?: string;
+  scopePaths?: string[];
+}
+export interface PluginViewActionRequest {
+  params?: unknown;
+  context?: PluginViewContext;
+}
+export interface PluginViewActionResponse {
+  data: unknown;
+}
+export interface PluginStorageEntry {
+  key: string;
+  value: string;
+  updatedAt: number /* int64 */;
+}
+
+//////////
 // source: shared_conversations.go
 
 /**
@@ -1981,6 +2025,7 @@ export interface PluginContributions {
   taskSources?: TaskSourceContribution[];
   channels?: ChannelContribution[];
   eventSources?: EventSourceContribution[];
+  views?: ViewContribution[];
 }
 export interface EventSourceContribution {
   id: string;

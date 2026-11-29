@@ -54,6 +54,10 @@ type Preferences = {
   shortcutOverrides: ShortcutOverrides;
   // Tools kept in the workspace overflow menu instead of the toolbar.
   hiddenWorkspaceTools: ToolbarTool[];
+  // User-defined ordering for pinned plugin primary navigation views (`<pluginId>:<viewId>`).
+  pluginViewOrder: string[];
+  // Plugin primary navigation views explicitly unpinned by the user.
+  unpinnedPluginViews: string[];
 };
 
 const defaults: Preferences = {
@@ -71,6 +75,8 @@ const defaults: Preferences = {
   maxWorkspaceTabs: 5,
   shortcutOverrides: {},
   hiddenWorkspaceTools: ["browser", "profile"],
+  pluginViewOrder: [],
+  unpinnedPluginViews: [],
 };
 const storageKey = "lever:preferences";
 
@@ -135,6 +141,24 @@ function readPreferences(): Preferences {
             saved.hiddenWorkspaceTools.includes(tool),
           )
         : defaults.hiddenWorkspaceTools,
+      pluginViewOrder: Array.isArray(saved?.pluginViewOrder)
+        ? Array.from(
+            new Set(
+              (saved.pluginViewOrder as unknown[]).filter(
+                (v): v is string => typeof v === "string" && v.length > 0,
+              ),
+            ),
+          )
+        : defaults.pluginViewOrder,
+      unpinnedPluginViews: Array.isArray(saved?.unpinnedPluginViews)
+        ? Array.from(
+            new Set(
+              (saved.unpinnedPluginViews as unknown[]).filter(
+                (v): v is string => typeof v === "string" && v.length > 0,
+              ),
+            ),
+          )
+        : defaults.unpinnedPluginViews,
     };
   } catch {
     return defaults;

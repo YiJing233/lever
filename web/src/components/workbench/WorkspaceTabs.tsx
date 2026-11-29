@@ -36,6 +36,7 @@ import {
   MessageCircle,
   MessagesCircle,
   NotebookText,
+  Puzzle,
   TerminalSquare,
   User,
   X,
@@ -43,6 +44,7 @@ import {
 import { useTranslation } from "react-i18next";
 import type { Agent } from "@/api/types.gen";
 import { AgentAvatar } from "@/features/agents/AgentAvatar";
+import { PluginViewIcon } from "@/features/plugins/views/PluginViewIcon";
 import {
   ActionContextMenu,
   rowMenuHandlers,
@@ -67,6 +69,7 @@ export const tabIcons = {
   browser: Globe,
   notes: NotebookText,
   profile: User,
+  plugin: Puzzle,
 };
 export type TabKind = keyof typeof tabIcons;
 type TabDrag = { id: string; rect: ClientRect; row: DOMRect };
@@ -485,7 +488,19 @@ const SortableTab = memo(function SortableTab({
             }
           }}
         >
-          {tabAgent ? <AgentAvatar agent={tabAgent} size="xs" /> : <Icon size={14} />}
+          {tabAgent ? (
+            <AgentAvatar agent={tabAgent} size="xs" />
+          ) : tab.kind === "plugin" ? (
+            <PluginViewIcon
+              pluginId={tab.pluginView.pluginId}
+              viewId={tab.pluginView.viewId}
+              revision={tab.pluginView.revision}
+              icon={tab.pluginView.icon}
+              size={14}
+            />
+          ) : (
+            <Icon size={14} />
+          )}
           <span className={preview ? "italic" : undefined}>{tab.title}</span>
         </button>
         {menu && (

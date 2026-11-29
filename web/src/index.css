@@ -356,6 +356,67 @@ button:focus-visible,
 .navigation-item > span {
   display: none;
 }
+.navigation-item > .plugin-view-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.navigation-divider {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--surface-border);
+  flex-shrink: 0;
+}
+.navigation-plugin-group {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: none;
+}
+.navigation-plugin-group::-webkit-scrollbar {
+  display: none;
+}
+.navigation-item-dragging {
+  position: relative;
+  z-index: 10;
+  background: var(--control-selected);
+  color: var(--foreground);
+}
+.plugin-view-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.plugin-view-workspace {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  overflow: hidden;
+}
+.plugin-view-frame {
+  display: block;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  flex: 1;
+  border: 0;
+  background: var(--background);
+}
+.plugin-view-state {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
+}
 @container primary-navigation (min-width: 5rem) {
   .navigation-item {
     /* Grow the inset and gap together while keeping room for the longest label. */

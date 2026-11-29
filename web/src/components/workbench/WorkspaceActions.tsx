@@ -21,12 +21,18 @@ import {
   DropdownMenuContent,
   DropdownMenuGroup,
   DropdownMenuItem,
+  DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuSub,
   DropdownMenuSubContent,
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { PluginViewIcon } from "@/features/plugins/views/PluginViewIcon";
+import {
+  pluginWorkspaceTabId,
+  type PluginViewDescriptor,
+} from "@/features/plugins/views/pluginViewsModel";
 import {
   toolbarTools,
   usePreferences,
@@ -51,9 +57,24 @@ export function toolTab(kind: WorkspaceTool, sessionId?: string): WorkspaceTab {
     sessionId,
   };
 }
+export function pluginViewTab(item: PluginViewDescriptor): WorkspaceTab {
+  return {
+    id: pluginWorkspaceTabId(item.pluginId, item.view.id),
+    kind: "plugin",
+    title: item.view.title,
+    pluginView: {
+      pluginId: item.pluginId,
+      viewId: item.view.id,
+      icon: item.view.icon,
+      revision: item.pluginRevision,
+    },
+  };
+}
+
 type NewTabActions = {
   archived: boolean;
   canOpenDiff: boolean;
+  pluginViews?: readonly PluginViewDescriptor[];
   onNewChat: () => void;
   onOpen: (tab: WorkspaceTab) => void;
 };
@@ -123,6 +144,7 @@ export function WorkspaceActions({
           <ToolbarTools
             selected={selected}
             gitStatus={gitStatus}
+            pluginViews={newTabActions.pluginViews}
             onOpen={onOpen}
           />
         </>
@@ -134,10 +156,12 @@ export function WorkspaceActions({
 function ToolbarTools({
   selected,
   gitStatus,
+  pluginViews = [],
   onOpen,
 }: {
   selected?: WorkspaceTab;
   gitStatus?: ReactNode;
+  pluginViews?: readonly PluginViewDescriptor[];
   onOpen: (tab: WorkspaceTab) => void;
 }) {
   const { t } = useTranslation();
@@ -180,7 +204,8 @@ function ToolbarTools({
             aria-label={moreLabel}
             title={moreLabel}
             className={cn(
-              hidden.some((kind) => kind === selected?.kind) &&
+              (hidden.some((kind) => kind === selected?.kind) ||
+                selected?.kind === "plugin") &&
                 "text-foreground bg-accent",
             )}
           >
@@ -203,6 +228,31 @@ function ToolbarTools({
                     </DropdownMenuItem>
                   );
                 })}
+              </DropdownMenuGroup>
+              <DropdownMenuSeparator />
+            </>
+          )}
+          {pluginViews.length > 0 && (
+            <>
+              <DropdownMenuGroup>
+                <DropdownMenuLabel className="text-xs text-muted-foreground">
+                  {t("plugins.views.workspaceGroup")}
+                </DropdownMenuLabel>
+                {pluginViews.map((item) => (
+                  <DropdownMenuItem
+                    key={item.key}
+                    onSelect={() => onOpen(pluginViewTab(item))}
+                  >
+                    <PluginViewIcon
+                      pluginId={item.pluginId}
+                      viewId={item.view.id}
+                      revision={item.pluginRevision}
+                      icon={item.view.icon}
+                      size={14}
+                    />
+                    {item.view.title}
+                  </DropdownMenuItem>
+                ))}
               </DropdownMenuGroup>
               <DropdownMenuSeparator />
             </>
@@ -332,25 +382,53 @@ export function WorkspacePanelControls({
 function NewTabMenuItems({
   archived,
   canOpenDiff,
+  pluginViews = [],
   onNewChat,
   onOpen,
 }: NewTabActions) {
   const { t } = useTranslation();
   return (
-    <DropdownMenuGroup>
-      <DropdownMenuItem disabled={archived} onSelect={onNewChat}>
-        <MessageCircle />
-        {t("workspace.newChat")}
-      </DropdownMenuItem>
-      {availableTools(canOpenDiff).map((kind) => {
-        const Icon = tabIcons[kind];
-        return (
-          <DropdownMenuItem key={kind} onSelect={() => onOpen(toolTab(kind))}>
-            <Icon />
-            {t(`workspace.${kind}`)}
-          </DropdownMenuItem>
-        );
-      })}
-    </DropdownMenuGroup>
+    <>
+      <DropdownMenuGroup>
+        <DropdownMenuItem disabled={archived} onSelect={onNewChat}>
+          <MessageCircle />
+          {t("workspace.newChat")}
+        </DropdownMenuItem>
+        {availableTools(canOpenDiff).map((kind) => {
+          const Icon = tabIcons[kind];
+          return (
+            <DropdownMenuItem key={kind} onSelect={() => onOpen(toolTab(kind))}>
+              <Icon />
+              {t(`workspace.${kind}`)}
+            </DropdownMenuItem>
+          );
+        })}
+      </DropdownMenuGroup>
+      {pluginViews.length > 0 && (
+        <>
+          <DropdownMenuSeparator />
+          <DropdownMenuGroup>
+            <DropdownMenuLabel className="text-xs text-muted-foreground">
+              {t("plugins.views.workspaceGroup")}
+            </DropdownMenuLabel>
+            {pluginViews.map((item) => (
+              <DropdownMenuItem
+                key={item.key}
+                onSelect={() => onOpen(pluginViewTab(item))}
+              >
+                <PluginViewIcon
+                  pluginId={item.pluginId}
+                  viewId={item.view.id}
+                  revision={item.pluginRevision}
+                  icon={item.view.icon}
+                  size={14}
+                />
+                {item.view.title}
+              </DropdownMenuItem>
+            ))}
+          </DropdownMenuGroup>
+        </>
+      )}
+    </>
   );
 }

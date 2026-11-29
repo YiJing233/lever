@@ -49,6 +49,9 @@ func (s *Server) pluginRoutes(mux *http.ServeMux) {
 				respond(w, nil, err)
 				return
 			}
+			if !*input.Enabled {
+				s.revokePluginViews(id)
+			}
 		}
 		if input.UpdatePolicy != nil {
 			if _, err := a.SetPluginUpdatePolicy(r.Context(), id, *input.UpdatePolicy); err != nil {
@@ -64,10 +67,18 @@ func (s *Server) pluginRoutes(mux *http.ServeMux) {
 			respond(w, nil, err)
 			return
 		}
+		if applied {
+			s.revokePluginViews(p.ID)
+		}
 		respond(w, map[string]any{"plugin": p, "applied": applied}, nil)
 	})
 	mux.HandleFunc("DELETE /api/plugins/{id}", func(w http.ResponseWriter, r *http.Request) {
-		respond(w, map[string]bool{"uninstalled": true}, a.UpdatePlugin(r.Context(), r.PathValue("id"), false, true))
+		id := r.PathValue("id")
+		err := a.UpdatePlugin(r.Context(), id, false, true)
+		if err == nil {
+			s.revokePluginViews(id)
+		}
+		respond(w, map[string]bool{"uninstalled": true}, err)
 	})
 
 	preview := func(w http.ResponseWriter, r *http.Request) {
@@ -87,6 +98,9 @@ func (s *Server) pluginRoutes(mux *http.ServeMux) {
 	})
 	mux.HandleFunc("POST /api/plugin-previews/{preview}/apply", func(w http.ResponseWriter, r *http.Request) {
 		v, err := a.ApplyPluginPreview(r.Context(), r.PathValue("preview"))
+		if err == nil {
+			s.revokePluginViews(v.ID)
+		}
 		respond(w, v, err)
 	})
 	mux.HandleFunc("DELETE /api/plugin-previews/{preview}", func(w http.ResponseWriter, r *http.Request) {
@@ -99,11 +113,77 @@ func (s *Server) pluginRoutes(mux *http.ServeMux) {
 			respond(w, nil, err)
 			return
 		}
-		v, err := a.RollbackPlugin(r.Context(), r.PathValue("id"), input.Revision)
+		id := r.PathValue("id")
+		v, err := a.RollbackPlugin(r.Context(), id, input.Revision)
+		if err == nil {
+			s.revokePluginViews(id)
+		}
 		respond(w, v, err)
 	})
 	mux.HandleFunc("POST /api/plugins/{id}/reload", func(w http.ResponseWriter, r *http.Request) {
-		v, err := a.ReloadPlugin(r.Context(), r.PathValue("id"))
+		id := r.PathValue("id")
+		v, err := a.ReloadPlugin(r.Context(), id)
+		if err == nil {
+			s.revokePluginViews(id)
+		}
 		respond(w, v, err)
+	})
+	mux.HandleFunc("POST /api/plugins/{id}/views/{viewId}/session", s.createPluginViewSession)
+	mux.HandleFunc("GET /api/plugins/{id}/views/{viewId}/icon", func(w http.ResponseWriter, r *http.Request) {
+		svg, err := a.PluginViewIconSVG(r.Context(), r.PathValue("id"), r.PathValue("viewId"))
+		if err != nil {
+			respond(w, nil, err)
+			return
+		}
+		respond(w, map[string]string{"svg": svg}, nil)
+	})
+	mux.HandleFunc("POST /api/plugins/{id}/views/{viewId}/actions/{action}", func(w http.ResponseWriter, r *http.Request) {
+		var input model.PluginViewActionRequest
+		if r.ContentLength != 0 {
+			if err := read(w, r, &input); err != nil {
+				respond(w, nil, err)
+				return
+			}
+		}
+		v, err := a.InvokePluginViewAction(r.Context(), r.PathValue("id"), r.PathValue("viewId"), r.PathValue("action"), input)
+		respond(w, v, err)
+	})
+	mux.HandleFunc("GET /api/plugins/{id}/storage", func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		if key := r.URL.Query().Get("key"); key != "" {
+			entry, err := a.PluginStorageGet(r.Context(), id, key)
+			if err != nil {
+				respond(w, nil, err)
+				return
+			}
+			respond(w, map[string]any{"entry": entry}, nil)
+			return
+		}
+		entries, err := a.PluginStorageList(r.Context(), id, r.URL.Query().Get("prefix"))
+		if err != nil {
+			respond(w, nil, err)
+			return
+		}
+		respond(w, map[string]any{"entries": entries}, nil)
+	})
+	mux.HandleFunc("PUT /api/plugins/{id}/storage", func(w http.ResponseWriter, r *http.Request) {
+		var input struct {
+			Key   string `json:"key"`
+			Value string `json:"value"`
+		}
+		if err := read(w, r, &input); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		entry, err := a.PluginStorageSet(r.Context(), r.PathValue("id"), input.Key, input.Value)
+		respond(w, entry, err)
+	})
+	mux.HandleFunc("DELETE /api/plugins/{id}/storage", func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		if r.URL.Query().Get("all") == "true" {
+			respond(w, map[string]bool{"cleared": true}, a.ClearPluginStorage(r.Context(), id))
+			return
+		}
+		respond(w, map[string]bool{"deleted": true}, a.PluginStorageDelete(r.Context(), id, r.URL.Query().Get("key")))
 	})
 }

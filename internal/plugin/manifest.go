@@ -79,6 +79,21 @@ func readDirectory(directory string, managed bool) (model.PluginManifest, string
 			return manifest, "", err
 		}
 	}
+	for _, view := range manifest.Contributes.Views {
+		if _, _, err := ViewStaticRoot(directory, view.Entry); err != nil {
+			return manifest, "", err
+		}
+		if view.Backend != nil {
+			if _, err := PackageExecutable(directory, view.Backend.Command); err != nil {
+				return manifest, "", err
+			}
+		}
+		if isFile, _ := ValidateViewIcon(view.Icon); isFile {
+			if _, err := ReadViewIconSVG(directory, view.Icon); err != nil {
+				return manifest, "", err
+			}
+		}
+	}
 	for i := range manifest.Contributes.Providers {
 		item := &manifest.Contributes.Providers[i]
 		if RelativeCommand(item.Command) {
@@ -140,7 +155,7 @@ func Validate(manifest model.PluginManifest) error {
 		return errors.New("Plugin description can be up to 1000 characters")
 	}
 	if channels := manifest.Contributes.Channels; len(channels) != 0 {
-		if len(channels) != 1 || len(manifest.Contributes.Providers) != 0 || len(manifest.Contributes.EventSources) != 0 || len(manifest.Contributes.TaskSources) != 0 ||
+		if len(channels) != 1 || len(manifest.Contributes.Providers) != 0 || len(manifest.Contributes.EventSources) != 0 || len(manifest.Contributes.TaskSources) != 0 || len(manifest.Contributes.Views) != 0 ||
 			channels[0].Driver != PersonalChannelDriver ||
 			!identifier.MatchString(channels[0].ID) || strings.TrimSpace(channels[0].Name) == "" || len(channels[0].Name) > 100 ||
 			!filepath.IsLocal(channels[0].Command) {
@@ -151,8 +166,9 @@ func Validate(manifest model.PluginManifest) error {
 	providers := manifest.Contributes.Providers
 	eventSources := manifest.Contributes.EventSources
 	taskSources := manifest.Contributes.TaskSources
-	if (len(providers) == 0 && len(eventSources) == 0 && len(taskSources) == 0) || len(providers) > 32 || len(eventSources) > 32 || len(taskSources) > 32 {
-		return errors.New("Declare 1–32 providers, event sources, or task sources, or one local personal channel")
+	views := manifest.Contributes.Views
+	if (len(providers) == 0 && len(eventSources) == 0 && len(taskSources) == 0 && len(views) == 0) || len(providers) > 32 || len(eventSources) > 32 || len(taskSources) > 32 || len(views) > 16 {
+		return errors.New("Declare 1–32 providers, event sources, or task sources, 1–16 views, or one local personal channel")
 	}
 	seenProviders := map[string]bool{}
 	for _, item := range providers {
@@ -217,6 +233,57 @@ func Validate(manifest model.PluginManifest) error {
 		}
 		if strings.TrimSpace(item.Command) == "" || !filepath.IsLocal(item.Command) {
 			return errors.New("Task source contributions require a package-relative command")
+		}
+	}
+	seenViews := map[string]bool{}
+	for _, item := range views {
+		if !identifier.MatchString(item.ID) || seenViews[item.ID] || strings.TrimSpace(item.Title) == "" || len(item.Title) > 60 {
+			return errors.New("View contributions require unique IDs and titles (up to 60 characters)")
+		}
+		seenViews[item.ID] = true
+		if item.Surface != ViewSurfacePrimary && item.Surface != ViewSurfaceWorkspaceTab {
+			return fmt.Errorf("Unsupported view surface: %s", item.Surface)
+		}
+		if _, err := ValidateViewIcon(item.Icon); err != nil {
+			return err
+		}
+		ext := strings.ToLower(filepath.Ext(item.Entry))
+		if strings.TrimSpace(item.Entry) == "" || !filepath.IsLocal(item.Entry) || (ext != ".html" && ext != ".htm") {
+			return errors.New("View contributions require a package-relative HTML entry file")
+		}
+		if item.Backend != nil {
+			if item.Backend.Driver != ViewBackendActionDriver {
+				return fmt.Errorf("Unsupported view backend driver: %s", item.Backend.Driver)
+			}
+			if strings.TrimSpace(item.Backend.Command) == "" || !filepath.IsLocal(item.Backend.Command) {
+				return errors.New("View backends require a package-relative executable command")
+			}
+		}
+		if len(item.Permissions) > 16 {
+			return errors.New("Views can declare up to 16 permissions")
+		}
+		seenPerms := map[string]bool{}
+		for _, perm := range item.Permissions {
+			if !IsAllowedViewPermission(perm) {
+				return fmt.Errorf("Unsupported view permission: %s", perm)
+			}
+			if seenPerms[perm] {
+				return fmt.Errorf("Duplicate view permission: %s", perm)
+			}
+			seenPerms[perm] = true
+		}
+		if len(item.ConnectOrigins) > 16 {
+			return errors.New("Views can declare up to 16 connect origins")
+		}
+		seenOrigins := map[string]bool{}
+		for _, origin := range item.ConnectOrigins {
+			if err := ValidateConnectOrigin(origin); err != nil {
+				return err
+			}
+			if seenOrigins[origin] {
+				return fmt.Errorf("Duplicate view connect origin: %s", origin)
+			}
+			seenOrigins[origin] = true
 		}
 	}
 	return nil

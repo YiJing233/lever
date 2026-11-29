@@ -123,6 +123,13 @@ CREATE TABLE IF NOT EXISTS provider_usage(
   PRIMARY KEY(provider_id,config_dir)
 );
 CREATE TABLE IF NOT EXISTS plugins(id TEXT PRIMARY KEY, data TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS plugin_kv(
+  plugin_id TEXT NOT NULL REFERENCES plugins(id) ON DELETE CASCADE,
+  key TEXT NOT NULL,
+  value TEXT NOT NULL,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY(plugin_id,key)
+);
 CREATE TABLE IF NOT EXISTS chats(id TEXT PRIMARY KEY, agent_id TEXT NOT NULL REFERENCES agents(id), data TEXT NOT NULL);
 CREATE UNIQUE INDEX IF NOT EXISTS chat_task ON chats(json_extract(data,'$.taskId')) WHERE json_type(data,'$.taskId') = 'text';
 CREATE UNIQUE INDEX IF NOT EXISTS note_chat ON chats(agent_id,json_extract(data,'$.noteId')) WHERE json_type(data,'$.noteId')='text';

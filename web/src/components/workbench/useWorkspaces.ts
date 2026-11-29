@@ -59,7 +59,18 @@ export type WorkspaceTab = {
       topic?: never;
     }
   | {
-      kind: Exclude<TabKind, "chat" | "topic" | "shared" | "browser">;
+      kind: "plugin";
+      pluginView: {
+        pluginId: string;
+        viewId: string;
+        icon?: string;
+        revision?: number;
+      };
+      file?: never;
+      topic?: never;
+    }
+  | {
+      kind: Exclude<TabKind, "chat" | "topic" | "shared" | "browser" | "plugin">;
       file?: FileSelection & { source?: SkillFileSource | HostFileSource };
       topic?: never;
     }

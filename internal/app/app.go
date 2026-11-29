@@ -86,6 +86,7 @@ type App struct {
 	feishu                   feishuChannel
 	personal                 map[string]*personalWorker
 	pluginPreviews           map[string]*packagePreview
+	viewActionSem            map[string]chan struct{}
 	remoteCollab             RemoteCollaborator
 	remoteDelegationWake     chan struct{}
 	remoteDelegationNotify   chan struct{}
@@ -117,7 +118,7 @@ func open(dir string, independent bool) (*App, error) {
 		Store: s, ctx: ctx, cancel: cancel, independentProviders: independent, active: map[string]*execution{},
 		localStats:   localstats.NewService(s.DB, dir),
 		taskAdapters: builtin.TaskSourceAdapters(), taskSyncWake: make(chan struct{}, 1), taskQueueWake: make(chan struct{}, 1), taskReminderWake: make(chan struct{}, 1),
-		eventAdapters: builtin.EventSourceAdapters(), personal: make(map[string]*personalWorker), pluginPreviews: make(map[string]*packagePreview),
+		eventAdapters: builtin.EventSourceAdapters(), personal: make(map[string]*personalWorker), pluginPreviews: make(map[string]*packagePreview), viewActionSem: make(map[string]chan struct{}),
 		remoteDelegationWake:     make(chan struct{}, 1),
 		typingUntil:              make(map[string]time.Time),
 		typingDeferSince:         make(map[string]time.Time),

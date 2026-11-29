@@ -69,6 +69,31 @@ function entries(t: TFunction, manifest?: PluginManifest) {
       [item.name, item.driver, item.command].filter(Boolean).join(" · "),
     );
   }
+  for (const item of manifest?.contributes.taskSources ?? []) {
+    items.set(
+      t("plugins.kind.taskSources") + " / " + item.id,
+      [item.name, item.driver, item.command].filter(Boolean).join(" · "),
+    );
+  }
+  for (const item of manifest?.contributes.views ?? []) {
+    items.set(
+      t("plugins.kind.views") + " / " + item.id,
+      [
+        item.title,
+        item.surface,
+        item.entry,
+        item.backend ? `${item.backend.driver}: ${item.backend.command}` : "",
+        item.permissions?.length
+          ? `permissions(${item.permissions.join(", ")})`
+          : "",
+        item.connectOrigins?.length
+          ? `connect(${item.connectOrigins.join(", ")})`
+          : "",
+      ]
+        .filter(Boolean)
+        .join(" · "),
+    );
+  }
   return items;
 }
 

@@ -12,6 +12,7 @@ import type {
   Conversation,
   Event,
   Overview,
+  Request,
   Run,
   SessionRuns,
   TaskExecution,
@@ -129,6 +130,28 @@ export function updateHistoryRun<Page extends { runs: Run[] }>(
     return { ...page, runs };
   });
   // An event outside the loaded pages must not mark invalidated history fresh.
+  return changed ? { ...history, pages } : undefined;
+}
+
+export function updateHistoryRequest<
+  Page extends { runs: Run[]; requests?: Request[] },
+>(
+  history: InfiniteData<Page> | undefined,
+  request: Request,
+): InfiniteData<Page> | undefined {
+  if (!history) return;
+  let changed = false;
+  const pages = history.pages.map((page) => {
+    const existing = page.requests ?? [];
+    const index = existing.findIndex((item) => item.id === request.id);
+    const hasRun = page.runs.some((run) => run.id === request.runId);
+    if (index < 0 && !hasRun) return page;
+    changed = true;
+    const requests = existing.slice();
+    if (index >= 0) requests[index] = request;
+    else requests.push(request);
+    return { ...page, requests };
+  });
   return changed ? { ...history, pages } : undefined;
 }
 
@@ -470,6 +493,32 @@ export function connectEvents(after: number, onEvent?: (event: Event) => void) {
               ...(request.status === "pending" ? [request] : []),
             ],
           },
+      );
+      queryClient.setQueriesData<InfiniteData<ChatView>>(
+        { queryKey: ["chat", request.chatId], exact: true },
+        (old) => updateHistoryRequest(old, request),
+      );
+      queryClient.setQueriesData<InfiniteData<SessionRuns>>(
+        { queryKey: ["session", request.sessionId, "runs"] },
+        (old) => updateHistoryRequest(old, request),
+      );
+      queryClient.setQueriesData<ComparisonResult[]>(
+        { queryKey: ["comparison"] },
+        (old) => {
+          if (!old) return;
+          let changed = false;
+          const next = old.map((result) => {
+            if (result.run.id !== request.runId) return result;
+            changed = true;
+            const existing = result.requests ?? [];
+            const index = existing.findIndex((item) => item.id === request.id);
+            const requests = existing.slice();
+            if (index >= 0) requests[index] = request;
+            else requests.push(request);
+            return { ...result, requests };
+          });
+          return changed ? next : undefined;
+        },
       );
     } else if (event.type === "provider-usage") {
       void queryClient.invalidateQueries({ queryKey: ["provider-usage"] });

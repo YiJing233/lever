@@ -37,9 +37,10 @@ type Server struct {
 	App        *app.App
 	HTTP       *http.Server
 	URL, Token string
-	listener   net.Listener
-	renderer   atomic.Pointer[devRenderer]
-	localCLI   *http.Server
+	listener    net.Listener
+	renderer    atomic.Pointer[devRenderer]
+	localCLI    *http.Server
+	pluginViews *pluginViewServer
 }
 
 type devRenderer struct {
@@ -86,6 +87,10 @@ func New(a *app.App, address, devOrigin string, assets fs.FS) (*Server, error) {
 	}
 	l, err := net.Listen("tcp", address)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.initPluginViews(host); err != nil {
+		_ = l.Close()
 		return nil, err
 	}
 	works := http.NewServeMux()
@@ -150,7 +155,11 @@ func New(a *app.App, address, devOrigin string, assets fs.FS) (*Server, error) {
 			return
 		}
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data: https:; font-src 'self' data:; connect-src 'self'; worker-src 'self' blob:; frame-ancestors 'none'")
+		frameSrc := "'self'"
+		if origin := s.pluginViewsOrigin(); origin != "" {
+			frameSrc += " " + origin
+		}
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data: https:; font-src 'self' data:; connect-src 'self'; worker-src 'self' blob:; frame-src "+frameSrc+"; frame-ancestors 'none'")
 		path := strings.TrimPrefix(r.URL.Path, "/")
 		if path == "" {
 			path = "index.html"
@@ -180,6 +189,14 @@ func (s *Server) Serve() error {
 	s.App.StartRestartRecovery()
 	s.App.StartAutomations()
 	s.App.StartRemoteDelegationFollower()
+	if s.pluginViews != nil {
+		go func() {
+			_ = s.pluginViews.http.Serve(s.pluginViews.listener)
+		}()
+		defer func() {
+			_ = s.closePluginViews(context.Background())
+		}()
+	}
 	return s.HTTP.Serve(s.listener)
 }
 func (s *Server) Close(ctx context.Context) error {
@@ -190,6 +207,9 @@ func (s *Server) Close(ctx context.Context) error {
 	// The listener may already be bound before Serve registers it with HTTP.
 	if closeErr := s.listener.Close(); closeErr != nil && !errors.Is(closeErr, net.ErrClosed) {
 		err = errors.Join(err, closeErr)
+	}
+	if pvErr := s.closePluginViews(ctx); pvErr != nil {
+		err = errors.Join(err, pvErr)
 	}
 	return err
 }
@@ -233,11 +253,15 @@ func respond(w http.ResponseWriter, v any, err error) {
 		body := map[string]string{"error": err.Error()}
 		var e *app.Error
 		var sourceError *plugin.TaskSourceError
+		var viewActionError *plugin.ViewActionError
 		if errors.As(err, &e) {
 			status = e.Status
 		} else if errors.As(err, &sourceError) {
 			status = sourceError.Status
 			body["code"] = "task_source_" + sourceError.Code
+		} else if errors.As(err, &viewActionError) {
+			status = viewActionError.Status
+			body["code"] = "view_action_" + viewActionError.Code
 		} else if errors.Is(err, provider.ErrAntigravityCLIAuthRequired) {
 			status = http.StatusConflict
 			body["code"] = "antigravity_cli_auth_required"

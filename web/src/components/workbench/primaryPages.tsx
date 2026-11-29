@@ -8,9 +8,9 @@ import { pluginsQuery } from "@/features/plugins/pluginsQuery";
 import { skillsQuery } from "@/features/skills/skillsQuery";
 import { prefetchTaskNotes } from "@/features/tasks/noteQueries";
 import { automationsQuery } from "@/features/automations/automationsQuery";
-import type { PrimaryPage } from "./PrimaryNavigation";
+import type { BuiltinPrimaryPage } from "./PrimaryNavigation";
 
-type DeferredPage = Exclude<PrimaryPage, "agents" | "settings">;
+type DeferredPage = Exclude<BuiltinPrimaryPage, "agents" | "settings">;
 
 function preloadablePage<Props extends object>(
   page: DeferredPage,
@@ -79,7 +79,7 @@ export const {
   tasks: { Page: TasksPage },
 } = pages;
 
-export function prefetchPrimaryPage(page: PrimaryPage) {
+export function prefetchPrimaryPage(page: BuiltinPrimaryPage) {
   if (page !== "agents" && page !== "settings") pages[page].prefetch();
 }
 

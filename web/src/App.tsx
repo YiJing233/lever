@@ -36,6 +36,7 @@ import {
   tabsExceedingPaneLimit,
 } from "@/components/workbench/workspaceTabLimits";
 import {
+  pluginViewTab,
   toolTab,
   WorkspaceActions,
   WorkspacePanelControls,
@@ -120,9 +121,24 @@ import {
 } from "@/features/chat/ComposerContext";
 import {
   hasStoredComposerInput,
+  saveComposerDraft,
   useComposerDraftActivity,
   useComposerDraftKeys,
 } from "@/features/chat/composerDraft";
+import { textPrompt } from "@/features/chat/prompt";
+import { pluginsQuery } from "@/features/plugins/pluginsQuery";
+import {
+  PluginViewHost,
+  type PluginBridgeHostActions,
+} from "@/features/plugins/views/PluginViewHost";
+import { PrimaryPluginViews } from "@/features/plugins/views/PrimaryPluginViews";
+import {
+  collectEnabledPluginViews,
+  orderPrimaryPluginViews,
+  parsePluginPrimaryPage,
+  pluginPrimaryPage,
+  pluginViewKey,
+} from "@/features/plugins/views/pluginViewsModel";
 import {
   hasQuestionDraft,
   pruneQuestionDrafts,
@@ -297,8 +313,8 @@ function MountOnVisit({
 
 export default function App() {
   useUnsavedFileWarning();
-  const { t } = useTranslation();
-  const { preferences } = usePreferences();
+  const { t, i18n } = useTranslation();
+  const { preferences, updatePreferences } = usePreferences();
   const recentState = useRecentState();
   const draftKeys = useComposerDraftKeys();
   const draftActivity = useComposerDraftActivity();
@@ -322,6 +338,38 @@ export default function App() {
     if (overview.isSuccess) return schedulePrimaryPagePrefetch();
   }, [overview.isSuccess]);
   const providers = useProviders();
+  const pluginsQueryResult = useQuery(pluginsQuery);
+  const pluginViews = useMemo(
+    () => collectEnabledPluginViews(pluginsQueryResult.data),
+    [pluginsQueryResult.data],
+  );
+  const { pinned: pinnedPrimaryPluginViews } = useMemo(
+    () =>
+      orderPrimaryPluginViews(
+        pluginViews.primary,
+        preferences.pluginViewOrder,
+        preferences.unpinnedPluginViews,
+      ),
+    [
+      pluginViews.primary,
+      preferences.pluginViewOrder,
+      preferences.unpinnedPluginViews,
+    ],
+  );
+  const [pluginViewReloadKeys, setPluginViewReloadKeys] = useState<
+    Map<string, number>
+  >(() => new Map());
+  const [pluginTabTitles, setPluginTabTitles] = useState<Map<string, string>>(
+    () => new Map(),
+  );
+  const reloadPluginView = useCallback((pluginId: string, viewId: string) => {
+    const key = pluginViewKey(pluginId, viewId);
+    setPluginViewReloadKeys((previous) => {
+      const next = new Map(previous);
+      next.set(key, (next.get(key) ?? 0) + 1);
+      return next;
+    });
+  }, []);
   const availableConnections = providers.data?.filter((p) => p.available);
   const needsConnection = providers.isSuccess && !availableConnections?.length;
   const nodeDirectory = useNodeDirectory();
@@ -336,6 +384,19 @@ export default function App() {
     source?: Agent;
   }>();
   const [page, setPage] = useState<PrimaryPage>("agents");
+  const activePrimaryPlugin = useMemo(
+    () => parsePluginPrimaryPage(page),
+    [page],
+  );
+  useEffect(() => {
+    if (
+      activePrimaryPlugin &&
+      pluginsQueryResult.isSuccess &&
+      !pluginViews.byKey.has(activePrimaryPlugin.key)
+    ) {
+      setPage("agents");
+    }
+  }, [activePrimaryPlugin, pluginsQueryResult.isSuccess, pluginViews.byKey]);
   const [pluginTarget, setPluginTarget] = useState<string>();
   const [providerTarget, setProviderTarget] = useState<{
     id?: string;
@@ -590,7 +651,21 @@ export default function App() {
         title = topicTitles.get(tab.topic.sessionId) || title;
       else if (tab.kind === "browser" && (tab.htmlPreview || tab.url))
         title = tab.title || tab.url || t("workspace.browser");
-      else if (!tab.file && tab.kind !== "shared")
+      else if (tab.kind === "plugin") {
+        const key = pluginViewKey(tab.pluginView.pluginId, tab.pluginView.viewId);
+        const live = pluginViews.byKey.get(key);
+        title = pluginTabTitles.get(tab.id) || live?.view.title || tab.title;
+        strips[paneOf(tab)].push({
+          ...tab,
+          title,
+          pluginView: {
+            ...tab.pluginView,
+            icon: live?.view.icon ?? tab.pluginView.icon,
+            revision: live?.pluginRevision ?? tab.pluginView.revision,
+          },
+        });
+        continue;
+      } else if (!tab.file && tab.kind !== "shared")
         title = t(`workspace.${tab.kind}`);
       strips[paneOf(tab)].push({ ...tab, title });
     }
@@ -601,6 +676,8 @@ export default function App() {
     allChats,
     overview.data?.conversations,
     workspace.tabs,
+    pluginViews.byKey,
+    pluginTabTitles,
     t,
   ]);
   const tabAgents = useMemo(() => {
@@ -2053,6 +2130,156 @@ export default function App() {
     }
   }
 
+  function openPluginWorkspaceTab(
+    pluginId: string,
+    viewId: string,
+    targetAgentId?: string,
+  ) {
+    const descriptor = pluginViews.byKey.get(pluginViewKey(pluginId, viewId));
+    if (!descriptor || descriptor.view.surface !== "workspaceTab") return;
+    const ownerId =
+      targetAgentId ||
+      selected ||
+      agents.find((item) => !item.archived)?.id ||
+      agents[0]?.id;
+    if (!ownerId) return;
+    const tabs = workspaceFor(ownerId)?.tabs ?? [];
+    openTab(
+      pluginViewTab(descriptor),
+      ownerId,
+      companionPane(tabs),
+    );
+    choose(ownerId);
+    setPage("agents");
+  }
+
+  const pluginBridgeHost: PluginBridgeHostActions = {
+    agents,
+    chats: allChats,
+    conversations: overview.data?.conversations ?? [],
+    onCompose: ({ agentId, chatId, mode, text }) => {
+      const target = agents.find((item) => item.id === agentId);
+      if (!target || target.archived) {
+        toast.error(t("plugins.views.agentUnavailable"));
+        return;
+      }
+      const existingChat =
+        (chatId
+          ? allChats.find(
+              (item) => item.id === chatId && item.agentId === agentId,
+            )
+          : undefined) ??
+        preferredAgentChat(allChats, agentId);
+      const draftKey = existingChat ? existingChat.id : draftChatId(agentId);
+      saveComposerDraft(draftKey, {
+        content: textPrompt(text),
+        topic: mode === "topic",
+        files: [],
+        quote: null,
+      });
+      if (existingChat) {
+        openChat(existingChat.id, agentId, displayChatTitle(existingChat, t));
+      } else {
+        newChat(
+          agentId,
+          primaryTabPane(workspaceFor(agentId)?.tabs ?? [], draftKey),
+        );
+        choose(agentId);
+        setPage("agents");
+      }
+      setFocusComposer(draftKey);
+    },
+    onSend: async ({ agentId, chatId, mode, text, commandId }) => {
+      const target = agents.find((item) => item.id === agentId);
+      if (!target || target.archived) {
+        throw new Error(t("plugins.views.agentUnavailable"));
+      }
+      let targetChatId =
+        (chatId
+          ? allChats.find(
+              (item) => item.id === chatId && item.agentId === agentId,
+            )?.id
+          : undefined) ??
+        preferredAgentChat(allChats, agentId)?.id;
+      if (!targetChatId) {
+        const created = await api<ChatData>("/chats", { agentId }, "POST");
+        targetChatId = created.id;
+      }
+      const run = await api<Run>(
+        "/messages",
+        {
+          commandId: commandId || crypto.randomUUID(),
+          chatId: targetChatId,
+          operation: mode === "topic" ? "topic" : "main",
+          text,
+        },
+        "POST",
+      );
+      return {
+        chatId: targetChatId,
+        runId: run.id,
+        sessionId: run.sessionId,
+      };
+    },
+    onNavigate: (target) => {
+      switch (target.target) {
+        case "agent": {
+          const item = agents.find((entry) => entry.id === target.agentId);
+          if (!item) return;
+          openAgentChat(item);
+          setPage("agents");
+          return;
+        }
+        case "chat": {
+          openChat(target.chatId, target.agentId, "");
+          return;
+        }
+        case "topic": {
+          openTopicTab(target.chatId, target.sessionId, target.agentId, "");
+          choose(target.agentId);
+          setPage("agents");
+          return;
+        }
+        case "task": {
+          showTasks(target.taskId);
+          return;
+        }
+        case "file": {
+          const owner = agents.find((entry) => entry.id === target.agentId);
+          if (!owner) return;
+          const root =
+            (target.rootId
+              ? owner.profile.roots.find((r) => r.id === target.rootId)
+              : undefined) ??
+            owner.profile.roots.find(
+              (r) => r.id === owner.profile.primaryRootId,
+            ) ??
+            owner.profile.roots[0];
+          if (!root) return;
+          openChatFile(
+            { root, path: target.path },
+            { kind: "agent", id: owner.id },
+            companionPane(workspaceFor(owner.id)?.tabs ?? []),
+          );
+          setPage("agents");
+          return;
+        }
+        case "view": {
+          const descriptor = pluginViews.byKey.get(
+            pluginViewKey(target.pluginId, target.viewId),
+          );
+          if (!descriptor) return;
+          if (descriptor.view.surface === "primary") {
+            setPage(pluginPrimaryPage(target.pluginId, target.viewId));
+          } else {
+            openPluginWorkspaceTab(target.pluginId, target.viewId);
+          }
+          return;
+        }
+      }
+    },
+  };
+
   const workbenchContent = (
     <ComposerContext.Provider value={composer}>
       <DiffNavigation.Provider value={openTurnChanges}>
@@ -2060,6 +2287,7 @@ export default function App() {
           secondarySidebarWidth={preferences.secondarySidebarWidth}
           page={page}
           providers={providers.data ?? []}
+          pluginViews={pinnedPrimaryPluginViews}
           taskAlert={taskAlert && page !== "tasks"}
           settingsAlert={desktopUpdates.hasActionableUpdate && page !== "settings"}
           onPreview={prefetchPrimaryPage}
@@ -2076,6 +2304,26 @@ export default function App() {
           }}
           onUsageStats={openUsageStats}
           onSettings={openSettings}
+          onSelectPluginView={(item) =>
+            setPage(pluginPrimaryPage(item.pluginId, item.view.id))
+          }
+          onReloadPluginView={(item) =>
+            reloadPluginView(item.pluginId, item.view.id)
+          }
+          onUnpinPluginView={(item) => {
+            updatePreferences({
+              unpinnedPluginViews: [
+                ...new Set([...preferences.unpinnedPluginViews, item.key]),
+              ],
+            });
+            if (page === pluginPrimaryPage(item.pluginId, item.view.id)) {
+              setPage("agents");
+            }
+          }}
+          onOpenPluginSettings={(pluginId) => showPlugin(pluginId)}
+          onReorderPluginViews={(orderedKeys) =>
+            updatePreferences({ pluginViewOrder: orderedKeys })
+          }
         >
           <MotionConfig
             transition={{
@@ -2285,6 +2533,7 @@ export default function App() {
                                   }
                                   archived={agent.archived}
                                   canOpenDiff={canOpenDiff}
+                                  pluginViews={pluginViews.workspaceTabs}
                                   onNewChat={() => newChat(agent.id, pane)}
                                   onOpen={(item) =>
                                     openTab(
@@ -2315,6 +2564,7 @@ export default function App() {
                         onMaximize={toggleSideMaximized}
                         archived={agent.archived}
                         canOpenDiff={canOpenDiff}
+                        pluginViews={pluginViews.workspaceTabs}
                         onNewChat={() => newChat(agent.id, "side")}
                         onOpen={(item) =>
                           openTab(
@@ -2689,6 +2939,95 @@ export default function App() {
                                       />
                                     );
                                   })()
+                                ) : t.kind === "plugin" ? (
+                                  (() => {
+                                    const viewKey = pluginViewKey(
+                                      t.pluginView.pluginId,
+                                      t.pluginView.viewId,
+                                    );
+                                    const descriptor =
+                                      pluginViews.byKey.get(viewKey);
+                                    if (!descriptor) {
+                                      return (
+                                        <div className="plugin-view-state">
+                                          <div className="flex flex-col items-center gap-3 text-center text-sm text-muted-foreground">
+                                            <p>
+                                              {i18n.t(
+                                                "plugins.views.unavailable",
+                                              )}
+                                            </p>
+                                            <div className="flex items-center gap-2">
+                                              <Button
+                                                variant="outline"
+                                                size="sm"
+                                                onClick={() =>
+                                                  showPlugin(
+                                                    t.pluginView.pluginId,
+                                                  )
+                                                }
+                                              >
+                                                {i18n.t(
+                                                  "plugins.views.pluginSettings",
+                                                )}
+                                              </Button>
+                                              <Button
+                                                variant="ghost"
+                                                size="sm"
+                                                onClick={() =>
+                                                  closeWorkspaceTabs(
+                                                    [{ agentId: agent.id, tab: t }],
+                                                    true,
+                                                  )
+                                                }
+                                              >
+                                                {i18n.t("common.close")}
+                                              </Button>
+                                            </div>
+                                          </div>
+                                        </div>
+                                      );
+                                    }
+                                    const companionChat =
+                                      mainTab?.kind === "chat"
+                                        ? mainTab.id
+                                        : mainTab?.kind === "topic"
+                                          ? mainTab.topic.chatId
+                                          : sideTab?.kind === "chat"
+                                            ? sideTab.id
+                                            : undefined;
+                                    const companionSession =
+                                      mainTab?.kind === "topic"
+                                        ? mainTab.topic.sessionId
+                                        : undefined;
+                                    return (
+                                      <PluginViewHost
+                                        descriptor={descriptor}
+                                        dark={dark}
+                                        context={{
+                                          surface: "workspaceTab",
+                                          agentId: agent.id,
+                                          chatId: companionChat,
+                                          sessionId: companionSession,
+                                          scopePaths: agent.profile.roots.map(
+                                            (root) => root.path,
+                                          ),
+                                        }}
+                                        reloadKey={
+                                          pluginViewReloadKeys.get(viewKey) ?? 0
+                                        }
+                                        host={pluginBridgeHost}
+                                        onTitleChange={(nextTitle) =>
+                                          setPluginTabTitles((prev) => {
+                                            if (prev.get(t.id) === nextTitle)
+                                              return prev;
+                                            const next = new Map(prev);
+                                            next.set(t.id, nextTitle);
+                                            return next;
+                                          })
+                                        }
+                                      />
+                                    );
+                                  })()
                                 ) : t.kind === "profile" ? (
                                   <div className="profile-scroll">
                                     <Profile
@@ -2970,6 +3309,13 @@ export default function App() {
               }}
               onOpenWorks={() => showTasks()}
               onOpenAutomations={showAutomations}
+              onOpenPrimaryView={(pluginId, viewId) =>
+                setPage(pluginPrimaryPage(pluginId, viewId))
+              }
+              onOpenWorkspaceTab={(pluginId, viewId) =>
+                openPluginWorkspaceTab(pluginId, viewId)
+              }
+              onReloadView={reloadPluginView}
             />
           )}
           {page === "automations" && (
@@ -3010,6 +3356,13 @@ export default function App() {
               onOpenAutomation={showAutomations}
             />
           )}
+          <PrimaryPluginViews
+            activeKey={activePrimaryPlugin?.key ?? null}
+            views={pluginViews.byKey}
+            reloadKeys={pluginViewReloadKeys}
+            dark={dark}
+            host={pluginBridgeHost}
+          />
           <MountOnVisit visible={page === "settings"}>
             <SettingsPage
               visible={page === "settings"}

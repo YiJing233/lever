@@ -1,6 +1,6 @@
 # 插件清单
 
-插件清单声明插件的能力。内置插件、本地目录和 Git 仓库安装共用安装记录和启停机制。外部插件可声明 Provider、`poll-stdio-v1` 事件源，或声明一个个人消息渠道。内置插件还可以声明 Works 的任务来源和内置事件源。
+插件清单声明插件的能力。内置插件、本地目录和 Git 仓库安装共用安装记录和启停机制。外部插件可声明 Provider、`poll-stdio-v1` 事件源、`task-stdio-v1` 任务来源、`views` 自定义视图（左侧一级菜单或 Agent 工作区标签页），或声明一个个人消息渠道。内置插件还可以声明 Works 的任务来源和内置事件源。
 
 ## 包结构
 
@@ -53,6 +53,7 @@ example-agent/
 | `contributes.taskSources` | 任务来源。内置来源包含 `id` 和 `name`；外部任务来源（最多 32 个）须从包目录安装，指定 `driver: "task-stdio-v1"`、包内相对可执行文件 `command`，可选声明 `multiInstance`（允许同一插件添加多个实例）与 `customName`（允许自定义名称） |
 | `contributes.channels` | 渠道使用 `id` 和 `name`。个人渠道还须指定 `driver: "personal-stdio-v1"` 和包内相对可执行文件 `command`，同一清单只能声明这一项贡献 |
 | `contributes.eventSources` | 内置事件源使用 `id`、`name`、`fields`；外部事件源（最多 32 个）须从包目录安装，指定 `driver: "poll-stdio-v1"`、包内相对可执行文件 `command` 与最多 32 个字段（`kind` 为 `text` 或 `secret`，`secret` 不能设 `default`） |
+| `contributes.views` | 自定义视图（最多 16 个），须从包目录安装。指定 `id`、`title`、`surface`（`primary` 一级菜单或 `workspaceTab` 工作区标签页）、包内相对 HTML `entry`，可选 `icon`（Lucide 图标名或包内单色 `.svg`）、`backend`（`driver: "action-stdio-v1"` 与包内相对可执行 `command`）、`permissions`（最多 16 项）与 `connectOrigins`（最多 16 个显式 `http(s)` origin，不含路径或通配符） |
 | Provider 的 `driver` | `codex`、`claude`、`pi`、`antigravity` 或 `acp` |
 | Provider 的 `command` | 可执行程序。ACP 必填；其他适配器留空时查找托管安装或本机对应 CLI |
 | Provider 的 `args` | ACP 的启动参数数组；原生适配器自行构造协议参数 |
@@ -212,4 +213,43 @@ Lever 使用 ACP v1 和 `github.com/coder/acp-go-sdk`。支持 `session/resume` 
 
 `antigravity` 支持接入本机 `agy`，沿用 CLI 已有的登录和设置。另可在 **设置 → 运行时** 创建独立 ACP 安装，使用单独的账号目录和 Google 登录。两种方式共用 ACP 适配器并按模型读取推理档位。普通模型探测不会弹出浏览器。[接入 Antigravity](../README.zh.md#接入-antigravity)
 
-自定义 UI、`@` 数据源、工具及连接器尚未定义贡献契约。后续能力在 `contributes` 中增加各自的契约和宿主处理，不改变插件安装身份与 Provider 会话归属。
+## 自定义视图（`contributes.views`）
+
+插件可以在 `contributes.views` 中声明自定义 UI，用于构建个人工作台、知识库、看板或项目工具页：
+
+- **`surface: "primary"`**：安装启用后自动固定到左侧一级导航，支持整项拖拽排序、右键刷新/取消固定，以及在插件详情页开关固定状态；切换菜单时保留最近 3 个活跃视图状态。
+- **`surface: "workspaceTab"`**：出现在 Agent 工作区工具菜单中，可与 Chat 左右分栏并行使用，宿主自动同步当前 `agentId`、`chatId`、`sessionId` 和工作目录 `scopePaths`。
+
+```json
+{
+  "manifestVersion": 1,
+  "id": "example.workbench-desk",
+  "name": "Workbench Desk",
+  "version": "1.0.0",
+  "contributes": {
+    "views": [
+      {
+        "id": "desk",
+        "title": "工作台示例",
+        "surface": "primary",
+        "icon": "ui/icon.svg",
+        "entry": "ui/desk.html",
+        "backend": { "driver": "action-stdio-v1", "command": "bin/handler" },
+        "permissions": ["storage:plugin", "agents:read", "chat:compose", "ui:navigate"],
+        "connectOrigins": ["https://api.github.com"]
+      }
+    ]
+  }
+}
+```
+
+### 安全隔离与 Host Bridge
+
+- **独立本地端口隔离**：Go 后端在 loopback 随机端口托管插件静态资源，与 Lever 主服务异源；主窗口 Cookie、存储与桌面原生桥不会暴露给插件。静态资源根限定在 `entry` 所在目录，拒绝访问隐藏文件与 `lever-plugin.json`，停用、卸载或重载时立即吊销会话 Token。
+- **CSP 与直连域名**：默认 `connect-src 'self'`；如需前端直连特定接口，可在 `connectOrigins` 显式列出标准 `http(s)://host[:port]` origin（禁止路径与通配符 `*`），并在安装与更新预览页展示。
+- **内置样式与桥接 SDK**：页面引入 `/__lever/theme.css` 和 `/__lever/bridge.js` 后，宿主通过 `MessageChannel` 自动同步深浅主题 CSS 变量、语言与上下文，并按 `permissions` 白名单提供 `window.lever` API（`storage`、`agents`、`chat.compose` / `chat.send`、`tasks`、`notes`、`ui`、`backend.invoke`）。
+- **本机后端（`action-stdio-v1`）**：前端调用 `window.lever.backend.invoke(action, params)` 时，宿主在插件目录启动 `command`，通过 stdin 传入单条 JSON 请求并设置 `LEVER_PLUGIN_DIR`、`LEVER_PLUGIN_DATA_DIR` 和 `LEVER_PLUGIN_CACHE_DIR`；程序在 30 秒内向 stdout 返回 `{ "data": ... }` 或 `{ "error": { "code", "message", "status" } }`（上限 4 MiB，单插件最大并发 4 路）。
+
+完整参考插件见 [examples/plugins/workbench-desk/](../examples/plugins/workbench-desk/)，Agent 生成模板见 [.agents/skills/lever-plugin-view/SKILL.md](../.agents/skills/lever-plugin-view/SKILL.md)。
+
+`@` 数据源、工具及连接器尚未定义贡献契约。后续能力在 `contributes` 中增加各自的契约和宿主处理，不改变插件安装身份与 Provider 会话归属。
