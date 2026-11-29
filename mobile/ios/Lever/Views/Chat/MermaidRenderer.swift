@@ -515,9 +515,18 @@ struct MermaidDiagramCard: View {
         let retry: Int
     }
 
+    private var activeRendered: MermaidRenderedDiagram? {
+        if let rendered { return rendered }
+        guard !isIncomplete else { return nil }
+        let trimmed = code.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        return MermaidRenderEngine.shared.cached(code: trimmed, isDark: isDark)
+    }
+
     var body: some View {
+        let resolvedDiagram = activeRendered
         VStack(alignment: .leading, spacing: 0) {
-            headerBar
+            headerBar(hasRendered: resolvedDiagram != nil)
 
             Rectangle()
                 .fill(LeverTheme.hairline)
@@ -525,8 +534,8 @@ struct MermaidDiagramCard: View {
 
             if isIncomplete || showSource || failed {
                 sourceCodeView
-            } else if let rendered {
-                diagramBody(rendered)
+            } else if let resolvedDiagram {
+                diagramBody(resolvedDiagram)
             } else {
                 HStack(spacing: 8) {
                     ProgressView()
@@ -572,18 +581,18 @@ struct MermaidDiagramCard: View {
             }
         }
         .fullScreenCover(isPresented: $showZoomSheet) {
-            if let rendered {
+            if let resolvedDiagram = activeRendered {
                 MermaidZoomSheet(
                     code: code,
-                    svg: rendered.svg,
-                    naturalSize: rendered.naturalSize,
-                    title: rendered.title
+                    svg: resolvedDiagram.svg,
+                    naturalSize: resolvedDiagram.naturalSize,
+                    title: resolvedDiagram.title
                 )
             }
         }
     }
 
-    private var headerBar: some View {
+    private func headerBar(hasRendered: Bool) -> some View {
         HStack(spacing: 8) {
             HStack(spacing: 5) {
                 Image(systemName: "point.3.connected.trianglepath.dotted")
@@ -605,7 +614,7 @@ struct MermaidDiagramCard: View {
 
             Spacer(minLength: 4)
 
-            if !isIncomplete && rendered != nil {
+            if !isIncomplete && hasRendered {
                 Button {
                     Haptics.light()
                     withAnimation(.easeInOut(duration: 0.16)) {

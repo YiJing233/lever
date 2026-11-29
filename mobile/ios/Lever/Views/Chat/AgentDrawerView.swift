@@ -19,9 +19,26 @@ struct AgentDrawerView: View {
     let onClose: () -> Void
 
     @State private var showCleared = false
+    @State private var showQuietDelegations = false
+    @State private var showProfileSheet = false
+    @State private var duplicateTemplate: ArchiveRecord? = nil
 
     private var data: AgentDrawerData {
         store.agentDrawerData(deviceId: deviceId, agentId: agentId)
+    }
+
+    private var headerSubtitle: String {
+        let rec = store.agentRecord(deviceId: deviceId, agentId: agentId)
+        var parts: [String] = []
+        if let m = rec?.model, !m.isEmpty {
+            parts.append(compactModelDisplayName(m))
+        } else if let p = rec?.provider, !p.isEmpty {
+            parts.append(p)
+        }
+        if let rootName = rec?.workspaceRoots?.first?.displayName, !rootName.isEmpty {
+            parts.append(rootName)
+        }
+        return parts.isEmpty ? "点击查看配置" : parts.joined(separator: " · ")
     }
 
     var body: some View {
@@ -68,7 +85,44 @@ struct AgentDrawerView: View {
 
                 // Section 1: Active (Un-cleared) Topics
                 VStack(alignment: .leading, spacing: 6) {
-                    sectionHeader(title: "未清理话题", count: data.activeTopics.count)
+                    HStack(spacing: 6) {
+                        Text("未清理话题")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(LeverTheme.inkTertiary)
+                        Text("\(data.activeTopics.count)")
+                            .font(.system(size: 11, weight: .medium).monospacedDigit())
+                            .foregroundStyle(LeverTheme.inkTertiary)
+                        Spacer()
+                        Menu {
+                            ForEach(TopicSortPreference.allCases) { option in
+                                Button {
+                                    Haptics.light()
+                                    withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                                        store.topicSortPreference = option
+                                    }
+                                } label: {
+                                    if store.topicSortPreference == option {
+                                        Label(option.label, systemImage: "checkmark")
+                                    } else {
+                                        Text(option.label)
+                                    }
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 3) {
+                                Image(systemName: "arrow.up.arrow.down")
+                                    .font(.system(size: 10, weight: .medium))
+                                Text(store.topicSortPreference.label)
+                                    .font(.system(size: 11, weight: .medium))
+                            }
+                            .foregroundStyle(LeverTheme.inkSecondary)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(LeverTheme.surfaceInset, in: Capsule())
+                        }
+                        .accessibilityLabel("话题排序方式：\(store.topicSortPreference.label)")
+                    }
+                    .padding(.horizontal, 4)
                     if data.activeTopics.isEmpty {
                         emptyRow("暂无未清理的话题")
                     } else {
@@ -120,6 +174,50 @@ struct AgentDrawerView: View {
                         }
                     }
                 }
+
+                if data.quietTotalCount > 0 {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Button {
+                            Haptics.light()
+                            withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                                showQuietDelegations.toggle()
+                            }
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "arrow.triangle.branch")
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .foregroundStyle(LeverTheme.inkTertiary)
+                                Text("静默后台协作")
+                                    .font(.system(size: 12.5, weight: .medium))
+                                    .foregroundStyle(LeverTheme.inkSecondary)
+                                Text("\(data.quietTotalCount)")
+                                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                                    .foregroundStyle(LeverTheme.inkSecondary)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 1.5)
+                                    .background(LeverTheme.surfaceInset, in: Capsule())
+                                Spacer()
+                                Image(systemName: showQuietDelegations ? "chevron.up" : "chevron.down")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(LeverTheme.inkTertiary)
+                            }
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 4)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+
+                        if showQuietDelegations {
+                            ForEach(data.quietTopics) { item in
+                                topicRow(item, clearedStyle: true)
+                            }
+                            ForEach(data.quietChats) { item in
+                                chatRow(item, historyStyle: true)
+                            }
+                        }
+                    }
+                    .padding(.top, 2)
+                }
             }
             .padding(.horizontal, 14)
             .padding(.top, 4)
@@ -133,17 +231,39 @@ struct AgentDrawerView: View {
             bottomActionBar
         }
         .background(LeverTheme.surface)
+        .sheet(isPresented: $showProfileSheet) {
+            AgentProfileSheetView(
+                store: store,
+                deviceId: deviceId,
+                agentId: agentId,
+                onDuplicateRequested: { tpl in
+                    duplicateTemplate = tpl
+                }
+            )
+        }
+        .sheet(item: $duplicateTemplate) { tpl in
+            CreateAgentSheetView(
+                store: store,
+                initialDeviceId: deviceId,
+                initialTemplate: tpl
+            )
+        }
     }
 
     private var visibleActiveChats: [AgentDrawerChatItem] {
         guard !showCleared,
               let cid = currentChatId,
               !cid.isEmpty,
-              !data.activeChats.contains(where: { $0.id == cid }),
-              let currentHistory = data.historyChats.first(where: { $0.id == cid }) else {
+              !data.activeChats.contains(where: { $0.id == cid }) else {
             return data.activeChats
         }
-        return [currentHistory] + data.activeChats
+        if let currentHistory = data.historyChats.first(where: { $0.id == cid }) {
+            return [currentHistory] + data.activeChats
+        }
+        if let currentQuiet = data.quietChats.first(where: { $0.id == cid }) {
+            return [currentQuiet] + data.activeChats
+        }
+        return data.activeChats
     }
 
     private var currentClearedTopic: AgentDrawerTopicItem? {
@@ -155,25 +275,42 @@ struct AgentDrawerView: View {
 
     private var drawerHeader: some View {
         HStack(spacing: 10) {
-            AgentAvatarView(
-                name: agentName,
-                avatar: agentAvatar,
-                avatarSpec: agentAvatarSpec,
-                deviceId: deviceId,
-                store: store,
-                seed: "\(deviceId):\(agentId)",
-                size: 34
-            )
-            VStack(alignment: .leading, spacing: 2) {
-                Text(agentName)
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(LeverTheme.inkPrimary)
-                    .lineLimit(1)
-                Text("话题与对话目录")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(LeverTheme.inkTertiary)
+            Button {
+                Haptics.light()
+                showProfileSheet = true
+            } label: {
+                HStack(spacing: 10) {
+                    AgentAvatarView(
+                        name: agentName,
+                        avatar: agentAvatar,
+                        avatarSpec: agentAvatarSpec,
+                        deviceId: deviceId,
+                        store: store,
+                        seed: "\(deviceId):\(agentId)",
+                        size: 34
+                    )
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 4) {
+                            Text(agentName)
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(LeverTheme.inkPrimary)
+                                .lineLimit(1)
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(LeverTheme.inkTertiary)
+                        }
+                        Text(headerSubtitle)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(LeverTheme.inkTertiary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 4)
+                }
+                .contentShape(Rectangle())
             }
-            Spacer(minLength: 4)
+            .buttonStyle(.plain)
+            .accessibilityLabel("查看或修改 Agent 配置")
+
             Button {
                 Haptics.light()
                 onClose()
@@ -248,7 +385,8 @@ struct AgentDrawerView: View {
                             agentName: agentName,
                             marks: data.clearableMarks,
                             readMarks: data.clearableReadMarks,
-                            hasActive: data.hasActiveSessions
+                            hasActive: data.hasActiveSessions,
+                            hasPinned: data.hasPinnedTopics
                         )
                     } label: {
                         HStack(spacing: 5) {
@@ -301,7 +439,8 @@ struct AgentDrawerView: View {
                         agentName: agentName,
                         marks: data.clearableMarks,
                         readMarks: data.clearableReadMarks,
-                        hasActive: data.hasActiveSessions
+                        hasActive: data.hasActiveSessions,
+                        hasPinned: data.hasPinnedTopics
                     )
                 } label: {
                     HStack(spacing: 5) {
@@ -391,10 +530,21 @@ struct AgentDrawerView: View {
                         .frame(width: 6.5, height: 6.5)
 
                     VStack(alignment: .leading, spacing: 2.5) {
-                        Text(item.title)
-                            .font(.system(size: 13.5, weight: (isCurrent || item.isUnread) ? .semibold : .medium))
-                            .foregroundStyle(clearedStyle ? LeverTheme.inkSecondary : LeverTheme.inkPrimary)
-                            .lineLimit(1)
+                        HStack(spacing: 5) {
+                            Text(item.title)
+                                .font(.system(size: 13.5, weight: (isCurrent || item.isUnread) ? .semibold : .medium))
+                                .foregroundStyle(clearedStyle ? LeverTheme.inkSecondary : LeverTheme.inkPrimary)
+                                .lineLimit(1)
+                            if let badge = item.sourceBadge, !badge.isEmpty {
+                                Text(badge)
+                                    .font(.system(size: 9.5, weight: .medium))
+                                    .foregroundStyle(LeverTheme.inkSecondary)
+                                    .lineLimit(1)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1)
+                                    .background(LeverTheme.surfaceInset, in: Capsule())
+                            }
+                        }
 
                         HStack(spacing: 5) {
                             if item.status == "approval" {
@@ -467,6 +617,25 @@ struct AgentDrawerView: View {
                         .clipShape(Capsule())
                 }
                 .buttonStyle(.plain)
+            } else if item.isPinned {
+                Button {
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                        store.toggleTopicPin(
+                            deviceId: deviceId,
+                            topicId: item.id,
+                            title: item.title
+                        )
+                    }
+                } label: {
+                    Image(systemName: "pin.fill")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(LeverTheme.inkPrimary)
+                        .frame(width: 26, height: 22)
+                        .background(LeverTheme.surfaceInset)
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("取消置顶话题「\(item.title)」")
             } else if item.canClear {
                 Button {
                     store.clearSingleTopic(
@@ -497,6 +666,20 @@ struct AgentDrawerView: View {
                 .strokeBorder(isCurrent ? LeverTheme.hairlineStrong : LeverTheme.hairline, lineWidth: 0.5)
         )
         .contextMenu {
+            Button {
+                withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                    store.toggleTopicPin(
+                        deviceId: deviceId,
+                        topicId: item.id,
+                        title: item.title
+                    )
+                }
+            } label: {
+                Label(
+                    item.isPinned ? "取消置顶" : "置顶话题",
+                    systemImage: item.isPinned ? "pin.slash" : "pin"
+                )
+            }
             if let dk = item.draftKey {
                 Button(role: .destructive) {
                     let cKey = store.chatKey(deviceId: deviceId, chatId: item.chatId, isPrivate: item.isPrivate)
@@ -593,16 +776,26 @@ struct AgentDrawerView: View {
             onSelectChat(item)
         } label: {
             HStack(spacing: 8) {
-                Image(systemName: isCurrent ? "bubble.left.fill" : "bubble.left")
-                    .font(.system(size: 13))
+                ConversationIconView(kind: isCurrent ? .chatFilled : .chat, size: 14)
                     .foregroundStyle(isCurrent ? LeverTheme.inkPrimary : LeverTheme.inkTertiary)
                     .frame(width: 18)
 
                 VStack(alignment: .leading, spacing: 2.5) {
-                    Text(item.title)
-                        .font(.system(size: 13.5, weight: (isCurrent || item.hasMainUnread) ? .semibold : .medium))
-                        .foregroundStyle(historyStyle ? LeverTheme.inkSecondary : LeverTheme.inkPrimary)
-                        .lineLimit(1)
+                    HStack(spacing: 5) {
+                        Text(item.title)
+                            .font(.system(size: 13.5, weight: (isCurrent || item.hasMainUnread) ? .semibold : .medium))
+                            .foregroundStyle(historyStyle ? LeverTheme.inkSecondary : LeverTheme.inkPrimary)
+                            .lineLimit(1)
+                        if let badge = item.sourceBadge, !badge.isEmpty {
+                            Text(badge)
+                                .font(.system(size: 9.5, weight: .medium))
+                                .foregroundStyle(LeverTheme.inkSecondary)
+                                .lineLimit(1)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(LeverTheme.surfaceInset, in: Capsule())
+                        }
+                    }
 
                     HStack(spacing: 5) {
                         if !historyStyle && item.mainPendingCount > 0 {

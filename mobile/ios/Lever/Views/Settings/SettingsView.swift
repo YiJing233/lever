@@ -7,6 +7,8 @@ struct SettingsView: View {
     @State private var confirmUnpair = false
     @State private var pairAnother = false
     @State private var showReorderSheet = false
+    @State private var showArchivedAgentsSheet = false
+    @State private var showDelegationSettingsSheet = false
     @State private var unpairTarget: String?
 
     private var isPushOn: Bool {
@@ -359,6 +361,50 @@ struct SettingsView: View {
                     }
                 }
 
+                // Agent Management & Global Delegation Defaults
+                Section("Agent 与委派协作") {
+                    Button {
+                        Haptics.light()
+                        showDelegationSettingsSheet = true
+                    } label: {
+                        HStack {
+                            Text("委派协作策略")
+                                .foregroundStyle(LeverTheme.inkPrimary)
+                            Spacer()
+                            let firstDev = store.hostDevices.first?.id
+                            let vis = firstDev.flatMap { store.delegationSettingsByDevice[$0]?.effectiveVisibility } ?? "silent"
+                            let visLabel = vis == "always" ? "始终可见" : (vis == "running" ? "运行时可见" : "默认静默")
+                            Text(visLabel)
+                                .font(.system(size: 13.5))
+                                .foregroundStyle(LeverTheme.inkSecondary)
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(LeverTheme.inkTertiary)
+                        }
+                    }
+                    .disabled(store.hostDevices.isEmpty)
+
+                    Button {
+                        Haptics.light()
+                        showArchivedAgentsSheet = true
+                    } label: {
+                        HStack {
+                            Text("已归档 Agent")
+                                .foregroundStyle(store.adminManageableDevices.isEmpty ? LeverTheme.inkTertiary : LeverTheme.inkPrimary)
+                            Spacer()
+                            if store.adminManageableDevices.isEmpty {
+                                Text("需管理权限")
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(LeverTheme.inkTertiary)
+                            }
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(LeverTheme.inkTertiary)
+                        }
+                    }
+                    .disabled(store.adminManageableDevices.isEmpty)
+                }
+
                 // Chat List Sorting
                 Section {
                     Picker(selection: $store.agentSortPreference) {
@@ -366,7 +412,7 @@ struct SettingsView: View {
                             Text(option.label).tag(option)
                         }
                     } label: {
-                        Text("排序方式")
+                        Text("Agent 排序")
                             .foregroundStyle(LeverTheme.inkPrimary)
                     }
 
@@ -401,10 +447,26 @@ struct SettingsView: View {
                         }
                     }
                     .disabled(store.cachedFeedRows.count < 2)
+
                 } header: {
                     Text("聊天排序")
                 } footer: {
                     Text(store.agentSortPreference.descriptionText)
+                }
+
+                // Topic Sub-list Sorting
+                Section {
+                    Picker("话题子列表排序", selection: $store.topicSortPreference) {
+                        ForEach(TopicSortPreference.allCases) { option in
+                            Text(option.label).tag(option)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                } header: {
+                    Text("话题子列表排序")
+                } footer: {
+                    Text(store.topicSortPreference.descriptionText)
                 }
 
                 // Appearance & Defaults
@@ -490,6 +552,21 @@ struct SettingsView: View {
             .sheet(isPresented: $showReorderSheet) {
                 AgentReorderSheetView(store: store)
             }
+            .sheet(isPresented: $showArchivedAgentsSheet) {
+                NavigationStack {
+                    ArchivedAgentsView(store: store)
+                        .toolbar {
+                            ToolbarItem(placement: .topBarTrailing) {
+                                Button("完成") { showArchivedAgentsSheet = false }
+                                    .font(.system(size: 15, weight: .semibold))
+                                    .foregroundStyle(LeverTheme.inkPrimary)
+                            }
+                        }
+                }
+            }
+            .sheet(isPresented: $showDelegationSettingsSheet) {
+                DelegationSettingsSheetView(store: store)
+            }
             .alert(unpairTarget != nil || store.isDirectMode ? "解除设备配对？" : "退出当前 Hub 连接？", isPresented: $confirmUnpair) {
                 Button("取消", role: .cancel) { unpairTarget = nil }
                 Button(unpairTarget != nil || store.isDirectMode ? "解除配对" : "退出连接", role: .destructive) {
@@ -554,5 +631,248 @@ struct SettingsView: View {
         let f = DateFormatter()
         f.dateFormat = "HH:mm:ss"
         return "已同步 \(f.string(from: ts))"
+    }
+}
+
+private struct DelegationSettingsSheetView: View {
+    @Environment(\.dismiss) private var dismiss
+    let store: LeverStore
+
+    @State private var selectedDeviceId: String = ""
+    @State private var defaultPolicy: String = "none"
+    @State private var visibility: String = "silent"
+    @State private var chatMode: String = "single"
+    @State private var maxDepth: Int = 1
+    @State private var maxConcurrent: Int = 5
+    @State private var isLoading = false
+    @State private var isSaving = false
+    @State private var errorMessage: String?
+
+    private var canEdit: Bool {
+        store.canManageAgents(on: selectedDeviceId)
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    if store.hostDevices.count > 1 {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(store.hostDevices) { host in
+                                    let active = host.id == selectedDeviceId
+                                    Button {
+                                        guard host.id != selectedDeviceId else { return }
+                                        Haptics.light()
+                                        selectedDeviceId = host.id
+                                        Task { await loadSettings(for: host.id) }
+                                    } label: {
+                                        Text(host.name)
+                                            .font(.system(size: 13, weight: active ? .semibold : .medium))
+                                            .foregroundStyle(active ? LeverTheme.canvas : LeverTheme.inkPrimary)
+                                            .padding(.horizontal, 12)
+                                            .frame(height: 32)
+                                            .background(
+                                                Capsule()
+                                                    .fill(active ? LeverTheme.inkPrimary : LeverTheme.surface)
+                                                    .overlay(Capsule().strokeBorder(active ? Color.clear : LeverTheme.hairline, lineWidth: 0.5))
+                                            )
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                    }
+
+                    if let reason = store.agentManageReadOnlyReason(for: selectedDeviceId) {
+                        HStack(spacing: 8) {
+                            Image(systemName: "lock.fill")
+                                .font(.system(size: 12))
+                                .foregroundStyle(LeverTheme.inkTertiary)
+                            Text(reason)
+                                .font(.system(size: 12.5))
+                                .foregroundStyle(LeverTheme.inkSecondary)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 9)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(LeverTheme.surfaceInset))
+                    }
+
+                    VStack(alignment: .leading, spacing: 14) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("默认委派范围")
+                                .font(.system(size: 12.5, weight: .medium))
+                                .foregroundStyle(LeverTheme.inkSecondary)
+                            MonochromeSegmentedControl(
+                                options: [("none", "默认关闭"), ("all", "允许全部协作")],
+                                selection: $defaultPolicy
+                            )
+                            .disabled(!canEdit)
+                        }
+
+                        Divider().overlay(LeverTheme.hairline)
+
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("后台委派可见性")
+                                .font(.system(size: 12.5, weight: .medium))
+                                .foregroundStyle(LeverTheme.inkSecondary)
+                            MonochromeSegmentedControl(
+                                options: [
+                                    ("silent", "默认静默"),
+                                    ("running", "运行时显示"),
+                                    ("always", "始终显示"),
+                                ],
+                                selection: $visibility
+                            )
+                            .disabled(!canEdit)
+                        }
+
+                        Divider().overlay(LeverTheme.hairline)
+
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("接收委派会话归组")
+                                .font(.system(size: 12.5, weight: .medium))
+                                .foregroundStyle(LeverTheme.inkSecondary)
+                            MonochromeSegmentedControl(
+                                options: [
+                                    ("single", "合并对话"),
+                                    ("bySender", "按发起方"),
+                                    ("newChat", "每次新对话"),
+                                ],
+                                selection: $chatMode
+                            )
+                            .disabled(!canEdit)
+                        }
+
+                        Divider().overlay(LeverTheme.hairline)
+
+                        HStack {
+                            Text("默认最大委派深度")
+                                .font(.system(size: 14))
+                                .foregroundStyle(LeverTheme.inkPrimary)
+                            Spacer()
+                            MonochromeSegmentedControl(
+                                options: [(1, "1"), (2, "2"), (3, "3")],
+                                selection: $maxDepth
+                            )
+                            .frame(width: 138)
+                            .disabled(!canEdit)
+                        }
+
+                        Stepper(value: $maxConcurrent, in: 1...20) {
+                            HStack {
+                                Text("并发协作上限")
+                                    .font(.system(size: 14))
+                                    .foregroundStyle(LeverTheme.inkPrimary)
+                                Spacer()
+                                Text("\(maxConcurrent)")
+                                    .font(.system(size: 14, weight: .medium, design: .monospaced))
+                                    .foregroundStyle(LeverTheme.inkSecondary)
+                            }
+                        }
+                        .disabled(!canEdit)
+                    }
+                    .padding(14)
+                    .background(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(LeverTheme.surface)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .strokeBorder(LeverTheme.hairline, lineWidth: 0.5)
+                            )
+                    )
+                    .opacity(isLoading ? 0.6 : 1)
+
+                    if let errorMessage, !errorMessage.isEmpty {
+                        Text(errorMessage)
+                            .font(.system(size: 13))
+                            .foregroundStyle(LeverTheme.unreadRed)
+                    }
+                }
+                .padding(.horizontal, 18)
+                .padding(.top, 12)
+                .padding(.bottom, 32)
+            }
+            .background(LeverTheme.canvas.ignoresSafeArea())
+            .navigationTitle("委派协作策略")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button(canEdit ? "取消" : "关闭") { dismiss() }
+                        .font(.system(size: 15))
+                        .foregroundStyle(LeverTheme.inkSecondary)
+                }
+                if canEdit {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button {
+                            Task { await save() }
+                        } label: {
+                            if isSaving {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Text("保存")
+                                    .font(.system(size: 15, weight: .semibold))
+                            }
+                        }
+                        .disabled(isSaving)
+                        .foregroundStyle(LeverTheme.inkPrimary)
+                    }
+                }
+            }
+            .task {
+                if let first = store.adminManageableDevices.first?.id ?? store.hostDevices.first?.id {
+                    selectedDeviceId = first
+                    await loadSettings(for: first)
+                }
+            }
+        }
+        .presentationDetents([.fraction(0.76), .large])
+        .presentationDragIndicator(.visible)
+    }
+
+    @MainActor
+    private func loadSettings(for devId: String) async {
+        errorMessage = nil
+        if let cached = store.delegationSettingsByDevice[devId] {
+            applySpec(cached)
+        }
+        guard store.hasNativeOwner(devId) else { return }
+        isLoading = true
+        defer { isLoading = false }
+        if let fetched = try? await store.fetchDelegationSettings(deviceId: devId) {
+            applySpec(fetched)
+        }
+    }
+
+    private func applySpec(_ spec: DelegationSettingsSpec) {
+        defaultPolicy = spec.defaultPolicy == "all" ? "all" : "none"
+        visibility = spec.effectiveVisibility
+        chatMode = spec.effectiveChatMode
+        maxDepth = spec.effectiveMaxDepth
+        maxConcurrent = spec.effectiveMaxConcurrent
+    }
+
+    @MainActor
+    private func save() async {
+        guard canEdit else { return }
+        isSaving = true
+        errorMessage = nil
+        defer { isSaving = false }
+        let spec = DelegationSettingsSpec(
+            defaultPolicy: defaultPolicy,
+            maxDepth: maxDepth,
+            maxConcurrent: maxConcurrent,
+            visibility: visibility,
+            chatMode: chatMode
+        )
+        do {
+            _ = try await store.saveDelegationSettings(deviceId: selectedDeviceId, settings: spec)
+            Haptics.medium()
+            store.showBanner("已更新委派协作策略")
+            dismiss()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
     }
 }

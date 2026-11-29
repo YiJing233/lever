@@ -304,9 +304,11 @@ struct WorkspaceFileView: View {
                         onToast: { msg in showToast(msg) }
                     )
                 } else if fileKind == .html && htmlPreviewMode {
-                    SandboxedHTMLPreview(
+                    SandboxedInteractiveHTMLWebView(
                         html: content.content,
                         isDark: colorScheme == .dark,
+                        reloadToken: retryToken,
+                        isFullScreen: true,
                         onOpenWebURL: { url in
                             if let web = PresentedWebURL(url: url) {
                                 Haptics.light()
@@ -818,95 +820,7 @@ private struct NativeCodeEditorView: UIViewRepresentable {
     }
 }
 
-// MARK: - Inline Chrome-Free Sandboxed HTML & SVG Preview (Mobile Viewport + In-App Link Routing)
-
-private struct SandboxedHTMLPreview: UIViewRepresentable {
-    let html: String
-    let isDark: Bool
-    let onOpenWebURL: ((URL) -> Void)?
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator(onOpenWebURL: onOpenWebURL)
-    }
-
-    func makeUIView(context: Context) -> WKWebView {
-        let config = WKWebViewConfiguration()
-        config.defaultWebpagePreferences.allowsContentJavaScript = false
-        config.websiteDataStore = .nonPersistent()
-        let web = WKWebView(frame: .zero, configuration: config)
-        web.navigationDelegate = context.coordinator
-        web.isOpaque = false
-        web.overrideUserInterfaceStyle = isDark ? .dark : .light
-        web.backgroundColor = .systemBackground
-        web.scrollView.backgroundColor = .systemBackground
-        web.scrollView.minimumZoomScale = 0.5
-        web.scrollView.maximumZoomScale = 5.0
-        context.coordinator.lastHTML = html
-        web.loadHTMLString(Self.prepareMobileHTML(html), baseURL: nil)
-        return web
-    }
-
-    func updateUIView(_ uiView: WKWebView, context: Context) {
-        context.coordinator.onOpenWebURL = onOpenWebURL
-        uiView.overrideUserInterfaceStyle = isDark ? .dark : .light
-        if context.coordinator.lastHTML != html {
-            context.coordinator.lastHTML = html
-            uiView.loadHTMLString(Self.prepareMobileHTML(html), baseURL: nil)
-        }
-    }
-
-    private static func prepareMobileHTML(_ raw: String) -> String {
-        let lower = raw.lowercased()
-        guard !lower.contains("name=\"viewport\"") && !lower.contains("name='viewport'") else {
-            return raw
-        }
-        let viewport = "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1, viewport-fit=cover\">"
-        if let range = raw.range(of: "<head>", options: .caseInsensitive) {
-            var copy = raw
-            copy.insert(contentsOf: viewport, at: range.upperBound)
-            return copy
-        }
-        return "<!doctype html><html><head><meta charset=\"utf-8\">\(viewport)</head><body>\(raw)</body></html>"
-    }
-
-    final class Coordinator: NSObject, WKNavigationDelegate {
-        var onOpenWebURL: ((URL) -> Void)?
-        var lastHTML: String = ""
-
-        init(onOpenWebURL: ((URL) -> Void)?) {
-            self.onOpenWebURL = onOpenWebURL
-        }
-
-        func webView(
-            _ webView: WKWebView,
-            decidePolicyFor navigationAction: WKNavigationAction,
-            decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void
-        ) {
-            guard let url = navigationAction.request.url else {
-                decisionHandler(.cancel)
-                return
-            }
-            let scheme = url.scheme?.lowercased() ?? ""
-            if scheme == "about" {
-                decisionHandler(.allow)
-                return
-            }
-            if navigationAction.navigationType == .linkActivated {
-                if scheme == "https" || scheme == "http" {
-                    onOpenWebURL?(url)
-                    decisionHandler(.cancel)
-                    return
-                }
-                if scheme == "mailto" || scheme == "tel" {
-                    UIApplication.shared.open(url)
-                    decisionHandler(.cancel)
-                    return
-                }
-            }
-            decisionHandler(.cancel)
-        }
-    }
-}
+// MARK: - Inline Chrome-Free Sandboxed SVG Preview (Mobile Viewport)
 
 private struct SandboxedSVGPreview: UIViewRepresentable {
     let svg: String

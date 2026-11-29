@@ -100,6 +100,10 @@ final class LeverStore {
     var comparisonErrorByKey: [String: String] = [:]
     var loadingComparisonKeys: Set<String> = []
     var overviewRunsByDevice: [String: [ArchiveRecord]] = [:]
+    var delegationSettingsByDevice: [String: DelegationSettingsSpec] = [:]
+    var chatDelegationsByKey: [String: ChatDelegationsSpec] = [:]
+    var remoteTargetsByDevice: [String: [RemoteAgentTargetSpec]] = [:]
+    var pendingScrollToRunId: String? = nil
 
     // Pagination & loading state
     var loadingChatKeys: Set<String> = []
@@ -136,6 +140,7 @@ final class LeverStore {
     var localReadCursors: [String: Int64] = [:]
     var hubClearedCursors: [String: [String: Int64]] = [:]
     var localClearedCursors: [String: Int64] = [:] // >0 cleared up to seq; 0 explicitly restored
+    var localTopicPinOverrides: [String: LocalPinOverride] = [:] // "\(deviceId):\(topicId)" -> optimistic / offline pin state
     var pinnedAgentKeys: [String] = []
     var manualAgentOrder: [String] = []
     var providersByDevice: [String: [ProviderCatalog]] = [:]
@@ -264,6 +269,15 @@ final class LeverStore {
             }
         }
     }
+    var topicSortPreference: TopicSortPreference = .created {
+        didSet {
+            guard oldValue != topicSortPreference else { return }
+            UserDefaults.standard.set(topicSortPreference.rawValue, forKey: "lever.topicSort")
+            if !isBatchingSortUpdate {
+                invalidateAllProjections()
+            }
+        }
+    }
     @ObservationIgnored var isBatchingSortUpdate = false
 
     @ObservationIgnored let pageSize = 15
@@ -277,8 +291,14 @@ final class LeverStore {
     @ObservationIgnored var workspaceRevision = 0
     @ObservationIgnored var inFlightRefresh = false
     @ObservationIgnored var loadedTailKeys = Set<String>()
-    @ObservationIgnored var prefetchedTopicKeys = Set<String>()
+    @ObservationIgnored var prefetchedTopicSignatureByKey: [String: String] = [:]
+    @ObservationIgnored var chatTopicPrefetchTask: Task<Void, Never>?
+    @ObservationIgnored var chatTopicPrefetchTargetChatKey: String?
+    @ObservationIgnored var hotTopicPrefetchTask: Task<Void, Never>?
+    @ObservationIgnored var inFlightTopicRefreshTasks: [String: (id: UUID, task: Task<Bool, Never>, isBackground: Bool)] = [:]
     @ObservationIgnored var selectionSyncTasksByAgent: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored var topicPinSyncTasksByKey: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored var lastTopicPinTimestamp: Int64 = 0
     @ObservationIgnored var composerDrafts: [String: ComposerDraft] = [:]
     @ObservationIgnored var draftSaveTask: Task<Void, Never>?
     @ObservationIgnored var draftProjectionTask: Task<Void, Never>?
@@ -311,6 +331,10 @@ final class LeverStore {
         }
         if UserDefaults.standard.object(forKey: "lever.prioritizePendingApprovals") != nil {
             prioritizePendingApprovals = UserDefaults.standard.bool(forKey: "lever.prioritizePendingApprovals")
+        }
+        if let rawTopicSort = UserDefaults.standard.string(forKey: "lever.topicSort"),
+           let topicSortPref = TopicSortPreference(rawValue: rawTopicSort) {
+            topicSortPreference = topicSortPref
         }
         pinnedAgentKeys = UserDefaults.standard.stringArray(forKey: "lever.pinnedAgents") ?? []
         manualAgentOrder = UserDefaults.standard.stringArray(forKey: "lever.manualAgentOrder") ?? []
@@ -449,6 +473,7 @@ final class LeverStore {
     func handleSceneActive(_ active: Bool) {
         if active {
             guard isPaired else { return }
+            prewarmActiveConversationMarkdown()
             Task {
                 await refreshNotificationDiagnostics()
                 await bridge.watch(true)
@@ -738,6 +763,7 @@ final class LeverStore {
         pruneComposerDrafts(retainingDeviceIds: retained)
         pruneLastExitedChats(retainingDeviceIds: retained)
         pruneAgentOrderState(retainingDeviceIds: retained)
+        pruneTopicPinState(retainingDeviceIds: retained)
         await resetWorkspaceState(clearDisk: false)
         coreStatus = remaining
         await bridge.watch(true)
@@ -766,6 +792,7 @@ final class LeverStore {
             db.clearAll()
             composerDrafts = [:]
             lastExitedChatByAgent = [:]
+            localTopicPinOverrides = [:]
             draftVersion &+= 1
             draftDiscardToken &+= 1
         }
@@ -799,6 +826,10 @@ final class LeverStore {
         comparisonErrorByKey = [:]
         loadingComparisonKeys = []
         overviewRunsByDevice = [:]
+        delegationSettingsByDevice = [:]
+        chatDelegationsByKey = [:]
+        remoteTargetsByDevice = [:]
+        pendingScrollToRunId = nil
         loadingChatKeys = []
         loadingTopicKeys = []
         loadingOlderKeys = []
@@ -827,9 +858,19 @@ final class LeverStore {
         stableViewIDOrder.removeAll()
         pendingSendVersion &+= 1
         loadedTailKeys.removeAll()
-        prefetchedTopicKeys.removeAll()
+        prefetchedTopicSignatureByKey.removeAll()
+        chatTopicPrefetchTask?.cancel()
+        chatTopicPrefetchTask = nil
+        chatTopicPrefetchTargetChatKey = nil
+        hotTopicPrefetchTask?.cancel()
+        hotTopicPrefetchTask = nil
+        for entry in inFlightTopicRefreshTasks.values { entry.task.cancel() }
+        inFlightTopicRefreshTasks.removeAll()
+        CachedMarkdownParser.shared.clearAll()
         for task in selectionSyncTasksByAgent.values { task.cancel() }
         selectionSyncTasksByAgent.removeAll()
+        for task in topicPinSyncTasksByKey.values { task.cancel() }
+        topicPinSyncTasksByKey.removeAll()
         invalidateAllProjections()
         await retiredMedia.clear()
         media = LeverImagePipeline()

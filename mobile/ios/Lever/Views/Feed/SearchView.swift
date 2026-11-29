@@ -475,21 +475,25 @@ struct SearchView: View {
     @ViewBuilder
     private var recentSection: some View {
         let items = recentItems
-        let lastId = items.last?.id
-        HStack(spacing: 8) {
-            Text("最近话题与对话")
-                .font(.system(size: 12.5, weight: .semibold))
-                .foregroundStyle(LeverTheme.inkTertiary)
-
-            Spacer(minLength: 8)
-
-            recentKindToggle
-        }
-        .padding(.horizontal, 16)
-        .padding(.top, 10)
-        .padding(.bottom, 8)
+        let pinnedItems = items.filter(\.isPinned)
+        let unpinnedItems = items.filter { !$0.isPinned }
+        let pinnedLastId = pinnedItems.last?.id
+        let unpinnedLastId = unpinnedItems.last?.id
 
         if items.isEmpty {
+            HStack(spacing: 8) {
+                Text("最近话题与对话")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(LeverTheme.inkTertiary)
+
+                Spacer(minLength: 8)
+
+                recentKindToggle
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 10)
+            .padding(.bottom, 8)
+
             VStack(spacing: 8) {
                 Image(systemName: "clock")
                     .font(.system(size: 28, weight: .light))
@@ -522,33 +526,115 @@ struct SearchView: View {
             .padding(.vertical, 64)
             .padding(.horizontal, 24)
         } else {
-            Rectangle()
-                .fill(LeverTheme.hairline)
-                .frame(height: 0.5)
+            if !pinnedItems.isEmpty {
+                HStack(spacing: 8) {
+                    Text("已置顶")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(LeverTheme.inkTertiary)
 
-            ForEach(items) { item in
-                RecentConversationRow(
-                    item: item,
-                    showDeviceBadge: showDeviceBadge,
-                    store: store,
-                    onTap: {
-                        openRecentItem(item)
-                    }
-                )
-                .equatable()
+                    Spacer(minLength: 8)
 
-                if item.id != lastId {
-                    Rectangle()
-                        .fill(LeverTheme.hairline)
-                        .frame(height: 0.5)
-                        .padding(.leading, 68)
-                        .background(LeverTheme.surface)
+                    recentKindToggle
                 }
+                .padding(.horizontal, 16)
+                .padding(.top, 10)
+                .padding(.bottom, 8)
+
+                Rectangle()
+                    .fill(LeverTheme.hairline)
+                    .frame(height: 0.5)
+
+                ForEach(pinnedItems) { item in
+                    RecentConversationRow(
+                        item: item,
+                        showDeviceBadge: showDeviceBadge,
+                        store: store,
+                        onTap: {
+                            openRecentItem(item)
+                        },
+                        onTogglePin: item.topicId.map { tid in
+                            {
+                                withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                                    store.toggleTopicPin(
+                                        deviceId: item.deviceId,
+                                        topicId: tid,
+                                        title: item.title
+                                    )
+                                }
+                            }
+                        }
+                    )
+                    .equatable()
+
+                    if item.id != pinnedLastId {
+                        Rectangle()
+                            .fill(LeverTheme.hairline)
+                            .frame(height: 0.5)
+                            .padding(.leading, 68)
+                            .background(LeverTheme.surface)
+                    }
+                }
+
+                Rectangle()
+                    .fill(LeverTheme.hairline)
+                    .frame(height: 0.5)
             }
 
-            Rectangle()
-                .fill(LeverTheme.hairline)
-                .frame(height: 0.5)
+            if !unpinnedItems.isEmpty {
+                HStack(spacing: 8) {
+                    Text("最近话题与对话")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(LeverTheme.inkTertiary)
+
+                    Spacer(minLength: 8)
+
+                    if pinnedItems.isEmpty {
+                        recentKindToggle
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, pinnedItems.isEmpty ? 10 : 14)
+                .padding(.bottom, 8)
+
+                Rectangle()
+                    .fill(LeverTheme.hairline)
+                    .frame(height: 0.5)
+
+                ForEach(unpinnedItems) { item in
+                    RecentConversationRow(
+                        item: item,
+                        showDeviceBadge: showDeviceBadge,
+                        store: store,
+                        onTap: {
+                            openRecentItem(item)
+                        },
+                        onTogglePin: item.topicId.map { tid in
+                            {
+                                withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                                    store.toggleTopicPin(
+                                        deviceId: item.deviceId,
+                                        topicId: tid,
+                                        title: item.title
+                                    )
+                                }
+                            }
+                        }
+                    )
+                    .equatable()
+
+                    if item.id != unpinnedLastId {
+                        Rectangle()
+                            .fill(LeverTheme.hairline)
+                            .frame(height: 0.5)
+                            .padding(.leading, 68)
+                            .background(LeverTheme.surface)
+                    }
+                }
+
+                Rectangle()
+                    .fill(LeverTheme.hairline)
+                    .frame(height: 0.5)
+            }
         }
     }
 
@@ -957,9 +1043,12 @@ private struct RecentConversationRow: View, Equatable {
     let showDeviceBadge: Bool
     let store: LeverStore
     let onTap: () -> Void
+    var onTogglePin: (() -> Void)? = nil
 
     static func == (lhs: RecentConversationRow, rhs: RecentConversationRow) -> Bool {
-        lhs.item == rhs.item && lhs.showDeviceBadge == rhs.showDeviceBadge
+        lhs.item == rhs.item
+            && lhs.showDeviceBadge == rhs.showDeviceBadge
+            && (lhs.onTogglePin != nil) == (rhs.onTogglePin != nil)
     }
 
     var body: some View {
@@ -981,6 +1070,12 @@ private struct RecentConversationRow: View, Equatable {
                             .font(.system(size: 15, weight: item.isUnread ? .semibold : .medium))
                             .foregroundStyle(LeverTheme.inkPrimary)
                             .lineLimit(1)
+
+                        if item.isPinned {
+                            Image(systemName: "pin.fill")
+                                .font(.system(size: 10))
+                                .foregroundStyle(LeverTheme.inkTertiary)
+                        }
 
                         Text(item.kind.rawValue)
                             .font(.system(size: 10.5, weight: .semibold))
@@ -1057,5 +1152,17 @@ private struct RecentConversationRow: View, Equatable {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .contextMenu {
+            if let onTogglePin {
+                Button {
+                    onTogglePin()
+                } label: {
+                    Label(
+                        item.isPinned ? "取消置顶" : "置顶话题",
+                        systemImage: item.isPinned ? "pin.slash" : "pin"
+                    )
+                }
+            }
+        }
     }
 }

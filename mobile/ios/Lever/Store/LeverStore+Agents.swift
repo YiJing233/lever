@@ -1,0 +1,420 @@
+import Foundation
+
+extension LeverStore {
+    // MARK: - Device Admin & Delegation Capability Helpers
+
+    var adminManageableDevices: [DeviceInfo] {
+        hostDevices.filter { $0.online && !$0.draining && $0.node?.supportsAgentManage == true }
+    }
+
+    func canManageAgents(on deviceId: String) -> Bool {
+        guard let dev = hostDevices.first(where: { $0.id == deviceId }) else { return false }
+        return dev.online && !dev.draining && dev.node?.supportsAgentManage == true
+    }
+
+    func accessLevelDisplayName(_ raw: String?) -> String {
+        switch raw {
+        case "admin": return "管理权限"
+        case "workspace": return "工作区权限"
+        case "chat": return "仅对话权限"
+        case "none": return "未授权"
+        default: return raw ?? "受限"
+        }
+    }
+
+    func agentManageReadOnlyReason(for deviceId: String) -> String? {
+        guard let dev = hostDevices.first(where: { $0.id == deviceId }) else {
+            return "该设备已不可用"
+        }
+        if !dev.online {
+            return "设备当前离线，连接桌面端后可修改配置"
+        }
+        if dev.draining {
+            return "设备正在排空维护中，暂不可修改配置"
+        }
+        guard let node = dev.node else {
+            return "当前设备暂不支持移动端管理配置"
+        }
+        if node.accessLevel != "admin" {
+            return "当前为\(accessLevelDisplayName(node.accessLevel))，可在桌面端「设置 → 远程与设备」切换为管理权限"
+        }
+        if !node.supportsAgentManage {
+            return "请升级桌面端 Lever 以支持移动端配置管理"
+        }
+        return nil
+    }
+
+    // MARK: - Admin Catalogs, Browse Roots & Avatar Upload
+
+    func fetchAdminProviders(deviceId: String) async throws -> [AdminProviderChoice] {
+        guard let sPath = spacePath else { throw LeverCoreError.message("尚未连接工作区") }
+        return try await bridge.request("GET", path: "\(sPath)/nodes/\(deviceId)/providers")
+    }
+
+    func fetchAdminModels(deviceId: String, providerId: String) async throws -> [ModelOption] {
+        guard let sPath = spacePath else { throw LeverCoreError.message("尚未连接工作区") }
+        return try await bridge.request(
+            "GET",
+            path: "\(sPath)/nodes/\(deviceId)/providers/\(urlEncode(providerId))/models"
+        )
+    }
+
+    func fetchAdminProjects(deviceId: String) async throws -> [AdminProjectChoice] {
+        guard let sPath = spacePath else { throw LeverCoreError.message("尚未连接工作区") }
+        return try await bridge.request("GET", path: "\(sPath)/nodes/\(deviceId)/projects")
+    }
+
+    func fetchBrowseRoots(deviceId: String) async throws -> [AdminBrowseRoot] {
+        guard let sPath = spacePath else { throw LeverCoreError.message("尚未连接工作区") }
+        return try await bridge.request("GET", path: "\(sPath)/nodes/\(deviceId)/fs/browse")
+    }
+
+    func browseRemoteDirectory(deviceId: String, rootId: String, path: String = "") async throws -> [AdminFileEntry] {
+        guard let sPath = spacePath else { throw LeverCoreError.message("尚未连接工作区") }
+        var query = "?root=\(urlEncode(rootId))"
+        if !path.isEmpty {
+            query += "&path=\(urlEncode(path))"
+        }
+        return try await bridge.request("GET", path: "\(sPath)/nodes/\(deviceId)/fs/browse\(query)")
+    }
+
+    func fetchAdminSkills(deviceId: String, agentId: String? = nil) async throws -> [AdminSkillChoice] {
+        guard let sPath = spacePath else { throw LeverCoreError.message("尚未连接工作区") }
+        var query = ""
+        if let agentId, !agentId.isEmpty {
+            query = "?agent=\(urlEncode(agentId))"
+        }
+        return try await bridge.request("GET", path: "\(sPath)/nodes/\(deviceId)/skills\(query)")
+    }
+
+    func uploadAvatarImage(deviceId: String, imageData: Data) async throws -> AvatarSpec {
+        guard let sPath = spacePath else { throw LeverCoreError.message("尚未连接工作区") }
+        struct UploadPayload: Encodable {
+            let data: String
+        }
+        return try await bridge.request(
+            "POST",
+            path: "\(sPath)/nodes/\(deviceId)/avatars",
+            body: UploadPayload(data: imageData.base64EncodedString())
+        )
+    }
+
+    // MARK: - Create, Edit, Archive & Restore Agent
+
+    @discardableResult
+    func saveAgent(deviceId: String, agentId: String?, body: PeerAgentEditBody) async throws -> ArchiveRecord {
+        guard let sPath = spacePath else { throw LeverCoreError.message("尚未连接工作区") }
+        let dto: PeerIndex.Agent
+        if let agentId, !agentId.isEmpty {
+            dto = try await bridge.request(
+                "PUT",
+                path: "\(sPath)/nodes/\(deviceId)/agents/\(urlEncode(agentId))",
+                body: body
+            )
+        } else {
+            dto = try await bridge.request(
+                "POST",
+                path: "\(sPath)/nodes/\(deviceId)/agents",
+                body: body
+            )
+        }
+        let saved = dto.record
+        var existing = indexByDevice[deviceId] ?? []
+        existing.removeAll { $0.kind == "agent" && $0.id == saved.id }
+        if saved.archived == true || saved.localOnly == true {
+            db.deleteRecords(scope: "index:\(deviceId)", keys: [(kind: "agent", id: saved.id)])
+        } else {
+            existing.append(saved)
+            existing.sort {
+                if $0.kind != $1.kind { return $0.kind < $1.kind }
+                return $0.id < $1.id
+            }
+            db.upsertRecords(scope: "index:\(deviceId)", records: [saved])
+        }
+        indexByDevice[deviceId] = existing
+        invalidateAllProjections()
+        return saved
+    }
+
+    func fetchArchivedAgents(deviceId: String) async throws -> [ArchiveRecord] {
+        guard let sPath = spacePath else { throw LeverCoreError.message("尚未连接工作区") }
+        let items: [PeerIndex.Agent] = try await bridge.request(
+            "GET",
+            path: "\(sPath)/nodes/\(deviceId)/agents/archived"
+        )
+        return items.map(\.record)
+    }
+
+    @discardableResult
+    func restoreArchivedAgent(deviceId: String, agent: ArchiveRecord) async throws -> ArchiveRecord {
+        var body = PeerAgentEditBody()
+        body.updatedAt = agent.updatedAt
+        body.archived = false
+        return try await saveAgent(deviceId: deviceId, agentId: agent.id, body: body)
+    }
+
+    // MARK: - Global Delegation Settings & Remote Targets
+
+    func fetchDelegationSettings(deviceId: String) async throws -> DelegationSettingsSpec {
+        guard let sPath = spacePath else { throw LeverCoreError.message("尚未连接工作区") }
+        let settings: DelegationSettingsSpec = try await bridge.request(
+            "GET",
+            path: "\(sPath)/nodes/\(deviceId)/settings/delegation"
+        )
+        if delegationSettingsByDevice[deviceId] != settings {
+            delegationSettingsByDevice[deviceId] = settings
+            db.saveKV(delegationSettingsByDevice, forKey: "delegation_settings_by_device")
+            invalidateAllProjections()
+        }
+        return settings
+    }
+
+    @discardableResult
+    func saveDelegationSettings(deviceId: String, settings: DelegationSettingsSpec) async throws -> DelegationSettingsSpec {
+        guard let sPath = spacePath else { throw LeverCoreError.message("尚未连接工作区") }
+        let saved: DelegationSettingsSpec = try await bridge.request(
+            "PUT",
+            path: "\(sPath)/nodes/\(deviceId)/settings/delegation",
+            body: settings
+        )
+        delegationSettingsByDevice[deviceId] = saved
+        db.saveKV(delegationSettingsByDevice, forKey: "delegation_settings_by_device")
+        invalidateAllProjections()
+        return saved
+    }
+
+    func refreshRemoteDelegationTargets(
+        deviceId: String,
+        chatId: String? = nil,
+        agentId: String? = nil
+    ) async {
+        guard let sPath = spacePath, hasNativeOwner(deviceId) else { return }
+        var params: [String] = []
+        if let chatId, !chatId.isEmpty {
+            params.append("chatId=\(urlEncode(chatId))")
+        } else if let agentId, !agentId.isEmpty, canManageAgents(on: deviceId) {
+            params.append("agentId=\(urlEncode(agentId))")
+        }
+        let qs = params.isEmpty ? "" : "?\(params.joined(separator: "&"))"
+        if let targets: [RemoteAgentTargetSpec] = try? await bridge.request(
+            "GET",
+            path: "\(sPath)/nodes/\(deviceId)/delegation/remote-targets\(qs)"
+        ) {
+            if remoteTargetsByDevice[deviceId] != targets {
+                remoteTargetsByDevice[deviceId] = targets
+            }
+        }
+    }
+
+    // MARK: - Delegation Live Controls & Peek Hydration
+
+    func refreshChatDelegations(deviceId: String, chatId: String, isPrivate: Bool) async {
+        guard let sPath = spacePath, hasNativeOwner(deviceId), !chatId.isEmpty else { return }
+        let key = chatKey(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate)
+        if let d: ChatDelegationsSpec = try? await bridge.request(
+            "GET",
+            path: "\(sPath)/nodes/\(deviceId)/chats/\(urlEncode(chatId))/delegations"
+        ) {
+            if chatDelegationsByKey[key] != d {
+                chatDelegationsByKey[key] = d
+                invalidateChatCache(forKey: key)
+            }
+        }
+    }
+
+    func stopDelegationRun(
+        deviceId: String,
+        chatId: String,
+        isPrivate: Bool,
+        run: DelegatedRunSpec
+    ) async {
+        guard let sPath = spacePath, hasNativeOwner(deviceId) else { return }
+        Haptics.medium()
+        do {
+            if let remoteRowId = run.remoteRowId, !remoteRowId.isEmpty {
+                let _: [String: Bool] = try await bridge.request(
+                    "POST",
+                    path: "\(sPath)/nodes/\(deviceId)/delegations/remote/\(urlEncode(remoteRowId))/stop"
+                )
+            } else if let delegationId = run.delegationId, !delegationId.isEmpty {
+                let _: [String: Bool] = try await bridge.request(
+                    "POST",
+                    path: "\(sPath)/nodes/\(deviceId)/delegations/\(urlEncode(delegationId))/stop"
+                )
+            }
+            showBanner("已停止协作任务")
+            let key = chatKey(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate)
+            await refreshChatDelegations(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate)
+            await refreshChatByKey(key, spacePath: sPath, showLoading: false)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func stopAllSessionDelegations(
+        deviceId: String,
+        chatId: String,
+        isPrivate: Bool,
+        sessionId: String
+    ) async {
+        guard let sPath = spacePath, hasNativeOwner(deviceId), !sessionId.isEmpty else { return }
+        Haptics.medium()
+        do {
+            let _: [String: Bool] = try await bridge.request(
+                "POST",
+                path: "\(sPath)/nodes/\(deviceId)/sessions/\(urlEncode(sessionId))/delegations/stop"
+            )
+            showBanner("已停止全部协作任务")
+            let key = chatKey(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate)
+            await refreshChatDelegations(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate)
+            await refreshChatByKey(key, spacePath: sPath, showLoading: false)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func answerRemoteDelegationRequest(
+        parentDeviceId: String,
+        chatId: String,
+        isPrivate: Bool,
+        remoteRowId: String,
+        requestId: String,
+        answer: RequestAnswer,
+        allowRun: Bool = false
+    ) async {
+        guard let sPath = spacePath, hasNativeOwner(parentDeviceId), !remoteRowId.isEmpty else { return }
+        Haptics.light()
+        struct RemoteAnswerBody: Encodable {
+            let requestId: String
+            let answer: RequestAnswer
+            let allowRun: Bool?
+        }
+        do {
+            let _: [String: Bool] = try await bridge.request(
+                "POST",
+                path: "\(sPath)/nodes/\(parentDeviceId)/delegations/remote/\(urlEncode(remoteRowId))/answer",
+                body: RemoteAnswerBody(
+                    requestId: requestId,
+                    answer: answer,
+                    allowRun: allowRun ? true : nil
+                )
+            )
+            let key = chatKey(deviceId: parentDeviceId, chatId: chatId, isPrivate: isPrivate)
+            await refreshChatDelegations(deviceId: parentDeviceId, chatId: chatId, isPrivate: isPrivate)
+            await refreshChatByKey(key, spacePath: sPath, showLoading: false)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    struct DelegationPeekPayload: Equatable {
+        let runs: [ArchiveRecord]
+        let requestsByRun: [String: [ArchiveRecord]]
+        let effectiveDeviceId: String
+        let canEnterFullChat: Bool
+        let isTopic: Bool
+    }
+
+    func fetchDelegationPeekPayload(
+        parentDeviceId: String,
+        target: DelegationTargetSpec,
+        remoteRowId: String? = nil
+    ) async throws -> DelegationPeekPayload {
+        guard let sPath = spacePath else { throw LeverCoreError.message("尚未连接工作区") }
+        let targetDevice = (target.deviceId?.isEmpty == false) ? target.deviceId! : parentDeviceId
+        let isPairedTargetHost = hostDevices.contains { $0.id == targetDevice && !$0.revoked }
+
+        if isPairedTargetHost && hasNativeOwner(targetDevice) && !target.chatId.isEmpty {
+            let isTopic = target.topic == true || (!target.sessionId.isEmpty && target.sessionId != target.chatId)
+            let resourcePath: String
+            if target.topic == true && !target.sessionId.isEmpty {
+                resourcePath = "\(sPath)/nodes/\(targetDevice)/sessions/\(urlEncode(target.sessionId))/runs?limit=20&steps=lazy"
+            } else {
+                resourcePath = "\(sPath)/nodes/\(targetDevice)/chats/\(urlEncode(target.chatId))?limit=20&steps=lazy"
+            }
+            if let history: PeerHistory = try? await bridge.request("GET", path: resourcePath) {
+                var runs = (history.runs ?? []).map(\.record).filter { $0.superseded != true }
+                if !target.sessionId.isEmpty {
+                    let sessionMatches = runs.filter { $0.sessionId == target.sessionId }
+                    if !sessionMatches.isEmpty {
+                        runs = sessionMatches
+                    }
+                }
+                runs.sort {
+                    let ls = $0.sequence ?? 0
+                    let rs = $1.sequence ?? 0
+                    if ls != rs { return ls < rs }
+                    return LeverDate.timestamp($0.createdAt) < LeverDate.timestamp($1.createdAt)
+                }
+                var reqsByRun: [String: [ArchiveRecord]] = [:]
+                for req in (history.requests ?? []).map(\.record) {
+                    if let rid = req.runId {
+                        reqsByRun[rid, default: []].append(req)
+                    }
+                }
+                let resolvedTopic: Bool = {
+                    if let t = target.topic { return t }
+                    if let sess = history.session, sess.kind == "topic" { return true }
+                    if let sess = history.sessions?.first(where: { $0.id == target.sessionId }), sess.kind == "topic" {
+                        return true
+                    }
+                    return false
+                }()
+                let chatExistsInIndex = mergedIndex(for: targetDevice).contains { $0.kind == "chat" && $0.id == target.chatId }
+                return DelegationPeekPayload(
+                    runs: runs,
+                    requestsByRun: reqsByRun,
+                    effectiveDeviceId: targetDevice,
+                    canEnterFullChat: chatExistsInIndex || !runs.isEmpty,
+                    isTopic: resolvedTopic && isTopic
+                )
+            }
+        }
+
+        if let rowId = remoteRowId, !rowId.isEmpty, hasNativeOwner(parentDeviceId) {
+            let remoteResp: RemoteDelegationRunsResponse = try await bridge.request(
+                "GET",
+                path: "\(sPath)/nodes/\(parentDeviceId)/delegations/remote/\(urlEncode(rowId))/runs"
+            )
+            let runs = remoteResp.runs.map(\.record).sorted {
+                LeverDate.timestamp($0.createdAt) < LeverDate.timestamp($1.createdAt)
+            }
+            var reqsByRun: [String: [ArchiveRecord]] = [:]
+            for req in (remoteResp.requests ?? []).map(\.record) {
+                if let rid = req.runId {
+                    reqsByRun[rid, default: []].append(req)
+                } else if let lastId = runs.last?.id {
+                    reqsByRun[lastId, default: []].append(req)
+                }
+            }
+            return DelegationPeekPayload(
+                runs: runs,
+                requestsByRun: reqsByRun,
+                effectiveDeviceId: parentDeviceId,
+                canEnterFullChat: false,
+                isTopic: target.topic == true
+            )
+        }
+
+        if !target.runId.isEmpty, isPairedTargetHost, hasNativeOwner(targetDevice) {
+            let env: PeerHistory.RunEnvelope = try await bridge.request(
+                "GET",
+                path: "\(sPath)/nodes/\(targetDevice)/runs/\(urlEncode(target.runId))"
+            )
+            let run = env.run.record
+            var reqsByRun: [String: [ArchiveRecord]] = [:]
+            for req in (env.requests ?? []).map(\.record) {
+                reqsByRun[run.id, default: []].append(req)
+            }
+            return DelegationPeekPayload(
+                runs: [run],
+                requestsByRun: reqsByRun,
+                effectiveDeviceId: targetDevice,
+                canEnterFullChat: !target.chatId.isEmpty,
+                isTopic: target.topic == true
+            )
+        }
+
+        throw LeverCoreError.message("暂无法加载该委派对话详情")
+    }
+}

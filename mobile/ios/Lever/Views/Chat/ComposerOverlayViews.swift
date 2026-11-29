@@ -429,8 +429,7 @@ struct ComposerModeToggleButton: View {
             }
         } label: {
             HStack(spacing: 4) {
-                Image(systemName: composeNewTopic ? "number" : "bubble.left")
-                    .font(.system(size: 11.5, weight: .semibold))
+                ConversationIconView(kind: composeNewTopic ? .topic : .chat, size: 13.5)
                     .foregroundStyle(LeverTheme.inkSecondary)
                 Text(composeNewTopic ? "话题" : "对话")
                     .font(.system(size: 12, weight: .medium))
@@ -755,22 +754,43 @@ struct ComposerAttachmentsAndRefsBar: View {
     let references: [MessageReference]
     var deviceId: String? = nil
     var store: LeverStore? = nil
+    var mcpSupported: Bool = true
     let onRemoveAttachment: (UUID) -> Void
     let onRemoveReference: (String) -> Void
 
+    private var hasMCPRequiredRef: Bool {
+        references.contains { $0.kind == "agent" || $0.kind == "topic" || $0.kind == "chat" }
+    }
+
     var body: some View {
         if !attachments.isEmpty || !references.isEmpty {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 7) {
-                    ForEach(attachments) { att in
-                        attachmentChip(att)
+            VStack(alignment: .leading, spacing: 4) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 7) {
+                        ForEach(attachments) { att in
+                            attachmentChip(att)
+                        }
+                        ForEach(references) { ref in
+                            referenceChip(ref)
+                        }
                     }
-                    ForEach(references) { ref in
-                        referenceChip(ref)
-                    }
+                    .padding(.horizontal, 2)
+                    .padding(.bottom, 2)
                 }
-                .padding(.horizontal, 2)
-                .padding(.bottom, 4)
+
+                if !mcpSupported && hasMCPRequiredRef {
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(LeverTheme.approvalAmberDot)
+                            .frame(width: 5.5, height: 5.5)
+                        Text("当前运行时不支持 MCP，@ 协作委派与对话引用将无法自动调用")
+                            .font(.system(size: 11))
+                            .foregroundStyle(LeverTheme.inkSecondary)
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, 4)
+                    .padding(.bottom, 2)
+                }
             }
         }
     }
@@ -862,15 +882,40 @@ struct ComposerAttachmentsAndRefsBar: View {
     }
 
     private func referenceChip(_ ref: MessageReference) -> some View {
-        HStack(spacing: 5) {
-            Image(systemName: referenceIcon(ref.kind))
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(LeverTheme.inkSecondary)
+        let targetDev = (ref.deviceId?.isEmpty == false) ? ref.deviceId : deviceId
+        let agentRec = (ref.kind == "agent" && targetDev != nil && ref.refId != nil)
+            ? store?.agentRecord(deviceId: targetDev!, agentId: ref.refId!)
+            : nil
+        return HStack(spacing: 5) {
+            if ref.kind == "agent", let targetDev {
+                AgentAvatarView(
+                    name: ref.name,
+                    avatar: agentRec?.avatar,
+                    avatarSpec: agentRec?.avatarSpec,
+                    deviceId: targetDev,
+                    store: store,
+                    seed: ref.refId ?? ref.name,
+                    size: 18
+                )
+            } else if ref.kind == "topic" || ref.kind == "chat" {
+                ConversationIconView(kind: ref.kind == "topic" ? .topic : .chat, size: 12.5)
+                    .foregroundStyle(LeverTheme.inkSecondary)
+            } else {
+                Image(systemName: referenceIcon(ref.kind))
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(LeverTheme.inkSecondary)
+            }
             Text("\(ref.kind == "skill" ? "$" : "@")\(ref.name)")
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(LeverTheme.inkPrimary)
                 .lineLimit(1)
                 .frame(maxWidth: 140, alignment: .leading)
+            if let dName = ref.deviceName, !dName.isEmpty {
+                Text(dName)
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(LeverTheme.inkSecondary)
+                    .lineLimit(1)
+            }
             Button {
                 Haptics.light()
                 onRemoveReference(ref.id)
@@ -890,8 +935,6 @@ struct ComposerAttachmentsAndRefsBar: View {
     private func referenceIcon(_ kind: String) -> String {
         switch kind {
         case "skill": return "sparkles"
-        case "topic": return "number"
-        case "chat": return "bubble.left"
         case "agent": return "cpu"
         default: return "at"
         }
@@ -940,16 +983,32 @@ struct ComposerSuggestionTray: View {
             SlashCommandOption(name: "model", description: "选择模型与思考强度", argumentHint: nil),
         ])
         for c in builtIn {
-            seen.insert(c.name)
+            seen.insert(c.name.lowercased())
             merged.append(c)
         }
-        for c in slashCommands where !seen.contains(c.name) {
-            seen.insert(c.name)
+        let coreNative: Set<String> = ["goal", "loop", "compact", "context"]
+        let explicitCommandNames = Set(
+            skills.filter { $0.kind != "skill" }
+                .map { $0.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+        )
+        let skillNames = Set(
+            skills.filter { $0.kind == "skill" }
+                .map { $0.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+        )
+        for c in slashCommands {
+            let key = c.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard !key.isEmpty, !seen.contains(key) else { continue }
+            if !coreNative.contains(key) && !explicitCommandNames.contains(key) && skillNames.contains(key) {
+                continue
+            }
+            seen.insert(key)
             merged.append(c)
         }
         // Include non-skill slash items returned by `Suggestions(..., "slash")`
-        for ref in skills where ref.kind != "skill" && !seen.contains(ref.name) {
-            seen.insert(ref.name)
+        for ref in skills where ref.kind != "skill" {
+            let key = ref.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard !key.isEmpty, !seen.contains(key) else { continue }
+            seen.insert(key)
             merged.append(SlashCommandOption(name: ref.name, description: ref.description, argumentHint: ref.argumentHint))
         }
         guard !trimmed.isEmpty else { return Array(merged.prefix(10)) }
@@ -1042,10 +1101,19 @@ struct ComposerSuggestionTray: View {
                                         onSelectSlashCommand(cmd.name)
                                     } label: {
                                         HStack(spacing: 9) {
-                                            Image(systemName: "terminal")
-                                                .font(.system(size: 12.5, weight: .medium))
-                                                .foregroundStyle(LeverTheme.inkSecondary)
-                                                .frame(width: 22)
+                                            Group {
+                                                switch cmd.name.lowercased() {
+                                                case "topic":
+                                                    ConversationIconView(kind: .topic, size: 14)
+                                                case "chat":
+                                                    ConversationIconView(kind: .chat, size: 14)
+                                                default:
+                                                    Image(systemName: "terminal")
+                                                        .font(.system(size: 12.5, weight: .medium))
+                                                }
+                                            }
+                                            .foregroundStyle(LeverTheme.inkSecondary)
+                                            .frame(width: 22)
                                             VStack(alignment: .leading, spacing: 1.5) {
                                                 Text("/\(cmd.name)")
                                                     .font(.system(size: 13.5, weight: .semibold, design: .monospaced))
@@ -1081,15 +1149,31 @@ struct ComposerSuggestionTray: View {
                                         onSelectMention(ref)
                                     } label: {
                                         HStack(spacing: 9) {
-                                            Image(systemName: mentionIcon(ref.kind))
-                                                .font(.system(size: 13, weight: .medium))
-                                                .foregroundStyle(LeverTheme.inkSecondary)
-                                                .frame(width: 22)
+                                            Group {
+                                                if ref.kind == "topic" || ref.kind == "chat" {
+                                                    ConversationIconView(kind: ref.kind == "topic" ? .topic : .chat, size: 14)
+                                                } else {
+                                                    Image(systemName: mentionIcon(ref.kind))
+                                                        .font(.system(size: 13, weight: .medium))
+                                                }
+                                            }
+                                            .foregroundStyle(LeverTheme.inkSecondary)
+                                            .frame(width: 22)
                                             VStack(alignment: .leading, spacing: 1.5) {
-                                                Text(ref.name)
-                                                    .font(.system(size: 13.5, weight: .medium))
-                                                    .foregroundStyle(LeverTheme.inkPrimary)
-                                                    .lineLimit(1)
+                                                HStack(spacing: 5) {
+                                                    Text(ref.name)
+                                                        .font(.system(size: 13.5, weight: .medium))
+                                                        .foregroundStyle(LeverTheme.inkPrimary)
+                                                        .lineLimit(1)
+                                                    if let dName = ref.deviceName, !dName.isEmpty {
+                                                        Text(dName)
+                                                            .font(.system(size: 10, weight: .medium))
+                                                            .foregroundStyle(LeverTheme.inkSecondary)
+                                                            .padding(.horizontal, 5)
+                                                            .padding(.vertical, 1)
+                                                            .background(Capsule().fill(LeverTheme.surfaceInset))
+                                                    }
+                                                }
                                                 if let desc = ref.description, !desc.isEmpty {
                                                     Text(desc)
                                                         .font(.system(size: 11.5))
@@ -1136,8 +1220,6 @@ struct ComposerSuggestionTray: View {
 
     private func mentionIcon(_ kind: String) -> String {
         switch kind {
-        case "topic": return "number"
-        case "chat": return "bubble.left"
         case "agent": return "cpu"
         default: return "at"
         }
@@ -1176,21 +1258,46 @@ struct MentionPickerSheetView: View {
                     ForEach(groups, id: \.label) { group in
                         Section(group.label) {
                             ForEach(group.items) { ref in
+                                let targetDev = (ref.deviceId?.isEmpty == false) ? ref.deviceId! : deviceId
+                                let agentRec = (ref.kind == "agent" && ref.refId != nil)
+                                    ? store.agentRecord(deviceId: targetDev, agentId: ref.refId!)
+                                    : nil
                                 Button {
                                     Haptics.light()
                                     onSelect(ref)
                                     dismiss()
                                 } label: {
                                     HStack(spacing: 10) {
-                                        Image(systemName: ref.kind == "topic" ? "number" : (ref.kind == "chat" ? "bubble.left" : "cpu"))
-                                            .font(.system(size: 14))
-                                            .foregroundStyle(LeverTheme.inkSecondary)
-                                            .frame(width: 22)
+                                        if ref.kind == "agent" {
+                                            AgentAvatarView(
+                                                name: ref.name,
+                                                avatar: agentRec?.avatar,
+                                                avatarSpec: agentRec?.avatarSpec,
+                                                deviceId: targetDev,
+                                                store: store,
+                                                seed: ref.refId ?? ref.name,
+                                                size: 26
+                                            )
+                                        } else {
+                                            ConversationIconView(kind: ref.kind == "topic" ? .topic : .chat, size: 15.5)
+                                                .foregroundStyle(LeverTheme.inkSecondary)
+                                                .frame(width: 26)
+                                        }
                                         VStack(alignment: .leading, spacing: 2) {
-                                            Text(ref.name)
-                                                .font(.system(size: 14.5, weight: .medium))
-                                                .foregroundStyle(LeverTheme.inkPrimary)
-                                                .lineLimit(1)
+                                            HStack(spacing: 6) {
+                                                Text(ref.name)
+                                                    .font(.system(size: 14.5, weight: .medium))
+                                                    .foregroundStyle(LeverTheme.inkPrimary)
+                                                    .lineLimit(1)
+                                                if let dName = ref.deviceName, !dName.isEmpty {
+                                                    Text(dName)
+                                                        .font(.system(size: 10.5, weight: .medium))
+                                                        .foregroundStyle(LeverTheme.inkSecondary)
+                                                        .padding(.horizontal, 5.5)
+                                                        .padding(.vertical, 1.5)
+                                                        .background(Capsule().fill(LeverTheme.surfaceInset))
+                                                }
+                                            }
                                             if let desc = ref.description, !desc.isEmpty {
                                                 Text(desc)
                                                     .font(.system(size: 12))
@@ -1310,7 +1417,9 @@ enum ComposerMediaHelper {
                     description: ref.description,
                     argumentHint: ref.argumentHint,
                     start: start,
-                    end: end
+                    end: end,
+                    deviceId: ref.deviceId,
+                    deviceName: ref.deviceName
                 ))
             } else {
                 out.append(ref)

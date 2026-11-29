@@ -484,7 +484,7 @@ struct QueuedMessagesBarView: View {
                             } label: {
                                 Label(
                                     isTopic ? "转为主对话发送" : "转为独立话题",
-                                    systemImage: isTopic ? "bubble.left" : "bubble.left.and.bubble.right"
+                                    image: isTopic ? "IconChat" : "IconTopic"
                                 )
                             }
                         }
@@ -492,7 +492,7 @@ struct QueuedMessagesBarView: View {
                             Button {
                                 onBranchTopicWithReference?(run)
                             } label: {
-                                Label("引用上下文新开话题", systemImage: "plus.bubble")
+                                Label("引用上下文新开话题", image: "IconChatPlus")
                             }
                             .disabled(!supportsReference)
                         }

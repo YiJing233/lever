@@ -495,6 +495,11 @@ extension LeverStore {
         if providerId == nil || skillsByScopeKey[composerScopeKey(deviceId: deviceId, agentId: agentId, providerId: nil)] == nil {
             skillsByScopeKey[composerScopeKey(deviceId: deviceId, agentId: agentId, providerId: nil)] = meta.skills
         }
+        if providerId == nil && hasNativeOwner(deviceId) {
+            Task { [weak self] in
+                await self?.refreshRemoteDelegationTargets(deviceId: deviceId, chatId: chatId, agentId: agentId)
+            }
+        }
     }
 
     func uploadAttachment(
@@ -558,15 +563,92 @@ extension LeverStore {
             }
         }
 
+        let currentAgent = records.first { $0.kind == "agent" && $0.id == currentAgentId }
+        let defaults = delegationSettingsByDevice[deviceId]
+        let policy = currentAgent?.effectiveDelegationPolicy(defaults: defaults) ?? (defaults?.defaultPolicy == "all" ? "all" : "none")
+        let allowedRules = currentAgent?.delegations ?? []
+        let allowsRemote = currentAgent?.allowsRemoteDelegation ?? true
+
         var agentRefs: [MessageReference] = []
-        for r in records where r.kind == "agent" && r.id != currentAgentId {
-            let name = (r.title?.isEmpty == false) ? r.title! : r.id
-            let desc = r.description ?? r.model ?? ""
-            if q.isEmpty || name.lowercased().contains(q) || desc.lowercased().contains(q) {
-                agentRefs.append(MessageReference(
-                    kind: "agent", name: name, refId: r.id, path: nil,
-                    provider: nil, description: desc, argumentHint: nil, start: nil, end: nil
-                ))
+        if policy != "none" {
+            for r in records where r.kind == "agent" && r.id != currentAgentId && r.canAcceptDelegations {
+                if policy == "selected" {
+                    let matched = allowedRules.contains { ($0.deviceId ?? "").isEmpty && $0.agentId == r.id }
+                    if !matched { continue }
+                }
+                let name = (r.title?.isEmpty == false) ? r.title! : r.id
+                let desc = r.description ?? r.model ?? ""
+                if q.isEmpty || name.lowercased().contains(q) || desc.lowercased().contains(q) {
+                    agentRefs.append(MessageReference(
+                        kind: "agent", name: name, refId: r.id, path: nil,
+                        provider: nil, description: desc, argumentHint: nil, start: nil, end: nil
+                    ))
+                }
+            }
+
+            if allowsRemote {
+                var seenRemote = Set<String>()
+                // 1) Remote targets reported by the host node
+                for target in remoteTargetsByDevice[deviceId] ?? [] where target.deviceId != deviceId {
+                    if policy == "selected" {
+                        let matched = allowedRules.contains { $0.deviceId == target.deviceId && $0.agentId == target.agentId }
+                        if !matched { continue }
+                    }
+                    let remoteKey = "\(target.deviceId):\(target.agentId)"
+                    guard seenRemote.insert(remoteKey).inserted else { continue }
+                    let descParts = [target.deviceName, target.description ?? target.model ?? ""].filter { !$0.isEmpty }
+                    let desc = descParts.joined(separator: " · ")
+                    if q.isEmpty
+                        || target.name.lowercased().contains(q)
+                        || target.deviceName.lowercased().contains(q)
+                        || desc.lowercased().contains(q) {
+                        agentRefs.append(MessageReference(
+                            kind: "agent",
+                            name: target.name,
+                            refId: target.agentId,
+                            path: nil,
+                            provider: target.provider,
+                            description: desc,
+                            argumentHint: nil,
+                            start: nil,
+                            end: nil,
+                            deviceId: target.deviceId,
+                            deviceName: target.deviceName
+                        ))
+                    }
+                }
+                // 2) Fallback: other paired host devices in the same Space
+                for otherHost in hostDevices where otherHost.id != deviceId && !otherHost.revoked {
+                    let otherRecords = mergedIndex(for: otherHost.id)
+                    for r in otherRecords where r.kind == "agent" && r.canAcceptDelegations {
+                        if policy == "selected" {
+                            let matched = allowedRules.contains { $0.deviceId == otherHost.id && $0.agentId == r.id }
+                            if !matched { continue }
+                        }
+                        let remoteKey = "\(otherHost.id):\(r.id)"
+                        guard seenRemote.insert(remoteKey).inserted else { continue }
+                        let name = (r.title?.isEmpty == false) ? r.title! : r.id
+                        let desc = [otherHost.name, r.description ?? r.model ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
+                        if q.isEmpty
+                            || name.lowercased().contains(q)
+                            || otherHost.name.lowercased().contains(q)
+                            || desc.lowercased().contains(q) {
+                            agentRefs.append(MessageReference(
+                                kind: "agent",
+                                name: name,
+                                refId: r.id,
+                                path: nil,
+                                provider: r.provider,
+                                description: desc,
+                                argumentHint: nil,
+                                start: nil,
+                                end: nil,
+                                deviceId: otherHost.id,
+                                deviceName: otherHost.name
+                            ))
+                        }
+                    }
+                }
             }
         }
 

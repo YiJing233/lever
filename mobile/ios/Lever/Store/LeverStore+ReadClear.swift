@@ -34,7 +34,211 @@ extension LeverStore {
         return max(session.clearedSequence ?? 0, hubClearedCursors[deviceId]?[session.id] ?? 0)
     }
 
+    // MARK: - Bidirectional Topic Pinning
+
+    func topicPinKey(deviceId: String, topicId: String) -> String {
+        "\(deviceId):\(topicId)"
+    }
+
+    func effectiveTopicPinnedAt(deviceId: String, session: ArchiveRecord) -> Int64 {
+        guard session.type == "topic" else { return 0 }
+        return effectiveTopicPinnedAt(
+            deviceId: deviceId,
+            topicId: session.id,
+            serverPinnedAt: session.pinnedAt ?? 0
+        )
+    }
+
+    func effectiveTopicPinnedAt(deviceId: String, topicId: String, serverPinnedAt: Int64? = nil) -> Int64 {
+        guard !deviceId.isEmpty, !topicId.isEmpty else { return 0 }
+        let srv: Int64
+        if let serverPinnedAt {
+            srv = serverPinnedAt
+        } else {
+            srv = mergedIndex(for: deviceId).first(where: { $0.kind == "session" && $0.id == topicId })?.pinnedAt ?? 0
+        }
+        let key = topicPinKey(deviceId: deviceId, topicId: topicId)
+        if let override = localTopicPinOverrides[key] {
+            if srv == override.pinnedAt || srv != override.baseServerPinnedAt {
+                return srv
+            }
+            return override.pinnedAt
+        }
+        return srv
+    }
+
+    func isTopicPinned(deviceId: String, session: ArchiveRecord) -> Bool {
+        effectiveTopicPinnedAt(deviceId: deviceId, session: session) > 0
+    }
+
+    func isTopicPinned(deviceId: String, topicId: String) -> Bool {
+        effectiveTopicPinnedAt(deviceId: deviceId, topicId: topicId) > 0
+    }
+
+    private func nextTopicPinTimestamp(deviceId: String) -> Int64 {
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        var maxKnown = max(nowMs, lastTopicPinTimestamp + 1)
+        for sess in mergedIndex(for: deviceId) where sess.kind == "session" && sess.type == "topic" {
+            if let ts = sess.pinnedAt, ts >= maxKnown {
+                maxKnown = ts + 1
+            }
+        }
+        for ov in localTopicPinOverrides.values where ov.pinnedAt >= maxKnown {
+            maxKnown = ov.pinnedAt + 1
+        }
+        lastTopicPinTimestamp = maxKnown
+        return maxKnown
+    }
+
+    func toggleTopicPin(deviceId: String, topicId: String, title: String? = nil) {
+        let currentlyPinned = isTopicPinned(deviceId: deviceId, topicId: topicId)
+        setTopicPinned(deviceId: deviceId, topicId: topicId, pinned: !currentlyPinned, title: title)
+    }
+
+    func setTopicPinned(deviceId: String, topicId: String, pinned: Bool, title: String? = nil) {
+        guard !deviceId.isEmpty, !topicId.isEmpty else { return }
+        let currentlyPinned = isTopicPinned(deviceId: deviceId, topicId: topicId)
+        guard currentlyPinned != pinned else { return }
+
+        Haptics.light()
+        let key = topicPinKey(deviceId: deviceId, topicId: topicId)
+        let serverPinned = mergedIndex(for: deviceId)
+            .first(where: { $0.kind == "session" && $0.id == topicId })?
+            .pinnedAt ?? 0
+        let nextPinnedAt: Int64 = pinned ? nextTopicPinTimestamp(deviceId: deviceId) : 0
+        let hasInFlightSync = topicPinSyncTasksByKey[key] != nil
+
+        if nextPinnedAt == serverPinned && !hasInFlightSync {
+            localTopicPinOverrides.removeValue(forKey: key)
+        } else {
+            localTopicPinOverrides[key] = LocalPinOverride(
+                pinnedAt: nextPinnedAt,
+                baseServerPinnedAt: serverPinned
+            )
+        }
+        db.saveKV(localTopicPinOverrides, forKey: "pinned_topics")
+        invalidateAllProjections()
+
+        let cleanTitle = title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if pinned {
+            showBanner(cleanTitle.isEmpty ? "已置顶话题" : "已置顶话题「\(cleanTitle)」")
+        } else {
+            showBanner(cleanTitle.isEmpty ? "已取消置顶" : "已取消置顶「\(cleanTitle)」")
+        }
+
+        guard let sPath = spacePath, hasNativeOwner(deviceId) else { return }
+        let previousTask = topicPinSyncTasksByKey[key]
+        let payload = PinSyncRequest(
+            deviceId: deviceId,
+            items: [PinMark(sessionId: topicId, pinnedAt: nextPinnedAt)]
+        )
+        let revision = workspaceRevision
+        let task = Task { [weak self] in
+            if let previousTask {
+                await previousTask.value
+            }
+            guard !Task.isCancelled, let self, self.workspaceRevision == revision else { return }
+            try? await self.bridge.requestVoid("POST", path: "\(sPath)/nodes/\(deviceId)/pinned", body: payload)
+        }
+        topicPinSyncTasksByKey[key] = task
+        Task { [weak self] in
+            await task.value
+            guard let self, self.topicPinSyncTasksByKey[key] == task else { return }
+            self.topicPinSyncTasksByKey.removeValue(forKey: key)
+        }
+    }
+
+    @discardableResult
+    func reconcileTopicPinOverrides(deviceId: String, records: [ArchiveRecord]) -> Bool {
+        let prefix = "\(deviceId):"
+        let matchingKeys = localTopicPinOverrides.keys.filter { $0.hasPrefix(prefix) }
+        guard !matchingKeys.isEmpty else { return false }
+        var serverPinnedBySession: [String: Int64] = [:]
+        for r in records where r.kind == "session" {
+            serverPinnedBySession[r.id] = r.pinnedAt ?? 0
+        }
+        var changed = false
+        for key in matchingKeys {
+            guard let override = localTopicPinOverrides[key] else { continue }
+            // Keep optimistic state intact while a pin/unpin request for this topic is still in flight.
+            if topicPinSyncTasksByKey[key] != nil { continue }
+            let sessionId = String(key.dropFirst(prefix.count))
+            guard let serverPinned = serverPinnedBySession[sessionId] else {
+                continue
+            }
+            if serverPinned == override.pinnedAt || serverPinned != override.baseServerPinnedAt {
+                localTopicPinOverrides.removeValue(forKey: key)
+                changed = true
+            }
+        }
+        if changed {
+            db.saveKV(localTopicPinOverrides, forKey: "pinned_topics")
+        }
+        return changed
+    }
+
+    func removeTopicPinState(forDevice deviceId: String) {
+        let prefix = "\(deviceId):"
+        let filtered = localTopicPinOverrides.filter { !$0.key.hasPrefix(prefix) }
+        if filtered.count != localTopicPinOverrides.count {
+            localTopicPinOverrides = filtered
+            db.saveKV(localTopicPinOverrides, forKey: "pinned_topics")
+        }
+        for (k, task) in topicPinSyncTasksByKey where k.hasPrefix(prefix) {
+            task.cancel()
+            topicPinSyncTasksByKey.removeValue(forKey: k)
+        }
+    }
+
+    func pruneTopicPinState(retainingDeviceIds retained: Set<String>) {
+        let filtered = localTopicPinOverrides.filter { key, _ in
+            guard let colon = key.firstIndex(of: ":") else { return false }
+            return retained.contains(String(key[..<colon]))
+        }
+        if filtered.count != localTopicPinOverrides.count {
+            localTopicPinOverrides = filtered
+            db.saveKV(localTopicPinOverrides, forKey: "pinned_topics")
+        }
+    }
+
     // MARK: - Active Session Protection (Running / Pending / Queued Cannot Be Cleared)
+
+    func isForegroundVisibleRun(deviceId: String, run: ArchiveRecord) -> Bool {
+        guard run.quiet == true else { return true }
+        let st = run.status ?? ""
+        if st == "waiting_user" || st == "unknown" || (run.pendingCount ?? 0) > 0 {
+            return true
+        }
+        let visibility = delegationSettingsByDevice[deviceId]?.effectiveVisibility ?? "silent"
+        if (visibility == "running" || visibility == "always")
+            && run.localDelegation == true
+            && isActiveRunStatus(st) {
+            return true
+        }
+        return false
+    }
+
+    func isSessionVisibleInForeground(
+        deviceId: String,
+        session: ArchiveRecord,
+        hasDraft: Bool,
+        pending: Int,
+        status: String
+    ) -> Bool {
+        if session.type == "topic" && isTopicPinned(deviceId: deviceId, session: session) {
+            return true
+        }
+        guard session.backgroundOnly == true else { return true }
+        let visibility = delegationSettingsByDevice[deviceId]?.effectiveVisibility ?? "silent"
+        if visibility == "always" { return true }
+        if hasDraft || pending > 0 || status == "waiting_user" || status == "unknown" {
+            return true
+        }
+        if visibility == "running" && isActiveRunStatus(status) {
+            return true
+        }
+        return false
+    }
 
     func activeSessionOverlay(for deviceId: String) -> [String: (status: String, pending: Int)] {
         var map: [String: (status: String, pending: Int)] = [:]
@@ -51,7 +255,7 @@ extension LeverStore {
         }
 
         for run in liveRunsByDevice[deviceId] ?? [] where run.superseded != true {
-            guard let sid = run.sessionId else { continue }
+            guard let sid = run.sessionId, isForegroundVisibleRun(deviceId: deviceId, run: run) else { continue }
             let st = run.status ?? ""
             let pending = run.pendingCount ?? 0
             if blocksClearingRunStatus(st) || pending > 0 {
@@ -72,7 +276,7 @@ extension LeverStore {
                 }
             }
             for run in records where run.kind == "run" && run.superseded != true {
-                guard let sid = run.sessionId, !sid.isEmpty else { continue }
+                guard let sid = run.sessionId, !sid.isEmpty, isForegroundVisibleRun(deviceId: deviceId, run: run) else { continue }
                 let st = run.status ?? ""
                 if blocksClearingRunStatus(st) {
                     merge(sessionId: sid, status: st, pending: 0)
@@ -130,6 +334,9 @@ extension LeverStore {
         if isActiveRun {
             return false
         }
+        if session.type == "topic" && isTopicPinned(deviceId: deviceId, session: session) {
+            return false
+        }
         let state = effectiveSessionActiveState(deviceId: deviceId, session: session, overlay: overlay)
         if state.blocked || isSessionUnread(deviceId: deviceId, session: session) || hasSessionDraft(deviceId: deviceId, session: session) {
             return false
@@ -155,13 +362,16 @@ extension LeverStore {
         )
         var skippedActive = 0
         var skippedDraft = 0
+        var skippedPinned = 0
         let normalized = marks.compactMap { m -> ClearMark? in
             guard !m.sessionId.isEmpty else { return nil }
             let blocked: Bool
             let hasDraft: Bool
+            let isPinned: Bool
             if let sess = sessionsById[m.sessionId] {
                 blocked = effectiveSessionActiveState(deviceId: deviceId, session: sess, overlay: overlay).blocked
                 hasDraft = hasSessionDraft(deviceId: deviceId, session: sess)
+                isPinned = isTopicPinned(deviceId: deviceId, session: sess)
             } else {
                 if let ov = overlay[m.sessionId] {
                     blocked = ov.pending > 0 || blocksClearingRunStatus(ov.status)
@@ -169,6 +379,11 @@ extension LeverStore {
                     blocked = false
                 }
                 hasDraft = hasComposerDraftInput(forKey: topicDraftKey(deviceId: deviceId, topicId: m.sessionId))
+                isPinned = isTopicPinned(deviceId: deviceId, topicId: m.sessionId)
+            }
+            if isPinned {
+                skippedPinned += 1
+                return nil
             }
             if blocked {
                 skippedActive += 1
@@ -185,6 +400,8 @@ extension LeverStore {
                 showBanner("运行中的会话或话题暂不支持清理")
             } else if skippedDraft > 0 {
                 showBanner("有未发送草稿的会话暂不支持清理")
+            } else if skippedPinned > 0 {
+                showBanner("已置顶的话题暂不支持清理")
             }
             return
         }
@@ -233,7 +450,8 @@ extension LeverStore {
             agentName: row.name,
             marks: row.clearableMarks,
             readMarks: row.clearableReadMarks,
-            hasActive: row.isRunning || row.pendingApprovalCount > 0
+            hasActive: row.isRunning || row.pendingApprovalCount > 0,
+            hasPinned: row.pinnedTopicCount > 0
         )
     }
 
@@ -242,11 +460,14 @@ extension LeverStore {
         agentName: String,
         marks: [ClearMark],
         readMarks: [ReadMark],
-        hasActive: Bool
+        hasActive: Bool,
+        hasPinned: Bool = false
     ) {
         guard !marks.isEmpty else {
             if hasActive {
                 showBanner("「\(agentName)」运行中的会话暂不支持清理")
+            } else if hasPinned {
+                showBanner("「\(agentName)」的已置顶话题不会被清理")
             } else {
                 showBanner("「\(agentName)」暂无可清理的已完成会话")
             }

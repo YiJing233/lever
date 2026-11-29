@@ -192,7 +192,7 @@ enum LeverTheme {
 
 // MARK: - 1:1 Desktop Agent Avatar Palette (web/src/features/agents/avatarPalette.ts)
 
-private struct MeshSwatch {
+struct MeshSwatch {
     let base: [Color]
     let start: UnitPoint
     let end: UnitPoint
@@ -200,8 +200,51 @@ private struct MeshSwatch {
     let glowB: (Color, UnitPoint)
 }
 
-private enum DesktopAvatarPalette {
+enum DesktopAvatarPalette {
     static let darkInk = LeverTheme.hex(0x19191C)
+
+    static let orderedMeshKeys: [String] = [
+        "gradient-prism", "gradient-coral", "gradient-citrus", "gradient-coast",
+        "gradient-sunset", "gradient-jade", "gradient-glacier", "gradient-orchid",
+        "gradient-pearl", "gradient-rose", "gradient-ember", "gradient-dune",
+        "gradient-meadow", "gradient-lagoon", "gradient-twilight", "gradient-iris",
+    ]
+
+    static let orderedSolidKeys: [String] = [
+        "white", "gray", "black", "red", "amber", "green", "blue", "violet",
+        "orange", "yellow", "lime", "teal", "cyan", "indigo", "magenta", "pink",
+    ]
+
+    static let lucideChoices: [(id: String, label: String)] = [
+        ("Bot", "机器人"),
+        ("Sparkles", "灵感"),
+        ("Code", "代码"),
+        ("Terminal", "终端"),
+        ("Brain", "智能"),
+        ("Rocket", "发布"),
+        ("Folder", "项目"),
+        ("GitBranch", "分支"),
+        ("Workflow", "工作流"),
+        ("Server", "服务端"),
+        ("Database", "数据库"),
+        ("Globe", "网络"),
+        ("ShieldCheck", "安全"),
+        ("Bug", "调试"),
+        ("Wrench", "工具"),
+        ("Layers", "架构"),
+        ("Search", "检索"),
+        ("FileCode", "文档"),
+        ("BookOpen", "知识库"),
+        ("Palette", "设计"),
+        ("Compass", "探索"),
+        ("Zap", "极速"),
+        ("FlaskConical", "实验"),
+        ("Package", "构建"),
+        ("Cloud", "云端"),
+        ("Monitor", "桌面"),
+        ("Leaf", "成长"),
+        ("MessageCircle", "对话"),
+    ]
 
     static let meshes: [String: MeshSwatch] = [
         "gradient-prism": MeshSwatch(
@@ -362,7 +405,8 @@ private enum DesktopAvatarPalette {
         case "compass": return "safari.fill"
         case "bug": return "ladybug.fill"
         case "filecode", "filetext": return "doc.text.fill"
-        case "messagecircle", "messagesquare": return "bubble.left.fill"
+        case "messagecircle": return "message.fill"
+        case "messagesquare": return "bubble.left.fill"
         case "star": return "star.fill"
         case "heart": return "heart.fill"
         case "cpu": return "cpu.fill"
@@ -415,6 +459,12 @@ struct AgentAvatarView: View {
         return DesktopAvatarPalette.darkInk
     }
 
+    static let sharedPixelBucket: CGFloat = 240
+
+    private var avatarPixelBucket: CGFloat {
+        max(Self.sharedPixelBucket, ceil(size * 3))
+    }
+
     private var avatarImageRequest: ImageRequest? {
         guard let spec = effectiveSpec,
               spec.kind == "image",
@@ -425,9 +475,10 @@ struct AgentAvatarView: View {
               let reference = LeverMedia(space: store.activeSpace?.id, device: deviceId, kind: .avatar, id: imageId) else {
             return nil
         }
-        // Normalize small avatar thumbnails to one shared Retina bucket (56pt @3x = 168px) so
-        // Feed (48pt), Search (40pt), Drawer (34pt), and Chat (26pt/56pt) all hit Nuke's memory cache.
-        return reference.request(maxPixels: max(168, ceil(size * 3)))
+        // Normalize avatar thumbnails up to 80pt (@3x = 240px) into one shared Retina bucket so
+        // Feed (48pt), Search (40pt), Drawer (34pt), Chat (26pt/56pt), Profile (68pt), and AvatarPicker (76pt)
+        // all hit the same Nuke memory cache entry without re-decoding or flashing.
+        return reference.request(maxPixels: avatarPixelBucket)
     }
 
     private var resolvedAvatarImage: UIImage? {
@@ -492,7 +543,7 @@ struct AgentAvatarView: View {
         guard let spec = effectiveSpec, spec.kind == "image", let value = spec.value else {
             return ""
         }
-        return "\(deviceId ?? ""):\(value):\(Int(max(168, ceil(size * 3))))"
+        return "\(deviceId ?? ""):\(value):\(Int(avatarPixelBucket))"
     }
 
     @ViewBuilder

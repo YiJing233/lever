@@ -206,6 +206,10 @@ private struct RootContainerView: View {
     @State private var navPath: [NavDestination] = []
     @State private var works: WorksStore?
     @State private var searchPresentation = SearchPresentationState()
+    @State private var rootBottomSafeArea: CGFloat = 0
+    @State private var tabBottomSafeArea: CGFloat = 0
+    @State private var chatBottomBarHeight: CGFloat = 0
+    @State private var topicBottomBarHeight: CGFloat = 0
 
     var body: some View {
         Group {
@@ -232,6 +236,12 @@ private struct RootContainerView: View {
                                 navPath = [.chat(chatRoute)]
                             },
                             onOpenTopic: { topicRoute in
+                                store.prepareTopicForOpen(
+                                    deviceId: topicRoute.deviceId,
+                                    chatId: topicRoute.chatId,
+                                    isPrivate: topicRoute.isPrivate,
+                                    topicId: topicRoute.topicId
+                                )
                                 navPath = [.topic(topicRoute)]
                             },
                             onOpenNote: { noteRoute in
@@ -242,6 +252,11 @@ private struct RootContainerView: View {
                             },
                             onOpenRun: { runRoute in
                                 navPath = [.automationRun(runRoute)]
+                            },
+                            onTabBottomSafeAreaChange: { inset in
+                                if abs(tabBottomSafeArea - inset) > 0.5 {
+                                    tabBottomSafeArea = inset
+                                }
                             }
                         )
 
@@ -252,6 +267,12 @@ private struct RootContainerView: View {
                                 navPath = [.chat(chatRoute)]
                             },
                             onOpenTopic: { topicRoute in
+                                store.prepareTopicForOpen(
+                                    deviceId: topicRoute.deviceId,
+                                    chatId: topicRoute.chatId,
+                                    isPrivate: topicRoute.isPrivate,
+                                    topicId: topicRoute.topicId
+                                )
                                 navPath = [.topic(topicRoute)]
                             }
                         )
@@ -264,7 +285,18 @@ private struct RootContainerView: View {
                                 store: store,
                                 route: route,
                                 onOpenTopic: { topicRoute in
+                                    store.prepareTopicForOpen(
+                                        deviceId: topicRoute.deviceId,
+                                        chatId: topicRoute.chatId,
+                                        isPrivate: topicRoute.isPrivate,
+                                        topicId: topicRoute.topicId
+                                    )
                                     navPath.append(.topic(topicRoute))
+                                },
+                                onBottomBarHeightChange: { height in
+                                    if abs(chatBottomBarHeight - height) > 0.5 {
+                                        chatBottomBarHeight = height
+                                    }
                                 }
                             )
                             .id(route)
@@ -274,6 +306,12 @@ private struct RootContainerView: View {
                                 route: topicRoute,
                                 onSelectTopic: { nextTopic in
                                     guard nextTopic != topicRoute else { return }
+                                    store.prepareTopicForOpen(
+                                        deviceId: nextTopic.deviceId,
+                                        chatId: nextTopic.chatId,
+                                        isPrivate: nextTopic.isPrivate,
+                                        topicId: nextTopic.topicId
+                                    )
                                     let cameFromChat = navPath.dropLast().contains {
                                         if case .chat = $0 { return true }
                                         return false
@@ -296,6 +334,11 @@ private struct RootContainerView: View {
                                 },
                                 onStartNewChat: { newChatRoute in
                                     navPath = [.chat(newChatRoute)]
+                                },
+                                onBottomBarHeightChange: { height in
+                                    if abs(topicBottomBarHeight - height) > 0.5 {
+                                        topicBottomBarHeight = height
+                                    }
                                 }
                             )
                             .id(topicRoute)
@@ -324,14 +367,22 @@ private struct RootContainerView: View {
                 }
             }
         }
-        .overlay(alignment: .top) {
-            if let banner = store.lastSyncBanner {
-                LeverFloatingToast(message: banner)
-                    .transition(.move(edge: .top).combined(with: .opacity))
-                    .allowsHitTesting(false)
+        .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.bottom } action: { inset in
+            if abs(rootBottomSafeArea - inset) > 0.5 {
+                rootBottomSafeArea = inset
             }
         }
-        .animation(.spring(response: 0.3, dampingFraction: 0.86), value: store.lastSyncBanner != nil)
+        .overlay(alignment: .bottom) {
+            RootToastOverlay(
+                store: store,
+                searchPresentation: searchPresentation,
+                navPath: navPath,
+                rootBottomSafeArea: rootBottomSafeArea,
+                tabBottomSafeArea: tabBottomSafeArea,
+                chatBottomBarHeight: chatBottomBarHeight,
+                topicBottomBarHeight: topicBottomBarHeight
+            )
+        }
         .sheet(isPresented: Binding(get: { store.isPaired && store.pendingPairLink != nil }, set: { if !$0 { store.pendingPairLink = nil } })) {
             PairingView(store: store)
         }
@@ -363,6 +414,12 @@ private struct RootContainerView: View {
             searchPresentation.dismissImmediately()
             selectedTab = .chats
             if let cid = route.chatId, let tid = route.initialTopicId, !tid.isEmpty {
+                store.prepareTopicForOpen(
+                    deviceId: route.deviceId,
+                    chatId: cid,
+                    isPrivate: route.isPrivate,
+                    topicId: tid
+                )
                 navPath = [.topic(TopicRoute(
                     deviceId: route.deviceId,
                     agentId: route.agentId,
@@ -407,6 +464,7 @@ private struct RootTabView: View {
     let onOpenNote: (NoteRoute) -> Void
     let onOpenPlan: (PlanRoute) -> Void
     let onOpenRun: (RunRoute) -> Void
+    let onTabBottomSafeAreaChange: (CGFloat) -> Void
 
     var body: some View {
         let baseTabView = TabView(selection: $selectedTab) {
@@ -417,22 +475,42 @@ private struct RootTabView: View {
                     onOpenChat: onOpenChat,
                     onOpenTopic: onOpenTopic
                 )
+                .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.bottom } action: { inset in
+                    if selectedTab == .chats, inset > 0 {
+                        onTabBottomSafeAreaChange(inset)
+                    }
+                }
             }
             .badge(store.cachedTotalUnread)
 
             if let works {
                 Tab("工作", systemImage: "checklist", value: RootTab.works) {
                     WorksView(works: works, onOpenNote: onOpenNote)
+                        .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.bottom } action: { inset in
+                            if selectedTab == .works, inset > 0 {
+                                onTabBottomSafeAreaChange(inset)
+                            }
+                        }
                 }
                 .badge(works.tasks.filter(\.needsAttention).count)
 
                 Tab("自动化", systemImage: "clock.arrow.2.circlepath", value: RootTab.automations) {
                     AutomationsView(works: works, onOpenPlan: onOpenPlan, onOpenRun: onOpenRun)
+                        .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.bottom } action: { inset in
+                            if selectedTab == .automations, inset > 0 {
+                                onTabBottomSafeAreaChange(inset)
+                            }
+                        }
                 }
             }
 
             Tab("设置", systemImage: "gearshape", value: RootTab.settings) {
                 SettingsView(store: store, works: works)
+                    .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.bottom } action: { inset in
+                        if selectedTab == .settings, inset > 0 {
+                            onTabBottomSafeAreaChange(inset)
+                        }
+                    }
             }
         }
         .tint(LeverTheme.inkPrimary)
@@ -500,6 +578,55 @@ private struct WindowInterfaceStyleSync: UIViewRepresentable {
     }
 }
 
+private struct RootToastOverlay: View {
+    let store: LeverStore
+    let searchPresentation: SearchPresentationState
+    let navPath: [NavDestination]
+    let rootBottomSafeArea: CGFloat
+    let tabBottomSafeArea: CGFloat
+    let chatBottomBarHeight: CGFloat
+    let topicBottomBarHeight: CGFloat
+
+    private var bottomPadding: CGFloat {
+        if !store.isPaired || store.isBootstrapping {
+            return 16
+        }
+        if navPath.isEmpty {
+            if searchPresentation.isExpanded {
+                return 16
+            }
+            let fallbackTabBar: CGFloat = {
+                if #available(iOS 26.0, *) { return 64 }
+                return 49
+            }()
+            let measuredTabBar = tabBottomSafeArea > 0
+                ? max(0, tabBottomSafeArea - rootBottomSafeArea)
+                : fallbackTabBar
+            return measuredTabBar + 12
+        }
+        switch navPath.last {
+        case .chat:
+            return max(chatBottomBarHeight, 0) + 12
+        case .topic:
+            return max(topicBottomBarHeight, 0) + 12
+        default:
+            return 16
+        }
+    }
+
+    var body: some View {
+        Group {
+            if let banner = store.lastSyncBanner {
+                LeverFloatingToast(message: banner)
+                    .padding(.bottom, bottomPadding)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .allowsHitTesting(false)
+        .animation(.spring(response: 0.3, dampingFraction: 0.86), value: store.lastSyncBanner != nil)
+    }
+}
+
 struct LeverFloatingToast: View {
     let message: String
 
@@ -522,7 +649,6 @@ struct LeverFloatingToast: View {
         .padding(.vertical, 9)
         .modifier(ToastCapsuleSurfaceModifier())
         .padding(.horizontal, 20)
-        .padding(.top, 8)
     }
 }
 

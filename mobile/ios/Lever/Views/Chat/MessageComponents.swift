@@ -30,6 +30,13 @@ struct RunTurnView: View, Equatable {
     var onRetry: ((String) -> Void)? = nil
     var onResolveUnknown: ((String) -> Void)? = nil
     var onOpenRunDependency: ((RunDependency) -> Void)? = nil
+    var delegatedRuns: [DelegatedRunSpec] = []
+    var localChildRequestsByRun: [String: [ArchiveRecord]] = [:]
+    var onPeekDelegation: ((DelegationPeekItem) -> Void)? = nil
+    var onStopDelegation: ((DelegatedRunSpec) -> Void)? = nil
+    var onAnswerRemoteDelegation: ((DelegatedRunSpec, ArchiveRecord, RequestAnswer?, Bool) -> Void)? = nil
+    var onOpenCreatedAgent: ((CreatedAgentRef) -> Void)? = nil
+    var onInspectCreatedAgent: ((CreatedAgentRef) -> Void)? = nil
 
     @State private var showChanges = false
     @State private var showTools = false
@@ -41,6 +48,8 @@ struct RunTurnView: View, Equatable {
             && lhs.agentRoots == rhs.agentRoots
             && lhs.primaryRootId == rhs.primaryRootId
             && lhs.requests == rhs.requests
+            && lhs.delegatedRuns == rhs.delegatedRuns
+            && lhs.localChildRequestsByRun == rhs.localChildRequestsByRun
             && lhs.agentName == rhs.agentName
             && lhs.agentAvatar == rhs.agentAvatar
             && lhs.agentAvatarSpec == rhs.agentAvatarSpec
@@ -73,16 +82,30 @@ struct RunTurnView: View, Equatable {
             .joined(separator: "\n\n")
     }
 
+    private static func isRedundantDelegationTool(_ item: RunItem) -> Bool {
+        let k = item.kind.lowercased()
+        let t = (item.title ?? "").lowercased()
+        return k == "delegate_start" || k == "delegate_wait" || k == "delegate_cancel"
+            || t.contains("delegate_start") || t.contains("delegate_wait") || t.contains("delegate_cancel")
+    }
+
     private var embeddedToolItems: [RunItem] {
-        (run.items ?? []).filter { $0.kind != "text" && $0.kind != "user" }
+        let raw = (run.items ?? []).filter { $0.kind != "text" && $0.kind != "user" }
+        guard !delegatedRuns.isEmpty else { return raw }
+        return raw.filter { !Self.isRedundantDelegationTool($0) }
     }
 
     private var effectiveToolItems: [RunItem] {
-        !embeddedToolItems.isEmpty ? embeddedToolItems : (lazySteps ?? [])
+        let base = !embeddedToolItems.isEmpty ? embeddedToolItems : (lazySteps ?? [])
+        guard !delegatedRuns.isEmpty else { return base }
+        return base.filter { !Self.isRedundantDelegationTool($0) }
     }
 
     private var displayedStepCount: Int {
-        max(effectiveToolItems.count, run.stepCount ?? 0)
+        if !delegatedRuns.isEmpty && (!embeddedToolItems.isEmpty || lazySteps != nil) {
+            return effectiveToolItems.count
+        }
+        return max(effectiveToolItems.count, run.stepCount ?? 0)
     }
 
     private var effectiveStatus: String? {
@@ -135,7 +158,17 @@ struct RunTurnView: View, Equatable {
     var body: some View {
         VStack(alignment: .leading, spacing: 11) {
             let runAttachments = run.attachments ?? []
-            if showUserBubble && (!userText.isEmpty || !runAttachments.isEmpty) {
+            let receipts = run.delegationReceipts ?? []
+            if !receipts.isEmpty {
+                DelegationReceiptsBannerView(
+                    receipts: receipts,
+                    parentDeviceId: deviceId,
+                    store: store,
+                    onPeekReceipt: onPeekDelegation.map { handler in
+                        { receipt in handler(.fromReceipt(receipt)) }
+                    }
+                )
+            } else if showUserBubble && (!userText.isEmpty || !runAttachments.isEmpty) {
                 HStack {
                     Spacer(minLength: 48)
                     VStack(alignment: .trailing, spacing: 6) {
@@ -574,10 +607,49 @@ struct RunTurnView: View, Equatable {
                 }
             }
 
+            if !(run.createdAgents ?? []).isEmpty {
+                CreatedAgentsListView(
+                    items: run.createdAgents ?? [],
+                    deviceId: deviceId,
+                    store: store,
+                    onOpenAgentChat: onOpenCreatedAgent,
+                    onInspectAgent: onInspectCreatedAgent
+                )
+            }
+
+            if !delegatedRuns.isEmpty {
+                InlineDelegatedTasksView(
+                    runs: delegatedRuns,
+                    localChildRequestsByRun: localChildRequestsByRun,
+                    parentDeviceId: deviceId,
+                    store: store,
+                    isBusy: isBusy,
+                    onPeek: onPeekDelegation.map { handler in
+                        { dRun in handler(.fromRun(dRun)) }
+                    },
+                    onStop: onStopDelegation,
+                    onAnswerLocalChild: onAnswer,
+                    onAnswerRemoteChild: onAnswerRemoteDelegation
+                )
+            }
+
             ForEach(requests) { req in
+                let autoSource: String? = {
+                    if let targetAid = req.delegationAgentId, !targetAid.isEmpty {
+                        if let dev = deviceId, let targetRec = store?.agentRecord(deviceId: dev, agentId: targetAid) {
+                            return "委派协作确认 · 目标：\(targetRec.title ?? targetAid)"
+                        }
+                        return "委派协作确认"
+                    }
+                    if let sub = req.subagentId, !sub.isEmpty {
+                        return "来自内部子代理"
+                    }
+                    return nil
+                }()
                 RequestActionCard(
                     request: req,
                     disabled: isBusy,
+                    sourceLabel: autoSource,
                     onSubmit: { ans, allowRun in
                         onAnswer(req, ans, allowRun)
                     },
@@ -615,6 +687,7 @@ struct InlineTopicCardView: View, Equatable {
     var store: LeverStore? = nil
     let agentSeed: String
     let onOpen: () -> Void
+    var onTogglePin: (() -> Void)? = nil
 
     static func == (lhs: InlineTopicCardView, rhs: InlineTopicCardView) -> Bool {
         lhs.topic == rhs.topic
@@ -623,6 +696,7 @@ struct InlineTopicCardView: View, Equatable {
             && lhs.agentAvatarSpec == rhs.agentAvatarSpec
             && lhs.deviceId == rhs.deviceId
             && lhs.agentSeed == rhs.agentSeed
+            && (lhs.onTogglePin != nil) == (rhs.onTogglePin != nil)
     }
 
     private var isSending: Bool { topic.status == "sending" }
@@ -636,6 +710,7 @@ struct InlineTopicCardView: View, Equatable {
         let hasDraft: Bool
         let hasPendingRequest: Bool
         let replyCount: Int
+        let isPinned: Bool
     }
 
     private var cardMotionKey: CardMotionKey {
@@ -645,7 +720,8 @@ struct InlineTopicCardView: View, Equatable {
             hasAssistantLatest: !topic.latestReplyText.isEmpty && !topic.latestReplyIsUser,
             hasDraft: !(topic.draftPreview ?? "").isEmpty,
             hasPendingRequest: topic.pendingRequest != nil,
-            replyCount: topic.replyCount
+            replyCount: topic.replyCount,
+            isPinned: topic.isPinned
         )
     }
 
@@ -661,24 +737,51 @@ struct InlineTopicCardView: View, Equatable {
     }
 
     var body: some View {
-        Button {
-            guard !isSending else { return }
-            onOpen()
-        } label: {
-            VStack(alignment: .leading, spacing: 9) {
-                // Root prompt / title
-                Text(topic.rootPrompt)
-                    .font(.system(size: 14.5, weight: .semibold))
-                    .foregroundStyle(LeverTheme.inkPrimary)
-                    .lineLimit(2)
-                    .multilineTextAlignment(.leading)
+        VStack(alignment: .leading, spacing: 9) {
+            // Root prompt / title + Desktop-aligned Pin toggle button
+            HStack(alignment: .top, spacing: 8) {
+                Button {
+                    guard !isSending else { return }
+                    onOpen()
+                } label: {
+                    Text(topic.rootPrompt)
+                        .font(.system(size: 14.5, weight: .semibold))
+                        .foregroundStyle(LeverTheme.inkPrimary)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(isSending)
 
-                Rectangle()
-                    .fill(LeverTheme.hairline)
-                    .frame(height: 0.5)
+                if !isSending, let onTogglePin {
+                    Button {
+                        onTogglePin()
+                    } label: {
+                        Image(systemName: topic.isPinned ? "pin.fill" : "pin")
+                            .font(.system(size: 11.5, weight: topic.isPinned ? .semibold : .medium))
+                            .foregroundStyle(topic.isPinned ? LeverTheme.inkPrimary : LeverTheme.inkTertiary)
+                            .frame(width: 28, height: 24)
+                            .background(topic.isPinned ? LeverTheme.surfaceInset : .clear, in: Capsule())
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(topic.isPinned ? "取消置顶话题" : "置顶话题")
+                }
+            }
 
-                // Compact Desktop-style recent reply previews
-                VStack(alignment: .leading, spacing: 6) {
+            Button {
+                guard !isSending else { return }
+                onOpen()
+            } label: {
+                VStack(alignment: .leading, spacing: 9) {
+                    Rectangle()
+                        .fill(LeverTheme.hairline)
+                        .frame(height: 0.5)
+
+                    // Compact Desktop-style recent reply previews
+                    VStack(alignment: .leading, spacing: 6) {
                     if !topic.previewLines.isEmpty {
                         ForEach(topic.previewLines.prefix(2)) { line in
                             HStack(alignment: .center, spacing: 7) {
@@ -800,8 +903,7 @@ struct InlineTopicCardView: View, Equatable {
                 HStack(spacing: 8) {
                     if !isSending {
                         HStack(spacing: 5) {
-                            Image(systemName: "bubble.left")
-                                .font(.system(size: 11))
+                            ConversationIconView(kind: .chat, size: 12)
                             Text("\(topic.replyCount) 条回复")
                                 .font(.system(size: 12))
                                 .contentTransition(.numericText())
@@ -866,6 +968,21 @@ struct InlineTopicCardView: View, Equatable {
                             .transition(.opacity)
                     }
 
+                    if let delSource = topic.delegationSource {
+                        HStack(spacing: 3) {
+                            Image(systemName: "arrow.turn.down.right")
+                                .font(.system(size: 9, weight: .semibold))
+                            Text("来自 \(delSource.displayAgentName)")
+                                .font(.system(size: 10.5, weight: .medium))
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(LeverTheme.inkSecondary)
+                        .padding(.horizontal, 6.5)
+                        .padding(.vertical, 2)
+                        .background(LeverTheme.surfaceInset)
+                        .clipShape(Capsule())
+                    }
+
                     if topic.hasDraft && (topic.draftPreview?.isEmpty ?? true) {
                         HStack(spacing: 3) {
                             Image(systemName: "pencil.line")
@@ -894,21 +1011,24 @@ struct InlineTopicCardView: View, Equatable {
                 }
                 .frame(minHeight: 20)
                 .padding(.top, 2)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 13)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(LeverTheme.surface)
-            .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 15, style: .continuous)
-                    .strokeBorder(LeverTheme.hairlineStrong, lineWidth: 0.5)
-            )
-            .shadow(color: Color.black.opacity(0.03), radius: 6, x: 0, y: 2)
-            .animation(.easeOut(duration: 0.22), value: cardMotionKey)
+            .buttonStyle(.plain)
+            .disabled(isSending)
         }
-        .buttonStyle(.plain)
-        .disabled(isSending)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 13)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(LeverTheme.surface)
+        .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 15, style: .continuous)
+                .strokeBorder(LeverTheme.hairlineStrong, lineWidth: 0.5)
+        )
+        .shadow(color: Color.black.opacity(0.03), radius: 6, x: 0, y: 2)
+        .animation(.easeOut(duration: 0.22), value: cardMotionKey)
     }
 }
 
@@ -916,6 +1036,7 @@ struct InlineTopicCardView: View, Equatable {
 struct RequestActionCard: View {
     let request: ArchiveRecord
     let disabled: Bool
+    var sourceLabel: String? = nil
     let onSubmit: (RequestAnswer?, Bool) -> Void
     var onCancelTimeout: (() -> Void)? = nil
 
@@ -928,17 +1049,25 @@ struct RequestActionCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 6) {
-                Circle()
-                    .fill(isPending ? LeverTheme.approvalAmberDot : LeverTheme.runningEmerald)
-                    .frame(width: 7, height: 7)
-                Text(request.title?.isEmpty == false ? request.title! : (request.type == "question" ? "需要回答" : "请求审批命令"))
-                    .font(.system(size: 13.5, weight: .semibold))
-                    .foregroundStyle(LeverTheme.inkPrimary)
-                Spacer()
-                Text(isPending ? "等待确认" : (request.autoAnswered == true ? "已自动处理" : runStatusLabel(request.status)))
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(LeverTheme.inkTertiary)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(isPending ? LeverTheme.approvalAmberDot : LeverTheme.runningEmerald)
+                        .frame(width: 7, height: 7)
+                    Text(request.title?.isEmpty == false ? request.title! : (request.type == "question" ? "需要回答" : "请求审批命令"))
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(LeverTheme.inkPrimary)
+                    Spacer()
+                    Text(isPending ? "等待确认" : (request.autoAnswered == true ? "已自动处理" : runStatusLabel(request.status)))
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(LeverTheme.inkTertiary)
+                }
+                if let sourceLabel, !sourceLabel.isEmpty {
+                    Text(sourceLabel)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(LeverTheme.inkSecondary)
+                        .padding(.leading, 13)
+                }
             }
 
             if isPending, let exp = expiresDate {

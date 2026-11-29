@@ -38,6 +38,7 @@ def copy_icon() -> None:
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src, dst)
     sync_desktop_provider_icons()
+    sync_desktop_conversation_icons()
 
 
 def write_vector_imageset(assets_dir: Path, name: str, svg_text: str, template: bool) -> None:
@@ -209,6 +210,107 @@ def sync_desktop_provider_icons() -> None:
             '}\n',
             encoding="utf-8",
         )
+
+
+def _normalize_svg_path(d: str) -> str:
+    """Expand compact SVG arc flags (e.g. `011.412` -> `0 1 1.412`) for strict Apple CoreSVG parsing."""
+    num_re = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?")
+    out: list[str] = []
+    i = 0
+    n = len(d)
+    cmd = ""
+    while i < n:
+        while i < n and (d[i].isspace() or d[i] == ","):
+            i += 1
+        if i >= n:
+            break
+        if d[i].isalpha():
+            cmd = d[i]
+            out.append(cmd)
+            i += 1
+            continue
+        if cmd in ("a", "A"):
+            params: list[str] = []
+            for p_idx in range(7):
+                while i < n and (d[i].isspace() or d[i] == ","):
+                    i += 1
+                if p_idx in (3, 4):
+                    params.append(d[i])
+                    i += 1
+                else:
+                    m = num_re.match(d, i)
+                    if not m:
+                        return d
+                    params.append(m.group(0))
+                    i = m.end()
+            out.append(" ".join(params))
+        else:
+            m = num_re.match(d, i)
+            if not m:
+                return d
+            out.append(m.group(0))
+            i = m.end()
+    return " ".join(out)
+
+
+def sync_desktop_conversation_icons() -> None:
+    """Sync Desktop's exact Lucide circular conversation icons (MessagesCircle / MessageCircle / MessageCirclePlus)."""
+    repo_root = IOS_DIR.parent.parent
+    lucide_dir = repo_root / "web" / "node_modules" / "lucide-react" / "dist" / "esm" / "icons"
+    assets_dir = APP_DIR / "Resources" / "Assets.xcassets"
+
+    fallbacks: dict[str, list[str]] = {
+        "messages-circle": [
+            "M19.95 10.05a7 7 0 011.412 7.872 1 1 0 00-.058.787l.675 2.089a1 1 0 01-1.236 1.168l-2.155-.631a1 1 0 00-.745.06 7 7 0 01-7.793-1.445",
+            "M2.696 12.708a1 1 0 00-.058-.785 7 7 0 113.518 3.473 1 1 0 00-.744-.061l-2.155.63a1 1 0 01-1.236-1.167z",
+        ],
+        "message-circle": [
+            "M2.992 16.342a2 2 0 0 1 .094 1.167l-1.065 3.29a1 1 0 0 0 1.236 1.168l3.413-.998a2 2 0 0 1 1.099.092 10 10 0 1 0-4.777-4.719",
+        ],
+        "message-circle-plus": [
+            "M2.992 16.342a2 2 0 0 1 .094 1.167l-1.065 3.29a1 1 0 0 0 1.236 1.168l3.413-.998a2 2 0 0 1 1.099.092 10 10 0 1 0-4.777-4.719",
+            "M8 12h8",
+            "M12 8v8",
+        ],
+    }
+
+    def load_paths(icon_name: str) -> list[str]:
+        mjs = lucide_dir / f"{icon_name}.mjs"
+        if mjs.exists():
+            found = re.findall(r'\bd:\s*"([^"]+)"', mjs.read_text(encoding="utf-8"))
+            if found:
+                return [_normalize_svg_path(p) for p in found]
+        return [_normalize_svg_path(p) for p in fallbacks[icon_name]]
+
+    def make_stroke_svg(paths: list[str], stroke_width: str = "2") -> str:
+        body = "\n".join(f'  <path d="{d}"/>' for d in paths)
+        return (
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="18" height="18" '
+            f'fill="none" stroke="#000000" stroke-width="{stroke_width}" '
+            'stroke-linecap="round" stroke-linejoin="round">\n'
+            f'{body}\n'
+            '</svg>\n'
+        )
+
+    topic_paths = load_paths("messages-circle")
+    chat_paths = load_paths("message-circle")
+    chat_plus_paths = load_paths("message-circle-plus")
+
+    write_vector_imageset(assets_dir, "IconTopic", make_stroke_svg(topic_paths), template=True)
+    write_vector_imageset(assets_dir, "IconChat", make_stroke_svg(chat_paths), template=True)
+    write_vector_imageset(assets_dir, "IconChatPlus", make_stroke_svg(chat_plus_paths), template=True)
+
+    filled_d = chat_paths[0]
+    if not filled_d.lower().endswith("z"):
+        filled_d = f"{filled_d} z"
+    filled_svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="18" height="18" '
+        'fill="#000000" stroke="#000000" stroke-width="1.5" '
+        'stroke-linecap="round" stroke-linejoin="round">\n'
+        f'  <path d="{filled_d}"/>\n'
+        '</svg>\n'
+    )
+    write_vector_imageset(assets_dir, "IconChatFilled", filled_svg, template=True)
 
 
 def sync_mermaid_bundle() -> bool:

@@ -123,6 +123,8 @@ struct ConversationTopBar: View {
     let chatId: String?
     let sessionId: String?
     let showDrawerUnreadDot: Bool
+    var isPinned: Bool? = nil
+    var onTogglePin: (() -> Void)? = nil
     let onBack: () -> Void
     let onOpenDrawer: () -> Void
 
@@ -176,6 +178,86 @@ struct ConversationTopBar: View {
                     session: sessionId
                 )
 
+                if let isPinned, let onTogglePin {
+                    trailingPinAndDrawerControls(isPinned: isPinned, onTogglePin: onTogglePin)
+                } else {
+                    Button {
+                        onOpenDrawer()
+                    } label: {
+                        drawerGlyph
+                            .overlay(alignment: .topTrailing) {
+                                if showDrawerUnreadDot {
+                                    Circle()
+                                        .fill(LeverTheme.unreadRed)
+                                        .frame(width: 8, height: 8)
+                                        .offset(x: -1.5, y: 1.5)
+                                        .allowsHitTesting(false)
+                                }
+                            }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("展开当前 Agent 话题与对话侧栏")
+                }
+            }
+            .fixedSize()
+        }
+    }
+
+    @ViewBuilder
+    private func trailingPinAndDrawerControls(isPinned: Bool, onTogglePin: @escaping () -> Void) -> some View {
+        if #available(iOS 26.0, *) {
+            HStack(spacing: 0) {
+                Button {
+                    onTogglePin()
+                } label: {
+                    Image(systemName: isPinned ? "pin.fill" : "pin")
+                        .font(.system(size: 14.5, weight: isPinned ? .semibold : .medium))
+                        .foregroundStyle(isPinned ? LeverTheme.inkPrimary : LeverTheme.inkSecondary)
+                        .frame(width: 34, height: 38)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(isPinned ? "取消置顶话题" : "置顶话题")
+
+                Button {
+                    onOpenDrawer()
+                } label: {
+                    Image(systemName: "sidebar.right")
+                        .font(.system(size: 15.5, weight: .medium))
+                        .foregroundStyle(LeverTheme.inkPrimary)
+                        .frame(width: 34, height: 38)
+                        .contentShape(Rectangle())
+                        .overlay(alignment: .topTrailing) {
+                            if showDrawerUnreadDot {
+                                Circle()
+                                    .fill(LeverTheme.unreadRed)
+                                    .frame(width: 7.5, height: 7.5)
+                                    .offset(x: -4, y: 6)
+                                    .allowsHitTesting(false)
+                            }
+                        }
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("展开当前 Agent 话题与对话侧栏")
+            }
+            .padding(.horizontal, 4)
+            .glassEffect(.regular.interactive(), in: Capsule())
+        } else {
+            HStack(spacing: 6) {
+                Button {
+                    onTogglePin()
+                } label: {
+                    Image(systemName: isPinned ? "pin.fill" : "pin")
+                        .font(.system(size: 14.5, weight: isPinned ? .semibold : .medium))
+                        .foregroundStyle(isPinned ? LeverTheme.inkPrimary : LeverTheme.inkSecondary)
+                        .frame(width: 38, height: 38)
+                        .background(isPinned ? LeverTheme.surfacePill : LeverTheme.surfaceInset, in: Circle())
+                        .overlay(Circle().strokeBorder(isPinned ? LeverTheme.hairlineStrong : LeverTheme.hairline, lineWidth: 0.5))
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(isPinned ? "取消置顶话题" : "置顶话题")
+
                 Button {
                     onOpenDrawer()
                 } label: {
@@ -193,7 +275,6 @@ struct ConversationTopBar: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("展开当前 Agent 话题与对话侧栏")
             }
-            .fixedSize()
         }
     }
 

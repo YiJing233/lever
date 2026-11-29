@@ -955,8 +955,17 @@ struct SwipeableAgentRow<Content: View>: View {
         style == .compact ? 4 : 10
     }
 
+    private func compactLeadingSlotWidth(for item: SwipeActionItem) -> CGFloat {
+        item.title.count >= 4 ? 92 : 74
+    }
+
     private var leadingRevealWidth: CGFloat {
         guard !leadingActions.isEmpty else { return 0 }
+        if style == .compact {
+            let sum = leadingActions.reduce(CGFloat(0)) { $0 + compactLeadingSlotWidth(for: $1) }
+            let spacing = CGFloat(max(0, leadingActions.count - 1)) * 4
+            return sum + spacing + 6
+        }
         return CGFloat(leadingActions.count) * actionSlotWidth + horizontalPadding * 2
     }
 
@@ -1107,27 +1116,66 @@ private struct SwipeActionsBackdrop: View {
 
     // MARK: Leading Actions (Right Swipe)
 
+    @ViewBuilder
     private func leadingLayer(exposed: CGFloat) -> some View {
         let progress = leadingRevealWidth > 0 ? min(1, exposed / leadingRevealWidth) : 0
         let overscroll = max(0, exposed - leadingRevealWidth)
         let count = leadingActions.count
 
-        return HStack(spacing: 0) {
-            HStack(spacing: 4) {
-                ForEach(Array(leadingActions.enumerated()), id: \.element.id) { idx, item in
-                    let stagger = count > 1 ? CGFloat(idx) * 0.12 : 0
-                    let localP = clamp01((progress - stagger) / max(0.01, 1 - stagger))
-                    let eased = smoothstep(localP)
-                    let scale = 0.68 + 0.32 * eased + min(0.045, overscroll / 700)
-                    let opacity = min(1, Double(eased) * 1.15)
-                    let glideX = -(1 - eased) * 14 + overscroll * (0.14 + CGFloat(idx) * 0.14)
-
-                    circularActionButton(item, scale: scale, opacity: opacity)
-                        .offset(x: glideX)
+        if style == .compact {
+            let eased = smoothstep(progress)
+            let scale = 0.84 + 0.16 * eased + min(0.03, overscroll / 800)
+            let opacity = min(1, Double(eased) * 1.3)
+            let compactShape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+            HStack(spacing: 0) {
+                HStack(spacing: 4) {
+                    ForEach(leadingActions) { item in
+                        let pillWidth: CGFloat = (item.title.count >= 4 ? 92 : 74) - 2
+                        Button {
+                            animator.triggerButtonAction(item)
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: item.systemImage)
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                Text(item.title)
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .lineLimit(1)
+                            }
+                            .foregroundStyle(item.foreground)
+                            .frame(width: pillWidth, height: 32)
+                            .background(item.background, in: compactShape)
+                            .overlay(
+                                compactShape
+                                    .strokeBorder(LeverTheme.hairline, lineWidth: 0.5)
+                            )
+                            .contentShape(compactShape)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(item.title)
+                    }
                 }
+                .scaleEffect(scale, anchor: .leading)
+                .opacity(opacity)
+                Spacer(minLength: 0)
             }
-            .padding(.horizontal, horizontalPadding)
-            Spacer(minLength: 0)
+        } else {
+            HStack(spacing: 0) {
+                HStack(spacing: 4) {
+                    ForEach(Array(leadingActions.enumerated()), id: \.element.id) { idx, item in
+                        let stagger = count > 1 ? CGFloat(idx) * 0.12 : 0
+                        let localP = clamp01((progress - stagger) / max(0.01, 1 - stagger))
+                        let eased = smoothstep(localP)
+                        let scale = 0.68 + 0.32 * eased + min(0.045, overscroll / 700)
+                        let opacity = min(1, Double(eased) * 1.15)
+                        let glideX = -(1 - eased) * 14 + overscroll * (0.14 + CGFloat(idx) * 0.14)
+
+                        circularActionButton(item, scale: scale, opacity: opacity)
+                            .offset(x: glideX)
+                    }
+                }
+                .padding(.horizontal, horizontalPadding)
+                Spacer(minLength: 0)
+            }
         }
     }
 

@@ -1,5 +1,6 @@
 import Foundation
 import Nuke
+import UIKit
 
 /// The cache key includes the credential space and owner. Only paths built
 /// from typed media references reach the authenticated Go transport.
@@ -35,6 +36,16 @@ final class LeverImagePipeline {
             $0.dataCache = cache
             $0.dataCachePolicy = .storeOriginalData
         }
+    }
+
+    func storeAvatar(data: Data, image: UIImage, space: String?, device: String, id: String) {
+        guard let reference = LeverMedia(space: space, device: device, kind: .avatar, id: id) else { return }
+        pipeline.cache.storeCachedData(data, for: reference.originalRequest)
+        pipeline.cache.storeCachedImage(
+            ImageContainer(image: image),
+            for: reference.request(maxPixels: AgentAvatarView.sharedPixelBucket),
+            caches: [.memory]
+        )
     }
 
     func clear() async {

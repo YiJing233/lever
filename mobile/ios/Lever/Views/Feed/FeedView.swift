@@ -24,6 +24,16 @@ struct FeedView: View {
     @State private var selectedDeviceId: String? = nil
     @State private var isReordering = false
     @State private var swipeCoordinator = SwipeRowCoordinator()
+    @State private var showCreateAgentSheet = false
+    @State private var showAdminAccessGuide = false
+    @State private var duplicateAgentContext: (deviceId: String, template: ArchiveRecord)? = nil
+    @State private var editingProfileTarget: ProfileSheetTarget? = nil
+
+    private struct ProfileSheetTarget: Identifiable {
+        let deviceId: String
+        let agentId: String
+        var id: String { "\(deviceId):\(agentId)" }
+    }
 
     private var hasMultipleDevices: Bool {
         store.hostDevices.count > 1
@@ -152,6 +162,17 @@ struct FeedView: View {
                                     },
                                     onStartReorder: {
                                         enterReorderMode()
+                                    },
+                                    onOpenProfile: {
+                                        swipeCoordinator.closeOpenRow()
+                                        editingProfileTarget = ProfileSheetTarget(deviceId: row.device.id, agentId: row.agentId)
+                                    },
+                                    onDuplicateAgent: {
+                                        swipeCoordinator.closeOpenRow()
+                                        if let tpl = store.agentRecord(deviceId: row.device.id, agentId: row.agentId) {
+                                            duplicateAgentContext = (row.device.id, tpl)
+                                            showCreateAgentSheet = true
+                                        }
                                     }
                                 )
 
@@ -196,6 +217,40 @@ struct FeedView: View {
             if isReordering && count < 2 {
                 isReordering = false
             }
+        }
+        .sheet(isPresented: $showCreateAgentSheet, onDismiss: {
+            duplicateAgentContext = nil
+        }) {
+            CreateAgentSheetView(
+                store: store,
+                initialDeviceId: duplicateAgentContext?.deviceId ?? activeSelectedDeviceId,
+                initialTemplate: duplicateAgentContext?.template
+            )
+        }
+        .sheet(isPresented: $showAdminAccessGuide) {
+            AdminAccessGuideSheet(store: store)
+        }
+        .sheet(item: $editingProfileTarget) { target in
+            AgentProfileSheetView(
+                store: store,
+                deviceId: target.deviceId,
+                agentId: target.agentId,
+                onDuplicateRequested: { tpl in
+                    duplicateAgentContext = (target.deviceId, tpl)
+                    showCreateAgentSheet = true
+                }
+            )
+        }
+    }
+
+    private func triggerCreateAgent() {
+        Haptics.light()
+        swipeCoordinator.closeOpenRow()
+        duplicateAgentContext = nil
+        if store.adminManageableDevices.isEmpty {
+            showAdminAccessGuide = true
+        } else {
+            showCreateAgentSheet = true
         }
     }
 
@@ -245,60 +300,23 @@ struct FeedView: View {
 
     @ViewBuilder
     private var feedHeaderActions: some View {
-        let isCustomSort = store.agentSortPreference != .recent
         if #available(iOS 26.0, *) {
             GlassEffectContainer(spacing: 8) {
                 HStack(spacing: 8) {
                     if displayedUnreadCount > 0 {
-                        HStack(spacing: 0) {
-                            Button {
-                                swipeCoordinator.closeOpenRow()
-                                store.markAllRead(deviceId: activeSelectedDeviceId)
-                            } label: {
-                                Image(systemName: "checkmark")
-                                    .font(.system(size: 14, weight: .semibold))
-                                    .foregroundStyle(LeverTheme.inkPrimary)
-                                    .frame(width: 34, height: 36)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("全部标为已读")
-
-                            sortPreferenceMenu {
-                                Image(systemName: "arrow.up.arrow.down")
-                                    .font(.system(size: 13.5, weight: .semibold))
-                                    .foregroundStyle(LeverTheme.inkPrimary)
-                                    .overlay(alignment: .topTrailing) {
-                                        if isCustomSort {
-                                            Circle()
-                                                .fill(LeverTheme.inkPrimary)
-                                                .frame(width: 5, height: 5)
-                                                .offset(x: 4, y: -3)
-                                        }
-                                    }
-                                    .frame(width: 34, height: 36)
-                                    .contentShape(Rectangle())
-                            }
-                        }
-                        .padding(.horizontal, 3)
-                        .glassEffect(.regular.interactive(), in: Capsule())
-                    } else {
-                        sortPreferenceMenu {
-                            Image(systemName: "arrow.up.arrow.down")
-                                .font(.system(size: 13.5, weight: .semibold))
+                        Button {
+                            swipeCoordinator.closeOpenRow()
+                            store.markAllRead(deviceId: activeSelectedDeviceId)
+                        } label: {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 14, weight: .semibold))
                                 .foregroundStyle(LeverTheme.inkPrimary)
-                                .overlay(alignment: .topTrailing) {
-                                    if isCustomSort {
-                                        Circle()
-                                            .fill(LeverTheme.inkPrimary)
-                                            .frame(width: 5, height: 5)
-                                            .offset(x: 4, y: -3)
-                                    }
-                                }
                                 .frame(width: 36, height: 36)
                                 .contentShape(Circle())
                                 .glassEffect(.regular.interactive(), in: Circle())
                         }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("全部标为已读")
                     }
 
                     Button {
@@ -325,6 +343,17 @@ struct FeedView: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(store.homeTopicsExpanded ? "收起子话题列表" : "展开子话题列表")
+
+                    Button(action: triggerCreateAgent) {
+                        Image(systemName: "plus")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(LeverTheme.inkPrimary)
+                            .frame(width: 36, height: 36)
+                            .contentShape(Circle())
+                            .glassEffect(.regular.interactive(), in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("新建 Agent")
                 }
             }
         } else {
@@ -343,19 +372,6 @@ struct FeedView: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("全部标为已读")
-                }
-
-                sortPreferenceMenu {
-                    Image(systemName: "arrow.up.arrow.down")
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(isCustomSort ? LeverTheme.inkPrimary : LeverTheme.inkSecondary)
-                        .frame(width: 32, height: 32)
-                        .background(isCustomSort ? LeverTheme.surfacePill : LeverTheme.surfaceInset)
-                        .clipShape(Circle())
-                        .overlay(
-                            Circle()
-                                .strokeBorder(isCustomSort ? LeverTheme.hairlineStrong : .clear, lineWidth: 0.5)
-                        )
                 }
 
                 Button {
@@ -382,42 +398,19 @@ struct FeedView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(store.homeTopicsExpanded ? "收起子话题列表" : "展开子话题列表")
+
+                Button(action: triggerCreateAgent) {
+                    Image(systemName: "plus")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(LeverTheme.inkPrimary)
+                        .frame(width: 32, height: 32)
+                        .background(LeverTheme.surfaceInset)
+                        .clipShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("新建 Agent")
             }
         }
-    }
-
-    private func sortPreferenceMenu<LabelView: View>(@ViewBuilder label: () -> LabelView) -> some View {
-        Menu {
-            Section("排序方式") {
-                ForEach(AgentSortPreference.allCases) { option in
-                    Button {
-                        Haptics.light()
-                        swipeCoordinator.closeOpenRow()
-                        withAnimation(.spring(response: 0.30, dampingFraction: 0.88)) {
-                            store.agentSortPreference = option
-                        }
-                    } label: {
-                        if store.agentSortPreference == option {
-                            Label(option.label, systemImage: "checkmark")
-                        } else {
-                            Text(option.label)
-                        }
-                    }
-                }
-            }
-
-            if allRows.count >= 2 {
-                Divider()
-                Button {
-                    enterReorderMode()
-                } label: {
-                    Label("调整手动顺序", systemImage: "line.3.horizontal")
-                }
-            }
-        } label: {
-            label()
-        }
-        .accessibilityLabel("聊天排序：\(store.agentSortPreference.label)")
     }
 
     private var reorderHeader: some View {
@@ -560,10 +553,25 @@ struct FeedView: View {
             Text(selectedHost.map { "「\($0.name)」暂无已开放的 Agent 对话" } ?? "暂无已开放的 Agent 对话")
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(LeverTheme.inkPrimary)
-            Text("在电脑端开放 Agent 或新建对话后下拉刷新即可同步")
+            Text("在电脑端开放 Agent，或直接在移动端新建第一个 Agent")
                 .font(.system(size: 13))
                 .foregroundStyle(LeverTheme.inkTertiary)
                 .multilineTextAlignment(.center)
+
+            Button(action: triggerCreateAgent) {
+                HStack(spacing: 6) {
+                    Image(systemName: "plus")
+                        .font(.system(size: 13, weight: .semibold))
+                    Text("新建 Agent")
+                        .font(.system(size: 14, weight: .semibold))
+                }
+                .foregroundStyle(LeverTheme.surface)
+                .padding(.horizontal, 18)
+                .frame(height: 38)
+                .background(Capsule().fill(LeverTheme.inkPrimary))
+            }
+            .buttonStyle(.plain)
+            .padding(.top, 4)
             if selectedHost != nil {
                 Button("查看全部设备") {
                     Haptics.light()
@@ -800,6 +808,8 @@ private struct AgentWeChatGroupView: View {
     let onToggleTopics: () -> Void
     let onClearCompleted: () -> Void
     let onStartReorder: () -> Void
+    let onOpenProfile: () -> Void
+    let onDuplicateAgent: () -> Void
 
     private var leadingSwipeActions: [SwipeActionItem] {
         var actions: [SwipeActionItem] = []
@@ -889,6 +899,18 @@ private struct AgentWeChatGroupView: View {
                     }
                 )
             ]
+        } else if row.pinnedTopicCount > 0 {
+            return [
+                SwipeActionItem(
+                    id: "clear-pinned",
+                    title: "已置顶",
+                    systemImage: "pin",
+                    background: LeverTheme.surfaceInset,
+                    foreground: LeverTheme.inkTertiary,
+                    labelColor: LeverTheme.inkTertiary,
+                    action: onClearCompleted
+                )
+            ]
         } else {
             return [
                 SwipeActionItem(
@@ -902,6 +924,27 @@ private struct AgentWeChatGroupView: View {
                 )
             ]
         }
+    }
+
+    private func topicLeadingSwipeActions(_ cue: ActiveTopicCue) -> [SwipeActionItem] {
+        [
+            SwipeActionItem(
+                id: cue.isPinned ? "unpin-topic" : "pin-topic",
+                title: cue.isPinned ? "取消置顶" : "置顶",
+                systemImage: cue.isPinned ? "pin.slash.fill" : "pin.fill",
+                background: LeverTheme.inkPrimary,
+                foreground: LeverTheme.surface,
+                action: {
+                    withAnimation(.spring(response: 0.30, dampingFraction: 0.88)) {
+                        store.toggleTopicPin(
+                            deviceId: row.device.id,
+                            topicId: cue.id,
+                            title: cue.title
+                        )
+                    }
+                }
+            )
+        ]
     }
 
     private func topicTrailingSwipeActions(_ cue: ActiveTopicCue) -> [SwipeActionItem] {
@@ -924,6 +967,20 @@ private struct AgentWeChatGroupView: View {
                                 title: cue.title
                             )
                         }
+                    }
+                )
+            ]
+        } else if cue.isPinned && cue.status != "approval" && cue.status != "running" {
+            return [
+                SwipeActionItem(
+                    id: "clear-topic-pinned",
+                    title: "已置顶",
+                    systemImage: "pin.fill",
+                    background: LeverTheme.surfaceInset,
+                    foreground: LeverTheme.inkTertiary,
+                    labelColor: LeverTheme.inkTertiary,
+                    action: {
+                        store.showBanner("已置顶的话题暂不支持清理，右滑可取消置顶")
                     }
                 )
             ]
@@ -1106,6 +1163,19 @@ private struct AgentWeChatGroupView: View {
                 .padding(.vertical, 13)
                 .background(LeverTheme.surface)
                 .contextMenu {
+                    Button {
+                        onOpenProfile()
+                    } label: {
+                        Label("Agent 配置", systemImage: "slider.horizontal.3")
+                    }
+                    if store.canManageAgents(on: row.device.id) {
+                        Button {
+                            onDuplicateAgent()
+                        } label: {
+                            Label("复制为新 Agent…", systemImage: "doc.on.doc")
+                        }
+                    }
+                    Divider()
                     if let dk = row.chatDraftKey {
                         Button(role: .destructive) {
                             store.discardComposerDraft(forKey: dk)
@@ -1177,7 +1247,7 @@ private struct AgentWeChatGroupView: View {
                                     rowId: "topic:\(row.device.id):\(cue.id)",
                                     coordinator: swipeCoordinator,
                                     style: .compact,
-                                    leadingActions: [],
+                                    leadingActions: topicLeadingSwipeActions(cue),
                                     trailingActions: topicTrailingSwipeActions(cue)
                                 ) {
                                     Button {
@@ -1189,9 +1259,15 @@ private struct AgentWeChatGroupView: View {
                                                 .frame(width: 6, height: 6)
 
                                             Text(cue.title)
-                                                .font(.system(size: 13, weight: cue.isUnread ? .medium : .regular))
+                                                .font(.system(size: 13, weight: (cue.isUnread || cue.isPinned) ? .medium : .regular))
                                                 .foregroundStyle(cue.isUnread ? LeverTheme.inkPrimary : LeverTheme.inkSecondary)
                                                 .lineLimit(1)
+
+                                            if cue.isPinned {
+                                                Image(systemName: "pin.fill")
+                                                    .font(.system(size: 9.5))
+                                                    .foregroundStyle(LeverTheme.inkTertiary)
+                                            }
 
                                             Spacer(minLength: 6)
 
@@ -1238,6 +1314,20 @@ private struct AgentWeChatGroupView: View {
                                     }
                                     .buttonStyle(.plain)
                                     .contextMenu {
+                                        Button {
+                                            withAnimation(.spring(response: 0.30, dampingFraction: 0.88)) {
+                                                store.toggleTopicPin(
+                                                    deviceId: row.device.id,
+                                                    topicId: cue.id,
+                                                    title: cue.title
+                                                )
+                                            }
+                                        } label: {
+                                            Label(
+                                                cue.isPinned ? "取消置顶" : "置顶话题",
+                                                systemImage: cue.isPinned ? "pin.slash" : "pin"
+                                            )
+                                        }
                                         if let dk = cue.draftKey {
                                             Button(role: .destructive) {
                                                 let cKey = store.chatKey(deviceId: row.device.id, chatId: cue.chatId, isPrivate: cue.isPrivate)

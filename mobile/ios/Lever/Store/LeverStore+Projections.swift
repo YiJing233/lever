@@ -149,10 +149,11 @@ extension LeverStore {
                 var unreadMarks: [ReadMark] = []
                 var clearableMarks: [ClearMark] = []
                 var clearableReadMarks: [ReadMark] = []
+                var pinnedTopicCount = 0
                 var bestSessionTime: TimeInterval = 0
                 var bestSessionPreview: String = ""
                 var bestTimeRaw: String?
-                var topicCandidates: [(priority: Int, time: TimeInterval, cue: ActiveTopicCue)] = []
+                var topicCandidates: [(createdTime: TimeInterval, activityTime: TimeInterval, cue: ActiveTopicCue)] = []
                 var draftCount = 0
                 var bestTopicDraftPreview: String?
                 var bestTopicDraftUpdatedAt: TimeInterval = -1
@@ -163,12 +164,33 @@ extension LeverStore {
                     draftCount += 1
                 }
 
+                var visibleChats: [ArchiveRecord] = []
                 for chat in chats {
-                    if hasComposerDraftInput(forKey: chatDraftKey(deviceId: device.id, chatId: chat.id)) {
+                    let hasChatDraft = hasComposerDraftInput(forKey: chatDraftKey(deviceId: device.id, chatId: chat.id))
+                    if hasChatDraft {
                         draftCount += 1
                     }
                     let chatSessions = sessionsByChat[chat.id] ?? []
+                    var hasForegroundSession = false
+                    var hasBackgroundSession = false
                     for sess in chatSessions {
+                        if sess.backgroundOnly == true {
+                            hasBackgroundSession = true
+                        }
+                        let state = effectiveSessionActiveState(deviceId: device.id, session: sess, overlay: activeOverlay)
+                        let pending = state.pending
+                        let status = state.status
+                        let hasDraft = hasSessionDraft(deviceId: device.id, session: sess)
+                        guard isSessionVisibleInForeground(
+                            deviceId: device.id,
+                            session: sess,
+                            hasDraft: hasDraft,
+                            pending: pending,
+                            status: status
+                        ) else {
+                            continue
+                        }
+                        hasForegroundSession = true
                         let unread = isSessionUnread(deviceId: device.id, session: sess)
                         let uSeq = sess.unreadSequence ?? 0
                         if unread {
@@ -177,9 +199,6 @@ extension LeverStore {
                                 unreadMarks.append(ReadMark(sessionId: sess.id, sequence: uSeq))
                             }
                         }
-                        let state = effectiveSessionActiveState(deviceId: device.id, session: sess, overlay: activeOverlay)
-                        let pending = state.pending
-                        let status = state.status
                         pendingApprovals += pending
                         if status == "waiting_user" && pending == 0 {
                             pendingApprovals += 1
@@ -188,9 +207,10 @@ extension LeverStore {
                             isRunning = true
                         }
 
-                        let hasDraft = hasSessionDraft(deviceId: device.id, session: sess)
+                        let pinnedAt = effectiveTopicPinnedAt(deviceId: device.id, session: sess)
+                        let isPinned = pinnedAt > 0
                         let cleared = isSessionCleared(deviceId: device.id, session: sess, isActiveRun: state.blocked, overlay: activeOverlay)
-                        if !cleared && !state.blocked && !hasDraft {
+                        if !cleared && !state.blocked && !hasDraft && !isPinned {
                             clearableMarks.append(ClearMark(sessionId: sess.id, sequence: max(uSeq, 1)))
                             if unread && uSeq > 0 {
                                 clearableReadMarks.append(ReadMark(sessionId: sess.id, sequence: uSeq))
@@ -213,6 +233,9 @@ extension LeverStore {
                         }
 
                         if sess.type == "topic" {
+                            if isPinned {
+                                pinnedTopicCount += 1
+                            }
                             let tDraftKey = topicDraftKey(deviceId: device.id, topicId: sess.id)
                             let tDraftPreview = composerDraftPreview(forKey: tDraftKey)
                             let hasTopicDraft = tDraftPreview != nil
@@ -225,25 +248,17 @@ extension LeverStore {
                                 }
                             }
                             if !cleared {
-                                let priority: Int
                                 let cueStatus: String
                                 if pending > 0 || status == "waiting_user" {
-                                    priority = 4
                                     cueStatus = "approval"
                                 } else if isActiveRunStatus(status) || status == "queued" {
-                                    priority = 3
                                     cueStatus = "running"
                                 } else if unread {
-                                    priority = 2
                                     cueStatus = "unread"
-                                } else if hasTopicDraft {
-                                    priority = 2
-                                    cueStatus = "idle"
                                 } else {
-                                    priority = 1
                                     cueStatus = "idle"
                                 }
-                                let cueCanClear = !state.blocked && !hasTopicDraft
+                                let cueCanClear = !state.blocked && !hasTopicDraft && !isPinned
                                 let cue = ActiveTopicCue(
                                     id: sess.id,
                                     chatId: chat.id,
@@ -257,17 +272,24 @@ extension LeverStore {
                                     replyCount: sess.replyCount ?? 0,
                                     preview: sess.preview ?? "",
                                     updatedText: LeverDate.compact(sessTimeRaw),
+                                    isPinned: isPinned,
+                                    pinnedAt: pinnedAt,
                                     draftPreview: tDraftPreview,
                                     draftKey: hasTopicDraft ? tDraftKey : nil
                                 )
-                                topicCandidates.append((priority, sessTime, cue))
+                                topicCandidates.append((sess.sessionCreatedTimestamp, sessTime, cue))
                             }
                         }
                     }
+                    let isNonUserChat = (chat.source?.isEmpty == false) && chat.source != "user"
+                    let isQuietBackgroundChat = isNonUserChat && hasBackgroundSession && !hasForegroundSession && !hasChatDraft
+                    if !isQuietBackgroundChat {
+                        visibleChats.append(chat)
+                    }
                 }
 
-                // Prefer the most recent chat that actually has sessions over empty "New chat" stubs
-                let latestChat = chats.first { !(sessionsByChat[$0.id] ?? []).isEmpty } ?? chats.first
+                // Prefer the most recent foreground chat that actually has sessions over empty "New chat" stubs
+                let latestChat = visibleChats.first { !(sessionsByChat[$0.id] ?? []).isEmpty } ?? visibleChats.first
                 let latestChatTimeRaw: String? = latestChat.flatMap { chat in
                     let uTs = LeverDate.timestamp(chat.updatedAt)
                     let cTs = LeverDate.timestamp(chat.createdAt)
@@ -297,7 +319,7 @@ extension LeverStore {
                 if rememberedTarget == Self.newChatDraftSentinel && newDraftPreview != nil {
                     preferredChat = nil
                 } else if let rememberedTarget,
-                          let matched = chats.first(where: { $0.id == rememberedTarget }) {
+                          let matched = visibleChats.first(where: { $0.id == rememberedTarget }) {
                     preferredChat = matched
                 } else {
                     preferredChat = latestChat
@@ -328,11 +350,23 @@ extension LeverStore {
                         .joined(separator: " · ")
                 }
 
+                let topicLimit = max(4, pinnedTopicCount)
+                let topicSort = topicSortPreference
                 let sortedTopics = topicCandidates.sorted { lhs, rhs in
-                    if lhs.priority != rhs.priority { return lhs.priority > rhs.priority }
-                    if lhs.time != rhs.time { return lhs.time > rhs.time }
-                    return lhs.cue.id < rhs.cue.id
-                }.prefix(4).map(\.cue)
+                    AgentFeedSorting.isTopicOrderedBefore(
+                        lhsPinned: lhs.cue.isPinned,
+                        lhsPinnedAt: lhs.cue.pinnedAt,
+                        lhsCreated: lhs.createdTime,
+                        lhsActivity: lhs.activityTime,
+                        lhsId: lhs.cue.id,
+                        rhsPinned: rhs.cue.isPinned,
+                        rhsPinnedAt: rhs.cue.pinnedAt,
+                        rhsCreated: rhs.createdTime,
+                        rhsActivity: rhs.activityTime,
+                        rhsId: rhs.cue.id,
+                        preference: topicSort
+                    )
+                }.prefix(topicLimit).map(\.cue)
 
                 let strippedPreview = stripMarkdownPreview(preview)
                 let cleanPreview = strippedPreview.isEmpty ? preview : strippedPreview
@@ -348,7 +382,7 @@ extension LeverStore {
                     provider: agent?.provider,
                     models: agent?.models ?? [],
                     latestChat: preferredChat,
-                    chatCount: chats.count,
+                    chatCount: visibleChats.count,
                     unreadSessionCount: unreadSessions,
                     pendingApprovalCount: pendingApprovals,
                     isRunning: isRunning,
@@ -363,6 +397,7 @@ extension LeverStore {
                     clearableMarks: clearableMarks,
                     clearableReadMarks: clearableReadMarks,
                     clearableCount: clearableMarks.count,
+                    pinnedTopicCount: pinnedTopicCount,
                     chatDraftPreview: activeChatDraftPreview,
                     chatDraftKey: activeChatDraftKey,
                     topicDraftPreview: bestTopicDraftPreview,
@@ -540,32 +575,58 @@ extension LeverStore {
                 var bestTimeRaw = (chat.updatedAt?.isEmpty == false) ? chat.updatedAt : chat.createdAt
                 var mainIsActive = false
 
+                var hasForegroundSession = false
+                let hasBackgroundSession = sessions.contains { $0.backgroundOnly == true }
+
                 if let mainSess {
-                    let mainUnread = isSessionUnread(deviceId: device.id, session: mainSess)
                     let mainState = effectiveSessionActiveState(deviceId: device.id, session: mainSess, overlay: activeOverlay)
                     let mainPending = mainState.pending + (mainState.status == "waiting_user" && mainState.pending == 0 ? 1 : 0)
-                    let mainBlocked = mainState.blocked
-                    let mainCleared = isSessionCleared(deviceId: device.id, session: mainSess, isActiveRun: mainBlocked, overlay: activeOverlay)
-                    mainIsActive = !mainCleared
-                    if mainUnread { chatUnreadCount += 1 }
-                    chatPendingCount += mainPending
-                    if mainBlocked { chatRunning = true }
-                    if let p = mainSess.preview, !p.isEmpty { mainPreview = p }
-                    let mainActivity = mainSess.latestSessionActivity
-                    if mainActivity.timestamp > bestTime {
-                        bestTime = mainActivity.timestamp
-                        bestTimeRaw = mainActivity.raw
+                    if isSessionVisibleInForeground(
+                        deviceId: device.id,
+                        session: mainSess,
+                        hasDraft: hasChatDraft,
+                        pending: mainPending,
+                        status: mainState.status
+                    ) {
+                        hasForegroundSession = true
+                        let mainUnread = isSessionUnread(deviceId: device.id, session: mainSess)
+                        let mainBlocked = mainState.blocked
+                        let mainCleared = isSessionCleared(deviceId: device.id, session: mainSess, isActiveRun: mainBlocked, overlay: activeOverlay)
+                        mainIsActive = !mainCleared
+                        if mainUnread { chatUnreadCount += 1 }
+                        chatPendingCount += mainPending
+                        if mainBlocked { chatRunning = true }
+                        if let p = mainSess.preview, !p.isEmpty { mainPreview = p }
+                        let mainActivity = mainSess.latestSessionActivity
+                        if mainActivity.timestamp > bestTime {
+                            bestTime = mainActivity.timestamp
+                            bestTimeRaw = mainActivity.raw
+                        }
                     }
                 }
 
+                var visibleTopicCount = 0
                 for sess in topicSessions {
-                    let unread = isSessionUnread(deviceId: device.id, session: sess)
                     let state = effectiveSessionActiveState(deviceId: device.id, session: sess, overlay: activeOverlay)
                     let pending = state.pending + (state.status == "waiting_user" && state.pending == 0 ? 1 : 0)
-                    let blocked = state.blocked
                     let tDraftKey = topicDraftKey(deviceId: device.id, topicId: sess.id)
                     let tDraftPreview = composerDraftPreview(forKey: tDraftKey)
                     let hasTopicDraft = tDraftPreview != nil
+                    guard isSessionVisibleInForeground(
+                        deviceId: device.id,
+                        session: sess,
+                        hasDraft: hasTopicDraft,
+                        pending: pending,
+                        status: state.status
+                    ) else {
+                        continue
+                    }
+                    hasForegroundSession = true
+                    visibleTopicCount += 1
+                    let unread = isSessionUnread(deviceId: device.id, session: sess)
+                    let blocked = state.blocked
+                    let pinnedAt = effectiveTopicPinnedAt(deviceId: device.id, session: sess)
+                    let isPinned = pinnedAt > 0
                     let cleared = isSessionCleared(deviceId: device.id, session: sess, isActiveRun: blocked, overlay: activeOverlay)
 
                     if unread { chatUnreadCount += 1 }
@@ -622,12 +683,22 @@ extension LeverStore {
                         status: topicStatus,
                         isUnread: unread,
                         isCleared: cleared,
+                        isPinned: isPinned,
+                        pinnedAt: pinnedAt,
                         hasDraft: hasTopicDraft,
                         draftPreview: tDraftPreview,
                         topicCount: 0,
                         sortTimestamp: tSort,
                         timeText: LeverDate.compact(tRaw)
                     ))
+                }
+
+                let isNonUserChat = (chat.source?.isEmpty == false) && chat.source != "user"
+                if isNonUserChat && hasBackgroundSession && !hasForegroundSession && !hasChatDraft {
+                    continue
+                }
+                if !hasForegroundSession && !hasChatDraft {
+                    continue
                 }
 
                 let chatIsCleared = !mainIsActive && !hasChatDraft && chatActiveTopicCount == 0 && !chatRunning && chatPendingCount == 0
@@ -665,14 +736,14 @@ extension LeverStore {
                         preview: mainPreview,
                         hasDraft: hasChatDraft,
                         draftPreview: cDraftPreview,
-                        topicCount: topicSessions.count
+                        topicCount: visibleTopicCount
                     ),
                     status: chatStatus,
                     isUnread: chatUnreadCount > 0,
                     isCleared: chatIsCleared,
                     hasDraft: hasChatDraft,
                     draftPreview: cDraftPreview,
-                    topicCount: topicSessions.count,
+                    topicCount: visibleTopicCount,
                     sortTimestamp: bestTime,
                     timeText: LeverDate.compact(bestTimeRaw)
                 ))
@@ -680,6 +751,11 @@ extension LeverStore {
         }
 
         items.sort { lhs, rhs in
+            if lhs.isPinned != rhs.isPinned { return lhs.isPinned }
+            if lhs.isPinned && rhs.isPinned {
+                if lhs.pinnedAt != rhs.pinnedAt { return lhs.pinnedAt > rhs.pinnedAt }
+                return lhs.id < rhs.id
+            }
             if lhs.sortTimestamp != rhs.sortTimestamp { return lhs.sortTimestamp > rhs.sortTimestamp }
             if lhs.kind != rhs.kind { return lhs.kind == .topic }
             return lhs.id < rhs.id
@@ -819,12 +895,24 @@ extension LeverStore {
         var clearedTopics: [AgentDrawerTopicItem] = []
         var activeChats: [AgentDrawerChatItem] = []
         var historyChats: [AgentDrawerChatItem] = []
+        var quietTopics: [AgentDrawerTopicItem] = []
+        var quietChats: [AgentDrawerChatItem] = []
         var allClearableMarks: [ClearMark] = []
         var allClearableReadMarks: [ReadMark] = []
         var agentHasActiveSessions = false
+        var agentHasPinnedTopics = false
 
         for chat in chats {
             let chatTitle = (chat.title?.isEmpty == false) ? chat.title! : "未命名对话"
+            let chatSourceBadge: String? = {
+                if chat.source == "delegation" {
+                    if let sender = chat.delegationSender {
+                        return "来自 \(sender.displayLabel)"
+                    }
+                    return "委派"
+                }
+                return nil
+            }()
             let sessions = sessionsByChat[chat.id] ?? []
             let mainSess = sessions.first { $0.type == "main" }
             let topicSessions = sessions.filter { $0.type == "topic" }
@@ -840,6 +928,8 @@ extension LeverStore {
             var chatActiveTopicCount = 0
             var chatHasAnyRunning = false
             var chatHasAnyPending = false
+            var chatHasForegroundSession = false
+            var chatHasBackgroundSession = false
             var bestPreview = ""
             var bestTime = max(LeverDate.timestamp(chat.updatedAt), LeverDate.timestamp(chat.createdAt))
             var bestTimeRaw = chat.updatedAt ?? chat.createdAt
@@ -851,22 +941,36 @@ extension LeverStore {
             var mainPending = 0
             var mainBlocked = false
             var mainCleared = false
+            var mainVisibleInForeground = false
 
             if let mainSess {
-                mainUnread = isSessionUnread(deviceId: deviceId, session: mainSess)
+                if mainSess.backgroundOnly == true {
+                    chatHasBackgroundSession = true
+                }
                 let mainState = effectiveSessionActiveState(deviceId: deviceId, session: mainSess, overlay: activeOverlay)
                 mainPending = mainState.pending + (mainState.status == "waiting_user" && mainState.pending == 0 ? 1 : 0)
-                mainBlocked = mainState.blocked
-                mainCleared = isSessionCleared(deviceId: deviceId, session: mainSess, isActiveRun: mainBlocked, overlay: activeOverlay)
-                if mainPending > 0 { chatHasAnyPending = true }
-                if mainBlocked {
-                    chatHasAnyRunning = true
-                    agentHasActiveSessions = true
-                } else if !mainCleared && !hasChatDraft {
-                    let uSeq = mainSess.unreadSequence ?? 0
-                    allClearableMarks.append(ClearMark(sessionId: mainSess.id, sequence: max(uSeq, 1)))
-                    if mainUnread && uSeq > 0 {
-                        allClearableReadMarks.append(ReadMark(sessionId: mainSess.id, sequence: uSeq))
+                mainVisibleInForeground = isSessionVisibleInForeground(
+                    deviceId: deviceId,
+                    session: mainSess,
+                    hasDraft: hasChatDraft,
+                    pending: mainPending,
+                    status: mainState.status
+                )
+                if mainVisibleInForeground {
+                    chatHasForegroundSession = true
+                    mainUnread = isSessionUnread(deviceId: deviceId, session: mainSess)
+                    mainBlocked = mainState.blocked
+                    mainCleared = isSessionCleared(deviceId: deviceId, session: mainSess, isActiveRun: mainBlocked, overlay: activeOverlay)
+                    if mainPending > 0 { chatHasAnyPending = true }
+                    if mainBlocked {
+                        chatHasAnyRunning = true
+                        agentHasActiveSessions = true
+                    } else if !mainCleared && !hasChatDraft {
+                        let uSeq = mainSess.unreadSequence ?? 0
+                        allClearableMarks.append(ClearMark(sessionId: mainSess.id, sequence: max(uSeq, 1)))
+                        if mainUnread && uSeq > 0 {
+                            allClearableReadMarks.append(ReadMark(sessionId: mainSess.id, sequence: uSeq))
+                        }
                     }
                 }
                 if let p = mainSess.preview, !p.isEmpty { bestPreview = p }
@@ -878,19 +982,37 @@ extension LeverStore {
             }
 
             for sess in topicSessions {
-                let unread = isSessionUnread(deviceId: deviceId, session: sess)
+                if sess.backgroundOnly == true {
+                    chatHasBackgroundSession = true
+                }
                 let state = effectiveSessionActiveState(deviceId: deviceId, session: sess, overlay: activeOverlay)
                 let pending = state.pending + (state.status == "waiting_user" && state.pending == 0 ? 1 : 0)
                 let blocked = state.blocked
                 let tDraftKey = topicDraftKey(deviceId: deviceId, topicId: sess.id)
                 let tDraftPreview = composerDraftPreview(forKey: tDraftKey)
                 let hasTopicDraft = tDraftPreview != nil
-                if pending > 0 { chatHasAnyPending = true }
-                if blocked {
-                    chatHasAnyRunning = true
-                    agentHasActiveSessions = true
+                let isForegroundTopic = isSessionVisibleInForeground(
+                    deviceId: deviceId,
+                    session: sess,
+                    hasDraft: hasTopicDraft,
+                    pending: pending,
+                    status: state.status
+                )
+                let unread = isForegroundTopic ? isSessionUnread(deviceId: deviceId, session: sess) : false
+                if isForegroundTopic {
+                    chatHasForegroundSession = true
+                    if pending > 0 { chatHasAnyPending = true }
+                    if blocked {
+                        chatHasAnyRunning = true
+                        agentHasActiveSessions = true
+                    }
                 }
 
+                let pinnedAt = effectiveTopicPinnedAt(deviceId: deviceId, session: sess)
+                let isPinned = pinnedAt > 0
+                if isPinned {
+                    agentHasPinnedTopics = true
+                }
                 let cleared = isSessionCleared(deviceId: deviceId, session: sess, isActiveRun: blocked, overlay: activeOverlay)
                 let tActivity = sess.latestSessionActivity
                 let tRaw = tActivity.raw
@@ -900,9 +1022,9 @@ extension LeverStore {
                     bestTimeRaw = tRaw
                 }
 
-                if !cleared {
+                if isForegroundTopic && !cleared {
                     chatActiveTopicCount += 1
-                    if !blocked && !hasTopicDraft {
+                    if !blocked && !hasTopicDraft && !isPinned {
                         let uSeq = sess.unreadSequence ?? 0
                         let cMark = ClearMark(sessionId: sess.id, sequence: max(uSeq, 1))
                         activeTopicClearMarks.append(cMark)
@@ -918,7 +1040,7 @@ extension LeverStore {
                 let status: String
                 if pending > 0 || state.status == "waiting_user" {
                     status = "approval"
-                } else if blocked {
+                } else if isForegroundTopic && blocked {
                     status = "running"
                 } else if unread {
                     status = "unread"
@@ -926,8 +1048,9 @@ extension LeverStore {
                     status = "idle"
                 }
 
-                // Allow clearing any idle (non-running, non-pending, non-queued, non-draft) topic even if unread (auto-marks read)
-                let canClear = !blocked && !cleared && !hasTopicDraft
+                // Allow clearing any idle (non-running, non-pending, non-queued, non-draft, non-pinned) topic even if unread (auto-marks read)
+                let canClear = isForegroundTopic && !blocked && !cleared && !hasTopicDraft && !isPinned
+                let topicBadge: String? = chatSourceBadge ?? (sess.parentRunId?.isEmpty == false ? "委派" : nil)
 
                 let item = AgentDrawerTopicItem(
                     id: sess.id,
@@ -942,12 +1065,18 @@ extension LeverStore {
                     canClear: canClear,
                     unreadSequence: sess.unreadSequence ?? 0,
                     replyCount: sess.replyCount ?? 0,
+                    createdTimestamp: sess.sessionCreatedTimestamp,
                     sortTimestamp: tSort,
                     timeText: LeverDate.compact(tRaw),
+                    isPinned: isPinned,
+                    pinnedAt: pinnedAt,
                     draftPreview: tDraftPreview,
-                    draftKey: hasTopicDraft ? tDraftKey : nil
+                    draftKey: hasTopicDraft ? tDraftKey : nil,
+                    sourceBadge: topicBadge
                 )
-                if cleared {
+                if !isForegroundTopic {
+                    quietTopics.append(item)
+                } else if cleared {
                     clearedTopics.append(item)
                 } else {
                     activeTopics.append(item)
@@ -958,10 +1087,10 @@ extension LeverStore {
             // A Chat appears in "活跃对话" whenever it holds any un-cleared Topic, active main
             // session, or unsent draft, and moves to "历史对话" once all child sessions are cleared
             // — without ever mutating `main.clearedSequence` or duplicating child Topic states.
-            let mainIsActive = mainSess != nil && !mainCleared
+            let mainIsActive = mainSess != nil && mainVisibleInForeground && !mainCleared
             let mainClearMark: ClearMark?
             let mainReadMark: ReadMark?
-            if let mainSess, !mainCleared, !mainBlocked, !hasChatDraft {
+            if let mainSess, mainVisibleInForeground, !mainCleared, !mainBlocked, !hasChatDraft {
                 let uSeq = mainSess.unreadSequence ?? 0
                 mainClearMark = ClearMark(sessionId: mainSess.id, sequence: max(uSeq, 1))
                 mainReadMark = (mainUnread && uSeq > 0) ? ReadMark(sessionId: mainSess.id, sequence: uSeq) : nil
@@ -990,28 +1119,34 @@ extension LeverStore {
                 sortTimestamp: bestTime,
                 timeText: LeverDate.compact(bestTimeRaw),
                 draftPreview: cDraftPreview,
-                draftKey: hasChatDraft ? cDraftKey : nil
+                draftKey: hasChatDraft ? cDraftKey : nil,
+                sourceBadge: chatSourceBadge
             )
-            if chatIsHistory {
+            let isNonUserChat = (chat.source?.isEmpty == false) && chat.source != "user"
+            if isNonUserChat && chatHasBackgroundSession && !chatHasForegroundSession && !hasChatDraft {
+                quietChats.append(chatItem)
+            } else if chatIsHistory {
                 historyChats.append(chatItem)
             } else {
                 activeChats.append(chatItem)
             }
         }
 
+        let drawerTopicSort = topicSortPreference
         let topicSort: (AgentDrawerTopicItem, AgentDrawerTopicItem) -> Bool = { lhs, rhs in
-            func prio(_ item: AgentDrawerTopicItem) -> Int {
-                switch item.status {
-                case "approval": return 4
-                case "running": return 3
-                case "unread": return 2
-                default: return item.hasDraft ? 2 : 1
-                }
-            }
-            let lp = prio(lhs), rp = prio(rhs)
-            if lp != rp { return lp > rp }
-            if lhs.sortTimestamp != rhs.sortTimestamp { return lhs.sortTimestamp > rhs.sortTimestamp }
-            return lhs.id < rhs.id
+            AgentFeedSorting.isTopicOrderedBefore(
+                lhsPinned: lhs.isPinned,
+                lhsPinnedAt: lhs.pinnedAt,
+                lhsCreated: lhs.createdTimestamp,
+                lhsActivity: lhs.sortTimestamp,
+                lhsId: lhs.id,
+                rhsPinned: rhs.isPinned,
+                rhsPinnedAt: rhs.pinnedAt,
+                rhsCreated: rhs.createdTimestamp,
+                rhsActivity: rhs.sortTimestamp,
+                rhsId: rhs.id,
+                preference: drawerTopicSort
+            )
         }
 
         let result = AgentDrawerData(
@@ -1031,8 +1166,17 @@ extension LeverStore {
             clearableMarks: allClearableMarks,
             clearableReadMarks: allClearableReadMarks,
             hasActiveSessions: agentHasActiveSessions,
+            hasPinnedTopics: agentHasPinnedTopics,
             newChatDraftPreview: newDraftPreview,
-            newChatDraftKey: newDraftPreview != nil ? newDraftKey : nil
+            newChatDraftKey: newDraftPreview != nil ? newDraftKey : nil,
+            quietTopics: quietTopics.sorted {
+                if $0.sortTimestamp != $1.sortTimestamp { return $0.sortTimestamp > $1.sortTimestamp }
+                return $0.id < $1.id
+            },
+            quietChats: quietChats.sorted {
+                if $0.sortTimestamp != $1.sortTimestamp { return $0.sortTimestamp > $1.sortTimestamp }
+                return $0.id < $1.id
+            }
         )
         drawerDataCache[cacheKey] = result
         return result
@@ -1443,6 +1587,8 @@ extension LeverStore {
             }
             let isActive = status == "approval" || status == "running"
             let unread = isSessionUnread(deviceId: deviceId, session: effectiveSess)
+            let pinnedAt = effectiveTopicPinnedAt(deviceId: deviceId, session: effectiveSess)
+            let isPinned = pinnedAt > 0
             let cleared = isSessionCleared(deviceId: deviceId, session: effectiveSess, isActiveRun: isActive)
             let tDraftKey = topicDraftKey(deviceId: deviceId, topicId: effectiveSess.id)
             let tDraftPreview = composerDraftPreview(forKey: tDraftKey)
@@ -1467,7 +1613,9 @@ extension LeverStore {
                 unreadSequence: effectiveSess.unreadSequence ?? 0,
                 isUnread: unread,
                 isCleared: cleared,
-                canClear: !cleared && !isActive && !hasTopicDraft,
+                canClear: !cleared && !isActive && !hasTopicDraft && !isPinned,
+                isPinned: isPinned,
+                pinnedAt: pinnedAt,
                 anchorTimestamp: anchorTime,
                 updatedTimestamp: updatedTime,
                 runs: tRuns,
@@ -1478,6 +1626,7 @@ extension LeverStore {
                 activeRun: tActiveRun,
                 resumableRun: tResumableRun,
                 comparison: effectiveSess.comparison,
+                delegationSource: chatDelegationsByKey[key]?.sources?[effectiveSess.id],
                 draftPreview: tDraftPreview,
                 draftKey: hasTopicDraft ? tDraftKey : nil
             )
@@ -1539,6 +1688,7 @@ extension LeverStore {
             mainActiveRun: mainActiveRun,
             mainResumableRun: mainResumableRun,
             comparisons: comparisons,
+            delegations: chatDelegationsByKey[key],
             mainProvider: mainProvider,
             mainModel: mainModel,
             mainEffort: mainEffort,
@@ -1560,6 +1710,8 @@ extension LeverStore {
         if let v = incoming.permission, !v.isEmpty { merged.permission = v }
         if let v = incoming.comparison { merged.comparison = v }
         if let v = incoming.queuePaused { merged.queuePaused = v }
+        if let v = incoming.backgroundOnly { merged.backgroundOnly = v }
+        if let v = incoming.parentRunId, !v.isEmpty { merged.parentRunId = v }
         if let v = incoming.workingCopyId, !v.isEmpty { merged.workingCopyId = v }
         if let v = incoming.workingCopyName, !v.isEmpty { merged.workingCopyName = v }
         if let v = incoming.sourceRunId, !v.isEmpty { merged.sourceRunId = v }
@@ -1577,6 +1729,7 @@ extension LeverStore {
         if let v = incoming.replyCount { merged.replyCount = max(merged.replyCount ?? 0, v) }
         if let v = incoming.unreadSequence { merged.unreadSequence = max(merged.unreadSequence ?? 0, v) }
         if let v = incoming.readSequence { merged.readSequence = max(merged.readSequence ?? 0, v) }
+        if merged.pinnedAt == nil, let v = incoming.pinnedAt { merged.pinnedAt = v }
         return merged
     }
 }

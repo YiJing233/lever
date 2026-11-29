@@ -13,6 +13,7 @@ struct TopicDetailView: View {
     var onSelectTopic: (TopicRoute) -> Void = { _ in }
     var onSelectChat: (ChatRoute) -> Void = { _ in }
     var onStartNewChat: (ChatRoute) -> Void = { _ in }
+    var onBottomBarHeightChange: ((CGFloat) -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
@@ -25,6 +26,8 @@ struct TopicDetailView: View {
     @State private var selectedSpeed: String?
     @State private var showModelPicker = false
     @State private var showExpandedComposer = false
+    @State private var activePeekItem: DelegationPeekItem? = nil
+    @State private var inspectingAgentRef: CreatedAgentRef? = nil
     @State private var visibleRunLimit = 25
     @State private var isSending = false
     @State private var inlineError: String?
@@ -66,13 +69,15 @@ struct TopicDetailView: View {
         route: TopicRoute,
         onSelectTopic: @escaping (TopicRoute) -> Void = { _ in },
         onSelectChat: @escaping (ChatRoute) -> Void = { _ in },
-        onStartNewChat: @escaping (ChatRoute) -> Void = { _ in }
+        onStartNewChat: @escaping (ChatRoute) -> Void = { _ in },
+        onBottomBarHeightChange: ((CGFloat) -> Void)? = nil
     ) {
         self.store = store
         self.route = route
         self.onSelectTopic = onSelectTopic
         self.onSelectChat = onSelectChat
         self.onStartNewChat = onStartNewChat
+        self.onBottomBarHeightChange = onBottomBarHeightChange
         let key = store.topicDraftKey(deviceId: route.deviceId, topicId: route.topicId)
         if let draft = store.composerDraft(forKey: key) {
             _replyText = State(initialValue: draft.text)
@@ -144,6 +149,34 @@ struct TopicDetailView: View {
     private var topic: TopicSummary? {
         let snap = store.timelineSnapshot(deviceId: route.deviceId, chatId: route.chatId, isPrivate: route.isPrivate)
         return snap.topics.first(where: { $0.id == route.topicId })
+    }
+
+    private var chatDelegations: ChatDelegationsSpec? {
+        store.timelineSnapshot(deviceId: route.deviceId, chatId: route.chatId, isPrivate: route.isPrivate).delegations
+    }
+
+    private var localChildRequestsByRun: [String: [ArchiveRecord]] {
+        var map: [String: [ArchiveRecord]] = [:]
+        for req in store.chatRecordsByKey[parentChatKey] ?? [] where req.kind == "request" {
+            if let rid = req.runId {
+                map[rid, default: []].append(req)
+            }
+        }
+        return map
+    }
+
+    private var topicSessionDelegations: [DelegatedRunSpec] {
+        guard let outgoing = chatDelegations?.outgoing, !outgoing.isEmpty else { return [] }
+        let topicRunIds = Set(contiguousRuns.map(\.id))
+        var out: [DelegatedRunSpec] = []
+        for (parentRunId, list) in outgoing {
+            if topicRunIds.contains(parentRunId) {
+                out.append(contentsOf: list)
+            } else {
+                out.append(contentsOf: list.filter { $0.parentSessionId == route.topicId })
+            }
+        }
+        return out
     }
 
     private var topicTitle: String {
@@ -462,8 +495,7 @@ struct TopicDetailView: View {
             .padding(.vertical, 56)
         } else {
             VStack(spacing: 8) {
-                Image(systemName: "bubble.left.and.text.bubble.right")
-                    .font(.system(size: 28, weight: .light))
+                ConversationIconView(kind: .topic, size: 28)
                     .foregroundStyle(LeverTheme.inkTertiary)
                 Text("暂无话题消息")
                     .font(.system(size: 14.5, weight: .medium))
@@ -535,6 +567,39 @@ struct TopicDetailView: View {
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
 
+            if !topicSessionDelegations.isEmpty {
+                ActiveDelegationsBarView(
+                    store: store,
+                    parentDeviceId: route.deviceId,
+                    sessionDelegations: topicSessionDelegations,
+                    localChildRequestsByRun: localChildRequestsByRun,
+                    onPeek: { dRun in
+                        activePeekItem = .fromRun(dRun)
+                    },
+                    onStopOne: { dRun in
+                        Task {
+                            await store.stopDelegationRun(
+                                deviceId: route.deviceId,
+                                chatId: route.chatId,
+                                isPrivate: route.isPrivate,
+                                run: dRun
+                            )
+                        }
+                    },
+                    onStopAll: {
+                        Task {
+                            await store.stopAllSessionDelegations(
+                                deviceId: route.deviceId,
+                                chatId: route.chatId,
+                                isPrivate: route.isPrivate,
+                                sessionId: route.topicId
+                            )
+                        }
+                    }
+                )
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+
             topicQueuedBar
 
             topicComposer
@@ -583,7 +648,12 @@ struct TopicDetailView: View {
         .floatingTopBar {
             topicHeader
         }
-        .floatingBottomBar { topicBottomBar }
+        .floatingBottomBar {
+            topicBottomBar
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                    onBottomBarHeightChange?(height)
+                }
+        }
         .background(LeverTheme.canvas)
     }
 
@@ -608,6 +678,12 @@ struct TopicDetailView: View {
                     guard item.id != route.topicId || item.chatId != route.chatId || item.isPrivate != route.isPrivate else { return }
                     persistCurrentDraft(immediate: true)
                     store.recordLastExitedChat(deviceId: route.deviceId, agentId: route.agentId, chatId: item.chatId)
+                    store.prepareTopicForOpen(
+                        deviceId: route.deviceId,
+                        chatId: item.chatId,
+                        isPrivate: item.isPrivate,
+                        topicId: item.id
+                    )
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) {
                         onSelectTopic(TopicRoute(
                             deviceId: route.deviceId,
@@ -909,6 +985,31 @@ struct TopicDetailView: View {
             .presentationDetents([.large])
             .presentationDragIndicator(.visible)
         }
+        .sheet(item: $activePeekItem) { peek in
+            DelegationPeekSheetView(
+                store: store,
+                parentDeviceId: route.deviceId,
+                parentChatId: route.chatId,
+                parentIsPrivate: route.isPrivate,
+                item: peek,
+                onEnterFullConversation: { targetDev, target, isTopic in
+                    store.pendingNavigationRoute = ChatRoute(
+                        deviceId: targetDev,
+                        agentId: target.agentId,
+                        chatId: target.chatId,
+                        isPrivate: false,
+                        initialTopicId: isTopic ? target.sessionId : nil
+                    )
+                }
+            )
+        }
+        .sheet(item: $inspectingAgentRef) { ref in
+            AgentProfileSheetView(
+                store: store,
+                deviceId: route.deviceId,
+                agentId: ref.agentId
+            )
+        }
     }
 
     // MARK: - Subviews
@@ -967,6 +1068,48 @@ struct TopicDetailView: View {
             },
             onOpenRunDependency: { dep in
                 openRunDependency(dep)
+            },
+            delegatedRuns: chatDelegations?.outgoing?[run.id] ?? [],
+            localChildRequestsByRun: localChildRequestsByRun,
+            onPeekDelegation: { peek in
+                activePeekItem = peek
+            },
+            onStopDelegation: { dRun in
+                Task {
+                    await store.stopDelegationRun(
+                        deviceId: route.deviceId,
+                        chatId: route.chatId,
+                        isPrivate: route.isPrivate,
+                        run: dRun
+                    )
+                }
+            },
+            onAnswerRemoteDelegation: { dRun, req, ans, allowRun in
+                guard let rowId = dRun.remoteRowId else { return }
+                let finalAns = ans ?? RequestAnswer(allow: true, optionId: nil, answers: nil)
+                Task {
+                    await store.answerRemoteDelegationRequest(
+                        parentDeviceId: route.deviceId,
+                        chatId: route.chatId,
+                        isPrivate: route.isPrivate,
+                        remoteRowId: rowId,
+                        requestId: req.id,
+                        answer: finalAns,
+                        allowRun: allowRun
+                    )
+                }
+            },
+            onOpenCreatedAgent: { ref in
+                store.pendingNavigationRoute = ChatRoute(
+                    deviceId: route.deviceId,
+                    agentId: ref.agentId,
+                    chatId: nil,
+                    isPrivate: false,
+                    initialTopicId: nil
+                )
+            },
+            onInspectCreatedAgent: { ref in
+                inspectingAgentRef = ref
             }
         )
         .equatable()
@@ -1032,26 +1175,56 @@ struct TopicDetailView: View {
     private var topicHeader: some View {
         let hasOtherUnreadTopics = store.agentDrawerData(deviceId: route.deviceId, agentId: route.agentId)
             .activeTopics.contains { $0.id != route.topicId && $0.isUnread }
+        let isTopicPinned = topic?.isPinned ?? store.isTopicPinned(deviceId: route.deviceId, topicId: route.topicId)
+        let delSource = topic?.delegationSource ?? chatDelegations?.sources?[route.topicId] ?? chatDelegations?.source
 
-        return ConversationTopBar(
-            title: topicTitle,
-            isSyncing: isLoadingTopic || !initialLoadFinished,
-            device: store.devices.first { $0.id == route.deviceId },
-            agentId: route.agentId,
-            agentName: agentName,
-            agentRoots: agentRecord?.workspaceRoots ?? [],
-            primaryRootId: agentRecord?.primaryRootId,
-            chatId: route.chatId,
-            sessionId: route.topicId,
-            showDrawerUnreadDot: hasOtherUnreadTopics,
-            onBack: {
-                dismissKeyboardOnNavigation()
-                dismiss()
-            },
-            onOpenDrawer: {
-                openDrawer()
+        return VStack(spacing: 2) {
+            ConversationTopBar(
+                title: topicTitle,
+                isSyncing: isLoadingTopic || !initialLoadFinished,
+                device: store.devices.first { $0.id == route.deviceId },
+                agentId: route.agentId,
+                agentName: agentName,
+                agentRoots: agentRecord?.workspaceRoots ?? [],
+                primaryRootId: agentRecord?.primaryRootId,
+                chatId: route.chatId,
+                sessionId: route.topicId,
+                showDrawerUnreadDot: hasOtherUnreadTopics,
+                isPinned: isTopicPinned,
+                onTogglePin: {
+                    store.toggleTopicPin(
+                        deviceId: route.deviceId,
+                        topicId: route.topicId,
+                        title: topicTitle
+                    )
+                },
+                onBack: {
+                    dismissKeyboardOnNavigation()
+                    dismiss()
+                },
+                onOpenDrawer: {
+                    openDrawer()
+                }
+            )
+
+            if let source = delSource {
+                let targetDev = (source.deviceId?.isEmpty == false) ? source.deviceId! : route.deviceId
+                let canJump = store.hostDevices.contains { $0.id == targetDev && !$0.revoked } && !source.chatId.isEmpty
+                DelegationSourceBannerView(
+                    source: source,
+                    canNavigateBack: canJump,
+                    onReturnToParent: {
+                        store.pendingNavigationRoute = ChatRoute(
+                            deviceId: targetDev,
+                            agentId: source.agentId,
+                            chatId: source.chatId,
+                            isPrivate: false,
+                            initialTopicId: source.topic == true ? source.sessionId : nil
+                        )
+                    }
+                )
             }
-        )
+        }
     }
 
     private func dismissComposerKeyboard() {
@@ -1168,6 +1341,7 @@ struct TopicDetailView: View {
                     references: draftReferences,
                     deviceId: route.deviceId,
                     store: store,
+                    mcpSupported: resolvedComposerModel.providerCatalog?.capabilities?.mcp != false,
                     onRemoveAttachment: { id in
                         draftAttachments.removeAll { $0.id == id }
                         persistCurrentDraft(immediate: true)

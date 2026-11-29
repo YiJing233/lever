@@ -103,6 +103,7 @@ D8298818B7734E0834D62B26 = {isa = XCBuildConfiguration; buildSettings = {
 		7E064652524D0427088E6A03 /* LeverImagePipeline.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD6684A58C71459979426C05 /* LeverImagePipeline.swift */; };
 		FA2208ED8D13BFEF09447BB4 /* LeverModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 700092EB08D52553B063B7AD /* LeverModels.swift */; };
 		68C45F4C5423FAD8A7A2F09A /* WorksModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = B96E9442D95B849685FC9674 /* WorksModels.swift */; };
+		52AC664D73672C6564C04A1C /* LeverStore+Agents.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1978E754FE5DE9C8DF2AEE2 /* LeverStore+Agents.swift */; };
 		00BA9626CA4B12F5C5621FC9 /* LeverStore+Composer.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA9118F316BF9DEF18AD69DB /* LeverStore+Composer.swift */; };
 		DE07FD5219E00D5080D435C4 /* LeverStore+Projections.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8723CFD441544A20AF0BA5D0 /* LeverStore+Projections.swift */; };
 		B772E8E4FAC1EE9C6493ADFF /* LeverStore+ReadClear.swift in Sources */ = {isa = PBXBuildFile; fileRef = 444202A72A908577259C1450 /* LeverStore+ReadClear.swift */; };
@@ -112,6 +113,10 @@ D8298818B7734E0834D62B26 = {isa = XCBuildConfiguration; buildSettings = {
 		A94C71B42B0385EF35567182 /* WorksStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50415EE88A1112C5C7163B13 /* WorksStore.swift */; };
 		5A74D4D030646D5C3AFF156E /* LeverTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = AFDB5BF3E01D09B5032BD822 /* LeverTheme.swift */; };
 		5B38E1F2F2EB4DC64795CDE8 /* RuntimeIcons.swift in Sources */ = {isa = PBXBuildFile; fileRef = ECB111581CFAA701EBDA1457 /* RuntimeIcons.swift */; };
+		898D45866DC0FD5D3FCC4160 /* AgentProfileSheetView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C96EE94402FE7F1FD9C47D70 /* AgentProfileSheetView.swift */; };
+		C3298E3B37E788BBC158F011 /* AgentSkillsAndCollaboratorsViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = D41FCA401479336E69B5DFEC /* AgentSkillsAndCollaboratorsViews.swift */; };
+		1FA700A2B408B1EDEC73DA35 /* AvatarPickerSheetView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1AE6F2DD253045E43C418AC /* AvatarPickerSheetView.swift */; };
+		FC2F7C4F4E9EE703CE7B01C1 /* RemoteDirectoryPickerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5FEFE6274D77E91491773B26 /* RemoteDirectoryPickerView.swift */; };
 		9872ADDCCA174C4B2CB86BF2 /* AutomationsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3205C57BFAB3DBE4AF2BDC1A /* AutomationsView.swift */; };
 		DA8FD62F592E323D0F98D7BF /* AgentDrawerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 95CB66199240AF6885D30A99 /* AgentDrawerView.swift */; };
 		B46755B233755AA691684AF9 /* AttachmentPreviewViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0FDEB6407B1DD527B08F918E /* AttachmentPreviewViews.swift */; };
@@ -119,6 +124,8 @@ D8298818B7734E0834D62B26 = {isa = XCBuildConfiguration; buildSettings = {
 		CB797FDA215F1827F74B4E49 /* ChatLinkHandling.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0065C94BED5C2EEAFB078570 /* ChatLinkHandling.swift */; };
 		31CA4905A1296DB56FC18263 /* ComparisonViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1F1BF2FAB00861AAA4B85F1 /* ComparisonViews.swift */; };
 		6320BFA88934A64181FCD9DD /* ComposerOverlayViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 92FF9715482407B8CFE942CE /* ComposerOverlayViews.swift */; };
+		ECB2BFEFD13FBF6CE9E2C251 /* DelegationViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = DEF48773912CFCE3BDF84DE4 /* DelegationViews.swift */; };
+		290D9BD96209BF6740551E6B /* InlineHTMLPreviewView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3E4A30132ADB2060D55DA6AA /* InlineHTMLPreviewView.swift */; };
 		6E48FA632D0BE3B0245DBA72 /* MarkdownComposerViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = D24EB324EBF6CA934D89571A /* MarkdownComposerViews.swift */; };
 		EE00B66C197466C265737C9B /* MarkdownContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DDC9DDC5B0BA72884393286A /* MarkdownContentView.swift */; };
 		E989B246EBC99AD433D2CE68 /* MarkdownMediaLoader.swift in Sources */ = {isa = PBXBuildFile; fileRef = D418D21BEE67F2138CEACA12 /* MarkdownMediaLoader.swift */; };
@@ -178,6 +185,7 @@ D8298818B7734E0834D62B26 = {isa = XCBuildConfiguration; buildSettings = {
 		DD6684A58C71459979426C05 /* LeverImagePipeline.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "LeverImagePipeline.swift"; path = "Lever/Core/Media/LeverImagePipeline.swift"; sourceTree = "<group>"; };
 		700092EB08D52553B063B7AD /* LeverModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "LeverModels.swift"; path = "Lever/Models/LeverModels.swift"; sourceTree = "<group>"; };
 		B96E9442D95B849685FC9674 /* WorksModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "WorksModels.swift"; path = "Lever/Models/WorksModels.swift"; sourceTree = "<group>"; };
+		A1978E754FE5DE9C8DF2AEE2 /* LeverStore+Agents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "LeverStore+Agents.swift"; path = "Lever/Store/LeverStore+Agents.swift"; sourceTree = "<group>"; };
 		AA9118F316BF9DEF18AD69DB /* LeverStore+Composer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "LeverStore+Composer.swift"; path = "Lever/Store/LeverStore+Composer.swift"; sourceTree = "<group>"; };
 		8723CFD441544A20AF0BA5D0 /* LeverStore+Projections.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "LeverStore+Projections.swift"; path = "Lever/Store/LeverStore+Projections.swift"; sourceTree = "<group>"; };
 		444202A72A908577259C1450 /* LeverStore+ReadClear.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "LeverStore+ReadClear.swift"; path = "Lever/Store/LeverStore+ReadClear.swift"; sourceTree = "<group>"; };
@@ -187,6 +195,10 @@ D8298818B7734E0834D62B26 = {isa = XCBuildConfiguration; buildSettings = {
 		50415EE88A1112C5C7163B13 /* WorksStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "WorksStore.swift"; path = "Lever/Store/WorksStore.swift"; sourceTree = "<group>"; };
 		AFDB5BF3E01D09B5032BD822 /* LeverTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "LeverTheme.swift"; path = "Lever/Theme/LeverTheme.swift"; sourceTree = "<group>"; };
 		ECB111581CFAA701EBDA1457 /* RuntimeIcons.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "RuntimeIcons.swift"; path = "Lever/Theme/RuntimeIcons.swift"; sourceTree = "<group>"; };
+		C96EE94402FE7F1FD9C47D70 /* AgentProfileSheetView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "AgentProfileSheetView.swift"; path = "Lever/Views/Agents/AgentProfileSheetView.swift"; sourceTree = "<group>"; };
+		D41FCA401479336E69B5DFEC /* AgentSkillsAndCollaboratorsViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "AgentSkillsAndCollaboratorsViews.swift"; path = "Lever/Views/Agents/AgentSkillsAndCollaboratorsViews.swift"; sourceTree = "<group>"; };
+		E1AE6F2DD253045E43C418AC /* AvatarPickerSheetView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "AvatarPickerSheetView.swift"; path = "Lever/Views/Agents/AvatarPickerSheetView.swift"; sourceTree = "<group>"; };
+		5FEFE6274D77E91491773B26 /* RemoteDirectoryPickerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "RemoteDirectoryPickerView.swift"; path = "Lever/Views/Agents/RemoteDirectoryPickerView.swift"; sourceTree = "<group>"; };
 		3205C57BFAB3DBE4AF2BDC1A /* AutomationsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "AutomationsView.swift"; path = "Lever/Views/Automations/AutomationsView.swift"; sourceTree = "<group>"; };
 		95CB66199240AF6885D30A99 /* AgentDrawerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "AgentDrawerView.swift"; path = "Lever/Views/Chat/AgentDrawerView.swift"; sourceTree = "<group>"; };
 		0FDEB6407B1DD527B08F918E /* AttachmentPreviewViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "AttachmentPreviewViews.swift"; path = "Lever/Views/Chat/AttachmentPreviewViews.swift"; sourceTree = "<group>"; };
@@ -194,6 +206,8 @@ D8298818B7734E0834D62B26 = {isa = XCBuildConfiguration; buildSettings = {
 		0065C94BED5C2EEAFB078570 /* ChatLinkHandling.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ChatLinkHandling.swift"; path = "Lever/Views/Chat/ChatLinkHandling.swift"; sourceTree = "<group>"; };
 		B1F1BF2FAB00861AAA4B85F1 /* ComparisonViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ComparisonViews.swift"; path = "Lever/Views/Chat/ComparisonViews.swift"; sourceTree = "<group>"; };
 		92FF9715482407B8CFE942CE /* ComposerOverlayViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ComposerOverlayViews.swift"; path = "Lever/Views/Chat/ComposerOverlayViews.swift"; sourceTree = "<group>"; };
+		DEF48773912CFCE3BDF84DE4 /* DelegationViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "DelegationViews.swift"; path = "Lever/Views/Chat/DelegationViews.swift"; sourceTree = "<group>"; };
+		3E4A30132ADB2060D55DA6AA /* InlineHTMLPreviewView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "InlineHTMLPreviewView.swift"; path = "Lever/Views/Chat/InlineHTMLPreviewView.swift"; sourceTree = "<group>"; };
 		D24EB324EBF6CA934D89571A /* MarkdownComposerViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MarkdownComposerViews.swift"; path = "Lever/Views/Chat/MarkdownComposerViews.swift"; sourceTree = "<group>"; };
 		DDC9DDC5B0BA72884393286A /* MarkdownContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MarkdownContentView.swift"; path = "Lever/Views/Chat/MarkdownContentView.swift"; sourceTree = "<group>"; };
 		D418D21BEE67F2138CEACA12 /* MarkdownMediaLoader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MarkdownMediaLoader.swift"; path = "Lever/Views/Chat/MarkdownMediaLoader.swift"; sourceTree = "<group>"; };
@@ -269,6 +283,7 @@ D8298818B7734E0834D62B26 = {isa = XCBuildConfiguration; buildSettings = {
 				DD6684A58C71459979426C05 /* LeverImagePipeline.swift */,
 				700092EB08D52553B063B7AD /* LeverModels.swift */,
 				B96E9442D95B849685FC9674 /* WorksModels.swift */,
+				A1978E754FE5DE9C8DF2AEE2 /* LeverStore+Agents.swift */,
 				AA9118F316BF9DEF18AD69DB /* LeverStore+Composer.swift */,
 				8723CFD441544A20AF0BA5D0 /* LeverStore+Projections.swift */,
 				444202A72A908577259C1450 /* LeverStore+ReadClear.swift */,
@@ -278,6 +293,10 @@ D8298818B7734E0834D62B26 = {isa = XCBuildConfiguration; buildSettings = {
 				50415EE88A1112C5C7163B13 /* WorksStore.swift */,
 				AFDB5BF3E01D09B5032BD822 /* LeverTheme.swift */,
 				ECB111581CFAA701EBDA1457 /* RuntimeIcons.swift */,
+				C96EE94402FE7F1FD9C47D70 /* AgentProfileSheetView.swift */,
+				D41FCA401479336E69B5DFEC /* AgentSkillsAndCollaboratorsViews.swift */,
+				E1AE6F2DD253045E43C418AC /* AvatarPickerSheetView.swift */,
+				5FEFE6274D77E91491773B26 /* RemoteDirectoryPickerView.swift */,
 				3205C57BFAB3DBE4AF2BDC1A /* AutomationsView.swift */,
 				95CB66199240AF6885D30A99 /* AgentDrawerView.swift */,
 				0FDEB6407B1DD527B08F918E /* AttachmentPreviewViews.swift */,
@@ -285,6 +304,8 @@ D8298818B7734E0834D62B26 = {isa = XCBuildConfiguration; buildSettings = {
 				0065C94BED5C2EEAFB078570 /* ChatLinkHandling.swift */,
 				B1F1BF2FAB00861AAA4B85F1 /* ComparisonViews.swift */,
 				92FF9715482407B8CFE942CE /* ComposerOverlayViews.swift */,
+				DEF48773912CFCE3BDF84DE4 /* DelegationViews.swift */,
+				3E4A30132ADB2060D55DA6AA /* InlineHTMLPreviewView.swift */,
 				D24EB324EBF6CA934D89571A /* MarkdownComposerViews.swift */,
 				DDC9DDC5B0BA72884393286A /* MarkdownContentView.swift */,
 				D418D21BEE67F2138CEACA12 /* MarkdownMediaLoader.swift */,
@@ -428,6 +449,7 @@ D8298818B7734E0834D62B26 = {isa = XCBuildConfiguration; buildSettings = {
 				7E064652524D0427088E6A03 /* LeverImagePipeline.swift in Sources */,
 				FA2208ED8D13BFEF09447BB4 /* LeverModels.swift in Sources */,
 				68C45F4C5423FAD8A7A2F09A /* WorksModels.swift in Sources */,
+				52AC664D73672C6564C04A1C /* LeverStore+Agents.swift in Sources */,
 				00BA9626CA4B12F5C5621FC9 /* LeverStore+Composer.swift in Sources */,
 				DE07FD5219E00D5080D435C4 /* LeverStore+Projections.swift in Sources */,
 				B772E8E4FAC1EE9C6493ADFF /* LeverStore+ReadClear.swift in Sources */,
@@ -437,6 +459,10 @@ D8298818B7734E0834D62B26 = {isa = XCBuildConfiguration; buildSettings = {
 				A94C71B42B0385EF35567182 /* WorksStore.swift in Sources */,
 				5A74D4D030646D5C3AFF156E /* LeverTheme.swift in Sources */,
 				5B38E1F2F2EB4DC64795CDE8 /* RuntimeIcons.swift in Sources */,
+				898D45866DC0FD5D3FCC4160 /* AgentProfileSheetView.swift in Sources */,
+				C3298E3B37E788BBC158F011 /* AgentSkillsAndCollaboratorsViews.swift in Sources */,
+				1FA700A2B408B1EDEC73DA35 /* AvatarPickerSheetView.swift in Sources */,
+				FC2F7C4F4E9EE703CE7B01C1 /* RemoteDirectoryPickerView.swift in Sources */,
 				9872ADDCCA174C4B2CB86BF2 /* AutomationsView.swift in Sources */,
 				DA8FD62F592E323D0F98D7BF /* AgentDrawerView.swift in Sources */,
 				B46755B233755AA691684AF9 /* AttachmentPreviewViews.swift in Sources */,
@@ -444,6 +470,8 @@ D8298818B7734E0834D62B26 = {isa = XCBuildConfiguration; buildSettings = {
 				CB797FDA215F1827F74B4E49 /* ChatLinkHandling.swift in Sources */,
 				31CA4905A1296DB56FC18263 /* ComparisonViews.swift in Sources */,
 				6320BFA88934A64181FCD9DD /* ComposerOverlayViews.swift in Sources */,
+				ECB2BFEFD13FBF6CE9E2C251 /* DelegationViews.swift in Sources */,
+				290D9BD96209BF6740551E6B /* InlineHTMLPreviewView.swift in Sources */,
 				6E48FA632D0BE3B0245DBA72 /* MarkdownComposerViews.swift in Sources */,
 				EE00B66C197466C265737C9B /* MarkdownContentView.swift in Sources */,
 				E989B246EBC99AD433D2CE68 /* MarkdownMediaLoader.swift in Sources */,

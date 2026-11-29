@@ -257,14 +257,19 @@ struct MessageReference: Codable, Sendable, Equatable, Hashable, Identifiable {
     let argumentHint: String?
     let start: Int?
     let end: Int?
+    var deviceId: String? = nil
+    var deviceName: String? = nil
 
     enum CodingKeys: String, CodingKey {
-        case kind, name, path, provider, description, argumentHint, start, end
+        case kind, name, path, provider, description, argumentHint, start, end, deviceId, deviceName
         case refId = "id"
     }
 
     var id: String {
-        "\(kind):\(refId ?? path ?? name)"
+        if let dev = deviceId, !dev.isEmpty {
+            return "\(kind):\(dev):\(refId ?? path ?? name)"
+        }
+        return "\(kind):\(refId ?? path ?? name)"
     }
 }
 
@@ -439,6 +444,241 @@ struct DiffSummary: Codable, Sendable, Equatable, Hashable {
     let deletions: Int?
 }
 
+// MARK: - Agent Profile & Delegation Contracts
+
+struct CreatedAgentRef: Codable, Sendable, Equatable, Hashable, Identifiable {
+    let agentId: String
+    let name: String
+    let requestKey: String?
+
+    var id: String { "\(agentId):\(requestKey ?? name)" }
+}
+
+struct DelegationRuleSpec: Codable, Sendable, Equatable, Hashable, Identifiable {
+    var deviceId: String? = nil
+    var agentId: String
+    var confirm: Bool = false
+
+    var id: String { "\(deviceId ?? ""):\(agentId)" }
+}
+
+struct DelegationSettingsSpec: Codable, Sendable, Equatable {
+    var defaultPolicy: String = "none" // "none" | "all"
+    var maxDepth: Int? = nil
+    var maxConcurrent: Int? = nil
+    var visibility: String? = nil // "silent" | "running" | "always"
+    var chatMode: String? = nil // "single" | "bySender" | "newChat"
+
+    var effectiveVisibility: String {
+        switch visibility {
+        case "silent", "running", "always":
+            return visibility!
+        default:
+            return "silent"
+        }
+    }
+
+    var effectiveChatMode: String {
+        switch chatMode {
+        case "single", "bySender", "newChat":
+            return chatMode!
+        default:
+            return "single"
+        }
+    }
+
+    var effectiveMaxDepth: Int {
+        max(1, min(maxDepth ?? 1, 3))
+    }
+
+    var effectiveMaxConcurrent: Int {
+        if let c = maxConcurrent, (1...20).contains(c) {
+            return c
+        }
+        return 5
+    }
+}
+
+struct DelegationSenderSpec: Codable, Sendable, Equatable, Hashable {
+    var deviceId: String? = nil
+    var deviceName: String? = nil
+    var agentId: String
+    var agentName: String? = nil
+
+    var displayLabel: String {
+        let aName = (agentName?.isEmpty == false) ? agentName! : "协作 Agent"
+        if let dName = deviceName, !dName.isEmpty {
+            return "\(aName) · \(dName)"
+        }
+        return aName
+    }
+}
+
+struct DelegationTargetSpec: Codable, Sendable, Equatable, Hashable {
+    var chatId: String
+    var sessionId: String
+    var runId: String
+    var topic: Bool? = nil
+    var hubId: String? = nil
+    var spaceId: String? = nil
+    var deviceId: String? = nil
+    var deviceName: String? = nil
+    var agentId: String
+    var agentName: String? = nil
+    var title: String
+
+    var isRemote: Bool {
+        if let dev = deviceId, !dev.isEmpty { return true }
+        return false
+    }
+
+    var displayAgentName: String {
+        if let n = agentName, !n.isEmpty { return n }
+        return title.isEmpty ? "协作 Agent" : title
+    }
+}
+
+struct DelegationReceiptSpec: Codable, Sendable, Equatable, Hashable, Identifiable {
+    var delegationId: String
+    var hubId: String? = nil
+    var spaceId: String? = nil
+    var deviceId: String? = nil
+    var deviceName: String? = nil
+    var agentId: String
+    var agentName: String
+    var chatId: String
+    var sessionId: String
+    var topic: Bool? = nil
+    var runId: String
+    var turn: Int? = nil
+    var status: String
+    var title: String? = nil
+    var summary: String? = nil
+    var error: String? = nil
+
+    var id: String { "\(delegationId):\(runId):\(turn ?? 0)" }
+
+    var isRemote: Bool {
+        if let dev = deviceId, !dev.isEmpty { return true }
+        return false
+    }
+}
+
+struct AdminBrowseRoot: Codable, Sendable, Equatable, Hashable, Identifiable {
+    let id: String
+    let name: String
+}
+
+struct AdminFileEntry: Codable, Sendable, Equatable, Hashable, Identifiable {
+    let name: String
+    let path: String
+    let directory: Bool
+    let size: Int64?
+
+    var id: String { path }
+}
+
+struct AdminProviderChoice: Codable, Sendable, Equatable, Hashable, Identifiable {
+    let id: String
+    let name: String
+    let type: String
+    let available: Bool
+    let capabilities: ProviderCapabilities?
+}
+
+struct AdminSkillChoice: Codable, Sendable, Equatable, Hashable, Identifiable {
+    let id: String
+    let name: String
+    let title: String?
+    let description: String
+    var selected: Bool? = nil
+    var disabled: Bool? = nil
+    var autoLoaded: Bool? = nil
+    var source: String? = nil
+
+    var displayTitle: String {
+        if let title, !title.isEmpty { return title }
+        return name
+    }
+}
+
+struct AdminProjectChoice: Codable, Sendable, Equatable, Hashable, Identifiable {
+    let id: String
+    let name: String
+    let roots: [WorkspaceRoot]?
+    let primaryRootId: String?
+}
+
+struct RemoteWorkingCopySpec: Codable, Sendable, Equatable, Hashable, Identifiable {
+    let id: String
+    let name: String
+    let state: String?
+    let busy: Bool?
+}
+
+struct RemoteAgentTargetSpec: Codable, Sendable, Equatable, Hashable, Identifiable {
+    let hubId: String?
+    let spaceId: String?
+    let deviceId: String
+    let deviceName: String
+    let online: Bool
+    let draining: Bool?
+    let agentId: String
+    let name: String
+    let avatar: String?
+    let description: String?
+    let provider: String?
+    let model: String?
+    let permissionMode: String?
+    let defaultBusy: Bool?
+    let workingCopies: [RemoteWorkingCopySpec]?
+
+    var id: String { "\(deviceId):\(agentId)" }
+}
+
+struct PeerRootInput: Encodable, Sendable, Equatable, Hashable, Identifiable {
+    var id: String
+    var rootId: String? = nil
+    var directory: String? = nil
+    var path: String? = nil
+    var displayLabel: String = ""
+
+    enum CodingKeys: String, CodingKey {
+        case id, rootId, directory, path
+    }
+}
+
+struct PeerAgentEditBody: Encodable, Sendable {
+    var updatedAt: String? = nil
+    var avatar: AvatarSpec? = nil
+    var localOnly: Bool? = nil
+    var name: String? = nil
+    var description: String? = nil
+    var instructions: String? = nil
+    var provider: String? = nil
+    var model: String? = nil
+    var effort: String? = nil
+    var fast: Bool? = nil
+    var speed: String? = nil
+    var permission: String? = nil
+    var projectId: String? = nil
+    var rootId: String? = nil
+    var directory: String? = nil
+    var roots: [PeerRootInput]? = nil
+    var primaryRootId: String? = nil
+    var skillIds: [String]? = nil
+    var disabledSkills: [String]? = nil
+    var delegationPolicy: String? = nil
+    var delegations: [DelegationRuleSpec]? = nil
+    var acceptDelegations: Bool? = nil
+    var allowRemoteDelegation: Bool? = nil
+    var maxDelegationDepth: Int? = nil
+    var taskConcurrency: Int? = nil
+    var taskStartIntervalMinutes: Int? = nil
+    var taskQueuePaused: Bool? = nil
+    var archived: Bool? = nil
+}
+
 struct RequestOption: Codable, Sendable, Equatable, Identifiable {
     let id: String
     let name: String
@@ -558,6 +798,7 @@ struct ArchiveRecord: Codable, Sendable, Equatable, Identifiable {
     var unreadSequence: Int64?
     var readSequence: Int64?
     var clearedSequence: Int64?
+    var pinnedAt: Int64?
     var preview: String?
     var messageAt: String?
     var finishedAt: String?
@@ -574,6 +815,29 @@ struct ArchiveRecord: Codable, Sendable, Equatable, Identifiable {
     var allowOnce: RequestAnswer?
     var expiresAt: String?
     var autoAnswered: Bool?
+    var instructions: String?
+    var projectId: String?
+    var skills: [String]?
+    var disabledSkills: [String]?
+    var delegationPolicy: String?
+    var delegations: [DelegationRuleSpec]?
+    var acceptDelegations: Bool?
+    var allowRemoteDelegation: Bool?
+    var maxDelegationDepth: Int?
+    var taskConcurrency: Int?
+    var taskStartIntervalMinutes: Int?
+    var taskQueuePaused: Bool?
+    var localOnly: Bool?
+    var archived: Bool?
+    var source: String?
+    var delegationSender: DelegationSenderSpec?
+    var backgroundOnly: Bool?
+    var parentRunId: String?
+    var localDelegation: Bool?
+    var createdAgents: [CreatedAgentRef]?
+    var delegationReceipts: [DelegationReceiptSpec]?
+    var delegationAgentId: String?
+    var subagentId: String?
 
     enum CodingKeys: String, CodingKey {
         case kind, id, agentId, chatId, sessionId, runId, taskId, dispatchId
@@ -582,13 +846,41 @@ struct ArchiveRecord: Codable, Sendable, Equatable, Identifiable {
         case groups, attachments, text, items, stepCount, files, diff, error, truncated, superseded, canSteer, steerPending, canPause, pauseRequested
         case allowApprovals, permissionMutable, operation, delivery, steerRunId, afterRunIds, waitingOn, scopePaths, references, comparisonId, comparison, quiet
         case queuePaused, workingCopyId, workingCopyName, answeredByUserId
-        case unreadSequence, readSequence, clearedSequence, preview, messageAt, finishedAt, activeStatus
+        case unreadSequence, readSequence, clearedSequence, pinnedAt, preview, messageAt, finishedAt, activeStatus
         case pendingCount, replyCount, sourceRunId, sequence, createdAt, updatedAt
         case questions, options, answer, allowOnce, expiresAt, autoAnswered
+        case instructions, projectId, skills, disabledSkills
+        case delegationPolicy, delegations, acceptDelegations, allowRemoteDelegation, maxDelegationDepth
+        case taskConcurrency, taskStartIntervalMinutes, taskQueuePaused, localOnly, archived
+        case source, delegationSender, backgroundOnly, parentRunId
+        case localDelegation, createdAgents, delegationReceipts, delegationAgentId, subagentId
         case privateFlag = "private"
     }
 
     var isPrivate: Bool { privateFlag == true }
+
+    var canAcceptDelegations: Bool { acceptDelegations != false }
+    var allowsRemoteDelegation: Bool { allowRemoteDelegation != false }
+
+    func effectiveDelegationPolicy(defaults: DelegationSettingsSpec?) -> String {
+        if let p = delegationPolicy, p == "none" || p == "all" || p == "selected" {
+            return p
+        }
+        if let rules = delegations, !rules.isEmpty {
+            return "selected"
+        }
+        if defaults?.defaultPolicy == "all" {
+            return "all"
+        }
+        return "none"
+    }
+
+    func effectiveMaxDelegationDepth(defaults: DelegationSettingsSpec?) -> Int {
+        if let d = maxDelegationDepth, (1...3).contains(d) {
+            return d
+        }
+        return defaults?.effectiveMaxDepth ?? 1
+    }
 
     /// Latest activity timestamp for a session record (`max(messageAt, finishedAt)`, falling back to `createdAt`)
     /// so completing a run or work task immediately advances sorting and displayed time.
@@ -605,6 +897,14 @@ struct ArchiveRecord: Codable, Sendable, Equatable, Identifiable {
         }
         let createdRaw = (createdAt?.isEmpty == false) ? createdAt : nil
         return (createdRaw, LeverDate.timestamp(createdRaw))
+    }
+
+    /// Creation timestamp for a session record (`createdAt`, falling back to `latestSessionActivity`
+    /// when syncing from older hosts that omit `createdAt` on overview projections).
+    var sessionCreatedTimestamp: TimeInterval {
+        let createdTs = LeverDate.timestamp(createdAt)
+        if createdTs > 0 { return createdTs }
+        return latestSessionActivity.timestamp
     }
 
     var resolvedSpeed: String {
@@ -754,6 +1054,21 @@ struct ClearSyncRequest: Codable, Sendable, Equatable {
     let items: [ClearMark]
 }
 
+struct PinMark: Codable, Sendable, Equatable {
+    let sessionId: String
+    let pinnedAt: Int64
+}
+
+struct PinSyncRequest: Codable, Sendable, Equatable {
+    let deviceId: String
+    let items: [PinMark]
+}
+
+struct LocalPinOverride: Codable, Sendable, Equatable {
+    let pinnedAt: Int64
+    let baseServerPinnedAt: Int64
+}
+
 enum LiveActivityMode: String, Codable, CaseIterable, Identifiable, Sendable {
     case always
     case attention
@@ -890,6 +1205,29 @@ enum AgentSortPreference: String, CaseIterable, Identifiable {
     }
 }
 
+enum TopicSortPreference: String, CaseIterable, Identifiable {
+    case created = "created"
+    case recent = "recent"
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .created: return "最近创建"
+        case .recent: return "最近活跃上移"
+        }
+    }
+
+    var descriptionText: String {
+        switch self {
+        case .created:
+            return "默认按创建时间将最新话题排在顶部；置顶话题保持在顶部。"
+        case .recent:
+            return "话题有新消息或动态时自动移至顶部；置顶话题保持在顶部。"
+        }
+    }
+}
+
 enum AgentFeedSorting {
     static func sortFeedRows(
         _ rows: [AgentFeedRow],
@@ -982,6 +1320,39 @@ enum AgentFeedSorting {
         }
         return result
     }
+
+    /// Orders an Agent's topic sub-list consistently across Home feed and Agent drawer:
+    /// pinned topics stay at the top in pin order, then unpinned topics follow either
+    /// newest-created first (default) or most-recently-active first.
+    static func isTopicOrderedBefore(
+        lhsPinned: Bool,
+        lhsPinnedAt: Int64,
+        lhsCreated: TimeInterval,
+        lhsActivity: TimeInterval,
+        lhsId: String,
+        rhsPinned: Bool,
+        rhsPinnedAt: Int64,
+        rhsCreated: TimeInterval,
+        rhsActivity: TimeInterval,
+        rhsId: String,
+        preference: TopicSortPreference
+    ) -> Bool {
+        if lhsPinned != rhsPinned { return lhsPinned }
+        if lhsPinned && rhsPinned {
+            if lhsPinnedAt != rhsPinnedAt { return lhsPinnedAt > rhsPinnedAt }
+            return lhsId < rhsId
+        }
+        switch preference {
+        case .created:
+            if lhsCreated != rhsCreated { return lhsCreated > rhsCreated }
+            if lhsActivity != rhsActivity { return lhsActivity > rhsActivity }
+            return lhsId < rhsId
+        case .recent:
+            if lhsActivity != rhsActivity { return lhsActivity > rhsActivity }
+            if lhsCreated != rhsCreated { return lhsCreated > rhsCreated }
+            return lhsId < rhsId
+        }
+    }
 }
 
 struct ActiveTopicCue: Equatable, Identifiable {
@@ -997,6 +1368,8 @@ struct ActiveTopicCue: Equatable, Identifiable {
     let replyCount: Int
     let preview: String
     let updatedText: String
+    var isPinned: Bool = false
+    var pinnedAt: Int64 = 0
     var draftPreview: String? = nil
     var draftKey: String? = nil
 
@@ -1029,6 +1402,7 @@ struct AgentFeedRow: Identifiable, Equatable {
     let clearableMarks: [ClearMark]
     let clearableReadMarks: [ReadMark]
     let clearableCount: Int
+    var pinnedTopicCount: Int = 0
     var chatDraftPreview: String? = nil
     var chatDraftKey: String? = nil
     var topicDraftPreview: String? = nil
@@ -1059,6 +1433,7 @@ struct AgentFeedRow: Identifiable, Equatable {
             && lhs.clearableMarks == rhs.clearableMarks
             && lhs.clearableReadMarks == rhs.clearableReadMarks
             && lhs.clearableCount == rhs.clearableCount
+            && lhs.pinnedTopicCount == rhs.pinnedTopicCount
             && lhs.chatDraftPreview == rhs.chatDraftPreview
             && lhs.chatDraftKey == rhs.chatDraftKey
             && lhs.topicDraftPreview == rhs.topicDraftPreview
@@ -1079,10 +1454,14 @@ struct AgentDrawerTopicItem: Identifiable, Equatable {
     let canClear: Bool
     let unreadSequence: Int64
     let replyCount: Int
+    var createdTimestamp: TimeInterval = 0
     let sortTimestamp: TimeInterval
     let timeText: String
+    var isPinned: Bool = false
+    var pinnedAt: Int64 = 0
     var draftPreview: String? = nil
     var draftKey: String? = nil
+    var sourceBadge: String? = nil
 
     var hasDraft: Bool { draftKey != nil }
 }
@@ -1104,6 +1483,7 @@ struct AgentDrawerChatItem: Identifiable, Equatable {
     let timeText: String
     var draftPreview: String? = nil
     var draftKey: String? = nil
+    var sourceBadge: String? = nil
 
     var hasDraft: Bool { draftKey != nil }
 }
@@ -1116,8 +1496,11 @@ struct AgentDrawerData: Equatable {
     let clearableMarks: [ClearMark]
     let clearableReadMarks: [ReadMark]
     let hasActiveSessions: Bool
+    var hasPinnedTopics: Bool = false
     var newChatDraftPreview: String? = nil
     var newChatDraftKey: String? = nil
+    var quietTopics: [AgentDrawerTopicItem] = []
+    var quietChats: [AgentDrawerChatItem] = []
 
     var clearableCount: Int {
         clearableMarks.count
@@ -1125,6 +1508,10 @@ struct AgentDrawerData: Equatable {
 
     var clearedTotalCount: Int {
         clearedTopics.count + historyChats.count
+    }
+
+    var quietTotalCount: Int {
+        quietTopics.count + quietChats.count
     }
 }
 
@@ -1175,6 +1562,8 @@ struct RecentConversationItem: Identifiable, Equatable {
     let status: String // "approval" | "running" | "unread" | "idle"
     let isUnread: Bool
     let isCleared: Bool
+    var isPinned: Bool = false
+    var pinnedAt: Int64 = 0
     let hasDraft: Bool
     let draftPreview: String?
     let topicCount: Int
@@ -1258,6 +1647,8 @@ struct TopicSummary: Identifiable, Equatable {
     let isUnread: Bool
     let isCleared: Bool
     let canClear: Bool
+    var isPinned: Bool = false
+    var pinnedAt: Int64 = 0
     let anchorTimestamp: TimeInterval
     let updatedTimestamp: TimeInterval
     let runs: [ArchiveRecord]
@@ -1268,6 +1659,7 @@ struct TopicSummary: Identifiable, Equatable {
     var activeRun: ArchiveRecord? = nil
     var resumableRun: ArchiveRecord? = nil
     var comparison: ComparisonOrigin? = nil
+    var delegationSource: DelegationTargetSpec? = nil
     var draftPreview: String? = nil
     var draftKey: String? = nil
 
@@ -1283,6 +1675,7 @@ struct TimelineSnapshot: Equatable {
     var mainActiveRun: ArchiveRecord? = nil
     var mainResumableRun: ArchiveRecord? = nil
     var comparisons: [ComparisonRecord] = []
+    var delegations: ChatDelegationsSpec? = nil
     let mainProvider: String?
     let mainModel: String?
     let mainEffort: String?
@@ -1299,6 +1692,7 @@ struct TimelineSnapshot: Equatable {
         mainActiveRun: nil,
         mainResumableRun: nil,
         comparisons: [],
+        delegations: nil,
         mainProvider: nil,
         mainModel: nil,
         mainEffort: nil,
@@ -1608,68 +2002,195 @@ struct PeerNodeInfo: Codable, Sendable, Equatable {
     let cacheEpoch: String?
     var draining: Bool? = nil
     var readOnlyFs: Bool? = nil
+    var browseRoots: [AdminBrowseRoot]? = nil
+    var delegationEnabled: Bool? = nil
+    var leverVersion: String? = nil
+
     var supportsChat: Bool { minCompatibleProtocol <= 1 && protocolVersion >= 1 && features.contains("peer_v1") }
+    var supportsAgentManage: Bool { supportsChat && features.contains("agent_manage_v1") && accessLevel == "admin" }
+    var supportsDelegation: Bool { supportsChat && features.contains("delegation_v1") }
+}
+
+struct DelegatedRunSpec: Codable, Sendable, Equatable, Identifiable {
+    var chatId: String
+    var sessionId: String
+    var runId: String
+    var topic: Bool? = nil
+    var hubId: String? = nil
+    var spaceId: String? = nil
+    var deviceId: String? = nil
+    var deviceName: String? = nil
+    var agentId: String
+    var agentName: String? = nil
+    var title: String
+    var delegationId: String? = nil
+    var parentSessionId: String? = nil
+    var remoteRowId: String? = nil
+    var status: String
+    var turn: Int? = nil
+    var turns: Int? = nil
+    var provider: String? = nil
+    var model: String? = nil
+    var workspace: String? = nil
+    var workingCopyName: String? = nil
+    var summary: String? = nil
+    var remoteRequests: [PeerHistory.Request]? = nil
+
+    var id: String {
+        if let row = remoteRowId, !row.isEmpty { return "remote:\(row)" }
+        if let did = delegationId, !did.isEmpty { return "local:\(did)" }
+        return "\(deviceId ?? ""):\(sessionId):\(runId)"
+    }
+
+    var isRemote: Bool {
+        if let dev = deviceId, !dev.isEmpty { return true }
+        return remoteRowId?.isEmpty == false
+    }
+
+    var displayAgentName: String {
+        if let n = agentName, !n.isEmpty { return n }
+        return title.isEmpty ? "协作 Agent" : title
+    }
+
+    var asTargetSpec: DelegationTargetSpec {
+        DelegationTargetSpec(
+            chatId: chatId,
+            sessionId: sessionId,
+            runId: runId,
+            topic: topic,
+            hubId: hubId,
+            spaceId: spaceId,
+            deviceId: deviceId,
+            deviceName: deviceName,
+            agentId: agentId,
+            agentName: agentName,
+            title: title
+        )
+    }
+
+    var remoteRequestRecords: [ArchiveRecord] {
+        (remoteRequests ?? []).map(\.record)
+    }
+}
+
+struct ChatDelegationsSpec: Codable, Sendable, Equatable {
+    var outgoing: [String: [DelegatedRunSpec]]? = nil
+    var source: DelegationTargetSpec? = nil
+    var sources: [String: DelegationTargetSpec]? = nil
 }
 
 struct PeerIndex: Decodable {
     struct Agent: Decodable {
         struct Profile: Decodable {
-            let description, provider, model, effort, speed, permission: String?
+            let projectId, description, instructions, provider, model, effort, speed, permission: String?
             let fast: Bool?
             let roots: [WorkspaceRoot]?
             let primaryRootId: String?
+            let skills, disabledSkills: [String]?
+            let delegationPolicy: String?
+            let delegations: [DelegationRuleSpec]?
+            let acceptDelegations, allowRemoteDelegation: Bool?
+            let maxDelegationDepth: Int?
+            let taskConcurrency, taskStartIntervalMinutes: Int?
+            let taskQueuePaused: Bool?
         }
         let id, name: String
-        let createdAt: String?
+        let createdAt, updatedAt: String?
+        let localOnly, archived: Bool?
         let avatar: AvatarSpec?
         let profile: Profile
         var record: ArchiveRecord {
             var r = ArchiveRecord(kind: "agent", id: id)
-            r.title = name; r.createdAt = createdAt; r.avatarSpec = avatar; r.description = profile.description
-            r.provider = profile.provider; r.model = profile.model
-            r.effort = profile.effort; r.fast = profile.fast; r.speed = profile.speed
+            r.title = name
+            r.createdAt = createdAt
+            r.updatedAt = updatedAt
+            r.localOnly = localOnly
+            r.archived = archived
+            r.avatarSpec = avatar
+            r.projectId = profile.projectId
+            r.description = profile.description
+            r.instructions = profile.instructions
+            r.provider = profile.provider
+            r.model = profile.model
+            r.effort = profile.effort
+            r.fast = profile.fast
+            r.speed = profile.speed
             r.permission = profile.permission
-            r.workspaceRoots = profile.roots; r.primaryRootId = profile.primaryRootId
+            r.workspaceRoots = profile.roots
+            r.primaryRootId = profile.primaryRootId
+            r.skills = profile.skills
+            r.disabledSkills = profile.disabledSkills
+            r.delegationPolicy = profile.delegationPolicy
+            r.delegations = profile.delegations
+            r.acceptDelegations = profile.acceptDelegations
+            r.allowRemoteDelegation = profile.allowRemoteDelegation
+            r.maxDelegationDepth = profile.maxDelegationDepth
+            r.taskConcurrency = profile.taskConcurrency
+            r.taskStartIntervalMinutes = profile.taskStartIntervalMinutes
+            r.taskQueuePaused = profile.taskQueuePaused
             return r
         }
     }
     struct Chat: Decodable {
         let id, agentId, title: String
+        let source: String?
+        let delegationSender: DelegationSenderSpec?
         let createdAt, updatedAt: String?
         var record: ArchiveRecord {
-            ArchiveRecord(kind: "chat", id: id, agentId: agentId, title: title, createdAt: createdAt, updatedAt: updatedAt)
+            var r = ArchiveRecord(kind: "chat", id: id, agentId: agentId, title: title, createdAt: createdAt, updatedAt: updatedAt)
+            r.source = source
+            r.delegationSender = delegationSender
+            return r
         }
     }
     struct Session: Decodable {
         let id, chatId, agentId, kind: String
-        let title, preview, messageAt, finishedAt, sourceRunId, workingCopyId, workingCopyName: String?
-        let unreadSequence, readSequence, clearedSequence: Int64?
-        let queuePaused: Bool?
+        let title, preview, messageAt, finishedAt, sourceRunId, parentRunId, workingCopyId, workingCopyName: String?
+        let unreadSequence, readSequence, clearedSequence, pinnedAt: Int64?
+        let queuePaused, backgroundOnly: Bool?
         let createdAt: String?
         let selection: ModelSelection?
         let comparison: ComparisonOrigin?
         var record: ArchiveRecord {
             var r = ArchiveRecord(kind: "session", id: id, agentId: agentId, chatId: chatId, title: title, type: kind)
             r.preview = preview; r.messageAt = messageAt; r.finishedAt = finishedAt; r.sourceRunId = sourceRunId
+            r.parentRunId = parentRunId; r.backgroundOnly = backgroundOnly
             r.workingCopyId = workingCopyId; r.workingCopyName = workingCopyName
-            r.unreadSequence = unreadSequence; r.readSequence = readSequence; r.clearedSequence = clearedSequence
+            r.unreadSequence = unreadSequence; r.readSequence = readSequence; r.clearedSequence = clearedSequence; r.pinnedAt = pinnedAt
             r.queuePaused = queuePaused; r.createdAt = createdAt; r.comparison = comparison
             r.provider = selection?.provider; r.model = selection?.model; r.effort = selection?.effort
             r.fast = selection?.fast; r.speed = selection?.speed; r.permission = selection?.permission
             return r
         }
     }
+    let delegationSettings: DelegationSettingsSpec?
     let agents: [Agent]?
     let chats: [Chat]?
     let conversations: [Session]?
     let activeRuns: [ArchiveRecord]?
     let runs: [PeerHistory.Run]?
     var records: [ArchiveRecord] {
+        let visibility = delegationSettings?.effectiveVisibility ?? "silent"
+        let showRunningDelegations = visibility == "running" || visibility == "always"
+        var runMetaById: [String: (quiet: Bool, localDelegation: Bool)] = [:]
+        for item in runs ?? [] {
+            runMetaById[item.id] = (item.quiet == true, item.localDelegation == true)
+        }
         var activeBySession: [String: (status: String, pending: Int)] = [:]
         for run in activeRuns ?? [] where run.superseded != true {
             guard let sid = run.sessionId, !sid.isEmpty else { continue }
             let st = run.status ?? ""
             let pending = run.pendingCount ?? 0
+            let meta = runMetaById[run.id]
+            let isQuiet = run.quiet == true || meta?.quiet == true
+            let isLocalDelegation = run.localDelegation == true || meta?.localDelegation == true
+            if isQuiet
+                && st != "waiting_user"
+                && st != "unknown"
+                && pending == 0
+                && !(showRunningDelegations && isLocalDelegation && isActiveRunStatus(st)) {
+                continue
+            }
             let prev = activeBySession[sid]
             let bestStatus: String
             if let prev, runStatusPriority(prev.status) > runStatusPriority(st) {
@@ -1709,6 +2230,7 @@ struct PeerHistory: Decodable {
         let allowApprovals: Bool?
         let permissionMutable: Bool?
         let quiet: Bool?
+        let localDelegation: Bool?
         let operation, delivery, steerRunId, comparisonId: String?
         let afterRunIds: [String]?
         let waitingOn: [RunDependency]?
@@ -1719,6 +2241,8 @@ struct PeerHistory: Decodable {
         let items: [RunItem]?
         let stepCount: Int?
         let selection: ModelSelection?
+        let createdAgents: [CreatedAgentRef]?
+        let delegationReceipts: [DelegationReceiptSpec]?
         var record: ArchiveRecord {
             var r = ArchiveRecord(kind: "run", id: id, agentId: agentId, chatId: chatId, sessionId: sessionId, status: status)
             r.superseded = superseded
@@ -1729,6 +2253,7 @@ struct PeerHistory: Decodable {
             r.allowApprovals = allowApprovals
             r.permissionMutable = permissionMutable
             r.quiet = quiet
+            r.localDelegation = localDelegation
             r.operation = operation
             r.delivery = delivery
             r.steerRunId = steerRunId
@@ -1743,6 +2268,8 @@ struct PeerHistory: Decodable {
             r.unreadSequence = unreadSequence
             r.attachments = attachments
             r.references = references
+            r.createdAgents = createdAgents
+            r.delegationReceipts = delegationReceipts
             r.error = error
             r.createdAt = createdAt
             r.updatedAt = updatedAt
@@ -1758,10 +2285,14 @@ struct PeerHistory: Decodable {
     }
     struct RunEnvelope: Decodable {
         let run: Run
+        let requests: [Request]?
     }
-    struct Request: Decodable {
+    struct Request: Codable, Sendable, Equatable {
         let id, sessionId, chatId, runId, kind, status, title: String
         let detail: String?
+        let delegationAgentId: String?
+        let subagentId: String?
+        let answeredByUserId: String?
         let options: [RequestOption]?
         let questions: [RequestQuestion]?
         let answer, allowOnce: RequestAnswer?
@@ -1770,6 +2301,9 @@ struct PeerHistory: Decodable {
         var record: ArchiveRecord {
             var r = ArchiveRecord(kind: "request", id: id, chatId: chatId, sessionId: sessionId, runId: runId, title: title,
                                   status: status, type: kind, text: detail, questions: questions, options: options, answer: answer, allowOnce: allowOnce)
+            r.delegationAgentId = delegationAgentId
+            r.subagentId = subagentId
+            r.answeredByUserId = answeredByUserId
             r.expiresAt = expiresAt
             r.autoAnswered = autoAnswered
             return r
@@ -1788,6 +2322,7 @@ struct PeerHistory: Decodable {
     let queuedRuns: [Run]?
     let requests: [Request]?
     let comparisons: [ComparisonRecord]?
+    let delegations: ChatDelegationsSpec?
     let hasMore: Bool?
     let nextBefore: Int64?
     var records: [ArchiveRecord] {
@@ -1799,6 +2334,11 @@ struct PeerHistory: Decodable {
     var queuedRecords: [ArchiveRecord] {
         (queuedRuns ?? []).map(\.record)
     }
+}
+
+struct RemoteDelegationRunsResponse: Decodable {
+    let runs: [PeerHistory.Run]
+    let requests: [PeerHistory.Request]?
 }
 
 struct PeerComparisonResponse: Decodable {

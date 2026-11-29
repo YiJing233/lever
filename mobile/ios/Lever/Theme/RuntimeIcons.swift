@@ -107,3 +107,31 @@ struct SpeedIconView: View {
         }
     }
 }
+
+enum ConversationIconKind {
+    case topic
+    case chat
+    case chatFilled
+
+    var assetName: String {
+        switch self {
+        case .topic: return "IconTopic"
+        case .chat: return "IconChat"
+        case .chatFilled: return "IconChatFilled"
+        }
+    }
+}
+
+/// Desktop-aligned Lucide circular conversation icons (`MessagesCircle` for topics, `MessageCircle` for chats).
+struct ConversationIconView: View {
+    let kind: ConversationIconKind
+    var size: CGFloat = 14
+
+    var body: some View {
+        Image(kind.assetName)
+            .renderingMode(.template)
+            .resizable()
+            .scaledToFit()
+            .frame(width: size, height: size)
+    }
+}
