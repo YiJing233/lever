@@ -81,6 +81,7 @@ struct AgentDrawerView: View {
                         RoundedRectangle(cornerRadius: 11, style: .continuous)
                             .strokeBorder(LeverTheme.hairline, lineWidth: 0.5)
                     )
+                    .transition(.opacity)
                 }
 
                 // Section 1: Active (Un-cleared) Topics
@@ -125,9 +126,11 @@ struct AgentDrawerView: View {
                     .padding(.horizontal, 4)
                     if data.activeTopics.isEmpty {
                         emptyRow("暂无未清理的话题")
+                            .transition(.opacity)
                     } else {
                         ForEach(data.activeTopics) { item in
                             topicRow(item, clearedStyle: false)
+                                .transition(.opacity)
                         }
                     }
                 }
@@ -139,12 +142,14 @@ struct AgentDrawerView: View {
                     sectionHeader(title: "活跃对话", count: activeChatList.count + (hasNewChatDraft ? 1 : 0))
                     if !hasNewChatDraft && activeChatList.isEmpty {
                         emptyRow("暂无活跃对话")
+                            .transition(.opacity)
                     } else {
                         if let newKey = data.newChatDraftKey, let newPreview = data.newChatDraftPreview {
                             newChatDraftRow(preview: newPreview, draftKey: newKey)
                         }
                         ForEach(activeChatList) { item in
                             chatRow(item, historyStyle: false)
+                                .transition(.opacity)
                         }
                     }
                 }
@@ -155,9 +160,11 @@ struct AgentDrawerView: View {
                         sectionHeader(title: "已清理话题", count: data.clearedTopics.count)
                         if data.clearedTopics.isEmpty {
                             emptyRow("暂无已清理的话题")
+                                .transition(.opacity)
                         } else {
                             ForEach(data.clearedTopics) { item in
                                 topicRow(item, clearedStyle: true)
+                                    .transition(.opacity)
                             }
                         }
                     }
@@ -167,9 +174,11 @@ struct AgentDrawerView: View {
                         sectionHeader(title: "历史对话", count: data.historyChats.count)
                         if data.historyChats.isEmpty {
                             emptyRow("暂无历史对话")
+                                .transition(.opacity)
                         } else {
                             ForEach(data.historyChats) { item in
                                 chatRow(item, historyStyle: true)
+                                    .transition(.opacity)
                             }
                         }
                     }
@@ -379,15 +388,16 @@ struct AgentDrawerView: View {
             GlassEffectContainer(spacing: 10) {
                 HStack(spacing: 10) {
                     Button {
-                        Haptics.light()
-                        store.clearAgentCompleted(
-                            deviceId: deviceId,
-                            agentName: agentName,
-                            marks: data.clearableMarks,
-                            readMarks: data.clearableReadMarks,
-                            hasActive: data.hasActiveSessions,
-                            hasPinned: data.hasPinnedTopics
-                        )
+                        withAnimation(.spring(response: 0.30, dampingFraction: 0.88)) {
+                            store.clearAgentCompleted(
+                                deviceId: deviceId,
+                                agentName: agentName,
+                                marks: data.clearableMarks,
+                                readMarks: data.clearableReadMarks,
+                                hasActive: data.hasActiveSessions,
+                                hasPinned: data.hasPinnedTopics
+                            )
+                        }
                     } label: {
                         HStack(spacing: 5) {
                             Image(systemName: "archivebox")
@@ -433,15 +443,16 @@ struct AgentDrawerView: View {
         } else {
             HStack(spacing: 10) {
                 Button {
-                    Haptics.light()
-                    store.clearAgentCompleted(
-                        deviceId: deviceId,
-                        agentName: agentName,
-                        marks: data.clearableMarks,
-                        readMarks: data.clearableReadMarks,
-                        hasActive: data.hasActiveSessions,
-                        hasPinned: data.hasPinnedTopics
-                    )
+                    withAnimation(.spring(response: 0.30, dampingFraction: 0.88)) {
+                        store.clearAgentCompleted(
+                            deviceId: deviceId,
+                            agentName: agentName,
+                            marks: data.clearableMarks,
+                            readMarks: data.clearableReadMarks,
+                            hasActive: data.hasActiveSessions,
+                            hasPinned: data.hasPinnedTopics
+                        )
+                    }
                 } label: {
                     HStack(spacing: 5) {
                         Image(systemName: "archivebox")
@@ -638,12 +649,13 @@ struct AgentDrawerView: View {
                 .accessibilityLabel("取消置顶话题「\(item.title)」")
             } else if item.canClear {
                 Button {
-                    store.clearSingleTopic(
-                        deviceId: deviceId,
-                        topicId: item.id,
-                        unreadSequence: item.unreadSequence,
-                        title: item.title
-                    )
+                    withAnimation(.spring(response: 0.30, dampingFraction: 0.88)) {
+                        store.clearSingleTopic(
+                            deviceId: deviceId,
+                            topicId: item.id,
+                            unreadSequence: item.unreadSequence
+                        )
+                    }
                 } label: {
                     Text("清理")
                         .font(.system(size: 11, weight: .medium))
@@ -696,12 +708,13 @@ struct AgentDrawerView: View {
                 }
             } else if item.canClear {
                 Button {
-                    store.clearSingleTopic(
-                        deviceId: deviceId,
-                        topicId: item.id,
-                        unreadSequence: item.unreadSequence,
-                        title: item.title
-                    )
+                    withAnimation(.spring(response: 0.30, dampingFraction: 0.88)) {
+                        store.clearSingleTopic(
+                            deviceId: deviceId,
+                            topicId: item.id,
+                            unreadSequence: item.unreadSequence
+                        )
+                    }
                 } label: {
                     Label("清理话题", systemImage: "archivebox")
                 }
@@ -877,12 +890,13 @@ struct AgentDrawerView: View {
             }
             if !item.clearMarks.isEmpty {
                 Button {
-                    store.clearSessions(
-                        deviceId: deviceId,
-                        marks: item.clearMarks,
-                        alsoMarkRead: item.clearReadMarks,
-                        banner: "已清理「\(item.title)」下 \(item.clearMarks.count) 个已完成会话"
-                    )
+                    withAnimation(.spring(response: 0.30, dampingFraction: 0.88)) {
+                        store.clearSessions(
+                            deviceId: deviceId,
+                            marks: item.clearMarks,
+                            alsoMarkRead: item.clearReadMarks
+                        )
+                    }
                 } label: {
                     Label("清理此对话已完成会话", systemImage: "archivebox")
                 }

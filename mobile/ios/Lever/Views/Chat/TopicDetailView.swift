@@ -2119,10 +2119,8 @@ struct TopicDetailView: View {
     }
 
     private func handleCancelTimeout(requestId: String) {
-        isSending = true
         inlineError = nil
         Task {
-            defer { isSending = false }
             do {
                 try await store.cancelRequestTimeout(
                     deviceId: route.deviceId,

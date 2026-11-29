@@ -350,8 +350,7 @@ extension LeverStore {
     func clearSessions(
         deviceId: String,
         marks: [ClearMark],
-        alsoMarkRead readMarks: [ReadMark] = [],
-        banner: String? = nil
+        alsoMarkRead readMarks: [ReadMark] = []
     ) {
         let overlay = activeSessionOverlay(for: deviceId)
         let sessionsById = Dictionary(
@@ -432,7 +431,6 @@ extension LeverStore {
         }
         db.saveKV(localClearedCursors, forKey: "cleared_cursors")
         invalidateAllProjections()
-        if let banner { showBanner(banner) }
         guard let sPath = spacePath else { return }
         let clearPayload = ClearSyncRequest(deviceId: deviceId, items: normalized)
         let readPayload = filteredReadMarks.isEmpty ? nil : ReadSyncRequest(deviceId: deviceId, items: filteredReadMarks)
@@ -473,25 +471,19 @@ extension LeverStore {
             }
             return
         }
-        let count = marks.count
-        let banner = hasActive
-            ? "已清理「\(agentName)」\(count) 个已完成会话（运行中已保留）"
-            : "已清理「\(agentName)」\(count) 个已完成会话并同步桌面"
         clearSessions(
             deviceId: deviceId,
             marks: marks,
-            alsoMarkRead: readMarks,
-            banner: banner
+            alsoMarkRead: readMarks
         )
     }
 
-    func clearSingleTopic(deviceId: String, topicId: String, unreadSequence: Int64, title: String) {
+    func clearSingleTopic(deviceId: String, topicId: String, unreadSequence: Int64) {
         let readMarks = unreadSequence > 0 ? [ReadMark(sessionId: topicId, sequence: unreadSequence)] : []
         clearSessions(
             deviceId: deviceId,
             marks: [ClearMark(sessionId: topicId, sequence: max(unreadSequence, 1))],
-            alsoMarkRead: readMarks,
-            banner: "已清理话题「\(title)」并同步桌面"
+            alsoMarkRead: readMarks
         )
     }
 

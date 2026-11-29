@@ -757,12 +757,13 @@ struct ChatDetailView: View {
                                                 }
                                             } else if topic.canClear {
                                                 Button {
-                                                    store.clearSingleTopic(
-                                                        deviceId: route.deviceId,
-                                                        topicId: topic.id,
-                                                        unreadSequence: topic.unreadSequence,
-                                                        title: topic.title
-                                                    )
+                                                    withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                                                        store.clearSingleTopic(
+                                                            deviceId: route.deviceId,
+                                                            topicId: topic.id,
+                                                            unreadSequence: topic.unreadSequence
+                                                        )
+                                                    }
                                                 } label: {
                                                     Label("清理话题", systemImage: "archivebox")
                                                 }
@@ -2796,10 +2797,8 @@ struct ChatDetailView: View {
     }
 
     private func handleCancelTimeout(chatId: String, requestId: String) {
-        isSending = true
         inlineError = nil
         Task {
-            defer { isSending = false }
             do {
                 try await store.cancelRequestTimeout(
                     deviceId: route.deviceId,

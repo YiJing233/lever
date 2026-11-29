@@ -963,8 +963,7 @@ private struct AgentWeChatGroupView: View {
                             store.clearSingleTopic(
                                 deviceId: row.device.id,
                                 topicId: cue.id,
-                                unreadSequence: cue.unreadSequence,
-                                title: cue.title
+                                unreadSequence: cue.unreadSequence
                             )
                         }
                     }
@@ -1011,8 +1010,7 @@ private struct AgentWeChatGroupView: View {
                         store.clearSingleTopic(
                             deviceId: row.device.id,
                             topicId: cue.id,
-                            unreadSequence: cue.unreadSequence,
-                            title: cue.title
+                            unreadSequence: cue.unreadSequence
                         )
                     }
                 )
@@ -1353,8 +1351,7 @@ private struct AgentWeChatGroupView: View {
                                                     store.clearSingleTopic(
                                                         deviceId: row.device.id,
                                                         topicId: cue.id,
-                                                        unreadSequence: cue.unreadSequence,
-                                                        title: cue.title
+                                                        unreadSequence: cue.unreadSequence
                                                     )
                                                 }
                                             } label: {
