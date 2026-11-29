@@ -406,3 +406,52 @@ func TestDirectLANReadStateBidirectionalSync(t *testing.T) {
 		t.Fatalf("expected Host readSequence clamped to 55, got %d", syncedSeq)
 	}
 }
+
+func TestSyncLANRefreshesStaleIPAndDeadBonjour(t *testing.T) {
+	s, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	h := &Host{App: &app.App{Store: s}, configChanged: make(chan struct{}, 1), lanTickets: map[string]int64{}}
+	defer func() { _, _ = h.syncLAN(false) }()
+
+	addr1, err := h.syncLAN(true)
+	if err != nil {
+		t.Skipf("no non-loopback LAN IP available in test environment: %v", err)
+	}
+	if addr1 == "" {
+		t.Fatal("expected initial LAN address")
+	}
+
+	// Simulate the host having started on a previous subnet and its Bonjour handle closing.
+	h.lanMu.Lock()
+	if h.lan.mdns != nil {
+		_ = h.lan.mdns.Close()
+	}
+	h.lan.ips = []string{"192.0.2.1"}
+	h.lan.addr = "192.0.2.1:" + strconv.Itoa(h.lan.port)
+	h.mu.Lock()
+	h.lanAddr = h.lan.addr
+	h.mu.Unlock()
+	origHTTP := h.lan.http
+	h.lanMu.Unlock()
+
+	addr2, err := h.syncLAN(true)
+	if err != nil {
+		t.Fatalf("syncLAN refresh failed: %v", err)
+	}
+	if addr2 != addr1 {
+		t.Fatalf("expected refreshed addr %q, got %q", addr1, addr2)
+	}
+	h.lanMu.Lock()
+	sameHTTP := h.lan.http == origHTTP
+	hasMDNS := h.lan.mdns != nil
+	h.lanMu.Unlock()
+	if !sameHTTP {
+		t.Fatal("refreshLANLocked should preserve the existing TCP/TLS listener")
+	}
+	if !hasMDNS {
+		t.Fatal("expected Bonjour advertisement to be re-registered")
+	}
+}

@@ -495,7 +495,7 @@ struct SettingsView: View {
 
                 Section {
                     Button {
-                        Task { await store.refreshAll(silent: false) }
+                        Task { await store.refreshAll(silent: false, forceReconnect: true) }
                     } label: {
                         HStack {
                             Label("立即同步对话、已读与清理状态", systemImage: "arrow.clockwise")

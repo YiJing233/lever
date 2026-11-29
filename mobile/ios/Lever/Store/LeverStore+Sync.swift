@@ -3,15 +3,61 @@ import Foundation
 extension LeverStore {
     // MARK: - Sync Engine (Change-Gated + Backend Progressive Pagination)
 
-    func refreshAll(silent: Bool = false) async {
-        guard isPaired, !inFlightRefresh else { return }
+    func refreshAll(silent: Bool = false, forceReconnect: Bool = false) async {
+        guard isPaired else { return }
+        if inFlightRefresh {
+            pendingRefresh = true
+            if !silent { pendingRefreshSilent = false }
+            if forceReconnect { pendingRefreshForceReconnect = true }
+            if !silent, let task = inFlightRefreshTask {
+                await task.value
+            }
+            return
+        }
+        let task = Task<Void, Never> { @MainActor [weak self] in
+            guard let self else { return }
+            await self.runRefreshLoop(initialSilent: silent, initialForceReconnect: forceReconnect)
+        }
+        inFlightRefreshTask = task
+        await task.value
+    }
+
+    private func runRefreshLoop(initialSilent: Bool, initialForceReconnect: Bool) async {
         let revision = workspaceRevision
         inFlightRefresh = true
-        if !silent { isSyncing = true }
+        var currentSilent = initialSilent
+        var currentForceReconnect = initialForceReconnect
         defer {
-            if revision == workspaceRevision { inFlightRefresh = false; isSyncing = false }
+            if revision == workspaceRevision {
+                inFlightRefresh = false
+                inFlightRefreshTask = nil
+                isSyncing = false
+                pendingRefresh = false
+                pendingRefreshSilent = true
+                pendingRefreshForceReconnect = false
+            }
         }
+        while isPaired && revision == workspaceRevision {
+            if !currentSilent { isSyncing = true }
+            if currentForceReconnect {
+                await bridge.prepareReconnect()
+                guard revision == workspaceRevision else { return }
+            }
+            await performSingleRefresh(silent: currentSilent, revision: revision)
+            guard revision == workspaceRevision else { return }
+            if pendingRefresh {
+                currentSilent = pendingRefreshSilent
+                currentForceReconnect = pendingRefreshForceReconnect
+                pendingRefresh = false
+                pendingRefreshSilent = true
+                pendingRefreshForceReconnect = false
+                continue
+            }
+            break
+        }
+    }
 
+    private func performSingleRefresh(silent: Bool, revision: Int) async {
         do {
             let me: AccountInfo = try await bridge.request("GET", path: "/api/me")
             guard revision == workspaceRevision else { return }
@@ -1465,6 +1511,8 @@ extension LeverStore {
                 let intervalNs: UInt64
                 if self.cachedTotalRunning > 0 || self.cachedTotalPending > 0 {
                     intervalNs = 2_000_000_000
+                } else if self.isDirectMode && self.hostDevices.allSatisfy({ !$0.online }) {
+                    intervalNs = 3_000_000_000
                 } else if self.activeChatKey != nil {
                     intervalNs = 5_000_000_000
                 } else {

@@ -201,10 +201,16 @@ final class LeverBridge: @unchecked Sendable {
         }
     }
 
-    func networkChanged() {
-        DispatchQueue.global(qos: .utility).async {
+    func networkChanged() async {
+        await Task.detached(priority: .userInitiated) {
             LeverCore_NetworkChanged()
-        }
+        }.value
+    }
+
+    func prepareReconnect() async {
+        await Task.detached(priority: .userInitiated) {
+            LeverCore_PrepareReconnect()
+        }.value
     }
 
     func registerPushToken(_ token: String) async throws {

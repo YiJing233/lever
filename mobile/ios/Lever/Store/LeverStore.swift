@@ -290,6 +290,12 @@ final class LeverStore {
     @ObservationIgnored var refreshDebounceTask: Task<Void, Never>?
     @ObservationIgnored var workspaceRevision = 0
     @ObservationIgnored var inFlightRefresh = false
+    @ObservationIgnored var inFlightRefreshTask: Task<Void, Never>?
+    @ObservationIgnored var pendingRefresh = false
+    @ObservationIgnored var pendingRefreshSilent = true
+    @ObservationIgnored var pendingRefreshForceReconnect = false
+    @ObservationIgnored private var sceneLifecycleTask: Task<Void, Never>?
+    @ObservationIgnored private var networkChangeTask: Task<Void, Never>?
     @ObservationIgnored var loadedTailKeys = Set<String>()
     @ObservationIgnored var prefetchedTopicSignatureByKey: [String: String] = [:]
     @ObservationIgnored var chatTopicPrefetchTask: Task<Void, Never>?
@@ -470,21 +476,35 @@ final class LeverStore {
         #endif
     }
 
-    func handleSceneActive(_ active: Bool) {
-        if active {
+    func handleScenePhase(_ phase: ScenePhase) {
+        switch phase {
+        case .active:
             guard isPaired else { return }
             prewarmActiveConversationMarkdown()
-            Task {
+            sceneLifecycleTask?.cancel()
+            sceneLifecycleTask = Task {
+                await bridge.prepareReconnect()
+                guard !Task.isCancelled else { return }
                 await refreshNotificationDiagnostics()
                 await bridge.watch(true)
                 await refreshAll(silent: true)
                 await syncPushStateOnForeground()
                 startPollingLoop()
             }
-        } else {
+        case .inactive:
             flushComposerDrafts()
             pollTask?.cancel()
             pollTask = nil
+        case .background:
+            flushComposerDrafts()
+            pollTask?.cancel()
+            pollTask = nil
+            sceneLifecycleTask?.cancel()
+            sceneLifecycleTask = Task {
+                await bridge.watch(false)
+            }
+        @unknown default:
+            break
         }
     }
 
@@ -585,10 +605,13 @@ final class LeverStore {
         return nil
     }
 
-    func handleNetworkChanged() {
-        bridge.networkChanged()
-        guard isPaired else { return }
-        Task { await refreshAll(silent: true) }
+    func handleNetworkChanged(isSatisfied: Bool = true) {
+        networkChangeTask?.cancel()
+        networkChangeTask = Task {
+            await bridge.networkChanged()
+            guard !Task.isCancelled, isPaired, isSatisfied else { return }
+            await refreshAll(silent: true)
+        }
     }
 
     func handleAPNsDeviceToken(_ tokenHex: String) {
@@ -788,6 +811,10 @@ final class LeverStore {
         workspaceRevision &+= 1
         bridge.invalidateRequests()
         inFlightRefresh = false
+        inFlightRefreshTask = nil
+        pendingRefresh = false
+        pendingRefreshSilent = true
+        pendingRefreshForceReconnect = false
         if clearDisk {
             db.clearAll()
             composerDrafts = [:]

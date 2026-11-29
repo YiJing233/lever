@@ -200,7 +200,7 @@ struct FeedView: View {
                 }
                 .refreshable {
                     swipeCoordinator.closeOpenRow()
-                    await store.refreshAll(silent: false)
+                    await store.refreshAll(silent: false, forceReconnect: true)
                 }
                 .floatingTopBar {
                     feedHeader

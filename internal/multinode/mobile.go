@@ -126,6 +126,23 @@ func (d *MobileDirectory) Refresh(ctx context.Context, accounts Accounts, lan *l
 	return result
 }
 func (d *MobileDirectory) Clear() { d.mu.Lock(); d.nodes = nil; d.mu.Unlock() }
+
+// HasOfflineDirect reports whether any tracked direct LAN peer currently lacks
+// an active route, so foreground resume or manual refresh can force rediscovery.
+func (d *MobileDirectory) HasOfflineDirect() bool {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	for _, n := range d.nodes {
+		if n.DirectGrant() == "" {
+			continue
+		}
+		st := n.Status()
+		if !st.Online || st.Route == "" {
+			return true
+		}
+	}
+	return false
+}
 func (d *MobileDirectory) node(id string) *Node {
 	d.mu.RLock()
 	defer d.mu.RUnlock()

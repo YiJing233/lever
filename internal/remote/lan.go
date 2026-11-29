@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"os"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -31,9 +32,13 @@ import (
 )
 
 type lanServer struct {
-	http *http.Server
-	mdns io.Closer
-	addr string
+	http              *http.Server
+	mdns              io.Closer
+	addr              string
+	port              int
+	ips               []string
+	explicitAdvertise bool
+	loopback          bool
 }
 
 type LANTicketResult struct {
@@ -195,7 +200,61 @@ func (h *Host) listenLAN() (*lanServer, error) {
 	}
 	s := &http.Server{Handler: http.HandlerFunc(h.ServeLAN), ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 8 * time.Second, WriteTimeout: 20 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10}
 	go s.Serve(tls.NewListener(l, &tls.Config{MinVersion: tls.VersionTLS13, GetCertificate: getCert}))
-	return &lanServer{http: s, mdns: ad, addr: addr}, nil
+	return &lanServer{
+		http:              s,
+		mdns:              ad,
+		addr:              addr,
+		port:              actual.Port,
+		ips:               lanIPStrings(ips),
+		explicitAdvertise: h.advertiseAddr != "",
+		loopback:          actual.IP.IsLoopback(),
+	}, nil
+}
+
+func lanIPStrings(ips []net.IP) []string {
+	if len(ips) == 0 {
+		return nil
+	}
+	out := make([]string, len(ips))
+	for i, ip := range ips {
+		out[i] = ip.String()
+	}
+	return out
+}
+
+// refreshLANLocked keeps the advertised LAN address and Bonjour registration
+// synchronized when the Host switches Wi-Fi networks, wakes from sleep, or
+// recovers from an mDNS daemon restart—without interrupting the TCP listener.
+func (h *Host) refreshLANLocked() {
+	if h.lan == nil || h.lan.loopback {
+		return
+	}
+	ips := collectLANIPs()
+	ipStrs := lanIPStrings(ips)
+	ipsChanged := !slices.Equal(h.lan.ips, ipStrs)
+	mdnsDead := len(ips) > 0 && !bonjour.Alive(h.lan.mdns)
+	if !ipsChanged && !mdnsDead {
+		return
+	}
+	if !h.lan.explicitAdvertise && len(ips) > 0 {
+		newAddr := net.JoinHostPort(ips[0].String(), strconv.Itoa(h.lan.port))
+		h.lan.addr = newAddr
+		h.mu.Lock()
+		h.lanAddr = newAddr
+		h.lanError = ""
+		h.mu.Unlock()
+	}
+	if len(ips) > 0 {
+		if h.lan.mdns != nil {
+			_ = h.lan.mdns.Close()
+			h.lan.mdns = nil
+		}
+		h.lan.mdns, _ = bonjour.Advertise(h.App.Store.DeviceID, h.lan.port, ips)
+	}
+	h.lan.ips = ipStrs
+	if ipsChanged {
+		h.lanClient.NetworkChanged()
+	}
 }
 
 func randomTicketCode() (string, error) {

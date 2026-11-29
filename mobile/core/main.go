@@ -101,6 +101,7 @@ func newCore() *core {
 	c := &core{memStore: map[string]string{}}
 	c.lan.LoadGrant = c.loadGrant
 	c.lan.SaveGrant = c.saveGrant
+	c.lan.OnAddressResolved = c.rememberDirectAddr
 	c.directory.OnRevoked = c.handleDirectRevoked
 	return c
 }
@@ -227,6 +228,50 @@ func (c *core) saveGrant(key, token string) {
 	grants[key] = token
 	raw, _ := json.Marshal(grants)
 	_ = c.secretSet(grantsKey, raw)
+}
+
+func (c *core) rememberDirectAddr(st p.ClientState, host, addr string) {
+	if !st.IsDirect() || host == "" || addr == "" {
+		return
+	}
+	c.accountMu.Lock()
+	defer c.accountMu.Unlock()
+	a, err := c.accounts()
+	if err != nil || !a.UpdateDirectAddr(host, addr) {
+		return
+	}
+	raw, err := json.Marshal(a)
+	if err != nil {
+		return
+	}
+	_ = c.secretSet(accountKey, raw)
+}
+
+func (c *core) restartWatchIfActive() {
+	c.mu.Lock()
+	active := c.stopWatch != nil
+	if active {
+		c.stopWatch()
+		c.stopWatch = nil
+	}
+	c.mu.Unlock()
+	if active {
+		_ = c.watch(true)
+	}
+}
+
+func (c *core) networkChanged() {
+	c.lan.NetworkChanged()
+	c.restartWatchIfActive()
+	c.emit("refresh", "")
+}
+
+func (c *core) prepareReconnect() {
+	c.lan.ResetIdle()
+	if c.directory.HasOfflineDirect() {
+		c.lan.NetworkChanged()
+		c.restartWatchIfActive()
+	}
 }
 
 func parseHubPairLink(link string) (string, string, error) {
@@ -961,8 +1006,12 @@ func LeverCore_Watch(active C.int) *C.char {
 
 //export LeverCore_NetworkChanged
 func LeverCore_NetworkChanged() {
-	instance.lan.NetworkChanged()
-	instance.emit("refresh", "")
+	instance.networkChanged()
+}
+
+//export LeverCore_PrepareReconnect
+func LeverCore_PrepareReconnect() {
+	instance.prepareReconnect()
 }
 
 //export LeverCore_RegisterPushToken

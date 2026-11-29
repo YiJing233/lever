@@ -404,6 +404,38 @@ func (m *Mobile) OpenWorkspace(node, agent, chat string) error {
 	return mygo.Shell.OpenExternal(address)
 }
 
+func (m *Mobile) rememberDirectAddr(st p.ClientState, host, addr string) {
+	if !st.IsDirect() || host == "" || addr == "" {
+		return
+	}
+	m.accountMu.Lock()
+	defer m.accountMu.Unlock()
+	a, err := accounts()
+	if err != nil || !a.UpdateDirectAddr(host, addr) {
+		return
+	}
+	raw, err := json.Marshal(a)
+	if err != nil {
+		return
+	}
+	_ = mygo.Secrets.Set(accountKey, raw)
+}
+
+func (m *Mobile) networkChanged() {
+	m.lan.NetworkChanged()
+	m.mu.Lock()
+	active := m.stopWatch != nil
+	if active {
+		m.stopWatch()
+		m.stopWatch = nil
+	}
+	m.mu.Unlock()
+	if active {
+		_ = m.Watch(true)
+	}
+	m.signal("refresh")
+}
+
 func main() {
 	m := &Mobile{}
 	if runtime.GOOS == "android" {
@@ -417,12 +449,17 @@ func main() {
 			_ = mygo.Native("leverMobile").Call(ctx, "allowDiscovery", nil, nil)
 			return bonjour.Discover(ctx, host)
 		}
+		m.lan.DiscoverAddrs = func(ctx context.Context, host string) ([]string, error) {
+			_ = mygo.Native("leverMobile").Call(ctx, "allowDiscovery", nil, nil)
+			return bonjour.DiscoverAddrs(ctx, host)
+		}
 	}
 	m.lan.LoadGrant = m.loadGrant
 	m.lan.SaveGrant = m.saveGrant
+	m.lan.OnAddressResolved = m.rememberDirectAddr
 	m.directory.OnRevoked = m.handleDirectRevoked
 	m.listenPush()
-	mygo.Network.OnChanged(func(mygo.NetworkStatus) { m.lan.NetworkChanged(); m.signal("refresh") })
+	mygo.Network.OnChanged(func(mygo.NetworkStatus) { m.networkChanged() })
 	mygo.SetFrontend(hubassets.Assets())
 	mygo.Bind(m)
 	mygo.App.OnOpenURL(func(link string) {

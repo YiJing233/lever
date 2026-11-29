@@ -142,6 +142,31 @@ func (a Accounts) DirectIDs() []string {
 	return ids
 }
 
+// UpdateDirectAddr updates the last verified LAN address for a paired direct
+// peer so app restarts and screen unlocks on the same LAN reconnect immediately.
+func (a *Accounts) UpdateDirectAddr(hostID, addr string) bool {
+	if hostID == "" || addr == "" {
+		return false
+	}
+	if a.IsDirect() && a.Membership.Hub.ID == hostID {
+		if a.LANAddr == addr {
+			return false
+		}
+		a.LANAddr = addr
+		return true
+	}
+	for i := range a.Peers {
+		if a.Peers[i].IsDirect() && a.Peers[i].Membership.Hub.ID == hostID {
+			if a.Peers[i].LANAddr == addr {
+				return false
+			}
+			a.Peers[i].LANAddr = addr
+			return true
+		}
+	}
+	return false
+}
+
 // An empty id selects the primary Hub (or first direct peer on a LAN-only phone).
 func (a Accounts) SelectForRemoval(id string) (p.ClientState, error) {
 	if id == "" {
@@ -275,6 +300,7 @@ func (a Accounts) WatchNodes(ctx context.Context, lan *lanclient.Client, changed
 		go func() {
 			defer wg.Done()
 			var cursor string
+			wasDisconnected := true
 			for delay := time.Second; ctx.Err() == nil; delay = min(delay*2, 30*time.Second) {
 				response, err := open(cursor)
 				if errors.Is(err, context.Canceled) {
@@ -283,10 +309,15 @@ func (a Accounts) WatchNodes(ctx context.Context, lan *lanclient.Client, changed
 				if err == nil {
 					if response.StatusCode == http.StatusOK {
 						delay = time.Second
+						if wasDisconnected {
+							wasDisconnected = false
+							changed()
+						}
 						readEventIDs(response.Body, &cursor, changed)
 					}
 					response.Body.Close()
 				}
+				wasDisconnected = true
 				select {
 				case <-ctx.Done():
 					return
@@ -311,7 +342,7 @@ func (a Accounts) WatchNodes(ctx context.Context, lan *lanclient.Client, changed
 	for _, peer := range a.direct() {
 		st := peer
 		watch(func(cursor string) (*http.Response, error) {
-			probe, cancel := context.WithTimeout(ctx, 3*time.Second)
+			probe, cancel := context.WithTimeout(ctx, 3500*time.Millisecond)
 			info, err := lan.HostInfo(probe, st, st.Membership.Hub.ID)
 			cancel()
 			if err != nil {
@@ -341,9 +372,15 @@ func (a Accounts) WatchNodes(ctx context.Context, lan *lanclient.Client, changed
 	wg.Wait()
 }
 
+// sseIdleTimeout exceeds both eventstream.Serve (15s) and eventstream.Merge (5s)
+// heartbeat intervals so half-open TCP streams recover after silent Wi-Fi drops.
+const sseIdleTimeout = 40 * time.Second
+
 // The native projections only need the cursor. Skip large transcript frames
 // without retaining them in a second buffer.
-func readEventIDs(body io.Reader, cursor *string, changed func()) {
+func readEventIDs(body io.ReadCloser, cursor *string, changed func()) {
+	watchdog := time.AfterFunc(sseIdleTimeout, func() { _ = body.Close() })
+	defer watchdog.Stop()
 	reader := bufio.NewReader(body)
 	var id string
 	for {
@@ -351,6 +388,7 @@ func readEventIDs(body io.Reader, cursor *string, changed func()) {
 		if err != nil {
 			return
 		}
+		watchdog.Reset(sseIdleTimeout)
 		if !prefix && len(line) == 0 && id != "" {
 			*cursor = id
 			id = ""
@@ -363,6 +401,7 @@ func readEventIDs(body io.Reader, cursor *string, changed func()) {
 			if err != nil {
 				return
 			}
+			watchdog.Reset(sseIdleTimeout)
 		}
 	}
 }

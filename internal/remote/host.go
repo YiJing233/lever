@@ -123,6 +123,16 @@ func readLocalPolicy(ctx context.Context, db *sql.DB) LocalPolicy {
 func Start(a *app.App, works http.Handler) *Host {
 	ctx, cancel := context.WithCancel(a.Context())
 	h := &Host{works: works, nodes: map[string]*connectedNode{}, nodesChanged: make(chan struct{}, 1), App: a, ctx: ctx, cancel: cancel, configChanged: make(chan struct{}, 1), clients: map[model.SharedScope]*connection{}, lanTickets: map[string]int64{}}
+	h.lanClient.OnAddressResolved = func(_ p.ClientState, host, addr string) {
+		if host == "" || addr == "" {
+			return
+		}
+		go func() {
+			wctx, wcancel := context.WithTimeout(h.ctx, 3*time.Second)
+			defer wcancel()
+			_, _ = h.App.Store.DB.ExecContext(wctx, "UPDATE remote_peers SET address=? WHERE node_id=? AND address<>?", addr, host, addr)
+		}()
+	}
 	h.wg.Add(2)
 	go h.pollNodes()
 	go h.manage()
@@ -233,6 +243,8 @@ func (h *Host) syncLANLocked(want bool) (string, error) {
 		if err != nil {
 			return "", err
 		}
+	} else if want && h.lan != nil {
+		h.refreshLANLocked()
 	} else if !want && h.lan != nil {
 		h.lan.close()
 		h.lan = nil
@@ -251,10 +263,15 @@ func (h *Host) manage() {
 	defer func() {
 		_, _ = h.syncLAN(false)
 	}()
+	lanTick := time.NewTicker(5 * time.Second)
+	defer lanTick.Stop()
+	configTick := time.NewTicker(30 * time.Second)
+	defer configTick.Stop()
+	wantLAN := false
 	for {
 		bindings, err := h.Bindings(h.ctx)
 		if err == nil {
-			wantLAN := false
+			wantLAN = false
 			for _, v := range bindings {
 				wantLAN = wantLAN || (v.LAN && v.Role.Executes())
 			}
@@ -292,11 +309,18 @@ func (h *Host) manage() {
 			}
 			h.mu.Unlock()
 		}
-		select {
-		case <-h.ctx.Done():
-			return
-		case <-h.configChanged:
-		case <-time.After(30 * time.Second):
+	waitLoop:
+		for {
+			select {
+			case <-h.ctx.Done():
+				return
+			case <-h.configChanged:
+				break waitLoop
+			case <-configTick.C:
+				break waitLoop
+			case <-lanTick.C:
+				_, _ = h.syncLAN(wantLAN)
+			}
 		}
 	}
 }

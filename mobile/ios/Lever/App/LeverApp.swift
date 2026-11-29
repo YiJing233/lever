@@ -167,7 +167,7 @@ struct LeverApp: App {
                     store.handleIncomingURL(url)
                 }
                 .onChange(of: scenePhase) { _, phase in
-                    store.handleSceneActive(phase == .active)
+                    store.handleScenePhase(phase)
                 }
         }
     }
@@ -183,9 +183,23 @@ struct LeverApp: App {
     private func startNetworkMonitor() {
         guard pathMonitor == nil else { return }
         let monitor = NWPathMonitor()
-        monitor.pathUpdateHandler = { _ in
+        var lastSignature: String?
+        monitor.pathUpdateHandler = { path in
+            let ifaces = path.availableInterfaces
+                .map { "\($0.name):\($0.type)" }
+                .sorted()
+                .joined(separator: ",")
+            let gateways = path.gateways
+                .map { $0.debugDescription }
+                .sorted()
+                .joined(separator: ",")
+            let signature = "\(path.status)|\(ifaces)|\(gateways)|\(path.isExpensive)|\(path.isConstrained)"
+            let previous = lastSignature
+            lastSignature = signature
+            guard let previous, previous != signature else { return }
+            let isSatisfied = path.status == .satisfied
             Task { @MainActor in
-                store.handleNetworkChanged()
+                store.handleNetworkChanged(isSatisfied: isSatisfied)
             }
         }
         monitor.start(queue: DispatchQueue(label: "app.lever.mobile.network"))

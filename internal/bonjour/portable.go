@@ -31,7 +31,7 @@ func Advertise(id string, port int, ips []net.IP) (io.Closer, error) {
 	return advertisement{server}, nil
 }
 
-func Discover(ctx context.Context, id string) (string, error) {
+func DiscoverAddrs(ctx context.Context, id string) ([]string, error) {
 	entries := make(chan *mdns.ServiceEntry, 32)
 	params := mdns.DefaultParams("_lever._tcp")
 	params.Entries = entries
@@ -42,23 +42,34 @@ func Discover(ctx context.Context, id string) (string, error) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() { err := mdns.QueryContext(ctx, params); close(entries); done <- err }()
+	var candidates []ipPort
 	for e := range entries {
 		if !strings.EqualFold(e.Name, id+"._lever._tcp.local.") {
 			continue
 		}
-		ip := e.AddrV4
-		if ip == nil {
-			ip = e.AddrV6
+		if e.AddrV4 != nil {
+			candidates = append(candidates, ipPort{ip: e.AddrV4, port: e.Port})
 		}
-		if !IsLocalAddr(ip) {
-			continue
+		if e.AddrV6 != nil {
+			candidates = append(candidates, ipPort{ip: e.AddrV6, port: e.Port})
 		}
-		return net.JoinHostPort(ip.String(), strconv.Itoa(e.Port)), nil
+	}
+	addrs := rankLocalAddrs(candidates)
+	if len(addrs) > 0 {
+		return addrs, nil
 	}
 	if err := <-done; err != nil {
+		return nil, err
+	}
+	return nil, errors.New("Host not on this LAN")
+}
+
+func Discover(ctx context.Context, id string) (string, error) {
+	addrs, err := DiscoverAddrs(ctx, id)
+	if err != nil || len(addrs) == 0 {
 		return "", err
 	}
-	return "", errors.New("Host not on this LAN")
+	return addrs[0], nil
 }
 
 func Browse(ctx context.Context) ([]string, error) {
