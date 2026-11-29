@@ -118,13 +118,22 @@ type SlashCommand struct {
 	Description  string `json:"description,omitempty"`
 	ArgumentHint string `json:"argumentHint,omitempty"`
 }
+type ProviderCapabilities struct {
+	Steering bool `json:"steering,omitempty"`
+	Images   bool `json:"images,omitempty"`
+	Files    bool `json:"files,omitempty"`
+	MCP      bool `json:"mcp,omitempty"`
+	Skills   bool `json:"skills,omitempty"`
+	Resume   bool `json:"resume,omitempty"`
+}
 type ProviderCatalog struct {
-	ID       string         `json:"id"`
-	Name     string         `json:"name"`
-	Type     string         `json:"type"`
-	PluginID string         `json:"pluginId,omitempty"`
-	Models   []ModelOption  `json:"models,omitempty"`
-	Commands []SlashCommand `json:"commands,omitempty"`
+	ID           string                `json:"id"`
+	Name         string                `json:"name"`
+	Type         string                `json:"type"`
+	PluginID     string                `json:"pluginId,omitempty"`
+	Models       []ModelOption         `json:"models,omitempty"`
+	Commands     []SlashCommand        `json:"commands,omitempty"`
+	Capabilities *ProviderCapabilities `json:"capabilities,omitempty"`
 }
 type ComposerMeta struct {
 	Providers     []ProviderCatalog   `json:"providers"`
@@ -225,6 +234,7 @@ type Record struct {
 	ClearedSequence   int64           `json:"clearedSequence,omitempty"`
 	Preview           string          `json:"preview,omitempty"`
 	MessageAt         string          `json:"messageAt,omitempty"`
+	FinishedAt        string          `json:"finishedAt,omitempty"`
 	ActiveStatus      string          `json:"activeStatus,omitempty"`
 	PendingCount      int             `json:"pendingCount,omitempty"`
 	ReplyCount        int             `json:"replyCount,omitempty"`
@@ -387,9 +397,14 @@ type Intent struct {
 	RunID          string            `json:"runId,omitempty"`
 	RequestID      string            `json:"requestId,omitempty"`
 	TaskID         string            `json:"taskId,omitempty"`
-	Operation      string            `json:"operation,omitempty"`
-	Delivery       string            `json:"delivery,omitempty"`
-	Text           string            `json:"text,omitempty"`
+	Operation       string            `json:"operation,omitempty"`
+	Delivery        string            `json:"delivery,omitempty"`
+	SteerRunID      string            `json:"steerRunId,omitempty"`
+	AfterRunIDs     []string          `json:"afterRunIds,omitempty"`
+	EditRunID       string            `json:"editRunId,omitempty"`
+	ReferenceSource bool              `json:"referenceSource,omitempty"`
+	AllowApprovals  *bool             `json:"allowApprovals,omitempty"`
+	Text            string            `json:"text,omitempty"`
 	Selection      *ModelSelection   `json:"selection,omitempty"`
 	AttachmentIDs  []string          `json:"attachmentIds,omitempty"`
 	References     []Reference       `json:"references,omitempty"`

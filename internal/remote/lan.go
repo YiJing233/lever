@@ -1074,6 +1074,14 @@ func (h *Host) composerMeta(ctx context.Context, g p.Grant, agentID, chatID, ses
 			pc.Name = prov.ID
 		}
 		if cat, err := store.Get[model.Catalog](ctx, h.App.Store.DB, "SELECT data FROM provider_catalogs WHERE provider_id=? ORDER BY length(data) DESC LIMIT 1", prov.ID); err == nil {
+			pc.Capabilities = &p.ProviderCapabilities{
+				Steering: cat.Capabilities.Steering,
+				Images:   cat.Capabilities.Images,
+				Files:    cat.Capabilities.Files,
+				MCP:      cat.Capabilities.MCP,
+				Skills:   cat.Capabilities.Skills,
+				Resume:   cat.Capabilities.Resume,
+			}
 			for _, mInfo := range cat.Models {
 				if mInfo.ID == "" || hidden[mInfo.ID] {
 					continue

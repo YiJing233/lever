@@ -109,6 +109,7 @@ AND (m.expose_all=1 OR EXISTS(SELECT 1 FROM hub_exposed_agents e WHERE e.hub=m.h
 			return r, err
 		}
 		r.Title, _ = clipped(a.Name, 512)
+		r.CreatedAt = a.CreatedAt
 		if a.Avatar != nil {
 			val, _ := clipped(a.Avatar.Value, 128)
 			col, _ := clipped(a.Avatar.Color, 64)
@@ -120,6 +121,9 @@ AND (m.expose_all=1 OR EXISTS(SELECT 1 FROM hub_exposed_agents e WHERE e.hub=m.h
 		r.Description, _ = clipped(a.Profile.Description, 512)
 		r.Provider = a.Profile.Provider
 		r.Model = a.Profile.Model
+		r.Effort = a.Profile.Effort
+		r.Fast = a.Profile.Fast
+		r.Speed = a.Profile.Speed
 		effectivePermission := a.Profile.Permission
 		if effectivePermission == "" {
 			var defaultMode string
@@ -205,15 +209,16 @@ AND (m.expose_all=1 OR EXISTS(SELECT 1 FROM hub_exposed_agents e WHERE e.hub=m.h
 		r.Effort = s.Selection.Effort
 		r.Speed = s.Selection.EffectiveSpeed()
 		r.Fast = r.Speed == model.SpeedFast
-		var preview, messageAt, activityTitle string
+		var preview, messageAt, finishedAt, activityTitle string
 		if err = tx.QueryRow(`SELECT
 			coalesce(json_extract(activity,'$.unreadSequence'),0),
 			coalesce(json_extract(activity,'$.readSequence'),0),
 			coalesce(json_extract(activity,'$.clearedSequence'),0),
 			coalesce(json_extract(activity,'$.preview'),''),
 			coalesce(json_extract(activity,'$.messageAt'),''),
+			coalesce(json_extract(activity,'$.finishedAt'),''),
 			coalesce(json_extract(activity,'$.title'),'')
-			FROM sessions WHERE id=?`, s.ID).Scan(&r.UnreadSequence, &r.ReadSequence, &r.ClearedSequence, &preview, &messageAt, &activityTitle); err != nil {
+			FROM sessions WHERE id=?`, s.ID).Scan(&r.UnreadSequence, &r.ReadSequence, &r.ClearedSequence, &preview, &messageAt, &finishedAt, &activityTitle); err != nil {
 			return r, err
 		}
 		if r.Title == "" && activityTitle != "" {
@@ -221,6 +226,7 @@ AND (m.expose_all=1 OR EXISTS(SELECT 1 FROM hub_exposed_agents e WHERE e.hub=m.h
 		}
 		r.Preview, _ = clipped(preview, 512)
 		r.MessageAt = messageAt
+		r.FinishedAt = finishedAt
 		sessionCleared := r.ClearedSequence > 0 && r.ClearedSequence >= r.UnreadSequence
 		var activeStatus string
 		if sessionCleared {
@@ -273,6 +279,7 @@ AND (m.expose_all=1 OR EXISTS(SELECT 1 FROM hub_exposed_agents e WHERE e.hub=m.h
 		}
 		r.Superseded = run.Superseded
 		r.Sequence = run.Sequence
+		r.UnreadSequence = run.UnreadSequence
 		r.CreatedAt = run.CreatedAt
 		r.UpdatedAt = run.FinishedAt
 		r.Text, r.Truncated = clipped(run.Input, 48<<10)

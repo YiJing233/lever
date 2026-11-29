@@ -52,11 +52,12 @@ func (q *peerRequest) delegate(w http.ResponseWriter, r *http.Request) (any, err
 func (q *peerRequest) run(_ http.ResponseWriter, r *http.Request) (any, error) {
 	ctx := r.Context()
 	id := r.PathValue("id")
-	run, err := store.Get[model.Run](ctx, q.host.App.Store.DB, "SELECT data FROM runs WHERE id=?", id)
+	run, err := store.Get[model.Run](ctx, q.host.App.Store.DB, `SELECT `+store.RunWithWaitingOn+` FROM runs r
+		LEFT JOIN channel_deliveries d ON d.run_id=r.id AND d.part='answer' WHERE r.id=?`, id)
 	if err != nil {
 		return nil, err
 	}
-	peerRun(&run)
+	peerRun(&run, q.policy.level.Allows(p.AccessWorkspace))
 	requests, err := store.List[model.Request](ctx, q.host.App.Store.DB, "SELECT data FROM requests WHERE run_id=? AND status='pending' ORDER BY rowid", id)
 	return p.PeerRun{Run: run, Requests: requests}, err
 }

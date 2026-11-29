@@ -131,15 +131,19 @@ func (a *App) reviewRemote(ctx context.Context, scope model.SharedScope, i p.Int
 	o := remoteOrigin{scope: scope, receipts: receiptScope, intent: i, digest: commandDigest(receiptScope, i), peer: peer}
 	if i.Kind == "send" || i.Kind == "dispatch_task" {
 		in := model.SendInput{
-			CommandID:     "hub:" + hash([]string{receiptScope.HubID, receiptScope.SpaceID, i.ID}),
-			AgentID:       i.AgentID,
-			ChatID:        i.ChatID,
-			SessionID:     i.SessionID,
-			Text:          i.Text,
-			WorkingCopyID: i.WorkingCopyID,
-			Operation:     i.Operation,
-			Delivery:      i.Delivery,
-			AttachmentIDs: i.AttachmentIDs,
+			CommandID:       "hub:" + hash([]string{receiptScope.HubID, receiptScope.SpaceID, i.ID}),
+			AgentID:         i.AgentID,
+			ChatID:          i.ChatID,
+			SessionID:       i.SessionID,
+			Text:            i.Text,
+			WorkingCopyID:   i.WorkingCopyID,
+			Operation:       i.Operation,
+			Delivery:        i.Delivery,
+			SteerRunID:      i.SteerRunID,
+			AfterRunIDs:     i.AfterRunIDs,
+			EditRunID:       i.EditRunID,
+			ReferenceSource: i.ReferenceSource,
+			AttachmentIDs:   i.AttachmentIDs,
 		}
 		if len(i.References) > 0 {
 			in.References = make([]model.Reference, 0, len(i.References))
@@ -216,7 +220,9 @@ func (a *App) reviewRemote(ctx context.Context, scope model.SharedScope, i p.Int
 				return invalid("missing answer")
 			}
 			return tx.QueryRow("SELECT id FROM requests WHERE id=? AND chat_id=?", i.RequestID, chat.ID).Scan(&id)
-		case "allow_run", "stop", "resolve_unknown", "retry", "resume", "pause":
+		case "cancel_request_timeout":
+			return tx.QueryRow("SELECT id FROM requests WHERE id=? AND chat_id=?", i.RequestID, chat.ID).Scan(&id)
+		case "allow_run", "stop", "resolve_unknown", "retry", "resume", "pause", "queue_action":
 			return tx.QueryRow("SELECT id FROM runs WHERE id=? AND chat_id=?", i.RunID, chat.ID).Scan(&id)
 		case "resume_queue":
 			return tx.QueryRow("SELECT id FROM sessions WHERE id=? AND chat_id=?", i.SessionID, chat.ID).Scan(&id)
@@ -233,6 +239,8 @@ func (a *App) reviewRemote(ctx context.Context, scope model.SharedScope, i p.Int
 			return empty, err
 		}
 		return a.RemoteReceipt(ctx, receiptScope, i)
+	case "cancel_request_timeout":
+		err = a.CancelQuestionTimeout(ctx, i.RequestID)
 	case "retry":
 		var run model.Run
 		run, err = a.Retry(ctx, i.RunID, i.ID)
@@ -254,7 +262,13 @@ func (a *App) reviewRemote(ctx context.Context, scope model.SharedScope, i p.Int
 	case "stop":
 		err = a.Stop(ctx, i.RunID)
 	case "allow_run":
-		err = a.SetRunApprovals(ctx, i.RunID, true)
+		allow := true
+		if i.AllowApprovals != nil {
+			allow = *i.AllowApprovals
+		}
+		err = a.SetRunApprovals(ctx, i.RunID, allow)
+	case "queue_action":
+		err = a.QueueAction(ctx, i.RunID, i.Operation, i.SteerRunID)
 	case "resolve_unknown":
 		err = a.Resolve(ctx, i.RunID)
 	case "resume_queue":

@@ -66,7 +66,7 @@ func TestProjectClearedPausedSessionAndAggregateDiff(t *testing.T) {
 	ctx := context.Background()
 
 	err = a.Store.Write(ctx, func(tx *sql.Tx) error {
-		ag := model.Agent{ID: "ag-1", Name: "Agent"}
+		ag := model.Agent{ID: "ag-1", Name: "Agent", CreatedAt: "2026-11-28T09:00:00Z"}
 		if _, err := tx.Exec("INSERT INTO agents(id,data) VALUES(?,?)", ag.ID, store.JSON(ag)); err != nil {
 			return err
 		}
@@ -75,18 +75,33 @@ func TestProjectClearedPausedSessionAndAggregateDiff(t *testing.T) {
 			return err
 		}
 		sess := model.Session{ID: "sess-1", ChatID: ch.ID, AgentID: ag.ID, Kind: "topic", Title: "Paused Cleared", QueuePaused: true}
-		act := model.Conversation{ID: sess.ID, ChatID: ch.ID, AgentID: ag.ID, Kind: "topic", Title: "Paused Cleared", UnreadSequence: 50, ReadSequence: 50, ClearedSequence: 50}
+		act := model.Conversation{
+			ID:              sess.ID,
+			ChatID:          ch.ID,
+			AgentID:         ag.ID,
+			Kind:            "topic",
+			Title:           "Paused Cleared",
+			MessageAt:       "2026-11-28T10:00:00.000000000Z",
+			FinishedAt:      "2026-11-28T10:05:30.123456789Z",
+			UnreadSequence:  50,
+			ReadSequence:    50,
+			ClearedSequence: 50,
+		}
 		if _, err := tx.Exec("INSERT INTO sessions(id,chat_id,kind,data,activity) VALUES(?,?,?,?,?)", sess.ID, sess.ChatID, sess.Kind, store.JSON(sess), store.JSON(act)); err != nil {
 			return err
 		}
+		if _, err := tx.Exec("INSERT INTO remote_memberships(hub,space,origin,credential,epoch,expose_all) VALUES('h1','s1','','{}','e1',1)"); err != nil {
+			return err
+		}
 		run := model.Run{
-			ID:        "run-1",
-			SessionID: sess.ID,
-			ChatID:    ch.ID,
-			AgentID:   ag.ID,
-			Status:    "paused",
-			Sequence:  1,
-			Input:     "do work",
+			ID:             "run-1",
+			SessionID:      sess.ID,
+			ChatID:         ch.ID,
+			AgentID:        ag.ID,
+			Status:         "paused",
+			Sequence:       1,
+			UnreadSequence: 50,
+			Input:          "do work",
 			TurnDiff: &model.TurnPatch{
 				Reported: true,
 				Files: []model.DiffFile{
@@ -113,12 +128,23 @@ func TestProjectClearedPausedSessionAndAggregateDiff(t *testing.T) {
 	}
 	defer tx.Rollback()
 
+	agRec, err := project(ctx, tx, m, object{kind: "agent", id: "ag-1"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if agRec.CreatedAt != "2026-11-28T09:00:00Z" {
+		t.Fatalf("expected agent CreatedAt to be preserved, got %q", agRec.CreatedAt)
+	}
+
 	sessRec, err := project(ctx, tx, m, object{kind: "session", id: "sess-1"}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if sessRec.ActiveStatus != "" || sessRec.QueuePaused {
 		t.Fatalf("expected cleared paused session to project idle/not-paused, got activeStatus=%q queuePaused=%v", sessRec.ActiveStatus, sessRec.QueuePaused)
+	}
+	if sessRec.MessageAt != "2026-11-28T10:00:00.000000000Z" || sessRec.FinishedAt != "2026-11-28T10:05:30.123456789Z" {
+		t.Fatalf("expected session activity timestamps to be preserved, got messageAt=%q finishedAt=%q", sessRec.MessageAt, sessRec.FinishedAt)
 	}
 
 	runRec, err := project(ctx, tx, m, object{kind: "run", id: "run-1"}, "")
@@ -127,6 +153,9 @@ func TestProjectClearedPausedSessionAndAggregateDiff(t *testing.T) {
 	}
 	if runRec.Status != "interrupted" {
 		t.Fatalf("expected paused run on cleared session to project as stopped (interrupted), got %q", runRec.Status)
+	}
+	if runRec.UnreadSequence != 50 {
+		t.Fatalf("expected run archive projection to preserve unreadSequence=50, got %d", runRec.UnreadSequence)
 	}
 	if len(runRec.Files) != 0 {
 		t.Fatalf("expected per-file Files list to be omitted in favor of aggregate Diff, got %d files", len(runRec.Files))

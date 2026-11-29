@@ -43,6 +43,7 @@ func HubPairLink(link string) (origin, code string, err error) {
 // NodeOverview contains the same resource types that the local workbench uses.
 type NodeOverview struct {
 	ActiveRuns    *[]Record            `json:"activeRuns,omitempty"` // Present only on a live progress request.
+	Runs          []model.Run          `json:"runs,omitempty"`       // Live, queued, and paused runs on a progress request.
 	Node          NodeDescriptor       `json:"node"`
 	Agents        []model.Agent        `json:"agents"`
 	Chats         []model.Chat         `json:"chats"`
@@ -69,4 +70,9 @@ func (v *NodeOverview) TagResources() {
 type PeerRun struct {
 	Run      model.Run       `json:"run"`
 	Requests []model.Request `json:"requests"`
+}
+
+type PeerComparison struct {
+	Results  []model.ComparisonResult `json:"results"`
+	Requests []model.Request          `json:"requests"`
 }

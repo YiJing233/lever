@@ -122,7 +122,7 @@ func (h *Host) peerRoutes() http.Handler {
 					return
 				}
 			}
-			if a.draining && r.Method != "GET" && (r.URL.Path == "/peer/v1/messages" || r.URL.Path == "/peer/v1/delegations" || r.PathValue("action") == "retry" || r.PathValue("action") == "resume") {
+			if a.draining && r.Method != "GET" && (r.URL.Path == "/peer/v1/messages" || r.URL.Path == "/peer/v1/comparisons" || r.URL.Path == "/peer/v1/delegations" || r.PathValue("action") == "retry" || r.PathValue("action") == "resume") {
 				http.Error(w, "device is draining", 409)
 				return
 			}
@@ -150,9 +150,13 @@ func (h *Host) peerRoutes() http.Handler {
 	handle("POST /peer/v1/delegations", p.AccessChat, "", (*peerRequest).delegate)
 	handle("GET /peer/v1/events", p.AccessChat, "", (*peerRequest).events)
 	handle("POST /peer/v1/messages", p.AccessChat, "", (*peerRequest).message)
+	handle("POST /peer/v1/comparisons", p.AccessChat, "", (*peerRequest).createComparison)
+	handle("GET /peer/v1/comparisons/{id}", p.AccessChat, "comparison", (*peerRequest).comparison)
 	handle("GET /peer/v1/commands/{id}", p.AccessChat, "", (*peerRequest).receipt)
+	handle("POST /peer/v1/runs/{id}/queue", p.AccessChat, "run", (*peerRequest).queueAction)
 	handle("POST /peer/v1/runs/{id}/{action}", p.AccessChat, "run", (*peerRequest).runAction)
 	handle("POST /peer/v1/requests/{id}/answer", p.AccessChat, "request", (*peerRequest).answer)
+	handle("POST /peer/v1/requests/{id}/cancel-timeout", p.AccessChat, "request", (*peerRequest).cancelRequestTimeout)
 	handle("POST /peer/v1/sessions/{id}/queue/resume", p.AccessChat, "session", (*peerRequest).resumeQueue)
 	handle("POST /peer/v1/read", p.AccessChat, "", (*peerRequest).read)
 	handle("POST /peer/v1/chats/{id}/attachments", p.AccessWorkspace, "chat", (*peerRequest).upload)
@@ -161,6 +165,7 @@ func (h *Host) peerRoutes() http.Handler {
 	handle("GET /peer/v1/attachments/{id}", p.AccessWorkspace, "attachment", (*peerRequest).attachment)
 	handle("GET /peer/v1/attachments/{id}/preview", p.AccessWorkspace, "attachment", (*peerRequest).attachment)
 	handle("GET /peer/v1/agents/{id}/composer", p.AccessChat, "agent", (*peerRequest).composer)
+	handle("PUT /peer/v1/agents/{id}/selection", p.AccessChat, "agent", (*peerRequest).saveAgentSelection)
 	handle("GET /peer/v1/agents/{id}/changes", p.AccessChat, "agent", (*peerRequest).changes)
 	handle("GET /peer/v1/agents/{id}/files", p.AccessWorkspace, "agent", (*peerRequest).files)
 	handle("GET /peer/v1/agents/{id}/files/search", p.AccessWorkspace, "agent", (*peerRequest).searchFiles)
@@ -209,6 +214,8 @@ func (q *peerRequest) target(ctx context.Context, kind, id string) (string, erro
 			UNION ALL SELECT v.agent_id FROM peer_agents v JOIN draft_attachments a USING(agent_id) WHERE v.hub=?1 AND v.space=?2 AND a.id=?3`
 	case "session", "run", "request":
 		query = "SELECT v.chat_id FROM peer_chats v JOIN " + kind + "s r USING(chat_id) WHERE v.hub=?1 AND v.space=?2 AND r.id=?3"
+	case "comparison":
+		query = "SELECT v.chat_id FROM peer_chats v JOIN comparisons c USING(chat_id) WHERE v.hub=?1 AND v.space=?2 AND c.id=?3"
 	}
 	var result string
 	err := q.host.App.Store.DB.QueryRowContext(ctx, query, q.actor.scope.HubID, q.actor.scope.SpaceID, id).Scan(&result)
@@ -284,6 +291,19 @@ func (q *peerRequest) overview(_ http.ResponseWriter, r *http.Request) (any, err
 			active = []p.Record{}
 		}
 		out.ActiveRuns = &active
+		runs, err := store.List[model.Run](ctx, tx, `SELECT `+store.RunWithOverviewFields+` FROM runs r
+            LEFT JOIN channel_deliveries d ON d.run_id=r.id AND d.part='answer'
+            WHERE r.status IN ('starting','running','waiting_user','cancelling','unknown','queued','paused')
+            AND coalesce(json_extract(r.data,'$.superseded'),0)=0 AND r.chat_id IN `+visible+` ORDER BY r.sequence ASC`, args...)
+		if err != nil {
+			return nil, err
+		}
+		allowWorkspace := q.policy.level.Allows(p.AccessWorkspace)
+		for i := range runs {
+			peerRun(&runs[i], allowWorkspace)
+			runs[i].Items = nil
+		}
+		out.Runs = runs
 	}
 	err = tx.QueryRow("SELECT coalesce(max(sequence),0) FROM events").Scan(&out.Cursor)
 	out.TagResources()
@@ -301,7 +321,15 @@ func (q *peerRequest) cacheIndex(w http.ResponseWriter, r *http.Request) (any, e
 	}
 	for i := range view.Agents {
 		a := &view.Agents[i]
-		a.Profile = model.Profile{Description: a.Profile.Description, Provider: a.Profile.Provider, Model: a.Profile.Model, AcceptDelegations: a.Profile.AcceptDelegations}
+		a.Profile = model.Profile{
+			Description:       a.Profile.Description,
+			Provider:          a.Profile.Provider,
+			Model:             a.Profile.Model,
+			Effort:            a.Profile.Effort,
+			Fast:              a.Profile.Fast,
+			Speed:             a.Profile.Speed,
+			AcceptDelegations: a.Profile.AcceptDelegations,
+		}
 	}
 	index := p.CacheIndex{NodeOverview: view, Revisions: map[string]int64{}}
 	rows, err := q.host.App.Store.DB.QueryContext(r.Context(), `SELECT v.chat_id,coalesce(g.revision,1) FROM peer_chats v LEFT JOIN peer_chat_revisions g ON g.chat_id=v.chat_id WHERE v.hub=? AND v.space=?`, q.actor.scope.HubID, q.actor.scope.SpaceID)
@@ -339,15 +367,16 @@ func peerPage(r *http.Request) (int64, int, error) {
 	}
 	return before, limit, nil
 }
-func peerRun(r *model.Run) {
+func peerRun(r *model.Run, includeWorkspace bool) {
 	r.ChannelPrompt = ""
 	r.ChannelContext = ""
 	r.Channel = nil
 	r.TurnDiff = nil
 	r.Changes = nil
 	r.NativeTurnID = nil
-	r.WaitingOn = nil
-	r.ScopePaths = nil
+	if !includeWorkspace {
+		r.ScopePaths = nil
+	}
 }
 func filterRunsAfter(runs []model.Run, afterSeq int64) []model.Run {
 	if afterSeq <= 0 || len(runs) == 0 {
@@ -384,25 +413,41 @@ func (q *peerRequest) chat(_ http.ResponseWriter, r *http.Request) (any, error) 
 	}
 	afterSeq, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
 	lazySteps := r.URL.Query().Get("steps") == "lazy"
+	allowWorkspace := q.policy.level.Allows(p.AccessWorkspace)
 	page, e := q.host.App.Store.ChatPage(r.Context(), r.PathValue("id"), b, l)
+	if e != nil {
+		return nil, e
+	}
 	page.Runs = filterRunsAfter(page.Runs, afterSeq)
 	for i := range page.Runs {
-		peerRun(&page.Runs[i])
+		peerRun(&page.Runs[i], allowWorkspace)
 		if lazySteps {
 			stripLazySteps(&page.Runs[i])
 		}
 	}
 	for i := range page.Sessions {
 		page.Sessions[i].NativeID = ""
-		if !q.policy.level.Allows(p.AccessWorkspace) {
+		if !allowWorkspace {
 			page.Sessions[i].Scope = model.Scope{}
 		}
 	}
+	page.Requests, e = q.pageRequests(r.Context(), page.Chat.ID, "", page.Runs)
 	if e != nil {
 		return nil, e
 	}
-	page.Requests, e = q.pageRequests(r.Context(), page.Chat.ID, "", page.Runs)
-	return page, e
+	queued, e := store.List[model.Run](r.Context(), q.host.App.Store.DB, `SELECT `+store.RunWithWaitingOn+` FROM runs r
+		LEFT JOIN channel_deliveries d ON d.run_id=r.id AND d.part='answer'
+		WHERE r.chat_id=? AND r.status='queued' AND coalesce(json_extract(r.data,'$.superseded'),0)=0 ORDER BY r.sequence ASC`, page.Chat.ID)
+	if e != nil {
+		return nil, e
+	}
+	for i := range queued {
+		peerRun(&queued[i], allowWorkspace)
+	}
+	return struct {
+		model.ChatView
+		QueuedRuns []model.Run `json:"queuedRuns,omitempty"`
+	}{page, queued}, nil
 }
 func (q *peerRequest) pageRequests(ctx context.Context, chat, session string, runs []model.Run) ([]model.Request, error) {
 	ids := make([]string, 0, len(runs))
@@ -427,22 +472,43 @@ func (q *peerRequest) runs(_ http.ResponseWriter, r *http.Request) (any, error) 
 	}
 	afterSeq, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
 	lazySteps := r.URL.Query().Get("steps") == "lazy"
-	page, e := q.host.App.Store.SessionRunPage(r.Context(), r.PathValue("id"), b, l)
+	allowWorkspace := q.policy.level.Allows(p.AccessWorkspace)
+	sessionID := r.PathValue("id")
+	page, e := q.host.App.Store.SessionRunPage(r.Context(), sessionID, b, l)
+	if e != nil {
+		return nil, e
+	}
 	page.Runs = filterRunsAfter(page.Runs, afterSeq)
 	for i := range page.Runs {
-		peerRun(&page.Runs[i])
+		peerRun(&page.Runs[i], allowWorkspace)
 		if lazySteps {
 			stripLazySteps(&page.Runs[i])
 		}
 	}
-	if e != nil {
-		return nil, e
+	var sess *model.Session
+	if s, err := store.Get[model.Session](r.Context(), q.host.App.Store.DB, "SELECT data FROM sessions WHERE id=?", sessionID); err == nil {
+		s.NativeID = ""
+		if !allowWorkspace {
+			s.Scope = model.Scope{}
+		}
+		sess = &s
 	}
-	requests, err := q.pageRequests(r.Context(), "", r.PathValue("id"), page.Runs)
+	queued, err := store.List[model.Run](r.Context(), q.host.App.Store.DB, `SELECT `+store.RunWithWaitingOn+` FROM runs r
+		LEFT JOIN channel_deliveries d ON d.run_id=r.id AND d.part='answer'
+		WHERE r.session_id=? AND r.status='queued' AND coalesce(json_extract(r.data,'$.superseded'),0)=0 ORDER BY r.sequence ASC`, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	for i := range queued {
+		peerRun(&queued[i], allowWorkspace)
+	}
+	requests, err := q.pageRequests(r.Context(), "", sessionID, page.Runs)
 	return struct {
 		model.SessionRuns
-		Requests []model.Request `json:"requests"`
-	}{page, requests}, err
+		Session    *model.Session  `json:"session,omitempty"`
+		Requests   []model.Request `json:"requests"`
+		QueuedRuns []model.Run     `json:"queuedRuns,omitempty"`
+	}{page, sess, requests, queued}, err
 }
 func peerBody(w http.ResponseWriter, r *http.Request, v any) error {
 	limit := int64(p.MaxFrame)
@@ -481,6 +547,16 @@ func (q *peerRequest) apply(r *http.Request, i p.Intent) (p.Receipt, error) {
 	if _, err := q.target(r.Context(), kind, id); err != nil {
 		return p.Receipt{}, err
 	}
+	if i.EditRunID != "" {
+		if _, err := q.target(r.Context(), "run", i.EditRunID); err != nil {
+			return p.Receipt{}, err
+		}
+	}
+	for _, depID := range i.AfterRunIDs {
+		if _, err := q.target(r.Context(), "run", depID); err != nil {
+			return p.Receipt{}, err
+		}
+	}
 	if r.URL.Path == "/peer/v1/delegations" {
 		ctx := r.Context()
 		if previous, e := q.host.App.RemoteReceipt(ctx, model.SharedScope{HubID: q.host.App.Store.DeviceID, SpaceID: app.PeerCommandSpace}, i); !errors.Is(e, sql.ErrNoRows) {
@@ -510,22 +586,110 @@ func (q *peerRequest) apply(r *http.Request, i p.Intent) (p.Receipt, error) {
 }
 func (q *peerRequest) message(w http.ResponseWriter, r *http.Request) (any, error) {
 	var in struct {
-		References    []p.Reference     `json:"references"`
-		WorkingCopyID string            `json:"workingCopyId"`
-		CommandID     string            `json:"commandId"`
-		AgentID       string            `json:"agentId"`
-		ChatID        string            `json:"chatId"`
-		SessionID     string            `json:"sessionId"`
-		Operation     string            `json:"operation"`
-		Delivery      string            `json:"delivery"`
-		Text          string            `json:"text"`
-		Selection     *p.ModelSelection `json:"selection"`
-		AttachmentIDs []string          `json:"attachmentIds"`
+		References      []p.Reference     `json:"references"`
+		WorkingCopyID   string            `json:"workingCopyId"`
+		CommandID       string            `json:"commandId"`
+		AgentID         string            `json:"agentId"`
+		ChatID          string            `json:"chatId"`
+		SessionID       string            `json:"sessionId"`
+		Operation       string            `json:"operation"`
+		Delivery        string            `json:"delivery"`
+		SteerRunID      string            `json:"steerRunId"`
+		AfterRunIDs     []string          `json:"afterRunIds"`
+		EditRunID       string            `json:"editRunId"`
+		ReferenceSource bool              `json:"referenceSource"`
+		Text            string            `json:"text"`
+		Selection       *p.ModelSelection `json:"selection"`
+		AttachmentIDs   []string          `json:"attachmentIds"`
 	}
 	if err := peerBody(w, r, &in); err != nil {
 		return nil, err
 	}
-	return q.apply(r, p.Intent{ID: in.CommandID, Kind: "send", AgentID: in.AgentID, ChatID: in.ChatID, SessionID: in.SessionID, Operation: in.Operation, Delivery: in.Delivery, Text: in.Text, Selection: in.Selection, AttachmentIDs: in.AttachmentIDs, References: in.References, WorkingCopyID: in.WorkingCopyID})
+	return q.apply(r, p.Intent{
+		ID:              in.CommandID,
+		Kind:            "send",
+		AgentID:         in.AgentID,
+		ChatID:          in.ChatID,
+		SessionID:       in.SessionID,
+		Operation:       in.Operation,
+		Delivery:        in.Delivery,
+		SteerRunID:      in.SteerRunID,
+		AfterRunIDs:     in.AfterRunIDs,
+		EditRunID:       in.EditRunID,
+		ReferenceSource: in.ReferenceSource,
+		Text:            in.Text,
+		Selection:       in.Selection,
+		AttachmentIDs:   in.AttachmentIDs,
+		References:      in.References,
+		WorkingCopyID:   in.WorkingCopyID,
+	})
+}
+func (q *peerRequest) createComparison(w http.ResponseWriter, r *http.Request) (any, error) {
+	var in model.ComparisonInput
+	if err := peerBody(w, r, &in); err != nil {
+		return nil, err
+	}
+	if _, err := uuid.Parse(in.CommandID); err != nil {
+		return nil, &app.Error{Status: 400, Message: "commandId must be a UUID"}
+	}
+	q.host.configMu.Lock()
+	defer q.host.configMu.Unlock()
+	policy, err := q.host.peerPolicy(r.Context(), q.actor)
+	if err != nil {
+		return nil, os.ErrPermission
+	}
+	if len(in.AttachmentIDs) > 0 && !policy.level.Allows(p.AccessWorkspace) {
+		return nil, os.ErrPermission
+	}
+	kind, id := "chat", in.ChatID
+	if id == "" {
+		kind, id = "agent", in.AgentID
+	}
+	if _, err := q.target(r.Context(), kind, id); err != nil {
+		return nil, err
+	}
+	for _, agentID := range in.AgentIDs {
+		if _, err := q.target(r.Context(), "agent", agentID); err != nil {
+			return nil, err
+		}
+	}
+	return q.host.App.SendComparison(r.Context(), in)
+}
+func (q *peerRequest) comparison(_ http.ResponseWriter, r *http.Request) (any, error) {
+	ctx := r.Context()
+	id := r.PathValue("id")
+	allowWorkspace := q.policy.level.Allows(p.AccessWorkspace)
+	lazySteps := r.URL.Query().Get("steps") == "lazy"
+	results, err := q.host.App.Store.ComparisonResults(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	visible := make([]model.ComparisonResult, 0, len(results))
+	runIDs := make([]string, 0, len(results))
+	for _, item := range results {
+		if _, err := q.target(ctx, "agent", item.Session.AgentID); err != nil {
+			continue
+		}
+		item.Session.NativeID = ""
+		if !allowWorkspace {
+			item.Session.Scope = model.Scope{}
+		}
+		peerRun(&item.Run, allowWorkspace)
+		if lazySteps {
+			stripLazySteps(&item.Run)
+		}
+		runIDs = append(runIDs, item.Run.ID)
+		visible = append(visible, item)
+	}
+	requests, err := store.List[model.Request](ctx, q.host.App.Store.DB, `SELECT data FROM requests
+		WHERE status='pending' AND run_id IN (SELECT value FROM json_each(?)) ORDER BY rowid`, store.JSON(runIDs))
+	if err != nil {
+		return nil, err
+	}
+	if requests == nil {
+		requests = []model.Request{}
+	}
+	return p.PeerComparison{Results: visible, Requests: requests}, nil
 }
 func (q *peerRequest) receipt(_ http.ResponseWriter, r *http.Request) (any, error) {
 	scope := q.actor.scope
@@ -538,7 +702,9 @@ func (q *peerRequest) receipt(_ http.ResponseWriter, r *http.Request) (any, erro
 func (q *peerRequest) command(w http.ResponseWriter, r *http.Request, resource, kind string) (any, error) {
 	var in struct {
 		CommandID string `json:"commandId"`
-		p.Answer
+		Allow     *bool  `json:"allow"`
+		OptionID  string `json:"optionId"`
+		Answers   map[string][]string `json:"answers"`
 	}
 	if err := peerBody(w, r, &in); err != nil {
 		return nil, err
@@ -552,13 +718,44 @@ func (q *peerRequest) command(w http.ResponseWriter, r *http.Request, resource, 
 	switch resource {
 	case "run":
 		i.RunID = id
+		if kind == "allow_run" {
+			i.AllowApprovals = in.Allow
+		}
 	case "session":
 		i.SessionID = id
 	case "request":
 		i.RequestID = id
-		i.Answer = &in.Answer
+		if kind == "answer" {
+			i.Answer = &p.Answer{Allow: in.Allow != nil && *in.Allow, OptionID: in.OptionID, Answers: in.Answers}
+		}
 	}
 	return q.apply(r, i)
+}
+func (q *peerRequest) queueAction(w http.ResponseWriter, r *http.Request) (any, error) {
+	var in struct {
+		CommandID  string `json:"commandId"`
+		Action     string `json:"action"`
+		SteerRunID string `json:"steerRunId"`
+	}
+	if err := peerBody(w, r, &in); err != nil {
+		return nil, err
+	}
+	if q.actor.draining && (in.Action == "send" || in.Action == "run_now") {
+		return nil, &app.Error{Status: 409, Message: "device is draining"}
+	}
+	id := r.PathValue("id")
+	chat, err := q.target(r.Context(), "run", id)
+	if err != nil {
+		return nil, err
+	}
+	return q.apply(r, p.Intent{
+		ID:         in.CommandID,
+		Kind:       "queue_action",
+		ChatID:     chat,
+		RunID:      id,
+		Operation:  in.Action,
+		SteerRunID: in.SteerRunID,
+	})
 }
 func (q *peerRequest) runAction(w http.ResponseWriter, r *http.Request) (any, error) {
 	kind, ok := map[string]string{"pause": "pause", "retry": "retry", "resume": "resume", "stop": "stop", "resolve": "resolve_unknown", "approvals": "allow_run"}[r.PathValue("action")]
@@ -569,6 +766,9 @@ func (q *peerRequest) runAction(w http.ResponseWriter, r *http.Request) (any, er
 }
 func (q *peerRequest) answer(w http.ResponseWriter, r *http.Request) (any, error) {
 	return q.command(w, r, "request", "answer")
+}
+func (q *peerRequest) cancelRequestTimeout(w http.ResponseWriter, r *http.Request) (any, error) {
+	return q.command(w, r, "request", "cancel_request_timeout")
 }
 func (q *peerRequest) resumeQueue(w http.ResponseWriter, r *http.Request) (any, error) {
 	return q.command(w, r, "session", "resume_queue")
@@ -614,7 +814,7 @@ func (q *peerRequest) events(w http.ResponseWriter, r *http.Request) (any, error
 		}
 		if e.Run != nil {
 			run := *e.Run
-			peerRun(&run)
+			peerRun(&run, q.policy.level.Allows(p.AccessWorkspace))
 			e.Run = &run
 		}
 		return err == nil, err
@@ -625,5 +825,34 @@ func (q *peerRequest) events(w http.ResponseWriter, r *http.Request) (any, error
 // Chat exposes the scoped model choices needed by the composer. Provider
 // configuration and credentials are available only to local management.
 func (q *peerRequest) composer(_ http.ResponseWriter, r *http.Request) (any, error) {
-	return q.host.composerMeta(r.Context(), p.Grant{HubID: q.actor.scope.HubID, SpaceID: q.actor.scope.SpaceID, Controller: p.Identity{ID: q.actor.device}}, r.PathValue("id"), "", "", "")
+	return q.host.composerMeta(
+		r.Context(),
+		p.Grant{HubID: q.actor.scope.HubID, SpaceID: q.actor.scope.SpaceID, Controller: p.Identity{ID: q.actor.device}},
+		r.PathValue("id"),
+		"",
+		"",
+		r.URL.Query().Get("provider"),
+	)
+}
+
+func (q *peerRequest) saveAgentSelection(w http.ResponseWriter, r *http.Request) (any, error) {
+	var sel model.Selection
+	if err := peerBody(w, r, &sel); err != nil {
+		return nil, err
+	}
+	agent, err := q.host.App.SaveAgentSelection(r.Context(), r.PathValue("id"), sel)
+	if err != nil {
+		return nil, err
+	}
+	agent.Profile.WorktreeSetup = nil
+	agent.Profile.Delegations = nil
+	if q.policy.level != p.AccessAdmin {
+		agent.Profile.Instructions = ""
+		agent.Profile.Skills = nil
+		agent.Profile.DisabledSkills = nil
+	}
+	if !q.policy.level.Allows(p.AccessWorkspace) {
+		agent.Profile.Scope = model.Scope{}
+	}
+	return agent, nil
 }

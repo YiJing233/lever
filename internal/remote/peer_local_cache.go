@@ -28,7 +28,15 @@ func (h *Host) savePeerIndex(ctx context.Context, view NodeOverview, grant strin
 	view.Agents = slices.Clone(view.Agents)
 	for i := range view.Agents {
 		a := &view.Agents[i]
-		a.Profile = model.Profile{Provider: a.Profile.Provider, Model: a.Profile.Model, Description: a.Profile.Description, AcceptDelegations: a.Profile.AcceptDelegations}
+		a.Profile = model.Profile{
+			Provider:          a.Profile.Provider,
+			Model:             a.Profile.Model,
+			Effort:            a.Profile.Effort,
+			Fast:              a.Profile.Fast,
+			Speed:             a.Profile.Speed,
+			Description:       a.Profile.Description,
+			AcceptDelegations: a.Profile.AcceptDelegations,
+		}
 	}
 	view.Node.Online = false
 	_, _ = h.App.Store.DB.ExecContext(ctx, `INSERT INTO peer_local_index(node_id,epoch,data) SELECT node_id,?,? FROM remote_peers WHERE node_id=? AND grant=?

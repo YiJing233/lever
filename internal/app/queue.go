@@ -21,7 +21,9 @@ func pauseQueue(tx *sql.Tx, sessionID string) error {
 	if _, err := tx.Exec("UPDATE sessions SET data=json_set(data,'$.queuePaused',json('true')) WHERE id=?", sessionID); err != nil {
 		return err
 	}
-	return store.Event(tx, model.Event{Type: "queue"})
+	var chatID string
+	_ = tx.QueryRow("SELECT chat_id FROM sessions WHERE id=?", sessionID).Scan(&chatID)
+	return store.Event(tx, model.Event{Type: "queue", ChatID: chatID, SessionID: sessionID})
 }
 
 func (a *App) hasActiveSessionLocked(sessionID string) bool {
@@ -169,7 +171,9 @@ func (a *App) ResumeQueue(ctx context.Context, sessionID string) error {
 		if _, err := tx.Exec("UPDATE sessions SET data=json_set(data,'$.queuePaused',json('false')) WHERE id=?", sessionID); err != nil {
 			return err
 		}
-		return store.Event(tx, model.Event{Type: "queue"})
+		var chatID string
+		_ = tx.QueryRow("SELECT chat_id FROM sessions WHERE id=?", sessionID).Scan(&chatID)
+		return store.Event(tx, model.Event{Type: "queue", ChatID: chatID, SessionID: sessionID})
 	}); err != nil {
 		return err
 	}
