@@ -55,6 +55,7 @@ import (
 	"unsafe"
 
 	"lever/internal/lanclient"
+	"lever/internal/markdownpreview"
 	"lever/internal/model"
 	"lever/internal/multinode"
 	p "lever/internal/remoteproto"
@@ -440,6 +441,21 @@ func (c *core) requestDirect(ctx context.Context, st p.ClientState, method, path
 }
 
 func (c *core) request(method, path, body string) (json.RawMessage, error) {
+	if method == "POST" && path == "/native/markdown/render" {
+		var args struct {
+			Markdown string `json:"markdown"`
+			DocPath  string `json:"docPath"`
+			RootPath string `json:"rootPath"`
+		}
+		if err := json.Unmarshal([]byte(body), &args); err != nil {
+			return nil, err
+		}
+		rendered := markdownpreview.Render(args.Markdown, markdownpreview.Options{
+			DocumentPath: args.DocPath,
+			RootPath:     args.RootPath,
+		})
+		return json.Marshal(map[string]string{"html": rendered})
+	}
 	accounts, err := c.accounts()
 	if err != nil {
 		return nil, err
@@ -824,6 +840,17 @@ func (c *core) media(path string) ([]byte, string, error) {
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer cancel()
 			return c.directory.Binary(ctx, parts[0], "/agents/"+parts[2]+"/file?"+cleanQuery)
+		}
+		if len(parts) == 4 && parts[0] != "" && parts[1] == "runs" && parts[2] != "" && parts[3] == "preview" {
+			q := u.Query()
+			kind, filePath := q.Get("kind"), q.Get("path")
+			if (kind != "image" && kind != "html" && kind != "visualization") || filePath == "" {
+				return nil, "", errors.New("无效的预览路径")
+			}
+			cleanQuery := url.Values{"kind": {kind}, "path": {filePath}}.Encode()
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			return c.directory.Binary(ctx, parts[0], "/runs/"+parts[2]+"/preview?"+cleanQuery)
 		}
 	}
 	suffix, ok := strings.CutPrefix(path, accounts.SpacePath()+"/")

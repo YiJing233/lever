@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
+	"os"
 	"path"
 	"path/filepath"
 	"slices"
@@ -65,7 +66,45 @@ func (q *peerRequest) git(_ http.ResponseWriter, r *http.Request) (any, error) {
 	case "commits":
 		return workspace.RecentCommits(ctx, root)
 	}
-	return workspace.PeerDiff(ctx, root, dataDir, params.Get("mode"), params.Get("base"), params.Get("head"), workspace.DiffOptions{Path: params.Get("path"), Full: params.Get("full") == "true", IgnoreWhitespace: params.Get("ignoreWhitespace") == "true"})
+	opts := workspace.DiffOptions{
+		Path:             params.Get("path"),
+		Full:             params.Get("full") == "true",
+		IgnoreWhitespace: params.Get("ignoreWhitespace") == "true",
+	}
+	if mode := params.Get("mode"); mode == "turn" || mode == "snapshot" {
+		if opts.Path != "" && (!filepath.IsLocal(opts.Path) || !workspace.PeerAllowsPath(root, opts.Path, dataDir)) {
+			return nil, os.ErrPermission
+		}
+		runID := params.Get("run")
+		var allowed string
+		err := q.host.App.Store.DB.QueryRowContext(ctx,
+			`SELECT r.id FROM runs r JOIN peer_chats c ON c.chat_id=r.chat_id
+			WHERE r.agent_id=?1 AND c.hub=?2 AND c.space=?3 AND (?4='' OR r.id=?4) AND (?5='' OR r.session_id=?5)
+			AND (?4<>'' OR r.status IN ('completed','failed','interrupted')) ORDER BY r.sequence DESC LIMIT 1`,
+			a.ID, q.actor.scope.HubID, q.actor.scope.SpaceID, runID, params.Get("sessionId")).Scan(&allowed)
+		if err != nil {
+			return nil, err
+		}
+		review, err := q.host.App.RunReview(ctx, a.ID, params.Get("sessionId"), allowed)
+		if err != nil {
+			return nil, err
+		}
+		result, err := q.host.App.ReviewDiff(ctx, review, params.Get("root"), mode == "snapshot", opts)
+		if err != nil {
+			return nil, err
+		}
+		result.Files = slices.DeleteFunc(result.Files, func(f model.DiffFile) bool {
+			return !filepath.IsLocal(f.Path) || !workspace.PeerAllowsPath(root, f.Path, dataDir)
+		})
+		result.Untracked = slices.DeleteFunc(result.Untracked, func(p string) bool {
+			return !filepath.IsLocal(p) || !workspace.PeerAllowsPath(root, p, dataDir)
+		})
+		if opts.Path == "" {
+			result.Patch = ""
+		}
+		return result, nil
+	}
+	return workspace.PeerDiff(ctx, root, dataDir, params.Get("mode"), params.Get("base"), params.Get("head"), opts)
 }
 
 func (q *peerRequest) changes(_ http.ResponseWriter, r *http.Request) (any, error) {
