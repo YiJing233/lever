@@ -60,6 +60,6 @@ func chatContextReceipt(transport mcp.Transport, input, script string) (string, 
 		cursor = page["nextCursor"]
 		results = append(results, object{"body": json.RawMessage(text), "bytes": len(text)})
 	}
-	raw, err := json.Marshal(object{"input": input, "tools": names, "results": results})
+	raw, err := json.Marshal(object{"input": input, "tools": names, "toolSchemas": list.Tools, "results": results})
 	return "context:" + string(raw), err
 }

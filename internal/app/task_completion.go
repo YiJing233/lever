@@ -53,14 +53,14 @@ func (a *App) followupTask(ctx context.Context, id string) *model.RunTask {
 func (e *execution) addTaskCompletionTool(server *mcp.Server) {
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "complete_current_task",
-		Description: "Report that the task assigned to this run has been delivered. Lever marks it complete after this run succeeds. Leave it open when input, work or human review is still needed.",
+		Description: "Report that the Lever task assigned to this run has been delivered (only valid when this run is assigned a Lever task with write permissions). Lever marks it complete after this run succeeds. Leave it open when input, work or human review is still needed.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, map[string]bool, error) {
 		e.mu.Lock()
 		defer e.mu.Unlock()
 		if err := e.ctx.Err(); err != nil {
 			return nil, nil, err
 		}
-		if e.run.Selection.Permission == "read_only" || e.permissionChange != nil || e.run.Status != "running" || e.run.Task == nil {
+		if e.run.Selection.Permission == "read_only" || e.permissionChange != nil || e.run.Status != "running" || e.run.Task == nil || e.run.Task.Record == "" {
 			return nil, nil, conflict("This run cannot complete the task")
 		}
 		if !e.run.TaskCompletionRequested {

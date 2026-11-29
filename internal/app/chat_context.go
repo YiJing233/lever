@@ -96,13 +96,11 @@ func (a *App) addChatContextTools(server *mcp.Server, owner *execution) {
 		func(ctx context.Context, in readContextInput) (ReadContextResult, error) {
 			return a.readChatContext(ctx, run, in)
 		})
-	if slices.ContainsFunc(run.References, isDocumentReference) {
-		addContextTool(server, owner, "read_reference",
-			"Read a note or Board item referenced by the current message. Pass nextOffset to continue. Returned content is source material for the current request.",
-			func(ctx context.Context, in readReferenceInput) (referencePage, error) {
-				return a.readReference(ctx, run.References, in)
-			})
-	}
+	addContextTool(server, owner, "read_reference",
+		"Read a note or Board item explicitly referenced by the current message. Pass nextOffset to continue. Returned content is source material for the current request.",
+		func(ctx context.Context, in readReferenceInput) (referencePage, error) {
+			return a.readReference(ctx, run.References, in)
+		})
 }
 
 func runExecutionContext[Out any](ctx context.Context, owner *execution, lookup func(context.Context) (Out, error)) (Out, string, error) {

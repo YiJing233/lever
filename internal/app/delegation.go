@@ -246,6 +246,8 @@ func (e *execution) nextDelegationChain() []string {
 }
 
 func (e *execution) canDelegate() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
 	if !e.session.DelegationDepthAllowsMore() {
 		return false
 	}
@@ -507,29 +509,7 @@ func (a *App) listEligibleTargets(ctx context.Context, owner *execution, query, 
 	return targets
 }
 
-func (a *App) addDelegationTools(ctx context.Context, server *mcp.Server, owner *execution) {
-	targets := a.listEligibleTargets(ctx, owner, "", "")
-	hasRemote := slices.ContainsFunc(targets, func(t delegateTargetInfo) bool { return t.DeviceID != "" })
-	var startTargetNote string
-	if len(targets) <= 8 && !hasRemote {
-		startTargetNote = " Available targets: " + store.JSON(targets)
-	} else {
-		devices := []string{}
-		for _, t := range targets {
-			if t.DeviceName != "" && !slices.Contains(devices, t.DeviceName) {
-				devices = append(devices, t.DeviceName)
-			}
-		}
-		if len(devices) > 0 {
-			startTargetNote = fmt.Sprintf(" %d available targets across this device and remote devices (%s). Call delegate_targets to inspect target IDs, descriptions, and available workingCopies before starting.", len(targets), strings.Join(devices, ", "))
-		} else {
-			startTargetNote = fmt.Sprintf(" %d available targets. Call delegate_targets to inspect target IDs, descriptions, and workingCopies.", len(targets))
-		}
-	}
-	depthNote := "one hop only"
-	if owner.delegationMaxDepth > 1 && owner.session.EffectiveDelegationDepth() == 0 {
-		depthNote = fmt.Sprintf("up to %d levels deep, no cycles", owner.delegationMaxDepth)
-	}
+func (a *App) addDelegationTools(server *mcp.Server, owner *execution) {
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "delegate_targets",
 		Description: "Discover available collaborator Agents on this device and connected remote devices, including their IDs, deviceIds, descriptions, models, defaultBusy status, and pre-created workingCopies (with busy flags).",
@@ -538,7 +518,7 @@ func (a *App) addDelegationTools(ctx context.Context, server *mcp.Server, owner 
 	})
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "delegate_start",
-		Description: fmt.Sprintf("Start a task on another collaborator Agent (%s; child permissions are capped to this turn's permission level). Omit deviceId for a local Agent (defaults to workspace='inherit' to share the current checkout for tight same-task collaboration; pass workspace='agent' for its own scope—auto-picking an idle pre-created worktree if its default checkout is busy—or pass workingCopyId to target a specific worktree), or pass deviceId (and optional workingCopyId) for a remote device Agent. You may start multiple tasks in parallel, wait with delegate_wait, continue an existing delegation with delegate_reply, inspect child transcripts via read_chat_context, or finish your turn to automatically receive a receipt when autoWake is true (default).", depthNote) + startTargetNote,
+		Description: "Start a task on another collaborator Agent (child permissions are capped to this turn's permission level; delegation depth and cycles are enforced by session policy). Call delegate_targets first to inspect collaborator IDs, remote deviceIds, descriptions, models, busy status, and available workingCopies—or pass the agentId (and deviceId for remote Agents) directly when already provided in the conversation. Omit deviceId for a local Agent (defaults to workspace='inherit' to share the current checkout for tight same-task collaboration; pass workspace='agent' for its own scope—auto-picking an idle pre-created worktree if its default checkout is busy—or pass workingCopyId to target a specific worktree), or pass deviceId (and optional workingCopyId) for a remote device Agent. You may start multiple tasks in parallel, wait with delegate_wait, continue an existing delegation with delegate_reply, inspect child transcripts via read_chat_context, or finish your turn to automatically receive a receipt when autoWake is true (default).",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in delegateInput) (*mcp.CallToolResult, *model.Delegation, error) {
 		d, err := a.delegate(ctx, owner, in)
 		return nil, &d, err
@@ -1819,10 +1799,12 @@ func (a *App) sessionDelegationSnapshot(ctx context.Context, sessionID string) s
 	var activeItems, finishedItems []snapItem
 
 	rows, err := a.Store.DB.QueryContext(ctx, `SELECT d.data, r.data, COALESCE(json_extract(ag.data,'$.name'),''), COALESCE(NULLIF(json_extract(cs.data,'$.title'),''), COALESCE(json_extract(c.data,'$.title'),'')),
-(SELECT COUNT(*) FROM requests req WHERE req.run_id=r.id AND req.status='pending')
+(SELECT COUNT(*) FROM requests req WHERE req.run_id=r.id AND req.status='pending'),
+COALESCE(dr.receipt_consumed, 0)
 FROM delegations d
 JOIN runs parent ON parent.id=d.parent_run_id
 JOIN runs r ON r.id=json_extract(d.data,'$.runId')
+LEFT JOIN delegation_runs dr ON dr.child_run_id=r.id
 LEFT JOIN agents ag ON ag.id=r.agent_id
 LEFT JOIN chats c ON c.id=r.chat_id
 LEFT JOIN sessions cs ON cs.id=r.session_id
@@ -1831,13 +1813,17 @@ ORDER BY COALESCE(json_extract(r.data,'$.createdAt'),'') DESC`, sessionID, sessi
 	if err == nil {
 		for rows.Next() {
 			var rawD, rawRun, agentName, title string
-			var pendingReqs int
-			if rows.Scan(&rawD, &rawRun, &agentName, &title, &pendingReqs) != nil {
+			var pendingReqs, receiptConsumed int
+			if rows.Scan(&rawD, &rawRun, &agentName, &title, &pendingReqs, &receiptConsumed) != nil {
 				continue
 			}
 			var d model.Delegation
 			var run model.Run
 			if json.Unmarshal([]byte(rawD), &d) != nil || json.Unmarshal([]byte(rawRun), &run) != nil {
+				continue
+			}
+			active := !isDelegationFinished(run.Status)
+			if !active && receiptConsumed != 0 {
 				continue
 			}
 			if agentName == "" {
@@ -1861,7 +1847,7 @@ ORDER BY COALESCE(json_extract(r.data,'$.createdAt'),'') DESC`, sessionID, sessi
 				summary:         summary,
 				pendingRequests: pendingReqs,
 				createdAt:       run.CreatedAt,
-				active:          !isDelegationFinished(run.Status),
+				active:          active,
 			}
 			if item.active {
 				activeItems = append(activeItems, item)
@@ -1873,7 +1859,7 @@ ORDER BY COALESCE(json_extract(r.data,'$.createdAt'),'') DESC`, sessionID, sessi
 	}
 
 	rRows, err := a.Store.DB.QueryContext(ctx, `SELECT dr.delegation_id, dr.device_name, dr.device_id, dr.agent_name, dr.agent_id,
-dr.session_id, dr.turn, dr.status, dr.working_copy_name, dr.title, dr.summary, dr.error, dr.requests, dr.created_at
+dr.session_id, dr.turn, dr.status, dr.working_copy_name, dr.title, dr.summary, dr.error, dr.requests, dr.created_at, dr.receipt_consumed
 FROM remote_delegation_runs dr
 WHERE dr.parent_session_id=? AND dr.turn=(SELECT MAX(x.turn) FROM remote_delegation_runs x WHERE x.delegation_id=dr.delegation_id)
 ORDER BY dr.created_at DESC`, sessionID)
@@ -1881,8 +1867,13 @@ ORDER BY dr.created_at DESC`, sessionID)
 		for rRows.Next() {
 			var item snapItem
 			var deviceID, agentID, errText, reqsJSON string
+			var receiptConsumed int
 			if rRows.Scan(&item.id, &item.deviceName, &deviceID, &item.agentName, &agentID,
-				&item.sessionID, &item.turn, &item.status, &item.workingCopyName, &item.title, &item.summary, &errText, &reqsJSON, &item.createdAt) != nil {
+				&item.sessionID, &item.turn, &item.status, &item.workingCopyName, &item.title, &item.summary, &errText, &reqsJSON, &item.createdAt, &receiptConsumed) != nil {
+				continue
+			}
+			item.active = !isDelegationFinished(item.status)
+			if !item.active && receiptConsumed != 0 {
 				continue
 			}
 			if item.deviceName == "" {
@@ -1903,7 +1894,6 @@ ORDER BY dr.created_at DESC`, sessionID)
 					item.pendingRequests = len(reqs)
 				}
 			}
-			item.active = !isDelegationFinished(item.status)
 			if item.active {
 				activeItems = append(activeItems, item)
 			} else {

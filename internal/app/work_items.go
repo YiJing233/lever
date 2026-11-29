@@ -322,7 +322,7 @@ func setWorkItemDone(ctx context.Context, tx *sql.Tx, id string, done bool) erro
 func (a *App) addWorkItemTool(server *mcp.Server, owner *execution) {
 	mcp.AddTool(server, &mcp.Tool{
 		Name: "work_item_create",
-		Description: "Propose a follow-up task for the user to confirm in Lever's Board. " +
+		Description: "Propose a follow-up task for the user to confirm in Lever's Board (requires write permissions). " +
 			"Supply a stable requestKey and reuse it if you retry.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, input model.WorkItemInput) (*mcp.CallToolResult, *model.WorkItem, error) {
 		owner.mu.Lock()

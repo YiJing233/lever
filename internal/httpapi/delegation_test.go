@@ -895,6 +895,80 @@ func TestDelegationReadChatContextAndLiveSnapshot(t *testing.T) {
 	if r2.Results[1].Error == "" {
 		t.Fatalf("expected unrelated session read_chat_context to fail, got %s", string(r2.Results[1].Body))
 	}
+
+	// Once the finished delegation is consumed via delegate_wait, subsequent turns
+	// must stop injecting stale <delegation-context> boilerplate.
+	_, rWait := runMCPTurn(f, chat.ID, "main", "",
+		mcpCall{Name: "delegate_wait", Arguments: map[string]any{"id": d.ID}},
+	)
+	if rWait.Results[0].Error != "" {
+		t.Fatalf("delegate_wait failed: %s", rWait.Results[0].Error)
+	}
+	_, r3 := runMCPTurn(f, chat.ID, "main", "",
+		mcpCall{Name: "delegate_list", Arguments: map[string]any{}},
+	)
+	if strings.Contains(r3.Input, "<delegation-context>") {
+		t.Fatalf("expected consumed finished delegation to be omitted from follow-up prompt, got %q", r3.Input)
+	}
+}
+
+func TestMCPToolSchemasRemainByteStableAcrossTurns(t *testing.T) {
+	f := newFixture(t)
+	lead := f.agent("codex")
+	lead.Profile.DelegationPolicy = model.DelegationPolicyAll
+	f.request("PUT", "/agents/"+lead.ID, lead, 200, &lead)
+	worker := f.agent("codex")
+	worker.Name = "Worker"
+	f.request("PUT", "/agents/"+worker.ID, worker, 200, &worker)
+
+	var note model.TaskNote
+	f.request("POST", "/tasks/notes", model.TaskNote{ID: app.ID(), Title: "Spec", Content: json.RawMessage(`{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Spec body"}]}]}`)}, 200, &note)
+
+	chat := f.chat(lead)
+	runSchemaTurn := func(sel *model.Selection, refs []model.Reference) string {
+		t.Helper()
+		var run model.Run
+		f.request("POST", "/messages", model.SendInput{
+			CommandID:  app.ID(),
+			ChatID:     chat.ID,
+			Operation:  "main",
+			Text:       `[chat-context] []`,
+			Selection:  sel,
+			References: refs,
+		}, 200, &run)
+		run = f.wait(run.ID, "completed")
+		var receipt struct {
+			Tools       []string        `json:"tools"`
+			ToolSchemas json.RawMessage `json:"toolSchemas"`
+		}
+		if err := json.Unmarshal([]byte(strings.TrimPrefix(run.Items[0].Text, "context:")), &receipt); err != nil {
+			t.Fatalf("bad context receipt: %v (%s)", err, run.Items[0].Text)
+		}
+		for _, want := range []string{"read_reference", "work_item_create", "agent_create", "complete_current_task", "delegate_targets", "delegate_start"} {
+			if !slices.Contains(receipt.Tools, want) {
+				t.Fatalf("missing static MCP tool %q in %v", want, receipt.Tools)
+			}
+		}
+		return string(receipt.ToolSchemas)
+	}
+
+	// Turn 1: read_only, no @note reference, worker idle.
+	schema1 := runSchemaTurn(&model.Selection{Provider: "codex", Permission: "read_only"}, nil)
+
+	// Make worker actively busy so defaultBusy flips from false to true.
+	workerChat := f.chat(worker)
+	busyRun := f.send(workerChat.ID, "main", "", "[hang]")
+	f.wait(busyRun.ID, "running")
+	defer func() {
+		f.request("POST", "/runs/"+busyRun.ID+"/stop", nil, 200, nil)
+		f.wait(busyRun.ID, "interrupted")
+	}()
+
+	// Turn 2: writable, with @note reference, worker busy.
+	schema2 := runSchemaTurn(&model.Selection{Provider: "codex", Permission: "ask"}, []model.Reference{{Kind: "note", ID: note.ID, Name: note.Title}})
+	if schema1 != schema2 {
+		t.Fatalf("MCP tool schemas drifted across turns:\nturn1=%s\nturn2=%s", schema1, schema2)
+	}
 }
 
 func TestDelegationNestedTwoLevelsAndCyclePrevention(t *testing.T) {

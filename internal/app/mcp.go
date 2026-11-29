@@ -37,20 +37,15 @@ func (a *App) MCP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	server := mcp.NewServer(&mcp.Implementation{Name: "lever", Version: "0.1.0"}, nil)
+	// Keep the MCP tool surface session-stable across turns so prompt caches
+	// stay intact and resident runtimes never observe drifted tool lists.
+	// Per-turn permission, reference, and task checks are enforced at call time.
 	a.addChatContextTools(server, owner)
-	owner.mu.Lock()
-	writable := owner.run.Selection.Permission != "read_only"
-	hasTask := owner.run.Task != nil && owner.run.Task.Record != ""
-	owner.mu.Unlock()
-	if writable {
-		a.addWorkItemTool(server, owner)
-		a.addAgentCreationTool(server, owner)
-		if hasTask {
-			owner.addTaskCompletionTool(server)
-		}
-	}
+	a.addWorkItemTool(server, owner)
+	a.addAgentCreationTool(server, owner)
+	owner.addTaskCompletionTool(server)
 	if owner.canDelegate() {
-		a.addDelegationTools(r.Context(), server, owner)
+		a.addDelegationTools(server, owner)
 	}
 	mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, &mcp.StreamableHTTPOptions{Stateless: true}).ServeHTTP(w, r)
 }
