@@ -1,0 +1,15 @@
+html,
+body {
+  margin: 0;
+  background: var(--background);
+  -webkit-text-size-adjust: 100%;
+}
+.mobile-note-editor {
+  --note-start-gutter: 16px;
+  --note-end-gutter: 16px;
+  padding-block: 8px 40vh;
+}
+.mobile-note-editor .ProseMirror {
+  min-height: 60vh;
+  outline: none;
+}

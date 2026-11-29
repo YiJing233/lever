@@ -15,6 +15,7 @@ node_modules/
 /mobile/ios/build/
 /mobile/ios/Frameworks/
 /mobile/ios/Lever/Resources/Vendor/
+/mobile/ios/Lever/Resources/NoteEditor/
 /desktop/dist/
 *.tsbuildinfo
 

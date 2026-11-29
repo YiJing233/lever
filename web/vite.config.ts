@@ -8,7 +8,7 @@ export default defineConfig(({ mode }) => ({
   plugins: [
     react(),
     tailwindcss(),
-    mode !== "hub" && viteStaticCopy({
+    mode !== "hub" && mode !== "mobile-note" && viteStaticCopy({
       targets: ["cmaps", "standard_fonts", "wasm"].map((directory) => ({
         src: normalizePath(
           fileURLToPath(
@@ -28,11 +28,18 @@ export default defineConfig(({ mode }) => ({
         ? undefined
         : { "/api": { target: "http://127.0.0.1:4778", ws: true } },
   },
+  // The iOS app loads the note editor from its bundle with relative paths.
+  base: mode === "mobile-note" ? "./" : "/",
   build: {
     target: "es2022",
     ...(mode === "hub" ? {
       outDir: "hubassets/dist",
       rollupOptions: { input: fileURLToPath(new URL("./hub.html", import.meta.url)) },
+    } : {}),
+    ...(mode === "mobile-note" ? {
+      outDir: "../mobile/ios/Lever/Resources/NoteEditor",
+      emptyOutDir: true,
+      rollupOptions: { input: fileURLToPath(new URL("./mobile-note.html", import.meta.url)) },
     } : {}),
   },
   worker: { format: "es" },
