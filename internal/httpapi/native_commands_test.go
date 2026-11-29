@@ -128,6 +128,12 @@ func TestPiCompactAndACPSessionCommands(t *testing.T) {
 	f := newFixture(t)
 	pi := model.Agent{Name: "Pi", Profile: model.Profile{Provider: "pi", Scope: model.Scope{Roots: []model.Root{{ID: "root", Path: f.root}}, PrimaryRootID: "root"}}}
 	f.request("POST", "/agents", pi, 200, &pi)
+	var piCatalog model.Catalog
+	f.request("GET", "/providers/pi/models?cwd="+url.QueryEscape(f.root), nil, 200, &piCatalog)
+	if !slices.ContainsFunc(piCatalog.Commands, func(c model.NativeCommand) bool { return c.Name == "fixture-command" }) ||
+		slices.ContainsFunc(piCatalog.Commands, func(c model.NativeCommand) bool { return strings.HasPrefix(c.Name, "skill:") }) {
+		t.Fatalf("Pi catalog should expose commands without duplicating skills: %+v", piCatalog.Commands)
+	}
 	compacted := f.wait(f.send(f.chat(pi).ID, "main", "", "/compact keep paths").ID, "completed")
 	if len(compacted.Items) != 1 || compacted.Items[0].Text != "Compacted: keep paths" {
 		t.Fatal(compacted)
@@ -219,5 +225,61 @@ func TestFreshTopicHandoffAndClaudeCatalogCompact(t *testing.T) {
 	if strings.Contains(string(switchedHistory), "unrelated later main turn") ||
 		!strings.Contains(string(switchedHistory), "continue implementation in fresh topic") {
 		t.Fatalf("switched handoff history violated boundary: %s", string(switchedHistory))
+	}
+}
+
+func TestAntigravityFiltersKnownAndDisabledSkillsFromRuntimeCommands(t *testing.T) {
+	geminiHome := t.TempDir()
+	t.Setenv("GEMINI_HOME", geminiHome)
+	f := newFixture(t)
+
+	writeSkill := func(root, name string) {
+		t.Helper()
+		dir := filepath.Join(root, name)
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		content := "---\nname: " + name + "\ndescription: " + name + " description\n---\n# " + name + "\n"
+		if err := os.WriteFile(filepath.Join(dir, model.SkillEntry), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeSkill(filepath.Join(geminiHome, "config", "skills"), "user-skill")
+	writeSkill(filepath.Join(f.root, ".agents", "skills"), "project-skill")
+	writeSkill(filepath.Join(f.root, ".agents", "skills"), "blocked-skill")
+
+	var catalog model.Catalog
+	f.request("GET", "/providers/antigravity/models?cwd="+url.QueryEscape(f.root), nil, 200, &catalog)
+	if !slices.ContainsFunc(catalog.Commands, func(c model.NativeCommand) bool { return c.Name == "goal" }) ||
+		slices.ContainsFunc(catalog.Commands, func(c model.NativeCommand) bool { return c.Name == "user-skill" }) {
+		t.Fatalf("Antigravity catalog commands should filter user skills: %+v", catalog.Commands)
+	}
+
+	agent := f.agent("antigravity")
+	agent.Profile.DisabledSkills = []string{"blocked-skill"}
+	f.request("PUT", "/agents/"+agent.ID, agent, 200, &agent)
+	chat := f.chat(agent)
+
+	var refs []model.Reference
+	f.request("GET", "/chats/"+chat.ID+"/suggestions?provider=antigravity&kind=slash", nil, 200, &refs)
+	if !slices.ContainsFunc(refs, func(r model.Reference) bool { return r.Kind == "skill" && r.Name == "user-skill" }) ||
+		!slices.ContainsFunc(refs, func(r model.Reference) bool { return r.Kind == "skill" && r.Name == "project-skill" }) ||
+		slices.ContainsFunc(refs, func(r model.Reference) bool { return r.Name == "blocked-skill" }) {
+		t.Fatalf("unexpected Antigravity slash suggestions: %+v", refs)
+	}
+
+	run := f.wait(f.send(chat.ID, "main", "", "check commands").ID, "completed")
+	state := f.sessionRuntime(run.SessionID)
+	if state == nil || state.Commands == nil {
+		t.Fatalf("expected published Antigravity session commands, got %+v", state)
+	}
+	for _, hidden := range []string{"user-skill", "project-skill", "blocked-skill"} {
+		if slices.ContainsFunc(*state.Commands, func(c model.NativeCommand) bool { return c.Name == hidden }) {
+			t.Fatalf("session runtime commands should not expose skill %q: %+v", hidden, *state.Commands)
+		}
+	}
+	if !slices.ContainsFunc(*state.Commands, func(c model.NativeCommand) bool { return c.Name == "goal" }) ||
+		!slices.ContainsFunc(*state.Commands, func(c model.NativeCommand) bool { return c.Name == "compact" }) {
+		t.Fatalf("session runtime commands lost core commands: %+v", *state.Commands)
 	}
 }

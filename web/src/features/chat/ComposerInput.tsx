@@ -92,6 +92,7 @@ export function ComposerInput({
   workingCopyId,
   provider,
   nativeCommands,
+  disabledSkills,
   commandText,
   goal,
   runtimeType,
@@ -127,6 +128,7 @@ export function ComposerInput({
   workingCopyId?: string;
   provider: string;
   nativeCommands?: { session?: NativeCommand[]; catalog?: NativeCommand[] };
+  disabledSkills?: string[];
   commandText?: string;
   goal?: SessionGoal;
   runtimeType?: string;
@@ -267,6 +269,17 @@ export function ComposerInput({
   const draftAsGoal =
     !!commandText &&
     !/^(?:\/|(?:status|show|pause|resume|clear|edit)$)/i.test(commandText);
+  const explicitCommands = suggestionsData.filter(
+    (entry) => entry.kind === "command",
+  );
+  const explicitCommandNames = new Set(
+    explicitCommands.map((entry) => entry.name.trim().toLowerCase()),
+  );
+  const skillNames = suggestionsData
+    .filter((entry) => entry.kind === "skill")
+    .map((entry) => entry.name)
+    .filter((name) => !explicitCommandNames.has(name.trim().toLowerCase()));
+  const acpRuntime = runtimeType === "antigravity" || runtimeType === "acp";
   const native =
     commandList &&
     commandText !== undefined &&
@@ -275,8 +288,12 @@ export function ComposerInput({
       ? runtimeOptions(
           nativeCommands?.session ?? [
             ...(nativeCommands?.catalog ?? []),
-            ...suggestionsData.filter((entry) => entry.kind === "command"),
+            ...explicitCommands,
           ],
+          {
+            skills: skillNames,
+            disabledSkills: acpRuntime ? disabledSkills : undefined,
+          },
         )
           .filter(
             (option) =>

@@ -126,6 +126,9 @@ func (a *App) catalogEntryLocked(key catalogKey, config model.Provider) *catalog
 
 func (a *App) discoverCatalog(config model.Provider, key catalogKey, entry *catalogEntry) (*model.Catalog, error) {
 	value, err := provider.Discover(a.ctx, config, key.cwd)
+	if err == nil && len(value.Commands) > 0 {
+		value.Commands = provider.FilterSkillCommands(value.Commands, a.runtimeNativeSkillNames(a.ctx, key.cwd, config), nil)
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	entry.loading = nil

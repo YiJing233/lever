@@ -222,6 +222,38 @@ func (a *App) skillReferencePaths(ctx context.Context, q store.Queryer, scope mo
 	return paths, ctx.Err()
 }
 
+func (a *App) runtimeNativeSkillNames(ctx context.Context, cwd string, config model.Provider) []string {
+	if !provider.ConfiguredCapabilities(config).SkillContext {
+		return nil
+	}
+	var scope model.Scope
+	if config.Type != "antigravity" && cwd != "" {
+		scope = model.Scope{Roots: []model.Root{{ID: "root", Path: cwd}}, PrimaryRootID: "root"}
+	}
+	dirs, err := a.collectSkillDirectories(ctx, scope, nil, config)
+	if err != nil {
+		return nil
+	}
+	var names []string
+	seen := map[string]bool{}
+	for _, dir := range dirs {
+		if !dir.runtimeNative {
+			continue
+		}
+		for path := range dir.packages(ctx) {
+			if config.Type == "antigravity" && !dir.packageOnly && filepath.Dir(path) != dir.path {
+				continue
+			}
+			skill := withSkillMetadata(skillAt(path, false))
+			if skill.Name != "" && !seen[skill.Name] {
+				seen[skill.Name] = true
+				names = append(names, skill.Name)
+			}
+		}
+	}
+	return names
+}
+
 func (a *App) SkillSources(ctx context.Context, scope model.Scope, runtime string) ([]model.SkillSource, error) {
 	config, err := configuredProvider(ctx, a.Store.DB, runtime)
 	if err != nil {
@@ -286,6 +318,10 @@ func (a *App) prepareSkillPlan(ctx context.Context, scope model.Scope, profile m
 				discovered[path] = true
 				skill := withSkillMetadata(skillAt(path, false))
 				native := dir.runtimeNative && (config.Type != "antigravity" || dir.packageOnly || filepath.Dir(path) == dir.path)
+				advertised := native || (config.Type == "antigravity" && filepath.Base(filepath.Dir(dir.path)) == ".gemini" && filepath.Dir(path) == dir.path)
+				if caps.SkillContext && advertised && skill.Name != "" && !slices.Contains(plan.NativeSkills, skill.Name) {
+					plan.NativeSkills = append(plan.NativeSkills, skill.Name)
+				}
 				if !filter(skill) && caps.SkillContext && !native {
 					catalog = append(catalog, skillCatalogEntry{skill.Name, skill.Description, filepath.Join(path, model.SkillEntry)})
 				}
@@ -299,6 +335,9 @@ func (a *App) prepareSkillPlan(ctx context.Context, scope model.Scope, profile m
 		}
 		plan.Bundled = append(plan.Bundled, path)
 		if caps.SkillContext {
+			if config.Type == "antigravity" && skill.Name != "" && !slices.Contains(plan.NativeSkills, skill.Name) {
+				plan.NativeSkills = append(plan.NativeSkills, skill.Name)
+			}
 			catalog = append(catalog, skillCatalogEntry{skill.Name, skill.Description, filepath.Join(skillContextDirectory(assets), "skills", filepath.Base(path), model.SkillEntry)})
 		}
 	}

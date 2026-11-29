@@ -216,11 +216,10 @@ func piCommands(ctx context.Context, p *device.Process) ([]model.NativeCommand, 
 	}
 	var commands []model.NativeCommand
 	for _, ref := range refs {
-		name := ref.Name
 		if ref.Kind == "skill" {
-			name = "skill:" + name
+			continue
 		}
-		commands = append(commands, model.NativeCommand{Name: name, Description: ref.Description})
+		commands = append(commands, model.NativeCommand{Name: ref.Name, Description: ref.Description})
 	}
 	return commands, nil
 }

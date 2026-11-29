@@ -9027,6 +9027,68 @@ test("closing a tab restores the most recently selected open tab", async ({
   await expect(page.locator(".files-panel")).toBeHidden();
 });
 
+test("slash menu does not duplicate Skills inside runtime commands on Antigravity and Pi", async ({
+  page,
+}) => {
+  await createAgent(page, "命令去重");
+  await setComposerMode(page, "chat");
+  const input = page.getByRole("textbox", { name: "发送消息", exact: true });
+  const picker = page.getByRole("dialog", { name: "选择模型和运行时" });
+  const runtimeCommands = page.getByRole("group", {
+    name: "运行时命令",
+    exact: true,
+  });
+  const skills = page.getByRole("group", { name: "技能", exact: true });
+
+  await page.getByRole("button", { name: "选择模型和运行时" }).click();
+  await picker.getByRole("radio", { name: "Antigravity", exact: true }).click();
+  await page.keyboard.press("Escape");
+
+  // Trigger a turn so Antigravity publishes session-scoped runtime commands.
+  await input.fill("hello");
+  await send(page);
+  await expect(
+    page.locator(".chat-panel .conversation > .run-content").last(),
+  ).toHaveAttribute("data-status", "completed");
+
+  await input.click();
+  await input.pressSequentially("/");
+  await expect(
+    skills.getByRole("option", { name: /^\/fixture-review/ }),
+  ).toBeVisible();
+  await expect(
+    runtimeCommands.getByRole("option", { name: /^\/goal/ }),
+  ).toBeVisible();
+  await expect(
+    runtimeCommands.getByRole("option", { name: /fixture-review/ }),
+  ).toHaveCount(0);
+  await input.press("Escape");
+  await input.press("Backspace");
+
+  await page.getByRole("button", { name: "选择模型和运行时" }).click();
+  await picker.getByRole("radio", { name: "Pi", exact: true }).click();
+  await page.keyboard.press("Escape");
+
+  await input.click();
+  await input.pressSequentially("/");
+  await expect(
+    skills.getByRole("option", { name: /^\/fixture-review/ }),
+  ).toBeVisible();
+  await expect(
+    runtimeCommands.getByRole("option", { name: /^\/fixture-command/ }),
+  ).toBeVisible();
+  await expect(
+    runtimeCommands.getByRole("option", { name: /fixture-review/ }),
+  ).toHaveCount(0);
+  await input.press("Escape");
+  await input.press("Backspace");
+
+  // Restore Codex as the latest selection so later createAgent calls stay isolated.
+  await page.getByRole("button", { name: "选择模型和运行时" }).click();
+  await picker.getByRole("radio", { name: "Codex", exact: true }).click();
+  await page.keyboard.press("Escape");
+});
+
 test("inserts inline Skills in existing text on Antigravity, Pi and DeepSeek Harness", async ({
   page,
 }) => {

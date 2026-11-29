@@ -18,8 +18,9 @@ type SkillPlan struct {
 	Roots                  []string
 	Bundled                []string
 	Disabled               []string
-	Context                string `json:",omitempty"`
-	Changed                bool   `json:",omitempty"`
+	NativeSkills           []string          `json:",omitempty"`
+	Context                string            `json:",omitempty"`
+	Changed                bool              `json:",omitempty"`
 	ClaudeDirectories      []string
 	ClaudeStage            string
 	AntigravityRoot        string

@@ -98,6 +98,41 @@ func TestAntigravityDetectsUserCLIAndHonorsExplicitPaths(t *testing.T) {
 	}
 }
 
+func TestFilterSkillCommandsRemovesKnownAndDisabledSkills(t *testing.T) {
+	advertised := []model.NativeCommand{
+		{Name: "goal", Description: "Set goal"},
+		{Name: "compact", Description: "Compact"},
+		{Name: "grill-me", Description: "Interview"},
+		{Name: "agy-customizations", Description: "Built-in guide"},
+		{Name: "internal-search", Description: "User skill"},
+		{Name: "Project-Helper", Description: "Project skill"},
+		{Name: "disabled-skill", Description: "Disabled skill"},
+		{Name: "plugin:disabled-short", Description: "Disabled namespaced skill"},
+	}
+	got := FilterSkillCommands(
+		advertised,
+		[]string{"internal-search", "project-helper", "goal"},
+		[]string{"disabled-skill", "disabled-short", "compact"},
+	)
+	names := make([]string, 0, len(got))
+	for _, cmd := range got {
+		names = append(names, cmd.Name)
+	}
+	want := []string{"goal", "compact", "grill-me", "agy-customizations"}
+	if len(names) != len(want) {
+		t.Fatalf("got %v, want %v", names, want)
+	}
+	for i := range want {
+		if names[i] != want[i] {
+			t.Fatalf("got %v, want %v", names, want)
+		}
+	}
+	empty := FilterSkillCommands([]model.NativeCommand{{Name: "only-skill"}}, []string{"only-skill"}, nil)
+	if empty == nil || len(empty) != 0 {
+		t.Fatalf("expected non-nil empty command list, got %#v", empty)
+	}
+}
+
 func TestAntigravityFiltersSignInOutput(t *testing.T) {
 	valid := "https://accounts.google.com/o/oauth2/v2/auth?response_type=code&state=nonce&redirect_uri=http%3A%2F%2F127.0.0.1%3A43210%2F"
 	for _, raw := range []string{valid, strings.Replace(valid, "https:", "http:", 1), strings.Replace(valid, "accounts.google.com", "evil.example", 1), strings.Replace(valid, "127.0.0.1", "localhost", 1), valid + "&state=second", strings.Replace(valid, "43210", "80", 1)} {

@@ -1610,6 +1610,7 @@ export function Composer({
             session: sessionRuntime?.commands,
             catalog: catalog.data?.commands,
           }}
+          disabledSkills={profile.disabledSkills}
           commandText={
             !draft.quote && !draft.files.length && !prompt.references.length
               ? prompt.text.trim()

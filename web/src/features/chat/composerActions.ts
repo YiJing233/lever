@@ -1,6 +1,6 @@
 import type { TFunction } from "i18next";
 import type { NativeCommand, Reference } from "@/api/types.gen";
-import { searchComposerOptions } from "./composerSearch";
+import { searchComposerOptions } from "./composerSearch.ts";
 
 export type ComposerCommand = "chat" | "topic" | "model" | "compare" | "after";
 export type ComposerPage = "actions" | "command" | "mention" | "goal";
@@ -28,24 +28,51 @@ const reserved = new Set([
 ]);
 const commonNative = new Set(["goal", "loop", "compact", "context"]);
 
-export function runtimeOptions(commands: NativeCommand[]): ComposerOption[] {
+export function runtimeOptions(
+  commands: NativeCommand[],
+  options?: {
+    skills?: Iterable<string>;
+    disabledSkills?: Iterable<string>;
+  },
+): ComposerOption[] {
   const seen = new Set(reserved);
+  const skillNames = new Set<string>();
+  for (const name of options?.skills ?? []) {
+    const normalized = name.trim().toLowerCase();
+    if (normalized) skillNames.add(normalized);
+  }
+  const disabledNames = new Set<string>();
+  for (const name of options?.disabledSkills ?? []) {
+    const normalized = name.trim().toLowerCase();
+    if (normalized) disabledNames.add(normalized);
+  }
   return commands
     .filter(({ name }) => {
-      if (seen.has(name)) return false;
-      seen.add(name);
+      const trimmed = name.trim();
+      const lower = trimmed.toLowerCase();
+      if (!trimmed || seen.has(lower)) return false;
+      if (!commonNative.has(lower)) {
+        if (skillNames.has(lower)) return false;
+        const short = lower.slice(lower.lastIndexOf(":") + 1);
+        if (disabledNames.has(lower) || disabledNames.has(short)) return false;
+      }
+      seen.add(lower);
       return true;
     })
     .sort(
       (a, b) =>
-        Number(commonNative.has(b.name)) - Number(commonNative.has(a.name)),
+        Number(commonNative.has(b.name.trim().toLowerCase())) -
+        Number(commonNative.has(a.name.trim().toLowerCase())),
     )
-    .map(({ name, argumentHint, description }) => ({
-      id: `native:${name}`,
-      name: `/${name}`,
-      description: [argumentHint, description].filter(Boolean).join(" · "),
-      native: true,
-    }));
+    .map(({ name, argumentHint, description }) => {
+      const trimmed = name.trim();
+      return {
+        id: `native:${trimmed}`,
+        name: `/${trimmed}`,
+        description: [argumentHint, description].filter(Boolean).join(" · "),
+        native: true,
+      };
+    });
 }
 
 export function actionOptions(

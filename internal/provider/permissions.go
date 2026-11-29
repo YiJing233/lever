@@ -254,6 +254,11 @@ func NormalizeCatalog(config model.Provider, catalog model.Catalog) model.Catalo
 		}
 		catalog.Models = models
 	}
+	if config.Type == "pi" && len(catalog.Commands) > 0 {
+		catalog.Commands = slices.DeleteFunc(slices.Clone(catalog.Commands), func(command model.NativeCommand) bool {
+			return strings.HasPrefix(command.Name, "skill:")
+		})
+	}
 	if config.Type == "antigravity" {
 		return antigravityPermissions(config, catalog)
 	}

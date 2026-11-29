@@ -94,6 +94,17 @@ func TestCodexCatalogServiceTiersAndSelectionValidation(t *testing.T) {
 	if !normalized.Models[0].Fast || !slices.Equal(normalized.Models[0].Speeds, []string{"fast"}) {
 		t.Fatalf("NormalizeCatalog did not backfill legacy fast speed: %+v", normalized.Models[0])
 	}
+	piNormalized := NormalizeCatalog(model.Provider{Type: "pi"}, model.Catalog{
+		Provider: "pi",
+		Commands: []model.NativeCommand{
+			{Name: "compact"},
+			{Name: "fixture-command"},
+			{Name: "skill:fixture-review"},
+		},
+	})
+	if len(piNormalized.Commands) != 2 || piNormalized.Commands[0].Name != "compact" || piNormalized.Commands[1].Name != "fixture-command" {
+		t.Fatalf("NormalizeCatalog did not strip Pi skill commands: %+v", piNormalized.Commands)
+	}
 
 	codexCfg := model.Provider{ID: "codex", Type: "codex"}
 	claudeCfg := model.Provider{ID: "claude", Type: "claude"}

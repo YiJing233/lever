@@ -50,6 +50,8 @@ type acpRuntime struct {
 	compacted          bool
 	modelContextWindow int64
 	skillCommands      map[string]bool
+	nativeSkills       []string
+	disabledSkills     []string
 	commandUpdate  chan struct{}
 	background    *antigravityBackground
 	interruptDone <-chan struct{}
@@ -593,15 +595,17 @@ func runACP(ctx context.Context, in Input, sink Sink) error {
 	if c.agyCLI && caps.MultiRoot && in.Skills.AntigravityCatalogRoot != "" {
 		directories = append(directories, in.Skills.AntigravityCatalogRoot)
 	}
+	c.mu.Lock()
+	c.nativeSkills = slices.Clone(in.Skills.NativeSkills)
+	c.disabledSkills = slices.Clone(in.Skills.Disabled)
 	if caps.MultiRoot && in.Skills.AntigravityRoot != "" {
 		directories = append(directories, in.Skills.AntigravityRoot)
-		c.mu.Lock()
 		c.skillCommands = make(map[string]bool, len(in.Skills.AntigravitySkills))
 		for _, name := range in.Skills.AntigravitySkills {
 			c.skillCommands[name] = true
 		}
-		c.mu.Unlock()
 	}
+	c.mu.Unlock()
 	servers := []acp.McpServer{}
 	if in.MCPURL != "" {
 		if c.initial.AgentCapabilities.McpCapabilities.Http {
@@ -1249,12 +1253,14 @@ func (c *acpRuntime) handleElicitation(ctx context.Context, raw json.RawMessage)
 	return object{"action": "accept", "content": content}, nil
 }
 
-// Turn-local names carry a file selection across ACP and do not belong in
-// the composer's command picker. The caller holds c.mu.
+// Turn-local names carry a file selection across ACP, and known or disabled
+// Skills belong in the Skills picker rather than the runtime command list.
+// The caller holds c.mu.
 func (c *acpRuntime) publishCommands(commands []model.NativeCommand) error {
 	if len(c.skillCommands) > 0 {
 		commands = slices.DeleteFunc(slices.Clone(commands), func(command model.NativeCommand) bool { return c.skillCommands[command.Name] })
 	}
+	commands = FilterSkillCommands(commands, c.nativeSkills, c.disabledSkills)
 	return c.sink.UpdateRuntime(func(s *model.SessionRuntime) { s.Commands = &commands })
 }
 

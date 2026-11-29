@@ -34,6 +34,32 @@ func hasCommand(commands []model.NativeCommand, name string) bool {
 	return name != "" && slices.ContainsFunc(commands, func(c model.NativeCommand) bool { return c.Name == name })
 }
 
+func isCoreNativeCommand(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "goal", "loop", "compact", "context":
+		return true
+	default:
+		return false
+	}
+}
+
+// FilterSkillCommands removes runtime-advertised commands that correspond to
+// known or disabled Skills rather than standalone slash commands.
+func FilterSkillCommands(commands []model.NativeCommand, skillNames, disabledSkills []string) []model.NativeCommand {
+	if len(commands) == 0 || (len(skillNames) == 0 && len(disabledSkills) == 0) {
+		return commands
+	}
+	return slices.DeleteFunc(slices.Clone(commands), func(command model.NativeCommand) bool {
+		if isCoreNativeCommand(command.Name) {
+			return false
+		}
+		if slices.ContainsFunc(skillNames, func(name string) bool { return strings.EqualFold(command.Name, name) }) {
+			return true
+		}
+		return model.SkillDisabled(disabledSkills, command.Name)
+	})
+}
+
 // Claude and Pi parse a slash command only at the start of the user message.
 // A runtime handoff can point them to the transcript through their system
 // prompt without turning historical user content into system instructions.

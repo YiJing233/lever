@@ -273,6 +273,11 @@ func acpFixture() {
 			save()
 			commands := []object{{"name": "goal", "description": "Work toward an objective", "input": object{"hint": "objective"}}, {"name": "compact", "description": "Summarize the current conversation"}}
 			if antigravity {
+				if geminiHome := os.Getenv("GEMINI_HOME"); geminiHome != "" {
+					for _, skill := range fixtureSkills(filepath.Join(geminiHome, "config", "skills")) {
+						commands = append(commands, object{"name": skill["name"], "description": skill["description"]})
+					}
+				}
 				for _, root := range append([]any{cwd}, directories...) {
 					for _, skill := range fixtureSkills(filepath.Join(str(root), ".agents", "skills")) {
 						commands = append(commands, object{"name": skill["name"], "description": skill["description"]})
