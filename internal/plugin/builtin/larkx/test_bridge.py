@@ -413,8 +413,8 @@ class BridgeTest(unittest.TestCase):
         self.assertIn("- **列A**：`a | b` ｜ **列B**：**ok**", sent["text"])
         self.assertNotIn("| --- |", sent["text"])
 
-        for hidden_slash in ("**/ai** 说明", "`/ai` 说明", "[/ai](https://example.com)", "# /ai 标题",
-                             "> /ai 引用", "```bash\n/ai run\n```", "---\n\n/ai hello", "```bash\n\n```\n/ai"):
+        for hidden_slash in ("**/ai** 说明", "`/ai` 说明", "[/ai](https://example.com)", "[/ai](github.com/alfredxw/lever)",
+                             "# /ai 标题", "> /ai 引用", "```bash\n/ai run\n```", "---\n\n/ai hello", "```bash\n\n```\n/ai"):
             text, blocks, use_md = prepare_reply(hidden_slash)
             self.assertTrue(use_md, hidden_slash)
             self.assertFalse(text.lstrip().startswith("/"), hidden_slash)
@@ -426,19 +426,89 @@ class BridgeTest(unittest.TestCase):
             _, _, use_md = prepare_reply(degenerate)
             self.assertFalse(use_md, degenerate)
 
+    def test_schemeless_markdown_links_and_non_web_targets(self):
+        # Local file links, unsafe schemes, emails, and bare domains in the body stay plain text.
+        for plain in (
+            "见 [bridge.py](bridge.py) 和 [bridge.py](bridge.py#L10-L20)",
+            "查看 [README.md](README.md) 与 [install.sh](install.sh) 与 [lib.so](lib.so)",
+            "文件 [bridge.py](internal/plugin/builtin/larkx/bridge.py) 和 [App.tsx](App.tsx)",
+            "协议 [notes](file:///tmp/notes.md)、[xss](javascript:alert(1))、[mail](mailto:a@example.com)、[e](user@example.org)",
+            "空链接 [bad](https://) 与数组 arr[i](arg)",
+            "正文裸域名 github.com/alfredxw/lever 和 user.id 不自动转链接",
+        ):
+            with self.subTest(plain=plain):
+                self.assertEqual(self.request("reply", text=plain)["status"], "ok")
+                self.assertEqual(self.client.send_message.call_args.args[0], {"kind": "text", "text": plain})
+
+        # Valid scheme-less web links in Markdown syntax normalize to https:// while preserving inline styling.
+        for raw, rendered, fallback in [
+            ("[Lever](github.com/alfredxw/lever)",
+             "[Lever](https://github.com/alfredxw/lever)",
+             "Lever (https://github.com/alfredxw/lever)"),
+            ("[Lever](//github.com/alfredxw/lever)",
+             "[Lever](https://github.com/alfredxw/lever)",
+             "Lever (https://github.com/alfredxw/lever)"),
+            ("[Lever](<github.com/alfredxw/lever>)",
+             "[Lever](https://github.com/alfredxw/lever)",
+             "Lever (https://github.com/alfredxw/lever)"),
+            ("[Lever]( github.com/alfredxw/lever 'Lever' )",
+             "[Lever](https://github.com/alfredxw/lever)",
+             "Lever (https://github.com/alfredxw/lever)"),
+            ("[[Lever](github.com/alfredxw/lever)]",
+             "[[Lever](https://github.com/alfredxw/lever)]",
+             "[Lever (https://github.com/alfredxw/lever)]"),
+            ("[Wiki](en.wikipedia.org/wiki/Foo_(bar))",
+             "[Wiki](https://en.wikipedia.org/wiki/Foo_(bar))",
+             "Wiki (https://en.wikipedia.org/wiki/Foo_(bar))"),
+            ("[Notion](notion.so/my-page) 与 [uv](astral.sh/uv) 与 [内网](docs.example.lan/guide)",
+             "[Notion](https://notion.so/my-page) 与 [uv](https://astral.sh/uv) 与 [内网](https://docs.example.lan/guide)",
+             "Notion (https://notion.so/my-page) 与 uv (https://astral.sh/uv) 与 内网 (https://docs.example.lan/guide)"),
+            ("[中文](例子.测试/使用说明)",
+             "[中文](https://例子.测试/使用说明)",
+             "中文 (https://例子.测试/使用说明)"),
+            ("查看 [**bridge.py**](bridge.py)",
+             "查看 [**bridge.py**](bridge.py)",
+             "查看 [bridge.py](bridge.py)"),
+        ]:
+            with self.subTest(raw=raw):
+                text, blocks, use_md = prepare_reply(raw)
+                self.assertTrue(use_md)
+                self.assertEqual(render_normalized_markdown(blocks), rendered)
+                self.assertEqual(markdown_plain_text(blocks), fallback)
+
     def test_reply_suffix_preserves_plain_text_and_formats_custom_markdown(self):
-        for suffix, tail in [("", ""), ("   ", ""), ("收到 👍", "\n\n—— 收到 👍")]:
+        for suffix, tail in [
+            ("", ""),
+            ("   ", ""),
+            ("收到 👍", "\n\n—— 收到 👍"),
+            ("Lever v1.2.3", "\n\n—— Lever v1.2.3"),
+            ("Powered by node.js", "\n\n—— Powered by node.js"),
+            ("hello.world", "\n\n—— hello.world"),
+            ("AI助手.已审核", "\n\n—— AI助手.已审核"),
+            ("john.co@example.com", "\n\n—— john.co@example.com"),
+            ("my-site.com_test", "\n\n—— my-site.com_test"),
+            ("bridge.py", "\n\n—— bridge.py"),
+            ("github.com:999999", "\n\n—— github.com:999999"),
+        ]:
             with self.subTest(suffix=suffix):
                 self.assertEqual(self.request("reply", text="完成", signature=suffix)["status"], "ok")
                 self.assertEqual(self.client.send_message.call_args.args[0], {"kind": "text", "text": "完成" + tail})
 
         url = "https://example.com/docs"
         docs = "https://例子.测试/使用说明"
+        lever = "github.com/alfredxw/lever"
         for suffix, rendered in [
             (url, "—— " + url),
             (f"`{docs}` 和 **{docs}**。", f"—— `{docs}` 和 **[{docs}]({docs})**。"),
             (f"—— **📚 [文档]({url})**", f"—— **📚 [文档]({url})**"),
             (f"> 签名\r\n> [文档]({url})", f"——\n\n> 签名\n> [文档]({url})"),
+            (f"[Lever]({lever})", f"—— [Lever](https://{lever})"),
+            (lever, f"—— [{lever}](https://{lever})"),
+            (f"访问{lever}。", f"—— 访问[{lever}](https://{lever})。"),
+            (f"`{lever}` 和 **{lever}**。", f"—— `{lever}` 和 **[{lever}](https://{lever})**。"),
+            (f"[{lever}]", f"—— [[{lever}](https://{lever})]"),
+            ("www.example.com", "—— [www.example.com](https://www.example.com)"),
+            ("notion.so/my-page", "—— [notion.so/my-page](https://notion.so/my-page)"),
         ]:
             with self.subTest(suffix=suffix):
                 self.assertEqual(self.request("reply", text="完成", signature=suffix)["status"], "ok")
@@ -459,9 +529,12 @@ class BridgeTest(unittest.TestCase):
             {"messages": {"50": self.raw}} if method == "messages.PullMessagesByIdsRequest" else {"message": {"id": "920"}}
         )
         url = "https://github.com/alfredxw/lever"
+        bare = "github.com/alfredxw/lever"
         docs = "https://例子.测试/使用说明"
         for body, suffix, label, href in [
             ("收到", f"[Lever]({url})", "Lever", url),
+            ("收到", f"[Lever]({bare})", "Lever", url),
+            ("收到", bare, bare, url),
             ("```py\nprint(1)", f"—— [Lever]({url})", "Lever", url),
             ("收到", docs, docs, docs),
         ]:
@@ -623,11 +696,15 @@ class BridgeTest(unittest.TestCase):
         self.assertEqual(res, {"status": "ok", "remoteId": "921"})
         self.client.send_msg.assert_called_once_with("**bold**", "66")
 
-        self.client.send_msg.reset_mock()
-        res = channel.handle({"method": "reply", "chat": "66", "message": "50", "text": "完成",
-                              "signature": "[Lever](https://github.com/alfredxw/lever)"})
-        self.assertEqual(res, {"status": "ok", "remoteId": "921"})
-        self.client.send_msg.assert_called_once_with("完成\n\n—— Lever (https://github.com/alfredxw/lever)", "66")
+        for sig, want in [
+            ("[Lever](https://github.com/alfredxw/lever)", "完成\n\n—— Lever (https://github.com/alfredxw/lever)"),
+            ("[Lever](github.com/alfredxw/lever)", "完成\n\n—— Lever (https://github.com/alfredxw/lever)"),
+            ("github.com/alfredxw/lever", "完成\n\n—— https://github.com/alfredxw/lever"),
+        ]:
+            self.client.send_msg.reset_mock()
+            res = channel.handle({"method": "reply", "chat": "66", "message": "50", "text": "完成", "signature": sig})
+            self.assertEqual(res, {"status": "ok", "remoteId": "921"})
+            self.client.send_msg.assert_called_once_with(want, "66")
         self.client.send_msg.reset_mock()
 
         def fail_500(method, params):

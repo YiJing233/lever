@@ -233,13 +233,22 @@ TABLE_SEP_CELL_RE = re.compile(r"^:?-{1,}:?$")
 
 # Inline Markdown tokens. Inline code is matched first so formatting/URLs inside backticks stay literal.
 # Use local (?i:https?) instead of global re.I to avoid Python's Unicode case-folding bug on non-ASCII negated classes.
+LINK_DEST = r"(?:<[^<>\s]{1,4000}>|(?!<)(?:[^\s()]|\([^\s()]*\)){1,4000})"
+LINK_TITLE = r"(?:[ \t]+(?:\"[^\"\n]*\"|'[^'\n]*'))?"
 INLINE_CODE_OR_LINK = (
     r"``(?:[^`\n]|`(?!`))+``"
     r"|`[^`\n]+`"
-    r"|!?\[[^\]\n]{1,400}\]\((?i:https?)://(?:[^\s()]|\([^\s()]*\)){1,4000}(?:[ \t]+\"[^\"\n]*\")?\)"
+    rf"|!?\[[^\[\]\n]{{1,400}}\]\([ \t]*{LINK_DEST}{LINK_TITLE}[ \t]*\)"
 )
 # Allow Unicode names and paths, leaving surrounding CJK punctuation and emoji outside the link.
 BARE_URL = r"(?i:https?)://[\w./:%?#@!$&'()*+,;=~\[\]-]{1,4000}"
+BARE_DOMAIN = (
+    r"(?<![A-Za-z0-9_@/:.-])"
+    r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+    r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+"
+    r"(?::\d+)?"
+    r"(?:[/?#][\w./:%?#@!$&'()*+,;=~\[\]-]{0,4000}|(?![A-Za-z0-9_@-]|\.[A-Za-z0-9_-]|:\d))"
+)
 INLINE_RE = re.compile(
     f"({INLINE_CODE_OR_LINK}"
     r"|\*\*\*(?=\S)[^\n]+?(?<=\S)\*\*\*"
@@ -250,9 +259,39 @@ INLINE_RE = re.compile(
     f"|{BARE_URL})"
 )
 SDK_LINK_RE = re.compile(f"{INLINE_CODE_OR_LINK}|(?P<url>{BARE_URL})")
+BARE_DOMAIN_SCAN_RE = re.compile(f"{INLINE_CODE_OR_LINK}|{BARE_URL}|(?P<domain>{BARE_DOMAIN})")
 LINK_MD_RE = re.compile(
-    r"^(!?)\[([^\]]*)\]\(((?i:https?)://(?:[^\s()]|\([^\s()]*\))+)(?:[ \t]+\"[^\"\n]*\")?\)$"
+    rf"^(!?)\[([^\[\]]*)\]\([ \t]*({LINK_DEST}){LINK_TITLE}[ \t]*\)$"
 )
+HTTP_URL_RE = re.compile(r"^(?i:https?)://[^/\s]")
+HOST_LABEL_RE = re.compile(r"^[^\W_](?:(?:[^\W_]|-){0,61}[^\W_])?$")
+UNICODE_TLD_RE = re.compile(r"^[^\W_\d]{2,24}$")
+# Unambiguous web TLDs accepted without a scheme in Markdown links (excluding common source/doc file extensions).
+WEB_TLDS = frozenset({
+    "com", "org", "net", "edu", "gov", "mil", "int", "info", "biz", "name", "pro", "mobi", "tel", "asia",
+    "dev", "app", "io", "ai", "co", "xyz", "site", "online", "tech", "cloud", "page", "link", "wiki",
+    "blog", "news", "shop", "store", "run", "tools", "codes", "build", "design", "studio", "space",
+    "world", "today", "live", "work", "top", "vip", "club", "icu", "pub", "fun", "one", "art", "bot",
+    "chat", "docs", "help", "guide", "hub", "lab", "labs", "network", "systems", "solutions", "services",
+    "agency", "digital", "media", "press", "email", "social", "team", "group", "center", "zone", "plus",
+    "now", "new", "box", "fyi", "moe", "win", "wang", "xin", "ren", "red", "blue", "ink", "ltd", "inc",
+    "cn", "hk", "tw", "jp", "kr", "sg", "uk", "de", "fr", "eu", "au", "ca", "us", "nl", "se", "ch", "nz",
+    "br", "ru", "ua", "cz", "dk", "fi", "no", "ie", "pt", "gr", "tr", "il", "ae", "sa", "za", "mx", "ar",
+    "cl", "pe", "th", "vn", "my", "ph", "me", "tv", "gg", "fm", "ly", "to", "im", "vc", "ac", "be", "it",
+    "id", "at", "is",
+})
+# TLDs that collide with common filenames (e.g. bridge.py, README.md, install.sh) or internal hosts:
+# only treat as web URLs without a scheme when followed by a /path or ?query.
+PATH_ONLY_TLDS = frozenset({
+    "so", "sh", "cc", "py", "md", "rs", "pl", "ml", "in", "am", "as", "es", "la", "pm", "ps",
+    "internal", "local", "lan", "corp", "home", "intranet",
+})
+# Tighter subset for bare scheme-less URLs in reply suffixes (avoids linkifying prose like hello.world).
+BARE_WEB_TLDS = frozenset({
+    "com", "org", "net", "edu", "gov", "cn", "hk", "tw", "jp", "kr", "sg", "uk", "de", "fr", "eu",
+    "au", "ca", "us", "io", "ai", "dev", "app", "co", "xyz", "site", "online", "tech", "cloud", "wiki",
+    "me", "tv", "gg",
+})
 _URL_TRAILING_PUNCT = set("?!.,:;*_~'\"")
 _URL_CLOSE_BRACKETS = {")": "(", "]": "[", "}": "{"}
 
@@ -325,7 +364,76 @@ def _trim_bare_url(url):
     return url
 
 
-def _inline_tokens(text, styles=()):
+def _normalize_schemeless_url(candidate, *, bare=False):
+    if not candidate or candidate[0] in "/.#?@:" or "\\" in candidate:
+        return ""
+    sep = len(candidate)
+    for ch in "/?#":
+        pos = candidate.find(ch)
+        if 0 <= pos < sep:
+            sep = pos
+    authority, rest = candidate[:sep], candidate[sep:]
+    if not authority or "@" in authority:
+        return ""
+    host = authority
+    if ":" in authority:
+        host, _, port = authority.rpartition(":")
+        if not host or ":" in host or not (port.isascii() and port.isdigit()) or not (1 <= int(port) <= 65535):
+            return ""
+    if bare and not host.isascii():
+        return ""
+    labels = host.split(".")
+    if len(labels) < 2 or not all(HOST_LABEL_RE.match(label) for label in labels):
+        return ""
+    tld = labels[-1]
+    tld_lower = tld.lower()
+    has_path = rest.startswith("/") or (rest.startswith("?") and len(rest) > 1)
+    if tld.isascii():
+        is_punycode = tld_lower.startswith("xn--") and len(tld_lower) >= 6
+        if not is_punycode and not (tld_lower.isalpha() and 2 <= len(tld_lower) <= 24):
+            return ""
+        if labels[0].lower() == "www" or is_punycode:
+            return "https://" + candidate
+        if bare:
+            if tld_lower in BARE_WEB_TLDS or (has_path and tld_lower in (WEB_TLDS | PATH_ONLY_TLDS)):
+                return "https://" + candidate
+            return ""
+        if tld_lower in WEB_TLDS or (has_path and tld_lower in PATH_ONLY_TLDS):
+            return "https://" + candidate
+        return ""
+    if not UNICODE_TLD_RE.match(tld):
+        return ""
+    return "https://" + candidate
+
+
+def _normalize_link_url(raw_url):
+    url = (raw_url or "").strip()
+    if len(url) >= 2 and url[0] == "<" and url[-1] == ">":
+        url = url[1:-1].strip()
+    if not url:
+        return ""
+    if HTTP_URL_RE.match(url):
+        return url
+    if url.startswith("//"):
+        return _normalize_schemeless_url(url[2:], bare=False)
+    return _normalize_schemeless_url(url, bare=False)
+
+
+def _linkify_bare_domains(text):
+    def replace(match):
+        raw = match.group("domain")
+        if not raw:
+            return match[0]
+        trimmed = _trim_bare_url(raw)
+        url = _normalize_schemeless_url(trimmed, bare=True)
+        if not url:
+            return raw
+        return f"[{trimmed}]({url})" + raw[len(trimmed):]
+
+    return BARE_DOMAIN_SCAN_RE.sub(replace, text)
+
+
+def _raw_inline_tokens(text, styles=()):
     for index, part in enumerate(INLINE_RE.split(text or "")):
         if not part:
             continue
@@ -340,10 +448,13 @@ def _inline_tokens(text, styles=()):
             yield "code", part[1:-1], "", styles
         elif part[0] in ("!", "["):
             match = LINK_MD_RE.match(part)
-            if not match:
-                yield "text", part, "", styles
+            url = _normalize_link_url(match.group(3)) if match else ""
+            if not url:
+                yield "text", part[0], "", styles
+                if len(part) > 1:
+                    yield from _raw_inline_tokens(part[1:], styles)
                 continue
-            raw_label, url = match.group(2), match.group(3)
+            raw_label = match.group(2)
             if raw_label.strip():
                 inner = list(_inline_tokens(raw_label, styles))
                 plain_label = "".join(item[1] for item in inner)
@@ -358,16 +469,38 @@ def _inline_tokens(text, styles=()):
             else:
                 yield "url", url, url, styles
         elif len(part) > 6 and part[:3] == part[-3:] == "***":
-            yield from _inline_tokens(part[3:-3], styles + (RT_BOLD, RT_ITALIC))
+            yield from _raw_inline_tokens(part[3:-3], styles + (RT_BOLD, RT_ITALIC))
         elif part[:2] in ("**", "__"):
-            yield from _inline_tokens(part[2:-2], styles + (RT_BOLD,))
+            yield from _raw_inline_tokens(part[2:-2], styles + (RT_BOLD,))
         elif part[0] in ("*", "_"):
-            yield from _inline_tokens(part[1:-1], styles + (RT_ITALIC,))
+            yield from _raw_inline_tokens(part[1:-1], styles + (RT_ITALIC,))
         else:
             url = _trim_bare_url(part)
             yield "url", url, url, styles
             if len(part) > len(url):
                 yield "text", part[len(url):], "", styles
+
+
+def _inline_tokens(text, styles=()):
+    pending_text = []
+    pending_styles = None
+    for kind, content, url, token_styles in _raw_inline_tokens(text, styles):
+        if kind == "text":
+            if pending_text and pending_styles == token_styles:
+                pending_text.append(content)
+            else:
+                if pending_text:
+                    yield "text", "".join(pending_text), "", pending_styles
+                pending_text = [content]
+                pending_styles = token_styles
+        else:
+            if pending_text:
+                yield "text", "".join(pending_text), "", pending_styles
+                pending_text = []
+                pending_styles = None
+            yield kind, content, url, token_styles
+    if pending_text:
+        yield "text", "".join(pending_text), "", pending_styles
 
 
 def _has_inline_markdown(line, linkify_urls):
@@ -412,6 +545,7 @@ def parse_markdown_blocks(text, *, linkify_urls=False):
     lines = (text or "").split("\n")
     blocks = []
     is_markdown = False
+    normalize_line = _linkify_bare_domains if linkify_urls else (lambda s: s)
     i = 0
     while i < len(lines):
         raw = lines[i]
@@ -438,7 +572,7 @@ def parse_markdown_blocks(text, *, linkify_urls=False):
             continue
         heading = HEADING_RE.match(raw)
         if heading:
-            blocks.append(("heading", heading.group(1).strip()))
+            blocks.append(("heading", normalize_line(heading.group(1).strip())))
             is_markdown = True
             i += 1
             continue
@@ -457,9 +591,9 @@ def parse_markdown_blocks(text, *, linkify_urls=False):
                         if current_lines:
                             quote_paras.append((False, current_lines))
                             current_lines = []
-                        quote_paras.append((True, [qhead.group(1).strip()]))
+                        quote_paras.append((True, [normalize_line(qhead.group(1).strip())]))
                     else:
-                        current_lines.append(content)
+                        current_lines.append(normalize_line(content))
                 i += 1
             if current_lines:
                 quote_paras.append((False, current_lines))
@@ -468,7 +602,7 @@ def parse_markdown_blocks(text, *, linkify_urls=False):
                 is_markdown = True
             continue
         if _starts_table(lines, i):
-            headers = _split_table_row(lines[i])
+            headers = [normalize_line(cell) for cell in _split_table_row(lines[i])]
             i += 2
             rows = []
             while i < len(lines):
@@ -476,7 +610,7 @@ def parse_markdown_blocks(text, *, linkify_urls=False):
                 if (not row_raw.strip() or "|" not in row_raw or _match_fence_open(row_raw)
                         or RULE_RE.match(row_raw) or HEADING_RE.match(row_raw) or QUOTE_RE.match(row_raw)):
                     break
-                rows.append(_split_table_row(row_raw))
+                rows.append([normalize_line(cell) for cell in _split_table_row(row_raw)])
                 i += 1
             blocks.append(("table", headers, rows))
             is_markdown = True
@@ -492,21 +626,22 @@ def parse_markdown_blocks(text, *, linkify_urls=False):
                 if not match:
                     break
                 first_line = match.group(3) if ordered else _format_task_item(match.group(2))
-                item_lines = [first_line.strip()]
+                item_lines = [normalize_line(first_line.strip())]
                 i += 1
                 while i < len(lines):
                     nxt = lines[i]
                     if not nxt.strip() or not nxt[0].isspace() or _is_block_start(lines, i):
                         break
-                    item_lines.append(nxt.strip())
+                    item_lines.append(normalize_line(nxt.strip()))
                     i += 1
                 items.append(item_lines)
             if items:
                 blocks.append(("ol", start, items) if ordered else ("ul", items))
                 is_markdown = True
             continue
-        para_lines = [stripped]
-        if not is_markdown and _has_inline_markdown(stripped, linkify_urls):
+        first_para = normalize_line(stripped)
+        para_lines = [first_para]
+        if not is_markdown and _has_inline_markdown(first_para, linkify_urls):
             is_markdown = True
         i += 1
         while i < len(lines):
@@ -514,6 +649,7 @@ def parse_markdown_blocks(text, *, linkify_urls=False):
             s = nxt.strip()
             if not s or _is_block_start(lines, i):
                 break
+            s = normalize_line(s)
             para_lines.append(s)
             if not is_markdown and _has_inline_markdown(s, linkify_urls):
                 is_markdown = True
@@ -525,10 +661,13 @@ def parse_markdown_blocks(text, *, linkify_urls=False):
 
 
 def _plain_inline(text):
-    return "".join(
-        f"{content} ({url})" if kind == "link" else content
-        for kind, content, url, _ in _inline_tokens(text)
-    )
+    parts = []
+    for kind, content, url, _ in _inline_tokens(text):
+        if kind == "link":
+            parts.append(url if url.lower() == f"https://{content.lower()}" else f"{content} ({url})")
+        else:
+            parts.append(content)
+    return "".join(parts)
 
 
 def _table_row_fields(headers, row):
@@ -763,13 +902,25 @@ def _bold_header_md(header):
 
 
 def render_normalized_markdown(blocks):
-    # Older SDKs only recognize ASCII bare URLs. Explicit Markdown links keep their Unicode labels and targets.
+    # Older SDKs only recognize explicit http(s) links and ASCII bare URLs.
     def portable_link(match):
         raw = match.group("url")
-        if not raw or raw.isascii():
-            return match[0]
-        url = _trim_bare_url(raw)
-        return f"[{url}]({url})" + raw[len(url):]
+        if raw:
+            if raw.isascii():
+                return match[0]
+            url = _trim_bare_url(raw)
+            return f"[{url}]({url})" + raw[len(url):]
+        token = match[0]
+        if token[0] in ("!", "["):
+            parsed = LINK_MD_RE.match(token)
+            if parsed:
+                url = _normalize_link_url(parsed.group(3))
+                if url:
+                    prefix, label = parsed.group(1), parsed.group(2)
+                    if label.strip():
+                        return f"{prefix}[{label}]({url})"
+                    return f"[{url}]({url})" if not url.isascii() else url
+        return token
 
     out = []
     for block in blocks:
