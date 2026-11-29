@@ -121,9 +121,17 @@ extension LeverStore {
         return false
     }
 
-    func isSessionCleared(deviceId: String, session: ArchiveRecord, isActiveRun: Bool = false) -> Bool {
-        let state = effectiveSessionActiveState(deviceId: deviceId, session: session)
-        if isActiveRun || state.blocked || isSessionUnread(deviceId: deviceId, session: session) || hasSessionDraft(deviceId: deviceId, session: session) {
+    func isSessionCleared(
+        deviceId: String,
+        session: ArchiveRecord,
+        isActiveRun: Bool = false,
+        overlay: [String: (status: String, pending: Int)]? = nil
+    ) -> Bool {
+        if isActiveRun {
+            return false
+        }
+        let state = effectiveSessionActiveState(deviceId: deviceId, session: session, overlay: overlay)
+        if state.blocked || isSessionUnread(deviceId: deviceId, session: session) || hasSessionDraft(deviceId: deviceId, session: session) {
             return false
         }
         let cleared = effectiveClearedCursor(deviceId: deviceId, session: session)

@@ -8,6 +8,7 @@ PROJ="$IOS_DIR/Lever.xcodeproj"
 BUILD_ROOT="$IOS_DIR/build"
 
 bash "$IOS_DIR/build-core.sh"
+pnpm --dir "$ROOT/web" exec vite build --mode mobile-note
 python3 "$IOS_DIR/generate-xcodeproj.py"
 
 case "$MODE" in

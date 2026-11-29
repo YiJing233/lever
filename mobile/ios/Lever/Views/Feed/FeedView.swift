@@ -1,19 +1,23 @@
 import SwiftUI
 
 enum NavDestination: Hashable {
-    case search(SearchRoute)
     case chat(ChatRoute)
     case topic(TopicRoute)
+    case note(NoteRoute)
+    case automationPlan(PlanRoute)
+    case automationRun(RunRoute)
 }
 
 /// Scheme A Home: WeChat-calm monochrome Agent feed with:
 /// - Smooth in-place Expand/Collapse Topics animation (ScrollView + LazyVStack, zero UITableView jump)
 /// - Global top-right toggle (expanded by default) + per-Agent manual collapse/expand chevron
-/// - Dedicated Search page entry & authentic 5-kind Desktop avatars
+/// - Dedicated in-place morphing Search entry & authentic 5-kind Desktop avatars
 /// - Seamless integration with native iOS Liquid Glass TabView
 struct FeedView: View {
     @Bindable var store: LeverStore
-    @Binding var navPath: [NavDestination]
+    var searchPresentation: SearchPresentationState
+    let onOpenChat: (ChatRoute) -> Void
+    let onOpenTopic: (TopicRoute) -> Void
 
     @State private var manuallyCollapsedAgentIds: Set<String> = []
     @State private var manuallyExpandedAgentIds: Set<String> = []
@@ -97,7 +101,7 @@ struct FeedView: View {
                         )
                     }
                 )
-                .safeAreaInset(edge: .top, spacing: 0) {
+                .floatingTopBar {
                     reorderHeader
                 }
                 .modifier(SoftBottomScrollEdgeModifier())
@@ -109,6 +113,10 @@ struct FeedView: View {
                                 .padding(.top, 72)
                                 .padding(.horizontal, 24)
                         } else {
+                            Rectangle()
+                                .fill(LeverTheme.hairline)
+                                .frame(height: 0.5)
+
                             ForEach(allRows) { row in
                                 let expanded = isAgentTopicsExpanded(row)
                                 AgentWeChatGroupView(
@@ -173,7 +181,7 @@ struct FeedView: View {
                     swipeCoordinator.closeOpenRow()
                     await store.refreshAll(silent: false)
                 }
-                .safeAreaInset(edge: .top, spacing: 0) {
+                .floatingTopBar {
                     feedHeader
                 }
                 .modifier(SoftBottomScrollEdgeModifier())
@@ -203,7 +211,14 @@ struct FeedView: View {
     // MARK: - Top Header (Title + Expand/Collapse Topics Toggle + Search Entry)
 
     private var feedHeader: some View {
-        VStack(spacing: 10) {
+        FeedSearchHeaderContainer(
+            searchPresentation: searchPresentation,
+            onOpenSearch: {
+                Haptics.light()
+                swipeCoordinator.closeOpenRow()
+                searchPresentation.open(initialDeviceId: activeSelectedDeviceId)
+            }
+        ) {
             HStack(alignment: .center, spacing: 6) {
                 Text("聊天")
                     .font(.system(size: 27, weight: .bold))
@@ -214,6 +229,106 @@ struct FeedView: View {
 
                 Spacer(minLength: 4)
 
+                feedHeaderActions
+            }
+        } deviceStrip: {
+            if hasMultipleDevices {
+                DeviceFilterStrip(
+                    hosts: store.hostDevices,
+                    selectedDeviceId: $selectedDeviceId,
+                    unreadCount: { unreadCount(forDevice: $0) },
+                    onSelect: { swipeCoordinator.closeOpenRow() }
+                )
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var feedHeaderActions: some View {
+        let isCustomSort = store.agentSortPreference != .recent
+        if #available(iOS 26.0, *) {
+            GlassEffectContainer(spacing: 8) {
+                HStack(spacing: 8) {
+                    if displayedUnreadCount > 0 {
+                        HStack(spacing: 0) {
+                            Button {
+                                swipeCoordinator.closeOpenRow()
+                                store.markAllRead(deviceId: activeSelectedDeviceId)
+                            } label: {
+                                Image(systemName: "checkmark")
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundStyle(LeverTheme.inkPrimary)
+                                    .frame(width: 34, height: 36)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("全部标为已读")
+
+                            sortPreferenceMenu {
+                                Image(systemName: "arrow.up.arrow.down")
+                                    .font(.system(size: 13.5, weight: .semibold))
+                                    .foregroundStyle(LeverTheme.inkPrimary)
+                                    .overlay(alignment: .topTrailing) {
+                                        if isCustomSort {
+                                            Circle()
+                                                .fill(LeverTheme.inkPrimary)
+                                                .frame(width: 5, height: 5)
+                                                .offset(x: 4, y: -3)
+                                        }
+                                    }
+                                    .frame(width: 34, height: 36)
+                                    .contentShape(Rectangle())
+                            }
+                        }
+                        .padding(.horizontal, 3)
+                        .glassEffect(.regular.interactive(), in: Capsule())
+                    } else {
+                        sortPreferenceMenu {
+                            Image(systemName: "arrow.up.arrow.down")
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .foregroundStyle(LeverTheme.inkPrimary)
+                                .overlay(alignment: .topTrailing) {
+                                    if isCustomSort {
+                                        Circle()
+                                            .fill(LeverTheme.inkPrimary)
+                                            .frame(width: 5, height: 5)
+                                            .offset(x: 4, y: -3)
+                                    }
+                                }
+                                .frame(width: 36, height: 36)
+                                .contentShape(Circle())
+                                .glassEffect(.regular.interactive(), in: Circle())
+                        }
+                    }
+
+                    Button {
+                        Haptics.light()
+                        swipeCoordinator.closeOpenRow()
+                        withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+                            store.homeTopicsExpanded.toggle()
+                            manuallyCollapsedAgentIds.removeAll()
+                            manuallyExpandedAgentIds.removeAll()
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: store.homeTopicsExpanded ? "list.bullet.indent" : "list.bullet")
+                                .font(.system(size: 13, weight: .semibold))
+                            Text(store.homeTopicsExpanded ? "收起话题" : "展开话题")
+                                .font(.system(size: 13, weight: .medium))
+                        }
+                        .fixedSize()
+                        .foregroundStyle(LeverTheme.inkPrimary)
+                        .padding(.horizontal, 12)
+                        .frame(height: 36)
+                        .contentShape(Capsule())
+                        .glassEffect(.regular.interactive(), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(store.homeTopicsExpanded ? "收起子话题列表" : "展开子话题列表")
+                }
+            }
+        } else {
+            HStack(spacing: 6) {
                 if displayedUnreadCount > 0 {
                     Button {
                         swipeCoordinator.closeOpenRow()
@@ -230,36 +345,7 @@ struct FeedView: View {
                     .accessibilityLabel("全部标为已读")
                 }
 
-                // Sort Mode & Manual Reorder Menu (mirrors Desktop AgentSidebar)
-                Menu {
-                    Section("排序方式") {
-                        ForEach(AgentSortPreference.allCases) { option in
-                            Button {
-                                Haptics.light()
-                                swipeCoordinator.closeOpenRow()
-                                withAnimation(.spring(response: 0.30, dampingFraction: 0.88)) {
-                                    store.agentSortPreference = option
-                                }
-                            } label: {
-                                if store.agentSortPreference == option {
-                                    Label(option.label, systemImage: "checkmark")
-                                } else {
-                                    Text(option.label)
-                                }
-                            }
-                        }
-                    }
-
-                    if allRows.count >= 2 {
-                        Divider()
-                        Button {
-                            enterReorderMode()
-                        } label: {
-                            Label("调整手动顺序", systemImage: "line.3.horizontal")
-                        }
-                    }
-                } label: {
-                    let isCustomSort = store.agentSortPreference != .recent
+                sortPreferenceMenu {
                     Image(systemName: "arrow.up.arrow.down")
                         .font(.system(size: 12.5, weight: .semibold))
                         .foregroundStyle(isCustomSort ? LeverTheme.inkPrimary : LeverTheme.inkSecondary)
@@ -271,9 +357,7 @@ struct FeedView: View {
                                 .strokeBorder(isCustomSort ? LeverTheme.hairlineStrong : .clear, lineWidth: 0.5)
                         )
                 }
-                .accessibilityLabel("聊天排序：\(store.agentSortPreference.label)")
 
-                // Global Expand / Collapse Topics Toggle (Default: Expanded)
                 Button {
                     Haptics.light()
                     swipeCoordinator.closeOpenRow()
@@ -299,47 +383,41 @@ struct FeedView: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel(store.homeTopicsExpanded ? "收起子话题列表" : "展开子话题列表")
             }
+        }
+    }
 
-            Button {
-                Haptics.light()
-                swipeCoordinator.closeOpenRow()
-                navPath = [.search(SearchRoute(initialDeviceId: activeSelectedDeviceId))]
-            } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(LeverTheme.inkTertiary)
-                    Text("搜索 Agent、对话、话题或消息")
-                        .font(.system(size: 14.5))
-                        .foregroundStyle(LeverTheme.inkTertiary)
-                        .lineLimit(1)
-                    Spacer(minLength: 0)
+    private func sortPreferenceMenu<LabelView: View>(@ViewBuilder label: () -> LabelView) -> some View {
+        Menu {
+            Section("排序方式") {
+                ForEach(AgentSortPreference.allCases) { option in
+                    Button {
+                        Haptics.light()
+                        swipeCoordinator.closeOpenRow()
+                        withAnimation(.spring(response: 0.30, dampingFraction: 0.88)) {
+                            store.agentSortPreference = option
+                        }
+                    } label: {
+                        if store.agentSortPreference == option {
+                            Label(option.label, systemImage: "checkmark")
+                        } else {
+                            Text(option.label)
+                        }
+                    }
                 }
-                .padding(.horizontal, 12)
-                .frame(height: 36)
-                .background(LeverTheme.surfaceInset)
-                .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
-                .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("搜索 Agent、对话、话题或消息")
 
-            if hasMultipleDevices {
-                DeviceFilterStrip(
-                    hosts: store.hostDevices,
-                    selectedDeviceId: $selectedDeviceId,
-                    unreadCount: { unreadCount(forDevice: $0) },
-                    onSelect: { swipeCoordinator.closeOpenRow() }
-                )
+            if allRows.count >= 2 {
+                Divider()
+                Button {
+                    enterReorderMode()
+                } label: {
+                    Label("调整手动顺序", systemImage: "line.3.horizontal")
+                }
             }
+        } label: {
+            label()
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 8)
-        .padding(.bottom, 10)
-        .background(LeverTheme.surface)
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(LeverTheme.hairline).frame(height: 0.5)
-        }
+        .accessibilityLabel("聊天排序：\(store.agentSortPreference.label)")
     }
 
     private var reorderHeader: some View {
@@ -361,18 +439,56 @@ struct FeedView: View {
 
                 Spacer(minLength: 4)
 
-                Menu {
-                    Button {
-                        store.resetManualAgentOrder(using: .recent)
-                    } label: {
-                        Label("按最近活跃重排", systemImage: "clock")
+                reorderHeaderActions
+            }
+
+            if hasMultipleDevices {
+                DeviceFilterStrip(
+                    hosts: store.hostDevices,
+                    selectedDeviceId: $selectedDeviceId,
+                    unreadCount: { unreadCount(forDevice: $0) }
+                )
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+        .padding(.bottom, 10)
+    }
+
+    @ViewBuilder
+    private var reorderHeaderActions: some View {
+        if #available(iOS 26.0, *) {
+            GlassEffectContainer(spacing: 8) {
+                HStack(spacing: 8) {
+                    resetOrderMenu {
+                        Image(systemName: "arrow.counterclockwise")
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(LeverTheme.inkPrimary)
+                            .frame(width: 36, height: 36)
+                            .contentShape(Circle())
+                            .glassEffect(.regular.interactive(), in: Circle())
                     }
+
                     Button {
-                        store.resetManualAgentOrder(using: .name)
+                        Haptics.light()
+                        withAnimation(.spring(response: 0.30, dampingFraction: 0.88)) {
+                            isReordering = false
+                        }
                     } label: {
-                        Label("按名称重排", systemImage: "textformat.abc")
+                        Text("完成")
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(LeverTheme.surface)
+                            .padding(.horizontal, 14)
+                            .frame(height: 36)
+                            .contentShape(Capsule())
+                            .glassEffect(.regular.tint(LeverTheme.inkPrimary).interactive(), in: Capsule())
                     }
-                } label: {
+                    .buttonStyle(.plain)
+                }
+            }
+        } else {
+            HStack(spacing: 8) {
+                resetOrderMenu {
                     Image(systemName: "arrow.counterclockwise")
                         .font(.system(size: 12.5, weight: .semibold))
                         .foregroundStyle(LeverTheme.inkSecondary)
@@ -380,7 +496,6 @@ struct FeedView: View {
                         .background(LeverTheme.surfaceInset)
                         .clipShape(Circle())
                 }
-                .accessibilityLabel("重置顺序")
 
                 Button {
                     Haptics.light()
@@ -398,22 +513,25 @@ struct FeedView: View {
                 }
                 .buttonStyle(.plain)
             }
+        }
+    }
 
-            if hasMultipleDevices {
-                DeviceFilterStrip(
-                    hosts: store.hostDevices,
-                    selectedDeviceId: $selectedDeviceId,
-                    unreadCount: { unreadCount(forDevice: $0) }
-                )
+    private func resetOrderMenu<LabelView: View>(@ViewBuilder label: () -> LabelView) -> some View {
+        Menu {
+            Button {
+                store.resetManualAgentOrder(using: .recent)
+            } label: {
+                Label("按最近活跃重排", systemImage: "clock")
             }
+            Button {
+                store.resetManualAgentOrder(using: .name)
+            } label: {
+                Label("按名称重排", systemImage: "textformat.abc")
+            }
+        } label: {
+            label()
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 8)
-        .padding(.bottom, 10)
-        .background(LeverTheme.surface)
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(LeverTheme.hairline).frame(height: 0.5)
-        }
+        .accessibilityLabel("重置顺序")
     }
 
     private var connectionDotPill: some View {
@@ -478,23 +596,86 @@ struct FeedView: View {
         let chatId = chatIdOverride ?? row.latestChat?.id
         let isPrivate = isPrivateOverride ?? row.isPrivate
         if let topicId, let chatId {
-            navPath = [
-                .topic(TopicRoute(
-                    deviceId: row.device.id,
-                    agentId: row.agentId,
-                    chatId: chatId,
-                    isPrivate: isPrivate,
-                    topicId: topicId
-                )),
-            ]
+            onOpenTopic(TopicRoute(
+                deviceId: row.device.id,
+                agentId: row.agentId,
+                chatId: chatId,
+                isPrivate: isPrivate,
+                topicId: topicId
+            ))
         } else {
-            navPath = [.chat(ChatRoute(
+            onOpenChat(ChatRoute(
                 deviceId: row.device.id,
                 agentId: row.agentId,
                 chatId: chatId,
                 isPrivate: isPrivate,
                 initialTopicId: nil
-            ))]
+            ))
+        }
+    }
+}
+
+/// Isolates Search open/close animation observation to the header chrome only so `FeedView`'s
+/// Agent list and `SwipeableAgentRow` views never re-evaluate during Search transitions.
+private struct FeedSearchHeaderContainer<TitleRow: View, DeviceStrip: View>: View {
+    var searchPresentation: SearchPresentationState
+    let onOpenSearch: () -> Void
+    @ViewBuilder let titleRow: () -> TitleRow
+    @ViewBuilder let deviceStrip: () -> DeviceStrip
+
+    var body: some View {
+        let isExpanded = searchPresentation.isExpanded
+        let isMounted = searchPresentation.isMounted
+
+        VStack(spacing: 10) {
+            titleRow()
+                .opacity(isExpanded ? 0 : 1)
+                .offset(y: isExpanded ? -10 : 0)
+                .animation(
+                    isExpanded ? .easeOut(duration: 0.14) : .easeIn(duration: 0.22),
+                    value: isExpanded
+                )
+                .onGeometryChange(for: CGFloat.self) { $0.size.height + 10 } action: { travel in
+                    if travel > 10, abs(searchPresentation.searchBarTravel - travel) > 0.5 {
+                        searchPresentation.searchBarTravel = travel
+                    }
+                }
+
+            Button(action: onOpenSearch) {
+                searchTriggerPill
+            }
+            .buttonStyle(.plain)
+            .opacity(isMounted ? 0 : 1)
+            .accessibilityLabel("搜索 Agent、对话、话题或消息")
+
+            deviceStrip()
+                .opacity(isMounted ? 0 : 1)
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+        .padding(.bottom, 10)
+    }
+
+    @ViewBuilder
+    private var searchTriggerPill: some View {
+        let content = HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(LeverTheme.inkSecondary)
+            Text("搜索 Agent、对话、话题或消息")
+                .font(.system(size: 15))
+                .foregroundStyle(LeverTheme.inkTertiary)
+                .lineLimit(1)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 14)
+        .frame(height: 40)
+        .contentShape(Capsule())
+
+        if #available(iOS 26.0, *) {
+            content.glassEffect(.regular.interactive(), in: Capsule())
+        } else {
+            content.background(LeverTheme.surfaceInset, in: Capsule())
         }
     }
 }
@@ -516,7 +697,7 @@ struct DeviceFilterStrip: View {
     }
 
     var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
+        let strip = ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 4) {
                 tab(id: nil, title: "全部", online: nil, unread: 0)
                 ForEach(hosts) { host in
@@ -530,12 +711,18 @@ struct DeviceFilterStrip: View {
             }
             .padding(3)
         }
-        .background(LeverTheme.surfaceInset)
         .clipShape(Capsule())
-        .overlay(
-            Capsule()
-                .strokeBorder(LeverTheme.hairline, lineWidth: 0.5)
-        )
+
+        if #available(iOS 26.0, *) {
+            strip.glassEffect(.regular, in: Capsule())
+        } else {
+            strip
+                .background(LeverTheme.surfaceInset, in: Capsule())
+                .overlay(
+                    Capsule()
+                        .strokeBorder(LeverTheme.hairline, lineWidth: 0.5)
+                )
+        }
     }
 
     private func tab(

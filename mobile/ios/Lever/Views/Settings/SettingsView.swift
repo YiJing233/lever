@@ -1,53 +1,197 @@
 import SwiftUI
+import UIKit
 
 struct SettingsView: View {
     @Bindable var store: LeverStore
+    var works: WorksStore? = nil
     @State private var confirmUnpair = false
     @State private var pairAnother = false
     @State private var showReorderSheet = false
     @State private var unpairTarget: String?
 
+    private var isPushOn: Bool {
+        store.pushSettings.enabled || store.coreStatus.pushEnabled == true
+    }
+
     var body: some View {
         List {
-            // Notification Policy (including Desktop-Active Silence toggle!)
+            // Dynamic Island & Lock Screen Live Activity
             Section {
-                    if !store.isDirectMode {
-                        Toggle(isOn: Binding(
-                            get: { store.pushSettings.enabled || store.coreStatus.pushEnabled == true },
-                            set: { enabled in
-                                Task { await store.setPushEnabled(enabled) }
-                            }
-                        )) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("锁屏与后台通知")
-                                    .font(.system(size: 15, weight: .medium))
-                                    .foregroundStyle(LeverTheme.inkPrimary)
-                                Text("待审批、运行完成或异常时发送 APNs 推送")
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(LeverTheme.inkTertiary)
-                            }
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("显示模式")
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(LeverTheme.inkPrimary)
+                    Picker("灵动岛显示模式", selection: $store.liveActivityMode) {
+                        ForEach(LiveActivityMode.allCases) { mode in
+                            Text(mode.label).tag(mode)
                         }
-                        .tint(LeverTheme.switchTint)
-                        .disabled(!store.pushSettings.available && store.coreStatus.pushEnabled != true)
-                    } else {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("锁屏与后台通知")
-                                    .font(.system(size: 15, weight: .medium))
-                                    .foregroundStyle(LeverTheme.inkPrimary)
-                                Text("锁屏系统推送需要连接 Lever Hub")
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(LeverTheme.inkTertiary)
-                            }
-                            Spacer()
-                            Text("仅 Hub")
-                                .font(.system(size: 12.5))
+                    }
+                    .pickerStyle(.segmented)
+                }
+                .padding(.vertical, 2)
+
+                if !store.isDirectMode && store.liveActivityMode != .off {
+                    Toggle(isOn: $store.liveActivitySilence) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("桌面活跃时暂停灵动岛推送")
+                                .font(.system(size: 15, weight: .medium))
+                                .foregroundStyle(LeverTheme.inkPrimary)
+                            Text("默认关闭，确保电脑未锁屏时手机灵动岛仍能同步状态")
+                                .font(.system(size: 12))
                                 .foregroundStyle(LeverTheme.inkTertiary)
                         }
                     }
+                    .tint(LeverTheme.switchTint)
+                }
 
-                    Toggle("锁屏实时进度", isOn: $store.lockScreenProgress)
-                        .tint(LeverTheme.switchTint)
+                if store.liveActivityMode != .off && !store.systemLiveActivitiesEnabled {
+                    HStack(spacing: 10) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 14))
+                            .foregroundStyle(LeverTheme.approvalAmberDot)
+                        Text("系统「实时活动」权限未开启，灵动岛无法显示")
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(LeverTheme.inkSecondary)
+                        Spacer()
+                        Button("去开启") {
+                            openSystemSettings()
+                        }
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .buttonStyle(.borderless)
+                    }
+                }
+            } header: {
+                Text("灵动岛与锁屏状态")
+            } footer: {
+                Text(liveActivityFooterText)
+            }
+
+            // Notification Policy (Event Granularity + Privacy + Desktop-Active Silence)
+            Section {
+                if !store.isDirectMode {
+                    Toggle(isOn: Binding(
+                        get: { isPushOn },
+                        set: { enabled in
+                            Task { await store.setPushEnabled(enabled) }
+                        }
+                    )) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("锁屏与后台通知")
+                                .font(.system(size: 15, weight: .medium))
+                                .foregroundStyle(LeverTheme.inkPrimary)
+                            Text(store.pushSettings.available || isPushOn ? "通过 Lever Hub 发送端到端加密 APNs 推送" : "当前 Hub 尚未配置 APNs 推送服务")
+                                .font(.system(size: 12))
+                                .foregroundStyle(LeverTheme.inkTertiary)
+                        }
+                    }
+                    .tint(LeverTheme.switchTint)
+                    .disabled(!store.pushSettings.available && !isPushOn)
+                } else {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("锁屏与后台通知")
+                                .font(.system(size: 15, weight: .medium))
+                                .foregroundStyle(LeverTheme.inkPrimary)
+                            Text("后台系统推送需要连接 Lever Hub")
+                                .font(.system(size: 12))
+                                .foregroundStyle(LeverTheme.inkTertiary)
+                        }
+                        Spacer()
+                        Text("仅 Hub")
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(LeverTheme.inkTertiary)
+                    }
+                }
+
+                if let pushError = store.pushErrorMessage, !pushError.isEmpty {
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "exclamationmark.circle.fill")
+                            .font(.system(size: 14))
+                            .foregroundStyle(LeverTheme.unreadRed)
+                            .padding(.top, 1)
+                        Text(pushError)
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(LeverTheme.inkSecondary)
+                        Spacer(minLength: 6)
+                        if store.systemNotificationStatus == .denied {
+                            Button("系统设置") {
+                                openSystemSettings()
+                            }
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .buttonStyle(.borderless)
+                        }
+                    }
+                } else if store.systemNotificationStatus == .denied {
+                    HStack(spacing: 8) {
+                        Image(systemName: "bell.slash.fill")
+                            .font(.system(size: 14))
+                            .foregroundStyle(LeverTheme.approvalAmberDot)
+                        Text("iOS 系统已禁用 Lever 通知权限")
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(LeverTheme.inkSecondary)
+                        Spacer()
+                        Button("去开启") {
+                            openSystemSettings()
+                        }
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .buttonStyle(.borderless)
+                    }
+                }
+
+                if !store.isDirectMode && isPushOn {
+                    Toggle(isOn: $store.notifyRequests) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("待审批与提问")
+                                .font(.system(size: 15, weight: .medium))
+                                .foregroundStyle(LeverTheme.inkPrimary)
+                            Text("Agent 等待你确认命令、权限或回答问题时立即提醒")
+                                .font(.system(size: 12))
+                                .foregroundStyle(LeverTheme.inkTertiary)
+                        }
+                    }
+                    .tint(LeverTheme.switchTint)
+
+                    Toggle(isOn: $store.notifyResults) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("任务运行完成")
+                                .font(.system(size: 15, weight: .medium))
+                                .foregroundStyle(LeverTheme.inkPrimary)
+                            Text("对话或话题任务执行完成并产出回复时提醒")
+                                .font(.system(size: 12))
+                                .foregroundStyle(LeverTheme.inkTertiary)
+                        }
+                    }
+                    .tint(LeverTheme.switchTint)
+
+                    Toggle(isOn: $store.notifyFailures) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("执行失败与中断")
+                                .font(.system(size: 15, weight: .medium))
+                                .foregroundStyle(LeverTheme.inkPrimary)
+                            Text("运行异常失败或意外中断时提醒")
+                                .font(.system(size: 12))
+                                .foregroundStyle(LeverTheme.inkTertiary)
+                        }
+                    }
+                    .tint(LeverTheme.switchTint)
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("锁屏通知内容")
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundStyle(LeverTheme.inkPrimary)
+                        Picker("锁屏通知内容", selection: $store.pushDisplayMode) {
+                            ForEach(PushDisplayMode.allCases) { mode in
+                                Text(mode.label).tag(mode)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        Text(store.pushDisplayMode == .detailed
+                             ? "本机解密后展示 Agent 名与话题标题（APNs 全程加密传输）"
+                             : "锁屏仅展示泛化提示，不显示 Agent 名与话题标题")
+                            .font(.system(size: 12))
+                            .foregroundStyle(LeverTheme.inkTertiary)
+                    }
+                    .padding(.vertical, 2)
 
                     Toggle(isOn: Binding(
                         get: { store.silenceWhenDesktopActive },
@@ -57,10 +201,10 @@ struct SettingsView: View {
                         }
                     )) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("桌面端活跃时静默")
+                            Text("桌面端活跃时静默通知")
                                 .font(.system(size: 15, weight: .medium))
                                 .foregroundStyle(LeverTheme.inkPrimary)
-                            Text("电脑端 Lever 打开且未锁屏时手机保持静音；锁屏或离开后自动恢复推送")
+                            Text("电脑端 Lever 打开且未锁屏时跳过弹窗响铃；锁屏或离开后自动恢复")
                                 .font(.system(size: 12))
                                 .foregroundStyle(LeverTheme.inkTertiary)
                         }
@@ -81,11 +225,54 @@ struct SettingsView: View {
                                 .foregroundStyle(LeverTheme.inkSecondary)
                         }
                     }
-                } header: {
-                    Text("通知策略")
-                } footer: {
-                    Text("桌面端每 20 秒上报窗口打开与系统锁屏状态。静默期间手机仍会实时同步未读数与已读游标。")
+
+                    Button {
+                        Haptics.light()
+                        Task { await store.sendTestPush() }
+                    } label: {
+                        HStack {
+                            Label("发送测试通知", systemImage: "bell.badge")
+                                .foregroundStyle(LeverTheme.inkPrimary)
+                            Spacer()
+                            if store.isTestingPush {
+                                ProgressView().scaleEffect(0.78)
+                            }
+                        }
+                    }
+                    .disabled(store.isTestingPush)
                 }
+
+                Toggle(isOn: Binding(
+                    get: { store.deadlineRemindersEnabled },
+                    set: { enabled in
+                        store.deadlineRemindersEnabled = enabled
+                        Task {
+                            if enabled {
+                                let granted = await store.requestLocalNotificationAuthorization()
+                                if !granted {
+                                    store.deadlineRemindersEnabled = false
+                                    return
+                                }
+                            }
+                            await works?.scheduleReminders()
+                        }
+                    }
+                )) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("任务截止本地提醒")
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundStyle(LeverTheme.inkPrimary)
+                        Text("按工作看板截止时间在本机离线准时提醒，支持长按推迟")
+                            .font(.system(size: 12))
+                            .foregroundStyle(LeverTheme.inkTertiary)
+                    }
+                }
+                .tint(LeverTheme.switchTint)
+            } header: {
+                Text("通知策略")
+            } footer: {
+                Text("查看对话时会自动屏蔽同会话的前台横幅；未读角标与电脑端已读游标保持同步。")
+            }
 
                 // Connected Computers
                 Section("连接设备 (\(store.hostDevices.count))") {
@@ -292,6 +479,7 @@ struct SettingsView: View {
             }
             .modifier(SoftBottomScrollEdgeModifier())
             .task {
+                await store.refreshNotificationDiagnostics()
                 if !store.isDirectMode {
                     await store.refreshPushSettings()
                 }
@@ -312,6 +500,25 @@ struct SettingsView: View {
             } message: {
                 Text(unpairTarget != nil ? "将解除与该直连电脑的配对。" : store.isDirectMode ? "将解除当前电脑直连配对。" : "将退出当前 Hub 空间连接；其他独立直连的电脑仍保留。")
             }
+    }
+
+    private var liveActivityFooterText: String {
+        if store.liveActivityMode == .off {
+            return store.liveActivityMode.descriptionText
+        }
+        if store.isDirectMode {
+            return "\(store.liveActivityMode.descriptionText)。当前为局域网直连，锁屏后台实时更新与远程唤起需连接 Lever Hub。"
+        }
+        if !isPushOn {
+            return "\(store.liveActivityMode.descriptionText)。开启下方「锁屏与后台通知」后可支持锁屏自动唤起与后台实时更新。"
+        }
+        return "\(store.liveActivityMode.descriptionText)。已支持锁屏自动唤起与高优先级后台更新。"
+    }
+
+    private func openSystemSettings() {
+        if let url = URL(string: UIApplication.openSettingsURLString) {
+            UIApplication.shared.open(url)
+        }
     }
 
     private var desktopPresenceDotColor: Color {

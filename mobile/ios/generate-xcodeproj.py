@@ -292,6 +292,15 @@ def generate() -> None:
             f"\t\t\t\t{ID_MERMAID_REF} /* mermaid.min.js */,"
         )
 
+    # The note editor is built from Lever Web (`vite build --mode mobile-note`)
+    # and loaded from the bundle as a folder, keeping its relative paths.
+    if (APP_DIR / "Resources" / "NoteEditor" / "mobile-note.html").exists():
+        note_ref, note_build = uid("fileref:NoteEditor"), uid("buildfile:NoteEditor")
+        file_refs.append(f"\t\t{note_ref} /* NoteEditor */ = {{isa = PBXFileReference; lastKnownFileType = folder; name = NoteEditor; path = Lever/Resources/NoteEditor; sourceTree = \"<group>\"; }};")
+        build_files.append(f"\t\t{note_build} /* NoteEditor in Resources */ = {{isa = PBXBuildFile; fileRef = {note_ref} /* NoteEditor */; }};")
+        resource_build_entries.append(f"\t\t\t\t{note_build} /* NoteEditor in Resources */,")
+        source_group_children.append(f"\t\t\t\t{note_ref} /* NoteEditor */,")
+
     package_refs, product_refs, package_objects, product_objects, product_builds = [], [], [], [], []
     for key, url, rule, version, products in SPM_PACKAGES:
         pkg = uid(f"pkg:{key}")
@@ -310,13 +319,24 @@ def generate() -> None:
     widget_configs = uid("configlist:widget")
     widget_dependency = uid("dependency:widget")
     widget_proxy = uid("proxy:widget")
+    nse = uid("target:nse")
+    nse_product = uid("product:nse")
+    nse_sources = uid("phase:nse-sources")
+    nse_configs = uid("configlist:nse")
+    nse_dependency = uid("dependency:nse")
+    nse_proxy = uid("proxy:nse")
     embed_phase, embed_build = uid("phase:embed"), uid("buildfile:embed")
+    embed_nse_build = uid("buildfile:embed-nse")
     widget_entries = []
+    nse_entries = []
     widget_dir = IOS_DIR / "LeverLiveActivity"
+    nse_dir = IOS_DIR / "LeverNotificationService"
     shared = IOS_DIR / "Shared"
-    swift_files += sorted(p.relative_to(IOS_DIR).as_posix() for root in (shared, widget_dir) for p in root.glob("*.swift"))
+    swift_files += sorted(p.relative_to(IOS_DIR).as_posix() for root in (shared, widget_dir, nse_dir) for p in root.glob("*.swift"))
     file_refs.append(f'		{widget_product} = {{isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; path = LeverLiveActivityExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; }};')
+    file_refs.append(f'		{nse_product} = {{isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; path = LeverNotificationServiceExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; }};')
     build_files.append(f'		{embed_build} = {{isa = PBXBuildFile; fileRef = {widget_product}; settings = {{ATTRIBUTES = (RemoveHeadersOnCopy, ); }}; }};')
+    build_files.append(f'		{embed_nse_build} = {{isa = PBXBuildFile; fileRef = {nse_product}; settings = {{ATTRIBUTES = (RemoveHeadersOnCopy, ); }}; }};')
 
     for rel in swift_files:
         name = Path(rel).name
@@ -328,11 +348,15 @@ def generate() -> None:
         build_files.append(
             f"\t\t{b_id} /* {name} in Sources */ = {{isa = PBXBuildFile; fileRef = {f_id} /* {name} */; }};"
         )
-        if rel.startswith(("Shared/", "LeverLiveActivity/")):
+        if rel.startswith("LeverLiveActivity/") or rel == "Shared/LeverActivityAttributes.swift":
             widget_build = uid(f"widget-build:{rel}")
             build_files.append(f"		{widget_build} = {{isa = PBXBuildFile; fileRef = {f_id}; }};")
             widget_entries.append(widget_build)
-        if not rel.startswith("LeverLiveActivity/"):
+        if rel.startswith("LeverNotificationService/") or rel == "Shared/LeverPushCrypto.swift":
+            nse_build = uid(f"nse-build:{rel}")
+            build_files.append(f"		{nse_build} = {{isa = PBXBuildFile; fileRef = {f_id}; }};")
+            nse_entries.append(nse_build)
+        if not rel.startswith(("LeverLiveActivity/", "LeverNotificationService/")):
             source_build_entries.append(f"\t\t\t\t{b_id} /* {name} in Sources */,")
         source_group_children.append(f"\t\t\t\t{f_id} /* {name} */,")
 
@@ -385,6 +409,7 @@ def generate() -> None:
         APPLICATION_EXTENSION_API_ONLY = YES;
         CODE_SIGN_STYLE = Automatic;
         CURRENT_PROJECT_VERSION = 1;
+        IPHONEOS_DEPLOYMENT_TARGET = 18.0;
         MARKETING_VERSION = 0.1.0;
         INFOPLIST_FILE = LeverLiveActivity/Info.plist;
         PRODUCT_BUNDLE_IDENTIFIER = "app.lever.mobile.live-activity";
@@ -397,6 +422,26 @@ def generate() -> None:
     widget_config_objects = [
         f"{config} = {{isa = XCBuildConfiguration; buildSettings = {{{widget_settings}}}; name = {name}; }};"
         for name, config in zip(("Debug", "Release"), widget_config_ids)
+    ]
+
+    nse_settings = """
+        APPLICATION_EXTENSION_API_ONLY = YES;
+        CODE_SIGN_ENTITLEMENTS = LeverNotificationService/LeverNotificationService.entitlements;
+        CODE_SIGN_STYLE = Automatic;
+        CURRENT_PROJECT_VERSION = 1;
+        IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+        MARKETING_VERSION = 0.1.0;
+        INFOPLIST_FILE = LeverNotificationService/Info.plist;
+        PRODUCT_BUNDLE_IDENTIFIER = "app.lever.mobile.notification-service";
+        PRODUCT_NAME = LeverNotificationServiceExtension;
+        SKIP_INSTALL = YES;
+        SWIFT_VERSION = 5.0;
+        TARGETED_DEVICE_FAMILY = "1,2";
+    """
+    nse_config_ids = [uid(f"nse-config:{name}") for name in ("Debug", "Release")]
+    nse_config_objects = [
+        f"{config} = {{isa = XCBuildConfiguration; buildSettings = {{{nse_settings}}}; name = {name}; }};"
+        for name, config in zip(("Debug", "Release"), nse_config_ids)
     ]
 
     pbxproj = f"""// !$*UTF8*$!
@@ -418,7 +463,18 @@ def generate() -> None:
         {widget_sources} = {{isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = ({', '.join(widget_entries)}); runOnlyForDeploymentPostprocessing = 0; }};
         {widget_proxy} = {{isa = PBXContainerItemProxy; containerPortal = {ID_PROJECT}; proxyType = 1; remoteGlobalIDString = {widget}; remoteInfo = LeverLiveActivityExtension; }};
         {widget_dependency} = {{isa = PBXTargetDependency; target = {widget}; targetProxy = {widget_proxy}; }};
-        {embed_phase} = {{isa = PBXCopyFilesBuildPhase; buildActionMask = 2147483647; dstPath = ""; dstSubfolderSpec = 13; files = ({embed_build}, ); name = "Embed App Extensions"; runOnlyForDeploymentPostprocessing = 0; }};
+        {nse} /* LeverNotificationServiceExtension */ = {{
+            isa = PBXNativeTarget; buildConfigurationList = {nse_configs};
+            buildPhases = ({nse_sources}, ); buildRules = (); dependencies = ();
+            name = LeverNotificationServiceExtension; productReference = {nse_product};
+            productType = "com.apple.product-type.app-extension";
+        }};
+        {nse_configs} = {{isa = XCConfigurationList; buildConfigurations = ({', '.join(nse_config_ids)}, ); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; }};
+        {chr(10).join(nse_config_objects)}
+        {nse_sources} = {{isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = ({', '.join(nse_entries)}); runOnlyForDeploymentPostprocessing = 0; }};
+        {nse_proxy} = {{isa = PBXContainerItemProxy; containerPortal = {ID_PROJECT}; proxyType = 1; remoteGlobalIDString = {nse}; remoteInfo = LeverNotificationServiceExtension; }};
+        {nse_dependency} = {{isa = PBXTargetDependency; target = {nse}; targetProxy = {nse_proxy}; }};
+        {embed_phase} = {{isa = PBXCopyFilesBuildPhase; buildActionMask = 2147483647; dstPath = ""; dstSubfolderSpec = 13; files = ({embed_build}, {embed_nse_build}, ); name = "Embed App Extensions"; runOnlyForDeploymentPostprocessing = 0; }};
 
 /* Begin PBXBuildFile section */
 {chr(10).join(build_files)}
@@ -473,6 +529,7 @@ def generate() -> None:
 			children = (
 				{ID_PRODUCT_APP} /* Lever.app */,
                 {widget_product},
+                {nse_product},
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -493,6 +550,7 @@ def generate() -> None:
 			);
 			dependencies = (
                 {widget_dependency},
+                {nse_dependency},
 			);
 			name = Lever;
 			packageProductDependencies = (
@@ -531,6 +589,7 @@ def generate() -> None:
 			targets = (
 				{ID_TARGET} /* Lever */,
                 {widget},
+                {nse},
 			);
 		}};
 /* End PBXProject section */

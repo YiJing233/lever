@@ -5,13 +5,50 @@ import UserNotifications
 
 final class LeverAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     weak var store: LeverStore?
+    private var bufferedPushPayload: String?
+    private var bufferedMarkReadPayload: String?
+    private var bufferedDeadline: (deviceId: String, taskId: String)?
+
+    @MainActor
+    func attach(store: LeverStore) {
+        self.store = store
+        if let payload = bufferedPushPayload {
+            bufferedPushPayload = nil
+            store.handlePushOpened(leverPayload: payload)
+        }
+        if let markPayload = bufferedMarkReadPayload {
+            bufferedMarkReadPayload = nil
+            store.handleNotificationMarkRead(leverPayload: markPayload)
+        }
+        if let deadline = bufferedDeadline {
+            bufferedDeadline = nil
+            store.handleDeadlineNotificationOpened(deviceId: deadline.deviceId, taskId: deadline.taskId)
+        }
+    }
 
     func application(
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
-        UNUserNotificationCenter.current().delegate = self
+        let center = UNUserNotificationCenter.current()
+        center.delegate = self
+        registerNotificationCategories(center: center)
         return true
+    }
+
+    private func registerNotificationCategories(center: UNUserNotificationCenter) {
+        let openHandle = UNNotificationAction(identifier: "LEVER_OPEN", title: "前往处理", options: [.foreground])
+        let openView = UNNotificationAction(identifier: "LEVER_OPEN", title: "打开查看", options: [.foreground])
+        let markRead = UNNotificationAction(identifier: "LEVER_MARK_READ", title: "标为已读", options: [])
+        let openWorks = UNNotificationAction(identifier: "LEVER_OPEN_WORKS", title: "打开任务", options: [.foreground])
+        let snooze15 = UNNotificationAction(identifier: "LEVER_SNOOZE_15", title: "推迟 15 分钟", options: [])
+        let snooze60 = UNNotificationAction(identifier: "LEVER_SNOOZE_60", title: "推迟 1 小时", options: [])
+
+        let reqCat = UNNotificationCategory(identifier: "LEVER_REQUEST", actions: [openHandle], intentIdentifiers: [])
+        let failCat = UNNotificationCategory(identifier: "LEVER_FAILURE", actions: [openView], intentIdentifiers: [])
+        let resCat = UNNotificationCategory(identifier: "LEVER_RESULT", actions: [openView, markRead], intentIdentifiers: [])
+        let deadlineCat = UNNotificationCategory(identifier: "LEVER_DEADLINE", actions: [openWorks, snooze15, snooze60], intentIdentifiers: [])
+        center.setNotificationCategories([reqCat, failCat, resCat, deadlineCat])
     }
 
     func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
@@ -23,7 +60,7 @@ final class LeverAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificatio
 
     func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
         Task { @MainActor [weak self] in
-            self?.store?.errorMessage = "系统推送注册失败：\(error.localizedDescription)"
+            self?.store?.handleAPNsRegistrationFailure(error)
         }
     }
 
@@ -31,20 +68,79 @@ final class LeverAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificatio
         _ center: UNUserNotificationCenter,
         willPresent notification: UNNotification
     ) async -> UNNotificationPresentationOptions {
+        let userInfo = notification.request.content.userInfo
         Task { @MainActor [weak self] in
             await self?.store?.refreshAll(silent: true)
         }
-        return [.banner, .sound, .badge]
+        if let payload = userInfo["lever"] as? String,
+           let notice = LeverPushCrypto.decryptNotice(payload: payload),
+           notice.kind != "test" {
+            let viewingSame = await MainActor.run { [weak self] in
+                self?.store?.isViewingConversation(
+                    deviceId: notice.deviceId,
+                    chatId: notice.chatId,
+                    sessionId: notice.sessionId
+                ) ?? false
+            }
+            if viewingSame {
+                return []
+            }
+        }
+        return [.banner, .sound, .list]
     }
 
     func userNotificationCenter(
         _ center: UNUserNotificationCenter,
         didReceive response: UNNotificationResponse
     ) async {
-        let userInfo = response.notification.request.content.userInfo
+        let content = response.notification.request.content
+        let userInfo = content.userInfo
+        let actionId = response.actionIdentifier
+
+        if actionId == "LEVER_SNOOZE_15" || actionId == "LEVER_SNOOZE_60" {
+            let minutes = actionId == "LEVER_SNOOZE_15" ? 15 : 60
+            let next = UNMutableNotificationContent()
+            next.title = content.title
+            next.body = "已推迟提醒"
+            next.sound = .default
+            next.categoryIdentifier = "LEVER_DEADLINE"
+            next.threadIdentifier = content.threadIdentifier
+            next.userInfo = userInfo
+            let trigger = UNTimeIntervalNotificationTrigger(timeInterval: TimeInterval(minutes * 60), repeats: false)
+            let req = UNNotificationRequest(identifier: "lever.deadline.snooze.\(UUID().uuidString)", content: next, trigger: trigger)
+            try? await center.add(req)
+            return
+        }
+
+        if let deviceId = userInfo["leverDeadlineDevice"] as? String,
+           let taskId = userInfo["leverDeadlineTask"] as? String {
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                if let store = self.store {
+                    store.handleDeadlineNotificationOpened(deviceId: deviceId, taskId: taskId)
+                } else {
+                    self.bufferedDeadline = (deviceId, taskId)
+                }
+            }
+            return
+        }
+
         if let payload = userInfo["lever"] as? String {
             await MainActor.run { [weak self] in
-                self?.store?.handlePushOpened(leverPayload: payload)
+                guard let self else { return }
+                if actionId == "LEVER_MARK_READ" {
+                    if let store = self.store {
+                        store.handleNotificationMarkRead(leverPayload: payload)
+                    } else {
+                        self.bufferedMarkReadPayload = payload
+                    }
+                } else {
+                    if let store = self.store {
+                        store.handlePushOpened(leverPayload: payload)
+                    } else {
+                        self.bufferedPushPayload = payload
+                    }
+                }
             }
         }
     }
@@ -63,7 +159,7 @@ struct LeverApp: App {
                 .preferredColorScheme(preferredColorScheme)
                 .background(WindowInterfaceStyleSync(preference: store.themePreference))
                 .task {
-                    delegate.store = store
+                    delegate.attach(store: store)
                     startNetworkMonitor()
                     await store.bootstrap()
                 }
@@ -99,6 +195,8 @@ struct LeverApp: App {
 
 private enum RootTab: Hashable {
     case chats
+    case works
+    case automations
     case settings
 }
 
@@ -106,6 +204,8 @@ private struct RootContainerView: View {
     @Bindable var store: LeverStore
     @State private var selectedTab: RootTab = .chats
     @State private var navPath: [NavDestination] = []
+    @State private var works: WorksStore?
+    @State private var searchPresentation = SearchPresentationState()
 
     var body: some View {
         Group {
@@ -122,75 +222,105 @@ private struct RootContainerView: View {
                 PairingView(store: store)
             } else {
                 NavigationStack(path: $navPath) {
-                    nativeTabView
-                        .toolbar(.hidden, for: .navigationBar)
-                        .navigationDestination(for: NavDestination.self) { dest in
-                            switch dest {
-                            case .search(let searchRoute):
-                                SearchView(
-                                    store: store,
-                                    initialDeviceId: searchRoute.initialDeviceId,
-                                    onOpenChat: { chatRoute in
-                                        navPath.append(.chat(chatRoute))
-                                    },
-                                    onOpenTopic: { topicRoute in
-                                        navPath.append(.topic(topicRoute))
+                    ZStack {
+                        RootTabView(
+                            store: store,
+                            works: $works,
+                            selectedTab: $selectedTab,
+                            searchPresentation: searchPresentation,
+                            onOpenChat: { chatRoute in
+                                navPath = [.chat(chatRoute)]
+                            },
+                            onOpenTopic: { topicRoute in
+                                navPath = [.topic(topicRoute)]
+                            },
+                            onOpenNote: { noteRoute in
+                                navPath = [.note(noteRoute)]
+                            },
+                            onOpenPlan: { planRoute in
+                                navPath = [.automationPlan(planRoute)]
+                            },
+                            onOpenRun: { runRoute in
+                                navPath = [.automationRun(runRoute)]
+                            }
+                        )
+
+                        SearchOverlayHost(
+                            store: store,
+                            presentation: searchPresentation,
+                            onOpenChat: { chatRoute in
+                                navPath = [.chat(chatRoute)]
+                            },
+                            onOpenTopic: { topicRoute in
+                                navPath = [.topic(topicRoute)]
+                            }
+                        )
+                    }
+                    .toolbar(.hidden, for: .navigationBar)
+                    .navigationDestination(for: NavDestination.self) { dest in
+                        switch dest {
+                        case .chat(let route):
+                            ChatDetailView(
+                                store: store,
+                                route: route,
+                                onOpenTopic: { topicRoute in
+                                    navPath.append(.topic(topicRoute))
+                                }
+                            )
+                            .id(route)
+                        case .topic(let topicRoute):
+                            TopicDetailView(
+                                store: store,
+                                route: topicRoute,
+                                onSelectTopic: { nextTopic in
+                                    guard nextTopic != topicRoute else { return }
+                                    let cameFromChat = navPath.dropLast().contains {
+                                        if case .chat = $0 { return true }
+                                        return false
                                     }
-                                )
-                            case .chat(let route):
-                                ChatDetailView(
-                                    store: store,
-                                    route: route,
-                                    onOpenTopic: { topicRoute in
-                                        navPath.append(.topic(topicRoute))
+                                    if cameFromChat {
+                                        let parentChat = ChatRoute(
+                                            deviceId: nextTopic.deviceId,
+                                            agentId: nextTopic.agentId,
+                                            chatId: nextTopic.chatId,
+                                            isPrivate: nextTopic.isPrivate,
+                                            initialTopicId: nil
+                                        )
+                                        navPath = [.chat(parentChat), .topic(nextTopic)]
+                                    } else {
+                                        navPath = [.topic(nextTopic)]
                                     }
-                                )
-                                .id(route)
-                            case .topic(let topicRoute):
-                                TopicDetailView(
-                                    store: store,
-                                    route: topicRoute,
-                                    onSelectTopic: { nextTopic in
-                                        guard nextTopic != topicRoute else { return }
-                                        let prefix: [NavDestination] = {
-                                            if let first = navPath.first, case .search = first { return [first] }
-                                            return []
-                                        }()
-                                        let cameFromChat = navPath.dropLast().contains {
-                                            if case .chat = $0 { return true }
-                                            return false
-                                        }
-                                        if cameFromChat {
-                                            let parentChat = ChatRoute(
-                                                deviceId: nextTopic.deviceId,
-                                                agentId: nextTopic.agentId,
-                                                chatId: nextTopic.chatId,
-                                                isPrivate: nextTopic.isPrivate,
-                                                initialTopicId: nil
-                                            )
-                                            navPath = prefix + [.chat(parentChat), .topic(nextTopic)]
-                                        } else {
-                                            navPath = prefix + [.topic(nextTopic)]
-                                        }
-                                    },
-                                    onSelectChat: { chatRoute in
-                                        let prefix: [NavDestination] = {
-                                            if let first = navPath.first, case .search = first { return [first] }
-                                            return []
-                                        }()
-                                        navPath = prefix + [.chat(chatRoute)]
-                                    },
-                                    onStartNewChat: { newChatRoute in
-                                        let prefix: [NavDestination] = {
-                                            if let first = navPath.first, case .search = first { return [first] }
-                                            return []
-                                        }()
-                                        navPath = prefix + [.chat(newChatRoute)]
-                                    }
-                                )
-                                .id(topicRoute)
+                                },
+                                onSelectChat: { chatRoute in
+                                    navPath = [.chat(chatRoute)]
+                                },
+                                onStartNewChat: { newChatRoute in
+                                    navPath = [.chat(newChatRoute)]
+                                }
+                            )
+                            .id(topicRoute)
+                        case .note(let noteRoute):
+                            if let works {
+                                NoteEditorView(works: works, deviceId: noteRoute.deviceId, noteId: noteRoute.noteId)
+                                    .toolbar(.visible, for: .navigationBar)
+                                    .id(noteRoute)
+                            }
+                        case .automationPlan(let planRoute):
+                            if let works {
+                                PlanDetailView(works: works, deviceId: planRoute.deviceId, planId: planRoute.planId) { runRoute in
+                                    navPath.append(.automationRun(runRoute))
+                                }
+                                .toolbar(.visible, for: .navigationBar)
+                                .id(planRoute)
+                            }
+                        case .automationRun(let runRoute):
+                            if let works {
+                                RunDetailView(works: works, deviceId: runRoute.deviceId, runId: runRoute.runId)
+                                    .toolbar(.visible, for: .navigationBar)
+                                    .id(runRoute)
                             }
                         }
+                    }
                 }
             }
         }
@@ -205,31 +335,32 @@ private struct RootContainerView: View {
         .sheet(isPresented: Binding(get: { store.isPaired && store.pendingPairLink != nil }, set: { if !$0 { store.pendingPairLink = nil } })) {
             PairingView(store: store)
         }
-        .onChange(of: navPath) { oldPath, path in
-            let enteringSearchFromRoot: Bool = {
-                guard oldPath.isEmpty, case .search = path.last else { return false }
-                return true
-            }()
-            if !enteringSearchFromRoot {
-                dismissKeyboard()
+        .onChange(of: store.isPaired) { _, paired in
+            if !paired {
+                searchPresentation.dismissImmediately()
             }
+        }
+        .onChange(of: navPath) { _, path in
+            dismissKeyboard()
             switch path.last {
-            case nil, .search:
-                store.activeTopicId = nil
-                store.activeChatKey = nil
+            case nil, .note, .automationPlan, .automationRun:
+                if store.activeTopicId != nil { store.activeTopicId = nil }
+                if store.activeChatKey != nil { store.activeChatKey = nil }
             case .chat:
-                store.activeTopicId = nil
+                if store.activeTopicId != nil { store.activeTopicId = nil }
             case .topic(let topicRoute):
-                store.activeChatKey = store.chatKey(
+                let key = store.chatKey(
                     deviceId: topicRoute.deviceId,
                     chatId: topicRoute.chatId,
                     isPrivate: topicRoute.isPrivate
                 )
-                store.activeTopicId = topicRoute.topicId
+                if store.activeChatKey != key { store.activeChatKey = key }
+                if store.activeTopicId != topicRoute.topicId { store.activeTopicId = topicRoute.topicId }
             }
         }
         .onChange(of: store.pendingNavigationRoute, initial: true) { _, route in
             guard let route else { return }
+            searchPresentation.dismissImmediately()
             selectedTab = .chats
             if let cid = route.chatId, let tid = route.initialTopicId, !tid.isEmpty {
                 navPath = [.topic(TopicRoute(
@@ -244,21 +375,73 @@ private struct RootContainerView: View {
             }
             store.pendingNavigationRoute = nil
         }
+        .onChange(of: store.pendingTabSelection, initial: true) { _, tab in
+            guard let tab else { return }
+            searchPresentation.dismissImmediately()
+            switch tab {
+            case "works":
+                navPath = []
+                selectedTab = .works
+            case "automations":
+                navPath = []
+                selectedTab = .automations
+            case "settings":
+                navPath = []
+                selectedTab = .settings
+            default:
+                navPath = []
+                selectedTab = .chats
+            }
+            store.pendingTabSelection = nil
+        }
     }
+}
 
-    @ViewBuilder
-    private var nativeTabView: some View {
+private struct RootTabView: View {
+    @Bindable var store: LeverStore
+    @Binding var works: WorksStore?
+    @Binding var selectedTab: RootTab
+    var searchPresentation: SearchPresentationState
+    let onOpenChat: (ChatRoute) -> Void
+    let onOpenTopic: (TopicRoute) -> Void
+    let onOpenNote: (NoteRoute) -> Void
+    let onOpenPlan: (PlanRoute) -> Void
+    let onOpenRun: (RunRoute) -> Void
+
+    var body: some View {
         let baseTabView = TabView(selection: $selectedTab) {
             Tab("聊天", systemImage: "message", value: RootTab.chats) {
-                FeedView(store: store, navPath: $navPath)
+                FeedView(
+                    store: store,
+                    searchPresentation: searchPresentation,
+                    onOpenChat: onOpenChat,
+                    onOpenTopic: onOpenTopic
+                )
             }
             .badge(store.cachedTotalUnread)
 
+            if let works {
+                Tab("工作", systemImage: "checklist", value: RootTab.works) {
+                    WorksView(works: works, onOpenNote: onOpenNote)
+                }
+                .badge(works.tasks.filter(\.needsAttention).count)
+
+                Tab("自动化", systemImage: "clock.arrow.2.circlepath", value: RootTab.automations) {
+                    AutomationsView(works: works, onOpenPlan: onOpenPlan, onOpenRun: onOpenRun)
+                }
+            }
+
             Tab("设置", systemImage: "gearshape", value: RootTab.settings) {
-                SettingsView(store: store)
+                SettingsView(store: store, works: works)
             }
         }
         .tint(LeverTheme.inkPrimary)
+        .task {
+            guard works == nil else { return }
+            let started = WorksStore(store: store)
+            works = started
+            await started.start()
+        }
 
         if #available(iOS 26.0, *) {
             baseTabView.tabBarMinimizeBehavior(.never)

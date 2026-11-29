@@ -754,25 +754,84 @@ struct ClearSyncRequest: Codable, Sendable, Equatable {
     let items: [ClearMark]
 }
 
+enum LiveActivityMode: String, Codable, CaseIterable, Identifiable, Sendable {
+    case always
+    case attention
+    case off
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .always: "运行时常驻"
+        case .attention: "仅待处理"
+        case .off: "关闭"
+        }
+    }
+
+    var descriptionText: String {
+        switch self {
+        case .always: "有任务运行时在灵动岛持续显示数量，出现待审批立即高亮，结束后短暂停留自动收起"
+        case .attention: "平时不占灵动岛，仅在需要审批、回答或执行异常时亮起提醒"
+        case .off: "关闭灵动岛与锁屏实时状态卡片"
+        }
+    }
+}
+
 struct PushSettings: Codable, Sendable, Equatable {
     let available: Bool
     let enabled: Bool
     let silenceWhenDesktopActive: Bool?
+    let notifyRequests: Bool?
+    let notifyResults: Bool?
+    let notifyFailures: Bool?
+    let liveActivityMode: String?
+    let liveActivitySilence: Bool?
+
+    init(
+        available: Bool,
+        enabled: Bool,
+        silenceWhenDesktopActive: Bool? = true,
+        notifyRequests: Bool? = true,
+        notifyResults: Bool? = true,
+        notifyFailures: Bool? = true,
+        liveActivityMode: String? = LiveActivityMode.always.rawValue,
+        liveActivitySilence: Bool? = false
+    ) {
+        self.available = available
+        self.enabled = enabled
+        self.silenceWhenDesktopActive = silenceWhenDesktopActive
+        self.notifyRequests = notifyRequests
+        self.notifyResults = notifyResults
+        self.notifyFailures = notifyFailures
+        self.liveActivityMode = liveActivityMode
+        self.liveActivitySilence = liveActivitySilence
+    }
 }
 
 struct PushPreferencesRequest: Codable, Sendable, Equatable {
-    let silenceWhenDesktopActive: Bool
+    var silenceWhenDesktopActive: Bool? = nil
+    var notifyRequests: Bool? = nil
+    var notifyResults: Bool? = nil
+    var notifyFailures: Bool? = nil
+    var liveActivityMode: String? = nil
+    var liveActivitySilence: Bool? = nil
 }
 
 struct PushNotice: Codable, Sendable, Equatable {
     let hubId: String
     let spaceId: String
     let deviceId: String
-    let chatId: String
+    let chatId: String?
     let sessionId: String?
     let runId: String?
     let requestId: String?
     let kind: String
+    let deviceName: String?
+    let agentId: String?
+    let agentName: String?
+    let sessionTitle: String?
+    let summary: String?
 }
 
 struct SharedTask: Codable, Sendable, Equatable, Identifiable {
@@ -1112,6 +1171,7 @@ struct RecentConversationItem: Identifiable, Equatable {
     let isPrivate: Bool
     let title: String
     let preview: String
+    let secondarySummary: String
     let status: String // "approval" | "running" | "unread" | "idle"
     let isUnread: Bool
     let isCleared: Bool
@@ -1120,10 +1180,6 @@ struct RecentConversationItem: Identifiable, Equatable {
     let topicCount: Int
     let sortTimestamp: TimeInterval
     let timeText: String
-}
-
-struct SearchRoute: Hashable {
-    let initialDeviceId: String?
 }
 
 struct ChatRoute: Hashable, Identifiable {
@@ -1462,21 +1518,34 @@ func compactModelDisplayName(_ raw: String) -> String {
 }
 
 func stripMarkdownPreview(_ raw: String) -> String {
-    raw
-        .replacingOccurrences(of: "\r\n", with: "\n")
-        .components(separatedBy: "\n")
-        .map { line in
-            var s = line.trimmingCharacters(in: .whitespaces)
-            while s.hasPrefix("#") || s.hasPrefix(">") || s.hasPrefix("-") || s.hasPrefix("*") {
-                s.removeFirst()
-                s = s.trimmingCharacters(in: .whitespaces)
-            }
-            return s
+    guard !raw.isEmpty else { return "" }
+    var cleanedLines: [String] = []
+    raw.enumerateLines { line, _ in
+        var slice = line[...]
+        while let first = slice.first, first == " " || first == "\t" {
+            slice.removeFirst()
         }
-        .filter { !$0.isEmpty && !$0.hasPrefix("```") }
-        .joined(separator: " ")
-        .replacingOccurrences(of: "**", with: "")
-        .replacingOccurrences(of: "`", with: "")
+        while let first = slice.first, first == "#" || first == ">" || first == "-" || first == "*" {
+            slice.removeFirst()
+            while let ws = slice.first, ws == " " || ws == "\t" {
+                slice.removeFirst()
+            }
+        }
+        while let last = slice.last, last == " " || last == "\t" {
+            slice.removeLast()
+        }
+        if !slice.isEmpty && !slice.hasPrefix("```") {
+            cleanedLines.append(String(slice))
+        }
+    }
+    var joined = cleanedLines.joined(separator: " ")
+    if joined.contains("**") {
+        joined = joined.replacingOccurrences(of: "**", with: "")
+    }
+    if joined.contains("`") {
+        joined = joined.replacingOccurrences(of: "`", with: "")
+    }
+    return joined
 }
 
 func isActiveRunStatus(_ status: String?) -> Bool {

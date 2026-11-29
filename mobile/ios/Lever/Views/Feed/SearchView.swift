@@ -1,32 +1,158 @@
+import Observation
 import SwiftUI
+import UIKit
 
-/// Dedicated global Search page pushed from `FeedView`:
-/// - Auto-focused search input with an explicit `取消` exit button (plus native swipe-back)
+/// Coordinates the in-place morphing Search overlay without invalidating `RootContainerView`
+/// or `FeedView`'s Agent list on open/close transitions.
+@Observable
+@MainActor
+final class SearchPresentationState {
+    var isMounted = false
+    var isExpanded = false
+    var initialDeviceId: String? = nil
+    var sessionToken = 0
+    var focusToken = 0
+    var resignToken = 0
+    var searchBarTravel: CGFloat = 46
+
+    @ObservationIgnored private var dismissTask: Task<Void, Never>?
+    @ObservationIgnored private var openToken = 0
+    @ObservationIgnored private var pendingExpandSession: Int? = nil
+
+    func open(initialDeviceId: String?) {
+        dismissTask?.cancel()
+        dismissTask = nil
+        openToken &+= 1
+        self.initialDeviceId = initialDeviceId
+
+        if !isMounted {
+            sessionToken &+= 1
+            pendingExpandSession = sessionToken
+            isExpanded = false
+            isMounted = true
+        } else {
+            pendingExpandSession = nil
+            focusToken &+= 1
+            withAnimation(.spring(duration: 0.30, bounce: 0.0)) {
+                isExpanded = true
+            }
+        }
+    }
+
+    func triggerPendingExpand(forSession session: Int) {
+        guard isMounted, pendingExpandSession == session, !isExpanded else { return }
+        pendingExpandSession = nil
+        let currentOpen = openToken
+        // Wait one runloop turn after the collapsed overlay frame has committed so
+        // keyboard activation and the upward search-bar spring start in exact lockstep.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.openToken == currentOpen, self.isMounted, !self.isExpanded else { return }
+            self.focusToken &+= 1
+            withAnimation(.spring(duration: 0.30, bounce: 0.0)) {
+                self.isExpanded = true
+            }
+        }
+    }
+
+    func requestFocus() {
+        focusToken &+= 1
+    }
+
+    func requestResign() {
+        resignToken &+= 1
+        dismissKeyboard()
+    }
+
+    func close() {
+        guard isMounted else { return }
+        dismissTask?.cancel()
+        openToken &+= 1
+        pendingExpandSession = nil
+        resignToken &+= 1
+        dismissKeyboard()
+        withAnimation(.spring(duration: 0.26, bounce: 0.0)) {
+            isExpanded = false
+        }
+        let closeToken = openToken
+        dismissTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled, let self, self.openToken == closeToken, !self.isExpanded else { return }
+            self.isMounted = false
+        }
+    }
+
+    func dismissImmediately() {
+        dismissTask?.cancel()
+        dismissTask = nil
+        openToken &+= 1
+        pendingExpandSession = nil
+        resignToken &+= 1
+        isExpanded = false
+        isMounted = false
+    }
+}
+
+/// Isolated host view so `RootContainerView` and `TabView` never re-evaluate when Search opens/closes.
+struct SearchOverlayHost: View {
+    let store: LeverStore
+    var presentation: SearchPresentationState
+    let onOpenChat: (ChatRoute) -> Void
+    let onOpenTopic: (TopicRoute) -> Void
+
+    var body: some View {
+        if presentation.isMounted {
+            SearchView(
+                store: store,
+                presentation: presentation,
+                initialDeviceId: presentation.initialDeviceId,
+                sessionToken: presentation.sessionToken,
+                onOpenChat: onOpenChat,
+                onOpenTopic: onOpenTopic
+            )
+            .id(presentation.sessionToken)
+            .zIndex(10)
+        }
+    }
+}
+
+/// Dedicated global Search overlay morphed seamlessly in-place from `FeedView`:
+/// - Native iOS 26 Liquid Glass search capsule & circular close button inside `GlassEffectContainer`
+/// - Glides smoothly up from FeedView's exact search-bar position in lockstep with keyboard presentation
 /// - Default empty-query state presents recent Topics & Chats chronologically across all Agents
 ///   with a compact inline filter (`全部` / `话题` / `对话`) and optional multi-device switcher
 /// - Non-empty query runs local FTS5 full-text search across Agents, Chats, Topics, and Messages
 struct SearchView: View {
     @Bindable var store: LeverStore
+    var presentation: SearchPresentationState
     let initialDeviceId: String?
+    let sessionToken: Int
     let onOpenChat: (ChatRoute) -> Void
     let onOpenTopic: (TopicRoute) -> Void
 
-    @Environment(\.dismiss) private var dismiss
-    @FocusState private var searchFocused: Bool
-    @State private var didAutoFocus = false
     @State private var searchText = ""
     @State private var selectedDeviceId: String?
     @State private var recentFilter: RecentFilter = .all
     @State private var searchHits: [GlobalSearchHit] = []
     @State private var completedSearchQuery = ""
     @State private var isSearching = false
+    @State private var expandedHeaderHeight: CGFloat
+    @State private var cancelButtonWidth: CGFloat = 34
     @Namespace private var recentFilterNamespace
+    @Namespace private var glassMorphNamespace
 
     private enum RecentFilter: String, CaseIterable, Identifiable {
         case all = "全部"
         case topic = "话题"
         case chat = "对话"
         var id: String { rawValue }
+
+        var itemKind: RecentConversationItem.Kind? {
+            switch self {
+            case .all: return nil
+            case .topic: return .topic
+            case .chat: return .chat
+            }
+        }
     }
 
     private struct SearchTaskKey: Hashable {
@@ -36,15 +162,20 @@ struct SearchView: View {
 
     init(
         store: LeverStore,
+        presentation: SearchPresentationState,
         initialDeviceId: String?,
+        sessionToken: Int,
         onOpenChat: @escaping (ChatRoute) -> Void,
         onOpenTopic: @escaping (TopicRoute) -> Void
     ) {
         self.store = store
+        self.presentation = presentation
         self.initialDeviceId = initialDeviceId
+        self.sessionToken = sessionToken
         self.onOpenChat = onOpenChat
         self.onOpenTopic = onOpenTopic
         _selectedDeviceId = State(initialValue: initialDeviceId)
+        _expandedHeaderHeight = State(initialValue: store.hostDevices.count > 1 ? 105 : 58)
     }
 
     private var hasMultipleDevices: Bool {
@@ -67,23 +198,16 @@ struct SearchView: View {
         searchText.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private func matchesRecentFilter(_ item: RecentConversationItem) -> Bool {
-        switch recentFilter {
-        case .all: return true
-        case .topic: return item.kind == .topic
-        case .chat: return item.kind == .chat
-        }
-    }
-
     private var allDeviceMatchingRecentCount: Int {
-        store.recentConversations(deviceId: nil)
-            .filter(matchesRecentFilter)
-            .count
+        store.recentConversationCount(deviceId: nil, kind: recentFilter.itemKind)
     }
 
     private var recentItems: [RecentConversationItem] {
-        let scoped = store.recentConversations(deviceId: activeSelectedDeviceId)
-        return Array(scoped.filter(matchesRecentFilter).prefix(60))
+        store.recentConversations(
+            deviceId: activeSelectedDeviceId,
+            kind: recentFilter.itemKind,
+            limit: 60
+        )
     }
 
     private var filteredSearchHits: [GlobalSearchHit] {
@@ -92,99 +216,184 @@ struct SearchView: View {
     }
 
     var body: some View {
-        ScrollView {
-            LazyVStack(spacing: 0) {
-                if trimmedQuery.isEmpty {
-                    recentSection
-                } else {
-                    searchResultsSection
+        let isExpanded = presentation.isExpanded
+        let travel = presentation.searchBarTravel
+
+        rootLayout(isExpanded: isExpanded, travel: travel)
+            .contentShape(Rectangle())
+            .onAppear {
+                presentation.triggerPendingExpand(forSession: sessionToken)
+            }
+            .onChange(of: store.hostDevices) { _, hosts in
+                if let current = selectedDeviceId, !hosts.contains(where: { $0.id == current }) {
+                    selectedDeviceId = nil
                 }
             }
-            .padding(.bottom, 24)
-        }
-        .background(LeverTheme.canvas)
-        .scrollDismissesKeyboard(.interactively)
-        .safeAreaInset(edge: .top, spacing: 0) {
-            searchHeader
-        }
-        .modifier(SoftBottomScrollEdgeModifier())
-        .toolbar(.hidden, for: .navigationBar)
-        .background(InteractivePopEnabler())
-        .onChange(of: store.hostDevices) { _, hosts in
-            if let current = selectedDeviceId, !hosts.contains(where: { $0.id == current }) {
-                selectedDeviceId = nil
+            .task(id: SearchTaskKey(query: trimmedQuery, revision: store.dataVersion)) {
+                guard !trimmedQuery.isEmpty else {
+                    if !searchHits.isEmpty { searchHits = [] }
+                    if !completedSearchQuery.isEmpty { completedSearchQuery = "" }
+                    if isSearching { isSearching = false }
+                    return
+                }
+                isSearching = true
+                do { try await Task.sleep(for: .milliseconds(40)) } catch { return }
+                let hits = await store.globalSearch(query: trimmedQuery)
+                if !Task.isCancelled {
+                    searchHits = hits
+                    completedSearchQuery = trimmedQuery
+                    isSearching = false
+                }
             }
-        }
-        .task {
-            guard !didAutoFocus else { return }
-            didAutoFocus = true
-            try? await Task.sleep(for: .milliseconds(80))
-            if !Task.isCancelled {
-                searchFocused = true
+    }
+
+    @ViewBuilder
+    private func rootLayout(isExpanded: Bool, travel: CGFloat) -> some View {
+        if #available(iOS 26.0, *) {
+            ZStack(alignment: .top) {
+                // Full-screen canvas crossfading cleanly over FeedView & bottom Liquid Glass TabBar
+                // slightly ahead of the incoming list to avoid double-text ghosting mid-transition.
+                LeverTheme.canvas
+                    .ignoresSafeArea()
+                    .opacity(isExpanded ? 1 : 0)
+                    .animation(
+                        isExpanded ? .easeOut(duration: 0.18) : .easeIn(duration: 0.22),
+                        value: isExpanded
+                    )
+
+                // Results scroll behind the floating Liquid Glass search capsule with native soft edge feathering.
+                // Constant top safe-area placeholder keeps layout zero-thrash during the morph animation.
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        if trimmedQuery.isEmpty {
+                            recentSection
+                        } else {
+                            searchResultsSection
+                        }
+                    }
+                    .padding(.bottom, 24)
+                }
+                .scrollDismissesKeyboard(.interactively)
+                .scrollEdgeEffectStyle(.soft, for: .top)
+                .safeAreaBar(edge: .top, spacing: 0) {
+                    Color.clear
+                        .frame(height: expandedHeaderHeight)
+                        .allowsHitTesting(false)
+                }
+                .offset(y: isExpanded ? 0 : travel * 0.55)
+                .opacity(isExpanded ? 1 : 0)
+                .allowsHitTesting(isExpanded)
+
+                // Floating Liquid Glass search bar + circular close button gliding up from FeedView's exact slot.
+                glassSearchHeader(isExpanded: isExpanded)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                        if height > 0, abs(expandedHeaderHeight - height) > 0.5 {
+                            expandedHeaderHeight = height
+                        }
+                    }
+                    .offset(y: isExpanded ? 0 : travel)
             }
-        }
-        .task(id: SearchTaskKey(query: trimmedQuery, revision: store.dataVersion)) {
-            guard !trimmedQuery.isEmpty else {
-                searchHits = []
-                completedSearchQuery = ""
-                isSearching = false
-                return
-            }
-            isSearching = true
-            do { try await Task.sleep(for: .milliseconds(40)) } catch { return }
-            let hits = await store.globalSearch(query: trimmedQuery)
-            if !Task.isCancelled {
-                searchHits = hits
-                completedSearchQuery = trimmedQuery
-                isSearching = false
+        } else {
+            ZStack(alignment: .top) {
+                ZStack(alignment: .top) {
+                    LeverTheme.canvas
+                        .ignoresSafeArea(edges: .bottom)
+                        .ignoresSafeArea(.keyboard)
+
+                    ScrollView {
+                        LazyVStack(spacing: 0) {
+                            if trimmedQuery.isEmpty {
+                                recentSection
+                            } else {
+                                searchResultsSection
+                            }
+                        }
+                        .padding(.bottom, 24)
+                    }
+                    .scrollDismissesKeyboard(.interactively)
+                    .allowsHitTesting(isExpanded)
+                }
+                .padding(.top, expandedHeaderHeight)
+                .offset(y: isExpanded ? 0 : travel)
+                .opacity(isExpanded ? 1 : 0)
+
+                legacySearchHeader(isExpanded: isExpanded)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                        if height > 0, abs(expandedHeaderHeight - height) > 0.5 {
+                            expandedHeaderHeight = height
+                        }
+                    }
+                    .offset(y: isExpanded ? 0 : travel)
+
+                Color.clear
+                    .frame(height: 0)
+                    .frame(maxWidth: .infinity)
+                    .overlay(alignment: .bottom) {
+                        LeverTheme.surface
+                            .frame(height: 120)
+                    }
+                    .allowsHitTesting(false)
             }
         }
     }
 
-    // MARK: - Top Search Bar + Cancel + Optional Device Filter
+    // MARK: - Top Search Bar + Close/Cancel + Optional Device Filter
 
-    private var searchHeader: some View {
+    @available(iOS 26.0, *)
+    private func glassSearchHeader(isExpanded: Bool) -> some View {
         VStack(spacing: 10) {
-            HStack(spacing: 10) {
+            GlassEffectContainer(spacing: 8) {
                 HStack(spacing: 8) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(LeverTheme.inkTertiary)
+                    searchCapsuleField(iconColor: LeverTheme.inkSecondary)
+                        .padding(.horizontal, 14)
+                        .frame(height: 40)
+                        .contentShape(Capsule())
+                        .glassEffect(.regular.interactive(), in: Capsule())
+                        .glassEffectID("searchBar", in: glassMorphNamespace)
 
-                    TextField("搜索 Agent、对话、话题或消息", text: $searchText)
-                        .font(.system(size: 14.5))
-                        .foregroundStyle(LeverTheme.inkPrimary)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .submitLabel(.search)
-                        .focused($searchFocused)
-                        .onSubmit {
-                            searchFocused = false
-                        }
-
-                    if !searchText.isEmpty {
+                    if isExpanded {
                         Button {
-                            searchText = ""
-                            searchFocused = true
+                            Haptics.light()
+                            presentation.close()
                         } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .font(.system(size: 15))
-                                .foregroundStyle(LeverTheme.inkTertiary)
+                            Image(systemName: "xmark")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(LeverTheme.inkPrimary)
+                                .frame(width: 40, height: 40)
+                                .contentShape(Circle())
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel("清除搜索内容")
+                        .glassEffect(.regular.interactive(), in: Circle())
+                        .glassEffectID("searchClose", in: glassMorphNamespace)
+                        .glassEffectTransition(.matchedGeometry)
+                        .accessibilityLabel("取消搜索")
                     }
                 }
-                .padding(.horizontal, 12)
-                .frame(height: 36)
-                .background(LeverTheme.surfaceInset)
-                .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+            }
+
+            if hasMultipleDevices {
+                DeviceFilterStrip(
+                    hosts: store.hostDevices,
+                    selectedDeviceId: $selectedDeviceId
+                )
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+        .padding(.bottom, 10)
+    }
+
+    private func legacySearchHeader(isExpanded: Bool) -> some View {
+        VStack(spacing: 10) {
+            HStack(spacing: isExpanded ? 10 : 0) {
+                searchCapsuleField(iconColor: LeverTheme.inkTertiary)
+                    .padding(.horizontal, 14)
+                    .frame(height: 40)
+                    .background(LeverTheme.surfaceInset, in: Capsule())
 
                 Button {
                     Haptics.light()
-                    searchFocused = false
-                    dismissKeyboard()
-                    dismiss()
+                    presentation.close()
                 } label: {
                     Text("取消")
                         .font(.system(size: 15, weight: .medium))
@@ -194,7 +403,25 @@ struct SearchView: View {
                         .padding(.horizontal, 2)
                 }
                 .buttonStyle(.plain)
+                .opacity(isExpanded ? 1 : 0)
+                .offset(x: isExpanded ? 0 : 12)
+                .frame(width: isExpanded ? cancelButtonWidth : 0, alignment: .leading)
+                .clipped()
+                .allowsHitTesting(isExpanded)
                 .accessibilityLabel("取消搜索")
+            }
+            .background {
+                Text("取消")
+                    .font(.system(size: 15, weight: .medium))
+                    .fixedSize()
+                    .padding(.horizontal, 2)
+                    .hidden()
+                    .allowsHitTesting(false)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+                        if width > 0, abs(cancelButtonWidth - width) > 0.5 {
+                            cancelButtonWidth = width
+                        }
+                    }
             }
 
             if hasMultipleDevices {
@@ -213,11 +440,42 @@ struct SearchView: View {
         }
     }
 
+    private func searchCapsuleField(iconColor: Color) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(iconColor)
+
+            SearchInputField(
+                text: $searchText,
+                placeholder: "搜索 Agent、对话、话题或消息",
+                focusToken: presentation.focusToken,
+                resignToken: presentation.resignToken,
+                onSubmit: {}
+            )
+            .frame(height: 24)
+
+            if !searchText.isEmpty {
+                Button {
+                    searchText = ""
+                    presentation.requestFocus()
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 16))
+                        .foregroundStyle(LeverTheme.inkTertiary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("清除搜索内容")
+            }
+        }
+    }
+
     // MARK: - Recent Topics & Chats Section
 
     @ViewBuilder
     private var recentSection: some View {
         let items = recentItems
+        let lastId = items.last?.id
         HStack(spacing: 8) {
             Text("最近话题与对话")
                 .font(.system(size: 12.5, weight: .semibold))
@@ -228,7 +486,7 @@ struct SearchView: View {
             recentKindToggle
         }
         .padding(.horizontal, 16)
-        .padding(.top, 12)
+        .padding(.top, 10)
         .padding(.bottom, 8)
 
         if items.isEmpty {
@@ -268,7 +526,7 @@ struct SearchView: View {
                 .fill(LeverTheme.hairline)
                 .frame(height: 0.5)
 
-            ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
+            ForEach(items) { item in
                 RecentConversationRow(
                     item: item,
                     showDeviceBadge: showDeviceBadge,
@@ -277,8 +535,9 @@ struct SearchView: View {
                         openRecentItem(item)
                     }
                 )
+                .equatable()
 
-                if idx < items.count - 1 {
+                if item.id != lastId {
                     Rectangle()
                         .fill(LeverTheme.hairline)
                         .frame(height: 0.5)
@@ -347,6 +606,7 @@ struct SearchView: View {
     @ViewBuilder
     private var searchResultsSection: some View {
         let hits = filteredSearchHits
+        let lastHitId = hits.last?.id
         if hits.isEmpty && (isSearching || completedSearchQuery != trimmedQuery) {
             ProgressView()
                 .tint(LeverTheme.inkTertiary)
@@ -387,77 +647,26 @@ struct SearchView: View {
                 Spacer()
             }
             .padding(.horizontal, 16)
-            .padding(.top, 12)
+            .padding(.top, 10)
             .padding(.bottom, 8)
 
             Rectangle()
                 .fill(LeverTheme.hairline)
                 .frame(height: 0.5)
 
-            ForEach(Array(hits.enumerated()), id: \.element.id) { idx, hit in
-                Button {
-                    openSearchHit(hit)
-                } label: {
-                    HStack(spacing: 12) {
-                        AgentAvatarView(
-                            name: hit.agentName,
-                            avatar: hit.avatar,
-                            avatarSpec: hit.avatarSpec,
-                            deviceId: hit.deviceId,
-                            store: store,
-                            seed: "\(hit.deviceId):\(hit.agentId)",
-                            size: 40
-                        )
-                        VStack(alignment: .leading, spacing: 3) {
-                            HStack(spacing: 6) {
-                                Text(highlighted(hit.title))
-                                    .font(.system(size: 15, weight: .medium))
-                                    .foregroundStyle(LeverTheme.inkPrimary)
-                                    .lineLimit(1)
-
-                                Text(hit.kind.rawValue)
-                                    .font(.system(size: 10.5, weight: .semibold))
-                                    .foregroundStyle(LeverTheme.inkSecondary)
-                                    .padding(.horizontal, 6.5)
-                                    .padding(.vertical, 2)
-                                    .background(LeverTheme.surfaceInset)
-                                    .clipShape(Capsule())
-                                    .fixedSize()
-
-                                if showDeviceBadge && !hit.deviceName.isEmpty {
-                                    Text(hit.deviceName)
-                                        .font(.system(size: 10.5, weight: .medium))
-                                        .foregroundStyle(LeverTheme.inkTertiary)
-                                        .lineLimit(1)
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 1.5)
-                                        .background(LeverTheme.surfaceInset, in: Capsule())
-                                }
-
-                                Spacer(minLength: 4)
-
-                                if !hit.timeText.isEmpty {
-                                    Text(hit.timeText)
-                                        .font(.system(size: 11.5).monospacedDigit())
-                                        .foregroundStyle(LeverTheme.inkTertiary)
-                                        .fixedSize()
-                                }
-                            }
-
-                            Text(searchHitSubtitle(hit))
-                                .font(.system(size: 13))
-                                .foregroundStyle(LeverTheme.inkTertiary)
-                                .lineLimit(1)
-                        }
+            ForEach(hits) { hit in
+                SearchHitRow(
+                    hit: hit,
+                    query: trimmedQuery,
+                    showDeviceBadge: showDeviceBadge,
+                    store: store,
+                    onTap: {
+                        openSearchHit(hit)
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 11)
-                    .background(LeverTheme.surface)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
+                )
+                .equatable()
 
-                if idx < hits.count - 1 {
+                if hit.id != lastHitId {
                     Rectangle()
                         .fill(LeverTheme.hairline)
                         .frame(height: 0.5)
@@ -472,37 +681,11 @@ struct SearchView: View {
         }
     }
 
-    // MARK: - Helpers & Navigation
-
-    private func searchHitSubtitle(_ hit: GlobalSearchHit) -> AttributedString {
-        if hit.kind == .agent {
-            return highlighted(hit.subtitle)
-        }
-        if hit.subtitle.isEmpty {
-            return AttributedString(hit.agentName)
-        }
-        var combined = AttributedString("\(hit.agentName) · ")
-        combined.append(highlighted(hit.subtitle))
-        return combined
-    }
-
-    private func highlighted(_ text: String) -> AttributedString {
-        var value = AttributedString(text)
-        for word in trimmedQuery.split(whereSeparator: \.isWhitespace) {
-            var remainder = value.startIndex..<value.endIndex
-            while let match = value[remainder].range(of: String(word), options: [.caseInsensitive, .diacriticInsensitive]) {
-                value[match].inlinePresentationIntent = .stronglyEmphasized
-                value[match].foregroundColor = LeverTheme.inkPrimary
-                remainder = match.upperBound..<value.endIndex
-            }
-        }
-        return value
-    }
+    // MARK: - Navigation
 
     private func openRecentItem(_ item: RecentConversationItem) {
         Haptics.light()
-        searchFocused = false
-        dismissKeyboard()
+        presentation.requestResign()
         if let topicId = item.topicId {
             onOpenTopic(TopicRoute(
                 deviceId: item.deviceId,
@@ -524,8 +707,7 @@ struct SearchView: View {
 
     private func openSearchHit(_ hit: GlobalSearchHit) {
         Haptics.light()
-        searchFocused = false
-        dismissKeyboard()
+        presentation.requestResign()
         if let tid = hit.topicId, let cid = hit.chatId {
             onOpenTopic(TopicRoute(
                 deviceId: hit.deviceId,
@@ -546,32 +728,238 @@ struct SearchView: View {
     }
 }
 
-private struct RecentConversationRow: View {
+// MARK: - Zero-Invalidation Native UITextField Wrapper
+
+private struct SearchInputField: UIViewRepresentable {
+    @Binding var text: String
+    let placeholder: String
+    let focusToken: Int
+    let resignToken: Int
+    let onSubmit: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(
+            text: $text,
+            onSubmit: onSubmit,
+            lastFocusToken: focusToken,
+            lastResignToken: resignToken
+        )
+    }
+
+    func makeUIView(context: Context) -> FocusAwareSearchTextField {
+        let field = FocusAwareSearchTextField()
+        field.delegate = context.coordinator
+        field.font = .systemFont(ofSize: 15)
+        field.textColor = UIColor(LeverTheme.inkPrimary)
+        field.tintColor = UIColor(LeverTheme.inkPrimary)
+        field.attributedPlaceholder = NSAttributedString(
+            string: placeholder,
+            attributes: [
+                .font: UIFont.systemFont(ofSize: 15),
+                .foregroundColor: UIColor(LeverTheme.inkTertiary),
+            ]
+        )
+        field.autocapitalizationType = .none
+        field.autocorrectionType = .no
+        field.spellCheckingType = .no
+        field.returnKeyType = .search
+        field.clearButtonMode = .never
+        field.borderStyle = .none
+        field.backgroundColor = .clear
+        field.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        field.accessibilityLabel = placeholder
+        field.accessibilityIdentifier = "lever.search.input"
+        field.addTarget(context.coordinator, action: #selector(Coordinator.textDidChange(_:)), for: .editingChanged)
+        return field
+    }
+
+    func updateUIView(_ uiView: FocusAwareSearchTextField, context: Context) {
+        context.coordinator.text = $text
+        context.coordinator.onSubmit = onSubmit
+
+        if (uiView.markedTextRange == nil || text.isEmpty), uiView.text != text {
+            uiView.text = text
+        }
+
+        if resignToken != context.coordinator.lastResignToken {
+            context.coordinator.lastResignToken = resignToken
+            uiView.pendingBecomeFirstResponder = false
+            if uiView.isFirstResponder {
+                uiView.resignFirstResponder()
+            }
+        }
+
+        if focusToken != context.coordinator.lastFocusToken {
+            context.coordinator.lastFocusToken = focusToken
+            uiView.requestFocus()
+        }
+    }
+
+    final class FocusAwareSearchTextField: UITextField {
+        var pendingBecomeFirstResponder = false
+
+        func requestFocus() {
+            if window != nil {
+                pendingBecomeFirstResponder = false
+                if !isFirstResponder {
+                    becomeFirstResponder()
+                }
+            } else {
+                pendingBecomeFirstResponder = true
+            }
+        }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if window != nil && pendingBecomeFirstResponder {
+                pendingBecomeFirstResponder = false
+                if !isFirstResponder {
+                    becomeFirstResponder()
+                }
+            }
+        }
+    }
+
+    final class Coordinator: NSObject, UITextFieldDelegate {
+        var text: Binding<String>
+        var onSubmit: () -> Void
+        var lastFocusToken: Int
+        var lastResignToken: Int
+
+        init(text: Binding<String>, onSubmit: @escaping () -> Void, lastFocusToken: Int, lastResignToken: Int) {
+            self.text = text
+            self.onSubmit = onSubmit
+            self.lastFocusToken = lastFocusToken
+            self.lastResignToken = lastResignToken
+        }
+
+        @objc func textDidChange(_ sender: UITextField) {
+            let next = sender.text ?? ""
+            if text.wrappedValue != next {
+                text.wrappedValue = next
+            }
+        }
+
+        func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+            textField.resignFirstResponder()
+            onSubmit()
+            return true
+        }
+    }
+}
+
+// MARK: - Equatable Search Hit & Recent Rows
+
+private struct SearchHitRow: View, Equatable {
+    let hit: GlobalSearchHit
+    let query: String
+    let showDeviceBadge: Bool
+    let store: LeverStore
+    let onTap: () -> Void
+
+    static func == (lhs: SearchHitRow, rhs: SearchHitRow) -> Bool {
+        lhs.hit == rhs.hit
+            && lhs.query == rhs.query
+            && lhs.showDeviceBadge == rhs.showDeviceBadge
+    }
+
+    private func searchHitSubtitle(_ hit: GlobalSearchHit) -> AttributedString {
+        if hit.kind == .agent {
+            return highlighted(hit.subtitle)
+        }
+        if hit.subtitle.isEmpty {
+            return AttributedString(hit.agentName)
+        }
+        var combined = AttributedString("\(hit.agentName) · ")
+        combined.append(highlighted(hit.subtitle))
+        return combined
+    }
+
+    private func highlighted(_ text: String) -> AttributedString {
+        var value = AttributedString(text)
+        for word in query.split(whereSeparator: \.isWhitespace) {
+            var remainder = value.startIndex..<value.endIndex
+            while let match = value[remainder].range(of: String(word), options: [.caseInsensitive, .diacriticInsensitive]) {
+                value[match].inlinePresentationIntent = .stronglyEmphasized
+                value[match].foregroundColor = LeverTheme.inkPrimary
+                remainder = match.upperBound..<value.endIndex
+            }
+        }
+        return value
+    }
+
+    var body: some View {
+        Button(action: onTap) {
+            HStack(spacing: 12) {
+                AgentAvatarView(
+                    name: hit.agentName,
+                    avatar: hit.avatar,
+                    avatarSpec: hit.avatarSpec,
+                    deviceId: hit.deviceId,
+                    store: store,
+                    seed: "\(hit.deviceId):\(hit.agentId)",
+                    size: 40
+                )
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text(highlighted(hit.title))
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundStyle(LeverTheme.inkPrimary)
+                            .lineLimit(1)
+
+                        Text(hit.kind.rawValue)
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(LeverTheme.inkSecondary)
+                            .padding(.horizontal, 6.5)
+                            .padding(.vertical, 2)
+                            .background(LeverTheme.surfaceInset)
+                            .clipShape(Capsule())
+                            .fixedSize()
+
+                        if showDeviceBadge && !hit.deviceName.isEmpty {
+                            Text(hit.deviceName)
+                                .font(.system(size: 10.5, weight: .medium))
+                                .foregroundStyle(LeverTheme.inkTertiary)
+                                .lineLimit(1)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1.5)
+                                .background(LeverTheme.surfaceInset, in: Capsule())
+                        }
+
+                        Spacer(minLength: 4)
+
+                        if !hit.timeText.isEmpty {
+                            Text(hit.timeText)
+                                .font(.system(size: 11.5).monospacedDigit())
+                                .foregroundStyle(LeverTheme.inkTertiary)
+                                .fixedSize()
+                        }
+                    }
+
+                    Text(searchHitSubtitle(hit))
+                        .font(.system(size: 13))
+                        .foregroundStyle(LeverTheme.inkTertiary)
+                        .lineLimit(1)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 11)
+            .background(LeverTheme.surface)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private struct RecentConversationRow: View, Equatable {
     let item: RecentConversationItem
     let showDeviceBadge: Bool
     let store: LeverStore
     let onTap: () -> Void
 
-    private var secondarySummary: String {
-        if item.hasDraft, let draft = item.draftPreview, !draft.isEmpty {
-            return "\(item.agentName) · \(draft)"
-        }
-        let cleaned = stripMarkdownPreview(item.preview)
-        if !cleaned.isEmpty && cleaned != item.title {
-            return "\(item.agentName) · \(cleaned)"
-        }
-        switch item.kind {
-        case .topic:
-            if !item.chatTitle.isEmpty && item.chatTitle != item.title {
-                return "\(item.agentName) · \(item.chatTitle)"
-            }
-            return item.agentName
-        case .chat:
-            if item.topicCount > 0 {
-                return "\(item.agentName) · \(item.topicCount) 个话题"
-            }
-            return item.agentName
-        }
+    static func == (lhs: RecentConversationRow, rhs: RecentConversationRow) -> Bool {
+        lhs.item == rhs.item && lhs.showDeviceBadge == rhs.showDeviceBadge
     }
 
     var body: some View {
@@ -643,7 +1031,7 @@ private struct RecentConversationRow: View {
                                 .fixedSize()
                         }
 
-                        Text(secondarySummary)
+                        Text(item.secondarySummary)
                             .font(.system(size: 13))
                             .foregroundStyle(LeverTheme.inkTertiary)
                             .lineLimit(1)

@@ -117,6 +117,7 @@ extension LeverStore {
             }
 
             openPendingActivity()
+            consumePendingPushNotice()
             updateLiveActivity()
             if !silent || projectionsDirty || lastSyncAt == nil {
                 lastSyncAt = Date()
@@ -258,10 +259,16 @@ extension LeverStore {
                 if overviewRunsChanged {
                     overviewRunsByDevice[deviceId] = nextOverviewRuns
                 }
-                if var active = index.activeRuns, let tracked = activities.current, tracked.node == deviceId,
-                   !active.contains(where: { $0.id == tracked.run }), index.chats?.contains(where: { $0.id == tracked.chat }) == true,
-                   let detail: PeerHistory.RunEnvelope = try? await bridge.request("GET", path: "\(spacePath)/nodes/\(deviceId)/runs/\(urlEncode(tracked.run))") {
-                    active.append(detail.run.record)
+                if var active = index.activeRuns {
+                    let activeIDs = Set(active.map(\.id))
+                    let vanished = trackedActiveRunsByKey.values
+                        .filter { $0.deviceId == deviceId && !activeIDs.contains($0.runId) }
+                        .prefix(3)
+                    for meta in vanished where index.chats?.contains(where: { $0.id == meta.chatId }) == true {
+                        if let detail: PeerHistory.RunEnvelope = try? await bridge.request("GET", path: "\(spacePath)/nodes/\(deviceId)/runs/\(urlEncode(meta.runId))") {
+                            active.append(detail.run.record)
+                        }
+                    }
                     liveRunsByDevice[deviceId] = active
                 }
                 let nextOverlaySig = liveRunOverlaySignature(liveRunsByDevice[deviceId])

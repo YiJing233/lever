@@ -189,7 +189,7 @@ extension LeverStore {
                         }
 
                         let hasDraft = hasSessionDraft(deviceId: device.id, session: sess)
-                        let cleared = isSessionCleared(deviceId: device.id, session: sess, isActiveRun: state.blocked)
+                        let cleared = isSessionCleared(deviceId: device.id, session: sess, isActiveRun: state.blocked, overlay: activeOverlay)
                         if !cleared && !state.blocked && !hasDraft {
                             clearableMarks.append(ClearMark(sessionId: sess.id, sequence: max(uSeq, 1)))
                             if unread && uSeq > 0 {
@@ -388,9 +388,29 @@ extension LeverStore {
         if cachedTotalUnread != unreadSum { cachedTotalUnread = unreadSum }
         if cachedTotalPending != pendingSum { cachedTotalPending = pendingSum }
         if cachedTotalRunning != runningSum { cachedTotalRunning = runningSum }
+        syncAppIconBadge()
+        scheduleRecentConversationsWarmup()
     }
 
-    func recentConversations(deviceId: String? = nil) -> [RecentConversationItem] {
+    private func scheduleRecentConversationsWarmup() {
+        guard recentConversationsCache == nil else { return }
+        recentWarmupTask?.cancel()
+        let revision = workspaceRevision
+        recentWarmupTask = Task { @MainActor [weak self] in
+            await Task.yield()
+            guard !Task.isCancelled,
+                  let self,
+                  revision == self.workspaceRevision,
+                  self.recentConversationsCache == nil else { return }
+            self.recentConversationsCache = self.computeRecentConversations()
+        }
+    }
+
+    func recentConversations(
+        deviceId: String? = nil,
+        kind: RecentConversationItem.Kind? = nil,
+        limit: Int? = nil
+    ) -> [RecentConversationItem] {
         let _ = dataVersion
         let _ = draftVersion
         let all: [RecentConversationItem]
@@ -400,8 +420,73 @@ extension LeverStore {
             all = computeRecentConversations()
             recentConversationsCache = all
         }
-        guard let deviceId else { return all }
-        return all.filter { $0.deviceId == deviceId }
+        if deviceId == nil && kind == nil {
+            if let limit, all.count > limit {
+                return Array(all.prefix(limit))
+            }
+            return all
+        }
+        var filtered: [RecentConversationItem] = []
+        if let limit {
+            filtered.reserveCapacity(min(limit, all.count))
+        }
+        for item in all {
+            if let deviceId, item.deviceId != deviceId { continue }
+            if let kind, item.kind != kind { continue }
+            filtered.append(item)
+            if let limit, filtered.count >= limit { break }
+        }
+        return filtered
+    }
+
+    func recentConversationCount(
+        deviceId: String? = nil,
+        kind: RecentConversationItem.Kind? = nil
+    ) -> Int {
+        let all = recentConversations(deviceId: nil)
+        if deviceId == nil && kind == nil {
+            return all.count
+        }
+        var count = 0
+        for item in all {
+            if let deviceId, item.deviceId != deviceId { continue }
+            if let kind, item.kind != kind { continue }
+            count += 1
+        }
+        return count
+    }
+
+    private static func buildRecentSecondarySummary(
+        kind: RecentConversationItem.Kind,
+        agentName: String,
+        title: String,
+        chatTitle: String,
+        preview: String,
+        hasDraft: Bool,
+        draftPreview: String?,
+        topicCount: Int
+    ) -> String {
+        if hasDraft, let draft = draftPreview, !draft.isEmpty {
+            return "\(agentName) · \(draft)"
+        }
+        if !preview.isEmpty {
+            let cleaned = stripMarkdownPreview(preview)
+            if !cleaned.isEmpty && cleaned != title {
+                return "\(agentName) · \(cleaned)"
+            }
+        }
+        switch kind {
+        case .topic:
+            if !chatTitle.isEmpty && chatTitle != title {
+                return "\(agentName) · \(chatTitle)"
+            }
+            return agentName
+        case .chat:
+            if topicCount > 0 {
+                return "\(agentName) · \(topicCount) 个话题"
+            }
+            return agentName
+        }
     }
 
     private func computeRecentConversations() -> [RecentConversationItem] {
@@ -460,7 +545,7 @@ extension LeverStore {
                     let mainState = effectiveSessionActiveState(deviceId: device.id, session: mainSess, overlay: activeOverlay)
                     let mainPending = mainState.pending + (mainState.status == "waiting_user" && mainState.pending == 0 ? 1 : 0)
                     let mainBlocked = mainState.blocked
-                    let mainCleared = isSessionCleared(deviceId: device.id, session: mainSess, isActiveRun: mainBlocked)
+                    let mainCleared = isSessionCleared(deviceId: device.id, session: mainSess, isActiveRun: mainBlocked, overlay: activeOverlay)
                     mainIsActive = !mainCleared
                     if mainUnread { chatUnreadCount += 1 }
                     chatPendingCount += mainPending
@@ -481,7 +566,7 @@ extension LeverStore {
                     let tDraftKey = topicDraftKey(deviceId: device.id, topicId: sess.id)
                     let tDraftPreview = composerDraftPreview(forKey: tDraftKey)
                     let hasTopicDraft = tDraftPreview != nil
-                    let cleared = isSessionCleared(deviceId: device.id, session: sess, isActiveRun: blocked)
+                    let cleared = isSessionCleared(deviceId: device.id, session: sess, isActiveRun: blocked, overlay: activeOverlay)
 
                     if unread { chatUnreadCount += 1 }
                     chatPendingCount += pending
@@ -507,6 +592,8 @@ extension LeverStore {
                         topicStatus = "idle"
                     }
 
+                    let topicTitle = (sess.title?.isEmpty == false) ? sess.title! : "独立话题"
+                    let topicPreview = sess.preview ?? ""
                     items.append(RecentConversationItem(
                         id: "\(device.id):topic:\(sess.id)",
                         kind: .topic,
@@ -520,8 +607,18 @@ extension LeverStore {
                         chatTitle: chatTitle,
                         topicId: sess.id,
                         isPrivate: chat.isPrivate,
-                        title: (sess.title?.isEmpty == false) ? sess.title! : "独立话题",
-                        preview: sess.preview ?? "",
+                        title: topicTitle,
+                        preview: topicPreview,
+                        secondarySummary: Self.buildRecentSecondarySummary(
+                            kind: .topic,
+                            agentName: agentName,
+                            title: topicTitle,
+                            chatTitle: chatTitle,
+                            preview: topicPreview,
+                            hasDraft: hasTopicDraft,
+                            draftPreview: tDraftPreview,
+                            topicCount: 0
+                        ),
                         status: topicStatus,
                         isUnread: unread,
                         isCleared: cleared,
@@ -560,6 +657,16 @@ extension LeverStore {
                     isPrivate: chat.isPrivate,
                     title: chatTitle,
                     preview: mainPreview,
+                    secondarySummary: Self.buildRecentSecondarySummary(
+                        kind: .chat,
+                        agentName: agentName,
+                        title: chatTitle,
+                        chatTitle: chatTitle,
+                        preview: mainPreview,
+                        hasDraft: hasChatDraft,
+                        draftPreview: cDraftPreview,
+                        topicCount: topicSessions.count
+                    ),
                     status: chatStatus,
                     isUnread: chatUnreadCount > 0,
                     isCleared: chatIsCleared,
@@ -587,6 +694,10 @@ extension LeverStore {
         var results: [GlobalSearchHit] = []
         var seen = Set<String>()
         var indexes: [String: [String: ArchiveRecord]] = [:]
+        let feedRowByKey = Dictionary(
+            cachedFeedRows.map { ("\($0.device.id):\($0.agentId)", $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
         let terms = query.split(whereSeparator: \.isWhitespace).map(String.init)
         func firstNonEmpty(_ values: String?...) -> String? {
             for value in values {
@@ -617,7 +728,7 @@ extension LeverStore {
             } else {
                 agentID = nil
             }
-            guard let agentID, let row = cachedFeedRows.first(where: { $0.agentId == agentID && $0.device.id == owner }) else { continue }
+            guard let agentID, let row = feedRowByKey["\(owner):\(agentID)"] else { continue }
             let kind: GlobalSearchHit.Kind
             let id: String
             switch record.kind {
@@ -746,7 +857,7 @@ extension LeverStore {
                 let mainState = effectiveSessionActiveState(deviceId: deviceId, session: mainSess, overlay: activeOverlay)
                 mainPending = mainState.pending + (mainState.status == "waiting_user" && mainState.pending == 0 ? 1 : 0)
                 mainBlocked = mainState.blocked
-                mainCleared = isSessionCleared(deviceId: deviceId, session: mainSess, isActiveRun: mainBlocked)
+                mainCleared = isSessionCleared(deviceId: deviceId, session: mainSess, isActiveRun: mainBlocked, overlay: activeOverlay)
                 if mainPending > 0 { chatHasAnyPending = true }
                 if mainBlocked {
                     chatHasAnyRunning = true
@@ -780,7 +891,7 @@ extension LeverStore {
                     agentHasActiveSessions = true
                 }
 
-                let cleared = isSessionCleared(deviceId: deviceId, session: sess, isActiveRun: blocked)
+                let cleared = isSessionCleared(deviceId: deviceId, session: sess, isActiveRun: blocked, overlay: activeOverlay)
                 let tActivity = sess.latestSessionActivity
                 let tRaw = tActivity.raw
                 let tSort = tActivity.timestamp

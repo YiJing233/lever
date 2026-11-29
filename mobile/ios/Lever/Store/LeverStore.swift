@@ -1,8 +1,20 @@
+import ActivityKit
 import Foundation
 import Observation
 import SwiftUI
 import UIKit
 import UserNotifications
+
+struct RecentTerminalRun: Equatable {
+    let meta: TrackedRunMeta
+    let failed: Bool
+    let finishedAt: Date
+}
+
+struct PendingWorksTaskRoute: Equatable {
+    let deviceId: String
+    let taskId: String
+}
 
 enum SendTargetMode: Equatable {
     case main
@@ -136,14 +148,79 @@ final class LeverStore {
     var lastExitedChatByAgent: [String: String] = [:] // "\(deviceId):\(agentId)" -> chatId or newChatDraftSentinel
 
     @ObservationIgnored var liveRunsByDevice: [String: [ArchiveRecord]] = [:]
+    @ObservationIgnored var trackedActiveRunsByKey: [String: TrackedRunMeta] = [:]
+    @ObservationIgnored var recentTerminalRuns: [RecentTerminalRun] = []
     @ObservationIgnored let activities = LiveActivityCoordinator()
     @ObservationIgnored private var pendingActivityLink: URL?
-    var lockScreenProgress = UserDefaults.standard.bool(forKey: "lever.lockScreenProgress") {
+    @ObservationIgnored private var pendingPushPayload: String?
+
+    var liveActivityMode: LiveActivityMode = .always {
         didSet {
-            UserDefaults.standard.set(lockScreenProgress, forKey: "lever.lockScreenProgress")
+            guard oldValue != liveActivityMode else { return }
+            UserDefaults.standard.set(liveActivityMode.rawValue, forKey: "lever.liveActivityMode")
+            UserDefaults.standard.set(liveActivityMode != .off, forKey: "lever.lockScreenProgress")
             updateLiveActivity()
+            if !isDirectMode && !isApplyingRemotePushSettings {
+                Task { await syncPushPreferencesToHub() }
+            }
         }
     }
+    var notifyRequests: Bool = true {
+        didSet {
+            guard oldValue != notifyRequests else { return }
+            UserDefaults.standard.set(notifyRequests, forKey: "lever.notifyRequests")
+            if !isDirectMode && !isApplyingRemotePushSettings {
+                Task { await syncPushPreferencesToHub() }
+            }
+        }
+    }
+    var notifyResults: Bool = true {
+        didSet {
+            guard oldValue != notifyResults else { return }
+            UserDefaults.standard.set(notifyResults, forKey: "lever.notifyResults")
+            if !isDirectMode && !isApplyingRemotePushSettings {
+                Task { await syncPushPreferencesToHub() }
+            }
+        }
+    }
+    var notifyFailures: Bool = true {
+        didSet {
+            guard oldValue != notifyFailures else { return }
+            UserDefaults.standard.set(notifyFailures, forKey: "lever.notifyFailures")
+            if !isDirectMode && !isApplyingRemotePushSettings {
+                Task { await syncPushPreferencesToHub() }
+            }
+        }
+    }
+    var liveActivitySilence: Bool = false {
+        didSet {
+            guard oldValue != liveActivitySilence else { return }
+            UserDefaults.standard.set(liveActivitySilence, forKey: "lever.liveActivitySilence")
+            if !isDirectMode && !isApplyingRemotePushSettings {
+                Task { await syncPushPreferencesToHub() }
+            }
+        }
+    }
+    var pushDisplayMode: PushDisplayMode = LeverPushCrypto.readDisplayMode() {
+        didSet {
+            guard oldValue != pushDisplayMode else { return }
+            LeverPushCrypto.writeDisplayMode(pushDisplayMode)
+        }
+    }
+    var deadlineRemindersEnabled: Bool = true {
+        didSet {
+            UserDefaults.standard.set(deadlineRemindersEnabled, forKey: "lever.deadlineRemindersEnabled")
+        }
+    }
+
+    var systemNotificationStatus: UNAuthorizationStatus = .notDetermined
+    var systemLiveActivitiesEnabled: Bool = ActivityAuthorizationInfo().areActivitiesEnabled
+    var pushErrorMessage: String? = nil
+    var isTestingPush: Bool = false
+    var pendingTabSelection: String? = nil
+    var pendingWorksTaskRoute: PendingWorksTaskRoute? = nil
+    @ObservationIgnored private var isApplyingRemotePushSettings = false
+    @ObservationIgnored private var lastAppliedBadgeCount: Int = -1
 
     // UI Preferences
     var isBootstrapping = true
@@ -205,6 +282,7 @@ final class LeverStore {
     @ObservationIgnored var composerDrafts: [String: ComposerDraft] = [:]
     @ObservationIgnored var draftSaveTask: Task<Void, Never>?
     @ObservationIgnored var draftProjectionTask: Task<Void, Never>?
+    @ObservationIgnored var recentWarmupTask: Task<Void, Never>?
     @ObservationIgnored var draftDiskDirty = false
     @ObservationIgnored var draftProjectionsDirty = false
     @ObservationIgnored var draftTimelineDirtyChatKeys = Set<String>()
@@ -237,6 +315,29 @@ final class LeverStore {
         pinnedAgentKeys = UserDefaults.standard.stringArray(forKey: "lever.pinnedAgents") ?? []
         manualAgentOrder = UserDefaults.standard.stringArray(forKey: "lever.manualAgentOrder") ?? []
 
+        if let rawMode = UserDefaults.standard.string(forKey: "lever.liveActivityMode"),
+           let parsedMode = LiveActivityMode(rawValue: rawMode) {
+            liveActivityMode = parsedMode
+        } else if UserDefaults.standard.object(forKey: "lever.lockScreenProgress") != nil {
+            liveActivityMode = UserDefaults.standard.bool(forKey: "lever.lockScreenProgress") ? .always : .off
+        } else {
+            liveActivityMode = .always
+        }
+        if UserDefaults.standard.object(forKey: "lever.notifyRequests") != nil {
+            notifyRequests = UserDefaults.standard.bool(forKey: "lever.notifyRequests")
+        }
+        if UserDefaults.standard.object(forKey: "lever.notifyResults") != nil {
+            notifyResults = UserDefaults.standard.bool(forKey: "lever.notifyResults")
+        }
+        if UserDefaults.standard.object(forKey: "lever.notifyFailures") != nil {
+            notifyFailures = UserDefaults.standard.bool(forKey: "lever.notifyFailures")
+        }
+        if UserDefaults.standard.object(forKey: "lever.liveActivitySilence") != nil {
+            liveActivitySilence = UserDefaults.standard.bool(forKey: "lever.liveActivitySilence")
+        }
+        if UserDefaults.standard.object(forKey: "lever.deadlineRemindersEnabled") != nil {
+            deadlineRemindersEnabled = UserDefaults.standard.bool(forKey: "lever.deadlineRemindersEnabled")
+        }
     }
 
     var isPaired: Bool { coreStatus.paired }
@@ -306,8 +407,11 @@ final class LeverStore {
         } else if coreStatus.paired {
             await restoreCachedWorkspace()
             isBootstrapping = false
+            activities.startSystemObservers()
+            await refreshNotificationDiagnostics()
             await bridge.watch(true)
             await refreshAll(silent: true)
+            await syncPushStateOnForeground()
             startPollingLoop()
         } else {
             isBootstrapping = false
@@ -316,8 +420,11 @@ final class LeverStore {
         if coreStatus.paired {
             await restoreCachedWorkspace()
             isBootstrapping = false
+            activities.startSystemObservers()
+            await refreshNotificationDiagnostics()
             await bridge.watch(true)
             await refreshAll(silent: true)
+            await syncPushStateOnForeground()
             startPollingLoop()
         } else {
             isBootstrapping = false
@@ -343,8 +450,10 @@ final class LeverStore {
         if active {
             guard isPaired else { return }
             Task {
+                await refreshNotificationDiagnostics()
                 await bridge.watch(true)
                 await refreshAll(silent: true)
+                await syncPushStateOnForeground()
                 startPollingLoop()
             }
         } else {
@@ -374,13 +483,81 @@ final class LeverStore {
         guard let url = pendingActivityLink, isPaired, !isBootstrapping,
               let parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return }
         func field(_ name: String) -> String? { parts.queryItems?.first { $0.name == name }?.value }
-        guard field("space") == activeSpace?.id, let device = field("device"), let chat = field("chat"), let agent = field("agent") else { return }
+        let linkSpace = field("space") ?? ""
+        if !linkSpace.isEmpty, linkSpace != activeSpace?.id { return }
+
+        if let tab = field("tab"), !tab.isEmpty {
+            pendingActivityLink = nil
+            pendingTabSelection = tab
+            return
+        }
+
+        if let focus = field("focus"), !focus.isEmpty {
+            if let route = resolveFocusRoute(focus: focus) {
+                pendingActivityLink = nil
+                pendingNavigationRoute = route
+            } else if !cachedFeedRows.isEmpty {
+                pendingActivityLink = nil
+                pendingTabSelection = "chats"
+            }
+            return
+        }
+
+        guard let device = field("device"), let chat = field("chat"), let agent = field("agent") else { return }
         let records = mergedIndex(for: device)
         guard let conversation = records.first(where: { $0.kind == "chat" && $0.id == chat && $0.agentId == agent }) else { return }
         let topic = field("topic")
         if let topic, !records.contains(where: { $0.kind == "session" && $0.type == "topic" && $0.id == topic && $0.chatId == chat }) { return }
         pendingActivityLink = nil
         pendingNavigationRoute = ChatRoute(deviceId: device, agentId: agent, chatId: chat, isPrivate: conversation.isPrivate, initialTopicId: topic)
+    }
+
+    private func resolveFocusRoute(focus: String) -> ChatRoute? {
+        if focus == "attention" {
+            if let row = cachedFeedRows.first(where: { $0.pendingApprovalCount > 0 }) {
+                if let topic = row.activeTopics.first(where: { $0.pendingCount > 0 || $0.status == "approval" }) {
+                    return ChatRoute(
+                        deviceId: row.device.id,
+                        agentId: row.agentId,
+                        chatId: topic.chatId,
+                        isPrivate: topic.isPrivate,
+                        initialTopicId: topic.id
+                    )
+                }
+                if let chatId = row.latestChat?.id {
+                    return ChatRoute(
+                        deviceId: row.device.id,
+                        agentId: row.agentId,
+                        chatId: chatId,
+                        isPrivate: row.isPrivate,
+                        initialTopicId: nil
+                    )
+                }
+            }
+        }
+        if let row = cachedFeedRows.first(where: { $0.isRunning || $0.pendingApprovalCount > 0 })
+            ?? cachedFeedRows.first(where: { $0.unreadSessionCount > 0 })
+            ?? cachedFeedRows.first {
+            if let topic = row.activeTopics.first(where: { $0.pendingCount > 0 || $0.status == "approval" || $0.status == "running" }) {
+                return ChatRoute(
+                    deviceId: row.device.id,
+                    agentId: row.agentId,
+                    chatId: topic.chatId,
+                    isPrivate: topic.isPrivate,
+                    initialTopicId: topic.id
+                )
+            }
+            if let chatId = row.latestChat?.id {
+                return ChatRoute(
+                    deviceId: row.device.id,
+                    agentId: row.agentId,
+                    chatId: chatId,
+                    isPrivate: row.isPrivate,
+                    initialTopicId: nil
+                )
+            }
+        }
+        return nil
     }
 
     func handleNetworkChanged() {
@@ -393,24 +570,47 @@ final class LeverStore {
         guard isPaired, !isDirectMode else { return }
         Task {
             do {
+                pushErrorMessage = nil
                 try await bridge.registerPushToken(tokenHex)
                 coreStatus = try await bridge.status()
-                await syncSilencePreferenceToHub()
+                await syncPushPreferencesToHub()
                 await refreshPushSettings()
+                updateLiveActivity()
             } catch {
+                pushErrorMessage = "推送令牌注册失败：\(error.localizedDescription)"
                 errorMessage = error.localizedDescription
             }
         }
     }
 
+    func handleAPNsRegistrationFailure(_ error: Error) {
+        let msg = "系统推送注册失败：\(error.localizedDescription)"
+        pushErrorMessage = msg
+        errorMessage = msg
+    }
+
     func handlePushOpened(leverPayload: String) {
-        guard isPaired else { return }
+        pendingPushPayload = leverPayload
+        consumePendingPushNotice()
+    }
+
+    func consumePendingPushNotice() {
+        guard let leverPayload = pendingPushPayload, isPaired, !isBootstrapping else { return }
+        pendingPushPayload = nil
         Task {
             do {
                 let notice = try await bridge.openPush(payload: leverPayload)
+                if notice.kind == "test" {
+                    showBanner("测试通知送达正常")
+                    return
+                }
                 await refreshAll(silent: true)
-                let chatRec = mergedIndex(for: notice.deviceId).first { $0.kind == "chat" && $0.id == notice.chatId }
-                let agentId = chatRec?.agentId ?? "__chat:\(notice.chatId)"
+                guard let chatId = notice.chatId, !chatId.isEmpty else {
+                    pendingTabSelection = "chats"
+                    return
+                }
+                let chatRec = mergedIndex(for: notice.deviceId).first { $0.kind == "chat" && $0.id == chatId }
+                let agentId = notice.agentId ?? chatRec?.agentId ?? "__chat:\(chatId)"
                 let sessionRec = notice.sessionId.flatMap { sid in
                     mergedIndex(for: notice.deviceId).first { $0.kind == "session" && $0.id == sid }
                 }
@@ -418,7 +618,7 @@ final class LeverStore {
                 pendingNavigationRoute = ChatRoute(
                     deviceId: notice.deviceId,
                     agentId: agentId,
-                    chatId: notice.chatId,
+                    chatId: chatId,
                     isPrivate: chatRec?.isPrivate ?? false,
                     initialTopicId: initialTopicId
                 )
@@ -426,6 +626,48 @@ final class LeverStore {
                 // Ignore stale or foreign push payload
             }
         }
+    }
+
+    func handleDeadlineNotificationOpened(deviceId: String, taskId: String) {
+        pendingTabSelection = "works"
+        pendingWorksTaskRoute = PendingWorksTaskRoute(deviceId: deviceId, taskId: taskId)
+    }
+
+    func handleNotificationMarkRead(leverPayload: String) {
+        guard isPaired else { return }
+        Task {
+            guard let notice = try? await bridge.openPush(payload: leverPayload) else { return }
+            await refreshAll(silent: true)
+            let records = mergedIndex(for: notice.deviceId)
+            if let sid = notice.sessionId, !sid.isEmpty,
+               let sess = records.first(where: { $0.kind == "session" && $0.id == sid }) {
+                let seq = max(sess.unreadSequence ?? 0, sess.sequence ?? 0)
+                if seq > 0 {
+                    markSessionsRead(deviceId: notice.deviceId, marks: [ReadMark(sessionId: sid, sequence: seq)])
+                }
+            } else if let chatId = notice.chatId, !chatId.isEmpty {
+                let marks = records
+                    .filter { $0.kind == "session" && $0.chatId == chatId }
+                    .compactMap { s -> ReadMark? in
+                        let seq = max(s.unreadSequence ?? 0, s.sequence ?? 0)
+                        return seq > 0 ? ReadMark(sessionId: s.id, sequence: seq) : nil
+                    }
+                if !marks.isEmpty {
+                    markSessionsRead(deviceId: notice.deviceId, marks: marks)
+                }
+            }
+        }
+    }
+
+    func isViewingConversation(deviceId: String, chatId: String?, sessionId: String?) -> Bool {
+        guard let activeKey = activeChatKey, let parsed = parseChatKey(activeKey),
+              parsed.deviceId == deviceId, let chatId, parsed.chatId == chatId else {
+            return false
+        }
+        if let sessionId, !sessionId.isEmpty {
+            return activeTopicId == sessionId
+        }
+        return activeTopicId == nil
     }
 
     // MARK: - Pairing
@@ -512,6 +754,8 @@ final class LeverStore {
         draftSaveTask = nil
         draftProjectionTask?.cancel()
         draftProjectionTask = nil
+        recentWarmupTask?.cancel()
+        recentWarmupTask = nil
         draftDiskDirty = false
         draftProjectionsDirty = false
         draftTimelineDirtyChatKeys.removeAll()
@@ -525,9 +769,15 @@ final class LeverStore {
             draftVersion &+= 1
             draftDiscardToken &+= 1
         }
-        activities.reconcile(enabled: false, snapshot: nil, hub: spacePath)
+        activities.reconcile(enabled: false, snapshot: nil, hub: spacePath, push: false, allowStartToken: false)
         pendingActivityLink = nil
+        pendingPushPayload = nil
+        pendingTabSelection = nil
+        pendingWorksTaskRoute = nil
+        pushErrorMessage = nil
         liveRunsByDevice.removeAll()
+        trackedActiveRunsByKey.removeAll()
+        recentTerminalRuns.removeAll()
         let retiredMedia = media
         coreStatus = CoreStatus(
             paired: false, direct: nil, hostName: nil, hostPlatform: nil,
@@ -585,38 +835,92 @@ final class LeverStore {
         media = LeverImagePipeline()
     }
 
-    // MARK: - Push Settings & Desktop-Active Silent Policy
+    // MARK: - Push Settings, Diagnostics & Desktop-Active Silent Policy
+
+    func refreshNotificationDiagnostics() async {
+        let settings = await UNUserNotificationCenter.current().notificationSettings()
+        systemNotificationStatus = settings.authorizationStatus
+        systemLiveActivitiesEnabled = ActivityAuthorizationInfo().areActivitiesEnabled
+    }
+
+    func syncPushStateOnForeground() async {
+        guard isPaired else { return }
+        if !isDirectMode {
+            await refreshPushSettings()
+            if (pushSettings.enabled || coreStatus.pushEnabled == true),
+               systemNotificationStatus == .authorized {
+                UIApplication.shared.registerForRemoteNotifications()
+            }
+        }
+        updateLiveActivity()
+        syncAppIconBadge()
+    }
+
+    func syncAppIconBadge() {
+        let count = max(0, cachedTotalPending + cachedTotalUnread)
+        guard count != lastAppliedBadgeCount else { return }
+        lastAppliedBadgeCount = count
+        Task {
+            try? await UNUserNotificationCenter.current().setBadgeCount(count)
+        }
+    }
 
     func refreshPushSettings() async {
-        guard let sPath = spacePath else { return }
+        guard let sPath = spacePath, !isDirectMode else { return }
         if let settings: PushSettings = try? await bridge.request("GET", path: "\(sPath)/push") {
             pushSettings = settings
-            if let remoteSilence = settings.silenceWhenDesktopActive {
-                silenceWhenDesktopActive = remoteSilence
+            if settings.enabled {
+                isApplyingRemotePushSettings = true
+                defer { isApplyingRemotePushSettings = false }
+                if let remoteSilence = settings.silenceWhenDesktopActive {
+                    silenceWhenDesktopActive = remoteSilence
+                }
+                if let remoteReq = settings.notifyRequests {
+                    notifyRequests = remoteReq
+                }
+                if let remoteRes = settings.notifyResults {
+                    notifyResults = remoteRes
+                }
+                if let remoteFail = settings.notifyFailures {
+                    notifyFailures = remoteFail
+                }
+                if let remoteModeRaw = settings.liveActivityMode,
+                   let remoteMode = LiveActivityMode(rawValue: remoteModeRaw) {
+                    liveActivityMode = remoteMode
+                }
+                if let remoteLaSilence = settings.liveActivitySilence {
+                    liveActivitySilence = remoteLaSilence
+                }
             }
+            updateLiveActivity()
         }
     }
 
     func setSilenceWhenDesktopActive(_ enabled: Bool) async {
         silenceWhenDesktopActive = enabled
         guard !isDirectMode else { return }
-        await syncSilencePreferenceToHub()
+        await syncPushPreferencesToHub()
     }
 
-    private func syncSilencePreferenceToHub() async {
+    func syncPushPreferencesToHub() async {
         guard let sPath = spacePath, !isDirectMode else { return }
-        if let updated: PushSettings = try? await bridge.request(
-            "PATCH",
-            path: "\(sPath)/push",
-            body: PushPreferencesRequest(silenceWhenDesktopActive: silenceWhenDesktopActive)
-        ) {
+        let body = PushPreferencesRequest(
+            silenceWhenDesktopActive: silenceWhenDesktopActive,
+            notifyRequests: notifyRequests,
+            notifyResults: notifyResults,
+            notifyFailures: notifyFailures,
+            liveActivityMode: liveActivityMode.rawValue,
+            liveActivitySilence: liveActivitySilence
+        )
+        if let updated: PushSettings = try? await bridge.request("PATCH", path: "\(sPath)/push", body: body) {
             pushSettings = updated
         }
     }
 
     func setPushEnabled(_ enabled: Bool) async {
+        pushErrorMessage = nil
         guard !isDirectMode else {
-            errorMessage = "锁屏通知需要连接 Lever Hub"
+            pushErrorMessage = "锁屏与后台通知需要连接 Lever Hub"
             return
         }
         if !enabled {
@@ -624,7 +928,9 @@ final class LeverStore {
                 try await bridge.disablePush()
                 coreStatus = try await bridge.status()
                 await refreshPushSettings()
+                updateLiveActivity()
             } catch {
+                pushErrorMessage = error.localizedDescription
                 errorMessage = error.localizedDescription
             }
             return
@@ -632,13 +938,49 @@ final class LeverStore {
         do {
             let center = UNUserNotificationCenter.current()
             let granted = try await center.requestAuthorization(options: [.alert, .badge, .sound])
+            await refreshNotificationDiagnostics()
             guard granted else {
-                errorMessage = "请在系统「设置 → 通知」中允许 Lever 发送通知"
+                pushErrorMessage = "系统通知权限未开启，请前往「设置 → 通知」允许 Lever 发送通知"
                 return
             }
             UIApplication.shared.registerForRemoteNotifications()
         } catch {
+            pushErrorMessage = error.localizedDescription
             errorMessage = error.localizedDescription
+        }
+    }
+
+    @discardableResult
+    func requestLocalNotificationAuthorization() async -> Bool {
+        do {
+            let granted = try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .badge, .sound])
+            await refreshNotificationDiagnostics()
+            if !granted {
+                pushErrorMessage = "系统通知权限未开启，请前往「设置 → 通知」允许 Lever 发送通知"
+            } else {
+                pushErrorMessage = nil
+            }
+            return granted
+        } catch {
+            pushErrorMessage = error.localizedDescription
+            return false
+        }
+    }
+
+    func sendTestPush() async {
+        guard let sPath = spacePath, !isDirectMode else {
+            pushErrorMessage = "测试远端推送需要连接 Lever Hub"
+            return
+        }
+        guard !isTestingPush else { return }
+        isTestingPush = true
+        pushErrorMessage = nil
+        defer { isTestingPush = false }
+        do {
+            try await bridge.requestVoid("POST", path: "\(sPath)/push/test")
+            showBanner("测试通知已发出，请留意系统横幅")
+        } catch {
+            pushErrorMessage = "测试通知发送失败：\(error.localizedDescription)"
         }
     }
 

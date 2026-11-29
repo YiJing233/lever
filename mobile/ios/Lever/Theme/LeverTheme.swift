@@ -1,3 +1,4 @@
+import Nuke
 import SwiftUI
 import UIKit
 
@@ -382,6 +383,7 @@ struct AgentAvatarView: View {
     var size: CGFloat = 46
 
     @State private var loadedImage: UIImage?
+    @State private var loadedImageKey = ""
 
     private var effectiveSpec: AvatarSpec? {
         if let spec = avatarSpec, !spec.kind.isEmpty { return spec }
@@ -413,13 +415,37 @@ struct AgentAvatarView: View {
         return DesktopAvatarPalette.darkInk
     }
 
+    private var avatarImageRequest: ImageRequest? {
+        guard let spec = effectiveSpec,
+              spec.kind == "image",
+              let imageId = spec.value,
+              imageId.count == 64,
+              let deviceId,
+              let store,
+              let reference = LeverMedia(space: store.activeSpace?.id, device: deviceId, kind: .avatar, id: imageId) else {
+            return nil
+        }
+        // Normalize small avatar thumbnails to one shared Retina bucket (56pt @3x = 168px) so
+        // Feed (48pt), Search (40pt), Drawer (34pt), and Chat (26pt/56pt) all hit Nuke's memory cache.
+        return reference.request(maxPixels: max(168, ceil(size * 3)))
+    }
+
+    private var resolvedAvatarImage: UIImage? {
+        let key = imageTaskKey
+        guard !key.isEmpty else { return nil }
+        if loadedImageKey == key, let loadedImage { return loadedImage }
+        guard let request = avatarImageRequest, let store else { return nil }
+        return store.media.pipeline.cache.cachedImage(for: request, caches: [.memory])?.image
+    }
+
     var body: some View {
+        let imageToDisplay = resolvedAvatarImage
         ZStack {
             if let spec = effectiveSpec, spec.kind == "preset", spec.value == "lever" {
                 Image("LeverPresetLogo")
                     .resizable()
                     .scaledToFill()
-            } else if let spec = effectiveSpec, spec.kind == "image", let img = loadedImage {
+            } else if let spec = effectiveSpec, spec.kind == "image", let img = imageToDisplay {
                 Image(uiImage: img)
                     .resizable()
                     .scaledToFill()
@@ -435,23 +461,38 @@ struct AgentAvatarView: View {
                 .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
         )
         .task(id: imageTaskKey) {
-            loadedImage = nil
-            guard let spec = effectiveSpec,
-                  spec.kind == "image",
-                  let imageId = spec.value,
-                  imageId.count == 64,
-                  let deviceId,
-                  let store else {
+            let key = imageTaskKey
+            guard !key.isEmpty, let request = avatarImageRequest, let store else {
+                if loadedImage != nil {
+                    loadedImage = nil
+                    loadedImageKey = ""
+                }
                 return
             }
-            guard let reference = LeverMedia(space: store.activeSpace?.id, device: deviceId, kind: .avatar, id: imageId) else { return }
-            let image = try? await store.media.pipeline.image(for: reference.request(maxPixels: size * 3))
-            if !Task.isCancelled { loadedImage = image }
+            if let cached = store.media.pipeline.cache.cachedImage(for: request, caches: [.memory])?.image {
+                if loadedImageKey != key || loadedImage !== cached {
+                    loadedImage = cached
+                    loadedImageKey = key
+                }
+                return
+            }
+            if loadedImageKey != key, loadedImage != nil {
+                loadedImage = nil
+                loadedImageKey = ""
+            }
+            let image = try? await store.media.pipeline.image(for: request)
+            if !Task.isCancelled {
+                loadedImage = image
+                loadedImageKey = image != nil ? key : ""
+            }
         }
     }
 
     private var imageTaskKey: String {
-        "\(deviceId ?? ""):\(effectiveSpec?.kind ?? ""):\(effectiveSpec?.value ?? "")"
+        guard let spec = effectiveSpec, spec.kind == "image", let value = spec.value else {
+            return ""
+        }
+        return "\(deviceId ?? ""):\(value):\(Int(max(168, ceil(size * 3))))"
     }
 
     @ViewBuilder
