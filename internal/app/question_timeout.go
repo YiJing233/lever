@@ -16,7 +16,7 @@ import (
 // QuestionTimeoutFallbackAnswer is sent for open-ended questions (or choice prompts
 // that allow custom answers without an explicitly recommended option) when the user
 // does not respond before the configured timeout.
-const QuestionTimeoutFallbackAnswer = "No user response before timeout. Please proceed with your recommended option."
+const QuestionTimeoutFallbackAnswer = model.QuestionTimeoutFallbackAnswer
 
 var (
 	negativeRecommendedPattern = regexp.MustCompile(`(?i)\b(?:not|non|un)\s*[-]?\s*recommended\b|不推荐|非推荐|暂不推荐`)

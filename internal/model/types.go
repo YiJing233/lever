@@ -174,6 +174,7 @@ type PermissionSettings struct {
 const (
 	DefaultQuestionTimeoutSeconds = 180
 	MaxQuestionTimeoutSeconds     = 3600
+	QuestionTimeoutFallbackAnswer = "No user response before timeout. Please proceed with your recommended option."
 )
 
 type QuestionSettings struct {
@@ -974,9 +975,10 @@ type MessageMatchPart struct {
 }
 
 type SessionRuns struct {
-	Runs       []Run `json:"runs"`
-	Cursor     int64 `json:"cursor"`
-	NextBefore int64 `json:"nextBefore,omitempty"`
+	Runs       []Run     `json:"runs"`
+	Requests   []Request `json:"requests,omitempty"`
+	Cursor     int64     `json:"cursor"`
+	NextBefore int64     `json:"nextBefore,omitempty"`
 }
 
 type ProviderInfo struct {
@@ -1075,6 +1077,7 @@ type PluginContributions struct {
 	TaskSources  []TaskSourceContribution  `json:"taskSources,omitempty"`
 	Channels     []ChannelContribution     `json:"channels,omitempty"`
 	EventSources []EventSourceContribution `json:"eventSources,omitempty"`
+	Views        []ViewContribution        `json:"views,omitempty"`
 }
 
 type EventSourceContribution struct {

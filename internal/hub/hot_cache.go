@@ -234,10 +234,7 @@ func (h *Hub) refreshHot(ctx context.Context, k deviceKey, user string, generati
 		if known[path] == rev && rev != 0 {
 			continue
 		}
-		var page struct {
-			model.SessionRuns
-			Requests []model.Request `json:"requests"`
-		}
+		var page model.SessionRuns
 		if err = fetchHot(ctx, client, user, path+"?limit=40", &page); err != nil {
 			return err
 		}

@@ -400,6 +400,37 @@ func TestQuestionTimeoutSettingsAndAutoProceedAcrossProviders(t *testing.T) {
 	}
 
 	// 8. Cancel-timeout pauses auto-proceed for a specific pending question.
+	// Also verify resolved auto-answered questions are returned on ChatPage and SessionRunPage
+	// while Overview remains pending-only.
+	var chatPage model.ChatView
+	f.request("GET", "/chats/"+piChat.ID+"?before=0&limit=10", nil, 200, &chatPage)
+	var foundInChat bool
+	for _, r := range chatPage.Requests {
+		if r.ID == psReq.ID && r.Status == "answered" && r.AutoAnswered && r.Answer != nil {
+			foundInChat = true
+		}
+	}
+	if !foundInChat {
+		t.Fatalf("expected ChatPage to include auto-answered question %s, got %+v", psReq.ID, chatPage.Requests)
+	}
+	var sessionRuns model.SessionRuns
+	f.request("GET", "/sessions/"+piSelect.SessionID+"/runs?before=0&limit=10", nil, 200, &sessionRuns)
+	var foundInSession bool
+	for _, r := range sessionRuns.Requests {
+		if r.ID == psReq.ID && r.Status == "answered" && r.AutoAnswered && r.Answer != nil {
+			foundInSession = true
+		}
+	}
+	if !foundInSession {
+		t.Fatalf("expected SessionRunPage to include auto-answered question %s, got %+v", psReq.ID, sessionRuns.Requests)
+	}
+	f.request("GET", "/overview", nil, 200, &ov)
+	for _, r := range ov.Requests {
+		if r.ID == psReq.ID {
+			t.Fatalf("expected Overview.Requests to exclude answered question %s: %+v", psReq.ID, ov.Requests)
+		}
+	}
+
 	f.request("PUT", "/settings/questions", model.QuestionSettings{TimeoutSeconds: 1}, 200, &saved)
 	holdRun := f.send(codexChat.ID, "main", "", "[question]")
 	f.wait(holdRun.ID, "waiting_user")

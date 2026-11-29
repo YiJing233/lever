@@ -2838,6 +2838,17 @@ export const enUS = {
   "chat.questionCustomPlaceholder": "Or type your own answer...",
   "chat.questionFreeTextPlaceholder": "Type your answer...",
   "chat.questionMorePending": "+{{count}} more",
+  "chat.questionRecommended": "Recommended",
+  "chat.questionAutoAnswered": "Auto-continued with recommendation",
+  "chat.questionAnswered": "Answered",
+  "chat.questionDismissed": "Dismissed",
+  "chat.questionExpired": "Expired",
+  "chat.questionSkipped": "Skipped",
+  "chat.questionAutoFallback": "Proceeded with Agent's recommendation",
+  "chat.questionCount": "{{count}} questions",
+  "chat.questionCustomAnswer": "Custom answer",
+  "chat.questionExpandAnswer": "Show question details",
+  "chat.questionCollapseAnswer": "Hide question details",
   "chat.questionCountdownTooltip":
     "Auto-proceeds with the Agent’s recommendation when the timer ends. Click to keep waiting.",
   "chat.questionCountdownReadonlyTooltip":

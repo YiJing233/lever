@@ -37,6 +37,7 @@ import {
 import { ErrorNotice } from "@/components/common";
 import { RuntimeIcon } from "@/components/RuntimeIcon";
 import { AgentAvatar } from "@/features/agents/AgentAvatar";
+import { AnsweredQuestionCard } from "./AnsweredQuestionCard";
 import { RequestCard } from "./RequestCard";
 import { useRunResponse } from "./useRunResponse";
 import { canRecoverRun, RunRecoveryButton } from "./RunRecoveryButton";
@@ -75,6 +76,7 @@ export type RunContentProps = {
   session: Session;
   onOpenFile: OpenChatFile;
   requests: Request[];
+  resolvedQuestions?: Request[];
   dockedRequestIds?: ReadonlySet<string>;
   sessionBusy: boolean;
   showRuntimeHandoff?: boolean;
@@ -118,6 +120,7 @@ export function RunMessages({
   session,
   onOpenFile,
   requests,
+  resolvedQuestions,
   dockedRequestIds,
   sessionBusy,
   showRuntimeHandoff = true,
@@ -305,6 +308,26 @@ export function RunMessages({
             onOpenRun={onOpenRun}
           />
           {hasCollaboration && work}
+          {resolvedQuestions?.map((request) => {
+            const title =
+              request.subagentId &&
+              subagentTitle(
+                subagents.find((item) => item.id === request.subagentId),
+              );
+            return (
+              <AnsweredQuestionCard
+                key={request.id}
+                request={request}
+                source={
+                  request.subagentId
+                    ? title
+                      ? t("chat.requestFromNamedSubagent", { title })
+                      : t("chat.requestFromSubagent")
+                    : undefined
+                }
+              />
+            );
+          })}
           {pendingRequests
             .filter(
               (request) =>

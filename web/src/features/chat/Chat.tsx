@@ -54,6 +54,7 @@ import {
   PendingQuestionPanel,
   selectSessionQuestions,
 } from "./PendingQuestionPanel";
+import { groupResolvedQuestionsByRun } from "./questionState";
 import { RunContent } from "./RunContent";
 import { canContinueRun } from "./runControls";
 import { Topic, type TopicConversationProps } from "./Topic";
@@ -342,6 +343,10 @@ function ChatContent(props: ChatProps) {
     }
     return map;
   }, [overview?.requests]);
+  const resolvedQuestionsByRun = useMemo(
+    () => groupResolvedQuestionsByRun(view.data?.pages),
+    [view.data?.pages],
+  );
   const mainQuestions = useMemo(
     () => selectSessionQuestions(overview?.requests, main?.id, mainRuns),
     [overview?.requests, main?.id, mainRuns],
@@ -659,6 +664,7 @@ function ChatContent(props: ChatProps) {
                     onOpenRun={onOpenRun}
                     onOpenAgent={onOpenAgent}
                     requests={requestsByRun.get(run.id) ?? emptyRequests}
+                    resolvedQuestions={resolvedQuestionsByRun.get(run.id)}
                     dockedRequestIds={dockedMainQuestionIds}
                     sessionBusy={!!activeRun}
                     canRecover={entry.runId === latestMainRun?.id}

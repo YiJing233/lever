@@ -913,6 +913,19 @@ func (s *Store) SessionRuns(ctx context.Context, id string, before int64) (model
 	return s.SessionRunPage(ctx, id, before, 40)
 }
 
+func pageRequests(ctx context.Context, q Queryer, chatID, sessionID string, runs []model.Run) ([]model.Request, error) {
+	ids := make([]string, 0, len(runs))
+	for _, run := range runs {
+		ids = append(ids, run.ID)
+	}
+	return List[model.Request](ctx, q, `SELECT q.data FROM requests q
+JOIN runs r ON r.id=q.run_id
+WHERE (?1='' OR q.chat_id=?1)
+  AND (?2='' OR r.session_id=?2)
+  AND (q.status='pending' OR q.run_id IN (SELECT value FROM json_each(?3)))
+ORDER BY q.rowid`, chatID, sessionID, JSON(ids))
+}
+
 func (s *Store) SessionRunPage(ctx context.Context, id string, before int64, limit int) (model.SessionRuns, error) {
 	if limit < 1 || limit > 40 {
 		limit = 40
@@ -930,6 +943,10 @@ func (s *Store) SessionRunPage(ctx context.Context, id string, before int64, lim
 	v.Runs, err = List[model.Run](ctx, tx, `SELECT `+RunWithWaitingOn+` FROM runs r
 LEFT JOIN channel_deliveries d ON d.run_id=r.id AND d.part='answer'
 WHERE `+pageFilter+` ORDER BY r.position DESC LIMIT ?`, id, before, limit)
+	if err != nil {
+		return v, err
+	}
+	v.Requests, err = pageRequests(ctx, tx, "", id, v.Runs)
 	if err != nil {
 		return v, err
 	}
@@ -1162,7 +1179,7 @@ ORDER BY 1 DESC LIMIT ?`, chatID, before, chatID, before, limit+1)
 	if _, seen := sessions[main.ID]; main.ID != "" && !seen {
 		v.Sessions = append(v.Sessions, main)
 	}
-	v.Requests, err = List[model.Request](ctx, tx, "SELECT data FROM requests WHERE chat_id=? AND status='pending'", chatID)
+	v.Requests, err = pageRequests(ctx, tx, chatID, "", v.Runs)
 	if err != nil {
 		return v, err
 	}

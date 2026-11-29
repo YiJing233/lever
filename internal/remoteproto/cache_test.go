@@ -10,20 +10,15 @@ import (
 )
 
 func TestSliceCachedPageTopicRunsSetsNextBefore(t *testing.T) {
-	raw, err := json.Marshal(struct {
-		model.SessionRuns
-		Requests []model.Request `json:"requests"`
-	}{
-		SessionRuns: model.SessionRuns{
-			Runs: []model.Run{
-				{ID: "r4", Sequence: 40},
-				{ID: "r3", Sequence: 30},
-				{ID: "r2", Sequence: 20},
-				{ID: "r1", Sequence: 10},
-			},
-			Cursor:     40,
-			NextBefore: 0,
+	raw, err := json.Marshal(model.SessionRuns{
+		Runs: []model.Run{
+			{ID: "r4", Sequence: 40},
+			{ID: "r3", Sequence: 30},
+			{ID: "r2", Sequence: 20},
+			{ID: "r1", Sequence: 10},
 		},
+		Cursor:     40,
+		NextBefore: 0,
 	})
 	if err != nil {
 		t.Fatalf("marshal fixture: %v", err)

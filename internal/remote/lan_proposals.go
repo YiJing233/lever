@@ -25,7 +25,7 @@ func (h *Host) propose(ctx context.Context, g p.Grant, cmd p.LANCommand) (p.Inbo
 		return out, errors.New("invalid delegation origin")
 	}
 	switch i.Kind {
-	case "send", "answer", "stop", "resolve_unknown", "resume_queue", "allow_run":
+	case "send", "answer", "cancel_request_timeout", "stop", "resolve_unknown", "resume_queue", "allow_run":
 	default:
 		return out, errors.New("unsupported LAN action")
 	}

@@ -38,6 +38,7 @@ type ComparisonOrigin struct {
 }
 
 type ComparisonResult struct {
-	Session Session `json:"session"`
-	Run     Run     `json:"run"`
+	Session  Session   `json:"session"`
+	Run      Run       `json:"run"`
+	Requests []Request `json:"requests,omitempty"`
 }

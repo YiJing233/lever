@@ -28,6 +28,7 @@ import {
   deriveQuestionProgress,
   formatQuestionCountdown,
   isQuestionRequired,
+  optionHasRecommendationText,
   remainingQuestionTimeoutSeconds,
 } from "./questionState";
 
@@ -130,6 +131,7 @@ export function QuestionPrompt({
   queueCount = 1,
   visible = true,
   onSubmit,
+  onCancelTimeout,
 }: {
   request: Request;
   title?: string;
@@ -138,6 +140,7 @@ export function QuestionPrompt({
   queueCount?: number;
   visible?: boolean;
   onSubmit?: (value: Answer | "allow-run") => Promise<unknown>;
+  onCancelTimeout?: () => Promise<unknown>;
 }) {
   const { t } = useTranslation();
   const keepOpen = useContext(KeepConversationOpen);
@@ -175,8 +178,13 @@ export function QuestionPrompt({
     },
   });
 
+  const canCancelTimeout = !onSubmit || Boolean(onCancelTimeout);
+
   const cancelTimeoutMutation = useMutation({
-    mutationFn: () => api(`/requests/${request.id}/cancel-timeout`, {}),
+    mutationFn: () =>
+      onCancelTimeout
+        ? onCancelTimeout()
+        : api(`/requests/${request.id}/cancel-timeout`, {}),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ["overview"] });
     },
@@ -205,7 +213,7 @@ export function QuestionPrompt({
   const pauseTimeout = () => {
     if (
       !request.expiresAt ||
-      onSubmit ||
+      !canCancelTimeout ||
       timeoutPausedRef.current ||
       isPending ||
       cancelTimeoutMutation.isPending
@@ -413,7 +421,7 @@ export function QuestionPrompt({
 
         <div className="flex shrink-0 items-center gap-0.5">
           {remainingSeconds !== null && (
-            onSubmit ? (
+            !canCancelTimeout ? (
               <span
                 data-question-countdown=""
                 title={t("chat.questionCountdownReadonlyTooltip")}
@@ -556,8 +564,14 @@ export function QuestionPrompt({
                             )}
                           </span>
                           <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                            <span className="text-sm leading-5 font-medium wrap-break-word text-foreground">
-                              {option.label}
+                            <span className="flex flex-wrap items-center gap-1.5 text-sm leading-5 font-medium wrap-break-word text-foreground">
+                              <span>{option.label}</span>
+                              {option.recommended &&
+                                !optionHasRecommendationText(option.label) && (
+                                  <span className="rounded bg-muted px-1.5 py-0.5 text-[10.5px] leading-none font-medium text-muted-foreground">
+                                    {t("chat.questionRecommended")}
+                                  </span>
+                                )}
                             </span>
                             {option.description &&
                               option.description !== option.label && (

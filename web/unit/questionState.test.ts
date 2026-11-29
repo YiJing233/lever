@@ -1,12 +1,20 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { Question } from "../src/api/types.gen.ts";
 import {
+  QuestionTimeoutFallbackAnswer,
+  type Question,
+  type Request,
+} from "../src/api/types.gen.ts";
+import {
+  QUESTION_TIMEOUT_FALLBACK_ANSWER,
   buildQuestionAnswers,
   deriveQuestionProgress,
   formatQuestionCountdown,
+  groupResolvedQuestionsByRun,
+  optionHasRecommendationText,
   remainingQuestionTimeoutSeconds,
   resolveQuestionAnswer,
+  resolveQuestionSummary,
   setQuestionCustomAnswer,
   toggleQuestionOption,
   type QuestionDraftAnswer,
@@ -158,4 +166,132 @@ test("question countdown helpers compute and format remaining time", () => {
   assert.equal(formatQuestionCountdown(7), "0:07");
   assert.equal(formatQuestionCountdown(180), "3:00");
   assert.equal(formatQuestionCountdown(3661), "1:01:01");
+});
+
+test("resolveQuestionSummary preserves question order, maps option labels, masks secrets, and recognizes timeout fallback", () => {
+  assert.equal(
+    QUESTION_TIMEOUT_FALLBACK_ANSWER,
+    QuestionTimeoutFallbackAnswer,
+  );
+
+  const summary = resolveQuestionSummary({
+    status: "answered",
+    autoAnswered: true,
+    questions: [
+      {
+        id: "mode",
+        header: "Deploy",
+        text: "Choose deployment mode",
+        options: [
+          { id: "canary", label: "Canary rollout", recommended: true },
+          { id: "full", label: "Full rollout" },
+        ],
+      },
+      {
+        id: "token",
+        header: "Token",
+        text: "API token",
+        secret: true,
+        options: [],
+      },
+      {
+        id: "notes",
+        header: "Notes",
+        text: "Additional notes",
+        options: [],
+      },
+      {
+        id: "optional",
+        header: "Optional",
+        text: "Optional choice",
+        options: [{ id: "a", name: "Option A" }],
+      },
+    ],
+    answer: {
+      allow: true,
+      // Deliberately out of question order to verify ordering comes from questions[].
+      answers: {
+        notes: [QUESTION_TIMEOUT_FALLBACK_ANSWER],
+        token: ["super-secret-value"],
+        mode: ["canary"],
+      },
+    },
+  });
+
+  assert.equal(summary.outcome, "auto_answered");
+  assert.deepEqual(
+    summary.items.map((item) => item.question.id),
+    ["mode", "token", "notes", "optional"],
+  );
+  assert.deepEqual(summary.items[0].selectedOptionIds, ["canary"]);
+  assert.deepEqual(summary.items[0].selectedOptionLabels, ["Canary rollout"]);
+  assert.equal(summary.items[1].maskedSecret, true);
+  assert.deepEqual(summary.items[1].customValues, []);
+  assert.equal(summary.items[2].usedRecommendationFallback, true);
+  assert.deepEqual(summary.items[2].customValues, []);
+  assert.equal(summary.items[3].skipped, true);
+});
+
+test("resolveQuestionSummary distinguishes dismissed and expired outcomes", () => {
+  const dismissed = resolveQuestionSummary({
+    status: "answered",
+    questions: [singleChoice],
+    answer: { allow: false, answers: {} },
+  });
+  assert.equal(dismissed.outcome, "dismissed");
+  assert.deepEqual(dismissed.items[0].selectedOptionIds, []);
+
+  const expired = resolveQuestionSummary({
+    status: "expired",
+    questions: [singleChoice],
+  });
+  assert.equal(expired.outcome, "expired");
+});
+
+test("optionHasRecommendationText avoids duplicate recommendation badges", () => {
+  assert.equal(optionHasRecommendationText("Canary (Recommended)"), true);
+  assert.equal(optionHasRecommendationText("灰度发布（推荐）"), true);
+  assert.equal(optionHasRecommendationText("Canary rollout"), false);
+});
+
+test("groupResolvedQuestionsByRun deduplicates pages newest-first and keeps only resolved non-delegation questions", () => {
+  const base: Request = {
+    id: "q1",
+    runId: "run-1",
+    chatId: "chat-1",
+    sessionId: "sess-1",
+    kind: "question",
+    title: "Input",
+    detail: "",
+    questions: [singleChoice],
+    status: "pending",
+  };
+  const resolved: Request = {
+    ...base,
+    status: "answered",
+    autoAnswered: true,
+    answer: { allow: true, answers: { auth: ["oauth"] } },
+  };
+  const approval: Request = {
+    ...base,
+    id: "a1",
+    kind: "approval",
+    questions: [],
+    status: "answered",
+    answer: { allow: true, answers: {} },
+  };
+  const pending: Request = {
+    ...base,
+    id: "q2",
+    status: "pending",
+  };
+  const grouped = groupResolvedQuestionsByRun([
+    { requests: [resolved, approval, pending] },
+    { requests: [base] },
+  ]);
+  assert.deepEqual(
+    grouped.get("run-1")?.map((item) => item.id),
+    ["q1"],
+  );
+  assert.equal(grouped.get("run-1")?.[0].autoAnswered, true);
 });

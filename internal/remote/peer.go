@@ -553,13 +553,13 @@ func (q *peerRequest) runs(_ http.ResponseWriter, r *http.Request) (any, error) 
 			requests = q.appendDelegatedChildRequests(r.Context(), requests, d)
 		}
 	}
+	page.Requests = requests
 	return struct {
 		model.SessionRuns
 		Session     *model.Session         `json:"session,omitempty"`
-		Requests    []model.Request        `json:"requests"`
 		QueuedRuns  []model.Run            `json:"queuedRuns,omitempty"`
 		Delegations *model.ChatDelegations `json:"delegations,omitempty"`
-	}{page, sess, requests, queued, delegations}, err
+	}{page, sess, queued, delegations}, err
 }
 func peerBody(w http.ResponseWriter, r *http.Request, v any) error {
 	limit := int64(p.MaxFrame)
@@ -733,7 +733,7 @@ func (q *peerRequest) comparison(_ http.ResponseWriter, r *http.Request) (any, e
 		visible = append(visible, item)
 	}
 	requests, err := store.List[model.Request](ctx, q.host.App.Store.DB, `SELECT data FROM requests
-		WHERE status='pending' AND run_id IN (SELECT value FROM json_each(?)) ORDER BY rowid`, store.JSON(runIDs))
+		WHERE run_id IN (SELECT value FROM json_each(?)) ORDER BY rowid`, store.JSON(runIDs))
 	if err != nil {
 		return nil, err
 	}

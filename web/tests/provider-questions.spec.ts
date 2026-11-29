@@ -238,6 +238,14 @@ test("docked provider question component works across Antigravity/ACP, Claude, C
   expect(runText(codexDone)).toContain("Canary");
   expect(runText(codexDone)).toContain("s3cr3t");
 
+  const codexAnsweredCard = page.locator(
+    `[data-run-id="${codexRun.id}"] [data-answered-question][data-outcome="answered"]`,
+  );
+  await expect(codexAnsweredCard).toBeVisible();
+  await expect(codexAnsweredCard).toContainText("Canary");
+  await expect(codexAnsweredCard).toContainText("••••••");
+  await expect(codexAnsweredCard).not.toContainText("s3cr3t");
+
   // 4. Pi select (choice-only) and editor (initialAnswer prefill + dismiss)
   const piAgent = await createAgent(page.request, "Question Pi", "pi", scope);
   const piSelectRun = await sendMain(page.request, piAgent.id, "[pi-select]");
@@ -279,6 +287,11 @@ test("docked provider question component works across Antigravity/ACP, Claude, C
     "completed",
   );
   expect(runText(piEditorDone)).toContain('"cancelled":true');
+  await expect(
+    page.locator(
+      `[data-run-id="${piEditorRun.id}"] [data-answered-question][data-outcome="dismissed"]`,
+    ),
+  ).toBeVisible();
 });
 
 test("question timeout setting persists and auto-proceeds with recommendation on expiry", async ({
@@ -365,6 +378,35 @@ test("question timeout setting persists and auto-proceeds with recommendation on
     await expect(panel).toHaveCount(0, { timeout: 10_000 });
     const autoDone = await waitRunStatus(page.request, autoRun.id, "completed");
     expect(runText(autoDone)).toContain('"optionId":"target:staging"');
+
+    // Compact auto-answered card appears inline showing the selected option label (not raw option ID).
+    const autoCard = page.locator(
+      `[data-run-id="${autoRun.id}"] [data-answered-question][data-outcome="auto_answered"]`,
+    );
+    await expect(autoCard).toBeVisible();
+    await expect(autoCard).toContainText("已超时按推荐继续");
+    await expect(autoCard).toContainText("Staging");
+    await expect(autoCard).not.toContainText("target:staging");
+    const autoToggle = autoCard.locator("button").first();
+    await expect(autoToggle).toHaveAttribute("aria-expanded", "false");
+
+    // Expanding reveals the original question and full options list.
+    await autoToggle.click();
+    await expect(autoToggle).toHaveAttribute("aria-expanded", "true");
+    await expect(autoCard).toContainText("Pick a deployment target");
+
+    // Persists after page reload.
+    await page.reload();
+    await page
+      .getByRole("button", { name: agAgent.name, exact: true })
+      .first()
+      .click();
+    const reloadedCard = page.locator(
+      `[data-run-id="${autoRun.id}"] [data-answered-question][data-outcome="auto_answered"]`,
+    );
+    await expect(reloadedCard).toBeVisible();
+    await expect(reloadedCard).toContainText("已超时按推荐继续");
+    await expect(reloadedCard).toContainText("Staging");
   } finally {
     await page.request.put("/api/settings/questions", {
       data: { timeoutSeconds: 180 },

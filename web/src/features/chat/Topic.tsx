@@ -70,6 +70,7 @@ import {
   PendingQuestionPanel,
   selectSessionQuestions,
 } from "./PendingQuestionPanel";
+import { groupResolvedQuestionsByRun } from "./questionState";
 import { isWorking, RunStatus } from "./RunStatus";
 import { useRevealEntry } from "./useRevealEntry";
 import { useUnreadStart } from "./useUnreadStart";
@@ -661,6 +662,10 @@ function TopicConversationContent({
     () => selectSessionQuestions(overview?.requests, session.id, runs),
     [overview?.requests, session.id, runs],
   );
+  const resolvedQuestionsByRun = useMemo(
+    () => groupResolvedQuestionsByRun(query.data?.pages),
+    [query.data?.pages],
+  );
   const dockedTopicQuestionIds = useMemo(
     () => new Set(topicQuestions.map((request) => request.id)),
     [topicQuestions],
@@ -943,6 +948,7 @@ function TopicConversationContent({
                   onOpenRun={onOpenRun}
                   onOpenAgent={onOpenAgent}
                   requests={overview.requests}
+                  resolvedQuestions={resolvedQuestionsByRun.get(run.id)}
                   dockedRequestIds={dockedTopicQuestionIds}
                   sessionBusy={!!activeRun}
                   canRecover={run.id === latestRun?.id}

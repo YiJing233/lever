@@ -270,13 +270,24 @@ func TestPeerQueueAfterAndComparisons(t *testing.T) {
 		t.Fatalf("expected run-queued to be cancelled, got %+v err=%v", removed, err)
 	}
 
-	// 7. Cancel question timeout via peer/v1/requests/{id}/cancel-timeout.
+	// 7. Cancel question timeout via peer/v1/requests/{id}/cancel-timeout and advance peer revision.
+	var revBefore int64
+	if err := a.Store.DB.QueryRow("SELECT revision FROM peer_clock WHERE singleton=1").Scan(&revBefore); err != nil {
+		t.Fatal(err)
+	}
 	callPeer(t, h, actor, http.MethodPost, "/peer/v1/requests/req-1/cancel-timeout", map[string]any{
 		"commandId": uuid.NewString(),
 	}, http.StatusOK)
 	reqAfter, err := store.Get[model.Request](t.Context(), a.Store.DB, "SELECT data FROM requests WHERE id='req-1'")
 	if err != nil || reqAfter.ExpiresAt != "" {
 		t.Fatalf("expected expiresAt cleared, got %+v err=%v", reqAfter, err)
+	}
+	var revAfter int64
+	if err := a.Store.DB.QueryRow("SELECT revision FROM peer_clock WHERE singleton=1").Scan(&revAfter); err != nil {
+		t.Fatal(err)
+	}
+	if revAfter <= revBefore {
+		t.Fatalf("expected peer_clock revision to advance after cancel-timeout: before=%d after=%d", revBefore, revAfter)
 	}
 
 	// 8. Comparison rejects unexposed agent.

@@ -1,4 +1,179 @@
-import type { Question } from "@/api/types.gen";
+import type { Question, Request } from "@/api/types.gen";
+
+export const QUESTION_TIMEOUT_FALLBACK_ANSWER =
+  "No user response before timeout. Please proceed with your recommended option.";
+
+export type QuestionLikeOption = {
+  id: string;
+  label?: string;
+  name?: string;
+  description?: string;
+  preview?: string;
+  recommended?: boolean;
+};
+
+export type QuestionLike = {
+  id: string;
+  header?: string;
+  text: string;
+  multiple?: boolean;
+  secret?: boolean;
+  options?: readonly QuestionLikeOption[];
+};
+
+export type QuestionRequestLike = {
+  status?: string;
+  autoAnswered?: boolean;
+  questions?: readonly QuestionLike[];
+  answer?: {
+    allow?: boolean;
+    answers?: Record<string, string[]>;
+  };
+};
+
+export type ResolvedQuestionOutcome =
+  | "auto_answered"
+  | "answered"
+  | "dismissed"
+  | "expired";
+
+export type ResolvedQuestionItem = {
+  question: QuestionLike;
+  label: string;
+  selectedOptionIds: string[];
+  selectedOptionLabels: string[];
+  customValues: string[];
+  usedRecommendationFallback: boolean;
+  maskedSecret: boolean;
+  skipped: boolean;
+};
+
+export type ResolvedQuestionSummary = {
+  outcome: ResolvedQuestionOutcome;
+  items: ResolvedQuestionItem[];
+};
+
+const recommendationMarkerPattern =
+  /(?:^|[\s([（【—\-:：])recommended(?:$|[\s)\]）】—\-:：,.!])|(?:^|[\s([（【—\-:：])推荐(?:$|[\s)\]）】—\-:：，。！使选])/i;
+
+export function optionHasRecommendationText(label: string): boolean {
+  return recommendationMarkerPattern.test(label.trim());
+}
+
+export function optionDisplayLabel(option: QuestionLikeOption): string {
+  return option.label?.trim() || option.name?.trim() || option.id;
+}
+
+export function resolveQuestionSummary(
+  request: QuestionRequestLike,
+): ResolvedQuestionSummary {
+  let outcome: ResolvedQuestionOutcome = "answered";
+  if (request.status === "expired") {
+    outcome = "expired";
+  } else if (request.answer?.allow === false) {
+    outcome = "dismissed";
+  } else if (request.autoAnswered) {
+    outcome = "auto_answered";
+  }
+
+  const answeredMap =
+    outcome === "dismissed" || outcome === "expired"
+      ? undefined
+      : request.answer?.answers;
+
+  const items: ResolvedQuestionItem[] = (request.questions ?? []).map(
+    (question) => {
+      const header = question.header?.trim();
+      const label = header || question.text;
+      const rawValues = (answeredMap?.[question.id] ?? []).filter(
+        (value) => value.trim().length > 0,
+      );
+
+      if (question.secret) {
+        return {
+          question,
+          label,
+          selectedOptionIds: [],
+          selectedOptionLabels: [],
+          customValues: [],
+          usedRecommendationFallback: false,
+          maskedSecret: rawValues.length > 0,
+          skipped: rawValues.length === 0,
+        };
+      }
+
+      const optionById = new Map<string, QuestionLikeOption>();
+      for (const option of question.options ?? []) {
+        optionById.set(option.id, option);
+      }
+
+      const selectedOptionIds: string[] = [];
+      const selectedOptionLabels: string[] = [];
+      const customValues: string[] = [];
+      let usedRecommendationFallback = false;
+
+      for (const raw of rawValues) {
+        if (raw === QUESTION_TIMEOUT_FALLBACK_ANSWER) {
+          usedRecommendationFallback = true;
+          continue;
+        }
+        const matched = optionById.get(raw);
+        if (matched) {
+          if (!selectedOptionIds.includes(matched.id)) {
+            selectedOptionIds.push(matched.id);
+            selectedOptionLabels.push(optionDisplayLabel(matched));
+          }
+        } else {
+          customValues.push(raw);
+        }
+      }
+
+      return {
+        question,
+        label,
+        selectedOptionIds,
+        selectedOptionLabels,
+        customValues,
+        usedRecommendationFallback,
+        maskedSecret: false,
+        skipped: rawValues.length === 0,
+      };
+    },
+  );
+
+  return { outcome, items };
+}
+
+export function isResolvedQuestionRequest(request: Request): boolean {
+  return (
+    request.status !== "pending" &&
+    request.kind === "question" &&
+    !request.delegationAgentId &&
+    request.questions.length > 0
+  );
+}
+
+export function groupResolvedQuestionsByRun(
+  pages: readonly { requests?: Request[] }[] | undefined,
+): Map<string, Request[]> {
+  const byId = new Map<string, Request>();
+  if (pages) {
+    // Pages are ordered newest-first; apply older pages first so newer status wins.
+    for (let i = pages.length - 1; i >= 0; i--) {
+      for (const request of pages[i].requests ?? []) {
+        byId.set(request.id, request);
+      }
+    }
+  }
+  const byRun = new Map<string, Request[]>();
+  for (const request of byId.values()) {
+    if (!isResolvedQuestionRequest(request)) continue;
+    const list = byRun.get(request.runId);
+    if (list) list.push(request);
+    else byRun.set(request.runId, [request]);
+  }
+  return byRun;
+}
 
 export type QuestionDraftAnswer = {
   selectedOptionIds?: string[];

@@ -35,6 +35,7 @@ import {
   ImagePreviewProvider,
 } from "@/features/chat/ImagePreview";
 import { UserMessage } from "@/features/chat/UserMessage";
+import { AnsweredQuestionCard } from "@/features/chat/AnsweredQuestionCard";
 import { RequestCard } from "@/features/chat/RequestCard";
 import { canUseFiles, nodeApi, nodePath, type NodeOverview } from "./nodes";
 
@@ -706,16 +707,28 @@ function NodeChat({
           )}
           {[...requests.values()]
             .filter((r) => r.status !== "pending")
-            .map((r) => (
-              <p
-                key={r.id}
-                id={"hub-record-" + r.id}
-                className="text-sm text-muted-foreground"
-              >
-                {r.title} ·{" "}
-                {r.answer ? (r.answer.allow ? "已允许" : "已拒绝") : "已处理"}
-              </p>
-            ))}
+            .map((r) =>
+              r.kind === "question" && (r.questions?.length ?? 0) > 0 ? (
+                <AnsweredQuestionCard
+                  key={r.id}
+                  id={"hub-record-" + r.id}
+                  request={r}
+                />
+              ) : (
+                <p
+                  key={r.id}
+                  id={"hub-record-" + r.id}
+                  className="text-sm text-muted-foreground"
+                >
+                  {r.title} ·{" "}
+                  {r.answer
+                    ? r.answer.allow
+                      ? "已允许"
+                      : "已拒绝"
+                    : "已处理"}
+                </p>
+              ),
+            )}
           {[...requests.values()]
             .filter((r) => r.status === "pending")
             .map((request) => (
@@ -730,6 +743,15 @@ function NodeChat({
                         ? `/runs/${request.runId}/approvals`
                         : `/requests/${request.id}/answer`,
                       answer === "allow-run" ? {} : answer,
+                    );
+                    void qc.invalidateQueries({ queryKey: key });
+                  }}
+                  onCancelTimeout={async () => {
+                    if (!node.online) throw new Error("设备离线");
+                    await confirmedAction(
+                      id,
+                      `/requests/${request.id}/cancel-timeout`,
+                      {},
                     );
                     void qc.invalidateQueries({ queryKey: key });
                   }}

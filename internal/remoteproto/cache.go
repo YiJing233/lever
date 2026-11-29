@@ -73,10 +73,7 @@ func SliceCachedPage(data []byte, path string, params url.Values) ([]byte, error
 			page.Requests = slices.DeleteFunc(page.Requests, func(q model.Request) bool { return q.Status != "pending" && !runs[q.RunID] })
 			data, err = json.Marshal(page)
 		} else {
-			var page struct {
-				model.SessionRuns
-				Requests []model.Request `json:"requests"`
-			}
+			var page model.SessionRuns
 			if err = json.Unmarshal(data, &page); err != nil {
 				return nil, err
 			}

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowLeft,
+  Check,
   CheckCircle2,
   ChevronDown,
   Clock,
@@ -34,18 +35,52 @@ import { createTaskFromChat } from "./Tasks";
 import { formatChatTime, HubAgentAvatar } from "./ui";
 import {
   formatQuestionCountdown,
+  optionDisplayLabel,
+  optionHasRecommendationText,
   remainingQuestionTimeoutSeconds,
+  resolveQuestionSummary,
+  type ResolvedQuestionItem,
+  type ResolvedQuestionOutcome,
 } from "@/features/chat/questionState";
 
 export type Command = Omit<Intent, "id">;
 
+function hubOutcomeLabel(outcome: ResolvedQuestionOutcome): string {
+  switch (outcome) {
+    case "auto_answered":
+      return "已超时按推荐继续";
+    case "dismissed":
+      return "已忽略";
+    case "expired":
+      return "已过期";
+    default:
+      return "已回答";
+  }
+}
+
+function hubResolvedItemValue(
+  item: ResolvedQuestionItem,
+  outcome: ResolvedQuestionOutcome,
+): string {
+  if (outcome === "dismissed") return "已忽略";
+  if (outcome === "expired") return "已过期";
+  if (item.maskedSecret) return "••••••";
+  const parts = [...item.selectedOptionLabels, ...item.customValues];
+  if (item.usedRecommendationFallback) {
+    parts.push("由 Agent 按推荐方案继续");
+  }
+  return parts.length ? parts.join(" · ") : "已跳过";
+}
+
 function Card({
   q,
   onAnswer,
+  onCancelTimeout,
   disabled,
 }: {
   q: Shared;
   onAnswer: (a: Answer | "allow_run") => void;
+  onCancelTimeout?: () => void;
   disabled: boolean;
 }) {
   const [selected, setSelected] = useState<Record<string, string[]>>({});
@@ -56,12 +91,17 @@ function Card({
         .map((v) => [v.id, v.initialAnswer!]),
     ),
   );
+  const [expanded, setExpanded] = useState(false);
+  const timeoutPausedRef = useRef(false);
   const isPending = q.status === "pending";
   const [remainingSeconds, setRemainingSeconds] = useState<number | null>(() =>
     isPending ? remainingQuestionTimeoutSeconds(q.expiresAt) : null,
   );
   useEffect(() => {
-    if (!isPending || !q.expiresAt) {
+    timeoutPausedRef.current = false;
+  }, [q.id]);
+  useEffect(() => {
+    if (!isPending || !q.expiresAt || timeoutPausedRef.current) {
       setRemainingSeconds(null);
       return;
     }
@@ -71,6 +111,20 @@ function Card({
     const timer = window.setInterval(sync, 1000);
     return () => window.clearInterval(timer);
   }, [isPending, q.expiresAt]);
+  const pauseTimeout = () => {
+    if (
+      !isPending ||
+      !q.expiresAt ||
+      !onCancelTimeout ||
+      disabled ||
+      timeoutPausedRef.current
+    ) {
+      return;
+    }
+    timeoutPausedRef.current = true;
+    setRemainingSeconds(null);
+    onCancelTimeout();
+  };
   const resolvedAnswers = (): Record<string, string[]> | null => {
     const out: Record<string, string[]> = {};
     for (const v of q.questions ?? []) {
@@ -94,6 +148,191 @@ function Card({
     return out;
   };
   const submitAnswers = q.type === "question" ? resolvedAnswers() : null;
+
+  if (!isPending && q.type === "question" && (q.questions?.length ?? 0) > 0) {
+    const summary = resolveQuestionSummary(q);
+    const { outcome, items } = summary;
+    const compactItems = items.slice(0, 3);
+    const hiddenCount = Math.max(0, items.length - compactItems.length);
+    return (
+      <section
+        className="overflow-hidden rounded-xl border border-border/80 bg-card"
+        id={"hub-record-" + q.id}
+      >
+        <button
+          type="button"
+          aria-expanded={expanded}
+          onClick={() => setExpanded((prev) => !prev)}
+          className="flex w-full flex-col gap-1.5 px-3 py-2 text-left transition-colors outline-none hover:bg-control-hover focus-visible:bg-control-focus"
+        >
+          <div className="flex min-w-0 items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-1.5 text-xs font-medium">
+              {outcome === "auto_answered" ? (
+                <Clock className="size-3.5 shrink-0 text-amber-500" />
+              ) : outcome === "answered" ? (
+                <Check className="size-3.5 shrink-0 text-muted-foreground" />
+              ) : (
+                <X className="size-3.5 shrink-0 text-muted-foreground" />
+              )}
+              <span
+                className={
+                  outcome === "auto_answered"
+                    ? "truncate text-foreground"
+                    : "truncate text-muted-foreground"
+                }
+              >
+                {hubOutcomeLabel(outcome)}
+              </span>
+              {q.answeredByUserId && (
+                <span className="truncate font-normal text-muted-foreground">
+                  · {q.answeredByUserId}
+                </span>
+              )}
+            </div>
+            <div className="flex shrink-0 items-center gap-1.5 text-muted-foreground">
+              {items.length > 1 && (
+                <span className="text-xs tabular-nums">
+                  {items.length} 个问题
+                </span>
+              )}
+              <ChevronDown
+                className={`size-3.5 transition-transform ${expanded ? "rotate-180" : ""}`}
+              />
+            </div>
+          </div>
+          {!expanded && (
+            <div className="flex min-w-0 flex-col gap-0.5 pl-5 text-xs">
+              {outcome === "dismissed" || outcome === "expired" ? (
+                <p className="truncate text-muted-foreground">
+                  {items[0]?.question.text}
+                  {items.length > 1 ? ` (+${items.length - 1})` : ""}
+                </p>
+              ) : (
+                <>
+                  {compactItems.map((item) => (
+                    <div
+                      key={item.question.id}
+                      className="flex min-w-0 items-baseline gap-1.5 leading-5"
+                    >
+                      <span className="max-w-[48%] shrink-0 truncate text-muted-foreground">
+                        {item.label}
+                      </span>
+                      <span className="shrink-0 text-muted-foreground/60">
+                        ·
+                      </span>
+                      <span
+                        className={`min-w-0 flex-1 truncate ${item.skipped ? "text-muted-foreground" : "font-medium text-foreground"}`}
+                      >
+                        {hubResolvedItemValue(item, outcome)}
+                      </span>
+                    </div>
+                  ))}
+                  {hiddenCount > 0 && (
+                    <span className="text-muted-foreground tabular-nums">
+                      +{hiddenCount}
+                    </span>
+                  )}
+                </>
+              )}
+            </div>
+          )}
+        </button>
+        {expanded && (
+          <div className="flex flex-col gap-3 border-t border-border/60 px-3 py-2.5 text-xs">
+            {items.map((item) => {
+              const { question } = item;
+              const options = question.options ?? [];
+              const showHeader =
+                Boolean(question.header?.trim()) &&
+                question.header?.trim() !== question.text.trim();
+              const hasCustomOrNote =
+                item.maskedSecret ||
+                item.customValues.length > 0 ||
+                item.usedRecommendationFallback ||
+                (outcome !== "dismissed" &&
+                  outcome !== "expired" &&
+                  item.skipped) ||
+                (options.length === 0 &&
+                  (outcome === "dismissed" || outcome === "expired"));
+              return (
+                <div key={question.id} className="flex flex-col gap-1.5">
+                  {showHeader && (
+                    <span className="font-medium text-muted-foreground">
+                      {question.header}
+                    </span>
+                  )}
+                  <p className="text-[13px] leading-relaxed text-foreground">
+                    {question.text}
+                  </p>
+                  {options.length > 0 && (
+                    <ul className="flex flex-col gap-1">
+                      {options.map((option) => {
+                        const isSelected = item.selectedOptionIds.includes(
+                          option.id,
+                        );
+                        const optLabel = optionDisplayLabel(option);
+                        return (
+                          <li
+                            key={`${question.id}:${option.id}`}
+                            className={`flex items-start gap-2 rounded-lg px-2.5 py-1.5 ${
+                              isSelected
+                                ? "bg-control-selected text-foreground"
+                                : "text-muted-foreground"
+                            }`}
+                          >
+                            <span className="flex h-4 w-3.5 shrink-0 items-center justify-center">
+                              {isSelected ? (
+                                <Check className="size-3.5 text-foreground" />
+                              ) : (
+                                <span className="size-1.5 rounded-full bg-border" />
+                              )}
+                            </span>
+                            <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                              <span className="flex flex-wrap items-center gap-1.5">
+                                <span
+                                  className={isSelected ? "font-medium" : ""}
+                                >
+                                  {optLabel}
+                                </span>
+                                {option.recommended &&
+                                  !optionHasRecommendationText(optLabel) && (
+                                    <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] leading-none font-medium text-muted-foreground">
+                                      推荐
+                                    </span>
+                                  )}
+                              </span>
+                              {option.description &&
+                                option.description !== optLabel && (
+                                  <span className="text-muted-foreground">
+                                    {option.description}
+                                  </span>
+                                )}
+                            </span>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+                  {hasCustomOrNote && (
+                    <div className="rounded-lg bg-muted/60 px-2.5 py-1.5 text-foreground">
+                      {item.maskedSecret
+                        ? "••••••"
+                        : item.usedRecommendationFallback
+                          ? "由 Agent 按推荐方案继续"
+                          : item.customValues.length > 0
+                            ? item.customValues.join("\n")
+                            : hubResolvedItemValue(item, outcome)}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+    );
+  }
+
   return (
     <section
       className={`hub-approval-card ${isPending ? "hub-approval-pending" : "hub-approval-done"}`}
@@ -109,12 +348,25 @@ function Card({
           <span>{q.title || (q.type === "question" ? "需要回答" : "请求审批")}</span>
         </div>
         <span className="flex shrink-0 items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
-          {isPending && remainingSeconds !== null && (
-            <span className="inline-flex items-center gap-1 tabular-nums">
-              <Clock className="size-3 shrink-0" />
-              {formatQuestionCountdown(remainingSeconds)}
-            </span>
-          )}
+          {isPending &&
+            remainingSeconds !== null &&
+            (onCancelTimeout ? (
+              <button
+                type="button"
+                disabled={disabled}
+                title="点击暂停本次自动继续倒计时"
+                onClick={pauseTimeout}
+                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 tabular-nums transition-colors outline-none hover:bg-control-hover focus-visible:bg-control-focus"
+              >
+                <Clock className="size-3 shrink-0" />
+                {formatQuestionCountdown(remainingSeconds)}
+              </button>
+            ) : (
+              <span className="inline-flex items-center gap-1 tabular-nums">
+                <Clock className="size-3 shrink-0" />
+                {formatQuestionCountdown(remainingSeconds)}
+              </span>
+            ))}
           <span>{label(q.status)}</span>
         </span>
       </div>
@@ -130,10 +382,8 @@ function Card({
           </span>
           {q.answeredByUserId && <span> · {q.answeredByUserId}</span>}
           {" · "}
-          {q.type === "question" && q.answer?.answers
-            ? Object.values(q.answer.answers).flat().join("，")
-            : (q.answer?.optionId ??
-              (q.answer?.allow ? "已允许" : q.answer ? "已拒绝" : ""))}
+          {q.answer?.optionId ??
+            (q.answer?.allow ? "已允许" : q.answer ? "已拒绝" : "")}
         </div>
       ) : (
         <div className="mt-3 flex flex-col gap-3">
@@ -163,6 +413,7 @@ function Card({
                       className="mt-0.5"
                       checked={choices.includes(o.id)}
                       onChange={(e) => {
+                        pauseTimeout();
                         setCustom((prev) => ({ ...prev, [v.id]: "" }));
                         setSelected((prev) => ({
                           ...prev,
@@ -176,7 +427,15 @@ function Card({
                       }}
                     />
                     <span className="flex flex-col gap-0.5">
-                      <span>{o.name}</span>
+                      <span className="flex flex-wrap items-center gap-1.5">
+                        <span>{o.name}</span>
+                        {o.recommended &&
+                          !optionHasRecommendationText(o.name) && (
+                            <span className="rounded bg-muted px-1.5 py-0.5 text-[10.5px] leading-none font-medium text-muted-foreground">
+                              推荐
+                            </span>
+                          )}
+                      </span>
                       {o.description && o.description !== o.name && (
                         <span className="text-xs text-muted-foreground">
                           {o.description}
@@ -194,6 +453,7 @@ function Card({
                       (v.options?.length ? "或输入其他回答…" : "输入回答…")
                     }
                     onChange={(e) => {
+                      pauseTimeout();
                       const val = e.target.value;
                       setCustom((prev) => ({ ...prev, [v.id]: val }));
                       if (val.trim()) {
@@ -882,6 +1142,15 @@ export function Conversation({
                               runId: r.id,
                               requestId: q.id,
                               answer: answer === "allow_run" ? undefined : answer,
+                            })
+                          }
+                          onCancelTimeout={() =>
+                            void enqueue({
+                              kind: "cancel_request_timeout",
+                              deviceId: device.id,
+                              chatId: chat,
+                              runId: r.id,
+                              requestId: q.id,
                             })
                           }
                         />

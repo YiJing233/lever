@@ -23,6 +23,8 @@ import type { MessageActionHandlers } from "./MessageActions";
 import { comparisonQuery } from "./queries";
 import { comparisonModelLabel } from "./useComparisonModels";
 import { RunStatus } from "./RunStatus";
+import { AnsweredQuestionCard } from "./AnsweredQuestionCard";
+import { isResolvedQuestionRequest } from "./questionState";
 import { type RunResponseProps, useRunResponse } from "./useRunResponse";
 import { UserMessage } from "./UserMessage";
 
@@ -97,13 +99,14 @@ export function ComparisonMessage({
       {open(result)}
     </div>
   );
-  const reply = ({ run, session }: ComparisonResult) => (
+  const reply = ({ run, session, requests: runRequests }: ComparisonResult) => (
     <ComparisonReply
       key={run.id}
       run={run}
       session={session}
       agent={agentFor(session)}
       requests={requests.filter((request) => request.runId === run.id)}
+      resolvedQuestions={runRequests?.filter(isResolvedQuestionRequest)}
       onOpenFile={onOpenFile}
       {...messageActions}
     />
@@ -298,7 +301,10 @@ export function ComparisonMessage({
   );
 }
 
-function ComparisonReply(props: RunResponseProps) {
+function ComparisonReply({
+  resolvedQuestions,
+  ...props
+}: RunResponseProps & { resolvedQuestions?: Request[] }) {
   const { t } = useTranslation();
   const { run } = props;
   const { body, work, hasWorkDetails } = useRunResponse(props);
@@ -311,6 +317,9 @@ function ComparisonReply(props: RunResponseProps) {
             {t("comparison.noReply")}
           </span>
         ))}
+      {resolvedQuestions?.map((request) => (
+        <AnsweredQuestionCard key={request.id} request={request} />
+      ))}
       {run.error && (
         <span className="text-xs text-destructive">{run.error}</span>
       )}

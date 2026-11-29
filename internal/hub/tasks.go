@@ -508,6 +508,10 @@ func (h *Hub) submit(w http.ResponseWriter, r *http.Request, a principal) error 
 			if i.Answer == nil || i.RequestID == "" {
 				return invalid("answer required")
 			}
+		case "cancel_request_timeout":
+			if i.RequestID == "" {
+				return invalid("request required")
+			}
 		case "stop", "resolve_unknown", "allow_run":
 			if i.RunID == "" {
 				return invalid("run required")

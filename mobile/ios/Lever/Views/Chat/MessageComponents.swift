@@ -1034,6 +1034,9 @@ struct InlineTopicCardView: View, Equatable {
 
 /// Interactive Permission Approval & Multi-choice Question Card.
 struct RequestActionCard: View {
+    private static let questionTimeoutFallbackAnswer =
+        "No user response before timeout. Please proceed with your recommended option."
+
     let request: ArchiveRecord
     let disabled: Bool
     var sourceLabel: String? = nil
@@ -1043,11 +1046,362 @@ struct RequestActionCard: View {
     @State private var selectedOptions: [String: [String]] = [:]
     @State private var customAnswers: [String: String] = [:]
     @State private var initializedDefaults = false
+    @State private var expandedResolved = false
+    @State private var didCancelTimeout = false
 
     private var isPending: Bool { request.status == "pending" }
     private var expiresDate: Date? { LeverDate.parse(request.expiresAt) }
+    private var isResolvedQuestionCard: Bool {
+        !isPending && request.type == "question" && !(request.questions ?? []).isEmpty
+    }
+
+    private enum ResolvedQuestionOutcome {
+        case autoAnswered
+        case answered
+        case dismissed
+        case expired
+
+        var label: String {
+            switch self {
+            case .autoAnswered: return "已超时按推荐继续"
+            case .answered: return "已回答"
+            case .dismissed: return "已忽略"
+            case .expired: return "已过期"
+            }
+        }
+    }
+
+    private struct ResolvedQuestionRow: Identifiable {
+        let question: RequestQuestion
+        let label: String
+        let selectedOptionIds: Set<String>
+        let selectedOptionLabels: [String]
+        let customValues: [String]
+        let usedRecommendationFallback: Bool
+        let maskedSecret: Bool
+        let skipped: Bool
+
+        var id: String { question.id }
+
+        func formattedValue(outcome: ResolvedQuestionOutcome) -> String {
+            if outcome == .dismissed { return "已忽略" }
+            if outcome == .expired { return "已过期" }
+            if maskedSecret { return "••••••" }
+            var parts = selectedOptionLabels + customValues
+            if usedRecommendationFallback {
+                parts.append("由 Agent 按推荐方案继续")
+            }
+            return parts.isEmpty ? "已跳过" : parts.joined(separator: " · ")
+        }
+    }
+
+    private var resolvedQuestionOutcome: ResolvedQuestionOutcome {
+        if request.status == "expired" { return .expired }
+        if request.answer?.allow == false { return .dismissed }
+        if request.autoAnswered == true { return .autoAnswered }
+        return .answered
+    }
+
+    private var resolvedQuestionRows: [ResolvedQuestionRow] {
+        let outcome = resolvedQuestionOutcome
+        let answeredMap: [String: [String]]? = (outcome == .dismissed || outcome == .expired) ? nil : request.answer?.answers
+        return (request.questions ?? []).map { q in
+            let header = q.header?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let label = header.isEmpty ? q.text : header
+            let rawValues = (answeredMap?[q.id] ?? []).filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+            if q.secret == true {
+                return ResolvedQuestionRow(
+                    question: q,
+                    label: label,
+                    selectedOptionIds: [],
+                    selectedOptionLabels: [],
+                    customValues: [],
+                    usedRecommendationFallback: false,
+                    maskedSecret: !rawValues.isEmpty,
+                    skipped: rawValues.isEmpty
+                )
+            }
+
+            let optionById = Dictionary(uniqueKeysWithValues: (q.options ?? []).map { ($0.id, $0) })
+            var selectedIds = Set<String>()
+            var selectedLabels: [String] = []
+            var customValues: [String] = []
+            var usedFallback = false
+
+            for raw in rawValues {
+                if raw == Self.questionTimeoutFallbackAnswer {
+                    usedFallback = true
+                    continue
+                }
+                if let match = optionById[raw] {
+                    if selectedIds.insert(match.id).inserted {
+                        selectedLabels.append(match.name)
+                    }
+                } else {
+                    customValues.append(raw)
+                }
+            }
+
+            return ResolvedQuestionRow(
+                question: q,
+                label: label,
+                selectedOptionIds: selectedIds,
+                selectedOptionLabels: selectedLabels,
+                customValues: customValues,
+                usedRecommendationFallback: usedFallback,
+                maskedSecret: false,
+                skipped: rawValues.isEmpty
+            )
+        }
+    }
+
+    private func optionHasRecommendationText(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        return trimmed.range(
+            of: #"(?i)(?:^|[\s(\[（【—\-:：])recommended(?:$|[\s)\]）】—\-:：,.!])|(?:^|[\s(\[（【—\-:：])推荐(?:$|[\s)\]）】—\-:：，。！使选])"#,
+            options: .regularExpression
+        ) != nil
+    }
+
+    private func pauseTimeoutIfNeeded() {
+        guard isPending, expiresDate != nil, !didCancelTimeout, !disabled, let onCancelTimeout else { return }
+        didCancelTimeout = true
+        onCancelTimeout()
+    }
 
     var body: some View {
+        Group {
+            if isResolvedQuestionCard {
+                resolvedQuestionCardBody
+            } else {
+                standardCardBody
+            }
+        }
+    }
+
+    private var resolvedQuestionCardBody: some View {
+        let outcome = resolvedQuestionOutcome
+        let rows = resolvedQuestionRows
+        let compactRows = Array(rows.prefix(3))
+        let hiddenCount = max(0, rows.count - compactRows.count)
+
+        return VStack(alignment: .leading, spacing: 0) {
+            Button {
+                Haptics.light()
+                withAnimation(.easeOut(duration: 0.18)) {
+                    expandedResolved.toggle()
+                }
+            } label: {
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 6) {
+                        Group {
+                            switch outcome {
+                            case .autoAnswered:
+                                Image(systemName: "clock")
+                                    .foregroundStyle(LeverTheme.approvalAmber)
+                            case .answered:
+                                Image(systemName: "checkmark")
+                                    .foregroundStyle(LeverTheme.inkTertiary)
+                            case .dismissed, .expired:
+                                Image(systemName: "xmark")
+                                    .foregroundStyle(LeverTheme.inkTertiary)
+                            }
+                        }
+                        .font(.system(size: 11, weight: .semibold))
+                        .frame(width: 14, alignment: .center)
+
+                        Text(outcome.label)
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(outcome == .autoAnswered ? LeverTheme.inkPrimary : LeverTheme.inkSecondary)
+                            .lineLimit(1)
+
+                        if let sourceLabel, !sourceLabel.isEmpty {
+                            Text("· \(sourceLabel)")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(LeverTheme.inkTertiary)
+                                .lineLimit(1)
+                        }
+
+                        Spacer(minLength: 6)
+
+                        if rows.count > 1 {
+                            Text("\(rows.count) 个问题")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(LeverTheme.inkTertiary)
+                                .monospacedDigit()
+                        }
+
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(LeverTheme.inkTertiary)
+                            .rotationEffect(.degrees(expandedResolved ? 180 : 0))
+                    }
+
+                    if !expandedResolved {
+                        VStack(alignment: .leading, spacing: 2.5) {
+                            if outcome == .dismissed || outcome == .expired {
+                                if let first = rows.first {
+                                    Text(rows.count > 1 ? "\(first.question.text) (+\(rows.count - 1))" : first.question.text)
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(LeverTheme.inkTertiary)
+                                        .lineLimit(1)
+                                }
+                            } else {
+                                ForEach(compactRows) { row in
+                                    HStack(alignment: .firstTextBaseline, spacing: 5) {
+                                        Text(row.label)
+                                            .font(.system(size: 12))
+                                            .foregroundStyle(LeverTheme.inkTertiary)
+                                            .lineLimit(1)
+                                            .layoutPriority(0)
+                                        Text("·")
+                                            .font(.system(size: 12))
+                                            .foregroundStyle(LeverTheme.inkTertiary.opacity(0.6))
+                                        Text(row.formattedValue(outcome: outcome))
+                                            .font(.system(size: 12, weight: row.skipped ? .regular : .medium))
+                                            .foregroundStyle(row.skipped ? LeverTheme.inkTertiary : LeverTheme.inkPrimary)
+                                            .lineLimit(1)
+                                            .layoutPriority(1)
+                                    }
+                                }
+                                if hiddenCount > 0 {
+                                    Text("+\(hiddenCount)")
+                                        .font(.system(size: 11.5))
+                                        .foregroundStyle(LeverTheme.inkTertiary)
+                                        .monospacedDigit()
+                                }
+                            }
+                        }
+                        .padding(.leading, 20)
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if expandedResolved {
+                Divider()
+                    .overlay(LeverTheme.hairlineStrong)
+
+                VStack(alignment: .leading, spacing: 12) {
+                    ForEach(rows) { row in
+                        let q = row.question
+                        let opts = q.options ?? []
+                        let showHeader = (q.header?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+                            && q.header?.trimmingCharacters(in: .whitespacesAndNewlines) != q.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let hasCustomOrNote = row.maskedSecret
+                            || !row.customValues.isEmpty
+                            || row.usedRecommendationFallback
+                            || (outcome != .dismissed && outcome != .expired && row.skipped)
+                            || (opts.isEmpty && (outcome == .dismissed || outcome == .expired))
+
+                        VStack(alignment: .leading, spacing: 6) {
+                            if showHeader, let header = q.header {
+                                Text(header)
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .foregroundStyle(LeverTheme.inkTertiary)
+                            }
+                            Text(q.text)
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(LeverTheme.inkPrimary)
+
+                            if !opts.isEmpty {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    ForEach(opts) { opt in
+                                        let isSelected = row.selectedOptionIds.contains(opt.id)
+                                        HStack(alignment: .top, spacing: 7) {
+                                            Group {
+                                                if isSelected {
+                                                    Image(systemName: "checkmark")
+                                                        .font(.system(size: 10.5, weight: .semibold))
+                                                        .foregroundStyle(LeverTheme.inkPrimary)
+                                                } else {
+                                                    Circle()
+                                                        .fill(LeverTheme.hairlineStrong)
+                                                        .frame(width: 5, height: 5)
+                                                        .padding(.top, 5)
+                                                }
+                                            }
+                                            .frame(width: 14, alignment: .center)
+                                            .padding(.top, 1.5)
+
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                HStack(spacing: 5) {
+                                                    Text(opt.name)
+                                                        .font(.system(size: 12.5, weight: isSelected ? .semibold : .regular))
+                                                        .foregroundStyle(isSelected ? LeverTheme.inkPrimary : LeverTheme.inkSecondary)
+                                                    if opt.recommended == true && !optionHasRecommendationText(opt.name) {
+                                                        Text("推荐")
+                                                            .font(.system(size: 10, weight: .semibold))
+                                                            .foregroundStyle(LeverTheme.inkSecondary)
+                                                            .padding(.horizontal, 5)
+                                                            .padding(.vertical, 1.5)
+                                                            .background(LeverTheme.surfacePill)
+                                                            .clipShape(Capsule())
+                                                    }
+                                                }
+                                                if let desc = opt.description, !desc.isEmpty, desc != opt.name {
+                                                    Text(desc)
+                                                        .font(.system(size: 11.5))
+                                                        .foregroundStyle(LeverTheme.inkTertiary)
+                                                }
+                                            }
+                                            Spacer(minLength: 0)
+                                        }
+                                        .padding(.horizontal, 9)
+                                        .padding(.vertical, 6)
+                                        .background(isSelected ? LeverTheme.surfacePill : Color.clear)
+                                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                    }
+                                }
+                            }
+
+                            if hasCustomOrNote {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    if !row.customValues.isEmpty && !opts.isEmpty {
+                                        Text("自定义回答")
+                                            .font(.system(size: 10.5, weight: .medium))
+                                            .foregroundStyle(LeverTheme.inkTertiary)
+                                    }
+                                    Text(
+                                        row.maskedSecret
+                                            ? "••••••"
+                                            : row.usedRecommendationFallback
+                                                ? "由 Agent 按推荐方案继续"
+                                                : !row.customValues.isEmpty
+                                                    ? row.customValues.joined(separator: "\n")
+                                                    : row.formattedValue(outcome: outcome)
+                                    )
+                                    .font(.system(size: 12, design: row.maskedSecret ? .monospaced : .default))
+                                    .foregroundStyle(row.customValues.isEmpty ? LeverTheme.inkSecondary : LeverTheme.inkPrimary)
+                                }
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 6)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(LeverTheme.surfaceInset)
+                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 11)
+            }
+        }
+        .background(LeverTheme.surface)
+        .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                .strokeBorder(LeverTheme.hairlineStrong, lineWidth: 0.5)
+        )
+    }
+
+    private var standardCardBody: some View {
         VStack(alignment: .leading, spacing: 10) {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
@@ -1058,7 +1412,7 @@ struct RequestActionCard: View {
                         .font(.system(size: 13.5, weight: .semibold))
                         .foregroundStyle(LeverTheme.inkPrimary)
                     Spacer()
-                    Text(isPending ? "等待确认" : (request.autoAnswered == true ? "已自动处理" : runStatusLabel(request.status)))
+                    Text(isPending ? "等待确认" : (request.autoAnswered == true ? "已超时按推荐继续" : runStatusLabel(request.status)))
                         .font(.system(size: 11.5))
                         .foregroundStyle(LeverTheme.inkTertiary)
                 }
@@ -1070,7 +1424,7 @@ struct RequestActionCard: View {
                 }
             }
 
-            if isPending, let exp = expiresDate {
+            if isPending, !didCancelTimeout, let exp = expiresDate {
                 TimelineView(.periodic(from: .now, by: 1)) { ctx in
                     let remaining = Int(ceil(exp.timeIntervalSince(ctx.date)))
                     if remaining > 0 {
@@ -1078,15 +1432,15 @@ struct RequestActionCard: View {
                             Image(systemName: "timer")
                                 .font(.system(size: 11, weight: .semibold))
                                 .foregroundStyle(LeverTheme.approvalAmber)
-                            Text("将在 \(remaining) 秒后自动提交")
+                            Text("将在 \(remaining) 秒后按推荐自动继续")
                                 .font(.system(size: 11.5, weight: .medium))
                                 .foregroundStyle(LeverTheme.approvalAmber)
                                 .monospacedDigit()
                             Spacer()
-                            if let onCancelTimeout {
+                            if onCancelTimeout != nil {
                                 Button("取消倒计时") {
                                     Haptics.light()
-                                    onCancelTimeout()
+                                    pauseTimeoutIfNeeded()
                                 }
                                 .font(.system(size: 11.5, weight: .semibold))
                                 .foregroundStyle(LeverTheme.inkPrimary)
@@ -1288,44 +1642,59 @@ struct RequestActionCard: View {
             if let opts = q.options, !opts.isEmpty {
                 ForEach(opts) { opt in
                     let selected = activeChoices.contains(opt.id)
-                    Button {
-                        Haptics.light()
-                        customAnswers[q.id] = ""
-                        toggleOption(question: q, option: opt)
-                    } label: {
-                        HStack(alignment: .top, spacing: 8) {
-                            Image(systemName: selected ? (q.multiple == true ? "checkmark.square.fill" : "largecircle.fill.circle") : (q.multiple == true ? "square" : "circle"))
-                                .foregroundStyle(selected ? LeverTheme.inkPrimary : LeverTheme.inkTertiary)
-                                .padding(.top, 1.5)
-                            VStack(alignment: .leading, spacing: 2) {
-                                HStack(spacing: 5) {
-                                    Text(opt.name)
-                                        .font(.system(size: 13, weight: selected ? .semibold : .regular))
-                                        .foregroundStyle(LeverTheme.inkPrimary)
-                                    if opt.recommended == true {
-                                        Text("推荐")
-                                            .font(.system(size: 10, weight: .semibold))
-                                            .foregroundStyle(LeverTheme.inkSecondary)
-                                            .padding(.horizontal, 5)
-                                            .padding(.vertical, 1.5)
-                                            .background(LeverTheme.surfacePill)
-                                            .clipShape(Capsule())
+                    VStack(alignment: .leading, spacing: 4) {
+                        Button {
+                            Haptics.light()
+                            pauseTimeoutIfNeeded()
+                            customAnswers[q.id] = ""
+                            toggleOption(question: q, option: opt)
+                        } label: {
+                            HStack(alignment: .top, spacing: 8) {
+                                Image(systemName: selected ? (q.multiple == true ? "checkmark.square.fill" : "largecircle.fill.circle") : (q.multiple == true ? "square" : "circle"))
+                                    .foregroundStyle(selected ? LeverTheme.inkPrimary : LeverTheme.inkTertiary)
+                                    .padding(.top, 1.5)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    HStack(spacing: 5) {
+                                        Text(opt.name)
+                                            .font(.system(size: 13, weight: selected ? .semibold : .regular))
+                                            .foregroundStyle(LeverTheme.inkPrimary)
+                                        if opt.recommended == true && !optionHasRecommendationText(opt.name) {
+                                            Text("推荐")
+                                                .font(.system(size: 10, weight: .semibold))
+                                                .foregroundStyle(LeverTheme.inkSecondary)
+                                                .padding(.horizontal, 5)
+                                                .padding(.vertical, 1.5)
+                                                .background(LeverTheme.surfacePill)
+                                                .clipShape(Capsule())
+                                        }
+                                    }
+                                    if let desc = opt.description, !desc.isEmpty, desc != opt.name {
+                                        Text(desc)
+                                            .font(.system(size: 11.5))
+                                            .foregroundStyle(LeverTheme.inkTertiary)
                                     }
                                 }
-                                if let desc = opt.description, !desc.isEmpty, desc != opt.name {
-                                    Text(desc)
-                                        .font(.system(size: 11.5))
-                                        .foregroundStyle(LeverTheme.inkTertiary)
-                                }
+                                Spacer()
                             }
-                            Spacer()
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 8)
+                            .background(selected ? LeverTheme.surfacePill : LeverTheme.surfaceInset)
+                            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
                         }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 8)
-                        .background(selected ? LeverTheme.surfacePill : LeverTheme.surfaceInset)
-                        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                        .buttonStyle(.plain)
+
+                        if let preview = opt.preview?.trimmingCharacters(in: .whitespacesAndNewlines), !preview.isEmpty {
+                            Text(preview)
+                                .font(.system(size: 11.5, design: .monospaced))
+                                .foregroundStyle(LeverTheme.inkSecondary)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(LeverTheme.surfaceInset.opacity(0.6))
+                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                .padding(.leading, 22)
+                        }
                     }
-                    .buttonStyle(.plain)
                 }
             }
 
@@ -1336,6 +1705,9 @@ struct RequestActionCard: View {
                 let binding = Binding<String>(
                     get: { customAnswers[q.id] ?? "" },
                     set: { next in
+                        if next != (customAnswers[q.id] ?? "") {
+                            pauseTimeoutIfNeeded()
+                        }
                         customAnswers[q.id] = next
                         if !next.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                             selectedOptions[q.id] = []
@@ -1347,6 +1719,11 @@ struct RequestActionCard: View {
                         SecureField(placeholder, text: binding)
                     } else {
                         TextField(placeholder, text: binding)
+                            .keyboardType(
+                                q.inputType == "integer"
+                                    ? .numberPad
+                                    : (q.inputType == "number" ? .decimalPad : .default)
+                            )
                     }
                 }
                 .font(.system(size: 13.5))

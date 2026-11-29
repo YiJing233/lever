@@ -45,6 +45,7 @@ func initPeerCheckpoints(tx *sql.Tx) error {
 		{"access", "remote_access", "UPDATE", "", "", true},
 		{"run", "runs", "INSERT", "", "NEW.chat_id", false}, {"run_state", "runs", "UPDATE OF status", " WHEN NEW.status<>OLD.status", "NEW.chat_id", false},
 		{"request", "requests", "INSERT", "", "NEW.chat_id", false}, {"answer", "requests", "UPDATE OF status", " WHEN NEW.status<>OLD.status", "NEW.chat_id", false},
+		{"request_timeout", "requests", "UPDATE OF data", " WHEN json_extract(NEW.data,'$.expiresAt') IS NOT json_extract(OLD.data,'$.expiresAt')", "NEW.chat_id", false},
 		{"activity", "sessions", "UPDATE OF activity", " WHEN OLD.activity IS NOT NEW.activity", "NEW.chat_id", false},
 	} {
 		body := "UPDATE peer_clock SET revision=revision+1"

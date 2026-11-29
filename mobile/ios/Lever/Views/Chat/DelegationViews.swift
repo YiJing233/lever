@@ -397,6 +397,20 @@ struct InlineDelegatedTasksView: View {
                     sourceLabel: "来自协作 Agent「\(item.displayAgentName)」",
                     onSubmit: { ans, allowRun in
                         onAnswerLocalChild?(req, ans, allowRun)
+                    },
+                    onCancelTimeout: parentDeviceId.flatMap { devId in
+                        let targetChatId = req.chatId ?? item.chatId
+                        guard !targetChatId.isEmpty else { return nil }
+                        return {
+                            Task {
+                                try? await store?.cancelRequestTimeout(
+                                    deviceId: devId,
+                                    chatId: targetChatId,
+                                    isPrivate: false,
+                                    requestId: req.id
+                                )
+                            }
+                        }
                     }
                 )
                 .padding(.leading, 12)
@@ -766,6 +780,9 @@ struct DelegationPeekSheetView: View {
                                     onAnswer: { req, ans, allowRun in
                                         Task { await handleAnswer(req: req, ans: ans, allowRun: allowRun, data: data) }
                                     },
+                                    onCancelTimeout: (data.canEnterFullChat || item.remoteRowId?.isEmpty != false) ? { reqId in
+                                        Task { await handleCancelTimeout(reqId: reqId, data: data) }
+                                    } : nil,
                                     onStop: { _ in
                                         if let dRun = item.delegatedRun {
                                             Task {
@@ -931,6 +948,24 @@ struct DelegationPeekSheetView: View {
             )
             _ = try? await store.submit(ansIntent, space: sPath)
         }
+        await reload(showSpinner: false)
+    }
+
+    @MainActor
+    private func handleCancelTimeout(
+        reqId: String,
+        data: LeverStore.DelegationPeekPayload
+    ) async {
+        let targetChatId = data.requestsByRun.values
+            .flatMap { $0 }
+            .first(where: { $0.id == reqId })?.chatId ?? item.target.chatId
+        guard !targetChatId.isEmpty else { return }
+        try? await store.cancelRequestTimeout(
+            deviceId: data.effectiveDeviceId,
+            chatId: targetChatId,
+            isPrivate: false,
+            requestId: reqId
+        )
         await reload(showSpinner: false)
     }
 }

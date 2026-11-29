@@ -123,10 +123,7 @@ func (h *Host) savePeerPage(ctx context.Context, node, epoch, route string, raw 
 		}
 		page = chat
 	} else {
-		var session struct {
-			model.SessionRuns
-			Requests []model.Request `json:"requests"`
-		}
+		var session model.SessionRuns
 		if json.Unmarshal(raw, &session) != nil {
 			return
 		}

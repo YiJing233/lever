@@ -2709,6 +2709,17 @@ export const zhCN: Record<keyof typeof enUS, string> = {
   "chat.questionCustomPlaceholder": "或输入其他回答…",
   "chat.questionFreeTextPlaceholder": "输入你的回答…",
   "chat.questionMorePending": "+{{count}} 待回答",
+  "chat.questionRecommended": "推荐",
+  "chat.questionAutoAnswered": "已超时按推荐继续",
+  "chat.questionAnswered": "已回答",
+  "chat.questionDismissed": "已忽略",
+  "chat.questionExpired": "已过期",
+  "chat.questionSkipped": "已跳过",
+  "chat.questionAutoFallback": "由 Agent 按推荐方案继续",
+  "chat.questionCount": "{{count}} 个问题",
+  "chat.questionCustomAnswer": "自定义回答",
+  "chat.questionExpandAnswer": "展开查看原问题与选项",
+  "chat.questionCollapseAnswer": "收起问题详情",
   "chat.questionCountdownTooltip":
     "倒计时结束后将按 Agent 推荐自动继续；点击可暂停本次超时。",
   "chat.questionCountdownReadonlyTooltip":

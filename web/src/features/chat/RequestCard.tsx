@@ -25,11 +25,13 @@ export function RequestCard({
   title = request.title,
   source,
   onSubmit,
+  onCancelTimeout,
 }: {
   request: Request;
   title?: string;
   source?: string;
   onSubmit?: (value: Answer | "allow-run") => Promise<unknown>;
+  onCancelTimeout?: () => Promise<unknown>;
 }) {
   const { t } = useTranslation();
   const keepOpen = useContext(KeepConversationOpen);
@@ -57,6 +59,7 @@ export function RequestCard({
         source={source}
         variant="card"
         onSubmit={onSubmit}
+        onCancelTimeout={onCancelTimeout}
       />
     );
   }

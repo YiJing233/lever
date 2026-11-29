@@ -403,6 +403,7 @@ export interface ComparisonOrigin {
 export interface ComparisonResult {
   session: Session;
   run: Run;
+  requests?: Request[];
 }
 
 //////////
@@ -1199,6 +1200,7 @@ export interface PermissionSettings {
 }
 export const DefaultQuestionTimeoutSeconds = 180;
 export const MaxQuestionTimeoutSeconds = 3600;
+export const QuestionTimeoutFallbackAnswer = "No user response before timeout. Please proceed with your recommended option.";
 export interface QuestionSettings {
   timeoutSeconds: number /* int */;
 }
@@ -1886,6 +1888,7 @@ export interface MessageMatchPart {
 }
 export interface SessionRuns {
   runs: Run[];
+  requests?: Request[];
   cursor: number /* int64 */;
   nextBefore?: number /* int64 */;
 }

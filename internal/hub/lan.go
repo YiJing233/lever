@@ -47,7 +47,7 @@ func (h *Hub) reportLAN(w http.ResponseWriter, r *http.Request, a principal) err
 		return denied
 	}
 	switch i.Kind {
-	case "send", "answer", "stop", "allow_run", "resume_queue", "resolve_unknown":
+	case "send", "answer", "cancel_request_timeout", "stop", "allow_run", "resume_queue", "resolve_unknown":
 	default:
 		return denied
 	}

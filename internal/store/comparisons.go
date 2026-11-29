@@ -28,7 +28,11 @@ AND json_extract(data,'$.comparisonId')=? ORDER BY sequence DESC LIMIT 1`, sessi
 		if err != nil {
 			return nil, err
 		}
-		results = append(results, model.ComparisonResult{Session: session, Run: run})
+		requests, err := List[model.Request](ctx, tx, "SELECT data FROM requests WHERE run_id=? ORDER BY rowid", run.ID)
+		if err != nil {
+			return nil, err
+		}
+		results = append(results, model.ComparisonResult{Session: session, Run: run, Requests: requests})
 	}
 	return results, tx.Commit()
 }

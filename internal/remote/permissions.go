@@ -197,7 +197,11 @@ func (h *Host) permitted(ctx context.Context, scope model.SharedScope, i p.Inten
 	if i.Delegation != nil {
 		return h.delegationPermitted(ctx, scope, i)
 	}
-	if !i.Private && validRemoteOperation(i.Kind) && i.ActorUserID != "" {
+	action := i.Kind
+	if action == "cancel_request_timeout" {
+		action = "answer"
+	}
+	if !i.Private && validRemoteOperation(action) && i.ActorUserID != "" {
 		var owner bool
 		err := h.App.Store.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM remote_access JOIN remote_memberships m USING(hub,space)
 			WHERE hub=? AND space=? AND confirm=0 AND json_extract(credential,'$.userId')=?
@@ -226,7 +230,7 @@ func (h *Host) permitted(ctx context.Context, scope model.SharedScope, i p.Inten
 			AND json_extract(m.credential,'$.userId')=?
 			AND coalesce(json_extract(a.data,'$.archived'),0)=0 AND coalesce(json_extract(a.data,'$.localOnly'),0)=0
 			AND (m.expose_all=1 OR EXISTS(SELECT 1 FROM hub_exposed_agents e WHERE e.hub=m.hub AND e.space=m.space AND e.agent_id=a.id)))`,
-			scope.HubID, scope.SpaceID, i.OriginDeviceID, i.Kind, i.ChatID, i.ActorUserID).Scan(&ok)
+			scope.HubID, scope.SpaceID, i.OriginDeviceID, action, i.ChatID, i.ActorUserID).Scan(&ok)
 		return ok, err
 	}
 	// For existing chats the owning Agent comes from the local database.
@@ -243,7 +247,7 @@ func (h *Host) permitted(ctx context.Context, scope model.SharedScope, i p.Inten
 			AND coalesce(json_extract(a.data,'$.archived'),0)=0 AND coalesce(json_extract(a.data,'$.localOnly'),0)=0
 			AND (m.expose_all=1 OR EXISTS(SELECT 1 FROM hub_exposed_agents e WHERE e.hub=m.hub AND e.space=m.space AND e.agent_id=a.id)))`,
 		i.ChatID, i.AgentID, i.ChatID, scope.HubID, scope.SpaceID,
-		scope.HubID, scope.SpaceID, i.OriginDeviceID, i.Kind, i.ActorUserID).Scan(&ok)
+		scope.HubID, scope.SpaceID, i.OriginDeviceID, action, i.ActorUserID).Scan(&ok)
 	if err != nil || ok {
 		return ok, err
 	}
@@ -288,7 +292,7 @@ func (h *Host) delegationAllowed(ctx context.Context, scope model.SharedScope, i
 		if i.Delegation == nil || i.Delegation.DeviceID != i.OriginDeviceID {
 			return false, nil
 		}
-	case "stop", "answer", "allow_run":
+	case "stop", "answer", "cancel_request_timeout", "allow_run":
 	default:
 		return false, nil
 	}
@@ -327,7 +331,7 @@ func (h *Host) delegationAllowed(ctx context.Context, scope model.SharedScope, i
 			AND (?='stop' OR (coalesce(json_extract(a.data,'$.archived'),0)=0 AND coalesce(json_extract(a.data,'$.localOnly'),0)=0
 				AND (m.expose_all=1 OR EXISTS(SELECT 1 FROM hub_exposed_agents e WHERE e.hub=m.hub AND e.space=m.space AND e.agent_id=a.id)))))`,
 			i.RunID, scope.HubID, scope.SpaceID, i.ChatID, scope.HubID, scope.SpaceID, i.OriginDeviceID, i.Kind).Scan(&ok)
-	case "answer":
+	case "answer", "cancel_request_timeout":
 		err = h.App.Store.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM chats c
 			JOIN requests req ON req.chat_id=c.id AND req.id=?
 			JOIN runs r ON r.id=req.run_id

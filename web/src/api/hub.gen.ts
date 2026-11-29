@@ -99,6 +99,8 @@ export interface Reference {
   kind: string;
   name: string;
   id?: string;
+  deviceId?: string;
+  deviceName?: string;
   path?: string;
   provider?: string;
   description?: string;
