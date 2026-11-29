@@ -45,7 +45,7 @@ func (s *Store) ChatDelegations(ctx context.Context, chatID string) (model.ChatD
 
 	// Collect delegated runs recorded in delegation_runs (multi-turn aware) and
 	// fall back to legacy delegations rows created before delegation_runs existed.
-	rows, err := tx.QueryContext(ctx, `SELECT parent_run_id, parent_session_id, delegation_id, run_id, session_id, chat_id, agent_id, is_topic, title, status,
+	rows, err := tx.QueryContext(ctx, `SELECT parent_run_id, parent_session_id, delegation_id, run_id, session_id, chat_id, agent_id, agent_name, is_topic, title, status,
   turn, turns, provider, model, workspace, working_copy_name, run_data
 FROM (
   SELECT dr.parent_run_id AS parent_run_id,
@@ -55,6 +55,7 @@ FROM (
     child.session_id AS session_id,
     child.chat_id AS chat_id,
     child.agent_id AS agent_id,
+    COALESCE(json_extract(ca.data,'$.name'),'') AS agent_name,
     COALESCE(cs.kind,'')='topic' AS is_topic,
     COALESCE(NULLIF(json_extract(cs.data,'$.title'),''), json_extract(chat.data,'$.title')) AS title,
     child.status AS status,
@@ -72,6 +73,7 @@ FROM (
   JOIN delegations d ON d.id=dr.delegation_id
   JOIN runs child ON child.id=dr.child_run_id
   JOIN chats chat ON chat.id=child.chat_id
+  LEFT JOIN agents ca ON ca.id=child.agent_id
   LEFT JOIN sessions cs ON cs.id=child.session_id
   WHERE parent.chat_id=?
   UNION ALL
@@ -82,6 +84,7 @@ FROM (
     child.session_id AS session_id,
     child.chat_id AS chat_id,
     child.agent_id AS agent_id,
+    COALESCE(json_extract(ca.data,'$.name'),'') AS agent_name,
     COALESCE(cs.kind,'')='topic' AS is_topic,
     COALESCE(NULLIF(json_extract(cs.data,'$.title'),''), json_extract(chat.data,'$.title')) AS title,
     child.status AS status,
@@ -98,6 +101,7 @@ FROM (
   JOIN delegations d ON d.parent_run_id=parent.id
   JOIN runs child ON child.command_id=?||d.id AND child.chat_id=json_extract(d.data,'$.chatId')
   JOIN chats chat ON chat.id=child.chat_id
+  LEFT JOIN agents ca ON ca.id=child.agent_id
   LEFT JOIN sessions cs ON cs.id=child.session_id
   WHERE parent.chat_id=?
     AND NOT EXISTS(SELECT 1 FROM delegation_runs dr WHERE dr.child_run_id=child.id)
@@ -111,7 +115,7 @@ FROM (
 		var child model.DelegatedRun
 		if err := rows.Scan(
 			&parentID, &child.ParentSessionID, &child.DelegationID, &child.RunID, &child.SessionID, &child.ChatID,
-			&child.AgentID, &child.Topic, &child.Title, &child.Status, &child.Turn, &child.Turns,
+			&child.AgentID, &child.AgentName, &child.Topic, &child.Title, &child.Status, &child.Turn, &child.Turns,
 			&child.Provider, &child.Model, &child.Workspace, &child.WorkingCopyName, &rawRun,
 		); err != nil {
 			return view, err

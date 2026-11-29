@@ -285,3 +285,143 @@ func (h *Host) ReadPeerContext(ctx context.Context, scope model.SharedScope, nod
 	err := peerJSON(ctx, n, "GET", "/sessions/"+url.PathEscape(session)+"/context?"+params.Encode(), nil, &out)
 	return out, true, err
 }
+
+func (q *peerRequest) scopedChatDelegations(ctx context.Context, chatID string) (model.ChatDelegations, error) {
+	return q.host.App.Store.ChatDelegations(ctx, chatID)
+}
+
+func (q *peerRequest) appendDelegatedChildRequests(ctx context.Context, existing []model.Request, d model.ChatDelegations) []model.Request {
+	if len(d.Outgoing) == 0 {
+		return existing
+	}
+	seen := map[string]bool{}
+	for _, req := range existing {
+		seen[req.ID] = true
+	}
+	childRunIDs := []string{}
+	seenRuns := map[string]bool{}
+	for _, list := range d.Outgoing {
+		for _, item := range list {
+			if item.DeviceID == "" && item.RunID != "" && !seenRuns[item.RunID] {
+				seenRuns[item.RunID] = true
+				childRunIDs = append(childRunIDs, item.RunID)
+			}
+		}
+	}
+	if len(childRunIDs) == 0 {
+		return existing
+	}
+	extra, err := store.List[model.Request](ctx, q.host.App.Store.DB, `SELECT req.data FROM requests req
+		JOIN peer_chats v ON v.chat_id=req.chat_id
+		WHERE v.hub=?1 AND v.space=?2 AND req.status='pending'
+		AND req.run_id IN (SELECT value FROM json_each(?3)) ORDER BY req.rowid`,
+		q.actor.scope.HubID, q.actor.scope.SpaceID, store.JSON(childRunIDs))
+	if err != nil || len(extra) == 0 {
+		return existing
+	}
+	out := slices.Clone(existing)
+	for _, req := range extra {
+		if !seen[req.ID] {
+			seen[req.ID] = true
+			out = append(out, req)
+		}
+	}
+	return out
+}
+
+func (q *peerRequest) chatDelegations(_ http.ResponseWriter, r *http.Request) (any, error) {
+	return q.scopedChatDelegations(r.Context(), r.PathValue("id"))
+}
+
+func (q *peerRequest) stopDelegation(_ http.ResponseWriter, r *http.Request) (any, error) {
+	if err := q.host.App.StopDelegation(r.Context(), r.PathValue("id")); err != nil {
+		return nil, err
+	}
+	return map[string]bool{"accepted": true}, nil
+}
+
+func (q *peerRequest) stopSessionDelegations(_ http.ResponseWriter, r *http.Request) (any, error) {
+	if err := q.host.App.StopSessionDelegations(r.Context(), r.PathValue("id")); err != nil {
+		return nil, err
+	}
+	return map[string]bool{"accepted": true}, nil
+}
+
+func (q *peerRequest) stopRemoteDelegation(_ http.ResponseWriter, r *http.Request) (any, error) {
+	if err := q.host.App.StopRemoteDelegation(r.Context(), r.PathValue("id")); err != nil {
+		return nil, err
+	}
+	return map[string]bool{"accepted": true}, nil
+}
+
+func (q *peerRequest) answerRemoteDelegation(w http.ResponseWriter, r *http.Request) (any, error) {
+	var in struct {
+		RequestID string        `json:"requestId"`
+		Answer    *model.Answer `json:"answer,omitempty"`
+		AllowRun  bool          `json:"allowRun,omitempty"`
+	}
+	if err := peerBody(w, r, &in); err != nil {
+		return nil, err
+	}
+	if err := q.host.App.AnswerRemoteDelegationRequest(r.Context(), r.PathValue("id"), in.RequestID, in.Answer, in.AllowRun); err != nil {
+		return nil, err
+	}
+	return map[string]bool{"accepted": true}, nil
+}
+
+func (q *peerRequest) remoteDelegationRuns(_ http.ResponseWriter, r *http.Request) (any, error) {
+	runs, requests, err := q.host.App.RemoteDelegationRuns(r.Context(), r.PathValue("id"))
+	if err != nil {
+		return nil, err
+	}
+	allowWorkspace := q.policy.level.Allows(p.AccessWorkspace)
+	for i := range runs {
+		peerRun(&runs[i], allowWorkspace)
+	}
+	if requests == nil {
+		requests = []model.Request{}
+	}
+	return struct {
+		Runs     []model.Run     `json:"runs"`
+		Requests []model.Request `json:"requests"`
+	}{Runs: runs, Requests: requests}, nil
+}
+
+func (q *peerRequest) remoteDelegationTargets(_ http.ResponseWriter, r *http.Request) (any, error) {
+	ctx := r.Context()
+	query := r.URL.Query()
+	chatID := query.Get("chatId")
+	agentID := query.Get("agentId")
+	if chatID != "" {
+		if _, err := q.target(ctx, "chat", chatID); err != nil {
+			return nil, err
+		}
+	}
+	if agentID != "" {
+		if _, err := q.adminExposedAgent(ctx, agentID); err != nil {
+			return nil, err
+		}
+	}
+	tctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	items, err := q.host.App.RemoteDelegationTargets(tctx, chatID, agentID)
+	if err != nil {
+		return nil, err
+	}
+	if items == nil {
+		items = []model.RemoteAgentTarget{}
+	}
+	return items, nil
+}
+
+func (q *peerRequest) delegationSettings(_ http.ResponseWriter, r *http.Request) (any, error) {
+	return q.host.App.DelegationSettings(r.Context())
+}
+
+func (q *peerRequest) saveDelegationSettings(w http.ResponseWriter, r *http.Request) (any, error) {
+	var in model.DelegationSettings
+	if err := peerBody(w, r, &in); err != nil {
+		return nil, err
+	}
+	return q.host.App.SaveDelegationSettings(r.Context(), in)
+}

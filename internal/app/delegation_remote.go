@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -677,6 +678,80 @@ func (a *App) StopRemoteDelegation(ctx context.Context, rowID string) error {
 	a.StartRemoteDelegationFollower()
 	a.wakeRemoteDelegations()
 	return a.tryStopRemoteDelegationRow(ctx, row)
+}
+
+func (a *App) RemoteDelegationRuns(ctx context.Context, rowID string) ([]model.Run, []model.Request, error) {
+	var target remoteDelegationRow
+	if err := a.loadRemoteDelegationRowByID(ctx, rowID, &target); err != nil {
+		return nil, nil, err
+	}
+	query := `SELECT id,delegation_id,parent_session_id,parent_run_id,command_id,request_key,input_hash,turn,
+hub_id,space_id,device_id,device_name,agent_id,agent_name,title,chat_id,session_id,run_id,provider,model,working_copy_id,working_copy_name,
+status,output,summary,error,requests,created_at,updated_at
+FROM remote_delegation_runs WHERE delegation_id=? ORDER BY turn ASC`
+	arg := target.DelegationID
+	if arg == "" {
+		query = `SELECT id,delegation_id,parent_session_id,parent_run_id,command_id,request_key,input_hash,turn,
+hub_id,space_id,device_id,device_name,agent_id,agent_name,title,chat_id,session_id,run_id,provider,model,working_copy_id,working_copy_name,
+status,output,summary,error,requests,created_at,updated_at
+FROM remote_delegation_runs WHERE id=?`
+		arg = target.ID
+	}
+	rows, err := a.Store.DB.QueryContext(ctx, query, arg)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	runs := []model.Run{}
+	requests := []model.Request{}
+	for rows.Next() {
+		var r remoteDelegationRow
+		if err := rows.Scan(
+			&r.ID, &r.DelegationID, &r.ParentSessionID, &r.ParentRunID, &r.CommandID, &r.RequestKey, &r.InputHash, &r.Turn,
+			&r.HubID, &r.SpaceID, &r.DeviceID, &r.DeviceName, &r.AgentID, &r.AgentName, &r.Title, &r.ChatID, &r.SessionID, &r.RunID,
+			&r.Provider, &r.Model, &r.WorkingCopyID, &r.WorkingCopyName, &r.Status, &r.Output, &r.Summary, &r.Error, &r.RequestsJSON,
+			&r.CreatedAt, &r.UpdatedAt,
+		); err != nil {
+			return nil, nil, err
+		}
+		runID := r.RunID
+		if runID == "" {
+			runID = r.ID
+		}
+		text := strings.TrimSpace(r.Output)
+		if text == "" {
+			text = strings.TrimSpace(r.Summary)
+		}
+		var items []model.Item
+		if text != "" {
+			items = []model.Item{{ID: r.ID + ":text", Kind: "text", Text: text}}
+		}
+		runs = append(runs, model.Run{
+			ID:        runID,
+			SessionID: r.SessionID,
+			ChatID:    r.ChatID,
+			AgentID:   r.AgentID,
+			Sequence:  int64(max(1, r.Turn)),
+			Input:     r.Title,
+			Status:    r.Status,
+			Error:     r.Error,
+			Items:     items,
+			CreatedAt: r.CreatedAt,
+			Selection: model.Selection{Provider: r.Provider, Model: r.Model},
+		})
+		if r.RequestsJSON != "" && r.RequestsJSON != "[]" {
+			var pending []model.Request
+			if json.Unmarshal([]byte(r.RequestsJSON), &pending) == nil {
+				for i := range pending {
+					if pending[i].RunID == "" {
+						pending[i].RunID = runID
+					}
+					requests = append(requests, pending[i])
+				}
+			}
+		}
+	}
+	return runs, requests, rows.Err()
 }
 
 func (a *App) loadRemoteDelegationRowByID(ctx context.Context, id string, row *remoteDelegationRow) error {

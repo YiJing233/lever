@@ -864,6 +864,12 @@ func (c *core) media(path string) ([]byte, string, error) {
 		return c.directory.Attachment(ctx, parts[1], parts[3])
 	}
 	if len(parts) == 3 && parts[0] == "avatars" && parts[1] != "" && parts[2] != "" {
+		pctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		data, mime, bErr := c.directory.Binary(pctx, parts[1], "/avatars/"+parts[2])
+		cancel()
+		if bErr == nil && len(data) > 0 {
+			return data, mime, nil
+		}
 		raw, err := c.request("GET", path, "")
 		if err != nil {
 			return nil, "", err

@@ -106,6 +106,8 @@ type Reference struct {
 	Kind         string `json:"kind"`
 	Name         string `json:"name"`
 	ID           string `json:"id,omitempty"`
+	DeviceID     string `json:"deviceId,omitempty"`
+	DeviceName   string `json:"deviceName,omitempty"`
 	Path         string `json:"path,omitempty"`
 	Provider     string `json:"provider,omitempty"`
 	Description  string `json:"description,omitempty"`

@@ -148,15 +148,24 @@ func (h *Host) peerRoutes() http.Handler {
 		})
 	}
 	handle("GET /peer/v1/delegation-targets", p.AccessChat, "", (*peerRequest).delegationTargets)
+	handle("GET /peer/v1/delegation/remote-targets", p.AccessChat, "", (*peerRequest).remoteDelegationTargets)
+	handle("GET /peer/v1/settings/delegation", p.AccessChat, "", (*peerRequest).delegationSettings)
+	handle("PUT /peer/v1/settings/delegation", p.AccessAdmin, "", (*peerRequest).saveDelegationSettings)
 	handle("GET /peer/v1/cache/index", p.AccessChat, "", (*peerRequest).cacheIndex)
 	handle("GET /peer/v1/health", p.AccessChat, "", func(*peerRequest, http.ResponseWriter, *http.Request) (any, error) { return true, nil })
 	handle("GET /peer/v1/overview", p.AccessChat, "", (*peerRequest).overview)
 	handle("GET /peer/v1/chats/{id}", p.AccessChat, "chat", (*peerRequest).chat)
+	handle("GET /peer/v1/chats/{id}/delegations", p.AccessChat, "chat", (*peerRequest).chatDelegations)
 	handle("GET /peer/v1/chats/{id}/topics/page", p.AccessChat, "chat", (*peerRequest).topics)
 	handle("GET /peer/v1/sessions/{id}/context", p.AccessChat, "session", (*peerRequest).sessionContext)
 	handle("GET /peer/v1/sessions/{id}/runs", p.AccessChat, "session", (*peerRequest).runs)
+	handle("POST /peer/v1/sessions/{id}/delegations/stop", p.AccessChat, "session", (*peerRequest).stopSessionDelegations)
 	handle("GET /peer/v1/runs/{id}", p.AccessChat, "run", (*peerRequest).run)
 	handle("POST /peer/v1/delegations", p.AccessChat, "", (*peerRequest).delegate)
+	handle("POST /peer/v1/delegations/{id}/stop", p.AccessChat, "delegation", (*peerRequest).stopDelegation)
+	handle("POST /peer/v1/delegations/remote/{id}/stop", p.AccessChat, "remote_delegation", (*peerRequest).stopRemoteDelegation)
+	handle("POST /peer/v1/delegations/remote/{id}/answer", p.AccessChat, "remote_delegation", (*peerRequest).answerRemoteDelegation)
+	handle("GET /peer/v1/delegations/remote/{id}/runs", p.AccessChat, "remote_delegation", (*peerRequest).remoteDelegationRuns)
 	handle("GET /peer/v1/events", p.AccessChat, "", (*peerRequest).events)
 	handle("POST /peer/v1/messages", p.AccessChat, "", (*peerRequest).message)
 	handle("POST /peer/v1/comparisons", p.AccessChat, "", (*peerRequest).createComparison)
@@ -169,6 +178,8 @@ func (h *Host) peerRoutes() http.Handler {
 	handle("POST /peer/v1/sessions/{id}/queue/resume", p.AccessChat, "session", (*peerRequest).resumeQueue)
 	handle("POST /peer/v1/read", p.AccessChat, "", (*peerRequest).read)
 	handle("POST /peer/v1/pinned", p.AccessChat, "", (*peerRequest).pinned)
+	handle("GET /peer/v1/avatars/{id}", p.AccessChat, "", (*peerRequest).openAvatar)
+	handle("POST /peer/v1/avatars", p.AccessAdmin, "", (*peerRequest).uploadAvatar)
 	handle("POST /peer/v1/chats/{id}/attachments", p.AccessWorkspace, "chat", (*peerRequest).upload)
 	handle("POST /peer/v1/agents/{id}/attachments", p.AccessWorkspace, "agent", (*peerRequest).upload)
 	handle("GET /peer/v1/runs/{id}/preview", p.AccessWorkspace, "run", (*peerRequest).runPreview)
@@ -186,9 +197,10 @@ func (h *Host) peerRoutes() http.Handler {
 	for _, route := range []string{"providers", "providers/{id}/models", "projects", "skills", "fs/browse"} {
 		handle("GET /peer/v1/"+route, p.AccessAdmin, "", (*peerRequest).adminInfo)
 	}
+	handle("GET /peer/v1/agents/archived", p.AccessAdmin, "", (*peerRequest).archivedAgents)
 	handle("GET /peer/v1/agents/{id}/terminal", p.AccessAdmin, "agent", (*peerRequest).terminal)
 	handle("POST /peer/v1/agents", p.AccessAdmin, "", (*peerRequest).saveAgent)
-	handle("PUT /peer/v1/agents/{id}", p.AccessAdmin, "agent", (*peerRequest).saveAgent)
+	handle("PUT /peer/v1/agents/{id}", p.AccessAdmin, "", (*peerRequest).saveAgent)
 	handle("/peer/v1/tasks/", p.AccessWorkspace, "", (*peerRequest).works)
 	handle("POST /peer/v1/tasks/note-assets", p.AccessWorkspace, "", (*peerRequest).noteAsset)
 	handle("/peer/v1/settings/task-reminders", p.AccessWorkspace, "", (*peerRequest).works)
@@ -219,6 +231,18 @@ func peerError(w http.ResponseWriter, err error) {
 	}
 }
 
+func sanitizePeerAgent(agent *model.Agent, level p.AccessLevel) {
+	agent.Profile.WorktreeSetup = nil
+	if level != p.AccessAdmin {
+		agent.Profile.Instructions = ""
+		agent.Profile.Skills = nil
+		agent.Profile.DisabledSkills = nil
+	}
+	if !level.Allows(p.AccessWorkspace) {
+		agent.Profile.Scope = model.Scope{}
+	}
+}
+
 func (q *peerRequest) target(ctx context.Context, kind, id string) (string, error) {
 	query := "SELECT chat_id FROM peer_chats WHERE hub=?1 AND space=?2 AND chat_id=?3"
 	switch kind {
@@ -231,6 +255,10 @@ func (q *peerRequest) target(ctx context.Context, kind, id string) (string, erro
 		query = "SELECT v.chat_id FROM peer_chats v JOIN " + kind + "s r USING(chat_id) WHERE v.hub=?1 AND v.space=?2 AND r.id=?3"
 	case "comparison":
 		query = "SELECT v.chat_id FROM peer_chats v JOIN comparisons c USING(chat_id) WHERE v.hub=?1 AND v.space=?2 AND c.id=?3"
+	case "delegation":
+		query = "SELECT v.chat_id FROM peer_chats v JOIN runs r USING(chat_id) JOIN delegations d ON d.parent_run_id=r.id WHERE v.hub=?1 AND v.space=?2 AND d.id=?3"
+	case "remote_delegation":
+		query = "SELECT v.chat_id FROM peer_chats v JOIN runs r USING(chat_id) JOIN remote_delegation_runs dr ON dr.parent_run_id=r.id WHERE v.hub=?1 AND v.space=?2 AND dr.id=?3"
 	}
 	var result string
 	err := q.host.App.Store.DB.QueryRowContext(ctx, query, q.actor.scope.HubID, q.actor.scope.SpaceID, id).Scan(&result)
@@ -253,6 +281,9 @@ func (q *peerRequest) overview(_ http.ResponseWriter, r *http.Request) (any, err
 	}
 	n.Draining = q.actor.draining
 	out := NodeOverview{Node: n}
+	if ds, dsErr := q.host.App.DelegationSettings(ctx); dsErr == nil {
+		out.DelegationSettings = &ds
+	}
 	tx, err := st.DB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, err
@@ -264,17 +295,7 @@ func (q *peerRequest) overview(_ http.ResponseWriter, r *http.Request) (any, err
 		return nil, err
 	}
 	for i := range out.Agents {
-		agent := &out.Agents[i]
-		agent.Profile.WorktreeSetup = nil
-		agent.Profile.Delegations = nil
-		if q.policy.level != p.AccessAdmin {
-			agent.Profile.Instructions = ""
-			agent.Profile.Skills = nil
-			agent.Profile.DisabledSkills = nil
-		}
-		if !q.policy.level.Allows(p.AccessWorkspace) {
-			agent.Profile.Scope = model.Scope{}
-		}
+		sanitizePeerAgent(&out.Agents[i], q.policy.level)
 	}
 	visible := "(SELECT chat_id FROM peer_chats WHERE hub=? AND space=?)"
 	out.Chats, err = store.List[model.Chat](ctx, tx, "SELECT "+store.ChatDisplayData+" FROM chats WHERE id IN "+visible+" ORDER BY json_extract(data,'$.updatedAt') DESC", args...)
@@ -451,6 +472,11 @@ func (q *peerRequest) chat(_ http.ResponseWriter, r *http.Request) (any, error) 
 	if e != nil {
 		return nil, e
 	}
+	var delegations *model.ChatDelegations
+	if d, dErr := q.scopedChatDelegations(r.Context(), page.Chat.ID); dErr == nil {
+		delegations = &d
+		page.Requests = q.appendDelegatedChildRequests(r.Context(), page.Requests, d)
+	}
 	queued, e := store.List[model.Run](r.Context(), q.host.App.Store.DB, `SELECT `+store.RunWithWaitingOn+` FROM runs r
 		LEFT JOIN channel_deliveries d ON d.run_id=r.id AND d.part='answer'
 		WHERE r.chat_id=? AND r.status='queued' AND coalesce(json_extract(r.data,'$.superseded'),0)=0 ORDER BY r.sequence ASC`, page.Chat.ID)
@@ -462,8 +488,9 @@ func (q *peerRequest) chat(_ http.ResponseWriter, r *http.Request) (any, error) 
 	}
 	return struct {
 		model.ChatView
-		QueuedRuns []model.Run `json:"queuedRuns,omitempty"`
-	}{page, queued}, nil
+		QueuedRuns  []model.Run            `json:"queuedRuns,omitempty"`
+		Delegations *model.ChatDelegations `json:"delegations,omitempty"`
+	}{page, queued, delegations}, nil
 }
 func (q *peerRequest) pageRequests(ctx context.Context, chat, session string, runs []model.Run) ([]model.Request, error) {
 	ids := make([]string, 0, len(runs))
@@ -519,16 +546,24 @@ func (q *peerRequest) runs(_ http.ResponseWriter, r *http.Request) (any, error) 
 		peerRun(&queued[i], allowWorkspace)
 	}
 	requests, err := q.pageRequests(r.Context(), "", sessionID, page.Runs)
+	var delegations *model.ChatDelegations
+	if err == nil && sess != nil && sess.ChatID != "" {
+		if d, dErr := q.scopedChatDelegations(r.Context(), sess.ChatID); dErr == nil {
+			delegations = &d
+			requests = q.appendDelegatedChildRequests(r.Context(), requests, d)
+		}
+	}
 	return struct {
 		model.SessionRuns
-		Session    *model.Session  `json:"session,omitempty"`
-		Requests   []model.Request `json:"requests"`
-		QueuedRuns []model.Run     `json:"queuedRuns,omitempty"`
-	}{page, sess, requests, queued}, err
+		Session     *model.Session         `json:"session,omitempty"`
+		Requests    []model.Request        `json:"requests"`
+		QueuedRuns  []model.Run            `json:"queuedRuns,omitempty"`
+		Delegations *model.ChatDelegations `json:"delegations,omitempty"`
+	}{page, sess, requests, queued, delegations}, err
 }
 func peerBody(w http.ResponseWriter, r *http.Request, v any) error {
 	limit := int64(p.MaxFrame)
-	if r.Method == "PUT" && strings.HasSuffix(r.URL.Path, "/file") {
+	if (r.Method == "PUT" && strings.HasSuffix(r.URL.Path, "/file")) || (r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/avatars")) {
 		limit = p.MaxPeerBody
 	}
 	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
@@ -884,15 +919,6 @@ func (q *peerRequest) saveAgentSelection(w http.ResponseWriter, r *http.Request)
 	if err != nil {
 		return nil, err
 	}
-	agent.Profile.WorktreeSetup = nil
-	agent.Profile.Delegations = nil
-	if q.policy.level != p.AccessAdmin {
-		agent.Profile.Instructions = ""
-		agent.Profile.Skills = nil
-		agent.Profile.DisabledSkills = nil
-	}
-	if !q.policy.level.Allows(p.AccessWorkspace) {
-		agent.Profile.Scope = model.Scope{}
-	}
+	sanitizePeerAgent(&agent, q.policy.level)
 	return agent, nil
 }

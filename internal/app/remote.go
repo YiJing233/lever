@@ -152,6 +152,8 @@ func (a *App) reviewRemote(ctx context.Context, scope model.SharedScope, i p.Int
 					Kind:         ref.Kind,
 					Name:         ref.Name,
 					ID:           ref.ID,
+					DeviceID:     ref.DeviceID,
+					DeviceName:   ref.DeviceName,
 					Path:         ref.Path,
 					Provider:     ref.Provider,
 					Description:  ref.Description,
