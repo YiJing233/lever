@@ -5814,9 +5814,10 @@ test("one Chat expands, switches and creates independent Topics beside Notes", a
   const detail = page.locator(".chat-topic-detail");
   const footer = page.locator(".chat-topic-view > .chat-composer-wrap");
   const collapse = footer.getByRole("button", { name: "收起并返回消息列表" });
-  const headerCollapse = detail
-    .locator("header")
-    .getByRole("button", { name: "收起并返回消息列表" });
+  const topCollapse = detail.getByRole("button", {
+    name: "收起并返回消息列表",
+  });
+  await expect(detail.locator(".chat-topic-header")).toHaveCount(0);
   await expect(page.locator(".chat-topic-view nav")).toHaveCount(0);
   await expect(detail.locator(".run-content").first()).toContainText(
     "确认发布时间",
@@ -5888,9 +5889,9 @@ test("one Chat expands, switches and creates independent Topics beside Notes", a
     path: testInfo.outputPath("return-in-chat-toolbar.png"),
     animations: "disabled",
   });
-  await headerCollapse.focus();
+  await topCollapse.focus();
   await expect(footer.locator("[data-composer-compact]")).toHaveCount(0);
-  await headerCollapse.press("Enter");
+  await topCollapse.press("Enter");
   await expect(expand).toBeFocused();
   await expect(mainDraft).toHaveText("独立话题的草稿");
   await mainDraft.fill("列表里补充的草稿");
@@ -5951,11 +5952,7 @@ test("one Chat expands, switches and creates independent Topics beside Notes", a
   await showDirectory.click();
   await selectRelease.click();
   await expect(note).toHaveText("这是同一份发布笔记。");
-  const picker = detail.getByRole("button", { name: "切换话题" });
-  await picker.click();
-  await page
-    .getByRole("menuitemradio", { name: titles[0], exact: true })
-    .click();
+  await sidebar.locator(`[data-session-id="${ids[0]}"]`).click();
   await expect(reply).toHaveText("话题 A 的草稿");
   await expect(create).toHaveText("");
   await create.fill("两个视图共用的草稿");
@@ -6119,7 +6116,7 @@ test("a pending Topic creation does not replace a Topic selected while waiting",
   await expect(selected).toHaveAttribute("aria-current", "true");
 });
 
-test("a long Topic title keeps Back visible and scrolls older choices into the short menu", async ({
+test("expanded and tabbed Topics float compact top-left navigation buttons that expand on hover", async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 1120, height: 800 });
@@ -6131,26 +6128,25 @@ test("a long Topic title keeps Back visible and scrolls older choices into the s
     );
   await send(page, rootTitle);
   const card = page.locator(".topic-thread").first();
-  const id = await card.getAttribute("data-session-id");
-  const { session, root } = (await (
-    await page.request.get(`/api/sessions/${id}`)
-  ).json()) as SessionView;
   await card.getByRole("button", { name: "在当前对话展开话题" }).click();
   await page.getByRole("button", { name: "展开侧边分栏", exact: true }).click();
   await page.getByRole("menuitem", { name: "笔记", exact: true }).click();
-  const header = page.locator(".chat-topic-header");
-  const picker = header.getByRole("button", { name: "切换话题" });
-  const headerBack = header.getByRole("button", { name: "收起并返回消息列表" });
+
+  const detail = page.locator(".chat-topic-detail");
+  const detailScroll = detail.locator(".chat-scroll");
+  const topBack = detail.getByRole("button", { name: "收起并返回消息列表" });
   const composer = page.locator(
     ".chat-topic-view > .chat-composer-wrap .composer",
   );
   const back = composer.getByRole("button", { name: "收起并返回消息列表" });
-  await expect(picker).toContainText("remote-devices.md");
+
+  await expect(detail.locator(".chat-topic-header")).toHaveCount(0);
   await expect(
     page.getByRole("button", { name: "收起并返回消息列表" }),
   ).toHaveCount(2);
-  await expect(headerBack).toBeVisible();
+  await expect(topBack).toBeVisible();
   await expect(back).toBeVisible();
+
   const box = await composer.boundingBox();
   const backBox = await back.boundingBox();
   expect(backBox!.x).toBeGreaterThanOrEqual(box!.x);
@@ -6163,65 +6159,95 @@ test("a long Topic title keeps Back visible and scrolls older choices into the s
     path: testInfo.outputPath("return-in-compact-chat.png"),
     animations: "disabled",
   });
-  const pickerBox = await picker.boundingBox();
-  const headerBackBox = await headerBack.boundingBox();
-  expect(headerBackBox!.x).toBeGreaterThan(pickerBox!.x + pickerBox!.width);
-  expect(
-    await picker
-      .locator("span")
-      .evaluate((el) => el.scrollWidth > el.clientWidth),
-  ).toBe(true);
-  const pageRequests: string[] = [];
-  page.on("request", (req) => {
-    if (req.url().includes(`/chats/${session.chatId}/topics`))
-      pageRequests.push(req.url());
-  });
-  const titles = Array.from(
-    { length: 16 },
-    (_, i) => `验证设备接入步骤 ${i + 1}`,
+
+  // Message scroll viewport starts flush with the top of the expanded view,
+  // and the collapse button rests compactly in the top-left corner.
+  const detailBox = await detail.boundingBox();
+  const detailScrollBox = await detailScroll.boundingBox();
+  expect(Math.abs(detailScrollBox!.y - detailBox!.y)).toBeLessThanOrEqual(1);
+  const restTopBackBox = await topBack.boundingBox();
+  expect(restTopBackBox!.x - detailBox!.x).toBeLessThanOrEqual(16);
+  expect(restTopBackBox!.y - detailBox!.y).toBeLessThanOrEqual(16);
+  expect(restTopBackBox!.width).toBeLessThanOrEqual(32);
+
+  await topBack.hover();
+  await expect
+    .poll(async () =>
+      topBack.evaluate((el) => {
+        const label = el.querySelector<HTMLElement>(".topic-corner-action-label");
+        const text = el.querySelector<HTMLElement>(".topic-corner-action-text");
+        if (!label || !text) return false;
+        return (
+          Number(getComputedStyle(label).opacity) >= 0.99 &&
+          label.clientWidth >= text.scrollWidth - 1
+        );
+      }),
+    )
+    .toBe(true);
+  expect((await topBack.boundingBox())!.width).toBeGreaterThan(
+    restTopBackBox!.width + 40,
   );
-  for (const text of titles) {
-    const result = await page.request.post("/api/messages", {
-      data: {
-        chatId: session.chatId,
-        commandId: randomUUID(),
-        operation: "topic",
-        text,
-        selection: root!.selection,
-        attachmentIds: [],
-      },
-    });
-    expect(result.ok()).toBe(true);
-  }
-  expect(pageRequests).toHaveLength(0);
-  await picker.click();
-  const menu = page.getByRole("menu", { name: "切换话题" });
-  const options = menu.getByRole("menuitemradio");
-  await expect(options).toHaveCount(12);
-  expect(await menu.evaluate((el) => el.clientHeight)).toBeLessThanOrEqual(192);
-  expect(await menu.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(
-    true,
-  );
-  expect(
-    pageRequests.every((url) => new URL(url).pathname.endsWith("/topics/page")),
-  ).toBe(true);
   await page.screenshot({
-    path: testInfo.outputPath("topic-menu.png"),
+    path: testInfo.outputPath("expanded-collapse-hover.png"),
     animations: "disabled",
   });
-  await menu.hover();
-  await page.mouse.wheel(0, 500);
-  await expect(options).toHaveCount(17);
-  expect(new Set(await options.allTextContents()).size).toBe(17);
-  await menu
-    .getByRole("menuitemradio", { name: titles[0], exact: true })
-    .click();
-  await expect(picker).toContainText(titles[0]);
-  await expect(
-    page.locator(".chat-topic-detail .run-content").first(),
-  ).toContainText(titles[0]);
-  await headerBack.click();
-  await expect(header).toHaveCount(0);
+  await page.mouse.move(0, 0);
+  await expect
+    .poll(async () => (await topBack.boundingBox())?.width ?? 999)
+    .toBeLessThanOrEqual(32);
+
+  await topBack.click();
+  await expect(page.locator(".chat-topic-view")).toHaveCount(0);
+
+  // Standalone Topic tab floats a compact top-left arrow that reveals "定位原消息" on hover.
+  await card.locator(".topic-open").click();
+  const topicPanel = page.locator(".topic-conversation:visible");
+  const topicScroll = topicPanel.locator(".chat-scroll");
+  const locate = topicPanel.getByRole("button", {
+    name: "定位原消息",
+    exact: true,
+  });
+  await expect(locate).toBeVisible();
+  await expect(topicPanel.locator(".topic-toolbar")).toHaveCount(0);
+  const topicBox = await topicPanel.boundingBox();
+  const topicScrollBox = await topicScroll.boundingBox();
+  expect(Math.abs(topicScrollBox!.y - topicBox!.y)).toBeLessThanOrEqual(1);
+  const restLocateBox = await locate.boundingBox();
+  expect(restLocateBox!.x - topicBox!.x).toBeLessThanOrEqual(16);
+  expect(restLocateBox!.y - topicBox!.y).toBeLessThanOrEqual(16);
+  expect(restLocateBox!.width).toBeLessThanOrEqual(32);
+
+  await page.screenshot({
+    path: testInfo.outputPath("topic-locate-rest.png"),
+    animations: "disabled",
+  });
+  await locate.hover();
+  await expect
+    .poll(async () =>
+      locate.evaluate((el) => {
+        const label = el.querySelector<HTMLElement>(".topic-corner-action-label");
+        const text = el.querySelector<HTMLElement>(".topic-corner-action-text");
+        if (!label || !text) return false;
+        return (
+          Number(getComputedStyle(label).opacity) >= 0.99 &&
+          label.clientWidth >= text.scrollWidth - 1
+        );
+      }),
+    )
+    .toBe(true);
+  expect((await locate.boundingBox())!.width).toBeGreaterThan(
+    restLocateBox!.width + 30,
+  );
+  await page.screenshot({
+    path: testInfo.outputPath("topic-locate-hover.png"),
+    animations: "disabled",
+  });
+  await page.mouse.move(0, 0);
+  await expect
+    .poll(async () => (await locate.boundingBox())?.width ?? 999)
+    .toBeLessThanOrEqual(32);
+  await locate.click();
+  await expect(card.locator(".topic-open")).toBeFocused();
 });
 
 test("topic previews stay recent while its tab loads full history and preserves drafts", async ({

@@ -2263,14 +2263,6 @@ button:focus-visible,
   min-height: 0;
   position: relative;
 }
-.chat-topic-header {
-  display: flex;
-  align-items: center;
-  min-height: 38px;
-  flex-shrink: 0;
-  padding: 2px 10px;
-  border-bottom: 1px solid var(--border);
-}
 .chat-topic-view .topic-composer-wrap {
   padding-bottom: 8px;
 }
@@ -2284,13 +2276,99 @@ button:focus-visible,
   min-width: 0;
   min-height: 0;
 }
+.topic-timeline-wrap {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+.topic-floating-actions {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  max-width: calc(100% - 16px);
+  pointer-events: none;
+  contain: layout style;
+}
+.topic-corner-action {
+  pointer-events: auto;
+  height: 28px;
+  min-width: 28px;
+  max-width: 100%;
+  padding: 0;
+  gap: 0;
+  justify-content: flex-start;
+  overflow: hidden;
+  border: 0;
+  border-radius: var(--radius-md);
+  background-color: var(--background);
+  color: var(--muted-foreground);
+  transition:
+    background-color 150ms ease,
+    color 150ms ease;
+}
+.topic-corner-action[data-expanded] {
+  background-color: color-mix(in srgb, var(--foreground) 6%, var(--background));
+  color: var(--foreground);
+}
+.topic-corner-action:focus-visible {
+  background-color: color-mix(
+    in srgb,
+    var(--foreground) 15%,
+    var(--background)
+  );
+  color: var(--foreground);
+  outline: none;
+  box-shadow: none;
+}
+.topic-corner-action:active {
+  background-color: color-mix(
+    in srgb,
+    var(--foreground) 10%,
+    var(--background)
+  );
+}
+.topic-corner-action-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  flex-shrink: 0;
+}
+.topic-corner-action-label {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  overflow: hidden;
+  will-change: width, opacity;
+}
+.topic-corner-action-text {
+  display: inline-block;
+  flex-shrink: 0;
+  padding-right: 10px;
+  white-space: nowrap;
+}
+@media (prefers-reduced-motion: reduce) {
+  .topic-corner-action {
+    transition: none;
+  }
+}
 .topic-toolbar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
   flex-shrink: 0;
-  padding: 8px 16px 0;
+  padding: 4px 12px;
+  border-bottom: 1px solid var(--border);
   color: var(--muted-foreground);
 }
 .topic-conversation .agent-author {

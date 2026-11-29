@@ -1,19 +1,12 @@
 import {
   useEffect,
+  useId,
   useRef,
   useState,
   type KeyboardEvent,
   type PointerEvent,
   type ReactNode,
 } from "react";
-import {
-  Blocks,
-  InfinityIcon,
-  Settings,
-  Sparkles,
-  SquareKanban,
-  Users,
-} from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { isMyGo, runtime } from "mygo-runtime";
 import {
@@ -290,6 +283,134 @@ export function WorkbenchShell({
   );
 }
 
+function NavIcon({
+  name,
+  size = 19,
+}: {
+  name: PrimaryPage;
+  size?: number;
+}) {
+  const maskId = useId();
+  switch (name) {
+    case "agents":
+      return (
+        <svg
+          width={size}
+          height={size}
+          viewBox="0 0 24 24"
+          aria-hidden="true"
+        >
+          <defs>
+            <mask id={maskId}>
+              <rect width="24" height="24" fill="white" />
+              <path
+                d="M2.696 12.708a1 1 0 0 0-.058-.785 7 7 0 1 1 3.518 3.473 1 1 0 0 0-.744-.061l-2.155.63a1 1 0 0 1-1.236-1.167z"
+                fill="black"
+                stroke="black"
+                strokeWidth="3.2"
+                strokeLinejoin="round"
+              />
+            </mask>
+          </defs>
+          <path
+            d="M21.304 18.708a1 1 0 0 1 .058-.785 7 7 0 1 0-3.518 3.473 1 1 0 0 1 .744-.061l2.155.63a1 1 0 0 0 1.236-1.167z"
+            fill="currentColor"
+            mask={`url(#${maskId})`}
+          />
+          <path
+            d="M2.696 12.708a1 1 0 0 0-.058-.785 7 7 0 1 1 3.518 3.473 1 1 0 0 0-.744-.061l-2.155.63a1 1 0 0 1-1.236-1.167z"
+            fill="currentColor"
+          />
+        </svg>
+      );
+    case "tasks":
+      return (
+        <svg
+          width={size}
+          height={size}
+          viewBox="0 0 24 24"
+          fill="currentColor"
+          fillRule="evenodd"
+          aria-hidden="true"
+        >
+          <path d="M6 2.5h12A3.5 3.5 0 0 1 21.5 6v12a3.5 3.5 0 0 1-3.5 3.5H6A3.5 3.5 0 0 1 2.5 18V6A3.5 3.5 0 0 1 6 2.5Zm1.5 4a1 1 0 0 0-1 1v6a1 1 0 1 0 2 0v-6a1 1 0 0 0-1-1Zm4.5 0a1 1 0 0 0-1 1v3a1 1 0 1 0 2 0v-3a1 1 0 0 0-1-1Zm4.5 0a1 1 0 0 0-1 1v8.5a1 1 0 1 0 2 0V7.5a1 1 0 0 0-1-1Z" />
+        </svg>
+      );
+    case "automations":
+      return (
+        <svg
+          width={size}
+          height={size}
+          viewBox="0 0 24 24"
+          aria-hidden="true"
+        >
+          <defs>
+            <mask id={maskId}>
+              <rect width="24" height="24" fill="white" />
+              <path
+                d="M7.8 14.8c3.5 0 4.9-5.6 8.4-5.6a2.8 2.8 0 0 1 0 5.6c-3.5 0-4.9-5.6-8.4-5.6a2.8 2.8 0 1 0 0 5.6"
+                fill="none"
+                stroke="black"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </mask>
+          </defs>
+          <circle
+            cx="12"
+            cy="12"
+            r="9.5"
+            fill="currentColor"
+            mask={`url(#${maskId})`}
+          />
+        </svg>
+      );
+    case "skills":
+      return (
+        <svg
+          width={size}
+          height={size}
+          viewBox="0 0 24 24"
+          fill="currentColor"
+          aria-hidden="true"
+        >
+          <path d="M10.22 2.95a.85.85 0 0 1 1.56 0l1.28 4.82a2.5 2.5 0 0 0 1.77 1.77l4.82 1.28a.85.85 0 0 1 0 1.56l-4.82 1.28a2.5 2.5 0 0 0-1.77 1.77l-1.28 4.82a.85.85 0 0 1-1.56 0l-1.28-4.82a2.5 2.5 0 0 0-1.77-1.77l-4.82-1.28a.85.85 0 0 1 0-1.56l4.82-1.28a2.5 2.5 0 0 0 1.77-1.77z" />
+          <path d="M19.15 2.2a.4.4 0 0 1 .7 0l.48 1.52a.9.9 0 0 0 .55.55l1.52.48a.4.4 0 0 1 0 .7l-1.52.48a.9.9 0 0 0-.55.55l-.48 1.52a.4.4 0 0 1-.7 0l-.48-1.52a.9.9 0 0 0-.55-.55l-1.52-.48a.4.4 0 0 1 0-.7l1.52-.48a.9.9 0 0 0 .55-.55z" />
+          <circle cx="4.5" cy="19.5" r="1.8" />
+        </svg>
+      );
+    case "plugins":
+      return (
+        <svg
+          width={size}
+          height={size}
+          viewBox="0 0 24 24"
+          fill="currentColor"
+          aria-hidden="true"
+        >
+          <rect x="2.5" y="6.5" width="7" height="7" rx="1.75" />
+          <rect x="2.5" y="15" width="7" height="7" rx="1.75" />
+          <rect x="11" y="15" width="7" height="7" rx="1.75" />
+          <rect x="14" y="2" width="7.5" height="7.5" rx="1.75" />
+        </svg>
+      );
+    case "settings":
+      return (
+        <svg
+          width={size}
+          height={size}
+          viewBox="0 0 24 24"
+          fill="currentColor"
+          fillRule="evenodd"
+          aria-hidden="true"
+        >
+          <path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915ZM12 8.6a3.4 3.4 0 1 0 0 6.8 3.4 3.4 0 0 0 0-6.8Z" />
+        </svg>
+      );
+  }
+}
+
 function PrimaryNavigation({
   page,
   providers,
@@ -330,7 +451,7 @@ function PrimaryNavigation({
         onClick={onAgents}
         aria-current={page === "agents" ? "page" : undefined}
       >
-        <Users size={19} strokeWidth={1.6} />
+        <NavIcon name="agents" />
         <span>{t("nav.agents")}</span>
       </button>
       <button
@@ -342,7 +463,7 @@ function PrimaryNavigation({
         onClick={onTasks}
         aria-current={page === "tasks" ? "page" : undefined}
       >
-        <SquareKanban size={19} strokeWidth={1.6} />
+        <NavIcon name="tasks" />
         <span>{t("nav.tasks")}</span>
         {taskAlert && (
           <span
@@ -360,7 +481,7 @@ function PrimaryNavigation({
         onClick={onAutomations}
         aria-current={page === "automations" ? "page" : undefined}
       >
-        <InfinityIcon size={19} strokeWidth={1.6} />
+        <NavIcon name="automations" />
         <span>{t("nav.automations")}</span>
       </button>
       <button
@@ -372,7 +493,7 @@ function PrimaryNavigation({
         onClick={onSkills}
         aria-current={page === "skills" ? "page" : undefined}
       >
-        <Sparkles size={19} strokeWidth={1.6} />
+        <NavIcon name="skills" />
         <span>{t("nav.skills")}</span>
       </button>
       <button
@@ -384,7 +505,7 @@ function PrimaryNavigation({
         onClick={onPlugins}
         aria-current={page === "plugins" ? "page" : undefined}
       >
-        <Blocks size={19} strokeWidth={1.6} />
+        <NavIcon name="plugins" />
         <span>{t("nav.plugins")}</span>
       </button>
       <div className="flex-1" />
@@ -404,7 +525,7 @@ function PrimaryNavigation({
         onClick={onSettings}
         aria-current={page === "settings" ? "page" : undefined}
       >
-        <Settings size={18} strokeWidth={1.6} />
+        <NavIcon name="settings" />
         <span>{t("nav.settings")}</span>
         {settingsAlert && (
           <span

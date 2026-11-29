@@ -1,16 +1,26 @@
-import { useCallback, useContext, useEffect, useMemo, useRef } from "react";
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import {
   useInfiniteQuery,
   useQuery,
   type InfiniteData,
   type UseInfiniteQueryResult,
 } from "@tanstack/react-query";
+import { AnimatePresence, motion } from "motion/react";
 import { useTranslation } from "react-i18next";
 import {
   ArrowLeft,
   CornerUpLeft,
   Maximize2,
   MessageCircle,
+  Minimize2,
   Monitor,
   Pin,
   UserRound,
@@ -38,6 +48,7 @@ import {
 } from "@/components/ui/message-scroller";
 import { AgentAvatar } from "@/features/agents/AgentAvatar";
 import { useGitRoots } from "@/features/diff/useGitRoots";
+import { usePrefersReducedMotion } from "@/hooks/usePrefersReducedMotion";
 import { cn } from "@/lib/utils";
 import { Composer } from "./Composer";
 import type { OpenChatFile } from "./ChatResponse";
@@ -404,6 +415,7 @@ export type TopicConversationProps = {
   onOpenRun: OpenRun;
   onOpenAgent: (id: string) => void;
   onOpenSiblingTopic?: (sessionId: string) => void;
+  onCollapseTopic?: () => void;
   onLocate?: (session: Session) => void;
   onLocateChannel?: (channel: string) => void;
   focus: boolean;
@@ -418,7 +430,97 @@ export type TopicConversationProps = {
   onRead: (sessionId: string, cursor: number) => void;
 };
 
+const cornerEase = [0.22, 1, 0.36, 1] as const;
+
+function TopicCornerButton({
+  icon,
+  label,
+  className,
+  visible = true,
+  onClick,
+}: {
+  icon: ReactNode;
+  label: string;
+  className?: string;
+  visible?: boolean;
+  onClick: () => void;
+}) {
+  const reduceMotion = usePrefersReducedMotion();
+  const [hovered, setHovered] = useState(false);
+  const [focused, setFocused] = useState(false);
+  useEffect(() => {
+    if (!visible) {
+      setHovered(false);
+      setFocused(false);
+    }
+  }, [visible]);
+  const expanded = hovered || focused;
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      size="sm"
+      className={cn("topic-corner-action", className)}
+      data-expanded={expanded || undefined}
+      aria-label={label}
+      onPointerEnter={(event) => {
+        if (event.pointerType !== "touch") setHovered(true);
+      }}
+      onPointerLeave={() => setHovered(false)}
+      onPointerCancel={() => setHovered(false)}
+      onFocus={(event) => {
+        if (event.currentTarget.matches(":focus-visible")) setFocused(true);
+      }}
+      onBlur={() => setFocused(false)}
+      onClick={() => {
+        setHovered(false);
+        setFocused(false);
+        onClick();
+      }}
+    >
+      <span className="topic-corner-action-icon" aria-hidden="true">
+        {icon}
+      </span>
+      <AnimatePresence initial={false}>
+        {expanded && (
+          <motion.span
+            key="label"
+            className="topic-corner-action-label"
+            aria-hidden="true"
+            initial={reduceMotion ? false : { width: 0, opacity: 0 }}
+            animate={{ width: "auto", opacity: 1 }}
+            exit={reduceMotion ? { opacity: 0 } : { width: 0, opacity: 0 }}
+            transition={
+              reduceMotion
+                ? { duration: 0 }
+                : {
+                    width: { duration: 0.18, ease: cornerEase },
+                    opacity: { duration: 0.12, ease: "easeOut" },
+                  }
+            }
+          >
+            <motion.span
+              className="topic-corner-action-text"
+              initial={reduceMotion ? false : { x: -4 }}
+              animate={{ x: 0 }}
+              exit={reduceMotion ? undefined : { x: -4 }}
+              transition={
+                reduceMotion
+                  ? { duration: 0 }
+                  : { duration: 0.18, ease: cornerEase }
+              }
+            >
+              {label}
+            </motion.span>
+          </motion.span>
+        )}
+      </AnimatePresence>
+    </Button>
+  );
+}
+
 export function TopicConversation(props: TopicConversationProps) {
+  const { t } = useTranslation();
   const view = useQuery({
     ...sessionQuery(props.sessionId),
     enabled: props.enabled,
@@ -430,10 +532,32 @@ export function TopicConversation(props: TopicConversationProps) {
     subscribed: props.enabled,
   });
   if (!view.data)
-    return view.error ? (
-      <ErrorNotice error={view.error} retry={() => void view.refetch()} />
-    ) : (
-      <Loading />
+    return (
+      <section className="topic-conversation" aria-label={t("chat.topic")}>
+        <div className="topic-timeline-wrap">
+          {props.onCollapseTopic && (
+            <div className="topic-floating-actions">
+              <TopicCornerButton
+                icon={<Minimize2 />}
+                label={t("chat.collapseTopic")}
+                className="topic-collapse"
+                visible={props.visible}
+                onClick={props.onCollapseTopic}
+              />
+            </div>
+          )}
+          <div className="min-h-0 flex-1">
+            {view.error ? (
+              <ErrorNotice
+                error={view.error}
+                retry={() => void view.refetch()}
+              />
+            ) : (
+              <Loading />
+            )}
+          </div>
+        </div>
+      </section>
     );
   return (
     <MessageScrollerProvider
@@ -460,6 +584,7 @@ function TopicConversationContent({
   onOpenRun,
   onOpenAgent,
   onOpenSiblingTopic,
+  onCollapseTopic,
   onLocate,
   onLocateChannel,
   focus,
@@ -594,7 +719,43 @@ function TopicConversationContent({
         .filter(Boolean)
         .join(" · ")
     : "";
-  if (!overview) return <Loading />;
+  const cornerAction = onCollapseTopic ? (
+    <TopicCornerButton
+      icon={<Minimize2 />}
+      label={t("chat.collapseTopic")}
+      className="topic-collapse"
+      visible={visible}
+      onClick={onCollapseTopic}
+    />
+  ) : onLocate ? (
+    <TopicCornerButton
+      icon={<ArrowLeft />}
+      label={t(
+        session.taskId
+          ? "tasks.backToTask"
+          : session.comparison
+            ? "comparison.back"
+            : "chat.locateTopic",
+      )}
+      visible={visible}
+      onClick={() => onLocate(session)}
+    />
+  ) : null;
+  if (!overview)
+    return (
+      <section
+        ref={panel}
+        className="topic-conversation"
+        aria-label={t("chat.topic")}
+      >
+        <div className="topic-timeline-wrap">
+          {cornerAction && (
+            <div className="topic-floating-actions">{cornerAction}</div>
+          )}
+          <Loading />
+        </div>
+      </section>
+    );
   const handoffLabelTitle =
     handoffSourceTitle ||
     (handoffFrom?.kind === "topic" ? t("chat.topic") : t("workspace.chat"));
@@ -664,23 +825,8 @@ function TopicConversationContent({
           )}
         </div>
       )}
-      {(onLocate ||
-        handoffFrom ||
-        session.workingCopyId ||
-        session.comparison) && (
+      {(handoffFrom || session.workingCopyId || session.comparison) && (
         <div className="topic-toolbar">
-          {onLocate && (
-            <Button variant="ghost" size="sm" onClick={() => onLocate(session)}>
-              <ArrowLeft data-icon="inline-start" />
-              {t(
-                session.taskId
-                  ? "tasks.backToTask"
-                  : session.comparison
-                    ? "comparison.back"
-                    : "chat.locateTopic",
-              )}
-            </Button>
-          )}
           {handoffFrom && (
             <Button
               variant="ghost"
@@ -730,80 +876,85 @@ function TopicConversationContent({
           )}
         </div>
       )}
-      {!query.data ? (
-        <div className="min-h-0 flex-1">
-          {query.error ? (
-            <ErrorNotice
-              error={query.error}
-              retry={() => void query.refetch()}
-            />
-          ) : (
-            <Loading />
-          )}
-        </div>
-      ) : (
-        <MessageTimeline
-          items={rows}
-          itemKey={topicRowKey}
-          busy={
-            query.isFetchingNextPage ||
-            (!!activeRun && isWorking(activeRun.status))
-          }
-          inert={!!preview.file}
-          overlay={<ImagePreview />}
-          onLoadEarlier={
-            query.hasNextPage && !query.isFetching && !query.error
-              ? () => void query.fetchNextPage({ cancelRefetch: false })
-              : undefined
-          }
-          notice={
-            query.error && (
+      <div className="topic-timeline-wrap">
+        {cornerAction && !preview.file && (
+          <div className="topic-floating-actions">{cornerAction}</div>
+        )}
+        {!query.data ? (
+          <div className="min-h-0 flex-1">
+            {query.error ? (
               <ErrorNotice
                 error={query.error}
-                retry={() =>
-                  void (query.isFetchNextPageError
-                    ? query.fetchNextPage()
-                    : query.refetch())
-                }
-              />
-            )
-          }
-        >
-          {(run) =>
-            "message" in run ? (
-              <TopicSourceContent
-                source={run}
-                session={session}
-                agent={agent}
-                onOpenFile={onOpenFile}
-                onQuote={onQuote}
-                onForward={onForward}
+                retry={() => void query.refetch()}
               />
             ) : (
-              <RunContent
-                showRuntimeHandoff={
-                  run !== runs[0] || (!props.source && !session.handoffFrom)
-                }
-                run={run}
-                agent={agent}
-                session={session}
-                onOpenFile={onOpenFile}
-                agents={overview.agents}
-                delegatedRuns={delegations?.outgoing[run.id]}
-                onOpenRun={onOpenRun}
-                onOpenAgent={onOpenAgent}
-                requests={overview.requests}
-                dockedRequestIds={dockedTopicQuestionIds}
-                sessionBusy={!!activeRun}
-                canRecover={run.id === latestRun?.id}
-                onQuote={onQuote}
-                onForward={onForward}
-                onEdit={onEdit}
-              />
-            )
-          }
-        </MessageTimeline>
-      )}
+              <Loading />
+            )}
+          </div>
+        ) : (
+          <MessageTimeline
+            items={rows}
+            itemKey={topicRowKey}
+            busy={
+              query.isFetchingNextPage ||
+              (!!activeRun && isWorking(activeRun.status))
+            }
+            inert={!!preview.file}
+            overlay={<ImagePreview />}
+            onLoadEarlier={
+              query.hasNextPage && !query.isFetching && !query.error
+                ? () => void query.fetchNextPage({ cancelRefetch: false })
+                : undefined
+            }
+            notice={
+              query.error && (
+                <ErrorNotice
+                  error={query.error}
+                  retry={() =>
+                    void (query.isFetchNextPageError
+                      ? query.fetchNextPage()
+                      : query.refetch())
+                  }
+                />
+              )
+            }
+          >
+            {(run) =>
+              "message" in run ? (
+                <TopicSourceContent
+                  source={run}
+                  session={session}
+                  agent={agent}
+                  onOpenFile={onOpenFile}
+                  onQuote={onQuote}
+                  onForward={onForward}
+                />
+              ) : (
+                <RunContent
+                  showRuntimeHandoff={
+                    run !== runs[0] || (!props.source && !session.handoffFrom)
+                  }
+                  run={run}
+                  agent={agent}
+                  session={session}
+                  onOpenFile={onOpenFile}
+                  agents={overview.agents}
+                  delegatedRuns={delegations?.outgoing[run.id]}
+                  onOpenRun={onOpenRun}
+                  onOpenAgent={onOpenAgent}
+                  requests={overview.requests}
+                  dockedRequestIds={dockedTopicQuestionIds}
+                  sessionBusy={!!activeRun}
+                  canRecover={run.id === latestRun?.id}
+                  onQuote={onQuote}
+                  onForward={onForward}
+                  onEdit={onEdit}
+                />
+              )
+            }
+          </MessageTimeline>
+        )}
+      </div>
       <footer className="topic-composer-wrap">
         <ActiveDelegationsBar
           chatId={session.chatId}

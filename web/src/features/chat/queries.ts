@@ -7,7 +7,6 @@ import {
 import { api, fetchLocalOverview, queryClient } from "@/api/client";
 import type {
   ChatDelegations,
-  ChatTopicsPage,
   ChatView,
   ComparisonResult,
   Overview,
@@ -76,21 +75,6 @@ export function chatQuery(chatId: string) {
       ),
     getNextPageParam: (page) =>
       page.hasMore ? page.entries[0]?.sequence : undefined,
-  });
-}
-
-export function chatTopicPagesQuery(chatId: string) {
-  return infiniteQueryOptions({
-    queryKey: ["chat", chatId, "topics", "pages"],
-    initialPageParam: 0,
-    queryFn: ({ pageParam, signal }) =>
-      api<ChatTopicsPage>(
-        `/chats/${chatId}/topics/page?limit=12&before=${pageParam}`,
-        undefined,
-        "GET",
-        signal,
-      ),
-    getNextPageParam: (page) => page.nextBefore,
   });
 }
 

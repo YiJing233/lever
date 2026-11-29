@@ -25,18 +25,56 @@ function DropdownMenuContent({
   align = "start",
   sideOffset = 4,
   portalContainer,
+  onPointerDownOutside,
+  onFocusOutside,
+  ref,
   ...props
 }: React.ComponentProps<typeof DropdownMenuPrimitive.Content> & {
   portalContainer?: HTMLElement;
 }) {
+  const contentRef = React.useRef<HTMLDivElement | null>(null);
   return (
     <DropdownMenuPrimitive.Portal container={portalContainer}>
       <DropdownMenuPrimitive.Content
+        ref={(node) => {
+          contentRef.current = node;
+          if (typeof ref === "function") ref(node);
+          else if (ref) ref.current = node;
+        }}
         data-slot="dropdown-menu-content"
         sideOffset={sideOffset}
         align={align}
+        onPointerDownOutside={(event) => {
+          const original = event.detail.originalEvent;
+          const target = original.target;
+          const triggerId = contentRef.current?.getAttribute("aria-labelledby");
+          const trigger = triggerId
+            ? contentRef.current?.ownerDocument.getElementById(triggerId)
+            : null;
+          // While a closing exit animation keeps DismissableLayer mounted,
+          // re-clicking the trigger toggles open=true before this document
+          // listener runs; let the trigger own left-click toggling.
+          if (
+            contentRef.current?.dataset.state === "closed" ||
+            (original.button === 0 &&
+              !original.ctrlKey &&
+              target instanceof Node &&
+              trigger &&
+              !trigger.hasAttribute("disabled") &&
+              trigger.contains(target))
+          ) {
+            event.preventDefault();
+          }
+          onPointerDownOutside?.(event);
+        }}
+        onFocusOutside={(event) => {
+          if (contentRef.current?.dataset.state === "closed") {
+            event.preventDefault();
+          }
+          onFocusOutside?.(event);
+        }}
         className={cn(
-          "z-50 max-h-(--radix-dropdown-menu-content-available-height) w-(--radix-dropdown-menu-trigger-width) min-w-32 origin-(--radix-dropdown-menu-content-transform-origin) overflow-x-hidden overflow-y-auto floating-surface p-1 text-popover-foreground duration-150 data-[state=closed]:overflow-hidden data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0",
+          "z-50 max-h-(--radix-dropdown-menu-content-available-height) w-(--radix-dropdown-menu-trigger-width) min-w-32 origin-(--radix-dropdown-menu-content-transform-origin) overflow-x-hidden overflow-y-auto floating-surface p-1 text-popover-foreground duration-150 data-[state=closed]:overflow-hidden data-closed:pointer-events-none data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0",
           className,
         )}
         {...props}

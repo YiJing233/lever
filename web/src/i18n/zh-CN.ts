@@ -2689,8 +2689,6 @@ export const zhCN: Record<keyof typeof enUS, string> = {
   "chat.topicCreated": "已创建新话题",
   "chat.expandTopic": "在当前对话展开话题",
   "chat.collapseTopic": "收起并返回消息列表",
-  "chat.chatTopics": "本对话的话题",
-  "chat.switchTopic": "切换话题",
   "chat.replyAction": "回复",
   "chat.message": "发送消息",
   "chat.replyPlaceholder": "回复话题 · @ 引用与协作 · / 命令与技能",
