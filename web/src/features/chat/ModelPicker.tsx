@@ -296,24 +296,27 @@ export function ModelPicker({
         !runtime?.hiddenModels?.includes(value.model) &&
         starred.get(value.provider)?.has(value.model) === true)) &&
     readyProviders.length > 0;
-  const favoriteProviders = browsingFavorites
-    ? readyProviders.filter(({ id }) => starred.get(id)?.size)
-    : [];
+  const favoriteProviders =
+    open && browsingFavorites
+      ? readyProviders.filter(({ id }) => starred.get(id)?.size)
+      : [];
   const favoriteCatalogs = useQueries({
     queries: favoriteProviders.map(({ id }) => ({
       ...modelsQuery(id, cwd),
       enabled: open,
     })),
   });
-  const sources = browsingFavorites
-    ? favoriteProviders.map((runtime, index) => ({
-        provider: runtime.id,
-        runtime,
-        catalog: favoriteCatalogs[index],
-      }))
-    : runtimeUnavailable
-      ? []
-      : [{ provider: value.provider, runtime, catalog }];
+  const sources = !open
+    ? []
+    : browsingFavorites
+      ? favoriteProviders.map((runtime, index) => ({
+          provider: runtime.id,
+          runtime,
+          catalog: favoriteCatalogs[index],
+        }))
+      : runtimeUnavailable
+        ? []
+        : [{ provider: value.provider, runtime, catalog }];
   const query = search.trim().toLocaleLowerCase();
   const visible = sources.flatMap(({ provider, runtime, catalog }) => {
     const runtimeName = runtime

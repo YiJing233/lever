@@ -36,7 +36,7 @@ import {
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
-import { api, APIError, queryClient } from "@/api/client";
+import { api, APIError, fetchLocalOverview, queryClient } from "@/api/client";
 import { MaxComparisonAgents } from "@/api/types.gen";
 import type {
   Agent,
@@ -105,6 +105,7 @@ import {
   isRunWaitingBlocked,
   listWaitableRuns,
   runDisplayTitle,
+  selectWaitRunOverview,
 } from "./waitRuns";
 import {
   useComposerShortcuts,
@@ -494,7 +495,8 @@ export function Composer({
     agents.filter((agent) => !agent.archived).length >= 2;
   const overview = useQuery({
     queryKey: ["overview"],
-    queryFn: () => api<Overview>("/overview?scope=local"),
+    queryFn: fetchLocalOverview,
+    select: selectWaitRunOverview,
     enabled: visible !== false && !archived,
     subscribed: visible !== false && !archived,
   });

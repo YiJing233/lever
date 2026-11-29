@@ -30,8 +30,78 @@ const BLOCKED_STATUSES = new Set([
   "paused",
 ]);
 
+export type WaitRunSource = Pick<
+  Run,
+  | "id"
+  | "sessionId"
+  | "chatId"
+  | "agentId"
+  | "sequence"
+  | "status"
+  | "quiet"
+  | "superseded"
+  | "steerRunId"
+  | "afterRunIds"
+  | "waitingOn"
+  | "scopePaths"
+  | "input"
+  | "quote"
+  | "attachments"
+  | "references"
+>;
+
+export type WaitRunOverview = Pick<
+  Overview,
+  "agents" | "chats" | "delegationSettings"
+> & {
+  conversations: Pick<
+    Overview["conversations"][number],
+    "id" | "kind" | "title"
+  >[];
+  runs: WaitRunSource[];
+};
+
+// Waiting only needs a run's identity and status. Dropping streamed items and
+// sidebar previews keeps the selection stable while replies stream.
+export function selectWaitRunOverview({
+  agents,
+  chats,
+  conversations,
+  delegationSettings,
+  runs,
+}: Overview): WaitRunOverview {
+  return {
+    agents,
+    chats,
+    delegationSettings,
+    conversations: conversations.map(({ id, kind, title }) => ({
+      id,
+      kind,
+      title,
+    })),
+    runs: runs.map((run) => ({
+      id: run.id,
+      sessionId: run.sessionId,
+      chatId: run.chatId,
+      agentId: run.agentId,
+      sequence: run.sequence,
+      status: run.status,
+      quiet: run.quiet,
+      superseded: run.superseded,
+      steerRunId: run.steerRunId,
+      afterRunIds: run.afterRunIds,
+      waitingOn: run.waitingOn,
+      scopePaths: run.scopePaths,
+      input: run.input,
+      quote: run.quote,
+      attachments: run.attachments,
+      references: run.references,
+    })),
+  };
+}
+
 export type WaitableRun = {
-  run: Run;
+  run: WaitRunSource;
   title: string;
   agent?: Agent;
   chatTitle?: string;
@@ -98,8 +168,8 @@ export function dependencyProgress(waitingOn?: RunDependency[]) {
 }
 
 export function runDisplayTitle(
-  run: Run,
-  overview?: Pick<Overview, "conversations" | "chats" | "agents">,
+  run: WaitRunSource,
+  overview?: Pick<WaitRunOverview, "conversations" | "chats" | "agents">,
 ) {
   const conversation = overview?.conversations.find(
     (item) => item.id === run.sessionId,
@@ -123,7 +193,7 @@ export function runDisplayTitle(
   return raw.length > 80 ? `${raw.slice(0, 80)}…` : raw;
 }
 
-function descendantRunIds(rootId: string, runs: Run[]) {
+function descendantRunIds(rootId: string, runs: WaitRunSource[]) {
   const excluded = new Set<string>([rootId]);
   let changed = true;
   while (changed) {
@@ -141,14 +211,16 @@ function descendantRunIds(rootId: string, runs: Run[]) {
   return excluded;
 }
 
-function waitableRank(run: Run) {
+function waitableRank(run: WaitRunSource) {
   if (ACTIVE_STATUSES.has(run.status)) return 0;
   if (isRunWaiting(run)) return 1;
   return 2;
 }
 
 export function listWaitableRuns(
-  overview: Pick<Overview, "agents" | "chats" | "conversations" | "runs"> | undefined,
+  overview:
+    | Pick<WaitRunOverview, "agents" | "chats" | "conversations" | "runs">
+    | undefined,
   currentScope: Scope,
   options?: { excludeSessionId?: string; excludeRunId?: string },
 ): WaitableRun[] {

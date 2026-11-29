@@ -1,5 +1,6 @@
 import {
   focusManager,
+  notifyManager,
   QueryClient,
   type InfiniteData,
 } from "@tanstack/react-query";
@@ -8,6 +9,7 @@ import type {
   AutomationRun,
   ChatView,
   ComparisonResult,
+  Conversation,
   Event,
   Overview,
   Run,
@@ -130,14 +132,39 @@ export function updateHistoryRun<Page extends { runs: Run[] }>(
   return changed ? { ...history, pages } : undefined;
 }
 
+export const fetchLocalOverview = () =>
+  api<Overview>("/overview?scope=local&toolOutput=lazy");
+
+function sameConversation(a: Conversation, b: Conversation) {
+  return (
+    a.id === b.id &&
+    a.nodeId === b.nodeId &&
+    a.chatId === b.chatId &&
+    a.agentId === b.agentId &&
+    a.kind === b.kind &&
+    a.title === b.title &&
+    a.preview === b.preview &&
+    a.messageAt === b.messageAt &&
+    a.finishedAt === b.finishedAt &&
+    a.unreadSequence === b.unreadSequence &&
+    a.readSequence === b.readSequence &&
+    a.clearedSequence === b.clearedSequence &&
+    Boolean(a.backgroundOnly) === Boolean(b.backgroundOnly) &&
+    a.comparison?.id === b.comparison?.id
+  );
+}
+
 export function connectEvents(after: number, onEvent?: (event: Event) => void) {
-  const stream = new EventSource(`/api/events?scope=local&after=${after}`);
+  const stream = new EventSource(
+    `/api/events?scope=local&toolOutput=lazy&after=${after}`,
+  );
   stream.addEventListener("reset", () => {
     void queryClient.invalidateQueries();
   });
-  stream.onmessage = ({ data }) => {
-    const event = JSON.parse(data) as Event;
-    onEvent?.(event);
+  stream.onmessage = ({ data }) =>
+    notifyManager.batch(() => {
+      const event = JSON.parse(data) as Event;
+      onEvent?.(event);
     if (
       ["work-items", "external-tasks", "automation-runs"].includes(event.type)
     )
@@ -489,22 +516,24 @@ export function connectEvents(after: number, onEvent?: (event: Event) => void) {
     // projection afterwards so a failed refetch cannot erase a new result.
     if (event.conversation) {
       const conversation = event.conversation;
-      queryClient.setQueryData<Overview>(
-        ["overview"],
-        (old) =>
-          old && {
-            ...old,
-            // Streaming updates replace in place so sidebar rows do not move.
-            conversations: old.conversations.some(
-              (item) => item.id === conversation.id,
-            )
-              ? old.conversations.map((item) =>
-                  item.id === conversation.id ? conversation : item,
-                )
-              : [...old.conversations, conversation],
-          },
-      );
+      queryClient.setQueryData<Overview>(["overview"], (old) => {
+        if (!old) return;
+        const index = old.conversations.findIndex(
+          (item) => item.id === conversation.id,
+        );
+        if (index >= 0 && sameConversation(old.conversations[index], conversation)) {
+          return old;
+        }
+        // Streaming updates replace in place so sidebar rows do not move.
+        const conversations =
+          index >= 0
+            ? old.conversations.map((item, i) =>
+                i === index ? conversation : item,
+              )
+            : [...old.conversations, conversation];
+        return { ...old, conversations };
+      });
     }
-  };
+    });
   return () => stream.close();
 }

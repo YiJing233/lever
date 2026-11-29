@@ -4,6 +4,8 @@ const baseURL = `http://127.0.0.1:${process.env.LEVER_TEST_PORT ?? "4789"}`;
 
 export default defineConfig({
   testDir: "./tests",
+  // Benchmarks run separately via playwright.perf.config.ts.
+  testIgnore: "**/perf/**",
   fullyParallel: false,
   workers: 1,
   timeout: 30_000,

@@ -603,6 +603,15 @@ func main() {
 					}
 				}
 				complete(receipt)
+			case strings.Contains(commands, "[stream-load"):
+				seconds := 30
+				if _, rest, ok := strings.Cut(commands, "[stream-load:"); ok {
+					value, _, _ := strings.Cut(rest, "]")
+					if n, err := strconv.Atoi(value); err == nil {
+						seconds = n
+					}
+				}
+				go streamLoad(native, turn, time.Duration(seconds)*time.Second)
 			case strings.Contains(commands, "[subagents]"):
 				startCodexSubagents(native, turn)
 			case strings.Contains(commands, "[command-exits]"):
@@ -820,6 +829,53 @@ func main() {
 			send(object{"method": "turn/completed", "params": object{"threadId": native, "turn": ended}})
 		}
 	}
+}
+
+const streamLoadMarkdown = "### Step %d\n\nReviewing the module and its callers. The change keeps the public API stable while the\ninternal state moves into a single owner, so readers never observe a partial update.\n\n" +
+	"- Read the configuration and validate defaults.\n- Update the handler and its tests.\n- Re-run the checks and review the output.\n\n" +
+	"```go\nfunc (s *Store) Apply(ctx context.Context, change Change) error {\n\ts.mu.Lock()\n\tdefer s.mu.Unlock()\n\tif err := change.Validate(); err != nil {\n\t\treturn fmt.Errorf(\"apply: %%w\", err)\n\t}\n\ts.items[change.ID] = change.Item\n\treturn s.flush(ctx)\n}\n```\n\n" +
+	"| Check | Result |\n| --- | --- |\n| Types | Passed |\n| Tests | Passed |\n\n"
+
+// streamLoad simulates a long, busy Codex turn: answer text streams every
+// 30ms and a command with 20–60 KB of output completes about once a second.
+func streamLoad(thread, turn string, duration time.Duration) {
+	notify := func(method string, params object) {
+		params["threadId"], params["turnId"] = thread, turn
+		send(object{"method": method, "params": params})
+	}
+	segment, step, offset := 0, 0, 0
+	source, text := "", ""
+	answer := func() string { return fmt.Sprintf("answer-%d", segment) }
+	notify("item/started", object{"item": object{"id": answer(), "type": "agentMessage", "text": ""}})
+	deadline, nextTool := time.Now().Add(duration), time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		time.Sleep(30 * time.Millisecond)
+		if offset >= len(source) {
+			step++
+			source, offset = fmt.Sprintf(streamLoadMarkdown, step), 0
+		}
+		end := min(offset+24, len(source))
+		delta := source[offset:end]
+		offset, text = end, text+delta
+		notify("item/agentMessage/delta", object{"itemId": answer(), "delta": delta})
+		if time.Now().Before(nextTool) {
+			continue
+		}
+		nextTool = time.Now().Add(time.Second)
+		notify("item/completed", object{"item": object{"id": answer(), "type": "agentMessage", "text": text}})
+		id, command := fmt.Sprintf("command-%d", segment), fmt.Sprintf("go test ./internal/... -run Step%d", segment)
+		notify("item/started", object{"item": object{"id": id, "type": "commandExecution", "command": command}})
+		var output strings.Builder
+		for line := 0; output.Len() < (20+segment*13%41)<<10; line++ {
+			fmt.Fprintf(&output, "=== RUN   TestStep%d/case_%04d\n--- PASS: TestStep%d/case_%04d (0.%02ds)\n", segment, line, segment, line, line%100)
+		}
+		notify("item/completed", object{"item": object{"id": id, "type": "commandExecution", "command": command, "exitCode": 0, "status": "completed", "aggregatedOutput": output.String()}})
+		segment, text = segment+1, ""
+		notify("item/started", object{"item": object{"id": answer(), "type": "agentMessage", "text": ""}})
+	}
+	text += "\n\n**Stream load finished.**"
+	notify("item/completed", object{"item": object{"id": answer(), "type": "agentMessage", "text": text}})
+	send(object{"method": "turn/completed", "params": object{"threadId": thread, "turn": object{"id": turn, "status": "completed"}}})
 }
 
 func fixtureCodexTurnFile(threadID string) string {

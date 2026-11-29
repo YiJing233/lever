@@ -15,7 +15,7 @@ import {
   Pin,
   UserRound,
 } from "lucide-react";
-import { active, api } from "@/api/client";
+import { active, api, fetchLocalOverview } from "@/api/client";
 import type {
   Agent,
   DelegationTarget,
@@ -485,7 +485,7 @@ function TopicConversationContent({
   const { data: overview } = useChatActivity(session.chatId, enabled);
   const { data: handoffSourceTitle } = useQuery({
     queryKey: ["overview"],
-    queryFn: () => api<Overview>("/overview?scope=local"),
+    queryFn: fetchLocalOverview,
     enabled: enabled && Boolean(handoffFrom),
     select: (data) => {
       if (!handoffFrom) return "";

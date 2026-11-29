@@ -6,6 +6,7 @@ import {
   isRunWaiting,
   isRunWaitingBlocked,
   listWaitableRuns,
+  selectWaitRunOverview,
   sharesDirectory,
 } from "../src/features/chat/waitRuns.ts";
 import type { Agent, Overview, Run, Scope } from "../src/api/types.gen.ts";
@@ -197,4 +198,68 @@ test("listWaitableRuns includes active waiting tasks, excludes blocked/paused qu
     editingWait.map((item) => item.run.id),
     ["r-run"],
   );
+});
+
+test("selectWaitRunOverview ignores streamed run items and sidebar preview churn", () => {
+  const base: Overview = {
+    cursor: 1,
+    agents: [makeAgent("a1", "Coder", "/repo/lever")],
+    chats: [],
+    conversations: [
+      {
+        id: "s1",
+        chatId: "c1",
+        agentId: "a1",
+        kind: "topic",
+        title: "Topic A",
+        preview: "initial preview",
+        messageAt: "2026-11-29T00:00:00Z",
+        unreadSequence: 0,
+      },
+    ],
+    runs: [
+      makeRun({
+        id: "r1",
+        sessionId: "s1",
+        chatId: "c1",
+        agentId: "a1",
+        status: "running",
+        sequence: 1,
+        input: "stream work",
+        items: [{ id: "m1", kind: "text", title: "", text: "hello", status: "running" }],
+      }),
+    ],
+    requests: [],
+    dataDir: "",
+    homeDir: "",
+    deviceId: "d1",
+    deviceName: "d1",
+    platform: "darwin",
+  };
+  const streamed: Overview = {
+    ...base,
+    conversations: [
+      {
+        ...base.conversations[0],
+        preview: "updated preview",
+        messageAt: "2026-11-29T00:00:01Z",
+      },
+    ],
+    runs: [
+      {
+        ...base.runs[0],
+        canSteer: true,
+        items: [
+          {
+            id: "m1",
+            kind: "text",
+            title: "",
+            text: "hello world with much longer output",
+            status: "running",
+          },
+        ],
+      },
+    ],
+  };
+  assert.deepEqual(selectWaitRunOverview(base), selectWaitRunOverview(streamed));
 });

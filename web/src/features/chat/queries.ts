@@ -4,7 +4,7 @@ import {
   queryOptions,
   useQuery,
 } from "@tanstack/react-query";
-import { api, queryClient } from "@/api/client";
+import { api, fetchLocalOverview, queryClient } from "@/api/client";
 import type {
   ChatDelegations,
   ChatTopicsPage,
@@ -22,7 +22,7 @@ const historyPageSize = 40;
 export function useChatActivity(chatId: string, enabled: boolean) {
   return useQuery({
     queryKey: ["overview"],
-    queryFn: () => api<Overview>("/overview?scope=local"),
+    queryFn: fetchLocalOverview,
     enabled,
     subscribed: enabled,
     select: useCallback(

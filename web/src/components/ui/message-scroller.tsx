@@ -71,6 +71,24 @@ const RowContext = React.createContext<{
   measure: (node: HTMLDivElement | null) => void;
 } | null>(null);
 
+function TimelineRow({
+  id,
+  index,
+  measure,
+  children,
+}: {
+  id: string;
+  index: number;
+  measure: (node: HTMLDivElement | null) => void;
+  children: React.ReactNode;
+}) {
+  const value = React.useMemo(
+    () => ({ id, index, measure }),
+    [id, index, measure],
+  );
+  return <RowContext.Provider value={value}>{children}</RowContext.Provider>;
+}
+
 export function MessageScrollerItem({
   className,
   ...props
@@ -134,6 +152,7 @@ export function MessageTimeline<Item>({
   const realignFrame = React.useRef<number | null>(null);
   const lastTotalSize = React.useRef(0);
   const lastWrittenScrollTop = React.useRef<number | null>(null);
+  const retainedRows = React.useRef<VirtualItem[]>([]);
   const listRef = React.useRef<ReturnType<
     typeof useVirtualizer<HTMLDivElement, HTMLDivElement>
   > | null>(null);
@@ -341,7 +360,21 @@ export function MessageTimeline<Item>({
   );
 
   const totalSize = list.getTotalSize();
-  const rows = list.getVirtualItems();
+  const liveRows = list.getVirtualItems();
+  if (liveRows.length > 0) {
+    retainedRows.current = liveRows;
+  } else if (items.length === 0) {
+    retainedRows.current = [];
+  }
+  // Keep the visible window mounted while a retained panel is hidden so
+  // switching back does not unmount and rebuild Markdown or code blocks.
+  const rows =
+    liveRows.length > 0 || items.length === 0
+      ? liveRows
+      : retainedRows.current.filter(
+          (row) =>
+            row.index < items.length && getItemKey(row.index) === row.key,
+        );
   // Overscan can include the first row while the reader is still at the end.
   const nearStart = list.range?.startIndex === 0;
   React.useEffect(() => {
@@ -400,16 +433,14 @@ export function MessageTimeline<Item>({
           )}
         >
           {rows.map((row) => (
-            <RowContext.Provider
+            <TimelineRow
               key={row.key}
-              value={{
-                id: String(row.key),
-                index: row.index,
-                measure: list.measureElement,
-              }}
+              id={String(row.key)}
+              index={row.index}
+              measure={list.measureElement}
             >
               {children(items[row.index], row.index)}
-            </RowContext.Provider>
+            </TimelineRow>
           ))}
           {!items.length && empty}
         </div>

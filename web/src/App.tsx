@@ -102,7 +102,13 @@ import {
   events as desktopEvents,
   type NotificationTarget,
 } from "@/api/desktop.gen";
-import { api, APIError, connectEvents, queryClient } from "@/api/client";
+import {
+  api,
+  APIError,
+  connectEvents,
+  fetchLocalOverview,
+  queryClient,
+} from "@/api/client";
 import { Chat } from "@/features/chat/Chat";
 import { SharedChat } from "@/features/chat/SharedChat";
 import { sharedConversationKey } from "@/features/chat/sharedConversations";
@@ -296,7 +302,7 @@ export default function App() {
   const draftKeys = useComposerDraftKeys();
   const overview = useQuery({
     queryKey: ["overview"],
-    queryFn: () => api<Overview>("/overview?scope=local"),
+    queryFn: fetchLocalOverview,
     select: selectWorkbenchOverview,
   });
   const pendingRequests = overview.data?.requests;

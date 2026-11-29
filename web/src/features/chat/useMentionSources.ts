@@ -1,7 +1,7 @@
 import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
-import { api } from "@/api/client";
+import { api, fetchLocalOverview } from "@/api/client";
 import type { Overview, Reference, RemoteAgentTarget } from "@/api/types.gen";
 import { displayChatTitle } from "./conversationTitle";
 import { searchComposerOptions } from "./composerSearch";
@@ -22,7 +22,7 @@ export function useMentionSources(
   const { t } = useTranslation();
   const overview = useQuery({
     queryKey: ["overview"],
-    queryFn: () => api<Overview>("/overview?scope=local"),
+    queryFn: fetchLocalOverview,
     select: summaries,
     enabled,
     subscribed: enabled,

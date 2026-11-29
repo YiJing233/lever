@@ -16,6 +16,7 @@ import type {
   Agent,
   Comparison,
   MessageQuote,
+  Request,
   Run,
   Session,
   SessionView,
@@ -119,6 +120,8 @@ type ChatProps = {
 };
 
 const timelineKey = (entry: TimelineEntry) => entry.comparisonId || entry.runId;
+const emptyRequests: Request[] = [];
+const emptyRequestIds: ReadonlySet<string> = new Set();
 
 export const Chat = memo(function Chat(props: ChatProps) {
   return (
@@ -330,6 +333,15 @@ function ChatContent(props: ChatProps) {
       ),
     [delegations, main?.id, mainRuns],
   );
+  const requestsByRun = useMemo(() => {
+    const map = new Map<string, Request[]>();
+    for (const request of overview?.requests ?? emptyRequests) {
+      const list = map.get(request.runId);
+      if (list) list.push(request);
+      else map.set(request.runId, [request]);
+    }
+    return map;
+  }, [overview?.requests]);
   const mainQuestions = useMemo(
     () => selectSessionQuestions(overview?.requests, main?.id, mainRuns),
     [overview?.requests, main?.id, mainRuns],
@@ -338,7 +350,9 @@ function ChatContent(props: ChatProps) {
     () =>
       inlineTopic
         ? undefined
-        : new Set(mainQuestions.map((request) => request.id)),
+        : mainQuestions.length
+          ? new Set(mainQuestions.map((request) => request.id))
+          : emptyRequestIds,
     [inlineTopic, mainQuestions],
   );
   useFocusComposer(panel, focus && !inlineTopic && !!latestPage, onFocused);
@@ -644,7 +658,7 @@ function ChatContent(props: ChatProps) {
                     delegatedRuns={delegations?.outgoing[run.id]}
                     onOpenRun={onOpenRun}
                     onOpenAgent={onOpenAgent}
-                    requests={overview.requests}
+                    requests={requestsByRun.get(run.id) ?? emptyRequests}
                     dockedRequestIds={dockedMainQuestionIds}
                     sessionBusy={!!activeRun}
                     canRecover={entry.runId === latestMainRun?.id}

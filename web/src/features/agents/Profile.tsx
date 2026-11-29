@@ -41,7 +41,7 @@ import type {
   Overview,
   Project,
 } from "@/api/types.gen";
-import { api, queryClient } from "@/api/client";
+import { api, fetchLocalOverview, queryClient } from "@/api/client";
 import { Dialogs } from "@/api/desktop.gen";
 import { selectionSpeed, speedDisplayLabel } from "@/features/runtime/speed";
 import { Badge } from "@/components/ui/badge";
@@ -286,6 +286,15 @@ type ProfileCreation = {
   onSave: (agent: Agent) => void;
 };
 
+// Streamed run updates must not re-render the profile form.
+const selectProfileDefaults = ({
+  permissionSettings,
+  lastSelection,
+}: Overview) => ({
+  permissionSettings,
+  lastSelection,
+});
+
 export function Profile({
   agent: existingAgent,
   creation,
@@ -316,7 +325,8 @@ export function Profile({
   );
   const overviewQuery = useQuery({
     queryKey: ["overview"],
-    queryFn: () => api<Overview>("/overview?scope=local"),
+    queryFn: fetchLocalOverview,
+    select: selectProfileDefaults,
   });
   const globalPermissionMode =
     overviewQuery.data?.permissionSettings?.defaultMode ?? "auto";

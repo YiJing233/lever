@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { AlertTriangle, RotateCcw } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { api, queryClient } from "@/api/client";
+import { api, fetchLocalOverview, queryClient } from "@/api/client";
 import type {
   Agent,
   Catalog,
@@ -132,6 +132,9 @@ export function hasSelectionOverride(value?: Selection): boolean {
   );
 }
 
+const selectDefaultPermissionMode = (overview: Overview) =>
+  overview.permissionSettings?.defaultMode;
+
 export function useAutomationRuntime(
   agent: Agent | undefined,
   value?: Selection,
@@ -139,11 +142,11 @@ export function useAutomationRuntime(
 ) {
   const overview = useQuery({
     queryKey: ["overview"],
-    queryFn: () => api<Overview>("/overview?scope=local"),
+    queryFn: fetchLocalOverview,
     enabled: !!agent,
+    select: selectDefaultPermissionMode,
   });
-  const defaultPermissionMode =
-    overview.data?.permissionSettings?.defaultMode ?? "auto";
+  const defaultPermissionMode = overview.data ?? "auto";
   const cwd = cwdOverride ?? (agent ? primaryDirectory(agent.profile) : "");
   const candidate: Selection = agent
     ? resolveCandidate(agent, value)

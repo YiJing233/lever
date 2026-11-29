@@ -69,6 +69,7 @@ const summaryCache = new Map<
     summary: ComposerDraftSummary | null;
   }
 >();
+const draftCache = new Map<string, { raw: string; draft: Draft }>();
 let draftKeysCache: Set<string> | null = null;
 let draftKeysSnapshot: ReadonlySet<string> | null = null;
 let storageListenerAttached = false;
@@ -218,25 +219,33 @@ function readDraft(
   raw: string | null,
   pending = readSubmission(key),
 ) {
-  return restoreDraft(
-    parse<SavedDraft>(raw),
-    pending,
-    localStorage.getItem(legacyDraftStorageKey(key)) ?? "",
-  );
+  const legacyText = localStorage.getItem(legacyDraftStorageKey(key)) ?? "";
+  if (raw !== null && !pending && !legacyText) {
+    const cached = draftCache.get(key);
+    if (cached && cached.raw === raw) return cached.draft;
+    const restored = restoreDraft(parse<SavedDraft>(raw), null, "");
+    draftCache.set(key, { raw, draft: restored });
+    return restored;
+  }
+  return restoreDraft(parse<SavedDraft>(raw), pending, legacyText);
 }
 
 function computeDraftSummary(
+  key: string,
   rawComposer: string | null,
   rawSubmission: string | null,
   rawLegacy: string | null,
 ): ComposerDraftSummary | null {
   const pending = parse<SendInput | ComparisonInput>(rawSubmission);
   if (!rawComposer && !pending && !rawLegacy?.trim()) return null;
-  const draft = restoreDraft(
-    parse<SavedDraft>(rawComposer),
-    pending,
-    rawLegacy ?? "",
-  );
+  const cached =
+    rawComposer !== null && !pending && !rawLegacy
+      ? draftCache.get(key)
+      : undefined;
+  const draft =
+    cached && cached.raw === rawComposer
+      ? cached.draft
+      : restoreDraft(parse<SavedDraft>(rawComposer), pending, rawLegacy ?? "");
   const extracted = extractPromptText(draft.content);
   const text = truncatePreview(extracted.text || pending?.text || "");
   const fileCount = draft.files.length || pending?.attachmentIds?.length || 0;
@@ -284,9 +293,15 @@ export function readComposerDraftSummary(
   }
   if (rawComposer === null && rawSubmission === null && rawLegacy === null) {
     summaryCache.delete(key);
+    draftCache.delete(key);
     return null;
   }
-  const summary = computeDraftSummary(rawComposer, rawSubmission, rawLegacy);
+  const summary = computeDraftSummary(
+    key,
+    rawComposer,
+    rawSubmission,
+    rawLegacy,
+  );
   const stableSummary =
     cached && sameDraftSummary(cached.summary, summary)
       ? cached.summary
@@ -375,6 +390,7 @@ export function syncAllComposerDrafts() {
     for (const key of draftKeysCache) previousKeys.add(key);
   }
   summaryCache.clear();
+  draftCache.clear();
   const next = scanDraftKeys();
   const changed = !draftKeysCache || !sameKeySet(draftKeysCache, next);
   draftKeysCache = next;
@@ -398,6 +414,7 @@ function attachStorageListener() {
     }
     const key = keyFromStorageKey(event.key);
     if (!key) return;
+    draftCache.delete(key);
     syncDraftKey(key);
     draftEvents.dispatchEvent(new Event(key));
   });
@@ -420,7 +437,9 @@ export function clearSubmission(key: string) {
 }
 
 export function saveComposerDraft(key: string, draft: Draft) {
-  localStorage.setItem(storageKey(key), JSON.stringify(draft));
+  const raw = JSON.stringify(draft);
+  draftCache.set(key, { raw, draft });
+  localStorage.setItem(storageKey(key), raw);
   localStorage.removeItem(legacyDraftStorageKey(key));
   syncDraftKey(key);
   draftEvents.dispatchEvent(new Event(key));
@@ -445,8 +464,11 @@ export function clearComposerDraft(key: string) {
       files: [],
       quote: null,
     };
-    localStorage.setItem(storageKey(key), JSON.stringify(cleared));
+    const nextRaw = JSON.stringify(cleared);
+    draftCache.set(key, { raw: nextRaw, draft: cleared });
+    localStorage.setItem(storageKey(key), nextRaw);
   } else {
+    draftCache.delete(key);
     localStorage.removeItem(storageKey(key));
   }
   syncDraftKey(key);
@@ -462,6 +484,7 @@ export function recoverTopicLauncherDraft(chatId: string) {
   const draft = readDraft(old, localStorage.getItem(storageKey(old)), pending);
   if (pending) saveSubmission(chatId, pending);
   saveComposerDraft(chatId, { ...draft, topic: true });
+  draftCache.delete(old);
   localStorage.removeItem(storageKey(old));
   localStorage.removeItem(submissionStorageKey(old));
   localStorage.removeItem(legacyDraftStorageKey(old));
