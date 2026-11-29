@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"slices"
 	"strings"
 
 	"lever/internal/model"
@@ -12,13 +13,16 @@ func deferHistoryToolOutput(runs []model.Run) {
 	}
 }
 
-// Only the response copy is compacted. Live output and small tool results
-// stay inline, and clients that request the full run see its original items.
+// Only the response copy is compacted. Output of a running tool and small
+// tool results stay inline, and clients that request the full run see its
+// original items. Finished tools in an active run are compacted too: their
+// output no longer changes, and resending it with every streamed update
+// dominates the live payload.
 func deferRunToolOutput(run *model.Run) {
+	terminal := false
 	switch run.Status {
 	case "completed", "failed", "interrupted":
-	default:
-		return
+		terminal = true
 	}
 	toolIDs := make(map[string]bool)
 	for _, item := range run.Items {
@@ -35,11 +39,15 @@ func deferRunToolOutput(run *model.Run) {
 		}
 	}
 	const inlineToolBytes = 1024
+	cloned := false
 	for i := range run.Items {
-		item := &run.Items[i]
-		if item.Kind == "tool" && item.ID != "" && len(item.Text) > inlineToolBytes {
-			item.DetailIDs = []string{item.ID}
-			item.Text = ""
+		if run.Items[i].Kind == "tool" && run.Items[i].ID != "" && len(run.Items[i].Text) > inlineToolBytes && (terminal || run.Items[i].Status != "running") {
+			if !cloned {
+				run.Items = slices.Clone(run.Items)
+				cloned = true
+			}
+			run.Items[i].DetailIDs = []string{run.Items[i].ID}
+			run.Items[i].Text = ""
 		}
 	}
 }

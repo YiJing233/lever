@@ -224,9 +224,39 @@ func TestActivityPreviewBoundsUnicodeAndNonTextInput(t *testing.T) {
 		{References: []model.Reference{{Name: "diagram.png"}}},
 		{Quote: &model.MessageQuote{Text: "diagram.png"}},
 	} {
-		if got := lastMessage(run).text; got != "diagram.png" {
+		if got := lastMessage(run).preview; got != "diagram.png" {
 			t.Fatalf("missing attachment/reference/quote preview: %q", got)
 		}
+	}
+}
+
+func TestActivityStabilizesOnceStreamedPreviewIsFull(t *testing.T) {
+	s := activityStore(t)
+	ctx := context.Background()
+	save := func(run *model.Run) {
+		t.Helper()
+		if err := s.Write(ctx, func(tx *sql.Tx) error {
+			if run.Sequence == 0 {
+				return InsertRun(tx, run, run.ID, run.ID)
+			}
+			return SaveRun(tx, *run)
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	prefix := strings.Repeat("a", 170)
+	run := model.Run{
+		ID: "streaming", AgentID: "agent", ChatID: "chat", SessionID: "main",
+		Status: "running", Input: "Prompt", CreatedAt: time.Now().UTC().Format(time.RFC3339Nano),
+		Items: []model.Item{{ID: "answer", Kind: "text", Text: prefix, Status: "running"}},
+	}
+	save(&run)
+	first := activity(t, s, "main")
+	time.Sleep(time.Millisecond)
+	run.Items[0].Text = prefix + " more streamed tokens"
+	save(&run)
+	if got := activity(t, s, "main"); got != first {
+		t.Fatalf("streamed delta past 160 runes churned sidebar activity: got %+v, want %+v", got, first)
 	}
 }
 

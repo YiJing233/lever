@@ -20,7 +20,7 @@ const ConversationQuery = `SELECT COALESCE(CASE
   WHEN json_type(s.data,'$.comparison')='object' THEN json_set(s.activity,'$.comparison',json_extract(s.data,'$.comparison'))
   ELSE s.activity END,'null') FROM sessions s JOIN chats c ON c.id=s.chat_id`
 
-type sidebarMessage struct{ key, text string }
+type sidebarMessage struct{ key, preview string }
 
 func lastMessage(run model.Run) sidebarMessage {
 	for i := len(run.Items) - 1; i >= 0; i-- {
@@ -30,11 +30,11 @@ func lastMessage(run model.Run) sidebarMessage {
 			return message
 		}
 		if item := run.Items[i]; item.Kind == "text" && strings.TrimSpace(item.Text) != "" {
-			return sidebarMessage{"assistant:" + item.ID, item.Text}
+			return sidebarMessage{"assistant:" + item.ID, messagePreview(item.Text)}
 		}
 	}
 	text, _ := messageSource(run)
-	return sidebarMessage{"user", text}
+	return sidebarMessage{"user", messagePreview(text)}
 }
 
 func messagePreview(text string) string {
@@ -100,7 +100,7 @@ WHERE id=? AND activity IS NOT NULL AND NOT EXISTS (
 	if run.Quiet && finished {
 		messageChanged = true
 		if run.Error != "" {
-			message.text = run.Error
+			message.preview = messagePreview(run.Error)
 		}
 	}
 	if !messageChanged && !finished {
@@ -126,7 +126,7 @@ WHERE id=? AND activity IS NOT NULL AND NOT EXISTS (
 		}
 	}
 	if messageChanged || activity.BackgroundOnly {
-		activity.Preview = messagePreview(message.text)
+		activity.Preview = message.preview
 		activity.MessageAt = time.Now().UTC().Format(activityTime)
 	}
 	activity.BackgroundOnly = false
@@ -160,7 +160,7 @@ func updateWaitingActivity(tx *sql.Tx, run model.Run) error {
 			AgentID:   run.AgentID,
 			Kind:      kind,
 			Title:     sessionTitle,
-			Preview:   messagePreview(lastMessage(run).text),
+			Preview:   lastMessage(run).preview,
 			MessageAt: time.Now().UTC().Format(activityTime),
 		}
 		if activity.Title == "" {
@@ -177,7 +177,7 @@ func updateWaitingActivity(tx *sql.Tx, run model.Run) error {
 		if sessionTitle == "" {
 			activity.Title = messagePreview(promptTitle(run))
 		}
-		activity.Preview = messagePreview(lastMessage(run).text)
+		activity.Preview = lastMessage(run).preview
 		return saveActivity(tx, activity)
 	}
 	return nil
@@ -232,7 +232,7 @@ func (s *Store) backfillActivity() error {
 				}
 				stamp = parsed.UTC().Format(activityTime)
 				if stamp >= activity.MessageAt {
-					activity.Preview = messagePreview(message.text)
+					activity.Preview = message.preview
 					activity.MessageAt = stamp
 				}
 				if !model.Active(run.Status) || run.Status == "unknown" {

@@ -78,14 +78,23 @@ func TestHistoryDefersToolTextUntilRequested(t *testing.T) {
 		t.Fatal("tool outputs with ambiguous IDs must stay inline")
 	}
 	items[1].ID = "short"
+	items[1].Text = strings.Repeat("live output\n", 300)
+	items[1].Status = "running"
 	setItems()
 	if _, err := f.a.Store.DB.Exec("UPDATE runs SET status='running', data=json_set(data,'$.status','running') WHERE id=?", run.ID); err != nil {
 		t.Fatal(err)
 	}
+	wantLive := slices.Clone(items)
+	wantLive[0].Text, wantLive[0].DetailIDs = "", []string{items[0].ID}
 	var live model.SessionRuns
+	var overview model.Overview
 	f.request("GET", sessionPath+"/runs"+query, nil, 200, &live)
-	if !reflect.DeepEqual(live.Runs[0].Items, items) {
-		t.Fatal("live tool output must stay inline")
+	f.request("GET", "/overview?scope=local&toolOutput=lazy", nil, 200, &overview)
+	if !reflect.DeepEqual(live.Runs[0].Items, wantLive) {
+		t.Fatal("active run must defer finished tool output while keeping running tool output inline")
+	}
+	if len(overview.Runs) != 1 || !reflect.DeepEqual(overview.Runs[0].Items, wantLive) {
+		t.Fatal("compact overview must defer finished tool output on active runs")
 	}
 }
 

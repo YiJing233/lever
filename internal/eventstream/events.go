@@ -43,8 +43,12 @@ func Serve(w http.ResponseWriter, r *http.Request, st *store.Store, authorize fu
 }
 
 func Local(st *store.Store) Source {
+	return LocalVisible(st, nil)
+}
+
+func LocalVisible(st *store.Store, visible func(*model.Event) (bool, error)) Source {
 	return func(ctx context.Context, cursor int64, emit func(Record) error) error {
-		return fromStore(ctx, st, cursor, nil, nil, func(rec Record) error {
+		return fromStore(ctx, st, cursor, nil, visible, func(rec Record) error {
 			if rec.Type == "heartbeat" {
 				return nil
 			}
@@ -62,7 +66,7 @@ func fromStore(ctx context.Context, st *store.Store, cursor int64, authorize fun
 			return nil
 		}
 		var min, max int64
-		if err := st.DB.QueryRowContext(ctx, "SELECT coalesce(min(sequence),0),coalesce(max(sequence),0) FROM events").Scan(&min, &max); err != nil {
+		if err := st.ReadDB().QueryRowContext(ctx, "SELECT coalesce(min(sequence),0),coalesce(max(sequence),0) FROM events").Scan(&min, &max); err != nil {
 			return err
 		}
 		if cursor < min-1 || cursor > max {

@@ -8,7 +8,7 @@ import (
 )
 
 func (s *Store) ComparisonResults(ctx context.Context, id string) ([]model.ComparisonResult, error) {
-	tx, err := s.DB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := s.ReadDB().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, err
 	}

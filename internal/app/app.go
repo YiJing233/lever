@@ -276,7 +276,7 @@ func (a *App) Overview(ctx context.Context) (model.Overview, error) {
 	o := model.Overview{DataDir: a.Store.Dir, DeviceID: a.Store.DeviceID, Platform: runtime.GOOS}
 	o.HomeDir, _ = os.UserHomeDir()
 	o.DeviceName, _ = os.Hostname()
-	tx, err := a.Store.DB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := a.Store.ReadDB().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return o, err
 	}

@@ -15,6 +15,9 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 		respond(w, nil, err)
 		return
 	}
+	if r.URL.Query().Get("toolOutput") == "lazy" {
+		deferHistoryToolOutput(local.Runs)
+	}
 	id := s.App.Store.DeviceID
 	name, _ := os.Hostname()
 	localView := p.NodeOverview{Node: p.NodeDescriptor{NodeID: id, Name: name, Platform: runtime.GOOS, Online: true, CanControl: true, ProtocolVersion: p.Version, MinCompatibleProtocol: p.Version, AccessLevel: p.AccessAdmin}, Agents: local.Agents, Chats: local.Chats, Conversations: local.Conversations}

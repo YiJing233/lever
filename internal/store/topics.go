@@ -11,7 +11,7 @@ import (
 func InsertTopicFromRun(tx *sql.Tx, session model.Session, source model.Run) error {
 	activity := model.Conversation{
 		ID: session.ID, ChatID: session.ChatID, AgentID: session.AgentID, Kind: session.Kind,
-		Title: session.Title, Preview: messagePreview(lastMessage(source).text),
+		Title: session.Title, Preview: lastMessage(source).preview,
 		MessageAt: time.Now().UTC().Format(activityTime),
 	}
 	if _, err := tx.Exec("INSERT INTO sessions(id,chat_id,kind,data,activity) VALUES(?,?,?,?,?)", session.ID, session.ChatID, session.Kind, JSON(session), JSON(activity)); err != nil {

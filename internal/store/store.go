@@ -21,6 +21,7 @@ import (
 type Store struct {
 	DeviceID string
 	DB       *sql.DB
+	readDB   *sql.DB
 	Dir      string
 	lock     *flock.Flock
 	mu       sync.Mutex
@@ -53,13 +54,16 @@ func openConnection(dir string, readOnly bool) (*sql.DB, error) {
 	if !strings.HasPrefix(path, "/") {
 		path = "/" + path
 	}
-	uri := url.URL{Scheme: "file", Path: path, RawQuery: "_txlock=immediate&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)"}
+	query := "_txlock=immediate&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)"
+	maxOpen := 1
 	if readOnly {
-		uri.RawQuery += "&mode=ro"
+		query = "mode=ro&_pragma=busy_timeout(5000)&_pragma=query_only(1)"
+		maxOpen = 4
 	}
+	uri := url.URL{Scheme: "file", Path: path, RawQuery: query}
 	db, err := sql.Open("sqlite", uri.String())
 	if err == nil {
-		db.SetMaxOpenConns(1)
+		db.SetMaxOpenConns(maxOpen)
 	}
 	return db, err
 }
@@ -398,6 +402,9 @@ CREATE INDEX IF NOT EXISTS comparison_runs ON runs(session_id, sequence) WHERE j
 	if err == nil {
 		err = s.initRemote()
 	}
+	if err == nil {
+		s.readDB, err = openConnection(dir, true)
+	}
 	if err != nil {
 		_ = s.Close()
 		return nil, err
@@ -440,7 +447,22 @@ func addStoreColumns(db *sql.DB) error {
 	return nil
 }
 
-func (s *Store) Close() error { return errors.Join(s.DB.Close(), s.lock.Unlock()) }
+// ReadDB returns the concurrent WAL reader pool when available, or falls back
+// to DB in tests that construct Store directly.
+func (s *Store) ReadDB() *sql.DB {
+	if s.readDB != nil {
+		return s.readDB
+	}
+	return s.DB
+}
+
+func (s *Store) Close() error {
+	var readErr error
+	if s.readDB != nil {
+		readErr = s.readDB.Close()
+	}
+	return errors.Join(readErr, s.DB.Close(), s.lock.Unlock())
+}
 
 func JSON(v any) string {
 	b, err := json.Marshal(v)
@@ -656,7 +678,8 @@ func (s *Store) Subscribe() (<-chan struct{}, func()) {
 }
 
 func (s *Store) Events(ctx context.Context, after int64) ([]model.Event, error) {
-	rows, err := s.DB.QueryContext(ctx, "SELECT sequence,data FROM events WHERE sequence>? ORDER BY sequence LIMIT 100", after)
+	db := s.ReadDB()
+	rows, err := db.QueryContext(ctx, "SELECT sequence,data FROM events WHERE sequence>? ORDER BY sequence LIMIT 100", after)
 	if err != nil {
 		return nil, err
 	}
@@ -689,7 +712,7 @@ func (s *Store) Events(ctx context.Context, after int64) ([]model.Event, error) 
 		var sessionID string
 		if e.RunID != "" {
 			if runs[e.RunID] == nil {
-				v, err := Get[model.Run](ctx, s.DB, `SELECT `+RunWithOverviewFields+` FROM runs r
+				v, err := Get[model.Run](ctx, db, `SELECT `+RunWithOverviewFields+` FROM runs r
 LEFT JOIN channel_deliveries d ON d.run_id=r.id AND d.part='answer' WHERE r.id=?`, e.RunID)
 				if err != nil {
 					return nil, err
@@ -701,7 +724,7 @@ LEFT JOIN channel_deliveries d ON d.run_id=r.id AND d.part='answer' WHERE r.id=?
 		}
 		if e.RequestID != "" {
 			if requests[e.RequestID] == nil {
-				v, err := Get[model.Request](ctx, s.DB, "SELECT data FROM requests WHERE id=?", e.RequestID)
+				v, err := Get[model.Request](ctx, db, "SELECT data FROM requests WHERE id=?", e.RequestID)
 				if err != nil {
 					return nil, err
 				}
@@ -712,7 +735,7 @@ LEFT JOIN channel_deliveries d ON d.run_id=r.id AND d.part='answer' WHERE r.id=?
 		}
 		if sessionID != "" {
 			if conversations[sessionID] == nil {
-				v, err := Get[model.Conversation](ctx, s.DB, ConversationQuery+" WHERE s.id=?", sessionID)
+				v, err := Get[model.Conversation](ctx, db, ConversationQuery+" WHERE s.id=?", sessionID)
 				if err != nil {
 					return nil, err
 				}
@@ -858,7 +881,7 @@ AND NOT (
 
 func (s *Store) SessionView(ctx context.Context, id string) (model.SessionView, error) {
 	var v model.SessionView
-	tx, err := s.DB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := s.ReadDB().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return v, err
 	}
@@ -895,7 +918,7 @@ func (s *Store) SessionRunPage(ctx context.Context, id string, before int64, lim
 		limit = 40
 	}
 	var v model.SessionRuns
-	tx, err := s.DB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := s.ReadDB().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return v, err
 	}
@@ -948,7 +971,7 @@ func (s *Store) readChatTopics(ctx context.Context, chatID string, before int64,
 	if limit > 0 {
 		fetch++ // Look ahead one row to distinguish a full last page from a continuation.
 	}
-	rows, err := s.DB.QueryContext(ctx, `
+	rows, err := s.ReadDB().QueryContext(ctx, `
 SELECT s.rowid, s.id, COALESCE(root.id,''), substr(COALESCE(
   NULLIF(json_extract(s.data,'$.title'),''),
   NULLIF(trim(json_extract(root.data,'$.input')),''),
@@ -1042,7 +1065,7 @@ func (s *Store) ChatPage(ctx context.Context, chatID string, before int64, limit
 		limit = 40
 	}
 	v := model.ChatView{Sessions: []model.Session{}, Entries: []model.TimelineEntry{}, Runs: []model.Run{}, Requests: []model.Request{}}
-	tx, err := s.DB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := s.ReadDB().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return v, err
 	}

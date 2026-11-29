@@ -748,13 +748,13 @@ func (s *Server) routes(mux *http.ServeMux) {
 		respond(w, v, err)
 	})
 	mux.HandleFunc("GET /api/runs/{id}", func(w http.ResponseWriter, r *http.Request) {
-		run, err := store.Get[model.Run](r.Context(), a.Store.DB, `SELECT `+store.RunWithWaitingOn+` FROM runs r
+		run, err := store.Get[model.Run](r.Context(), a.Store.ReadDB(), `SELECT `+store.RunWithWaitingOn+` FROM runs r
 LEFT JOIN channel_deliveries d ON d.run_id=r.id AND d.part='answer' WHERE r.id=?`, r.PathValue("id"))
 		respond(w, run, err)
 	})
 	mux.HandleFunc("GET /api/runs/{id}/details/{entry}", func(w http.ResponseWriter, r *http.Request) {
 		var text string
-		err := a.Store.DB.QueryRowContext(r.Context(), `SELECT coalesce(item.value->>'$.text','')
+		err := a.Store.ReadDB().QueryRowContext(r.Context(), `SELECT coalesce(item.value->>'$.text','')
 FROM runs r, json_each(r.data,'$.items') item
 WHERE r.id=? AND item.value->>'$.id'=? AND item.value->>'$.kind'='tool' LIMIT 1`,
 			r.PathValue("id"), r.PathValue("entry")).Scan(&text)
@@ -974,14 +974,26 @@ WHERE r.id=? AND item.value->>'$.id'=? AND item.value->>'$.kind'='tool' LIMIT 1`
 
 func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	id := s.App.Store.DeviceID
+	lazy := r.URL.Query().Get("toolOutput") == "lazy"
+	project := func(e *model.Event) (bool, error) {
+		if lazy && e.Run != nil {
+			run := *e.Run
+			deferRunToolOutput(&run)
+			e.Run = &run
+		}
+		return true, nil
+	}
 	if r.URL.Query().Get("scope") == "local" {
-		eventstream.Serve(w, r, s.App.Store, nil, func(e *model.Event) (bool, error) { e.NodeID = id; return true, nil })
+		eventstream.Serve(w, r, s.App.Store, nil, func(e *model.Event) (bool, error) {
+			e.NodeID = id
+			return project(e)
+		})
 		return
 	}
 	eventstream.Merge(w, r, id, func(ctx context.Context) map[string]eventstream.Source {
 		sources := s.Remote.EventSources(ctx)
 		if r.URL.Query().Get("scope") != "remote" {
-			sources[id] = eventstream.Local(s.App.Store)
+			sources[id] = eventstream.LocalVisible(s.App.Store, project)
 		}
 		return sources
 	})

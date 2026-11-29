@@ -239,15 +239,58 @@ func (e *execution) drainHostEvents() (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	var pendingItems []hostEvent
+	flushItems := func() error {
+		if len(pendingItems) == 0 {
+			return nil
+		}
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		err := e.app.Store.Write(context.Background(), func(tx *sql.Tx) error {
+			if e.dirty {
+				if err := store.SaveRun(tx, e.run); err != nil {
+					return err
+				}
+			}
+			// A worker can coalesce another text delta while we project the previous
+			// value. Only acknowledge the version that reached the durable transcript.
+			for _, v := range pendingItems {
+				if _, err := tx.Exec("DELETE FROM runtime_events WHERE seq=? AND data=?", v.seq, v.data); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+		if err == nil {
+			e.dirty = false
+			pendingItems = pendingItems[:0]
+		}
+		return err
+	}
 	for _, v := range events {
+		if v.kind == "item" {
+			var item model.Item
+			if err = json.Unmarshal([]byte(v.data), &item); err != nil {
+				return false, err
+			}
+			if err = e.Item(item); err != nil {
+				return false, err
+			}
+			pendingItems = append(pendingItems, v)
+			continue
+		}
+		if err = flushItems(); err != nil {
+			return false, err
+		}
 		if err = e.applyHostEvent(v); err != nil {
 			return false, err
 		}
-		// A worker can coalesce another text delta while we project the previous
-		// value. Only acknowledge the version that reached the durable transcript.
 		if _, err = db.ExecContext(e.app.ctx, "DELETE FROM runtime_events WHERE seq=? AND data=?", v.seq, v.data); err != nil {
 			return false, err
 		}
+	}
+	if err = flushItems(); err != nil {
+		return false, err
 	}
 	return len(events) == 64, nil
 }

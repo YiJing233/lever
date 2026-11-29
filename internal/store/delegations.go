@@ -37,7 +37,7 @@ func runSummaryExcerpt(raw string, maxRunes int) string {
 
 func (s *Store) ChatDelegations(ctx context.Context, chatID string) (model.ChatDelegations, error) {
 	view := model.ChatDelegations{Outgoing: map[string][]model.DelegatedRun{}}
-	tx, err := s.DB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := s.ReadDB().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return view, err
 	}
