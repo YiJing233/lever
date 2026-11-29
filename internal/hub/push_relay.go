@@ -25,10 +25,11 @@ type relayConfig struct {
 	key       string
 }
 type relayDelivery struct {
-	Activity *activityState `json:"activity,omitempty"`
-	Platform string         `json:"platform"`
-	Token    string         `json:"token"`
-	Notice   p.PushEnvelope `json:"notice"`
+	Activity      *activityState `json:"activity,omitempty"`
+	ActivityStart bool           `json:"activityStart,omitempty"`
+	Platform      string         `json:"platform"`
+	Token         string         `json:"token"`
+	Notice        p.PushEnvelope `json:"notice"`
 }
 
 func readRelayKey(path string) (string, error) {
@@ -85,7 +86,15 @@ func (h *Hub) relayPush(w http.ResponseWriter, r *http.Request, _ principal) err
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 		defer cancel()
-		err := h.push.sendActivity(ctx, d.Token, *d.Activity)
+		var err error
+		if d.ActivityStart {
+			if d.Activity.ended() {
+				return invalid("invalid live activity start")
+			}
+			err = h.push.sendActivityStart(ctx, d.Token, *d.Activity)
+		} else {
+			err = h.push.sendActivity(ctx, d.Token, *d.Activity)
+		}
 		if errors.Is(err, errInvalidPushToken) {
 			return problem{410, "activity expired"}
 		}
@@ -110,7 +119,7 @@ func (h *Hub) relayPush(w http.ResponseWriter, r *http.Request, _ principal) err
 		return invalid("invalid notification payload")
 	}
 	switch d.Notice.Kind {
-	case "request", "failure", "result":
+	case "request", "failure", "result", "test":
 	default:
 		return invalid("invalid notification kind")
 	}

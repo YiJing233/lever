@@ -168,3 +168,159 @@ func TestDesktopActiveSilencesPushAndClearedSync(t *testing.T) {
 		t.Fatalf("expected restored topic to be removed from cleared cursors, got %+v", cleared)
 	}
 }
+
+func TestPushEventFiltersEnrichedSealAndTestEndpoint(t *testing.T) {
+	h, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	if err := h.Setup("owner", "a fixture password"); err != nil {
+		t.Fatal(err)
+	}
+	var space, user string
+	if err := h.db.QueryRow("SELECT space_id,user_id FROM memberships").Scan(&space, &user); err != nil {
+		t.Fatal(err)
+	}
+
+	var lastPayload []byte
+	var sentCount atomic.Int32
+	fcm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sentCount.Add(1)
+		var body struct {
+			Message struct {
+				Notification map[string]string `json:"notification"`
+				Data         map[string]string `json:"data"`
+			} `json:"message"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		raw, _ := json.Marshal(body)
+		lastPayload = raw
+		w.WriteHeader(200)
+		_, _ = w.Write([]byte(`{"name":"ok"}`))
+	}))
+	defer fcm.Close()
+	h.push = &pushProviders{android: fcm.Client(), fcmURL: fcm.URL, firebase: &p.FirebaseClient{ProjectID: "test"}}
+
+	api := httptest.NewServer(h.Handler(nil))
+	defer api.Close()
+
+	makeDevice := func(role p.Role, platform, name string) p.ClientState {
+		pub, priv, _ := ed25519.GenerateKey(rand.Reader)
+		m := p.Membership{Hub: h.identity, SpaceID: space, UserID: user, Role: role, DeviceID: p.NewID(), Token: p.Token()}
+		_, err := h.db.Exec("INSERT INTO devices(space_id,id,user_id,name,platform,role,pub,token,generation) VALUES(?,?,?,?,?,?,?,?,1)", space, m.DeviceID, user, name, platform, role, []byte(pub), p.Digest([]byte(m.Token)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p.ClientState{Membership: m, Key: priv, Origin: api.URL}
+	}
+
+	phone := makeDevice(p.Controller, "android", "iPhone")
+	host := makeDevice(p.Executor, "darwin", "MacBook Pro")
+	sealKey := make([]byte, 32)
+	rand.Read(sealKey)
+	var settings p.PushSettings
+	if err := phone.Do(t.Context(), "PUT", phone.SpacePath()+"/push", p.PushRegistration{Token: p.Token(), Key: sealKey}, &settings); err != nil {
+		t.Fatal(err)
+	}
+	if !settings.NotifyRequests || !settings.NotifyResults || !settings.NotifyFailures || settings.LiveActivityMode != "always" || settings.LiveActivitySilence {
+		t.Fatalf("unexpected default push settings: %+v", settings)
+	}
+
+	// Only enable completed results; disable requests and failures.
+	off := false
+	mode := "attention"
+	if err := phone.Do(t.Context(), "PATCH", phone.SpacePath()+"/push", p.PushPreferences{
+		NotifyRequests:   &off,
+		NotifyFailures:   &off,
+		LiveActivityMode: &mode,
+	}, &settings); err != nil {
+		t.Fatal(err)
+	}
+	if settings.NotifyRequests || !settings.NotifyResults || settings.NotifyFailures || settings.LiveActivityMode != "attention" {
+		t.Fatalf("unexpected updated push settings: %+v", settings)
+	}
+
+	a := principal{device: host.Membership.DeviceID, user: user, space: space, token: p.Digest([]byte(host.Membership.Token))}
+	epoch := p.NewID()
+	commit := func(base, version int64, full bool, changes ...p.Change) {
+		t.Helper()
+		file, err := os.CreateTemp(t.TempDir(), "batch")
+		if err != nil {
+			t.Fatal(err)
+		}
+		b := batchFile{start: p.Frame{Epoch: epoch, Base: base, Version: version, Full: full}, file: file}
+		defer b.close()
+		for _, c := range changes {
+			if err := json.NewEncoder(file).Encode(c); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := h.commitBatch(a, 1, &b); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	agentID, chatID, topicID := p.NewID(), p.NewID(), p.NewID()
+	commit(0, 1, true,
+		p.Change{Record: p.Record{Kind: "agent", ID: agentID, Title: "Claude Architect"}},
+		p.Change{Record: p.Record{Kind: "chat", ID: chatID, AgentID: agentID, Title: "主对话"}},
+		p.Change{Record: p.Record{Kind: "session", Type: "topic", ID: topicID, ChatID: chatID, AgentID: agentID, Title: "优化通知体验"}},
+	)
+	// Pending request & failure should be filtered out by user preference.
+	commit(1, 2, false,
+		p.Change{Record: p.Record{Kind: "request", ID: p.NewID(), ChatID: chatID, SessionID: topicID, Status: "pending", Text: "rm -rf /secret"}},
+		p.Change{Record: p.Record{Kind: "run", ID: p.NewID(), ChatID: chatID, SessionID: topicID, Status: "failed"}},
+	)
+	for {
+		more, err := h.deliverNext(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !more {
+			break
+		}
+	}
+	if sentCount.Load() != 0 {
+		t.Fatalf("expected 0 pushes when requests/failures disabled, got %d", sentCount.Load())
+	}
+
+	// Completed run should deliver with enriched sealed metadata and generic plaintext.
+	commit(2, 3, false,
+		p.Change{Record: p.Record{Kind: "run", ID: p.NewID(), ChatID: chatID, SessionID: topicID, Status: "completed"}},
+	)
+	if more, err := h.deliverNext(t.Context()); err != nil || !more {
+		t.Fatalf("deliverNext result: more=%v err=%v", more, err)
+	}
+	if sentCount.Load() != 1 {
+		t.Fatalf("expected 1 push for completed result, got %d", sentCount.Load())
+	}
+	var parsed struct {
+		Message struct {
+			Notification map[string]string `json:"notification"`
+			Data         map[string]string `json:"data"`
+		} `json:"message"`
+	}
+	if err := json.Unmarshal(lastPayload, &parsed); err != nil {
+		t.Fatal(err)
+	}
+	if parsed.Message.Notification["title"] != "Lever" || parsed.Message.Notification["body"] != "有新的执行结果" {
+		t.Fatalf("unexpected generic plaintext alert: %+v", parsed.Message.Notification)
+	}
+	opened, err := p.OpenPush(parsed.Message.Data["lever"], sealKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if opened.AgentName != "Claude Architect" || opened.SessionTitle != "优化通知体验" || opened.DeviceName != "MacBook Pro" || opened.Summary == "" {
+		t.Fatalf("expected enriched sealed metadata, got %+v", opened)
+	}
+
+	// Test push endpoint delivers immediately.
+	var ok bool
+	if err := phone.Do(t.Context(), "POST", phone.SpacePath()+"/push/test", nil, &ok); err != nil || !ok {
+		t.Fatalf("test push endpoint failed: ok=%v err=%v", ok, err)
+	}
+	if sentCount.Load() != 2 {
+		t.Fatalf("expected 2 total pushes after test push, got %d", sentCount.Load())
+	}
+}

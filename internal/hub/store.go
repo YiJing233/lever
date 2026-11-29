@@ -125,6 +125,42 @@ func (h *Hub) init() error {
 		if err := ensureColumn(tx, "push_devices", "silence_when_desktop_active", "INTEGER NOT NULL DEFAULT 1"); err != nil {
 			return err
 		}
+		if err := ensureColumn(tx, "push_devices", "notify_requests", "INTEGER NOT NULL DEFAULT 1"); err != nil {
+			return err
+		}
+		if err := ensureColumn(tx, "push_devices", "notify_results", "INTEGER NOT NULL DEFAULT 1"); err != nil {
+			return err
+		}
+		if err := ensureColumn(tx, "push_devices", "notify_failures", "INTEGER NOT NULL DEFAULT 1"); err != nil {
+			return err
+		}
+		if err := ensureColumn(tx, "push_devices", "live_activity_mode", "TEXT NOT NULL DEFAULT 'always'"); err != nil {
+			return err
+		}
+		if err := ensureColumn(tx, "push_devices", "live_activity_silence", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+			return err
+		}
+		if err := ensureColumn(tx, "push_devices", "live_start_token", "TEXT NOT NULL DEFAULT ''"); err != nil {
+			return err
+		}
+		if err := ensureColumn(tx, "push_devices", "last_start_sent", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+			return err
+		}
+		if err := ensureColumn(tx, "live_activities", "running_count", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+			return err
+		}
+		if err := ensureColumn(tx, "live_activities", "waiting_count", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+			return err
+		}
+		if err := ensureColumn(tx, "live_activities", "completed_count", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+			return err
+		}
+		if err := ensureColumn(tx, "live_activities", "failed_count", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+			return err
+		}
+		if err := ensureColumn(tx, "live_activities", "started_at", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+			return err
+		}
 		return nil
 	}); err != nil {
 		return err
@@ -364,6 +400,8 @@ CREATE TABLE IF NOT EXISTS live_activities(space TEXT NOT NULL,recipient TEXT NO
  attempts INTEGER NOT NULL DEFAULT 0,revision INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(space,recipient),
  FOREIGN KEY(space,recipient) REFERENCES push_devices(space_id,device_id) ON DELETE CASCADE);
 CREATE INDEX IF NOT EXISTS live_activity_run ON live_activities(space,host,session,run);
+CREATE TABLE IF NOT EXISTS hub_live_runs(space_id TEXT NOT NULL,host_id TEXT NOT NULL,run_id TEXT NOT NULL,session_id TEXT NOT NULL,phase TEXT NOT NULL,pending INTEGER NOT NULL DEFAULT 0,started_at INTEGER NOT NULL DEFAULT 0,updated_at INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(space_id,host_id,run_id),FOREIGN KEY(space_id,host_id) REFERENCES devices(space_id,id) ON DELETE CASCADE);
+CREATE INDEX IF NOT EXISTS hub_live_runs_space ON hub_live_runs(space_id,phase,updated_at);
 CREATE TABLE IF NOT EXISTS push_outbox(id INTEGER PRIMARY KEY,space_id TEXT NOT NULL,recipient TEXT NOT NULL,host TEXT NOT NULL,kind TEXT NOT NULL,object TEXT NOT NULL,status TEXT NOT NULL,due INTEGER NOT NULL,expires INTEGER NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,UNIQUE(space_id,recipient,host,kind,object),FOREIGN KEY(space_id,recipient) REFERENCES push_devices ON DELETE CASCADE);
 CREATE INDEX IF NOT EXISTS push_due ON push_outbox(due,id);
 CREATE TRIGGER IF NOT EXISTS revoke_push AFTER UPDATE OF revoked,token ON devices WHEN NEW.revoked OR NEW.token IS NOT OLD.token BEGIN DELETE FROM push_devices WHERE space_id=NEW.space_id AND device_id=NEW.id; END;

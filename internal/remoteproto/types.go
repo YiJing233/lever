@@ -265,16 +265,22 @@ type ArchivePage struct {
 	Changes []Change      `json:"changes"`
 }
 
-// Only routing identifiers cross the system push service.
+// Sealed end-to-end with the phone's push key before crossing APNs/FCM or a
+// push relay. Never includes raw prompts, commands, or message bodies.
 type PushNotice struct {
-	HubID     string `json:"hubId"`
-	SpaceID   string `json:"spaceId"`
-	DeviceID  string `json:"deviceId"`
-	ChatID    string `json:"chatId"`
-	SessionID string `json:"sessionId,omitempty"`
-	RunID     string `json:"runId,omitempty"`
-	RequestID string `json:"requestId,omitempty"`
-	Kind      string `json:"kind"`
+	HubID        string `json:"hubId"`
+	SpaceID      string `json:"spaceId"`
+	DeviceID     string `json:"deviceId"`
+	ChatID       string `json:"chatId,omitempty"`
+	SessionID    string `json:"sessionId,omitempty"`
+	RunID        string `json:"runId,omitempty"`
+	RequestID    string `json:"requestId,omitempty"`
+	Kind         string `json:"kind"`
+	DeviceName   string `json:"deviceName,omitempty"`
+	AgentID      string `json:"agentId,omitempty"`
+	AgentName    string `json:"agentName,omitempty"`
+	SessionTitle string `json:"sessionTitle,omitempty"`
+	Summary      string `json:"summary,omitempty"`
 }
 type FirebaseClient struct {
 	ProjectID string `json:"projectId"`
@@ -286,10 +292,20 @@ type PushSettings struct {
 	Available                bool            `json:"available"`
 	Enabled                  bool            `json:"enabled"`
 	SilenceWhenDesktopActive bool            `json:"silenceWhenDesktopActive"`
+	NotifyRequests           bool            `json:"notifyRequests"`
+	NotifyResults            bool            `json:"notifyResults"`
+	NotifyFailures           bool            `json:"notifyFailures"`
+	LiveActivityMode         string          `json:"liveActivityMode,omitempty"`
+	LiveActivitySilence      bool            `json:"liveActivitySilence"`
 	Firebase                 *FirebaseClient `json:"firebase,omitempty"`
 }
 type PushPreferences struct {
-	SilenceWhenDesktopActive *bool `json:"silenceWhenDesktopActive,omitempty"`
+	SilenceWhenDesktopActive *bool   `json:"silenceWhenDesktopActive,omitempty"`
+	NotifyRequests           *bool   `json:"notifyRequests,omitempty"`
+	NotifyResults            *bool   `json:"notifyResults,omitempty"`
+	NotifyFailures           *bool   `json:"notifyFailures,omitempty"`
+	LiveActivityMode         *string `json:"liveActivityMode,omitempty"`
+	LiveActivitySilence      *bool   `json:"liveActivitySilence,omitempty"`
 }
 type ReadMark struct {
 	SessionID string `json:"sessionId"`

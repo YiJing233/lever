@@ -117,8 +117,13 @@ func (h *Hub) refreshHot(ctx context.Context, k deviceKey, user string, generati
 			if err != nil || updated == 0 {
 				return err
 			}
-			for _, r := range progress {
-				if err = queueLiveActivity(tx, k.space, k.device, path, r); err != nil {
+			if len(progress) > 0 {
+				for _, r := range progress {
+					if err = recordLiveRun(tx, k.space, k.device, r); err != nil {
+						return err
+					}
+				}
+				if err = syncUserLiveActivities(tx, k.space, user); err != nil {
 					return err
 				}
 			}
@@ -161,10 +166,10 @@ func (h *Hub) refreshHot(ctx context.Context, k deviceKey, user string, generati
 		}
 		return result
 	}
-	// Keep the currently displayed sessions fresh even when forty newer chats
+	// Keep the currently active sessions fresh even when forty newer chats
 	// would otherwise evict them. The Owner index still determines visibility.
 	tracked := map[string]bool{}
-	active, err := h.db.QueryContext(ctx, "SELECT DISTINCT session FROM live_activities WHERE space=? AND host=? AND expires>unixepoch()", k.space, k.device)
+	active, err := h.db.QueryContext(ctx, "SELECT DISTINCT session_id FROM hub_live_runs WHERE space_id=? AND host_id=? AND phase IN ('running','waitingUser')", k.space, k.device)
 	if err != nil {
 		return err
 	}

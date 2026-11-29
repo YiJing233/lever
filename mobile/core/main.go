@@ -432,7 +432,7 @@ func (c *core) requestDirect(ctx context.Context, st p.ClientState, method, path
 		return json.RawMessage("{}"), nil
 	}
 	if method == "GET" && path == spacePath+"/push" {
-		return json.RawMessage(`{"available":false,"enabled":false,"silenceWhenDesktopActive":true}`), nil
+		return json.RawMessage(`{"available":false,"enabled":false,"silenceWhenDesktopActive":true,"notifyRequests":true,"notifyResults":true,"notifyFailures":true,"liveActivityMode":"always","liveActivitySilence":false}`), nil
 	}
 	if strings.HasPrefix(path, spacePath+"/archive/") {
 		return nil, errors.New("当前不在同一局域网，暂时无法连接电脑")

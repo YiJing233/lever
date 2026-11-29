@@ -159,15 +159,31 @@ func (d *pushProviders) send(ctx context.Context, platform, recipient string, n 
 		return d.relay.forward(ctx, relayDelivery{Platform: platform, Token: recipient, Notice: n})
 	}
 	body := "有新的执行结果"
+	category := "LEVER_RESULT"
+	interruption := "active"
 	switch n.Kind {
 	case "request":
 		body = "有请求等待你处理"
+		category = "LEVER_REQUEST"
+		interruption = "time-sensitive"
 	case "failure":
 		body = "有执行需要你查看"
+		category = "LEVER_FAILURE"
+		interruption = "time-sensitive"
+	case "test":
+		body = "Lever 推送通道连接正常"
+		category = "LEVER_TEST"
+		interruption = "active"
 	}
 	if platform == "ios" {
 		msg := &apns2.Notification{DeviceToken: recipient, Topic: d.topic, CollapseID: n.Tag, PushType: apns2.PushTypeAlert, Priority: apns2.PriorityHigh, Expiration: time.Now().Add(24 * time.Hour),
-			Payload: map[string]any{"aps": map[string]any{"alert": map[string]string{"title": "Lever", "body": body}, "sound": "default"}, "lever": n.Payload}}
+			Payload: map[string]any{"aps": map[string]any{
+				"alert":              map[string]string{"title": "Lever", "body": body},
+				"sound":              "default",
+				"mutable-content":    1,
+				"category":           category,
+				"interruption-level": interruption,
+			}, "lever": n.Payload}}
 		return d.sendApple(ctx, msg)
 	}
 	payload, err := json.Marshal(map[string]any{"message": map[string]any{

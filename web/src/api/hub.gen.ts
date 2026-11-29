@@ -111,6 +111,14 @@ export interface SlashCommand {
   description?: string;
   argumentHint?: string;
 }
+export interface ProviderCapabilities {
+  steering?: boolean;
+  images?: boolean;
+  files?: boolean;
+  mcp?: boolean;
+  skills?: boolean;
+  resume?: boolean;
+}
 export interface ProviderCatalog {
   id: string;
   name: string;
@@ -118,6 +126,7 @@ export interface ProviderCatalog {
   pluginId?: string;
   models?: ModelOption[];
   commands?: SlashCommand[];
+  capabilities?: ProviderCapabilities;
 }
 export interface ComposerMeta {
   providers: ProviderCatalog[];
@@ -219,6 +228,7 @@ export interface Record {
   clearedSequence?: number /* int64 */;
   preview?: string;
   messageAt?: string;
+  finishedAt?: string;
   activeStatus?: string;
   pendingCount?: number /* int */;
   replyCount?: number /* int */;
@@ -247,17 +257,23 @@ export interface ArchivePage {
   changes: Change[];
 }
 /**
- * Only routing identifiers cross the system push service.
+ * Sealed end-to-end with the phone's push key before crossing APNs/FCM or a
+ * push relay. Never includes raw prompts, commands, or message bodies.
  */
 export interface PushNotice {
   hubId: string;
   spaceId: string;
   deviceId: string;
-  chatId: string;
+  chatId?: string;
   sessionId?: string;
   runId?: string;
   requestId?: string;
   kind: string;
+  deviceName?: string;
+  agentId?: string;
+  agentName?: string;
+  sessionTitle?: string;
+  summary?: string;
 }
 export interface FirebaseClient {
   projectId: string;
@@ -269,10 +285,20 @@ export interface PushSettings {
   available: boolean;
   enabled: boolean;
   silenceWhenDesktopActive: boolean;
+  notifyRequests: boolean;
+  notifyResults: boolean;
+  notifyFailures: boolean;
+  liveActivityMode?: string;
+  liveActivitySilence: boolean;
   firebase?: FirebaseClient;
 }
 export interface PushPreferences {
   silenceWhenDesktopActive?: boolean;
+  notifyRequests?: boolean;
+  notifyResults?: boolean;
+  notifyFailures?: boolean;
+  liveActivityMode?: string;
+  liveActivitySilence?: boolean;
 }
 export interface ReadMark {
   sessionId: string;
@@ -382,6 +408,11 @@ export interface Intent {
   taskId?: string;
   operation?: string;
   delivery?: string;
+  steerRunId?: string;
+  afterRunIds?: string[];
+  editRunId?: string;
+  referenceSource?: boolean;
+  allowApprovals?: boolean;
   text?: string;
   selection?: ModelSelection;
   attachmentIds?: string[];

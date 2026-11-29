@@ -9,9 +9,14 @@ import (
 )
 
 type PushRegistration struct {
-	Token                    string `json:"token"`
-	Key                      []byte `json:"key"`
-	SilenceWhenDesktopActive *bool  `json:"silenceWhenDesktopActive,omitempty"`
+	Token                    string  `json:"token"`
+	Key                      []byte  `json:"key"`
+	SilenceWhenDesktopActive *bool   `json:"silenceWhenDesktopActive,omitempty"`
+	NotifyRequests           *bool   `json:"notifyRequests,omitempty"`
+	NotifyResults            *bool   `json:"notifyResults,omitempty"`
+	NotifyFailures           *bool   `json:"notifyFailures,omitempty"`
+	LiveActivityMode         *string `json:"liveActivityMode,omitempty"`
+	LiveActivitySilence      *bool   `json:"liveActivitySilence,omitempty"`
 }
 
 // The phone shares its notification key only with its own paired Hub.

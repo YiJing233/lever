@@ -11,8 +11,70 @@ import (
 	"strings"
 	"time"
 
+	"lever/internal/model"
 	p "lever/internal/remoteproto"
 )
+
+func validLiveActivityMode(mode string) bool {
+	return mode == "always" || mode == "attention" || mode == "off"
+}
+
+func boolToInt(v bool) int {
+	if v {
+		return 1
+	}
+	return 0
+}
+
+func clipRunes(s string, maxLen int) string {
+	s = strings.TrimSpace(s)
+	if maxLen <= 0 || s == "" {
+		return ""
+	}
+	runes := []rune(s)
+	if len(runes) <= maxLen {
+		return s
+	}
+	return string(runes[:maxLen-1]) + "…"
+}
+
+func defaultPushSettings(available bool, firebase *p.FirebaseClient) p.PushSettings {
+	return p.PushSettings{
+		Available:                available,
+		Enabled:                  false,
+		SilenceWhenDesktopActive: true,
+		NotifyRequests:           true,
+		NotifyResults:            true,
+		NotifyFailures:           true,
+		LiveActivityMode:         "always",
+		LiveActivitySilence:      false,
+		Firebase:                 firebase,
+	}
+}
+
+func (h *Hub) readPushSettings(ctx context.Context, space, device string, state *p.PushSettings) (bool, error) {
+	var silence, req, res, fail, laSilence bool
+	var laMode string
+	err := h.db.QueryRowContext(ctx, `SELECT silence_when_desktop_active,notify_requests,notify_results,notify_failures,live_activity_mode,live_activity_silence
+		FROM push_devices WHERE space_id=? AND device_id=?`, space, device).Scan(&silence, &req, &res, &fail, &laMode, &laSilence)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !validLiveActivityMode(laMode) {
+		laMode = "always"
+	}
+	state.Enabled = true
+	state.SilenceWhenDesktopActive = silence
+	state.NotifyRequests = req
+	state.NotifyResults = res
+	state.NotifyFailures = fail
+	state.LiveActivityMode = laMode
+	state.LiveActivitySilence = laSilence
+	return true, nil
+}
 
 func (h *Hub) pushDevice(w http.ResponseWriter, r *http.Request, a principal) error {
 	if a.device == "" || a.role != p.Controller {
@@ -22,10 +84,11 @@ func (h *Hub) pushDevice(w http.ResponseWriter, r *http.Request, a principal) er
 	if err := h.db.QueryRowContext(r.Context(), "SELECT platform FROM devices WHERE space_id=? AND id=? AND token=? AND revoked=0", a.space, a.device, a.token).Scan(&platform); err != nil {
 		return err
 	}
-	state := p.PushSettings{Available: h.push.available(platform)}
-	if state.Available && platform == "android" {
-		state.Firebase = h.push.firebase
+	var firebase *p.FirebaseClient
+	if h.push.available(platform) && platform == "android" {
+		firebase = h.push.firebase
 	}
+	state := defaultPushSettings(h.push.available(platform), firebase)
 	switch r.Method {
 	case http.MethodPut:
 		if !state.Available {
@@ -38,6 +101,9 @@ func (h *Hub) pushDevice(w http.ResponseWriter, r *http.Request, a principal) er
 		if len(in.Key) != 32 || len(in.Token) < 16 || len(in.Token) > 4096 || strings.ContainsAny(in.Token, " \t\n\r") {
 			return invalid("invalid device push token")
 		}
+		if in.LiveActivityMode != nil && !validLiveActivityMode(*in.LiveActivityMode) {
+			return invalid("invalid liveActivityMode")
+		}
 		if platform == "ios" {
 			if _, err := hex.DecodeString(in.Token); err != nil {
 				return invalid("invalid APNs token")
@@ -46,55 +112,129 @@ func (h *Hub) pushDevice(w http.ResponseWriter, r *http.Request, a principal) er
 		if err := h.registerPush(r.Context(), a, platform, in); err != nil {
 			return err
 		}
-		state.Enabled = true
-		silence := true
-		if in.SilenceWhenDesktopActive != nil {
-			silence = *in.SilenceWhenDesktopActive
-		} else {
-			_ = h.db.QueryRowContext(r.Context(), "SELECT silence_when_desktop_active FROM push_devices WHERE space_id=? AND device_id=?", a.space, a.device).Scan(&silence)
+		if _, err := h.readPushSettings(r.Context(), a.space, a.device, &state); err != nil {
+			return err
 		}
-		state.SilenceWhenDesktopActive = silence
 	case http.MethodPatch:
 		var in p.PushPreferences
 		if err := read(r, &in); err != nil {
 			return err
 		}
+		if in.LiveActivityMode != nil && !validLiveActivityMode(*in.LiveActivityMode) {
+			return invalid("invalid liveActivityMode")
+		}
+		sets := make([]string, 0, 6)
+		args := make([]any, 0, 8)
 		if in.SilenceWhenDesktopActive != nil {
-			val := 0
-			if *in.SilenceWhenDesktopActive {
-				val = 1
-			}
-			if _, err := h.db.ExecContext(r.Context(), "UPDATE push_devices SET silence_when_desktop_active=? WHERE space_id=? AND device_id=?", val, a.space, a.device); err != nil {
+			sets = append(sets, "silence_when_desktop_active=?")
+			args = append(args, boolToInt(*in.SilenceWhenDesktopActive))
+		}
+		if in.NotifyRequests != nil {
+			sets = append(sets, "notify_requests=?")
+			args = append(args, boolToInt(*in.NotifyRequests))
+		}
+		if in.NotifyResults != nil {
+			sets = append(sets, "notify_results=?")
+			args = append(args, boolToInt(*in.NotifyResults))
+		}
+		if in.NotifyFailures != nil {
+			sets = append(sets, "notify_failures=?")
+			args = append(args, boolToInt(*in.NotifyFailures))
+		}
+		if in.LiveActivityMode != nil {
+			sets = append(sets, "live_activity_mode=?")
+			args = append(args, *in.LiveActivityMode)
+		}
+		if in.LiveActivitySilence != nil {
+			sets = append(sets, "live_activity_silence=?")
+			args = append(args, boolToInt(*in.LiveActivitySilence))
+		}
+		if len(sets) > 0 {
+			args = append(args, a.space, a.device)
+			if _, err := h.db.ExecContext(r.Context(), "UPDATE push_devices SET "+strings.Join(sets, ",")+" WHERE space_id=? AND device_id=?", args...); err != nil {
 				return err
 			}
+			if in.LiveActivityMode != nil && *in.LiveActivityMode == "off" {
+				_, _ = h.db.ExecContext(r.Context(), "DELETE FROM live_activities WHERE space=? AND recipient=?", a.space, a.device)
+			}
 		}
-		var silence bool
-		err := h.db.QueryRowContext(r.Context(), "SELECT silence_when_desktop_active FROM push_devices WHERE space_id=? AND device_id=?", a.space, a.device).Scan(&silence)
-		if err == nil {
-			state.Enabled = true
-			state.SilenceWhenDesktopActive = silence
-		} else if !errors.Is(err, sql.ErrNoRows) {
+		found, err := h.readPushSettings(r.Context(), a.space, a.device, &state)
+		if err != nil {
 			return err
-		} else if in.SilenceWhenDesktopActive != nil {
-			state.SilenceWhenDesktopActive = *in.SilenceWhenDesktopActive
+		}
+		if !found {
+			if in.SilenceWhenDesktopActive != nil {
+				state.SilenceWhenDesktopActive = *in.SilenceWhenDesktopActive
+			}
+			if in.NotifyRequests != nil {
+				state.NotifyRequests = *in.NotifyRequests
+			}
+			if in.NotifyResults != nil {
+				state.NotifyResults = *in.NotifyResults
+			}
+			if in.NotifyFailures != nil {
+				state.NotifyFailures = *in.NotifyFailures
+			}
+			if in.LiveActivityMode != nil {
+				state.LiveActivityMode = *in.LiveActivityMode
+			}
+			if in.LiveActivitySilence != nil {
+				state.LiveActivitySilence = *in.LiveActivitySilence
+			}
 		}
 	case http.MethodDelete:
 		if _, err := h.db.ExecContext(r.Context(), "DELETE FROM push_devices WHERE space_id=? AND device_id=?", a.space, a.device); err != nil {
 			return err
 		}
 	default:
-		var silence bool
-		err := h.db.QueryRowContext(r.Context(), "SELECT silence_when_desktop_active FROM push_devices WHERE space_id=? AND device_id=?", a.space, a.device).Scan(&silence)
-		if err == nil {
-			state.Enabled = true
-			state.SilenceWhenDesktopActive = silence
-		} else if !errors.Is(err, sql.ErrNoRows) {
+		if _, err := h.readPushSettings(r.Context(), a.space, a.device, &state); err != nil {
 			return err
-		} else {
-			state.SilenceWhenDesktopActive = true
 		}
 	}
 	return send(w, state)
+}
+
+func (h *Hub) testPush(w http.ResponseWriter, r *http.Request, a principal) error {
+	if a.device == "" || a.role != p.Controller {
+		return denied
+	}
+	var platform, token string
+	var sealKey []byte
+	err := h.db.QueryRowContext(r.Context(), `SELECT p.platform,p.token,p.seal_key
+		FROM push_devices p JOIN devices d ON (d.space_id,d.id)=(p.space_id,p.device_id)
+		WHERE p.space_id=? AND p.device_id=? AND d.token=? AND d.revoked=0`,
+		a.space, a.device, a.token).Scan(&platform, &token, &sealKey)
+	if errors.Is(err, sql.ErrNoRows) {
+		return problem{400, "请先开启锁屏与后台通知"}
+	}
+	if err != nil {
+		return err
+	}
+	if !h.push.available(platform) {
+		return problem{503, "Hub 尚未配置此平台的系统推送"}
+	}
+	notice := p.PushNotice{
+		HubID:   h.identity.ID,
+		SpaceID: a.space,
+		DeviceID: a.device,
+		RunID:   p.NewID(),
+		Kind:    "test",
+		Summary: "APNs 推送链路工作正常",
+	}
+	envelope, err := p.SealPush(notice, sealKey)
+	if err != nil {
+		return err
+	}
+	timeout, cancel := context.WithTimeout(r.Context(), 12*time.Second)
+	defer cancel()
+	if err := h.push.send(timeout, platform, token, envelope); err != nil {
+		if errors.Is(err, errInvalidPushToken) {
+			_, _ = h.db.ExecContext(r.Context(), "DELETE FROM push_devices WHERE space_id=? AND device_id=? AND token=?", a.space, a.device, token)
+			return problem{410, "推送令牌已失效，请重新开启锁屏通知"}
+		}
+		return problem{502, err.Error()}
+	}
+	return send(w, true)
 }
 
 func (h *Hub) registerPush(ctx context.Context, a principal, platform string, in p.PushRegistration) error {
@@ -117,23 +257,42 @@ func (h *Hub) registerPush(ctx context.Context, a principal, platform string, in
 			return err
 		}
 	}
-	silenceVal := 1
-	if in.SilenceWhenDesktopActive != nil {
-		if *in.SilenceWhenDesktopActive {
-			silenceVal = 1
-		} else {
-			silenceVal = 0
-		}
-	} else {
-		var existing int
-		if tx.QueryRowContext(ctx, "SELECT silence_when_desktop_active FROM push_devices WHERE space_id=? AND device_id=?", a.space, a.device).Scan(&existing) == nil {
-			silenceVal = existing
+	silenceVal, reqVal, resVal, failVal, laSilenceVal := 1, 1, 1, 1, 0
+	laMode := "always"
+	var exSilence, exReq, exRes, exFail, exLaSilence int
+	var exLaMode string
+	if tx.QueryRowContext(ctx, `SELECT silence_when_desktop_active,notify_requests,notify_results,notify_failures,live_activity_mode,live_activity_silence
+		FROM push_devices WHERE space_id=? AND device_id=?`, a.space, a.device).Scan(&exSilence, &exReq, &exRes, &exFail, &exLaMode, &exLaSilence) == nil {
+		silenceVal, reqVal, resVal, failVal, laSilenceVal = exSilence, exReq, exRes, exFail, exLaSilence
+		if validLiveActivityMode(exLaMode) {
+			laMode = exLaMode
 		}
 	}
-	res, err := tx.ExecContext(ctx, `INSERT INTO push_devices(space_id,device_id,platform,token,seal_key,silence_when_desktop_active)
-		SELECT space_id,id,platform,?,?,? FROM devices WHERE space_id=? AND id=? AND token=? AND revoked=0
-		ON CONFLICT(space_id,device_id) DO UPDATE SET token=excluded.token,seal_key=excluded.seal_key,silence_when_desktop_active=excluded.silence_when_desktop_active`,
-		in.Token, in.Key, silenceVal, a.space, a.device, a.token)
+	if in.SilenceWhenDesktopActive != nil {
+		silenceVal = boolToInt(*in.SilenceWhenDesktopActive)
+	}
+	if in.NotifyRequests != nil {
+		reqVal = boolToInt(*in.NotifyRequests)
+	}
+	if in.NotifyResults != nil {
+		resVal = boolToInt(*in.NotifyResults)
+	}
+	if in.NotifyFailures != nil {
+		failVal = boolToInt(*in.NotifyFailures)
+	}
+	if in.LiveActivityMode != nil {
+		laMode = *in.LiveActivityMode
+	}
+	if in.LiveActivitySilence != nil {
+		laSilenceVal = boolToInt(*in.LiveActivitySilence)
+	}
+	res, err := tx.ExecContext(ctx, `INSERT INTO push_devices(space_id,device_id,platform,token,seal_key,silence_when_desktop_active,notify_requests,notify_results,notify_failures,live_activity_mode,live_activity_silence)
+		SELECT space_id,id,platform,?,?,?,?,?,?,?,? FROM devices WHERE space_id=? AND id=? AND token=? AND revoked=0
+		ON CONFLICT(space_id,device_id) DO UPDATE SET token=excluded.token,seal_key=excluded.seal_key,
+		silence_when_desktop_active=excluded.silence_when_desktop_active,notify_requests=excluded.notify_requests,
+		notify_results=excluded.notify_results,notify_failures=excluded.notify_failures,
+		live_activity_mode=excluded.live_activity_mode,live_activity_silence=excluded.live_activity_silence`,
+		in.Token, in.Key, silenceVal, reqVal, resVal, failVal, laMode, laSilenceVal, a.space, a.device, a.token)
 	if err != nil {
 		return err
 	}
@@ -166,16 +325,114 @@ func (h *Hub) queuePush(tx *sql.Tx, a principal, r p.Record) error {
 }
 
 func (h *Hub) queuePagePush(tx *sql.Tx, a principal, r p.Record, path string) error {
-	if noticeKind(r) == "" {
+	kind := noticeKind(r)
+	if kind == "" {
 		return nil
+	}
+	filterCol := "p.notify_results"
+	switch kind {
+	case "request":
+		filterCol = "p.notify_requests"
+	case "failure":
+		filterCol = "p.notify_failures"
 	}
 	now := time.Now()
 	_, err := tx.Exec(`INSERT INTO push_outbox(space_id,recipient,host,kind,object,status,due,expires,source_page)
 		SELECT p.space_id,p.device_id,?,?,?,?,?,?,? FROM push_devices p JOIN devices d ON d.space_id=p.space_id AND d.id=p.device_id
-		WHERE p.space_id=? AND d.user_id=? AND d.revoked=0 AND d.role='controller'
+		WHERE p.space_id=? AND d.user_id=? AND d.revoked=0 AND d.role='controller' AND `+filterCol+`=1
 		ON CONFLICT(space_id,recipient,host,kind,object) DO UPDATE SET status=excluded.status,due=excluded.due,expires=excluded.expires,source_page=excluded.source_page,attempts=0`,
 		a.device, r.Kind, r.ID, r.Status, now.Unix(), now.Add(24*time.Hour).Unix(), path, a.space, a.user)
 	return err
+}
+
+func (h *Hub) enrichPushNotice(ctx context.Context, notice *p.PushNotice, sourcePage string, r p.Record, hostName string) {
+	notice.DeviceName = clipRunes(hostName, 24)
+	switch notice.Kind {
+	case "request":
+		if r.Type == "question" {
+			notice.Summary = "等待你回答，点击处理"
+		} else {
+			notice.Summary = "等待你审批，点击处理"
+		}
+	case "failure":
+		if r.Status == "interrupted" {
+			notice.Summary = "执行已中断，点击查看"
+		} else {
+			notice.Summary = "执行失败，点击查看"
+		}
+	case "result":
+		notice.Summary = "任务已完成，点击查看结果"
+	}
+
+	var agentID, agentName, sessionTitle string
+	if sourcePage != "" {
+		var overviewRaw []byte
+		err := h.db.QueryRowContext(ctx, `SELECT hp.data FROM node_hot_pages hp JOIN devices host ON (host.space_id,host.id)=(hp.space_id,hp.device_id)
+			WHERE hp.space_id=? AND hp.device_id=? AND hp.path='overview' AND hp.epoch=json_extract(nullif(host.node,''),'$.cacheEpoch') AND host.revoked=0`,
+			notice.SpaceID, notice.DeviceID).Scan(&overviewRaw)
+		if err == nil && len(overviewRaw) > 0 {
+			var ov struct {
+				Agents        []model.Agent        `json:"agents"`
+				Chats         []model.Chat         `json:"chats"`
+				Conversations []model.Conversation `json:"conversations"`
+			}
+			if json.Unmarshal(overviewRaw, &ov) == nil {
+				for _, c := range ov.Conversations {
+					if r.SessionID != "" && c.ID == r.SessionID {
+						if c.AgentID != "" {
+							agentID = c.AgentID
+						}
+						if c.Title != "" {
+							sessionTitle = c.Title
+						}
+						break
+					}
+				}
+				for _, c := range ov.Chats {
+					if c.ID == r.ChatID {
+						if agentID == "" {
+							agentID = c.AgentID
+						}
+						if sessionTitle == "" && c.Title != "" {
+							sessionTitle = c.Title
+						}
+						break
+					}
+				}
+				for _, ag := range ov.Agents {
+					if ag.ID == agentID {
+						agentName = ag.Name
+						break
+					}
+				}
+			}
+		}
+	} else {
+		var chatTitle string
+		_ = h.db.QueryRowContext(ctx, `SELECT coalesce(json_extract(data,'$.agentId'),''),coalesce(json_extract(data,'$.title'),'')
+			FROM archive WHERE space_id=? AND device_id=? AND kind='chat' AND id=?`,
+			notice.SpaceID, notice.DeviceID, r.ChatID).Scan(&agentID, &chatTitle)
+		if r.SessionID != "" {
+			var sessTitle string
+			_ = h.db.QueryRowContext(ctx, `SELECT coalesce(json_extract(data,'$.title'),'')
+				FROM archive WHERE space_id=? AND device_id=? AND kind='session' AND id=?`,
+				notice.SpaceID, notice.DeviceID, r.SessionID).Scan(&sessTitle)
+			if sessTitle != "" {
+				sessionTitle = sessTitle
+			}
+		}
+		if sessionTitle == "" {
+			sessionTitle = chatTitle
+		}
+		if agentID != "" {
+			_ = h.db.QueryRowContext(ctx, `SELECT coalesce(json_extract(data,'$.title'),'')
+				FROM archive WHERE space_id=? AND device_id=? AND kind='agent' AND id=?`,
+				notice.SpaceID, notice.DeviceID, agentID).Scan(&agentName)
+		}
+	}
+	notice.AgentID = agentID
+	notice.AgentName = clipRunes(agentName, 32)
+	notice.SessionTitle = clipRunes(sessionTitle, 48)
 }
 
 type delivery struct {
@@ -187,19 +444,24 @@ type delivery struct {
 
 func (h *Hub) deliverNext(ctx context.Context) (bool, error) {
 	var d delivery
-	var sourcePage, kind, object string
+	var sourcePage, kind, object, hostName string
 	var raw sql.NullString
 	var expires int64
 	var active bool
-	var silenceWhenDesktopActive bool
+	var silenceWhenDesktopActive, notifyRequests, notifyResults, notifyFailures bool
 	var desktopActiveUntil int64
 	var sealKey []byte
 	nowUnix := time.Now().Unix()
-	err := h.db.QueryRowContext(ctx, `SELECT q.id,q.attempts,q.status,q.expires,p.platform,p.token,p.seal_key,p.silence_when_desktop_active,host.desktop_active_until,q.recipient,q.space_id,q.host,q.source_page,q.kind,q.object,a.data,(host.revoked=0 AND dest.revoked=0)
+	err := h.db.QueryRowContext(ctx, `SELECT q.id,q.attempts,q.status,q.expires,p.platform,p.token,p.seal_key,
+		p.silence_when_desktop_active,p.notify_requests,p.notify_results,p.notify_failures,
+		host.desktop_active_until,host.name,q.recipient,q.space_id,q.host,q.source_page,q.kind,q.object,a.data,(host.revoked=0 AND dest.revoked=0)
 		FROM push_outbox q JOIN push_devices p ON p.space_id=q.space_id AND p.device_id=q.recipient
 		JOIN devices host ON host.space_id=q.space_id AND host.id=q.host JOIN devices dest ON dest.space_id=q.space_id AND dest.id=q.recipient
 		LEFT JOIN archive a ON (a.space_id,a.device_id,a.kind,a.id)=(q.space_id,q.host,q.kind,q.object)
-		WHERE q.due<=? ORDER BY q.due,q.id LIMIT 1`, nowUnix).Scan(&d.id, &d.attempts, &d.status, &expires, &d.platform, &d.token, &sealKey, &silenceWhenDesktopActive, &desktopActiveUntil, &d.recipient, &d.notice.SpaceID, &d.notice.DeviceID, &sourcePage, &kind, &object, &raw, &active)
+		WHERE q.due<=? ORDER BY q.due,q.id LIMIT 1`, nowUnix).Scan(
+		&d.id, &d.attempts, &d.status, &expires, &d.platform, &d.token, &sealKey,
+		&silenceWhenDesktopActive, &notifyRequests, &notifyResults, &notifyFailures,
+		&desktopActiveUntil, &hostName, &d.recipient, &d.notice.SpaceID, &d.notice.DeviceID, &sourcePage, &kind, &object, &raw, &active)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -229,8 +491,11 @@ func (h *Hub) deliverNext(ctx context.Context) (bool, error) {
 		r.Kind = kind
 	}
 	d.notice.Kind = noticeKind(r)
+	allowed := (d.notice.Kind == "request" && notifyRequests) ||
+		(d.notice.Kind == "result" && notifyResults) ||
+		(d.notice.Kind == "failure" && notifyFailures)
 	silenced := silenceWhenDesktopActive && desktopActiveUntil > nowUnix
-	if active && !silenced && expires > nowUnix && d.notice.Kind != "" && r.Status == d.status {
+	if active && allowed && !silenced && expires > nowUnix && d.notice.Kind != "" && r.Status == d.status {
 		d.notice.HubID = h.identity.ID
 		d.notice.ChatID, d.notice.SessionID, d.notice.RunID = r.ChatID, r.SessionID, r.RunID
 		if r.Kind == "request" {
@@ -238,6 +503,7 @@ func (h *Hub) deliverNext(ctx context.Context) (bool, error) {
 		} else {
 			d.notice.RunID = r.ID
 		}
+		h.enrichPushNotice(ctx, &d.notice, sourcePage, r, hostName)
 		if d.notice.SessionID != "" {
 			var main bool
 			err = h.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM archive WHERE space_id=? AND device_id=? AND kind='session' AND id=? AND json_extract(data,'$.type')='main')`, d.notice.SpaceID, d.notice.DeviceID, d.notice.SessionID).Scan(&main)
