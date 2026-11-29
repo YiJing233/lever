@@ -1,4 +1,4 @@
-.PHONY: web hub-web hub hub-image hub-deploy mobile-ios-core mobile-ios mobile-ios-simulator mobile-android build desktop package dev privacy test generate
+.PHONY: web hub-web hub hub-image hub-deploy mobile-ios-core mobile-ios mobile-ios-install mobile-ios-simulator mobile-android build desktop package dev privacy test generate
 VERSION ?= 0.1.0
 TARGETS ?= darwin/arm64
 PACKAGE_FLAGS ?= -skip-dmg -skip-notarize -skip-installer
@@ -42,6 +42,8 @@ mobile-ios-core:
 	bash mobile/ios/build-core.sh
 mobile-ios:
 	bash mobile/ios/build-app.sh device
+mobile-ios-install:
+	bash mobile/ios/build-app.sh install
 mobile-ios-simulator:
 	bash mobile/ios/build-app.sh simulator
 mobile-android: hub-web

@@ -20,9 +20,11 @@ iOS 客户端位于 [`mobile/ios/`](ios/)，界面采用原生 SwiftUI（飞书 
 ```sh
 xcrun --sdk iphoneos --show-sdk-version
 make mobile-ios
+# 或编译后直接通过 USB / 同局域网 Wi-Fi 无线覆盖安装到已配对 iPhone：
+make mobile-ios-install
 ```
 
-从仓库根目录运行。设备包输出到 `mobile/dist/ios-arm64/Lever.ipa`。将描述文件包含的 iPhone 解锁并连接到 Mac，在手机上信任这台电脑并启用开发者模式。解压 IPA 后，用 `xcrun devicectl list devices` 查看设备标识，在解压目录中运行 `xcrun devicectl device install app --device DEVICE_ID "Payload/Lever.app"`。
+从仓库根目录运行。设备包输出到 `mobile/dist/ios-arm64/Lever.ipa`。首次安装需将描述文件包含的 iPhone 解锁并连接到 Mac，在手机上信任这台电脑并启用开发者模式；完成配对后，在同一局域网下可直接运行 `make mobile-ios-install` 无线构建并覆盖安装（多台设备时可通过 `IOS_DEVICE=<UDID|名称>` 指定目标，`IOS_LAUNCH=1` 可在安装后自动拉起 App）。如需手动安装，解压 IPA 后用 `xcrun devicectl list devices` 查看设备标识，再运行 `xcrun devicectl device install app --device DEVICE_ID "Payload/Lever.app"`。
 
 在 Apple Silicon Mac 上测试模拟器版时，先启动一个 iPhone 模拟器，然后从仓库根目录运行：
 
