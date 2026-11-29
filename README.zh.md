@@ -8,7 +8,7 @@
 
 <p>
   统一编排 <strong>Codex</strong>、<strong>Claude Code</strong>、<strong>Pi</strong>、<strong>DeepSeek Harness</strong>、<strong>Antigravity</strong> 与 <strong>ACP</strong> 原生运行时。<br />
-  在一个本机优先的应用里融合并行 Topic、持久化 Agent、内置审阅工具、Works 看板与自动化。
+  在一个本机优先的应用里融合并行 Topic、跨 Provider 多 Agent 委派协作、内置审阅工具、Works 看板与自动化。
 </p>
 
 <p>
@@ -67,11 +67,12 @@
 - **Steer、Queue、暂停与继续**：运行中可用 **Steer**（<kbd>Enter</kbd>）实时纠偏，或用 **Queue**（<kbd>⌘</kbd> / <kbd>Ctrl</kbd>+<kbd>Enter</kbd>）排队后续指令并支持一键转成独立 Topic；受支持的运行时还可随时暂停与继续，保留已生成内容。
 - **后台独立运行不中断**：每轮由独立进程承载，关闭桌面窗口不会中止运行中的 Agent，重新打开即可接回实时输出与待审批请求。
 
-### 持久化 Agent、多 CLI 与多账号
+### 持久化 Agent、跨模型委派协作与多 CLI
 
 - **一次配置，随手开跑**：为每个 Agent 设好多仓库 **Scope**、可复用的 Git **worktree 目录组**、系统指令、**Skills** 与权限策略，新建 Topic 自动继承。
+- **跨 Provider、跨模型多 Agent 委派**：绑定不同运行时与模型（如 Codex、Claude Code、Antigravity、Pi、ACP）的 Agent 可以相互发现并**并行委派**子任务，既可共享当前代码目录紧密协作，也可在独立 Worktree 或已配对远程电脑上分头执行。Lever 自动约束子任务权限上限、保留协作者多轮上下文，并在子任务完成后自动唤醒主会话汇总结果。
 - **多账号并行与跨运行时热切**：同一 CLI 可同时维护个人与工作账号；会话中途切换运行时时，Lever 会自动携带历史平滑交接。
-- **对比、委派与原生续聊**：用 `/compare` 让多位 Agent 同时作答；支持 Agent 之间按权限上限互相**委派**子任务；在 **Agents → 最近**可直接续聊本机 **Codex App** 与 **Claude Code** 会话。
+- **多模型对比与原生续聊**：用 `/compare` 将同一提示词同时发给多位不同模型或运行时的 Agent 横向对比；在 **Agents → 最近**可直接续聊本机 **Codex App** 与 **Claude Code** 会话。
 
 ### 内置审阅与验收工作台
 
@@ -86,23 +87,9 @@
 
 ## 快速开始
 
-### 从 GitHub Releases 下载
+### 用提示词让 Agent 帮你安装与迁移（推荐）
 
-前往 [GitHub Releases](https://github.com/alfredxw/lever/releases/latest) 下载最新版本（历史版本见 [Releases 列表](https://github.com/alfredxw/lever/releases)）：
-
-| 平台 | 发布包 | 安装方式 |
-| :--- | :--- | :--- |
-| **macOS（Apple Silicon）** | `lever-<version>-macos-arm64.dmg` | 打开 DMG，将 **Lever** 拖入「应用程序」。 |
-| **Windows（x64）** | `lever-<version>-windows-amd64-setup.exe` | 运行安装程序。安装器未签名，可能出现 SmartScreen 提示。 |
-| **Android** | `lever-mobile-<version>-android.apk` | 安装 APK 后，通过局域网或自托管 Hub 与电脑配对。 |
-| **自托管 Hub（Linux）** | `lever-hub-<version>-linux-<arch>.tar.gz` + `lever-hub-deploy-<version>.tar.gz` | 按服务器架构选择 `amd64` 或 `arm64`，参考 [Hub 部署说明](deploy/hub/README.md)。 |
-
-> [!TIP]
-> macOS 与 Windows 桌面端支持在 **设置 → 更新** 中基于 GitHub Releases 检查并自动更新。每次发布均附带 `SHA256SUMS` 供校验文件完整性。
-
-### 让你的 Agent 帮你安装与迁移
-
-如果你已经在用 Codex、Claude Code、Pi、Antigravity 等本机 Agent，可以直接复制下面的提示词，让它帮你完成安装：
+如果你已经在用 Codex、Claude Code、Pi、Antigravity 等本机 Agent，推荐直接复制下面的提示词，让它帮你完成安装与启动：
 
 ```text
 帮我在这台电脑上安装 Lever（https://github.com/alfredxw/lever）。
@@ -117,6 +104,20 @@
 通过 Lever 本机 CLI（桌面端或 `lever` 可执行文件）把项目创建为带对应目录 Scope 的 Agent（`agent create`），把定时任务迁移为 Automations（Codex App 可先用 `automations import-codex --dry-run` 预览，其他工具用 `automations create`）。
 在正式创建或停用原应用的定时任务前，先给我看一份迁移清单，等我确认后再执行。
 ```
+
+### 手动下载安装包
+
+也可以前往 [GitHub Releases](https://github.com/alfredxw/lever/releases/latest) 直接下载最新版本安装包（历史版本见 [Releases 列表](https://github.com/alfredxw/lever/releases)）：
+
+| 平台 | 发布包 | 安装方式 |
+| :--- | :--- | :--- |
+| **macOS（Apple Silicon）** | `lever-<version>-macos-arm64.dmg` | 打开 DMG，将 **Lever** 拖入「应用程序」。 |
+| **Windows（x64）** | `lever-<version>-windows-amd64-setup.exe` | 运行安装程序。安装器未签名，可能出现 SmartScreen 提示。 |
+| **Android** | `lever-mobile-<version>-android.apk` | 安装 APK 后，通过局域网或自托管 Hub 与电脑配对。 |
+| **自托管 Hub（Linux）** | `lever-hub-<version>-linux-<arch>.tar.gz` + `lever-hub-deploy-<version>.tar.gz` | 按服务器架构选择 `amd64` 或 `arm64`，参考 [Hub 部署说明](deploy/hub/README.md)。 |
+
+> [!TIP]
+> macOS 与 Windows 桌面端支持在 **设置 → 更新** 中基于 GitHub Releases 检查并自动更新。每次发布均附带 `SHA256SUMS` 供校验文件完整性。
 
 ### 启动后三步上手
 

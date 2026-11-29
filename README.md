@@ -8,7 +8,7 @@
 
 <p>
   Orchestrate native <strong>Codex</strong>, <strong>Claude Code</strong>, <strong>Pi</strong>, <strong>DeepSeek Harness</strong>, <strong>Antigravity</strong>, and <strong>ACP</strong> CLIs.<br />
-  Bring parallel Topics, persistent Agents, built-in review tools, Works, and Automations into one local-first app.
+  Combine parallel Topics, cross-provider multi-Agent delegation, built-in review tools, Works, and Automations in one local-first app.
 </p>
 
 <p>
@@ -67,11 +67,12 @@ Modern Agents understand intent well enough that most tasks no longer need ten r
 - **Steer, Queue, Pause, and Resume:** Guide an active turn in flight (<kbd>Enter</kbd>), queue follow-up prompts (<kbd>⌘</kbd> or <kbd>Ctrl</kbd>+<kbd>Enter</kbd>), promote a queued message into its own Topic, or pause and resume replies while keeping generated output intact.
 - **Uninterrupted background runs:** Each turn runs in an isolated process. Closing the desktop window does not stop running Agents; reopen Lever to reconnect to live output and pending approvals.
 
-### Persistent Agents, Multi-CLI, and Multi-Account
+### Persistent Agents, Cross-Provider Delegation, and Multi-CLI
 
 - **Configure once, reuse everywhere:** Define an Agent's multi-repo **Scope**, reusable Git **worktree groups**, instructions, **Skills**, and permissions once. Every new Topic starts ready.
+- **Cross-provider, cross-model delegation:** Agents on different CLIs and models (such as Codex, Claude Code, Antigravity, Pi, or ACP) can **delegate** tasks to each other in parallel. Collaborators can share the current checkout, use isolated worktrees, or run on paired computers. Lever caps child permissions, keeps multi-turn collaborator context, and wakes the parent when subtasks finish.
 - **Multiple accounts and mid-session switching:** Sign in to personal and work accounts for the same CLI side by side. Switch runtimes mid-session and Lever hands over conversation history automatically.
-- **Compare, delegate, and continue:** Use `/compare` to send one prompt to multiple Agents at once, let Agents **delegate** scoped subtasks to each other, or open **Agents → Recent** to continue local **Codex App** and **Claude Code** sessions.
+- **Side-by-side comparison and session continuity:** Use `/compare` to send one prompt to multiple Agents or models at once, or open **Agents → Recent** to continue local **Codex App** and **Claude Code** sessions.
 
 ### Built-in Review Workbench
 
@@ -86,9 +87,27 @@ Modern Agents understand intent well enough that most tasks no longer need ten r
 
 ## Quick Start
 
-### Download from GitHub Releases
+### Install and Migrate with Your Agent (Recommended)
 
-Download the latest release from [GitHub Releases](https://github.com/alfredxw/lever/releases/latest) (all versions are listed on the [Releases page](https://github.com/alfredxw/lever/releases)):
+The fastest way to set up Lever is through an existing local Agent such as Codex, Claude Code, Pi, or Antigravity. Paste this prompt to let it install and launch Lever for you:
+
+```text
+Install Lever (https://github.com/alfredxw/lever) on this machine.
+Check the README and GitHub Releases first. Install the desktop package for my OS if available. Otherwise clone the repo, verify Go 1.27.3, Node.js 24, and pnpm 11, and build the Desktop app (`make desktop`, or `make build` for the Web UI).
+Launch Lever and confirm which local runtime CLIs (such as Codex, Claude Code, Pi, or Antigravity) are detected.
+```
+
+If you have existing **projects** or **scheduled tasks** in other local Agent apps (such as Codex App or Claude), paste this prompt after Lever starts. Projects map to Lever **Agents** with directory **Scopes**, and scheduled tasks map to **Automations**:
+
+```text
+Find the projects and scheduled tasks configured in other local Agent apps on this machine (such as Codex App, Claude, or similar tools) and migrate them into Lever.
+Use Lever's local CLI (the Desktop binary or `lever`) to create Lever Agents with matching directory Scopes (`agent create`) and migrate scheduled tasks to Automations (`automations import-codex --dry-run` for Codex App, `automations create` for other tools).
+Show me the migration plan first and wait for my confirmation before creating anything or disabling the original schedules.
+```
+
+### Download Installers from GitHub Releases
+
+If you prefer manual installation, download the latest release from [GitHub Releases](https://github.com/alfredxw/lever/releases/latest) (see all versions on the [Releases page](https://github.com/alfredxw/lever/releases)):
 
 | Platform | Release Asset | How to Install |
 | :--- | :--- | :--- |
@@ -99,24 +118,6 @@ Download the latest release from [GitHub Releases](https://github.com/alfredxw/l
 
 > [!TIP]
 > Desktop apps on macOS and Windows support signed in-app auto-updates from GitHub Releases under **Settings → Updates**. Every release also includes `SHA256SUMS` to verify downloaded files.
-
-### Install and Migrate with Your Agent
-
-If you already use a local Agent such as Codex, Claude Code, Pi, or Antigravity, paste this prompt to let it install Lever for you:
-
-```text
-Install Lever (https://github.com/alfredxw/lever) on this machine.
-Check the README and GitHub Releases first. Install the desktop package for my OS if available. Otherwise clone the repo, verify Go 1.27.3, Node.js 24, and pnpm 11, and build the Desktop app (`make desktop`, or `make build` for the Web UI).
-Launch Lever and confirm which local runtime CLIs (such as Codex, Claude Code, Pi, or Antigravity) are detected.
-```
-
-If you have existing **projects** or **scheduled tasks** in other local Agent apps (such as Codex App or Claude), ask your Agent to migrate them after Lever starts. Projects map to Lever **Agents** with directory **Scopes**, and scheduled tasks map to **Automations**:
-
-```text
-Find the projects and scheduled tasks configured in other local Agent apps on this machine (such as Codex App, Claude, or similar tools) and migrate them into Lever.
-Use Lever's local CLI (the Desktop binary or `lever`) to create Lever Agents with matching directory Scopes (`agent create`) and migrate scheduled tasks to Automations (`automations import-codex --dry-run` for Codex App, `automations create` for other tools).
-Show me the migration plan first and wait for my confirmation before creating anything or disabling the original schedules.
-```
 
 ### First-Run Setup
 
