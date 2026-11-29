@@ -4286,6 +4286,17 @@ button:focus-visible,
   flex-direction: column;
   gap: 1px;
 }
+.chat-history-section-label {
+  padding: 6px 8px 3px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.3;
+  color: var(--muted-foreground);
+  user-select: none;
+}
+.chat-history-section-label:first-child {
+  padding-top: 3px;
+}
 .chat-history-row {
   position: relative;
   display: flex;

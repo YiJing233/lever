@@ -17,7 +17,7 @@ import {
   SquareKanban,
   X,
 } from "lucide-react";
-import { useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { Fragment, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import type { Agent } from "@/api/types.gen";
@@ -114,6 +114,7 @@ export function ChatHistoryPopover({
   agent,
   overview,
   readCursors,
+  clearedCursors,
   openTabs,
   activeTabId,
   canSplit,
@@ -125,6 +126,7 @@ export function ChatHistoryPopover({
   agent: Agent;
   overview?: ChatHistoryOverview;
   readCursors: Record<string, number>;
+  clearedCursors?: Record<string, number>;
   openTabs: readonly WorkspaceTab[];
   activeTabId?: string;
   canSplit: boolean;
@@ -161,12 +163,13 @@ export function ChatHistoryPopover({
         agentId: agent.id,
         overview,
         readCursors,
+        clearedCursors,
         openTabIds,
         activeTabId,
         titleOf: (chat) => displayChatTitle(chat, t),
         sourceLabelOf: (badge) => chatSourceBadgeLabel(badge, t),
       }),
-    [agent.id, overview, readCursors, openTabIds, activeTabId, t],
+    [agent.id, overview, readCursors, clearedCursors, openTabIds, activeTabId, t],
   );
 
   const effectiveFilter: ChatSourceFilter = history.sourceFilters.some(
@@ -378,184 +381,217 @@ export function ChatHistoryPopover({
             </div>
           ) : (
             // PopoverContent mounts lazily, but its JSX children are evaluated here.
-            (open ? visibleEntries : []).map((entry, index) => {
-              const isCurrent = entry.tabState === "active";
-              const isActive = index === boundedIndex;
-              const formattedTime = formatHistoryTime(
-                entry.lastActivityAt,
-                i18n.language,
+            (() => {
+              const items = open ? visibleEntries : [];
+              const firstEarlierIndex = items.findIndex(
+                (item) => item.activeTopicCount === 0,
               );
-              const StatusIcon =
-                entry.status === "waiting_user" || entry.status === "paused"
-                  ? CirclePause
-                  : entry.status === "waiting_blocked"
-                    ? CircleAlert
+              const showSectionLabels =
+                firstEarlierIndex > 0 && firstEarlierIndex < items.length;
+              return items.map((entry, index) => {
+                const isCurrent = entry.tabState === "active";
+                const isActive = index === boundedIndex;
+                const formattedTime = formatHistoryTime(
+                  entry.lastActivityAt,
+                  i18n.language,
+                );
+                const StatusIcon =
+                  entry.status === "waiting_user" || entry.status === "paused"
+                    ? CirclePause
+                    : entry.status === "waiting_blocked"
+                      ? CircleAlert
+                      : entry.status === "waiting"
+                        ? Clock
+                        : entry.status === "unknown"
+                          ? CircleHelp
+                          : entry.status === "running"
+                            ? LoaderCircle
+                            : undefined;
+                const statusLabel =
+                  entry.status === "waiting_blocked"
+                    ? t("after.statusBlocked")
                     : entry.status === "waiting"
-                      ? Clock
-                      : entry.status === "unknown"
-                        ? CircleHelp
-                        : entry.status === "running"
-                          ? LoaderCircle
-                          : undefined;
-              const statusLabel =
-                entry.status === "waiting_blocked"
-                  ? t("after.statusBlocked")
-                  : entry.status === "waiting"
-                    ? t("after.statusWaiting")
-                    : entry.status
-                      ? t(`status.${entry.status}`, {
-                          defaultValue: entry.status,
-                        })
-                      : "";
-              const hasMeta =
-                Boolean(entry.sourceLabel) ||
-                entry.topicCount > 0 ||
-                Boolean(entry.preview);
+                      ? t("after.statusWaiting")
+                      : entry.status
+                        ? t(`status.${entry.status}`, {
+                            defaultValue: entry.status,
+                          })
+                        : "";
+                const hasMeta =
+                  Boolean(entry.sourceLabel) ||
+                  entry.topicCount > 0 ||
+                  Boolean(entry.preview);
+                const topicMetaLabel =
+                  entry.activeTopicCount > 0 &&
+                  entry.activeTopicCount < entry.topicCount
+                    ? t("chatHistory.topicsWithActive", {
+                        count: entry.topicCount,
+                        active: entry.activeTopicCount,
+                      })
+                    : t("chatHistory.topics", {
+                        count: entry.topicCount,
+                      });
 
-              return (
-                <div
-                  key={entry.chat.id}
-                  data-history-index={index}
-                  data-chat-id={entry.chat.id}
-                  className={cn(
-                    "chat-history-row",
-                    isCurrent && "is-current",
-                    isActive && "is-active",
-                  )}
-                  onPointerEnter={() => {
-                    if (activeIndex !== index) setActiveIndex(index);
-                    onPrefetchChat?.(entry.chat.id);
-                  }}
-                >
-                  <button
-                    type="button"
-                    role="option"
-                    aria-selected={isCurrent}
-                    className="chat-history-row-main"
-                    title={
-                      [entry.title, entry.sourceLabel, entry.preview]
-                        .filter(Boolean)
-                        .join("\n")
-                    }
-                    onFocus={() => {
-                      setActiveIndex(index);
-                      onPrefetchChat?.(entry.chat.id);
-                    }}
-                    onClick={() => selectEntry(entry, "keep")}
-                  >
-                    <span className="chat-history-row-icon">
-                      <ChatSourceIcon badge={entry.sourceBadge} size={14} />
-                    </span>
-                    <span className="chat-history-row-body">
-                      <span className="chat-history-row-top">
-                        <span className="chat-history-row-title truncate">
-                          {entry.title}
-                        </span>
-                        {StatusIcon && (
-                          <StatusIcon
-                            className={cn(
-                              "size-3.5 shrink-0",
-                              entry.status === "waiting_user" &&
-                                "text-(--status-attention)",
-                              entry.status === "waiting_blocked" &&
-                                "text-destructive",
-                              entry.status !== "waiting_user" &&
-                                entry.status !== "waiting_blocked" &&
-                                "text-muted-foreground",
-                              StatusIcon === LoaderCircle &&
-                                "animate-spin motion-reduce:animate-none",
-                            )}
-                            role="img"
-                            aria-label={statusLabel}
-                          />
-                        )}
-                        {!StatusIcon && entry.unread && (
-                          <span
-                            className="agent-unread shrink-0"
-                            role="img"
-                            aria-label={t("agents.unread")}
-                          />
-                        )}
-                      </span>
-                      {hasMeta && (
-                        <span className="chat-history-row-meta">
-                          {entry.sourceLabel && (
-                            <span className="chat-history-source-chip">
-                              {entry.sourceLabel}
-                            </span>
-                          )}
-                          {entry.topicCount > 0 && (
-                            <span className="shrink-0 tabular-nums">
-                              {t("chatHistory.topics", {
-                                count: entry.topicCount,
-                              })}
-                            </span>
-                          )}
-                          {entry.topicCount > 0 && entry.preview && (
-                            <span
-                              className="chat-history-row-sep"
-                              aria-hidden="true"
-                            >
-                              ·
-                            </span>
-                          )}
-                          {entry.preview && (
-                            <span className="chat-history-row-preview truncate">
-                              {entry.preview}
-                            </span>
-                          )}
-                        </span>
+                return (
+                  <Fragment key={entry.chat.id}>
+                    {showSectionLabels && index === 0 && (
+                      <div
+                        className="chat-history-section-label"
+                        aria-hidden="true"
+                      >
+                        {t("chatHistory.section.activeTopics")}
+                      </div>
+                    )}
+                    {showSectionLabels && index === firstEarlierIndex && (
+                      <div
+                        className="chat-history-section-label"
+                        aria-hidden="true"
+                      >
+                        {t("chatHistory.section.earlier")}
+                      </div>
+                    )}
+                    <div
+                      data-history-index={index}
+                      data-chat-id={entry.chat.id}
+                      className={cn(
+                        "chat-history-row",
+                        isCurrent && "is-current",
+                        isActive && "is-active",
                       )}
-                    </span>
-                  </button>
-
-                  <div className="chat-history-row-trail">
-                    {canSplit && (
-                      <Button
+                      onPointerEnter={() => {
+                        if (activeIndex !== index) setActiveIndex(index);
+                        onPrefetchChat?.(entry.chat.id);
+                      }}
+                    >
+                      <button
                         type="button"
-                        variant="ghost"
-                        size="icon-xs"
-                        className="chat-history-split-action"
-                        aria-label={t("chatHistory.openInOtherPane")}
-                        title={t("chatHistory.openInOtherPane")}
-                        onClick={() => selectEntry(entry, "other")}
+                        role="option"
+                        aria-selected={isCurrent}
+                        className="chat-history-row-main"
+                        title={
+                          [entry.title, entry.sourceLabel, entry.preview]
+                            .filter(Boolean)
+                            .join("\n")
+                        }
+                        onFocus={() => {
+                          setActiveIndex(index);
+                          onPrefetchChat?.(entry.chat.id);
+                        }}
+                        onClick={() => selectEntry(entry, "keep")}
                       >
-                        <Columns2 aria-hidden="true" />
-                      </Button>
-                    )}
-                    {formattedTime && (
-                      <time
-                        className={cn(
-                          "chat-history-time tabular-nums",
-                          canSplit && "chat-history-time-swappable",
+                        <span className="chat-history-row-icon">
+                          <ChatSourceIcon badge={entry.sourceBadge} size={14} />
+                        </span>
+                        <span className="chat-history-row-body">
+                          <span className="chat-history-row-top">
+                            <span className="chat-history-row-title truncate">
+                              {entry.title}
+                            </span>
+                            {StatusIcon && (
+                              <StatusIcon
+                                className={cn(
+                                  "size-3.5 shrink-0",
+                                  entry.status === "waiting_user" &&
+                                    "text-(--status-attention)",
+                                  entry.status === "waiting_blocked" &&
+                                    "text-destructive",
+                                  entry.status !== "waiting_user" &&
+                                    entry.status !== "waiting_blocked" &&
+                                    "text-muted-foreground",
+                                  StatusIcon === LoaderCircle &&
+                                    "animate-spin motion-reduce:animate-none",
+                                )}
+                                role="img"
+                                aria-label={statusLabel}
+                              />
+                            )}
+                            {!StatusIcon && entry.unread && (
+                              <span
+                                className="agent-unread shrink-0"
+                                role="img"
+                                aria-label={t("agents.unread")}
+                              />
+                            )}
+                          </span>
+                          {hasMeta && (
+                            <span className="chat-history-row-meta">
+                              {entry.sourceLabel && (
+                                <span className="chat-history-source-chip">
+                                  {entry.sourceLabel}
+                                </span>
+                              )}
+                              {entry.topicCount > 0 && (
+                                <span className="shrink-0 tabular-nums">
+                                  {topicMetaLabel}
+                                </span>
+                              )}
+                              {entry.topicCount > 0 && entry.preview && (
+                                <span
+                                  className="chat-history-row-sep"
+                                  aria-hidden="true"
+                                >
+                                  ·
+                                </span>
+                              )}
+                              {entry.preview && (
+                                <span className="chat-history-row-preview truncate">
+                                  {entry.preview}
+                                </span>
+                              )}
+                            </span>
+                          )}
+                        </span>
+                      </button>
+
+                      <div className="chat-history-row-trail">
+                        {canSplit && (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon-xs"
+                            className="chat-history-split-action"
+                            aria-label={t("chatHistory.openInOtherPane")}
+                            title={t("chatHistory.openInOtherPane")}
+                            onClick={() => selectEntry(entry, "other")}
+                          >
+                            <Columns2 aria-hidden="true" />
+                          </Button>
                         )}
-                        dateTime={entry.lastActivityAt}
-                        title={formattedTime.full}
-                      >
-                        {formattedTime.text}
-                      </time>
-                    )}
-                    {entry.tabState === "active" ? (
-                      <span
-                        className="chat-history-tab-mark"
-                        title={t("chatHistory.currentTab")}
-                        aria-label={t("chatHistory.currentTab")}
-                      >
-                        <Check size={13} aria-hidden="true" />
-                      </span>
-                    ) : entry.tabState === "open" ? (
-                      <span
-                        className="chat-history-tab-mark"
-                        title={t("chatHistory.openTab")}
-                        aria-label={t("chatHistory.openTab")}
-                      >
-                        <span className="chat-history-open-dot" />
-                      </span>
-                    ) : null}
-                  </div>
-                </div>
-              );
-            })
+                        {formattedTime && (
+                          <time
+                            className={cn(
+                              "chat-history-time tabular-nums",
+                              canSplit && "chat-history-time-swappable",
+                            )}
+                            dateTime={entry.lastActivityAt}
+                            title={formattedTime.full}
+                          >
+                            {formattedTime.text}
+                          </time>
+                        )}
+                        {entry.tabState === "active" ? (
+                          <span
+                            className="chat-history-tab-mark"
+                            title={t("chatHistory.currentTab")}
+                            aria-label={t("chatHistory.currentTab")}
+                          >
+                            <Check size={13} aria-hidden="true" />
+                          </span>
+                        ) : entry.tabState === "open" ? (
+                          <span
+                            className="chat-history-tab-mark"
+                            title={t("chatHistory.openTab")}
+                            aria-label={t("chatHistory.openTab")}
+                          >
+                            <span className="chat-history-open-dot" />
+                          </span>
+                        ) : null}
+                      </div>
+                    </div>
+                  </Fragment>
+                );
+              });
+            })()
           )}
 
           {hiddenQuietCount > 0 && (

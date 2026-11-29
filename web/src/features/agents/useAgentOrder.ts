@@ -61,8 +61,10 @@ export function useAgentOrder(activity?: WorkbenchOverview) {
       }
       for (const agent of agents) record(agent.id, agent.createdAt);
       for (const chat of chats ?? []) record(chat.agentId, chat.updatedAt);
-      for (const item of conversations ?? [])
+      for (const item of conversations ?? []) {
         record(item.agentId, item.messageAt);
+        if (item.finishedAt) record(item.agentId, item.finishedAt);
+      }
     }
     const collator = new Intl.Collator(i18n.language, {
       numeric: true,

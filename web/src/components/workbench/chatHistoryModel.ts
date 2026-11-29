@@ -63,6 +63,7 @@ export type ChatHistoryEntry = {
   sourceLabel: string;
   preview: string;
   topicCount: number;
+  activeTopicCount: number;
   topicTitles: string[];
   lastActivityAt: string;
   lastActivityMs: number;
@@ -197,6 +198,7 @@ export function buildChatHistory({
   agentId,
   overview,
   readCursors,
+  clearedCursors,
   openTabIds,
   activeTabId,
   titleOf,
@@ -205,6 +207,7 @@ export function buildChatHistory({
   agentId: string;
   overview?: ChatHistoryOverview;
   readCursors: Record<string, number>;
+  clearedCursors?: Record<string, number>;
   openTabIds: ReadonlySet<string>;
   activeTabId?: string;
   titleOf: (chat: Chat) => string;
@@ -227,13 +230,18 @@ export function buildChatHistory({
   }
 
   const runsByChat = new Map<string, ChatHistoryRun[]>();
+  const runsBySession = new Map<string, ChatHistoryRun[]>();
   for (const run of overview.runs) {
-    const list = runsByChat.get(run.chatId);
-    if (list) list.push(run);
+    const byChat = runsByChat.get(run.chatId);
+    if (byChat) byChat.push(run);
     else runsByChat.set(run.chatId, [run]);
+    const bySession = runsBySession.get(run.sessionId);
+    if (bySession) bySession.push(run);
+    else runsBySession.set(run.sessionId, [run]);
   }
 
   const pendingChats = new Set(overview.requests.map((req) => req.chatId));
+  const pendingSessions = new Set(overview.requests.map((req) => req.sessionId));
   const showRunningDelegations =
     effectiveDelegationVisibility(overview.delegationSettings) === "running";
 
@@ -265,19 +273,44 @@ export function buildChatHistory({
     let preview = "";
     let previewMs = -1;
     let topicCount = 0;
+    let activeTopicCount = 0;
     const topicTitles: string[] = [];
     let unread = false;
 
     for (const conversation of conversations) {
+      const conversationUnread =
+        !conversation.backgroundOnly &&
+        conversation.unreadSequence > (readCursors[conversation.id] ?? 0);
+      if (conversationUnread) {
+        unread = true;
+      }
       if (conversation.kind === "topic") {
         topicCount += 1;
         if (conversation.title) topicTitles.push(conversation.title);
-      }
-      if (
-        !conversation.backgroundOnly &&
-        conversation.unreadSequence > (readCursors[conversation.id] ?? 0)
-      ) {
-        unread = true;
+        if (!conversation.backgroundOnly) {
+          const sessionRuns = runsBySession.get(conversation.id) ?? [];
+          const hasActiveRun =
+            sessionRuns.some(
+              (run) =>
+                !run.quiet &&
+                run.status !== "queued" &&
+                run.status !== "paused",
+            ) || sessionRuns.some((run) => !run.quiet && run.waiting);
+          const hasPending = pendingSessions.has(conversation.id);
+          const clearedSeq =
+            clearedCursors !== undefined
+              ? (clearedCursors[conversation.id] ?? 0)
+              : (conversation.clearedSequence ?? 0);
+          const isTopicCleared =
+            !conversationUnread &&
+            !hasActiveRun &&
+            !hasPending &&
+            clearedSeq > 0 &&
+            conversation.unreadSequence <= clearedSeq;
+          if (!isTopicCleared) {
+            activeTopicCount += 1;
+          }
+        }
       }
       const messageMs = parseTime(conversation.messageAt);
       const finishedMs = parseTime(conversation.finishedAt);
@@ -321,6 +354,7 @@ export function buildChatHistory({
       sourceLabel,
       preview: preview === title ? "" : preview,
       topicCount,
+      activeTopicCount,
       topicTitles,
       lastActivityAt,
       lastActivityMs,
@@ -331,9 +365,16 @@ export function buildChatHistory({
     });
   }
 
-  entries.sort(
-    (a, b) => b.lastActivityMs - a.lastActivityMs || a.chat.id.localeCompare(b.chat.id),
-  );
+  entries.sort((a, b) => {
+    const aHasActiveTopics = a.activeTopicCount > 0 ? 1 : 0;
+    const bHasActiveTopics = b.activeTopicCount > 0 ? 1 : 0;
+    if (aHasActiveTopics !== bHasActiveTopics) {
+      return bHasActiveTopics - aHasActiveTopics;
+    }
+    return (
+      b.lastActivityMs - a.lastActivityMs || a.chat.id.localeCompare(b.chat.id)
+    );
+  });
 
   const visibleEntries = entries.filter((entry) => !entry.quiet);
   const groupCounts = new Map<ChatSourceGroup, number>();

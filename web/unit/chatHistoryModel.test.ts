@@ -199,27 +199,30 @@ test("buildChatHistory aggregates topics, status, recency, filters, quiet chats,
       badge === "user" ? "" : badge === "larkx" ? "Larkx" : "自动化",
   });
 
-  // Excludes agent-2; sorted by latest activity (including topic timestamps).
+  // Excludes agent-2; chats with un-cleared topics come first, then remaining chats by recency.
   assert.deepEqual(
     result.entries.map((entry) => entry.chat.id),
-    ["c-larkx", "c-quiet", "c-auto", "c-daily"],
+    ["c-larkx", "c-auto", "c-quiet", "c-daily"],
   );
 
   const larkx = result.entries[0];
   assert.equal(larkx.topicCount, 2);
+  assert.equal(larkx.activeTopicCount, 2);
   assert.equal(larkx.preview, "已定位到交叉编译缓存");
   assert.equal(larkx.status, "running");
   assert.equal(larkx.tabState, "active");
   assert.equal(larkx.quiet, false);
 
-  const quiet = result.entries[1];
-  assert.equal(quiet.quiet, true);
-  assert.equal(quiet.status, undefined);
-
-  const auto = result.entries[2];
+  const auto = result.entries[1];
+  assert.equal(auto.activeTopicCount, 1);
   assert.equal(auto.status, "waiting_user");
   assert.equal(auto.tabState, "closed");
   assert.equal(auto.unread, true);
+
+  const quiet = result.entries[2];
+  assert.equal(quiet.activeTopicCount, 0);
+  assert.equal(quiet.quiet, true);
+  assert.equal(quiet.status, undefined);
 
   // Trigger alert detects closed attention chat (c-auto).
   assert.equal(result.triggerAlert, "attention");
@@ -367,4 +370,142 @@ test("buildChatHistory keeps silent delegations quiet until running-only visibil
   assert.equal(runningDel.quiet, false);
   assert.equal(runningDel.status, "running");
   assert.equal(runningOnly.triggerAlert, "running");
+});
+
+test("buildChatHistory prioritizes chats with un-cleared topics ahead of newer cleared chats", () => {
+  const overview: ChatHistoryOverview = {
+    chats: [
+      makeChat({
+        id: "c-older-active",
+        title: "老对话（有未清理话题）",
+        updatedAt: "2026-11-24T08:00:00Z",
+      }),
+      makeChat({
+        id: "c-newer-cleared",
+        title: "新对话（话题均已清理）",
+        updatedAt: "2026-11-24T10:00:00Z",
+      }),
+      makeChat({
+        id: "c-newest-main",
+        title: "最新主对话（无话题）",
+        updatedAt: "2026-11-24T11:00:00Z",
+      }),
+    ],
+    conversations: [
+      makeConversation({
+        id: "t-old-cleared",
+        chatId: "c-older-active",
+        kind: "topic",
+        title: "旧话题",
+        messageAt: "2026-11-24T08:05:00Z",
+        unreadSequence: 2,
+      }),
+      makeConversation({
+        id: "t-old-active",
+        chatId: "c-older-active",
+        kind: "topic",
+        title: "未清理话题",
+        messageAt: "2026-11-24T08:10:00Z",
+        unreadSequence: 3,
+      }),
+      makeConversation({
+        id: "t-new-cleared",
+        chatId: "c-newer-cleared",
+        kind: "topic",
+        title: "已清理话题",
+        messageAt: "2026-11-24T10:05:00Z",
+        unreadSequence: 4,
+      }),
+      makeConversation({
+        id: "m-newest",
+        chatId: "c-newest-main",
+        kind: "main",
+        messageAt: "2026-11-24T11:05:00Z",
+        unreadSequence: 5,
+      }),
+    ],
+    runs: [],
+    requests: [],
+  };
+
+  const withActive = buildChatHistory({
+    agentId: "agent-1",
+    overview,
+    readCursors: {
+      "t-old-cleared": 2,
+      "t-old-active": 3,
+      "t-new-cleared": 4,
+      "m-newest": 5,
+    },
+    clearedCursors: {
+      "t-old-cleared": 2,
+      "t-new-cleared": 4,
+    },
+    openTabIds: new Set(),
+    titleOf: (chat) => chat.title,
+    sourceLabelOf: () => "",
+  });
+
+  assert.deepEqual(
+    withActive.entries.map((entry) => entry.chat.id),
+    ["c-older-active", "c-newest-main", "c-newer-cleared"],
+  );
+  assert.equal(withActive.entries[0].topicCount, 2);
+  assert.equal(withActive.entries[0].activeTopicCount, 1);
+  assert.equal(withActive.entries[2].activeTopicCount, 0);
+
+  // Once the remaining topic is cleared too, pure recency order is restored.
+  const allCleared = buildChatHistory({
+    agentId: "agent-1",
+    overview,
+    readCursors: {
+      "t-old-cleared": 2,
+      "t-old-active": 3,
+      "t-new-cleared": 4,
+      "m-newest": 5,
+    },
+    clearedCursors: {
+      "t-old-cleared": 2,
+      "t-old-active": 3,
+      "t-new-cleared": 4,
+    },
+    openTabIds: new Set(),
+    titleOf: (chat) => chat.title,
+    sourceLabelOf: () => "",
+  });
+  assert.deepEqual(
+    allCleared.entries.map((entry) => entry.chat.id),
+    ["c-newest-main", "c-newer-cleared", "c-older-active"],
+  );
+  assert.equal(allCleared.entries[2].activeTopicCount, 0);
+
+  // If a previously cleared topic receives a newer unread sequence, its Chat floats back to the top.
+  const revived = buildChatHistory({
+    agentId: "agent-1",
+    overview: {
+      ...overview,
+      conversations: overview.conversations.map((conv) =>
+        conv.id === "t-old-active" ? { ...conv, unreadSequence: 6 } : conv,
+      ),
+    },
+    readCursors: {
+      "t-old-cleared": 2,
+      "t-old-active": 6,
+      "t-new-cleared": 4,
+      "m-newest": 5,
+    },
+    clearedCursors: {
+      "t-old-cleared": 2,
+      "t-old-active": 3,
+      "t-new-cleared": 4,
+    },
+    openTabIds: new Set(),
+    titleOf: (chat) => chat.title,
+    sourceLabelOf: () => "",
+  });
+  assert.deepEqual(
+    revived.entries.map((entry) => entry.chat.id),
+    ["c-older-active", "c-newest-main", "c-newer-cleared"],
+  );
+  assert.equal(revived.entries[0].activeTopicCount, 1);
 });

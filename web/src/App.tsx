@@ -2236,6 +2236,7 @@ export default function App() {
                                         agent={agent}
                                         overview={overview.data}
                                         readCursors={readCursors}
+                                        clearedCursors={recentState.cleared}
                                         openTabs={workspace.tabs}
                                         activeTabId={currentTab?.id}
                                         canSplit={!compactWorkbench}
