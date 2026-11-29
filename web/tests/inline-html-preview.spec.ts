@@ -44,13 +44,21 @@ async function send(page: Page, text: string) {
   );
 }
 
-test("HTML previews expand in place under list items, nested lists, emphasis, headings, and tables", async ({
+test("HTML previews expand in place by default across standalone links, list items, nested lists, emphasis, headings, blockquotes, and tables", async ({
   page,
 }) => {
   const { scope } = context();
   const realScope = realpathSync(scope);
   const variantsDir = join(realScope, "output", "agent-sidebar-variants");
   mkdirSync(variantsDir, { recursive: true });
+  writeFileSync(
+    join(variantsDir, "standalone.html"),
+    "<!doctype html><h1>独立原型预览</h1>",
+  );
+  writeFileSync(
+    join(variantsDir, "bold-standalone.html"),
+    "<!doctype html><h1>加粗独立原型预览</h1>",
+  );
   writeFileSync(
     join(variantsDir, "single-row.html"),
     "<!doctype html><h1>单行视图对比页</h1>",
@@ -79,6 +87,10 @@ test("HTML previews expand in place under list items, nested lists, emphasis, he
   await createAgent(page, "原地预览 Agent", scope);
   const replyMarkdown = [
     "专门做了一份聚焦单行视图的深化对比页：",
+    "",
+    "[standalone.html](output/agent-sidebar-variants/standalone.html)",
+    "",
+    "**[bold-standalone.html](output/agent-sidebar-variants/bold-standalone.html)**",
     "",
     "- 预览文件：[output/agent-sidebar-variants/single-row.html](output/agent-sidebar-variants/single-row.html)",
     "  - 子说明：保留单行布局细节",
@@ -120,17 +132,59 @@ test("HTML previews expand in place under list items, nested lists, emphasis, he
     "末尾总结段落：这份总结位于整条回复的最底部。",
   );
 
-  // 1. Tight bullet list item expands inside its own <li> and above its nested <ul>
+  // 0. Standalone and bold-standalone HTML links expand by default and hide the redundant link above
+  const standaloneLink = response.getByRole("link", { name: "standalone.html" });
+  const standalonePreview = response.getByRole("region", {
+    name: "standalone.html",
+    exact: true,
+  });
+  await standalonePreview.scrollIntoViewIfNeeded();
+  await expect(standalonePreview).toBeVisible();
+  await expect(standaloneLink).toHaveCount(0);
+  await expect(
+    standalonePreview
+      .frameLocator("iframe")
+      .getByRole("heading", { name: "独立原型预览" }),
+  ).toBeVisible();
+  await standalonePreview.getByRole("button", { name: "收起预览" }).click();
+  await expect(standalonePreview).toHaveCount(0);
+  await expect(standaloneLink).toBeVisible();
+  await expect(standaloneLink).toBeFocused();
+  await expect(standaloneLink).toHaveAttribute("aria-expanded", "false");
+  await standaloneLink.click();
+  await expect(standalonePreview).toBeVisible();
+  await expect(standaloneLink).toHaveCount(0);
+
+  const boldStandaloneLink = response.getByRole("link", {
+    name: "bold-standalone.html",
+  });
+  const boldStandalonePreview = response.getByRole("region", {
+    name: "bold-standalone.html",
+    exact: true,
+  });
+  await boldStandalonePreview.scrollIntoViewIfNeeded();
+  await expect(boldStandalonePreview).toBeVisible();
+  await expect(boldStandaloneLink).toHaveCount(0);
+  await expect(
+    boldStandalonePreview
+      .frameLocator("iframe")
+      .getByRole("heading", { name: "加粗独立原型预览" }),
+  ).toBeVisible();
+  await boldStandalonePreview.getByRole("button", { name: "收起预览" }).click();
+  await expect(boldStandalonePreview).toHaveCount(0);
+  await expect(boldStandaloneLink).toBeVisible();
+  await expect(boldStandaloneLink).toBeFocused();
+
+  // 1. Tight bullet list item expands by default inside its own <li> and above its nested <ul>
   const singleRowLink = response.getByRole("link", {
     name: "output/agent-sidebar-variants/single-row.html",
   });
-  await expect(singleRowLink).toHaveAttribute("aria-expanded", "false");
-  await singleRowLink.click();
   await expect(singleRowLink).toHaveAttribute("aria-expanded", "true");
 
   const singleRowPreviewId = await singleRowLink.getAttribute("aria-controls");
   expect(singleRowPreviewId).toBeTruthy();
   const singleRowPreview = response.locator(`[id="${singleRowPreviewId}"]`);
+  await singleRowPreview.scrollIntoViewIfNeeded();
   await expect(
     singleRowPreview
       .frameLocator("iframe")
@@ -161,13 +215,14 @@ test("HTML previews expand in place under list items, nested lists, emphasis, he
     beforeNextItem: true,
   });
 
-  // 2. Nested list item owns its own independent inline preview inside the nested <li>
+  // 2. Nested list item owns its own independent inline preview expanded by default inside the nested <li>
   const nestedLink = response.getByRole("link", { name: "nested.html" });
-  await nestedLink.click();
+  await expect(nestedLink).toHaveAttribute("aria-expanded", "true");
   const nestedPreviewId = await nestedLink.getAttribute("aria-controls");
   expect(nestedPreviewId).toBeTruthy();
   expect(nestedPreviewId).not.toBe(singleRowPreviewId);
   const nestedPreview = response.locator(`[id="${nestedPreviewId}"]`);
+  await nestedPreview.scrollIntoViewIfNeeded();
   await expect(
     nestedPreview
       .frameLocator("iframe")
@@ -188,12 +243,13 @@ test("HTML previews expand in place under list items, nested lists, emphasis, he
   await expect(nestedLink).toBeFocused();
   await expect(nestedPreview).toHaveCount(0);
 
-  // 3. Link inside <strong> within <p> expands right below that <p>, above the heading & trailing text
+  // 3. Link inside <strong> within <p> expands by default right below that <p>, above the heading & trailing text
   const emphasizedLink = response.getByRole("link", { name: "强调对照" });
-  await emphasizedLink.click();
+  await expect(emphasizedLink).toHaveAttribute("aria-expanded", "true");
   const emphasizedPreviewId =
     await emphasizedLink.getAttribute("aria-controls");
   const emphasizedPreview = response.locator(`[id="${emphasizedPreviewId}"]`);
+  await emphasizedPreview.scrollIntoViewIfNeeded();
   await expect(
     emphasizedPreview
       .frameLocator("iframe")
@@ -209,11 +265,12 @@ test("HTML previews expand in place under list items, nested lists, emphasis, he
   await emphasizedLink.click();
   await expect(emphasizedPreview).toHaveCount(0);
 
-  // 4. Link inside heading expands right below the <h3>, above the blockquote
+  // 4. Link inside heading expands by default right below the <h3>, above the blockquote
   const headingLink = response.getByRole("link", { name: "heading.html" });
-  await headingLink.click();
+  await expect(headingLink).toHaveAttribute("aria-expanded", "true");
   const headingPreviewId = await headingLink.getAttribute("aria-controls");
   const headingPreview = response.locator(`[id="${headingPreviewId}"]`);
+  await headingPreview.scrollIntoViewIfNeeded();
   await expect(
     headingPreview
       .frameLocator("iframe")
@@ -229,11 +286,12 @@ test("HTML previews expand in place under list items, nested lists, emphasis, he
   await headingLink.click();
   await expect(headingPreview).toHaveCount(0);
 
-  // 5. Link inside blockquote expands in place without inheriting italic header text
+  // 5. Link inside blockquote expands by default in place without inheriting italic header text
   const quoteLink = response.getByRole("link", { name: "quote.html" });
-  await quoteLink.click();
+  await expect(quoteLink).toHaveAttribute("aria-expanded", "true");
   const quotePreviewId = await quoteLink.getAttribute("aria-controls");
   const quotePreview = response.locator(`[id="${quotePreviewId}"]`);
+  await quotePreview.scrollIntoViewIfNeeded();
   await expect(
     quotePreview
       .frameLocator("iframe")
@@ -251,11 +309,12 @@ test("HTML previews expand in place under list items, nested lists, emphasis, he
   await quoteLink.click();
   await expect(quotePreview).toHaveCount(0);
 
-  // 6. Link inside table expands right below the table, above the trailing paragraph
+  // 6. Link inside table expands by default right below the table, above the trailing paragraph
   const tableLink = response.getByRole("link", { name: "table.html" });
-  await tableLink.click();
+  await expect(tableLink).toHaveAttribute("aria-expanded", "true");
   const tablePreviewId = await tableLink.getAttribute("aria-controls");
   const tablePreview = response.locator(`[id="${tablePreviewId}"]`);
+  await tablePreview.scrollIntoViewIfNeeded();
   await expect(
     tablePreview
       .frameLocator("iframe")
@@ -279,15 +338,15 @@ test("HTML previews expand in place under list items, nested lists, emphasis, he
   await tableLink.click();
   await expect(tablePreview).toHaveCount(0);
 
-  // 7. User prompt bullet list also expands in place inside its own <li>
+  // 7. User prompt bullet list also expands by default in place inside its own <li>
   const userPrompt = turn.locator(".user-message");
   const userLink = userPrompt.getByRole("link", {
     name: "output/agent-sidebar-variants/single-row.html",
   });
-  await expect(userLink).toHaveAttribute("aria-expanded", "false");
-  await userLink.click();
+  await expect(userLink).toHaveAttribute("aria-expanded", "true");
   const userPreviewId = await userLink.getAttribute("aria-controls");
   const userPreview = userPrompt.locator(`[id="${userPreviewId}"]`);
+  await userPreview.scrollIntoViewIfNeeded();
   await expect(
     userPreview
       .frameLocator("iframe")

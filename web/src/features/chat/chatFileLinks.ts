@@ -19,6 +19,7 @@ export type HtmlPreview = { src: string; title: string };
 
 export type HtmlPreviewNode = {
   type?: string;
+  value?: string;
   tagName?: string;
   properties?: Record<string, unknown>;
   children?: HtmlPreviewNode[];
@@ -42,10 +43,26 @@ const nestedHtmlPreviewBlocks = new Set([
   "h6",
 ]);
 
+// Inline formatting wrappers that do not add visible prose around a standalone
+// HTML link (for example `**[report.html](report.html)**`).
+const standaloneHtmlLinkWrappers = new Set([
+  "strong",
+  "em",
+  "b",
+  "i",
+  "del",
+  "s",
+  "u",
+  "mark",
+  "span",
+  "small",
+]);
+
 export function findBlockHtmlPreview(
   node: HtmlPreviewNode | undefined,
   endpoint: string | undefined,
   origin: string,
+  options?: { excludeFragment?: boolean },
 ): HtmlPreview | null {
   function visit(children: HtmlPreviewNode[] | undefined): HtmlPreview | null {
     for (const child of children ?? []) {
@@ -54,7 +71,8 @@ export function findBlockHtmlPreview(
         const href = child.properties?.href;
         const preview =
           typeof href === "string" && chatHtmlPreview(href, endpoint, origin);
-        if (preview) return preview;
+        if (preview && (!options?.excludeFragment || !preview.src.includes("#")))
+          return preview;
         continue;
       }
       if (child.tagName && nestedHtmlPreviewBlocks.has(child.tagName)) continue;
@@ -64,6 +82,36 @@ export function findBlockHtmlPreview(
     return null;
   }
   return visit(node?.children);
+}
+
+export function findStandaloneHtmlPreview(
+  node: HtmlPreviewNode | undefined,
+  endpoint: string | undefined,
+  origin: string,
+): HtmlPreview | null {
+  function unwrap(children: HtmlPreviewNode[] | undefined): HtmlPreview | null {
+    const meaningful = (children ?? []).filter((child) => {
+      if (child.type === "comment") return false;
+      if (child.type === "text") {
+        return typeof child.value === "string" && child.value.trim().length > 0;
+      }
+      return true;
+    });
+    if (meaningful.length !== 1) return null;
+    const only = meaningful[0];
+    if (only.type !== "element") return null;
+    if (only.tagName === "a") {
+      const href = only.properties?.href;
+      return typeof href === "string"
+        ? chatHtmlPreview(href, endpoint, origin)
+        : null;
+    }
+    if (only.tagName && standaloneHtmlLinkWrappers.has(only.tagName)) {
+      return unwrap(only.children);
+    }
+    return null;
+  }
+  return unwrap(node?.children);
 }
 
 export function chatPreviewURL(

@@ -5,6 +5,7 @@ import {
   chatHtmlPreview,
   chatPreviewURL,
   findBlockHtmlPreview,
+  findStandaloneHtmlPreview,
   htmlViewerURL,
   parseHtmlPreviewURL,
   resolveChatFile,
@@ -398,6 +399,106 @@ test("findBlockHtmlPreview finds inline HTML links inside paragraphs, lists, hea
         linkNode("report.html:12:3"),
         linkNode("notes.md"),
       ]),
+      endpoint,
+      origin,
+    ),
+    null,
+  );
+
+  // excludeFragment skips section-jump anchor links when picking default previews.
+  assert.deepEqual(
+    findBlockHtmlPreview(
+      element("p", [linkNode("output/nested.html#notes")]),
+      endpoint,
+      origin,
+    ),
+    {
+      src: chatPreviewURL(endpoint, "html", "output/nested.html", "#notes"),
+      title: "nested.html",
+    },
+  );
+  assert.equal(
+    findBlockHtmlPreview(
+      element("p", [linkNode("output/nested.html#notes")]),
+      endpoint,
+      origin,
+      { excludeFragment: true },
+    ),
+    null,
+  );
+  assert.deepEqual(
+    findBlockHtmlPreview(
+      element("p", [
+        linkNode("output/nested.html#notes"),
+        linkNode("output/agent-sidebar-variants/single-row.html"),
+      ]),
+      endpoint,
+      origin,
+      { excludeFragment: true },
+    ),
+    singleRow,
+  );
+});
+
+test("findStandaloneHtmlPreview distinguishes bare/formatted HTML links from prose or multi-link blocks", () => {
+  const endpoint = "/api/runs/1/preview";
+  const expected = {
+    src: chatPreviewURL(endpoint, "html", "option-2-living-atlas.html"),
+    title: "option-2-living-atlas.html",
+  };
+
+  assert.deepEqual(
+    findStandaloneHtmlPreview(
+      element("p", [linkNode("option-2-living-atlas.html")]),
+      endpoint,
+      origin,
+    ),
+    expected,
+  );
+
+  assert.deepEqual(
+    findStandaloneHtmlPreview(
+      element("p", [
+        { type: "text", value: "  " },
+        element("strong", [
+          element("em", [linkNode("option-2-living-atlas.html")]),
+        ]),
+        { type: "text", value: "\n" },
+      ]),
+      endpoint,
+      origin,
+    ),
+    expected,
+  );
+
+  assert.equal(
+    findStandaloneHtmlPreview(
+      element("p", [
+        { type: "text", value: "请查看 " },
+        linkNode("option-2-living-atlas.html"),
+      ]),
+      endpoint,
+      origin,
+    ),
+    null,
+  );
+
+  assert.equal(
+    findStandaloneHtmlPreview(
+      element("p", [
+        linkNode("option-2-living-atlas.html"),
+        { type: "text", value: " " },
+        linkNode("other.html"),
+      ]),
+      endpoint,
+      origin,
+    ),
+    null,
+  );
+
+  assert.equal(
+    findStandaloneHtmlPreview(
+      element("p", [linkNode("https://example.test/foreign.html")]),
       endpoint,
       origin,
     ),

@@ -1388,9 +1388,6 @@ test("chat previews HTML inline, resolves report images and copies the actual fi
   const response = turn.locator(".chat-response");
   const link = response.getByRole("link", { name: "工作区报告" });
   const panel = response.getByRole("region", { name: report, exact: true });
-  await expect(link).toHaveAttribute("aria-expanded", "false");
-  await expect(response.locator("iframe")).toHaveCount(0);
-  await link.press("Enter");
   await expect(link).toHaveAttribute("aria-expanded", "true");
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(page.getByRole("tab", { name: report })).toHaveCount(0);
@@ -1409,6 +1406,10 @@ test("chat previews HTML inline, resolves report images and copies the actual fi
   await panel.getByRole("button", { name: "收起预览" }).click();
   await expect(link).toBeFocused();
   await expect(response.locator("iframe")).toHaveCount(0);
+  await link.press("Enter");
+  await expect(link).toHaveAttribute("aria-expanded", "true");
+  await link.click();
+  await expect(panel).toHaveCount(0);
   await link.click({ button: "right" });
   await page.getByRole("menuitem", { name: "在聊天中预览" }).click();
   await expect(frame.getByRole("heading", { name: "对照报告" })).toBeVisible();
@@ -1417,8 +1418,11 @@ test("chat previews HTML inline, resolves report images and copies the actual fi
 
   const prompt = turn.locator(".user-message");
   const attachment = prompt.getByRole("button", { name: report, exact: true });
-  const uploaded = prompt.getByRole("region", { name: report, exact: true });
   await expect(attachment).toHaveAttribute("aria-expanded", "true");
+  const uploadedId = await attachment.getAttribute("aria-controls");
+  expect(uploadedId).toBeTruthy();
+  const uploaded = prompt.locator(`[id="${uploadedId}"]`);
+  await uploaded.scrollIntoViewIfNeeded();
   const uploadedFrame = uploaded.frameLocator("iframe");
   await expect(
     uploadedFrame.getByRole("heading", { name: "对照报告" }),
@@ -1484,19 +1488,20 @@ test("chat HTML links preview in Lever and hand off the original file", async ({
   const reply: Run = await message.json();
   const turn = page.locator(`[data-run-id="${reply.id}"]`);
   await expect(turn).toHaveAttribute("data-status", "completed");
-  const replyLink = turn
-    .locator(".chat-response")
-    .getByRole("link", { name: "产物", exact: true });
-  const pasted = turn
-    .locator(".user-message")
-    .getByRole("link", { name: "粘贴的预览链接" });
-  await expect(replyLink).toHaveAttribute("aria-expanded", "true");
-  await expect(pasted).toHaveAttribute("aria-expanded", "true");
+  const replyResponse = turn.locator(".chat-response");
+  const replyLink = replyResponse.getByRole("link", { name: "产物", exact: true });
+  const replyPanel = replyResponse
+    .getByRole("region", { name, exact: true })
+    .first();
   const prompt = turn.locator(".user-message");
+  const pasted = prompt.getByRole("link", { name: "粘贴的预览链接" });
+  const pastedPanel = prompt.getByRole("region", { name, exact: true }).nth(1);
+  await expect(replyPanel).toBeVisible();
+  await expect(replyLink).toHaveCount(0);
+  await expect(pastedPanel).toBeVisible();
+  await expect(pasted).toHaveCount(0);
   const jump = prompt.getByRole("link", { name: "指定章节" });
   await expect(jump).toHaveAttribute("aria-expanded", "false");
-  const previewId = await pasted.getAttribute("aria-controls");
-  const pastedPanel = prompt.locator(`[id="${previewId}"]`);
   await expect(
     pastedPanel.frameLocator("iframe").getByRole("button", { name: "Try" }),
   ).toBeVisible();
@@ -1508,16 +1513,21 @@ test("chat HTML links preview in Lever and hand off the original file", async ({
   await expect(page.getByRole("tab", { name, exact: true })).toHaveCount(0);
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await pastedPanel.getByRole("button", { name: "收起预览" }).click();
+  await expect(pasted).toBeVisible();
   await expect(pasted).toBeFocused();
   await expect(pasted).toHaveAttribute("aria-expanded", "false");
-  await expect(pastedPanel).toHaveCount(0);
+  await expect(prompt.getByRole("region", { name, exact: true })).toHaveCount(1);
   await jump.click();
+  const jumpPreview = prompt
+    .locator(".chat-inline-html-preview")
+    .filter({ has: page.locator('iframe[src$="#notes"]') });
+  await expect(jump).toHaveCount(0);
   await expect(
-    prompt
-      .frameLocator('iframe[src$="#notes"]')
-      .getByRole("button", { name: "Try" }),
+    jumpPreview.frameLocator("iframe").getByRole("button", { name: "Try" }),
   ).toBeVisible();
-  await jump.click();
+  await jumpPreview.getByRole("button", { name: "收起预览" }).click();
+  await expect(jump).toBeVisible();
+  await expect(jump).toBeFocused();
   await expect(prompt.locator('iframe[src$="#notes"]')).toHaveCount(0);
   const inline = turn.locator(".chat-visualization");
   await expect(inline.locator("iframe")).toHaveAttribute("title", "内嵌图表");
@@ -1535,9 +1545,7 @@ test("chat HTML links preview in Lever and hand off the original file", async ({
   );
   await expanded.press("Escape");
   await expect(quick).toBeFocused();
-  const replyPreviewId = await replyLink.getAttribute("aria-controls");
-  await turn
-    .locator(`[id="${replyPreviewId}"]`)
+  await replyPanel
     .getByRole("button", { name: "在网页标签中打开" })
     .click();
   const panel = page.getByRole("tabpanel", { name, exact: true });
@@ -1606,8 +1614,10 @@ test("chat HTML links preview in Lever and hand off the original file", async ({
     });
   });
   await jump.click();
-  const jumpPreviewId = await jump.getAttribute("aria-controls");
-  const header = prompt.locator(`[id="${jumpPreviewId}"] header`);
+  const jumpPanel = prompt
+    .locator(".chat-inline-html-preview")
+    .filter({ has: page.locator('iframe[src$="#notes"]') });
+  const header = jumpPanel.locator("header");
   const external = header.getByRole("button", { name: "在系统浏览器中打开" });
   await expect(external).toBeEnabled();
   expect(
@@ -1627,7 +1637,7 @@ test("chat HTML links preview in Lever and hand off the original file", async ({
   ]);
   await header.getByRole("button", { name: "快速预览" }).hover();
   await expect(page.getByRole("tooltip", { name: "快速预览" })).toBeVisible();
-  await prompt.locator(`[id="${jumpPreviewId}"]`).evaluate((element) => {
+  await jumpPanel.evaluate((element) => {
     element.style.width = "200px";
   });
   expect(

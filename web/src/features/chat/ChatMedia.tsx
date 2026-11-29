@@ -26,6 +26,7 @@ import {
 } from "./HtmlPreview";
 import {
   findBlockHtmlPreview,
+  findStandaloneHtmlPreview,
   htmlViewerURL,
   type HtmlPreview,
   type HtmlPreviewNode,
@@ -195,15 +196,19 @@ export function ChatHtmlParagraph({
   const paragraph = <defaultComponents.p node={node} {...props} />;
   const preview = findBlockHtmlPreview(node, endpoint, location.origin);
   if (!preview) return paragraph;
-  const wholeReport =
-    node?.children.length === 1 &&
-    node.children[0].type === "element" &&
-    node.children[0].tagName === "a" &&
-    !preview.src.includes("#");
+  const defaultPreview = !isAnimating
+    ? findBlockHtmlPreview(node, endpoint, location.origin, {
+        excludeFragment: true,
+      })
+    : null;
+  const standalone = Boolean(
+    findStandaloneHtmlPreview(node, endpoint, location.origin),
+  );
   return (
     <InlineHtmlPreview
       key={preview.src}
-      defaultPreview={!isAnimating && wholeReport ? preview : undefined}
+      defaultPreview={defaultPreview ?? undefined}
+      replaceChildren={standalone}
     >
       {paragraph}
     </InlineHtmlPreview>
@@ -216,6 +221,7 @@ function ChatHtmlListItem({
   ...props
 }: ComponentProps<"li"> & ExtraProps) {
   const endpoint = useContext(ChatPreviewEndpoint);
+  const { isAnimating } = useContext(StreamdownContext);
   const preview = findBlockHtmlPreview(node, endpoint, location.origin);
   if (!preview) {
     return (
@@ -226,6 +232,7 @@ function ChatHtmlListItem({
   }
   let before: ReactNode = children;
   let after: ReactNode;
+  let beforeNodes = node?.children;
   if (Array.isArray(children)) {
     const splitAt = children.findIndex((child) => {
       const tag = childTagName(child);
@@ -241,12 +248,40 @@ function ChatHtmlListItem({
       ) {
         before = children.slice(0, splitAt);
         after = tail;
+        const astSplitAt = node?.children.findIndex(
+          (child) =>
+            child.type === "element" &&
+            child.tagName !== undefined &&
+            listNestedBlocks.has(child.tagName),
+        );
+        if (astSplitAt !== undefined && astSplitAt > 0) {
+          beforeNodes = node?.children.slice(0, astSplitAt);
+        }
       }
     }
   }
+  const defaultPreview = !isAnimating
+    ? findBlockHtmlPreview(node, endpoint, location.origin, {
+        excludeFragment: true,
+      })
+    : null;
+  const standalone = Boolean(
+    findStandaloneHtmlPreview(
+      { children: beforeNodes },
+      endpoint,
+      location.origin,
+    ),
+  );
   return (
     <defaultComponents.li node={node} {...props}>
-      <InlineHtmlPreview after={after}>{before}</InlineHtmlPreview>
+      <InlineHtmlPreview
+        key={preview.src}
+        defaultPreview={defaultPreview ?? undefined}
+        replaceChildren={standalone}
+        after={after}
+      >
+        {before}
+      </InlineHtmlPreview>
     </defaultComponents.li>
   );
 }
@@ -256,11 +291,22 @@ function createChatHtmlBlock<P extends ExtraProps>(
 ) {
   return function ChatHtmlBlock(props: P) {
     const endpoint = useContext(ChatPreviewEndpoint);
+    const { isAnimating } = useContext(StreamdownContext);
     const element = <Component {...props} />;
-    return findBlockHtmlPreview(props.node, endpoint, location.origin) ? (
-      <InlineHtmlPreview>{element}</InlineHtmlPreview>
-    ) : (
-      element
+    const preview = findBlockHtmlPreview(props.node, endpoint, location.origin);
+    if (!preview) return element;
+    const defaultPreview = !isAnimating
+      ? findBlockHtmlPreview(props.node, endpoint, location.origin, {
+          excludeFragment: true,
+        })
+      : null;
+    return (
+      <InlineHtmlPreview
+        key={preview.src}
+        defaultPreview={defaultPreview ?? undefined}
+      >
+        {element}
+      </InlineHtmlPreview>
     );
   };
 }
@@ -300,6 +346,7 @@ export function ChatHtmlLink({
       href={htmlViewerURL(preview.src)}
       target="_blank"
       rel="noopener noreferrer"
+      data-html-preview-trigger={inline?.id}
       aria-expanded={inline ? expanded : undefined}
       aria-controls={expanded ? inline?.id : undefined}
       {...(actions &&

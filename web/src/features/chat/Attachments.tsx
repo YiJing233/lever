@@ -193,6 +193,7 @@ function HtmlAttachmentTrigger({
       className="attachment-open"
       aria-label={preview.title}
       title={title}
+      data-html-preview-trigger={inline?.id}
       aria-expanded={expanded}
       aria-controls={expanded ? inline?.id : undefined}
       onClick={({ currentTarget }) => inline?.toggle(preview, currentTarget)}
