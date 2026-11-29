@@ -12,7 +12,30 @@ import (
 	"lever/internal/model"
 )
 
+// worksRoutes serves Works and Automations. Paired devices reach the same
+// handlers through the peer API, which applies their access level first.
+func (s *Server) worksRoutes(mux *http.ServeMux) {
+	s.taskRoutes(mux)
+	s.workItemRoutes(mux)
+	s.automationRoutes(mux)
+}
+
 func (s *Server) taskRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/tasks/snapshot", func(w http.ResponseWriter, r *http.Request) {
+		snapshot, err := s.App.WorksSnapshot(r.Context())
+		respond(w, snapshot, err)
+	})
+	mux.HandleFunc("PATCH /api/tasks/notes/{id}/tasks/{task}", func(w http.ResponseWriter, r *http.Request) {
+		var input struct {
+			Done bool `json:"done"`
+		}
+		if err := read(w, r, &input); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		note, err := s.App.SetNoteTaskDone(r.Context(), r.PathValue("id"), r.PathValue("task"), input.Done)
+		respond(w, note, err)
+	})
 	mux.HandleFunc("GET /api/tasks/notes/references", func(w http.ResponseWriter, r *http.Request) {
 		refs, err := s.App.NoteReferences(r.Context())
 		respond(w, refs, err)

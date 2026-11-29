@@ -6,6 +6,21 @@
 
 ---
 
+## 0. 落地实现说明（与下文方案的差异）
+
+实现时在不改变用户语义的前提下做了以下简化，后文保留原始方案供对照：
+
+1. **合并只在 Owner 上做一次**：`PUT /tasks/notes/{id}` 新增可选 `base`（编辑起点的标题、项目与正文）。版本落后时 Owner 用 `internal/notes/merge.go` 递归三方合并（列表项、表格单元格、任务完成状态与文字可分别合并），手机直连保存和 Hub 信箱回放共用这一条路径，iOS 端不再实现合并。
+2. **Works 路由复用本机 API**：`/peer/v1/tasks/*`、`/peer/v1/settings/task-*`、`/peer/v1/agents/{id}/task-queue` 经 `internal/remote/peer_works.go` 按权限把关后转交桌面同一套 Works handler，没有复制业务实现。新增聚合接口 `GET /tasks/snapshot`、`GET /tasks/automation-snapshot` 和单任务勾选 `PATCH /tasks/notes/{id}/tasks/{taskId}`。
+3. **特性名**：`works_v1`、`automations_v1`、`mailbox_v1`（笔记归入 `works_v1`）。
+4. **Hub 信箱**：手机提交 `POST /api/spaces/{space}/outbox/{node}`（附件先 `PUT .../outbox/{node}/assets/{sha256}`），Owner 连上 `/ws/sync` 后收到 `mailbox` 帧，以原发送者身份经 peer API 回放，结果写回 `POST /api/spaces/{space}/mailbox/{id}`；Owner 本地 `remote_mailbox` 记录结果，重复投递不会重复执行。只允许笔记、待办、截止时间、视图、流程状态和运行“已处理”等可等待的修改，派发、运行和自动化配置必须在线。
+5. **冲突处理**：手机在线保存遇到重叠修改时，在手机上三选一（另存一份 / 用手机版本 / 放弃）；经 Hub 信箱回放时遇到重叠修改，Owner 自动把手机版本另存为“(offline copy)”笔记（任务 ID 重新生成），两端都能在笔记列表看到，没有单独的桌面冲突横幅。
+6. **版本号**：待办使用字段级 PATCH，未新增 revision；自动化配置只能在线修改，因此也未新增 revision。Owner 在 `peer_clock.works` 记录 Works 事件计数，作为节点描述的 `worksRevision`，Hub 据此刷新离线副本（看板、自动化、最近 100 篇笔记）。
+7. **iOS 存储与通知**：沿用 GRDB 的 `kv` 表保存快照、笔记缓存（含最近活跃笔记后台预热以支撑离线全文检索）、草稿（`note-drafts`）、交接配置（`handover`）与待同步队列（`works-outbox`），没有新增数据表；附件按 SHA-256 存在 `Application Support/NoteAssets`。任务截止时间通过 `UNUserNotificationCenter` 在手机本地注册定时提醒（含推迟 15 分钟 / 1 小时及点击直达任务详情），断网离线同样准点触发。
+8. **边界取舍（保留在桌面端）**：外部任务源支持在 iOS（`admin` 档）查看同步状态与报错、启停开关、手动触发立即同步与移除，不重复实现桌面端首次绑定时的多步动态探测向导（`inspect` / `preview` / `lark-preview`）；自动化运行复用现有 Hub 会话级加密 APNs 推送，不另建独立推送通道；笔记中的画板/导图节点在手机端无损透传，不在小屏提供画板编辑。
+
+---
+
 ## 1. 已确认设计决策与核心不变量
 
 ### 1.1 四项已确认决策

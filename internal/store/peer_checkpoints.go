@@ -5,12 +5,31 @@ import (
 	"fmt"
 )
 
+// WorksEventTypes lists the events that change Works or Automations.
+const WorksEventTypes = `'task-note','note-handover','work-items','external-tasks','task-workflow','task-views','task-deadlines','task-reminder-settings','task-dispatch-settings','task-sources','task-notes-directory','automations','automation-runs'`
+
 // Only structural changes and status transitions advance the hot window.
 // Token deltas update runs.data and never schedule a Hub write.
 func initPeerCheckpoints(tx *sql.Tx) error {
 	if _, err := tx.Exec(`CREATE TABLE IF NOT EXISTS peer_clock(singleton INTEGER PRIMARY KEY, revision INTEGER NOT NULL, visibility INTEGER NOT NULL);
-		INSERT OR IGNORE INTO peer_clock VALUES(1,1,1);
+		INSERT OR IGNORE INTO peer_clock(singleton,revision,visibility) VALUES(1,1,1);
 		CREATE TABLE IF NOT EXISTS peer_chat_revisions(chat_id TEXT PRIMARY KEY REFERENCES chats ON DELETE CASCADE,revision INTEGER NOT NULL)`); err != nil {
+		return err
+	}
+	// Works changes are file and table writes announced as events. Their
+	// revision lets the Hub refresh its offline copy of the board.
+	var hasWorks bool
+	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info('peer_clock') WHERE name='works')").Scan(&hasWorks); err != nil {
+		return err
+	}
+	if !hasWorks {
+		if _, err := tx.Exec("ALTER TABLE peer_clock ADD COLUMN works INTEGER NOT NULL DEFAULT 1"); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(`CREATE TRIGGER IF NOT EXISTS peer_index_works AFTER INSERT ON events
+		WHEN json_extract(NEW.data,'$.type') IN (` + WorksEventTypes + `)
+		BEGIN UPDATE peer_clock SET works=works+1 WHERE singleton=1; END`); err != nil {
 		return err
 	}
 	for _, v := range []struct {

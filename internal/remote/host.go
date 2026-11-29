@@ -35,6 +35,7 @@ type Host struct {
 	nodesChanged              chan struct{}
 	peerOnce                  sync.Once
 	peerMux                   http.Handler
+	works                     http.Handler
 	lanClient                 lanclient.Client
 	lanMu                     sync.Mutex
 	listenAddr, advertiseAddr string
@@ -118,9 +119,10 @@ func readLocalPolicy(ctx context.Context, db *sql.DB) LocalPolicy {
 	return out
 }
 
-func Start(a *app.App) *Host {
+// Start runs remote access. works serves the local Works API to paired devices.
+func Start(a *app.App, works http.Handler) *Host {
 	ctx, cancel := context.WithCancel(a.Context())
-	h := &Host{nodes: map[string]*connectedNode{}, nodesChanged: make(chan struct{}, 1), App: a, ctx: ctx, cancel: cancel, configChanged: make(chan struct{}, 1), clients: map[model.SharedScope]*connection{}, lanTickets: map[string]int64{}}
+	h := &Host{works: works, nodes: map[string]*connectedNode{}, nodesChanged: make(chan struct{}, 1), App: a, ctx: ctx, cancel: cancel, configChanged: make(chan struct{}, 1), clients: map[model.SharedScope]*connection{}, lanTickets: map[string]int64{}}
 	h.wg.Add(2)
 	go h.pollNodes()
 	go h.manage()
@@ -408,6 +410,7 @@ func (h *Host) sync(ctx context.Context, c *connection) error {
 			}
 		}
 	}()
+	mailbox := make(chan struct{}, 1)
 	if m.Role.Executes() {
 		var reports sync.WaitGroup
 		if slices.Contains(hello.Features, p.FeatureTunnel) && hello.TunnelID != "" {
@@ -428,6 +431,10 @@ func (h *Host) sync(ctx context.Context, c *connection) error {
 				}
 			}
 		}()
+		if slices.Contains(hello.Features, p.FeatureMailbox) {
+			reports.Add(1)
+			go func() { defer reports.Done(); h.serveMailbox(readctx, st, mailbox) }()
+		}
 		defer func() { done(); reports.Wait() }()
 	}
 
@@ -530,6 +537,11 @@ func (h *Host) sync(ctx context.Context, c *connection) error {
 				return errors.New("unexpected scope")
 			}
 			switch f.Type {
+			case "mailbox":
+				select {
+				case mailbox <- struct{}{}:
+				default:
+				}
 			case "offer_command":
 				if m.Role.Executes() && len(f.RPCID) == 36 {
 					h.acceptOffer(ctx, st, f)

@@ -123,6 +123,21 @@ type AutomationChangeSummary struct {
 	Deletions int `json:"deletions"`
 }
 
+// AutomationEventType is an installed plugin's event source a remote editor can choose.
+type AutomationEventType struct {
+	PluginID     string                  `json:"pluginId"`
+	Enabled      bool                    `json:"enabled"`
+	Label        string                  `json:"label"`
+	Contribution EventSourceContribution `json:"contribution"`
+}
+
+// AutomationSnapshot contains everything a remote Automations view reads in one request.
+type AutomationSnapshot struct {
+	Automations []Automation          `json:"automations"`
+	Runs        []AutomationRun       `json:"runs"`
+	EventTypes  []AutomationEventType `json:"eventTypes"`
+}
+
 type AutomationRun struct {
 	CanPause         bool                     `json:"canPause,omitempty"`
 	ID               string                   `json:"id"`

@@ -193,7 +193,7 @@ func TestRemoteTaskAndArchive(t *testing.T) {
 		t.Fatal("failed to simulate lost receipt")
 	}
 	f.s.Remote.Close()
-	f.s.Remote = remote.Start(f.a)
+	f.s.Remote = remote.Start(f.a, f.s.Works)
 	type detail struct {
 		Task    p.Task
 		History []p.Dispatch

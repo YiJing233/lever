@@ -25,6 +25,7 @@ var ErrTaskNoteVersion = errors.New("The task note has a newer version")
 
 type noteCatalog struct {
 	summaries   []model.TaskNoteSummary
+	noteTasks   map[string][]notes.Task
 	notes       map[string]model.TaskNote
 	tasks       map[string]noteTask
 	broken      map[string]error
@@ -37,6 +38,7 @@ type parsedNote struct {
 	links   []string
 	note    model.TaskNote
 	markers map[string]notes.Marker
+	tasks   []notes.Task
 }
 
 func (p parsedNote) matches(info fs.FileInfo) bool {
@@ -59,6 +61,7 @@ func (a *App) readNotes(ctx context.Context) (noteCatalog, error) {
 		tasks:     map[string]noteTask{},
 		broken:    map[string]error{},
 		conflicts: map[string]error{},
+		noteTasks: map[string][]notes.Task{},
 	}
 	root := a.notesDir
 	files := make(map[string]parsedNote)
@@ -136,8 +139,9 @@ func (a *App) readNotes(ctx context.Context) (noteCatalog, error) {
 		} else {
 			catalog.notes[note.ID] = note
 			catalog.summaries = append(catalog.summaries, model.TaskNoteSummary{
-				ID: note.ID, Title: note.Title, State: note.State, Directory: root, Markdown: markdownPath(rel), Links: parsed.links,
+				ID: note.ID, Title: note.Title, Project: note.Project, Version: note.Version, State: note.State, Directory: root, Markdown: markdownPath(rel), Links: parsed.links,
 			})
+			catalog.noteTasks[note.ID] = parsed.tasks
 		}
 		for id, marker := range parsed.markers {
 			if previous, exists := catalog.tasks[id]; exists {
@@ -200,7 +204,7 @@ func decodeTaskNote(file model.FileContent) (parsedNote, error) {
 	markers, err := notes.Markers(doc.Blocks)
 	return parsedNote{
 		note:    model.TaskNote{ID: doc.ID, Title: doc.Title, Project: doc.Project, Version: file.Version, Content: body},
-		markers: markers, links: notes.Links(doc.Blocks),
+		markers: markers, links: notes.Links(doc.Blocks), tasks: notes.Tasks(doc.Blocks),
 	}, err
 }
 
@@ -280,20 +284,15 @@ func (a *App) writeTaskNote(ctx context.Context, id string, input model.TaskNote
 	if input.ID != id || !notes.IDPattern.MatchString(id) || !validTaskLabel(input.Title) || !validTaskLabel(input.Project) {
 		return result, invalid("Enter a valid note ID, title and project name")
 	}
-	blocks, markers, err := notes.ParseContent(input.Content)
+	blocks, _, err := notes.ParseContent(input.Content)
 	if err != nil {
 		return result, invalid(err.Error())
 	}
-	input.Content, err = notes.Content(blocks)
-	if err != nil {
-		return result, invalid(err.Error())
-	}
-	source, err := notes.Encode(notes.Document{ID: id, Title: input.Title, Project: input.Project, Blocks: blocks})
-	if err != nil {
-		return result, invalid(err.Error())
-	}
-	if len(source) > workspace.MaxFileBytes {
-		return result, invalid("The serialized note exceeds 2 MiB")
+	var base []notes.Node
+	if input.Base != nil {
+		if base, _, err = notes.ParseContent(input.Base.Content); err != nil {
+			return result, invalid(err.Error())
+		}
 	}
 
 	a.notesMu.Lock()
@@ -318,25 +317,49 @@ func (a *App) writeTaskNote(ctx context.Context, id string, input model.TaskNote
 		}
 		return result, conflict("Restore the deleted note before saving changes")
 	}
-	if exists && current.Title == input.Title && current.Project == input.Project && string(current.Content) == string(input.Content) {
-		return current, nil
+	unchanged := func() (bool, error) {
+		input.Content, err = notes.Content(blocks)
+		if err != nil {
+			return false, invalid(err.Error())
+		}
+		return exists && current.Title == input.Title && current.Project == input.Project && string(current.Content) == string(input.Content), nil
+	}
+	if same, err := unchanged(); err != nil || same {
+		return current, err
+	}
+	if !create && exists && input.Version != current.Version {
+		if input.Base == nil {
+			return result, ErrTaskNoteVersion
+		}
+		if input, blocks, err = mergeTaskNote(input, blocks, base, current); err != nil {
+			return result, err
+		}
+		if same, err := unchanged(); err != nil || same {
+			return current, err
+		}
 	}
 	if create && exists {
 		return result, conflict("This note ID is already in use")
 	}
-	if !create {
-		if !exists {
-			if err := catalog.broken[input.Path]; err != nil {
-				return result, err
-			}
-			if catalog.unavailable != nil {
-				return result, catalog.unavailable
-			}
-			return result, os.ErrNotExist
+	if !create && !exists {
+		if err := catalog.broken[input.Path]; err != nil {
+			return result, err
 		}
-		if input.Version != current.Version {
-			return result, ErrTaskNoteVersion
+		if catalog.unavailable != nil {
+			return result, catalog.unavailable
 		}
+		return result, os.ErrNotExist
+	}
+	source, err := notes.Encode(notes.Document{ID: id, Title: input.Title, Project: input.Project, Blocks: blocks})
+	if err != nil {
+		return result, invalid(err.Error())
+	}
+	if len(source) > workspace.MaxFileBytes {
+		return result, invalid("The serialized note exceeds 2 MiB")
+	}
+	markers, err := notes.Markers(blocks)
+	if err != nil {
+		return result, invalid(err.Error())
 	}
 	for taskID, marker := range markers {
 		if task := catalog.tasks[taskID]; task.NoteID != "" && task.NoteID != id {
@@ -359,6 +382,7 @@ func (a *App) writeTaskNote(ctx context.Context, id string, input model.TaskNote
 	sum := sha256.Sum256([]byte(source))
 	input.Version = hex.EncodeToString(sum[:])
 	input.Directory = a.notesDir
+	input.Base = nil
 	if create {
 		input.State = model.TaskNoteActive
 		name := noteFilename(input.Title)
@@ -386,6 +410,50 @@ func (a *App) writeTaskNote(ctx context.Context, id string, input model.TaskNote
 	}
 	a.notifyTaskNote(ctx, id)
 	return input, nil
+}
+
+// mergeTaskNote rebases an edit of an older version onto the saved note.
+func mergeTaskNote(input model.TaskNote, blocks, base []notes.Node, current model.TaskNote) (model.TaskNote, []notes.Node, error) {
+	saved, _, err := notes.ParseContent(current.Content)
+	if err != nil {
+		return input, nil, err
+	}
+	if blocks, err = notes.Merge(base, blocks, saved); err != nil {
+		return input, nil, ErrTaskNoteVersion
+	}
+	if input.Title, err = notes.MergeText(input.Base.Title, input.Title, current.Title); err != nil {
+		return input, nil, ErrTaskNoteVersion
+	}
+	if input.Project, err = notes.MergeText(input.Base.Project, input.Project, current.Project); err != nil {
+		return input, nil, ErrTaskNoteVersion
+	}
+	input.Version = current.Version
+	return input, blocks, nil
+}
+
+// SetNoteTaskDone changes one task line without sending the whole note.
+func (a *App) SetNoteTaskDone(ctx context.Context, noteID, taskID string, done bool) (model.TaskNote, error) {
+	for attempt := 0; ; attempt++ {
+		note, err := a.TaskNote(ctx, noteID)
+		if err != nil {
+			return note, err
+		}
+		blocks, _, err := notes.ParseContent(note.Content)
+		if err != nil {
+			return note, err
+		}
+		if !notes.SetTaskDone(blocks, taskID, done) {
+			return note, os.ErrNotExist
+		}
+		if note.Content, err = notes.Content(blocks); err != nil {
+			return note, err
+		}
+		saved, err := a.writeTaskNote(ctx, noteID, note, false)
+		if errors.Is(err, ErrTaskNoteVersion) && attempt == 0 {
+			continue
+		}
+		return saved, err
+	}
 }
 
 func (a *App) notifyTaskNote(ctx context.Context, id string) {

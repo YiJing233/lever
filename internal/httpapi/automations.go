@@ -35,6 +35,13 @@ func (s *Server) automationRoutes(mux *http.ServeMux) {
 		}
 		respond(w, plans, err)
 	})
+	mux.HandleFunc("GET /api/tasks/automation-snapshot", func(w http.ResponseWriter, r *http.Request) {
+		snapshot, err := a.AutomationSnapshot(r.Context())
+		for i := range snapshot.Automations {
+			s.setAutomationEventURL(&snapshot.Automations[i])
+		}
+		respond(w, snapshot, err)
+	})
 	save := func(w http.ResponseWriter, r *http.Request) {
 		var input model.AutomationInput
 		if err := read(w, r, &input); err != nil {

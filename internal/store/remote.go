@@ -35,6 +35,7 @@ CREATE TABLE IF NOT EXISTS peer_local_pages(node_id TEXT NOT NULL REFERENCES pee
 CREATE TRIGGER IF NOT EXISTS peer_cache_epoch AFTER UPDATE OF epoch ON peer_local_index WHEN OLD.epoch<>NEW.epoch BEGIN DELETE FROM peer_local_pages WHERE node_id=NEW.node_id; END;
 CREATE TRIGGER IF NOT EXISTS peer_cache_repair AFTER UPDATE OF grant ON remote_peers WHEN OLD.grant<>NEW.grant BEGIN DELETE FROM peer_local_index WHERE node_id=NEW.node_id; END;
 INSERT OR IGNORE INTO remote_replay_bounds SELECT hub,space,acked FROM remote_memberships;
+CREATE TABLE IF NOT EXISTS remote_mailbox(hub TEXT NOT NULL,space TEXT NOT NULL,id TEXT NOT NULL,result TEXT NOT NULL,PRIMARY KEY(hub,space,id),FOREIGN KEY(hub,space) REFERENCES remote_memberships ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS remote_note_tasks(note_id TEXT NOT NULL,hub TEXT NOT NULL,space TEXT NOT NULL,task_id TEXT NOT NULL,PRIMARY KEY(note_id,hub,space));
 `
 

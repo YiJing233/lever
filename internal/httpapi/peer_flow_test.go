@@ -156,7 +156,7 @@ func TestPersonalNodeTunnel(t *testing.T) {
 	}
 	// Wake the local supervisor as the management entry point normally does.
 	f.s.Remote.Close()
-	f.s.Remote = remote.Start(f.a)
+	f.s.Remote = remote.Start(f.a, f.s.Works)
 	base := "/api/nodes/" + f.a.Store.DeviceID + "/"
 	deadline := time.Now().Add(8 * time.Second)
 	for {
@@ -465,7 +465,7 @@ func TestTwoWorkstationsWithoutHub(t *testing.T) {
 	owner.s.Remote.Close()
 	// Reopen the controller with the same paired database and no live Owner.
 	controller.s.Remote.Close()
-	controller.s.Remote = remote.Start(controller.a)
+	controller.s.Remote = remote.Start(controller.a, controller.s.Works)
 	defer controller.s.Remote.Close()
 	deadline = time.Now().Add(10 * time.Second)
 	for {
@@ -873,7 +873,7 @@ func TestDirectLANBidirectionalDisconnect(t *testing.T) {
 			t.Fatal(err)
 		}
 		f.s.Remote.Close()
-		f.s.Remote = remote.Start(f.a)
+		f.s.Remote = remote.Start(f.a, f.s.Works)
 		defer f.s.Remote.Close()
 
 		var phone multinode.Accounts

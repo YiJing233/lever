@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -131,13 +132,26 @@ func (a *App) CreateUserWorkItem(ctx context.Context, input model.UserWorkItemCr
 		}
 	}
 	err := a.Store.Write(ctx, func(tx *sql.Tx) error {
+		if input.ID != "" {
+			if !taskIDPattern.MatchString(input.ID) {
+				return invalid("Use a UUID for the work item")
+			}
+			existing, err := store.Get[model.WorkItem](ctx, tx, "SELECT data FROM work_items WHERE id=?", input.ID)
+			if err == nil {
+				item = existing
+				return nil
+			}
+			if !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+		}
 		if input.AssigneeAgentID != "" {
 			if err := checkWorkItemAgent(ctx, tx, input.AssigneeAgentID); err != nil {
 				return err
 			}
 		}
 		item = model.WorkItem{
-			ID:              ID(),
+			ID:              cmp.Or(input.ID, ID()),
 			Title:           input.Title,
 			Body:            input.Body,
 			Project:         input.Project,

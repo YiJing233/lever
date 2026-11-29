@@ -156,6 +156,7 @@ func (h *Hub) Handler(assets fs.FS) http.Handler {
 	m.HandleFunc("GET /api/spaces/{space}/devices/{id}/lan", h.handler("controller", h.grant))
 	m.HandleFunc("GET /api/spaces/{space}/controllers/{id}", h.handler("executor", h.personalController))
 	h.taskRoutes(m)
+	h.mailboxRoutes(m)
 	m.HandleFunc("GET /api/", http.NotFound)
 	if assets != nil {
 		files := http.FileServerFS(assets)
@@ -196,6 +197,9 @@ func (h *Hub) Handler(assets fs.FS) http.Handler {
 		limit := int64(p.MaxFrame)
 		if strings.Contains(r.URL.Path, "/nodes/") && (strings.HasSuffix(r.URL.Path, "/attachments") || strings.HasSuffix(r.URL.Path, "/file")) {
 			limit = p.MaxPeerBody
+		}
+		if strings.HasSuffix(r.URL.Path, "/tasks/note-assets") || strings.Contains(r.URL.Path, "/outbox/") && strings.Contains(r.URL.Path, "/assets/") {
+			limit = maxAssetBody
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, limit)
 		m.ServeHTTP(w, r)

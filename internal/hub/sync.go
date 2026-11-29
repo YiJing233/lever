@@ -58,7 +58,7 @@ func (h *Hub) connect(w http.ResponseWriter, r *http.Request, a principal) error
 	k := deviceKey{a.space, a.device}
 	l := &link{checkpoint: make(chan struct{}, 1), conn: ws, tunnelID: p.NewID(), ended: make(chan struct{})}
 	defer close(l.ended)
-	hello := p.Frame{Features: []string{p.FeatureTunnel, p.FeatureHotCache}, TunnelID: l.tunnelID, Type: "hello", Protocol: p.Version, SpaceID: a.space, DeviceID: a.device}
+	hello := p.Frame{Features: []string{p.FeatureTunnel, p.FeatureHotCache, p.FeatureMailbox}, TunnelID: l.tunnelID, Type: "hello", Protocol: p.Version, SpaceID: a.space, DeviceID: a.device}
 	err = h.db.QueryRow("UPDATE devices SET generation=generation+1,seen=? WHERE space_id=? AND id=? AND token=? AND revoked=0 RETURNING generation,epoch,version", time.Now().Unix(), a.space, a.device, a.token).Scan(&l.generation, &hello.Epoch, &hello.Version)
 	if err != nil {
 		return nil

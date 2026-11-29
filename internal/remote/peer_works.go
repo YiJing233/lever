@@ -1,0 +1,149 @@
+package remote
+
+import (
+	"bytes"
+	"encoding/base64"
+	"encoding/json"
+	"io"
+	"net/http"
+	"os"
+	"strings"
+
+	"lever/internal/app"
+	"lever/internal/model"
+	p "lever/internal/remoteproto"
+)
+
+// worksAccess is the access a peer needs for a local Works or Automations
+// route. Settings that change Agents, plugins or external accounts require
+// admin; Notes writes also require a writable file grant.
+func worksAccess(method, path string) (level p.AccessLevel, writesFiles, allowed bool) {
+	read := method == http.MethodGet
+	switch {
+	case path == "/tasks/notes-directory":
+		return p.AccessWorkspace, false, read
+	case strings.HasPrefix(path, "/tasks/automations"):
+		if read {
+			return p.AccessWorkspace, false, true
+		}
+		return p.AccessAdmin, false, true
+	case strings.HasPrefix(path, "/tasks/sources"):
+		if read && path == "/tasks/sources" {
+			return p.AccessWorkspace, false, true
+		}
+		return p.AccessAdmin, false, true
+	case strings.HasPrefix(path, "/agents/"), path == "/settings/task-dispatch" && !read:
+		return p.AccessAdmin, false, true
+	case strings.HasPrefix(path, "/tasks/notes"), strings.HasPrefix(path, "/tasks/note-assets"):
+		return p.AccessWorkspace, !read, true
+	}
+	return p.AccessWorkspace, false, true
+}
+
+// startsWork reports routes that start or schedule Agent turns.
+func startsWork(method, path string) bool {
+	return method == http.MethodPost && (path == "/tasks/dispatch" || path == "/tasks/queue" ||
+		strings.HasSuffix(path, "/dispatch") || strings.HasSuffix(path, "/run")) ||
+		method == http.MethodPut && path == "/tasks/queue/order"
+}
+
+// works forwards a paired device's request to the local Works API after
+// applying its access level. Both features share one implementation.
+func (q *peerRequest) works(w http.ResponseWriter, r *http.Request) (any, error) {
+	if q.host.works == nil {
+		return nil, os.ErrNotExist
+	}
+	path := strings.TrimPrefix(r.URL.Path, "/peer/v1")
+	level, writesFiles, allowed := worksAccess(r.Method, path)
+	if !allowed || !q.policy.level.Allows(level) || writesFiles && q.policy.readOnly {
+		return nil, os.ErrPermission
+	}
+	if startsWork(r.Method, path) && q.actor.draining {
+		return nil, &app.Error{Status: 409, Message: "device is draining"}
+	}
+	if r.Method == http.MethodGet && !q.policy.level.Allows(p.AccessAdmin) {
+		switch path {
+		case "/tasks/automation-snapshot":
+			snap, err := q.host.App.AutomationSnapshot(r.Context())
+			for i := range snap.Automations {
+				snap.Automations[i].EventToken, snap.Automations[i].EventURL = "", ""
+			}
+			return snap, err
+		case "/tasks/automations":
+			plans, err := q.host.App.Automations(r.Context())
+			for i := range plans {
+				plans[i].EventToken, plans[i].EventURL = "", ""
+			}
+			return plans, err
+		}
+	}
+	if r.Method != http.MethodGet {
+		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, p.MaxPeerBody))
+		if err != nil {
+			return nil, &app.Error{Status: 400, Message: "request body too large"}
+		}
+		if err := q.checkWorkAgents(r, path, body); err != nil {
+			return nil, err
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+	}
+	local := r.Clone(r.Context())
+	local.URL.Path = "/api" + path
+	local.URL.RawPath = ""
+	q.host.works.ServeHTTP(w, local)
+	return nil, nil
+}
+
+// checkWorkAgents limits dispatches, queues and automation targets to the
+// Agents this device exposes.
+func (q *peerRequest) checkWorkAgents(r *http.Request, path string, body []byte) error {
+	var agents []string
+	switch {
+	case strings.HasPrefix(path, "/agents/"):
+		agents = append(agents, r.PathValue("id"))
+	case strings.HasPrefix(path, "/tasks/automations") && r.Method != http.MethodPatch && r.Method != http.MethodDelete && !strings.HasSuffix(path, "/run"):
+		var input model.AutomationInput
+		if json.Unmarshal(body, &input) != nil {
+			return &app.Error{Status: 400, Message: "invalid automation"}
+		}
+		for _, target := range input.EffectiveTargets() {
+			agents = append(agents, target.AgentID)
+		}
+	case startsWork(r.Method, path) && !strings.HasSuffix(path, "/run"):
+		var input struct {
+			AgentID string `json:"agentId"`
+		}
+		if json.Unmarshal(body, &input) != nil {
+			return &app.Error{Status: 400, Message: "invalid task dispatch"}
+		}
+		agents = append(agents, input.AgentID)
+	}
+	for _, agent := range agents {
+		if _, err := q.target(r.Context(), "agent", agent); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// noteAsset accepts a note attachment as JSON, matching chat attachment
+// uploads. Assets are content-addressed, so an offline client can reference
+// one before it reaches the Owner.
+func (q *peerRequest) noteAsset(w http.ResponseWriter, r *http.Request) (any, error) {
+	if !q.policy.level.Allows(p.AccessWorkspace) || q.policy.readOnly {
+		return nil, os.ErrPermission
+	}
+	var in struct {
+		Name string `json:"name"`
+		Data string `json:"data"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, app.MaxNoteAssetBytes*4/3+(64<<10))).Decode(&in); err != nil {
+		return nil, &app.Error{Status: 400, Message: "invalid attachment"}
+	}
+	data, err := base64.StdEncoding.DecodeString(in.Data)
+	if err != nil {
+		return nil, &app.Error{Status: 400, Message: "invalid attachment data"}
+	}
+	a := q.host.App
+	return a.ImportNoteAsset(a.TaskNotesDirectory().Path, in.Name, data)
+}

@@ -455,7 +455,10 @@ export const FeatureHotCache = "hot_cache_v1";
 export const FeaturePeer = "peer_v1";
 export const FeatureTunnel = "tunnel_v1";
 export const FeatureFiles = "fs_v1";
-export type Feature = typeof FeatureWorkspaceAssets | typeof FeatureAgentSkills | typeof FeatureHealth | typeof FeatureChatControls | typeof FeatureTerminal | typeof FeatureDelegationTargets | typeof FeatureDelegate | typeof FeatureManage | typeof FeatureGit | typeof FeatureHotCache | typeof FeaturePeer | typeof FeatureTunnel | typeof FeatureFiles;
+export const FeatureWorks = "works_v1";
+export const FeatureAutomations = "automations_v1";
+export const FeatureMailbox = "mailbox_v1";
+export type Feature = typeof FeatureWorkspaceAssets | typeof FeatureAgentSkills | typeof FeatureHealth | typeof FeatureChatControls | typeof FeatureTerminal | typeof FeatureDelegationTargets | typeof FeatureDelegate | typeof FeatureManage | typeof FeatureGit | typeof FeatureHotCache | typeof FeaturePeer | typeof FeatureTunnel | typeof FeatureFiles | typeof FeatureWorks | typeof FeatureAutomations | typeof FeatureMailbox;
 export interface BrowseRootInfo {
   id: string;
   name: string;
@@ -466,6 +469,7 @@ export interface NodeDescriptor {
   delegationEnabled?: boolean;
   cacheEpoch?: string;
   cacheRevision?: number /* int64 */;
+  worksRevision?: number /* int64 */;
   nodeId: string;
   publicKey: string /* []byte */;
   name: string;

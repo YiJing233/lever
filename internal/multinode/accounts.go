@@ -298,7 +298,7 @@ func (a Accounts) WatchNodes(ctx context.Context, lan *lanclient.Client, changed
 	if !a.IsDirect() && slices.Contains(a.Membership.Features, p.FeatureTunnel) {
 		client := &http.Client{CheckRedirect: p.Client.CheckRedirect, Transport: p.Client.Transport}
 		watch(func(cursor string) (*http.Response, error) {
-			req, err := a.Request(ctx, http.MethodGet, a.SpacePath()+"/node-events", nil)
+			req, err := a.Request(ctx, http.MethodGet, a.SpacePath()+"/node-events?scope=all", nil)
 			if err != nil {
 				return nil, err
 			}
@@ -327,7 +327,7 @@ func (a Accounts) WatchNodes(ctx context.Context, lan *lanclient.Client, changed
 			if info.Node == nil || !info.Node.Supports(p.FeaturePeer) {
 				return nil, errors.New("peer events unavailable")
 			}
-			resp, err := lan.OpenPeer(ctx, st, info.ID, http.MethodGet, "/peer/v1/events?after="+url.QueryEscape(cursor), nil, nil)
+			resp, err := lan.OpenPeer(ctx, st, info.ID, http.MethodGet, "/peer/v1/events?scope=all&after="+url.QueryEscape(cursor), nil, nil)
 			if err == nil && resp.Header.Get(p.HeaderRevoked) == "1" {
 				resp.Body.Close()
 				if onRevoked != nil {

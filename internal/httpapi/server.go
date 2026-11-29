@@ -33,6 +33,7 @@ import (
 type Server struct {
 	OnStop     context.CancelFunc
 	Remote     *remote.Host
+	Works      http.Handler // Works and Automations routes shared with paired devices.
 	App        *app.App
 	HTTP       *http.Server
 	URL, Token string
@@ -87,7 +88,10 @@ func New(a *app.App, address, devOrigin string, assets fs.FS) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	s.Remote = remote.Start(a)
+	works := http.NewServeMux()
+	s.worksRoutes(works)
+	s.Works = works
+	s.Remote = remote.Start(a, works)
 	a.SetRemoteCollaborator(s.Remote)
 	s.URL, s.listener = "http://"+l.Addr().String(), l
 	a.URL = s.URL
@@ -264,9 +268,7 @@ func respond(w http.ResponseWriter, v any, err error) {
 
 func (s *Server) routes(mux *http.ServeMux) {
 	a := s.App
-	s.taskRoutes(mux)
-	s.workItemRoutes(mux)
-	s.automationRoutes(mux)
+	s.worksRoutes(mux)
 	s.sharedConversationRoutes(mux)
 	mux.HandleFunc("GET /api/visualizations", func(w http.ResponseWriter, r *http.Request) {
 		s.serveChatPreview(w, r, r.URL.Query().Get("run"), "visualization")

@@ -174,7 +174,11 @@ func (h *Hub) nodeEvents(w http.ResponseWriter, r *http.Request, a principal) er
 				continue
 			}
 			out[owner.key.device] = func(ctx context.Context, after int64, emit func(eventstream.Record) error) error {
-				req, err := ownerRequest(ctx, a, "events?after="+strconv.FormatInt(after, 10))
+				route := "events?after=" + strconv.FormatInt(after, 10)
+				if r.URL.Query().Get("scope") == "all" {
+					route += "&scope=all"
+				}
+				req, err := ownerRequest(ctx, a, route)
 				if err != nil {
 					return err
 				}

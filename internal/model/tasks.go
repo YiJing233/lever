@@ -19,6 +19,15 @@ type TaskNote struct {
 	Path      string          `json:"path"`
 	Directory string          `json:"directory,omitempty"`
 	Content   json.RawMessage `json:"content" tstype:"unknown"`
+	// Base is the saved note at Version. A save against an older version
+	// merges the independent changes instead of failing.
+	Base *TaskNoteBase `json:"base,omitempty"`
+}
+
+type TaskNoteBase struct {
+	Title   string          `json:"title"`
+	Project string          `json:"project,omitempty"`
+	Content json.RawMessage `json:"content" tstype:"unknown"`
 }
 
 type TaskNoteSummary struct {
@@ -26,9 +35,38 @@ type TaskNoteSummary struct {
 	Links     []string      `json:"links,omitempty"`
 	ID        string        `json:"id"`
 	Title     string        `json:"title"`
+	Project   string        `json:"project,omitempty"`
+	Version   string        `json:"version,omitempty"`
 	State     TaskNoteState `json:"state"`
 	Directory string        `json:"directory,omitempty"`
 	Conflict  string        `json:"conflict,omitempty"`
+}
+
+// NoteTask is a task line written in a note.
+type NoteTask struct {
+	ID         string `json:"id"`
+	NoteID     string `json:"noteId"`
+	Title      string `json:"title"`
+	Done       bool   `json:"done,omitempty"`
+	AgentID    string `json:"agentId,omitempty"`
+	Repository string `json:"repository,omitempty"`
+}
+
+// WorksSnapshot contains everything a remote Works board reads in one request.
+type WorksSnapshot struct {
+	Notes            []TaskNoteSummary    `json:"notes"`
+	NoteTasks        []NoteTask           `json:"noteTasks"`
+	WorkItems        []WorkItem           `json:"workItems"`
+	ExternalTasks    []ExternalTask       `json:"externalTasks"`
+	Executions       []TaskExecution      `json:"executions"`
+	Workflows        []TaskWorkflow       `json:"workflows"`
+	Views            []TaskView           `json:"views"`
+	Deadlines        []TaskDeadline       `json:"deadlines"`
+	Sources          []TaskSource         `json:"sources"`
+	ReminderSettings TaskReminderSettings              `json:"reminderSettings"`
+	DispatchSettings TaskDispatchSettings              `json:"dispatchSettings"`
+	AgentQueues      map[string]AgentTaskQueueSettings `json:"agentQueues,omitempty"`
+	NotesError       string                            `json:"notesError,omitempty"`
 }
 
 type NoteHandover struct {
@@ -185,6 +223,8 @@ const (
 )
 
 type UserWorkItemCreate struct {
+	// ID lets an offline client retry the same creation.
+	ID              string             `json:"id,omitempty"`
 	Title           string             `json:"title"`
 	OriginRunID     string             `json:"originRunId,omitempty"`
 	Body            string             `json:"body,omitempty"`

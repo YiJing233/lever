@@ -466,6 +466,9 @@ const (
 	FeaturePeer              = "peer_v1"
 	FeatureTunnel            = "tunnel_v1"
 	FeatureFiles             = "fs_v1"
+	FeatureWorks             = "works_v1"
+	FeatureAutomations       = "automations_v1"
+	FeatureMailbox           = "mailbox_v1"
 )
 
 type BrowseRootInfo struct {
@@ -479,6 +482,7 @@ type NodeDescriptor struct {
 	DelegationEnabled     *bool            `json:"delegationEnabled,omitempty"`
 	CacheEpoch            string           `json:"cacheEpoch,omitempty"`
 	CacheRevision         int64            `json:"cacheRevision,omitempty"`
+	WorksRevision         int64            `json:"worksRevision,omitempty"`
 	NodeID                string           `json:"nodeId"`
 	PublicKey             []byte           `json:"publicKey"`
 	Name                  string           `json:"name"`

@@ -250,7 +250,7 @@ func (h *Hub) refreshHot(ctx context.Context, k deviceKey, user string, generati
 		}
 	}
 	for path := range known {
-		if !wanted[path] {
+		if !wanted[path] && !strings.HasPrefix(path, "tasks/") {
 			if _, err = h.db.ExecContext(ctx, "DELETE FROM node_hot_pages WHERE space_id=? AND device_id=? AND epoch=? AND path=? AND revision=?", k.space, k.device, n.CacheEpoch, path, known[path]); err != nil {
 				return err
 			}
@@ -259,14 +259,95 @@ func (h *Hub) refreshHot(ctx context.Context, k deviceKey, user string, generati
 	if known["overview"] != index.Node.CacheRevision {
 		view := index.NodeOverview
 		view.Node.Online = false
-		return save("overview", index.Node.CacheRevision, view, nil)
+		if err = save("overview", index.Node.CacheRevision, view, nil); err != nil {
+			return err
+		}
+	}
+	// Works pages follow the chats so a large board cannot delay them.
+	if n.Supports(p.FeatureWorks) {
+		return h.refreshWorks(ctx, k, n, index.Node.WorksRevision, client, user, known, save)
 	}
 	return nil
 }
 
+// refreshWorks keeps the Works board, Automations and recent notes readable
+// while their Owner is offline. Notes are refetched only when their version changes.
+func (h *Hub) refreshWorks(ctx context.Context, k deviceKey, n p.NodeDescriptor, revision int64, client *http.Client, user string, known map[string]int64, save func(string, int64, any, []p.Record, ...p.Record) error) error {
+	if revision != 0 && known["tasks/snapshot"] == revision {
+		return nil
+	}
+	wanted := map[string]bool{"tasks/snapshot": true, "tasks/automation-snapshot": true}
+	var works model.WorksSnapshot
+	if err := fetchHot(ctx, client, user, "tasks/snapshot", &works); err != nil {
+		return err
+	}
+	var automations model.AutomationSnapshot
+	if err := fetchHot(ctx, client, user, "tasks/automation-snapshot", &automations); err != nil {
+		return err
+	}
+	for i := range automations.Automations {
+		automations.Automations[i].EventToken, automations.Automations[i].EventURL = "", ""
+	}
+	cached := map[string]string{}
+	rows, err := h.db.QueryContext(ctx, "SELECT path,coalesce(json_extract(data,'$.version'),'') FROM node_hot_pages WHERE space_id=? AND device_id=? AND epoch=? AND path LIKE 'tasks/notes/%'", k.space, k.device, n.CacheEpoch)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var path, version string
+		if err = rows.Scan(&path, &version); err != nil {
+			rows.Close()
+			return err
+		}
+		cached[path] = version
+	}
+	rows.Close()
+	if err = rows.Err(); err != nil {
+		return err
+	}
+	count := 0
+	for _, note := range works.Notes {
+		if note.State == model.TaskNoteDeleted || note.Conflict != "" || count >= maxHotNotes {
+			continue
+		}
+		count++
+		path := "tasks/notes/" + url.PathEscape(note.ID)
+		wanted[path] = true
+		if cached[path] == note.Version {
+			continue
+		}
+		var saved model.TaskNote
+		if err = fetchHot(ctx, client, user, path, &saved); err != nil {
+			return err
+		}
+		if err = save(path, revision, saved, nil); err != nil {
+			return err
+		}
+	}
+	for path := range known {
+		if strings.HasPrefix(path, "tasks/") && !wanted[path] {
+			if _, err = h.db.ExecContext(ctx, "DELETE FROM node_hot_pages WHERE space_id=? AND device_id=? AND epoch=? AND path=?", k.space, k.device, n.CacheEpoch, path); err != nil {
+				return err
+			}
+		}
+	}
+	if err = save("tasks/automation-snapshot", revision, automations, nil); err != nil {
+		return err
+	}
+	return save("tasks/snapshot", revision, works, nil)
+}
+
+const maxHotNotes = 100
+
+// worksCachePath reports Works pages kept in the offline copy.
+func worksCachePath(path string) bool {
+	note, isNote := strings.CutPrefix(path, "tasks/notes/")
+	return path == "tasks/snapshot" || path == "tasks/automation-snapshot" || isNote && note != "" && !strings.Contains(note, "/")
+}
+
 func (h *Hub) cachedNode(w http.ResponseWriter, r *http.Request, k deviceKey, n p.NodeDescriptor) error {
 	path := r.PathValue("route")
-	if path != "overview" && !strings.HasPrefix(path, "chats/") && !(strings.HasPrefix(path, "sessions/") && strings.HasSuffix(path, "/runs")) {
+	if path != "overview" && !strings.HasPrefix(path, "chats/") && !(strings.HasPrefix(path, "sessions/") && strings.HasSuffix(path, "/runs")) && !worksCachePath(path) {
 		return problem{503, "target device is offline"}
 	}
 	var data []byte
@@ -277,7 +358,9 @@ func (h *Hub) cachedNode(w http.ResponseWriter, r *http.Request, k deviceKey, n 
 	if err != nil {
 		return err
 	}
-	data, err = p.SliceCachedPage(data, path, r.URL.Query())
+	if !worksCachePath(path) {
+		data, err = p.SliceCachedPage(data, path, r.URL.Query())
+	}
 	if err != nil {
 		var he *p.HTTPError
 		if errors.As(err, &he) {

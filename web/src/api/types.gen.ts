@@ -108,6 +108,23 @@ export interface AutomationChangeSummary {
   additions: number /* int */;
   deletions: number /* int */;
 }
+/**
+ * AutomationEventType is an installed plugin's event source a remote editor can choose.
+ */
+export interface AutomationEventType {
+  pluginId: string;
+  enabled: boolean;
+  label: string;
+  contribution: EventSourceContribution;
+}
+/**
+ * AutomationSnapshot contains everything a remote Automations view reads in one request.
+ */
+export interface AutomationSnapshot {
+  automations: Automation[];
+  runs: AutomationRun[];
+  eventTypes: AutomationEventType[];
+}
 export interface AutomationRun {
   canPause?: boolean;
   id: string;
@@ -641,15 +658,56 @@ export interface TaskNote {
   path: string;
   directory?: string;
   content: unknown;
+  /**
+   * Base is the saved note at Version. A save against an older version
+   * merges the independent changes instead of failing.
+   */
+  base?: TaskNoteBase;
+}
+export interface TaskNoteBase {
+  title: string;
+  project?: string;
+  content: unknown;
 }
 export interface TaskNoteSummary {
   markdown?: boolean;
   links?: string[];
   id: string;
   title: string;
+  project?: string;
+  version?: string;
   state: TaskNoteState;
   directory?: string;
   conflict?: string;
+}
+/**
+ * NoteTask is a task line written in a note.
+ */
+export interface NoteTask {
+  id: string;
+  noteId: string;
+  title: string;
+  done?: boolean;
+  agentId?: string;
+  repository?: string;
+}
+/**
+ * WorksSnapshot contains everything a remote Works board reads in one request.
+ */
+export interface WorksSnapshot {
+  notes: TaskNoteSummary[];
+  noteTasks: NoteTask[];
+  workItems: WorkItem[];
+  externalTasks: ExternalTask[];
+  executions: TaskExecution[];
+  workflows: TaskWorkflow[];
+  views: TaskView[];
+  deadlines: TaskDeadline[];
+  sources: TaskSource[];
+  reminderSettings: TaskReminderSettings;
+  dispatchSettings: TaskDispatchSettings;
+  agentQueues?: { [key: string]: AgentTaskQueueSettings};
+  notesError?: string;
 }
 export interface NoteHandover {
   agentId?: string;
@@ -780,6 +838,10 @@ export const WorkItemPriorityMedium = "medium";
 export const WorkItemPriorityLow = "low";
 export type WorkItemPriority = typeof WorkItemPriorityUrgent | typeof WorkItemPriorityHigh | typeof WorkItemPriorityMedium | typeof WorkItemPriorityLow;
 export interface UserWorkItemCreate {
+  /**
+   * ID lets an offline client retry the same creation.
+   */
+  id?: string;
   title: string;
   originRunId?: string;
   body?: string;

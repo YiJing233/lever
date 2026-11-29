@@ -62,7 +62,7 @@ func (h *Host) peerPolicy(ctx context.Context, a peerActor) (peerPolicy, error) 
 }
 
 func (h *Host) descriptor(ctx context.Context, m p.Membership) (p.NodeDescriptor, error) {
-	n := p.NodeDescriptor{NodeID: h.App.Store.DeviceID, Platform: runtime.GOOS, Online: true, CanControl: m.Role.Controls(), ProtocolVersion: p.Version, MinCompatibleProtocol: p.Version, Features: []string{p.FeaturePeer, p.FeatureFiles, p.FeatureWorkspaceAssets, p.FeatureManage, p.FeatureTerminal, p.FeatureDelegate, p.FeatureGit, p.FeatureHotCache, p.FeatureChatControls, p.FeatureHealth, p.FeatureAgentSkills, p.FeatureDelegationTargets}}
+	n := p.NodeDescriptor{NodeID: h.App.Store.DeviceID, Platform: runtime.GOOS, Online: true, CanControl: m.Role.Controls(), ProtocolVersion: p.Version, MinCompatibleProtocol: p.Version, Features: []string{p.FeaturePeer, p.FeatureFiles, p.FeatureWorkspaceAssets, p.FeatureManage, p.FeatureTerminal, p.FeatureDelegate, p.FeatureGit, p.FeatureHotCache, p.FeatureChatControls, p.FeatureHealth, p.FeatureAgentSkills, p.FeatureDelegationTargets, p.FeatureWorks, p.FeatureAutomations, p.FeatureMailbox}}
 	n.Name, _ = os.Hostname()
 	n.LeverVersion = h.App.Version
 	if n.LeverVersion == "" {
@@ -72,12 +72,13 @@ func (h *Host) descriptor(ctx context.Context, m p.Membership) (p.NodeDescriptor
 	}
 	var confirm bool
 	var direct bool
-	err := h.App.Store.DB.QueryRowContext(ctx, `SELECT substr(key,33,32),coalesce(x.level,'none'),coalesce(x.read_only,0),coalesce(x.confirm,0),m.origin='',CASE WHEN x.hub IS NOT NULL AND (m.origin='' OR (x.confirm=0 AND json_extract(m.credential,'$.spaceKind')='personal')) THEN m.epoch||':'||clock.visibility ELSE '' END,clock.revision FROM remote_identity,peer_clock clock,remote_memberships m LEFT JOIN remote_access x USING(hub,space) WHERE m.hub=? AND m.space=?`, m.Hub.ID, m.SpaceID).Scan(&n.PublicKey, &n.AccessLevel, &n.ReadOnlyFS, &confirm, &direct, &n.CacheEpoch, &n.CacheRevision)
+	err := h.App.Store.DB.QueryRowContext(ctx, `SELECT substr(key,33,32),coalesce(x.level,'none'),coalesce(x.read_only,0),coalesce(x.confirm,0),m.origin='',CASE WHEN x.hub IS NOT NULL AND (m.origin='' OR (x.confirm=0 AND json_extract(m.credential,'$.spaceKind')='personal')) THEN m.epoch||':'||clock.visibility ELSE '' END,clock.revision,clock.works FROM remote_identity,peer_clock clock,remote_memberships m LEFT JOIN remote_access x USING(hub,space) WHERE m.hub=? AND m.space=?`, m.Hub.ID, m.SpaceID).Scan(&n.PublicKey, &n.AccessLevel, &n.ReadOnlyFS, &confirm, &direct, &n.CacheEpoch, &n.CacheRevision, &n.WorksRevision)
 	if !direct && confirm {
 		n.RequireApproval = true
 	}
 	if n.CacheEpoch == "" {
 		n.CacheRevision = 0
+		n.WorksRevision = 0
 	}
 	if !m.Role.Executes() {
 		n.AccessLevel = p.AccessNone
@@ -92,6 +93,14 @@ func (h *Host) descriptor(ctx context.Context, m p.Membership) (p.NodeDescriptor
 	n.DelegationEnabled = &delegation
 	return n, err
 }
+
+var worksEvents = func() map[string]bool {
+	out := map[string]bool{}
+	for _, name := range strings.Split(store.WorksEventTypes, ",") {
+		out[strings.Trim(name, "'")] = true
+	}
+	return out
+}()
 
 type peerRequest struct {
 	host   *Host
@@ -179,6 +188,11 @@ func (h *Host) peerRoutes() http.Handler {
 	handle("GET /peer/v1/agents/{id}/terminal", p.AccessAdmin, "agent", (*peerRequest).terminal)
 	handle("POST /peer/v1/agents", p.AccessAdmin, "", (*peerRequest).saveAgent)
 	handle("PUT /peer/v1/agents/{id}", p.AccessAdmin, "agent", (*peerRequest).saveAgent)
+	handle("/peer/v1/tasks/", p.AccessWorkspace, "", (*peerRequest).works)
+	handle("POST /peer/v1/tasks/note-assets", p.AccessWorkspace, "", (*peerRequest).noteAsset)
+	handle("/peer/v1/settings/task-reminders", p.AccessWorkspace, "", (*peerRequest).works)
+	handle("/peer/v1/settings/task-dispatch", p.AccessWorkspace, "", (*peerRequest).works)
+	handle("PATCH /peer/v1/agents/{id}/task-queue", p.AccessAdmin, "agent", (*peerRequest).works)
 	for _, route := range []string{"git-roots", "git-summary", "diff", "branches", "commits"} {
 		handle("GET /peer/v1/agents/{id}/"+route, p.AccessWorkspace, "agent", (*peerRequest).git)
 	}
@@ -800,10 +814,16 @@ func (q *peerRequest) events(w http.ResponseWriter, r *http.Request) (any, error
 		}
 	}
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
+	// Works events are opt-in so older clients keep their chat-only stream.
+	works := r.URL.Query().Get("scope") == "all" && q.policy.level.Allows(p.AccessWorkspace)
 	eventstream.Serve(w, r, q.host.App.Store, func() bool {
 		_, err := q.host.peerPolicy(ctx, q.actor)
 		return err == nil
 	}, func(e *model.Event) (bool, error) {
+		if works && e.ChatID == "" && worksEvents[e.Type] {
+			e.NodeID = q.host.App.Store.DeviceID
+			return true, nil
+		}
 		if e.ChatID == "" || (chat != "" && e.ChatID != chat) {
 			return false, nil
 		}
