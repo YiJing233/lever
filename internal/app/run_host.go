@@ -61,7 +61,7 @@ func (a *App) restoreRunHosts() error {
 		if err != nil {
 			return err
 		}
-		e := a.newExecution(run, session, in.Profile, in.Provider, in.Recovery)
+		e := a.newExecution(run, session, in.Profile, in.ProfileUpdatedAt, in.Provider, in.Recovery)
 		e.hosted, e.skills, e.token = true, in.Skills, in.MCPToken
 		e.contextToken = in.ContextToken
 		if in.Provider.Type == "pi" && in.ContextToken == "" {

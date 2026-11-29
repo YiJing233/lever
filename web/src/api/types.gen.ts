@@ -1330,6 +1330,11 @@ export interface SessionRuntime {
    * nil means the agent has yet to advertise commands. An empty list revokes them.
    */
   commands?: NativeCommand[];
+  /**
+   * PromptedAt records the Agent.UpdatedAt whose instructions were delivered
+   * to an ACP native session. Cleared on compaction or session reset.
+   */
+  promptedAt?: string;
 }
 /**
  * Provider is a configured runtime. Its ID, rather than its Type, owns native sessions.

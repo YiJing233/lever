@@ -90,7 +90,9 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 	}
 	addDirs = append(addDirs, in.Skills.ClaudeDirectories...)
 	for _, file := range in.Attachments {
-		addDirs = append(addDirs, filepath.Dir(file.Path))
+		if in.Assets == "" || !workspace.Contains(in.Assets, file.Path) {
+			addDirs = append(addDirs, filepath.Dir(file.Path))
+		}
 	}
 	fingerprint := claudeLaunchFingerprint(in, path, cwd, entrypoint, addDirs, supportsResumeDialog)
 
@@ -161,7 +163,9 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 		}
 		args = append(args, "--add-dir", in.Assets)
 		for _, file := range in.Attachments {
-			args = append(args, "--add-dir", filepath.Dir(file.Path))
+			if in.Assets == "" || !workspace.Contains(in.Assets, file.Path) {
+				args = append(args, "--add-dir", filepath.Dir(file.Path))
+			}
 		}
 		var relay *claudeMCPRelay
 		if in.MCPURL != "" {

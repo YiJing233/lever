@@ -292,9 +292,9 @@ func runPi(ctx context.Context, in Input, sink Sink) error {
 		args = append(args, "--extension", filepath.Join(bridge, "lever.js"))
 		cliEnv = append(cliEnv, bridgeEnv...)
 	}
-	appendPrompt := cliPrompt
-	if name != "" && in.Profile.Instructions != "" {
-		appendPrompt = strings.TrimSpace(in.Profile.Instructions + "\n\n" + cliPrompt)
+	appendPrompt := strings.TrimSpace(in.Profile.Instructions)
+	if cliPrompt != "" {
+		appendPrompt = strings.TrimSpace(appendPrompt + "\n\n" + cliPrompt)
 	}
 	if paths := additionalDirectories(in.Session.Scope); len(paths) > 0 {
 		appendPrompt = strings.TrimSpace(appendPrompt + "\n\nAdditional workspace directories (paths only, subject to your existing permissions): " + pretty(paths))
@@ -413,11 +413,7 @@ func runPi(ctx context.Context, in Input, sink Sink) error {
 }
 
 func piPrompt(in Input) (object, error) {
-	text := in.Message()
-	if name, _ := in.command(); name == "" && in.Profile.Instructions != "" {
-		text = "Agent instructions:\n" + in.Profile.Instructions + "\n\nUser message:\n" + text
-	}
-	prompt := object{"type": "prompt", "id": "prompt", "message": text}
+	prompt := object{"type": "prompt", "id": "prompt", "message": in.Message()}
 	images := []object{}
 	for _, file := range in.Attachments {
 		if !file.Image() {
@@ -565,7 +561,6 @@ type piSteer struct {
 }
 
 func sendPiSteer(process *device.Process, sink Sink, message Input, images bool) (*piSteer, error) {
-	message.Profile.Instructions = ""
 	prompt, err := piPrompt(message)
 	if err == nil && prompt["images"] != nil && !images {
 		err = errors.New("The active Pi model does not accept images")

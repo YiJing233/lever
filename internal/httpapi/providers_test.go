@@ -391,7 +391,10 @@ func TestPiModelsAndNativeResume(t *testing.T) {
 		t.Fatalf("unexpected Pi model: %+v", reasoner)
 	}
 
-	chat := f.chat(f.piAgent())
+	agent := f.piAgent()
+	agent.Profile.Instructions = "pi-system-instructions"
+	f.request("PUT", "/agents/"+agent.ID, agent, 200, &agent)
+	chat := f.chat(agent)
 	input := model.SendInput{
 		CommandID: app.ID(), ChatID: chat.ID, Operation: "main", Text: "first Pi message",
 		Selection: &model.Selection{Provider: "pi", Model: reasoner.ID, Effort: "xhigh"},

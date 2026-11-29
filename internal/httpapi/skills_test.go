@@ -102,6 +102,11 @@ func TestACPSkillProfileAppliesToNextTurn(t *testing.T) {
 			if on["native"] != receipt["native"] || !strings.Contains(on["input"].(string), managed.Name) || strings.Contains(on["input"].(string), "private-policy-example") || on["skillExcludes"] != nil || strings.Contains(fmt.Sprint(on["args"]), "skills.config=") {
 				t.Fatalf("re-enable/detach not applied: %v", on)
 			}
+			// An unchanged follow-up turn must not repeat the unchanged skill catalog.
+			_, steady := send(chat.ID)
+			if steady["native"] != receipt["native"] || strings.Contains(steady["input"].(string), "supplemental Skills") || strings.Contains(steady["input"].(string), managed.Name) {
+				t.Fatalf("unchanged follow-up repeated skill catalog: %v", steady)
+			}
 		})
 	}
 }

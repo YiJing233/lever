@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/json"
 	"errors"
@@ -19,6 +20,31 @@ type skillCatalogEntry struct {
 }
 
 func skillContextDirectory(assets string) string { return filepath.Join(assets, "agent-skills") }
+
+func skillContextMatches(root, catalog string, data []byte, bundled []string, needsWorkspace bool, rules []byte) bool {
+	existing, err := os.ReadFile(filepath.Join(root, catalog))
+	if err != nil || !bytes.Equal(existing, data) {
+		return false
+	}
+	skillsDir := filepath.Join(root, "skills")
+	if len(bundled) == 0 {
+		if _, err := os.Lstat(skillsDir); !errors.Is(err, os.ErrNotExist) {
+			return false
+		}
+	} else if !skillPackagesMatch(skillsDir, bundled) {
+		return false
+	}
+	manifestPath := filepath.Join(root, ".agents", "skills.json")
+	if needsWorkspace {
+		existingRules, err := os.ReadFile(manifestPath)
+		if err != nil || !bytes.Equal(existingRules, rules) {
+			return false
+		}
+	} else if _, err := os.Lstat(filepath.Join(root, ".agents")); !errors.Is(err, os.ErrNotExist) {
+		return false
+	}
+	return true
+}
 
 func prepareSkillContext(plan *provider.SkillPlan, entries []skillCatalogEntry, antigravity bool) error {
 	root := skillContextDirectory(plan.Assets)
@@ -41,18 +67,8 @@ func prepareSkillContext(plan *provider.SkillPlan, entries []skillCatalogEntry, 
 	if err != nil {
 		return err
 	}
-	stage, err := os.MkdirTemp(plan.Assets, ".agent-skills-")
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(stage)
-	if err := os.WriteFile(filepath.Join(stage, catalog), data, 0600); err != nil {
-		return err
-	}
-	if err := copySkillPackages(filepath.Join(stage, "skills"), plan.Bundled); err != nil {
-		return err
-	}
 	needsWorkspace := antigravity && (len(plan.Disabled) != 0 || len(plan.Bundled) != 0 || len(data) > inlineLimit)
+	var rules []byte
 	if needsWorkspace {
 		manifest := map[string]any{}
 		if len(plan.Disabled) > 0 {
@@ -61,22 +77,38 @@ func prepareSkillContext(plan *provider.SkillPlan, entries []skillCatalogEntry, 
 		if len(plan.Bundled) > 0 {
 			manifest["entries"] = []map[string]string{{"path": "skills"}}
 		}
-		if err := os.Mkdir(filepath.Join(stage, ".agents"), 0700); err != nil {
-			return err
-		}
-		rules, err := json.Marshal(manifest)
+		rules, err = json.Marshal(manifest)
 		if err != nil {
 			return err
 		}
-		if err := os.WriteFile(filepath.Join(stage, ".agents", "skills.json"), rules, 0600); err != nil {
+	}
+	if !skillContextMatches(root, catalog, data, plan.Bundled, needsWorkspace, rules) {
+		stage, err := os.MkdirTemp(plan.Assets, ".agent-skills-")
+		if err != nil {
 			return err
 		}
-	}
-	if err := os.RemoveAll(root); err != nil {
-		return err
-	}
-	if err := os.Rename(stage, root); err != nil {
-		return err
+		defer os.RemoveAll(stage)
+		if err := os.WriteFile(filepath.Join(stage, catalog), data, 0600); err != nil {
+			return err
+		}
+		if err := copySkillPackages(filepath.Join(stage, "skills"), plan.Bundled); err != nil {
+			return err
+		}
+		if needsWorkspace {
+			if err := os.Mkdir(filepath.Join(stage, ".agents"), 0700); err != nil {
+				return err
+			}
+			if err := os.WriteFile(filepath.Join(stage, ".agents", "skills.json"), rules, 0600); err != nil {
+				return err
+			}
+		}
+		if err := os.RemoveAll(root); err != nil {
+			return err
+		}
+		if err := os.Rename(stage, root); err != nil {
+			return err
+		}
+		plan.Changed = true
 	}
 	if needsWorkspace {
 		plan.AntigravityCatalogRoot = root

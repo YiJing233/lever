@@ -46,6 +46,8 @@ type acpRuntime struct {
 	publishedTitle     string
 	contextUsage       map[acp.SessionId]model.ContextUsage
 	publishedContext   *model.ContextUsage
+	lastContextUsed    int64
+	compacted          bool
 	modelContextWindow int64
 	skillCommands      map[string]bool
 	commandUpdate  chan struct{}
@@ -660,13 +662,14 @@ func runACP(ctx context.Context, in Input, sink Sink) error {
 	if nativeCommand && in.Provider.Type == "antigravity" && name == "goal" && (argument == "" || slices.Contains([]string{"pause", "resume", "clear", "edit", "status", "show"}, strings.ToLower(argument))) {
 		return errors.New("Antigravity /goal requires an objective")
 	}
+	alreadyPrompted := acpAlreadyPrompted(in)
 	prompt, err := acpPrompt(in, caps, advertised)
 	if err != nil {
 		return err
 	}
 	if nativeCommand {
 		prompt[0] = acp.TextBlock(strings.TrimSpace(in.Text))
-	} else if in.Skills.Context != "" {
+	} else if in.Skills.Context != "" && (!alreadyPrompted || in.Skills.Changed) {
 		prompt = append(prompt, acp.TextBlock("\n\n"+in.Skills.Context))
 	}
 	if !nativeCommand && caps.FileLinksOnly {
@@ -683,6 +686,9 @@ func runACP(ctx context.Context, in Input, sink Sink) error {
 		}))
 	}
 	c.mu.Lock()
+	if in.Session.Runtime != nil && in.Session.Runtime.Context != nil && in.Session.Runtime.Context.Used > 0 {
+		c.lastContextUsed = in.Session.Runtime.Context.Used
+	}
 	c.modelContextWindow = state.activeModelContextWindow()
 	c.active = true
 	c.prompted = true
@@ -740,6 +746,16 @@ func runACP(ctx context.Context, in Input, sink Sink) error {
 		}
 	}
 	err = c.prompt(ctx, prompt, outcome, in.Steers)
+	if err == nil && caps.Resume && in.ProfileUpdatedAt != "" {
+		c.mu.Lock()
+		compacted := c.compacted
+		c.mu.Unlock()
+		if (nativeCommand && name == "compact") || compacted {
+			_ = sink.UpdateRuntime(func(s *model.SessionRuntime) { s.PromptedAt = "" })
+		} else if !nativeCommand {
+			_ = sink.UpdateRuntime(func(s *model.SessionRuntime) { s.PromptedAt = in.ProfileUpdatedAt })
+		}
+	}
 	var checkpoint *antigravityAuthCheckpoint
 	if errors.As(err, &checkpoint) && c.agyCLI && caps.Resume && name == "" && c.canContinueAfterAuthFailure() {
 		checkpoint.native = native
@@ -794,6 +810,15 @@ func (c *acpRuntime) prompt(ctx context.Context, prompt []acp.ContentBlock, outc
 	}
 }
 
+func acpAlreadyPrompted(in Input) bool {
+	return in.Session.NativeID != "" &&
+		in.History == "" &&
+		in.Session.Runtime != nil &&
+		in.Session.Runtime.PromptedAt != "" &&
+		in.ProfileUpdatedAt != "" &&
+		in.Session.Runtime.PromptedAt == in.ProfileUpdatedAt
+}
+
 func acpPrompt(in Input, caps model.ProviderCapabilities, advertised []model.NativeCommand) ([]acp.ContentBlock, error) {
 	var skills []string
 	if caps.MultiRoot && len(in.Skills.AntigravitySkills) > 0 {
@@ -811,7 +836,7 @@ func acpPrompt(in Input, caps model.ProviderCapabilities, advertised []model.Nat
 		in.References = refs
 	}
 	text := in.Message()
-	if in.Profile.Instructions != "" {
+	if in.Profile.Instructions != "" && !acpAlreadyPrompted(in) {
 		text = "Agent instructions:\n" + in.Profile.Instructions + "\n\nUser message:\n" + text
 	}
 	// Antigravity expands consecutive skill commands only at the start of
@@ -1428,6 +1453,12 @@ func (c *acpRuntime) publishContextUsageLocked(usage model.ContextUsage) error {
 	}
 	if c.publishedContext != nil && *c.publishedContext == usage {
 		return nil
+	}
+	if c.lastContextUsed > 0 && usage.Used > 0 && usage.Used*2 < c.lastContextUsed {
+		c.compacted = true
+	}
+	if usage.Used > 0 {
+		c.lastContextUsed = usage.Used
 	}
 	if err := setContextUsage(c.sink, usage.Used, usage.Window); err != nil {
 		return err

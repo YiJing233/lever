@@ -1662,14 +1662,16 @@ LEFT JOIN channel_deliveries d ON d.run_id=r.id AND d.part='answer' WHERE r.id=?
 
 // launchLocked is the only place that gives a run ownership of a native process.
 func (a *App) launchLocked(run model.Run, session model.Session, profile model.Profile, config model.Provider, recovery *provider.Recovery) {
-	e := a.newExecution(run, session, profile, config, recovery)
+	var updatedAt string
+	_ = a.Store.DB.QueryRowContext(a.ctx, "SELECT COALESCE(json_extract(data,'$.updatedAt'),'') FROM agents WHERE id=?", run.AgentID).Scan(&updatedAt)
+	e := a.newExecution(run, session, profile, updatedAt, config, recovery)
 	if recovery == nil && session.NativeID == "" && (config.Type == "codex" || config.Type == "claude") {
 		a.wg.Go(func() { a.nameConversation(run, session, config) })
 	}
 	a.trackLocked(e, e.execute)
 }
 
-func (a *App) newExecution(run model.Run, session model.Session, profile model.Profile, config model.Provider, recovery *provider.Recovery) *execution {
+func (a *App) newExecution(run model.Run, session model.Session, profile model.Profile, profileUpdatedAt string, config model.Provider, recovery *provider.Recovery) *execution {
 	runCtx, cancel := context.WithCancel(a.ctx)
 	runtimeCtx, interrupt := context.WithCancelCause(runCtx)
 	defaults, _ := delegationSettings(a.ctx, a.Store.DB)
@@ -1677,7 +1679,7 @@ func (a *App) newExecution(run model.Run, session model.Session, profile model.P
 	if session.ParentRunID != "" || session.DelegatedFrom != nil {
 		maxDepth = min(session.DelegationMaxDepth, model.MaxDelegationHops)
 	}
-	execution := &execution{app: a, ctx: runCtx, cancel: cancel, runtimeCtx: runtimeCtx, interrupt: interrupt, run: run, session: session, profile: profile, delegationPolicy: profile.EffectiveDelegationPolicy(defaults), delegationMaxDepth: maxDepth, provider: config, recovery: recovery, requests: map[string]chan model.Answer{}, token: ID() + ID(), done: make(chan struct{}), steers: make(chan struct{}, 1)}
+	execution := &execution{app: a, ctx: runCtx, cancel: cancel, runtimeCtx: runtimeCtx, interrupt: interrupt, run: run, session: session, profile: profile, profileUpdatedAt: profileUpdatedAt, delegationPolicy: profile.EffectiveDelegationPolicy(defaults), delegationMaxDepth: maxDepth, provider: config, recovery: recovery, requests: map[string]chan model.Answer{}, token: ID() + ID(), done: make(chan struct{}), steers: make(chan struct{}, 1)}
 	if config.Type == "pi" {
 		execution.contextToken = ID() + ID()
 	}

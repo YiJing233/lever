@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
@@ -27,9 +28,10 @@ type execution struct {
 	runtimeCtx        context.Context
 	interrupt         context.CancelCauseFunc
 	mu                sync.Mutex
-	run               model.Run
+	run                model.Run
 	session            model.Session
 	profile            model.Profile
+	profileUpdatedAt   string
 	delegationPolicy   model.DelegationPolicy
 	delegationMaxDepth int
 	provider           model.Provider
@@ -51,12 +53,14 @@ type execution struct {
 }
 
 func (e *execution) providerInput(run model.Run) provider.Input {
-	input := provider.Input{Provider: e.provider, Session: e.session, Profile: e.profile, Skills: e.skills, RunID: run.ID, Text: runPrompt(run), Assets: filepath.Join(e.app.Store.Dir, "sessions", e.session.ID), Selection: run.Selection, References: run.References, Steers: e.steers, Recovery: e.recovery}
-	if run.ChannelPrompt != "" {
-		input.Profile.Instructions += "\n\n" + run.ChannelPrompt
+	input := provider.Input{
+		Provider: e.provider, Session: e.session, Profile: e.profile, ProfileUpdatedAt: e.profileUpdatedAt,
+		Skills: e.skills, RunID: run.ID, Text: runPrompt(run),
+		Assets: filepath.Join(e.app.Store.Dir, "sessions", e.session.ID), Selection: run.Selection,
+		References: run.References, Steers: e.steers, Recovery: e.recovery, ChannelPrompt: run.ChannelPrompt,
 	}
 	if run.Task != nil && run.Selection.Permission != "read_only" {
-		input.Profile.Instructions += "\n\nThis turn is assigned a Lever task. Call complete_current_task if available when you have delivered the original assigned task. Leave it open for progress updates, unrelated follow-ups, outstanding input or work, or a review requested by the user."
+		input.TaskPrompt = "This turn is assigned a Lever task. Call complete_current_task if available when you have delivered the original assigned task. Leave it open for progress updates, unrelated follow-ups, outstanding input or work, or a review requested by the user."
 	}
 	for _, file := range run.Attachments {
 		input.Attachments = append(input.Attachments, provider.Attachment{Attachment: file, Path: e.app.AttachmentPath(file)})
@@ -466,7 +470,10 @@ func (e *execution) execute() error {
 		run := e.run
 		input := e.providerInput(run)
 		e.mu.Unlock()
-		if run.Handoff && e.recovery == nil {
+		if len(input.Attachments) > 0 {
+			err = stageSessionAttachments(assets, input.Attachments)
+		}
+		if err == nil && run.Handoff && e.recovery == nil {
 			input.HistoryContext, err = e.handoff(assets)
 			input.History = filepath.Join(assets, "history-"+run.ID+".jsonl")
 		}
@@ -675,17 +682,83 @@ func (e *execution) captureChanges(after bool) {
 	e.mu.Unlock()
 }
 
+// stageSessionAttachments exposes this turn's attachments inside the session's
+// own assets directory so runtimes like Claude Code keep a stable --add-dir
+// set across turns instead of restarting whenever attachments appear or clear.
+func stageSessionAttachments(assets string, attachments []provider.Attachment) error {
+	for i, file := range attachments {
+		if file.ID == "" || file.Name == "" || file.Path == "" {
+			continue
+		}
+		dir := filepath.Join(assets, "attachments", file.ID)
+		dst := filepath.Join(dir, file.Name)
+		if info, err := os.Stat(dst); err == nil && info.Mode().IsRegular() {
+			attachments[i].Path = dst
+			continue
+		}
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			return err
+		}
+		if err := os.Link(file.Path, dst); err != nil && !errors.Is(err, os.ErrExist) {
+			if symErr := os.Symlink(file.Path, dst); symErr != nil && !errors.Is(symErr, os.ErrExist) {
+				if copyErr := copyAttachmentFile(file.Path, dst); copyErr != nil {
+					return copyErr
+				}
+			}
+		}
+		attachments[i].Path = dst
+	}
+	return nil
+}
+
+func copyAttachmentFile(source, target string) error {
+	in, err := os.Open(source)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	tmp, err := os.CreateTemp(filepath.Dir(target), ".attach-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	defer os.Remove(tmpPath)
+	if _, err := io.Copy(tmp, in); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, target); err != nil {
+		if _, statErr := os.Stat(target); statErr == nil {
+			return nil
+		}
+		return err
+	}
+	return nil
+}
+
 const skillBundlePluginName = "lever-session-skills"
 
 // Each session executes serially. Refresh its native skill bundle before the
 // next run; the active run and its steers keep using the same files. os.Root
 // prevents symlinks inside a skill from escaping the selected bundle.
 func prepareSkills(assets string, sources []string) error {
-	if err := os.MkdirAll(filepath.Join(assets, ".claude-plugin"), 0700); err != nil {
-		return err
+	pluginDir := filepath.Join(assets, ".claude-plugin")
+	pluginManifest := []byte(`{"name":"` + skillBundlePluginName + `","version":"1.0.0"}`)
+	manifestPath := filepath.Join(pluginDir, "plugin.json")
+	if existing, err := os.ReadFile(manifestPath); err != nil || !bytes.Equal(existing, pluginManifest) {
+		if err := os.MkdirAll(pluginDir, 0700); err != nil {
+			return err
+		}
+		if err := os.WriteFile(manifestPath, pluginManifest, 0600); err != nil {
+			return err
+		}
 	}
-	if err := os.WriteFile(filepath.Join(assets, ".claude-plugin", "plugin.json"), []byte(`{"name":"`+skillBundlePluginName+`","version":"1.0.0"}`), 0600); err != nil {
-		return err
+	target := filepath.Join(assets, "skills")
+	if skillPackagesMatch(target, sources) {
+		return nil
 	}
 	tmp, err := os.MkdirTemp(assets, ".skills-")
 	if err != nil {
@@ -695,11 +768,119 @@ func prepareSkills(assets string, sources []string) error {
 	if err := copySkillPackages(tmp, sources); err != nil {
 		return err
 	}
-	target := filepath.Join(assets, "skills")
 	if err = os.RemoveAll(target); err != nil {
 		return err
 	}
 	return os.Rename(tmp, target)
+}
+
+type skillFileMeta struct {
+	dir     bool
+	size    int64
+	exec    fs.FileMode
+	modTime time.Time
+}
+
+func skillPackagesMatch(target string, sources []string) bool {
+	info, err := os.Lstat(target)
+	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return false
+	}
+	entries, err := os.ReadDir(target)
+	if err != nil || len(entries) != len(sources) {
+		return false
+	}
+	seen := make(map[string]bool, len(entries))
+	for _, entry := range entries {
+		if entry.Type()&os.ModeSymlink != 0 || !entry.IsDir() {
+			return false
+		}
+		seen[entry.Name()] = true
+	}
+	var total int64
+	for _, source := range sources {
+		base := filepath.Base(source)
+		if !seen[base] {
+			return false
+		}
+		if !skillPackageMatch(source, filepath.Join(target, base), &total) {
+			return false
+		}
+	}
+	return true
+}
+
+func skillPackageMatch(source, target string, total *int64) bool {
+	srcRoot, err := os.OpenRoot(source)
+	if err != nil {
+		return false
+	}
+	defer srcRoot.Close()
+	expected := map[string]skillFileMeta{}
+	err = fs.WalkDir(srcRoot.FS(), ".", func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.Type()&os.ModeSymlink != 0 {
+			return errors.New("symlink")
+		}
+		if d.IsDir() {
+			if d.Name() == ".git" {
+				return fs.SkipDir
+			}
+			expected[path] = skillFileMeta{dir: true}
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil || !info.Mode().IsRegular() {
+			return errors.New("not regular")
+		}
+		*total += info.Size()
+		if *total > 32<<20 {
+			return errors.New("too large")
+		}
+		expected[path] = skillFileMeta{size: info.Size(), exec: info.Mode() & 0111, modTime: info.ModTime()}
+		return nil
+	})
+	if err != nil {
+		return false
+	}
+	dstRoot, err := os.OpenRoot(target)
+	if err != nil {
+		return false
+	}
+	defer dstRoot.Close()
+	matched := 0
+	err = fs.WalkDir(dstRoot.FS(), ".", func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.Type()&os.ModeSymlink != 0 {
+			return errors.New("symlink")
+		}
+		want, ok := expected[path]
+		if !ok {
+			return errors.New("extra")
+		}
+		if d.IsDir() {
+			if !want.dir {
+				return errors.New("type mismatch")
+			}
+			matched++
+			return nil
+		}
+		if want.dir {
+			return errors.New("type mismatch")
+		}
+		info, err := d.Info()
+		if err != nil || !info.Mode().IsRegular() || info.Size() != want.size ||
+			info.Mode()&0111 != want.exec || !info.ModTime().Equal(want.modTime) {
+			return errors.New("content mismatch")
+		}
+		matched++
+		return nil
+	})
+	return err == nil && matched == len(expected)
 }
 
 func copySkillPackages(dir string, sources []string) error {
@@ -753,6 +934,12 @@ func copySkillPackage(source, target string, total *int64) error {
 			return err
 		}
 		_, copyErr := io.Copy(out, in)
-		return errors.Join(copyErr, out.Close())
+		closeErr := out.Close()
+		if err := errors.Join(copyErr, closeErr); err != nil {
+			return err
+		}
+		// Preserve source mtime so unchanged skills keep a stable runtime fingerprint.
+		_ = os.Chtimes(dest, info.ModTime(), info.ModTime())
+		return nil
 	})
 }

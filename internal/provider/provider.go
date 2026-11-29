@@ -36,6 +36,7 @@ type Input struct {
 	Provider                                       model.Provider
 	Session                                        model.Session
 	Profile                                        model.Profile
+	ProfileUpdatedAt                               string `json:",omitempty"`
 	Selection                                      model.Selection
 	Attachments                                    []Attachment
 	References                                     []model.Reference
@@ -43,6 +44,8 @@ type Input struct {
 	Steers                                         <-chan struct{} `json:"-"`
 	RunID, Text, Assets, MCPURL, MCPToken, History string
 	ContextToken                                   string `json:",omitempty"`
+	ChannelPrompt                                  string `json:",omitempty"`
+	TaskPrompt                                     string `json:",omitempty"`
 	HistoryContext                                 string
 	DelegationContext                              string `json:",omitempty"`
 	RequireMCP                                     bool
@@ -96,6 +99,12 @@ func (in Input) Message() string {
 	var prefix []string
 	if in.HistoryContext != "" {
 		prefix = append(prefix, in.HistoryContext)
+	}
+	if in.ChannelPrompt != "" {
+		prefix = append(prefix, "<channel-instructions>\n"+in.ChannelPrompt+"\n</channel-instructions>")
+	}
+	if in.TaskPrompt != "" {
+		prefix = append(prefix, "<turn-task>\n"+in.TaskPrompt+"\n</turn-task>")
 	}
 	if in.DelegationContext != "" {
 		prefix = append(prefix, in.DelegationContext)

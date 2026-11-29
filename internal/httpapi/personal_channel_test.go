@@ -192,7 +192,7 @@ done
 	}
 	checkWire := func(run model.Run, prompt string) {
 		t.Helper()
-		var receipt struct{ Instructions, Model, Effort string }
+		var receipt struct{ Input, Instructions, Model, Effort string }
 		for _, item := range run.Items {
 			if wire, ok := strings.CutPrefix(item.Text, "wire:"); ok {
 				if err := json.Unmarshal([]byte(wire), &receipt); err != nil {
@@ -200,13 +200,10 @@ done
 				}
 			}
 		}
-		want := first.Profile.Instructions
-		if prompt != "" {
-			want += "\n\n" + prompt
-		}
-		if !strings.Contains(receipt.Instructions, want) || run.ChannelPrompt != prompt ||
-			receipt.Model != run.Selection.Model || (run.Selection.Effort != "" && receipt.Effort != run.Selection.Effort) ||
-			(prompt != "" && strings.Contains(run.Input, prompt)) {
+		if receipt.Instructions != first.Profile.Instructions || run.ChannelPrompt != prompt ||
+			(prompt != "" && (!strings.Contains(receipt.Input, prompt) || strings.Contains(receipt.Instructions, prompt) || strings.Contains(run.Input, prompt))) ||
+			(prompt == "" && strings.Contains(receipt.Input, "<channel-instructions>")) ||
+			receipt.Model != run.Selection.Model || (run.Selection.Effort != "" && receipt.Effort != run.Selection.Effort) {
 			t.Fatalf("incorrect runtime prompt or model for %s: %+v", run.ID, receipt)
 		}
 	}

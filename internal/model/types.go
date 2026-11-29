@@ -412,6 +412,9 @@ type SessionRuntime struct {
 	Context *ContextUsage `json:"context,omitempty"`
 	// nil means the agent has yet to advertise commands. An empty list revokes them.
 	Commands *[]NativeCommand `json:"commands,omitempty"`
+	// PromptedAt records the Agent.UpdatedAt whose instructions were delivered
+	// to an ACP native session. Cleared on compaction or session reset.
+	PromptedAt string `json:"promptedAt,omitempty"`
 }
 
 // Provider is a configured runtime. Its ID, rather than its Type, owns native sessions.

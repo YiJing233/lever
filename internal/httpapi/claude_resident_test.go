@@ -103,6 +103,72 @@ func TestClaudeResidentProcessReuseAcrossTurns(t *testing.T) {
 	}
 }
 
+func TestClaudeResidentReusesAcrossBundledSkillsAndAttachments(t *testing.T) {
+	type wire struct {
+		Native string
+		PID    int
+		Input  string
+	}
+	readWire := func(t *testing.T, run model.Run) wire {
+		t.Helper()
+		var got wire
+		if len(run.Items) != 1 || json.Unmarshal([]byte(strings.TrimPrefix(run.Items[0].Text, "wire:")), &got) != nil {
+			t.Fatalf("unexpected wire receipt: %+v", run.Items)
+		}
+		return got
+	}
+
+	f := newFixture(t)
+	skillDir := filepath.Join(t.TempDir(), "custom-skill")
+	if err := os.MkdirAll(skillDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	skillFile := filepath.Join(skillDir, model.SkillEntry)
+	if err := os.WriteFile(skillFile, []byte("---\nname: custom-skill\ndescription: v1\n---\n# v1\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	agent := f.agent("claude")
+	agent.Profile.Skills = []string{skillDir}
+	f.request("PUT", "/agents/"+agent.ID, agent, 200, &agent)
+	chat := f.chat(agent)
+
+	send := func(text string, attachmentIDs []string) wire {
+		t.Helper()
+		var run model.Run
+		f.request("POST", "/messages", model.SendInput{
+			CommandID: app.ID(), ChatID: chat.ID, Operation: "main", Text: text, AttachmentIDs: attachmentIDs,
+		}, 200, &run)
+		run = f.wait(run.ID, "completed")
+		return readWire(t, run)
+	}
+
+	w1 := send("[wire] turn 1 with bundled skill", nil)
+	w2 := send("[wire] turn 2 unchanged bundled skill", nil)
+	if w1.PID == 0 || w2.PID != w1.PID || w2.Native != w1.Native {
+		t.Fatalf("expected resident Claude reuse with unchanged bundled skill, got w1=%+v w2=%+v", w1, w2)
+	}
+
+	// Sending an attachment and returning to plain text must keep --add-dir stable and reuse PID.
+	note := f.upload(chat.ID, "notes.txt", []byte("attached content"))
+	w3 := send("[wire] turn 3 with attachment", []string{note.ID})
+	w4 := send("[wire] turn 4 after attachment", nil)
+	if w3.PID != w1.PID || w4.PID != w1.PID {
+		t.Fatalf("expected resident Claude reuse across attachments, got w1=%d w3=%d w4=%d", w1.PID, w3.PID, w4.PID)
+	}
+	if !strings.Contains(w3.Input, filepath.Join("attachments", note.ID, "notes.txt")) {
+		t.Fatalf("expected staged session attachment path in prompt, got %q", w3.Input)
+	}
+
+	// Modifying the bundled skill file must invalidate the fingerprint and restart Claude.
+	if err := os.WriteFile(skillFile, []byte("---\nname: custom-skill\ndescription: v2 updated\n---\n# v2\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	w5 := send("[wire] turn 5 after editing skill", nil)
+	if w5.Native != w1.Native || w5.PID == w1.PID {
+		t.Fatalf("expected edited bundled skill to restart Claude with --resume, got w1=%+v w5=%+v", w1, w5)
+	}
+}
+
 func TestClaudeEntrypointRespectsSettingsOverride(t *testing.T) {
 	f := newFixture(t)
 	configDir := t.TempDir()

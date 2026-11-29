@@ -380,6 +380,10 @@ func (e *execution) NextSteer() (*provider.Input, error) {
 		if e.hosted {
 			input := e.providerInput(run)
 			input.Selection = e.run.Selection
+			input.ChannelPrompt, input.TaskPrompt = "", ""
+			if err := stageSessionAttachments(input.Assets, input.Attachments); err != nil {
+				return err
+			}
 			if _, err := tx.Exec("INSERT INTO runtime_commands(run_id,id,kind,data) VALUES(?,?,'steer',?)", e.run.ID, run.ID, store.JSON(input)); err != nil {
 				return err
 			}
@@ -395,6 +399,10 @@ func (e *execution) NextSteer() (*provider.Input, error) {
 	e.run.Items, e.run.TaskCompletionRequested = next.Items, next.TaskCompletionRequested
 	input := e.providerInput(run)
 	input.Selection = e.run.Selection
+	input.ChannelPrompt, input.TaskPrompt = "", ""
+	if err := stageSessionAttachments(input.Assets, input.Attachments); err != nil {
+		return nil, err
+	}
 	return &input, nil
 }
 

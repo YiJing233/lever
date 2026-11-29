@@ -325,7 +325,8 @@ func TestAntigravitySignInModelsAndNativeResume(t *testing.T) {
 	if !slices.Equal(catalog.Models[0].Efforts, []string{"balanced", "deep"}) || !slices.Equal(catalog.Models[1].Efforts, []string{"high", "ultra"}) {
 		t.Fatal("model-specific efforts lost", catalog.Models)
 	}
-	chat := f.chat(f.acpAgent(config))
+	agent := f.acpAgent(config)
+	chat := f.chat(agent)
 	input := model.SendInput{CommandID: app.ID(), ChatID: chat.ID, Operation: "main", Text: "remember antigravity-marker", Selection: &model.Selection{Provider: config.ID, Model: "acp-other", Effort: "ultra", Permission: "build-mode"}}
 	var first model.Run
 	f.request("POST", "/messages", input, 200, &first)
@@ -333,6 +334,9 @@ func TestAntigravitySignInModelsAndNativeResume(t *testing.T) {
 	receipt := acpReceipt(t, first)
 	if receipt["effort"] != "ultra" || receipt["ambientKey"] != "" || receipt["fileStorage"] != "1" {
 		t.Fatal(receipt)
+	}
+	if !strings.Contains(receipt["input"].(string), agent.Profile.Instructions) {
+		t.Fatalf("first ACP turn missing Agent instructions: %v", receipt["input"])
 	}
 	meta := receipt["meta"].(map[string]any)["antigravity"].(map[string]any)
 	if meta["disabledTools"].([]any)[0] != "run_workflow" {
@@ -343,6 +347,16 @@ func TestAntigravitySignInModelsAndNativeResume(t *testing.T) {
 	wire, _ := json.Marshal(second)
 	if resumed["native"] != receipt["native"] || len(resumed["history"].([]any)) != 2 || strings.Contains(string(wire), "REPLAY MUST NOT APPEAR") {
 		t.Fatal("native resume changed", second)
+	}
+	if strings.Contains(resumed["input"].(string), "Agent instructions:") {
+		t.Fatalf("unchanged ACP follow-up repeated Agent instructions: %v", resumed["input"])
+	}
+	agent.Profile.Instructions = "updated acp instructions"
+	f.request("PUT", "/agents/"+agent.ID, agent, 200, &agent)
+	third := f.wait(f.send(chat.ID, "main", "", "after instruction edit").ID, "completed")
+	edited := acpReceipt(t, third)
+	if edited["native"] != receipt["native"] || !strings.Contains(edited["input"].(string), "updated acp instructions") {
+		t.Fatalf("edited Agent instructions were not delivered to ACP resume: %v", edited)
 	}
 	// A second provider cannot reuse the first provider's saved Google account.
 	other := f.antigravityProvider("Another Google account")
