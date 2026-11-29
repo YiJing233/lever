@@ -34,6 +34,13 @@ enum LeverTheme {
             : UIColor(red: 0.918, green: 0.925, blue: 0.937, alpha: 1) // #EAECEF
     })
 
+    /// Subtle translucent pill/button fill designed to sit cleanly inside Liquid Glass surfaces.
+    static let glassControlFill = Color(UIColor { tc in
+        tc.userInterfaceStyle == .dark
+            ? UIColor.white.withAlphaComponent(0.11)
+            : UIColor.black.withAlphaComponent(0.065)
+    })
+
     static let segmentedThumb = Color(UIColor { tc in
         tc.userInterfaceStyle == .dark
             ? UIColor(red: 0.212, green: 0.212, blue: 0.243, alpha: 1) // #36363E elevated dark pill
@@ -70,17 +77,59 @@ enum LeverTheme {
             : UIColor.black.withAlphaComponent(0.135)
     })
 
-    // Gray user bubble + crisp white text in both Light & Dark modes
+    // Adaptive clear autumn-sky light blue user bubble in Light & Dark modes
     static let userBubbleBg = Color(UIColor { tc in
         tc.userInterfaceStyle == .dark
-            ? UIColor(red: 0.176, green: 0.176, blue: 0.200, alpha: 1) // #2D2D33 refined dark gray
-            : UIColor(red: 0.220, green: 0.224, blue: 0.247, alpha: 1) // #38393F refined slate gray
+            ? UIColor(red: 0.118, green: 0.278, blue: 0.431, alpha: 1) // #1E476E clear twilight sky blue
+            : UIColor(red: 0.796, green: 0.902, blue: 1.000, alpha: 1) // #CBE6FF clear autumn sky blue
     })
 
     static let userBubbleInk = Color(UIColor { tc in
         tc.userInterfaceStyle == .dark
-            ? UIColor(red: 0.961, green: 0.961, blue: 0.969, alpha: 1) // #F5F5F7 crisp white
-            : UIColor.white
+            ? UIColor(red: 0.949, green: 0.973, blue: 1.000, alpha: 1) // #F2F8FF crisp sky white
+            : UIColor(red: 0.055, green: 0.125, blue: 0.204, alpha: 1) // #0E2034 crisp deep sky ink
+    })
+
+    static let userBubbleBorder = Color(UIColor { tc in
+        tc.userInterfaceStyle == .dark
+            ? UIColor(red: 0.520, green: 0.780, blue: 1.000, alpha: 0.24) // subtle clear-sky rim
+            : UIColor(red: 0.145, green: 0.455, blue: 0.780, alpha: 0.20) // delicate crisp sky edge
+    })
+
+    static let userBubbleCodeBg = Color(UIColor { tc in
+        tc.userInterfaceStyle == .dark
+            ? UIColor.white.withAlphaComponent(0.13)
+            : UIColor(red: 0.039, green: 0.220, blue: 0.400, alpha: 0.09)
+    })
+
+    static let userBubbleLink = Color(UIColor { tc in
+        tc.userInterfaceStyle == .dark
+            ? UIColor(red: 0.565, green: 0.800, blue: 1.000, alpha: 1) // #90CCFF
+            : UIColor(red: 0.043, green: 0.341, blue: 0.643, alpha: 1) // #0B57A4
+    })
+
+    static let userBubbleTableBg = Color(UIColor { tc in
+        tc.userInterfaceStyle == .dark
+            ? UIColor.white.withAlphaComponent(0.04)
+            : UIColor.white.withAlphaComponent(0.34)
+    })
+
+    static let userBubbleTableHeader = Color(UIColor { tc in
+        tc.userInterfaceStyle == .dark
+            ? UIColor.white.withAlphaComponent(0.10)
+            : UIColor(red: 0.039, green: 0.220, blue: 0.400, alpha: 0.08)
+    })
+
+    static let userBubbleTableDivider = Color(UIColor { tc in
+        tc.userInterfaceStyle == .dark
+            ? UIColor.white.withAlphaComponent(0.16)
+            : UIColor(red: 0.039, green: 0.220, blue: 0.400, alpha: 0.14)
+    })
+
+    static let userBubbleTableBorder = Color(UIColor { tc in
+        tc.userInterfaceStyle == .dark
+            ? UIColor.white.withAlphaComponent(0.20)
+            : UIColor(red: 0.039, green: 0.220, blue: 0.400, alpha: 0.18)
     })
 
     // Crisp iOS calibrated switch ON track so white thumb always stays clearly readable
@@ -462,24 +511,206 @@ struct AgentAvatarView: View {
     }
 }
 
-// MARK: - Native Left-Edge Interactive Pop Gesture Enabler
+// MARK: - Native Left-Edge & Content Interactive Pop Gesture Enabler
 
 private final class SafePopGestureDelegate: NSObject, UIGestureRecognizerDelegate {
     weak var nav: UINavigationController?
     var isAllowed: Bool = true
-    init(nav: UINavigationController) { self.nav = nav }
+    private weak var touchView: UIView?
+    private var touchStartX: CGFloat = 0
+    private var touchStartY: CGFloat = 0
+    private var attachedStopHandler = false
+
+    init(nav: UINavigationController) {
+        self.nav = nav
+        super.init()
+    }
+
+    func attachStopHandlerIfNeeded(to nav: UINavigationController) {
+        guard !attachedStopHandler else { return }
+        attachedStopHandler = true
+        nav.interactivePopGestureRecognizer?.addTarget(self, action: #selector(handlePopBegan(_:)))
+        if #available(iOS 26.0, *) {
+            nav.interactiveContentPopGestureRecognizer?.addTarget(self, action: #selector(handlePopBegan(_:)))
+        }
+    }
+
+    @objc private func handlePopBegan(_ recognizer: UIGestureRecognizer) {
+        guard recognizer.state == .began else { return }
+        if let rootView = nav?.topViewController?.view {
+            stopDeceleratingScrollViews(in: rootView)
+            rootView.endEditing(true)
+        }
+    }
+
+    private func canPop(_ nav: UINavigationController) -> Bool {
+        isAllowed && nav.viewControllers.count > 1 && nav.transitionCoordinator == nil
+    }
+
+    private func isContentPop(_ gestureRecognizer: UIGestureRecognizer, in nav: UINavigationController) -> Bool {
+        if #available(iOS 26.0, *) {
+            return gestureRecognizer === nav.interactiveContentPopGestureRecognizer
+        }
+        return false
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        guard let nav, canPop(nav) else { return false }
+        touchView = touch.view
+        let loc = touch.location(in: nav.view)
+        touchStartX = loc.x
+        touchStartY = loc.y
+        if isContentPop(gestureRecognizer, in: nav),
+           touchStartX >= 36,
+           isInsideInteractiveControl(touch.view) {
+            return false
+        }
+        return true
+    }
+
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        guard let nav, isAllowed else { return false }
-        return nav.viewControllers.count > 1
+        guard let nav, canPop(nav) else { return false }
+        if isContentPop(gestureRecognizer, in: nav) {
+            let isNearLeftEdge = touchStartX < 36
+            if let pan = gestureRecognizer as? UIPanGestureRecognizer, let host = nav.view {
+                let vel = pan.velocity(in: host)
+                let trans = pan.translation(in: host)
+                let loc = pan.location(in: host)
+                let dx: CGFloat
+                let dy: CGFloat
+                if abs(vel.x) > 1 || abs(vel.y) > 1 {
+                    dx = vel.x
+                    dy = vel.y
+                } else if abs(trans.x) > 0.5 || abs(trans.y) > 0.5 {
+                    dx = trans.x
+                    dy = trans.y
+                } else {
+                    dx = loc.x - touchStartX
+                    dy = loc.y - touchStartY
+                }
+                if abs(dx) > 0.5 || abs(dy) > 0.5 {
+                    let horizontalRatio: CGFloat = isNearLeftEdge ? 0.85 : 1.25
+                    guard dx > 0, abs(dx) > abs(dy) * horizontalRatio else { return false }
+                }
+            }
+            if !isNearLeftEdge && hasHorizontalScrollRoomToLeft(from: touchView) {
+                return false
+            }
+        }
+        return true
+    }
+
+    func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer
+    ) -> Bool {
+        guard let nav, canPop(nav) else { return false }
+
+        if gestureRecognizer === nav.interactivePopGestureRecognizer {
+            // Left-edge swipe-back always wins over scrolling (including active deceleration).
+            if #available(iOS 26.0, *),
+               otherGestureRecognizer === nav.interactiveContentPopGestureRecognizer {
+                return true
+            }
+            if let sv = otherGestureRecognizer.view as? UIScrollView,
+               otherGestureRecognizer === sv.panGestureRecognizer {
+                return true
+            }
+            return false
+        }
+
+        if isContentPop(gestureRecognizer, in: nav) {
+            if otherGestureRecognizer === nav.interactivePopGestureRecognizer {
+                return false
+            }
+            if let sv = otherGestureRecognizer.view as? UIScrollView,
+               otherGestureRecognizer === sv.panGestureRecognizer {
+                // Respect horizontally scrollable regions (code blocks / tables) unless starting
+                // from the left edge, while letting rightward pop interrupt vertical deceleration.
+                if touchStartX >= 36 && hasHorizontalScrollRoomToLeft(scrollView: sv) {
+                    return false
+                }
+                return true
+            }
+            return false
+        }
+
+        return false
+    }
+
+    func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldRequireFailureOf otherGestureRecognizer: UIGestureRecognizer
+    ) -> Bool {
+        guard let nav, canPop(nav) else { return false }
+
+        if isContentPop(gestureRecognizer, in: nav) {
+            if otherGestureRecognizer === nav.interactivePopGestureRecognizer {
+                return true
+            }
+            if touchStartX >= 36,
+               let sv = otherGestureRecognizer.view as? UIScrollView,
+               otherGestureRecognizer === sv.panGestureRecognizer,
+               hasHorizontalScrollRoomToLeft(scrollView: sv) {
+                return true
+            }
+        }
+        return false
+    }
+
+    func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+    ) -> Bool {
+        false
+    }
+
+    private func stopDeceleratingScrollViews(in view: UIView) {
+        if let sv = view as? UIScrollView, sv.isDecelerating {
+            sv.setContentOffset(sv.contentOffset, animated: false)
+        }
+        for subview in view.subviews {
+            stopDeceleratingScrollViews(in: subview)
+        }
+    }
+
+    private func isInsideInteractiveControl(_ view: UIView?) -> Bool {
+        var cur = view
+        while let v = cur {
+            if v is UISwitch || v is UISlider || v is UITextField || v is UITextView {
+                return true
+            }
+            cur = v.superview
+        }
+        return false
+    }
+
+    private func hasHorizontalScrollRoomToLeft(from view: UIView?) -> Bool {
+        var cur = view
+        while let v = cur {
+            if let sv = v as? UIScrollView, hasHorizontalScrollRoomToLeft(scrollView: sv) {
+                return true
+            }
+            cur = v.superview
+        }
+        return false
+    }
+
+    private func hasHorizontalScrollRoomToLeft(scrollView sv: UIScrollView) -> Bool {
+        guard sv.isScrollEnabled else { return false }
+        let minOffsetX = -sv.adjustedContentInset.left
+        let scrollableWidth = sv.contentSize.width - sv.bounds.width
+        return scrollableWidth > 2 && sv.contentOffset.x > minOffsetX + 2
     }
 }
 
 private var safePopDelegateKey: UInt8 = 0
 
-/// Keeps UINavigationController's native left-edge swipe-to-go-back smooth even when
-/// `.toolbar(.hidden, for: .navigationBar)` is used for bespoke iOS headers,
-/// while safely disabling the gesture at root (`viewControllers.count <= 1`) to prevent stack hangs
-/// and yielding to overlay drawers (`isEnabled = false`) when open.
+/// Keeps UINavigationController's native left-edge and iOS 26+ content interactive pop gestures
+/// responsive at all times — including while a vertical timeline `ScrollView` is still decelerating —
+/// even when `.toolbar(.hidden, for: .navigationBar)` is used for bespoke iOS headers,
+/// while safely disabling the gesture at root (`viewControllers.count <= 1`) and yielding to
+/// open overlay drawers (`isEnabled = false`).
 struct InteractivePopEnabler: UIViewControllerRepresentable {
     var isEnabled: Bool = true
 
@@ -534,23 +765,79 @@ struct InteractivePopEnabler: UIViewControllerRepresentable {
                 objc_setAssociatedObject(nav, &safePopDelegateKey, delegate, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
             }
             delegate.isAllowed = allowed
+            delegate.attachStopHandlerIfNeeded(to: nav)
             nav.interactivePopGestureRecognizer?.delegate = delegate
             nav.interactivePopGestureRecognizer?.isEnabled = allowed
             if #available(iOS 26.0, *) {
+                nav.interactiveContentPopGestureRecognizer?.delegate = delegate
                 nav.interactiveContentPopGestureRecognizer?.isEnabled = allowed
             }
         }
     }
 }
 
+struct SoftBottomScrollEdgeModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content.scrollEdgeEffectStyle(.soft, for: .bottom)
+        } else {
+            content
+        }
+    }
+}
+
+@MainActor
+func dismissKeyboard() {
+    UIApplication.shared.sendAction(
+        #selector(UIResponder.resignFirstResponder),
+        to: nil,
+        from: nil,
+        for: nil
+    )
+}
+
+@MainActor
 enum Haptics {
+    private static let softGenerator = UIImpactFeedbackGenerator(style: .soft)
+    private static let lightGenerator = UIImpactFeedbackGenerator(style: .light)
+    private static let mediumGenerator = UIImpactFeedbackGenerator(style: .medium)
+    private static let rigidGenerator = UIImpactFeedbackGenerator(style: .rigid)
+    private static let notificationGenerator = UINotificationFeedbackGenerator()
+
     static func light() {
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        lightGenerator.impactOccurred()
     }
+
     static func medium() {
-        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        mediumGenerator.impactOccurred()
     }
+
     static func success() {
-        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        notificationGenerator.notificationOccurred(.success)
+    }
+
+    static func error() {
+        notificationGenerator.notificationOccurred(.error)
+    }
+
+    /// Pre-warms Taptic Engine on touch-down so threshold haptics fire with zero frame hitch at 120Hz.
+    static func prepareSwipe() {
+        softGenerator.prepare()
+        rigidGenerator.prepare()
+    }
+
+    static func swipeThreshold() {
+        softGenerator.impactOccurred(intensity: 0.72)
+        softGenerator.prepare()
+    }
+
+    static func swipeFullArm() {
+        rigidGenerator.impactOccurred(intensity: 0.85)
+        rigidGenerator.prepare()
+    }
+
+    static func swipeFullDisarm() {
+        softGenerator.impactOccurred(intensity: 0.48)
+        softGenerator.prepare()
     }
 }
