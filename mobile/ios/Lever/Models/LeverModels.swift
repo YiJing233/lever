@@ -52,6 +52,21 @@ struct DeviceInfo: Codable, Sendable, Equatable, Identifiable {
     var isDesktopActive: Bool {
         online && desktopActive == true
     }
+
+    /// Compares all UI/projection-relevant device fields while ignoring heartbeat timestamps
+    /// (`lastSeen`, `version`) so periodic Hub pings do not trigger full feed/timeline rebuilds.
+    func isProjectionEqual(to other: DeviceInfo) -> Bool {
+        id == other.id
+            && spaceId == other.spaceId
+            && name == other.name
+            && role == other.role
+            && platform == other.platform
+            && online == other.online
+            && desktopActive == other.desktopActive
+            && draining == other.draining
+            && revoked == other.revoked
+            && node == other.node
+    }
 }
 
 // MARK: - Archive Wire Contract (mirrors internal/remoteproto/types.go)
@@ -85,6 +100,10 @@ struct ModelOption: Codable, Sendable, Equatable, Identifiable, Hashable {
         return id
     }
 
+    var compactDisplayName: String {
+        compactModelDisplayName(displayName)
+    }
+
     var subtitleText: String? {
         if let resolvedModel, !resolvedModel.isEmpty, resolvedModel.lowercased() != displayName.lowercased() {
             return resolvedModel
@@ -103,6 +122,111 @@ struct ModelSelection: Codable, Sendable, Equatable, Hashable {
     var fast: Bool?
     var speed: String?
     var permission: String?
+}
+
+struct ProfileSelectionSnapshot: Codable, Sendable, Equatable {
+    var provider: String
+    var model: String
+    var effort: String
+    var speed: String
+
+    init(provider: String?, model: String?, effort: String?, speed: String?) {
+        self.provider = (provider ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        self.model = (model ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        self.effort = (effort ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        self.speed = Self.normalizeSpeed(speed)
+    }
+
+    static func normalizeSpeed(_ raw: String?) -> String {
+        let s = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if s == "ultrafast" { return "ultrafast" }
+        if s == "fast" || s == "priority" { return "fast" }
+        return ""
+    }
+}
+
+struct RememberedModelSelection: Codable, Sendable, Equatable {
+    var provider: String
+    var model: String
+    var effort: String?
+    var speed: String
+    var baselineProfile: ProfileSelectionSnapshot?
+
+    var asProfileSnapshot: ProfileSelectionSnapshot {
+        ProfileSelectionSnapshot(provider: provider, model: model, effort: effort, speed: speed)
+    }
+}
+
+struct RememberedSessionSelection: Codable, Sendable, Equatable {
+    var provider: String
+    var model: String
+    var effort: String?
+    var speed: String
+    var baseRunSequence: Int64
+}
+
+struct PersistedDraftAttachment: Codable, Sendable, Equatable, Identifiable {
+    let id: UUID
+    let fileName: String
+    let isImage: Bool
+    let uploaded: AttachmentRef
+}
+
+/// Persistent per-chat / per-topic / per-new-chat composer draft matching Desktop `composerDraft.ts`.
+struct ComposerDraft: Codable, Sendable, Equatable {
+    var text: String = ""
+    var composeNewTopic: Bool = true
+    var workingCopyId: String? = nil
+    var references: [MessageReference] = []
+    var attachments: [PersistedDraftAttachment] = []
+    var afterRunIds: [String]? = nil
+    var comparisonAgents: [String]? = nil
+    var comparisonSharedScope: Bool? = nil
+    var updatedAt: TimeInterval = 0
+
+    var hasInput: Bool {
+        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || !attachments.isEmpty
+            || !references.isEmpty
+    }
+
+    func shouldPersist(isChatComposer: Bool) -> Bool {
+        if hasInput { return true }
+        if afterRunIds != nil || comparisonAgents != nil { return true }
+        if isChatComposer && (!composeNewTopic || workingCopyId != nil) { return true }
+        return false
+    }
+
+    func sameContent(as other: ComposerDraft) -> Bool {
+        text == other.text
+            && composeNewTopic == other.composeNewTopic
+            && workingCopyId == other.workingCopyId
+            && references == other.references
+            && attachments == other.attachments
+            && afterRunIds == other.afterRunIds
+            && comparisonAgents == other.comparisonAgents
+            && comparisonSharedScope == other.comparisonSharedScope
+    }
+
+    var previewText: String {
+        let normalized = text
+            .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if !normalized.isEmpty {
+            return normalized.count <= 120 ? normalized : String(normalized.prefix(120)) + "…"
+        }
+        if !attachments.isEmpty {
+            if attachments.count == 1 {
+                return "附件：\(attachments[0].fileName)"
+            }
+            return "\(attachments.count) 个附件"
+        }
+        if let firstRef = references.first {
+            let prefix = firstRef.kind == "skill" ? "$" : "@"
+            return "\(prefix)\(firstRef.name)"
+        }
+        return ""
+    }
 }
 
 struct AttachmentRef: Codable, Sendable, Equatable, Identifiable, Hashable {
@@ -152,6 +276,15 @@ struct SlashCommandOption: Codable, Sendable, Equatable, Hashable, Identifiable 
     var id: String { name }
 }
 
+struct ProviderCapabilities: Codable, Sendable, Equatable, Hashable {
+    var steering: Bool?
+    var images: Bool?
+    var files: Bool?
+    var mcp: Bool?
+    var skills: Bool?
+    var resume: Bool?
+}
+
 struct ProviderCatalog: Codable, Sendable, Equatable, Hashable, Identifiable {
     let id: String
     let name: String
@@ -159,6 +292,7 @@ struct ProviderCatalog: Codable, Sendable, Equatable, Hashable, Identifiable {
     let pluginId: String?
     let models: [ModelOption]?
     let commands: [SlashCommandOption]?
+    var capabilities: ProviderCapabilities? = nil
 }
 
 struct ComposerMeta: Codable, Sendable, Equatable {
@@ -210,6 +344,87 @@ struct RunItem: Codable, Sendable, Equatable, Identifiable {
     let title: String?
     let text: String?
     let truncated: Bool?
+    var status: String? = nil
+    var message: RunItemMessage? = nil
+    var citations: [Citation]? = nil
+
+    var displayText: String {
+        let raw = (text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !raw.isEmpty { return text ?? "" }
+        return message?.input ?? ""
+    }
+
+    var displayAttachments: [AttachmentRef] {
+        message?.attachments ?? []
+    }
+}
+
+struct RunDependency: Codable, Sendable, Equatable, Hashable, Identifiable {
+    let runId: String
+    let sessionId: String
+    let chatId: String
+    let agentId: String
+    let topic: Bool?
+    let title: String
+    let status: String
+    let blocked: Bool?
+
+    var id: String { runId }
+}
+
+struct ComparisonOrigin: Codable, Sendable, Equatable, Hashable {
+    let id: String
+    let chatId: String
+    let modelName: String?
+}
+
+struct ComparisonRecord: Codable, Sendable, Equatable, Identifiable {
+    let id: String
+    let chatId: String
+    let sequence: Int64
+    let sessionIds: [String]
+    let message: RunItemMessage
+}
+
+struct ComparisonSelectionPayload: Encodable, Sendable, Equatable {
+    var provider: String
+    var model: String
+    var effort: String
+    var fast: Bool
+    var speed: String?
+    var permission: String?
+    var modelName: String?
+}
+
+struct ComparisonCreateBody: Encodable, Sendable {
+    var commandId: String
+    var chatId: String
+    var agentId: String?
+    var agentIds: [String]
+    var sharedScope: Bool?
+    var selections: [String: ComparisonSelectionPayload]?
+    var text: String
+    var attachmentIds: [String]?
+    var references: [MessageReference]?
+}
+
+struct ComparisonResultItem: Equatable, Identifiable {
+    let session: ArchiveRecord
+    let run: ArchiveRecord
+    let requests: [ArchiveRecord]
+
+    var id: String { session.id }
+}
+
+struct WaitableRunCandidate: Equatable, Identifiable {
+    let run: ArchiveRecord
+    let title: String
+    let agent: ArchiveRecord?
+    let chatTitle: String?
+    let directoryLabel: String
+    let sameScope: Bool
+
+    var id: String { run.id }
 }
 
 struct FileStat: Codable, Sendable, Equatable, Hashable {
@@ -227,24 +442,56 @@ struct DiffSummary: Codable, Sendable, Equatable, Hashable {
 struct RequestOption: Codable, Sendable, Equatable, Identifiable {
     let id: String
     let name: String
+    let description: String?
+    let preview: String?
+    let recommended: Bool?
     let allow: Bool?
+
+    init(
+        id: String,
+        name: String,
+        description: String? = nil,
+        preview: String? = nil,
+        recommended: Bool? = nil,
+        allow: Bool? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.description = description
+        self.preview = preview
+        self.recommended = recommended
+        self.allow = allow
+    }
 }
 
 extension RequestOption {
-    private enum WireKey: String, CodingKey { case id, name, label, allow }
+    private enum WireKey: String, CodingKey { case id, name, label, description, preview, recommended, allow }
     init(from decoder: Decoder) throws {
         let fields = try decoder.container(keyedBy: WireKey.self)
         id = try fields.decode(String.self, forKey: .id)
         name = try fields.decodeIfPresent(String.self, forKey: .name) ?? fields.decode(String.self, forKey: .label)
+        description = try fields.decodeIfPresent(String.self, forKey: .description)
+        preview = try fields.decodeIfPresent(String.self, forKey: .preview)
+        recommended = try fields.decodeIfPresent(Bool.self, forKey: .recommended)
         allow = try fields.decodeIfPresent(Bool.self, forKey: .allow)
     }
 }
 
 struct RequestQuestion: Codable, Sendable, Equatable, Identifiable {
     let id: String
+    let header: String?
     let text: String
     let multiple: Bool?
+    let allowCustom: Bool?
+    let required: Bool?
+    let initialAnswer: String?
+    let placeholder: String?
+    let inputType: String?
+    let secret: Bool?
     let options: [RequestOption]?
+
+    var isRequired: Bool { required ?? true }
+    var allowsCustom: Bool { allowCustom ?? true }
 }
 
 struct RequestAnswer: Codable, Sendable, Equatable {
@@ -289,6 +536,21 @@ struct ArchiveRecord: Codable, Sendable, Equatable, Identifiable {
     var truncated: Bool?
     var superseded: Bool?
     var canSteer: Bool?
+    var steerPending: Bool?
+    var canPause: Bool?
+    var pauseRequested: Bool?
+    var allowApprovals: Bool?
+    var permissionMutable: Bool?
+    var operation: String?
+    var delivery: String?
+    var steerRunId: String?
+    var afterRunIds: [String]?
+    var waitingOn: [RunDependency]?
+    var scopePaths: [String]?
+    var references: [MessageReference]?
+    var comparisonId: String?
+    var comparison: ComparisonOrigin?
+    var quiet: Bool?
     var queuePaused: Bool?
     var workingCopyId: String?
     var workingCopyName: String?
@@ -298,6 +560,7 @@ struct ArchiveRecord: Codable, Sendable, Equatable, Identifiable {
     var clearedSequence: Int64?
     var preview: String?
     var messageAt: String?
+    var finishedAt: String?
     var activeStatus: String?
     var pendingCount: Int?
     var replyCount: Int?
@@ -309,20 +572,40 @@ struct ArchiveRecord: Codable, Sendable, Equatable, Identifiable {
     var options: [RequestOption]?
     var answer: RequestAnswer?
     var allowOnce: RequestAnswer?
+    var expiresAt: String?
+    var autoAnswered: Bool?
 
     enum CodingKeys: String, CodingKey {
         case kind, id, agentId, chatId, sessionId, runId, taskId, dispatchId
         case title, status, type, model, effort, fast, speed, provider, models, avatar, avatarSpec, description, permission
         case workspaceRoots, primaryRootId
-        case groups, attachments, text, items, stepCount, files, diff, error, truncated, superseded, canSteer
+        case groups, attachments, text, items, stepCount, files, diff, error, truncated, superseded, canSteer, steerPending, canPause, pauseRequested
+        case allowApprovals, permissionMutable, operation, delivery, steerRunId, afterRunIds, waitingOn, scopePaths, references, comparisonId, comparison, quiet
         case queuePaused, workingCopyId, workingCopyName, answeredByUserId
-        case unreadSequence, readSequence, clearedSequence, preview, messageAt, activeStatus
+        case unreadSequence, readSequence, clearedSequence, preview, messageAt, finishedAt, activeStatus
         case pendingCount, replyCount, sourceRunId, sequence, createdAt, updatedAt
-        case questions, options, answer, allowOnce
+        case questions, options, answer, allowOnce, expiresAt, autoAnswered
         case privateFlag = "private"
     }
 
     var isPrivate: Bool { privateFlag == true }
+
+    /// Latest activity timestamp for a session record (`max(messageAt, finishedAt)`, falling back to `createdAt`)
+    /// so completing a run or work task immediately advances sorting and displayed time.
+    var latestSessionActivity: (raw: String?, timestamp: TimeInterval) {
+        let msgRaw = (messageAt?.isEmpty == false) ? messageAt : nil
+        let finRaw = (finishedAt?.isEmpty == false) ? finishedAt : nil
+        let msgTs = LeverDate.timestamp(msgRaw)
+        let finTs = LeverDate.timestamp(finRaw)
+        if finTs > 0 && finTs >= msgTs {
+            return (finRaw, finTs)
+        }
+        if msgTs > 0 {
+            return (msgRaw, msgTs)
+        }
+        let createdRaw = (createdAt?.isEmpty == false) ? createdAt : nil
+        return (createdRaw, LeverDate.timestamp(createdRaw))
+    }
 
     var resolvedSpeed: String {
         let raw = (speed ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -418,6 +701,11 @@ struct CommandIntent: Codable, Sendable, Equatable {
     var requestId: String?
     var operation: String?
     var delivery: String?
+    var steerRunId: String? = nil
+    var afterRunIds: [String]? = nil
+    var editRunId: String? = nil
+    var referenceSource: Bool? = nil
+    var allowApprovals: Bool? = nil
     var text: String?
     var selection: ModelSelection?
     var attachmentIds: [String]?
@@ -426,7 +714,8 @@ struct CommandIntent: Codable, Sendable, Equatable {
 
     enum CodingKeys: String, CodingKey {
         case id, kind, deviceId, agentId, workingCopyId, chatId, sessionId
-        case runId, requestId, operation, delivery, text, selection, attachmentIds, references, answer
+        case runId, requestId, operation, delivery, steerRunId, afterRunIds, editRunId, referenceSource, allowApprovals
+        case text, selection, attachmentIds, references, answer
         case privateFlag = "private"
     }
 }
@@ -515,6 +804,127 @@ enum AppThemePreference: String, CaseIterable, Identifiable {
     }
 }
 
+enum AgentSortPreference: String, CaseIterable, Identifiable {
+    case recent = "recent"
+    case name = "name"
+    case manual = "manual"
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .recent: return "最近活跃"
+        case .name: return "按名称"
+        case .manual: return "手动排序"
+        }
+    }
+
+    var descriptionText: String {
+        switch self {
+        case .recent:
+            return "按最新消息、回复及工作任务完成时间自动排序；置顶对话保持在顶部。"
+        case .name:
+            return "按 Agent 名称顺序排列；置顶对话保持在顶部。"
+        case .manual:
+            return "按你设定的顺序固定排列，不会因新消息或工作任务完成而变化。"
+        }
+    }
+}
+
+enum AgentFeedSorting {
+    static func sortFeedRows(
+        _ rows: [AgentFeedRow],
+        preference: AgentSortPreference,
+        prioritizePendingApprovals: Bool,
+        pinnedIds: Set<String>,
+        manualOrder: [String]
+    ) -> [AgentFeedRow] {
+        switch preference {
+        case .manual:
+            var positions: [String: Int] = Dictionary(minimumCapacity: manualOrder.count)
+            for (index, id) in manualOrder.enumerated() where positions[id] == nil {
+                positions[id] = index
+            }
+            let fallbackPos = manualOrder.count
+            return rows.sorted { lhs, rhs in
+                let lp = positions[lhs.id] ?? fallbackPos
+                let rp = positions[rhs.id] ?? fallbackPos
+                if lp != rp { return lp < rp }
+                if lhs.createdTimestamp != rhs.createdTimestamp {
+                    return lhs.createdTimestamp < rhs.createdTimestamp
+                }
+                let nameOrder = lhs.name.localizedStandardCompare(rhs.name)
+                if nameOrder != .orderedSame {
+                    return nameOrder == .orderedAscending
+                }
+                return lhs.id < rhs.id
+            }
+
+        case .name:
+            return rows.sorted { lhs, rhs in
+                let lPin = pinnedIds.contains(lhs.id)
+                let rPin = pinnedIds.contains(rhs.id)
+                if lPin != rPin { return lPin }
+                if prioritizePendingApprovals && lhs.pendingApprovalCount != rhs.pendingApprovalCount {
+                    return lhs.pendingApprovalCount > rhs.pendingApprovalCount
+                }
+                let nameOrder = lhs.name.localizedStandardCompare(rhs.name)
+                if nameOrder != .orderedSame {
+                    return nameOrder == .orderedAscending
+                }
+                let deviceOrder = lhs.device.name.localizedStandardCompare(rhs.device.name)
+                if deviceOrder != .orderedSame {
+                    return deviceOrder == .orderedAscending
+                }
+                return lhs.id < rhs.id
+            }
+
+        case .recent:
+            return rows.sorted { lhs, rhs in
+                let lPin = pinnedIds.contains(lhs.id)
+                let rPin = pinnedIds.contains(rhs.id)
+                if lPin != rPin { return lPin }
+                if prioritizePendingApprovals && lhs.pendingApprovalCount != rhs.pendingApprovalCount {
+                    return lhs.pendingApprovalCount > rhs.pendingApprovalCount
+                }
+                if lhs.sortTimestamp != rhs.sortTimestamp {
+                    return lhs.sortTimestamp > rhs.sortTimestamp
+                }
+                if lhs.unreadSessionCount != rhs.unreadSessionCount {
+                    return lhs.unreadSessionCount > rhs.unreadSessionCount
+                }
+                if lhs.device.online != rhs.device.online {
+                    return lhs.device.online
+                }
+                let nameOrder = lhs.name.localizedStandardCompare(rhs.name)
+                if nameOrder != .orderedSame {
+                    return nameOrder == .orderedAscending
+                }
+                return lhs.id < rhs.id
+            }
+        }
+    }
+
+    /// Replaces the slots occupied by `visibleIds` inside `base` with `reorderedVisible`,
+    /// preserving the exact positions of any IDs belonging to other devices not currently shown.
+    static func applySubsequenceOrder(base: [String], visibleIds: [String], reorderedVisible: [String]) -> [String] {
+        var result = base
+        let visibleSet = Set(visibleIds)
+        var iter = reorderedVisible.makeIterator()
+        for idx in result.indices where visibleSet.contains(result[idx]) {
+            if let next = iter.next() {
+                result[idx] = next
+            }
+        }
+        while let remaining = iter.next() {
+            if !result.contains(remaining) {
+                result.append(remaining)
+            }
+        }
+        return result
+    }
+}
+
 struct ActiveTopicCue: Equatable, Identifiable {
     let id: String
     let chatId: String
@@ -528,6 +938,10 @@ struct ActiveTopicCue: Equatable, Identifiable {
     let replyCount: Int
     let preview: String
     let updatedText: String
+    var draftPreview: String? = nil
+    var draftKey: String? = nil
+
+    var hasDraft: Bool { draftKey != nil }
 }
 
 struct AgentFeedRow: Identifiable, Equatable {
@@ -546,14 +960,51 @@ struct AgentFeedRow: Identifiable, Equatable {
     let pendingApprovalCount: Int
     let isRunning: Bool
     let sortTimestamp: TimeInterval
+    var createdTimestamp: TimeInterval = 0
     let timeText: String
     let preview: String
+    var cleanPreview: String = ""
     let isPrivate: Bool
     let activeTopics: [ActiveTopicCue]
     let unreadSessionMarks: [ReadMark]
     let clearableMarks: [ClearMark]
     let clearableReadMarks: [ReadMark]
     let clearableCount: Int
+    var chatDraftPreview: String? = nil
+    var chatDraftKey: String? = nil
+    var topicDraftPreview: String? = nil
+    var draftCount: Int = 0
+
+    static func == (lhs: AgentFeedRow, rhs: AgentFeedRow) -> Bool {
+        lhs.id == rhs.id
+            && lhs.device.isProjectionEqual(to: rhs.device)
+            && lhs.agentId == rhs.agentId
+            && lhs.name == rhs.name
+            && lhs.avatar == rhs.avatar
+            && lhs.avatarSpec == rhs.avatarSpec
+            && lhs.model == rhs.model
+            && lhs.provider == rhs.provider
+            && lhs.models == rhs.models
+            && lhs.latestChat == rhs.latestChat
+            && lhs.chatCount == rhs.chatCount
+            && lhs.unreadSessionCount == rhs.unreadSessionCount
+            && lhs.pendingApprovalCount == rhs.pendingApprovalCount
+            && lhs.isRunning == rhs.isRunning
+            && lhs.sortTimestamp == rhs.sortTimestamp
+            && lhs.createdTimestamp == rhs.createdTimestamp
+            && lhs.timeText == rhs.timeText
+            && lhs.preview == rhs.preview
+            && lhs.isPrivate == rhs.isPrivate
+            && lhs.activeTopics == rhs.activeTopics
+            && lhs.unreadSessionMarks == rhs.unreadSessionMarks
+            && lhs.clearableMarks == rhs.clearableMarks
+            && lhs.clearableReadMarks == rhs.clearableReadMarks
+            && lhs.clearableCount == rhs.clearableCount
+            && lhs.chatDraftPreview == rhs.chatDraftPreview
+            && lhs.chatDraftKey == rhs.chatDraftKey
+            && lhs.topicDraftPreview == rhs.topicDraftPreview
+            && lhs.draftCount == rhs.draftCount
+    }
 }
 
 struct AgentDrawerTopicItem: Identifiable, Equatable {
@@ -571,34 +1022,50 @@ struct AgentDrawerTopicItem: Identifiable, Equatable {
     let replyCount: Int
     let sortTimestamp: TimeInterval
     let timeText: String
+    var draftPreview: String? = nil
+    var draftKey: String? = nil
+
+    var hasDraft: Bool { draftKey != nil }
 }
 
 struct AgentDrawerChatItem: Identifiable, Equatable {
     let id: String // chatId
-    let restoreSessionIds: [String]
     let isPrivate: Bool
     let title: String
     let preview: String
     let topicCount: Int
-    let unreadCount: Int
-    let isRunning: Bool
-    let pendingCount: Int
-    let isCleared: Bool
-    let canClear: Bool
+    let activeTopicCount: Int
+    let hasMainUnread: Bool
+    let mainIsRunning: Bool
+    let mainPendingCount: Int
+    let isHistory: Bool
     let clearMarks: [ClearMark]
     let clearReadMarks: [ReadMark]
     let sortTimestamp: TimeInterval
     let timeText: String
+    var draftPreview: String? = nil
+    var draftKey: String? = nil
+
+    var hasDraft: Bool { draftKey != nil }
 }
 
 struct AgentDrawerData: Equatable {
     let activeTopics: [AgentDrawerTopicItem]
     let activeChats: [AgentDrawerChatItem]
     let clearedTopics: [AgentDrawerTopicItem]
-    let clearedChats: [AgentDrawerChatItem]
+    let historyChats: [AgentDrawerChatItem]
+    let clearableMarks: [ClearMark]
+    let clearableReadMarks: [ReadMark]
+    let hasActiveSessions: Bool
+    var newChatDraftPreview: String? = nil
+    var newChatDraftKey: String? = nil
+
+    var clearableCount: Int {
+        clearableMarks.count
+    }
 
     var clearedTotalCount: Int {
-        clearedTopics.count + clearedChats.count
+        clearedTopics.count + historyChats.count
     }
 }
 
@@ -612,6 +1079,7 @@ struct GlobalSearchHit: Identifiable, Equatable {
     let id: String
     let kind: Kind
     let deviceId: String
+    var deviceName: String = ""
     let agentId: String
     let agentName: String
     let avatar: String?
@@ -622,6 +1090,40 @@ struct GlobalSearchHit: Identifiable, Equatable {
     let title: String
     let subtitle: String
     let timeText: String
+}
+
+struct RecentConversationItem: Identifiable, Equatable {
+    enum Kind: String, Equatable {
+        case topic = "话题"
+        case chat = "对话"
+    }
+
+    let id: String // "\(deviceId):topic:\(topicId)" or "\(deviceId):chat:\(chatId)"
+    let kind: Kind
+    let deviceId: String
+    let deviceName: String
+    let agentId: String
+    let agentName: String
+    let avatar: String?
+    let avatarSpec: AvatarSpec?
+    let chatId: String
+    let chatTitle: String
+    let topicId: String?
+    let isPrivate: Bool
+    let title: String
+    let preview: String
+    let status: String // "approval" | "running" | "unread" | "idle"
+    let isUnread: Bool
+    let isCleared: Bool
+    let hasDraft: Bool
+    let draftPreview: String?
+    let topicCount: Int
+    let sortTimestamp: TimeInterval
+    let timeText: String
+}
+
+struct SearchRoute: Hashable {
+    let initialDeviceId: String?
 }
 
 struct ChatRoute: Hashable, Identifiable {
@@ -647,11 +1149,13 @@ struct TopicRoute: Hashable, Identifiable {
 enum TimelineEntry: Identifiable, Equatable {
     case mainRun(ArchiveRecord, requests: [ArchiveRecord])
     case topicCard(TopicSummary)
+    case comparisonCard(ComparisonRecord)
 
     var id: String {
         switch self {
         case .mainRun(let run, _): return "run:\(run.id)"
         case .topicCard(let topic): return "topic:\(topic.id)"
+        case .comparisonCard(let comparison): return "comparison:\(comparison.id)"
         }
     }
 
@@ -659,6 +1163,15 @@ enum TimelineEntry: Identifiable, Equatable {
         switch self {
         case .mainRun(let run, _): return LeverDate.timestamp(run.createdAt)
         case .topicCard(let topic): return topic.anchorTimestamp
+        case .comparisonCard(let comparison): return LeverDate.timestamp(comparison.message.createdAt)
+        }
+    }
+
+    var sortSequence: Int64? {
+        switch self {
+        case .mainRun(let run, _): return run.sequence
+        case .topicCard(let topic): return topic.oldestRunSequence
+        case .comparisonCard(let comparison): return comparison.sequence
         }
     }
 }
@@ -678,7 +1191,7 @@ struct TopicSummary: Identifiable, Equatable {
     let latestReplyIsUser: Bool
     let previewLines: [TopicPreviewLine]
     let pendingRequest: ArchiveRecord?
-    let status: String // "approval" | "running" | "failed" | "done"
+    let status: String // "sending" | "approval" | "running" | "failed" | "done"
     let model: String?
     let effort: String?
     let fast: Bool
@@ -694,6 +1207,15 @@ struct TopicSummary: Identifiable, Equatable {
     let runs: [ArchiveRecord]
     let requestsByRun: [String: [ArchiveRecord]]
     let oldestRunSequence: Int64?
+    var queuedRuns: [ArchiveRecord] = []
+    var queuePaused: Bool = false
+    var activeRun: ArchiveRecord? = nil
+    var resumableRun: ArchiveRecord? = nil
+    var comparison: ComparisonOrigin? = nil
+    var draftPreview: String? = nil
+    var draftKey: String? = nil
+
+    var hasDraft: Bool { draftKey != nil }
 }
 
 struct TimelineSnapshot: Equatable {
@@ -701,6 +1223,10 @@ struct TimelineSnapshot: Equatable {
     let topics: [TopicSummary]
     let mainSession: ArchiveRecord?
     let mainHasQueuedRuns: Bool
+    var mainQueuedRuns: [ArchiveRecord] = []
+    var mainActiveRun: ArchiveRecord? = nil
+    var mainResumableRun: ArchiveRecord? = nil
+    var comparisons: [ComparisonRecord] = []
     let mainProvider: String?
     let mainModel: String?
     let mainEffort: String?
@@ -713,6 +1239,10 @@ struct TimelineSnapshot: Equatable {
         topics: [],
         mainSession: nil,
         mainHasQueuedRuns: false,
+        mainQueuedRuns: [],
+        mainActiveRun: nil,
+        mainResumableRun: nil,
+        comparisons: [],
         mainProvider: nil,
         mainModel: nil,
         mainEffort: nil,
@@ -757,6 +1287,12 @@ enum LeverDate {
         f.dateFormat = "M/d"
         return f
     }()
+
+    static func isoString(from date: Date = Date()) -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        return isoFrac.string(from: date)
+    }
 
     static func parse(_ raw: String?) -> Date? {
         guard let raw, !raw.isEmpty else { return nil }
@@ -817,6 +1353,114 @@ func formatEffortLabel(_ raw: String) -> String {
     }
 }
 
+/// Formats model names compactly by removing redundant vendor/family prefixes
+/// (e.g. `gpt-`, `GPT-`, `Claude `, `Gemini `, `DeepSeek `) and humanizing
+/// hyphenated slugs (`gpt-6.2-sol` -> `6.2 Sol`, `Gemini 4 Neon` -> `4 Neon`,
+/// `Claude Opus 5.5` -> `Opus 5.5`).
+func compactModelDisplayName(_ raw: String) -> String {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return trimmed }
+
+    var working = trimmed
+
+    // 1. Strip optional known vendor namespace (e.g. "openai/gpt-6.2-sol").
+    if let slash = working.lastIndex(of: "/") {
+        let vendor = working[..<slash].lowercased()
+        let tail = String(working[working.index(after: slash)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        let knownVendors: Set<String> = [
+            "openai", "anthropic", "google", "deepseek", "xai", "x-ai",
+            "meta", "meta-llama", "mistral", "mistralai", "qwen", "zhipu", "moonshot", "moonshotai",
+        ]
+        if !tail.isEmpty && knownVendors.contains(vendor) {
+            working = tail
+        }
+    }
+
+    // 2. Strip redundant family prefix when followed by separator and non-empty remainder.
+    let familyPrefixes = ["chatgpt", "deepseek", "claude", "gemini", "gpt"]
+    let lower = working.lowercased()
+    var strippedPrefix = false
+    for prefix in familyPrefixes {
+        if lower.hasPrefix(prefix), working.count > prefix.count {
+            let afterPrefix = working.index(working.startIndex, offsetBy: prefix.count)
+            let sep = working[afterPrefix]
+            if sep == "-" || sep == "_" || sep == " " {
+                let remainder = working[afterPrefix...]
+                    .drop(while: { $0 == "-" || $0 == "_" || $0 == " " })
+                if !remainder.isEmpty {
+                    working = String(remainder)
+                    strippedPrefix = true
+                    break
+                }
+            }
+        }
+    }
+
+    // 3. Humanize hyphenated slugs (or single-token lowercase remainders after stripping a slug prefix)
+    //    into spaced display labels.
+    let isSlug = !working.contains(" ") && working.contains("-")
+    let isLowerSlug = isSlug && working == working.lowercased()
+    let isLowerSingleAfterStrip = strippedPrefix && !working.contains(" ") && working == working.lowercased()
+    if (strippedPrefix && isSlug) || isLowerSingleAfterStrip || (isLowerSlug && working.range(of: #"^[a-z0-9][a-z0-9._\[\]-]*$"#, options: .regularExpression) != nil) {
+        let rawTokens = working.split(separator: "-", omittingEmptySubsequences: true).map(String.init)
+        var merged: [String] = []
+        var i = 0
+        while i < rawTokens.count {
+            let cur = rawTokens[i]
+            let prevIsNumber = merged.last?.allSatisfy(\.isNumber) == true
+            if i + 1 < rawTokens.count,
+               !prevIsNumber,
+               cur.count == 1, cur.allSatisfy(\.isNumber) {
+                let next = rawTokens[i + 1]
+                if next.count == 1 && next.allSatisfy(\.isNumber) {
+                    merged.append("\(cur).\(next)")
+                    i += 2
+                    continue
+                }
+                if let bracket = next.firstIndex(of: "["),
+                   next[..<bracket].count == 1,
+                   next[..<bracket].allSatisfy(\.isNumber) {
+                    merged.append("\(cur).\(next)")
+                    i += 2
+                    continue
+                }
+            }
+            merged.append(cur)
+            i += 1
+        }
+
+        let acronyms: Set<String> = ["ai", "api", "oss", "vl", "hd", "xl", "llm"]
+        let formatted = merged.map { token -> String in
+            let lowerToken = token.lowercased()
+            if acronyms.contains(lowerToken) { return lowerToken.uppercased() }
+            // Preserve OpenAI o-series lowercase (e.g. o1, o3, o4).
+            if lowerToken.count >= 2, lowerToken.first == "o", lowerToken.dropFirst().allSatisfy(\.isNumber) {
+                return lowerToken
+            }
+            // Short letter+version markers like v4, v3.5, r1, k2 -> V4, V3.5, R1, K2.
+            if token == lowerToken, token.count >= 2, let first = token.first, first.isLetter {
+                let rest = token.dropFirst()
+                if rest.first?.isNumber == true, rest.allSatisfy({ $0.isNumber || $0 == "." }) {
+                    return String(first).uppercased() + rest
+                }
+            }
+            // Preserve tokens starting with a digit (e.g. 6.2, 4, 4o, 5.5[1m]).
+            if token.first?.isNumber == true {
+                return token
+            }
+            // Preserve already-capitalized/mixed-case words; Title-Case all-lowercase words.
+            if token == lowerToken {
+                return token.prefix(1).uppercased() + token.dropFirst()
+            }
+            return token
+        }
+        let joined = formatted.joined(separator: " ")
+        if !joined.isEmpty { return joined }
+    }
+
+    return working
+}
+
 func stripMarkdownPreview(_ raw: String) -> String {
     raw
         .replacingOccurrences(of: "\r\n", with: "\n")
@@ -868,6 +1512,7 @@ func runStatusPriority(_ status: String?) -> Int {
 
 func runStatusLabel(_ status: String?) -> String {
     switch status {
+    case "sending": return "发送中…"
     case "starting": return "启动中"
     case "running": return "运行中"
     case "waiting_user": return "等你审批"
@@ -900,17 +1545,21 @@ struct PeerNodeInfo: Codable, Sendable, Equatable {
 struct PeerIndex: Decodable {
     struct Agent: Decodable {
         struct Profile: Decodable {
-            let description, provider, model, permission: String?
+            let description, provider, model, effort, speed, permission: String?
+            let fast: Bool?
             let roots: [WorkspaceRoot]?
             let primaryRootId: String?
         }
         let id, name: String
+        let createdAt: String?
         let avatar: AvatarSpec?
         let profile: Profile
         var record: ArchiveRecord {
             var r = ArchiveRecord(kind: "agent", id: id)
-            r.title = name; r.avatarSpec = avatar; r.description = profile.description
-            r.provider = profile.provider; r.model = profile.model; r.permission = profile.permission
+            r.title = name; r.createdAt = createdAt; r.avatarSpec = avatar; r.description = profile.description
+            r.provider = profile.provider; r.model = profile.model
+            r.effort = profile.effort; r.fast = profile.fast; r.speed = profile.speed
+            r.permission = profile.permission
             r.workspaceRoots = profile.roots; r.primaryRootId = profile.primaryRootId
             return r
         }
@@ -924,13 +1573,20 @@ struct PeerIndex: Decodable {
     }
     struct Session: Decodable {
         let id, chatId, agentId, kind: String
-        let title, preview, messageAt, sourceRunId, workingCopyId, workingCopyName: String?
+        let title, preview, messageAt, finishedAt, sourceRunId, workingCopyId, workingCopyName: String?
         let unreadSequence, readSequence, clearedSequence: Int64?
+        let queuePaused: Bool?
+        let createdAt: String?
+        let selection: ModelSelection?
+        let comparison: ComparisonOrigin?
         var record: ArchiveRecord {
             var r = ArchiveRecord(kind: "session", id: id, agentId: agentId, chatId: chatId, title: title, type: kind)
-            r.preview = preview; r.messageAt = messageAt; r.sourceRunId = sourceRunId
+            r.preview = preview; r.messageAt = messageAt; r.finishedAt = finishedAt; r.sourceRunId = sourceRunId
             r.workingCopyId = workingCopyId; r.workingCopyName = workingCopyName
             r.unreadSequence = unreadSequence; r.readSequence = readSequence; r.clearedSequence = clearedSequence
+            r.queuePaused = queuePaused; r.createdAt = createdAt; r.comparison = comparison
+            r.provider = selection?.provider; r.model = selection?.model; r.effort = selection?.effort
+            r.fast = selection?.fast; r.speed = selection?.speed; r.permission = selection?.permission
             return r
         }
     }
@@ -938,6 +1594,7 @@ struct PeerIndex: Decodable {
     let chats: [Chat]?
     let conversations: [Session]?
     let activeRuns: [ArchiveRecord]?
+    let runs: [PeerHistory.Run]?
     var records: [ArchiveRecord] {
         var activeBySession: [String: (status: String, pending: Int)] = [:]
         for run in activeRuns ?? [] where run.superseded != true {
@@ -973,18 +1630,60 @@ struct PeerIndex: Decodable {
 struct PeerHistory: Decodable {
     struct Run: Decodable {
         let id, sessionId, chatId, input, status: String
-        let error, createdAt, updatedAt: String?
+        let agentId: String?
+        let error, createdAt, updatedAt, finishedAt: String?
         let superseded: Bool?
+        let canSteer: Bool?
+        let steerPending: Bool?
+        let canPause: Bool?
+        let pauseRequested: Bool?
+        let allowApprovals: Bool?
+        let permissionMutable: Bool?
+        let quiet: Bool?
+        let operation, delivery, steerRunId, comparisonId: String?
+        let afterRunIds: [String]?
+        let waitingOn: [RunDependency]?
+        let scopePaths: [String]?
         let sequence, unreadSequence: Int64?
         let attachments: [AttachmentRef]?
+        let references: [MessageReference]?
         let items: [RunItem]?
         let stepCount: Int?
         let selection: ModelSelection?
         var record: ArchiveRecord {
-            var r = ArchiveRecord(kind: "run", id: id, chatId: chatId, sessionId: sessionId, status: status)
-            r.superseded = superseded; r.text = input; r.items = items; r.stepCount = stepCount; r.sequence = sequence; r.unreadSequence = unreadSequence
-            r.attachments = attachments; r.error = error; r.createdAt = createdAt; r.updatedAt = updatedAt
-            r.provider = selection?.provider; r.model = selection?.model; r.effort = selection?.effort; r.fast = selection?.fast; r.speed = selection?.speed
+            var r = ArchiveRecord(kind: "run", id: id, agentId: agentId, chatId: chatId, sessionId: sessionId, status: status)
+            r.superseded = superseded
+            r.canSteer = canSteer
+            r.steerPending = steerPending
+            r.canPause = canPause
+            r.pauseRequested = pauseRequested
+            r.allowApprovals = allowApprovals
+            r.permissionMutable = permissionMutable
+            r.quiet = quiet
+            r.operation = operation
+            r.delivery = delivery
+            r.steerRunId = steerRunId
+            r.comparisonId = comparisonId
+            r.afterRunIds = afterRunIds
+            r.waitingOn = waitingOn
+            r.scopePaths = scopePaths
+            r.text = input
+            r.items = items
+            r.stepCount = stepCount
+            r.sequence = sequence
+            r.unreadSequence = unreadSequence
+            r.attachments = attachments
+            r.references = references
+            r.error = error
+            r.createdAt = createdAt
+            r.updatedAt = updatedAt
+            r.finishedAt = finishedAt
+            r.provider = selection?.provider
+            r.model = selection?.model
+            r.effort = selection?.effort
+            r.fast = selection?.fast
+            r.speed = selection?.speed
+            r.permission = selection?.permission
             return r
         }
     }
@@ -997,33 +1696,70 @@ struct PeerHistory: Decodable {
         let options: [RequestOption]?
         let questions: [RequestQuestion]?
         let answer, allowOnce: RequestAnswer?
+        let expiresAt: String?
+        let autoAnswered: Bool?
         var record: ArchiveRecord {
-            ArchiveRecord(kind: "request", id: id, chatId: chatId, sessionId: sessionId, runId: runId, title: title,
-                          status: status, type: kind, text: detail, questions: questions, options: options, answer: answer, allowOnce: allowOnce)
+            var r = ArchiveRecord(kind: "request", id: id, chatId: chatId, sessionId: sessionId, runId: runId, title: title,
+                                  status: status, type: kind, text: detail, questions: questions, options: options, answer: answer, allowOnce: allowOnce)
+            r.expiresAt = expiresAt
+            r.autoAnswered = autoAnswered
+            return r
         }
     }
     struct Entry: Decodable {
         let sequence: Int64?
+        let kind: String?
+        let comparisonId: String?
     }
     let chat: PeerIndex.Chat?
+    let session: PeerIndex.Session?
     let sessions: [PeerIndex.Session]?
     let entries: [Entry]?
     let runs: [Run]?
+    let queuedRuns: [Run]?
     let requests: [Request]?
+    let comparisons: [ComparisonRecord]?
     let hasMore: Bool?
     let nextBefore: Int64?
     var records: [ArchiveRecord] {
         let turns = (runs ?? []).map(\.record)
         let prompts = (requests ?? []).map(\.record)
-        return [chat?.record].compactMap { $0 } + (sessions ?? []).map(\.record) + turns + prompts
+        let singleSession = [session?.record].compactMap { $0 }
+        return [chat?.record].compactMap { $0 } + singleSession + (sessions ?? []).map(\.record) + turns + prompts
     }
+    var queuedRecords: [ArchiveRecord] {
+        (queuedRuns ?? []).map(\.record)
+    }
+}
+
+struct PeerComparisonResponse: Decodable {
+    struct Item: Decodable {
+        let session: PeerIndex.Session
+        let run: PeerHistory.Run
+    }
+    let results: [Item]
+    let requests: [PeerHistory.Request]?
 }
 
 struct PeerCommandBody: Encodable {
     var intent: CommandIntent
-    enum Keys: String, CodingKey { case commandId }
+    enum Keys: String, CodingKey { case commandId, action, steerRunId, allow }
     func encode(to encoder: Encoder) throws {
-        if intent.kind == "send" { try intent.encode(to: encoder) } else { try intent.answer?.encode(to: encoder) }
+        switch intent.kind {
+        case "send":
+            try intent.encode(to: encoder)
+        case "answer":
+            try intent.answer?.encode(to: encoder)
+        case "queue_action":
+            var c = encoder.container(keyedBy: Keys.self)
+            try c.encodeIfPresent(intent.operation, forKey: .action)
+            try c.encodeIfPresent(intent.steerRunId, forKey: .steerRunId)
+        case "allow_run":
+            var c = encoder.container(keyedBy: Keys.self)
+            try c.encodeIfPresent(intent.allowApprovals, forKey: .allow)
+        default:
+            break
+        }
         var container = encoder.container(keyedBy: Keys.self)
         try container.encode(intent.id, forKey: .commandId)
     }

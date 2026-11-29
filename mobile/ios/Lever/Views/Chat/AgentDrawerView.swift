@@ -25,101 +25,133 @@ struct AgentDrawerView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 16) {
+                clearedToggleRow
+
+                if let clearedCurrent = currentClearedTopic, !showCleared {
+                    HStack(spacing: 8) {
+                        Image(systemName: "archivebox")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(LeverTheme.inkSecondary)
+                        Text("当前话题已清理")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(LeverTheme.inkSecondary)
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
+                        Button {
+                            store.restoreSessions(
+                                deviceId: deviceId,
+                                sessionIds: [clearedCurrent.id],
+                                banner: "已恢复此话题"
+                            )
+                        } label: {
+                            Text("恢复")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(LeverTheme.inkPrimary)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(LeverTheme.surfacePill)
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .background(LeverTheme.surfaceElevated)
+                    .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 11, style: .continuous)
+                            .strokeBorder(LeverTheme.hairline, lineWidth: 0.5)
+                    )
+                }
+
+                // Section 1: Active (Un-cleared) Topics
+                VStack(alignment: .leading, spacing: 6) {
+                    sectionHeader(title: "未清理话题", count: data.activeTopics.count)
+                    if data.activeTopics.isEmpty {
+                        emptyRow("暂无未清理的话题")
+                    } else {
+                        ForEach(data.activeTopics) { item in
+                            topicRow(item, clearedStyle: false)
+                        }
+                    }
+                }
+
+                // Section 2: Active Chat Containers (with un-cleared topics, active main session, draft, or currently open)
+                VStack(alignment: .leading, spacing: 6) {
+                    let hasNewChatDraft = data.newChatDraftKey != nil && data.newChatDraftPreview != nil
+                    let activeChatList = visibleActiveChats
+                    sectionHeader(title: "活跃对话", count: activeChatList.count + (hasNewChatDraft ? 1 : 0))
+                    if !hasNewChatDraft && activeChatList.isEmpty {
+                        emptyRow("暂无活跃对话")
+                    } else {
+                        if let newKey = data.newChatDraftKey, let newPreview = data.newChatDraftPreview {
+                            newChatDraftRow(preview: newPreview, draftKey: newKey)
+                        }
+                        ForEach(activeChatList) { item in
+                            chatRow(item, historyStyle: false)
+                        }
+                    }
+                }
+
+                // Optional Section 3 & 4: Cleared Topics & History Chats when toggle is ON
+                if showCleared {
+                    VStack(alignment: .leading, spacing: 6) {
+                        sectionHeader(title: "已清理话题", count: data.clearedTopics.count)
+                        if data.clearedTopics.isEmpty {
+                            emptyRow("暂无已清理的话题")
+                        } else {
+                            ForEach(data.clearedTopics) { item in
+                                topicRow(item, clearedStyle: true)
+                            }
+                        }
+                    }
+                    .padding(.top, 2)
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        sectionHeader(title: "历史对话", count: data.historyChats.count)
+                        if data.historyChats.isEmpty {
+                            emptyRow("暂无历史对话")
+                        } else {
+                            ForEach(data.historyChats) { item in
+                                chatRow(item, historyStyle: true)
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.top, 4)
+            .padding(.bottom, 16)
+        }
+        .scrollIndicators(.hidden)
+        .drawerTopBar {
             drawerHeader
-            clearedToggleBar
-
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 18) {
-                    // Section 1: Active (Un-cleared) Topics
-                    VStack(alignment: .leading, spacing: 6) {
-                        sectionHeader(title: "未清理话题", count: data.activeTopics.count)
-                        if data.activeTopics.isEmpty {
-                            emptyRow("暂无未清理的话题")
-                        } else {
-                            ForEach(data.activeTopics) { item in
-                                topicRow(item, clearedStyle: false)
-                            }
-                        }
-                    }
-
-                    // Section 2: Active (Un-cleared) Chats
-                    VStack(alignment: .leading, spacing: 6) {
-                        sectionHeader(title: "未清理对话", count: data.activeChats.count)
-                        if data.activeChats.isEmpty {
-                            emptyRow("暂无未清理的对话")
-                        } else {
-                            ForEach(data.activeChats) { item in
-                                chatRow(item, clearedStyle: false)
-                            }
-                        }
-                    }
-
-                    // Optional Section 3 & 4: Cleared Topics & Chats when toggle is ON
-                    if showCleared {
-                        Rectangle()
-                            .fill(LeverTheme.hairline)
-                            .frame(height: 0.5)
-                            .padding(.vertical, 2)
-
-                        VStack(alignment: .leading, spacing: 6) {
-                            sectionHeader(title: "已清理话题", count: data.clearedTopics.count)
-                            if data.clearedTopics.isEmpty {
-                                emptyRow("暂无已清理的话题")
-                            } else {
-                                ForEach(data.clearedTopics) { item in
-                                    topicRow(item, clearedStyle: true)
-                                }
-                            }
-                        }
-
-                        VStack(alignment: .leading, spacing: 6) {
-                            sectionHeader(title: "已清理对话", count: data.clearedChats.count)
-                            if data.clearedChats.isEmpty {
-                                emptyRow("暂无已清理的对话")
-                            } else {
-                                ForEach(data.clearedChats) { item in
-                                    chatRow(item, clearedStyle: true)
-                                }
-                            }
-                        }
-                    }
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 14)
-            }
-            .scrollIndicators(.hidden)
-
-            // Bottom New Chat Action
-            VStack(spacing: 0) {
-                Rectangle().fill(LeverTheme.hairline).frame(height: 0.5)
-                Button {
-                    Haptics.light()
-                    onStartNewChat()
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "plus")
-                            .font(.system(size: 14, weight: .semibold))
-                        Text("新建对话")
-                            .font(.system(size: 14.5, weight: .semibold))
-                    }
-                    .foregroundStyle(LeverTheme.inkPrimary)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 42)
-                    .background(LeverTheme.surfaceInset)
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                }
-                .buttonStyle(.plain)
-                .padding(.horizontal, 14)
-                .padding(.top, 10)
-                .padding(.bottom, 16)
-            }
-            .background(LeverTheme.surface)
+        }
+        .floatingBottomBar {
+            bottomActionBar
         }
         .background(LeverTheme.surface)
     }
 
-    // MARK: - Header & Cleared Toggle
+    private var visibleActiveChats: [AgentDrawerChatItem] {
+        guard !showCleared,
+              let cid = currentChatId,
+              !cid.isEmpty,
+              !data.activeChats.contains(where: { $0.id == cid }),
+              let currentHistory = data.historyChats.first(where: { $0.id == cid }) else {
+            return data.activeChats
+        }
+        return [currentHistory] + data.activeChats
+    }
+
+    private var currentClearedTopic: AgentDrawerTopicItem? {
+        guard let tid = currentTopicId, !tid.isEmpty else { return nil }
+        return data.clearedTopics.first { $0.id == tid }
+    }
+
+    // MARK: - Header, Cleared Toggle & Native Liquid Glass Footer
 
     private var drawerHeader: some View {
         HStack(spacing: 10) {
@@ -146,44 +178,47 @@ struct AgentDrawerView: View {
                 Haptics.light()
                 onClose()
             } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(LeverTheme.inkSecondary)
-                    .frame(width: 30, height: 30)
-                    .background(LeverTheme.surfaceInset)
-                    .clipShape(Circle())
+                drawerCloseGlyph
             }
             .buttonStyle(.plain)
             .accessibilityLabel("关闭侧栏")
         }
         .padding(.horizontal, 14)
         .padding(.top, 14)
-        .padding(.bottom, 12)
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(LeverTheme.hairline).frame(height: 0.5)
+        .padding(.bottom, 10)
+    }
+
+    @ViewBuilder
+    private var drawerCloseGlyph: some View {
+        let icon = Image(systemName: "xmark")
+            .font(.system(size: 12.5, weight: .semibold))
+            .foregroundStyle(LeverTheme.inkSecondary)
+            .frame(width: 32, height: 32)
+        if #available(iOS 26.0, *) {
+            icon.glassEffect(.regular.interactive(), in: Circle())
+        } else {
+            icon
+                .background(LeverTheme.surfaceInset, in: Circle())
         }
     }
 
-    private var clearedToggleBar: some View {
-        HStack(spacing: 10) {
-            HStack(spacing: 6) {
-                Image(systemName: "archivebox")
-                    .font(.system(size: 12.5, weight: .medium))
+    private var clearedToggleRow: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "archivebox")
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(LeverTheme.inkSecondary)
+            Text("显示已清理")
+                .font(.system(size: 13.5, weight: .medium))
+                .foregroundStyle(LeverTheme.inkPrimary)
+            if data.clearedTotalCount > 0 {
+                Text("\(data.clearedTotalCount)")
+                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
                     .foregroundStyle(LeverTheme.inkSecondary)
-                Text("显示已清理")
-                    .font(.system(size: 13.5, weight: .medium))
-                    .foregroundStyle(LeverTheme.inkPrimary)
-                if data.clearedTotalCount > 0 {
-                    Text("\(data.clearedTotalCount)")
-                        .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(LeverTheme.inkSecondary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(LeverTheme.surfaceInset)
-                        .clipShape(Capsule())
-                }
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(LeverTheme.surfaceInset, in: Capsule())
             }
-            Spacer()
+            Spacer(minLength: 8)
             Toggle("", isOn: Binding(
                 get: { showCleared },
                 set: { next in
@@ -196,11 +231,124 @@ struct AgentDrawerView: View {
             .labelsHidden()
             .tint(LeverTheme.switchTint)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .background(LeverTheme.surfaceElevated)
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(LeverTheme.hairline).frame(height: 0.5)
+        .padding(.leading, 4)
+        .padding(.vertical, 2)
+    }
+
+    @ViewBuilder
+    private var bottomActionBar: some View {
+        let canClearAny = data.clearableCount > 0
+        if #available(iOS 26.0, *) {
+            GlassEffectContainer(spacing: 10) {
+                HStack(spacing: 10) {
+                    Button {
+                        Haptics.light()
+                        store.clearAgentCompleted(
+                            deviceId: deviceId,
+                            agentName: agentName,
+                            marks: data.clearableMarks,
+                            readMarks: data.clearableReadMarks,
+                            hasActive: data.hasActiveSessions
+                        )
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "archivebox")
+                                .font(.system(size: 13, weight: .semibold))
+                            Text(canClearAny ? "一键清理 (\(data.clearableCount))" : "一键清理")
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
+                        }
+                        .foregroundStyle(canClearAny ? LeverTheme.inkPrimary : LeverTheme.inkTertiary)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 44)
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .glassEffect(canClearAny ? .regular.interactive() : .regular, in: Capsule())
+                    .disabled(!canClearAny)
+                    .accessibilityLabel(canClearAny ? "一键清理 \(data.clearableCount) 个已完成会话" : "暂无可清理的已完成会话")
+
+                    Button {
+                        Haptics.light()
+                        onStartNewChat()
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "plus")
+                                .font(.system(size: 13.5, weight: .semibold))
+                            Text("新建对话")
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(LeverTheme.surface)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 44)
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .glassEffect(.regular.tint(LeverTheme.inkPrimary).interactive(), in: Capsule())
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.top, 8)
+            .padding(.bottom, 10)
+        } else {
+            HStack(spacing: 10) {
+                Button {
+                    Haptics.light()
+                    store.clearAgentCompleted(
+                        deviceId: deviceId,
+                        agentName: agentName,
+                        marks: data.clearableMarks,
+                        readMarks: data.clearableReadMarks,
+                        hasActive: data.hasActiveSessions
+                    )
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "archivebox")
+                            .font(.system(size: 13, weight: .semibold))
+                        Text(canClearAny ? "一键清理 (\(data.clearableCount))" : "一键清理")
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                    }
+                    .foregroundStyle(canClearAny ? LeverTheme.inkPrimary : LeverTheme.inkTertiary)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 44)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(LeverTheme.hairlineStrong, lineWidth: 0.5)
+                    )
+                    .shadow(color: Color.black.opacity(0.08), radius: 10, x: 0, y: 3)
+                    .opacity(canClearAny ? 1 : 0.65)
+                }
+                .buttonStyle(.plain)
+                .disabled(!canClearAny)
+                .accessibilityLabel(canClearAny ? "一键清理 \(data.clearableCount) 个已完成会话" : "暂无可清理的已完成会话")
+
+                Button {
+                    Haptics.light()
+                    onStartNewChat()
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "plus")
+                            .font(.system(size: 13.5, weight: .semibold))
+                        Text("新建对话")
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(LeverTheme.surface)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 44)
+                    .background(LeverTheme.inkPrimary, in: Capsule())
+                    .shadow(color: Color.black.opacity(0.12), radius: 10, x: 0, y: 3)
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 14)
+            .padding(.top, 8)
+            .padding(.bottom, 12)
         }
     }
 
@@ -253,17 +401,36 @@ struct AgentDrawerView: View {
                                 Text("待审批")
                                     .font(.system(size: 11, weight: .medium))
                                     .foregroundStyle(LeverTheme.approvalAmber)
+                                if item.hasDraft {
+                                    Text("· 草稿")
+                                        .font(.system(size: 11, weight: .medium))
+                                        .foregroundStyle(LeverTheme.approvalAmber)
+                                }
                             } else if item.status == "running" {
                                 Text("运行中")
                                     .font(.system(size: 11, weight: .medium))
                                     .foregroundStyle(LeverTheme.runningEmerald)
+                                if item.hasDraft {
+                                    Text("· 草稿")
+                                        .font(.system(size: 11, weight: .medium))
+                                        .foregroundStyle(LeverTheme.approvalAmber)
+                                }
+                            } else if let draftPreview = item.draftPreview, !draftPreview.isEmpty {
+                                Text("[草稿]")
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(LeverTheme.approvalAmber)
+                                    .fixedSize()
+                                Text(draftPreview)
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(LeverTheme.inkTertiary)
+                                    .lineLimit(1)
                             } else {
                                 Text(item.chatTitle)
                                     .font(.system(size: 11))
                                     .foregroundStyle(LeverTheme.inkTertiary)
                                     .lineLimit(1)
                             }
-                            if !item.timeText.isEmpty {
+                            if !item.timeText.isEmpty && (item.status == "approval" || item.status == "running" || !item.hasDraft) {
                                 Text("· \(item.timeText)")
                                     .font(.system(size: 11).monospacedDigit())
                                     .foregroundStyle(LeverTheme.inkTertiary)
@@ -330,6 +497,14 @@ struct AgentDrawerView: View {
                 .strokeBorder(isCurrent ? LeverTheme.hairlineStrong : LeverTheme.hairline, lineWidth: 0.5)
         )
         .contextMenu {
+            if let dk = item.draftKey {
+                Button(role: .destructive) {
+                    let cKey = store.chatKey(deviceId: deviceId, chatId: item.chatId, isPrivate: item.isPrivate)
+                    store.discardComposerDraft(forKey: dk, topicChatKey: cKey)
+                } label: {
+                    Label("放弃草稿", systemImage: "trash")
+                }
+            }
             if clearedStyle {
                 Button {
                     store.restoreSessions(deviceId: deviceId, sessionIds: [item.id], banner: "已恢复话题「\(item.title)」")
@@ -351,59 +526,40 @@ struct AgentDrawerView: View {
         }
     }
 
-    private func chatRow(_ item: AgentDrawerChatItem, clearedStyle: Bool) -> some View {
-        let isCurrent = item.id == currentChatId
+    private func newChatDraftRow(preview: String, draftKey: String) -> some View {
+        let isCurrent = currentChatId == nil && currentTopicId == nil
         return HStack(spacing: 8) {
             Button {
                 Haptics.light()
-                onSelectChat(item)
+                onStartNewChat()
             } label: {
                 HStack(spacing: 8) {
-                    Image(systemName: isCurrent ? "bubble.left.fill" : "bubble.left")
-                        .font(.system(size: 13))
-                        .foregroundStyle(isCurrent ? LeverTheme.inkPrimary : LeverTheme.inkTertiary)
+                    Image(systemName: "pencil.line")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(LeverTheme.approvalAmber)
                         .frame(width: 18)
 
                     VStack(alignment: .leading, spacing: 2.5) {
-                        Text(item.title)
+                        Text("新对话")
                             .font(.system(size: 13.5, weight: isCurrent ? .semibold : .medium))
-                            .foregroundStyle(clearedStyle ? LeverTheme.inkSecondary : LeverTheme.inkPrimary)
+                            .foregroundStyle(LeverTheme.inkPrimary)
                             .lineLimit(1)
 
                         HStack(spacing: 5) {
-                            if !clearedStyle && item.pendingCount > 0 {
-                                Text("待审批")
-                                    .font(.system(size: 11, weight: .medium))
-                                    .foregroundStyle(LeverTheme.approvalAmber)
-                            } else if !clearedStyle && item.isRunning {
-                                Text("运行中")
-                                    .font(.system(size: 11, weight: .medium))
-                                    .foregroundStyle(LeverTheme.runningEmerald)
-                            }
-                            if item.topicCount > 0 {
-                                Text("\(item.topicCount) 话题")
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(LeverTheme.inkTertiary)
-                            }
-                            if !item.timeText.isEmpty {
-                                let hasPrefix = (!clearedStyle && (item.pendingCount > 0 || item.isRunning)) || item.topicCount > 0
-                                Text(hasPrefix ? "· \(item.timeText)" : item.timeText)
-                                    .font(.system(size: 11).monospacedDigit())
-                                    .foregroundStyle(LeverTheme.inkTertiary)
-                            }
+                            Text("[草稿]")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(LeverTheme.approvalAmber)
+                                .fixedSize()
+                            Text(preview)
+                                .font(.system(size: 11))
+                                .foregroundStyle(LeverTheme.inkTertiary)
+                                .lineLimit(1)
                         }
                     }
 
                     Spacer(minLength: 4)
 
-                    if item.unreadCount > 0 {
-                        Text("\(item.unreadCount)")
-                            .font(.system(size: 10.5, weight: .bold).monospacedDigit())
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 5.5)
-                            .frame(minWidth: 18, minHeight: 18)
-                            .background(LeverTheme.unreadRed, in: Capsule())
-                    } else if isCurrent {
+                    if isCurrent {
                         Image(systemName: "checkmark")
                             .font(.system(size: 11, weight: .bold))
                             .foregroundStyle(LeverTheme.inkPrimary)
@@ -412,66 +568,130 @@ struct AgentDrawerView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-
-            if clearedStyle, !item.restoreSessionIds.isEmpty {
-                Button {
-                    store.restoreSessions(deviceId: deviceId, sessionIds: item.restoreSessionIds, banner: "已恢复对话「\(item.title)」")
-                } label: {
-                    Text("恢复")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(LeverTheme.inkPrimary)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(LeverTheme.surfacePill)
-                        .clipShape(Capsule())
-                }
-                .buttonStyle(.plain)
-            } else if item.canClear && !item.clearMarks.isEmpty {
-                Button {
-                    store.clearSessions(
-                        deviceId: deviceId,
-                        marks: item.clearMarks,
-                        alsoMarkRead: item.clearReadMarks,
-                        banner: "已清理对话「\(item.title)」"
-                    )
-                } label: {
-                    Text("清理")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(LeverTheme.inkSecondary)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(LeverTheme.surfaceInset)
-                        .clipShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("清理对话「\(item.title)」")
-            }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 9)
-        .background(isCurrent ? LeverTheme.surfaceInset : (clearedStyle ? LeverTheme.surfaceElevated.opacity(0.6) : LeverTheme.surfaceElevated))
+        .background(isCurrent ? LeverTheme.surfaceInset : LeverTheme.surfaceElevated)
         .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 11, style: .continuous)
                 .strokeBorder(isCurrent ? LeverTheme.hairlineStrong : LeverTheme.hairline, lineWidth: 0.5)
         )
         .contextMenu {
-            if clearedStyle, !item.restoreSessionIds.isEmpty {
-                Button {
-                    store.restoreSessions(deviceId: deviceId, sessionIds: item.restoreSessionIds, banner: "已恢复对话「\(item.title)」")
-                } label: {
-                    Label("恢复对话", systemImage: "arrow.uturn.backward")
+            Button(role: .destructive) {
+                store.discardComposerDraft(forKey: draftKey)
+            } label: {
+                Label("放弃草稿", systemImage: "trash")
+            }
+        }
+    }
+
+    private func chatRow(_ item: AgentDrawerChatItem, historyStyle: Bool) -> some View {
+        let isCurrent = item.id == currentChatId
+        return Button {
+            Haptics.light()
+            onSelectChat(item)
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: isCurrent ? "bubble.left.fill" : "bubble.left")
+                    .font(.system(size: 13))
+                    .foregroundStyle(isCurrent ? LeverTheme.inkPrimary : LeverTheme.inkTertiary)
+                    .frame(width: 18)
+
+                VStack(alignment: .leading, spacing: 2.5) {
+                    Text(item.title)
+                        .font(.system(size: 13.5, weight: (isCurrent || item.hasMainUnread) ? .semibold : .medium))
+                        .foregroundStyle(historyStyle ? LeverTheme.inkSecondary : LeverTheme.inkPrimary)
+                        .lineLimit(1)
+
+                    HStack(spacing: 5) {
+                        if !historyStyle && item.mainPendingCount > 0 {
+                            Text("主对话待审批")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(LeverTheme.approvalAmber)
+                            if item.hasDraft {
+                                Text("· 草稿")
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(LeverTheme.approvalAmber)
+                            }
+                        } else if !historyStyle && item.mainIsRunning {
+                            Text("主对话运行中")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(LeverTheme.runningEmerald)
+                            if item.hasDraft {
+                                Text("· 草稿")
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(LeverTheme.approvalAmber)
+                            }
+                        } else if !historyStyle, let draftPreview = item.draftPreview, !draftPreview.isEmpty {
+                            Text("[草稿]")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(LeverTheme.approvalAmber)
+                                .fixedSize()
+                            Text(draftPreview)
+                                .font(.system(size: 11))
+                                .foregroundStyle(LeverTheme.inkTertiary)
+                                .lineLimit(1)
+                        } else {
+                            if item.topicCount > 0 {
+                                let topicLabel = (!historyStyle && item.activeTopicCount > 0 && item.activeTopicCount < item.topicCount)
+                                    ? "\(item.topicCount) 话题 · \(item.activeTopicCount) 未清理"
+                                    : "\(item.topicCount) 话题"
+                                Text(topicLabel)
+                                    .font(.system(size: 11).monospacedDigit())
+                                    .foregroundStyle(LeverTheme.inkTertiary)
+                                    .lineLimit(1)
+                            }
+                            if !item.timeText.isEmpty {
+                                Text(item.topicCount > 0 ? "· \(item.timeText)" : item.timeText)
+                                    .font(.system(size: 11).monospacedDigit())
+                                    .foregroundStyle(LeverTheme.inkTertiary)
+                            }
+                        }
+                    }
                 }
-            } else if item.canClear && !item.clearMarks.isEmpty {
+
+                Spacer(minLength: 4)
+
+                if item.hasMainUnread {
+                    Circle()
+                        .fill(LeverTheme.unreadRed)
+                        .frame(width: 6.5, height: 6.5)
+                } else if isCurrent {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(LeverTheme.inkPrimary)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 9)
+        .background(isCurrent ? LeverTheme.surfaceInset : (historyStyle ? LeverTheme.surfaceElevated.opacity(0.6) : LeverTheme.surfaceElevated))
+        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .strokeBorder(isCurrent ? LeverTheme.hairlineStrong : LeverTheme.hairline, lineWidth: 0.5)
+        )
+        .contextMenu {
+            if let dk = item.draftKey {
+                Button(role: .destructive) {
+                    store.discardComposerDraft(forKey: dk)
+                } label: {
+                    Label("放弃草稿", systemImage: "trash")
+                }
+            }
+            if !item.clearMarks.isEmpty {
                 Button {
                     store.clearSessions(
                         deviceId: deviceId,
                         marks: item.clearMarks,
                         alsoMarkRead: item.clearReadMarks,
-                        banner: "已清理对话「\(item.title)」"
+                        banner: "已清理「\(item.title)」下 \(item.clearMarks.count) 个已完成会话"
                     )
                 } label: {
-                    Label("清理对话", systemImage: "archivebox")
+                    Label("清理此对话已完成会话", systemImage: "archivebox")
                 }
             }
         }
@@ -483,7 +703,26 @@ struct AgentDrawerView: View {
         case "approval": return LeverTheme.approvalAmberDot
         case "running": return LeverTheme.runningEmerald
         case "unread": return LeverTheme.inkPrimary
-        default: return LeverTheme.inkTertiary.opacity(0.65)
+        default: return item.hasDraft ? LeverTheme.approvalAmberDot : LeverTheme.inkTertiary.opacity(0.65)
+        }
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func drawerTopBar<Bar: View>(@ViewBuilder content: () -> Bar) -> some View {
+        if #available(iOS 26.0, *) {
+            self
+                .scrollEdgeEffectStyle(.soft, for: .top)
+                .safeAreaBar(edge: .top, spacing: 0) {
+                    content()
+                }
+        } else {
+            self
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    content()
+                        .background(LeverTheme.surface)
+                }
         }
     }
 }
@@ -594,6 +833,7 @@ struct RightEdgeDrawerOverlay: View {
         dragStartProgress = start
         if start < 0.05 {
             onDismissKeyboard()
+            store.flushComposerDrafts()
         }
         var tx = Transaction()
         tx.disablesAnimations = true
@@ -828,6 +1068,9 @@ private final class DrawerPanGestureController: UIViewController, UIGestureRecog
         touchStartX = touch.location(in: host).x
         touchView = touch.view
         let drawerActive = isOpen || currentProgress > 0.01
+        if !drawerActive && touchStartX < 44 {
+            return false
+        }
         if isInsideInteractiveControl(touch.view, drawerActive: drawerActive) {
             return false
         }

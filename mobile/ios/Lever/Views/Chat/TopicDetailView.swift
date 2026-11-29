@@ -15,29 +15,118 @@ struct TopicDetailView: View {
     var onStartNewChat: (ChatRoute) -> Void = { _ in }
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
     @State private var isDrawerOpen = false
+    @State private var isVisible = false
     @State private var replyText = ""
     @State private var selectedProviderId: String?
     @State private var selectedModelId: String?
     @State private var selectedEffort: String?
     @State private var selectedSpeed: String?
     @State private var showModelPicker = false
+    @State private var showExpandedComposer = false
     @State private var visibleRunLimit = 25
     @State private var isSending = false
     @State private var inlineError: String?
     @State private var followRequest = 0
+    @State private var animatedFollowRequest = 0
+    @State private var prependRequest = 0
     @State private var initialLoadFinished = false
+    @State private var arrivalState = TimelineArrivalState()
+    @State private var openUnreadBaseline: OpenUnreadBaseline?
+    @State private var pendingUnread: PendingUnreadStart?
+    @State private var unreadAnchorID: String?
+    @State private var unreadAnchorRequest = 0
+    @State private var unreadAnchorMeasurement: TimelineAnchorMeasurement?
+    @State private var awaitingFreshUnreadFetch = true
 
-    // Attachments, `@` Mentions & `/` Skills
+    // Attachments, `@` Mentions, `/` Skills, `/after` & Queue Editing
     @State private var draftAttachments: [DraftAttachmentItem] = []
     @State private var draftReferences: [MessageReference] = []
+    @State private var afterRunIds: [String]? = nil
+    @State private var showWaitRunPicker = false
+    @State private var editingQueuedRun: ArchiveRecord? = nil
+    @State private var preEditDraft: ComposerDraft? = nil
     @State private var showPhotoPicker = false
     @State private var pickedPhotos: [PhotosPickerItem] = []
     @State private var showFileImporter = false
     @State private var showMentionSheet = false
     @State private var suggestionDismissed = false
 
-    @FocusState private var inputFocused: Bool
+    @State private var inputFocused = false
+    @State private var composerController = MarkdownEditorController()
+
+    private var isComposerEmpty: Bool {
+        replyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !composerController.hasMarkedText
+    }
+
+    init(
+        store: LeverStore,
+        route: TopicRoute,
+        onSelectTopic: @escaping (TopicRoute) -> Void = { _ in },
+        onSelectChat: @escaping (ChatRoute) -> Void = { _ in },
+        onStartNewChat: @escaping (ChatRoute) -> Void = { _ in }
+    ) {
+        self.store = store
+        self.route = route
+        self.onSelectTopic = onSelectTopic
+        self.onSelectChat = onSelectChat
+        self.onStartNewChat = onStartNewChat
+        let key = store.topicDraftKey(deviceId: route.deviceId, topicId: route.topicId)
+        if let draft = store.composerDraft(forKey: key) {
+            _replyText = State(initialValue: draft.text)
+            _draftReferences = State(initialValue: draft.references)
+            _draftAttachments = State(initialValue: draft.attachments.map(DraftAttachmentItem.fromPersisted))
+            _afterRunIds = State(initialValue: draft.afterRunIds)
+        }
+
+        let snap = store.timelineSnapshot(deviceId: route.deviceId, chatId: route.chatId, isPrivate: route.isPrivate)
+        let initialTopic = snap.topics.first(where: { $0.id == route.topicId })
+        let initialIndexSess = store.mergedIndex(for: route.deviceId).first {
+            $0.kind == "session" && $0.id == route.topicId
+        }
+        let serverRead = initialIndexSess?.readSequence ?? 0
+        let preReadCursor = store.effectiveReadCursor(
+            deviceId: route.deviceId,
+            sessionId: route.topicId,
+            serverReadSequence: serverRead
+        )
+        let unreadSeq = max(initialTopic?.unreadSequence ?? 0, initialIndexSess?.unreadSequence ?? 0)
+        _openUnreadBaseline = State(initialValue: OpenUnreadBaseline(
+            sessionId: route.topicId,
+            readCursor: preReadCursor
+        ))
+        if unreadSeq > preReadCursor {
+            var pending = PendingUnreadStart(
+                sessionId: route.topicId,
+                readCursor: preReadCursor,
+                unreadSequence: unreadSeq
+            )
+            let cachedRuns = Self.resolvedContiguousRuns(store: store, route: route, topic: initialTopic)
+            let match = pickFirstUnreadRun(runs: cachedRuns, readCursor: preReadCursor)
+            if match.matched, let target = match.run {
+                pending.alignedRunId = target.id
+                _unreadAnchorID = State(initialValue: target.id)
+                _unreadAnchorRequest = State(initialValue: 1)
+                if let idx = cachedRuns.firstIndex(where: { $0.id == target.id }) {
+                    let needed = cachedRuns.count - idx
+                    if needed > 25 {
+                        _visibleRunLimit = State(initialValue: needed)
+                    }
+                }
+            }
+            _pendingUnread = State(initialValue: pending)
+        }
+    }
+
+    private var activeDraftKey: String {
+        store.topicDraftKey(deviceId: route.deviceId, topicId: route.topicId)
+    }
+
+    private var parentChatKey: String {
+        store.chatKey(deviceId: route.deviceId, chatId: route.chatId, isPrivate: route.isPrivate)
+    }
 
     private var agentRecord: ArchiveRecord? {
         store.agentRecord(deviceId: route.deviceId, agentId: route.agentId)
@@ -57,6 +146,21 @@ struct TopicDetailView: View {
         return snap.topics.first(where: { $0.id == route.topicId })
     }
 
+    private var topicTitle: String {
+        if let title = topic?.title.trimmingCharacters(in: .whitespacesAndNewlines),
+           !title.isEmpty,
+           title != "独立话题" {
+            return title
+        }
+        if let idxTitle = store.mergedIndex(for: route.deviceId)
+            .first(where: { $0.kind == "session" && $0.id == route.topicId })?
+            .title?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !idxTitle.isEmpty {
+            return idxTitle
+        }
+        return "话题"
+    }
+
     private var isLoadingTopic: Bool {
         store.isLoadingTopic(deviceId: route.deviceId, chatId: route.chatId, isPrivate: route.isPrivate, topicId: route.topicId)
     }
@@ -73,7 +177,7 @@ struct TopicDetailView: View {
         store.isLoadingOlderTopic(deviceId: route.deviceId, chatId: route.chatId, isPrivate: route.isPrivate, topicId: route.topicId)
     }
 
-    private var contiguousRuns: [ArchiveRecord] {
+    private static func resolvedContiguousRuns(store: LeverStore, route: TopicRoute, topic: TopicSummary?) -> [ArchiveRecord] {
         guard let runs = topic?.runs else { return [] }
         if let floor = store.topicContiguousMinSequence(
             deviceId: route.deviceId,
@@ -87,34 +191,127 @@ struct TopicDetailView: View {
         return runs
     }
 
+    private var contiguousRuns: [ArchiveRecord] {
+        Self.resolvedContiguousRuns(store: store, route: route, topic: topic)
+    }
+
+    private var unreadEvalToken: String {
+        let runs = contiguousRuns
+        let maxUnread = runs.compactMap(\.unreadSequence).max() ?? 0
+        return "\(runs.count)|\(runs.first?.id ?? "")|\(runs.last?.id ?? "")|\(maxUnread)|\(awaitingFreshUnreadFetch)|\(hasMoreRemote)|\(isLoadingOlder)|\(topicLoadError ?? "")"
+    }
+
+    private struct DisplayRun: Identifiable {
+        let id: String
+        let run: ArchiveRecord
+    }
+
     private var visibleRuns: [ArchiveRecord] {
         let runs = contiguousRuns
         if runs.count <= visibleRunLimit { return runs }
         return Array(runs.suffix(visibleRunLimit))
     }
 
+    private var displayRuns: [DisplayRun] {
+        visibleRuns.map { run in
+            DisplayRun(id: store.stableViewID(for: "run:\(run.id)"), run: run)
+        }
+    }
+
+    private var displayedRunViewIDs: [String] {
+        displayRuns.map(\.id)
+    }
+
     private var remainingOlderCount: Int {
         max(0, contiguousRuns.count - visibleRunLimit)
     }
 
+    private var topicReadToken: String? {
+        guard let uSeq = topic?.unreadSequence, uSeq > 0 else { return nil }
+        return "\(route.topicId):\(uSeq)"
+    }
+
     private var latestRunToken: String? {
         guard let last = visibleRuns.last else { return nil }
-        let itemsLen = (last.items ?? []).reduce(0) { $0 + ($1.text?.count ?? 0) }
+        let itemsLen = (last.items ?? []).reduce(0) { $0 + $1.displayText.count }
         return "\(last.id)|\(last.status ?? "")|\(itemsLen)|\(last.stepCount ?? 0)|\(last.error?.count ?? 0)"
     }
 
+    private struct ComposerDefaults {
+        let providerId: String?
+        let modelId: String?
+        let effort: String?
+        let speed: String
+        let badgeText: String
+        let isRemembered: Bool
+    }
+
+    private var latestTopicRunSequence: Int64 {
+        topic?.runs.compactMap(\.sequence).max() ?? 0
+    }
+
+    private var composerDefaults: ComposerDefaults {
+        if let remSess = store.rememberedSessionSelection(
+            deviceId: route.deviceId,
+            sessionId: route.topicId,
+            latestRunSequence: latestTopicRunSequence
+        ) {
+            return ComposerDefaults(
+                providerId: remSess.provider.isEmpty ? nil : remSess.provider,
+                modelId: remSess.model.isEmpty ? nil : remSess.model,
+                effort: remSess.effort,
+                speed: remSess.speed,
+                badgeText: "上次选择",
+                isRemembered: true
+            )
+        }
+        if topic?.model?.isEmpty == false {
+            return ComposerDefaults(
+                providerId: topic?.provider ?? agentRecord?.provider,
+                modelId: topic?.model,
+                effort: topic?.effort,
+                speed: topic?.speed ?? "",
+                badgeText: "当前话题模型",
+                isRemembered: false
+            )
+        }
+        if let remAgent = store.rememberedAgentSelection(
+            deviceId: route.deviceId,
+            agentId: route.agentId,
+            agentRecord: agentRecord
+        ) {
+            return ComposerDefaults(
+                providerId: remAgent.provider.isEmpty ? nil : remAgent.provider,
+                modelId: remAgent.model.isEmpty ? nil : remAgent.model,
+                effort: remAgent.effort,
+                speed: remAgent.speed,
+                badgeText: "上次选择",
+                isRemembered: true
+            )
+        }
+        return ComposerDefaults(
+            providerId: agentRecord?.provider,
+            modelId: agentRecord?.model,
+            effort: agentRecord?.effort,
+            speed: agentRecord?.resolvedSpeed ?? "",
+            badgeText: "Agent 默认模型",
+            isRemembered: false
+        )
+    }
+
     private var resolvedComposerModel: ResolvedComposerModel {
-        ResolvedComposerModel.resolve(
+        let defs = composerDefaults
+        return ResolvedComposerModel.resolve(
             providers: store.providerCatalogs(deviceId: route.deviceId, fallbackAgent: agentRecord),
             fallbackAgent: agentRecord,
             selectedProviderId: selectedProviderId,
             selectedModelId: selectedModelId,
             selectedEffort: selectedEffort,
             selectedSpeed: selectedSpeed,
-            defaultProviderId: topic?.provider,
-            defaultModelId: topic?.model,
-            defaultEffort: topic?.effort,
-            defaultSpeed: topic?.speed ?? ""
+            defaultProviderId: defs.providerId,
+            defaultModelId: defs.modelId,
+            defaultEffort: defs.effort,
+            defaultSpeed: defs.speed
         )
     }
 
@@ -131,181 +328,189 @@ struct TopicDetailView: View {
         return ComposerTrigger.detect(in: replyText)
     }
 
-    var body: some View {
-        ZStack(alignment: .trailing) {
-            VStack(spacing: 0) {
-                topicHeader
+    private var isWaitingAfter: Bool {
+        afterRunIds != nil
+    }
 
-            if let banner = store.lastSyncBanner {
-                HStack(spacing: 8) {
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(.system(size: 12))
-                        .foregroundStyle(LeverTheme.runningEmerald)
-                    Text(banner)
-                        .font(.system(size: 12.5, weight: .medium))
-                        .foregroundStyle(LeverTheme.inkPrimary)
-                        .lineLimit(1)
-                    Spacer()
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 7)
-                .background(LeverTheme.surfaceElevated)
-                .overlay(alignment: .bottom) {
-                    Rectangle().fill(LeverTheme.hairline).frame(height: 0.5)
-                }
-                .transition(.move(edge: .top).combined(with: .opacity))
-            }
+    private var waitableRunCandidates: [WaitableRunCandidate] {
+        store.listWaitableRuns(
+            deviceId: route.deviceId,
+            currentRoots: agentRecord?.workspaceRoots ?? [],
+            excludeSessionId: route.topicId,
+            excludeRunId: editingQueuedRun?.id
+        )
+    }
 
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    if let topic {
-                        if visibleRuns.isEmpty {
-                            if isLoadingTopic || !initialLoadFinished {
-                                ConversationLoadingSkeleton(message: "正在从电脑同步话题消息…")
-                            } else if let loadErr = topicLoadError {
-                                VStack(spacing: 12) {
-                                    Text("加载话题失败")
-                                        .font(.system(size: 15, weight: .semibold))
-                                        .foregroundStyle(LeverTheme.inkPrimary)
-                                    Text(loadErr)
-                                        .font(.system(size: 12.5))
-                                        .foregroundStyle(LeverTheme.inkTertiary)
-                                        .multilineTextAlignment(.center)
-                                    Button {
-                                        Haptics.light()
-                                        initialLoadFinished = false
-                                        Task {
-                                            await store.loadTopic(
-                                                deviceId: route.deviceId,
-                                                chatId: route.chatId,
-                                                isPrivate: route.isPrivate,
-                                                topicId: route.topicId
-                                            )
-                                            initialLoadFinished = true
-                                        }
-                                    } label: {
-                                        Text("重试")
-                                            .font(.system(size: 13.5, weight: .semibold))
-                                            .foregroundStyle(LeverTheme.surface)
-                                            .padding(.horizontal, 18)
-                                            .frame(height: 34)
-                                            .background(LeverTheme.inkPrimary)
-                                            .clipShape(Capsule())
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 56)
-                            } else {
-                                VStack(spacing: 8) {
-                                    Image(systemName: "bubble.left.and.text.bubble.right")
-                                        .font(.system(size: 28, weight: .light))
-                                        .foregroundStyle(LeverTheme.inkTertiary)
-                                    Text("暂无话题消息")
-                                        .font(.system(size: 14.5, weight: .medium))
-                                        .foregroundStyle(LeverTheme.inkSecondary)
-                                    Text("在下方输入内容即可继续此话题")
-                                        .font(.system(size: 12.5))
-                                        .foregroundStyle(LeverTheme.inkTertiary)
-                                }
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 64)
-                            }
-                        } else {
-                            if remainingOlderCount > 0 || hasMoreRemote {
-                                HStack {
-                                    Spacer()
-                                    Button {
-                                        Haptics.light()
-                                        let prevRemaining = remainingOlderCount
-                                        visibleRunLimit += 25
-                                        if prevRemaining <= 25 && hasMoreRemote {
-                                            Task {
-                                                await store.loadOlderTopicRuns(
-                                                    deviceId: route.deviceId,
-                                                    chatId: route.chatId,
-                                                    isPrivate: route.isPrivate,
-                                                    topicId: route.topicId
-                                                )
-                                            }
-                                        }
-                                    } label: {
-                                        HStack(spacing: 6) {
-                                            if isLoadingOlder {
-                                                ProgressView()
-                                                    .scaleEffect(0.68)
-                                                    .tint(LeverTheme.inkSecondary)
-                                            } else {
-                                                Image(systemName: "arrow.up")
-                                                    .font(.system(size: 11, weight: .semibold))
-                                            }
-                                            Text(
-                                                isLoadingOlder
-                                                    ? "正在加载更早的消息…"
-                                                    : (remainingOlderCount > 0 ? "加载更早的 \(remainingOlderCount) 轮消息" : "加载更早的云端历史消息")
-                                            )
-                                            .font(.system(size: 12, weight: .medium))
-                                        }
-                                        .foregroundStyle(LeverTheme.inkSecondary)
-                                        .padding(.horizontal, 14)
-                                        .padding(.vertical, 7)
-                                        .background(LeverTheme.surfaceInset)
-                                        .clipShape(Capsule())
-                                    }
-                                    .buttonStyle(.plain)
-                                    .disabled(isLoadingOlder)
-                                    Spacer()
-                                }
-                            }
+    private var resolvedWaitingDependencies: [String: RunDependency] {
+        var map: [String: RunDependency] = [:]
+        for dep in editingQueuedRun?.waitingOn ?? [] {
+            map[dep.runId] = dep
+        }
+        return map
+    }
 
-                            ForEach(visibleRuns) { run in
-                                RunTurnView(
-                                    run: run,
-                                    requests: topic.requestsByRun[run.id] ?? [],
-                                    agentName: agentName,
-                                    agentAvatar: agentRecord?.avatar,
-                                    agentAvatarSpec: agentRecord?.avatarSpec,
-                                    deviceId: route.deviceId,
-                                    store: store,
-                                    agentId: route.agentId,
-                                    agentSeed: agentSeed,
-                                    isBusy: isSending,
-                                    isSessionCleared: topic.isCleared,
-                                    lazySteps: store.runSteps(deviceId: route.deviceId, runId: run.id),
-                                    isLoadingSteps: store.isLoadingRunSteps(deviceId: route.deviceId, runId: run.id),
-                                    onLoadSteps: { runId in
-                                        let expected = run.stepCount ?? 0
-                                        Task {
-                                            await store.loadRunSteps(deviceId: route.deviceId, runId: runId, expectedCount: expected)
-                                        }
-                                    },
-                                    onAnswer: { req, ans, allowRun in
-                                        handleAnswer(request: req, answer: ans, allowRun: allowRun)
-                                    },
-                                    onStop: { runId in
-                                        handleStop(runId: runId)
-                                    }
-                                )
-                                .equatable()
-                                .id(run.id)
-                            }
-                        }
-                        Color.clear.frame(height: 6).id("topic-bottom")
-                    } else {
-                        ConversationLoadingSkeleton(message: "正在从电脑同步话题消息…")
+    private var activeTopicRun: ArchiveRecord? {
+        topic?.activeRun
+    }
+
+    private var resumableTopicRun: ArchiveRecord? {
+        topic?.resumableRun
+    }
+
+    private var canSendWithPausedQueue: Bool {
+        resumableTopicRun?.status == "paused" && topic?.queuePaused == true
+    }
+
+    private var isTopicFollowUp: Bool {
+        editingQueuedRun == nil && (activeTopicRun != nil || (!(topic?.queuedRuns ?? []).isEmpty && !canSendWithPausedQueue))
+    }
+
+    private var canSteerTopic: Bool {
+        guard isTopicFollowUp,
+              !isWaitingAfter,
+              !draftReferences.contains(where: isLeverMCPReference),
+              let active = activeTopicRun,
+              (active.canSteer == true || active.steerPending == true),
+              (active.status == "starting" || active.status == "running") else {
+            return false
+        }
+        if let ap = active.provider, !ap.isEmpty, let ep = effectiveProviderId, !ep.isEmpty, ap != ep {
+            return false
+        }
+        return true
+    }
+
+    private var topicTimelineContent: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            if let topic {
+                if visibleRuns.isEmpty {
+                    emptyTimeline(for: topic)
+                } else {
+                    if remainingOlderCount > 0 || hasMoreRemote {
+                        earlierHistoryButton
+                    }
+
+                    let items = displayRuns
+                    let viewIDs = items.map(\.id)
+                    let lastRunId = contiguousRuns.last?.id
+                    ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
+                        let shouldAnimate = arrivalState.shouldAnimateEntrance(
+                            for: item.id,
+                            at: idx,
+                            in: viewIDs,
+                            isVisible: isVisible,
+                            isLoadingOlder: isLoadingOlder
+                        )
+                        topicRunRow(
+                            item: item,
+                            topic: topic,
+                            canRetry: item.run.id == lastRunId,
+                            shouldAnimate: shouldAnimate
+                        )
                     }
                 }
-                .padding(.horizontal, 15)
-                .padding(.vertical, 12)
+                Color.clear.frame(height: 6).id("topic-bottom")
+            } else {
+                ConversationLoadingSkeleton(message: "正在从电脑同步话题消息…")
             }
-            .scrollDismissesKeyboard(.interactively)
-            .background(LeverTheme.canvas)
-            .modifier(TimelineScrollAnchor(
-                firstID: visibleRuns.first?.id,
-                latestToken: latestRunToken,
-                followRequest: followRequest
-            ))
+        }
+        .padding(.horizontal, 15)
+        .padding(.top, 12)
+        .padding(.bottom, 16)
+        .timelineScrollContentSpace()
+    }
 
+    @ViewBuilder
+    private func emptyTimeline(for topic: TopicSummary) -> some View {
+        if isLoadingTopic || !initialLoadFinished {
+            ConversationLoadingSkeleton(message: "正在从电脑同步话题消息…")
+        } else if let loadErr = topicLoadError {
+            VStack(spacing: 12) {
+                Text("加载话题失败")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(LeverTheme.inkPrimary)
+                Text(loadErr)
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(LeverTheme.inkTertiary)
+                    .multilineTextAlignment(.center)
+                Button(action: retryTopicLoad) {
+                    Text("重试")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(LeverTheme.surface)
+                        .padding(.horizontal, 18)
+                        .frame(height: 34)
+                        .background(LeverTheme.inkPrimary)
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 56)
+        } else if !(topic.queuedRuns.isEmpty) {
+            VStack(spacing: 8) {
+                Image(systemName: "clock")
+                    .font(.system(size: 26, weight: .light))
+                    .foregroundStyle(LeverTheme.inkTertiary)
+                Text("话题消息排队等待中")
+                    .font(.system(size: 14.5, weight: .medium))
+                    .foregroundStyle(LeverTheme.inkSecondary)
+                Text("可在下方队列卡片中查看前置任务、编辑或立即运行")
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(LeverTheme.inkTertiary)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 56)
+        } else {
+            VStack(spacing: 8) {
+                Image(systemName: "bubble.left.and.text.bubble.right")
+                    .font(.system(size: 28, weight: .light))
+                    .foregroundStyle(LeverTheme.inkTertiary)
+                Text("暂无话题消息")
+                    .font(.system(size: 14.5, weight: .medium))
+                    .foregroundStyle(LeverTheme.inkSecondary)
+                Text("在下方输入内容即可继续此话题")
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(LeverTheme.inkTertiary)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 64)
+        }
+    }
+
+    private var earlierHistoryButton: some View {
+        HStack {
+            Spacer()
+            Button(action: loadEarlierTopicHistory) {
+                HStack(spacing: 6) {
+                    if isLoadingOlder {
+                        ProgressView()
+                            .scaleEffect(0.68)
+                            .tint(LeverTheme.inkSecondary)
+                    } else {
+                        Image(systemName: "arrow.up")
+                            .font(.system(size: 11, weight: .semibold))
+                    }
+                    Text(
+                        isLoadingOlder
+                            ? "正在加载更早的消息…"
+                            : (remainingOlderCount > 0 ? "加载更早的 \(remainingOlderCount) 轮消息" : "加载更早的云端历史消息")
+                    )
+                    .font(.system(size: 12, weight: .medium))
+                }
+                .foregroundStyle(LeverTheme.inkSecondary)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 7)
+                .background(LeverTheme.surfaceInset)
+                .clipShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .disabled(isLoadingOlder)
+            Spacer()
+        }
+    }
+
+    private var topicBottomBar: some View {
+        VStack(spacing: 6) {
             if let err = inlineError, !err.isEmpty {
                 HStack(spacing: 8) {
                     Image(systemName: "exclamationmark.triangle.fill")
@@ -323,14 +528,68 @@ struct TopicDetailView: View {
                     .buttonStyle(.plain)
                 }
                 .foregroundStyle(LeverTheme.unreadRed)
-                .padding(.horizontal, 14)
+                .padding(.horizontal, 12)
                 .padding(.vertical, 8)
-                .background(LeverTheme.unreadRed.opacity(0.10))
+                .composerGlassSurface(cornerRadius: 14, tint: LeverTheme.unreadRed.opacity(0.14))
+                .padding(.horizontal, 12)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
             }
 
-                topicComposer
+            topicQueuedBar
+
+            topicComposer
+        }
+        .animation(.easeOut(duration: 0.2), value: inlineError != nil)
+    }
+
+    private var topicScrollView: some View {
+        ScrollView {
+            topicTimelineContent
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .background(LeverTheme.canvas)
+        .contentShape(Rectangle())
+        .simultaneousGesture(
+            TapGesture().onEnded {
+                guard inputFocused, isComposerEmpty else { return }
+                dismissComposerKeyboard()
+            },
+            isEnabled: inputFocused && isComposerEmpty
+        )
+        .modifier(TimelineScrollAnchor(
+            firstID: displayedRunViewIDs.first,
+            lastID: displayedRunViewIDs.last,
+            latestToken: latestRunToken,
+            followRequest: followRequest,
+            animatedFollowRequest: animatedFollowRequest,
+            animateNewArrivals: arrivalState.baselineEstablished,
+            prependRequest: prependRequest,
+            expectingPrepend: isLoadingOlder,
+            holdBottomFollow: pendingUnread != nil,
+            anchorTargetID: unreadAnchorID,
+            anchorRequest: unreadAnchorRequest,
+            anchorMeasurement: unreadAnchorMeasurement,
+            onUserScrollInteraction: {
+                pendingUnread = nil
+                openUnreadBaseline = nil
+            },
+            onAnchorFinished: { finishedID in
+                if pendingUnread == nil && unreadAnchorID == finishedID {
+                    unreadAnchorID = nil
+                    unreadAnchorMeasurement = nil
+                }
             }
-            .background(LeverTheme.canvas)
+        ))
+        .floatingTopBar {
+            topicHeader
+        }
+        .floatingBottomBar { topicBottomBar }
+        .background(LeverTheme.canvas)
+    }
+
+    var body: some View {
+        let layout = ZStack(alignment: .trailing) {
+            topicScrollView
 
             RightEdgeDrawerOverlay(
                 isOpen: $isDrawerOpen,
@@ -343,10 +602,12 @@ struct TopicDetailView: View {
                 currentChatId: nil,
                 currentTopicId: route.topicId,
                 onDismissKeyboard: {
-                    inputFocused = false
+                    dismissKeyboardOnNavigation()
                 },
                 onSelectTopic: { item in
                     guard item.id != route.topicId || item.chatId != route.chatId || item.isPrivate != route.isPrivate else { return }
+                    persistCurrentDraft(immediate: true)
+                    store.recordLastExitedChat(deviceId: route.deviceId, agentId: route.agentId, chatId: item.chatId)
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) {
                         onSelectTopic(TopicRoute(
                             deviceId: route.deviceId,
@@ -358,6 +619,8 @@ struct TopicDetailView: View {
                     }
                 },
                 onSelectChat: { item in
+                    persistCurrentDraft(immediate: true)
+                    store.recordLastExitedChat(deviceId: route.deviceId, agentId: route.agentId, chatId: item.id)
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) {
                         onSelectChat(ChatRoute(
                             deviceId: route.deviceId,
@@ -369,6 +632,7 @@ struct TopicDetailView: View {
                     }
                 },
                 onStartNewChat: {
+                    persistCurrentDraft(immediate: true)
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) {
                         onStartNewChat(ChatRoute(
                             deviceId: route.deviceId,
@@ -382,9 +646,26 @@ struct TopicDetailView: View {
             )
         }
         .background(InteractivePopEnabler(isEnabled: !isDrawerOpen))
+        .chatLinkHandling(ChatLinkContext(
+            device: store.devices.first { $0.id == route.deviceId },
+            agentId: route.agentId,
+            agentName: agentName,
+            agentRoots: agentRecord?.workspaceRoots ?? [],
+            primaryRootId: agentRecord?.primaryRootId
+        ))
         .toolbar(.hidden, for: .navigationBar)
-        .toolbar(.hidden, for: .tabBar)
+
+        let loading = layout
+        .onAppear {
+            isVisible = true
+            reconcileArrivalState()
+            store.activeChatKey = store.chatKey(deviceId: route.deviceId, chatId: route.chatId, isPrivate: route.isPrivate)
+            store.activeTopicId = route.topicId
+            store.recordLastExitedChat(deviceId: route.deviceId, agentId: route.agentId, chatId: route.chatId)
+            markTopicRead()
+        }
         .task {
+            markTopicRead()
             await store.loadTopic(
                 deviceId: route.deviceId,
                 chatId: route.chatId,
@@ -392,7 +673,10 @@ struct TopicDetailView: View {
                 topicId: route.topicId
             )
             initialLoadFinished = true
-            markTopicRead()
+            if !Task.isCancelled {
+                finishFreshUnreadFetch()
+                markTopicRead()
+            }
             await store.loadComposerMeta(
                 deviceId: route.deviceId,
                 agentId: route.agentId,
@@ -400,6 +684,15 @@ struct TopicDetailView: View {
                 sessionId: route.topicId,
                 providerId: effectiveProviderId
             )
+        }
+        .onChange(of: displayedRunViewIDs) { _, _ in
+            reconcileArrivalState()
+        }
+        .onChange(of: initialLoadFinished) { _, _ in
+            reconcileArrivalState()
+        }
+        .onChange(of: unreadEvalToken) { _, _ in
+            advanceUnreadStart()
         }
         .onChange(of: selectedProviderId) { _, newProvider in
             Task {
@@ -412,17 +705,50 @@ struct TopicDetailView: View {
                 )
             }
         }
+
+        let trackingDraft = loading
         .onChange(of: replyText) { _, _ in
             suggestionDismissed = false
+            persistCurrentDraft(immediate: false)
+        }
+        .onChange(of: draftReferences) { _, _ in
+            persistCurrentDraft(immediate: false)
+        }
+        .onChange(of: afterRunIds) { _, _ in
+            persistCurrentDraft(immediate: false)
+        }
+        .onChange(of: store.draftDiscardToken) { _, _ in
+            if store.composerDraft(forKey: activeDraftKey) == nil,
+               currentDraftPayload().shouldPersist(isChatComposer: false) {
+                editingQueuedRun = nil
+                preEditDraft = nil
+                replyText = ""
+                draftReferences = []
+                draftAttachments = []
+                afterRunIds = nil
+                suggestionDismissed = false
+            }
         }
         .onDisappear {
+            isVisible = false
+            dismissKeyboardOnNavigation()
+            persistCurrentDraft(immediate: true)
             if store.activeTopicId == route.topicId {
                 store.activeTopicId = nil
             }
         }
-        .onChange(of: topic?.unreadSequence) { _, _ in
+        .onChange(of: topicReadToken) { _, _ in
             markTopicRead()
         }
+        .onChange(of: scenePhase) { _, newPhase in
+            if newPhase != .active {
+                persistCurrentDraft(immediate: true)
+                store.recordLastExitedChat(deviceId: route.deviceId, agentId: route.agentId, chatId: route.chatId)
+            }
+            markTopicRead()
+        }
+
+        let pickingAttachments = trackingDraft
         .photosPicker(
             isPresented: $showPhotoPicker,
             selection: $pickedPhotos,
@@ -444,6 +770,8 @@ struct TopicDetailView: View {
                 handlePickedFiles(urls)
             }
         }
+
+        return pickingAttachments
         .sheet(isPresented: $showMentionSheet) {
             MentionPickerSheetView(
                 store: store,
@@ -455,25 +783,247 @@ struct TopicDetailView: View {
             }
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
+            .presentationContentInteraction(.scrolls)
+        }
+        .sheet(isPresented: $showWaitRunPicker) {
+            WaitRunPickerSheet(
+                deviceId: route.deviceId,
+                store: store,
+                candidates: waitableRunCandidates,
+                selectedIds: Binding(
+                    get: { afterRunIds ?? [] },
+                    set: { afterRunIds = $0 }
+                )
+            )
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+            .presentationContentInteraction(.scrolls)
         }
         .sheet(isPresented: $showModelPicker) {
+            let defs = composerDefaults
             ModelPickerSheetView(
                 store: store,
                 deviceId: route.deviceId,
                 agentId: route.agentId,
-                defaultProviderId: topic?.provider ?? agentRecord?.provider,
-                defaultModelId: topic?.model ?? agentRecord?.model,
-                defaultEffort: topic?.effort,
-                defaultSpeed: topic?.speed ?? "",
-                defaultBadgeText: topic?.model != nil ? "当前话题模型" : "Agent 默认模型",
+                defaultProviderId: defs.providerId ?? agentRecord?.provider,
+                defaultModelId: defs.modelId ?? agentRecord?.model,
+                defaultEffort: defs.effort,
+                defaultSpeed: defs.speed,
+                defaultBadgeText: defs.badgeText,
                 fallbackAgent: agentRecord,
                 selectedProviderId: $selectedProviderId,
                 selectedModelId: $selectedModelId,
                 selectedEffort: $selectedEffort,
-                selectedSpeed: $selectedSpeed
+                selectedSpeed: $selectedSpeed,
+                onSelectionChanged: { provider, model, effort, speed in
+                    store.saveComposerSelection(
+                        deviceId: route.deviceId,
+                        agentId: route.agentId,
+                        sessionId: route.topicId,
+                        baseRunSequence: latestTopicRunSequence,
+                        provider: provider,
+                        model: model,
+                        effort: effort,
+                        speed: speed,
+                        agentRecord: agentRecord
+                    )
+                }
             )
             .presentationDetents([.fraction(0.72), .large])
             .presentationDragIndicator(.visible)
+            .presentationContentInteraction(.scrolls)
+        }
+        .sheet(isPresented: $showExpandedComposer) {
+            let defs = composerDefaults
+            let hasUploading = draftAttachments.contains(where: \.isUploading)
+            let hasUploadedAttachments = draftAttachments.contains(where: { $0.uploaded != nil })
+            let canSendNow = !isSending
+                && !hasUploading
+                && (!replyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || hasUploadedAttachments)
+            ExpandedComposerSheetView(
+                store: store,
+                deviceId: route.deviceId,
+                agentId: route.agentId,
+                currentSessionId: route.topicId,
+                placeholder: "继续回复此话题，支持 Markdown 语法、/ 命令或 @ 引用…",
+                allowModeCommands: false,
+                text: $replyText,
+                composeNewTopic: nil,
+                workingCopies: [],
+                selectedWorkingCopyId: .constant(nil),
+                attachments: draftAttachments,
+                references: draftReferences,
+                onRemoveAttachment: { id in
+                    draftAttachments.removeAll { $0.id == id }
+                    persistCurrentDraft(immediate: true)
+                },
+                onRemoveReference: { id in
+                    draftReferences.removeAll { $0.id == id }
+                    persistCurrentDraft(immediate: true)
+                },
+                onPickedPhotos: { items in
+                    handlePickedPhotos(items)
+                },
+                onPickedFiles: { urls in
+                    handlePickedFiles(urls)
+                },
+                onSelectMention: { ref, range in
+                    appendReference(ref, replacingRange: range, refocusInline: false)
+                },
+                onSelectSkill: { skill, range in
+                    appendReference(skill, replacingRange: range, refocusInline: false)
+                },
+                onSelectSlashCommand: { cmd, range in
+                    applySlashCommand(cmd, replacingRange: range, refocusInline: false)
+                },
+                modelState: resolvedComposerModel,
+                defaultProviderId: defs.providerId ?? agentRecord?.provider,
+                defaultModelId: defs.modelId ?? agentRecord?.model,
+                defaultEffort: defs.effort,
+                defaultSpeed: defs.speed,
+                defaultBadgeText: defs.badgeText,
+                fallbackAgent: agentRecord,
+                selectedProviderId: $selectedProviderId,
+                selectedModelId: $selectedModelId,
+                selectedEffort: $selectedEffort,
+                selectedSpeed: $selectedSpeed,
+                onModelSelectionChanged: { provider, model, effort, speed in
+                    store.saveComposerSelection(
+                        deviceId: route.deviceId,
+                        agentId: route.agentId,
+                        sessionId: route.topicId,
+                        baseRunSequence: latestTopicRunSequence,
+                        provider: provider,
+                        model: model,
+                        effort: effort,
+                        speed: speed,
+                        agentRecord: agentRecord
+                    )
+                },
+                isSending: isSending,
+                canSend: canSendNow,
+                onSend: {
+                    sendReply()
+                }
+            )
+            .presentationDetents([.large])
+            .presentationDragIndicator(.visible)
+        }
+    }
+
+    // MARK: - Subviews
+
+    @ViewBuilder
+    private func topicRunRow(
+        item: DisplayRun,
+        topic: TopicSummary,
+        canRetry: Bool,
+        shouldAnimate: Bool
+    ) -> some View {
+        let run = item.run
+        RunTurnView(
+            run: run,
+            requests: topic.requestsByRun[run.id] ?? [],
+            agentName: agentName,
+            agentAvatar: agentRecord?.avatar,
+            agentAvatarSpec: agentRecord?.avatarSpec,
+            deviceId: route.deviceId,
+            store: store,
+            agentId: route.agentId,
+            agentRoots: agentRecord?.workspaceRoots ?? [],
+            primaryRootId: agentRecord?.primaryRootId,
+            agentSeed: agentSeed,
+            isBusy: isSending,
+            isSessionCleared: topic.isCleared,
+            canRetry: canRetry,
+            lazySteps: store.runSteps(deviceId: route.deviceId, runId: run.id),
+            isLoadingSteps: store.isLoadingRunSteps(deviceId: route.deviceId, runId: run.id),
+            onLoadSteps: { runId in
+                let expected = run.stepCount ?? 0
+                Task {
+                    await store.loadRunSteps(deviceId: route.deviceId, runId: runId, expectedCount: expected)
+                }
+            },
+            onAnswer: { req, ans, allowRun in
+                handleAnswer(request: req, answer: ans, allowRun: allowRun)
+            },
+            onCancelTimeout: { reqId in
+                handleCancelTimeout(requestId: reqId)
+            },
+            onStop: { runId in
+                handleStop(runId: runId)
+            },
+            onPause: { runId in
+                handleRunAction(runId: runId, kind: "pause")
+            },
+            onResume: { runId in
+                handleRunAction(runId: runId, kind: "resume")
+            },
+            onRetry: { runId in
+                handleRunAction(runId: runId, kind: "retry")
+            },
+            onResolveUnknown: { runId in
+                handleRunAction(runId: runId, kind: "resolve_unknown")
+            },
+            onOpenRunDependency: { dep in
+                openRunDependency(dep)
+            }
+        )
+        .equatable()
+        .timelineItemEntrance(
+            animate: shouldAnimate,
+            anchor: .bottomTrailing,
+            highlightCornerRadius: nil
+        )
+        .timelineScrollTarget(
+            id: run.id,
+            activeTargetID: unreadAnchorID,
+            onMeasure: { unreadAnchorMeasurement = $0 }
+        )
+        .id(item.id)
+    }
+
+    @ViewBuilder
+    private var topicQueuedBar: some View {
+        if let topic, !topic.queuedRuns.isEmpty || (topic.queuePaused && !topic.isCleared) {
+            QueuedMessagesBarView(
+                runs: topic.queuedRuns,
+                activeRun: topic.activeRun,
+                queuePaused: topic.queuePaused && !topic.isCleared,
+                deviceId: route.deviceId,
+                store: store,
+                allowTopicBranch: true,
+                disabled: isSending,
+                editingRunId: editingQueuedRun?.id,
+                onResumeQueue: {
+                    Task {
+                        do {
+                            try await store.resumeQueue(deviceId: route.deviceId, chatId: route.chatId, isPrivate: route.isPrivate, sessionId: route.topicId)
+                        } catch {
+                            inlineError = error.localizedDescription
+                        }
+                    }
+                },
+                onSteer: { run in
+                    handleQueueAction(run: run, action: "send", steerRunId: topic.activeRun?.id)
+                },
+                onRunNow: { run in
+                    handleQueueAction(run: run, action: "run_now")
+                },
+                onEdit: { run in
+                    beginEditingQueuedRun(run)
+                },
+                onRemove: { run in
+                    handleQueueAction(run: run, action: "remove")
+                },
+                onBranchTopicWithReference: { run in
+                    handleBranchQueuedRunToTopic(run: run)
+                },
+                onOpenDependency: { dep in
+                    openRunDependency(dep)
+                }
+            )
+            .transition(.move(edge: .bottom).combined(with: .opacity))
         }
     }
 
@@ -483,124 +1033,66 @@ struct TopicDetailView: View {
         let hasOtherUnreadTopics = store.agentDrawerData(deviceId: route.deviceId, agentId: route.agentId)
             .activeTopics.contains { $0.id != route.topicId && $0.isUnread }
 
-        return HStack(spacing: 8) {
-            Button {
+        return ConversationTopBar(
+            title: topicTitle,
+            isSyncing: isLoadingTopic || !initialLoadFinished,
+            device: store.devices.first { $0.id == route.deviceId },
+            agentId: route.agentId,
+            agentName: agentName,
+            agentRoots: agentRecord?.workspaceRoots ?? [],
+            primaryRootId: agentRecord?.primaryRootId,
+            chatId: route.chatId,
+            sessionId: route.topicId,
+            showDrawerUnreadDot: hasOtherUnreadTopics,
+            onBack: {
+                dismissKeyboardOnNavigation()
                 dismiss()
-            } label: {
-                HStack(spacing: 3) {
-                    Image(systemName: "chevron.left")
-                        .font(.system(size: 18, weight: .semibold))
-                    Text("返回")
-                        .font(.system(size: 15))
-                }
-                .foregroundStyle(LeverTheme.inkPrimary)
-                .frame(minHeight: 34)
-            }
-            .buttonStyle(.plain)
-
-            Spacer(minLength: 4)
-
-            Button {
+            },
+            onOpenDrawer: {
                 openDrawer()
-            } label: {
-                VStack(spacing: 1.5) {
-                    Text(topic?.title ?? "独立话题")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(LeverTheme.inkPrimary)
-                        .lineLimit(1)
-                    NavSyncSubtitleView(
-                        isSyncing: isLoadingTopic || !initialLoadFinished,
-                        text: "\(agentName) · 独立话题"
-                    )
-                }
-                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+        )
+    }
 
-            Spacer(minLength: 4)
+    private func dismissComposerKeyboard() {
+        inputFocused = false
+        composerController.resignFocus()
+    }
 
-            WorkspaceActions(
-                device: store.devices.first { $0.id == route.deviceId },
-                agent: route.agentId,
-                agentName: agentName,
-                agentRoots: agentRecord?.workspaceRoots ?? [],
-                primaryRootId: agentRecord?.primaryRootId,
-                chat: route.chatId,
-                session: route.topicId
-            )
-
-            HStack(spacing: 6) {
-                if let topic {
-                    if topic.isCleared {
-                        Button {
-                            store.restoreSessions(deviceId: route.deviceId, sessionIds: [topic.id], banner: "已恢复此话题")
-                        } label: {
-                            Text("恢复")
-                                .font(.system(size: 12.5, weight: .semibold))
-                                .foregroundStyle(LeverTheme.inkPrimary)
-                                .padding(.horizontal, 10)
-                                .frame(height: 30)
-                                .background(LeverTheme.surfaceInset)
-                                .clipShape(Capsule())
-                        }
-                        .buttonStyle(.plain)
-                    } else if topic.canClear {
-                        Button {
-                            store.clearSingleTopic(
-                                deviceId: route.deviceId,
-                                topicId: topic.id,
-                                unreadSequence: topic.unreadSequence,
-                                title: topic.title
-                            )
-                        } label: {
-                            Text("清理")
-                                .font(.system(size: 12.5, weight: .medium))
-                                .foregroundStyle(LeverTheme.inkSecondary)
-                                .padding(.horizontal, 11)
-                                .frame(height: 30)
-                                .background(LeverTheme.surfaceInset)
-                                .clipShape(Capsule())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("清理此话题")
-                    }
-                }
-
-                Button {
-                    openDrawer()
-                } label: {
-                    ZStack(alignment: .topTrailing) {
-                        Image(systemName: "sidebar.right")
-                            .font(.system(size: 16, weight: .medium))
-                            .foregroundStyle(LeverTheme.inkPrimary)
-                            .frame(width: 34, height: 34)
-                            .background(LeverTheme.surfaceInset)
-                            .clipShape(Circle())
-
-                        if hasOtherUnreadTopics {
-                            Circle()
-                                .fill(LeverTheme.unreadRed)
-                                .frame(width: 8, height: 8)
-                                .offset(x: 1, y: -1)
-                        }
-                    }
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("展开当前 Agent 话题与对话侧栏")
-            }
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(LeverTheme.surface)
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(LeverTheme.hairline).frame(height: 0.5)
-        }
+    private func dismissKeyboardOnNavigation() {
+        inputFocused = false
+        composerController.resignFocus()
+        dismissKeyboard()
     }
 
     private func openDrawer() {
-        inputFocused = false
+        dismissKeyboardOnNavigation()
+        persistCurrentDraft(immediate: true)
         Haptics.light()
         isDrawerOpen = true
+    }
+
+    private func currentDraftPayload() -> ComposerDraft {
+        ComposerDraft(
+            text: replyText,
+            composeNewTopic: true,
+            workingCopyId: nil,
+            references: draftReferences,
+            attachments: draftAttachments.compactMap(\.persisted),
+            afterRunIds: afterRunIds,
+            updatedAt: Date().timeIntervalSince1970
+        )
+    }
+
+    private func persistCurrentDraft(immediate: Bool = false) {
+        guard editingQueuedRun == nil else { return }
+        store.saveComposerDraft(
+            currentDraftPayload(),
+            forKey: activeDraftKey,
+            isChatComposer: false,
+            topicChatKey: parentChatKey,
+            immediate: immediate
+        )
     }
 
     // MARK: - Composer
@@ -632,9 +1124,7 @@ struct TopicDetailView: View {
                     },
                     onSelectSlashCommand: { cmd in
                         if case .slash(let range, _) = trigger {
-                            replyText.replaceSubrange(range, with: "/\(cmd) ")
-                            suggestionDismissed = true
-                            inputFocused = true
+                            applySlashCommand(cmd, replacingRange: range, refocusInline: true)
                         }
                     },
                     onSelectMention: { ref in
@@ -649,43 +1139,91 @@ struct TopicDetailView: View {
             }
 
             VStack(spacing: 8) {
+                if editingQueuedRun != nil {
+                    ComposerEditingQueuedBanner(onCancel: {
+                        cancelEditingQueuedRun()
+                    })
+                }
+
+                if let afterIds = afterRunIds {
+                    AfterComposerBar(
+                        selectedIds: afterIds,
+                        candidates: waitableRunCandidates,
+                        resolvedDependencies: resolvedWaitingDependencies,
+                        onOpenPicker: {
+                            dismissComposerKeyboard()
+                            showWaitRunPicker = true
+                        },
+                        onRemoveRunId: { rid in
+                            afterRunIds?.removeAll { $0 == rid }
+                        },
+                        onClearMode: {
+                            afterRunIds = nil
+                        }
+                    )
+                }
+
                 ComposerAttachmentsAndRefsBar(
                     attachments: draftAttachments,
                     references: draftReferences,
+                    deviceId: route.deviceId,
+                    store: store,
                     onRemoveAttachment: { id in
                         draftAttachments.removeAll { $0.id == id }
+                        persistCurrentDraft(immediate: true)
                     },
                     onRemoveReference: { id in
                         draftReferences.removeAll { $0.id == id }
+                        persistCurrentDraft(immediate: true)
                     }
                 )
 
-                TextField("继续在此话题回复，输入 / 调用 Skill，@ 引用…", text: $replyText, axis: .vertical)
-                    .lineLimit(1...5)
-                    .font(.system(size: 15))
-                    .foregroundStyle(LeverTheme.inkPrimary)
-                    .focused($inputFocused)
-                    .padding(.horizontal, 4)
-                    .padding(.top, 2)
+                HStack(alignment: .top, spacing: 4) {
+                    MarkdownComposerTextView(
+                        text: $replyText,
+                        isFocused: $inputFocused,
+                        placeholder: editingQueuedRun != nil
+                            ? "编辑排队消息…"
+                            : (isWaitingAfter ? "输入等待目标完成后发送的消息…" : "继续回复此话题，输入 / 或 @…"),
+                        isExpanded: false,
+                        minHeight: 34,
+                        maxHeight: 120,
+                        controller: composerController
+                    )
+
+                    Button {
+                        Haptics.light()
+                        dismissComposerKeyboard()
+                        showExpandedComposer = true
+                    } label: {
+                        Image(systemName: "arrow.up.left.and.arrow.down.right")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(LeverTheme.inkTertiary)
+                            .frame(width: 28, height: 28)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.top, 3)
+                    .accessibilityLabel("扩大编辑")
+                }
 
                 HStack(spacing: 8) {
                     ComposerPlusMenu(
                         workingCopies: [],
                         selectedWorkingCopyId: .constant(nil),
                         onPickPhotos: {
-                            Haptics.light()
+                            dismissComposerKeyboard()
                             showPhotoPicker = true
                         },
                         onPickFiles: {
-                            Haptics.light()
+                            dismissComposerKeyboard()
                             showFileImporter = true
                         },
                         onInsertMention: {
-                            Haptics.light()
+                            dismissComposerKeyboard()
                             showMentionSheet = true
                         },
                         onInsertSlash: {
-                            Haptics.light()
                             if replyText.isEmpty || replyText.last?.isWhitespace == true || replyText.last?.isNewline == true {
                                 replyText.append("/")
                             } else {
@@ -693,7 +1231,10 @@ struct TopicDetailView: View {
                             }
                             suggestionDismissed = false
                             inputFocused = true
-                        }
+                        },
+                        onStartAfter: editingQueuedRun == nil ? {
+                            startAfterMode()
+                        } : nil
                     )
 
                     Spacer()
@@ -704,18 +1245,10 @@ struct TopicDetailView: View {
                         providerId: modelState.providerId,
                         modelName: modelState.modelName,
                         effort: modelState.effort,
-                        availableEfforts: modelState.availableEfforts,
                         speed: modelState.speed,
-                        availableSpeeds: modelState.availableSpeeds,
-                        onSelectEffort: { next in
-                            selectedEffort = next
-                        },
-                        onSelectSpeed: { next in
-                            selectedSpeed = next
-                        },
                         action: {
                             Haptics.light()
-                            inputFocused = false
+                            dismissComposerKeyboard()
                             showModelPicker = true
                             Task {
                                 await store.loadComposerMeta(
@@ -735,47 +1268,183 @@ struct TopicDetailView: View {
                         && !hasUploading
                         && (!replyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || hasUploadedAttachments)
 
-                    Button {
-                        sendReply()
-                    } label: {
-                        Group {
-                            if isSending {
-                                ProgressView()
-                                    .scaleEffect(0.72)
-                                    .tint(LeverTheme.surface)
-                            } else {
-                                Image(systemName: "arrow.up")
-                                    .font(.system(size: 14, weight: .bold))
-                            }
+                    ComposerTrailingActionControls(
+                        isSending: isSending,
+                        canSend: canSend,
+                        isEditingQueued: editingQueuedRun != nil,
+                        isWaitingAfter: isWaitingAfter && !(afterRunIds ?? []).isEmpty,
+                        isFollowUp: isTopicFollowUp,
+                        canSteer: canSteerTopic,
+                        activeRun: activeTopicRun,
+                        resumableRun: resumableTopicRun,
+                        onSendDefault: {
+                            sendReply(deliveryOverride: nil)
+                        },
+                        onSendSteer: {
+                            sendReply(deliveryOverride: "steer")
+                        },
+                        onSendQueue: {
+                            sendReply(deliveryOverride: "queue")
+                        },
+                        onInterruptActive: { active in
+                            handleRunAction(runId: active.id, kind: active.canPause == true ? "pause" : "stop")
+                        },
+                        onRecoverResumable: { resumable in
+                            handleRunAction(runId: resumable.id, kind: resumable.status == "paused" ? "resume" : "retry")
                         }
-                        .frame(width: 32, height: 32)
-                        .background(canSend ? LeverTheme.inkPrimary : LeverTheme.surfaceInset)
-                        .foregroundStyle(canSend ? LeverTheme.surface : LeverTheme.inkTertiary)
-                        .clipShape(Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(!canSend)
+                    )
                 }
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
-            .background(LeverTheme.surface)
-            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .strokeBorder(LeverTheme.hairlineStrong, lineWidth: 0.5)
-            )
-            .shadow(color: Color.black.opacity(0.06), radius: 14, x: 0, y: 4)
+            .composerGlassSurface(cornerRadius: 22)
             .padding(.horizontal, 12)
-            .padding(.top, 6)
-            .padding(.bottom, 10)
+            .padding(.top, 4)
+            .padding(.bottom, 8)
         }
-        .background(LeverTheme.canvas)
+    }
+
+    // MARK: - Unread Start Alignment
+
+    private func retryTopicLoad() {
+        Haptics.light()
+        initialLoadFinished = false
+        Task {
+            await store.loadTopic(
+                deviceId: route.deviceId,
+                chatId: route.chatId,
+                isPrivate: route.isPrivate,
+                topicId: route.topicId
+            )
+            initialLoadFinished = true
+        }
+    }
+
+    private func loadEarlierTopicHistory() {
+        Haptics.light()
+        prependRequest &+= 1
+        let prevRemaining = remainingOlderCount
+        visibleRunLimit += 25
+        if prevRemaining <= 25 && hasMoreRemote {
+            Task {
+                await store.loadOlderTopicRuns(
+                    deviceId: route.deviceId,
+                    chatId: route.chatId,
+                    isPrivate: route.isPrivate,
+                    topicId: route.topicId
+                )
+            }
+        }
+    }
+
+    private func ensureRunVisible(runId: String, in runs: [ArchiveRecord]) {
+        if let idx = runs.firstIndex(where: { $0.id == runId }) {
+            let needed = runs.count - idx
+            if visibleRunLimit < needed {
+                visibleRunLimit = needed
+            }
+        }
+    }
+
+    private func requestUnreadAnchor(runId: String) {
+        if unreadAnchorID != runId {
+            unreadAnchorMeasurement = nil
+        }
+        unreadAnchorID = runId
+        unreadAnchorRequest &+= 1
+    }
+
+    private func cancelUnreadStartForExplicitFollow() {
+        pendingUnread = nil
+        openUnreadBaseline = nil
+        unreadAnchorID = nil
+        unreadAnchorMeasurement = nil
+    }
+
+    private func finishFreshUnreadFetch() {
+        awaitingFreshUnreadFetch = false
+        if pendingUnread == nil, let baseline = openUnreadBaseline {
+            let freshUnread = topic?.unreadSequence ?? 0
+            if freshUnread > baseline.readCursor {
+                pendingUnread = PendingUnreadStart(
+                    sessionId: route.topicId,
+                    readCursor: baseline.readCursor,
+                    unreadSequence: freshUnread
+                )
+            }
+        }
+        openUnreadBaseline = nil
+        advanceUnreadStart()
+    }
+
+    private func advanceUnreadStart() {
+        guard var pending = pendingUnread else { return }
+        let runs = contiguousRuns
+        if let topicUnread = topic?.unreadSequence, topicUnread > pending.unreadSequence {
+            pending.unreadSequence = topicUnread
+        }
+        let action = evaluateUnreadStart(
+            pending: pending,
+            runs: runs,
+            awaitingFreshFetch: awaitingFreshUnreadFetch,
+            hasMoreRemote: hasMoreRemote,
+            loadError: topicLoadError
+        )
+        switch action {
+        case .wait:
+            pendingUnread = pending
+
+        case .preAlign(let runId):
+            ensureRunVisible(runId: runId, in: runs)
+            if pending.alignedRunId != runId {
+                pending.alignedRunId = runId
+                requestUnreadAnchor(runId: runId)
+            }
+            pendingUnread = pending
+
+        case .fetchEarlierPage(let preAlignRunId):
+            if let runId = preAlignRunId {
+                ensureRunVisible(runId: runId, in: runs)
+                if pending.alignedRunId != runId {
+                    pending.alignedRunId = runId
+                    requestUnreadAnchor(runId: runId)
+                }
+            }
+            if !isLoadingOlder {
+                pending.pagesFetched += 1
+                pendingUnread = pending
+                Task {
+                    await store.loadOlderTopicRuns(
+                        deviceId: route.deviceId,
+                        chatId: route.chatId,
+                        isPrivate: route.isPrivate,
+                        topicId: route.topicId
+                    )
+                }
+            } else {
+                pendingUnread = pending
+            }
+
+        case .alignAndFinish(let runId):
+            ensureRunVisible(runId: runId, in: runs)
+            if pending.alignedRunId != runId || unreadAnchorID != runId {
+                requestUnreadAnchor(runId: runId)
+            }
+            pendingUnread = nil
+
+        case .cancel:
+            let neverAligned = pending.alignedRunId == nil && unreadAnchorID == nil
+            pendingUnread = nil
+            if neverAligned {
+                followRequest &+= 1
+            }
+        }
     }
 
     // MARK: - Actions
 
     private func markTopicRead() {
+        guard isVisible, scenePhase == .active else { return }
         guard let uSeq = topic?.unreadSequence, uSeq > 0 else { return }
         store.markSessionsRead(
             deviceId: route.deviceId,
@@ -784,12 +1453,13 @@ struct TopicDetailView: View {
     }
 
     private func buildSelection() -> ModelSelection? {
-        guard selectedProviderId != nil || selectedModelId != nil || selectedEffort != nil || selectedSpeed != nil else { return nil }
+        let hasOverride = selectedProviderId != nil || selectedModelId != nil || selectedEffort != nil || selectedSpeed != nil
+        guard hasOverride || composerDefaults.isRemembered else { return nil }
         let modelState = resolvedComposerModel
         let speed = selectedSpeed ?? modelState.speed
         return ModelSelection(
-            provider: selectedProviderId ?? topic?.provider ?? agentRecord?.provider,
-            model: selectedModelId ?? topic?.model ?? agentRecord?.model,
+            provider: selectedProviderId ?? modelState.providerId ?? agentRecord?.provider,
+            model: selectedModelId ?? modelState.modelId ?? agentRecord?.model,
             effort: selectedEffort ?? modelState.effort,
             fast: speed == "fast",
             speed: speed.isEmpty ? nil : speed,
@@ -797,7 +1467,7 @@ struct TopicDetailView: View {
         )
     }
 
-    private func appendReference(_ ref: MessageReference, replacingRange: Range<String.Index>?) {
+    private func appendReference(_ ref: MessageReference, replacingRange: Range<String.Index>?, refocusInline: Bool = true) {
         let token = "\(ref.kind == "skill" ? "$" : "@")\(ref.name) "
         if let range = replacingRange {
             replyText.replaceSubrange(range, with: token)
@@ -810,10 +1480,14 @@ struct TopicDetailView: View {
             draftReferences.append(ref)
         }
         suggestionDismissed = true
-        inputFocused = true
+        if refocusInline {
+            inputFocused = true
+        }
     }
 
     private func handlePickedPhotos(_ items: [PhotosPickerItem]) {
+        let originDraftKey = activeDraftKey
+        let chatKey = parentChatKey
         for (idx, item) in items.enumerated() {
             guard draftAttachments.count < 8 else { break }
             let draftId = UUID()
@@ -838,9 +1512,27 @@ struct TopicDetailView: View {
                         fileName: prepared.fileName,
                         data: prepared.data
                     )
-                    updateDraftAttachment(draftId) {
-                        $0.uploaded = ref
-                        $0.isUploading = false
+                    let persisted = PersistedDraftAttachment(
+                        id: draftId,
+                        fileName: prepared.fileName,
+                        isImage: true,
+                        uploaded: ref
+                    )
+                    if isVisible {
+                        if draftAttachments.contains(where: { $0.id == draftId }) {
+                            updateDraftAttachment(draftId) {
+                                $0.uploaded = ref
+                                $0.isUploading = false
+                            }
+                            persistCurrentDraft(immediate: true)
+                        }
+                    } else {
+                        store.appendUploadedAttachmentToDraft(
+                            persisted,
+                            forKey: originDraftKey,
+                            isChatComposer: false,
+                            topicChatKey: chatKey
+                        )
                     }
                 } catch {
                     updateDraftAttachment(draftId) {
@@ -853,6 +1545,8 @@ struct TopicDetailView: View {
     }
 
     private func handlePickedFiles(_ urls: [URL]) {
+        let originDraftKey = activeDraftKey
+        let chatKey = parentChatKey
         for url in urls {
             guard draftAttachments.count < 8 else { break }
             let draftId = UUID()
@@ -878,9 +1572,27 @@ struct TopicDetailView: View {
                         fileName: prepared.fileName,
                         data: prepared.data
                     )
-                    updateDraftAttachment(draftId) {
-                        $0.uploaded = ref
-                        $0.isUploading = false
+                    let persisted = PersistedDraftAttachment(
+                        id: draftId,
+                        fileName: prepared.fileName,
+                        isImage: false,
+                        uploaded: ref
+                    )
+                    if isVisible {
+                        if draftAttachments.contains(where: { $0.id == draftId }) {
+                            updateDraftAttachment(draftId) {
+                                $0.uploaded = ref
+                                $0.isUploading = false
+                            }
+                            persistCurrentDraft(immediate: true)
+                        }
+                    } else {
+                        store.appendUploadedAttachmentToDraft(
+                            persisted,
+                            forKey: originDraftKey,
+                            isChatComposer: false,
+                            topicChatKey: chatKey
+                        )
                     }
                 } catch {
                     updateDraftAttachment(draftId) {
@@ -898,19 +1610,227 @@ struct TopicDetailView: View {
         }
     }
 
-    private func sendReply() {
-        let text = replyText.trimmingCharacters(in: .whitespacesAndNewlines)
-        let uploadedIds = draftAttachments.compactMap { $0.uploaded?.id }
+    private func reconcileArrivalState() {
+        arrivalState.reconcile(
+            viewIDs: displayedRunViewIDs,
+            initialLoadFinished: initialLoadFinished,
+            isVisible: isVisible,
+            isLoadingOlder: isLoadingOlder
+        )
+    }
+
+    private func startAfterMode() {
+        Haptics.light()
+        if afterRunIds == nil {
+            let defaults = store.defaultWaitRunIds(from: waitableRunCandidates)
+            afterRunIds = defaults
+        }
+        dismissComposerKeyboard()
+        showWaitRunPicker = true
+    }
+
+    private func applySlashCommand(_ cmd: String, replacingRange range: Range<String.Index>, refocusInline: Bool) {
+        switch cmd {
+        case "after":
+            replyText.replaceSubrange(range, with: "")
+            suggestionDismissed = true
+            startAfterMode()
+        case "model":
+            replyText.replaceSubrange(range, with: "")
+            suggestionDismissed = true
+            dismissComposerKeyboard()
+            showModelPicker = true
+            Task {
+                await store.loadComposerMeta(
+                    deviceId: route.deviceId,
+                    agentId: route.agentId,
+                    chatId: route.chatId,
+                    sessionId: route.topicId,
+                    providerId: effectiveProviderId
+                )
+            }
+        default:
+            replyText.replaceSubrange(range, with: "/\(cmd) ")
+            suggestionDismissed = true
+            if refocusInline {
+                inputFocused = true
+            }
+        }
+    }
+
+    private func beginEditingQueuedRun(_ run: ArchiveRecord) {
+        guard !isSending else { return }
+        if editingQueuedRun == nil {
+            preEditDraft = currentDraftPayload()
+        }
+        editingQueuedRun = run
+        replyText = run.text ?? ""
+        draftReferences = run.references ?? []
+        draftAttachments = (run.attachments ?? []).map { att in
+            DraftAttachmentItem(
+                id: UUID(),
+                fileName: att.name,
+                isImage: att.isImage,
+                thumbnail: nil,
+                uploaded: att,
+                isUploading: false,
+                error: nil
+            )
+        }
+        afterRunIds = (run.afterRunIds?.isEmpty == false) ? run.afterRunIds : nil
+        if let p = run.provider, !p.isEmpty { selectedProviderId = p }
+        if let m = run.model, !m.isEmpty { selectedModelId = m }
+        if let e = run.effort, !e.isEmpty { selectedEffort = e }
+        let sp = run.resolvedSpeed
+        selectedSpeed = sp.isEmpty ? nil : sp
+        inputFocused = true
+    }
+
+    private func cancelEditingQueuedRun() {
+        editingQueuedRun = nil
+        if let prev = preEditDraft {
+            preEditDraft = nil
+            replyText = prev.text
+            draftReferences = prev.references
+            draftAttachments = prev.attachments.map(DraftAttachmentItem.fromPersisted)
+            afterRunIds = prev.afterRunIds
+        } else {
+            replyText = ""
+            draftReferences = []
+            draftAttachments = []
+            afterRunIds = nil
+        }
+    }
+
+    private func openRunDependency(_ dep: RunDependency) {
+        dismissKeyboardOnNavigation()
+        persistCurrentDraft(immediate: true)
+        if dep.topic == true {
+            guard dep.sessionId != route.topicId || dep.chatId != route.chatId else { return }
+            onSelectTopic(TopicRoute(
+                deviceId: route.deviceId,
+                agentId: dep.agentId,
+                chatId: dep.chatId,
+                isPrivate: route.isPrivate,
+                topicId: dep.sessionId
+            ))
+        } else if !dep.chatId.isEmpty {
+            onSelectChat(ChatRoute(
+                deviceId: route.deviceId,
+                agentId: dep.agentId,
+                chatId: dep.chatId,
+                isPrivate: route.isPrivate,
+                initialTopicId: nil
+            ))
+        }
+    }
+
+    private func sendReply(deliveryOverride: String? = nil) {
+        let rawText = replyText
+        let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let uploadedRefs = draftAttachments.compactMap(\.uploaded)
+        let uploadedIds = uploadedRefs.map(\.id)
         guard (!text.isEmpty || !uploadedIds.isEmpty), !isSending else { return }
+
+        // 1. Editing an existing queued message in this topic
+        if let editing = editingQueuedRun {
+            Haptics.light()
+            let selection = buildSelection()
+            let savedAfterIds = afterRunIds
+            let resolvedRefs = ComposerMediaHelper.resolveReferences(in: text, references: draftReferences)
+            let savedPreEdit = preEditDraft
+
+            isSending = true
+            inlineError = nil
+            Task {
+                defer { isSending = false }
+                do {
+                    _ = try await store.sendMessage(
+                        deviceId: route.deviceId,
+                        agentId: route.agentId,
+                        chatId: route.chatId,
+                        isPrivate: route.isPrivate,
+                        text: text,
+                        mode: .topicReply(route.topicId),
+                        selection: selection,
+                        attachmentIds: uploadedIds.isEmpty ? nil : uploadedIds,
+                        references: resolvedRefs.isEmpty ? nil : resolvedRefs,
+                        delivery: "queue",
+                        afterRunIds: savedAfterIds,
+                        editRunId: editing.id
+                    )
+                    editingQueuedRun = nil
+                    preEditDraft = nil
+                    if let prev = savedPreEdit {
+                        replyText = prev.text
+                        draftReferences = prev.references
+                        draftAttachments = prev.attachments.map(DraftAttachmentItem.fromPersisted)
+                        afterRunIds = prev.afterRunIds
+                    } else {
+                        replyText = ""
+                        draftReferences = []
+                        draftAttachments = []
+                        afterRunIds = nil
+                    }
+                } catch {
+                    Haptics.error()
+                    inlineError = error.localizedDescription
+                }
+            }
+            return
+        }
+
+        // 2. Standard reply / follow-up steer / follow-up queue / `/after` wait send
+        Haptics.light()
+        let sourceDraftKey = activeDraftKey
+        let chatKey = parentChatKey
         let selection = buildSelection()
         let savedAttachments = draftAttachments
         let savedReferences = draftReferences
+        let savedAfterIds = (afterRunIds?.isEmpty == false) ? afterRunIds : nil
         let resolvedRefs = ComposerMediaHelper.resolveReferences(in: text, references: savedReferences)
+
+        let effectiveDelivery: String? = {
+            if let explicit = deliveryOverride { return explicit }
+            if savedAfterIds != nil { return "queue" }
+            if isTopicFollowUp { return canSteerTopic ? "steer" : "queue" }
+            return nil
+        }()
+        let targetSteerRunId = (effectiveDelivery == "steer") ? activeTopicRun?.id : nil
+
+        let shouldShowOptimisticTimeline = !isTopicFollowUp && savedAfterIds == nil && effectiveDelivery != "steer"
+        var pendingId: String? = nil
+        if shouldShowOptimisticTimeline {
+            let existingRunCount = contiguousRuns.count
+            if existingRunCount >= visibleRunLimit {
+                visibleRunLimit += 1
+            }
+            let pending = store.beginPendingSend(
+                deviceId: route.deviceId,
+                agentId: route.agentId,
+                chatId: route.chatId,
+                isPrivate: route.isPrivate,
+                text: text,
+                mode: .topicReply(route.topicId),
+                attachments: uploadedRefs,
+                selection: selection
+            )
+            arrivalState.markSent(viewID: pending.stableViewID, highlight: false)
+            pendingId = pending.localId
+        }
 
         replyText = ""
         draftAttachments = []
         draftReferences = []
-        followRequest &+= 1
+        afterRunIds = nil
+        store.clearComposerDraft(
+            forKey: sourceDraftKey,
+            isChatComposer: false,
+            preserveMode: false,
+            topicChatKey: chatKey
+        )
+        cancelUnreadStartForExplicitFollow()
+        animatedFollowRequest &+= 1
         isSending = true
         inlineError = nil
 
@@ -926,18 +1846,124 @@ struct TopicDetailView: View {
                     mode: .topicReply(route.topicId),
                     selection: selection,
                     attachmentIds: uploadedIds.isEmpty ? nil : uploadedIds,
-                    references: resolvedRefs.isEmpty ? nil : resolvedRefs
+                    references: resolvedRefs.isEmpty ? nil : resolvedRefs,
+                    delivery: effectiveDelivery,
+                    steerRunId: targetSteerRunId,
+                    afterRunIds: savedAfterIds,
+                    commandId: pendingId
                 )
             } catch {
-                replyText = text
+                Haptics.error()
+                let restoredDraft = ComposerDraft(
+                    text: rawText,
+                    composeNewTopic: true,
+                    workingCopyId: nil,
+                    references: savedReferences,
+                    attachments: savedAttachments.compactMap(\.persisted),
+                    afterRunIds: savedAfterIds,
+                    updatedAt: Date().timeIntervalSince1970
+                )
+                store.saveComposerDraft(
+                    restoredDraft,
+                    forKey: sourceDraftKey,
+                    isChatComposer: false,
+                    topicChatKey: chatKey,
+                    immediate: true
+                )
+                replyText = rawText
                 draftAttachments = savedAttachments
                 draftReferences = savedReferences
+                afterRunIds = savedAfterIds
+                inlineError = error.localizedDescription
+            }
+        }
+    }
+
+    private func handleQueueAction(run: ArchiveRecord, action: String, steerRunId: String? = nil) {
+        isSending = true
+        inlineError = nil
+        Task {
+            defer { isSending = false }
+            do {
+                try await store.queueAction(
+                    deviceId: route.deviceId,
+                    chatId: route.chatId,
+                    isPrivate: route.isPrivate,
+                    sessionId: run.sessionId,
+                    runId: run.id,
+                    action: action,
+                    steerRunId: steerRunId
+                )
+            } catch {
+                inlineError = error.localizedDescription
+            }
+        }
+    }
+
+    private func handleBranchQueuedRunToTopic(run: ArchiveRecord) {
+        isSending = true
+        inlineError = nil
+        let sel: ModelSelection? = (run.provider?.isEmpty == false) ? ModelSelection(
+            provider: run.provider,
+            model: run.model,
+            effort: run.effort,
+            fast: run.fast,
+            speed: run.speed,
+            permission: run.permission
+        ) : nil
+        Task {
+            defer { isSending = false }
+            do {
+                let receipt = try await store.sendMessage(
+                    deviceId: route.deviceId,
+                    agentId: route.agentId,
+                    chatId: route.chatId,
+                    isPrivate: route.isPrivate,
+                    text: run.text ?? "",
+                    mode: .newTopic,
+                    selection: sel,
+                    attachmentIds: run.attachments?.map(\.id),
+                    references: run.references,
+                    delivery: "queue",
+                    afterRunIds: run.afterRunIds,
+                    editRunId: run.id,
+                    referenceSource: true
+                )
+                if let newTopicId = receipt.sessionId, !newTopicId.isEmpty {
+                    onSelectTopic(TopicRoute(
+                        deviceId: route.deviceId,
+                        agentId: route.agentId,
+                        chatId: receipt.chatId ?? route.chatId,
+                        isPrivate: route.isPrivate,
+                        topicId: newTopicId
+                    ))
+                }
+            } catch {
+                inlineError = error.localizedDescription
+            }
+        }
+    }
+
+    private func handleCancelTimeout(requestId: String) {
+        isSending = true
+        inlineError = nil
+        Task {
+            defer { isSending = false }
+            do {
+                try await store.cancelRequestTimeout(
+                    deviceId: route.deviceId,
+                    chatId: route.chatId,
+                    isPrivate: route.isPrivate,
+                    requestId: requestId
+                )
+            } catch {
                 inlineError = error.localizedDescription
             }
         }
     }
 
     private func handleAnswer(request: ArchiveRecord, answer: RequestAnswer?, allowRun: Bool) {
+        cancelUnreadStartForExplicitFollow()
         followRequest &+= 1
         isSending = true
         inlineError = nil
@@ -959,11 +1985,32 @@ struct TopicDetailView: View {
     }
 
     private func handleStop(runId: String) {
+        handleRunAction(runId: runId, kind: "stop")
+    }
+
+    private func handleRunAction(runId: String, kind: String) {
+        cancelUnreadStartForExplicitFollow()
         followRequest &+= 1
         isSending = true
+        inlineError = nil
         Task {
             defer { isSending = false }
-            try? await store.stopRun(deviceId: route.deviceId, chatId: route.chatId, isPrivate: route.isPrivate, runId: runId)
+            do {
+                switch kind {
+                case "pause":
+                    try await store.pauseRun(deviceId: route.deviceId, chatId: route.chatId, isPrivate: route.isPrivate, runId: runId)
+                case "resume":
+                    try await store.resumeRun(deviceId: route.deviceId, chatId: route.chatId, isPrivate: route.isPrivate, runId: runId)
+                case "retry":
+                    try await store.retryRun(deviceId: route.deviceId, chatId: route.chatId, isPrivate: route.isPrivate, runId: runId)
+                case "resolve_unknown":
+                    try await store.resolveUnknownRun(deviceId: route.deviceId, chatId: route.chatId, isPrivate: route.isPrivate, runId: runId)
+                default:
+                    try await store.stopRun(deviceId: route.deviceId, chatId: route.chatId, isPrivate: route.isPrivate, runId: runId)
+                }
+            } catch {
+                inlineError = error.localizedDescription
+            }
         }
     }
 }

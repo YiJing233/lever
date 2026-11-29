@@ -1,6 +1,7 @@
 import SwiftUI
 
 enum NavDestination: Hashable {
+    case search(SearchRoute)
     case chat(ChatRoute)
     case topic(TopicRoute)
 }
@@ -8,18 +9,17 @@ enum NavDestination: Hashable {
 /// Scheme A Home: WeChat-calm monochrome Agent feed with:
 /// - Smooth in-place Expand/Collapse Topics animation (ScrollView + LazyVStack, zero UITableView jump)
 /// - Global top-right toggle (expanded by default) + per-Agent manual collapse/expand chevron
-/// - Global Agent / Chat / Topic search & authentic 5-kind Desktop avatars
+/// - Dedicated Search page entry & authentic 5-kind Desktop avatars
 /// - Seamless integration with native iOS Liquid Glass TabView
 struct FeedView: View {
     @Bindable var store: LeverStore
+    @Binding var navPath: [NavDestination]
 
-    @State private var searchText = ""
-    @State private var navPath: [NavDestination] = []
     @State private var manuallyCollapsedAgentIds: Set<String> = []
     @State private var manuallyExpandedAgentIds: Set<String> = []
     @State private var selectedDeviceId: String? = nil
-    @State private var openSwipeRowId: String? = nil
-    @Namespace private var deviceFilterNamespace
+    @State private var isReordering = false
+    @State private var swipeCoordinator = SwipeRowCoordinator()
 
     private var hasMultipleDevices: Bool {
         store.hostDevices.count > 1
@@ -53,18 +53,6 @@ struct FeedView: View {
             .reduce(0) { $0 + $1.unreadSessionCount }
     }
 
-    private var filteredSearchHits: [GlobalSearchHit] {
-        guard let deviceId = activeSelectedDeviceId else { return searchHits }
-        return searchHits.filter { $0.deviceId == deviceId }
-    }
-
-    private var trimmedQuery: String {
-        searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    @State private var searchHits: [GlobalSearchHit] = []
-    private struct Search: Hashable { let query: String; let revision: Int }
-
     private func isAgentTopicsExpanded(_ row: AgentFeedRow) -> Bool {
         guard !row.activeTopics.isEmpty else { return false }
         if store.homeTopicsExpanded {
@@ -94,38 +82,50 @@ struct FeedView: View {
     }
 
     var body: some View {
-        NavigationStack(path: $navPath) {
-            VStack(spacing: 0) {
-                feedHeader
-
-                if let banner = store.lastSyncBanner {
-                    syncToastBanner(banner)
+        Group {
+            if isReordering {
+                AgentReorderListView(
+                    store: store,
+                    rows: allRows,
+                    showDeviceBadge: hasMultipleDevices && activeSelectedDeviceId == nil,
+                    onMove: { from, to in
+                        Haptics.light()
+                        store.moveAgents(
+                            visibleIds: allRows.map(\.id),
+                            fromOffsets: from,
+                            toOffset: to
+                        )
+                    }
+                )
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    reorderHeader
                 }
-
+                .modifier(SoftBottomScrollEdgeModifier())
+            } else {
                 ScrollView {
                     LazyVStack(spacing: 0) {
-                        if !trimmedQuery.isEmpty {
-                            searchResultsSection
-                        } else if allRows.isEmpty {
+                        if allRows.isEmpty {
                             emptyFeedView
                                 .padding(.top, 72)
                                 .padding(.horizontal, 24)
                         } else {
-                            ForEach(Array(allRows.enumerated()), id: \.element.id) { index, row in
+                            ForEach(allRows) { row in
                                 let expanded = isAgentTopicsExpanded(row)
                                 AgentWeChatGroupView(
                                     store: store,
                                     row: row,
                                     isPinned: store.isPinned(row.id),
+                                    isManualSort: store.agentSortPreference == .manual,
+                                    canReorder: allRows.count >= 2,
                                     isTopicsExpanded: expanded,
                                     showDeviceBadge: hasMultipleDevices && activeSelectedDeviceId == nil,
-                                    openSwipeRowId: $openSwipeRowId,
+                                    swipeCoordinator: swipeCoordinator,
                                     onOpenChat: {
-                                        openSwipeRowId = nil
+                                        swipeCoordinator.closeOpenRow()
                                         openAgent(row, topicId: nil)
                                     },
                                     onOpenTopic: { cue in
-                                        openSwipeRowId = nil
+                                        swipeCoordinator.closeOpenRow()
                                         openAgent(
                                             row,
                                             topicId: cue.id,
@@ -134,14 +134,20 @@ struct FeedView: View {
                                         )
                                     },
                                     onToggleTopics: {
+                                        swipeCoordinator.closeOpenRow()
                                         toggleAgentTopics(row)
                                     },
                                     onClearCompleted: {
-                                        store.clearAgentCompleted(row)
+                                        withAnimation(.spring(response: 0.30, dampingFraction: 0.88)) {
+                                            store.clearAgentCompleted(row)
+                                        }
+                                    },
+                                    onStartReorder: {
+                                        enterReorderMode()
                                     }
                                 )
 
-                                if index < allRows.count - 1 {
+                                if row.id != allRows.last?.id {
                                     Rectangle()
                                         .fill(LeverTheme.hairline)
                                         .frame(height: 0.5)
@@ -158,100 +164,59 @@ struct FeedView: View {
                     .padding(.bottom, 20)
                 }
                 .background(LeverTheme.canvas)
-                .scrollDismissesKeyboard(.interactively)
                 .onScrollPhaseChange { _, newPhase in
-                    if newPhase == .interacting, openSwipeRowId != nil {
-                        openSwipeRowId = nil
+                    if newPhase == .interacting {
+                        swipeCoordinator.closeOpenRow()
                     }
                 }
                 .refreshable {
-                    openSwipeRowId = nil
+                    swipeCoordinator.closeOpenRow()
                     await store.refreshAll(silent: false)
                 }
-            }
-            .onChange(of: store.hostDevices) { _, hosts in
-                if let current = selectedDeviceId, !hosts.contains(where: { $0.id == current }) {
-                    selectedDeviceId = nil
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    feedHeader
                 }
+                .modifier(SoftBottomScrollEdgeModifier())
             }
-            .background(LeverTheme.canvas)
-            .toolbar(.hidden, for: .navigationBar)
-            .navigationDestination(for: NavDestination.self) { dest in
-                switch dest {
-                case .chat(let route):
-                    ChatDetailView(
-                        store: store,
-                        route: route,
-                        onOpenTopic: { topicRoute in
-                            navPath.append(.topic(topicRoute))
-                        }
-                    )
-                    .id(route)
-                case .topic(let topicRoute):
-                    TopicDetailView(
-                        store: store,
-                        route: topicRoute,
-                        onSelectTopic: { nextTopic in
-                            guard nextTopic != topicRoute else { return }
-                            let parentChat = ChatRoute(
-                                deviceId: nextTopic.deviceId,
-                                agentId: nextTopic.agentId,
-                                chatId: nextTopic.chatId,
-                                isPrivate: nextTopic.isPrivate,
-                                initialTopicId: nil
-                            )
-                            navPath = [.chat(parentChat), .topic(nextTopic)]
-                        },
-                        onSelectChat: { chatRoute in
-                            navPath = [.chat(chatRoute)]
-                        },
-                        onStartNewChat: { newChatRoute in
-                            navPath = [.chat(newChatRoute)]
-                        }
-                    )
-                    .id(topicRoute)
-                }
+        }
+        .onChange(of: store.hostDevices) { _, hosts in
+            if let current = selectedDeviceId, !hosts.contains(where: { $0.id == current }) {
+                selectedDeviceId = nil
             }
-            .task(id: Search(query: trimmedQuery, revision: store.dataVersion)) {
-                guard !trimmedQuery.isEmpty else { searchHits = []; return }
-                do { try await Task.sleep(for: .milliseconds(20)) } catch { return }
-                let hits = await store.globalSearch(query: trimmedQuery)
-                if !Task.isCancelled { searchHits = hits }
-            }
-            .onChange(of: store.pendingNavigationRoute, initial: true) { _, route in
-                guard let route else { return }
-                var next: [NavDestination] = [.chat(route)]
-                if let cid = route.chatId, let tid = route.initialTopicId, !tid.isEmpty {
-                    next.append(.topic(TopicRoute(
-                        deviceId: route.deviceId,
-                        agentId: route.agentId,
-                        chatId: cid,
-                        isPrivate: route.isPrivate,
-                        topicId: tid
-                    )))
-                }
-                navPath = next
-                store.pendingNavigationRoute = nil
+        }
+        .onChange(of: allRows.count) { _, count in
+            if isReordering && count < 2 {
+                isReordering = false
             }
         }
     }
 
-    // MARK: - Top Header (Title + Expand/Collapse Topics Toggle + Search)
+    private func enterReorderMode() {
+        guard allRows.count >= 2 else { return }
+        Haptics.light()
+        swipeCoordinator.closeOpenRow()
+        withAnimation(.spring(response: 0.30, dampingFraction: 0.88)) {
+            isReordering = true
+        }
+    }
+
+    // MARK: - Top Header (Title + Expand/Collapse Topics Toggle + Search Entry)
 
     private var feedHeader: some View {
         VStack(spacing: 10) {
-            HStack(alignment: .center, spacing: 8) {
+            HStack(alignment: .center, spacing: 6) {
                 Text("聊天")
                     .font(.system(size: 27, weight: .bold))
                     .foregroundStyle(LeverTheme.inkPrimary)
+                    .fixedSize()
 
                 connectionDotPill
 
-                Spacer(minLength: 6)
+                Spacer(minLength: 4)
 
                 if displayedUnreadCount > 0 {
                     Button {
-                        openSwipeRowId = nil
+                        swipeCoordinator.closeOpenRow()
                         store.markAllRead(deviceId: activeSelectedDeviceId)
                     } label: {
                         Image(systemName: "checkmark")
@@ -265,9 +230,53 @@ struct FeedView: View {
                     .accessibilityLabel("全部标为已读")
                 }
 
+                // Sort Mode & Manual Reorder Menu (mirrors Desktop AgentSidebar)
+                Menu {
+                    Section("排序方式") {
+                        ForEach(AgentSortPreference.allCases) { option in
+                            Button {
+                                Haptics.light()
+                                swipeCoordinator.closeOpenRow()
+                                withAnimation(.spring(response: 0.30, dampingFraction: 0.88)) {
+                                    store.agentSortPreference = option
+                                }
+                            } label: {
+                                if store.agentSortPreference == option {
+                                    Label(option.label, systemImage: "checkmark")
+                                } else {
+                                    Text(option.label)
+                                }
+                            }
+                        }
+                    }
+
+                    if allRows.count >= 2 {
+                        Divider()
+                        Button {
+                            enterReorderMode()
+                        } label: {
+                            Label("调整手动顺序", systemImage: "line.3.horizontal")
+                        }
+                    }
+                } label: {
+                    let isCustomSort = store.agentSortPreference != .recent
+                    Image(systemName: "arrow.up.arrow.down")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(isCustomSort ? LeverTheme.inkPrimary : LeverTheme.inkSecondary)
+                        .frame(width: 32, height: 32)
+                        .background(isCustomSort ? LeverTheme.surfacePill : LeverTheme.surfaceInset)
+                        .clipShape(Circle())
+                        .overlay(
+                            Circle()
+                                .strokeBorder(isCustomSort ? LeverTheme.hairlineStrong : .clear, lineWidth: 0.5)
+                        )
+                }
+                .accessibilityLabel("聊天排序：\(store.agentSortPreference.label)")
+
                 // Global Expand / Collapse Topics Toggle (Default: Expanded)
                 Button {
                     Haptics.light()
+                    swipeCoordinator.closeOpenRow()
                     withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
                         store.homeTopicsExpanded.toggle()
                         manuallyCollapsedAgentIds.removeAll()
@@ -280,8 +289,9 @@ struct FeedView: View {
                         Text(store.homeTopicsExpanded ? "收起话题" : "展开话题")
                             .font(.system(size: 12.5, weight: .medium))
                     }
+                    .fixedSize()
                     .foregroundStyle(store.homeTopicsExpanded ? LeverTheme.surface : LeverTheme.inkSecondary)
-                    .padding(.horizontal, 11)
+                    .padding(.horizontal, 10)
                     .frame(height: 32)
                     .background(store.homeTopicsExpanded ? LeverTheme.inkPrimary : LeverTheme.surfaceInset)
                     .clipShape(Capsule())
@@ -290,32 +300,37 @@ struct FeedView: View {
                 .accessibilityLabel(store.homeTopicsExpanded ? "收起子话题列表" : "展开子话题列表")
             }
 
-            HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(LeverTheme.inkTertiary)
-                TextField("搜索 Agent、对话、话题或消息", text: $searchText)
-                    .font(.system(size: 14.5))
-                    .foregroundStyle(LeverTheme.inkPrimary)
-                    .textInputAutocapitalization(.never)
-                if !searchText.isEmpty {
-                    Button {
-                        searchText = ""
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 15))
-                            .foregroundStyle(LeverTheme.inkTertiary)
-                    }
-                    .buttonStyle(.plain)
+            Button {
+                Haptics.light()
+                swipeCoordinator.closeOpenRow()
+                navPath = [.search(SearchRoute(initialDeviceId: activeSelectedDeviceId))]
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(LeverTheme.inkTertiary)
+                    Text("搜索 Agent、对话、话题或消息")
+                        .font(.system(size: 14.5))
+                        .foregroundStyle(LeverTheme.inkTertiary)
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
                 }
+                .padding(.horizontal, 12)
+                .frame(height: 36)
+                .background(LeverTheme.surfaceInset)
+                .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
             }
-            .padding(.horizontal, 12)
-            .frame(height: 36)
-            .background(LeverTheme.surfaceInset)
-            .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+            .buttonStyle(.plain)
+            .accessibilityLabel("搜索 Agent、对话、话题或消息")
 
             if hasMultipleDevices {
-                deviceFilterStrip
+                DeviceFilterStrip(
+                    hosts: store.hostDevices,
+                    selectedDeviceId: $selectedDeviceId,
+                    unreadCount: { unreadCount(forDevice: $0) },
+                    onSelect: { swipeCoordinator.closeOpenRow() }
+                )
             }
         }
         .padding(.horizontal, 16)
@@ -327,91 +342,78 @@ struct FeedView: View {
         }
     }
 
-    private var deviceFilterStrip: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 4) {
-                deviceFilterTab(
-                    id: nil,
-                    title: "全部",
-                    online: nil,
-                    unreadCount: 0
-                )
+    private var reorderHeader: some View {
+        VStack(spacing: 10) {
+            HStack(alignment: .center, spacing: 8) {
+                Text("调整顺序")
+                    .font(.system(size: 24, weight: .bold))
+                    .foregroundStyle(LeverTheme.inkPrimary)
+                    .fixedSize()
 
-                ForEach(store.hostDevices) { host in
-                    deviceFilterTab(
-                        id: host.id,
-                        title: host.name,
-                        online: host.online,
-                        unreadCount: unreadCount(forDevice: host.id)
-                    )
-                }
-            }
-            .padding(3)
-        }
-        .background(LeverTheme.surfaceInset)
-        .clipShape(Capsule())
-        .overlay(
-            Capsule()
-                .strokeBorder(LeverTheme.hairline, lineWidth: 0.5)
-        )
-    }
-
-    private func deviceFilterTab(
-        id: String?,
-        title: String,
-        online: Bool?,
-        unreadCount: Int
-    ) -> some View {
-        let selected = activeSelectedDeviceId == id
-        return Button {
-            guard activeSelectedDeviceId != id else { return }
-            Haptics.light()
-            openSwipeRowId = nil
-            withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
-                selectedDeviceId = id
-            }
-        } label: {
-            HStack(spacing: 5) {
-                if let online {
-                    Circle()
-                        .fill(online ? LeverTheme.runningEmerald : LeverTheme.inkTertiary.opacity(0.5))
-                        .frame(width: 5.5, height: 5.5)
-                }
-
-                Text(title)
-                    .font(.system(size: 13.5, weight: selected ? .semibold : .medium))
-                    .foregroundStyle(selected ? LeverTheme.inkPrimary : LeverTheme.inkSecondary)
+                Text("拖动右侧手柄")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(LeverTheme.inkTertiary)
                     .lineLimit(1)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3.5)
+                    .background(LeverTheme.surfaceInset)
+                    .clipShape(Capsule())
 
-                if unreadCount > 0 {
-                    Text(unreadCount > 99 ? "99+" : "\(unreadCount)")
-                        .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(selected ? LeverTheme.surface : LeverTheme.inkSecondary)
-                        .padding(.horizontal, unreadCount > 9 ? 5.5 : 0)
-                        .frame(minWidth: 18, minHeight: 18)
-                        .background(
-                            selected ? LeverTheme.inkPrimary : LeverTheme.surfacePill,
-                            in: Capsule()
-                        )
+                Spacer(minLength: 4)
+
+                Menu {
+                    Button {
+                        store.resetManualAgentOrder(using: .recent)
+                    } label: {
+                        Label("按最近活跃重排", systemImage: "clock")
+                    }
+                    Button {
+                        store.resetManualAgentOrder(using: .name)
+                    } label: {
+                        Label("按名称重排", systemImage: "textformat.abc")
+                    }
+                } label: {
+                    Image(systemName: "arrow.counterclockwise")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(LeverTheme.inkSecondary)
+                        .frame(width: 32, height: 32)
+                        .background(LeverTheme.surfaceInset)
+                        .clipShape(Circle())
                 }
-            }
-            .padding(.horizontal, 12)
-            .frame(height: 31)
-            .background {
-                if selected {
-                    Capsule()
-                        .fill(LeverTheme.segmentedThumb)
-                        .overlay(
-                            Capsule()
-                                .strokeBorder(LeverTheme.hairlineStrong, lineWidth: 0.5)
-                        )
-                        .shadow(color: Color.black.opacity(0.06), radius: 3, x: 0, y: 1)
-                        .matchedGeometryEffect(id: "deviceFilterPill", in: deviceFilterNamespace)
+                .accessibilityLabel("重置顺序")
+
+                Button {
+                    Haptics.light()
+                    withAnimation(.spring(response: 0.30, dampingFraction: 0.88)) {
+                        isReordering = false
+                    }
+                } label: {
+                    Text("完成")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(LeverTheme.surface)
+                        .padding(.horizontal, 13)
+                        .frame(height: 32)
+                        .background(LeverTheme.inkPrimary)
+                        .clipShape(Capsule())
                 }
+                .buttonStyle(.plain)
             }
-            .contentShape(Capsule())
+
+            if hasMultipleDevices {
+                DeviceFilterStrip(
+                    hosts: store.hostDevices,
+                    selectedDeviceId: $selectedDeviceId,
+                    unreadCount: { unreadCount(forDevice: $0) }
+                )
+            }
         }
-        .buttonStyle(.plain)
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+        .padding(.bottom, 10)
+        .background(LeverTheme.surface)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(LeverTheme.hairline).frame(height: 0.5)
+        }
     }
 
     private var connectionDotPill: some View {
@@ -423,124 +425,12 @@ struct FeedView: View {
             Text(store.connectionSummary)
                 .font(.system(size: 11.5, weight: .medium))
                 .foregroundStyle(LeverTheme.inkTertiary)
+                .lineLimit(1)
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 3.5)
         .background(LeverTheme.surfaceInset)
         .clipShape(Capsule())
-    }
-
-    private func syncToastBanner(_ message: String) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: "arrow.triangle.2.circlepath")
-                .font(.system(size: 12, weight: .semibold))
-            Text(message)
-                .font(.system(size: 12.5, weight: .medium))
-                .lineLimit(1)
-            Spacer()
-        }
-        .foregroundStyle(LeverTheme.inkPrimary)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 8)
-        .background(LeverTheme.surfaceElevated)
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(LeverTheme.hairline).frame(height: 0.5)
-        }
-        .transition(.move(edge: .top).combined(with: .opacity))
-    }
-
-    // MARK: - Search Results
-
-    @ViewBuilder
-    private var searchResultsSection: some View {
-        let hits = filteredSearchHits
-        if hits.isEmpty {
-            VStack(spacing: 8) {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 28, weight: .light))
-                    .foregroundStyle(LeverTheme.inkTertiary)
-                Text("未找到与「\(trimmedQuery)」相关的内容")
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(LeverTheme.inkSecondary)
-                if activeSelectedDeviceId != nil && !searchHits.isEmpty {
-                    Button("在全部设备中查看 (\(searchHits.count))") {
-                        Haptics.light()
-                        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
-                            selectedDeviceId = nil
-                        }
-                    }
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(LeverTheme.inkPrimary)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .background(LeverTheme.surfaceInset, in: Capsule())
-                    .buttonStyle(.plain)
-                    .padding(.top, 4)
-                }
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 64)
-            .padding(.horizontal, 24)
-        } else {
-            ForEach(Array(hits.enumerated()), id: \.element.id) { idx, hit in
-                Button {
-                    openSearchHit(hit)
-                } label: {
-                    HStack(spacing: 12) {
-                        AgentAvatarView(
-                            name: hit.agentName,
-                            avatar: hit.avatar,
-                            avatarSpec: hit.avatarSpec,
-                            deviceId: hit.deviceId,
-                            store: store,
-                            seed: "\(hit.deviceId):\(hit.agentId)",
-                            size: 40
-                        )
-                        VStack(alignment: .leading, spacing: 3) {
-                            HStack(spacing: 6) {
-                                Text(highlighted(hit.title))
-                                    .font(.system(size: 15, weight: .medium))
-                                    .foregroundStyle(LeverTheme.inkPrimary)
-                                    .lineLimit(1)
-                                Spacer(minLength: 4)
-                                Text(hit.kind.rawValue)
-                                    .font(.system(size: 10.5, weight: .semibold))
-                                    .foregroundStyle(LeverTheme.inkSecondary)
-                                    .padding(.horizontal, 7)
-                                    .padding(.vertical, 2.5)
-                                    .background(LeverTheme.surfaceInset)
-                                    .clipShape(Capsule())
-                            }
-                            HStack {
-                                Text(highlighted(hit.subtitle))
-                                    .font(.system(size: 13))
-                                    .foregroundStyle(LeverTheme.inkTertiary)
-                                    .lineLimit(1)
-                                Spacer(minLength: 6)
-                                if !hit.timeText.isEmpty {
-                                    Text(hit.timeText)
-                                        .font(.system(size: 11.5).monospacedDigit())
-                                        .foregroundStyle(LeverTheme.inkTertiary)
-                                }
-                            }
-                        }
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 11)
-                    .background(LeverTheme.surface)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-
-                if idx < hits.count - 1 {
-                    Rectangle()
-                        .fill(LeverTheme.hairline)
-                        .frame(height: 0.5)
-                        .padding(.leading, 68)
-                        .background(LeverTheme.surface)
-                }
-            }
-        }
     }
 
     private var emptyFeedView: some View {
@@ -584,18 +474,11 @@ struct FeedView: View {
         isPrivateOverride: Bool? = nil
     ) {
         Haptics.light()
+        dismissKeyboard()
         let chatId = chatIdOverride ?? row.latestChat?.id
         let isPrivate = isPrivateOverride ?? row.isPrivate
-        let chatRoute = ChatRoute(
-            deviceId: row.device.id,
-            agentId: row.agentId,
-            chatId: chatId,
-            isPrivate: isPrivate,
-            initialTopicId: nil
-        )
         if let topicId, let chatId {
             navPath = [
-                .chat(chatRoute),
                 .topic(TopicRoute(
                     deviceId: row.device.id,
                     agentId: row.agentId,
@@ -605,46 +488,112 @@ struct FeedView: View {
                 )),
             ]
         } else {
-            navPath = [.chat(chatRoute)]
+            navPath = [.chat(ChatRoute(
+                deviceId: row.device.id,
+                agentId: row.agentId,
+                chatId: chatId,
+                isPrivate: isPrivate,
+                initialTopicId: nil
+            ))]
         }
     }
+}
 
-    private func highlighted(_ text: String) -> AttributedString {
-        var value = AttributedString(text)
-        for word in trimmedQuery.split(whereSeparator: \.isWhitespace) {
-            var remainder = value.startIndex..<value.endIndex
-            while let match = value[remainder].range(of: String(word), options: [.caseInsensitive, .diacriticInsensitive]) {
-                value[match].inlinePresentationIntent = .stronglyEmphasized
-                value[match].foregroundColor = LeverTheme.inkPrimary
-                remainder = match.upperBound..<value.endIndex
+struct DeviceFilterStrip: View {
+    let hosts: [DeviceInfo]
+    @Binding var selectedDeviceId: String?
+    var unreadCount: (String) -> Int = { _ in 0 }
+    var onSelect: () -> Void = {}
+
+    @Namespace private var pillNamespace
+
+    private var activeSelectedDeviceId: String? {
+        guard let id = selectedDeviceId,
+              hosts.contains(where: { $0.id == id }) else {
+            return nil
+        }
+        return id
+    }
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 4) {
+                tab(id: nil, title: "全部", online: nil, unread: 0)
+                ForEach(hosts) { host in
+                    tab(
+                        id: host.id,
+                        title: host.name,
+                        online: host.online,
+                        unread: unreadCount(host.id)
+                    )
+                }
             }
+            .padding(3)
         }
-        return value
+        .background(LeverTheme.surfaceInset)
+        .clipShape(Capsule())
+        .overlay(
+            Capsule()
+                .strokeBorder(LeverTheme.hairline, lineWidth: 0.5)
+        )
     }
 
-    private func openSearchHit(_ hit: GlobalSearchHit) {
-        Haptics.light()
-        let chatRoute = ChatRoute(
-            deviceId: hit.deviceId,
-            agentId: hit.agentId,
-            chatId: hit.chatId,
-            isPrivate: hit.isPrivate,
-            initialTopicId: nil
-        )
-        if let tid = hit.topicId, let cid = hit.chatId {
-            navPath = [
-                .chat(chatRoute),
-                .topic(TopicRoute(
-                    deviceId: hit.deviceId,
-                    agentId: hit.agentId,
-                    chatId: cid,
-                    isPrivate: hit.isPrivate,
-                    topicId: tid
-                )),
-            ]
-        } else {
-            navPath = [.chat(chatRoute)]
+    private func tab(
+        id: String?,
+        title: String,
+        online: Bool?,
+        unread: Int
+    ) -> some View {
+        let selected = activeSelectedDeviceId == id
+        return Button {
+            guard activeSelectedDeviceId != id else { return }
+            Haptics.light()
+            onSelect()
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                selectedDeviceId = id
+            }
+        } label: {
+            HStack(spacing: 5) {
+                if let online {
+                    Circle()
+                        .fill(online ? LeverTheme.runningEmerald : LeverTheme.inkTertiary.opacity(0.5))
+                        .frame(width: 5.5, height: 5.5)
+                }
+
+                Text(title)
+                    .font(.system(size: 13.5, weight: selected ? .semibold : .medium))
+                    .foregroundStyle(selected ? LeverTheme.inkPrimary : LeverTheme.inkSecondary)
+                    .lineLimit(1)
+
+                if unread > 0 {
+                    Text(unread > 99 ? "99+" : "\(unread)")
+                        .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(selected ? LeverTheme.surface : LeverTheme.inkSecondary)
+                        .padding(.horizontal, unread > 9 ? 5.5 : 0)
+                        .frame(minWidth: 18, minHeight: 18)
+                        .background(
+                            selected ? LeverTheme.inkPrimary : LeverTheme.surfacePill,
+                            in: Capsule()
+                        )
+                }
+            }
+            .padding(.horizontal, 12)
+            .frame(height: 31)
+            .background {
+                if selected {
+                    Capsule()
+                        .fill(LeverTheme.segmentedThumb)
+                        .overlay(
+                            Capsule()
+                                .strokeBorder(LeverTheme.hairlineStrong, lineWidth: 0.5)
+                        )
+                        .shadow(color: Color.black.opacity(0.06), radius: 3, x: 0, y: 1)
+                        .matchedGeometryEffect(id: "deviceFilterPill", in: pillNamespace)
+                }
+            }
+            .contentShape(Capsule())
         }
+        .buttonStyle(.plain)
     }
 }
 
@@ -654,13 +603,16 @@ private struct AgentWeChatGroupView: View {
     let store: LeverStore
     let row: AgentFeedRow
     let isPinned: Bool
+    let isManualSort: Bool
+    let canReorder: Bool
     let isTopicsExpanded: Bool
     let showDeviceBadge: Bool
-    @Binding var openSwipeRowId: String?
+    let swipeCoordinator: SwipeRowCoordinator
     let onOpenChat: () -> Void
     let onOpenTopic: (ActiveTopicCue) -> Void
     let onToggleTopics: () -> Void
     let onClearCompleted: () -> Void
+    let onStartReorder: () -> Void
 
     private var leadingSwipeActions: [SwipeActionItem] {
         var actions: [SwipeActionItem] = []
@@ -676,46 +628,56 @@ private struct AgentWeChatGroupView: View {
                 )
             )
         }
-        actions.append(
-            SwipeActionItem(
-                id: "pin",
-                title: isPinned ? "取消置顶" : "置顶",
-                systemImage: isPinned ? "pin.slash.fill" : "pin.fill",
-                background: LeverTheme.inkPrimary,
-                foreground: LeverTheme.surface,
-                action: { store.togglePin(row.id) }
+        if isManualSort {
+            actions.append(
+                SwipeActionItem(
+                    id: "move-top",
+                    title: "移到顶部",
+                    systemImage: "arrow.up.to.line",
+                    background: LeverTheme.inkPrimary,
+                    foreground: LeverTheme.surface,
+                    action: {
+                        withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
+                            store.moveAgentToTop(row.id)
+                        }
+                    }
+                )
             )
-        )
+        } else {
+            actions.append(
+                SwipeActionItem(
+                    id: "pin",
+                    title: isPinned ? "取消置顶" : "置顶",
+                    systemImage: isPinned ? "pin.slash.fill" : "pin.fill",
+                    background: LeverTheme.inkPrimary,
+                    foreground: LeverTheme.surface,
+                    action: {
+                        withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
+                            store.togglePin(row.id)
+                        }
+                    }
+                )
+            )
+        }
         return actions
     }
 
     private var trailingSwipeActions: [SwipeActionItem] {
-        var actions: [SwipeActionItem] = []
-        if !row.activeTopics.isEmpty {
-            actions.append(
-                SwipeActionItem(
-                    id: "toggle-topics",
-                    title: isTopicsExpanded ? "收起" : "展开",
-                    systemImage: isTopicsExpanded ? "chevron.up" : "chevron.down",
-                    background: LeverTheme.surfacePill,
-                    foreground: LeverTheme.inkPrimary,
-                    action: onToggleTopics
-                )
-            )
-        }
         if row.clearableCount > 0 {
-            actions.append(
+            return [
                 SwipeActionItem(
                     id: "clear",
                     title: "清理",
+                    fullSwipeTitle: "松手清理",
                     systemImage: "archivebox.fill",
                     background: LeverTheme.inkPrimary,
                     foreground: LeverTheme.surface,
+                    fullSwipeBehavior: .returnHome,
                     action: onClearCompleted
                 )
-            )
+            ]
         } else if row.isRunning || row.pendingApprovalCount > 0 {
-            actions.append(
+            return [
                 SwipeActionItem(
                     id: "clear-busy",
                     title: "运行中",
@@ -725,9 +687,23 @@ private struct AgentWeChatGroupView: View {
                     labelColor: LeverTheme.inkTertiary,
                     action: onClearCompleted
                 )
-            )
+            ]
+        } else if row.draftCount > 0 {
+            return [
+                SwipeActionItem(
+                    id: "clear-draft",
+                    title: "有草稿",
+                    systemImage: "pencil.line",
+                    background: LeverTheme.surfaceInset,
+                    foreground: LeverTheme.inkTertiary,
+                    labelColor: LeverTheme.inkTertiary,
+                    action: {
+                        store.showBanner("有未发送草稿的会话暂不支持清理")
+                    }
+                )
+            ]
         } else {
-            actions.append(
+            return [
                 SwipeActionItem(
                     id: "clear-empty",
                     title: "已清空",
@@ -737,16 +713,74 @@ private struct AgentWeChatGroupView: View {
                     labelColor: LeverTheme.inkTertiary,
                     action: onClearCompleted
                 )
-            )
+            ]
         }
-        return actions
+    }
+
+    private func topicTrailingSwipeActions(_ cue: ActiveTopicCue) -> [SwipeActionItem] {
+        if cue.canClear {
+            return [
+                SwipeActionItem(
+                    id: "clear-topic",
+                    title: "清理",
+                    fullSwipeTitle: "松手清理",
+                    systemImage: "archivebox.fill",
+                    background: LeverTheme.inkPrimary,
+                    foreground: LeverTheme.surface,
+                    fullSwipeBehavior: .sweepOut,
+                    action: {
+                        withAnimation(.spring(response: 0.30, dampingFraction: 0.88)) {
+                            store.clearSingleTopic(
+                                deviceId: row.device.id,
+                                topicId: cue.id,
+                                unreadSequence: cue.unreadSequence,
+                                title: cue.title
+                            )
+                        }
+                    }
+                )
+            ]
+        } else if cue.hasDraft && cue.status != "approval" && cue.status != "running" {
+            return [
+                SwipeActionItem(
+                    id: "clear-topic-draft",
+                    title: "有草稿",
+                    systemImage: "pencil.line",
+                    background: LeverTheme.surfaceInset,
+                    foreground: LeverTheme.inkTertiary,
+                    labelColor: LeverTheme.inkTertiary,
+                    action: {
+                        store.showBanner("有未发送草稿的话题暂不支持清理")
+                    }
+                )
+            ]
+        } else {
+            return [
+                SwipeActionItem(
+                    id: "clear-topic-busy",
+                    title: cue.status == "approval" ? "待审批" : "运行中",
+                    systemImage: "archivebox",
+                    background: LeverTheme.surfaceInset,
+                    foreground: LeverTheme.inkTertiary,
+                    labelColor: LeverTheme.inkTertiary,
+                    action: {
+                        store.clearSingleTopic(
+                            deviceId: row.device.id,
+                            topicId: cue.id,
+                            unreadSequence: cue.unreadSequence,
+                            title: cue.title
+                        )
+                    }
+                )
+            ]
+        }
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             SwipeableAgentRow(
                 rowId: row.id,
-                openRowId: $openSwipeRowId,
+                coordinator: swipeCoordinator,
                 leadingActions: leadingSwipeActions,
                 trailingActions: trailingSwipeActions
             ) {
@@ -780,7 +814,7 @@ private struct AgentWeChatGroupView: View {
                                     .foregroundStyle(LeverTheme.inkPrimary)
                                     .lineLimit(1)
 
-                                if isPinned {
+                                if isPinned && !isManualSort {
                                     Image(systemName: "pin.fill")
                                         .font(.system(size: 10))
                                         .foregroundStyle(LeverTheme.inkTertiary)
@@ -810,6 +844,7 @@ private struct AgentWeChatGroupView: View {
 
                         // Row 2: Status + Preview + Independent right-aligned Topic fold/unfold pill
                         HStack(alignment: .center, spacing: 6) {
+                            let visibleDraftPreview = row.chatDraftPreview ?? (!isTopicsExpanded ? row.topicDraftPreview : nil)
                             Button(action: onOpenChat) {
                                 HStack(spacing: 5) {
                                     if row.pendingApprovalCount > 0 {
@@ -820,19 +855,39 @@ private struct AgentWeChatGroupView: View {
                                             .font(.system(size: 13.5, weight: .medium))
                                             .foregroundStyle(LeverTheme.approvalAmber)
                                             .fixedSize()
-                                    } else if row.isRunning {
-                                        Circle()
-                                            .fill(LeverTheme.runningEmerald)
-                                            .frame(width: 6.5, height: 6.5)
+                                        Text(row.cleanPreview.isEmpty ? row.preview : row.cleanPreview)
+                                            .font(.system(size: 13.5))
+                                            .foregroundStyle(LeverTheme.inkTertiary)
+                                            .lineLimit(1)
+                                    } else if let draftPreview = visibleDraftPreview, !draftPreview.isEmpty {
+                                        if row.isRunning {
+                                            Circle()
+                                                .fill(LeverTheme.runningEmerald)
+                                                .frame(width: 6.5, height: 6.5)
+                                        }
+                                        Text("[草稿]")
+                                            .font(.system(size: 13.5, weight: .medium))
+                                            .foregroundStyle(LeverTheme.approvalAmber)
+                                            .fixedSize()
+                                        Text(draftPreview)
+                                            .font(.system(size: 13.5))
+                                            .foregroundStyle(LeverTheme.inkSecondary)
+                                            .lineLimit(1)
+                                    } else {
+                                        if row.isRunning {
+                                            Circle()
+                                                .fill(LeverTheme.runningEmerald)
+                                                .frame(width: 6.5, height: 6.5)
+                                        }
+                                        Text(row.cleanPreview.isEmpty ? row.preview : row.cleanPreview)
+                                            .font(.system(size: 13.5))
+                                            .foregroundStyle(LeverTheme.inkTertiary)
+                                            .lineLimit(1)
                                     }
-
-                                    Text(stripMarkdownPreview(row.preview))
-                                        .font(.system(size: 13.5))
-                                        .foregroundStyle(LeverTheme.inkTertiary)
-                                        .lineLimit(1)
 
                                     Spacer(minLength: 4)
                                 }
+                                .frame(minHeight: 22)
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
@@ -857,12 +912,20 @@ private struct AgentWeChatGroupView: View {
                                 .accessibilityLabel(isTopicsExpanded ? "收起 \(row.name) 的话题" : "展开 \(row.name) 的话题")
                             }
                         }
+                        .frame(minHeight: 22)
                     }
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 13)
                 .background(LeverTheme.surface)
                 .contextMenu {
+                    if let dk = row.chatDraftKey {
+                        Button(role: .destructive) {
+                            store.discardComposerDraft(forKey: dk)
+                        } label: {
+                            Label("放弃草稿", systemImage: "trash")
+                        }
+                    }
                     if row.unreadSessionCount > 0 {
                         Button {
                             store.markAgentRead(row)
@@ -870,13 +933,30 @@ private struct AgentWeChatGroupView: View {
                             Label("标为已读", systemImage: "checkmark.circle")
                         }
                     }
-                    Button {
-                        store.togglePin(row.id)
-                    } label: {
-                        Label(
-                            isPinned ? "取消置顶" : "置顶",
-                            systemImage: isPinned ? "pin.slash" : "pin"
-                        )
+                    if isManualSort {
+                        Button {
+                            withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
+                                store.moveAgentToTop(row.id)
+                            }
+                        } label: {
+                            Label("移到顶部", systemImage: "arrow.up.to.line")
+                        }
+                    } else {
+                        Button {
+                            store.togglePin(row.id)
+                        } label: {
+                            Label(
+                                isPinned ? "取消置顶" : "置顶",
+                                systemImage: isPinned ? "pin.slash" : "pin"
+                            )
+                        }
+                    }
+                    if canReorder {
+                        Button {
+                            onStartReorder()
+                        } label: {
+                            Label("调整顺序", systemImage: "arrow.up.arrow.down")
+                        }
                     }
                     if row.clearableCount > 0 {
                         Button {
@@ -897,89 +977,127 @@ private struct AgentWeChatGroupView: View {
                     }
                 }
             }
+            .zIndex(1)
 
-            // Smooth in-place expandable sub-topics (no UITableView jump!)
-            if isTopicsExpanded && !row.activeTopics.isEmpty {
-                VStack(spacing: 5) {
-                    ForEach(row.activeTopics) { cue in
-                        Button {
-                            onOpenTopic(cue)
-                        } label: {
-                            HStack(spacing: 7) {
-                                Circle()
-                                    .fill(subTopicDotColor(cue))
-                                    .frame(width: 6, height: 6)
+            // Smooth in-place expandable sub-topics clipped strictly below the Agent row
+            // so expansion emerges from the fold seam rather than flying over the Agent item.
+            if !row.activeTopics.isEmpty {
+                VStack(spacing: 0) {
+                    if isTopicsExpanded {
+                        VStack(spacing: 5) {
+                            ForEach(row.activeTopics) { cue in
+                                SwipeableAgentRow(
+                                    rowId: "topic:\(row.device.id):\(cue.id)",
+                                    coordinator: swipeCoordinator,
+                                    style: .compact,
+                                    leadingActions: [],
+                                    trailingActions: topicTrailingSwipeActions(cue)
+                                ) {
+                                    Button {
+                                        onOpenTopic(cue)
+                                    } label: {
+                                        HStack(spacing: 7) {
+                                            Circle()
+                                                .fill(subTopicDotColor(cue))
+                                                .frame(width: 6, height: 6)
 
-                                Text(cue.title)
-                                    .font(.system(size: 13, weight: cue.isUnread ? .medium : .regular))
-                                    .foregroundStyle(cue.isUnread ? LeverTheme.inkPrimary : LeverTheme.inkSecondary)
-                                    .lineLimit(1)
+                                            Text(cue.title)
+                                                .font(.system(size: 13, weight: cue.isUnread ? .medium : .regular))
+                                                .foregroundStyle(cue.isUnread ? LeverTheme.inkPrimary : LeverTheme.inkSecondary)
+                                                .lineLimit(1)
 
-                                Spacer(minLength: 6)
+                                            Spacer(minLength: 6)
 
-                                if cue.status == "approval" {
-                                    Text("待审批")
-                                        .font(.system(size: 11, weight: .medium))
-                                        .foregroundStyle(LeverTheme.approvalAmber)
-                                } else if cue.status == "running" {
-                                    Text("运行中")
-                                        .font(.system(size: 11, weight: .medium))
-                                        .foregroundStyle(LeverTheme.runningEmerald)
-                                } else if !cue.updatedText.isEmpty {
-                                    Text(cue.updatedText)
-                                        .font(.system(size: 11).monospacedDigit())
-                                        .foregroundStyle(LeverTheme.inkTertiary)
+                                            if cue.status == "approval" {
+                                                if cue.hasDraft {
+                                                    Image(systemName: "pencil.line")
+                                                        .font(.system(size: 10.5, weight: .semibold))
+                                                        .foregroundStyle(LeverTheme.approvalAmber)
+                                                }
+                                                Text("待审批")
+                                                    .font(.system(size: 11, weight: .medium))
+                                                    .foregroundStyle(LeverTheme.approvalAmber)
+                                            } else if cue.status == "running" {
+                                                if cue.hasDraft {
+                                                    Image(systemName: "pencil.line")
+                                                        .font(.system(size: 10.5, weight: .semibold))
+                                                        .foregroundStyle(LeverTheme.approvalAmber)
+                                                }
+                                                Text("运行中")
+                                                    .font(.system(size: 11, weight: .medium))
+                                                    .foregroundStyle(LeverTheme.runningEmerald)
+                                            } else if cue.hasDraft {
+                                                Text("草稿")
+                                                    .font(.system(size: 11, weight: .medium))
+                                                    .foregroundStyle(LeverTheme.approvalAmber)
+                                            } else if !cue.updatedText.isEmpty {
+                                                Text(cue.updatedText)
+                                                    .font(.system(size: 11).monospacedDigit())
+                                                    .foregroundStyle(LeverTheme.inkTertiary)
+                                            }
+
+                                            if cue.isUnread {
+                                                Circle()
+                                                    .fill(LeverTheme.unreadRed)
+                                                    .frame(width: 6, height: 6)
+                                            }
+                                        }
+                                        .frame(minHeight: 18)
+                                        .padding(.horizontal, 11)
+                                        .padding(.vertical, 8)
+                                        .background(LeverTheme.surfaceElevated)
+                                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                        .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                    }
+                                    .buttonStyle(.plain)
+                                    .contextMenu {
+                                        if let dk = cue.draftKey {
+                                            Button(role: .destructive) {
+                                                let cKey = store.chatKey(deviceId: row.device.id, chatId: cue.chatId, isPrivate: cue.isPrivate)
+                                                store.discardComposerDraft(forKey: dk, topicChatKey: cKey)
+                                            } label: {
+                                                Label("放弃草稿", systemImage: "trash")
+                                            }
+                                        }
+                                        if cue.isUnread && cue.unreadSequence > 0 {
+                                            Button {
+                                                store.markSessionsRead(
+                                                    deviceId: row.device.id,
+                                                    marks: [ReadMark(sessionId: cue.id, sequence: cue.unreadSequence)],
+                                                    banner: "已将话题「\(cue.title)」标为已读"
+                                                )
+                                            } label: {
+                                                Label("标为已读", systemImage: "checkmark.circle")
+                                            }
+                                        }
+                                        if cue.canClear {
+                                            Button {
+                                                withAnimation(.spring(response: 0.30, dampingFraction: 0.88)) {
+                                                    store.clearSingleTopic(
+                                                        deviceId: row.device.id,
+                                                        topicId: cue.id,
+                                                        unreadSequence: cue.unreadSequence,
+                                                        title: cue.title
+                                                    )
+                                                }
+                                            } label: {
+                                                Label("清理话题", systemImage: "archivebox")
+                                            }
+                                        }
+                                    }
                                 }
-
-                                if cue.isUnread {
-                                    Circle()
-                                        .fill(LeverTheme.unreadRed)
-                                        .frame(width: 6, height: 6)
-                                }
+                                .transition(.opacity)
                             }
-                            .padding(.horizontal, 11)
-                            .padding(.vertical, 8)
-                            .background(LeverTheme.surfaceElevated)
-                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                         }
-                        .buttonStyle(.plain)
-                        .contextMenu {
-                            if cue.isUnread && cue.unreadSequence > 0 {
-                                Button {
-                                    store.markSessionsRead(
-                                        deviceId: row.device.id,
-                                        marks: [ReadMark(sessionId: cue.id, sequence: cue.unreadSequence)],
-                                        banner: "已将话题「\(cue.title)」标为已读"
-                                    )
-                                } label: {
-                                    Label("标为已读", systemImage: "checkmark.circle")
-                                }
-                            }
-                            if cue.canClear {
-                                Button {
-                                    store.clearSingleTopic(
-                                        deviceId: row.device.id,
-                                        topicId: cue.id,
-                                        unreadSequence: cue.unreadSequence,
-                                        title: cue.title
-                                    )
-                                } label: {
-                                    Label("清理话题", systemImage: "archivebox")
-                                }
-                            }
-                        }
+                        .padding(.leading, 76)
+                        .padding(.trailing, 16)
+                        .padding(.bottom, 12)
+                        .transition(.opacity.combined(with: .move(edge: .top)))
                     }
                 }
-                .padding(.leading, 76)
-                .padding(.trailing, 16)
-                .padding(.bottom, 12)
-                .transition(
-                    .asymmetric(
-                        insertion: .opacity.combined(with: .move(edge: .top)),
-                        removal: .opacity.combined(with: .move(edge: .top))
-                    )
-                )
+                .frame(maxWidth: .infinity, alignment: .top)
+                .clipped()
+                .zIndex(0)
             }
         }
         .background(LeverTheme.surface)
@@ -991,7 +1109,7 @@ private struct AgentWeChatGroupView: View {
         case "approval": return LeverTheme.approvalAmberDot
         case "running": return LeverTheme.runningEmerald
         case "unread": return LeverTheme.inkPrimary
-        default: return LeverTheme.inkTertiary.opacity(0.6)
+        default: return cue.hasDraft ? LeverTheme.approvalAmberDot : LeverTheme.inkTertiary.opacity(0.6)
         }
     }
 }

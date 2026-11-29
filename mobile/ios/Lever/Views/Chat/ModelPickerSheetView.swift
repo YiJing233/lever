@@ -16,6 +16,7 @@ struct ModelPickerSheetView: View {
     @Binding var selectedModelId: String?
     @Binding var selectedEffort: String?
     @Binding var selectedSpeed: String?
+    var onSelectionChanged: ((String, String, String?, String) -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
     @State private var activeTab: ProviderRailTab = .provider("")
@@ -82,8 +83,8 @@ struct ModelPickerSheetView: View {
     }
 
     private var activeModelDisplayName: String {
-        if let opt = activeModelOption { return opt.displayName }
-        return effectiveModelId
+        if let opt = activeModelOption { return opt.compactDisplayName }
+        return compactModelDisplayName(effectiveModelId)
     }
 
     private var activeEntryId: String {
@@ -125,7 +126,7 @@ struct ModelPickerSheetView: View {
                 let isStar = starredSet.contains(m.id)
                 if onlyStarred && !isStar { continue }
                 if !q.isEmpty {
-                    let hay = [m.displayName, m.id, m.resolvedModel ?? "", onlyStarred ? prov.name : ""]
+                    let hay = [m.displayName, m.compactDisplayName, m.id, m.resolvedModel ?? "", onlyStarred ? prov.name : ""]
                         .joined(separator: " ")
                         .lowercased()
                     if !hay.contains(q) { continue }
@@ -134,10 +135,7 @@ struct ModelPickerSheetView: View {
             }
         }
 
-        return entries.sorted { lhs, rhs in
-            if lhs.starred != rhs.starred { return lhs.starred }
-            return false
-        }
+        return entries.filter(\.starred) + entries.filter { !$0.starred }
     }
 
     private var availableEfforts: [String] {
@@ -157,53 +155,55 @@ struct ModelPickerSheetView: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 0) {
-                providerRail
-                searchBar
-                Rectangle().fill(LeverTheme.hairline).frame(height: 0.5)
-
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 0) {
-                            if visibleEntries.isEmpty {
-                                emptyState
-                            } else {
-                                ForEach(Array(visibleEntries.enumerated()), id: \.element.id) { idx, entry in
-                                    modelRow(entry)
-                                        .id(entry.id)
-                                    if idx < visibleEntries.count - 1 {
-                                        Rectangle()
-                                            .fill(LeverTheme.hairline)
-                                            .frame(height: 0.5)
-                                            .padding(.leading, 16)
-                                    }
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
+                        if visibleEntries.isEmpty {
+                            emptyState
+                        } else {
+                            ForEach(Array(visibleEntries.enumerated()), id: \.element.id) { idx, entry in
+                                modelRow(entry)
+                                    .id(entry.id)
+                                if idx < visibleEntries.count - 1 {
+                                    Rectangle()
+                                        .fill(LeverTheme.hairline)
+                                        .frame(height: 0.5)
+                                        .padding(.leading, 16)
                                 }
                             }
                         }
-                        .background(LeverTheme.surface)
-                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .strokeBorder(LeverTheme.hairline, lineWidth: 0.5)
-                        )
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 12)
                     }
-                    .scrollDismissesKeyboard(.interactively)
-                    .background(LeverTheme.canvas)
-                    .onChange(of: activeTab) { _, _ in
-                        scrollToSelectedModel(proxy: proxy)
-                    }
-                    .onChange(of: didInitTab) { _, initialized in
-                        if initialized {
-                            scrollToSelectedModel(proxy: proxy)
-                        }
+                    .background(LeverTheme.surface)
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .strokeBorder(LeverTheme.hairline, lineWidth: 0.5)
+                    )
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
+                }
+                .scrollDismissesKeyboard(.interactively)
+                .background(LeverTheme.canvas)
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    VStack(spacing: 0) {
+                        providerRail
+                        searchBar
+                        Rectangle().fill(LeverTheme.hairline).frame(height: 0.5)
                     }
                 }
-
-                if !searchFocused && hasDockControls {
-                    pinnedControlsDock
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    if !searchFocused && hasDockControls {
+                        pinnedControlsDock
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                    }
+                }
+                .onChange(of: activeTab) { _, _ in
+                    scrollToSelectedModel(proxy: proxy)
+                }
+                .onChange(of: didInitTab) { _, initialized in
+                    if initialized {
+                        scrollToSelectedModel(proxy: proxy)
+                    }
                 }
             }
             .animation(.easeInOut(duration: 0.16), value: searchFocused)
@@ -341,6 +341,15 @@ struct ModelPickerSheetView: View {
 
     // MARK: - Model Row (With Provider Icon in Favorites + Synced Star Toggle)
 
+    private func rowModelTitle(for entry: ModelRowEntry) -> String {
+        let type = entry.provider.type.lowercased()
+        let isSingleFamily = type == "codex"
+            || type == "claude"
+            || type == "antigravity"
+            || entry.provider.pluginId == "lever.dsh"
+        return isSingleFamily ? entry.model.compactDisplayName : entry.model.displayName
+    }
+
     private func modelRow(_ entry: ModelRowEntry) -> some View {
         let isSelected = entry.provider.id == effectiveProviderId && entry.model.id == effectiveModelId
         let isDefault = entry.provider.id == defaultProviderId && entry.model.id == defaultModelId
@@ -362,7 +371,7 @@ struct ModelPickerSheetView: View {
 
                     VStack(alignment: .leading, spacing: 2.5) {
                         HStack(spacing: 6) {
-                            Text(entry.model.displayName)
+                            Text(rowModelTitle(for: entry))
                                 .font(.system(size: 14.5, weight: isSelected ? .semibold : .regular))
                                 .foregroundStyle(LeverTheme.inkPrimary)
                                 .lineLimit(1)
@@ -454,8 +463,6 @@ struct ModelPickerSheetView: View {
     private var effortSection: some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 6) {
-                EffortIconView(effort: effectiveEffort, size: 12)
-                    .foregroundStyle(LeverTheme.inkSecondary)
                 Text("推理强度")
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(LeverTheme.inkSecondary)
@@ -505,12 +512,13 @@ struct ModelPickerSheetView: View {
     }
 
     private func effortSegment(_ effort: String, expands: Bool) -> some View {
-        let isSelected = effort.lowercased() == effectiveEffort.lowercased()
+        let isSelected = EffortMapper.normalizeKey(effort) == EffortMapper.normalizeKey(effectiveEffort)
         return Button {
             Haptics.light()
             withAnimation(.easeInOut(duration: 0.14)) {
                 selectedEffort = effort
             }
+            onSelectionChanged?(effectiveProviderId, effectiveModelId, effort, effectiveSpeed)
         } label: {
             Text(formatEffortLabel(effort))
                 .font(.system(size: 12.5, weight: isSelected ? .semibold : .medium))
@@ -562,6 +570,8 @@ struct ModelPickerSheetView: View {
             withAnimation(.easeInOut(duration: 0.14)) {
                 selectedSpeed = speed
             }
+            let currentEffort = effectiveEffort.isEmpty ? nil : effectiveEffort
+            onSelectionChanged?(effectiveProviderId, effectiveModelId, currentEffort, speed)
         } label: {
             HStack(spacing: 4) {
                 if !speed.isEmpty {
@@ -601,28 +611,27 @@ struct ModelPickerSheetView: View {
     private func selectModel(_ entry: ModelRowEntry) {
         Haptics.light()
         let previousEffort = effectiveEffort
+        let previousEfforts = availableEfforts
         let previousSpeed = effectiveSpeed
         searchFocused = false
         selectedProviderId = entry.provider.id
         selectedModelId = entry.model.id
 
-        // Harmonize effort for the newly chosen model while preserving the user's current level when supported.
+        // Harmonize effort for the newly chosen model while preserving the user's effort habit across scales.
         let efforts = entry.model.efforts ?? []
-        if efforts.isEmpty {
-            selectedEffort = nil
-        } else if !previousEffort.isEmpty,
-                  let matched = efforts.first(where: { $0.lowercased() == previousEffort.lowercased() }) {
-            selectedEffort = matched
-        } else if let def = entry.model.defaultEffort, !def.isEmpty {
-            selectedEffort = def
-        } else {
-            selectedEffort = efforts.last
-        }
+        let nextEffort = EffortMapper.harmonize(
+            previousEffort: previousEffort,
+            previousEfforts: previousEfforts,
+            targetEfforts: efforts,
+            targetDefault: entry.model.defaultEffort
+        )
+        selectedEffort = nextEffort
 
         let nextSpeeds = entry.model.availableSpeeds
-        if !previousSpeed.isEmpty && !nextSpeeds.contains(previousSpeed) {
-            selectedSpeed = ""
-        }
+        let nextSpeed = (!previousSpeed.isEmpty && nextSpeeds.contains(previousSpeed)) ? previousSpeed : ""
+        selectedSpeed = nextSpeed
+
+        onSelectionChanged?(entry.provider.id, entry.model.id, nextEffort, nextSpeed)
 
         // Refresh skills for the newly selected provider in background
         Task {

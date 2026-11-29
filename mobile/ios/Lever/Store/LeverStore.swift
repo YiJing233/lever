@@ -10,6 +10,50 @@ enum SendTargetMode: Equatable {
     case topicReply(String)
 }
 
+/// Ephemeral in-memory optimistic message/topic created immediately on Send tap
+/// so timelines animate smoothly with zero latency before network confirmation.
+struct PendingSend: Identifiable, Equatable {
+    let localId: String
+    let deviceId: String
+    let agentId: String
+    var chatId: String?
+    let isPrivate: Bool
+    let mode: SendTargetMode
+    let text: String
+    let attachments: [AttachmentRef]
+    let selection: ModelSelection?
+    let createdAt: TimeInterval
+    let createdAtISO: String
+    var confirmedChatId: String? = nil
+    var confirmedSessionId: String? = nil
+    var confirmedRunId: String? = nil
+    var acceptedAt: TimeInterval? = nil
+
+    var id: String { localId }
+
+    var effectiveChatId: String? {
+        if let cid = confirmedChatId, !cid.isEmpty { return cid }
+        if let cid = chatId, !cid.isEmpty { return cid }
+        return nil
+    }
+
+    var stableViewID: String {
+        switch mode {
+        case .newTopic: return "topic:\(localId)"
+        case .main, .topicReply: return "run:\(localId)"
+        }
+    }
+
+    var promptSummary: String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty { return trimmed }
+        if let first = attachments.first {
+            return attachments.count == 1 ? first.name : "\(first.name) 等 \(attachments.count) 个附件"
+        }
+        return "新话题"
+    }
+}
+
 /// Central @Observable state store for Lever iOS:
 /// - Pre-computed & memoized O(1) feed, timeline, and drawer projections (120fps scrolling & gestures)
 /// - Paginated LAN/Hub chat & per-topic archive sync (prevents multi-hundred-MB chat timeouts)
@@ -37,6 +81,13 @@ final class LeverStore {
     var chatRecordsByKey: [String: [ArchiveRecord]] = [:]
     var chatCursorsByKey: [String: ArchiveCursor] = [:]
     var chatRouteStreamByKey: [String: String] = [:]
+    var queuedRunsByChatKey: [String: [ArchiveRecord]] = [:]
+    var queuedRunsByTopicKey: [String: [ArchiveRecord]] = [:]
+    var comparisonsByChatKey: [String: [ComparisonRecord]] = [:]
+    var comparisonResultsByKey: [String: [ComparisonResultItem]] = [:]
+    var comparisonErrorByKey: [String: String] = [:]
+    var loadingComparisonKeys: Set<String> = []
+    var overviewRunsByDevice: [String: [ArchiveRecord]] = [:]
 
     // Pagination & loading state
     var loadingChatKeys: Set<String> = []
@@ -59,6 +110,14 @@ final class LeverStore {
     var cachedTotalRunning: Int = 0
     var dataVersion: Int = 0
     var chatVersionByKey: [String: Int] = [:]
+    var draftVersion: Int = 0
+    var draftDiscardToken: Int = 0
+    var pendingSendVersion: Int = 0
+
+    // Ephemeral in-memory optimistic outgoing sends (never persisted to SQLite)
+    @ObservationIgnored var pendingSends: [PendingSend] = []
+    @ObservationIgnored var stableViewIDByCanonicalID: [String: String] = [:]
+    @ObservationIgnored var stableViewIDOrder: [String] = []
 
     // Bidirectional read-state, cleared-state, and Composer metadata (providers, favorites, skills)
     var hubReadCursors: [String: [String: Int64]] = [:]
@@ -66,9 +125,15 @@ final class LeverStore {
     var hubClearedCursors: [String: [String: Int64]] = [:]
     var localClearedCursors: [String: Int64] = [:] // >0 cleared up to seq; 0 explicitly restored
     var pinnedAgentKeys: [String] = []
+    var manualAgentOrder: [String] = []
     var providersByDevice: [String: [ProviderCatalog]] = [:]
     var skillsByScopeKey: [String: [MessageReference]] = [:]
     var starredModelsByDevice: [String: [String: [String]]] = [:]
+    static let newChatDraftSentinel = "__new_chat_draft__"
+
+    var rememberedSelectionsByAgent: [String: RememberedModelSelection] = [:]
+    var rememberedSelectionsBySession: [String: RememberedSessionSelection] = [:]
+    var lastExitedChatByAgent: [String: String] = [:] // "\(deviceId):\(agentId)" -> chatId or newChatDraftSentinel
 
     @ObservationIgnored var liveRunsByDevice: [String: [ArchiveRecord]] = [:]
     @ObservationIgnored let activities = LiveActivityCoordinator()
@@ -101,6 +166,28 @@ final class LeverStore {
     var themePreference: AppThemePreference = .system {
         didSet { UserDefaults.standard.set(themePreference.rawValue, forKey: "lever.theme") }
     }
+    var agentSortPreference: AgentSortPreference = .recent {
+        didSet {
+            guard oldValue != agentSortPreference else { return }
+            UserDefaults.standard.set(agentSortPreference.rawValue, forKey: "lever.agentSort")
+            if agentSortPreference == .manual {
+                seedManualOrderIfNeeded()
+            }
+            if !isBatchingSortUpdate {
+                invalidateAllProjections()
+            }
+        }
+    }
+    var prioritizePendingApprovals: Bool = true {
+        didSet {
+            guard oldValue != prioritizePendingApprovals else { return }
+            UserDefaults.standard.set(prioritizePendingApprovals, forKey: "lever.prioritizePendingApprovals")
+            if !isBatchingSortUpdate {
+                invalidateAllProjections()
+            }
+        }
+    }
+    @ObservationIgnored var isBatchingSortUpdate = false
 
     @ObservationIgnored let pageSize = 15
     @ObservationIgnored let bridge = LeverBridge.shared
@@ -114,12 +201,20 @@ final class LeverStore {
     @ObservationIgnored var inFlightRefresh = false
     @ObservationIgnored var loadedTailKeys = Set<String>()
     @ObservationIgnored var prefetchedTopicKeys = Set<String>()
+    @ObservationIgnored var selectionSyncTasksByAgent: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored var composerDrafts: [String: ComposerDraft] = [:]
+    @ObservationIgnored var draftSaveTask: Task<Void, Never>?
+    @ObservationIgnored var draftProjectionTask: Task<Void, Never>?
+    @ObservationIgnored var draftDiskDirty = false
+    @ObservationIgnored var draftProjectionsDirty = false
+    @ObservationIgnored var draftTimelineDirtyChatKeys = Set<String>()
 
     // Internal memoization caches invalidated only on actual data mutation
     @ObservationIgnored var mergedIndexCache: [String: [ArchiveRecord]] = [:]
     @ObservationIgnored var agentRecordCache: [String: ArchiveRecord] = [:]
     @ObservationIgnored var timelineSnapshotCache: [String: TimelineSnapshot] = [:]
     @ObservationIgnored var drawerDataCache: [String: AgentDrawerData] = [:]
+    @ObservationIgnored var recentConversationsCache: [RecentConversationItem]? = nil
 
     init() {
         if let raw = UserDefaults.standard.string(forKey: "lever.theme"),
@@ -132,7 +227,15 @@ final class LeverStore {
         if UserDefaults.standard.object(forKey: "lever.homeTopicsExpanded") != nil {
             homeTopicsExpanded = UserDefaults.standard.bool(forKey: "lever.homeTopicsExpanded")
         }
+        if let rawSort = UserDefaults.standard.string(forKey: "lever.agentSort"),
+           let sortPref = AgentSortPreference(rawValue: rawSort) {
+            agentSortPreference = sortPref
+        }
+        if UserDefaults.standard.object(forKey: "lever.prioritizePendingApprovals") != nil {
+            prioritizePendingApprovals = UserDefaults.standard.bool(forKey: "lever.prioritizePendingApprovals")
+        }
         pinnedAgentKeys = UserDefaults.standard.stringArray(forKey: "lever.pinnedAgents") ?? []
+        manualAgentOrder = UserDefaults.standard.stringArray(forKey: "lever.manualAgentOrder") ?? []
 
     }
 
@@ -245,6 +348,7 @@ final class LeverStore {
                 startPollingLoop()
             }
         } else {
+            flushComposerDrafts()
             pollTask?.cancel()
             pollTask = nil
         }
@@ -374,6 +478,7 @@ final class LeverStore {
     }
 
     func reloadAfterUnpair(removed: String? = nil) async {
+        flushComposerDrafts()
         pollTask?.cancel()
         pollTask = nil
         refreshDebounceTask?.cancel()
@@ -388,6 +493,9 @@ final class LeverStore {
             retained.remove(removed)
         }
         db.retainDeviceScopes(retained)
+        pruneComposerDrafts(retainingDeviceIds: retained)
+        pruneLastExitedChats(retainingDeviceIds: retained)
+        pruneAgentOrderState(retainingDeviceIds: retained)
         await resetWorkspaceState(clearDisk: false)
         coreStatus = remaining
         await bridge.watch(true)
@@ -400,11 +508,22 @@ final class LeverStore {
         pollTask = nil
         refreshDebounceTask?.cancel()
         refreshDebounceTask = nil
+        draftSaveTask?.cancel()
+        draftSaveTask = nil
+        draftProjectionTask?.cancel()
+        draftProjectionTask = nil
+        draftDiskDirty = false
+        draftProjectionsDirty = false
+        draftTimelineDirtyChatKeys.removeAll()
         workspaceRevision &+= 1
         bridge.invalidateRequests()
         inFlightRefresh = false
         if clearDisk {
             db.clearAll()
+            composerDrafts = [:]
+            lastExitedChatByAgent = [:]
+            draftVersion &+= 1
+            draftDiscardToken &+= 1
         }
         activities.reconcile(enabled: false, snapshot: nil, hub: spacePath)
         pendingActivityLink = nil
@@ -423,6 +542,13 @@ final class LeverStore {
         chatRecordsByKey = [:]
         chatCursorsByKey = [:]
         chatRouteStreamByKey = [:]
+        queuedRunsByChatKey = [:]
+        queuedRunsByTopicKey = [:]
+        comparisonsByChatKey = [:]
+        comparisonResultsByKey = [:]
+        comparisonErrorByKey = [:]
+        loadingComparisonKeys = []
+        overviewRunsByDevice = [:]
         loadingChatKeys = []
         loadingTopicKeys = []
         loadingOlderKeys = []
@@ -440,12 +566,20 @@ final class LeverStore {
         providersByDevice = [:]
         skillsByScopeKey = [:]
         starredModelsByDevice = [:]
+        rememberedSelectionsByAgent = [:]
+        rememberedSelectionsBySession = [:]
         activeChatKey = nil
         activeTopicId = nil
         pendingNavigationRoute = nil
         chatVersionByKey = [:]
+        pendingSends.removeAll()
+        stableViewIDByCanonicalID.removeAll()
+        stableViewIDOrder.removeAll()
+        pendingSendVersion &+= 1
         loadedTailKeys.removeAll()
         prefetchedTopicKeys.removeAll()
+        for task in selectionSyncTasksByAgent.values { task.cancel() }
+        selectionSyncTasksByAgent.removeAll()
         invalidateAllProjections()
         await retiredMedia.clear()
         media = LeverImagePipeline()

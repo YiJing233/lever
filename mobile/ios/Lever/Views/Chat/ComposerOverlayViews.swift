@@ -1,3 +1,4 @@
+import NukeUI
 import PhotosUI
 import SwiftUI
 import UIKit
@@ -13,6 +14,23 @@ struct DraftAttachmentItem: Identifiable, Equatable {
     var uploaded: AttachmentRef?
     var isUploading: Bool
     var error: String?
+
+    var persisted: PersistedDraftAttachment? {
+        guard let uploaded else { return nil }
+        return PersistedDraftAttachment(id: id, fileName: fileName, isImage: isImage, uploaded: uploaded)
+    }
+
+    static func fromPersisted(_ item: PersistedDraftAttachment) -> DraftAttachmentItem {
+        DraftAttachmentItem(
+            id: item.id,
+            fileName: item.fileName,
+            isImage: item.isImage,
+            thumbnail: nil,
+            uploaded: item.uploaded,
+            isUploading: false,
+            error: nil
+        )
+    }
 
     static func == (lhs: DraftAttachmentItem, rhs: DraftAttachmentItem) -> Bool {
         lhs.id == rhs.id
@@ -52,6 +70,109 @@ enum ComposerTrigger: Equatable {
     }
 }
 
+// MARK: - Effort Harmonization (Aligned with Desktop effortMapping.ts)
+
+enum EffortMapper {
+    private static let offKeys: Set<String> = ["off", "none"]
+    private static let superKeys: Set<String> = ["ultra"]
+    private static let defaultKeys: Set<String> = ["default"]
+    private static let standardRank = ["minimal", "low", "medium", "high", "xhigh", "max"]
+
+    static func normalizeKey(_ raw: String) -> String {
+        let key = raw
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+            .replacingOccurrences(of: " ", with: "")
+            .replacingOccurrences(of: "_", with: "")
+            .replacingOccurrences(of: "-", with: "")
+        if key == "extrahigh" { return "xhigh" }
+        if key == "med" { return "medium" }
+        return key
+    }
+
+    static func harmonize(
+        previousEffort: String?,
+        previousEfforts: [String]? = nil,
+        targetEfforts: [String],
+        targetDefault: String?
+    ) -> String? {
+        guard !targetEfforts.isEmpty else { return nil }
+        guard let prev = previousEffort?.trimmingCharacters(in: .whitespacesAndNewlines), !prev.isEmpty else {
+            if let def = targetDefault, !def.isEmpty { return def }
+            return targetEfforts.last
+        }
+
+        let prevKey = normalizeKey(prev)
+        let targetStandard = standardScale(targetEfforts)
+        let targetCeiling = targetStandard.last ?? targetEfforts.last
+
+        if defaultKeys.contains(prevKey) {
+            return targetEfforts.first(where: { defaultKeys.contains(normalizeKey($0)) })
+                ?? ((targetDefault?.isEmpty == false) ? targetDefault : targetEfforts.last)
+        }
+
+        if offKeys.contains(prevKey) {
+            return targetEfforts.first(where: { normalizeKey($0) == prevKey })
+                ?? targetEfforts.first(where: { offKeys.contains(normalizeKey($0)) })
+                ?? targetStandard.first
+                ?? targetEfforts.first
+        }
+
+        if superKeys.contains(prevKey) {
+            return targetEfforts.first(where: { normalizeKey($0) == prevKey })
+                ?? targetEfforts.first(where: { superKeys.contains(normalizeKey($0)) })
+                ?? targetCeiling
+        }
+
+        if targetEfforts.count == 1 { return targetEfforts[0] }
+
+        if let prevList = previousEfforts, !prevList.isEmpty {
+            let prevStandard = standardScale(prevList)
+            if let prevIdx = prevStandard.firstIndex(where: { normalizeKey($0) == prevKey }),
+               prevStandard.count >= 2,
+               prevIdx == prevStandard.count - 1 {
+                return targetCeiling
+            }
+        }
+
+        if let exact = targetEfforts.first(where: { normalizeKey($0) == prevKey }) {
+            return exact
+        }
+
+        if let srcRank = standardRank.firstIndex(of: prevKey), !targetStandard.isEmpty {
+            var best: String?
+            var bestDistance = Int.max
+            var bestRank = Int.max
+            for candidate in targetStandard {
+                guard let rank = standardRank.firstIndex(of: normalizeKey(candidate)) else { continue }
+                let dist = abs(rank - srcRank)
+                if dist < bestDistance || (dist == bestDistance && rank < bestRank) {
+                    best = candidate
+                    bestDistance = dist
+                    bestRank = rank
+                }
+            }
+            if let best { return best }
+        }
+
+        if let def = targetDefault, !def.isEmpty { return def }
+        return targetEfforts.last
+    }
+
+    private static func standardScale(_ efforts: [String]) -> [String] {
+        let items = efforts.filter { effort in
+            let k = normalizeKey(effort)
+            return !offKeys.contains(k) && !superKeys.contains(k) && !defaultKeys.contains(k)
+        }
+        if items.count > 1 && items.allSatisfy({ standardRank.contains(normalizeKey($0)) }) {
+            return items.sorted {
+                (standardRank.firstIndex(of: normalizeKey($0)) ?? 0) < (standardRank.firstIndex(of: normalizeKey($1)) ?? 0)
+            }
+        }
+        return items
+    }
+}
+
 // MARK: - Resolved Composer Model / Effort / Speed State
 
 struct ResolvedComposerModel {
@@ -77,10 +198,14 @@ struct ResolvedComposerModel {
         defaultEffort: String?,
         defaultSpeed: String
     ) -> ResolvedComposerModel {
+        let usingFallbackAgent = selectedProviderId == nil && selectedModelId == nil && defaultProviderId == nil && defaultModelId == nil
+        let effectiveDefaultEffort = defaultEffort ?? (usingFallbackAgent ? fallbackAgent?.effort : nil)
+        let effectiveDefaultSpeed = !defaultSpeed.isEmpty ? defaultSpeed : (usingFallbackAgent ? (fallbackAgent?.resolvedSpeed ?? "") : "")
+
         let providerId = selectedProviderId ?? defaultProviderId ?? fallbackAgent?.provider
         let providerCatalog: ProviderCatalog? = {
-            if let pid = providerId, let match = providers.first(where: { $0.id == pid }) {
-                return match
+            if let pid = providerId, !pid.isEmpty {
+                return providers.first(where: { $0.id == pid })
             }
             return providers.first
         }()
@@ -103,17 +228,17 @@ struct ResolvedComposerModel {
         let effort: String? = {
             if let e = selectedEffort, !e.isEmpty {
                 if availableEfforts.isEmpty { return modelOption == nil ? e : nil }
-                if let exact = availableEfforts.first(where: { $0.lowercased() == e.lowercased() }) {
+                if let exact = availableEfforts.first(where: { EffortMapper.normalizeKey($0) == EffortMapper.normalizeKey(e) }) {
                     return exact
                 }
                 return e
             }
             if selectedModelId == nil && selectedProviderId == nil,
-               let def = defaultEffort, !def.isEmpty {
+               let def = effectiveDefaultEffort, !def.isEmpty {
                 if let modelOption, (modelOption.efforts ?? []).isEmpty {
                     return nil
                 }
-                if let exact = availableEfforts.first(where: { $0.lowercased() == def.lowercased() }) {
+                if let exact = availableEfforts.first(where: { EffortMapper.normalizeKey($0) == EffortMapper.normalizeKey(def) }) {
                     return exact
                 }
                 return def
@@ -127,7 +252,7 @@ struct ResolvedComposerModel {
             return nil
         }()
 
-        let candidateSpeed = selectedSpeed ?? (selectedModelId == nil && selectedProviderId == nil ? defaultSpeed : "")
+        let candidateSpeed = selectedSpeed ?? (selectedModelId == nil && selectedProviderId == nil ? effectiveDefaultSpeed : "")
         let speed: String = {
             guard !candidateSpeed.isEmpty else { return "" }
             if availableSpeeds.isEmpty {
@@ -150,160 +275,174 @@ struct ResolvedComposerModel {
     }
 }
 
-// MARK: - Composer Bottom Model + Direct Effort/Speed Quick-Switch Pills
+// MARK: - Floating Liquid Glass Navigation & Bottom Composer Helpers
+
+extension View {
+    /// Floats the top navigation bar over the scrolling conversation with native iOS 26 Liquid Glass
+    /// edge feathering (`safeAreaBar` + `.soft` scroll edge effect) and graceful iOS 18–25 fallback.
+    @ViewBuilder
+    func floatingTopBar<Bar: View>(@ViewBuilder content: () -> Bar) -> some View {
+        if #available(iOS 26.0, *) {
+            self
+                .scrollEdgeEffectStyle(.soft, for: .top)
+                .safeAreaBar(edge: .top, spacing: 0) {
+                    content()
+                }
+        } else {
+            self
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    content()
+                        .background(LeverTheme.surface)
+                        .overlay(alignment: .bottom) {
+                            Rectangle().fill(LeverTheme.hairline).frame(height: 0.5)
+                        }
+                }
+        }
+    }
+
+    /// Floats the composer bar over the scrolling conversation with native iOS 26 Liquid Glass
+    /// edge feathering (`safeAreaBar` + `.soft` scroll edge effect) and graceful iOS 18–25 fallback.
+    @ViewBuilder
+    func floatingBottomBar<Bar: View>(@ViewBuilder content: () -> Bar) -> some View {
+        if #available(iOS 26.0, *) {
+            self
+                .scrollEdgeEffectStyle(.soft, for: .bottom)
+                .safeAreaBar(edge: .bottom, spacing: 0) {
+                    content()
+                }
+        } else {
+            self
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    content()
+                }
+        }
+    }
+
+    /// Applies Apple's native Liquid Glass surface (`.regular`, automatically respecting system
+    /// Clear/Tinted & Reduce Transparency settings) with an ultra-thin material fallback on iOS 18–25.
+    @ViewBuilder
+    func composerGlassSurface(cornerRadius: CGFloat = 22, tint: Color? = nil) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        if #available(iOS 26.0, *) {
+            if let tint {
+                self.glassEffect(.regular.tint(tint), in: shape)
+            } else {
+                self.glassEffect(.regular, in: shape)
+            }
+        } else {
+            self
+                .background(.ultraThinMaterial, in: shape)
+                .background(tint ?? .clear, in: shape)
+                .overlay(
+                    shape.strokeBorder(LeverTheme.hairlineStrong, lineWidth: 0.5)
+                )
+                .shadow(color: Color.black.opacity(0.08), radius: 14, x: 0, y: 4)
+        }
+    }
+}
+
+// MARK: - Unified Composer Model + Effort + Speed Trigger Pill (Opens ModelPickerSheetView)
 
 struct ComposerModelTriggerPill: View {
     let provider: ProviderCatalog?
     let providerId: String?
     let modelName: String
     let effort: String?
-    let availableEfforts: [String]
     let speed: String
-    let availableSpeeds: [String]
-    let onSelectEffort: (String) -> Void
-    let onSelectSpeed: (String) -> Void
     let action: () -> Void
 
-    private var hasQuickMenu: Bool {
-        !availableEfforts.isEmpty || !availableSpeeds.isEmpty
+    private var compactName: String {
+        compactModelDisplayName(modelName)
     }
 
-    private var showEffortPill: Bool {
-        hasQuickMenu || (effort?.isEmpty == false) || !speed.isEmpty
-    }
-
-    private var matchedEffortTag: String {
-        guard let effort, !effort.isEmpty else { return "" }
-        return availableEfforts.first(where: { $0.lowercased() == effort.lowercased() }) ?? effort
+    private var accessibilitySummary: String {
+        var parts = [compactName]
+        if let effort, !effort.isEmpty {
+            parts.append(formatEffortLabel(effort))
+        }
+        if !speed.isEmpty {
+            parts.append(speed == "ultrafast" ? "极速" : "快速")
+        }
+        return "选择模型与推理强度，当前 \(parts.joined(separator: "，"))"
     }
 
     var body: some View {
-        HStack(spacing: 5) {
-            Button(action: action) {
-                HStack(spacing: 5) {
-                    ProviderIconView(
-                        providerId: provider?.id ?? providerId,
-                        providerType: provider?.type,
-                        pluginId: provider?.pluginId,
-                        size: 13.5
-                    )
-                    .foregroundStyle(LeverTheme.inkSecondary)
+        Button(action: action) {
+            HStack(spacing: 5) {
+                ProviderIconView(
+                    providerId: provider?.id ?? providerId,
+                    providerType: provider?.type,
+                    pluginId: provider?.pluginId,
+                    size: 13.5
+                )
+                .foregroundStyle(LeverTheme.inkSecondary)
 
-                    Text(modelName)
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(LeverTheme.inkPrimary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
+                Text(compactName)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(LeverTheme.inkPrimary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
 
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 8.5, weight: .semibold))
+                if let effort, !effort.isEmpty {
+                    Text("·")
+                        .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(LeverTheme.inkTertiary)
-                }
-                .padding(.horizontal, 9)
-                .frame(height: 30)
-                .background(LeverTheme.surfaceInset)
-                .clipShape(Capsule())
-            }
-            .buttonStyle(.plain)
-            .layoutPriority(0)
-            .accessibilityLabel("选择模型，当前 \(modelName)")
+                        .fixedSize()
 
-            if showEffortPill {
-                if hasQuickMenu {
-                    Menu {
-                        if !availableEfforts.isEmpty {
-                            Picker("推理强度", selection: Binding(
-                                get: { matchedEffortTag },
-                                set: { next in
-                                    guard !next.isEmpty else { return }
-                                    Haptics.light()
-                                    onSelectEffort(next)
-                                }
-                            )) {
-                                ForEach(availableEfforts, id: \.self) { item in
-                                    Text(formatEffortLabel(item)).tag(item)
-                                }
-                            }
-                            .pickerStyle(.inline)
-                        }
-
-                        if !availableSpeeds.isEmpty {
-                            Picker("响应速度", selection: Binding(
-                                get: { speed },
-                                set: { next in
-                                    Haptics.light()
-                                    onSelectSpeed(next)
-                                }
-                            )) {
-                                Text("标准").tag("")
-                                if availableSpeeds.contains("fast") {
-                                    Label("快速", systemImage: "bolt.fill").tag("fast")
-                                }
-                                if availableSpeeds.contains("ultrafast") {
-                                    Label("极速", systemImage: "bolt.fill").tag("ultrafast")
-                                }
-                            }
-                            .pickerStyle(.inline)
-                        }
-                    } label: {
-                        effortPillLabel
-                    }
-                    .menuOrder(.fixed)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .layoutPriority(1)
-                    .accessibilityLabel("切换推理强度")
-                } else {
-                    Button(action: action) {
-                        effortPillLabel
-                    }
-                    .buttonStyle(.plain)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .layoutPriority(1)
-                }
-            }
-        }
-    }
-
-    private var effortPillLabel: some View {
-        HStack(spacing: 4) {
-            if let effort, !effort.isEmpty {
-                EffortIconView(effort: effort, size: 10.5)
-                    .foregroundStyle(LeverTheme.inkSecondary)
-                Text(formatEffortLabel(effort))
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(LeverTheme.inkPrimary)
-                    .lineLimit(1)
-            }
-
-            if !speed.isEmpty {
-                SpeedIconView(speed: speed, size: 10.5)
-                    .foregroundStyle(LeverTheme.inkPrimary)
-                if effort?.isEmpty != false {
-                    Text(speed == "ultrafast" ? "极速" : "快速")
+                    Text(formatEffortLabel(effort))
                         .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(LeverTheme.inkPrimary)
+                        .foregroundStyle(LeverTheme.inkSecondary)
                         .lineLimit(1)
+                        .fixedSize()
                 }
-            } else if effort?.isEmpty != false {
-                Image(systemName: "bolt")
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(LeverTheme.inkSecondary)
-                Text("标准")
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(LeverTheme.inkPrimary)
-                    .lineLimit(1)
-            }
 
-            if hasQuickMenu {
-                Image(systemName: "chevron.up.chevron.down")
-                    .font(.system(size: 8, weight: .semibold))
+                if !speed.isEmpty {
+                    SpeedIconView(speed: speed, size: 10)
+                        .foregroundStyle(LeverTheme.inkPrimary)
+                        .fixedSize()
+                }
+
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 8.5, weight: .semibold))
                     .foregroundStyle(LeverTheme.inkTertiary)
+                    .fixedSize()
             }
+            .padding(.horizontal, 10)
+            .frame(height: 30)
+            .background(LeverTheme.glassControlFill, in: Capsule())
         }
-        .padding(.horizontal, 8.5)
-        .frame(height: 30)
-        .background(LeverTheme.surfaceInset)
-        .clipShape(Capsule())
+        .buttonStyle(.plain)
+        .accessibilityLabel(accessibilitySummary)
+    }
+}
+
+// MARK: - Neutral Topic / Chat Mode Switcher (Identical visual weight in both modes)
+
+struct ComposerModeToggleButton: View {
+    @Binding var composeNewTopic: Bool
+
+    var body: some View {
+        Button {
+            Haptics.light()
+            withAnimation(.easeInOut(duration: 0.16)) {
+                composeNewTopic.toggle()
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: composeNewTopic ? "number" : "bubble.left")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(LeverTheme.inkSecondary)
+                Text(composeNewTopic ? "话题" : "对话")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(LeverTheme.inkPrimary)
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 30)
+            .background(LeverTheme.glassControlFill, in: Capsule())
+            .fixedSize(horizontal: true, vertical: false)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(composeNewTopic ? "话题模式，点击切换为对话模式" : "对话模式，点击切换为话题模式")
     }
 }
 
@@ -316,6 +455,8 @@ struct ComposerPlusMenu: View {
     let onPickFiles: () -> Void
     let onInsertMention: () -> Void
     let onInsertSlash: () -> Void
+    var onStartAfter: (() -> Void)? = nil
+    var onStartCompare: (() -> Void)? = nil
 
     var body: some View {
         Menu {
@@ -339,14 +480,34 @@ struct ComposerPlusMenu: View {
                 Haptics.light()
                 onInsertMention()
             } label: {
-                Label("引用话题 / 对话 / Agent (@)", systemImage: "at")
+                Label("引用", systemImage: "at")
             }
 
             Button {
                 Haptics.light()
                 onInsertSlash()
             } label: {
-                Label("调用 Skill / 命令 (/)", systemImage: "sparkles")
+                Label("命令/技能", systemImage: "sparkles")
+            }
+
+            if onStartAfter != nil || onStartCompare != nil {
+                Divider()
+                if let onStartAfter {
+                    Button {
+                        Haptics.light()
+                        onStartAfter()
+                    } label: {
+                        Label("等待前置任务 (/after)", systemImage: "clock.arrow.circlepath")
+                    }
+                }
+                if let onStartCompare {
+                    Button {
+                        Haptics.light()
+                        onStartCompare()
+                    } label: {
+                        Label("多 Agent 对比 (/compare)", systemImage: "square.split.2x1")
+                    }
+                }
             }
 
             if workingCopies.count > 1 {
@@ -381,8 +542,208 @@ struct ComposerPlusMenu: View {
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(LeverTheme.inkSecondary)
                 .frame(width: 30, height: 30)
-                .background(LeverTheme.surfaceInset)
-                .clipShape(Circle())
+                .background(LeverTheme.glassControlFill, in: Circle())
+        }
+    }
+}
+
+// MARK: - Editing Queued Message Header Banner
+
+struct ComposerEditingQueuedBanner: View {
+    let onCancel: () -> Void
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "pencil")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(LeverTheme.inkSecondary)
+            Text("正在编辑排队消息")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(LeverTheme.inkPrimary)
+            Spacer()
+            Button("取消") {
+                Haptics.light()
+                onCancel()
+            }
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(LeverTheme.inkSecondary)
+            .buttonStyle(.plain)
+        }
+        .padding(.bottom, 2)
+    }
+}
+
+// MARK: - Shared Composer Trailing Action Controls (Stop/Pause, Continue/Retry, Steer/Queue, Send)
+
+struct ComposerTrailingActionControls: View {
+    let isSending: Bool
+    let canSend: Bool
+    let isEditingQueued: Bool
+    let isWaitingAfter: Bool
+    let isFollowUp: Bool
+    let canSteer: Bool
+    let activeRun: ArchiveRecord?
+    let resumableRun: ArchiveRecord?
+    let onSendDefault: () -> Void
+    let onSendSteer: () -> Void
+    let onSendQueue: () -> Void
+    let onInterruptActive: (ArchiveRecord) -> Void
+    let onRecoverResumable: (ArchiveRecord) -> Void
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if let active = activeRun, active.status != "cancelling", active.status != "unknown" {
+                Button {
+                    Haptics.medium()
+                    onInterruptActive(active)
+                } label: {
+                    Group {
+                        if active.pauseRequested == true {
+                            ProgressView()
+                                .scaleEffect(0.66)
+                                .tint(LeverTheme.inkSecondary)
+                        } else {
+                            Image(systemName: active.canPause == true ? "pause.fill" : "stop.fill")
+                                .font(.system(size: 11.5, weight: .bold))
+                        }
+                    }
+                    .frame(width: 32, height: 32)
+                    .background(LeverTheme.glassControlFill)
+                    .foregroundStyle(LeverTheme.inkPrimary)
+                    .clipShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .disabled(isSending || active.pauseRequested == true)
+                .accessibilityLabel(active.pauseRequested == true ? "暂停中" : (active.canPause == true ? "暂停当前回复" : "停止当前回复"))
+            } else if activeRun == nil, !canSend, !isEditingQueued, let resumable = resumableRun {
+                let isPaused = resumable.status == "paused"
+                let hasPartial = !(resumable.items ?? []).isEmpty || (resumable.stepCount ?? 0) > 0
+                Button {
+                    Haptics.medium()
+                    onRecoverResumable(resumable)
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: (isPaused || hasPartial) ? "play.fill" : "arrow.clockwise")
+                            .font(.system(size: 10.5, weight: .bold))
+                        Text((isPaused || hasPartial) ? "继续" : "重试")
+                            .font(.system(size: 12, weight: .semibold))
+                    }
+                    .padding(.horizontal, 10)
+                    .frame(height: 32)
+                    .background(LeverTheme.inkPrimary)
+                    .foregroundStyle(LeverTheme.surface)
+                    .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .disabled(isSending)
+            }
+
+            if isEditingQueued {
+                Button {
+                    onSendDefault()
+                } label: {
+                    Group {
+                        if isSending {
+                            ProgressView()
+                                .scaleEffect(0.72)
+                                .tint(LeverTheme.inkSecondary)
+                        } else {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 13.5, weight: .bold))
+                        }
+                    }
+                    .frame(width: 32, height: 32)
+                    .background(canSend ? LeverTheme.inkPrimary : LeverTheme.glassControlFill)
+                    .foregroundStyle(canSend ? LeverTheme.surface : LeverTheme.inkTertiary)
+                    .clipShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!canSend)
+                .accessibilityLabel("保存修改")
+            } else if isFollowUp && canSend {
+                if canSteer {
+                    Button {
+                        onSendQueue()
+                    } label: {
+                        Image(systemName: "text.badge.plus")
+                            .font(.system(size: 13, weight: .semibold))
+                            .frame(width: 32, height: 32)
+                            .background(LeverTheme.glassControlFill)
+                            .foregroundStyle(LeverTheme.inkPrimary)
+                            .clipShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isSending)
+                    .accessibilityLabel("加入排队")
+
+                    Button {
+                        onSendSteer()
+                    } label: {
+                        Group {
+                            if isSending {
+                                ProgressView()
+                                    .scaleEffect(0.72)
+                                    .tint(LeverTheme.inkSecondary)
+                            } else {
+                                Image(systemName: "arrow.turn.up.right")
+                                    .font(.system(size: 13, weight: .bold))
+                            }
+                        }
+                        .frame(width: 32, height: 32)
+                        .background(LeverTheme.inkPrimary)
+                        .foregroundStyle(LeverTheme.surface)
+                        .clipShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isSending)
+                    .accessibilityLabel("追加到当前轮次")
+                } else {
+                    Button {
+                        onSendQueue()
+                    } label: {
+                        Group {
+                            if isSending {
+                                ProgressView()
+                                    .scaleEffect(0.72)
+                                    .tint(LeverTheme.inkSecondary)
+                            } else {
+                                Image(systemName: isWaitingAfter ? "clock" : "text.badge.plus")
+                                    .font(.system(size: 13.5, weight: .semibold))
+                            }
+                        }
+                        .frame(width: 32, height: 32)
+                        .background(LeverTheme.inkPrimary)
+                        .foregroundStyle(LeverTheme.surface)
+                        .clipShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isSending)
+                    .accessibilityLabel(isWaitingAfter ? "加入等待队列" : "加入排队")
+                }
+            } else {
+                Button {
+                    onSendDefault()
+                } label: {
+                    Group {
+                        if isSending {
+                            ProgressView()
+                                .scaleEffect(0.72)
+                                .tint(LeverTheme.inkSecondary)
+                        } else {
+                            Image(systemName: isWaitingAfter ? "clock" : "arrow.up")
+                                .font(.system(size: 14, weight: .bold))
+                        }
+                    }
+                    .frame(width: 32, height: 32)
+                    .background(canSend ? LeverTheme.inkPrimary : LeverTheme.glassControlFill)
+                    .foregroundStyle(canSend ? LeverTheme.surface : LeverTheme.inkTertiary)
+                    .clipShape(Circle())
+                    .animation(.easeInOut(duration: 0.16), value: canSend)
+                }
+                .buttonStyle(.plain)
+                .disabled(!canSend)
+                .accessibilityLabel(isWaitingAfter ? "等待前置完成后发送" : "发送消息")
+            }
         }
     }
 }
@@ -392,6 +753,8 @@ struct ComposerPlusMenu: View {
 struct ComposerAttachmentsAndRefsBar: View {
     let attachments: [DraftAttachmentItem]
     let references: [MessageReference]
+    var deviceId: String? = nil
+    var store: LeverStore? = nil
     let onRemoveAttachment: (UUID) -> Void
     let onRemoveReference: (String) -> Void
 
@@ -420,6 +783,27 @@ struct ComposerAttachmentsAndRefsBar: View {
                     .scaledToFill()
                     .frame(width: 28, height: 28)
                     .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            } else if att.isImage,
+                      let uploaded = att.uploaded,
+                      let deviceId,
+                      let store,
+                      let media = LeverMedia(space: store.activeSpace?.id, device: deviceId, kind: .attachment, id: uploaded.id) {
+                LazyImage(request: media.request(maxPixels: 120)) { state in
+                    if let image = state.image {
+                        image
+                            .resizable()
+                            .scaledToFill()
+                    } else {
+                        Image(systemName: "photo")
+                            .font(.system(size: 13))
+                            .foregroundStyle(LeverTheme.inkSecondary)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .background(LeverTheme.surfacePill)
+                    }
+                }
+                .pipeline(store.media.pipeline)
+                .frame(width: 28, height: 28)
+                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
             } else {
                 Image(systemName: att.isImage ? "photo" : "doc.fill")
                     .font(.system(size: 13))
@@ -469,7 +853,7 @@ struct ComposerAttachmentsAndRefsBar: View {
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 5)
-        .background(LeverTheme.surfaceInset)
+        .background(LeverTheme.glassControlFill)
         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
@@ -499,7 +883,7 @@ struct ComposerAttachmentsAndRefsBar: View {
         }
         .padding(.horizontal, 9)
         .padding(.vertical, 5.5)
-        .background(LeverTheme.surfacePill)
+        .background(LeverTheme.glassControlFill)
         .clipShape(Capsule())
     }
 
@@ -543,15 +927,21 @@ struct ComposerSuggestionTray: View {
         let trimmed = q.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         var merged: [SlashCommandOption] = []
         var seen = Set<String>()
+        var builtIn: [SlashCommandOption] = []
         if allowModeCommands {
-            let builtIn = [
+            builtIn.append(contentsOf: [
                 SlashCommandOption(name: "topic", description: "切换为发起独立话题", argumentHint: nil),
                 SlashCommandOption(name: "chat", description: "切换为当前主对话发送", argumentHint: nil),
-            ]
-            for c in builtIn {
-                seen.insert(c.name)
-                merged.append(c)
-            }
+                SlashCommandOption(name: "compare", description: "同时向多个 Agent 发起对比", argumentHint: nil),
+            ])
+        }
+        builtIn.append(contentsOf: [
+            SlashCommandOption(name: "after", description: "等待其他运行中的任务完成后发送", argumentHint: nil),
+            SlashCommandOption(name: "model", description: "选择模型与思考强度", argumentHint: nil),
+        ])
+        for c in builtIn {
+            seen.insert(c.name)
+            merged.append(c)
         }
         for c in slashCommands where !seen.contains(c.name) {
             seen.insert(c.name)
@@ -596,7 +986,6 @@ struct ComposerSuggestionTray: View {
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 7)
-                .background(LeverTheme.surfaceElevated)
 
                 Rectangle().fill(LeverTheme.hairline).frame(height: 0.5)
 
@@ -722,13 +1111,7 @@ struct ComposerSuggestionTray: View {
                 }
                 .frame(maxHeight: 224)
             }
-            .background(LeverTheme.surface)
-            .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 15, style: .continuous)
-                    .strokeBorder(LeverTheme.hairlineStrong, lineWidth: 0.5)
-            )
-            .shadow(color: Color.black.opacity(0.12), radius: 16, x: 0, y: -4)
+            .composerGlassSurface(cornerRadius: 16)
             .padding(.horizontal, 12)
             .padding(.bottom, 4)
             .transition(.opacity.combined(with: .move(edge: .bottom)))

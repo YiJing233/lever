@@ -12,27 +12,42 @@ struct RunTurnView: View, Equatable {
     var deviceId: String? = nil
     var store: LeverStore? = nil
     var agentId: String = ""
+    var agentRoots: [WorkspaceRoot] = []
+    var primaryRootId: String? = nil
     let agentSeed: String
     let isBusy: Bool
     var isSessionCleared: Bool = false
+    var showUserBubble: Bool = true
+    var canRetry: Bool = true
     var lazySteps: [RunItem]? = nil
     var isLoadingSteps: Bool = false
     var onLoadSteps: ((String) -> Void)? = nil
     let onAnswer: (ArchiveRecord, RequestAnswer?, Bool) -> Void
+    var onCancelTimeout: ((String) -> Void)? = nil
     let onStop: (String) -> Void
+    var onPause: ((String) -> Void)? = nil
+    var onResume: ((String) -> Void)? = nil
+    var onRetry: ((String) -> Void)? = nil
+    var onResolveUnknown: ((String) -> Void)? = nil
+    var onOpenRunDependency: ((RunDependency) -> Void)? = nil
 
     @State private var showChanges = false
     @State private var showTools = false
+    @State private var expandedToolIds: Set<String> = []
 
     static func == (lhs: RunTurnView, rhs: RunTurnView) -> Bool {
         lhs.run == rhs.run
             && lhs.deviceId == rhs.deviceId && lhs.agentId == rhs.agentId
+            && lhs.agentRoots == rhs.agentRoots
+            && lhs.primaryRootId == rhs.primaryRootId
             && lhs.requests == rhs.requests
             && lhs.agentName == rhs.agentName
             && lhs.agentAvatar == rhs.agentAvatar
             && lhs.agentAvatarSpec == rhs.agentAvatarSpec
             && lhs.isBusy == rhs.isBusy
             && lhs.isSessionCleared == rhs.isSessionCleared
+            && lhs.showUserBubble == rhs.showUserBubble
+            && lhs.canRetry == rhs.canRetry
             && lhs.lazySteps == rhs.lazySteps
             && lhs.isLoadingSteps == rhs.isLoadingSteps
     }
@@ -46,8 +61,16 @@ struct RunTurnView: View, Equatable {
     private var contentItems: [RunItem] {
         (run.items ?? []).filter {
             ($0.kind == "text" || $0.kind == "user")
-                && !($0.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                && (!$0.displayText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !$0.displayAttachments.isEmpty)
         }
+    }
+
+    private var fullAssistantText: String {
+        contentItems
+            .filter { $0.kind == "text" }
+            .map(\.displayText)
+            .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            .joined(separator: "\n\n")
     }
 
     private var embeddedToolItems: [RunItem] {
@@ -69,6 +92,10 @@ struct RunTurnView: View, Equatable {
         return run.status
     }
 
+    private var isSendingPending: Bool {
+        effectiveStatus == "sending"
+    }
+
     private var isActive: Bool {
         isActiveRunStatus(effectiveStatus)
     }
@@ -81,10 +108,34 @@ struct RunTurnView: View, Equatable {
         run.resolvedDiff
     }
 
+    private struct StructuralMotionKey: Equatable {
+        let contentCount: Int
+        let hasSteps: Bool
+        let isSendingPending: Bool
+        let isActive: Bool
+        let isPaused: Bool
+        let hasError: Bool
+        let hasDiff: Bool
+        let requestCount: Int
+    }
+
+    private var structuralMotionKey: StructuralMotionKey {
+        StructuralMotionKey(
+            contentCount: contentItems.count,
+            hasSteps: displayedStepCount > 0,
+            isSendingPending: isSendingPending,
+            isActive: isActive,
+            isPaused: isPaused,
+            hasError: !(run.error ?? "").isEmpty,
+            hasDiff: diffSummary != nil,
+            requestCount: requests.count
+        )
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 11) {
             let runAttachments = run.attachments ?? []
-            if !userText.isEmpty || !runAttachments.isEmpty {
+            if showUserBubble && (!userText.isEmpty || !runAttachments.isEmpty) {
                 HStack {
                     Spacer(minLength: 48)
                     VStack(alignment: .trailing, spacing: 6) {
@@ -114,14 +165,31 @@ struct RunTurnView: View, Equatable {
                                         topTrailingRadius: 17,
                                         style: .continuous
                                     )
-                                    .strokeBorder(Color.white.opacity(0.08), lineWidth: 0.5)
+                                    .strokeBorder(LeverTheme.userBubbleBorder, lineWidth: 0.5)
                                 )
+                                .contextMenu {
+                                    Button {
+                                        UIPasteboard.general.string = userText
+                                        Haptics.light()
+                                    } label: {
+                                        Label("复制消息", systemImage: "doc.on.doc")
+                                    }
+                                }
                         }
                     }
                 }
             }
 
-            if !contentItems.isEmpty || displayedStepCount > 0 || isActive || isPaused || diffSummary != nil || !(run.error ?? "").isEmpty {
+            if !(run.waitingOn ?? []).isEmpty {
+                WaitingDependenciesView(
+                    run: run,
+                    compact: false,
+                    showActions: false,
+                    onOpenDependency: onOpenRunDependency
+                )
+            }
+
+            if !contentItems.isEmpty || displayedStepCount > 0 || isActive || isSendingPending || isPaused || diffSummary != nil || !(run.error ?? "").isEmpty {
                 HStack(alignment: .top, spacing: 9) {
                     AgentAvatarView(
                         name: agentName,
@@ -200,21 +268,59 @@ struct RunTurnView: View, Equatable {
                                 } else {
                                     VStack(alignment: .leading, spacing: 6) {
                                         ForEach(effectiveToolItems) { item in
-                                            VStack(alignment: .leading, spacing: 2) {
-                                                Text(item.title?.isEmpty == false ? item.title! : item.kind)
-                                                    .font(.system(size: 11.5, weight: .semibold))
-                                                    .foregroundStyle(LeverTheme.inkSecondary)
-                                                if let detail = item.text, !detail.isEmpty {
+                                            let isExpanded = expandedToolIds.contains(item.id)
+                                            let detail = item.text ?? ""
+                                            let canExpand = detail.count > 160 || detail.contains("\n")
+                                            VStack(alignment: .leading, spacing: 4) {
+                                                HStack(spacing: 6) {
+                                                    Text(item.title?.isEmpty == false ? item.title! : item.kind)
+                                                        .font(.system(size: 11.5, weight: .semibold))
+                                                        .foregroundStyle(LeverTheme.inkSecondary)
+                                                        .lineLimit(isExpanded ? nil : 2)
+                                                    Spacer(minLength: 4)
+                                                    if !detail.isEmpty {
+                                                        Button {
+                                                            UIPasteboard.general.string = detail
+                                                            Haptics.light()
+                                                        } label: {
+                                                            Image(systemName: "doc.on.doc")
+                                                                .font(.system(size: 10, weight: .medium))
+                                                                .foregroundStyle(LeverTheme.inkTertiary)
+                                                                .frame(width: 22, height: 20)
+                                                        }
+                                                        .buttonStyle(.plain)
+                                                        .accessibilityLabel("复制步骤内容")
+                                                    }
+                                                    if canExpand {
+                                                        Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                                                            .font(.system(size: 9.5, weight: .semibold))
+                                                            .foregroundStyle(LeverTheme.inkTertiary)
+                                                    }
+                                                }
+                                                if !detail.isEmpty {
                                                     Text(detail)
                                                         .font(.system(size: 11, design: .monospaced))
                                                         .foregroundStyle(LeverTheme.inkTertiary)
-                                                        .lineLimit(5)
+                                                        .lineLimit(isExpanded ? nil : 4)
+                                                        .textSelection(.enabled)
                                                 }
                                             }
                                             .padding(8)
                                             .frame(maxWidth: .infinity, alignment: .leading)
                                             .background(LeverTheme.surfaceInset)
                                             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                            .contentShape(Rectangle())
+                                            .onTapGesture {
+                                                guard canExpand else { return }
+                                                Haptics.light()
+                                                withAnimation(.easeInOut(duration: 0.16)) {
+                                                    if isExpanded {
+                                                        expandedToolIds.remove(item.id)
+                                                    } else {
+                                                        expandedToolIds.insert(item.id)
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -222,17 +328,70 @@ struct RunTurnView: View, Equatable {
                         }
 
                         ForEach(contentItems) { item in
-                            if item.kind == "user" {
-                                Text(item.text ?? "")
-                                    .font(.system(size: 13.5))
-                                    .foregroundStyle(LeverTheme.inkSecondary)
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 6)
-                                    .background(LeverTheme.surfaceInset)
-                                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                            } else {
-                                MarkdownTextView(text: item.text ?? "", foreground: LeverTheme.inkPrimary, isStreaming: isActive && item.id == contentItems.last?.id)
+                            Group {
+                                if item.kind == "user" {
+                                    let steerText = item.displayText.trimmingCharacters(in: .whitespacesAndNewlines)
+                                    let steerAtts = item.displayAttachments
+                                    VStack(alignment: .leading, spacing: 5) {
+                                        HStack(spacing: 5) {
+                                            Image(systemName: "arrow.turn.up.right")
+                                                .font(.system(size: 9.5, weight: .semibold))
+                                            Text(item.status == "running" ? "追加中…" : (item.status == "unknown" ? "追加状态待确认" : "中途追加"))
+                                                .font(.system(size: 10.5, weight: .semibold))
+                                        }
+                                        .foregroundStyle(LeverTheme.inkTertiary)
+
+                                        if !steerAtts.isEmpty {
+                                            AttachmentPreviewViews(attachments: steerAtts, device: device, store: store)
+                                        }
+                                        if !steerText.isEmpty {
+                                            MarkdownTextView(text: steerText, foreground: LeverTheme.userBubbleInk, isUserBubble: true)
+                                                .padding(.horizontal, 12)
+                                                .padding(.vertical, 8)
+                                                .background(LeverTheme.userBubbleBg)
+                                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                                .overlay(
+                                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                                        .strokeBorder(LeverTheme.userBubbleBorder, lineWidth: 0.5)
+                                                )
+                                                .contextMenu {
+                                                    Button {
+                                                        UIPasteboard.general.string = steerText
+                                                        Haptics.light()
+                                                    } label: {
+                                                        Label("复制消息", systemImage: "doc.on.doc")
+                                                    }
+                                                }
+                                        }
+                                    }
+                                    .padding(.vertical, 2)
+                                } else {
+                                    let itemText = item.displayText
+                                    MarkdownTextView(
+                                        text: itemText,
+                                        foreground: LeverTheme.inkPrimary,
+                                        isStreaming: isActive && item.id == contentItems.last?.id,
+                                        citations: item.citations
+                                    )
+                                    .contextMenu {
+                                        Button {
+                                            UIPasteboard.general.string = itemText
+                                            Haptics.light()
+                                        } label: {
+                                            Label("复制本段", systemImage: "doc.on.doc")
+                                        }
+                                        if fullAssistantText != itemText && !fullAssistantText.isEmpty {
+                                            Button {
+                                                UIPasteboard.general.string = fullAssistantText
+                                                Haptics.light()
+                                            } label: {
+                                                Label("复制整轮回复", systemImage: "doc.on.doc.fill")
+                                            }
+                                        }
+                                    }
+                                }
                             }
+                            .transition(.opacity.combined(with: .offset(y: 6)))
                         }
 
                         if let err = run.error, !err.isEmpty {
@@ -243,35 +402,55 @@ struct RunTurnView: View, Equatable {
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .background(LeverTheme.unreadRed.opacity(0.09))
                                 .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                .transition(.opacity.combined(with: .offset(y: 4)))
                         }
 
-                        if diffSummary != nil || (!isActive && run.status != "queued" && device?.node?.features.contains("git_v1") == true) {
+                        if diffSummary != nil || (!isActive && !isSendingPending && run.status != "queued" && device?.node?.features.contains("git_v1") == true) {
                             Button { showChanges = true } label: {
                                 if let diff = diffSummary {
                                     DiffSummaryBadge(files: diff.files, additions: diff.additions, deletions: diff.deletions)
                                 } else { Label("查看本轮变更", systemImage: "doc.text.magnifyingglass").font(.caption) }
                             }
                             .buttonStyle(.plain)
-                            .sheet(isPresented: $showChanges) { RunChangesSheetView(device: device, agent: agentId, run: run) }
+                            .transition(.opacity)
+                            .sheet(isPresented: $showChanges) {
+                                RunChangesSheetView(
+                                    device: device,
+                                    agent: agentId,
+                                    agentRoots: agentRoots,
+                                    run: run
+                                )
+                            }
                         }
 
-                        if isActive {
+                        if isSendingPending {
+                            HStack(spacing: 8) {
+                                PulsingStatusDot(color: LeverTheme.inkTertiary, size: 6.5)
+                                Text("发送中…")
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundStyle(LeverTheme.inkTertiary)
+                                Spacer()
+                            }
+                            .frame(minHeight: 24)
+                            .padding(.top, 2)
+                            .transition(.opacity)
+                        } else if isActive {
                             HStack(spacing: 8) {
                                 ProgressView()
                                     .scaleEffect(0.72)
-                                    .tint(LeverTheme.runningEmerald)
-                                Text(runStatusLabel(effectiveStatus))
+                                    .tint(effectiveStatus == "unknown" ? LeverTheme.approvalAmber : LeverTheme.runningEmerald)
+                                Text(run.pauseRequested == true ? "暂停中…" : runStatusLabel(effectiveStatus))
                                     .font(.system(size: 12, weight: .medium))
-                                    .foregroundStyle(effectiveStatus == "waiting_user" ? LeverTheme.approvalAmber : LeverTheme.runningEmerald)
+                                    .foregroundStyle((effectiveStatus == "waiting_user" || effectiveStatus == "unknown") ? LeverTheme.approvalAmber : LeverTheme.runningEmerald)
                                 Spacer()
-                                if effectiveStatus != "cancelling" {
+                                if effectiveStatus == "unknown", let onResolveUnknown {
                                     Button {
-                                        onStop(run.id)
+                                        onResolveUnknown(run.id)
                                     } label: {
                                         HStack(spacing: 4) {
-                                            Image(systemName: "stop.fill")
-                                                .font(.system(size: 9))
-                                            Text("停止")
+                                            Image(systemName: "checkmark.circle")
+                                                .font(.system(size: 10, weight: .semibold))
+                                            Text("标记已停止")
                                                 .font(.system(size: 11.5, weight: .semibold))
                                         }
                                         .padding(.horizontal, 9)
@@ -282,18 +461,113 @@ struct RunTurnView: View, Equatable {
                                     }
                                     .buttonStyle(.plain)
                                     .disabled(isBusy)
+                                } else if effectiveStatus != "cancelling" {
+                                    if run.canPause == true, let onPause {
+                                        Button {
+                                            onPause(run.id)
+                                        } label: {
+                                            HStack(spacing: 4) {
+                                                Image(systemName: "pause.fill")
+                                                    .font(.system(size: 9))
+                                                Text(run.pauseRequested == true ? "暂停中" : "暂停")
+                                                    .font(.system(size: 11.5, weight: .semibold))
+                                            }
+                                            .padding(.horizontal, 9)
+                                            .padding(.vertical, 4)
+                                            .background(LeverTheme.surfacePill)
+                                            .foregroundStyle(LeverTheme.inkPrimary)
+                                            .clipShape(Capsule())
+                                        }
+                                        .buttonStyle(.plain)
+                                        .disabled(isBusy || run.pauseRequested == true)
+                                    } else {
+                                        Button {
+                                            onStop(run.id)
+                                        } label: {
+                                            HStack(spacing: 4) {
+                                                Image(systemName: "stop.fill")
+                                                    .font(.system(size: 9))
+                                                Text("停止")
+                                                    .font(.system(size: 11.5, weight: .semibold))
+                                            }
+                                            .padding(.horizontal, 9)
+                                            .padding(.vertical, 4)
+                                            .background(LeverTheme.surfacePill)
+                                            .foregroundStyle(LeverTheme.inkPrimary)
+                                            .clipShape(Capsule())
+                                        }
+                                        .buttonStyle(.plain)
+                                        .disabled(isBusy)
+                                    }
                                 }
                             }
+                            .frame(minHeight: 24)
                             .padding(.top, 2)
+                            .transition(.opacity)
                         } else if isPaused {
-                            HStack(spacing: 6) {
-                                Image(systemName: "pause.circle")
-                                    .font(.system(size: 12, weight: .medium))
-                                Text("已暂停")
-                                    .font(.system(size: 12, weight: .medium))
+                            HStack(spacing: 8) {
+                                HStack(spacing: 5) {
+                                    Image(systemName: "pause.circle")
+                                        .font(.system(size: 12, weight: .medium))
+                                    Text("已暂停")
+                                        .font(.system(size: 12, weight: .medium))
+                                }
+                                .foregroundStyle(LeverTheme.inkTertiary)
+
+                                if run.superseded != true, let onResume {
+                                    Button {
+                                        onResume(run.id)
+                                    } label: {
+                                        HStack(spacing: 4) {
+                                            Image(systemName: "play.fill")
+                                                .font(.system(size: 9))
+                                            Text("继续")
+                                                .font(.system(size: 11.5, weight: .semibold))
+                                        }
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 4)
+                                        .background(LeverTheme.inkPrimary)
+                                        .foregroundStyle(LeverTheme.surface)
+                                        .clipShape(Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .disabled(isBusy)
+                                }
+                                Spacer()
                             }
-                            .foregroundStyle(LeverTheme.inkTertiary)
                             .padding(.top, 2)
+                            .transition(.opacity)
+                        } else if (effectiveStatus == "failed" || effectiveStatus == "interrupted"),
+                                  run.superseded != true,
+                                  canRetry,
+                                  let onRetry {
+                            let hasPartial = !contentItems.isEmpty || displayedStepCount > 0
+                            HStack(spacing: 8) {
+                                Text(runStatusLabel(effectiveStatus))
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundStyle(effectiveStatus == "failed" ? LeverTheme.unreadRed : LeverTheme.inkTertiary)
+
+                                Button {
+                                    onRetry(run.id)
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Image(systemName: hasPartial ? "play.fill" : "arrow.clockwise")
+                                            .font(.system(size: 9.5, weight: .semibold))
+                                        Text(hasPartial ? "继续" : "重试")
+                                            .font(.system(size: 11.5, weight: .semibold))
+                                    }
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 4)
+                                    .background(LeverTheme.surfacePill)
+                                    .foregroundStyle(LeverTheme.inkPrimary)
+                                    .clipShape(Capsule())
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(isBusy)
+                                Spacer()
+                            }
+                            .padding(.top, 2)
+                            .transition(.opacity)
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -306,17 +580,33 @@ struct RunTurnView: View, Equatable {
                     disabled: isBusy,
                     onSubmit: { ans, allowRun in
                         onAnswer(req, ans, allowRun)
+                    },
+                    onCancelTimeout: onCancelTimeout.map { handler in
+                        { handler(req.id) }
                     }
                 )
+                .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .top)))
             }
         }
-        .environment(\.leverMarkdownMedia, MarkdownMediaLoader(space: store?.activeSpace?.id, device: deviceId,
-            pipeline: ["workspace","admin"].contains(device?.node?.accessLevel ?? "") ? store?.media.pipeline : nil))
+        .animation(.easeOut(duration: 0.22), value: structuralMotionKey)
+        .environment(
+            \.leverMarkdownMedia,
+            MarkdownMediaLoader(
+                space: store?.activeSpace?.id,
+                device: deviceId,
+                agentId: agentId.isEmpty ? nil : agentId,
+                roots: agentRoots,
+                primaryRootId: primaryRootId,
+                runId: run.id,
+                canAccessWorkspace: NodeAction.workspace.unavailable(on: device) == nil,
+                pipeline: ["workspace", "admin"].contains(device?.node?.accessLevel ?? "") ? store?.media.pipeline : nil
+            )
+        )
     }
 }
 
 /// Quiet Scheme A / Lever Desktop `Topic.tsx`-aligned inline Topic card inside the main Chat timeline.
-struct InlineTopicCardView: View {
+struct InlineTopicCardView: View, Equatable {
     let topic: TopicSummary
     let agentName: String
     let agentAvatar: String?
@@ -326,11 +616,55 @@ struct InlineTopicCardView: View {
     let agentSeed: String
     let onOpen: () -> Void
 
+    static func == (lhs: InlineTopicCardView, rhs: InlineTopicCardView) -> Bool {
+        lhs.topic == rhs.topic
+            && lhs.agentName == rhs.agentName
+            && lhs.agentAvatar == rhs.agentAvatar
+            && lhs.agentAvatarSpec == rhs.agentAvatarSpec
+            && lhs.deviceId == rhs.deviceId
+            && lhs.agentSeed == rhs.agentSeed
+    }
+
+    private var isSending: Bool { topic.status == "sending" }
     private var isApproval: Bool { topic.status == "approval" }
     private var isRunning: Bool { topic.status == "running" }
 
+    private struct CardMotionKey: Equatable {
+        let status: String
+        let previewLineIDs: [String]
+        let hasAssistantLatest: Bool
+        let hasDraft: Bool
+        let hasPendingRequest: Bool
+        let replyCount: Int
+    }
+
+    private var cardMotionKey: CardMotionKey {
+        CardMotionKey(
+            status: topic.status,
+            previewLineIDs: topic.previewLines.prefix(2).map(\.id),
+            hasAssistantLatest: !topic.latestReplyText.isEmpty && !topic.latestReplyIsUser,
+            hasDraft: !(topic.draftPreview ?? "").isEmpty,
+            hasPendingRequest: topic.pendingRequest != nil,
+            replyCount: topic.replyCount
+        )
+    }
+
+    private func previewDisplayText(_ raw: String) -> String {
+        let cleaned = stripMarkdownPreview(raw)
+        if !cleaned.isEmpty { return cleaned }
+        let firstLine = raw
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .components(separatedBy: "\n")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .first { !$0.isEmpty } ?? ""
+        return firstLine.isEmpty ? "…" : firstLine
+    }
+
     var body: some View {
-        Button(action: onOpen) {
+        Button {
+            guard !isSending else { return }
+            onOpen()
+        } label: {
             VStack(alignment: .leading, spacing: 9) {
                 // Root prompt / title
                 Text(topic.rootPrompt)
@@ -366,13 +700,15 @@ struct InlineTopicCardView: View {
                                         size: 18
                                     )
                                 }
-                                Text(stripMarkdownPreview(line.text))
+                                Text(previewDisplayText(line.text))
                                     .font(.system(size: 13))
                                     .foregroundStyle(LeverTheme.inkSecondary)
                                     .lineLimit(1)
                             }
+                            .frame(minHeight: 19)
+                            .transition(.opacity.combined(with: .offset(y: 4)))
                         }
-                    } else if !topic.latestReplyText.isEmpty {
+                    } else if !topic.latestReplyText.isEmpty && !topic.latestReplyIsUser {
                         HStack(alignment: .center, spacing: 7) {
                             AgentAvatarView(
                                 name: agentName,
@@ -383,11 +719,70 @@ struct InlineTopicCardView: View {
                                 seed: agentSeed,
                                 size: 18
                             )
-                            Text(stripMarkdownPreview(topic.latestReplyText))
+                            Text(previewDisplayText(topic.latestReplyText))
                                 .font(.system(size: 13))
                                 .foregroundStyle(LeverTheme.inkSecondary)
                                 .lineLimit(1)
                         }
+                        .frame(minHeight: 19)
+                        .transition(.opacity)
+                    } else if isSending || isRunning {
+                        HStack(alignment: .center, spacing: 7) {
+                            AgentAvatarView(
+                                name: agentName,
+                                avatar: agentAvatar,
+                                avatarSpec: agentAvatarSpec,
+                                deviceId: deviceId,
+                                store: store,
+                                seed: agentSeed,
+                                size: 18
+                            )
+                            Text(isSending ? "正在发起话题…" : "正在思考…")
+                                .font(.system(size: 13))
+                                .foregroundStyle(LeverTheme.inkTertiary)
+                                .lineLimit(1)
+                        }
+                        .frame(minHeight: 19)
+                        .transition(.opacity)
+                    } else if !topic.latestReplyText.isEmpty {
+                        HStack(alignment: .center, spacing: 7) {
+                            if topic.latestReplyIsUser {
+                                Text("你")
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                    .foregroundStyle(LeverTheme.inkSecondary)
+                                    .frame(width: 18, height: 18)
+                                    .background(LeverTheme.surfaceInset)
+                                    .clipShape(Circle())
+                            } else {
+                                AgentAvatarView(
+                                    name: agentName,
+                                    avatar: agentAvatar,
+                                    avatarSpec: agentAvatarSpec,
+                                    deviceId: deviceId,
+                                    store: store,
+                                    seed: agentSeed,
+                                    size: 18
+                                )
+                            }
+                            Text(previewDisplayText(topic.latestReplyText))
+                                .font(.system(size: 13))
+                                .foregroundStyle(LeverTheme.inkSecondary)
+                                .lineLimit(1)
+                        }
+                        .frame(minHeight: 19)
+                    }
+
+                    if let draftPreview = topic.draftPreview, !draftPreview.isEmpty {
+                        HStack(alignment: .center, spacing: 5) {
+                            Text("[草稿]")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(LeverTheme.approvalAmber)
+                            Text(draftPreview)
+                                .font(.system(size: 12.5))
+                                .foregroundStyle(LeverTheme.inkSecondary)
+                                .lineLimit(1)
+                        }
+                        .frame(minHeight: 19)
                     }
 
                     if let req = topic.pendingRequest {
@@ -403,15 +798,31 @@ struct InlineTopicCardView: View {
 
                 // Quiet Footer
                 HStack(spacing: 8) {
-                    HStack(spacing: 5) {
-                        Image(systemName: "bubble.left")
-                            .font(.system(size: 11))
-                        Text("\(topic.replyCount) 条回复")
-                            .font(.system(size: 12))
+                    if !isSending {
+                        HStack(spacing: 5) {
+                            Image(systemName: "bubble.left")
+                                .font(.system(size: 11))
+                            Text("\(topic.replyCount) 条回复")
+                                .font(.system(size: 12))
+                                .contentTransition(.numericText())
+                        }
+                        .foregroundStyle(LeverTheme.inkTertiary)
+                        .transition(.opacity)
                     }
-                    .foregroundStyle(LeverTheme.inkTertiary)
 
-                    if isApproval {
+                    if isSending {
+                        HStack(spacing: 4.5) {
+                            PulsingStatusDot(color: LeverTheme.inkSecondary, size: 5.5)
+                            Text("发送中")
+                                .font(.system(size: 11, weight: .semibold))
+                        }
+                        .foregroundStyle(LeverTheme.inkSecondary)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2.5)
+                        .background(LeverTheme.surfaceInset)
+                        .clipShape(Capsule())
+                        .transition(.opacity)
+                    } else if isApproval {
                         HStack(spacing: 4) {
                             Circle().fill(LeverTheme.approvalAmberDot).frame(width: 5.5, height: 5.5)
                             Text("等你审批")
@@ -422,9 +833,10 @@ struct InlineTopicCardView: View {
                         .padding(.vertical, 2.5)
                         .background(LeverTheme.approvalAmberSoft)
                         .clipShape(Capsule())
+                        .transition(.opacity)
                     } else if isRunning {
                         HStack(spacing: 4) {
-                            Circle().fill(LeverTheme.runningEmerald).frame(width: 5.5, height: 5.5)
+                            PulsingStatusDot(color: LeverTheme.runningEmerald, size: 5.5)
                             Text("运行中")
                                 .font(.system(size: 11, weight: .semibold))
                         }
@@ -433,6 +845,7 @@ struct InlineTopicCardView: View {
                         .padding(.vertical, 2.5)
                         .background(LeverTheme.runningEmeraldSoft)
                         .clipShape(Capsule())
+                        .transition(.opacity)
                     } else if topic.status == "failed" {
                         Text("执行失败")
                             .font(.system(size: 11, weight: .semibold))
@@ -441,6 +854,7 @@ struct InlineTopicCardView: View {
                             .padding(.vertical, 2.5)
                             .background(LeverTheme.unreadRed.opacity(0.11))
                             .clipShape(Capsule())
+                            .transition(.opacity)
                     } else if topic.isCleared {
                         Text("已清理")
                             .font(.system(size: 11, weight: .medium))
@@ -449,6 +863,21 @@ struct InlineTopicCardView: View {
                             .padding(.vertical, 2.5)
                             .background(LeverTheme.surfaceInset)
                             .clipShape(Capsule())
+                            .transition(.opacity)
+                    }
+
+                    if topic.hasDraft && (topic.draftPreview?.isEmpty ?? true) {
+                        HStack(spacing: 3) {
+                            Image(systemName: "pencil.line")
+                                .font(.system(size: 9.5, weight: .semibold))
+                            Text("草稿")
+                                .font(.system(size: 11, weight: .semibold))
+                        }
+                        .foregroundStyle(LeverTheme.approvalAmber)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2.5)
+                        .background(LeverTheme.approvalAmberSoft)
+                        .clipShape(Capsule())
                     }
 
                     Spacer(minLength: 4)
@@ -459,10 +888,11 @@ struct InlineTopicCardView: View {
                             .frame(width: 6.5, height: 6.5)
                     }
 
-                    Text("查看 ›")
+                    Text(isSending ? "准备中…" : "查看 ›")
                         .font(.system(size: 12.5, weight: .medium))
-                        .foregroundStyle(LeverTheme.inkSecondary)
+                        .foregroundStyle(isSending ? LeverTheme.inkTertiary : LeverTheme.inkSecondary)
                 }
+                .frame(minHeight: 20)
                 .padding(.top, 2)
             }
             .padding(.horizontal, 14)
@@ -475,8 +905,10 @@ struct InlineTopicCardView: View {
                     .strokeBorder(LeverTheme.hairlineStrong, lineWidth: 0.5)
             )
             .shadow(color: Color.black.opacity(0.03), radius: 6, x: 0, y: 2)
+            .animation(.easeOut(duration: 0.22), value: cardMotionKey)
         }
         .buttonStyle(.plain)
+        .disabled(isSending)
     }
 }
 
@@ -485,10 +917,14 @@ struct RequestActionCard: View {
     let request: ArchiveRecord
     let disabled: Bool
     let onSubmit: (RequestAnswer?, Bool) -> Void
+    var onCancelTimeout: (() -> Void)? = nil
 
-    @State private var answers: [String: [String]] = [:]
+    @State private var selectedOptions: [String: [String]] = [:]
+    @State private var customAnswers: [String: String] = [:]
+    @State private var initializedDefaults = false
 
     private var isPending: Bool { request.status == "pending" }
+    private var expiresDate: Date? { LeverDate.parse(request.expiresAt) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -500,9 +936,41 @@ struct RequestActionCard: View {
                     .font(.system(size: 13.5, weight: .semibold))
                     .foregroundStyle(LeverTheme.inkPrimary)
                 Spacer()
-                Text(isPending ? "等待确认" : runStatusLabel(request.status))
+                Text(isPending ? "等待确认" : (request.autoAnswered == true ? "已自动处理" : runStatusLabel(request.status)))
                     .font(.system(size: 11.5))
                     .foregroundStyle(LeverTheme.inkTertiary)
+            }
+
+            if isPending, let exp = expiresDate {
+                TimelineView(.periodic(from: .now, by: 1)) { ctx in
+                    let remaining = Int(ceil(exp.timeIntervalSince(ctx.date)))
+                    if remaining > 0 {
+                        HStack(spacing: 8) {
+                            Image(systemName: "timer")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(LeverTheme.approvalAmber)
+                            Text("将在 \(remaining) 秒后自动提交")
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(LeverTheme.approvalAmber)
+                                .monospacedDigit()
+                            Spacer()
+                            if let onCancelTimeout {
+                                Button("取消倒计时") {
+                                    Haptics.light()
+                                    onCancelTimeout()
+                                }
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(LeverTheme.inkPrimary)
+                                .buttonStyle(.plain)
+                                .disabled(disabled)
+                            }
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(LeverTheme.approvalAmberSoft)
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    }
+                }
             }
 
             if let detail = request.text, !detail.isEmpty {
@@ -524,115 +992,33 @@ struct RequestActionCard: View {
                     .background(LeverTheme.surfaceInset)
                     .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             } else if request.type == "question" {
-                VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 11) {
                     ForEach(request.questions ?? []) { q in
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text(q.text)
-                                .font(.system(size: 13, weight: .medium))
-                                .foregroundStyle(LeverTheme.inkPrimary)
-                            if let opts = q.options, !opts.isEmpty {
-                                ForEach(opts) { opt in
-                                    let selected = answers[q.id]?.contains(opt.id) == true
-                                    Button {
-                                        Haptics.light()
-                                        toggleOption(question: q, option: opt)
-                                    } label: {
-                                        HStack(spacing: 8) {
-                                            Image(systemName: selected ? (q.multiple == true ? "checkmark.square.fill" : "largecircle.fill.circle") : (q.multiple == true ? "square" : "circle"))
-                                                .foregroundStyle(selected ? LeverTheme.inkPrimary : LeverTheme.inkTertiary)
-                                            Text(opt.name)
-                                                .font(.system(size: 13))
-                                                .foregroundStyle(LeverTheme.inkPrimary)
-                                            Spacer()
-                                        }
-                                        .padding(.horizontal, 10)
-                                        .padding(.vertical, 8)
-                                        .background(selected ? LeverTheme.surfacePill : LeverTheme.surfaceInset)
-                                        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                            } else {
-                                TextField("输入回答…", text: Binding(
-                                    get: { answers[q.id]?.first ?? "" },
-                                    set: { answers[q.id] = [$0] }
-                                ))
-                                .font(.system(size: 13.5))
-                                .padding(.horizontal, 10)
-                                .frame(height: 38)
-                                .background(LeverTheme.surfaceInset)
-                                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                            }
-                        }
+                        questionSection(q)
                     }
 
-                    Button {
-                        onSubmit(RequestAnswer(allow: true, optionId: nil, answers: answers), false)
-                    } label: {
-                        Text("提交回答")
-                            .font(.system(size: 13.5, weight: .semibold))
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 38)
-                            .background(LeverTheme.inkPrimary)
-                            .foregroundStyle(LeverTheme.surface)
-                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(disabled || !canSubmitQuestions)
-                }
-            } else {
-                HStack(spacing: 8) {
-                    if let opts = request.options, !opts.isEmpty {
-                        ForEach(opts) { opt in
-                            Button {
-                                onSubmit(RequestAnswer(allow: opt.allow ?? false, optionId: opt.id, answers: nil), false)
-                            } label: {
-                                Text(opt.name)
-                                    .font(.system(size: 13, weight: .semibold))
-                                    .frame(maxWidth: .infinity)
-                                    .frame(height: 38)
-                                    .background(opt.allow == true ? LeverTheme.inkPrimary : LeverTheme.surfaceInset)
-                                    .foregroundStyle(opt.allow == true ? LeverTheme.surface : LeverTheme.inkPrimary)
-                                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(disabled)
-                        }
-                    } else {
+                    HStack(spacing: 8) {
                         Button {
-                            onSubmit(request.allowOnce ?? RequestAnswer(allow: true, optionId: nil, answers: nil), false)
+                            guard let payload = builtQuestionAnswers else { return }
+                            onSubmit(RequestAnswer(allow: true, optionId: nil, answers: payload), false)
                         } label: {
-                            Text("允许一次")
-                                .font(.system(size: 13, weight: .semibold))
+                            Text("提交回答")
+                                .font(.system(size: 13.5, weight: .semibold))
                                 .frame(maxWidth: .infinity)
                                 .frame(height: 38)
-                                .background(LeverTheme.inkPrimary)
-                                .foregroundStyle(LeverTheme.surface)
+                                .background(builtQuestionAnswers != nil ? LeverTheme.inkPrimary : LeverTheme.glassControlFill)
+                                .foregroundStyle(builtQuestionAnswers != nil ? LeverTheme.surface : LeverTheme.inkTertiary)
                                 .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                         }
                         .buttonStyle(.plain)
-                        .disabled(disabled)
+                        .disabled(disabled || builtQuestionAnswers == nil)
 
                         Button {
-                            onSubmit(nil, true)
+                            onSubmit(RequestAnswer(allow: false, optionId: nil, answers: [:]), false)
                         } label: {
-                            Text("本轮允许")
-                                .font(.system(size: 13, weight: .semibold))
-                                .padding(.horizontal, 12)
-                                .frame(height: 38)
-                                .background(LeverTheme.surfaceInset)
-                                .foregroundStyle(LeverTheme.inkPrimary)
-                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(disabled)
-
-                        Button {
-                            onSubmit(RequestAnswer(allow: false, optionId: nil, answers: nil), false)
-                        } label: {
-                            Text("拒绝")
-                                .font(.system(size: 13, weight: .semibold))
-                                .padding(.horizontal, 14)
+                            Text("忽略")
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .padding(.horizontal, 16)
                                 .frame(height: 38)
                                 .background(LeverTheme.surfaceInset)
                                 .foregroundStyle(LeverTheme.inkSecondary)
@@ -640,6 +1026,88 @@ struct RequestActionCard: View {
                         }
                         .buttonStyle(.plain)
                         .disabled(disabled)
+                    }
+                }
+            } else {
+                VStack(spacing: 8) {
+                    if let opts = request.options, !opts.isEmpty {
+                        let hasAllowOption = opts.contains { $0.allow == true }
+                        HStack(spacing: 8) {
+                            ForEach(opts) { opt in
+                                Button {
+                                    onSubmit(RequestAnswer(allow: opt.allow ?? false, optionId: opt.id, answers: nil), false)
+                                } label: {
+                                    Text(opt.name)
+                                        .font(.system(size: 13, weight: .semibold))
+                                        .frame(maxWidth: .infinity)
+                                        .frame(height: 38)
+                                        .background(opt.allow == true ? LeverTheme.inkPrimary : LeverTheme.surfaceInset)
+                                        .foregroundStyle(opt.allow == true ? LeverTheme.surface : LeverTheme.inkPrimary)
+                                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(disabled)
+                            }
+                        }
+                        if hasAllowOption {
+                            Button {
+                                onSubmit(nil, true)
+                            } label: {
+                                Text("本轮全部允许")
+                                    .font(.system(size: 12.5, weight: .semibold))
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 34)
+                                    .background(LeverTheme.surfaceInset)
+                                    .foregroundStyle(LeverTheme.inkPrimary)
+                                    .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(disabled)
+                        }
+                    } else {
+                        HStack(spacing: 8) {
+                            Button {
+                                onSubmit(request.allowOnce ?? RequestAnswer(allow: true, optionId: nil, answers: nil), false)
+                            } label: {
+                                Text("允许一次")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 38)
+                                    .background(LeverTheme.inkPrimary)
+                                    .foregroundStyle(LeverTheme.surface)
+                                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(disabled)
+
+                            Button {
+                                onSubmit(nil, true)
+                            } label: {
+                                Text("本轮允许")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .padding(.horizontal, 12)
+                                    .frame(height: 38)
+                                    .background(LeverTheme.surfaceInset)
+                                    .foregroundStyle(LeverTheme.inkPrimary)
+                                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(disabled)
+
+                            Button {
+                                onSubmit(RequestAnswer(allow: false, optionId: nil, answers: nil), false)
+                            } label: {
+                                Text("拒绝")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .padding(.horizontal, 14)
+                                    .frame(height: 38)
+                                    .background(LeverTheme.surfaceInset)
+                                    .foregroundStyle(LeverTheme.inkSecondary)
+                                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(disabled)
+                        }
                     }
                 }
             }
@@ -651,13 +1119,136 @@ struct RequestActionCard: View {
             RoundedRectangle(cornerRadius: 15, style: .continuous)
                 .strokeBorder(LeverTheme.hairlineStrong, lineWidth: 0.5)
         )
+        .onAppear {
+            guard !initializedDefaults else { return }
+            initializedDefaults = true
+            for q in request.questions ?? [] {
+                if let initVal = q.initialAnswer, !initVal.isEmpty {
+                    if q.options?.contains(where: { $0.id == initVal }) == true {
+                        selectedOptions[q.id] = [initVal]
+                    } else {
+                        customAnswers[q.id] = initVal
+                    }
+                }
+            }
+        }
     }
 
-    private var canSubmitQuestions: Bool {
-        guard let qs = request.questions, !qs.isEmpty else { return false }
-        return qs.allSatisfy { q in
-            !(answers[q.id]?.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.isEmpty ?? true)
+    @ViewBuilder
+    private func questionSection(_ q: RequestQuestion) -> some View {
+        let customText = customAnswers[q.id] ?? ""
+        let activeChoices = customText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? (selectedOptions[q.id] ?? []) : []
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 5) {
+                let heading: String = {
+                    if let h = q.header, !h.isEmpty, h != q.text {
+                        return "\(h) · \(q.text)"
+                    }
+                    return q.text
+                }()
+                Text(heading)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(LeverTheme.inkPrimary)
+                if !q.isRequired {
+                    Text("(选填)")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(LeverTheme.inkTertiary)
+                }
+            }
+
+            if let opts = q.options, !opts.isEmpty {
+                ForEach(opts) { opt in
+                    let selected = activeChoices.contains(opt.id)
+                    Button {
+                        Haptics.light()
+                        customAnswers[q.id] = ""
+                        toggleOption(question: q, option: opt)
+                    } label: {
+                        HStack(alignment: .top, spacing: 8) {
+                            Image(systemName: selected ? (q.multiple == true ? "checkmark.square.fill" : "largecircle.fill.circle") : (q.multiple == true ? "square" : "circle"))
+                                .foregroundStyle(selected ? LeverTheme.inkPrimary : LeverTheme.inkTertiary)
+                                .padding(.top, 1.5)
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 5) {
+                                    Text(opt.name)
+                                        .font(.system(size: 13, weight: selected ? .semibold : .regular))
+                                        .foregroundStyle(LeverTheme.inkPrimary)
+                                    if opt.recommended == true {
+                                        Text("推荐")
+                                            .font(.system(size: 10, weight: .semibold))
+                                            .foregroundStyle(LeverTheme.inkSecondary)
+                                            .padding(.horizontal, 5)
+                                            .padding(.vertical, 1.5)
+                                            .background(LeverTheme.surfacePill)
+                                            .clipShape(Capsule())
+                                    }
+                                }
+                                if let desc = opt.description, !desc.isEmpty, desc != opt.name {
+                                    Text(desc)
+                                        .font(.system(size: 11.5))
+                                        .foregroundStyle(LeverTheme.inkTertiary)
+                                }
+                            }
+                            Spacer()
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                        .background(selected ? LeverTheme.surfacePill : LeverTheme.surfaceInset)
+                        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            if q.allowsCustom || (q.options?.isEmpty ?? true) {
+                let placeholder = q.placeholder?.isEmpty == false
+                    ? q.placeholder!
+                    : ((q.options?.isEmpty == false) ? "或输入自定义回答…" : "输入回答…")
+                let binding = Binding<String>(
+                    get: { customAnswers[q.id] ?? "" },
+                    set: { next in
+                        customAnswers[q.id] = next
+                        if !next.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            selectedOptions[q.id] = []
+                        }
+                    }
+                )
+                Group {
+                    if q.secret == true {
+                        SecureField(placeholder, text: binding)
+                    } else {
+                        TextField(placeholder, text: binding)
+                    }
+                }
+                .font(.system(size: 13.5))
+                .padding(.horizontal, 10)
+                .frame(height: 38)
+                .background(LeverTheme.surfaceInset)
+                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+            }
         }
+    }
+
+    private var builtQuestionAnswers: [String: [String]]? {
+        guard let qs = request.questions, !qs.isEmpty else { return nil }
+        var out: [String: [String]] = [:]
+        for q in qs {
+            let custom = (customAnswers[q.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !custom.isEmpty {
+                out[q.id] = [custom]
+                continue
+            }
+            let choices = (selectedOptions[q.id] ?? []).filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            if !choices.isEmpty {
+                out[q.id] = choices
+                continue
+            }
+            if q.isRequired {
+                return nil
+            }
+            out[q.id] = []
+        }
+        return out
     }
 
     private var resolvedSummary: String {
@@ -666,7 +1257,12 @@ struct RequestActionCard: View {
                let match = request.options?.first(where: { $0.id == optId }) {
                 return "已选择：\(match.name)"
             }
-            if let qa = ans.answers, !qa.isEmpty {
+            if request.type == "question" {
+                if !ans.allow { return "已忽略" }
+                if let qa = ans.answers, !qa.isEmpty {
+                    let joined = qa.values.flatMap { $0 }.filter { !$0.isEmpty }.joined(separator: "，")
+                    return joined.isEmpty ? "已提交回答" : "已回答：\(joined)"
+                }
                 return "已提交回答"
             }
             return ans.allow ? "已允许执行" : "已拒绝"
@@ -675,7 +1271,7 @@ struct RequestActionCard: View {
     }
 
     private func toggleOption(question: RequestQuestion, option: RequestOption) {
-        var list = answers[question.id] ?? []
+        var list = selectedOptions[question.id] ?? []
         if question.multiple == true {
             if let idx = list.firstIndex(of: option.id) {
                 list.remove(at: idx)
@@ -685,7 +1281,7 @@ struct RequestActionCard: View {
         } else {
             list = [option.id]
         }
-        answers[question.id] = list
+        selectedOptions[question.id] = list
     }
 }
 
@@ -731,16 +1327,27 @@ struct MarkdownTextView: View, Equatable {
     let foreground: Color
     var isUserBubble: Bool = false
     var isStreaming = false
+    var citations: [Citation]? = nil
 
     static func == (lhs: MarkdownTextView, rhs: MarkdownTextView) -> Bool {
-        lhs.text == rhs.text && lhs.isUserBubble == rhs.isUserBubble && lhs.isStreaming == rhs.isStreaming && lhs.foreground == rhs.foreground
+        lhs.text == rhs.text
+            && lhs.isUserBubble == rhs.isUserBubble
+            && lhs.isStreaming == rhs.isStreaming
+            && lhs.foreground == rhs.foreground
+            && lhs.citations == rhs.citations
     }
 
     var body: some View {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty {
-            MarkdownContentView(text: trimmed, foreground: foreground, isUserBubble: isUserBubble, isStreaming: isStreaming)
-                .equatable()
+            MarkdownContentView(
+                text: trimmed,
+                foreground: foreground,
+                isUserBubble: isUserBubble,
+                isStreaming: isStreaming,
+                citations: citations
+            )
+            .equatable()
         }
     }
 }
@@ -837,7 +1444,185 @@ struct NavSyncSubtitleView: View {
                 .font(.system(size: 11.5))
                 .foregroundStyle(LeverTheme.inkTertiary)
                 .lineLimit(1)
+                .contentTransition(.numericText())
         }
-        .animation(.easeOut(duration: 0.18), value: isSyncing)
+        .animation(.easeOut(duration: 0.2), value: isSyncing)
+        .animation(.easeOut(duration: 0.2), value: text)
+    }
+}
+
+/// Subtle breathing status indicator for live sending/running pills (respects Reduce Motion).
+struct PulsingStatusDot: View {
+    let color: Color
+    var size: CGFloat = 5.5
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var pulsing = false
+
+    var body: some View {
+        Circle()
+            .fill(color)
+            .frame(width: size, height: size)
+            .opacity(reduceMotion ? 1.0 : (pulsing ? 0.36 : 1.0))
+            .scaleEffect(reduceMotion ? 1.0 : (pulsing ? 0.84 : 1.0))
+            .onAppear {
+                guard !reduceMotion else { return }
+                withAnimation(.easeInOut(duration: 0.85).repeatForever(autoreverses: true)) {
+                    pulsing = true
+                }
+            }
+    }
+}
+
+/// Tracks which timeline items belong to the initial/prepended history vs live bottom arrivals
+/// so only newly sent or live-arrived topics and replies play entrance motion.
+struct TimelineArrivalState: Equatable {
+    var baselineEstablished: Bool = false
+    var knownIDs: Set<String> = []
+    var previousTailID: String? = nil
+    var animatedIDs: Set<String> = []
+    var highlightedIDs: Set<String> = []
+
+    mutating func reset() {
+        baselineEstablished = false
+        knownIDs.removeAll()
+        previousTailID = nil
+        animatedIDs.removeAll()
+        highlightedIDs.removeAll()
+    }
+
+    mutating func markSent(viewID: String, highlight: Bool = true) {
+        baselineEstablished = true
+        animatedIDs.insert(viewID)
+        if highlight {
+            highlightedIDs.insert(viewID)
+        }
+    }
+
+    func shouldAnimateEntrance(
+        for viewID: String,
+        at index: Int,
+        in allViewIDs: [String],
+        isVisible: Bool,
+        isLoadingOlder: Bool
+    ) -> Bool {
+        if animatedIDs.contains(viewID) { return true }
+        guard baselineEstablished, isVisible, !isLoadingOlder else { return false }
+        guard !knownIDs.contains(viewID) else { return false }
+        if let prevTail = previousTailID, let tailIdx = allViewIDs.lastIndex(of: prevTail) {
+            return index > tailIdx
+        }
+        return knownIDs.isEmpty
+    }
+
+    func shouldHighlightArrival(for viewID: String) -> Bool {
+        highlightedIDs.contains(viewID)
+    }
+
+    @discardableResult
+    mutating func reconcile(
+        viewIDs: [String],
+        initialLoadFinished: Bool,
+        isVisible: Bool,
+        isLoadingOlder: Bool
+    ) -> Int {
+        var appendedCount = 0
+        if baselineEstablished {
+            let tailIdx = previousTailID.flatMap { viewIDs.lastIndex(of: $0) }
+            for (idx, id) in viewIDs.enumerated() where !knownIDs.contains(id) {
+                let isAppendedAtBottom: Bool = {
+                    if let tailIdx { return idx > tailIdx }
+                    return knownIDs.isEmpty
+                }()
+                if isVisible && !isLoadingOlder && isAppendedAtBottom {
+                    animatedIDs.insert(id)
+                    appendedCount += 1
+                }
+                knownIDs.insert(id)
+            }
+        } else {
+            knownIDs.formUnion(viewIDs)
+            if initialLoadFinished {
+                baselineEstablished = true
+            }
+        }
+        if let last = viewIDs.last {
+            previousTailID = last
+        } else if baselineEstablished {
+            previousTailID = nil
+        }
+        return appendedCount
+    }
+}
+
+/// Pure GPU-composited entrance animation (rise + subtle scale + fade + optional brief monochrome rim)
+/// applied only to newly sent or live-arrived timeline rows so layout height settles on frame 0.
+struct TimelineItemEntranceModifier: ViewModifier {
+    let animate: Bool
+    let anchor: UnitPoint
+    let highlightCornerRadius: CGFloat?
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var revealed: Bool
+    @State private var highlightStrength: Double
+
+    init(animate: Bool, anchor: UnitPoint = .bottom, highlightCornerRadius: CGFloat? = nil) {
+        self.animate = animate
+        self.anchor = anchor
+        self.highlightCornerRadius = highlightCornerRadius
+        _revealed = State(initialValue: !animate)
+        _highlightStrength = State(initialValue: (animate && highlightCornerRadius != nil) ? 1.0 : 0.0)
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .overlay {
+                if let radius = highlightCornerRadius, highlightStrength > 0.005 {
+                    RoundedRectangle(cornerRadius: radius, style: .continuous)
+                        .fill(LeverTheme.inkPrimary.opacity(0.032 * highlightStrength))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: radius, style: .continuous)
+                                .strokeBorder(LeverTheme.inkPrimary.opacity(0.28 * highlightStrength), lineWidth: 1.2)
+                        )
+                        .allowsHitTesting(false)
+                }
+            }
+            .opacity(revealed ? 1 : 0)
+            .offset(y: (revealed || reduceMotion) ? 0 : 20)
+            .scaleEffect((revealed || reduceMotion) ? 1 : 0.96, anchor: anchor)
+            .onAppear {
+                guard !revealed else { return }
+                if reduceMotion {
+                    withAnimation(.easeOut(duration: 0.18)) {
+                        revealed = true
+                    }
+                } else {
+                    withAnimation(.spring(response: 0.38, dampingFraction: 0.84)) {
+                        revealed = true
+                    }
+                }
+                if highlightCornerRadius != nil && highlightStrength > 0 {
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(320))
+                        withAnimation(.easeOut(duration: 0.85)) {
+                            highlightStrength = 0
+                        }
+                    }
+                }
+            }
+    }
+}
+
+extension View {
+    func timelineItemEntrance(
+        animate: Bool,
+        anchor: UnitPoint = .bottom,
+        highlightCornerRadius: CGFloat? = nil
+    ) -> some View {
+        modifier(TimelineItemEntranceModifier(
+            animate: animate,
+            anchor: anchor,
+            highlightCornerRadius: highlightCornerRadius
+        ))
     }
 }

@@ -26,13 +26,19 @@ extension LeverStore {
 
             let fetchedDevices: [DeviceInfo] = try await bridge.request("GET", path: "\(sPath)/devices")
             guard revision == workspaceRevision else { return }
-            if devices != fetchedDevices {
+            let devicesProjectionChanged = devices.count != fetchedDevices.count
+                || zip(devices, fetchedDevices).contains { !$0.isProjectionEqual(to: $1) }
+            if devicesProjectionChanged {
                 let oldIds = Set(hostDevices.map(\.id))
                 devices = fetchedDevices
                 db.saveKV(fetchedDevices, forKey: "devices")
                 let activeIds = Set(hostDevices.map(\.id))
                 for removedId in oldIds.subtracting(activeIds) {
                     liveRunsByDevice[removedId] = nil
+                    overviewRunsByDevice.removeValue(forKey: removedId)
+                    let removedPrefix = "\(removedId):"
+                    comparisonResultsByKey = comparisonResultsByKey.filter { !$0.key.hasPrefix(removedPrefix) }
+                    comparisonErrorByKey = comparisonErrorByKey.filter { !$0.key.hasPrefix(removedPrefix) }
                     for old in indexByDevice[removedId] ?? [] where old.kind == "chat" {
                         forgetHistory(device: removedId, chat: old.id)
                     }
@@ -41,6 +47,20 @@ extension LeverStore {
                     indexCursors.removeValue(forKey: removedId)
                     providersByDevice.removeValue(forKey: removedId)
                     starredModelsByDevice.removeValue(forKey: removedId)
+                    removeComposerDrafts(forDevice: removedId)
+                    removeLastExitedChats(forDevice: removedId)
+                    removeAgentOrderState(forDevice: removedId)
+                    let devPrefix = "\(removedId):"
+                    let hadAgentSel = rememberedSelectionsByAgent.keys.contains { $0.hasPrefix(devPrefix) }
+                    if hadAgentSel {
+                        rememberedSelectionsByAgent = rememberedSelectionsByAgent.filter { !$0.key.hasPrefix(devPrefix) }
+                        db.saveKV(rememberedSelectionsByAgent, forKey: "composer_selections")
+                    }
+                    let hadSessSel = rememberedSelectionsBySession.keys.contains { $0.hasPrefix(devPrefix) }
+                    if hadSessSel {
+                        rememberedSelectionsBySession = rememberedSelectionsBySession.filter { !$0.key.hasPrefix(devPrefix) }
+                        db.saveKV(rememberedSelectionsBySession, forKey: "composer_session_selections")
+                    }
                     db.deleteScope("index:\(removedId)")
                     db.deleteScope("priv:\(removedId)")
                     db.deleteKV("index_cursor:\(removedId)")
@@ -118,6 +138,8 @@ extension LeverStore {
 
     private struct HistoryPage {
         let records: [ArchiveRecord]
+        let queuedRuns: [ArchiveRecord]
+        let comparisons: [ComparisonRecord]
         let hasMore: Bool?
         let nextBefore: Int64?
         let minEntrySequence: Int64?
@@ -126,7 +148,7 @@ extension LeverStore {
     private func ownerHistory(device: String, space: String, chat: String, topic: String? = nil, before: Int64? = nil, after: Int64 = 0, legacy: String) async throws -> HistoryPage {
         guard hasNativeOwner(device) else {
             let records: [ArchiveRecord] = try await bridge.request("GET", path: legacy)
-            return HistoryPage(records: records, hasMore: nil, nextBefore: nil, minEntrySequence: nil)
+            return HistoryPage(records: records, queuedRuns: [], comparisons: [], hasMore: nil, nextBefore: nil, minEntrySequence: nil)
         }
         let resource = topic.map { "sessions/\($0)/runs" } ?? "chats/\(chat)"
         var path = "\(space)/nodes/\(device)/\(resource)?limit=\(pageSize)&before=\(before ?? 0)&steps=lazy"
@@ -136,7 +158,14 @@ extension LeverStore {
         do {
             let page: PeerHistory = try await bridge.request("GET", path: path)
             let minEntry = page.entries?.compactMap(\.sequence).filter { $0 > 0 }.min()
-            return HistoryPage(records: page.records, hasMore: page.hasMore, nextBefore: page.nextBefore, minEntrySequence: minEntry)
+            return HistoryPage(
+                records: page.records,
+                queuedRuns: page.queuedRecords,
+                comparisons: page.comparisons ?? [],
+                hasMore: page.hasMore,
+                nextBefore: page.nextBefore,
+                minEntrySequence: minEntry
+            )
         } catch {
             if case LeverCoreError.http(let code, _) = error, [401,403,404].contains(code) {
                 forgetHistory(device: device, chat: chat)
@@ -151,8 +180,14 @@ extension LeverStore {
         switch intent.kind {
         case "send": path = "messages"
         case "answer": path = "requests/\(intent.requestId ?? "")/answer"
+        case "cancel_request_timeout": path = "requests/\(intent.requestId ?? "")/cancel-timeout"
         case "allow_run": path = "runs/\(intent.runId ?? "")/approvals"
+        case "queue_action": path = "runs/\(intent.runId ?? "")/queue"
         case "stop": path = "runs/\(intent.runId ?? "")/stop"
+        case "pause": path = "runs/\(intent.runId ?? "")/pause"
+        case "retry": path = "runs/\(intent.runId ?? "")/retry"
+        case "resume": path = "runs/\(intent.runId ?? "")/resume"
+        case "resolve_unknown": path = "runs/\(intent.runId ?? "")/resolve"
         case "resume_queue": path = "sessions/\(intent.sessionId ?? "")/queue/resume"
         default: throw LeverCoreError.message("此设备不支持该操作")
         }
@@ -174,6 +209,9 @@ extension LeverStore {
             let topicPrefix = "\(key)|"
             chatRecordsByKey.removeValue(forKey: key)
             chatCursorsByKey.removeValue(forKey: key)
+            queuedRunsByChatKey.removeValue(forKey: key)
+            queuedRunsByTopicKey = queuedRunsByTopicKey.filter { !$0.key.hasPrefix(topicPrefix) }
+            comparisonsByChatKey.removeValue(forKey: key)
             hasMoreMainByKey.removeValue(forKey: key)
             chatNextBeforeByKey.removeValue(forKey: key)
             loadedTailKeys.remove(key)
@@ -186,20 +224,52 @@ extension LeverStore {
         }
     }
 
+    private struct LiveRunOverlayKey: Equatable, Comparable {
+        let sessionId: String
+        let status: String
+        let pendingCount: Int
+
+        static func < (lhs: Self, rhs: Self) -> Bool {
+            if lhs.sessionId != rhs.sessionId { return lhs.sessionId < rhs.sessionId }
+            if lhs.status != rhs.status { return lhs.status < rhs.status }
+            return lhs.pendingCount < rhs.pendingCount
+        }
+    }
+
+    private func liveRunOverlaySignature(_ runs: [ArchiveRecord]?) -> [LiveRunOverlayKey] {
+        guard let runs, !runs.isEmpty else { return [] }
+        return runs.compactMap { run in
+            guard run.superseded != true, let sid = run.sessionId, !sid.isEmpty else { return nil }
+            let st = run.status ?? ""
+            let pending = run.pendingCount ?? 0
+            guard blocksClearingRunStatus(st) || pending > 0 else { return nil }
+            return LiveRunOverlayKey(sessionId: sid, status: st, pendingCount: pending)
+        }.sorted()
+    }
+
     private func syncDeviceIndex(deviceId: String, spacePath: String) async -> Bool {
         if hasNativeOwner(deviceId) {
             do {
                 let index: PeerIndex = try await bridge.request("GET", path: "\(spacePath)/nodes/\(deviceId)/overview?progress=1")
-                let prevLiveRuns = liveRunsByDevice[deviceId]
+                let prevOverlaySig = liveRunOverlaySignature(liveRunsByDevice[deviceId])
                 liveRunsByDevice[deviceId] = index.activeRuns ?? []
+                let nextOverviewRuns = (index.runs ?? []).map(\.record)
+                let overviewRunsChanged = overviewRunsByDevice[deviceId] != nextOverviewRuns
+                if overviewRunsChanged {
+                    overviewRunsByDevice[deviceId] = nextOverviewRuns
+                }
                 if var active = index.activeRuns, let tracked = activities.current, tracked.node == deviceId,
                    !active.contains(where: { $0.id == tracked.run }), index.chats?.contains(where: { $0.id == tracked.chat }) == true,
                    let detail: PeerHistory.RunEnvelope = try? await bridge.request("GET", path: "\(spacePath)/nodes/\(deviceId)/runs/\(urlEncode(tracked.run))") {
                     active.append(detail.run.record)
                     liveRunsByDevice[deviceId] = active
                 }
+                let nextOverlaySig = liveRunOverlaySignature(liveRunsByDevice[deviceId])
                 let rows = sortRecords(index.records)
-                let changed = indexByDevice[deviceId] != rows || !(privateIndexByDevice[deviceId] ?? []).isEmpty || prevLiveRuns != liveRunsByDevice[deviceId]
+                let changed = indexByDevice[deviceId] != rows
+                    || !(privateIndexByDevice[deviceId] ?? []).isEmpty
+                    || prevOverlaySig != nextOverlaySig
+                    || overviewRunsChanged
                 if changed {
                     let visible = Set(rows.filter { $0.kind == "chat" }.map(\.id))
                     for old in indexByDevice[deviceId] ?? [] where old.kind == "chat" && !visible.contains(old.id) {
@@ -215,6 +285,7 @@ extension LeverStore {
             } catch {
                 if case LeverCoreError.http(let code, _) = error, [401,403,404].contains(code) {
                     liveRunsByDevice[deviceId] = nil
+                    overviewRunsByDevice.removeValue(forKey: deviceId)
                     for old in indexByDevice[deviceId] ?? [] where old.kind == "chat" { forgetHistory(device: deviceId, chat: old.id) }
                     let changed = !(indexByDevice[deviceId] ?? []).isEmpty || !(privateIndexByDevice[deviceId] ?? []).isEmpty
                     indexByDevice[deviceId] = []; privateIndexByDevice[deviceId] = []
@@ -320,6 +391,12 @@ extension LeverStore {
         return hasMoreTopicByKey[topicPageKey(chatKey: key, topicId: topicId)] ?? false
     }
 
+    func chatContiguousMinSequence(deviceId: String, chatId: String, isPrivate: Bool) -> Int64? {
+        let key = chatKey(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate)
+        guard hasMoreMainByKey[key] == true, let floor = chatNextBeforeByKey[key], floor > 0 else { return nil }
+        return floor
+    }
+
     func topicContiguousMinSequence(deviceId: String, chatId: String, isPrivate: Bool, topicId: String) -> Int64? {
         let key = chatKey(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate)
         let tKey = topicPageKey(chatKey: key, topicId: topicId)
@@ -402,12 +479,32 @@ extension LeverStore {
             let page = try await ownerHistory(device: parsed.deviceId, space: sPath, chat: parsed.chatId, after: afterSeq, legacy: path)
             let incoming = page.records
             prewarmMarkdown(from: incoming)
+            var chatChanged = false
             let merged = mergeRecords(existing: chatRecordsByKey[key] ?? [], incoming: incoming)
             if chatRecordsByKey[key] != merged {
                 chatRecordsByKey[key] = merged
+                chatChanged = true
+                db.upsertRecords(scope: "chat:\(key)", records: incoming)
+            }
+            if hasNativeOwner(parsed.deviceId) {
+                let sortedQueued = page.queuedRuns.sorted { ($0.sequence ?? 0) < ($1.sequence ?? 0) }
+                if queuedRunsByChatKey[key] != sortedQueued {
+                    queuedRunsByChatKey[key] = sortedQueued
+                    chatChanged = true
+                }
+                let mergedComps = mergeComparisons(existing: comparisonsByChatKey[key] ?? [], incoming: page.comparisons)
+                if comparisonsByChatKey[key] != mergedComps {
+                    comparisonsByChatKey[key] = mergedComps
+                    chatChanged = true
+                }
+            }
+            reconcilePendingSends(deviceId: parsed.deviceId, chatId: parsed.chatId, isPrivate: parsed.isPrivate)
+            if chatChanged {
                 invalidateChatCache(forKey: key)
                 drawerDataCache.removeAll(keepingCapacity: true)
-                db.upsertRecords(scope: "chat:\(key)", records: incoming)
+            }
+            if key == activeChatKey, let comps = comparisonsByChatKey[key], !comps.isEmpty {
+                refreshActiveComparisons(deviceId: parsed.deviceId, comparisons: comps)
             }
             if chatLoadErrorByKey[key] != nil {
                 chatLoadErrorByKey.removeValue(forKey: key)
@@ -419,7 +516,12 @@ extension LeverStore {
             let wasInitialTail = !loadedTailKeys.contains(key)
             loadedTailKeys.insert(key)
 
-            if wasInitialTail || hasMoreMainByKey[key] == nil {
+            let deltaHasGap = !wasInitialTail
+                && afterSeq > 0
+                && page.hasMore == true
+                && (page.minEntrySequence ?? 0) > afterSeq
+
+            if wasInitialTail || hasMoreMainByKey[key] == nil || deltaHasGap {
                 if let explicitMore = page.hasMore {
                     if explicitMore,
                        let cursor = page.minEntrySequence
@@ -483,11 +585,22 @@ extension LeverStore {
                 $0.kind == "run" && $0.sessionId == mainId && $0.superseded != true && ($0.sequence ?? Int64.max) < oldestSeq
             }
             let merged = mergeRecords(existing: chatRecordsByKey[key] ?? [], incoming: incoming)
+            var changed = false
             if chatRecordsByKey[key] != merged {
                 chatRecordsByKey[key] = merged
+                changed = true
+                db.upsertRecords(scope: "chat:\(key)", records: incoming)
+            }
+            if !page.comparisons.isEmpty {
+                let mergedComps = mergeComparisons(existing: comparisonsByChatKey[key] ?? [], incoming: page.comparisons)
+                if comparisonsByChatKey[key] != mergedComps {
+                    comparisonsByChatKey[key] = mergedComps
+                    changed = true
+                }
+            }
+            if changed {
                 invalidateChatCache(forKey: key)
                 drawerDataCache.removeAll(keepingCapacity: true)
-                db.upsertRecords(scope: "chat:\(key)", records: incoming)
             }
             if let explicitMore = page.hasMore {
                 let nextCursor = page.minEntrySequence
@@ -584,12 +697,24 @@ extension LeverStore {
             let page = try await ownerHistory(device: deviceId, space: sPath, chat: chatId, topic: topicId, after: afterSeq, legacy: path)
             let incoming = page.records
             prewarmMarkdown(from: incoming)
+            var topicChanged = false
             let merged = mergeRecords(existing: chatRecordsByKey[key] ?? [], incoming: incoming)
             if chatRecordsByKey[key] != merged {
                 chatRecordsByKey[key] = merged
+                topicChanged = true
+                db.upsertRecords(scope: "chat:\(key)", records: incoming)
+            }
+            if hasNativeOwner(deviceId) {
+                let sortedQueued = page.queuedRuns.sorted { ($0.sequence ?? 0) < ($1.sequence ?? 0) }
+                if queuedRunsByTopicKey[tKey] != sortedQueued {
+                    queuedRunsByTopicKey[tKey] = sortedQueued
+                    topicChanged = true
+                }
+            }
+            reconcilePendingSends(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate)
+            if topicChanged {
                 invalidateChatCache(forKey: key)
                 drawerDataCache.removeAll(keepingCapacity: true)
-                db.upsertRecords(scope: "chat:\(key)", records: incoming)
             }
             if chatLoadErrorByKey[tKey] != nil {
                 chatLoadErrorByKey.removeValue(forKey: tKey)
@@ -597,8 +722,13 @@ extension LeverStore {
             let wasInitialTail = !loadedTailKeys.contains(tKey)
             loadedTailKeys.insert(tKey)
 
-            if wasInitialTail || hasMoreTopicByKey[tKey] == nil {
-                let topicRuns = incoming.filter { $0.kind == "run" && $0.sessionId == topicId && $0.superseded != true }
+            let topicRuns = incoming.filter { $0.kind == "run" && $0.sessionId == topicId && $0.superseded != true }
+            let deltaHasGap = !wasInitialTail
+                && afterSeq > 0
+                && topicRuns.count >= pageSize
+                && (page.nextBefore ?? 0) > afterSeq
+
+            if wasInitialTail || hasMoreTopicByKey[tKey] == nil || deltaHasGap {
                 let minSeq = topicRuns.compactMap(\.sequence).min() ?? 0
                 if let explicitNext = page.nextBefore, explicitNext > 0 {
                     topicNextBeforeByKey[tKey] = explicitNext
@@ -682,10 +812,10 @@ extension LeverStore {
         var candidates: [(deviceId: String, chatId: String, isPrivate: Bool, topicId: String, tKey: String)] = []
         for row in cachedFeedRows {
             for cue in row.activeTopics {
-                let cKey = chatKey(deviceId: row.device.id, chatId: cue.chatId, isPrivate: row.isPrivate)
+                let cKey = chatKey(deviceId: row.device.id, chatId: cue.chatId, isPrivate: cue.isPrivate)
                 let tKey = topicPageKey(chatKey: cKey, topicId: cue.id)
                 guard !prefetchedTopicKeys.contains(tKey), !loadedTailKeys.contains(tKey) else { continue }
-                candidates.append((row.device.id, cue.chatId, row.isPrivate, cue.id, tKey))
+                candidates.append((row.device.id, cue.chatId, cue.isPrivate, cue.id, tKey))
                 if candidates.count >= 3 { break }
             }
             if candidates.count >= 3 { break }
@@ -737,11 +867,22 @@ extension LeverStore {
                 $0.kind == "run" && $0.sessionId == topicId && $0.superseded != true && ($0.sequence ?? Int64.max) < oldestSeq
             }
             let merged = mergeRecords(existing: chatRecordsByKey[key] ?? [], incoming: incoming)
+            var changed = false
             if chatRecordsByKey[key] != merged {
                 chatRecordsByKey[key] = merged
+                changed = true
+                db.upsertRecords(scope: "chat:\(key)", records: incoming)
+            }
+            if !page.comparisons.isEmpty {
+                let mergedComps = mergeComparisons(existing: comparisonsByChatKey[key] ?? [], incoming: page.comparisons)
+                if comparisonsByChatKey[key] != mergedComps {
+                    comparisonsByChatKey[key] = mergedComps
+                    changed = true
+                }
+            }
+            if changed {
                 invalidateChatCache(forKey: key)
                 drawerDataCache.removeAll(keepingCapacity: true)
-                db.upsertRecords(scope: "chat:\(key)", records: incoming)
             }
             let minReturned = olderTopicRuns.compactMap(\.sequence).min() ?? 0
             if let explicitNext = page.nextBefore, explicitNext > 0, explicitNext < oldestSeq {
@@ -800,6 +941,10 @@ extension LeverStore {
         localClearedCursors = await db.loadKVAsync("cleared_cursors", as: [String: Int64].self) ?? [:]
         starredModelsByDevice = await db.loadKVAsync("starred_models", as: [String: [String: [String]]].self) ?? [:]
         providersByDevice = await db.loadKVAsync("providers_by_device", as: [String: [ProviderCatalog]].self) ?? [:]
+        rememberedSelectionsByAgent = await db.loadKVAsync("composer_selections", as: [String: RememberedModelSelection].self) ?? [:]
+        rememberedSelectionsBySession = await db.loadKVAsync("composer_session_selections", as: [String: RememberedSessionSelection].self) ?? [:]
+        lastExitedChatByAgent = await db.loadKVAsync("last_exited_chat_by_agent", as: [String: String].self) ?? [:]
+        composerDrafts = await db.loadKVAsync("composer_drafts", as: [String: ComposerDraft].self) ?? [:]
         account = await db.loadKVAsync("account", as: AccountInfo.self)
         devices = await db.loadKVAsync("devices", as: [DeviceInfo].self) ?? []
         hubReadCursors = await db.loadKVAsync("hub_read_cursors", as: [String: [String: Int64]].self) ?? [:]
@@ -867,6 +1012,93 @@ extension LeverStore {
                 try? await Task.sleep(nanoseconds: intervalNs)
                 if Task.isCancelled { break }
                 await self.refreshAll(silent: true)
+            }
+        }
+    }
+
+    // MARK: - Comparisons Hydration
+
+    func comparisonKey(deviceId: String, comparisonId: String) -> String {
+        "\(deviceId):\(comparisonId)"
+    }
+
+    func comparisonResults(deviceId: String, comparisonId: String) -> [ComparisonResultItem] {
+        comparisonResultsByKey[comparisonKey(deviceId: deviceId, comparisonId: comparisonId)] ?? []
+    }
+
+    func isLoadingComparison(deviceId: String, comparisonId: String) -> Bool {
+        loadingComparisonKeys.contains(comparisonKey(deviceId: deviceId, comparisonId: comparisonId))
+    }
+
+    func comparisonError(deviceId: String, comparisonId: String) -> String? {
+        comparisonErrorByKey[comparisonKey(deviceId: deviceId, comparisonId: comparisonId)]
+    }
+
+    private func mergeComparisons(existing: [ComparisonRecord], incoming: [ComparisonRecord]) -> [ComparisonRecord] {
+        guard !incoming.isEmpty else { return existing }
+        var map = Dictionary(uniqueKeysWithValues: existing.map { ($0.id, $0) })
+        for comp in incoming {
+            map[comp.id] = comp
+        }
+        return map.values.sorted {
+            if $0.sequence != $1.sequence { return $0.sequence < $1.sequence }
+            return $0.id < $1.id
+        }
+    }
+
+    func loadComparisonResults(deviceId: String, comparisonId: String, silent: Bool = false) async {
+        guard let sPath = spacePath, hasNativeOwner(deviceId) else { return }
+        let key = comparisonKey(deviceId: deviceId, comparisonId: comparisonId)
+        guard !loadingComparisonKeys.contains(key) else { return }
+        if !silent {
+            loadingComparisonKeys.insert(key)
+        }
+        defer {
+            if !silent {
+                loadingComparisonKeys.remove(key)
+            }
+        }
+        do {
+            let resp: PeerComparisonResponse = try await bridge.request(
+                "GET",
+                path: "\(sPath)/nodes/\(deviceId)/comparisons/\(urlEncode(comparisonId))?steps=lazy"
+            )
+            var reqsByRun: [String: [ArchiveRecord]] = [:]
+            for req in (resp.requests ?? []).map(\.record) {
+                if let rid = req.runId {
+                    reqsByRun[rid, default: []].append(req)
+                }
+            }
+            let items = resp.results.map { entry -> ComparisonResultItem in
+                let runRec = entry.run.record
+                return ComparisonResultItem(
+                    session: entry.session.record,
+                    run: runRec,
+                    requests: reqsByRun[runRec.id] ?? []
+                )
+            }
+            if comparisonResultsByKey[key] != items {
+                comparisonResultsByKey[key] = items
+            }
+            comparisonErrorByKey.removeValue(forKey: key)
+        } catch {
+            if !silent {
+                comparisonErrorByKey[key] = error.localizedDescription
+            }
+        }
+    }
+
+    private func refreshActiveComparisons(deviceId: String, comparisons: [ComparisonRecord]) {
+        for comp in comparisons {
+            let key = comparisonKey(deviceId: deviceId, comparisonId: comp.id)
+            let cached = comparisonResultsByKey[key]
+            let needsRefresh = cached == nil || cached!.contains { item in
+                let st = item.run.status
+                return isActiveRunStatus(st) || st == "queued" || item.requests.contains { $0.status == "pending" }
+            }
+            guard needsRefresh else { continue }
+            Task { [weak self] in
+                await self?.loadComparisonResults(deviceId: deviceId, comparisonId: comp.id, silent: cached != nil)
             }
         }
     }

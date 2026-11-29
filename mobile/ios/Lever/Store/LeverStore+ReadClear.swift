@@ -1,13 +1,21 @@
 import Foundation
+import SwiftUI
 
 extension LeverStore {
     // MARK: - Bidirectional Read-State & Cleared-State Sync
 
+    func effectiveReadCursor(deviceId: String, sessionId: String, serverReadSequence: Int64 = 0) -> Int64 {
+        let hubSeq = hubReadCursors[deviceId]?[sessionId] ?? 0
+        let localSeq = localReadCursors["\(deviceId):\(sessionId)"] ?? 0
+        return max(serverReadSequence, max(hubSeq, localSeq))
+    }
+
     func effectiveReadCursor(deviceId: String, session: ArchiveRecord) -> Int64 {
-        let serverSeq = session.readSequence ?? 0
-        let hubSeq = hubReadCursors[deviceId]?[session.id] ?? 0
-        let localSeq = localReadCursors["\(deviceId):\(session.id)"] ?? 0
-        return max(serverSeq, max(hubSeq, localSeq))
+        effectiveReadCursor(
+            deviceId: deviceId,
+            sessionId: session.id,
+            serverReadSequence: session.readSequence ?? 0
+        )
     }
 
     func isSessionUnread(deviceId: String, session: ArchiveRecord) -> Bool {
@@ -103,9 +111,19 @@ extension LeverStore {
         return false
     }
 
+    func hasSessionDraft(deviceId: String, session: ArchiveRecord) -> Bool {
+        if session.type == "topic" {
+            return hasComposerDraftInput(forKey: topicDraftKey(deviceId: deviceId, topicId: session.id))
+        }
+        if session.type == "main", let chatId = session.chatId, !chatId.isEmpty {
+            return hasComposerDraftInput(forKey: chatDraftKey(deviceId: deviceId, chatId: chatId))
+        }
+        return false
+    }
+
     func isSessionCleared(deviceId: String, session: ArchiveRecord, isActiveRun: Bool = false) -> Bool {
         let state = effectiveSessionActiveState(deviceId: deviceId, session: session)
-        if isActiveRun || state.blocked || isSessionUnread(deviceId: deviceId, session: session) {
+        if isActiveRun || state.blocked || isSessionUnread(deviceId: deviceId, session: session) || hasSessionDraft(deviceId: deviceId, session: session) {
             return false
         }
         let cleared = effectiveClearedCursor(deviceId: deviceId, session: session)
@@ -128,18 +146,28 @@ extension LeverStore {
             uniquingKeysWith: { _, new in new }
         )
         var skippedActive = 0
+        var skippedDraft = 0
         let normalized = marks.compactMap { m -> ClearMark? in
             guard !m.sessionId.isEmpty else { return nil }
             let blocked: Bool
+            let hasDraft: Bool
             if let sess = sessionsById[m.sessionId] {
                 blocked = effectiveSessionActiveState(deviceId: deviceId, session: sess, overlay: overlay).blocked
-            } else if let ov = overlay[m.sessionId] {
-                blocked = ov.pending > 0 || blocksClearingRunStatus(ov.status)
+                hasDraft = hasSessionDraft(deviceId: deviceId, session: sess)
             } else {
-                blocked = false
+                if let ov = overlay[m.sessionId] {
+                    blocked = ov.pending > 0 || blocksClearingRunStatus(ov.status)
+                } else {
+                    blocked = false
+                }
+                hasDraft = hasComposerDraftInput(forKey: topicDraftKey(deviceId: deviceId, topicId: m.sessionId))
             }
             if blocked {
                 skippedActive += 1
+                return nil
+            }
+            if hasDraft {
+                skippedDraft += 1
                 return nil
             }
             return ClearMark(sessionId: m.sessionId, sequence: max(m.sequence, 1))
@@ -147,6 +175,8 @@ extension LeverStore {
         guard !normalized.isEmpty else {
             if skippedActive > 0 {
                 showBanner("运行中的会话或话题暂不支持清理")
+            } else if skippedDraft > 0 {
+                showBanner("有未发送草稿的会话暂不支持清理")
             }
             return
         }
@@ -183,30 +213,45 @@ extension LeverStore {
         let readPayload = filteredReadMarks.isEmpty ? nil : ReadSyncRequest(deviceId: deviceId, items: filteredReadMarks)
         Task {
             if let readPayload {
-                try? await bridge.requestVoid("POST", path: hasNativeOwner(deviceId) ? "\(sPath)/nodes/\(deviceId)/read" : "\(sPath)/read", body: readPayload)
+                await syncReadMarks(deviceId: deviceId, spacePath: sPath, payload: readPayload)
             }
             try? await bridge.requestVoid("POST", path: "\(sPath)/cleared", body: clearPayload)
         }
     }
 
     func clearAgentCompleted(_ row: AgentFeedRow) {
-        guard !row.clearableMarks.isEmpty else {
-            if row.isRunning || row.pendingApprovalCount > 0 {
-                showBanner("「\(row.name)」运行中的会话暂不支持清理")
+        clearAgentCompleted(
+            deviceId: row.device.id,
+            agentName: row.name,
+            marks: row.clearableMarks,
+            readMarks: row.clearableReadMarks,
+            hasActive: row.isRunning || row.pendingApprovalCount > 0
+        )
+    }
+
+    func clearAgentCompleted(
+        deviceId: String,
+        agentName: String,
+        marks: [ClearMark],
+        readMarks: [ReadMark],
+        hasActive: Bool
+    ) {
+        guard !marks.isEmpty else {
+            if hasActive {
+                showBanner("「\(agentName)」运行中的会话暂不支持清理")
             } else {
-                showBanner("「\(row.name)」暂无可清理的已完成会话")
+                showBanner("「\(agentName)」暂无可清理的已完成会话")
             }
             return
         }
-        let count = row.clearableMarks.count
-        let hasActive = row.isRunning || row.pendingApprovalCount > 0
+        let count = marks.count
         let banner = hasActive
-            ? "已清理「\(row.name)」\(count) 个已完成会话（运行中已保留）"
-            : "已清理「\(row.name)」\(count) 个已完成会话并同步桌面"
+            ? "已清理「\(agentName)」\(count) 个已完成会话（运行中已保留）"
+            : "已清理「\(agentName)」\(count) 个已完成会话并同步桌面"
         clearSessions(
-            deviceId: row.device.id,
-            marks: row.clearableMarks,
-            alsoMarkRead: row.clearableReadMarks,
+            deviceId: deviceId,
+            marks: marks,
+            alsoMarkRead: readMarks,
             banner: banner
         )
     }
@@ -240,12 +285,21 @@ extension LeverStore {
     }
 
     func markSessionsRead(deviceId: String, marks: [ReadMark], banner: String? = nil) {
+        let serverReadBySession = Dictionary(
+            mergedIndex(for: deviceId)
+                .filter { $0.kind == "session" }
+                .map { ($0.id, $0.readSequence ?? 0) },
+            uniquingKeysWith: max
+        )
         let filtered = marks.filter { mark in
             guard !mark.sessionId.isEmpty, mark.sequence > 0 else { return false }
             let key = "\(deviceId):\(mark.sessionId)"
             let current = max(
-                localReadCursors[key] ?? 0,
-                hubReadCursors[deviceId]?[mark.sessionId] ?? 0
+                serverReadBySession[mark.sessionId] ?? 0,
+                max(
+                    localReadCursors[key] ?? 0,
+                    hubReadCursors[deviceId]?[mark.sessionId] ?? 0
+                )
             )
             return mark.sequence > current
         }
@@ -265,8 +319,20 @@ extension LeverStore {
         guard let sPath = spacePath else { return }
         let payload = ReadSyncRequest(deviceId: deviceId, items: filtered)
         Task {
-            try? await bridge.requestVoid("POST", path: hasNativeOwner(deviceId) ? "\(sPath)/nodes/\(deviceId)/read" : "\(sPath)/read", body: payload)
+            await syncReadMarks(deviceId: deviceId, spacePath: sPath, payload: payload)
         }
+    }
+
+    private func syncReadMarks(deviceId: String, spacePath sPath: String, payload: ReadSyncRequest) async {
+        if hasNativeOwner(deviceId) {
+            do {
+                try await bridge.requestVoid("POST", path: "\(sPath)/nodes/\(deviceId)/read", body: payload)
+                return
+            } catch {
+                if isDirectMode { return }
+            }
+        }
+        try? await bridge.requestVoid("POST", path: "\(sPath)/read", body: payload)
     }
 
     func markAgentRead(_ row: AgentFeedRow) {
@@ -297,7 +363,7 @@ extension LeverStore {
         }
     }
 
-    // MARK: - Pinning
+    // MARK: - Pinning & Agent Sorting / Manual Order
 
     func isPinned(_ rowId: String) -> Bool {
         pinnedAgentKeys.contains(rowId)
@@ -312,5 +378,126 @@ extension LeverStore {
         }
         UserDefaults.standard.set(pinnedAgentKeys, forKey: "lever.pinnedAgents")
         invalidateAllProjections()
+    }
+
+    func seedManualOrderIfNeeded() {
+        let currentIds = cachedFeedRows.map(\.id)
+        guard !currentIds.isEmpty else { return }
+        let currentSet = Set(currentIds)
+        if manualAgentOrder.contains(where: { currentSet.contains($0) }) {
+            return
+        }
+        manualAgentOrder = currentIds
+        UserDefaults.standard.set(manualAgentOrder, forKey: "lever.manualAgentOrder")
+    }
+
+    /// Builds the full base ID list for a manual reorder operation:
+    /// - In `.manual` mode, starts from the displayed manual order plus any saved IDs for other paired devices.
+    /// - From `.recent` / `.name`, snapshots the current displayed order so dragging starts from what the user sees (matching Desktop).
+    func currentManualBaseOrder() -> [String] {
+        var seen = Set<String>()
+        var base: [String] = []
+        base.reserveCapacity(cachedFeedRows.count + manualAgentOrder.count)
+        for row in cachedFeedRows {
+            if seen.insert(row.id).inserted {
+                base.append(row.id)
+            }
+        }
+        let validDevices = Set(hostDevices.map(\.id))
+        for savedId in manualAgentOrder where !seen.contains(savedId) {
+            if let colon = savedId.firstIndex(of: ":"),
+               validDevices.contains(String(savedId[..<colon])) {
+                seen.insert(savedId)
+                base.append(savedId)
+            }
+        }
+        return base
+    }
+
+    func moveAgents(visibleIds: [String], fromOffsets: IndexSet, toOffset: Int) {
+        guard !visibleIds.isEmpty else { return }
+        var reorderedVisible = visibleIds
+        reorderedVisible.move(fromOffsets: fromOffsets, toOffset: toOffset)
+        guard reorderedVisible != visibleIds else { return }
+
+        let base = AgentFeedSorting.applySubsequenceOrder(
+            base: currentManualBaseOrder(),
+            visibleIds: visibleIds,
+            reorderedVisible: reorderedVisible
+        )
+        commitManualOrder(base)
+    }
+
+    func moveAgentToTop(_ rowId: String) {
+        guard !rowId.isEmpty else { return }
+        Haptics.light()
+        var base = currentManualBaseOrder()
+        base.removeAll { $0 == rowId }
+        base.insert(rowId, at: 0)
+        commitManualOrder(base)
+        showBanner("已移至顶部")
+    }
+
+    func resetManualAgentOrder(using mode: AgentSortPreference) {
+        guard mode != .manual else { return }
+        Haptics.light()
+        let ordered = AgentFeedSorting.sortFeedRows(
+            cachedFeedRows,
+            preference: mode,
+            prioritizePendingApprovals: prioritizePendingApprovals,
+            pinnedIds: Set(pinnedAgentKeys),
+            manualOrder: manualAgentOrder
+        )
+        let orderedIds = ordered.map(\.id)
+        let orderedSet = Set(orderedIds)
+        let validDevices = Set(hostDevices.map(\.id))
+        let preserved = manualAgentOrder.filter { id in
+            guard !orderedSet.contains(id), let colon = id.firstIndex(of: ":") else { return false }
+            return validDevices.contains(String(id[..<colon]))
+        }
+        commitManualOrder(orderedIds + preserved)
+        showBanner(mode == .recent ? "已按最近活跃重置顺序" : "已按名称重置顺序")
+    }
+
+    private func commitManualOrder(_ nextOrder: [String]) {
+        isBatchingSortUpdate = true
+        manualAgentOrder = nextOrder
+        UserDefaults.standard.set(manualAgentOrder, forKey: "lever.manualAgentOrder")
+        if agentSortPreference != .manual {
+            agentSortPreference = .manual
+        }
+        isBatchingSortUpdate = false
+        invalidateAllProjections()
+    }
+
+    func removeAgentOrderState(forDevice deviceId: String) {
+        let prefix = "\(deviceId):"
+        let filteredManual = manualAgentOrder.filter { !$0.hasPrefix(prefix) }
+        if filteredManual.count != manualAgentOrder.count {
+            manualAgentOrder = filteredManual
+            UserDefaults.standard.set(manualAgentOrder, forKey: "lever.manualAgentOrder")
+        }
+        let filteredPinned = pinnedAgentKeys.filter { !$0.hasPrefix(prefix) }
+        if filteredPinned.count != pinnedAgentKeys.count {
+            pinnedAgentKeys = filteredPinned
+            UserDefaults.standard.set(pinnedAgentKeys, forKey: "lever.pinnedAgents")
+        }
+    }
+
+    func pruneAgentOrderState(retainingDeviceIds retained: Set<String>) {
+        func keep(_ id: String) -> Bool {
+            guard let colon = id.firstIndex(of: ":") else { return false }
+            return retained.contains(String(id[..<colon]))
+        }
+        let filteredManual = manualAgentOrder.filter(keep)
+        if filteredManual.count != manualAgentOrder.count {
+            manualAgentOrder = filteredManual
+            UserDefaults.standard.set(manualAgentOrder, forKey: "lever.manualAgentOrder")
+        }
+        let filteredPinned = pinnedAgentKeys.filter(keep)
+        if filteredPinned.count != pinnedAgentKeys.count {
+            pinnedAgentKeys = filteredPinned
+            UserDefaults.standard.set(pinnedAgentKeys, forKey: "lever.pinnedAgents")
+        }
     }
 }

@@ -4,13 +4,13 @@ struct SettingsView: View {
     @Bindable var store: LeverStore
     @State private var confirmUnpair = false
     @State private var pairAnother = false
+    @State private var showReorderSheet = false
     @State private var unpairTarget: String?
 
     var body: some View {
-        NavigationStack {
-            List {
-                // Notification Policy (including Desktop-Active Silence toggle!)
-                Section {
+        List {
+            // Notification Policy (including Desktop-Active Silence toggle!)
+            Section {
                     if !store.isDirectMode {
                         Toggle(isOn: Binding(
                             get: { store.pushSettings.enabled || store.coreStatus.pushEnabled == true },
@@ -172,6 +172,54 @@ struct SettingsView: View {
                     }
                 }
 
+                // Chat List Sorting
+                Section {
+                    Picker(selection: $store.agentSortPreference) {
+                        ForEach(AgentSortPreference.allCases) { option in
+                            Text(option.label).tag(option)
+                        }
+                    } label: {
+                        Text("排序方式")
+                            .foregroundStyle(LeverTheme.inkPrimary)
+                    }
+
+                    if store.agentSortPreference != .manual {
+                        Toggle(isOn: $store.prioritizePendingApprovals) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("待审批优先")
+                                    .font(.system(size: 15, weight: .medium))
+                                    .foregroundStyle(LeverTheme.inkPrimary)
+                                Text("有待审批或待确认操作时自动排在顶部")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(LeverTheme.inkTertiary)
+                            }
+                        }
+                        .tint(LeverTheme.switchTint)
+                    }
+
+                    Button {
+                        Haptics.light()
+                        showReorderSheet = true
+                    } label: {
+                        HStack {
+                            Text("调整手动顺序")
+                                .foregroundStyle(store.cachedFeedRows.count >= 2 ? LeverTheme.inkPrimary : LeverTheme.inkTertiary)
+                            Spacer()
+                            Text(store.cachedFeedRows.isEmpty ? "暂无对话" : "\(store.cachedFeedRows.count) 个 Agent")
+                                .font(.system(size: 13.5))
+                                .foregroundStyle(LeverTheme.inkTertiary)
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(LeverTheme.inkTertiary)
+                        }
+                    }
+                    .disabled(store.cachedFeedRows.count < 2)
+                } header: {
+                    Text("聊天排序")
+                } footer: {
+                    Text(store.agentSortPreference.descriptionText)
+                }
+
                 // Appearance & Defaults
                 Section("外观与偏好") {
                     Picker(selection: $store.themePreference) {
@@ -227,7 +275,22 @@ struct SettingsView: View {
             .listStyle(.insetGrouped)
             .scrollContentBackground(.hidden)
             .background(LeverTheme.canvas)
-            .navigationTitle("设置")
+            .safeAreaInset(edge: .top, spacing: 0) {
+                HStack(alignment: .center) {
+                    Text("设置")
+                        .font(.system(size: 27, weight: .bold))
+                        .foregroundStyle(LeverTheme.inkPrimary)
+                    Spacer()
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                .padding(.bottom, 10)
+                .background(LeverTheme.surface)
+                .overlay(alignment: .bottom) {
+                    Rectangle().fill(LeverTheme.hairline).frame(height: 0.5)
+                }
+            }
+            .modifier(SoftBottomScrollEdgeModifier())
             .task {
                 if !store.isDirectMode {
                     await store.refreshPushSettings()
@@ -235,6 +298,9 @@ struct SettingsView: View {
             }
             .sheet(isPresented: $pairAnother) {
                 PairingView(store: store)
+            }
+            .sheet(isPresented: $showReorderSheet) {
+                AgentReorderSheetView(store: store)
             }
             .alert(unpairTarget != nil || store.isDirectMode ? "解除设备配对？" : "退出当前 Hub 连接？", isPresented: $confirmUnpair) {
                 Button("取消", role: .cancel) { unpairTarget = nil }
@@ -246,7 +312,6 @@ struct SettingsView: View {
             } message: {
                 Text(unpairTarget != nil ? "将解除与该直连电脑的配对。" : store.isDirectMode ? "将解除当前电脑直连配对。" : "将退出当前 Hub 空间连接；其他独立直连的电脑仍保留。")
             }
-        }
     }
 
     private var desktopPresenceDotColor: Color {

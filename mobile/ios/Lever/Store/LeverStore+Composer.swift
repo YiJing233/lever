@@ -7,6 +7,385 @@ extension LeverStore {
         "\(deviceId)|\(agentId)|\(providerId ?? "")"
     }
 
+    // MARK: - Persistent Composer Drafts (Desktop-Aligned Per-Chat / New-Chat / Per-Topic)
+
+    func chatDraftKey(deviceId: String, chatId: String) -> String {
+        "\(deviceId)|chat|\(chatId)"
+    }
+
+    func newChatDraftKey(deviceId: String, agentId: String) -> String {
+        "\(deviceId)|draft|\(agentId)"
+    }
+
+    func topicDraftKey(deviceId: String, topicId: String) -> String {
+        "\(deviceId)|topic|\(topicId)"
+    }
+
+    func composerDraft(forKey key: String) -> ComposerDraft? {
+        composerDrafts[key]
+    }
+
+    func hasComposerDraftInput(forKey key: String) -> Bool {
+        composerDrafts[key]?.hasInput == true
+    }
+
+    func composerDraftPreview(forKey key: String) -> String? {
+        guard let draft = composerDrafts[key], draft.hasInput else { return nil }
+        let preview = draft.previewText
+        return preview.isEmpty ? nil : preview
+    }
+
+    func saveComposerDraft(
+        _ draft: ComposerDraft,
+        forKey key: String,
+        isChatComposer: Bool,
+        topicChatKey: String? = nil,
+        immediate: Bool = false
+    ) {
+        var normalized = draft
+        if !isChatComposer {
+            normalized.composeNewTopic = true
+            normalized.workingCopyId = nil
+        }
+
+        let previous = composerDrafts[key]
+        let shouldKeep = normalized.shouldPersist(isChatComposer: isChatComposer)
+
+        if !shouldKeep {
+            guard previous != nil else {
+                if immediate { flushComposerDrafts() }
+                return
+            }
+            composerDrafts.removeValue(forKey: key)
+        } else {
+            if let previous, previous.sameContent(as: normalized) {
+                if immediate { flushComposerDrafts() }
+                return
+            }
+            normalized.updatedAt = Date().timeIntervalSince1970
+            composerDrafts[key] = normalized
+        }
+
+        let prevHasInput = previous?.hasInput ?? false
+        let nextHasInput = shouldKeep ? normalized.hasInput : false
+        let prevPreview = prevHasInput ? (previous?.previewText ?? "") : ""
+        let nextPreview = nextHasInput ? normalized.previewText : ""
+        let projectionChanged = (prevHasInput != nextHasInput) || (prevPreview != nextPreview)
+
+        draftDiskDirty = true
+        if projectionChanged {
+            draftProjectionsDirty = true
+            if let topicChatKey, !topicChatKey.isEmpty {
+                draftTimelineDirtyChatKeys.insert(topicChatKey)
+            }
+        }
+
+        if immediate {
+            flushComposerDrafts()
+            return
+        }
+
+        draftSaveTask?.cancel()
+        let revision = workspaceRevision
+        draftSaveTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            guard !Task.isCancelled, let self, revision == self.workspaceRevision else { return }
+            self.flushDraftDiskIfNeeded()
+        }
+
+        if projectionChanged {
+            draftProjectionTask?.cancel()
+            draftProjectionTask = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 300_000_000)
+                guard !Task.isCancelled, let self, revision == self.workspaceRevision else { return }
+                self.flushDraftProjectionsIfNeeded()
+            }
+        }
+    }
+
+    func appendUploadedAttachmentToDraft(
+        _ attachment: PersistedDraftAttachment,
+        forKey key: String,
+        isChatComposer: Bool,
+        topicChatKey: String? = nil
+    ) {
+        var draft = composerDrafts[key] ?? ComposerDraft()
+        guard !draft.attachments.contains(where: { $0.id == attachment.id || $0.uploaded.id == attachment.uploaded.id }) else {
+            return
+        }
+        draft.attachments.append(attachment)
+        saveComposerDraft(
+            draft,
+            forKey: key,
+            isChatComposer: isChatComposer,
+            topicChatKey: topicChatKey,
+            immediate: true
+        )
+    }
+
+    func clearComposerDraft(
+        forKey key: String,
+        isChatComposer: Bool,
+        preserveMode: Bool = false,
+        topicChatKey: String? = nil
+    ) {
+        let existing = composerDrafts[key]
+        let preservedMode = (isChatComposer && preserveMode) ? (existing?.composeNewTopic ?? true) : true
+        let preservedWorkingCopy = (isChatComposer && preserveMode) ? existing?.workingCopyId : nil
+        let cleared = ComposerDraft(
+            text: "",
+            composeNewTopic: preservedMode,
+            workingCopyId: preservedWorkingCopy,
+            references: [],
+            attachments: [],
+            updatedAt: Date().timeIntervalSince1970
+        )
+        saveComposerDraft(
+            cleared,
+            forKey: key,
+            isChatComposer: isChatComposer,
+            topicChatKey: topicChatKey,
+            immediate: true
+        )
+    }
+
+    func discardComposerDraft(
+        forKey key: String,
+        topicChatKey: String? = nil,
+        banner: String? = "已放弃草稿"
+    ) {
+        let existed = composerDrafts.removeValue(forKey: key) != nil
+        guard existed else { return }
+
+        draftDiskDirty = true
+        draftProjectionsDirty = true
+        if let topicChatKey, !topicChatKey.isEmpty {
+            draftTimelineDirtyChatKeys.insert(topicChatKey)
+        } else {
+            let parts = key.split(separator: "|", maxSplits: 2).map(String.init)
+            if parts.count == 3, parts[1] == "topic" {
+                let devicePrefix = "\(parts[0])|"
+                let topicId = parts[2]
+                for (cKey, snap) in timelineSnapshotCache where cKey.hasPrefix(devicePrefix) {
+                    if snap.topics.contains(where: { $0.id == topicId }) {
+                        draftTimelineDirtyChatKeys.insert(cKey)
+                    }
+                }
+            }
+        }
+        draftDiscardToken &+= 1
+        flushComposerDrafts()
+        Haptics.light()
+        if let banner {
+            showBanner(banner)
+        }
+    }
+
+    func flushComposerDrafts() {
+        draftSaveTask?.cancel()
+        draftSaveTask = nil
+        draftProjectionTask?.cancel()
+        draftProjectionTask = nil
+        flushDraftDiskIfNeeded()
+        flushDraftProjectionsIfNeeded()
+    }
+
+    private func flushDraftDiskIfNeeded() {
+        guard draftDiskDirty else { return }
+        draftDiskDirty = false
+        db.saveKV(composerDrafts, forKey: "composer_drafts")
+    }
+
+    private func flushDraftProjectionsIfNeeded() {
+        guard draftProjectionsDirty || !draftTimelineDirtyChatKeys.isEmpty else { return }
+        let dirtyChats = draftTimelineDirtyChatKeys
+        draftProjectionsDirty = false
+        draftTimelineDirtyChatKeys.removeAll()
+        invalidateDraftProjections(topicChatKeys: dirtyChats)
+    }
+
+    func removeComposerDrafts(forDevice deviceId: String) {
+        let prefix = "\(deviceId)|"
+        let hadAny = composerDrafts.keys.contains { $0.hasPrefix(prefix) }
+        guard hadAny else { return }
+        composerDrafts = composerDrafts.filter { !$0.key.hasPrefix(prefix) }
+        draftDiskDirty = false
+        db.saveKV(composerDrafts, forKey: "composer_drafts")
+        draftDiscardToken &+= 1
+    }
+
+    func pruneComposerDrafts(retainingDeviceIds retained: Set<String>) {
+        let filtered = composerDrafts.filter { key, _ in
+            guard let pipe = key.firstIndex(of: "|") else { return false }
+            return retained.contains(String(key[..<pipe]))
+        }
+        guard filtered.count != composerDrafts.count else { return }
+        composerDrafts = filtered
+        draftDiskDirty = false
+        db.saveKV(composerDrafts, forKey: "composer_drafts")
+        draftDiscardToken &+= 1
+    }
+
+    // MARK: - Remembered Model / Effort / Speed Persistence (Per-Agent & Per-Session)
+
+    func agentSelectionKey(deviceId: String, agentId: String) -> String {
+        "\(deviceId):\(agentId)"
+    }
+
+    func sessionSelectionKey(deviceId: String, sessionId: String) -> String {
+        "\(deviceId):\(sessionId)"
+    }
+
+    func profileSelectionSnapshot(for agent: ArchiveRecord?) -> ProfileSelectionSnapshot? {
+        guard let agent else { return nil }
+        let prov = (agent.provider ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let mod = (agent.model ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !prov.isEmpty || !mod.isEmpty else { return nil }
+        return ProfileSelectionSnapshot(
+            provider: prov,
+            model: mod,
+            effort: agent.effort,
+            speed: agent.resolvedSpeed
+        )
+    }
+
+    /// Returns the last persisted model/effort/speed chosen for this Agent, unless the host's
+    /// Agent profile has subsequently moved on to a newer Desktop choice.
+    func rememberedAgentSelection(
+        deviceId: String,
+        agentId: String,
+        agentRecord: ArchiveRecord?
+    ) -> RememberedModelSelection? {
+        let key = agentSelectionKey(deviceId: deviceId, agentId: agentId)
+        guard let saved = rememberedSelectionsByAgent[key],
+              !saved.provider.isEmpty || !saved.model.isEmpty else {
+            return nil
+        }
+        if selectionSyncTasksByAgent[key] != nil {
+            return saved
+        }
+        if let baseline = saved.baselineProfile,
+           let current = profileSelectionSnapshot(for: agentRecord),
+           current != baseline,
+           current != saved.asProfileSnapshot {
+            return nil
+        }
+        return saved
+    }
+
+    /// Returns an unsent or in-flight draft selection override for a specific session (main chat or topic),
+    /// automatically yielding once a newer run lands in that session.
+    func rememberedSessionSelection(
+        deviceId: String,
+        sessionId: String?,
+        latestRunSequence: Int64
+    ) -> RememberedSessionSelection? {
+        guard let sessionId, !sessionId.isEmpty else { return nil }
+        let key = sessionSelectionKey(deviceId: deviceId, sessionId: sessionId)
+        guard let saved = rememberedSelectionsBySession[key] else { return nil }
+        guard latestRunSequence <= saved.baseRunSequence else { return nil }
+        return saved
+    }
+
+    /// Immediately persists the user's model, effort, and speed choice to SQLite WAL
+    /// (survives navigation and full app restarts) and best-effort syncs it to the host Agent profile.
+    func saveComposerSelection(
+        deviceId: String,
+        agentId: String,
+        sessionId: String?,
+        baseRunSequence: Int64,
+        provider: String,
+        model: String,
+        effort: String?,
+        speed: String,
+        agentRecord: ArchiveRecord?
+    ) {
+        let cleanProvider = provider.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanProvider.isEmpty || !cleanModel.isEmpty else { return }
+
+        let cleanEffortRaw = effort?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanEffort = (cleanEffortRaw?.isEmpty == false) ? cleanEffortRaw : nil
+        let cleanSpeed = ProfileSelectionSnapshot.normalizeSpeed(speed)
+
+        let agentKey = agentSelectionKey(deviceId: deviceId, agentId: agentId)
+        let currentProfile = profileSelectionSnapshot(for: agentRecord)
+        let existingBaseline: ProfileSelectionSnapshot? = {
+            if let existing = rememberedSelectionsByAgent[agentKey],
+               let base = existing.baselineProfile,
+               currentProfile == nil || currentProfile == base || currentProfile == existing.asProfileSnapshot {
+                return base
+            }
+            return currentProfile
+        }()
+
+        let remembered = RememberedModelSelection(
+            provider: cleanProvider,
+            model: cleanModel,
+            effort: cleanEffort,
+            speed: cleanSpeed,
+            baselineProfile: existingBaseline
+        )
+        if rememberedSelectionsByAgent[agentKey] != remembered {
+            rememberedSelectionsByAgent[agentKey] = remembered
+            db.saveKV(rememberedSelectionsByAgent, forKey: "composer_selections")
+        }
+
+        if let sessionId, !sessionId.isEmpty {
+            let sessKey = sessionSelectionKey(deviceId: deviceId, sessionId: sessionId)
+            let sessionDraft = RememberedSessionSelection(
+                provider: cleanProvider,
+                model: cleanModel,
+                effort: cleanEffort,
+                speed: cleanSpeed,
+                baseRunSequence: baseRunSequence
+            )
+            if rememberedSelectionsBySession[sessKey] != sessionDraft {
+                rememberedSelectionsBySession[sessKey] = sessionDraft
+                db.saveKV(rememberedSelectionsBySession, forKey: "composer_session_selections")
+            }
+        }
+
+        guard hasNativeOwner(deviceId), let sPath = spacePath, !cleanProvider.isEmpty else { return }
+        let payload = ModelSelection(
+            provider: cleanProvider,
+            model: cleanModel,
+            effort: cleanEffort,
+            fast: cleanSpeed == "fast",
+            speed: cleanSpeed.isEmpty ? nil : cleanSpeed,
+            permission: nil
+        )
+        let expected = remembered
+        let revision = workspaceRevision
+        selectionSyncTasksByAgent[agentKey]?.cancel()
+        selectionSyncTasksByAgent[agentKey] = Task { [weak self] in
+            defer {
+                if let self, self.rememberedSelectionsByAgent[agentKey] == expected {
+                    self.selectionSyncTasksByAgent.removeValue(forKey: agentKey)
+                }
+            }
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            guard !Task.isCancelled, let self, revision == self.workspaceRevision else { return }
+            guard let updated: PeerIndex.Agent = try? await self.bridge.request(
+                "PUT",
+                path: "\(sPath)/nodes/\(deviceId)/agents/\(self.urlEncode(agentId))/selection",
+                body: payload
+            ) else { return }
+            guard !Task.isCancelled, revision == self.workspaceRevision else { return }
+            let syncedBaseline = ProfileSelectionSnapshot(
+                provider: updated.profile.provider,
+                model: updated.profile.model,
+                effort: updated.profile.effort,
+                speed: updated.record.resolvedSpeed
+            )
+            if var current = self.rememberedSelectionsByAgent[agentKey], current == expected {
+                current.baselineProfile = syncedBaseline
+                self.rememberedSelectionsByAgent[agentKey] = current
+                self.db.saveKV(self.rememberedSelectionsByAgent, forKey: "composer_selections")
+            }
+        }
+    }
+
     func providerCatalogs(deviceId: String, fallbackAgent: ArchiveRecord? = nil) -> [ProviderCatalog] {
         if let list = providersByDevice[deviceId], !list.isEmpty {
             return list
@@ -78,15 +457,26 @@ extension LeverStore {
         providerId: String? = nil
     ) async {
         guard let sPath = spacePath else { return }
-        var params: [String] = []
-        if !agentId.isEmpty { params.append("agent=\(urlEncode(agentId))") }
-        if let chatId, !chatId.isEmpty { params.append("chat=\(urlEncode(chatId))") }
-        if let sessionId, !sessionId.isEmpty { params.append("session=\(urlEncode(sessionId))") }
-        if let providerId, !providerId.isEmpty { params.append("provider=\(urlEncode(providerId))") }
-        let qs = params.isEmpty ? "" : "?\(params.joined(separator: "&"))"
-        guard let meta: ComposerMeta = try? await bridge.request("GET", path: "\(sPath)/composer-meta/\(deviceId)\(qs)") else {
-            return
+        let fetchedMeta: ComposerMeta?
+        if hasNativeOwner(deviceId), !agentId.isEmpty {
+            var q = ""
+            if let providerId, !providerId.isEmpty {
+                q = "?provider=\(urlEncode(providerId))"
+            }
+            fetchedMeta = try? await bridge.request(
+                "GET",
+                path: "\(sPath)/nodes/\(deviceId)/agents/\(urlEncode(agentId))/composer\(q)"
+            )
+        } else {
+            var params: [String] = []
+            if !agentId.isEmpty { params.append("agent=\(urlEncode(agentId))") }
+            if let chatId, !chatId.isEmpty { params.append("chat=\(urlEncode(chatId))") }
+            if let sessionId, !sessionId.isEmpty { params.append("session=\(urlEncode(sessionId))") }
+            if let providerId, !providerId.isEmpty { params.append("provider=\(urlEncode(providerId))") }
+            let qs = params.isEmpty ? "" : "?\(params.joined(separator: "&"))"
+            fetchedMeta = try? await bridge.request("GET", path: "\(sPath)/composer-meta/\(deviceId)\(qs)")
         }
+        guard let meta = fetchedMeta else { return }
         if !meta.providers.isEmpty && providersByDevice[deviceId] != meta.providers {
             providersByDevice[deviceId] = meta.providers
             db.saveKV(providersByDevice, forKey: "providers_by_device")
@@ -147,7 +537,7 @@ extension LeverStore {
             guard let cid = sess.chatId, let chat = chatsById[cid] else { continue }
             let agentName = sess.agentId.flatMap { agentsById[$0] } ?? chat.agentId.flatMap { agentsById[$0] } ?? ""
             let chatTitle = (chat.title?.isEmpty == false) ? chat.title! : "主对话"
-            let t = LeverDate.timestamp(sess.messageAt ?? sess.createdAt)
+            let t = sess.latestSessionActivity.timestamp
             if sess.type == "topic" {
                 let title = (sess.title?.isEmpty == false) ? sess.title! : "独立话题"
                 let desc = [agentName, chatTitle].filter { !$0.isEmpty }.joined(separator: " · ")
@@ -189,7 +579,231 @@ extension LeverStore {
         return groups
     }
 
-    // MARK: - Commands (Send / Topic / Model Selection / Approve / Stop / Resume)
+    // MARK: - Optimistic Outgoing Sends & Stable View Identity
+
+    func stableViewID(for canonicalID: String) -> String {
+        stableViewIDByCanonicalID[canonicalID] ?? canonicalID
+    }
+
+    func registerStableViewID(_ viewID: String, forCanonicalID canonicalID: String) {
+        guard !viewID.isEmpty, !canonicalID.isEmpty, viewID != canonicalID else { return }
+        if stableViewIDByCanonicalID[canonicalID] == nil {
+            stableViewIDOrder.append(canonicalID)
+        }
+        stableViewIDByCanonicalID[canonicalID] = viewID
+        if stableViewIDOrder.count > 120 {
+            let overflow = stableViewIDOrder.count - 120
+            for oldKey in stableViewIDOrder.prefix(overflow) {
+                stableViewIDByCanonicalID.removeValue(forKey: oldKey)
+            }
+            stableViewIDOrder.removeFirst(overflow)
+        }
+    }
+
+    @discardableResult
+    func beginPendingSend(
+        deviceId: String,
+        agentId: String,
+        chatId: String?,
+        isPrivate: Bool,
+        text: String,
+        mode: SendTargetMode,
+        attachments: [AttachmentRef] = [],
+        selection: ModelSelection? = nil
+    ) -> PendingSend {
+        let now = Date()
+        let pending = PendingSend(
+            localId: UUID().uuidString.lowercased(),
+            deviceId: deviceId,
+            agentId: agentId,
+            chatId: chatId,
+            isPrivate: isPrivate,
+            mode: mode,
+            text: text.trimmingCharacters(in: .whitespacesAndNewlines),
+            attachments: attachments,
+            selection: selection,
+            createdAt: now.timeIntervalSince1970,
+            createdAtISO: LeverDate.isoString(from: now)
+        )
+        pendingSends.append(pending)
+        pendingSendVersion &+= 1
+        if let chatId, !chatId.isEmpty {
+            invalidateChatCache(forKey: chatKey(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate))
+        }
+        return pending
+    }
+
+    func confirmPendingSend(localId: String, receipt: CommandReceipt) {
+        guard let idx = pendingSends.firstIndex(where: { $0.localId == localId }) else { return }
+        var updated = pendingSends[idx]
+        if let cid = receipt.chatId, !cid.isEmpty {
+            updated.confirmedChatId = cid
+        }
+        if let sid = receipt.sessionId, !sid.isEmpty {
+            updated.confirmedSessionId = sid
+            if case .newTopic = updated.mode {
+                registerStableViewID(updated.stableViewID, forCanonicalID: "topic:\(sid)")
+            }
+        }
+        if let rid = receipt.runId, !rid.isEmpty {
+            updated.confirmedRunId = rid
+            if case .newTopic = updated.mode {
+                // Topic cards are keyed by topic session ID rather than root run ID.
+            } else {
+                registerStableViewID(updated.stableViewID, forCanonicalID: "run:\(rid)")
+            }
+        }
+        updated.acceptedAt = Date().timeIntervalSince1970
+        pendingSends[idx] = updated
+        pendingSendVersion &+= 1
+        if let cid = updated.effectiveChatId {
+            reconcilePendingSends(deviceId: updated.deviceId, chatId: cid, isPrivate: updated.isPrivate)
+            invalidateChatCache(forKey: chatKey(deviceId: updated.deviceId, chatId: cid, isPrivate: updated.isPrivate))
+        }
+    }
+
+    func failPendingSend(localId: String) {
+        guard let idx = pendingSends.firstIndex(where: { $0.localId == localId }) else { return }
+        let removed = pendingSends.remove(at: idx)
+        pendingSendVersion &+= 1
+        if let cid = removed.effectiveChatId {
+            invalidateChatCache(forKey: chatKey(deviceId: removed.deviceId, chatId: cid, isPrivate: removed.isPrivate))
+        }
+    }
+
+    func reconcilePendingSends(deviceId: String, chatId: String, isPrivate: Bool) {
+        guard !pendingSends.isEmpty else { return }
+        let key = chatKey(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate)
+        let detailRecords = chatRecordsByKey[key] ?? []
+        let chatQueued = queuedRunsByChatKey[key] ?? []
+        let overviewRuns = overviewRunsByDevice[deviceId] ?? []
+        let indexRecords = mergedIndex(for: deviceId)
+        let now = Date().timeIntervalSince1970
+
+        func containsRunOrSteer(runId rid: String, sessionId sid: String? = nil) -> Bool {
+            if detailRecords.contains(where: { r in
+                guard r.kind == "run", r.superseded != true else { return false }
+                if let sid, r.sessionId != sid { return false }
+                if r.id == rid { return true }
+                return (r.items ?? []).contains { $0.kind == "user" && $0.id == rid }
+            }) {
+                return true
+            }
+            if chatQueued.contains(where: { $0.id == rid && (sid == nil || $0.sessionId == sid) }) {
+                return true
+            }
+            if let sid {
+                let tKey = topicPageKey(chatKey: key, topicId: sid)
+                if (queuedRunsByTopicKey[tKey] ?? []).contains(where: { $0.id == rid }) {
+                    return true
+                }
+            }
+            if overviewRuns.contains(where: { $0.id == rid && (sid == nil || $0.sessionId == sid) }) {
+                return true
+            }
+            return false
+        }
+
+        var removedAny = false
+        pendingSends.removeAll { pending in
+            guard pending.deviceId == deviceId,
+                  pending.isPrivate == isPrivate,
+                  pending.effectiveChatId == chatId else {
+                return false
+            }
+
+            if let acceptedAt = pending.acceptedAt, now - acceptedAt > 20 {
+                removedAny = true
+                return true
+            }
+
+            switch pending.mode {
+            case .newTopic:
+                if let sid = pending.confirmedSessionId, !sid.isEmpty {
+                    let hasSession = detailRecords.contains { $0.kind == "session" && $0.id == sid }
+                        || indexRecords.contains { $0.kind == "session" && $0.id == sid }
+                    let hasRootRun = detailRecords.contains { $0.kind == "run" && $0.sessionId == sid && $0.superseded != true }
+                        || chatQueued.contains { $0.sessionId == sid }
+                        || overviewRuns.contains { $0.sessionId == sid }
+                    if hasSession && hasRootRun {
+                        registerStableViewID(pending.stableViewID, forCanonicalID: "topic:\(sid)")
+                        removedAny = true
+                        return true
+                    }
+                } else if pending.acceptedAt != nil {
+                    let cutoff = pending.createdAt - 10
+                    if let matchedRun = detailRecords.first(where: { r in
+                        guard r.kind == "run", r.chatId == chatId, r.superseded != true,
+                              let sid = r.sessionId, !sid.isEmpty,
+                              LeverDate.timestamp(r.createdAt) >= cutoff else { return false }
+                        let isTopic = detailRecords.contains { $0.kind == "session" && $0.id == sid && $0.type == "topic" }
+                            || indexRecords.contains { $0.kind == "session" && $0.id == sid && $0.type == "topic" }
+                        guard isTopic else { return false }
+                        return (r.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines) == pending.text
+                    }), let sid = matchedRun.sessionId {
+                        registerStableViewID(pending.stableViewID, forCanonicalID: "topic:\(sid)")
+                        removedAny = true
+                        return true
+                    }
+                }
+
+            case .main:
+                if let rid = pending.confirmedRunId, !rid.isEmpty {
+                    if containsRunOrSteer(runId: rid) {
+                        registerStableViewID(pending.stableViewID, forCanonicalID: "run:\(rid)")
+                        removedAny = true
+                        return true
+                    }
+                } else if pending.acceptedAt != nil {
+                    let mainSessId = detailRecords.first(where: { $0.kind == "session" && $0.chatId == chatId && $0.type == "main" })?.id
+                        ?? indexRecords.first(where: { $0.kind == "session" && $0.chatId == chatId && $0.type == "main" })?.id
+                    let cutoff = pending.createdAt - 10
+                    if let mainSessId,
+                       let matched = detailRecords.first(where: { r in
+                           r.kind == "run"
+                               && r.sessionId == mainSessId
+                               && r.superseded != true
+                               && LeverDate.timestamp(r.createdAt) >= cutoff
+                               && (r.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines) == pending.text
+                       }) {
+                        registerStableViewID(pending.stableViewID, forCanonicalID: "run:\(matched.id)")
+                        removedAny = true
+                        return true
+                    }
+                }
+
+            case .topicReply(let tid):
+                if let rid = pending.confirmedRunId, !rid.isEmpty {
+                    if containsRunOrSteer(runId: rid, sessionId: tid) {
+                        registerStableViewID(pending.stableViewID, forCanonicalID: "run:\(rid)")
+                        removedAny = true
+                        return true
+                    }
+                } else if pending.acceptedAt != nil {
+                    let cutoff = pending.createdAt - 10
+                    if let matched = detailRecords.first(where: { r in
+                        r.kind == "run"
+                            && r.sessionId == tid
+                            && r.superseded != true
+                            && LeverDate.timestamp(r.createdAt) >= cutoff
+                            && (r.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines) == pending.text
+                    }) {
+                        registerStableViewID(pending.stableViewID, forCanonicalID: "run:\(matched.id)")
+                        removedAny = true
+                        return true
+                    }
+                }
+            }
+            return false
+        }
+
+        if removedAny {
+            pendingSendVersion &+= 1
+            invalidateChatCache(forKey: key)
+        }
+    }
+
+    // MARK: - Commands (Send / Topic / Steer / Queue / After / Compare / Approve / Stop / Resume)
 
     func sendMessage(
         deviceId: String,
@@ -202,7 +816,13 @@ extension LeverStore {
         selection: ModelSelection? = nil,
         attachmentIds: [String]? = nil,
         references: [MessageReference]? = nil,
-        delivery: String = "queue"
+        delivery: String? = nil,
+        steerRunId: String? = nil,
+        afterRunIds: [String]? = nil,
+        editRunId: String? = nil,
+        referenceSource: Bool? = nil,
+        commandId: String? = nil,
+        onAccepted: ((CommandReceipt) -> Void)? = nil
     ) async throws -> CommandReceipt {
         guard let sPath = spacePath else { throw LeverCoreError.message("尚未连接工作区") }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -221,9 +841,10 @@ extension LeverStore {
             sessionId = tid
         }
 
+        let intentId = commandId ?? UUID().uuidString.lowercased()
         let intent = CommandIntent(
             privateFlag: isPrivate ? true : nil,
-            id: UUID().uuidString.lowercased(),
+            id: intentId,
             kind: "send",
             deviceId: deviceId,
             agentId: chatId == nil ? agentId : nil,
@@ -234,6 +855,10 @@ extension LeverStore {
             requestId: nil,
             operation: operation,
             delivery: delivery,
+            steerRunId: steerRunId,
+            afterRunIds: (afterRunIds?.isEmpty == false) ? afterRunIds : nil,
+            editRunId: editRunId,
+            referenceSource: referenceSource == true ? true : nil,
             text: trimmed,
             selection: selection,
             attachmentIds: (attachmentIds?.isEmpty == false) ? attachmentIds : nil,
@@ -241,8 +866,17 @@ extension LeverStore {
             answer: nil
         )
 
-        let item: InboxItem = try await submit(intent, space: sPath)
-        Haptics.light()
+        let item: InboxItem
+        do {
+            item = try await submit(intent, space: sPath)
+        } catch {
+            failPendingSend(localId: intentId)
+            throw error
+        }
+
+        confirmPendingSend(localId: intentId, receipt: item.receipt)
+        onAccepted?(item.receipt)
+
         if let targetChat = item.receipt.chatId ?? chatId {
             let key = chatKey(deviceId: deviceId, chatId: targetChat, isPrivate: isPrivate)
             if case .topicReply(let tid) = mode {
@@ -251,8 +885,285 @@ extension LeverStore {
                 await refreshChatByKey(key)
             }
         }
-        await refreshAll(silent: true)
+        Task { [weak self] in
+            await self?.refreshAll(silent: true)
+        }
         return item.receipt
+    }
+
+    func queueAction(
+        deviceId: String,
+        chatId: String,
+        isPrivate: Bool,
+        sessionId: String?,
+        runId: String,
+        action: String,
+        steerRunId: String? = nil
+    ) async throws {
+        guard let sPath = spacePath else { throw LeverCoreError.message("尚未连接工作区") }
+        let intent = CommandIntent(
+            privateFlag: isPrivate ? true : nil,
+            id: UUID().uuidString.lowercased(),
+            kind: "queue_action",
+            deviceId: deviceId,
+            agentId: nil,
+            workingCopyId: nil,
+            chatId: chatId,
+            sessionId: sessionId,
+            runId: runId,
+            requestId: nil,
+            operation: action,
+            delivery: nil,
+            steerRunId: steerRunId,
+            text: nil,
+            selection: nil,
+            answer: nil
+        )
+        let _: InboxItem = try await submit(intent, space: sPath)
+        Haptics.light()
+        if let tid = activeTopicId, tid == sessionId {
+            await refreshTopic(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate, topicId: tid)
+        } else {
+            await refreshChatByKey(chatKey(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate))
+        }
+        Task { [weak self] in
+            await self?.refreshAll(silent: true)
+        }
+    }
+
+    func cancelRequestTimeout(
+        deviceId: String,
+        chatId: String,
+        isPrivate: Bool,
+        requestId: String
+    ) async throws {
+        guard let sPath = spacePath else { throw LeverCoreError.message("尚未连接工作区") }
+        let intent = CommandIntent(
+            privateFlag: isPrivate ? true : nil,
+            id: UUID().uuidString.lowercased(),
+            kind: "cancel_request_timeout",
+            deviceId: deviceId,
+            agentId: nil,
+            workingCopyId: nil,
+            chatId: chatId,
+            sessionId: nil,
+            runId: nil,
+            requestId: requestId,
+            operation: nil,
+            delivery: nil,
+            text: nil,
+            selection: nil,
+            answer: nil
+        )
+        let _: InboxItem = try await submit(intent, space: sPath)
+        Haptics.light()
+        if let tid = activeTopicId {
+            await refreshTopic(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate, topicId: tid)
+        } else {
+            await refreshChatByKey(chatKey(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate))
+        }
+        Task { [weak self] in
+            await self?.refreshAll(silent: true)
+        }
+    }
+
+    func createComparison(
+        deviceId: String,
+        agentId: String,
+        chatId: String?,
+        isPrivate: Bool,
+        agentIds: [String],
+        sharedScope: Bool,
+        selections: [String: ComparisonSelectionPayload]?,
+        text: String,
+        attachmentIds: [String]?,
+        references: [MessageReference]?
+    ) async throws -> ComparisonRecord {
+        guard let sPath = spacePath else { throw LeverCoreError.message("尚未连接工作区") }
+        guard hasNativeOwner(deviceId) else { throw LeverCoreError.message("当前设备暂不支持多 Agent 对比") }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasAttachments = !(attachmentIds ?? []).isEmpty
+        guard !trimmed.isEmpty || hasAttachments else { throw LeverCoreError.message("请输入消息内容或添加附件") }
+        guard agentIds.count >= 2 else { throw LeverCoreError.message("请至少选择 2 个 Agent 进行对比") }
+
+        let body = ComparisonCreateBody(
+            commandId: UUID().uuidString.lowercased(),
+            chatId: chatId ?? "",
+            agentId: (chatId == nil || chatId?.isEmpty == true) ? agentId : nil,
+            agentIds: agentIds,
+            sharedScope: sharedScope ? true : nil,
+            selections: selections?.isEmpty == false ? selections : nil,
+            text: trimmed,
+            attachmentIds: (attachmentIds?.isEmpty == false) ? attachmentIds : nil,
+            references: (references?.isEmpty == false) ? references : nil
+        )
+        let created: ComparisonRecord = try await bridge.request(
+            "POST",
+            path: "\(sPath)/nodes/\(deviceId)/comparisons",
+            body: body
+        )
+        Haptics.success()
+        let key = chatKey(deviceId: deviceId, chatId: created.chatId, isPrivate: isPrivate)
+        var existing = comparisonsByChatKey[key] ?? []
+        if !existing.contains(where: { $0.id == created.id }) {
+            existing.append(created)
+            comparisonsByChatKey[key] = existing.sorted { $0.sequence < $1.sequence }
+            invalidateChatCache(forKey: key)
+        }
+        await refreshChatByKey(key)
+        await loadComparisonResults(deviceId: deviceId, comparisonId: created.id)
+        Task { [weak self] in
+            await self?.refreshAll(silent: true)
+        }
+        return created
+    }
+
+    // MARK: - /after Waitable Runs Helpers (Desktop waitRuns.ts Parity)
+
+    func listWaitableRuns(
+        deviceId: String,
+        currentRoots: [WorkspaceRoot],
+        excludeSessionId: String? = nil,
+        excludeRunId: String? = nil
+    ) -> [WaitableRunCandidate] {
+        let runs = overviewRunsByDevice[deviceId] ?? []
+        guard !runs.isEmpty else { return [] }
+        let index = mergedIndex(for: deviceId)
+        let agentsById = Dictionary(uniqueKeysWithValues: index.filter { $0.kind == "agent" }.map { ($0.id, $0) })
+        let chatsById = Dictionary(uniqueKeysWithValues: index.filter { $0.kind == "chat" }.map { ($0.id, $0) })
+        let sessionsById = Dictionary(uniqueKeysWithValues: index.filter { $0.kind == "session" }.map { ($0.id, $0) })
+        let pausedSessions = Set(runs.filter { $0.status == "paused" }.compactMap(\.sessionId))
+
+        var excludedRuns = Set<String>()
+        if let excludeRunId, !excludeRunId.isEmpty {
+            excludedRuns.insert(excludeRunId)
+            var changed = true
+            while changed {
+                changed = false
+                for r in runs where !excludedRuns.contains(r.id) {
+                    let deps = r.afterRunIds ?? r.waitingOn?.map(\.runId) ?? []
+                    if deps.contains(where: { excludedRuns.contains($0) }) {
+                        excludedRuns.insert(r.id)
+                        changed = true
+                    }
+                }
+            }
+        }
+
+        let currentPaths = currentRoots.map(\.path)
+        let waitableStatuses: Set<String> = ["starting", "running", "waiting_user", "cancelling", "queued"]
+        var candidates: [WaitableRunCandidate] = []
+        for run in runs {
+            if run.quiet == true || run.superseded == true || !(run.steerRunId ?? "").isEmpty { continue }
+            guard let st = run.status, waitableStatuses.contains(st) else { continue }
+            if isRunWaitingBlocked(run) { continue }
+            if st == "queued" && !isRunWaiting(run), let sid = run.sessionId, pausedSessions.contains(sid) { continue }
+            if excludedRuns.contains(run.id) { continue }
+            if let excludeSessionId, !excludeSessionId.isEmpty, run.sessionId == excludeSessionId { continue }
+
+            let agent = run.agentId.flatMap { agentsById[$0] }
+            let chat = run.chatId.flatMap { chatsById[$0] }
+            let session = run.sessionId.flatMap { sessionsById[$0] }
+            let runPaths: [String] = {
+                if let sp = run.scopePaths, !sp.isEmpty { return sp }
+                return (agent?.workspaceRoots ?? []).map(\.path)
+            }()
+            let sameScope = sharesDirectory(currentPaths, runPaths)
+            let dirLabel = directoryBasename(runPaths.first)
+            let title = waitableRunDisplayTitle(run: run, session: session, chat: chat, agent: agent)
+            candidates.append(WaitableRunCandidate(
+                run: run,
+                title: title,
+                agent: agent,
+                chatTitle: chat?.title,
+                directoryLabel: dirLabel,
+                sameScope: sameScope
+            ))
+        }
+        candidates.sort { a, b in
+            if a.sameScope != b.sameScope { return a.sameScope }
+            let aRank = waitableRank(a.run)
+            let bRank = waitableRank(b.run)
+            if aRank != bRank { return aRank < bRank }
+            return (a.run.sequence ?? 0) < (b.run.sequence ?? 0)
+        }
+        return candidates
+    }
+
+    func defaultWaitRunIds(from candidates: [WaitableRunCandidate]) -> [String] {
+        let sameScope = candidates.filter(\.sameScope)
+        let primary = sameScope.filter { isActiveRunStatus($0.run.status) || isRunWaiting($0.run) }
+        return (primary.isEmpty ? sameScope : primary).map(\.id)
+    }
+
+    func providerSupportsMCP(deviceId: String, providerId: String?) -> Bool {
+        guard let providerId, !providerId.isEmpty else { return true }
+        let providers = providersByDevice[deviceId] ?? []
+        guard let catalog = providers.first(where: { $0.id == providerId }) else { return true }
+        return catalog.capabilities?.mcp ?? true
+    }
+
+    private func waitableRank(_ run: ArchiveRecord) -> Int {
+        if isActiveRunStatus(run.status) { return 0 }
+        if isRunWaiting(run) { return 1 }
+        return 2
+    }
+
+    private func waitableRunDisplayTitle(
+        run: ArchiveRecord,
+        session: ArchiveRecord?,
+        chat: ArchiveRecord?,
+        agent: ArchiveRecord?
+    ) -> String {
+        let firstLine = (run.text ?? "")
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first { !$0.isEmpty }
+        let raw: String
+        if session?.type == "topic", let t = session?.title, !t.isEmpty {
+            raw = t
+        } else if let firstLine, !firstLine.isEmpty {
+            raw = firstLine
+        } else if let t = session?.title, !t.isEmpty {
+            raw = t
+        } else if let att = run.attachments?.first?.name, !att.isEmpty {
+            raw = att
+        } else if let ref = run.references?.first?.name, !ref.isEmpty {
+            raw = ref
+        } else if let ct = chat?.title, !ct.isEmpty {
+            raw = ct
+        } else if let an = agent?.title, !an.isEmpty {
+            raw = an
+        } else {
+            raw = run.id
+        }
+        return raw.count > 80 ? String(raw.prefix(80)) + "…" : raw
+    }
+
+    private func normalizeScopePath(_ raw: String) -> String {
+        var s = raw.replacingOccurrences(of: "\\", with: "/")
+        while s.count > 1 && s.hasSuffix("/") { s.removeLast() }
+        return s
+    }
+
+    private func sharesDirectory(_ aPaths: [String], _ bPaths: [String]) -> Bool {
+        let left = aPaths.map(normalizeScopePath).filter { !$0.isEmpty }
+        let right = bPaths.map(normalizeScopePath).filter { !$0.isEmpty }
+        guard !left.isEmpty, !right.isEmpty else { return false }
+        for a in left {
+            for b in right {
+                if a == b || a.hasPrefix("\(b)/") || b.hasPrefix("\(a)/") {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    private func directoryBasename(_ path: String?) -> String {
+        guard let path, !path.isEmpty else { return "" }
+        let norm = normalizeScopePath(path)
+        return norm.split(separator: "/").last.map(String.init) ?? norm
     }
 
     func answerRequest(
@@ -292,11 +1203,31 @@ extension LeverStore {
     }
 
     func stopRun(deviceId: String, chatId: String, isPrivate: Bool, runId: String) async throws {
-        guard let sPath = spacePath else { return }
+        try await sendRunAction(kind: "stop", deviceId: deviceId, chatId: chatId, isPrivate: isPrivate, runId: runId)
+    }
+
+    func pauseRun(deviceId: String, chatId: String, isPrivate: Bool, runId: String) async throws {
+        try await sendRunAction(kind: "pause", deviceId: deviceId, chatId: chatId, isPrivate: isPrivate, runId: runId)
+    }
+
+    func resumeRun(deviceId: String, chatId: String, isPrivate: Bool, runId: String) async throws {
+        try await sendRunAction(kind: "resume", deviceId: deviceId, chatId: chatId, isPrivate: isPrivate, runId: runId)
+    }
+
+    func retryRun(deviceId: String, chatId: String, isPrivate: Bool, runId: String) async throws {
+        try await sendRunAction(kind: "retry", deviceId: deviceId, chatId: chatId, isPrivate: isPrivate, runId: runId)
+    }
+
+    func resolveUnknownRun(deviceId: String, chatId: String, isPrivate: Bool, runId: String) async throws {
+        try await sendRunAction(kind: "resolve_unknown", deviceId: deviceId, chatId: chatId, isPrivate: isPrivate, runId: runId)
+    }
+
+    private func sendRunAction(kind: String, deviceId: String, chatId: String, isPrivate: Bool, runId: String) async throws {
+        guard let sPath = spacePath else { throw LeverCoreError.message("尚未连接工作区") }
         let intent = CommandIntent(
             privateFlag: isPrivate ? true : nil,
             id: UUID().uuidString.lowercased(),
-            kind: "stop",
+            kind: kind,
             deviceId: deviceId,
             agentId: nil,
             workingCopyId: nil,
@@ -317,6 +1248,7 @@ extension LeverStore {
         } else {
             await refreshChatByKey(chatKey(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate))
         }
+        await refreshAll(silent: true)
     }
 
     func resumeQueue(deviceId: String, chatId: String, isPrivate: Bool, sessionId: String) async throws {
@@ -339,6 +1271,79 @@ extension LeverStore {
             answer: nil
         )
         let _: InboxItem = try await submit(intent, space: sPath)
-        await refreshChatByKey(chatKey(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate))
+        Haptics.light()
+        if let tid = activeTopicId, tid == sessionId {
+            await refreshTopic(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate, topicId: tid)
+        } else {
+            await refreshChatByKey(chatKey(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate))
+        }
+        Task { [weak self] in
+            await self?.refreshAll(silent: true)
+        }
     }
+}
+
+// MARK: - Free Dependency & Steer Helpers
+
+func isDependencyBlocked(status: String, blocked: Bool?) -> Bool {
+    if blocked == true { return true }
+    switch status {
+    case "failed", "interrupted", "cancelled", "unknown", "paused":
+        return true
+    default:
+        return false
+    }
+}
+
+func dependencyProgress(_ deps: [RunDependency]?) -> (total: Int, completed: Int, blocked: Int, pending: Int) {
+    guard let deps, !deps.isEmpty else { return (0, 0, 0, 0) }
+    var completed = 0
+    var blocked = 0
+    for dep in deps {
+        if dep.status == "completed" {
+            completed += 1
+        } else if isDependencyBlocked(status: dep.status, blocked: dep.blocked) {
+            blocked += 1
+        }
+    }
+    return (deps.count, completed, blocked, deps.count - completed - blocked)
+}
+
+func isRunWaiting(_ run: ArchiveRecord) -> Bool {
+    run.status == "queued" && (!(run.waitingOn ?? []).isEmpty || !(run.afterRunIds ?? []).isEmpty)
+}
+
+func isRunWaitingBlocked(_ run: ArchiveRecord) -> Bool {
+    isRunWaiting(run) && dependencyProgress(run.waitingOn).blocked > 0
+}
+
+func isLeverMCPReference(_ ref: MessageReference) -> Bool {
+    switch ref.kind {
+    case "chat", "topic", "agent", "note", "workItem", "noteTask", "externalTask", "automationTask":
+        return true
+    default:
+        return false
+    }
+}
+
+func steerModelDifferenceHint(
+    activeProvider: String?,
+    activeModel: String?,
+    activeEffort: String?,
+    activeSpeed: String,
+    nextModel: String?,
+    nextEffort: String?,
+    nextSpeed: String
+) -> String? {
+    let curM = activeModel ?? ""
+    let nxtM = nextModel ?? ""
+    let curE = (activeEffort ?? "").lowercased()
+    let nxtE = (nextEffort ?? "").lowercased()
+    guard curM != nxtM || curE != nxtE || activeSpeed != nextSpeed else { return nil }
+    let curLabel = curM.isEmpty ? "默认模型" : compactModelDisplayName(curM)
+    if curM == nxtM {
+        return "追加消息将沿用当前轮次（\(curLabel)）配置"
+    }
+    let nxtLabel = nxtM.isEmpty ? "默认模型" : compactModelDisplayName(nxtM)
+    return "追加消息沿用 \(curLabel)，下一轮生效 \(nxtLabel)"
 }
