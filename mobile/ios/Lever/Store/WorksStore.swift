@@ -13,7 +13,169 @@ struct NoteDraft: Codable, Sendable {
     var conflict = false
 }
 
-/// Urgency level of a task deadline, aligned with Desktop `taskDeadlineLogic.ts`.
+/// Shared cached formatters and ISO timestamp cache for Works & Automations (main-thread).
+@MainActor
+enum WorksDateFormatting {
+    private static let dueFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd HH:mm"
+        return f
+    }()
+
+    private static let hhmmFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm"
+        return f
+    }()
+
+    private static let mdFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "M/d"
+        return f
+    }()
+
+    private static let ymdFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "yy/M/d"
+        return f
+    }()
+
+    private static let mdTimeFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "M/d HH:mm"
+        return f
+    }()
+
+    private static let ymdTimeFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "yy/M/d HH:mm"
+        return f
+    }()
+
+    private static let cnDayFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.dateFormat = "M 月 d 日"
+        return f
+    }()
+
+    private static let cnYearDayFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.dateFormat = "yyyy 年 M 月 d 日"
+        return f
+    }()
+
+    private static let isoFractional: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+
+    private static let isoStandard = ISO8601DateFormatter()
+
+    private static var dueCache: [String: Date] = [:]
+    private static var isoCache: [String: Date] = [:]
+    private static var cleanedPreviewCache: [String: String] = [:]
+
+    static func parseDueDate(_ dueDate: String, allDayTime: String) -> Date? {
+        let key = "\(dueDate)|\(allDayTime)"
+        if let hit = dueCache[key] { return hit }
+        let parts = allDayTime.split(separator: ":").compactMap { Int($0) }
+        let hh = parts.count >= 1 ? parts[0] : 9
+        let mm = parts.count >= 2 ? parts[1] : 0
+        let formatted = String(format: "%@ %02d:%02d", dueDate, hh, mm)
+        guard let parsed = dueFormatter.date(from: formatted) else { return nil }
+        if dueCache.count > 512 { dueCache.removeAll(keepingCapacity: true) }
+        dueCache[key] = parsed
+        return parsed
+    }
+
+    static func parseISO(_ raw: String?) -> Date? {
+        guard let raw, !raw.isEmpty else { return nil }
+        if let hit = isoCache[raw] { return hit }
+        let parsed = isoFractional.date(from: raw) ?? isoStandard.date(from: raw)
+        if let parsed {
+            if isoCache.count > 1024 { isoCache.removeAll(keepingCapacity: true) }
+            isoCache[raw] = parsed
+        }
+        return parsed
+    }
+
+    static func formatTime(_ date: Date) -> String {
+        hhmmFormatter.string(from: date)
+    }
+
+    static func formatShortDate(_ date: Date, sameYear: Bool) -> String {
+        (sameYear ? mdFormatter : ymdFormatter).string(from: date)
+    }
+
+    static func formatCompactRunTime(_ iso: String, now: Date = .now) -> String {
+        guard let d = parseISO(iso) else {
+            return String(iso.prefix(16)).replacingOccurrences(of: "T", with: " ")
+        }
+        let cal = Calendar.current
+        if cal.isDateInToday(d) {
+            return hhmmFormatter.string(from: d)
+        }
+        if cal.component(.year, from: d) == cal.component(.year, from: now) {
+            return mdTimeFormatter.string(from: d)
+        }
+        return ymdTimeFormatter.string(from: d)
+    }
+
+    static func formatDayLabel(_ iso: String, now: Date = .now) -> String {
+        guard let d = parseISO(iso) else { return "更早" }
+        let cal = Calendar.current
+        if cal.isDateInToday(d) { return "今天" }
+        if cal.isDateInYesterday(d) { return "昨天" }
+        let sameYear = cal.component(.year, from: d) == cal.component(.year, from: now)
+        return (sameYear ? cnDayFormatter : cnYearDayFormatter).string(from: d)
+    }
+
+    static func formatDuration(start: String?, end: String?) -> String? {
+        guard let d1 = parseISO(start), let d2 = parseISO(end) else { return nil }
+        let sec = Int(round(d2.timeIntervalSince(d1)))
+        guard sec >= 0 else { return nil }
+        if sec < 60 { return "\(sec)s" }
+        let m = sec / 60
+        let r = sec % 60
+        return r > 0 ? "\(m)m \(r)s" : "\(m)m"
+    }
+
+    static func cleanPreview(_ text: String) -> String {
+        if let hit = cleanedPreviewCache[text] { return hit }
+        let cleaned = text
+            .replacingOccurrences(of: "**", with: "")
+            .replacingOccurrences(of: "__", with: "")
+            .replacingOccurrences(of: "`", with: "")
+            .split(whereSeparator: \.isNewline)
+            .map { line -> String in
+                var s = line.trimmingCharacters(in: .whitespaces)
+                if s.hasPrefix("#") {
+                    while s.first == "#" { s.removeFirst() }
+                    s = s.trimmingCharacters(in: .whitespaces)
+                }
+                return s
+            }
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+        if cleanedPreviewCache.count > 512 { cleanedPreviewCache.removeAll(keepingCapacity: true) }
+        cleanedPreviewCache[text] = cleaned
+        return cleaned
+    }
+}
+
+struct NoteTaskStats: Hashable {
+    var total = 0
+    var done = 0
+    var running = 0
+    var attention = 0
+    var review = 0
+
+    var hasActiveWork: Bool { running > 0 || attention > 0 || review > 0 }
+}
 enum DeadlineUrgency: Hashable {
     case overdue
     case today
@@ -117,20 +279,16 @@ struct BoardTask: Identifiable, Hashable {
         return !["queued", "starting", "running", "cancelling", "paused"].contains(st)
     }
 
+    @MainActor
     func resolvedDueDate(allDayTime: String = "09:00") -> Date? {
         if let dueAt, dueAt > 0 {
             return Date(timeIntervalSince1970: Double(dueAt) / 1000)
         }
         guard let dueDate, !dueDate.isEmpty else { return nil }
-        let parts = allDayTime.split(separator: ":").compactMap { Int($0) }
-        let hh = parts.count >= 1 ? parts[0] : 9
-        let mm = parts.count >= 2 ? parts[1] : 0
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.dateFormat = "yyyy-MM-dd HH:mm"
-        return f.date(from: String(format: "%@ %02d:%02d", dueDate, hh, mm))
+        return WorksDateFormatting.parseDueDate(dueDate, allDayTime: allDayTime)
     }
 
+    @MainActor
     func deadlineUrgency(now: Date = .now, allDayTime: String = "09:00") -> DeadlineUrgency? {
         guard status != .done && status != .closed, let d = resolvedDueDate(allDayTime: allDayTime) else {
             return nil
@@ -144,6 +302,7 @@ struct BoardTask: Identifiable, Hashable {
         return .normal
     }
 
+    @MainActor
     func deadlineLabel(now: Date = .now, allDayTime: String = "09:00") -> String? {
         guard let d = resolvedDueDate(allDayTime: allDayTime) else { return nil }
         let cal = Calendar.current
@@ -155,14 +314,11 @@ struct BoardTask: Identifiable, Hashable {
             if hours < 24 { return "逾期 \(hours)h" }
             return "逾期 \(max(1, hours / 24))天"
         }
-        let tf = DateFormatter()
-        tf.dateFormat = "HH:mm"
-        let timeSuffix = hasExactTime ? " \(tf.string(from: d))" : ""
+        let timeSuffix = hasExactTime ? " \(WorksDateFormatting.formatTime(d))" : ""
         if cal.isDateInToday(d) { return "今天\(timeSuffix)" }
         if cal.isDateInTomorrow(d) { return "明天\(timeSuffix)" }
-        let df = DateFormatter()
-        df.dateFormat = cal.component(.year, from: d) == cal.component(.year, from: now) ? "M/d" : "yy/M/d"
-        return df.string(from: d) + (hasExactTime ? timeSuffix : "")
+        let sameYear = cal.component(.year, from: d) == cal.component(.year, from: now)
+        return WorksDateFormatting.formatShortDate(d, sameYear: sameYear) + (hasExactTime ? timeSuffix : "")
     }
 }
 
@@ -179,12 +335,30 @@ final class WorksStore {
     @ObservationIgnored private var eventTask: Task<Void, Never>?
     @ObservationIgnored private var draftTasks: [String: Task<Void, Never>] = [:]
 
-    var works: [String: WorksSnapshot] = [:]
-    var automations: [String: AutomationSnapshot] = [:]
+    // Projection caches (invalidated automatically when underlying state mutates)
+    @ObservationIgnored private var worksRevision: Int = 0
+    @ObservationIgnored private var automationsRevision: Int = 0
+    @ObservationIgnored private var notesRevision: Int = 0
+    @ObservationIgnored private var boardTasksCache: [String: (rev: Int, tasks: [BoardTask])] = [:]
+    @ObservationIgnored private var noteTaskStatsCache: [String: (rev: Int, map: [String: NoteTaskStats])] = [:]
+    @ObservationIgnored private var sortedRunsCache: (rev: Int, hostCount: Int, runs: [(device: String, run: AutomationRun)])?
+    @ObservationIgnored private var pendingRequestCache: (dataVersion: Int, map: [String: ArchiveRecord])?
+    @ObservationIgnored private var noteTextCache: [String: (rev: Int, plainText: String)] = [:]
+
+    var works: [String: WorksSnapshot] = [:] {
+        didSet { worksRevision &+= 1 }
+    }
+    var automations: [String: AutomationSnapshot] = [:] {
+        didSet { automationsRevision &+= 1 }
+    }
     var planHistory: [String: [AutomationRun]] = [:]
-    var notes: [String: TaskNote] = [:]
+    var notes: [String: TaskNote] = [:] {
+        didSet { notesRevision &+= 1 }
+    }
     var handovers: [String: NoteHandover] = [:]
-    var drafts: [String: NoteDraft] = [:]
+    var drafts: [String: NoteDraft] = [:] {
+        didSet { notesRevision &+= 1 }
+    }
     var changes: [WorkChange] = []
     var unreachable: Set<String> = []
     var notice: String?
@@ -257,10 +431,13 @@ final class WorksStore {
         await refresh()
     }
 
-    func refresh() async {
+    func refresh(forceReconnect: Bool = false) async {
         guard !refreshing else { return }
         refreshing = true
         defer { refreshing = false }
+        if forceReconnect && (store.hostDevices.contains(where: { !$0.online }) || !unreachable.isEmpty) {
+            await store.refreshAll(silent: true, forceReconnect: true)
+        }
         await flush()
         for device in devices where canEditWorks(device.id) || level(device.id) == "chat" {
             do {
@@ -295,13 +472,7 @@ final class WorksStore {
             return Date(timeIntervalSince1970: Double(dueAt) / 1000)
         }
         guard let dueDate, !dueDate.isEmpty else { return nil }
-        let parts = allDayTime.split(separator: ":").compactMap { Int($0) }
-        let hh = parts.count >= 1 ? parts[0] : 9
-        let mm = parts.count >= 2 ? parts[1] : 0
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.dateFormat = "yyyy-MM-dd HH:mm"
-        return f.date(from: String(format: "%@ %02d:%02d", dueDate, hh, mm))
+        return WorksDateFormatting.parseDueDate(dueDate, allDayTime: allDayTime)
     }
 
     /// Schedules deadline reminders on the phone so they also fire offline.
@@ -347,6 +518,9 @@ final class WorksStore {
     }
 
     func boardTasks(_ device: String) -> [BoardTask] {
+        if let hit = boardTasksCache[device], hit.rev == worksRevision {
+            return hit.tasks
+        }
         guard let snapshot = works[device] else { return [] }
         let executions = Dictionary(snapshot.executions.map { ($0.taskId, $0) }, uniquingKeysWith: { a, _ in a })
         let workflows = Dictionary(snapshot.workflows.map { ($0.taskId, $0) }, uniquingKeysWith: { a, _ in a })
@@ -421,7 +595,31 @@ final class WorksStore {
             task.kind = "automation"
             out.append(task)
         }
-        return out.filter { workflows[$0.taskId]?.disposition != "deleted" }
+        let filtered = out.filter { workflows[$0.taskId]?.disposition != "deleted" }
+        boardTasksCache[device] = (worksRevision, filtered)
+        return filtered
+    }
+
+    func noteTaskStats(_ device: String, noteId: String) -> NoteTaskStats {
+        if let hit = noteTaskStatsCache[device], hit.rev == worksRevision {
+            return hit.map[noteId] ?? NoteTaskStats()
+        }
+        var map: [String: NoteTaskStats] = [:]
+        for task in boardTasks(device) where task.record == "note" && task.status != .closed {
+            guard let nid = task.noteId else { continue }
+            var stats = map[nid] ?? NoteTaskStats()
+            stats.total += 1
+            switch task.status {
+            case .done: stats.done += 1
+            case .running, .queued: stats.running += 1
+            case .attention: stats.attention += 1
+            case .review: stats.review += 1
+            default: break
+            }
+            map[nid] = stats
+        }
+        noteTaskStatsCache[device] = (worksRevision, map)
+        return map[noteId] ?? NoteTaskStats()
     }
 
     // MARK: Changes
@@ -622,8 +820,25 @@ final class WorksStore {
         }
     }
 
+    func flushNoteDraftImmediately(_ device: String, _ id: String) {
+        let key = Self.key(device, id)
+        if let pendingTask = draftTasks.removeValue(forKey: key) {
+            pendingTask.cancel()
+            if drafts[key]?.conflict != true {
+                saveDraft(device, id)
+            }
+        }
+    }
+
+    func flushAndSyncNote(_ device: String, _ id: String) async {
+        flushNoteDraftImmediately(device, id)
+        await flush()
+    }
+
     private func saveDraft(_ device: String, _ id: String) {
-        guard let draft = drafts[Self.key(device, id)] else { return }
+        let key = Self.key(device, id)
+        draftTasks.removeValue(forKey: key)
+        guard let draft = drafts[key] else { return }
         var note = draft.base
         let trimmedTitle = draft.title.trimmingCharacters(in: .whitespacesAndNewlines)
         note.title = trimmedTitle.isEmpty ? "未命名笔记" : String(trimmedTitle.prefix(100))
@@ -730,20 +945,43 @@ final class WorksStore {
         }
     }
 
+    func cachedNotePlainText(_ device: String, _ id: String) -> String {
+        let key = Self.key(device, id)
+        if let hit = noteTextCache[key], hit.rev == notesRevision {
+            return hit.plainText
+        }
+        let text = (drafts[key]?.content ?? notes[key]?.content)?.plainText ?? ""
+        noteTextCache[key] = (notesRevision, text)
+        return text
+    }
+
+    func noteFirstPreviewLine(_ device: String, _ id: String, excludingTitle shownTitle: String) -> String? {
+        let raw = cachedNotePlainText(device, id)
+        guard !raw.isEmpty else { return nil }
+        for line in raw.split(whereSeparator: \.isNewline) {
+            let clean = line.trimmingCharacters(in: .whitespaces)
+            if !clean.isEmpty && clean != shownTitle {
+                return clean.count <= 96 ? clean : String(clean.prefix(96)) + "…"
+            }
+        }
+        return nil
+    }
+
     func matchesNoteSearch(_ device: String, _ summary: TaskNoteSummary, term: String) -> Bool {
         guard !term.isEmpty else { return true }
         let key = Self.key(device, summary.id)
         let draft = drafts[key]
         if (draft?.title ?? summary.title).lowercased().contains(term) { return true }
         if (draft?.project ?? summary.project ?? "").lowercased().contains(term) { return true }
-        if let body = (draft?.content ?? notes[key]?.content)?.plainText, body.lowercased().contains(term) { return true }
+        let body = cachedNotePlainText(device, summary.id)
+        if !body.isEmpty && body.lowercased().contains(term) { return true }
         return false
     }
 
     func noteBodySnippet(_ device: String, _ id: String, matching term: String) -> String? {
         guard !term.isEmpty else { return nil }
-        let key = Self.key(device, id)
-        guard let text = (drafts[key]?.content ?? notes[key]?.content)?.plainText else { return nil }
+        let text = cachedNotePlainText(device, id)
+        guard !text.isEmpty else { return nil }
         for line in text.split(whereSeparator: \.isNewline) {
             let clean = line.trimmingCharacters(in: .whitespaces)
             if clean.lowercased().contains(term) {
@@ -926,11 +1164,16 @@ final class WorksStore {
         note: String,
         workingCopyId: String? = nil,
         selection: AutomationSelection? = nil,
-        queued: Bool = false
+        queued: Bool = false,
+        promptOverride: String? = nil,
+        images: [JSONValue]? = nil
     ) async throws {
         let command = UUID().uuidString.lowercased()
         let trimmedNote = note.trimmingCharacters(in: .whitespacesAndNewlines)
         let selectionJSON: JSONValue? = selection.flatMap { try? JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode($0)) }
+        let basePrompt = (promptOverride?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+            ? promptOverride!
+            : task.title
         if queued {
             var body: [String: JSONValue] = [
                 "record": .string(task.record),
@@ -938,12 +1181,14 @@ final class WorksStore {
                 "commandId": .string(command),
                 "agentId": .string(agentId),
                 "title": .string(String(task.title.prefix(80))),
-                "text": .string(task.title),
+                "text": .string(basePrompt),
             ]
             if !trimmedNote.isEmpty { body["note"] = .string(trimmedNote) }
             if let wc = workingCopyId, !wc.isEmpty { body["workingCopyId"] = .string(wc) }
             if let selectionJSON { body["selection"] = selectionJSON }
+            if let images, !images.isEmpty { body["images"] = .array(images) }
             if task.record == "note", let noteId = task.noteId {
+                await flushAndSyncNote(task.deviceId, noteId)
                 let saved = await reloadNote(task.deviceId, noteId)
                 body["noteId"] = .string(noteId)
                 body["version"] = .string(saved?.version ?? "")
@@ -954,8 +1199,9 @@ final class WorksStore {
         switch task.record {
         case "note":
             guard let noteId = task.noteId else { return }
+            await flushAndSyncNote(task.deviceId, noteId)
             let saved = await reloadNote(task.deviceId, noteId)
-            let text = trimmedNote.isEmpty ? task.title : task.title + "\n\n" + trimmedNote
+            let text = trimmedNote.isEmpty ? basePrompt : basePrompt + "\n\n" + trimmedNote
             var body: [String: JSONValue] = [
                 "taskId": .string(task.taskId), "noteId": .string(noteId), "version": .string(saved?.version ?? ""),
                 "commandId": .string(command), "agentId": .string(agentId),
@@ -963,6 +1209,7 @@ final class WorksStore {
             ]
             if let wc = workingCopyId, !wc.isEmpty { body["workingCopyId"] = .string(wc) }
             if let selectionJSON { body["selection"] = selectionJSON }
+            if let images, !images.isEmpty { body["images"] = .array(images) }
             try await perform(task.deviceId, "POST", "/tasks/dispatch", body: JSONValue.object(body))
         default:
             let kind = task.record == "workItem" ? "work-items" : "external"
@@ -981,8 +1228,15 @@ final class WorksStore {
     }
 
     var runs: [(device: String, run: AutomationRun)] {
-        devices.flatMap { device in (automations[device.id]?.runs ?? []).map { (device.id, $0) } }
+        let hostCount = devices.count
+        if let hit = sortedRunsCache, hit.rev == automationsRevision, hit.hostCount == hostCount {
+            return hit.runs
+        }
+        let sorted: [(device: String, run: AutomationRun)] = devices
+            .flatMap { device in (automations[device.id]?.runs ?? []).map { (device: device.id, run: $0) } }
             .sorted { $0.run.createdAt > $1.run.createdAt }
+        sortedRunsCache = (automationsRevision, hostCount, sorted)
+        return sorted
     }
 
     func setPlanEnabled(_ device: String, _ plan: Automation, _ enabled: Bool) async throws {
@@ -1033,15 +1287,32 @@ final class WorksStore {
 
     func pendingRequest(deviceId: String, runId: String?) -> ArchiveRecord? {
         guard let runId, !runId.isEmpty else { return nil }
-        let prefix = "\(deviceId)|"
-        for (key, records) in store.chatRecordsByKey where key.hasPrefix(prefix) {
-            if let req = records.first(where: { $0.kind == "request" && $0.status == "pending" && $0.runId == runId }) {
-                return req
+        let version = store.dataVersion
+        let map: [String: ArchiveRecord]
+        if let hit = pendingRequestCache, hit.dataVersion == version {
+            map = hit.map
+        } else {
+            var built: [String: ArchiveRecord] = [:]
+            for device in store.hostDevices {
+                for rec in store.mergedIndex(for: device.id) where rec.kind == "request" && rec.status == "pending" {
+                    if let rid = rec.runId, !rid.isEmpty {
+                        built["\(device.id)|\(rid)"] = rec
+                    }
+                }
             }
+            for (chatKey, records) in store.chatRecordsByKey {
+                guard let pipeIdx = chatKey.firstIndex(of: "|") else { continue }
+                let devId = String(chatKey[..<pipeIdx])
+                for rec in records where rec.kind == "request" && rec.status == "pending" {
+                    if let rid = rec.runId, !rid.isEmpty {
+                        built["\(devId)|\(rid)"] = rec
+                    }
+                }
+            }
+            pendingRequestCache = (version, built)
+            map = built
         }
-        return store.mergedIndex(for: deviceId).first {
-            $0.kind == "request" && $0.status == "pending" && $0.runId == runId
-        }
+        return map["\(deviceId)|\(runId)"]
     }
 
     func hasPendingRequest(deviceId: String, execution: TaskExecution?) -> Bool {

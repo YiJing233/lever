@@ -1,15 +1,208 @@
+/* Override desktop fixed-viewport lock from @/index.css so WKWebView.scrollView
+   drives 120Hz native scrolling, bounce, and Liquid Glass safeAreaBar feathering. */
 html,
-body {
+body,
+#root {
+  width: 100%;
+  height: auto;
+  min-height: 100%;
   margin: 0;
-  background: var(--background);
+  overflow: visible;
   -webkit-text-size-adjust: 100%;
 }
-.mobile-note-editor {
-  --note-start-gutter: 16px;
-  --note-end-gutter: 16px;
-  padding-block: 8px 40vh;
+
+html {
+  scroll-padding-top: 76px;
+  scroll-padding-bottom: 96px;
+  background: var(--background);
 }
-.mobile-note-editor .ProseMirror {
-  min-height: 60vh;
+
+/* Match iOS LeverTheme.surface (#ffffff light / #141417 dark) pixel-for-pixel */
+:root {
+  --background: #ffffff;
+}
+
+.dark {
+  --background: #141417;
+  --card: #1a1a1e;
+  --popover: #1a1a1e;
+  --secondary: #222227;
+  --muted: #222227;
+}
+
+body {
+  background: var(--background);
+  color: var(--foreground);
+}
+
+#root {
+  overflow-x: clip;
+}
+
+.mobile-note-shell {
+  min-height: 100dvh;
+  background: var(--background);
+}
+
+/* Scrollable inline note title + #project header */
+.mobile-note-doc-header {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 18px 8px;
+}
+
+.mobile-note-title-input {
+  display: block;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  resize: none;
+  overflow: hidden;
+  background: transparent;
+  color: var(--foreground);
+  font-family: var(--font-sans);
+  font-size: 24px;
+  font-weight: 700;
+  line-height: 1.28;
+  letter-spacing: -0.022em;
   outline: none;
+  box-shadow: none;
+}
+
+.mobile-note-title-input::placeholder {
+  color: color-mix(in srgb, var(--muted-foreground) 65%, transparent);
+}
+
+.mobile-note-project-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  max-width: 100%;
+  min-height: 24px;
+}
+
+.mobile-note-project-hash {
+  color: var(--muted-foreground);
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1;
+  user-select: none;
+}
+
+.mobile-note-project-input {
+  flex: 1;
+  min-width: 120px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-family: var(--font-sans);
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 1.35;
+  outline: none;
+  box-shadow: none;
+}
+
+.mobile-note-project-input:focus {
+  color: var(--foreground);
+}
+
+.mobile-note-project-input::placeholder {
+  color: color-mix(in srgb, var(--muted-foreground) 65%, transparent);
+}
+
+/* Main TipTap body spacing & touch ergonomics */
+.mobile-note-editor {
+  --note-start-gutter: 18px;
+  --note-end-gutter: 18px;
+  padding-block: 6px 36vh;
+}
+
+.mobile-note-editor .ProseMirror {
+  min-height: 58vh;
+  outline: none;
+  font-size: 16px;
+  line-height: 1.68;
+}
+
+/* Generous touch target & crisp alignment for task checkboxes on mobile */
+.mobile-note-editor .task-note-prose {
+  --note-list-indent: 28px;
+}
+
+.mobile-note-editor .task-line-check {
+  width: 32px;
+  min-height: 28px;
+  inset-inline-start: -4px;
+  display: grid;
+  place-items: center;
+  touch-action: manipulation;
+}
+
+.mobile-note-editor .task-line-check::before {
+  position: static;
+  width: 17px;
+  height: 17px;
+  border-width: 1.5px;
+  border-radius: 4.5px;
+}
+
+.mobile-note-editor .task-line-check[aria-checked="true"]::before {
+  background: var(--foreground);
+  border-color: var(--foreground);
+  color: var(--background);
+  font-size: 11.5px;
+  font-weight: 700;
+}
+
+/* Compact inline handover / status trigger pill on task lines */
+.mobile-note-editor .task-line-status {
+  height: 23px;
+  padding-inline: 8px;
+  margin-block-start: 2px;
+  border-radius: 999px;
+  background: var(--secondary);
+  color: var(--muted-foreground);
+  font-size: 11.5px;
+  font-weight: 550;
+  line-height: 23px;
+  touch-action: manipulation;
+}
+
+.mobile-note-editor .task-line-status[data-status="running"],
+.mobile-note-editor .task-line-status[data-status="queued"] {
+  background: var(--task-sig-running-bg);
+  color: var(--task-sig-running);
+}
+
+.mobile-note-editor .task-line-status[data-status="review"] {
+  background: var(--task-review-surface);
+  color: var(--task-review-ink);
+}
+
+.mobile-note-editor .task-line-status[data-status="attention"] {
+  background: var(--task-sig-danger-bg);
+  color: var(--task-sig-danger);
+}
+
+/* Desktop inline Agent picker slot is replaced by native sheet / toolbar @Agent on iOS */
+.mobile-note-editor .task-agent-picker-slot {
+  display: none;
+}
+
+/* Hide desktop-only Drawnix whiteboard modal triggers that require server FormData uploads */
+.mobile-note-editor .note-board-caption button,
+.mobile-note-editor .note-code-tools button:has(svg.lucide-presentation) {
+  display: none;
+}
+
+/* Enforce zero focus ring on buttons per Lever UI rules */
+.mobile-note-shell button:focus,
+.mobile-note-shell button:focus-visible {
+  outline: none !important;
+  box-shadow: none !important;
 }

@@ -220,10 +220,18 @@ private struct RootContainerView: View {
     @State private var navPath: [NavDestination] = []
     @State private var works: WorksStore?
     @State private var searchPresentation = SearchPresentationState()
+    @State private var worksSearchPresentation = SearchPresentationState()
+    @State private var automationsSearchPresentation = SearchPresentationState()
     @State private var rootBottomSafeArea: CGFloat = 0
     @State private var tabBottomSafeArea: CGFloat = 0
     @State private var chatBottomBarHeight: CGFloat = 0
     @State private var topicBottomBarHeight: CGFloat = 0
+
+    private func dismissAllSearchesImmediately() {
+        searchPresentation.dismissImmediately()
+        worksSearchPresentation.dismissImmediately()
+        automationsSearchPresentation.dismissImmediately()
+    }
 
     var body: some View {
         Group {
@@ -246,6 +254,8 @@ private struct RootContainerView: View {
                             works: $works,
                             selectedTab: $selectedTab,
                             searchPresentation: searchPresentation,
+                            worksSearchPresentation: worksSearchPresentation,
+                            automationsSearchPresentation: automationsSearchPresentation,
                             onOpenChat: { chatRoute in
                                 navPath = [.chat(chatRoute)]
                             },
@@ -288,6 +298,25 @@ private struct RootContainerView: View {
                                     topicId: topicRoute.topicId
                                 )
                                 navPath = [.topic(topicRoute)]
+                            }
+                        )
+
+                        WorksSearchOverlayHost(
+                            works: works,
+                            presentation: worksSearchPresentation,
+                            onOpenNote: { noteRoute in
+                                navPath = [.note(noteRoute)]
+                            }
+                        )
+
+                        AutomationsSearchOverlayHost(
+                            works: works,
+                            presentation: automationsSearchPresentation,
+                            onOpenPlan: { planRoute in
+                                navPath = [.automationPlan(planRoute)]
+                            },
+                            onOpenRun: { runRoute in
+                                navPath = [.automationRun(runRoute)]
                             }
                         )
                     }
@@ -358,8 +387,15 @@ private struct RootContainerView: View {
                             .id(topicRoute)
                         case .note(let noteRoute):
                             if let works {
-                                NoteEditorView(works: works, deviceId: noteRoute.deviceId, noteId: noteRoute.noteId)
-                                    .id(noteRoute)
+                                NoteEditorView(
+                                    works: works,
+                                    deviceId: noteRoute.deviceId,
+                                    noteId: noteRoute.noteId,
+                                    onOpenNote: { nextRoute in
+                                        navPath.append(.note(nextRoute))
+                                    }
+                                )
+                                .id(noteRoute)
                             }
                         case .automationPlan(let planRoute):
                             if let works {
@@ -387,6 +423,8 @@ private struct RootContainerView: View {
             RootToastOverlay(
                 store: store,
                 searchPresentation: searchPresentation,
+                worksSearchPresentation: worksSearchPresentation,
+                automationsSearchPresentation: automationsSearchPresentation,
                 navPath: navPath,
                 rootBottomSafeArea: rootBottomSafeArea,
                 tabBottomSafeArea: tabBottomSafeArea,
@@ -399,8 +437,11 @@ private struct RootContainerView: View {
         }
         .onChange(of: store.isPaired) { _, paired in
             if !paired {
-                searchPresentation.dismissImmediately()
+                dismissAllSearchesImmediately()
             }
+        }
+        .onChange(of: selectedTab) { _, _ in
+            dismissAllSearchesImmediately()
         }
         .onChange(of: navPath) { _, path in
             dismissKeyboard()
@@ -422,7 +463,7 @@ private struct RootContainerView: View {
         }
         .onChange(of: store.pendingNavigationRoute, initial: true) { _, route in
             guard let route else { return }
-            searchPresentation.dismissImmediately()
+            dismissAllSearchesImmediately()
             selectedTab = .chats
             if let cid = route.chatId, let tid = route.initialTopicId, !tid.isEmpty {
                 store.prepareTopicForOpen(
@@ -450,7 +491,7 @@ private struct RootContainerView: View {
                 works = started
                 Task { await started.start() }
             }
-            searchPresentation.dismissImmediately()
+            dismissAllSearchesImmediately()
             switch tab {
             case "works":
                 navPath = []
@@ -475,6 +516,8 @@ private struct RootTabView: View {
     @Binding var works: WorksStore?
     @Binding var selectedTab: RootTab
     var searchPresentation: SearchPresentationState
+    var worksSearchPresentation: SearchPresentationState
+    var automationsSearchPresentation: SearchPresentationState
     let onOpenChat: (ChatRoute) -> Void
     let onOpenTopic: (TopicRoute) -> Void
     let onOpenNote: (NoteRoute) -> Void
@@ -501,22 +544,31 @@ private struct RootTabView: View {
 
             if let works {
                 Tab("工作", systemImage: "list.bullet.clipboard.fill", value: RootTab.works) {
-                    WorksView(works: works, onOpenNote: onOpenNote)
-                        .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.bottom } action: { inset in
-                            if selectedTab == .works, inset > 0 {
-                                onTabBottomSafeAreaChange(inset)
-                            }
+                    WorksView(
+                        works: works,
+                        searchPresentation: worksSearchPresentation,
+                        onOpenNote: onOpenNote
+                    )
+                    .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.bottom } action: { inset in
+                        if selectedTab == .works, inset > 0 {
+                            onTabBottomSafeAreaChange(inset)
                         }
+                    }
                 }
                 .badge(works.inboxCount)
 
                 Tab("自动化", systemImage: "infinity", value: RootTab.automations) {
-                    AutomationsView(works: works, onOpenPlan: onOpenPlan, onOpenRun: onOpenRun)
-                        .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.bottom } action: { inset in
-                            if selectedTab == .automations, inset > 0 {
-                                onTabBottomSafeAreaChange(inset)
-                            }
+                    AutomationsView(
+                        works: works,
+                        searchPresentation: automationsSearchPresentation,
+                        onOpenPlan: onOpenPlan,
+                        onOpenRun: onOpenRun
+                    )
+                    .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.bottom } action: { inset in
+                        if selectedTab == .automations, inset > 0 {
+                            onTabBottomSafeAreaChange(inset)
                         }
+                    }
                 }
                 .badge(works.attentionAutomationCount)
             }
@@ -598,6 +650,8 @@ private struct WindowInterfaceStyleSync: UIViewRepresentable {
 private struct RootToastOverlay: View {
     let store: LeverStore
     let searchPresentation: SearchPresentationState
+    let worksSearchPresentation: SearchPresentationState
+    let automationsSearchPresentation: SearchPresentationState
     let navPath: [NavDestination]
     let rootBottomSafeArea: CGFloat
     let tabBottomSafeArea: CGFloat
@@ -609,7 +663,7 @@ private struct RootToastOverlay: View {
             return 16
         }
         if navPath.isEmpty {
-            if searchPresentation.isExpanded {
+            if searchPresentation.isExpanded || worksSearchPresentation.isExpanded || automationsSearchPresentation.isExpanded {
                 return 16
             }
             let fallbackTabBar: CGFloat = {

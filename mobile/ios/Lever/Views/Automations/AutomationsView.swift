@@ -29,13 +29,12 @@ private struct NewPlanTarget: Identifiable {
 /// - Plans Monitor (KPI summary + grouped plan cards with Agent avatars, 7-dot pulse bar, and 1-tap Liquid Glass run trigger)
 struct AutomationsView: View {
     @Bindable var works: WorksStore
+    var searchPresentation: SearchPresentationState
     let onOpenPlan: (PlanRoute) -> Void
     let onOpenRun: (RunRoute) -> Void
 
     @State private var tab: AutomationWorkbenchTab = .inbox
     @State private var deviceFilter: String?
-    @State private var isSearchOpen = false
-    @State private var search = ""
     @State private var showSilentInInbox = false
     @State private var creating: NewPlanTarget?
     @State private var showAdminGuide = false
@@ -51,29 +50,11 @@ struct AutomationsView: View {
     }
 
     private var scopedPlans: [(device: String, plan: Automation)] {
-        let term = search.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return works.plans.filter { entry in
-            guard inScope(entry.device) else { return false }
-            guard !term.isEmpty else { return true }
-            let agentNames = entry.plan.effectiveTargets
-                .compactMap { works.agentName(entry.device, $0.agentId) }
-                .joined(separator: " ")
-            let hay = "\(entry.plan.name) \(entry.plan.prompt) \(agentNames) \(scheduleSummary(entry.plan.trigger))".lowercased()
-            return hay.contains(term)
-        }
+        works.plans.filter { inScope($0.device) }
     }
 
     private var scopedRuns: [(device: String, run: AutomationRun)] {
-        let term = search.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return works.runs.filter { entry in
-            guard inScope(entry.device) else { return false }
-            guard !term.isEmpty else { return true }
-            let plan = works.plan(entry.device, entry.run.automationId)
-            let agentName = works.resolveRunAgentRecord(entry.device, run: entry.run, plan: plan)?.title ?? ""
-            let findings = (entry.run.reportItems ?? []).joined(separator: " ")
-            let hay = "\(entry.run.name) \(entry.run.summary ?? "") \(entry.run.error ?? "") \(agentName) \(findings)".lowercased()
-            return hay.contains(term)
-        }
+        works.runs.filter { inScope($0.device) }
     }
 
     private var nonSilentRuns: [(device: String, run: AutomationRun)] {
@@ -137,22 +118,33 @@ struct AutomationsView: View {
     // MARK: - Floating Liquid Glass Top Chrome
 
     private var automationsFloatingHeader: some View {
-        VStack(spacing: 10) {
+        let plans = scopedPlans
+        let runs = scopedRuns
+        let nonSilentCount = runs.filter { !works.isSilentOutcome($0.run, plan: works.plan($0.device, $0.run.automationId)) }.count
+        let attnCount = runs.filter { works.runNeedsAttention($0.device, $0.run) }.count + plans.filter { entry in
+            entry.plan.error != nil
+                || entry.plan.sourceError != nil
+                || entry.plan.sourceDisabled == true
+                || (entry.plan.enabled && works.planHasAskPermission(entry.device, entry.plan))
+        }.count
+        let activeCount = plans.filter(\.plan.enabled).count
+
+        return VStack(spacing: 10) {
             HStack(alignment: .center, spacing: 8) {
                 Text("自动化")
                     .font(.system(size: 27, weight: .bold))
                     .foregroundStyle(LeverTheme.inkPrimary)
                     .fixedSize()
 
-                if totalAttentionBadge > 0 {
+                if attnCount > 0 {
                     WorkbenchStatusPill(
-                        text: "\(totalAttentionBadge) 需处理",
+                        text: "\(attnCount) 需处理",
                         showDot: true,
                         tone: .attention
                     )
-                } else if activePlanCount > 0 {
+                } else if activeCount > 0 {
                     WorkbenchStatusPill(
-                        text: "\(activePlanCount) 运行中",
+                        text: "\(activeCount) 运行中",
                         showDot: true,
                         tone: .running
                     )
@@ -165,13 +157,9 @@ struct AutomationsView: View {
                         LiquidGlassIconButton(
                             systemImage: "magnifyingglass",
                             accessibilityLabel: "搜索自动化",
-                            size: 36,
-                            activeTint: (!search.isEmpty || isSearchOpen) ? LeverTheme.inkPrimary : nil
+                            size: 36
                         ) {
-                            withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
-                                isSearchOpen.toggle()
-                                if !isSearchOpen { search = "" }
-                            }
+                            searchPresentation.open(initialDeviceId: deviceFilter)
                         }
 
                         createHeaderButton
@@ -179,44 +167,31 @@ struct AutomationsView: View {
                 }
             }
 
-            if isSearchOpen {
-                LiquidGlassSearchField(
-                    placeholder: "搜索计划、运行产物或 Agent…",
-                    text: $search,
-                    onClose: {
-                        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
-                            isSearchOpen = false
-                        }
-                    }
-                )
-                .transition(.opacity.combined(with: .move(edge: .top)))
-            } else {
-                LiquidGlassSegmentedBar(
-                    items: [
-                        SegmentedOptionItem(
-                            value: AutomationWorkbenchTab.inbox,
-                            title: "产物",
-                            badge: nonSilentRuns.count,
-                            badgeTone: .neutral
-                        ),
-                        SegmentedOptionItem(
-                            value: AutomationWorkbenchTab.attention,
-                            title: "需处理",
-                            badge: totalAttentionBadge,
-                            badgeTone: .attention
-                        ),
-                        SegmentedOptionItem(
-                            value: AutomationWorkbenchTab.plans,
-                            title: "计划",
-                            badge: scopedPlans.count,
-                            badgeTone: .neutral
-                        ),
-                    ],
-                    selection: $tab
-                )
-            }
+            LiquidGlassSegmentedBar(
+                items: [
+                    SegmentedOptionItem(
+                        value: AutomationWorkbenchTab.inbox,
+                        title: "产物",
+                        badge: nonSilentCount,
+                        badgeTone: .neutral
+                    ),
+                    SegmentedOptionItem(
+                        value: AutomationWorkbenchTab.attention,
+                        title: "需处理",
+                        badge: attnCount,
+                        badgeTone: .attention
+                    ),
+                    SegmentedOptionItem(
+                        value: AutomationWorkbenchTab.plans,
+                        title: "计划",
+                        badge: plans.count,
+                        badgeTone: .neutral
+                    ),
+                ],
+                selection: $tab
+            )
 
-            if devices.count > 1 && !isSearchOpen {
+            if devices.count > 1 {
                 DeviceFilterStrip(
                     hosts: devices,
                     selectedDeviceId: $deviceFilter,
@@ -350,7 +325,7 @@ struct AutomationsView: View {
             .padding(.bottom, 28)
         }
         .scrollDismissesKeyboard(.interactively)
-        .refreshable { await works.refresh() }
+        .refreshable { await works.refresh(forceReconnect: true) }
     }
 
     private var emptyInboxState: some View {
@@ -359,33 +334,31 @@ struct AutomationsView: View {
                 .font(.system(size: 32, weight: .light))
                 .foregroundStyle(LeverTheme.inkTertiary)
 
-            Text(search.isEmpty ? "暂无待消费的运行产物" : "没有匹配的运行记录")
+            Text("暂无待消费的运行产物")
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(LeverTheme.inkPrimary)
 
-            if search.isEmpty {
-                Text(scopedPlans.isEmpty
-                     ? "创建定时或事件驱动的自动化，让 Agent 定期执行巡检、汇报或提议待办。"
-                     : "主动交付与重要运行产物会按天汇总在这里。")
-                    .font(.system(size: 13))
-                    .foregroundStyle(LeverTheme.inkSecondary)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 12)
+            Text(scopedPlans.isEmpty
+                 ? "创建定时或事件驱动的自动化，让 Agent 定期执行巡检、汇报或提议待办。"
+                 : "主动交付与重要运行产物会按天汇总在这里。")
+                .font(.system(size: 13))
+                .foregroundStyle(LeverTheme.inkSecondary)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 12)
 
-                HStack(spacing: 10) {
-                    if !scopedPlans.isEmpty {
-                        LiquidGlassCapsuleButton(title: "查看自动化计划", systemImage: "list.bullet", size: .sm) {
-                            withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
-                                tab = .plans
-                            }
+            HStack(spacing: 10) {
+                if !scopedPlans.isEmpty {
+                    LiquidGlassCapsuleButton(title: "查看自动化计划", systemImage: "list.bullet", size: .sm) {
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                            tab = .plans
                         }
                     }
-                    LiquidGlassProminentButton(title: "新建自动化", systemImage: "plus", size: .sm) {
-                        triggerCreateAutomation()
-                    }
                 }
-                .padding(.top, 4)
+                LiquidGlassProminentButton(title: "新建自动化", systemImage: "plus", size: .sm) {
+                    triggerCreateAutomation()
+                }
             }
+            .padding(.top, 4)
         }
         .frame(maxWidth: .infinity)
     }
@@ -457,7 +430,7 @@ struct AutomationsView: View {
             .padding(.bottom, 28)
         }
         .scrollDismissesKeyboard(.interactively)
-        .refreshable { await works.refresh() }
+        .refreshable { await works.refresh(forceReconnect: true) }
     }
 
     // MARK: - View 3: Plans Monitor & Grouped List
@@ -484,20 +457,18 @@ struct AutomationsView: View {
                         Image(systemName: "infinity")
                             .font(.system(size: 32, weight: .light))
                             .foregroundStyle(LeverTheme.inkTertiary)
-                        Text(search.isEmpty ? "还没有自动化计划" : "没有匹配的自动化计划")
+                        Text("还没有自动化计划")
                             .font(.system(size: 16, weight: .semibold))
                             .foregroundStyle(LeverTheme.inkPrimary)
-                        if search.isEmpty {
-                            Text("支持按天/周/月/固定间隔或 Webhook 事件自动驱动一个或多个 Agent 执行任务。")
-                                .font(.system(size: 13))
-                                .foregroundStyle(LeverTheme.inkSecondary)
-                                .multilineTextAlignment(.center)
-                                .padding(.horizontal, 16)
-                            LiquidGlassProminentButton(title: "新建第一个自动化", systemImage: "plus", size: .sm) {
-                                triggerCreateAutomation()
-                            }
-                            .padding(.top, 4)
+                        Text("支持按天/周/月/固定间隔或 Webhook 事件自动驱动一个或多个 Agent 执行任务。")
+                            .font(.system(size: 13))
+                            .foregroundStyle(LeverTheme.inkSecondary)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 16)
+                        LiquidGlassProminentButton(title: "新建第一个自动化", systemImage: "plus", size: .sm) {
+                            triggerCreateAutomation()
                         }
+                        .padding(.top, 4)
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.top, 44)
@@ -512,7 +483,7 @@ struct AutomationsView: View {
             .padding(.bottom, 28)
         }
         .scrollDismissesKeyboard(.interactively)
-        .refreshable { await works.refresh() }
+        .refreshable { await works.refresh(forceReconnect: true) }
     }
 
     private func kpiStrip(active: Int, total: Int, silent: Int, attention: Int) -> some View {
@@ -2050,12 +2021,12 @@ struct RunDetailView: View {
 
 private let weekdayShortNames = ["日", "一", "二", "三", "四", "五", "六"]
 
-private func triggerSymbol(_ trigger: AutomationTrigger) -> String {
+func triggerSymbol(_ trigger: AutomationTrigger) -> String {
     if trigger.kind == "schedule" { return "clock" }
     return trigger.source == nil ? "link" : "bolt.horizontal"
 }
 
-private func scheduleSummary(_ trigger: AutomationTrigger) -> String {
+func scheduleSummary(_ trigger: AutomationTrigger) -> String {
     guard trigger.kind == "schedule", let s = trigger.schedule else {
         if let src = trigger.source { return "事件 · \(src.contributionId)" }
         return "Webhook 事件"
@@ -2075,7 +2046,7 @@ private func scheduleSummary(_ trigger: AutomationTrigger) -> String {
     return "每天 \(time)\(tzSuffix)"
 }
 
-private func nextRunSummary(_ plan: Automation) -> String {
+func nextRunSummary(_ plan: Automation) -> String {
     if !plan.enabled { return "已暂停" }
     if plan.sourceDisabled == true { return "插件已停用" }
     if plan.sourceError != nil { return "来源异常" }
@@ -2092,7 +2063,7 @@ private func nextRunSummary(_ plan: Automation) -> String {
     return "\(hours / 24) 天后"
 }
 
-private func runStatusMeta(_ status: String, silent: Bool) -> (label: String, tone: StatusPillTone) {
+func runStatusMeta(_ status: String, silent: Bool) -> (label: String, tone: StatusPillTone) {
     if silent && status == "completed" { return ("静默完成", .neutral) }
     switch status {
     case "completed": return ("已完成", .running)
@@ -2132,58 +2103,27 @@ private func notifyLabel(_ policy: String) -> String {
     }
 }
 
+@MainActor
 private func cleanRunPreview(_ text: String) -> String {
-    text
-        .replacingOccurrences(of: #"\*\*(.+?)\*\*"#, with: "$1", options: .regularExpression)
-        .replacingOccurrences(of: #"__(.+?)__"#, with: "$1", options: .regularExpression)
-        .replacingOccurrences(of: #"`([^`]+)`"#, with: "$1", options: .regularExpression)
-        .replacingOccurrences(of: #"(?m)^#{1,6}\s+"#, with: "", options: .regularExpression)
-        .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
-        .trimmingCharacters(in: .whitespacesAndNewlines)
+    WorksDateFormatting.cleanPreview(text)
 }
 
+@MainActor
 private func parseISODate(_ raw: String?) -> Date? {
-    guard let raw, !raw.isEmpty else { return nil }
-    let f1 = ISO8601DateFormatter()
-    f1.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-    if let d = f1.date(from: raw) { return d }
-    let f2 = ISO8601DateFormatter()
-    return f2.date(from: raw)
+    WorksDateFormatting.parseISO(raw)
 }
 
+@MainActor
 private func formatRunDuration(start: String?, end: String?) -> String? {
-    guard let d1 = parseISODate(start), let d2 = parseISODate(end) else { return nil }
-    let sec = Int(round(d2.timeIntervalSince(d1)))
-    guard sec >= 0 else { return nil }
-    if sec < 60 { return "\(sec)s" }
-    let m = sec / 60
-    let r = sec % 60
-    return r > 0 ? "\(m)m \(r)s" : "\(m)m"
+    WorksDateFormatting.formatDuration(start: start, end: end)
 }
 
+@MainActor
 private func formatCompactRunTime(_ iso: String) -> String {
-    guard let d = parseISODate(iso) else {
-        return String(iso.prefix(16)).replacingOccurrences(of: "T", with: " ")
-    }
-    let cal = Calendar.current
-    let f = DateFormatter()
-    if cal.isDateInToday(d) {
-        f.dateFormat = "HH:mm"
-    } else if cal.component(.year, from: d) == cal.component(.year, from: .now) {
-        f.dateFormat = "M/d HH:mm"
-    } else {
-        f.dateFormat = "yy/M/d HH:mm"
-    }
-    return f.string(from: d)
+    WorksDateFormatting.formatCompactRunTime(iso)
 }
 
+@MainActor
 private func formatAutomationDayLabel(_ iso: String) -> String {
-    guard let d = parseISODate(iso) else { return "更早" }
-    let cal = Calendar.current
-    if cal.isDateInToday(d) { return "今天" }
-    if cal.isDateInYesterday(d) { return "昨天" }
-    let f = DateFormatter()
-    f.locale = Locale(identifier: "zh_CN")
-    f.dateFormat = cal.component(.year, from: d) == cal.component(.year, from: .now) ? "M 月 d 日" : "yyyy 年 M 月 d 日"
-    return f.string(from: d)
+    WorksDateFormatting.formatDayLabel(iso)
 }

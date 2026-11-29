@@ -1,6 +1,7 @@
 import Nuke
 import SwiftUI
 import UIKit
+import WebKit
 
 /// Scheme A + Lever Desktop Monochrome Grayscale Foundation (Light & Dark).
 /// Color lives strictly in authentic Desktop Agent avatars and restrained semantic status cues.
@@ -769,7 +770,7 @@ private final class SafePopGestureDelegate: NSObject, UIGestureRecognizerDelegat
     private func isInsideInteractiveControl(_ view: UIView?) -> Bool {
         var cur = view
         while let v = cur {
-            if v is UISwitch || v is UISlider || v is UITextField || v is UITextView {
+            if v is UISwitch || v is UISlider || v is UITextField || v is UITextView || v is WKWebView {
                 return true
             }
             cur = v.superview

@@ -379,9 +379,7 @@ struct LiquidGlassSearchField: View {
         }
         .onAppear {
             if onClose != nil {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
-                    isFocused = true
-                }
+                isFocused = true
             }
         }
     }
@@ -433,6 +431,7 @@ struct LiquidGlassSearchField: View {
 struct LiquidGlassNavHeader<Trailing: View>: View {
     let title: String
     var subtitle: String? = nil
+    var showsTitle: Bool = true
     let onBack: () -> Void
     @ViewBuilder var trailing: () -> Trailing
 
@@ -447,7 +446,10 @@ struct LiquidGlassNavHeader<Trailing: View>: View {
                     action: onBack
                 )
 
-                titlePill
+                if showsTitle || (subtitle?.isEmpty == false) {
+                    titlePill
+                        .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .leading)))
+                }
 
                 Spacer(minLength: 0)
 
@@ -462,16 +464,20 @@ struct LiquidGlassNavHeader<Trailing: View>: View {
     @ViewBuilder
     private var titlePill: some View {
         let content = HStack(spacing: 6) {
-            Text(title)
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(LeverTheme.inkPrimary)
-                .lineLimit(1)
-                .truncationMode(.tail)
+            if showsTitle {
+                Text(title)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(LeverTheme.inkPrimary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
 
             if let subtitle, !subtitle.isEmpty {
-                Text("·")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(LeverTheme.inkTertiary)
+                if showsTitle {
+                    Text("·")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(LeverTheme.inkTertiary)
+                }
                 Text(subtitle)
                     .font(.system(size: 12.5, weight: .medium))
                     .foregroundStyle(LeverTheme.inkSecondary)

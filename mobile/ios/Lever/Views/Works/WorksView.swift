@@ -27,12 +27,11 @@ private struct QueueQuickTarget: Identifiable {
 /// Works across every paired device: Desktop-aligned Inbox triage, Agent Queue Dock, Saved Board Views, Notes, and Task Sources.
 struct WorksView: View {
     @Bindable var works: WorksStore
+    var searchPresentation: SearchPresentationState
     let onOpenNote: (NoteRoute) -> Void
 
     @State private var section: WorksSection = .inbox
     @State private var deviceFilter: String?
-    @State private var isSearchOpen = false
-    @State private var search = ""
     @State private var inboxReasonFilter: InboxReason? = nil
 
     @State private var selected: BoardTask?
@@ -73,22 +72,12 @@ struct WorksView: View {
     private var effectiveGroup: String { resolvedTaskView?.view.group ?? boardGroup }
     private var effectiveSort: String { resolvedTaskView?.view.sort ?? boardSort }
 
-    private var searchedTasks: [BoardTask] {
-        let term = search.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let base = scopedDevices.flatMap(works.boardTasks)
-        guard !term.isEmpty else { return base }
-        return base.filter { task in
-            task.title.lowercased().contains(term)
-                || task.project.lowercased().contains(term)
-                || task.body.lowercased().contains(term)
-                || task.reference.lowercased().contains(term)
-                || (task.noteTitle?.lowercased().contains(term) == true)
-                || (works.agentName(task.deviceId, task.agentId)?.lowercased().contains(term) == true)
-        }
+    private var scopedTasks: [BoardTask] {
+        scopedDevices.flatMap(works.boardTasks)
     }
 
     private var allScopedInbox: [(task: BoardTask, reason: InboxReason)] {
-        works.sortedInboxTasks(searchedTasks)
+        works.sortedInboxTasks(scopedTasks)
     }
 
     private var filteredInbox: [(task: BoardTask, reason: InboxReason)] {
@@ -101,7 +90,7 @@ struct WorksView: View {
     }
 
     private var activeConsumingCount: Int {
-        scopedDevices.flatMap(works.boardTasks).filter {
+        scopedTasks.filter {
             $0.status == .running || $0.status == .queued
         }.count
     }
@@ -119,13 +108,13 @@ struct WorksView: View {
     private var boardFilteredTasks: [BoardTask] {
         let list: [BoardTask]
         if let resolved = resolvedTaskView {
-            list = searchedTasks.filter {
+            list = scopedTasks.filter {
                 $0.deviceId == resolved.device
                     && matches($0, filters: resolved.view.filters)
                     && (agentFilterId == nil || $0.agentId == agentFilterId)
             }
         } else {
-            list = searchedTasks.filter { task in
+            list = scopedTasks.filter { task in
                 if !showDone && (task.status == .done || task.status == .closed) { return false }
                 if !dueFilter.isEmpty && !matchesDue(task, due: [dueFilter]) { return false }
                 if let agentFilterId, task.agentId != agentFilterId { return false }
@@ -146,7 +135,6 @@ struct WorksView: View {
                 NotesListView(
                     works: works,
                     devices: scopedDevices,
-                    search: search,
                     open: onOpenNote,
                     onCreateNote: createNoteAction
                 )
@@ -224,7 +212,11 @@ struct WorksView: View {
     // MARK: - Floating Liquid Glass Header
 
     private var worksFloatingHeader: some View {
-        VStack(spacing: 10) {
+        let inboxItems = allScopedInbox
+        let urgent = inboxItems.contains { $0.reason == .request || $0.reason == .attention || $0.reason == .deadline }
+        let consuming = activeConsumingCount
+
+        return VStack(spacing: 10) {
             HStack(alignment: .center, spacing: 8) {
                 Text("工作")
                     .font(.system(size: 27, weight: .bold))
@@ -241,45 +233,32 @@ struct WorksView: View {
 
                 Spacer(minLength: 4)
 
-                headerActions
+                headerActions(consumingCount: consuming)
             }
 
-            if isSearchOpen {
-                LiquidGlassSearchField(
-                    placeholder: section == .notes ? "搜索笔记标题或正文…" : "搜索任务、项目或 Agent…",
-                    text: $search,
-                    onClose: {
-                        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
-                            isSearchOpen = false
-                        }
-                    }
-                )
-                .transition(.opacity.combined(with: .move(edge: .top)))
-            } else {
-                LiquidGlassSegmentedBar(
-                    items: [
-                        SegmentedOptionItem(
-                            value: WorksSection.inbox,
-                            title: "需处理",
-                            badge: allScopedInbox.count,
-                            badgeTone: hasUrgentInbox ? .attention : .neutral
-                        ),
-                        SegmentedOptionItem(
-                            value: WorksSection.board,
-                            title: "看板",
-                            badge: activeConsumingCount,
-                            badgeTone: .running
-                        ),
-                        SegmentedOptionItem(
-                            value: WorksSection.notes,
-                            title: "笔记"
-                        ),
-                    ],
-                    selection: $section
-                )
-            }
+            LiquidGlassSegmentedBar(
+                items: [
+                    SegmentedOptionItem(
+                        value: WorksSection.inbox,
+                        title: "需处理",
+                        badge: inboxItems.count,
+                        badgeTone: urgent ? .attention : .neutral
+                    ),
+                    SegmentedOptionItem(
+                        value: WorksSection.board,
+                        title: "看板",
+                        badge: consuming,
+                        badgeTone: .running
+                    ),
+                    SegmentedOptionItem(
+                        value: WorksSection.notes,
+                        title: "笔记"
+                    ),
+                ],
+                selection: $section
+            )
 
-            if devices.count > 1 && !isSearchOpen {
+            if devices.count > 1 {
                 DeviceFilterStrip(
                     hosts: devices,
                     selectedDeviceId: $deviceFilter,
@@ -300,26 +279,22 @@ struct WorksView: View {
         .padding(.bottom, 10)
     }
 
-    private var headerActions: some View {
+    private func headerActions(consumingCount: Int) -> some View {
         LiquidGlassGroup(spacing: 8) {
             HStack(spacing: 8) {
                 LiquidGlassIconButton(
                     systemImage: "magnifyingglass",
                     accessibilityLabel: "搜索工作内容",
-                    size: 36,
-                    activeTint: (!search.isEmpty || isSearchOpen) ? LeverTheme.inkPrimary : nil
+                    size: 36
                 ) {
-                    withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
-                        isSearchOpen.toggle()
-                        if !isSearchOpen { search = "" }
-                    }
+                    searchPresentation.open(initialDeviceId: deviceFilter)
                 }
 
                 LiquidGlassIconButton(
                     systemImage: "tray.2",
                     accessibilityLabel: "队列并发与外部任务源",
                     size: 36,
-                    badgeDotColor: hasSourceWarning ? LeverTheme.approvalAmber : (activeConsumingCount > 0 ? LeverTheme.runningEmerald : nil)
+                    badgeDotColor: hasSourceWarning ? LeverTheme.approvalAmber : (consumingCount > 0 ? LeverTheme.runningEmerald : nil)
                 ) {
                     showingManage = true
                 }
@@ -341,24 +316,38 @@ struct WorksView: View {
 
     @ViewBuilder
     private var createTriggerButton: some View {
-        let menuGlyph = Image(systemName: "plus")
-            .font(.system(size: 15, weight: .semibold))
-            .foregroundStyle(LeverTheme.inkPrimary)
-            .frame(width: 36, height: 36)
-            .contentShape(Circle())
+        let targets = deviceFilter.flatMap(works.device).map { [$0] } ?? writableDevices
+        let noteTargets = targets.filter { works.canEditNotes($0.id) }
 
-        Menu {
-            createMenuItems
-        } label: {
-            if #available(iOS 26.0, *) {
-                menuGlyph.glassEffect(.regular.interactive(), in: Circle())
-            } else {
-                menuGlyph
-                    .background(LeverTheme.surfaceInset, in: Circle())
-                    .overlay(Circle().strokeBorder(LeverTheme.hairline, lineWidth: 0.5))
+        if section == .notes, noteTargets.count == 1, let dev = noteTargets.first?.id {
+            LiquidGlassIconButton(
+                systemImage: "plus",
+                accessibilityLabel: "新建工作笔记",
+                size: 36
+            ) {
+                let note = works.createNote(dev, title: "")
+                onOpenNote(NoteRoute(deviceId: dev, noteId: note.id))
             }
+        } else {
+            let menuGlyph = Image(systemName: "plus")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(LeverTheme.inkPrimary)
+                .frame(width: 36, height: 36)
+                .contentShape(Circle())
+
+            Menu {
+                createMenuItems
+            } label: {
+                if #available(iOS 26.0, *) {
+                    menuGlyph.glassEffect(.regular.interactive(), in: Circle())
+                } else {
+                    menuGlyph
+                        .background(LeverTheme.surfaceInset, in: Circle())
+                        .overlay(Circle().strokeBorder(LeverTheme.hairline, lineWidth: 0.5))
+                }
+            }
+            .accessibilityLabel("新建待办或笔记")
         }
-        .accessibilityLabel("新建待办或笔记")
     }
 
     @ViewBuilder
@@ -457,7 +446,7 @@ struct WorksView: View {
             .padding(.bottom, 28)
         }
         .scrollDismissesKeyboard(.interactively)
-        .refreshable { await works.refresh() }
+        .refreshable { await works.refresh(forceReconnect: true) }
     }
 
     private var inboxEmptyView: some View {
@@ -466,36 +455,34 @@ struct WorksView: View {
                 .font(.system(size: 34, weight: .light))
                 .foregroundStyle(LeverTheme.inkTertiary)
 
-            Text(search.isEmpty ? "目前没有需要你处理的事项" : "没有匹配的待处理事项")
+            Text("目前没有需要你处理的事项")
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(LeverTheme.inkPrimary)
 
-            if search.isEmpty {
-                Text("当 Agent 等待审批或提问、执行异常、交付待验收或任务即将截止时，会集中出现在这里。")
-                    .font(.system(size: 13))
-                    .foregroundStyle(LeverTheme.inkSecondary)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 12)
+            Text("当 Agent 等待审批或提问、执行异常、交付待验收或任务即将截止时，会集中出现在这里。")
+                .font(.system(size: 13))
+                .foregroundStyle(LeverTheme.inkSecondary)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 12)
 
-                LiquidGlassGroup(spacing: 10) {
-                    HStack(spacing: 10) {
-                        LiquidGlassCapsuleButton(title: "查看全部看板", systemImage: "rectangle.split.3x1", size: .sm) {
-                            withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
-                                section = .board
-                            }
+            LiquidGlassGroup(spacing: 10) {
+                HStack(spacing: 10) {
+                    LiquidGlassCapsuleButton(title: "查看全部看板", systemImage: "rectangle.split.3x1", size: .sm) {
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                            section = .board
                         }
+                    }
 
-                        LiquidGlassProminentButton(title: "新建工作项", systemImage: "plus", size: .sm) {
-                            if let dev = primaryWritableDevice {
-                                editingItem = EditingWorkItem(deviceId: dev, item: nil)
-                            } else {
-                                showingAccessGuide = true
-                            }
+                    LiquidGlassProminentButton(title: "新建工作项", systemImage: "plus", size: .sm) {
+                        if let dev = primaryWritableDevice {
+                            editingItem = EditingWorkItem(deviceId: dev, item: nil)
+                        } else {
+                            showingAccessGuide = true
                         }
                     }
                 }
-                .padding(.top, 4)
             }
+            .padding(.top, 4)
         }
         .frame(maxWidth: .infinity)
     }
@@ -589,7 +576,7 @@ struct WorksView: View {
             .padding(.bottom, 28)
         }
         .scrollDismissesKeyboard(.interactively)
-        .refreshable { await works.refresh() }
+        .refreshable { await works.refresh(forceReconnect: true) }
     }
 
     private var boardControlsBar: some View {
@@ -805,17 +792,16 @@ struct WorksView: View {
                 .font(.system(size: 32, weight: .light))
                 .foregroundStyle(LeverTheme.inkTertiary)
 
-            Text(agentFilterId != nil || !dueFilter.isEmpty || !search.isEmpty ? "没有匹配筛选条件的任务" : "当前看板还没有任务")
+            Text(agentFilterId != nil || !dueFilter.isEmpty ? "没有匹配筛选条件的任务" : "当前看板还没有任务")
                 .font(.system(size: 15.5, weight: .semibold))
                 .foregroundStyle(LeverTheme.inkPrimary)
 
             LiquidGlassGroup(spacing: 10) {
                 HStack(spacing: 10) {
-                    if agentFilterId != nil || !dueFilter.isEmpty || !search.isEmpty {
+                    if agentFilterId != nil || !dueFilter.isEmpty {
                         LiquidGlassCapsuleButton(title: "清除筛选", systemImage: "xmark", size: .sm) {
                             agentFilterId = nil
                             dueFilter = ""
-                            search = ""
                         }
                     }
                     LiquidGlassProminentButton(title: "新建工作项", systemImage: "plus", size: .sm) {

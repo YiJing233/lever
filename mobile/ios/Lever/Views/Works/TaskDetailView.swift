@@ -788,6 +788,8 @@ struct DispatchSheet: View {
     @Bindable var works: WorksStore
     let task: BoardTask
     var initialQueued: Bool = false
+    var promptOverride: String? = nil
+    var images: [JSONValue]? = nil
     @Environment(\.dismiss) private var dismiss
 
     @State private var queued = false
@@ -980,7 +982,8 @@ struct DispatchSheet: View {
             .onAppear {
                 queued = initialQueued
                 if agentId.isEmpty {
-                    agentId = task.agentId ?? works.agents(on: task.deviceId).first?.id ?? ""
+                    let noteDefault = task.noteId.flatMap { works.handovers[WorksStore.key(task.deviceId, $0)]?.agentId }
+                    agentId = task.agentId ?? noteDefault ?? works.agents(on: task.deviceId).first?.id ?? ""
                 }
             }
         }
@@ -1030,7 +1033,9 @@ struct DispatchSheet: View {
                     note: note,
                     workingCopyId: workingCopyId.isEmpty ? nil : workingCopyId,
                     selection: selection.cleaned,
-                    queued: queued
+                    queued: queued,
+                    promptOverride: promptOverride,
+                    images: images
                 )
                 works.store.showBanner(queued ? "已加入队列" : "已交给 Agent 执行")
                 dismiss()

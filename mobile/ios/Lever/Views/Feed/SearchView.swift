@@ -816,7 +816,7 @@ struct SearchView: View {
 
 // MARK: - Zero-Invalidation Native UITextField Wrapper
 
-private struct SearchInputField: UIViewRepresentable {
+struct SearchInputField: UIViewRepresentable {
     @Binding var text: String
     let placeholder: String
     let focusToken: Int
