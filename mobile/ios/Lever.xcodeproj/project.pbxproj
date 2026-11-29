@@ -46,6 +46,7 @@ D8298818B7734E0834D62B26 = {isa = XCBuildConfiguration; buildSettings = {
 		892BC9F485512D02670CAB13 /* LeverCore.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = FC457AF7157B83CE8E80B61B /* LeverCore.xcframework */; };
 		D2B408A62F257C759F04D1C5 /* libresolv.tbd in Frameworks */ = {isa = PBXBuildFile; fileRef = EF3D370F9E7072622532FDC7 /* libresolv.tbd */; };
 		BCDEA934D2501353B4C4CE9F /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = CFDBAC21689581B04CB7ABB5 /* Assets.xcassets */; };
+		FED9A583A4C4146679FEFAA7 /* mermaid.min.js in Resources */ = {isa = PBXBuildFile; fileRef = 2A288D5246F037C0FFC62CAA /* mermaid.min.js */; };
 		D283F090D7867C61E3BF9414 /* Textual */ = {isa = PBXBuildFile; productRef = 98B0BFB62A1777F5271D13FD; };
 		871E6A6D599CBB389053F493 /* GRDB */ = {isa = PBXBuildFile; productRef = 89853DCA710B94C07CA81C9C; };
 		A77C733AB7DF8DA2D0A668D8 /* Nuke */ = {isa = PBXBuildFile; productRef = 6AF54ECD60AF548D575E8D7A; };
@@ -70,9 +71,11 @@ D8298818B7734E0834D62B26 = {isa = XCBuildConfiguration; buildSettings = {
 		DA8FD62F592E323D0F98D7BF /* AgentDrawerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 95CB66199240AF6885D30A99 /* AgentDrawerView.swift */; };
 		B46755B233755AA691684AF9 /* AttachmentPreviewViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0FDEB6407B1DD527B08F918E /* AttachmentPreviewViews.swift */; };
 		3CDDDB2100A699493E0A715B /* ChatDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 73DB2D3D531130856CAD8CF1 /* ChatDetailView.swift */; };
+		CB797FDA215F1827F74B4E49 /* ChatLinkHandling.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0065C94BED5C2EEAFB078570 /* ChatLinkHandling.swift */; };
 		6320BFA88934A64181FCD9DD /* ComposerOverlayViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 92FF9715482407B8CFE942CE /* ComposerOverlayViews.swift */; };
 		EE00B66C197466C265737C9B /* MarkdownContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DDC9DDC5B0BA72884393286A /* MarkdownContentView.swift */; };
 		E989B246EBC99AD433D2CE68 /* MarkdownMediaLoader.swift in Sources */ = {isa = PBXBuildFile; fileRef = D418D21BEE67F2138CEACA12 /* MarkdownMediaLoader.swift */; };
+		5DD3D53309E6ED1EAD93BC36 /* MermaidRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 976E7C8F5AE729351EC9A177 /* MermaidRenderer.swift */; };
 		9CABDC77C0424FAFCD3A79B4 /* MessageComponents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2A229E25DC0FA403CC8EFF36 /* MessageComponents.swift */; };
 		66A28804C7B7E6F2845981B8 /* ModelPickerSheetView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4E2E5C53EDDEFB07A2B4127 /* ModelPickerSheetView.swift */; };
 		DEF0E739FE09A909C22D4AF5 /* RunChangesSheetView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2411B1E5A75BCAFBC6F375DC /* RunChangesSheetView.swift */; };
@@ -88,6 +91,7 @@ D8298818B7734E0834D62B26 = {isa = XCBuildConfiguration; buildSettings = {
 		55B9446F3696A6CA52C5AD28 /* TerminalSheetView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D06E9840FD68B20AF3485808 /* TerminalSheetView.swift */; };
 		30276A299265320B20F03B87 /* UnifiedDiffView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 403E3A9FB1F38F6896AD2003 /* UnifiedDiffView.swift */; };
 		2476B065D494EEC08B3AB73E /* WorkspaceFileView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DBF29AE21838B9DABA3B5241 /* WorkspaceFileView.swift */; };
+		FDCE536178B11F682047DFBB /* WorkspaceMarkdownWebView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4891683A2F20E70179C9CFDD /* WorkspaceMarkdownWebView.swift */; };
 		EA2ED75A1EDFDB5900840583 /* WorkspaceModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3E92E5D60E993BEE12BEDC62 /* WorkspaceModels.swift */; };
 		1B631794EEBF58B40BF0E002 /* WorkspaceSheetView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 627C1DE7E44BC67F2E094234 /* WorkspaceSheetView.swift */; };
 		FDB8FECF592A2912541057F4 /* LeverLiveActivity.swift in Sources */ = {isa = PBXBuildFile; fileRef = 556391837C0034A3348D9622 /* LeverLiveActivity.swift */; };
@@ -103,6 +107,7 @@ D8298818B7734E0834D62B26 = {isa = XCBuildConfiguration; buildSettings = {
 		CFDBAC21689581B04CB7ABB5 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Lever/Resources/Assets.xcassets; sourceTree = "<group>"; };
 		3FB6BD64A997C517BC11CC6E /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Lever/Resources/Info.plist; sourceTree = "<group>"; };
 		6568386E81175B9AF27FE35A /* Lever.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Lever/Resources/Lever.entitlements; sourceTree = "<group>"; };
+		2A288D5246F037C0FFC62CAA /* mermaid.min.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; name = mermaid.min.js; path = Lever/Resources/Vendor/mermaid.min.js; sourceTree = "<group>"; };
 		4C47665D1BA4105DF9684DC4 = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; path = LeverLiveActivityExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		C3BDA077271B0671437109A1 /* LeverApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "LeverApp.swift"; path = "Lever/App/LeverApp.swift"; sourceTree = "<group>"; };
 		99E805EAEC735C860E1A0019 /* AppDatabase.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "AppDatabase.swift"; path = "Lever/Core/Database/AppDatabase.swift"; sourceTree = "<group>"; };
@@ -122,9 +127,11 @@ D8298818B7734E0834D62B26 = {isa = XCBuildConfiguration; buildSettings = {
 		95CB66199240AF6885D30A99 /* AgentDrawerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "AgentDrawerView.swift"; path = "Lever/Views/Chat/AgentDrawerView.swift"; sourceTree = "<group>"; };
 		0FDEB6407B1DD527B08F918E /* AttachmentPreviewViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "AttachmentPreviewViews.swift"; path = "Lever/Views/Chat/AttachmentPreviewViews.swift"; sourceTree = "<group>"; };
 		73DB2D3D531130856CAD8CF1 /* ChatDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ChatDetailView.swift"; path = "Lever/Views/Chat/ChatDetailView.swift"; sourceTree = "<group>"; };
+		0065C94BED5C2EEAFB078570 /* ChatLinkHandling.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ChatLinkHandling.swift"; path = "Lever/Views/Chat/ChatLinkHandling.swift"; sourceTree = "<group>"; };
 		92FF9715482407B8CFE942CE /* ComposerOverlayViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ComposerOverlayViews.swift"; path = "Lever/Views/Chat/ComposerOverlayViews.swift"; sourceTree = "<group>"; };
 		DDC9DDC5B0BA72884393286A /* MarkdownContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MarkdownContentView.swift"; path = "Lever/Views/Chat/MarkdownContentView.swift"; sourceTree = "<group>"; };
 		D418D21BEE67F2138CEACA12 /* MarkdownMediaLoader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MarkdownMediaLoader.swift"; path = "Lever/Views/Chat/MarkdownMediaLoader.swift"; sourceTree = "<group>"; };
+		976E7C8F5AE729351EC9A177 /* MermaidRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MermaidRenderer.swift"; path = "Lever/Views/Chat/MermaidRenderer.swift"; sourceTree = "<group>"; };
 		2A229E25DC0FA403CC8EFF36 /* MessageComponents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MessageComponents.swift"; path = "Lever/Views/Chat/MessageComponents.swift"; sourceTree = "<group>"; };
 		C4E2E5C53EDDEFB07A2B4127 /* ModelPickerSheetView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ModelPickerSheetView.swift"; path = "Lever/Views/Chat/ModelPickerSheetView.swift"; sourceTree = "<group>"; };
 		2411B1E5A75BCAFBC6F375DC /* RunChangesSheetView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "RunChangesSheetView.swift"; path = "Lever/Views/Chat/RunChangesSheetView.swift"; sourceTree = "<group>"; };
@@ -140,6 +147,7 @@ D8298818B7734E0834D62B26 = {isa = XCBuildConfiguration; buildSettings = {
 		D06E9840FD68B20AF3485808 /* TerminalSheetView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "TerminalSheetView.swift"; path = "Lever/Views/Terminal/TerminalSheetView.swift"; sourceTree = "<group>"; };
 		403E3A9FB1F38F6896AD2003 /* UnifiedDiffView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "UnifiedDiffView.swift"; path = "Lever/Views/Workspace/UnifiedDiffView.swift"; sourceTree = "<group>"; };
 		DBF29AE21838B9DABA3B5241 /* WorkspaceFileView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "WorkspaceFileView.swift"; path = "Lever/Views/Workspace/WorkspaceFileView.swift"; sourceTree = "<group>"; };
+		4891683A2F20E70179C9CFDD /* WorkspaceMarkdownWebView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "WorkspaceMarkdownWebView.swift"; path = "Lever/Views/Workspace/WorkspaceMarkdownWebView.swift"; sourceTree = "<group>"; };
 		3E92E5D60E993BEE12BEDC62 /* WorkspaceModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "WorkspaceModels.swift"; path = "Lever/Views/Workspace/WorkspaceModels.swift"; sourceTree = "<group>"; };
 		627C1DE7E44BC67F2E094234 /* WorkspaceSheetView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "WorkspaceSheetView.swift"; path = "Lever/Views/Workspace/WorkspaceSheetView.swift"; sourceTree = "<group>"; };
 		556391837C0034A3348D9622 /* LeverLiveActivity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "LeverLiveActivity.swift"; path = "LeverLiveActivity/LeverLiveActivity.swift"; sourceTree = "<group>"; };
@@ -175,6 +183,7 @@ D8298818B7734E0834D62B26 = {isa = XCBuildConfiguration; buildSettings = {
 				CFDBAC21689581B04CB7ABB5 /* Assets.xcassets */,
 				3FB6BD64A997C517BC11CC6E /* Info.plist */,
 				6568386E81175B9AF27FE35A /* Lever.entitlements */,
+				2A288D5246F037C0FFC62CAA /* mermaid.min.js */,
 				C3BDA077271B0671437109A1 /* LeverApp.swift */,
 				99E805EAEC735C860E1A0019 /* AppDatabase.swift */,
 				EBE3B814789D5ABC26AD2521 /* LegacyCacheMigrator.swift */,
@@ -193,9 +202,11 @@ D8298818B7734E0834D62B26 = {isa = XCBuildConfiguration; buildSettings = {
 				95CB66199240AF6885D30A99 /* AgentDrawerView.swift */,
 				0FDEB6407B1DD527B08F918E /* AttachmentPreviewViews.swift */,
 				73DB2D3D531130856CAD8CF1 /* ChatDetailView.swift */,
+				0065C94BED5C2EEAFB078570 /* ChatLinkHandling.swift */,
 				92FF9715482407B8CFE942CE /* ComposerOverlayViews.swift */,
 				DDC9DDC5B0BA72884393286A /* MarkdownContentView.swift */,
 				D418D21BEE67F2138CEACA12 /* MarkdownMediaLoader.swift */,
+				976E7C8F5AE729351EC9A177 /* MermaidRenderer.swift */,
 				2A229E25DC0FA403CC8EFF36 /* MessageComponents.swift */,
 				C4E2E5C53EDDEFB07A2B4127 /* ModelPickerSheetView.swift */,
 				2411B1E5A75BCAFBC6F375DC /* RunChangesSheetView.swift */,
@@ -211,6 +222,7 @@ D8298818B7734E0834D62B26 = {isa = XCBuildConfiguration; buildSettings = {
 				D06E9840FD68B20AF3485808 /* TerminalSheetView.swift */,
 				403E3A9FB1F38F6896AD2003 /* UnifiedDiffView.swift */,
 				DBF29AE21838B9DABA3B5241 /* WorkspaceFileView.swift */,
+				4891683A2F20E70179C9CFDD /* WorkspaceMarkdownWebView.swift */,
 				3E92E5D60E993BEE12BEDC62 /* WorkspaceModels.swift */,
 				627C1DE7E44BC67F2E094234 /* WorkspaceSheetView.swift */,
 				556391837C0034A3348D9622 /* LeverLiveActivity.swift */,
@@ -301,6 +313,7 @@ D8298818B7734E0834D62B26 = {isa = XCBuildConfiguration; buildSettings = {
 			buildActionMask = 2147483647;
 			files = (
 				BCDEA934D2501353B4C4CE9F /* Assets.xcassets in Resources */,
+				FED9A583A4C4146679FEFAA7 /* mermaid.min.js in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -329,9 +342,11 @@ D8298818B7734E0834D62B26 = {isa = XCBuildConfiguration; buildSettings = {
 				DA8FD62F592E323D0F98D7BF /* AgentDrawerView.swift in Sources */,
 				B46755B233755AA691684AF9 /* AttachmentPreviewViews.swift in Sources */,
 				3CDDDB2100A699493E0A715B /* ChatDetailView.swift in Sources */,
+				CB797FDA215F1827F74B4E49 /* ChatLinkHandling.swift in Sources */,
 				6320BFA88934A64181FCD9DD /* ComposerOverlayViews.swift in Sources */,
 				EE00B66C197466C265737C9B /* MarkdownContentView.swift in Sources */,
 				E989B246EBC99AD433D2CE68 /* MarkdownMediaLoader.swift in Sources */,
+				5DD3D53309E6ED1EAD93BC36 /* MermaidRenderer.swift in Sources */,
 				9CABDC77C0424FAFCD3A79B4 /* MessageComponents.swift in Sources */,
 				66A28804C7B7E6F2845981B8 /* ModelPickerSheetView.swift in Sources */,
 				DEF0E739FE09A909C22D4AF5 /* RunChangesSheetView.swift in Sources */,
@@ -347,6 +362,7 @@ D8298818B7734E0834D62B26 = {isa = XCBuildConfiguration; buildSettings = {
 				55B9446F3696A6CA52C5AD28 /* TerminalSheetView.swift in Sources */,
 				30276A299265320B20F03B87 /* UnifiedDiffView.swift in Sources */,
 				2476B065D494EEC08B3AB73E /* WorkspaceFileView.swift in Sources */,
+				FDCE536178B11F682047DFBB /* WorkspaceMarkdownWebView.swift in Sources */,
 				EA2ED75A1EDFDB5900840583 /* WorkspaceModels.swift in Sources */,
 				1B631794EEBF58B40BF0E002 /* WorkspaceSheetView.swift in Sources */,
 				F03F173B140B24387EEC546A /* LeverActivityAttributes.swift in Sources */,

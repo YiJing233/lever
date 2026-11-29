@@ -1,0 +1,1042 @@
+import CryptoKit
+import Photos
+import SwiftUI
+import UIKit
+import WebKit
+
+// MARK: - Rendered Mermaid Artifact
+
+struct MermaidRenderedDiagram: @unchecked Sendable {
+    let svg: String
+    let naturalSize: CGSize
+    let title: String?
+    let previewImage: UIImage?
+}
+
+private final class MermaidCacheBox: NSObject {
+    let value: MermaidRenderedDiagram
+    init(_ value: MermaidRenderedDiagram) { self.value = value }
+}
+
+// MARK: - Singleton Offscreen Offline Mermaid Engine (Mermaid 12.3.0)
+
+@MainActor
+final class MermaidRenderEngine: NSObject, WKNavigationDelegate {
+    static let shared = MermaidRenderEngine()
+
+    private let cache: NSCache<NSString, MermaidCacheBox> = {
+        let c = NSCache<NSString, MermaidCacheBox>()
+        c.countLimit = 96
+        c.totalCostLimit = 48 * 1024 * 1024
+        return c
+    }()
+
+    private var webView: WKWebView?
+    private var isReady = false
+    private var readyContinuations: [CheckedContinuation<Void, Error>] = []
+    private var nextRenderSeq = 0
+
+    // Serial queue because Mermaid's global configuration mutates per theme.
+    private var serialTail: Task<Void, Never>?
+
+    private override init() {
+        super.init()
+    }
+
+    func cached(code: String, isDark: Bool) -> MermaidRenderedDiagram? {
+        cache.object(forKey: cacheKey(code: code, isDark: isDark))?.value
+    }
+
+    func render(code: String, isDark: Bool) async throws -> MermaidRenderedDiagram {
+        let trimmed = code.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw LeverCoreError.message("Mermaid 图表内容为空")
+        }
+        let key = cacheKey(code: trimmed, isDark: isDark)
+        if let hit = cache.object(forKey: key) {
+            return hit.value
+        }
+
+        return try await enqueueSerial { [self] in
+            if let hit = cache.object(forKey: key) {
+                return hit.value
+            }
+            try await ensureReady()
+            guard let web = webView else {
+                throw LeverCoreError.message("Mermaid 渲染引擎未就绪")
+            }
+
+            nextRenderSeq &+= 1
+            let renderId = "lever-mmd-\(nextRenderSeq)"
+            let theme = isDark ? "dark" : "neutral"
+            let bgHex = isDark ? "#1a1a1e" : "#ffffff"
+
+            let raw = try await web.callAsyncJavaScript(
+                Self.renderFunctionBody,
+                arguments: [
+                    "source": trimmed,
+                    "theme": theme,
+                    "renderId": renderId,
+                    "bgHex": bgHex,
+                ],
+                in: nil,
+                contentWorld: .page
+            )
+
+            guard let dict = raw as? [String: Any],
+                  let svg = dict["svg"] as? String,
+                  !svg.isEmpty else {
+                let errMsg = (raw as? [String: Any])?["error"] as? String ?? "无法解析 Mermaid 图表"
+                throw LeverCoreError.message(errMsg)
+            }
+
+            let w = (dict["width"] as? NSNumber)?.doubleValue ?? 600
+            let h = (dict["height"] as? NSNumber)?.doubleValue ?? 360
+            let naturalSize = CGSize(width: max(40, w), height: max(40, h))
+            let title = (dict["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+
+            var previewImage: UIImage? = nil
+            if let pngBase64 = dict["pngBase64"] as? String,
+               !pngBase64.isEmpty,
+               let data = Data(base64Encoded: pngBase64),
+               let decoded = UIImage(data: data) {
+                previewImage = decoded
+            } else {
+                previewImage = await snapshotFallback(svg: svg, size: naturalSize, isDark: isDark)
+            }
+
+            let artifact = MermaidRenderedDiagram(
+                svg: svg,
+                naturalSize: naturalSize,
+                title: title?.isEmpty == false ? title : nil,
+                previewImage: previewImage
+            )
+            let cost = svg.utf8.count + (previewImage?.pngData()?.count ?? 0)
+            cache.setObject(MermaidCacheBox(artifact), forKey: key, cost: max(1024, cost))
+            return artifact
+        }
+    }
+
+    func renderExportPNG(svg: String, size: CGSize, isDark: Bool) async -> Data? {
+        do {
+            return try await enqueueSerial { [self] in
+                try await ensureReady()
+                guard let web = webView else { return nil }
+                let bgHex = isDark ? "#141417" : "#ffffff"
+                let raw = try await web.callAsyncJavaScript(
+                    Self.rasterizeFunctionBody,
+                    arguments: [
+                        "svg": svg,
+                        "width": Double(size.width),
+                        "height": Double(size.height),
+                        "bgHex": bgHex,
+                        "maxDim": 2800.0,
+                        "padding": 24.0,
+                    ],
+                    in: nil,
+                    contentWorld: .page
+                )
+                if let b64 = raw as? String, !b64.isEmpty, let data = Data(base64Encoded: b64) {
+                    return data
+                }
+                if let img = await snapshotFallback(svg: svg, size: size, isDark: isDark) {
+                    return img.pngData()
+                }
+                return nil
+            }
+        } catch {
+            return nil
+        }
+    }
+
+    private func enqueueSerial<T: Sendable>(_ work: @escaping @MainActor () async throws -> T) async throws -> T {
+        let prev = serialTail
+        let task = Task<T, Error> { @MainActor in
+            if let prev { await prev.value }
+            try Task.checkCancellation()
+            return try await work()
+        }
+        serialTail = Task { @MainActor in
+            _ = try? await task.value
+        }
+        return try await task.value
+    }
+
+    private func ensureReady() async throws {
+        if let wv = webView, wv.superview == nil, let window = Self.activeWindow() {
+            window.insertSubview(wv, at: 0)
+        }
+        if isReady, webView != nil { return }
+        if webView == nil {
+            guard let mermaidURL = Bundle.main.url(forResource: "mermaid.min", withExtension: "js") else {
+                throw LeverCoreError.message("当前安装包未包含离线 Mermaid 渲染脚本")
+            }
+            let scriptSource = try String(contentsOf: mermaidURL, encoding: .utf8)
+
+            let config = WKWebViewConfiguration()
+            config.websiteDataStore = .nonPersistent()
+            config.defaultWebpagePreferences.allowsContentJavaScript = true
+
+            let controller = WKUserContentController()
+            controller.addUserScript(WKUserScript(
+                source: scriptSource,
+                injectionTime: .atDocumentStart,
+                forMainFrameOnly: true,
+                in: .page
+            ))
+            config.userContentController = controller
+
+            let wv = WKWebView(frame: CGRect(x: 0, y: 0, width: 1024, height: 768), configuration: config)
+            wv.navigationDelegate = self
+            wv.isOpaque = false
+            wv.backgroundColor = .clear
+            wv.scrollView.backgroundColor = .clear
+            wv.alpha = 0.001
+            wv.isUserInteractionEnabled = false
+            if let window = Self.activeWindow() {
+                window.insertSubview(wv, at: 0)
+            }
+            webView = wv
+            wv.loadHTMLString(Self.hostHTML, baseURL: URL(string: "https://mermaid.lever.invalid/"))
+        }
+
+        try await withCheckedThrowingContinuation { continuation in
+            if isReady {
+                continuation.resume()
+            } else {
+                readyContinuations.append(continuation)
+            }
+        }
+    }
+
+    private func resetEngine(with error: Error? = nil) {
+        isReady = false
+        webView?.removeFromSuperview()
+        webView?.navigationDelegate = nil
+        webView = nil
+        let waiting = readyContinuations
+        readyContinuations.removeAll()
+        if let error {
+            for c in waiting { c.resume(throwing: error) }
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard webView === self.webView else { return }
+        isReady = true
+        let waiting = readyContinuations
+        readyContinuations.removeAll()
+        for c in waiting { c.resume() }
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        guard webView === self.webView else { return }
+        resetEngine(with: error)
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        guard webView === self.webView else { return }
+        resetEngine(with: error)
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        guard webView === self.webView else { return }
+        resetEngine(with: LeverCoreError.message("Mermaid 渲染进程已重置"))
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationAction: WKNavigationAction,
+        decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void
+    ) {
+        guard let url = navigationAction.request.url else {
+            decisionHandler(.cancel)
+            return
+        }
+        let scheme = url.scheme?.lowercased() ?? ""
+        if scheme == "about" || url.host == "mermaid.lever.invalid" {
+            decisionHandler(.allow)
+        } else {
+            decisionHandler(.cancel)
+        }
+    }
+
+    /// Fallback snapshotter if a diagram uses HTML foreignObject that blocks Canvas serialization.
+    private func snapshotFallback(svg: String, size: CGSize, isDark: Bool) async -> UIImage? {
+        guard let hostWindow = Self.activeWindow() else { return nil }
+        let maxW: CGFloat = 1200
+        let scale = min(1.0, maxW / max(size.width, 1))
+        let targetW = max(120, ceil(size.width * scale))
+        let targetH = max(80, ceil(size.height * scale))
+
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        config.defaultWebpagePreferences.allowsContentJavaScript = false
+        let snapWeb = WKWebView(frame: CGRect(x: 0, y: 0, width: targetW, height: targetH), configuration: config)
+        snapWeb.isOpaque = false
+        snapWeb.backgroundColor = .clear
+        snapWeb.scrollView.backgroundColor = .clear
+        snapWeb.alpha = 0.01
+        snapWeb.isUserInteractionEnabled = false
+        hostWindow.addSubview(snapWeb)
+        defer { snapWeb.removeFromSuperview() }
+
+        let bg = isDark ? "#1a1a1e" : "#ffffff"
+        let doc = """
+        <!doctype html><html><head><meta charset="utf-8"><style>
+        html,body{margin:0;padding:0;background:\(bg);overflow:hidden;width:\(targetW)px;height:\(targetH)px;}
+        svg{display:block;width:100%;height:100%;}
+        </style></head><body>\(svg)</body></html>
+        """
+        let loaded = await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
+            let delegate = OneShotNavigationDelegate { ok in cont.resume(returning: ok) }
+            objc_setAssociatedObject(snapWeb, &Self.delegateAssocKey, delegate, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+            snapWeb.navigationDelegate = delegate
+            snapWeb.loadHTMLString(doc, baseURL: nil)
+        }
+        guard loaded else { return nil }
+        try? await Task.sleep(for: .milliseconds(80))
+        let cfg = WKSnapshotConfiguration()
+        cfg.rect = CGRect(x: 0, y: 0, width: targetW, height: targetH)
+        cfg.snapshotWidth = NSNumber(value: Double(targetW))
+        return try? await snapWeb.takeSnapshot(configuration: cfg)
+    }
+
+    private static var delegateAssocKey: UInt8 = 0
+
+    private static func activeWindow() -> UIWindow? {
+        for scene in UIApplication.shared.connectedScenes {
+            if let ws = scene as? UIWindowScene,
+               let key = ws.windows.first(where: \.isKeyWindow) ?? ws.windows.first {
+                return key
+            }
+        }
+        return nil
+    }
+
+    private func cacheKey(code: String, isDark: Bool) -> NSString {
+        let digest = SHA256.hash(data: Data(code.utf8)).map { String(format: "%02x", $0) }.joined()
+        return "\(isDark ? "d" : "l"):\(digest)" as NSString
+    }
+
+    private static let hostHTML = """
+    <!doctype html>
+    <html>
+    <head>
+      <meta charset="utf-8">
+      <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:;">
+      <style>
+        html, body { margin: 0; padding: 0; background: transparent; }
+        #stage { position: fixed; left: 0; top: 0; visibility: hidden; }
+      </style>
+    </head>
+    <body><div id="stage"></div></body>
+    </html>
+    """
+
+    private static let renderFunctionBody = """
+    if (typeof window.mermaid === 'undefined') {
+      return { error: 'Mermaid 库未加载' };
+    }
+    try {
+      const defaults = (window.mermaid.mermaidAPI && window.mermaid.mermaidAPI.defaultConfig && window.mermaid.mermaidAPI.defaultConfig.secure) || [];
+      window.mermaid.initialize({
+        startOnLoad: false,
+        securityLevel: 'strict',
+        htmlLabels: false,
+        secure: Array.from(new Set([...defaults, 'htmlLabels', 'themeCSS'])),
+        maxTextSize: 100000,
+        maxEdges: 500,
+        suppressErrorRendering: true,
+        theme: theme,
+        fontFamily: '-apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif',
+        flowchart: { htmlLabels: false, useMaxWidth: false },
+        sequence: { useMaxWidth: false },
+        gantt: { useMaxWidth: false },
+        er: { useMaxWidth: false },
+        class: { useMaxWidth: false },
+        state: { useMaxWidth: false }
+      });
+
+      const stage = document.getElementById('stage');
+      stage.innerHTML = '';
+      const rendered = await window.mermaid.render(renderId, source, stage);
+      const rawSvg = rendered && rendered.svg ? rendered.svg : '';
+      stage.innerHTML = '';
+      if (!rawSvg) {
+        return { error: 'Mermaid 未输出图形' };
+      }
+
+      const parser = new DOMParser();
+      const doc = parser.parseFromString(rawSvg, 'text/html');
+      const chart = doc.querySelector('svg');
+      if (!chart) {
+        return { error: '无效的 SVG 输出' };
+      }
+
+      let w = 0, h = 0;
+      const vb = chart.viewBox && chart.viewBox.baseVal;
+      if (vb && vb.width > 0 && vb.height > 0) {
+        w = vb.width;
+        h = vb.height;
+      } else {
+        w = parseFloat(chart.getAttribute('width')) || 640;
+        h = parseFloat(chart.getAttribute('height')) || 360;
+      }
+      w = Math.max(40, Math.ceil(w));
+      h = Math.max(40, Math.ceil(h));
+      chart.setAttribute('width', String(w));
+      chart.setAttribute('height', String(h));
+      if (!chart.getAttribute('viewBox')) {
+        chart.setAttribute('viewBox', `0 0 ${w} ${h}`);
+      }
+      chart.style.removeProperty('max-width');
+      if (!chart.getAttribute('style') || !chart.getAttribute('style').trim()) {
+        chart.removeAttribute('style');
+      }
+
+      const titleEl = chart.querySelector(':scope > title');
+      const title = titleEl ? (titleEl.textContent || '') : '';
+      const markup = new XMLSerializer().serializeToString(chart);
+
+      // Rasterize pure SVG to crisp Retina PNG offscreen via Canvas.
+      let pngBase64 = '';
+      try {
+        const maxDim = 2200;
+        const pad = 16;
+        const scale = Math.min(3.0, maxDim / Math.max(w + pad * 2, h + pad * 2, 1));
+        const cw = Math.max(1, Math.round((w + pad * 2) * scale));
+        const ch = Math.max(1, Math.round((h + pad * 2) * scale));
+        const img = new Image();
+        img.decoding = 'async';
+        const dataUrl = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(markup);
+        await new Promise((resolve, reject) => {
+          img.onload = resolve;
+          img.onerror = reject;
+          img.src = dataUrl;
+        });
+        const canvas = document.createElement('canvas');
+        canvas.width = cw;
+        canvas.height = ch;
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.fillStyle = bgHex;
+          ctx.fillRect(0, 0, cw, ch);
+          ctx.drawImage(img, pad * scale, pad * scale, w * scale, h * scale);
+          const pngUrl = canvas.toDataURL('image/png');
+          const prefix = 'data:image/png;base64,';
+          if (pngUrl.startsWith(prefix)) {
+            pngBase64 = pngUrl.slice(prefix.length);
+          }
+        }
+      } catch (_) {
+        pngBase64 = '';
+      }
+
+      return { svg: markup, width: w, height: h, title: title, pngBase64: pngBase64 };
+    } catch (err) {
+      return { error: String(err && err.message ? err.message : err) };
+    }
+    """
+
+    private static let rasterizeFunctionBody = """
+    try {
+      const w = Math.max(40, width);
+      const h = Math.max(40, height);
+      const scale = Math.min(3.0, maxDim / Math.max(w + padding * 2, h + padding * 2, 1));
+      const cw = Math.max(1, Math.round((w + padding * 2) * scale));
+      const ch = Math.max(1, Math.round((h + padding * 2) * scale));
+      const img = new Image();
+      const dataUrl = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+      await new Promise((resolve, reject) => {
+        img.onload = resolve;
+        img.onerror = reject;
+        img.src = dataUrl;
+      });
+      const canvas = document.createElement('canvas');
+      canvas.width = cw;
+      canvas.height = ch;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return '';
+      ctx.fillStyle = bgHex;
+      ctx.fillRect(0, 0, cw, ch);
+      ctx.drawImage(img, padding * scale, padding * scale, w * scale, h * scale);
+      const pngUrl = canvas.toDataURL('image/png');
+      const prefix = 'data:image/png;base64,';
+      return pngUrl.startsWith(prefix) ? pngUrl.slice(prefix.length) : '';
+    } catch (_) {
+      return '';
+    }
+    """
+}
+
+private final class OneShotNavigationDelegate: NSObject, WKNavigationDelegate {
+    let onFinish: (Bool) -> Void
+    private var completed = false
+
+    init(_ onFinish: @escaping (Bool) -> Void) {
+        self.onFinish = onFinish
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard !completed else { return }
+        completed = true
+        onFinish(true)
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        guard !completed else { return }
+        completed = true
+        onFinish(false)
+    }
+}
+
+// MARK: - Mobile-Adapted Inline Mermaid Card (Chat & Topic Messages)
+
+struct MermaidDiagramCard: View {
+    let code: String
+    let isUserBubble: Bool
+    var isIncomplete: Bool = false
+
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var rendered: MermaidRenderedDiagram?
+    @State private var failed = false
+    @State private var showSource = false
+    @State private var copied = false
+    @State private var showZoomSheet = false
+    @State private var retryCount = 0
+
+    private var isDark: Bool { colorScheme == .dark }
+
+    private struct RenderTaskKey: Hashable {
+        let code: String
+        let isDark: Bool
+        let isIncomplete: Bool
+        let retry: Int
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            headerBar
+
+            Rectangle()
+                .fill(LeverTheme.hairline)
+                .frame(height: 0.5)
+
+            if isIncomplete || showSource || failed {
+                sourceCodeView
+            } else if let rendered {
+                diagramBody(rendered)
+            } else {
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .scaleEffect(0.72)
+                        .tint(LeverTheme.inkSecondary)
+                    Text("正在绘制 Mermaid 图表…")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(LeverTheme.inkTertiary)
+                    Spacer()
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 18)
+            }
+        }
+        .background(isUserBubble ? LeverTheme.surfaceElevated : LeverTheme.surface)
+        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .strokeBorder(LeverTheme.hairlineStrong, lineWidth: 0.5)
+        )
+        .task(id: RenderTaskKey(code: code, isDark: isDark, isIncomplete: isIncomplete, retry: retryCount)) {
+            guard !isIncomplete else { return }
+            let trimmed = code.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else {
+                failed = true
+                return
+            }
+            if let hit = MermaidRenderEngine.shared.cached(code: trimmed, isDark: isDark) {
+                rendered = hit
+                failed = false
+                return
+            }
+            failed = false
+            do {
+                let result = try await MermaidRenderEngine.shared.render(code: trimmed, isDark: isDark)
+                guard !Task.isCancelled else { return }
+                rendered = result
+                failed = false
+            } catch {
+                if !Task.isCancelled {
+                    failed = true
+                }
+            }
+        }
+        .fullScreenCover(isPresented: $showZoomSheet) {
+            if let rendered {
+                MermaidZoomSheet(
+                    code: code,
+                    svg: rendered.svg,
+                    naturalSize: rendered.naturalSize,
+                    title: rendered.title
+                )
+            }
+        }
+    }
+
+    private var headerBar: some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 5) {
+                Image(systemName: "point.3.connected.trianglepath.dotted")
+                    .font(.system(size: 10.5, weight: .medium))
+                Text("mermaid")
+                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+            }
+            .foregroundStyle(LeverTheme.inkTertiary)
+
+            if isIncomplete {
+                Text("生成中…")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(LeverTheme.inkTertiary)
+            } else if failed {
+                Text("源码模式")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(LeverTheme.approvalAmber)
+            }
+
+            Spacer(minLength: 4)
+
+            if !isIncomplete && rendered != nil {
+                Button {
+                    Haptics.light()
+                    withAnimation(.easeInOut(duration: 0.16)) {
+                        showSource.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: showSource ? "rectangle.3.group" : "chevron.left.forwardslash.chevron.right")
+                            .font(.system(size: 10.5, weight: .medium))
+                        Text(showSource ? "图表" : "源码")
+                            .font(.system(size: 11, weight: .medium))
+                    }
+                    .foregroundStyle(LeverTheme.inkSecondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    Haptics.light()
+                    showZoomSheet = true
+                } label: {
+                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(LeverTheme.inkSecondary)
+                        .frame(width: 24, height: 22)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("全屏缩放图表")
+            } else if failed {
+                Button {
+                    Haptics.light()
+                    retryCount &+= 1
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(LeverTheme.inkSecondary)
+                        .frame(width: 24, height: 22)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("重试渲染")
+            }
+
+            Button {
+                UIPasteboard.general.string = code
+                Haptics.light()
+                copied = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                    copied = false
+                }
+            } label: {
+                HStack(spacing: 3.5) {
+                    Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                        .font(.system(size: 10.5, weight: .medium))
+                    Text(copied ? "已复制" : "复制")
+                        .font(.system(size: 11, weight: .medium))
+                }
+                .foregroundStyle(copied ? LeverTheme.runningEmerald : LeverTheme.inkSecondary)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 11)
+        .padding(.vertical, 7)
+        .background(LeverTheme.surfacePill.opacity(0.68))
+    }
+
+    @ViewBuilder
+    private func diagramBody(_ diagram: MermaidRenderedDiagram) -> some View {
+        let aspect = max(0.25, diagram.naturalSize.width / max(diagram.naturalSize.height, 1))
+        let screenWidth = UIScreen.main.bounds.width
+        let containerWidth = max(240, screenWidth - 74)
+
+        // Mobile readability adaptation:
+        // Wide flowcharts / sequence diagrams (naturalWidth >> containerWidth) get crushed into
+        // illegible 3pt labels if blindly shrunk to fit 310pt. Keep them at a readable minimum scale
+        // inside a smooth horizontal ScrollView, while compact/portrait diagrams fit cleanly without scrolling.
+        let needsHorizontalScroll = diagram.naturalSize.width > containerWidth * 1.45 && aspect > 1.35
+        let displayWidth: CGFloat = needsHorizontalScroll
+            ? max(containerWidth * 1.25, min(diagram.naturalSize.width * 0.82, containerWidth * 2.6))
+            : min(containerWidth - 16, diagram.naturalSize.width)
+        let rawDisplayHeight = displayWidth / aspect
+        let maxInlineHeight: CGFloat = 380
+        let finalHeight = min(maxInlineHeight, max(96, rawDisplayHeight))
+        let finalWidth = rawDisplayHeight > maxInlineHeight ? finalHeight * aspect : displayWidth
+
+        VStack(spacing: 0) {
+            if let image = diagram.previewImage {
+                if needsHorizontalScroll {
+                    ScrollView(.horizontal, showsIndicators: true) {
+                        Button {
+                            Haptics.light()
+                            showZoomSheet = true
+                        } label: {
+                            Image(uiImage: image)
+                                .resizable()
+                                .interpolation(.high)
+                                .aspectRatio(contentMode: .fit)
+                                .frame(width: finalWidth, height: finalHeight)
+                                .padding(10)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .background(isDark ? Color(red: 0.102, green: 0.102, blue: 0.118) : Color.white)
+                } else {
+                    Button {
+                        Haptics.light()
+                        showZoomSheet = true
+                    } label: {
+                        Image(uiImage: image)
+                            .resizable()
+                            .interpolation(.high)
+                            .aspectRatio(contentMode: .fit)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: finalHeight)
+                            .padding(10)
+                    }
+                    .buttonStyle(.plain)
+                    .background(isDark ? Color(red: 0.102, green: 0.102, blue: 0.118) : Color.white)
+                }
+            } else {
+                // Vector WebView fallback if raster snapshot wasn't available
+                MermaidInlineVectorFallback(svg: diagram.svg, isDark: isDark)
+                    .frame(height: finalHeight)
+                    .onTapGesture {
+                        Haptics.light()
+                        showZoomSheet = true
+                    }
+            }
+
+            HStack(spacing: 4) {
+                Image(systemName: needsHorizontalScroll ? "hand.draw" : "plus.magnifyingglass")
+                    .font(.system(size: 10))
+                Text(needsHorizontalScroll ? "左右滑动查看 · 点击全屏缩放" : "点击图表全屏缩放")
+                    .font(.system(size: 11))
+                Spacer()
+            }
+            .foregroundStyle(LeverTheme.inkTertiary)
+            .padding(.horizontal, 11)
+            .padding(.vertical, 5)
+            .background(LeverTheme.surfaceElevated)
+            .overlay(alignment: .top) {
+                Rectangle().fill(LeverTheme.hairline).frame(height: 0.5)
+            }
+            .contentShape(Rectangle())
+            .onTapGesture {
+                Haptics.light()
+                showZoomSheet = true
+            }
+        }
+    }
+
+    private var sourceCodeView: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            Text(verbatim: code)
+                .font(.system(size: 12.5, design: .monospaced))
+                .foregroundStyle(LeverTheme.inkPrimary)
+                .multilineTextAlignment(.leading)
+                .padding(11)
+        }
+        .background(isUserBubble ? LeverTheme.surfaceElevated : LeverTheme.surfaceInset)
+    }
+}
+
+private struct MermaidInlineVectorFallback: UIViewRepresentable {
+    let svg: String
+    let isDark: Bool
+
+    func makeUIView(context: Context) -> WKWebView {
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        config.defaultWebpagePreferences.allowsContentJavaScript = false
+        let wv = WKWebView(frame: .zero, configuration: config)
+        wv.isOpaque = false
+        wv.scrollView.isScrollEnabled = false
+        wv.isUserInteractionEnabled = false
+        load(into: wv)
+        return wv
+    }
+
+    func updateUIView(_ wv: WKWebView, context: Context) {
+        load(into: wv)
+    }
+
+    private func load(into wv: WKWebView) {
+        let bg = isDark ? "#1a1a1e" : "#ffffff"
+        let html = """
+        <!doctype html><html><head><meta charset="utf-8">
+        <meta name="viewport" content="width=device-width,initial-scale=1">
+        <style>html,body{margin:0;padding:8px;background:\(bg);display:flex;align-items:center;justify-content:center;width:100vw;height:100vh;box-sizing:border-box;overflow:hidden;}
+        svg{max-width:100%;max-height:100%;width:auto;height:auto;}</style></head><body>\(svg)</body></html>
+        """
+        wv.loadHTMLString(html, baseURL: nil)
+    }
+}
+
+// MARK: - Full-Screen Vector Zoomable Mermaid Sheet (Shared by Chat & Workspace Markdown)
+
+struct MermaidZoomSheet: View {
+    let code: String
+    let svg: String
+    let naturalSize: CGSize
+    var title: String? = nil
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var showSource = false
+    @State private var copied = false
+    @State private var exportURL: URL?
+    @State private var isExporting = false
+    @State private var feedback: String?
+
+    private var isDark: Bool { colorScheme == .dark }
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if showSource {
+                    ScrollView([.vertical, .horizontal]) {
+                        Text(verbatim: code)
+                            .font(.system(size: 13, design: .monospaced))
+                            .foregroundStyle(LeverTheme.inkPrimary)
+                            .textSelection(.enabled)
+                            .padding(16)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .background(LeverTheme.surface)
+                } else {
+                    MermaidVectorZoomWebView(svg: svg, naturalSize: naturalSize, isDark: isDark)
+                        .ignoresSafeArea(.container, edges: .bottom)
+                }
+            }
+            .navigationTitle(title?.isEmpty == false ? title! : "Mermaid 图表")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }
+                        .foregroundStyle(LeverTheme.inkPrimary)
+                }
+                ToolbarItemGroup(placement: .primaryAction) {
+                    Button {
+                        Haptics.light()
+                        showSource.toggle()
+                    } label: {
+                        Image(systemName: showSource ? "rectangle.3.group" : "chevron.left.forwardslash.chevron.right")
+                            .font(.system(size: 14, weight: .medium))
+                    }
+                    .accessibilityLabel(showSource ? "查看图表" : "查看源码")
+
+                    Menu {
+                        Button {
+                            UIPasteboard.general.string = code
+                            Haptics.light()
+                            copied = true
+                            feedback = "已复制 Mermaid 源码"
+                        } label: {
+                            Label(copied ? "已复制源码" : "复制源码", systemImage: "doc.on.doc")
+                        }
+
+                        Button {
+                            Task { await saveToPhotos() }
+                        } label: {
+                            Label("保存图片到相册", systemImage: "square.and.arrow.down")
+                        }
+                        .disabled(isExporting)
+
+                        if let exportURL {
+                            ShareLink(item: exportURL) {
+                                Label("分享图表图片", systemImage: "square.and.arrow.up")
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                            .font(.system(size: 15, weight: .medium))
+                    }
+                }
+            }
+        }
+        .tint(LeverTheme.inkPrimary)
+        .task {
+            await prepareExportFile()
+        }
+        .onDisappear {
+            if let exportURL {
+                try? FileManager.default.removeItem(at: exportURL.deletingLastPathComponent())
+            }
+        }
+        .alert("图表", isPresented: Binding(get: { feedback != nil }, set: { if !$0 { feedback = nil } })) {
+            Button("好") {}
+        } message: {
+            Text(feedback ?? "")
+        }
+    }
+
+    private func prepareExportFile() async {
+        guard exportURL == nil else { return }
+        guard let png = await MermaidRenderEngine.shared.renderExportPNG(svg: svg, size: naturalSize, isDark: isDark) else { return }
+        let fileTitle = title ?? "mermaid-diagram"
+        exportURL = await Task.detached {
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+            let safe = fileTitle.replacingOccurrences(of: "/", with: "-")
+            let url = dir.appendingPathComponent("\(safe.isEmpty ? "diagram" : safe).png")
+            do {
+                try png.write(to: url, options: [.atomic, .completeFileProtection])
+                return url
+            } catch {
+                try? FileManager.default.removeItem(at: dir)
+                return nil
+            }
+        }.value
+    }
+
+    private func saveToPhotos() async {
+        isExporting = true
+        defer { isExporting = false }
+        if exportURL == nil {
+            await prepareExportFile()
+        }
+        guard let url = exportURL else {
+            feedback = "无法导出图表图片"
+            return
+        }
+        do {
+            try await PHPhotoLibrary.shared().performChanges {
+                PHAssetCreationRequest.forAsset().addResource(with: .photo, fileURL: url, options: nil)
+            }
+            Haptics.success()
+            feedback = "已保存到相册"
+        } catch {
+            feedback = error.localizedDescription
+        }
+    }
+}
+
+/// Interactive vector SVG zoomable WKWebView (razor-sharp at up to 10x pinch zoom + double-tap reset).
+private struct MermaidVectorZoomWebView: UIViewRepresentable {
+    let svg: String
+    let naturalSize: CGSize
+    let isDark: Bool
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> WKWebView {
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        config.defaultWebpagePreferences.allowsContentJavaScript = false
+
+        let wv = WKWebView(frame: .zero, configuration: config)
+        wv.isOpaque = false
+        wv.overrideUserInterfaceStyle = isDark ? .dark : .light
+        let bg = isDark ? UIColor(red: 0.078, green: 0.078, blue: 0.090, alpha: 1) : .white
+        wv.backgroundColor = bg
+        wv.scrollView.backgroundColor = bg
+        wv.scrollView.minimumZoomScale = 0.5
+        wv.scrollView.maximumZoomScale = 10.0
+        wv.scrollView.bouncesZoom = true
+        wv.scrollView.showsHorizontalScrollIndicator = true
+        wv.scrollView.showsVerticalScrollIndicator = true
+
+        context.coordinator.lastKey = "\(isDark):\(svg.hashValue)"
+        wv.loadHTMLString(Self.wrapSVG(svg: svg, naturalSize: naturalSize, isDark: isDark), baseURL: nil)
+        return wv
+    }
+
+    func updateUIView(_ wv: WKWebView, context: Context) {
+        let key = "\(isDark):\(svg.hashValue)"
+        guard context.coordinator.lastKey != key else { return }
+        context.coordinator.lastKey = key
+        wv.overrideUserInterfaceStyle = isDark ? .dark : .light
+        let bg = isDark ? UIColor(red: 0.078, green: 0.078, blue: 0.090, alpha: 1) : .white
+        wv.backgroundColor = bg
+        wv.scrollView.backgroundColor = bg
+        wv.loadHTMLString(Self.wrapSVG(svg: svg, naturalSize: naturalSize, isDark: isDark), baseURL: nil)
+    }
+
+    final class Coordinator {
+        var lastKey = ""
+    }
+
+    private static func wrapSVG(svg: String, naturalSize: CGSize, isDark: Bool) -> String {
+        let bg = isDark ? "#141417" : "#ffffff"
+        let b64 = Data(svg.utf8).base64EncodedString()
+        // Render via <img src="data:image/svg+xml;base64,..."> to isolate diagram styles & disable links/scripts
+        // while keeping native crisp vector scaling at any pinch zoom level in WebKit.
+        let canvasW = max(320, Int(ceil(naturalSize.width)))
+        let canvasH = max(240, Int(ceil(naturalSize.height)))
+        return """
+        <!doctype html>
+        <html>
+        <head>
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0, minimum-scale=0.5, maximum-scale=10.0, user-scalable=yes, viewport-fit=cover">
+        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline';">
+        <style>
+          html, body {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            background: \(bg);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+          }
+          .wrap {
+            padding: 20px;
+            box-sizing: border-box;
+            width: 100%;
+            height: 100%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+          }
+          img {
+            max-width: 100%;
+            max-height: 100%;
+            width: auto;
+            height: auto;
+            object-fit: contain;
+            user-select: none;
+            -webkit-user-select: none;
+          }
+        </style>
+        </head>
+        <body>
+          <div class="wrap">
+            <img src="data:image/svg+xml;base64,\(b64)" width="\(canvasW)" height="\(canvasH)" alt="Mermaid Diagram" />
+          </div>
+        </body>
+        </html>
+        """
+    }
+}

@@ -158,14 +158,19 @@ final class LeverBridge: @unchecked Sendable {
     }
 
     func fetchBinary(_ path: String) async throws -> Data {
+        try await fetchBinaryWithContentType(path).data
+    }
+
+    func fetchBinaryWithContentType(_ path: String) async throws -> (data: Data, contentType: String) {
         try await runBlocking {
             guard let pointer = self.withMutableCString(path, { LeverCore_FetchBinary($0) }) else { throw LeverCoreError.invalidResponse }
             let result = pointer.pointee
             defer { LeverCore_FreeBinary(pointer) }
             if let error = result.error { throw LeverCoreError.http(Int(result.status), String(cString: error)) }
-            guard result.length > 0 else { return Data() }
+            let contentType = result.content_type.map { String(cString: $0) } ?? ""
+            guard result.length > 0 else { return (Data(), contentType) }
             guard let bytes = result.data else { throw LeverCoreError.invalidResponse }
-            return Data(bytes: bytes, count: Int(result.length))
+            return (Data(bytes: bytes, count: Int(result.length)), contentType)
         }
     }
 

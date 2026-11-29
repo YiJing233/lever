@@ -211,8 +211,21 @@ def sync_desktop_provider_icons() -> None:
         )
 
 
+def sync_mermaid_bundle() -> bool:
+    """Copy Lever Web's exact Mermaid bundle into iOS app resources for offline diagram rendering."""
+    repo_root = IOS_DIR.parent.parent
+    src = repo_root / "web" / "node_modules" / "mermaid" / "dist" / "mermaid.min.js"
+    dst = APP_DIR / "Resources" / "Vendor" / "mermaid.min.js"
+    if src.exists():
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        if not dst.exists() or src.stat().st_size != dst.stat().st_size or src.stat().st_mtime > dst.stat().st_mtime:
+            shutil.copy2(src, dst)
+    return dst.exists()
+
+
 def generate() -> None:
     copy_icon()
+    has_mermaid = sync_mermaid_bundle()
     swift_files = sorted(p.relative_to(IOS_DIR).as_posix() for p in APP_DIR.rglob("*.swift"))
 
     # Stable deterministic object IDs
@@ -237,6 +250,8 @@ def generate() -> None:
     ID_XCFRAMEWORK_BUILD = uid("buildfile:LeverCore.xcframework")
     ID_ASSETS_REF = uid("fileref:Assets.xcassets")
     ID_ASSETS_BUILD = uid("buildfile:Assets.xcassets")
+    ID_MERMAID_REF = uid("fileref:mermaid.min.js")
+    ID_MERMAID_BUILD = uid("buildfile:mermaid.min.js")
     ID_INFO_PLIST_REF = uid("fileref:Info.plist")
     ID_ENTITLEMENTS_REF = uid("fileref:Lever.entitlements")
     ID_LIBRESOLV_REF = uid("fileref:libresolv.tbd")
@@ -255,11 +270,27 @@ def generate() -> None:
         f"\t\t{ID_ENTITLEMENTS_REF} /* Lever.entitlements */ = {{isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Lever/Resources/Lever.entitlements; sourceTree = \"<group>\"; }};",
     ]
     source_build_entries = []
+    resource_build_entries = [
+        f"\t\t\t\t{ID_ASSETS_BUILD} /* Assets.xcassets in Resources */,",
+    ]
     source_group_children = [
         f"\t\t\t\t{ID_ASSETS_REF} /* Assets.xcassets */,",
         f"\t\t\t\t{ID_INFO_PLIST_REF} /* Info.plist */,",
         f"\t\t\t\t{ID_ENTITLEMENTS_REF} /* Lever.entitlements */,",
     ]
+    if has_mermaid:
+        file_refs.append(
+            f"\t\t{ID_MERMAID_REF} /* mermaid.min.js */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; name = mermaid.min.js; path = Lever/Resources/Vendor/mermaid.min.js; sourceTree = \"<group>\"; }};"
+        )
+        build_files.append(
+            f"\t\t{ID_MERMAID_BUILD} /* mermaid.min.js in Resources */ = {{isa = PBXBuildFile; fileRef = {ID_MERMAID_REF} /* mermaid.min.js */; }};"
+        )
+        resource_build_entries.append(
+            f"\t\t\t\t{ID_MERMAID_BUILD} /* mermaid.min.js in Resources */,"
+        )
+        source_group_children.append(
+            f"\t\t\t\t{ID_MERMAID_REF} /* mermaid.min.js */,"
+        )
 
     package_refs, product_refs, package_objects, product_objects, product_builds = [], [], [], [], []
     for key, url, rule, version, products in SPM_PACKAGES:
@@ -509,7 +540,7 @@ def generate() -> None:
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				{ID_ASSETS_BUILD} /* Assets.xcassets in Resources */,
+{chr(10).join(resource_build_entries)}
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		}};

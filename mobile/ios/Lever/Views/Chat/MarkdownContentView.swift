@@ -128,46 +128,210 @@ private struct LeverMarkdown: View {
         ])
 }
 
+// MARK: - Top-Level Mermaid Fence Splitter
+
+private enum MarkdownSegment: Identifiable, Equatable {
+    case markdown(id: Int, text: String)
+    case mermaid(id: Int, code: String, isIncomplete: Bool)
+
+    var id: Int {
+        switch self {
+        case .markdown(let id, _), .mermaid(let id, _, _):
+            return id
+        }
+    }
+}
+
+private enum MarkdownSegmentSplitter {
+    static func split(_ source: String) -> [MarkdownSegment] {
+        // Fast path: 99% of messages contain no mermaid fence at all.
+        guard source.range(of: "mermaid", options: .caseInsensitive) != nil else {
+            return [.markdown(id: 0, text: source)]
+        }
+
+        let normalized = source.replacingOccurrences(of: "\r\n", with: "\n")
+        let lines = normalized.components(separatedBy: "\n")
+
+        var segments: [MarkdownSegment] = []
+        var mdBuffer: [String] = []
+        var mermaidBuffer: [String] = []
+        var nextID = 0
+
+        var activeFenceChar: Character? = nil
+        var activeFenceLen = 0
+        var inMermaid = false
+
+        func flushMarkdown() {
+            let text = mdBuffer.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+            mdBuffer.removeAll(keepingCapacity: true)
+            if !text.isEmpty {
+                segments.append(.markdown(id: nextID, text: text))
+                nextID += 1
+            }
+        }
+
+        for line in lines {
+            if let openChar = activeFenceChar {
+                if isClosingFence(line, char: openChar, minCount: activeFenceLen) {
+                    if inMermaid {
+                        let code = mermaidBuffer.joined(separator: "\n")
+                        mermaidBuffer.removeAll(keepingCapacity: true)
+                        segments.append(.mermaid(id: nextID, code: code, isIncomplete: false))
+                        nextID += 1
+                    } else {
+                        mdBuffer.append(line)
+                    }
+                    activeFenceChar = nil
+                    activeFenceLen = 0
+                    inMermaid = false
+                } else {
+                    if inMermaid {
+                        mermaidBuffer.append(line)
+                    } else {
+                        mdBuffer.append(line)
+                    }
+                }
+            } else if let opened = parseOpeningFence(line) {
+                activeFenceChar = opened.char
+                activeFenceLen = opened.count
+                if opened.language == "mermaid" {
+                    flushMarkdown()
+                    inMermaid = true
+                } else {
+                    inMermaid = false
+                    mdBuffer.append(line)
+                }
+            } else {
+                mdBuffer.append(line)
+            }
+        }
+
+        if inMermaid {
+            let code = mermaidBuffer.joined(separator: "\n")
+            segments.append(.mermaid(id: nextID, code: code, isIncomplete: true))
+            nextID += 1
+        }
+        flushMarkdown()
+
+        if segments.isEmpty {
+            return [.markdown(id: 0, text: source)]
+        }
+        return segments
+    }
+
+    private static func parseOpeningFence(_ line: String) -> (char: Character, count: Int, language: String)? {
+        var idx = line.startIndex
+        var spaces = 0
+        while idx < line.endIndex && spaces < 3 && line[idx] == " " {
+            idx = line.index(after: idx)
+            spaces += 1
+        }
+        guard idx < line.endIndex else { return nil }
+        let ch = line[idx]
+        guard ch == "`" || ch == "~" else { return nil }
+        var end = idx
+        var count = 0
+        while end < line.endIndex && line[end] == ch {
+            end = line.index(after: end)
+            count += 1
+        }
+        guard count >= 3 else { return nil }
+        let info = String(line[end...]).trimmingCharacters(in: .whitespaces)
+        if ch == "`" && info.contains("`") { return nil }
+        let lang = info.split(whereSeparator: { $0.isWhitespace }).first.map { String($0).lowercased() } ?? ""
+        return (ch, count, lang)
+    }
+
+    private static func isClosingFence(_ line: String, char: Character, minCount: Int) -> Bool {
+        var idx = line.startIndex
+        var spaces = 0
+        while idx < line.endIndex && spaces < 3 && line[idx] == " " {
+            idx = line.index(after: idx)
+            spaces += 1
+        }
+        var count = 0
+        while idx < line.endIndex && line[idx] == char {
+            idx = line.index(after: idx)
+            count += 1
+        }
+        guard count >= minCount else { return false }
+        return line[idx...].allSatisfy { $0 == " " || $0 == "\t" }
+    }
+}
+
 struct MarkdownContentView: View, Equatable {
     let text: String
     let foreground: Color
     var isUserBubble: Bool = false
     var isStreaming = false
+    var citations: [Citation]? = nil
 
     @State private var showSelectSheet = false
 
     static func == (lhs: MarkdownContentView, rhs: MarkdownContentView) -> Bool {
-        lhs.text == rhs.text && lhs.isUserBubble == rhs.isUserBubble && lhs.isStreaming == rhs.isStreaming && lhs.foreground == rhs.foreground
+        lhs.text == rhs.text
+            && lhs.isUserBubble == rhs.isUserBubble
+            && lhs.isStreaming == rhs.isStreaming
+            && lhs.foreground == rhs.foreground
+            && lhs.citations == rhs.citations
     }
 
     var body: some View {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let processed = ChatCitationProcessor.process(
+            text: text.trimmingCharacters(in: .whitespacesAndNewlines),
+            citations: citations,
+            streaming: isStreaming
+        )
+        let trimmed = processed.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty {
-            LeverMarkdown(text: trimmed, streaming: isStreaming)
-                .font(.system(size: 15))
-                .foregroundStyle(foreground)
-                .textual.structuredTextStyle(LeverStructuredTextStyle(isUserBubble: isUserBubble))
-                .contextMenu {
-                    Button {
-                        UIPasteboard.general.string = trimmed
-                        Haptics.light()
-                    } label: {
-                        Label("复制全文", systemImage: "doc.on.doc")
-                    }
-                    if !isUserBubble {
-                        Button {
-                            Haptics.light()
-                            showSelectSheet = true
-                        } label: {
-                            Label("自由选择文本", systemImage: "text.cursor")
+            let segments = MarkdownSegmentSplitter.split(trimmed)
+            Group {
+                if segments.count == 1, case .markdown(_, let singleText) = segments[0] {
+                    LeverMarkdown(text: singleText, streaming: isStreaming)
+                        .font(.system(size: 15))
+                        .foregroundStyle(foreground)
+                        .textual.structuredTextStyle(LeverStructuredTextStyle(isUserBubble: isUserBubble))
+                } else {
+                    VStack(alignment: .leading, spacing: 10) {
+                        ForEach(segments) { segment in
+                            switch segment {
+                            case .markdown(_, let chunk):
+                                LeverMarkdown(text: chunk, streaming: isStreaming)
+                                    .font(.system(size: 15))
+                                    .foregroundStyle(foreground)
+                                    .textual.structuredTextStyle(LeverStructuredTextStyle(isUserBubble: isUserBubble))
+                            case .mermaid(_, let code, let isIncomplete):
+                                MermaidDiagramCard(
+                                    code: code,
+                                    isUserBubble: isUserBubble,
+                                    isIncomplete: isStreaming && isIncomplete
+                                )
+                            }
                         }
                     }
                 }
-                .sheet(isPresented: $showSelectSheet) {
-                    SelectableMarkdownSheet(markdown: trimmed, streaming: isStreaming)
-                        .presentationDetents([.medium, .large])
-                        .presentationDragIndicator(.visible)
+            }
+            .contextMenu {
+                Button {
+                    UIPasteboard.general.string = trimmed
+                    Haptics.light()
+                } label: {
+                    Label("复制全文", systemImage: "doc.on.doc")
                 }
+                if !isUserBubble {
+                    Button {
+                        Haptics.light()
+                        showSelectSheet = true
+                    } label: {
+                        Label("自由选择文本", systemImage: "text.cursor")
+                    }
+                }
+            }
+            .sheet(isPresented: $showSelectSheet) {
+                SelectableMarkdownSheet(markdown: trimmed, streaming: isStreaming)
+                    .presentationDetents([.medium, .large])
+                    .presentationDragIndicator(.visible)
+            }
         }
     }
 }
@@ -178,7 +342,9 @@ private struct SelectableMarkdownSheet: View {
     let markdown: String
     let streaming: Bool
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var parentOpenURL
     @State private var copied = false
+    @State private var webURL: PresentedWebURL?
 
     var body: some View {
         NavigationStack {
@@ -208,6 +374,19 @@ private struct SelectableMarkdownSheet: View {
                 }
             }
         }
+        .environment(\.openURL, OpenURLAction { url in
+            if case .web(let validURL) = ChatLinkResolver.classify(url),
+               let presented = PresentedWebURL(url: validURL) {
+                webURL = presented
+                return .handled
+            }
+            dismiss()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.32) {
+                parentOpenURL(url)
+            }
+            return .handled
+        })
+        .inAppWebSheet(url: $webURL)
     }
 }
 
@@ -221,10 +400,10 @@ private struct LeverStructuredTextStyle: StructuredText.Style {
             .code(
                 .monospaced,
                 .fontScale(0.88),
-                .backgroundColor(isUserBubble ? Color.white.opacity(0.14) : Color.primary.opacity(0.08))
+                .backgroundColor(isUserBubble ? LeverTheme.userBubbleCodeBg : Color.primary.opacity(0.08))
             )
             .strong(.fontWeight(.semibold))
-            .link(.foregroundColor(isUserBubble ? LeverTheme.userBubbleInk : LeverTheme.syncBlue))
+            .link(.foregroundColor(isUserBubble ? LeverTheme.userBubbleLink : LeverTheme.syncBlue))
     }
 
     var headingStyle: LeverHeadingStyle { LeverHeadingStyle() }
@@ -381,7 +560,7 @@ private struct LeverTableStyle: StructuredText.TableStyle {
                 .textual.tableBackground { layout in
                     Canvas { context, _ in
                         if layout.numberOfRows > 0 {
-                            let headerFill = isUserBubble ? Color.white.opacity(0.09) : LeverTheme.surfaceInset
+                            let headerFill = isUserBubble ? LeverTheme.userBubbleTableHeader : LeverTheme.surfaceInset
                             context.fill(
                                 Path(layout.rowBounds(0).integral),
                                 with: .style(headerFill)
@@ -391,7 +570,7 @@ private struct LeverTableStyle: StructuredText.TableStyle {
                 }
                 .textual.tableOverlay { layout in
                     Canvas { context, _ in
-                        let lineColor = isUserBubble ? Color.white.opacity(0.16) : LeverTheme.hairline
+                        let lineColor = isUserBubble ? LeverTheme.userBubbleTableDivider : LeverTheme.hairline
                         for divider in layout.dividers() {
                             context.fill(
                                 Path(divider),
@@ -401,11 +580,11 @@ private struct LeverTableStyle: StructuredText.TableStyle {
                     }
                 }
                 .padding(Self.borderWidth)
-                .background(isUserBubble ? Color.white.opacity(0.03) : LeverTheme.surface)
+                .background(isUserBubble ? LeverTheme.userBubbleTableBg : LeverTheme.surface)
                 .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .strokeBorder(isUserBubble ? Color.white.opacity(0.20) : LeverTheme.hairlineStrong, lineWidth: Self.borderWidth)
+                        .strokeBorder(isUserBubble ? LeverTheme.userBubbleTableBorder : LeverTheme.hairlineStrong, lineWidth: Self.borderWidth)
                 )
         }
         .textual.tableCellSpacing(horizontal: Self.borderWidth, vertical: Self.borderWidth)

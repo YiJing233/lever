@@ -1,10 +1,16 @@
 import Nuke
 import SwiftUI
 import Textual
+import UIKit
 
 struct MarkdownMediaLoader: AttachmentLoader {
     var space: String?
     var device: String?
+    var agentId: String? = nil
+    var roots: [WorkspaceRoot] = []
+    var primaryRootId: String? = nil
+    var runId: String? = nil
+    var canAccessWorkspace: Bool = false
     var pipeline: ImagePipeline?
 
     static func attachmentID(_ url: URL) -> String? {
@@ -20,31 +26,134 @@ struct MarkdownMediaLoader: AttachmentLoader {
     }
 
     func attachment(for url: URL, text: String, environment: ColorEnvironmentValues) async throws -> MediaAttachment {
-        guard let pipeline, let device, let id = Self.attachmentID(url), let media = LeverMedia(space: space, device: device, kind: .attachment, id: id) else {
-            let external = ["https","http"].contains(url.scheme?.lowercased() ?? "") && url.host != nil && url.user == nil && url.password == nil
-            let label = [text, external ? url.host : nil].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
-            return MediaAttachment(image: nil, description: label.isEmpty ? "图片未加载" : label, external: external ? url : nil)
+        // 1. Authenticated Lever attachment image
+        if let pipeline, let device, let id = Self.attachmentID(url),
+           let media = LeverMedia(space: space, device: device, kind: .attachment, id: id) {
+            if let image = try? await pipeline.image(for: media.request(maxPixels: 960)) {
+                return MediaAttachment(image: image, description: text.isEmpty ? "图片" : text)
+            }
         }
-        let image = try await pipeline.image(for: media.request(maxPixels: 960))
-        return MediaAttachment(image: image, description: text)
+
+        // 2. External http(s) inline image
+        if let scheme = url.scheme?.lowercased(), (scheme == "https" || scheme == "http"),
+           url.host != nil, url.user == nil, url.password == nil {
+            if let image = await Self.fetchExternalImage(url) {
+                let title = text.isEmpty ? url.lastPathComponent : text
+                return MediaAttachment(image: image, description: title.isEmpty ? "图片" : title, external: url)
+            }
+            let label = [text, url.host].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+            return MediaAttachment(image: nil, description: label.isEmpty ? "查看图片" : label, external: url)
+        }
+
+        // 3. Authenticated workspace or run-scoped preview image (e.g. ![shot](docs/idea.png) or file:///...)
+        if canAccessWorkspace, let device, let target = ChatLinkResolver.parseFileTarget(url.absoluteString) {
+            let fallbackName = (target.path as NSString).lastPathComponent
+            let title = text.isEmpty ? fallbackName : text
+
+            if let agentId,
+               let resolved = ChatLinkResolver.resolveWorkspaceTarget(target, roots: roots, primaryRootId: primaryRootId),
+               !resolved.isDirectory,
+               let (data, _) = try? await WorkspaceAssetCache.shared.fetch(
+                   deviceId: device,
+                   agentId: agentId,
+                   rootId: resolved.root.id,
+                   path: resolved.path
+               ),
+               let image = UIImage(data: data) {
+                return MediaAttachment(image: image, description: title.isEmpty ? "图片" : title)
+            }
+
+            if let runId, !runId.isEmpty {
+                let previewPath = WorkspaceAPI.runPreviewBinaryPath(
+                    device: device,
+                    runId: runId,
+                    kind: "image",
+                    path: target.path
+                )
+                if !previewPath.isEmpty,
+                   let (data, _) = try? await LeverBridge.shared.fetchBinaryWithContentType(previewPath),
+                   let image = UIImage(data: data) {
+                    return MediaAttachment(image: image, description: title.isEmpty ? "图片" : title)
+                }
+            }
+        }
+
+        let label = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return MediaAttachment(image: nil, description: label.isEmpty ? "图片未加载" : label, external: nil)
+    }
+
+    private static func fetchExternalImage(_ url: URL) async -> UIImage? {
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 12
+        req.setValue("no-referrer", forHTTPHeaderField: "Referrer-Policy")
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+              let http = resp as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode),
+              data.count <= 15 * 1024 * 1024,
+              let image = UIImage(data: data) else {
+            return nil
+        }
+        return image
     }
 
     struct MediaAttachment: Textual.Attachment {
         let image: UIImage?
         let description: String
         var external: URL? = nil
+
         @MainActor @ViewBuilder var body: some View {
-            if let image { Image(uiImage: image).resizable().scaledToFit().accessibilityLabel(description) }
-            else if let external {
-                Link(destination: external) { Label(description, systemImage: "arrow.up.right.square").lineLimit(1) }
-                    .font(.caption).foregroundStyle(.secondary)
-            } else { Label(description, systemImage: "photo").lineLimit(1).font(.caption).foregroundStyle(.secondary) }
+            MediaAttachmentBody(image: image, description: description, external: external)
         }
+
         func sizeThatFits(_ proposal: ProposedViewSize, in environment: TextEnvironmentValues) -> CGSize {
-            guard let image else { return CGSize(width: min(proposal.width ?? 240, CGFloat(min(32, description.count) * 9 + 22)), height: 22) }
+            guard let image else {
+                return CGSize(width: min(proposal.width ?? 240, CGFloat(min(32, description.count) * 9 + 28)), height: 24)
+            }
             let size = image.size
             let scale = min(1, (proposal.width ?? 300) / max(size.width, 1), 320 / max(size.height, 1))
-            return CGSize(width: size.width * scale, height: size.height * scale)
+            return CGSize(width: max(24, size.width * scale), height: max(24, size.height * scale))
+        }
+    }
+}
+
+private struct MediaAttachmentBody: View {
+    let image: UIImage?
+    let description: String
+    let external: URL?
+
+    @Environment(\.leverPreviewImage) private var previewImage
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        if let image {
+            Image(uiImage: image)
+                .resizable()
+                .scaledToFit()
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(LeverTheme.hairline, lineWidth: 0.5)
+                )
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    previewImage?(image, title: description)
+                }
+                .accessibilityLabel(description)
+        } else if let external {
+            Button {
+                openURL(external)
+            } label: {
+                Label(description, systemImage: "arrow.up.right.square")
+                    .lineLimit(1)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+        } else {
+            Label(description, systemImage: "photo")
+                .lineLimit(1)
+                .font(.caption)
+                .foregroundStyle(.secondary)
         }
     }
 }

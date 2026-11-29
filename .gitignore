@@ -14,6 +14,7 @@ node_modules/
 /mobile/.mygo/
 /mobile/ios/build/
 /mobile/ios/Frameworks/
+/mobile/ios/Lever/Resources/Vendor/
 /desktop/dist/
 *.tsbuildinfo
 

@@ -10,7 +10,12 @@ struct WorkspaceFileView: View {
     let root: WorkspaceRoot
     let filePath: String
     var highlightLine: Int? = nil
+    var initialHTMLPreview: Bool = false
+    var onOpenFile: ((String, Int?) -> Void)? = nil
+    var onOpenDirectory: ((String) -> Void)? = nil
 
+    @Environment(\.colorScheme) private var colorScheme
+    @AppStorage("lever.file.wordWrap") private var wordWrap = true
     @State private var fileKind: WorkspaceFileKind
     @State private var content: WorkspaceFileContent?
     @State private var image: UIImage?
@@ -21,13 +26,14 @@ struct WorkspaceFileView: View {
 
     // Display & edit modes
     @State private var markdownPreviewMode = true
-    @State private var htmlPreviewMode = false
+    @State private var htmlPreviewMode: Bool
+    @State private var svgPreviewMode = true
     @State private var isEditing = false
     @State private var draftText = ""
     @State private var isSaving = false
     @State private var showLineNumbers: Bool
-    @State private var wordWrap = false
     @State private var zoomed = false
+    @State private var presentedWebURL: PresentedWebURL?
     @State private var toastMessage: String?
     @State private var alertMessage: String?
     @State private var showDiscardAlert = false
@@ -43,7 +49,15 @@ struct WorkspaceFileView: View {
 
     private var canEdit: Bool {
         guard !isReadOnly, let content, !content.truncated else { return false }
-        return fileKind == .text || fileKind == .markdown || fileKind == .html
+        return fileKind == .text || fileKind == .markdown || fileKind == .html || fileKind == .svg
+    }
+
+    private var isShowingCodeSource: Bool {
+        guard content != nil, !isEditing else { return false }
+        if fileKind == .markdown && markdownPreviewMode { return false }
+        if fileKind == .html && htmlPreviewMode { return false }
+        if fileKind == .svg && svgPreviewMode { return false }
+        return fileKind == .text || fileKind == .markdown || fileKind == .html || fileKind == .svg
     }
 
     private var hasUnsavedChanges: Bool {
@@ -55,16 +69,26 @@ struct WorkspaceFileView: View {
         agentId: String,
         root: WorkspaceRoot,
         filePath: String,
-        highlightLine: Int? = nil
+        highlightLine: Int? = nil,
+        initialHTMLPreview: Bool = false,
+        onOpenFile: ((String, Int?) -> Void)? = nil,
+        onOpenDirectory: ((String) -> Void)? = nil
     ) {
         self.device = device
         self.agentId = agentId
         self.root = root
         self.filePath = filePath
         self.highlightLine = highlightLine
+        self.initialHTMLPreview = initialHTMLPreview
+        self.onOpenFile = onOpenFile
+        self.onOpenDirectory = onOpenDirectory
         let kind = WorkspaceFileKind.classify(path: filePath)
         _fileKind = State(initialValue: kind)
         _showLineNumbers = State(initialValue: highlightLine != nil)
+        // If a specific line is requested (e.g. README.md#L42), open in source mode so the line highlight is visible.
+        _markdownPreviewMode = State(initialValue: highlightLine == nil)
+        _htmlPreviewMode = State(initialValue: kind == .html && highlightLine == nil && initialHTMLPreview)
+        _svgPreviewMode = State(initialValue: highlightLine == nil)
     }
 
     var body: some View {
@@ -171,6 +195,15 @@ struct WorkspaceFileView: View {
                                 .font(.system(size: 14, weight: .medium))
                         }
                         .accessibilityLabel(htmlPreviewMode ? "查看源码" : "预览 HTML")
+                    } else if fileKind == .svg, content != nil {
+                        Button {
+                            Haptics.light()
+                            svgPreviewMode.toggle()
+                        } label: {
+                            Image(systemName: svgPreviewMode ? "chevron.left.forwardslash.chevron.right" : "eye")
+                                .font(.system(size: 14, weight: .medium))
+                        }
+                        .accessibilityLabel(svgPreviewMode ? "查看 SVG 源码" : "预览 SVG")
                     }
 
                     if canEdit {
@@ -179,6 +212,7 @@ struct WorkspaceFileView: View {
                             draftText = content?.content ?? ""
                             markdownPreviewMode = false
                             htmlPreviewMode = false
+                            svgPreviewMode = false
                             isEditing = true
                         } label: {
                             Image(systemName: "pencil")
@@ -222,6 +256,7 @@ struct WorkspaceFileView: View {
         } message: {
             Text(alertMessage ?? "")
         }
+        .inAppWebSheet(url: $presentedWebURL)
     }
 
     // MARK: - Body Dispatch
@@ -258,15 +293,30 @@ struct WorkspaceFileView: View {
                 }
 
                 if fileKind == .markdown && markdownPreviewMode {
-                    ScrollView {
-                        MarkdownContentView(text: content.content, foreground: LeverTheme.inkPrimary)
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 14)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .background(LeverTheme.surface)
+                    WorkspaceMarkdownPreview(
+                        device: device,
+                        agentId: agentId,
+                        root: root,
+                        filePath: filePath,
+                        markdown: content.content,
+                        reloadToken: retryToken,
+                        onOpenFile: onOpenFile,
+                        onToast: { msg in showToast(msg) }
+                    )
                 } else if fileKind == .html && htmlPreviewMode {
-                    SandboxedHTMLPreview(html: content.content)
+                    SandboxedHTMLPreview(
+                        html: content.content,
+                        isDark: colorScheme == .dark,
+                        onOpenWebURL: { url in
+                            if let web = PresentedWebURL(url: url) {
+                                Haptics.light()
+                                presentedWebURL = web
+                            }
+                        }
+                    )
+                    .ignoresSafeArea(.container, edges: .bottom)
+                } else if fileKind == .svg && svgPreviewMode {
+                    SandboxedSVGPreview(svg: content.content, isDark: colorScheme == .dark)
                         .ignoresSafeArea(.container, edges: .bottom)
                 } else {
                     codeViewer(content.content)
@@ -314,14 +364,16 @@ struct WorkspaceFileView: View {
                     Label("复制路径", systemImage: "link")
                 }
 
-                Divider()
+                if isShowingCodeSource {
+                    Divider()
 
-                Toggle(isOn: $wordWrap) {
-                    Label("自动换行", systemImage: "text.alignleft")
-                }
+                    Toggle(isOn: $wordWrap) {
+                        Label("自动换行", systemImage: "text.alignleft")
+                    }
 
-                Toggle(isOn: $showLineNumbers) {
-                    Label("显示行号", systemImage: "list.number")
+                    Toggle(isOn: $showLineNumbers) {
+                        Label("显示行号", systemImage: "list.number")
+                    }
                 }
             }
 
@@ -347,6 +399,7 @@ struct WorkspaceFileView: View {
 
             Button {
                 Haptics.light()
+                WorkspaceAssetCache.shared.removeAll()
                 retryToken &+= 1
             } label: {
                 Label("重新加载", systemImage: "arrow.clockwise")
@@ -379,6 +432,20 @@ struct WorkspaceFileView: View {
                     content = loaded
                     draftText = loaded.content
                 } catch let LeverCoreError.http(code, _) where code == 400 {
+                    // Check if the path is actually a directory (e.g. a chat link without trailing slash).
+                    if let onOpenDirectory {
+                        let dirPath = WorkspaceAPI.agentPath(
+                            device: device.id,
+                            agent: agentId,
+                            resource: "files",
+                            query: [("root", root.id), ("path", filePath)]
+                        )
+                        if let _: [WorkspaceFileEntry] = try? await LeverBridge.shared.request("GET", path: dirPath) {
+                            guard !Task.isCancelled else { return }
+                            onOpenDirectory(filePath)
+                            return
+                        }
+                    }
                     // Server rejected non-UTF8 / binary file for text read — transparently fall back to binary QuickLook!
                     fileKind = .quickLook
                     try await loadBinaryFile()
@@ -751,10 +818,101 @@ private struct NativeCodeEditorView: UIViewRepresentable {
     }
 }
 
-// MARK: - Inline Chrome-Free Sandboxed HTML Preview (Zero Localhost, Zero Safari Bar)
+// MARK: - Inline Chrome-Free Sandboxed HTML & SVG Preview (Mobile Viewport + In-App Link Routing)
 
 private struct SandboxedHTMLPreview: UIViewRepresentable {
     let html: String
+    let isDark: Bool
+    let onOpenWebURL: ((URL) -> Void)?
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onOpenWebURL: onOpenWebURL)
+    }
+
+    func makeUIView(context: Context) -> WKWebView {
+        let config = WKWebViewConfiguration()
+        config.defaultWebpagePreferences.allowsContentJavaScript = false
+        config.websiteDataStore = .nonPersistent()
+        let web = WKWebView(frame: .zero, configuration: config)
+        web.navigationDelegate = context.coordinator
+        web.isOpaque = false
+        web.overrideUserInterfaceStyle = isDark ? .dark : .light
+        web.backgroundColor = .systemBackground
+        web.scrollView.backgroundColor = .systemBackground
+        web.scrollView.minimumZoomScale = 0.5
+        web.scrollView.maximumZoomScale = 5.0
+        context.coordinator.lastHTML = html
+        web.loadHTMLString(Self.prepareMobileHTML(html), baseURL: nil)
+        return web
+    }
+
+    func updateUIView(_ uiView: WKWebView, context: Context) {
+        context.coordinator.onOpenWebURL = onOpenWebURL
+        uiView.overrideUserInterfaceStyle = isDark ? .dark : .light
+        if context.coordinator.lastHTML != html {
+            context.coordinator.lastHTML = html
+            uiView.loadHTMLString(Self.prepareMobileHTML(html), baseURL: nil)
+        }
+    }
+
+    private static func prepareMobileHTML(_ raw: String) -> String {
+        let lower = raw.lowercased()
+        guard !lower.contains("name=\"viewport\"") && !lower.contains("name='viewport'") else {
+            return raw
+        }
+        let viewport = "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1, viewport-fit=cover\">"
+        if let range = raw.range(of: "<head>", options: .caseInsensitive) {
+            var copy = raw
+            copy.insert(contentsOf: viewport, at: range.upperBound)
+            return copy
+        }
+        return "<!doctype html><html><head><meta charset=\"utf-8\">\(viewport)</head><body>\(raw)</body></html>"
+    }
+
+    final class Coordinator: NSObject, WKNavigationDelegate {
+        var onOpenWebURL: ((URL) -> Void)?
+        var lastHTML: String = ""
+
+        init(onOpenWebURL: ((URL) -> Void)?) {
+            self.onOpenWebURL = onOpenWebURL
+        }
+
+        func webView(
+            _ webView: WKWebView,
+            decidePolicyFor navigationAction: WKNavigationAction,
+            decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void
+        ) {
+            guard let url = navigationAction.request.url else {
+                decisionHandler(.cancel)
+                return
+            }
+            let scheme = url.scheme?.lowercased() ?? ""
+            if scheme == "about" {
+                decisionHandler(.allow)
+                return
+            }
+            if navigationAction.navigationType == .linkActivated {
+                if scheme == "https" || scheme == "http" {
+                    onOpenWebURL?(url)
+                    decisionHandler(.cancel)
+                    return
+                }
+                if scheme == "mailto" || scheme == "tel" {
+                    UIApplication.shared.open(url)
+                    decisionHandler(.cancel)
+                    return
+                }
+            }
+            decisionHandler(.cancel)
+        }
+    }
+}
+
+private struct SandboxedSVGPreview: UIViewRepresentable {
+    let svg: String
+    let isDark: Bool
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
@@ -762,11 +920,58 @@ private struct SandboxedHTMLPreview: UIViewRepresentable {
         config.websiteDataStore = .nonPersistent()
         let web = WKWebView(frame: .zero, configuration: config)
         web.isOpaque = false
-        web.backgroundColor = .systemBackground
-        web.scrollView.backgroundColor = .systemBackground
-        web.loadHTMLString(html, baseURL: nil)
+        web.overrideUserInterfaceStyle = isDark ? .dark : .light
+        let bg = isDark ? UIColor(red: 0.078, green: 0.078, blue: 0.090, alpha: 1) : .white
+        web.backgroundColor = bg
+        web.scrollView.backgroundColor = bg
+        web.scrollView.minimumZoomScale = 0.5
+        web.scrollView.maximumZoomScale = 8.0
+        context.coordinator.lastKey = "\(isDark):\(svg.hashValue)"
+        web.loadHTMLString(Self.wrapSVG(svg, isDark: isDark), baseURL: nil)
         return web
     }
 
-    func updateUIView(_ uiView: WKWebView, context: Context) {}
+    func updateUIView(_ uiView: WKWebView, context: Context) {
+        let key = "\(isDark):\(svg.hashValue)"
+        guard context.coordinator.lastKey != key else { return }
+        context.coordinator.lastKey = key
+        uiView.overrideUserInterfaceStyle = isDark ? .dark : .light
+        let bg = isDark ? UIColor(red: 0.078, green: 0.078, blue: 0.090, alpha: 1) : .white
+        uiView.backgroundColor = bg
+        uiView.scrollView.backgroundColor = bg
+        uiView.loadHTMLString(Self.wrapSVG(svg, isDark: isDark), baseURL: nil)
+    }
+
+    final class Coordinator {
+        var lastKey = ""
+    }
+
+    private static func wrapSVG(_ svg: String, isDark: Bool) -> String {
+        let bg = isDark ? "#141417" : "#ffffff"
+        let b64 = Data(svg.utf8).base64EncodedString()
+        return """
+        <!doctype html>
+        <html>
+        <head>
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1, minimum-scale=0.5, maximum-scale=8, user-scalable=yes, viewport-fit=cover">
+        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline';">
+        <style>
+          html, body {
+            margin: 0; padding: 0; width: 100%; height: 100%;
+            background: \(bg);
+            display: flex; align-items: center; justify-content: center;
+          }
+          img {
+            max-width: calc(100vw - 32px);
+            max-height: calc(100vh - 32px);
+            width: auto; height: auto;
+            object-fit: contain;
+          }
+        </style>
+        </head>
+        <body><img src="data:image/svg+xml;base64,\(b64)" alt="SVG Preview" /></body>
+        </html>
+        """
+    }
 }

@@ -186,6 +186,24 @@ struct WorkspaceRoot: Codable, Sendable, Equatable, Hashable, Identifiable {
     }
 }
 
+struct CitationSource: Codable, Sendable, Equatable, Hashable {
+    let title: String?
+    let url: String
+}
+
+struct Citation: Codable, Sendable, Equatable, Hashable {
+    let offset: Int
+    let sources: [CitationSource]
+}
+
+struct RunItemMessage: Codable, Sendable, Equatable {
+    let id: String
+    let input: String
+    let attachments: [AttachmentRef]?
+    let references: [MessageReference]?
+    let createdAt: String?
+}
+
 struct RunItem: Codable, Sendable, Equatable, Identifiable {
     let id: String
     let kind: String

@@ -8,8 +8,26 @@ enum WorkspaceSheetTab: String, CaseIterable, Identifiable {
 
 private enum WorkspaceNavRoute: Hashable {
     case directory(root: WorkspaceRoot, path: String)
-    case file(root: WorkspaceRoot, path: String, highlightLine: Int?)
-    case diff(root: WorkspaceRoot, file: WorkspaceDiffFile)
+    case file(root: WorkspaceRoot, path: String, highlightLine: Int?, preferHTMLPreview: Bool)
+    case diff(root: WorkspaceRoot, files: [WorkspaceDiffFile], selectedIndex: Int, mode: WorkspaceDiffScopeMode, commitHash: String?)
+}
+
+enum WorkspaceDiffScopeMode: String, CaseIterable, Identifiable, Hashable {
+    case working = "工作区"
+    case staged = "已暂存"
+    case unstaged = "未暂存"
+    case committed = "提交"
+
+    var id: String { rawValue }
+
+    var apiMode: String {
+        switch self {
+        case .working: return "working"
+        case .staged: return "staged"
+        case .unstaged: return "unstaged"
+        case .committed: return "committed"
+        }
+    }
 }
 
 /// Pure native SwiftUI Remote Workspace Explorer & Git Changes Sheet.
@@ -22,6 +40,7 @@ struct WorkspaceSheetView: View {
     var initialRoots: [WorkspaceRoot] = []
     var initialPrimaryRootId: String? = nil
     var initialTab: WorkspaceSheetTab = .files
+    var initialDestination: InitialWorkspaceDestination? = nil
 
     @Environment(\.dismiss) private var dismiss
     @State private var activeTab: WorkspaceSheetTab
@@ -29,7 +48,7 @@ struct WorkspaceSheetView: View {
     @State private var selectedRootId: String?
     @State private var isLoadingRoots = false
     @State private var rootsError: String?
-    @State private var navPath: [WorkspaceNavRoute] = []
+    @State private var navPath: [WorkspaceNavRoute]
 
     // Search state
     @State private var searchText = ""
@@ -61,7 +80,8 @@ struct WorkspaceSheetView: View {
         agentName: String? = nil,
         initialRoots: [WorkspaceRoot] = [],
         initialPrimaryRootId: String? = nil,
-        initialTab: WorkspaceSheetTab = .files
+        initialTab: WorkspaceSheetTab = .files,
+        initialDestination: InitialWorkspaceDestination? = nil
     ) {
         self.device = device
         self.agentId = agentId
@@ -69,9 +89,30 @@ struct WorkspaceSheetView: View {
         self.initialRoots = initialRoots
         self.initialPrimaryRootId = initialPrimaryRootId
         self.initialTab = initialTab
-        _activeTab = State(initialValue: initialTab)
+        self.initialDestination = initialDestination
+        _activeTab = State(initialValue: initialDestination != nil ? .files : initialTab)
         _roots = State(initialValue: initialRoots)
-        _selectedRootId = State(initialValue: initialPrimaryRootId ?? initialRoots.first?.id)
+
+        var resolvedRootId = initialPrimaryRootId ?? initialRoots.first?.id
+        var initialPath: [WorkspaceNavRoute] = []
+        if let dest = initialDestination {
+            switch dest {
+            case .file(let root, let path, let line, let preferHTML):
+                resolvedRootId = root.id
+                let parent = (path as NSString).deletingLastPathComponent
+                if !parent.isEmpty && parent != "." && parent != "/" {
+                    initialPath.append(.directory(root: root, path: parent))
+                }
+                initialPath.append(.file(root: root, path: path, highlightLine: line, preferHTMLPreview: preferHTML))
+            case .directory(let root, let path):
+                resolvedRootId = root.id
+                if !path.isEmpty && path != "." && path != "/" {
+                    initialPath.append(.directory(root: root, path: path))
+                }
+            }
+        }
+        _selectedRootId = State(initialValue: resolvedRootId)
+        _navPath = State(initialValue: initialPath)
     }
 
     private var supportsGit: Bool {
@@ -127,8 +168,8 @@ struct WorkspaceSheetView: View {
                         device: device,
                         agentId: agentId,
                         roots: roots,
-                        onOpenDiff: { root, file in
-                            navPath.append(.diff(root: root, file: file))
+                        onOpenDiff: { root, files, index, mode, commitHash in
+                            navPath.append(.diff(root: root, files: files, selectedIndex: index, mode: mode, commitHash: commitHash))
                         }
                     )
                 } else if let root = selectedRoot {
@@ -147,7 +188,7 @@ struct WorkspaceSheetView: View {
                                 navPath.append(.directory(root: root, path: path))
                             },
                             onOpenFile: { path in
-                                navPath.append(.file(root: root, path: path, highlightLine: nil))
+                                navPath.append(.file(root: root, path: path, highlightLine: nil, preferHTMLPreview: false))
                             },
                             onJumpToBreadcrumb: { _ in }
                         )
@@ -216,7 +257,7 @@ struct WorkspaceSheetView: View {
                             navPath.append(.directory(root: root, path: next))
                         },
                         onOpenFile: { filePath in
-                            navPath.append(.file(root: root, path: filePath, highlightLine: nil))
+                            navPath.append(.file(root: root, path: filePath, highlightLine: nil, preferHTMLPreview: false))
                         },
                         onJumpToBreadcrumb: { targetPath in
                             jumpToBreadcrumb(root: root, targetPath: targetPath)
@@ -224,23 +265,42 @@ struct WorkspaceSheetView: View {
                     )
                     .id("\(root.id):\(path)")
 
-                case .file(let root, let path, let line):
+                case .file(let root, let path, let line, let preferHTML):
                     WorkspaceFileView(
                         device: device,
                         agentId: agentId,
                         root: root,
                         filePath: path,
-                        highlightLine: line
+                        highlightLine: line,
+                        initialHTMLPreview: preferHTML,
+                        onOpenFile: { nextPath, nextLine in
+                            let ext = (nextPath as NSString).pathExtension.lowercased()
+                            navPath.append(.file(
+                                root: root,
+                                path: nextPath,
+                                highlightLine: nextLine,
+                                preferHTMLPreview: ext == "html" || ext == "htm"
+                            ))
+                        },
+                        onOpenDirectory: { dirPath in
+                            if !navPath.isEmpty {
+                                navPath.removeLast()
+                            }
+                            navPath.append(.directory(root: root, path: dirPath))
+                        }
                     )
 
-                case .diff(let root, let file):
+                case .diff(let root, let files, let selectedIndex, let mode, let commitHash):
                     WorkspaceWorkingDiffView(
                         device: device,
                         agentId: agentId,
                         root: root,
-                        file: file,
-                        onOpenFile: {
-                            navPath.append(.file(root: root, path: file.path, highlightLine: nil))
+                        files: files,
+                        initialIndex: selectedIndex,
+                        diffMode: mode,
+                        commitHash: commitHash,
+                        onOpenFile: { path in
+                            navPath.append(.file(root: root, path: path, highlightLine: nil, preferHTMLPreview: false))
                         }
                     )
                 }
@@ -484,7 +544,8 @@ struct WorkspaceSheetView: View {
                             navPath.append(.file(
                                 root: targetRoot,
                                 path: match.path,
-                                highlightLine: match.line > 0 ? match.line : nil
+                                highlightLine: match.line > 0 ? match.line : nil,
+                                preferHTMLPreview: false
                             ))
                         } label: {
                             HStack(alignment: .top, spacing: 11) {
@@ -1003,151 +1064,247 @@ private struct WorkspaceDirectoryView: View {
     }
 }
 
-// MARK: - Native Git Working Tree Changes Tab
+// MARK: - Native Git Changes Tab (Working / Staged / Unstaged / Commits)
 
 private struct WorkspaceGitChangesView: View {
     let device: DeviceInfo
     let agentId: String
     let roots: [WorkspaceRoot]
-    let onOpenDiff: (WorkspaceRoot, WorkspaceDiffFile) -> Void
+    let onOpenDiff: (WorkspaceRoot, [WorkspaceDiffFile], Int, WorkspaceDiffScopeMode, String?) -> Void
 
     private struct RepoChanges: Identifiable {
         let summary: WorkspaceGitSummary
         let files: [WorkspaceDiffFile]
+        let commits: [WorkspaceGitCommit]
         var id: String { summary.root.id }
     }
 
+    @State private var scopeMode: WorkspaceDiffScopeMode = .working
+    @State private var selectedCommitByRoot: [String: String] = [:]
     @State private var repos: [RepoChanges] = []
     @State private var isLoading = true
     @State private var errorMessage: String?
     @State private var reloadToken = 0
 
+    private struct LoadKey: Hashable {
+        let mode: WorkspaceDiffScopeMode
+        let selectedCommits: [String: String]
+        let reloadToken: Int
+    }
+
     var body: some View {
-        Group {
-            if isLoading && repos.isEmpty {
-                VStack(spacing: 10) {
-                    ProgressView().tint(LeverTheme.inkSecondary)
-                    Text("正在读取 Git 变更…")
-                        .font(.system(size: 13))
-                        .foregroundStyle(LeverTheme.inkTertiary)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if let errorMessage, repos.isEmpty {
-                VStack(spacing: 12) {
-                    Text(errorMessage)
-                        .font(.system(size: 13.5))
-                        .foregroundStyle(LeverTheme.inkSecondary)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 24)
-                    Button("重试") { reloadToken &+= 1 }
-                        .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundStyle(LeverTheme.surface)
-                        .padding(.horizontal, 18)
-                        .frame(height: 34)
-                        .background(LeverTheme.inkPrimary, in: Capsule())
-                        .buttonStyle(.plain)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if repos.isEmpty {
-                VStack(spacing: 8) {
-                    Image(systemName: "arrow.triangle.branch")
-                        .font(.system(size: 28, weight: .light))
-                        .foregroundStyle(LeverTheme.inkTertiary)
-                    Text("当前工作区没有 Git 仓库")
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(LeverTheme.inkSecondary)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                List {
-                    ForEach(repos) { repo in
-                        Section {
-                            if repo.files.isEmpty {
-                                Text("工作区干净，没有未提交的变更")
-                                    .font(.system(size: 13.5))
-                                    .foregroundStyle(LeverTheme.inkTertiary)
-                                    .listRowBackground(LeverTheme.surface)
-                            } else {
-                                ForEach(repo.files) { file in
-                                    Button {
-                                        Haptics.light()
-                                        onOpenDiff(repo.summary.root, file)
-                                    } label: {
-                                        HStack(spacing: 10) {
-                                            gitStatusBadge(file.status)
-                                            VStack(alignment: .leading, spacing: 2) {
-                                                Text((file.path as NSString).lastPathComponent)
-                                                    .font(.system(size: 14.5, weight: .medium))
-                                                    .foregroundStyle(LeverTheme.inkPrimary)
-                                                    .lineLimit(1)
-                                                Text(file.path)
-                                                    .font(.system(size: 11.5, design: .monospaced))
-                                                    .foregroundStyle(LeverTheme.inkTertiary)
-                                                    .lineLimit(1)
-                                            }
-                                            Spacer(minLength: 4)
-                                            if file.binary == true {
-                                                Text("二进制")
-                                                    .font(.system(size: 11))
-                                                    .foregroundStyle(LeverTheme.inkTertiary)
-                                            } else {
-                                                HStack(spacing: 5) {
-                                                    if file.additions > 0 {
-                                                        Text("+\(file.additions)")
-                                                            .foregroundStyle(LeverTheme.runningEmerald)
-                                                    }
-                                                    if file.deletions > 0 {
-                                                        Text("−\(file.deletions)")
-                                                            .foregroundStyle(LeverTheme.unreadRed)
-                                                    }
-                                                }
-                                                .font(.system(size: 11.5, weight: .medium, design: .monospaced).monospacedDigit())
-                                            }
-                                            Image(systemName: "chevron.right")
-                                                .font(.system(size: 11, weight: .semibold))
-                                                .foregroundStyle(LeverTheme.inkTertiary.opacity(0.6))
-                                        }
-                                        .contentShape(Rectangle())
-                                    }
-                                    .buttonStyle(.plain)
-                                    .listRowBackground(LeverTheme.surface)
-                                }
-                            }
-                        } header: {
-                            HStack(spacing: 6) {
-                                Image(systemName: "arrow.triangle.branch")
-                                    .font(.system(size: 11))
-                                Text(repo.summary.root.displayName)
-                                    .font(.system(size: 12.5, weight: .semibold))
-                                if let branch = repo.summary.branch, !branch.isEmpty {
-                                    Text(branch)
-                                        .font(.system(size: 11.5, design: .monospaced))
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 1.5)
-                                        .background(LeverTheme.surfaceInset, in: Capsule())
-                                }
-                                Spacer()
-                                if repo.summary.files > 0 {
-                                    Text("\(repo.summary.files) 文件")
-                                        .font(.system(size: 11.5).monospacedDigit())
-                                }
-                            }
-                            .foregroundStyle(LeverTheme.inkSecondary)
-                            .textCase(nil)
+        VStack(spacing: 0) {
+            // Compact mobile diff scope filter strip
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(WorkspaceDiffScopeMode.allCases) { mode in
+                        let active = scopeMode == mode
+                        Button {
+                            guard scopeMode != mode else { return }
+                            Haptics.light()
+                            scopeMode = mode
+                        } label: {
+                            Text(mode.rawValue)
+                                .font(.system(size: 12.5, weight: active ? .semibold : .medium))
+                                .foregroundStyle(active ? LeverTheme.surface : LeverTheme.inkSecondary)
+                                .padding(.horizontal, 12)
+                                .frame(height: 27)
+                                .background(active ? LeverTheme.inkPrimary : LeverTheme.surfaceInset, in: Capsule())
                         }
+                        .buttonStyle(.plain)
                     }
                 }
-                .listStyle(.insetGrouped)
-                .scrollContentBackground(.hidden)
-                .background(LeverTheme.canvas)
-                .refreshable {
-                    await loadChanges(silent: true)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+            }
+            .background(LeverTheme.surface)
+            .overlay(alignment: .bottom) {
+                Rectangle().fill(LeverTheme.hairline).frame(height: 0.5)
+            }
+
+            Group {
+                if isLoading && repos.isEmpty {
+                    VStack(spacing: 10) {
+                        ProgressView().tint(LeverTheme.inkSecondary)
+                        Text("正在读取 Git 变更…")
+                            .font(.system(size: 13))
+                            .foregroundStyle(LeverTheme.inkTertiary)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if let errorMessage, repos.isEmpty {
+                    VStack(spacing: 12) {
+                        Text(errorMessage)
+                            .font(.system(size: 13.5))
+                            .foregroundStyle(LeverTheme.inkSecondary)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 24)
+                        Button("重试") { reloadToken &+= 1 }
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(LeverTheme.surface)
+                            .padding(.horizontal, 18)
+                            .frame(height: 34)
+                            .background(LeverTheme.inkPrimary, in: Capsule())
+                            .buttonStyle(.plain)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if repos.isEmpty {
+                    VStack(spacing: 8) {
+                        Image(systemName: "arrow.triangle.branch")
+                            .font(.system(size: 28, weight: .light))
+                            .foregroundStyle(LeverTheme.inkTertiary)
+                        Text("当前工作区没有 Git 仓库")
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(LeverTheme.inkSecondary)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    List {
+                        ForEach(repos) { repo in
+                            Section {
+                                if scopeMode == .committed && !repo.commits.isEmpty {
+                                    commitPickerRow(for: repo)
+                                        .listRowBackground(LeverTheme.surface)
+                                        .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
+                                }
+
+                                if repo.files.isEmpty {
+                                    Text(emptyScopeLabel)
+                                        .font(.system(size: 13.5))
+                                        .foregroundStyle(LeverTheme.inkTertiary)
+                                        .listRowBackground(LeverTheme.surface)
+                                } else {
+                                    ForEach(Array(repo.files.enumerated()), id: \.element.id) { idx, file in
+                                        Button {
+                                            Haptics.light()
+                                            let commitHash = scopeMode == .committed
+                                                ? (selectedCommitByRoot[repo.summary.root.id] ?? repo.commits.first?.hash ?? "HEAD")
+                                                : nil
+                                            onOpenDiff(repo.summary.root, repo.files, idx, scopeMode, commitHash)
+                                        } label: {
+                                            HStack(spacing: 10) {
+                                                gitStatusBadge(file.status)
+                                                VStack(alignment: .leading, spacing: 2) {
+                                                    Text((file.path as NSString).lastPathComponent)
+                                                        .font(.system(size: 14.5, weight: .medium))
+                                                        .foregroundStyle(LeverTheme.inkPrimary)
+                                                        .lineLimit(1)
+                                                    Text(file.path)
+                                                        .font(.system(size: 11.5, design: .monospaced))
+                                                        .foregroundStyle(LeverTheme.inkTertiary)
+                                                        .lineLimit(1)
+                                                        .truncationMode(.head)
+                                                }
+                                                Spacer(minLength: 4)
+                                                if file.binary == true {
+                                                    Text("二进制")
+                                                        .font(.system(size: 11))
+                                                        .foregroundStyle(LeverTheme.inkTertiary)
+                                                } else {
+                                                    HStack(spacing: 5) {
+                                                        if file.additions > 0 {
+                                                            Text("+\(file.additions)")
+                                                                .foregroundStyle(LeverTheme.runningEmerald)
+                                                        }
+                                                        if file.deletions > 0 {
+                                                            Text("−\(file.deletions)")
+                                                                .foregroundStyle(LeverTheme.unreadRed)
+                                                        }
+                                                    }
+                                                    .font(.system(size: 11.5, weight: .medium, design: .monospaced).monospacedDigit())
+                                                }
+                                                Image(systemName: "chevron.right")
+                                                    .font(.system(size: 11, weight: .semibold))
+                                                    .foregroundStyle(LeverTheme.inkTertiary.opacity(0.6))
+                                            }
+                                            .contentShape(Rectangle())
+                                        }
+                                        .buttonStyle(.plain)
+                                        .listRowBackground(LeverTheme.surface)
+                                    }
+                                }
+                            } header: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "arrow.triangle.branch")
+                                        .font(.system(size: 11))
+                                    Text(repo.summary.root.displayName)
+                                        .font(.system(size: 12.5, weight: .semibold))
+                                    if let branch = repo.summary.branch, !branch.isEmpty {
+                                        Text(branch)
+                                            .font(.system(size: 11.5, design: .monospaced))
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 1.5)
+                                            .background(LeverTheme.surfaceInset, in: Capsule())
+                                    }
+                                    Spacer()
+                                    if !repo.files.isEmpty {
+                                        Text("\(repo.files.count) 文件")
+                                            .font(.system(size: 11.5).monospacedDigit())
+                                    }
+                                }
+                                .foregroundStyle(LeverTheme.inkSecondary)
+                                .textCase(nil)
+                            }
+                        }
+                    }
+                    .listStyle(.insetGrouped)
+                    .scrollContentBackground(.hidden)
+                    .background(LeverTheme.canvas)
+                    .refreshable {
+                        await loadChanges(silent: true)
+                    }
                 }
             }
         }
         .background(LeverTheme.canvas)
-        .task(id: reloadToken) {
-            await loadChanges(silent: false)
+        .task(id: LoadKey(mode: scopeMode, selectedCommits: selectedCommitByRoot, reloadToken: reloadToken)) {
+            await loadChanges(silent: !repos.isEmpty)
+        }
+    }
+
+    private var emptyScopeLabel: String {
+        switch scopeMode {
+        case .working: return "工作区干净，没有未提交的变更"
+        case .staged: return "暂存区没有已暂存的变更"
+        case .unstaged: return "没有未暂存的修改"
+        case .committed: return "该提交没有可显示的文本文件变更"
+        }
+    }
+
+    private func commitPickerRow(for repo: RepoChanges) -> some View {
+        let currentHash = selectedCommitByRoot[repo.summary.root.id] ?? repo.commits.first?.hash ?? "HEAD"
+        let current = repo.commits.first(where: { $0.hash == currentHash }) ?? repo.commits.first
+        return Menu {
+            ForEach(repo.commits.prefix(20)) { commit in
+                Button {
+                    Haptics.light()
+                    selectedCommitByRoot[repo.summary.root.id] = commit.hash
+                } label: {
+                    let label = "\(commit.shortHash) · \(commit.subject)"
+                    if commit.hash == current?.hash {
+                        Label(label, systemImage: "checkmark")
+                    } else {
+                        Text(label)
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 8) {
+                Text(current?.shortHash ?? "HEAD")
+                    .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(LeverTheme.inkPrimary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(LeverTheme.surfaceInset, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                Text(current?.subject ?? "选择提交")
+                    .font(.system(size: 13))
+                    .foregroundStyle(LeverTheme.inkPrimary)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(LeverTheme.inkTertiary)
+            }
+            .contentShape(Rectangle())
         }
     }
 
@@ -1183,19 +1340,34 @@ private struct WorkspaceGitChangesView: View {
             let summaries: [WorkspaceGitSummary] = try await LeverBridge.shared.request("GET", path: summaryPath)
             var loaded: [RepoChanges] = []
             for s in summaries {
+                var commits: [WorkspaceGitCommit] = []
+                var query: [(String, String)] = [("root", s.root.id), ("mode", scopeMode.apiMode)]
+                if scopeMode == .committed {
+                    let commitsPath = WorkspaceAPI.agentPath(
+                        device: device.id,
+                        agent: agentId,
+                        resource: "commits",
+                        query: [("root", s.root.id)]
+                    )
+                    commits = (try? await LeverBridge.shared.request("GET", path: commitsPath)) ?? []
+                    let head = selectedCommitByRoot[s.root.id] ?? commits.first?.hash ?? "HEAD"
+                    query.append(("head", head))
+                }
                 let diffPath = WorkspaceAPI.agentPath(
                     device: device.id,
                     agent: agentId,
                     resource: "diff",
-                    query: [("root", s.root.id), ("mode", "working")]
+                    query: query
                 )
                 let diff: WorkspaceDiffResult = try await LeverBridge.shared.request("GET", path: diffPath)
                 var files = diff.files ?? []
-                let known = Set(files.map(\.path))
-                for u in diff.untracked ?? [] where !known.contains(u) {
-                    files.append(WorkspaceDiffFile(path: u, status: "untracked", additions: 0, deletions: 0, binary: nil))
+                if scopeMode == .working {
+                    let known = Set(files.map(\.path))
+                    for u in diff.untracked ?? [] where !known.contains(u) {
+                        files.append(WorkspaceDiffFile(path: u, status: "untracked", additions: 0, deletions: 0, binary: nil))
+                    }
                 }
-                loaded.append(RepoChanges(summary: s, files: files))
+                loaded.append(RepoChanges(summary: s, files: files, commits: commits))
             }
             guard !Task.isCancelled else { return }
             repos = loaded
@@ -1209,80 +1381,220 @@ private struct WorkspaceGitChangesView: View {
     }
 }
 
-// MARK: - Single File Working Diff View
+// MARK: - Single File Diff View with Prev/Next File Navigation & Diff Display Options
 
 private struct WorkspaceWorkingDiffView: View {
     let device: DeviceInfo
     let agentId: String
     let root: WorkspaceRoot
-    let file: WorkspaceDiffFile
-    let onOpenFile: () -> Void
+    let files: [WorkspaceDiffFile]
+    let diffMode: WorkspaceDiffScopeMode
+    let commitHash: String?
+    let onOpenFile: (String) -> Void
 
+    @State private var currentIndex: Int
     @State private var patch: String?
     @State private var errorMessage: String?
+    @State private var ignoreWhitespace = false
+    @State private var fullContext = false
     @State private var retryToken = 0
 
+    init(
+        device: DeviceInfo,
+        agentId: String,
+        root: WorkspaceRoot,
+        files: [WorkspaceDiffFile],
+        initialIndex: Int,
+        diffMode: WorkspaceDiffScopeMode = .working,
+        commitHash: String? = nil,
+        onOpenFile: @escaping (String) -> Void
+    ) {
+        self.device = device
+        self.agentId = agentId
+        self.root = root
+        self.files = files
+        self.diffMode = diffMode
+        self.commitHash = commitHash
+        self.onOpenFile = onOpenFile
+        _currentIndex = State(initialValue: max(0, min(initialIndex, max(0, files.count - 1))))
+    }
+
+    private var currentFile: WorkspaceDiffFile? {
+        guard files.indices.contains(currentIndex) else { return nil }
+        return files[currentIndex]
+    }
+
+    private struct FetchKey: Hashable {
+        let path: String
+        let ignoreWhitespace: Bool
+        let fullContext: Bool
+        let retry: Int
+    }
+
     var body: some View {
-        Group {
-            if let errorMessage {
-                VStack(spacing: 12) {
-                    Text(errorMessage)
-                        .font(.system(size: 13.5))
-                        .foregroundStyle(LeverTheme.inkSecondary)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 24)
-                    if file.binary != true {
-                        Button("重试") { retryToken &+= 1 }
-                            .font(.system(size: 13.5, weight: .semibold))
-                            .foregroundStyle(LeverTheme.surface)
-                            .padding(.horizontal, 18)
-                            .frame(height: 34)
-                            .background(LeverTheme.inkPrimary, in: Capsule())
-                            .buttonStyle(.plain)
+        let file = currentFile
+        VStack(spacing: 0) {
+            Group {
+                if let errorMessage {
+                    VStack(spacing: 12) {
+                        Text(errorMessage)
+                            .font(.system(size: 13.5))
+                            .foregroundStyle(LeverTheme.inkSecondary)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 24)
+                        if file?.binary != true {
+                            Button("重试") { retryToken &+= 1 }
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .foregroundStyle(LeverTheme.surface)
+                                .padding(.horizontal, 18)
+                                .frame(height: 34)
+                                .background(LeverTheme.inkPrimary, in: Capsule())
+                                .buttonStyle(.plain)
+                        }
                     }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(LeverTheme.canvas)
-            } else if let patch {
-                UnifiedDiffView(patch: patch, emptyMessage: "此文件当前没有工作区文本差异")
-            } else {
-                ProgressView("正在读取差异…")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(LeverTheme.canvas)
-            }
-        }
-        .navigationTitle((file.path as NSString).lastPathComponent)
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                Button {
-                    Haptics.light()
-                    onOpenFile()
-                } label: {
-                    Image(systemName: "doc.text")
-                        .font(.system(size: 14, weight: .medium))
+                } else if let patch, let file {
+                    UnifiedDiffView(
+                        patch: patch,
+                        filePath: file.path,
+                        emptyMessage: "此文件当前没有可显示的文本差异",
+                        ignoreWhitespace: $ignoreWhitespace,
+                        fullContext: $fullContext,
+                        onOpenFile: {
+                            onOpenFile(file.path)
+                        }
+                    )
+                } else {
+                    ProgressView("正在读取差异…")
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(LeverTheme.canvas)
                 }
-                .accessibilityLabel("打开原文件")
+            }
+
+            if files.count > 1 {
+                filePagerBar
             }
         }
-        .task(id: retryToken) {
+        .navigationTitle(((file?.path ?? "") as NSString).lastPathComponent)
+        .navigationBarTitleDisplayMode(.inline)
+        .task(id: FetchKey(
+            path: file?.path ?? "",
+            ignoreWhitespace: ignoreWhitespace,
+            fullContext: fullContext,
+            retry: retryToken
+        )) {
+            guard let file else { return }
+            patch = nil
             if file.binary == true {
                 errorMessage = "二进制文件没有文本差异"
                 return
             }
             errorMessage = nil
             do {
+                var query: [(String, String)] = [
+                    ("root", root.id),
+                    ("mode", diffMode.apiMode),
+                    ("path", file.path),
+                ]
+                if let commitHash, diffMode == .committed {
+                    query.append(("head", commitHash))
+                }
+                if ignoreWhitespace {
+                    query.append(("ignoreWhitespace", "true"))
+                }
+                if fullContext {
+                    query.append(("full", "true"))
+                }
                 let path = WorkspaceAPI.agentPath(
                     device: device.id,
                     agent: agentId,
                     resource: "diff",
-                    query: [("root", root.id), ("mode", "working"), ("path", file.path)]
+                    query: query
                 )
                 let result: WorkspaceDiffResult = try await LeverBridge.shared.request("GET", path: path)
                 if !Task.isCancelled { patch = result.patch }
             } catch {
                 if !Task.isCancelled { errorMessage = error.localizedDescription }
             }
+        }
+    }
+
+    private var filePagerBar: some View {
+        HStack(spacing: 10) {
+            Button {
+                guard currentIndex > 0 else { return }
+                Haptics.light()
+                currentIndex -= 1
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 11.5, weight: .semibold))
+                    Text("上一个")
+                        .font(.system(size: 12.5, weight: .medium))
+                }
+                .foregroundStyle(currentIndex > 0 ? LeverTheme.inkPrimary : LeverTheme.inkTertiary)
+                .padding(.horizontal, 10)
+                .frame(height: 32)
+                .background(LeverTheme.surfaceInset, in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .disabled(currentIndex <= 0)
+
+            Spacer(minLength: 4)
+
+            Menu {
+                ForEach(Array(files.enumerated()), id: \.element.id) { idx, item in
+                    Button {
+                        Haptics.light()
+                        currentIndex = idx
+                    } label: {
+                        if idx == currentIndex {
+                            Label(item.path, systemImage: "checkmark")
+                        } else {
+                            Text(item.path)
+                        }
+                    }
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Text("\(currentIndex + 1) / \(files.count)")
+                        .font(.system(size: 12, weight: .semibold, design: .monospaced).monospacedDigit())
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 9.5, weight: .semibold))
+                }
+                .foregroundStyle(LeverTheme.inkPrimary)
+                .padding(.horizontal, 10)
+                .frame(height: 32)
+                .background(LeverTheme.surfaceInset, in: Capsule())
+            }
+
+            Spacer(minLength: 4)
+
+            Button {
+                guard currentIndex < files.count - 1 else { return }
+                Haptics.light()
+                currentIndex += 1
+            } label: {
+                HStack(spacing: 4) {
+                    Text("下一个")
+                        .font(.system(size: 12.5, weight: .medium))
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 11.5, weight: .semibold))
+                }
+                .foregroundStyle(currentIndex < files.count - 1 ? LeverTheme.inkPrimary : LeverTheme.inkTertiary)
+                .padding(.horizontal, 10)
+                .frame(height: 32)
+                .background(LeverTheme.surfaceInset, in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .disabled(currentIndex >= files.count - 1)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(LeverTheme.surface)
+        .overlay(alignment: .top) {
+            Rectangle().fill(LeverTheme.hairline).frame(height: 0.5)
         }
     }
 }

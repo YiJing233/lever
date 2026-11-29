@@ -40,51 +40,226 @@ struct WorkspaceActions: View {
     @State private var error: String?
 
     var body: some View {
-        HStack(spacing: 3) {
+        actionButtons
+            .sheet(isPresented: $showWorkspace) {
+                if let device {
+                    WorkspaceSheetView(
+                        device: device,
+                        agentId: agent,
+                        agentName: agentName,
+                        initialRoots: agentRoots,
+                        initialPrimaryRootId: primaryRootId
+                    )
+                }
+            }
+            .fullScreenCover(isPresented: $terminal) {
+                if let device { TerminalSheetView(device: device.id, agent: agent, session: session) }
+            }
+            .alert("设备操作", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
+                Button("好") {}
+            } message: { Text(error ?? "") }
+    }
+
+    @ViewBuilder
+    private var actionButtons: some View {
+        let group = HStack(spacing: 0) {
             Button {
                 Haptics.light()
+                dismissKeyboard()
                 if check(.workspace) { showWorkspace = true }
             } label: {
                 Image(systemName: "folder")
-                    .font(.system(size: 16, weight: .medium))
-                    .frame(width: 36, height: 40)
+                    .font(.system(size: 15.5, weight: .medium))
+                    .frame(width: 36, height: 38)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("打开工作区")
 
             Button {
                 Haptics.light()
+                dismissKeyboard()
                 if check(.terminal) { terminal = true }
             } label: {
                 Image(systemName: "terminal")
-                    .font(.system(size: 16, weight: .medium))
-                    .frame(width: 36, height: 40)
+                    .font(.system(size: 15.5, weight: .medium))
+                    .frame(width: 36, height: 38)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("远程终端")
         }
+        .padding(.horizontal, 4)
         .foregroundStyle(LeverTheme.inkPrimary)
-        .sheet(isPresented: $showWorkspace) {
-            if let device {
-                WorkspaceSheetView(
-                    device: device,
-                    agentId: agent,
-                    agentName: agentName,
-                    initialRoots: agentRoots,
-                    initialPrimaryRootId: primaryRootId
-                )
-            }
+
+        if #available(iOS 26.0, *) {
+            group
+                .glassEffect(.regular.interactive(), in: Capsule())
+        } else {
+            group
+                .background(LeverTheme.surfaceInset, in: Capsule())
+                .overlay(Capsule().strokeBorder(LeverTheme.hairline, lineWidth: 0.5))
         }
-        .fullScreenCover(isPresented: $terminal) {
-            if let device { TerminalSheetView(device: device.id, agent: agent, session: session) }
-        }
-        .alert("设备操作", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
-            Button("好") {}
-        } message: { Text(error ?? "") }
     }
 
     private func check(_ action: NodeAction) -> Bool {
         error = action.unavailable(on: device)
         return error == nil
+    }
+}
+
+/// Shared native Liquid Glass conversation top navigation bar for `ChatDetailView` & `TopicDetailView`:
+/// - Pure back-arrow circular glass button (no text)
+/// - Clean single-line session/topic title (with inline sync spinner only while loading)
+/// - Grouped Liquid Glass workspace capsule (Files + Terminal) and circular drawer trigger
+struct ConversationTopBar: View {
+    let title: String
+    let isSyncing: Bool
+    let device: DeviceInfo?
+    let agentId: String
+    let agentName: String
+    let agentRoots: [WorkspaceRoot]
+    let primaryRootId: String?
+    let chatId: String?
+    let sessionId: String?
+    let showDrawerUnreadDot: Bool
+    let onBack: () -> Void
+    let onOpenDrawer: () -> Void
+
+    var body: some View {
+        barContainer
+            .padding(.horizontal, 12)
+            .padding(.top, 4)
+            .padding(.bottom, 8)
+    }
+
+    @ViewBuilder
+    private var barContainer: some View {
+        if #available(iOS 26.0, *) {
+            GlassEffectContainer(spacing: 8) {
+                barContent
+            }
+        } else {
+            barContent
+        }
+    }
+
+    private var barContent: some View {
+        HStack(spacing: 8) {
+            Button {
+                onBack()
+            } label: {
+                backGlyph
+            }
+            .buttonStyle(.plain)
+            .fixedSize()
+            .accessibilityLabel("返回")
+
+            Button {
+                onOpenDrawer()
+            } label: {
+                titlePill
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("切换对话与话题，当前：\(title)")
+
+            Spacer(minLength: 0)
+
+            HStack(spacing: 8) {
+                WorkspaceActions(
+                    device: device,
+                    agent: agentId,
+                    agentName: agentName,
+                    agentRoots: agentRoots,
+                    primaryRootId: primaryRootId,
+                    chat: chatId,
+                    session: sessionId
+                )
+
+                Button {
+                    onOpenDrawer()
+                } label: {
+                    drawerGlyph
+                        .overlay(alignment: .topTrailing) {
+                            if showDrawerUnreadDot {
+                                Circle()
+                                    .fill(LeverTheme.unreadRed)
+                                    .frame(width: 8, height: 8)
+                                    .offset(x: -1.5, y: 1.5)
+                                    .allowsHitTesting(false)
+                            }
+                        }
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("展开当前 Agent 话题与对话侧栏")
+            }
+            .fixedSize()
+        }
+    }
+
+    @ViewBuilder
+    private var titlePill: some View {
+        let content = HStack(spacing: 6) {
+            Text(title)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(LeverTheme.inkPrimary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+
+            if isSyncing {
+                ProgressView()
+                    .scaleEffect(0.58)
+                    .frame(width: 12, height: 12)
+                    .tint(LeverTheme.inkTertiary)
+                    .transition(.opacity)
+            }
+        }
+        .animation(.easeOut(duration: 0.2), value: isSyncing)
+
+        if #available(iOS 26.0, *) {
+            content
+                .padding(.horizontal, 13)
+                .frame(height: 38)
+                .contentShape(Capsule())
+                .glassEffect(.regular.interactive(), in: Capsule())
+        } else {
+            content
+                .padding(.horizontal, 4)
+                .frame(minHeight: 38)
+                .contentShape(Rectangle())
+        }
+    }
+
+    @ViewBuilder
+    private var backGlyph: some View {
+        let icon = Image(systemName: "chevron.left")
+            .font(.system(size: 16.5, weight: .semibold))
+            .foregroundStyle(LeverTheme.inkPrimary)
+            .offset(x: -0.5)
+            .frame(width: 38, height: 38)
+            .contentShape(Circle())
+        if #available(iOS 26.0, *) {
+            icon.glassEffect(.regular.interactive(), in: Circle())
+        } else {
+            icon
+                .background(LeverTheme.surfaceInset, in: Circle())
+                .overlay(Circle().strokeBorder(LeverTheme.hairline, lineWidth: 0.5))
+        }
+    }
+
+    @ViewBuilder
+    private var drawerGlyph: some View {
+        let icon = Image(systemName: "sidebar.right")
+            .font(.system(size: 15.5, weight: .medium))
+            .foregroundStyle(LeverTheme.inkPrimary)
+            .frame(width: 38, height: 38)
+            .contentShape(Circle())
+        if #available(iOS 26.0, *) {
+            icon.glassEffect(.regular.interactive(), in: Circle())
+        } else {
+            icon
+                .background(LeverTheme.surfaceInset, in: Circle())
+                .overlay(Circle().strokeBorder(LeverTheme.hairline, lineWidth: 0.5))
+        }
     }
 }

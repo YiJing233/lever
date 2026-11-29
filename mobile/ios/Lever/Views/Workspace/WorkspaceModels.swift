@@ -87,6 +87,29 @@ struct WorkspaceDiffResult: Codable, Sendable, Equatable {
     let singleFile: Bool?
 }
 
+struct WorkspaceGitCommit: Codable, Sendable, Equatable, Hashable, Identifiable {
+    let hash: String
+    let subject: String
+    let committedAt: String?
+
+    var id: String { hash }
+    var shortHash: String { String(hash.prefix(7)) }
+}
+
+enum InitialWorkspaceDestination: Hashable, Identifiable {
+    case file(root: WorkspaceRoot, path: String, highlightLine: Int?, preferHTMLPreview: Bool)
+    case directory(root: WorkspaceRoot, path: String)
+
+    var id: String {
+        switch self {
+        case .file(let root, let path, let line, let html):
+            return "file:\(root.id):\(path):\(line ?? 0):\(html)"
+        case .directory(let root, let path):
+            return "dir:\(root.id):\(path)"
+        }
+    }
+}
+
 // MARK: - Peer Workspace API Helpers
 
 enum WorkspaceAPI {
@@ -113,6 +136,16 @@ enum WorkspaceAPI {
         )
     }
 
+    static func runPreviewBinaryPath(device: String, runId: String, kind: String, path: String) -> String {
+        var comps = URLComponents()
+        comps.path = "/api/nodes/\(device)/runs/\(runId)/preview"
+        comps.queryItems = [
+            URLQueryItem(name: "kind", value: kind),
+            URLQueryItem(name: "path", value: path),
+        ]
+        return comps.string ?? ""
+    }
+
     static func fetchRoots(device: String, agent: String) async throws -> (roots: [WorkspaceRoot], primaryRootId: String?) {
         let index: PeerIndex = try await LeverBridge.shared.request(
             "GET",
@@ -129,6 +162,7 @@ enum WorkspaceFileKind: Equatable {
     case text
     case markdown
     case html
+    case svg
     case image
     case quickLook
 
@@ -139,6 +173,8 @@ enum WorkspaceFileKind: Equatable {
             return .markdown
         case "html", "htm":
             return .html
+        case "svg":
+            return .svg
         case "png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "bmp", "ico", "tiff", "tif":
             return .image
         case "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx",

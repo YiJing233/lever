@@ -6,6 +6,7 @@ struct TerminalSheetView: View {
     let session: String?
     @State private var client = RemoteTerminalClient()
     @State private var attempt = 0
+    @State private var presentedWebURL: PresentedWebURL?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scene
 
@@ -17,7 +18,13 @@ struct TerminalSheetView: View {
                     Spacer()
                     if client.finished { Button("重新连接") { attempt += 1 } }
                 }.padding(.horizontal).padding(.vertical, 5)
-                SwiftTermView(client: client)
+                SwiftTermView(client: client, onOpenURL: { url in
+                    if let web = PresentedWebURL(url: url) {
+                        presentedWebURL = web
+                    } else if ["mailto", "tel"].contains(url.scheme?.lowercased() ?? "") {
+                        UIApplication.shared.open(url)
+                    }
+                })
             }
             .navigationTitle("远程终端").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
@@ -25,14 +32,16 @@ struct TerminalSheetView: View {
                 if scene != .background { await client.connect(device: device, agent: agent, session: session) }
             }
         }
+        .inAppWebSheet(url: $presentedWebURL)
     }
     private struct Connection: Hashable { let attempt: Int; let background: Bool }
 }
 
 private struct SwiftTermView: UIViewRepresentable {
     let client: RemoteTerminalClient
+    let onOpenURL: (URL) -> Void
     @Environment(\.colorScheme) private var colors
-    func makeCoordinator() -> Coordinator { Coordinator(client) }
+    func makeCoordinator() -> Coordinator { Coordinator(client, onOpenURL: onOpenURL) }
 
     func makeUIView(context: Context) -> TerminalView {
         let view = TerminalView(frame: .zero)
@@ -45,6 +54,7 @@ private struct SwiftTermView: UIViewRepresentable {
     }
 
     func updateUIView(_ view: TerminalView, context: Context) {
+        context.coordinator.onOpenURL = onOpenURL
         guard context.coordinator.colorScheme != colors else { return }
         context.coordinator.colorScheme = colors
         let traits = UITraitCollection(userInterfaceStyle: colors == .dark ? .dark : .light)
@@ -62,10 +72,14 @@ private struct SwiftTermView: UIViewRepresentable {
 
     @MainActor final class Coordinator: NSObject, TerminalViewDelegate {
         let client: RemoteTerminalClient
+        var onOpenURL: (URL) -> Void
         var colorScheme: ColorScheme?
         weak var controlButton: UIButton?
         @objc private func resetControl() { controlButton?.isSelected = false }
-        init(_ client: RemoteTerminalClient) { self.client = client }
+        init(_ client: RemoteTerminalClient, onOpenURL: @escaping (URL) -> Void) {
+            self.client = client
+            self.onOpenURL = onOpenURL
+        }
         func configure(_ view: TerminalView) {
             let bar = UIStackView()
             bar.frame.size.height = 42
@@ -108,7 +122,11 @@ private struct SwiftTermView: UIViewRepresentable {
         func setTerminalTitle(source: TerminalView, title: String) {}
         func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {}
         func scrolled(source: TerminalView, position: Double) {}
-        func requestOpenLink(source: TerminalView, request: TerminalLinkRequest) {}
+        func requestOpenLink(source: TerminalView, request: TerminalLinkRequest) {
+            if let url = URL(string: request.link) {
+                onOpenURL(url)
+            }
+        }
         func bell(source: TerminalView) {}
         func clipboardCopy(source: TerminalView, content: Data) {}
         func clipboardRead(source: TerminalView) -> Data? { nil }
