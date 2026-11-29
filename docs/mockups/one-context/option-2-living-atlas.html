@@ -1,0 +1,990 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>方案二 · 活主题 Wiki（Living Context Atlas）— Lever One Context</title>
+<style>
+  :root {
+    --font-sans: "Geist Variable", "Geist", -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Segoe UI", sans-serif;
+    --font-mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+    --canvas-bg: #ececec;
+    --bg: #ffffff;
+    --sidebar: #fafafa;
+    --panel-bg: #f7f7f7;
+    --popover: #ffffff;
+    --fg: #171717;
+    --fg-2: #404040;
+    --muted-fg: #737373;
+    --faint-fg: #a3a3a3;
+    --primary: #212121;
+    --primary-fg: #fafafa;
+    --border: rgba(23, 23, 23, 0.09);
+    --border-subtle: rgba(23, 23, 23, 0.055);
+    --border-strong: rgba(23, 23, 23, 0.16);
+    --control-bg: #ffffff;
+    --control-hover: rgba(23, 23, 23, 0.055);
+    --control-selected: rgba(23, 23, 23, 0.095);
+    --control-focus: rgba(23, 23, 23, 0.14);
+    --shadow-surface: inset 0 1px 0 rgba(255,255,255,0.9), 0 1px 2px rgba(0,0,0,0.06), 0 4px 12px -6px rgba(0,0,0,0.06);
+    --shadow-overlay: 0 2px 6px rgba(0,0,0,0.08), 0 14px 28px -10px rgba(0,0,0,0.16);
+
+    --status-positive: #1f8a52;
+    --status-attention: #9a6700;
+    --agent-violet: #7962aa;
+    --agent-blue: #4169ba;
+    --ref-chip-bg: rgba(23, 23, 23, 0.065);
+
+    --radius-sm: 4px;
+    --radius-md: 6px;
+    --radius: 8px;
+    --radius-xl: 12px;
+  }
+
+  .dark {
+    --canvas-bg: #1f1f1f;
+    --bg: #141414;
+    --sidebar: #1a1a1a;
+    --panel-bg: #1d1d1d;
+    --popover: #222222;
+    --fg: #fafafa;
+    --fg-2: #d4d4d4;
+    --muted-fg: #9e9e9e;
+    --faint-fg: #636363;
+    --primary: #e8e8e8;
+    --primary-fg: #171717;
+    --border: rgba(255, 255, 255, 0.10);
+    --border-subtle: rgba(255, 255, 255, 0.06);
+    --border-strong: rgba(255, 255, 255, 0.18);
+    --control-bg: rgba(255, 255, 255, 0.045);
+    --control-hover: rgba(255, 255, 255, 0.065);
+    --control-selected: rgba(255, 255, 255, 0.11);
+    --control-focus: rgba(255, 255, 255, 0.16);
+    --shadow-surface: inset 0 1px 0 rgba(255,255,255,0.05), 0 1px 3px rgba(0,0,0,0.3);
+    --shadow-overlay: 0 4px 10px rgba(0,0,0,0.4), 0 18px 36px -10px rgba(0,0,0,0.6);
+
+    --status-positive: #4cc38a;
+    --status-attention: #e5b567;
+    --agent-violet: #b79aee;
+    --agent-blue: #87a8f0;
+    --ref-chip-bg: rgba(255, 255, 255, 0.09);
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    height: 100%;
+    font-family: var(--font-sans);
+    font-size: 14px;
+    color: var(--fg);
+    background: var(--canvas-bg);
+    -webkit-font-smoothing: antialiased;
+    overflow: hidden;
+  }
+  button, input, textarea { font: inherit; color: inherit; }
+  button { background: none; border: 0; cursor: pointer; }
+  button:focus, button:focus-visible { outline: none; box-shadow: none; }
+  button:focus-visible { background: var(--control-focus); }
+  input:focus, textarea:focus { outline: none; }
+  .tabular { font-variant-numeric: tabular-nums; }
+  .mono { font-family: var(--font-mono); }
+
+  .app-shell { display: flex; height: 100dvh; background: var(--canvas-bg); }
+
+  /* 一级导航 */
+  .primary-nav {
+    width: 148px; flex-shrink: 0;
+    display: flex; flex-direction: column; gap: 3px; padding: 8px;
+    color: var(--muted-fg); user-select: none;
+  }
+  .nav-wordmark {
+    height: 36px; display: flex; align-items: center; padding: 0 10px;
+    font-size: 13px; font-weight: 600; color: var(--fg); gap: 8px;
+  }
+  .nav-wordmark .mark { width: 7px; height: 7px; border-radius: 99px; background: var(--fg); }
+  .nav-item {
+    display: flex; align-items: center; gap: 9px; height: 36px; padding: 0 10px;
+    border-radius: var(--radius); font-size: 13px; font-weight: 500;
+    color: var(--muted-fg); width: 100%; text-align: left;
+    transition: background-color 140ms, color 140ms;
+  }
+  .nav-item:hover { background: var(--control-hover); color: var(--fg); }
+  .nav-item.active { background: var(--control-selected); color: var(--fg); }
+  .nav-spacer { flex: 1; }
+
+  @media (max-width: 960px) {
+    .primary-nav { width: 52px; }
+    .primary-nav span { display: none; }
+    .nav-wordmark, .nav-item { justify-content: center; padding: 0; }
+  }
+
+  .workspace-frame {
+    flex: 1; min-width: 0; display: flex;
+    margin: 8px 8px 8px 0;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-xl);
+    background: var(--bg);
+    box-shadow: var(--shadow-surface);
+    overflow: hidden;
+  }
+
+  /* 二级贯穿侧栏 */
+  .secondary-sidebar {
+    width: 248px; flex-shrink: 0;
+    background: var(--sidebar);
+    border-right: 1px solid var(--border);
+    display: flex; flex-direction: column;
+    user-select: none;
+    transition: width 200ms cubic-bezier(0.22, 1, 0.36, 1);
+    overflow: hidden;
+  }
+  .secondary-sidebar.collapsed { width: 0; border-right-width: 0; }
+  .sidebar-header {
+    height: 42px; padding: 0 12px;
+    display: flex; align-items: center; justify-content: space-between;
+    flex-shrink: 0;
+  }
+  .sidebar-header h1 { font-size: 13px; font-weight: 600; }
+  .icon-btn {
+    width: 28px; height: 28px; border-radius: var(--radius-md);
+    display: inline-flex; align-items: center; justify-content: center;
+    color: var(--muted-fg); transition: background-color 140ms, color 140ms;
+  }
+  .icon-btn:hover { background: var(--control-hover); color: var(--fg); }
+
+  .sidebar-top {
+    padding: 0 12px 12px;
+    display: flex; flex-direction: column; gap: 8px;
+  }
+  .search-box {
+    display: flex; align-items: center; gap: 7px;
+    height: 30px; padding: 0 9px;
+    border: 1px solid var(--border); border-radius: var(--radius);
+    background: var(--control-bg); color: var(--muted-fg);
+  }
+  .search-box input {
+    border: 0; background: transparent; width: 100%; font-size: 12.5px; color: var(--fg);
+  }
+
+  .toggle-group {
+    display: inline-flex; align-items: center; padding: 2px;
+    border-radius: var(--radius); background: var(--panel-bg);
+    border: 1px solid var(--border); gap: 1px;
+  }
+  .toggle-item {
+    height: 24px; padding: 0 9px; border-radius: var(--radius-md);
+    font-size: 12px; font-weight: 500; color: var(--muted-fg);
+    display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+    transition: background-color 140ms, color 140ms;
+  }
+  .toggle-item:hover { color: var(--fg); background: var(--control-hover); }
+  .toggle-item[aria-pressed="true"] {
+    background: var(--bg); color: var(--fg);
+    box-shadow: 0 1px 2px rgba(0,0,0,0.06);
+  }
+
+  .sidebar-scroll {
+    flex: 1; overflow-y: auto; padding: 0 12px 16px;
+    display: flex; flex-direction: column; gap: 18px;
+  }
+  .group-head {
+    font-size: 11.5px; font-weight: 500; color: var(--muted-fg);
+    padding: 0 8px 6px;
+    display: flex; align-items: center; justify-content: space-between;
+  }
+  .nav-list { display: flex; flex-direction: column; gap: 2px; }
+  .topic-item {
+    padding: 7px 9px; border-radius: var(--radius);
+    display: flex; flex-direction: column; gap: 3px;
+    text-align: left; width: 100%;
+    transition: background-color 140ms;
+  }
+  .topic-item:hover { background: var(--control-hover); }
+  .topic-item.selected { background: var(--control-selected); }
+  .topic-item-top {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  }
+  .topic-name {
+    font-size: 13px; font-weight: 500; color: var(--fg);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .topic-heat { font-size: 11px; color: var(--muted-fg); flex-shrink: 0; }
+  .topic-sub { font-size: 11.5px; color: var(--muted-fg); display: flex; gap: 6px; align-items: center; }
+
+  .stream-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    height: 30px; padding: 0 8px; border-radius: var(--radius-md);
+    font-size: 12.5px; color: var(--fg-2); width: 100%; text-align: left;
+  }
+  .stream-row:hover { background: var(--control-hover); color: var(--fg); }
+  .stream-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .fade-pill {
+    font-size: 10.5px; color: var(--muted-fg); flex-shrink: 0;
+  }
+
+  /* 主工作区：阅读栏宽的活主题 Wiki */
+  .main-pane {
+    flex: 1; min-width: 0; display: flex; flex-direction: column; background: var(--bg);
+  }
+  .pane-toolbar {
+    min-height: 42px; padding: 6px 18px;
+    border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  }
+  .btn {
+    height: 28px; padding: 0 10px; border-radius: var(--radius-md);
+    font-size: 12px; font-weight: 500;
+    display: inline-flex; align-items: center; gap: 6px;
+    border: 1px solid var(--border); background: var(--control-bg); color: var(--fg);
+    transition: background-color 140ms, border-color 140ms;
+  }
+  .btn:hover { background: var(--control-hover); border-color: var(--border-strong); }
+  .btn-primary { background: var(--primary); color: var(--primary-fg); border-color: transparent; }
+  .btn-primary:hover { opacity: 0.9; background: var(--primary); }
+  .btn-ghost { border-color: transparent; background: transparent; color: var(--muted-fg); }
+  .btn-ghost:hover { background: var(--control-hover); color: var(--fg); }
+
+  .atlas-scroll {
+    flex: 1; overflow-y: auto;
+    padding: 28px clamp(20px, 5%, 48px) 48px;
+  }
+  .atlas-container {
+    max-width: 780px; margin: 0 auto;
+    display: flex; flex-direction: column; gap: 26px;
+  }
+
+  .wiki-header {
+    display: flex; flex-direction: column; gap: 8px;
+  }
+  .wiki-eyebrow {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    font-size: 12px; color: var(--muted-fg); flex-wrap: wrap;
+  }
+  .wiki-title {
+    font-size: 22px; font-weight: 600; line-height: 1.35; letter-spacing: -0.025em;
+  }
+  .wiki-provenance {
+    display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+    font-size: 12px; color: var(--muted-fg);
+  }
+  .agent-badge {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 2px 7px; border-radius: 99px;
+    background: var(--panel-bg); border: 1px solid var(--border);
+    color: var(--fg-2); font-weight: 500;
+  }
+  .agent-dot { width: 6px; height: 6px; border-radius: 99px; background: var(--agent-violet); }
+
+  /* 活摘要卡片 (Living Brief) */
+  .brief-surface {
+    border: 1px solid var(--border);
+    border-radius: var(--radius-xl);
+    background: var(--panel-bg);
+    padding: 18px 20px;
+    display: flex; flex-direction: column; gap: 14px;
+  }
+  .brief-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding-bottom: 10px; border-bottom: 1px solid var(--border);
+    flex-wrap: wrap;
+  }
+  .brief-content {
+    font-size: 14px; line-height: 1.75; color: var(--fg);
+    display: flex; flex-direction: column; gap: 10px;
+  }
+  .brief-content ul {
+    padding-left: 18px; display: flex; flex-direction: column; gap: 8px;
+  }
+  .cite-pill {
+    display: inline-flex; align-items: center; gap: 4px;
+    padding: 1px 6px; margin: 0 2px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-strong);
+    background: var(--bg);
+    font-size: 11.5px; font-weight: 500; color: var(--fg-2);
+    vertical-align: baseline;
+  }
+  .cite-pill:hover { background: var(--control-hover); color: var(--fg); }
+
+  /* Switch */
+  .switch-inline {
+    display: inline-flex; align-items: center; gap: 7px; font-size: 12px; color: var(--muted-fg);
+  }
+  .switch {
+    width: 30px; height: 17px; border-radius: 99px;
+    background: var(--border-strong); position: relative; transition: background-color 140ms;
+  }
+  .switch::after {
+    content: ""; position: absolute; top: 2px; left: 2px;
+    width: 13px; height: 13px; border-radius: 99px; background: var(--bg);
+    transition: transform 140ms;
+  }
+  .switch[aria-checked="true"] { background: var(--primary); }
+  .switch[aria-checked="true"]::after { transform: translateX(13px); background: var(--primary-fg); }
+
+  /* 挂载的动态源指针列表 */
+  .section-bar {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    margin-bottom: 10px;
+  }
+  .section-bar h3 { font-size: 14px; font-weight: 600; }
+  .pointer-group {
+    border: 1px solid var(--border);
+    border-radius: var(--radius-xl);
+    background: var(--bg);
+    overflow: hidden;
+  }
+  .pointer-row {
+    border-bottom: 1px solid var(--border-subtle);
+    transition: background-color 120ms;
+  }
+  .pointer-row:last-child { border-bottom: 0; }
+  .pointer-main {
+    padding: 11px 14px;
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    cursor: pointer;
+    flex-wrap: wrap;
+  }
+  .pointer-main:hover { background: var(--control-hover); }
+  .pointer-left {
+    display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1;
+  }
+  .src-icon-box {
+    width: 28px; height: 28px; border-radius: var(--radius-md);
+    background: var(--panel-bg); border: 1px solid var(--border);
+    display: inline-flex; align-items: center; justify-content: center;
+    color: var(--fg-2); flex-shrink: 0;
+  }
+  .pointer-info { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+  .pointer-title {
+    font-size: 13.5px; font-weight: 500; color: var(--fg);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .pointer-sub { font-size: 11.5px; color: var(--muted-fg); display: flex; gap: 8px; flex-wrap: wrap; }
+  .pointer-right {
+    display: flex; align-items: center; gap: 8px; flex-shrink: 0;
+  }
+  .cache-pill {
+    font-size: 11px; padding: 2px 7px; border-radius: var(--radius-sm);
+    border: 1px solid var(--border); background: var(--panel-bg); color: var(--fg-2);
+  }
+  .cache-pill.cloud { color: var(--muted-fg); border-style: dashed; }
+
+  .pointer-drawer {
+    padding: 12px 14px 14px 52px;
+    background: var(--panel-bg);
+    border-top: 1px solid var(--border-subtle);
+    font-size: 12.5px; line-height: 1.65; color: var(--fg-2);
+    display: none; flex-direction: column; gap: 10px;
+  }
+  .pointer-drawer.open { display: flex; }
+
+  /* 底部 Composer */
+  .composer-footer {
+    border-top: 1px solid var(--border);
+    background: var(--panel-bg);
+    padding: 10px 18px;
+  }
+  .composer-box {
+    max-width: 780px; margin: 0 auto;
+    display: flex; align-items: center; gap: 8px;
+    background: var(--bg); border: 1px solid var(--border);
+    border-radius: var(--radius); padding: 6px 8px 6px 10px;
+  }
+  .chip-list { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+  .ref-chip {
+    display: inline-flex; align-items: center; gap: 4px;
+    height: 22px; padding: 0 7px; border-radius: var(--radius-sm);
+    background: var(--ref-chip-bg); font-size: 12px; font-weight: 500;
+  }
+  .composer-box input {
+    flex: 1; min-width: 120px; border: 0; background: transparent; font-size: 13px;
+  }
+
+  .toast {
+    position: fixed; right: 20px; bottom: 68px;
+    background: var(--primary); color: var(--primary-fg);
+    padding: 8px 13px; border-radius: var(--radius);
+    font-size: 12.5px; font-weight: 500; box-shadow: var(--shadow-overlay);
+    opacity: 0; transform: translateY(6px); pointer-events: none;
+    transition: opacity 160ms, transform 160ms; z-index: 50;
+  }
+  .toast.show { opacity: 1; transform: translateY(0); }
+
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { transition: none !important; }
+  }
+</style>
+</head>
+<body>
+<div class="app-shell">
+  <nav class="primary-nav" aria-label="主导航">
+    <div class="nav-wordmark"><span class="mark"></span><span>Lever</span></div>
+    <button class="nav-item" type="button">
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+      <span>Agents</span>
+    </button>
+    <button class="nav-item" type="button">
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M8 7v7"/><path d="M12 7v4"/><path d="M16 7v9"/></svg>
+      <span>Works</span>
+    </button>
+    <button class="nav-item active" type="button" aria-current="page">
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M12 2L2 7l10 5 10-5-10-5Z"/><path d="m2 17 10 5 10-5"/><path d="m2 12 10 5 10-5"/></svg>
+      <span>上下文</span>
+    </button>
+    <button class="nav-item" type="button">
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M12 12c-2-2.67-4-4-6-4a4 4 0 1 0 0 8c2 0 4-1.33 6-4Zm0 0c2 2.67 4 4 6 4a4 4 0 0 0 0-8c-2 0-4 1.33-6 4Z"/></svg>
+      <span>自动化</span>
+    </button>
+    <button class="nav-item" type="button">
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z"/></svg>
+      <span>Skills</span>
+    </button>
+    <div class="nav-spacer"></div>
+    <button class="nav-item" type="button">
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>
+      <span>设置</span>
+    </button>
+  </nav>
+
+  <div class="workspace-frame">
+    <!-- 二级贯穿侧栏 -->
+    <aside class="secondary-sidebar" id="secSidebar">
+      <div class="sidebar-header">
+        <div style="display:flex; align-items:center; gap:6px;">
+          <button class="icon-btn" id="collapseBtn" title="收起侧栏" aria-label="收起侧栏">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/></svg>
+          </button>
+          <h1>上下文</h1>
+        </div>
+        <button class="icon-btn" id="newWikiBtn" title="新建主题 Wiki 页" aria-label="新建主题 Wiki 页">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
+        </button>
+      </div>
+
+      <div class="sidebar-top">
+        <div class="search-box">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+          <input type="text" id="wikiSearch" placeholder="搜索主题页与挂载源…" />
+        </div>
+      </div>
+
+      <div class="sidebar-scroll">
+        <div>
+          <div class="group-head">
+            <span>活主题 Wiki（聚合索引页）</span>
+            <span class="tabular" id="topicCnt">3</span>
+          </div>
+          <div class="nav-list" id="topicNav"></div>
+        </div>
+
+        <div>
+          <div class="group-head">
+            <span>未归档流动快存（不用即忘）</span>
+            <button class="btn-ghost" id="sweepFadeBtn" style="font-size:11px; padding:2px 5px; border-radius:4px;">+3d 衰减</button>
+          </div>
+          <div class="nav-list" id="uncategorizedList"></div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- 主详情区 -->
+    <main class="main-pane">
+      <header class="pane-toolbar">
+        <div style="display:flex; align-items:center; gap:8px;">
+          <button class="icon-btn" id="expandBtn" style="display:none" title="展开侧栏" aria-label="展开侧栏">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/></svg>
+          </button>
+          <span style="font-size:12px; color:var(--muted-fg);">方案二 · 活主题 Wiki：本身不囤全量备份，用主题页串联跨源动态指针 + 流动区 LRU 自动遗忘</span>
+        </div>
+        <div style="display:flex; align-items:center; gap:8px;">
+          <button class="btn btn-primary" id="citeWholeTopicBtn">@ 整页引用到对话</button>
+          <div class="toggle-group" role="group" aria-label="主题切换">
+            <button class="toggle-item" id="lightBtn" aria-pressed="true">浅色</button>
+            <button class="toggle-item" id="darkBtn" aria-pressed="false">深色</button>
+          </div>
+        </div>
+      </header>
+
+      <div class="atlas-scroll">
+        <div class="atlas-container" id="atlasContainer"></div>
+      </div>
+
+      <footer class="composer-footer">
+        <div class="composer-box">
+          <div class="chip-list" id="composerChips"></div>
+          <input id="composerInput" placeholder="试试点上方「@ 整页引用」或挂载源右侧「@」，一次性把跨源索引喂给 Agent…" />
+          <button class="btn btn-primary" id="sendBtn">发送给文档搭档</button>
+        </div>
+      </footer>
+    </main>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+  const TOPICS = [
+    {
+      id: "t1",
+      slug: "ctx://wiki/one-context",
+      title: "One Context 统一上下文与快存架构",
+      heat: 96,
+      lastRead: "12m 前由 代码搭档 读取",
+      updatedBy: "文档搭档 (Automation 每日整理)",
+      updatedAt: "18 分钟前",
+      locked: false,
+      bullets: [
+        { text: "所有外部源（飞书、浏览记录、本地笔记）收敛为统一的 ctx:// 寻址与 3 个只读 MCP 工具，新增数据源零工具膨胀", citeId: "p1", citeLabel: "飞书群 · 核心架构" },
+        { text: "本地仅维护高概率再次利用的 Fast Memory 快照，按最后一次读取时间 (last_used_at) 与巩固次数衰减，未读候选自动蒸发", citeId: "p3", citeLabel: "网页 · OpenViking & ACT-R" },
+        { text: "飞书私聊默认排除在自动索引之外，仅在用户输入框显式 @ 引用时按需单次授权读取", citeId: "p2", citeLabel: "妙记 · 11/28 评审" }
+      ],
+      pointers: [
+        {
+          id: "p1",
+          uri: "ctx://lark/chat/oc_arch_core",
+          kind: "飞书群聊",
+          title: "Lever 核心架构讨论群",
+          cached: true,
+          sizeKB: 36,
+          lastRead: "12m 前读 · 半衰 9d",
+          policy: "visible",
+          preview: "最近窗口缓存（近 40 条）：讨论了如何把现有 read_reference / find_chat_context 平滑演进为统一的 context_search 与 context_read，并保留每轮 32KiB 读取上限。"
+        },
+        {
+          id: "p2",
+          uri: "ctx://lark/meeting/min_1128_sync",
+          kind: "飞书妙记",
+          title: "11/28 上下文与隐私边界评审纪要",
+          cached: true,
+          sizeKB: 28,
+          lastRead: "2h 前读 · 半衰 7d",
+          policy: "visible",
+          preview: "会议待办摘录：1) 优先复用本机 lark-cli 统一扫码授权；2) 支持在一级菜单「上下文」透明查看每个 Agent 的读取记录并一键拉黑噪音群。"
+        },
+        {
+          id: "p3",
+          uri: "ctx://browser/page/openviking_fs",
+          kind: "浏览记录",
+          title: "OpenViking 虚拟上下文文件系统与 L0-L2 渐进披露",
+          cached: false,
+          sizeKB: 0,
+          lastRead: "6d 前读 · 已冷化为云端指针",
+          policy: "mention_only",
+          preview: "【Read-Through 实时拉取成功】已从原网页重新提取正文 Markdown (22 KB) 并预热回本地 Fast Memory，半衰期已巩固刷新！"
+        }
+      ]
+    },
+    {
+      id: "t2",
+      slug: "ctx://wiki/q4-mobile-release",
+      title: "Q4 桌面端与 iOS 远程协作发版跟进",
+      heat: 82,
+      lastRead: "3h 前由 审阅搭档 读取",
+      updatedBy: "审阅搭档",
+      updatedAt: "3 小时前",
+      locked: true,
+      bullets: [
+        { text: "跨设备 Peer 委派会话已支持通过 read_chat_context 分页读取远端输出，回执截断时提示按需下钻", citeId: "p21", citeLabel: "飞书文档 · 发版清单" },
+        { text: "发版前需完成 macOS arm64/amd64 与 iOS 模拟器回归验收，不清空本地并行工作区", citeId: "p22", citeLabel: "飞书群 · 发版值班" }
+      ],
+      pointers: [
+        {
+          id: "p21",
+          uri: "ctx://lark/doc/doxcnQ4Checklist",
+          kind: "飞书文档",
+          title: "Lever 0.4 发版验收 Checklist",
+          cached: true,
+          sizeKB: 31,
+          lastRead: "3h 前读 · 半衰 12d",
+          policy: "visible",
+          preview: "本地热缓存快照：包含桌面端 WebView 配对、远程设备 Bonjour 发现与 iOS 端话题流式同步 14 项检查点。"
+        },
+        {
+          id: "p22",
+          uri: "ctx://lark/chat/oc_release_duty",
+          kind: "飞书群聊",
+          title: "客户端发版值班群",
+          cached: false,
+          sizeKB: 0,
+          lastRead: "8d 前读 · 云端指针",
+          policy: "visible",
+          preview: "【Read-Through 实时拉取成功】已从飞书拉取最新 30 条值班消息并写入本地热快存 (19 KB)。"
+        }
+      ]
+    },
+    {
+      id: "t3",
+      slug: "ctx://wiki/acp-runtime-compat",
+      title: "ACP 与多 Provider 能力矩阵对齐",
+      heat: 64,
+      lastRead: "2d 前由 你 读取",
+      updatedBy: "你 (手动维护)",
+      updatedAt: "2 天前",
+      locked: true,
+      bullets: [
+        { text: "Codex、Claude Code、Pi、Antigravity 均通过会话级临时 Capability Token 接入同一套 Lever MCP 服务", citeId: "p31", citeLabel: "本地 Notes · 能力表" }
+      ],
+      pointers: [
+        {
+          id: "p31",
+          uri: "ctx://lever/note/provider_caps",
+          kind: "本地 Notes",
+          title: "Runtime Steer / Resume / MCP 兼容矩阵",
+          cached: true,
+          sizeKB: 18,
+          lastRead: "2d 前读 · 常驻文件",
+          policy: "visible",
+          preview: "文件库权威真源：详细记录了各 CLI 的原生会话持久化、空输入续跑与 HTTP/stdio MCP 协商优先级。"
+        }
+      ]
+    }
+  ];
+
+  let streamItems = [
+    { id: "s1", uri: "ctx://lark/chat/dm_pm_sync", kind: "飞书私聊", title: "产品同学：下周用户访谈名单确认", ttlHours: 38 },
+    { id: "s2", uri: "ctx://browser/page/sqlite_wal", kind: "浏览记录", title: "SQLite WAL 并发读性能调优笔记", ttlHours: 16 },
+    { id: "s3", uri: "ctx://lark/doc/doxcnDesignSys", kind: "飞书文档", title: "黑白灰阶工作台视觉走查记录", ttlHours: 52 },
+    { id: "s4", uri: "ctx://browser/page/noisy_news", kind: "浏览记录", title: "随手点开的科技新闻页（未读）", ttlHours: 6 }
+  ];
+
+  let activeTopicId = "t1";
+  let openDrawers = new Set(["p1"]);
+  let chips = [{ id: "t1", label: "One Context 统一上下文与快存架构", uri: "ctx://wiki/one-context" }];
+
+  function showToast(msg) {
+    const el = document.getElementById("toast");
+    el.textContent = msg;
+    el.classList.add("show");
+    clearTimeout(showToast._t);
+    showToast._t = setTimeout(() => el.classList.remove("show"), 2300);
+  }
+
+  function activeTopic() {
+    return TOPICS.find(t => t.id === activeTopicId) || TOPICS[0];
+  }
+
+  function render() {
+    const q = document.getElementById("wikiSearch").value.trim().toLowerCase();
+    const topicNav = document.getElementById("topicNav");
+    const filteredTopics = TOPICS.filter(t => !q || t.title.toLowerCase().includes(q) || t.pointers.some(p => p.title.toLowerCase().includes(q)));
+    document.getElementById("topicCnt").textContent = filteredTopics.length;
+
+    topicNav.innerHTML = filteredTopics.map(t => `
+      <button type="button" class="topic-item ${t.id === activeTopicId ? 'selected' : ''}" onclick="selectTopic('${t.id}')">
+        <div class="topic-item-top">
+          <span class="topic-name">${t.title}</span>
+          <span class="topic-heat tabular">${t.heat}%</span>
+        </div>
+        <div class="topic-sub tabular">
+          <span>挂载 ${t.pointers.length} 源</span>
+          <span>·</span>
+          <span>${t.pointers.filter(p => p.cached).length} 热存</span>
+        </div>
+      </button>
+    `).join("");
+
+    const streamEl = document.getElementById("uncategorizedList");
+    if (!streamItems.length) {
+      streamEl.innerHTML = `<div style="padding:8px; font-size:12px; color:var(--muted-fg);">未读短期流动项已全部自然遗忘</div>`;
+    } else {
+      streamEl.innerHTML = streamItems.map(s => `
+        <button type="button" class="stream-row" title="点击挂载到当前主题 Wiki" onclick="mountStreamItem('${s.id}')">
+          <span class="stream-title">+ ${s.title}</span>
+          <span class="fade-pill tabular">${s.ttlHours}h 忘</span>
+        </button>
+      `).join("");
+    }
+
+    const topic = activeTopic();
+    const hotCount = topic.pointers.filter(p => p.cached).length;
+    const totalKB = topic.pointers.reduce((acc, p) => acc + p.sizeKB, 0);
+
+    document.getElementById("atlasContainer").innerHTML = `
+      <div class="wiki-header">
+        <div class="wiki-eyebrow">
+          <span class="mono">${topic.slug}</span>
+          <span class="tabular">主题热度 ${topic.heat}% · ${topic.lastRead}</span>
+        </div>
+        <h2 class="wiki-title">${topic.title}</h2>
+        <div class="wiki-provenance">
+          <span class="agent-badge"><span class="agent-dot"></span>${topic.updatedBy}</span>
+          <span>更新于 ${topic.updatedAt}</span>
+          <span>·</span>
+          <span class="tabular">本地快存占用 ${totalKB} KB（${hotCount}/${topic.pointers.length} 个挂载源已预热）</span>
+        </div>
+      </div>
+
+      <!-- 活摘要区 -->
+      <section class="brief-surface">
+        <div class="brief-head">
+          <div style="display:flex; align-items:center; gap:8px;">
+            <span style="font-size:13px; font-weight:600;">实时提炼纪要 (Living Brief)</span>
+            <span style="font-size:11.5px; color:var(--muted-fg);">由挂载源增量归纳，点击引用胶囊可定位原源并刷新热度</span>
+          </div>
+          <div style="display:flex; align-items:center; gap:10px;">
+            <label class="switch-inline">
+              <span>人工定稿锁</span>
+              <button type="button" class="switch" role="switch" aria-checked="${topic.locked}" onclick="toggleLock()"></button>
+            </label>
+            <button type="button" class="btn" onclick="refreshBrief()">让 Agent 刷新纪要</button>
+          </div>
+        </div>
+        <div class="brief-content">
+          <ul>
+            ${topic.bullets.map(b => `
+              <li>
+                ${b.text}
+                <button type="button" class="cite-pill" onclick="focusPointer('${b.citeId}')">${b.citeLabel}</button>
+              </li>
+            `).join("")}
+          </ul>
+        </div>
+      </section>
+
+      <!-- 挂载的跨源索引卡槽 -->
+      <section>
+        <div class="section-bar">
+          <div>
+            <h3>挂载的跨源上下文索引 (${topic.pointers.length})</h3>
+            <p style="font-size:12px; color:var(--muted-fg); margin-top:2px;">上下文页仅持久保存索引关系；高频读取项保留本地 Markdown 热存，低频项自动退化为 0 KB 云端指针。</p>
+          </div>
+        </div>
+
+        <div class="pointer-group">
+          ${topic.pointers.map(p => {
+            const isOpen = openDrawers.has(p.id);
+            return `
+              <div class="pointer-row" id="row-${p.id}">
+                <div class="pointer-main" onclick="togglePointer('${p.id}')">
+                  <div class="pointer-left">
+                    <span class="src-icon-box">${p.kind.slice(0, 2)}</span>
+                    <div class="pointer-info">
+                      <span class="pointer-title">${p.title}</span>
+                      <div class="pointer-sub tabular">
+                        <span class="mono">${p.uri}</span>
+                        <span>·</span>
+                        <span>${p.lastRead}</span>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="pointer-right" onclick="event.stopPropagation()">
+                    <span class="cache-pill tabular ${p.cached ? '' : 'cloud'}">
+                      ${p.cached ? p.sizeKB + ' KB 本地热存' : '0 KB 云端指针'}
+                    </span>
+                    <div class="toggle-group">
+                      <button type="button" class="toggle-item" aria-pressed="${p.policy === 'visible'}" onclick="setPointerPolicy('${p.id}','visible')">可读</button>
+                      <button type="button" class="toggle-item" aria-pressed="${p.policy === 'mention_only'}" onclick="setPointerPolicy('${p.id}','mention_only')">仅 @</button>
+                    </div>
+                    <button type="button" class="btn" onclick="citeSingle('${p.id}')">@</button>
+                  </div>
+                </div>
+                <div class="pointer-drawer ${isOpen ? 'open' : ''}">
+                  <div>${p.preview}</div>
+                  <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+                    <span style="font-size:11.5px; color:var(--muted-fg);">数据安全围栏：作为只读参考资料通过 context_read 分页提供给 Agent</span>
+                    <div style="display:flex; gap:6px;">
+                      ${p.cached ? `<button type="button" class="btn btn-ghost" onclick="coolPointer('${p.id}')">释放本地热存 (保留指针)</button>` : ''}
+                      <button type="button" class="btn" onclick="citeSingle('${p.id}')">单独 @ 引用此源</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            `;
+          }).join("")}
+        </div>
+      </section>
+    `;
+
+    document.getElementById("composerChips").innerHTML = chips.map(c => `
+      <span class="ref-chip">
+        <span>@${c.label.slice(0, 16)}${c.label.length > 16 ? '…' : ''}</span>
+        <button type="button" onclick="removeChip('${c.id}')" style="color:var(--muted-fg); margin-left:3px;">×</button>
+      </span>
+    `).join("");
+  }
+
+  window.selectTopic = (id) => {
+    activeTopicId = id;
+    const t = activeTopic();
+    t.heat = Math.min(99, t.heat + 2);
+    t.lastRead = "刚刚由 你 读取";
+    render();
+  };
+
+  window.togglePointer = (pid) => {
+    const t = activeTopic();
+    const p = t.pointers.find(x => x.id === pid);
+    if (!p) return;
+    if (openDrawers.has(pid)) {
+      openDrawers.delete(pid);
+    } else {
+      openDrawers.add(pid);
+      const wasCold = !p.cached;
+      p.cached = true;
+      if (!p.sizeKB) p.sizeKB = 22;
+      p.lastRead = "刚刚读取 · 半衰期已巩固";
+      if (wasCold) showToast("Read-Through 回源成功：云端指针已拉取正文并预热至本地 Fast Memory");
+    }
+    render();
+  };
+
+  window.focusPointer = (pid) => {
+    openDrawers.add(pid);
+    const t = activeTopic();
+    const p = t.pointers.find(x => x.id === pid);
+    if (p) {
+      p.cached = true;
+      if (!p.sizeKB) p.sizeKB = 22;
+      p.lastRead = "刚刚通过纪要溯源读取";
+    }
+    render();
+    const row = document.getElementById("row-" + pid);
+    if (row) row.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    showToast("已展开对应源快照并刷新其读取时间");
+  };
+
+  window.coolPointer = (pid) => {
+    const p = activeTopic().pointers.find(x => x.id === pid);
+    if (!p) return;
+    p.cached = false;
+    p.sizeKB = 0;
+    p.lastRead = "已手动释放正文 · 保留索引指针";
+    openDrawers.delete(pid);
+    render();
+    showToast("已释放本地缓存空间，主题索引关系保留不变");
+  };
+
+  window.setPointerPolicy = (pid, policy) => {
+    const p = activeTopic().pointers.find(x => x.id === pid);
+    if (p) { p.policy = policy; render(); showToast("已更新该挂载源的 Agent 访问权限"); }
+  };
+
+  window.mountStreamItem = (sid) => {
+    const idx = streamItems.findIndex(s => s.id === sid);
+    if (idx < 0) return;
+    const [s] = streamItems.splice(idx, 1);
+    activeTopic().pointers.unshift({
+      id: "m_" + s.id,
+      uri: s.uri,
+      kind: s.kind,
+      title: s.title,
+      cached: true,
+      sizeKB: 16,
+      lastRead: "刚刚归入主题并预热",
+      policy: "visible",
+      preview: "已从短期流动区挂载至当前主题 Wiki，脱离自动蒸发队列并建立本地 FTS5 索引。"
+    });
+    openDrawers.add("m_" + s.id);
+    render();
+    showToast(`已将「${s.title}」挂载到当前主题 Wiki`);
+  };
+
+  window.toggleLock = () => {
+    const t = activeTopic();
+    t.locked = !t.locked;
+    render();
+    showToast(t.locked ? "已锁定纪要：后台 Automation 不会覆盖你的手动修改" : "已解锁：允许你指定的整理 Agent 自动增量更新纪要");
+  };
+
+  window.refreshBrief = () => {
+    const t = activeTopic();
+    if (t.locked) {
+      showToast("当前纪要处于「人工定稿锁」保护状态，请先解锁再自动刷新");
+      return;
+    }
+    t.updatedAt = "刚刚";
+    t.updatedBy = "文档搭档 (按活跃挂载源增量更新)";
+    render();
+    showToast("已触发 Lever Automation：文档搭档已汇总最新挂载源更新纪要");
+  };
+
+  window.citeSingle = (pid) => {
+    const p = activeTopic().pointers.find(x => x.id === pid);
+    if (!p) return;
+    if (!chips.some(c => c.id === p.id)) chips.push({ id: p.id, label: p.title, uri: p.uri });
+    p.cached = true;
+    if (!p.sizeKB) p.sizeKB = 20;
+    p.lastRead = "刚刚通过 @ 引用读取";
+    render();
+    showToast(`已插入 @${p.title} (${p.uri})`);
+  };
+
+  window.removeChip = (id) => {
+    chips = chips.filter(c => c.id !== id);
+    render();
+  };
+
+  document.getElementById("citeWholeTopicBtn").addEventListener("click", () => {
+    const t = activeTopic();
+    if (!chips.some(c => c.id === t.id)) chips.push({ id: t.id, label: t.title, uri: t.slug });
+    t.heat = Math.min(99, t.heat + 3);
+    render();
+    showToast(`已整页引用 ${t.slug}：Agent 可直接读取主题纪要及下属 ${t.pointers.length} 个源指针`);
+  });
+
+  document.getElementById("sweepFadeBtn").addEventListener("click", () => {
+    const before = streamItems.length;
+    streamItems = streamItems
+      .map(s => ({ ...s, ttlHours: s.ttlHours - 72 }))
+      .filter(s => s.ttlHours > 0);
+    render();
+    showToast(`模拟 +3 天：${before - streamItems.length} 条无人问津的流动条目已自动遗忘，常驻主题毫发无损`);
+  });
+
+  document.getElementById("newWikiBtn").addEventListener("click", () => {
+    const id = "t" + (TOPICS.length + 1);
+    TOPICS.unshift({
+      id,
+      slug: "ctx://wiki/untitled-" + TOPICS.length,
+      title: "新建跨源主题页 #" + TOPICS.length,
+      heat: 90,
+      lastRead: "刚刚创建",
+      updatedBy: "你",
+      updatedAt: "刚刚",
+      locked: false,
+      bullets: [{ text: "可从左下角「未归档流动快存」点击任意飞书消息、文档或浏览记录挂载到此处。", citeId: "", citeLabel: "待挂载" }],
+      pointers: []
+    });
+    activeTopicId = id;
+    render();
+    showToast("已新建空主题索引页，点击左侧流动项即可挂载");
+  });
+
+  document.getElementById("wikiSearch").addEventListener("input", render);
+
+  document.getElementById("sendBtn").addEventListener("click", () => {
+    const list = chips.map(c => c.uri).join(", ");
+    showToast(list ? `已附带指针 [${list}] 发送，无需额外注册数据源专属工具` : "已发送消息");
+    document.getElementById("composerInput").value = "";
+  });
+
+  // 侧栏与主题
+  const secSidebar = document.getElementById("secSidebar");
+  const expandBtn = document.getElementById("expandBtn");
+  document.getElementById("collapseBtn").addEventListener("click", () => {
+    secSidebar.classList.add("collapsed");
+    expandBtn.style.display = "inline-flex";
+  });
+  expandBtn.addEventListener("click", () => {
+    secSidebar.classList.remove("collapsed");
+    expandBtn.style.display = "none";
+  });
+
+  const lightBtn = document.getElementById("lightBtn");
+  const darkBtn = document.getElementById("darkBtn");
+  lightBtn.addEventListener("click", () => {
+    document.documentElement.classList.remove("dark");
+    lightBtn.setAttribute("aria-pressed", "true");
+    darkBtn.setAttribute("aria-pressed", "false");
+  });
+  darkBtn.addEventListener("click", () => {
+    document.documentElement.classList.add("dark");
+    darkBtn.setAttribute("aria-pressed", "true");
+    lightBtn.setAttribute("aria-pressed", "false");
+  });
+
+  render();
+</script>
+</body>
+</html>
