@@ -2927,7 +2927,7 @@ test("Agent activity stays compact, preserves navigation and supports default co
     .click();
   await page
     .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "Agents", exact: true })
+    .getByRole("button", { name: "智能体", exact: true })
     .click();
   await expect(runningRow).not.toBeVisible();
   await page.reload();
@@ -2943,7 +2943,7 @@ test("Agent activity stays compact, preserves navigation and supports default co
     .click();
   await page
     .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "Agents", exact: true })
+    .getByRole("button", { name: "智能体", exact: true })
     .click();
   await expect(runningRow).toBeVisible();
   await expect(runningRow.locator(".animate-spin")).toBeVisible();
@@ -3153,7 +3153,7 @@ test("Agent sidebar supports single-row steady actions, whole-row toggle, steady
   await layoutGroup.getByRole("radio", { name: "两行", exact: true }).click();
   await page
     .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "Agents", exact: true })
+    .getByRole("button", { name: "智能体", exact: true })
     .click();
 
   await expect(contact).toHaveAttribute("data-layout", "two-line");
@@ -3751,7 +3751,7 @@ test("Agent menu clears only read activity and can archive after a sidebar pause
     .getByRole("button", { name: "恢复 Agent", exact: true })
     .click();
   await expect(archivedRow).toHaveCount(0);
-  await page.getByRole("button", { name: "Agents", exact: true }).click();
+  await page.getByRole("button", { name: "智能体", exact: true }).click();
   await expect(agent).toBeVisible();
   await showCleared.click();
   await expect(done).toBeVisible();
@@ -4592,7 +4592,7 @@ test("running sends default to Steer and honor the saved action and shortcut", a
     .getByRole("radiogroup", { name: "发送消息快捷键", exact: true })
     .getByRole("radio", { name: /\+ Enter$/ })
     .click();
-  await navigation.getByRole("button", { name: "Agents", exact: true }).click();
+  await navigation.getByRole("button", { name: "智能体", exact: true }).click();
   await page.reload();
 
   await input.fill("queued by the configured send key");
@@ -5905,7 +5905,7 @@ test("disabling automatic Topic opening persists and keeps the current Topic", a
   await expect(preference).toBeChecked();
   await preference.press("Space");
   await expect(preference).not.toBeChecked();
-  await navigation.getByRole("button", { name: "Agents", exact: true }).click();
+  await navigation.getByRole("button", { name: "智能体", exact: true }).click();
   await page.reload();
 
   await setComposerMode(page, "chat");
@@ -6953,7 +6953,7 @@ test("navigation snaps, remembers width and cancels an unfinished drag", async (
   await page.goto(context().url);
   const navigation = page.getByRole("navigation", { name: "主导航" });
   const agents = navigation.getByRole("button", {
-    name: "Agents",
+    name: "智能体",
     exact: true,
   });
   const handle = page.getByRole("separator", { name: "调整导航宽度" });
@@ -6964,7 +6964,7 @@ test("navigation snaps, remembers width and cancels an unfinished drag", async (
     await page.mouse.move(targetX, box.y + box.height / 2, { steps: 10 });
     if (release) await page.mouse.up();
   };
-  await expect(navigation).toHaveCSS("width", "160px");
+  await expect(navigation).toHaveCSS("width", "128px");
   await expect(agents).toHaveCSS("height", "36px");
   await drag(240);
   await expect(navigation).toHaveCSS("width", "240px");
@@ -7051,8 +7051,8 @@ test("secondary sidebars resize and share the saved width across pages", async (
   await page.reload();
   await expect(sidebar).toHaveCSS("width", "360px");
   await page.setViewportSize({ width: 820, height: 900 });
-  await expect(sidebar).toHaveCSS("width", "325px");
-  await expect(handle).toHaveAttribute("aria-valuemax", "325");
+  await expect(sidebar).toHaveCSS("width", "341px");
+  await expect(handle).toHaveAttribute("aria-valuemax", "341");
   await page.setViewportSize({ width: 430, height: 900 });
   await expect(sidebar).toHaveCSS("position", "absolute");
   await expect(handle).toHaveAttribute("aria-valuenow", "315");
@@ -7095,7 +7095,13 @@ test("language switches live, preserves drafts and tab overflow stays usable", a
   ).toBeVisible();
   const zhNav = page.getByRole("navigation", { name: "主导航" });
   await expect(
+    zhNav.getByRole("button", { name: "智能体", exact: true }),
+  ).toBeVisible();
+  await expect(
     zhNav.getByRole("button", { name: "工作", exact: true }),
+  ).toBeVisible();
+  await expect(
+    zhNav.getByRole("button", { name: "自动化", exact: true }),
   ).toBeVisible();
   await expect(
     zhNav.getByRole("button", { name: "技能", exact: true }),
@@ -7121,6 +7127,9 @@ test("language switches live, preserves drafts and tab overflow stays usable", a
   });
   await expect(
     enNav.getByRole("button", { name: "Works", exact: true }),
+  ).toBeVisible();
+  await expect(
+    enNav.getByRole("button", { name: "Loops", exact: true }),
   ).toBeVisible();
   await expect(
     enNav.getByRole("button", { name: "Skills", exact: true }),
@@ -7216,7 +7225,7 @@ test("language switches live, preserves drafts and tab overflow stays usable", a
     .click();
   await page
     .getByRole("navigation", { name: "主导航", exact: true })
-    .getByRole("button", { name: "Agents", exact: true })
+    .getByRole("button", { name: "智能体", exact: true })
     .click();
   await page.getByRole("button", { name: "文件", exact: true }).click();
   await expect(
@@ -7716,7 +7725,7 @@ test("model picker hides unready providers and opens connection settings", async
   claudeReady = false;
   await page
     .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "Agents", exact: true })
+    .getByRole("button", { name: "智能体", exact: true })
     .click();
   await page.reload();
   await trigger.click();
@@ -10747,7 +10756,7 @@ test("Skills edits managed files and attaches them from Agent Profile", async ({
       .getByRole("button", { name }),
   ).toHaveAttribute("aria-current", "page");
 
-  await nav.getByRole("button", { name: "Agents", exact: true }).click();
+  await nav.getByRole("button", { name: "智能体", exact: true }).click();
   await page
     .getByRole("button", { name: `打开 ${agentName} 的配置`, exact: true })
     .click();
@@ -10973,7 +10982,7 @@ test("Skills overview filters and saves preferences for the selected Agent", asy
   await expect(overview.getByRole("searchbox")).toHaveValue(name);
   await expect(user).toHaveCount(0);
 
-  await nav.getByRole("button", { name: "Agents", exact: true }).click();
+  await nav.getByRole("button", { name: "智能体", exact: true }).click();
   await expect(page.getByLabel("系统指令", { exact: true })).toHaveValue(
     "Keep this draft while adjusting Skills.",
   );
@@ -11431,7 +11440,7 @@ test("per-pane tab limit applies independently per Agent and pane and evicts ear
   await page.reload();
   await page.getByRole("button", { name: "设置", exact: true }).click();
   await expect(initialLimitInput).toHaveValue("");
-  await page.getByRole("button", { name: "Agents", exact: true }).click();
+  await page.getByRole("button", { name: "智能体", exact: true }).click();
 
   const createApiAgent = async (name: string) => {
     const response = await page.request.post("/api/agents", {
@@ -11489,7 +11498,7 @@ test("per-pane tab limit applies independently per Agent and pane and evicts ear
   const limitInput = page.getByLabel("单分栏标签页上限", { exact: true });
   await limitInput.fill("2");
   await limitInput.press("Enter");
-  await page.getByRole("button", { name: "Agents", exact: true }).click();
+  await page.getByRole("button", { name: "智能体", exact: true }).click();
 
   const openKeptInMain = async (chatId: string) => {
     const overview: Overview = await (

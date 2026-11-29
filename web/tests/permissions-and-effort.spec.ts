@@ -199,7 +199,7 @@ test("first launch offers Auto vs YOLO, applies across runtimes, and can be adju
     ).toBeChecked();
 
     // After switching to Auto, Composer reflects Auto equivalents across runtimes.
-    await page.getByRole("button", { name: "Agents", exact: true }).click();
+    await page.getByRole("button", { name: "智能体", exact: true }).click();
     await expect(
       composer.getByRole("button", { name: /^权限 · 自动接受编辑/ }),
     ).toBeVisible();

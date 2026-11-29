@@ -188,7 +188,7 @@ test("agent creation omits runtime config, composer persists latest selection, a
   ).toContainText(/Claude|Sonnet|Opus|default/i);
 
   // 5. Profile edit page exposes cross-provider permission ToggleGroup (no static provider/model form).
-  await nav.getByRole("button", { name: "Agents", exact: true }).click();
+  await nav.getByRole("button", { name: "智能体", exact: true }).click();
   await page
     .getByRole("button", { name: createdAgent.name, exact: true })
     .first()

@@ -38,6 +38,7 @@ const NAVIGATION_ITEM_SIZE = 36;
 const NAVIGATION_INSET = 8;
 const ICON_RAIL_WIDTH = NAVIGATION_ITEM_SIZE + 2 * NAVIGATION_INSET;
 const MIN_EXPANDED_WIDTH = 112;
+const DEFAULT_EXPANDED_WIDTH = 128;
 const MAX = 288;
 const macDesktop =
   isMyGo() && runtime().platform === "darwin" ? runtime() : undefined;
@@ -64,7 +65,7 @@ function readSizing(): Sizing {
   } catch {
     /* Restore defaults if an old preference is invalid. */
   }
-  return { expanded: true, width: 160 };
+  return { expanded: true, width: DEFAULT_EXPANDED_WIDTH };
 }
 const clampWidth = (width: number, minimum: number) =>
   Math.max(minimum, Math.min(MAX, Math.round(width)));

@@ -129,7 +129,7 @@ test("a runtime plugin opens its connections and can add another native account"
     connections.getByRole("button", { name: /Claude Code/ }),
   ).toBeVisible();
   const mainNav = page.getByRole("navigation", { name: "主导航" });
-  await mainNav.getByRole("button", { name: "Agents", exact: true }).click();
+  await mainNav.getByRole("button", { name: "智能体", exact: true }).click();
   await page
     .getByRole("button", { name: "打开 Lever 的配置", exact: true })
     .click();

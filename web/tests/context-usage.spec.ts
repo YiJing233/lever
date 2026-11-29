@@ -109,7 +109,7 @@ test("context meter is off by default, renders simplified usage when reported, a
   await expect(contextSwitch).toBeChecked();
 
   // 3. Return to Agents -> Claude Topic; verify simplified context ring and read-only popover.
-  await page.getByRole("button", { name: "Agents" }).click();
+  await page.getByRole("button", { name: "智能体" }).click();
   const claudeMeter = topicComposer.getByRole("button", {
     name: /上下文窗口 20%/,
   });

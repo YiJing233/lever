@@ -325,7 +325,7 @@ test("question timeout setting persists and auto-proceeds with recommendation on
   );
   await waitRunStatus(page.request, pauseRun.id, "waiting_user");
 
-  await page.getByRole("button", { name: "Agents" }).click();
+  await page.getByRole("button", { name: "智能体" }).click();
   await page
     .getByRole("button", { name: agAgent.name, exact: true })
     .first()

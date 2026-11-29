@@ -378,7 +378,7 @@ button:focus-visible,
 .navigation-item > .subscription-usage-overflow {
   display: none;
 }
-@container primary-navigation (min-width: 8rem) {
+@container primary-navigation (min-width: 6.75rem) {
   .navigation-item > .subscription-usage-overflow {
     display: block;
   }

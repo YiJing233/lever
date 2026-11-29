@@ -213,7 +213,7 @@ test("Delegation defaults to quiet sidebar and unified Topic chat, and supports 
 
     // 2. Under default silent + single mode, delegate from lead -> helper stays quiet in sidebar,
     //    and clicking the delegation card opens the Topic side-by-side with back navigation.
-    await page.getByRole("button", { name: "Agents", exact: true }).click();
+    await page.getByRole("button", { name: "智能体", exact: true }).click();
     const sidebar = page.locator("#agent-sidebar");
     const helperGroup = sidebar.locator(`[data-agent-id="${helper.id}"]`);
     await sidebar.locator(`[data-agent-id="${lead.id}"] .agent-select`).click();
@@ -289,7 +289,7 @@ test("Delegation defaults to quiet sidebar and unified Topic chat, and supports 
       .click();
     expect((await savedMode).ok()).toBeTruthy();
 
-    await page.getByRole("button", { name: "Agents", exact: true }).click();
+    await page.getByRole("button", { name: "智能体", exact: true }).click();
     await sidebar.locator(`[data-agent-id="${lead.id}"] .agent-select`).click();
     const leadChatRes = await page.request.get("/api/overview");
     const ov = (await leadChatRes.json()) as {

@@ -245,7 +245,7 @@ test("opening unread Chats and Topics lands at the start of the first unread mes
   for (let i = 0; i < 12; i++) {
     await postAndWait(chatA.id, "reply", `后续未读追问 ${i + 1}`, topicRoot.sessionId);
   }
-  await nav.getByRole("button", { name: "Agents", exact: true }).click();
+  await nav.getByRole("button", { name: "智能体", exact: true }).click();
   // Returning to Agents with the Topic already visible in the side pane opens
   // it while unread and jumps directly to the start of the follow-up turn.
   await expect(topicRow.locator(".agent-unread")).toHaveCount(0);
@@ -262,7 +262,7 @@ test("opening unread Chats and Topics lands at the start of the first unread mes
   });
   await nav.getByRole("button", { name: "工作", exact: true }).click();
   await expect(topicPanel).toHaveAttribute("data-visible", "false");
-  await nav.getByRole("button", { name: "Agents", exact: true }).click();
+  await nav.getByRole("button", { name: "智能体", exact: true }).click();
   await expect
     .poll(() =>
       topicScroll.evaluate(
@@ -283,7 +283,7 @@ test("opening unread Chats and Topics lands at the start of the first unread mes
     )
     .toBeLessThanOrEqual(2);
   await nav.getByRole("button", { name: "工作", exact: true }).click();
-  await nav.getByRole("button", { name: "Agents", exact: true }).click();
+  await nav.getByRole("button", { name: "智能体", exact: true }).click();
   await expect
     .poll(() =>
       topicScroll.evaluate(

@@ -158,7 +158,7 @@ test("quiet automations keep their history and surface requests under Agents", a
     },
   });
   const pending = await fire(await attention.json(), "waiting_user");
-  await page.getByRole("button", { name: "Agents", exact: true }).click();
+  await page.getByRole("button", { name: "智能体", exact: true }).click();
   const sidebar = page.locator("#agent-sidebar");
   const group = sidebar.locator(`[data-agent-id="${agent.id}"]`);
   const toggle = group.getByRole("button", { name: /展开或收起/ });
