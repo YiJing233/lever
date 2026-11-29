@@ -9,8 +9,11 @@ import {
 import { cjk } from "@streamdown/cjk";
 import { cn } from "cn";
 import { CodeSnippet } from "./code-block";
+import { markdownMath, normalizeMarkdownMath } from "./markdown-math";
 import { MermaidBlock } from "./mermaid-block";
 import { ResponseTable } from "./response-table";
+
+const streamdownPlugins = { cjk, math: markdownMath };
 
 export const MessageResponse = memo(function MessageResponse({
   text,
@@ -62,9 +65,10 @@ export const MessageResponse = memo(function MessageResponse({
     }),
     [t, overrides],
   );
+  const normalizedText = useMemo(() => normalizeMarkdownMath(text), [text]);
   return (
     <Streamdown
-      plugins={{ cjk }}
+      plugins={streamdownPlugins}
       isAnimating={running}
       // Keep the render tree stable so completion preserves open table dialogs.
       mode={mode}
@@ -76,7 +80,7 @@ export const MessageResponse = memo(function MessageResponse({
       rehypePlugins={rehypePlugins}
       BlockComponent={BlockComponent}
     >
-      {text}
+      {normalizedText}
     </Streamdown>
   );
 });

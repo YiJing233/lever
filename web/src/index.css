@@ -2,6 +2,7 @@
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
 @import "@fontsource-variable/geist";
+@import "katex/dist/katex.min.css";
 
 @custom-variant dark (&:is(.dark *));
 
@@ -1949,6 +1950,28 @@ button:focus-visible,
 .chat-response {
   display: flex;
   flex-direction: column;
+}
+.katex {
+  font-size: 1.12em;
+}
+.katex-display {
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding-block: 0.2em;
+}
+.katex-display > .katex {
+  font-size: 1.15em;
+}
+.chat-response > .katex-display {
+  margin-top: 0.25em;
+  margin-bottom: 1.25em;
+}
+.chat-response > .katex-display:first-child {
+  margin-top: 0;
+}
+.chat-response > .katex-display:last-child {
+  margin-bottom: 0;
 }
 .chat-inline-image {
   display: inline-block;
