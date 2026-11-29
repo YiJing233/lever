@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Check, ImagePlus, LoaderCircle, SmilePlus, Upload } from "lucide-react";
 import type { Agent, Avatar } from "@/api/types.gen";
@@ -9,7 +9,11 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { AgentAvatar, avatarImageSrc } from "./AgentAvatar";
 import { avatarPalette, defaultAvatar } from "./avatarPalette";
-import { avatarIconNames, popularAvatarIcons } from "./avatarIcons";
+import {
+  getLoadedAvatarIcons,
+  loadAvatarIcons,
+  popularAvatarIcons,
+} from "./popularAvatarIcons";
 
 const MAX_AVATAR_BYTES = 5 * 1024 * 1024;
 const MAX_AVATAR_DIMENSION = 512;
@@ -23,13 +27,24 @@ class AvatarImageError extends Error {
   }
 }
 
-function loadImageElement(file: File): Promise<HTMLImageElement> {
+type DecodedImage = {
+  source: CanvasImageSource;
+  width: number;
+  height: number;
+  close?: () => void;
+};
+
+function loadImageElement(file: File): Promise<DecodedImage> {
   return new Promise((resolve, reject) => {
     const url = URL.createObjectURL(file);
     const img = new Image();
     img.onload = () => {
       URL.revokeObjectURL(url);
-      resolve(img);
+      resolve({
+        source: img,
+        width: img.naturalWidth,
+        height: img.naturalHeight,
+      });
     };
     img.onerror = () => {
       URL.revokeObjectURL(url);
@@ -39,68 +54,93 @@ function loadImageElement(file: File): Promise<HTMLImageElement> {
   });
 }
 
+async function decodeAvatarSource(file: File): Promise<DecodedImage> {
+  if (
+    file.type !== "image/svg+xml" &&
+    typeof createImageBitmap === "function"
+  ) {
+    try {
+      const bitmap = await createImageBitmap(file);
+      return {
+        source: bitmap,
+        width: bitmap.width,
+        height: bitmap.height,
+        close: () => bitmap.close(),
+      };
+    } catch {
+      // Fall back to HTMLImageElement for formats createImageBitmap cannot decode.
+    }
+  }
+  return loadImageElement(file);
+}
+
 async function prepareAvatarImage(file: File): Promise<File> {
   if (file.size === 0) throw new AvatarImageError("invalid");
   if (file.type === "image/gif") {
     if (file.size > MAX_AVATAR_BYTES) throw new AvatarImageError("tooLarge");
     return file;
   }
-  const img = await loadImageElement(file);
-  const width = img.naturalWidth;
-  const height = img.naturalHeight;
-  if (width <= 0 || height <= 0) throw new AvatarImageError("invalid");
-  if (
-    DIRECT_AVATAR_TYPES.has(file.type) &&
-    file.size <= MAX_AVATAR_BYTES &&
-    Math.max(width, height) <= MAX_AVATAR_DIMENSION
-  ) {
-    return file;
-  }
-  const sourceSide = Math.min(width, height);
-  const sx = (width - sourceSide) / 2;
-  const sy = (height - sourceSide) / 2;
-  const targetSide =
-    file.type === "image/svg+xml"
-      ? MAX_AVATAR_DIMENSION
-      : Math.min(MAX_AVATAR_DIMENSION, sourceSide);
-  const canvas = document.createElement("canvas");
-  canvas.width = targetSide;
-  canvas.height = targetSide;
-  const ctx = canvas.getContext("2d");
-  if (!ctx) {
-    if (DIRECT_AVATAR_TYPES.has(file.type) && file.size <= MAX_AVATAR_BYTES)
+  const decoded = await decodeAvatarSource(file);
+  try {
+    const { width, height } = decoded;
+    if (width <= 0 || height <= 0) throw new AvatarImageError("invalid");
+    if (
+      DIRECT_AVATAR_TYPES.has(file.type) &&
+      file.size <= MAX_AVATAR_BYTES &&
+      Math.max(width, height) <= MAX_AVATAR_DIMENSION
+    ) {
       return file;
-    throw new AvatarImageError("invalid");
-  }
-  ctx.drawImage(
-    img,
-    sx,
-    sy,
-    sourceSide,
-    sourceSide,
-    0,
-    0,
-    targetSide,
-    targetSide,
-  );
-  const outputType = file.type === "image/jpeg" ? "image/jpeg" : "image/png";
-  const blob = await new Promise<Blob | null>((resolve) =>
-    canvas.toBlob(
-      resolve,
-      outputType,
-      outputType === "image/jpeg" ? 0.9 : undefined,
-    ),
-  );
-  if (!blob || blob.size === 0 || blob.size > MAX_AVATAR_BYTES) {
-    if (DIRECT_AVATAR_TYPES.has(file.type) && file.size <= MAX_AVATAR_BYTES)
-      return file;
-    throw new AvatarImageError(
-      blob && blob.size > MAX_AVATAR_BYTES ? "tooLarge" : "invalid",
+    }
+    const sourceSide = Math.min(width, height);
+    const sx = (width - sourceSide) / 2;
+    const sy = (height - sourceSide) / 2;
+    const targetSide =
+      file.type === "image/svg+xml"
+        ? MAX_AVATAR_DIMENSION
+        : Math.min(MAX_AVATAR_DIMENSION, sourceSide);
+    const canvas = document.createElement("canvas");
+    canvas.width = targetSide;
+    canvas.height = targetSide;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) {
+      if (DIRECT_AVATAR_TYPES.has(file.type) && file.size <= MAX_AVATAR_BYTES)
+        return file;
+      throw new AvatarImageError("invalid");
+    }
+    ctx.drawImage(
+      decoded.source,
+      sx,
+      sy,
+      sourceSide,
+      sourceSide,
+      0,
+      0,
+      targetSide,
+      targetSide,
     );
+    const requestedType =
+      file.type === "image/jpeg" ? "image/jpeg" : "image/webp";
+    const blob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob(resolve, requestedType, 0.88),
+    );
+    if (!blob || blob.size === 0 || blob.size > MAX_AVATAR_BYTES) {
+      if (DIRECT_AVATAR_TYPES.has(file.type) && file.size <= MAX_AVATAR_BYTES)
+        return file;
+      throw new AvatarImageError(
+        blob && blob.size > MAX_AVATAR_BYTES ? "tooLarge" : "invalid",
+      );
+    }
+    const finalType = blob.type || requestedType;
+    const ext =
+      finalType === "image/jpeg"
+        ? "jpg"
+        : finalType === "image/webp"
+          ? "webp"
+          : "png";
+    return new File([blob], `avatar.${ext}`, { type: finalType });
+  } finally {
+    decoded.close?.();
   }
-  return new File([blob], outputType === "image/jpeg" ? "avatar.jpg" : "avatar.png", {
-    type: outputType,
-  });
 }
 
 function pickerMode(kind?: string) {
@@ -273,6 +313,7 @@ export default function AvatarPicker({
     () => value?.color || defaultAvatar.color,
   );
   const [query, setQuery] = useState("");
+  const [iconCatalog, setIconCatalog] = useState(getLoadedAvatarIcons);
   const [custom, setCustom] = useState(() =>
     value?.kind === "emoji" && !emojis.includes(value.value)
       ? firstGrapheme(value.value)
@@ -283,25 +324,59 @@ export default function AvatarPicker({
   );
   const [dragging, setDragging] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [previewSrc, setPreviewSrc] = useState("");
   const [uploadError, setUploadError] = useState("");
   const fileInput = useRef<HTMLInputElement>(null);
+  const previewUrlRef = useRef("");
   const uploadSeq = useRef(0);
   const mounted = useRef(true);
+
+  const replacePreviewUrl = (nextUrl: string) => {
+    if (previewUrlRef.current && previewUrlRef.current !== nextUrl) {
+      URL.revokeObjectURL(previewUrlRef.current);
+    }
+    previewUrlRef.current = nextUrl;
+    if (mounted.current) setPreviewSrc(nextUrl);
+  };
+
   useEffect(() => {
     mounted.current = true;
     return () => {
       mounted.current = false;
+      if (previewUrlRef.current) {
+        URL.revokeObjectURL(previewUrlRef.current);
+        previewUrlRef.current = "";
+      }
     };
   }, []);
+
+  useEffect(() => {
+    if (mode !== "lucide" || iconCatalog) return;
+    let active = true;
+    void loadAvatarIcons().then((mod) => {
+      if (active) setIconCatalog(() => mod);
+    });
+    return () => {
+      active = false;
+    };
+  }, [mode, iconCatalog]);
 
   const hasImageAvatar = !!avatarImageSrc(value);
   const usesColor = value?.kind !== "image" && value?.kind !== "preset";
   const normalized = query.toLowerCase().replace(/[^a-z0-9]/g, "");
-  const names = normalized
-    ? avatarIconNames
-        .filter((name) => name.toLowerCase().includes(normalized))
-        .slice(0, 60)
-    : popularAvatarIcons;
+  const loadingSearchIcons = !!normalized && !iconCatalog;
+  const names = useMemo(() => {
+    if (!normalized) return popularAvatarIcons;
+    if (!iconCatalog) return [];
+    const matches: string[] = [];
+    for (const entry of iconCatalog.avatarIconEntries) {
+      if (entry.lower.includes(normalized)) {
+        matches.push(entry.name);
+        if (matches.length >= 60) break;
+      }
+    }
+    return matches;
+  }, [normalized, iconCatalog]);
   const iconColor = (usesColor ? value?.color : undefined) || pickedColor;
   const choose = (kind: string, text: string) =>
     onChange({
@@ -320,13 +395,23 @@ export default function AvatarPicker({
     setUploading(true);
     try {
       const prepared = await prepareAvatarImage(file);
+      if (!mounted.current || uploadSeq.current !== seq) return;
+      replacePreviewUrl(URL.createObjectURL(prepared));
       const form = new FormData();
       form.append("file", prepared);
       const uploaded = await api<Avatar>("/avatars", form);
+      const serverSrc = avatarImageSrc(uploaded);
+      if (serverSrc) {
+        const preload = new Image();
+        preload.src = serverSrc;
+        await preload.decode().catch(() => {});
+      }
       if (!mounted.current || uploadSeq.current !== seq) return;
+      replacePreviewUrl("");
       onChange(uploaded);
     } catch (error) {
       if (!mounted.current || uploadSeq.current !== seq) return;
+      replacePreviewUrl("");
       if (error instanceof AvatarImageError) {
         setUploadError(
           t(
@@ -371,36 +456,47 @@ export default function AvatarPicker({
             value={query}
             onChange={(event) => setQuery(event.target.value)}
           />
-          <div className="avatar-option-grid">
-            {names.map((icon) => {
-              const avatar = {
-                kind: "lucide",
-                value: icon,
-                color: iconColor,
-              };
-              return (
-                <Button
-                  key={icon}
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  aria-label={icon}
-                  title={icon}
-                  aria-pressed={
-                    value?.kind === "lucide" && value.value === icon
-                  }
-                  className="aria-pressed:bg-accent"
-                  onClick={() => onChange(avatar)}
-                >
-                  <AgentAvatar agent={{ id, name, avatar }} size="sm" />
-                </Button>
-              );
-            })}
-          </div>
-          {!names.length && (
-            <p className="text-sm text-muted-foreground">
-              {t("agents.noIcons")}
-            </p>
+          {loadingSearchIcons ? (
+            <div className="flex justify-center py-4">
+              <LoaderCircle
+                className="size-4 animate-spin text-muted-foreground"
+                aria-hidden="true"
+              />
+            </div>
+          ) : (
+            <>
+              <div className="avatar-option-grid">
+                {names.map((icon) => {
+                  const avatar = {
+                    kind: "lucide",
+                    value: icon,
+                    color: iconColor,
+                  };
+                  return (
+                    <Button
+                      key={icon}
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      aria-label={icon}
+                      title={icon}
+                      aria-pressed={
+                        value?.kind === "lucide" && value.value === icon
+                      }
+                      className="aria-pressed:bg-accent"
+                      onClick={() => onChange(avatar)}
+                    >
+                      <AgentAvatar agent={{ id, name, avatar }} size="sm" />
+                    </Button>
+                  );
+                })}
+              </div>
+              {!names.length && (
+                <p className="text-sm text-muted-foreground">
+                  {t("agents.noIcons")}
+                </p>
+              )}
+            </>
           )}
         </TabsContent>
         <TabsContent value="emoji" className="space-y-3">
@@ -534,7 +630,16 @@ export default function AvatarPicker({
               if (file) void uploadImage(file);
             }}
           >
-            {hasImageAvatar ? (
+            {previewSrc ? (
+              <span className="agent-avatar" data-kind="image" aria-hidden="true">
+                <img
+                  src={previewSrc}
+                  alt=""
+                  draggable={false}
+                  className="agent-avatar-image"
+                />
+              </span>
+            ) : hasImageAvatar ? (
               <AgentAvatar agent={agent} />
             ) : (
               <span
@@ -625,6 +730,7 @@ export default function AvatarPicker({
         variant="ghost"
         className="w-full"
         onClick={() => {
+          replacePreviewUrl("");
           onChange(defaultAvatar);
           setMode(defaultAvatar.kind);
           setPickedColor(defaultAvatar.color);

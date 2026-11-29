@@ -10,8 +10,6 @@ import { ProjectDialog } from "@/features/projects/ProjectDialog";
 import { copyKey, worktreeOptionsKey } from "@/features/worktrees/queries";
 import { useTranslation } from "react-i18next";
 import {
-  lazy,
-  Suspense,
   useEffect,
   useId,
   useLayoutEffect,
@@ -99,7 +97,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { ErrorNotice, Loading } from "@/components/common";
+import { ErrorNotice } from "@/components/common";
 import { AGENT_PERMISSION_POLICIES } from "@/features/runtime/permissionPolicy";
 import { useProviders } from "@/features/runtime/queries";
 import { displayPath } from "@/lib/paths";
@@ -129,7 +127,7 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
-const AvatarPicker = lazy(() => import("./AvatarPicker"));
+import AvatarPicker from "./AvatarPicker";
 
 function profileContentSignature(agent: Agent, homeDir: string) {
   const { createdAt: _createdAt, updatedAt: _updatedAt, ...rest } = agent;
@@ -475,7 +473,7 @@ export function Profile({
       }),
   });
 
-  function applySavedAgent(saved: Agent) {
+  function applySavedAgent(saved: Agent, previous?: Agent) {
     queryClient.setQueryData<Overview>(
       ["overview"],
       (data) =>
@@ -487,11 +485,34 @@ export function Profile({
         },
     );
     void queryClient.invalidateQueries({ queryKey: ["overview"] });
-    void queryClient.invalidateQueries({ queryKey: ["skills"] });
-    void queryClient.invalidateQueries({ queryKey: copyKey(saved.id) });
-    void queryClient.invalidateQueries({
-      queryKey: worktreeOptionsKey(saved.id),
-    });
+    const skillsChanged =
+      !previous ||
+      previous.archived !== saved.archived ||
+      previous.profile.provider !== saved.profile.provider ||
+      previous.profile.projectId !== saved.profile.projectId ||
+      JSON.stringify(previous.profile.roots) !==
+        JSON.stringify(saved.profile.roots) ||
+      JSON.stringify(previous.profile.skills ?? []) !==
+        JSON.stringify(saved.profile.skills ?? []) ||
+      JSON.stringify(previous.profile.disabledSkills ?? []) !==
+        JSON.stringify(saved.profile.disabledSkills ?? []);
+    if (skillsChanged) {
+      void queryClient.invalidateQueries({ queryKey: ["skills"] });
+    }
+    const scopeChanged =
+      !previous ||
+      previous.profile.projectId !== saved.profile.projectId ||
+      previous.profile.primaryRootId !== saved.profile.primaryRootId ||
+      JSON.stringify(previous.profile.roots) !==
+        JSON.stringify(saved.profile.roots) ||
+      JSON.stringify(previous.profile.worktreeSetup ?? {}) !==
+        JSON.stringify(saved.profile.worktreeSetup ?? {});
+    if (scopeChanged) {
+      void queryClient.invalidateQueries({ queryKey: copyKey(saved.id) });
+      void queryClient.invalidateQueries({
+        queryKey: worktreeOptionsKey(saved.id),
+      });
+    }
   }
 
   // Creation mode uses an explicit submit mutation.
@@ -538,6 +559,7 @@ export function Profile({
       updatedAt: saved.updatedAt,
     }),
     onSaved: (saved, _sent, sentSig) => {
+      const previous = prevSavedRef.current;
       archiveSave.reset();
       prevSavedRef.current = saved;
       seenUpdatedAts.current.add(saved.updatedAt);
@@ -550,7 +572,7 @@ export function Profile({
       } else {
         setBaseDraft((current) => ({ ...current, updatedAt: saved.updatedAt }));
       }
-      applySavedAgent(saved);
+      applySavedAgent(saved, previous);
     },
   });
 
@@ -560,13 +582,14 @@ export function Profile({
     mutationFn: (value: Agent) =>
       api<Agent>(`/agents/${existingAgent!.id}`, value, "PUT"),
     onSuccess: (saved) => {
+      const previous = prevSavedRef.current;
       prevSavedRef.current = saved;
       seenUpdatedAts.current.add(saved.updatedAt);
       dirtyByUserRef.current = false;
       setSavedProfile(saved);
       setBaseDraft(saved);
       autoSave.syncSaved(profileContentSignature(saved, homeDir));
-      applySavedAgent(saved);
+      applySavedAgent(saved, previous);
     },
   });
 
@@ -1213,14 +1236,12 @@ export function Profile({
           if (event.target === document.body) event.preventDefault();
         }}
       >
-        <Suspense fallback={<Loading />}>
-          <AvatarPicker
-            agent={draft}
-            onChange={(avatar) =>
-              updateDraft((current) => ({ ...current, avatar }), "immediate")
-            }
-          />
-        </Suspense>
+        <AvatarPicker
+          agent={draft}
+          onChange={(avatar) =>
+            updateDraft((current) => ({ ...current, avatar }), "immediate")
+          }
+        />
       </PopoverContent>
     </Popover>
   );

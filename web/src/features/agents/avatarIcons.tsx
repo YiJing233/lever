@@ -1,34 +1,29 @@
-// Keep the full library in one lazy chunk, shared by the picker and saved avatars.
-import { icons, CircleHelp, type LucideProps } from "lucide-react";
+// Keep the full library in one lazy chunk, loaded only for icon search or non-popular saved avatars.
+import {
+  icons,
+  CircleHelp,
+  type LucideIcon,
+  type LucideProps,
+} from "lucide-react";
+
+export { popularAvatarIcons } from "./popularAvatarIcons";
 
 export const avatarIconNames = Object.keys(icons);
-export const popularAvatarIcons = [
-  "Bot",
-  "Code",
-  "Terminal",
-  "Folders",
-  "Globe",
-  "Server",
-  "Database",
-  "Sparkles",
-  "Monitor",
-  "Cloud",
-  "Package",
-  "BookOpen",
-  "FlaskConical",
-  "ShieldCheck",
-  "Rocket",
-  "Gamepad2",
-  "Music",
-  "Image",
-  "GitBranch",
-  "Workflow",
-  "Wrench",
-  "Layers",
-  "Leaf",
-  "Brain",
-];
-export function AvatarIcon({ name, ...props }: LucideProps & { name: string }) {
-  const Icon = icons[name as keyof typeof icons] ?? CircleHelp;
+export const avatarIconEntries = avatarIconNames.map((name) => ({
+  name,
+  lower: name.toLowerCase(),
+}));
+
+export function resolveAvatarIcon(name: string): LucideIcon {
+  return (
+    (icons[name as keyof typeof icons] as LucideIcon | undefined) ?? CircleHelp
+  );
+}
+
+export function AvatarIcon({
+  name,
+  ...props
+}: LucideProps & { name: string }) {
+  const Icon = resolveAvatarIcon(name);
   return <Icon {...props} />;
 }
