@@ -1,4 +1,5 @@
 import type { Chat, Conversation } from "../../api/types.gen.ts";
+import { draftUpdatedAtIso } from "../chat/composerDraft.ts";
 import type { AgentTopicSort } from "../settings/Preferences.tsx";
 
 function subMillisecondNanos(iso: string): number {
@@ -56,10 +57,12 @@ export function conversationCreatedAt(
 export function conversationActivityAt(
   conversation: Pick<Conversation, "createdAt" | "messageAt" | "finishedAt">,
   chat?: Pick<Chat, "createdAt" | "updatedAt">,
+  draftUpdatedAt?: number,
 ): string {
   const activity = latestIsoTimestamp(
     conversation.messageAt,
     conversation.finishedAt,
+    draftUpdatedAtIso(draftUpdatedAt),
   );
   if (activity) return activity;
   return (
@@ -70,24 +73,55 @@ export function conversationActivityAt(
   );
 }
 
-export type SortableSidebarConversation = {
-  conversation: Pick<
-    Conversation,
-    "id" | "createdAt" | "messageAt" | "finishedAt"
-  >;
-  chat?: Pick<Chat, "createdAt" | "updatedAt">;
+export type SortableSidebarEntry = {
+  id: string;
   pinIndex?: number;
+  createdAt?: string;
+  activityAt?: string;
+  fallbackTop?: boolean;
 };
 
+export function sidebarConversationTimestamps(
+  conversation: Pick<
+    Conversation,
+    "createdAt" | "messageAt" | "finishedAt"
+  > & { kind?: string },
+  chat?: Pick<Chat, "createdAt" | "updatedAt">,
+  draftUpdatedAt?: number,
+): Pick<SortableSidebarEntry, "createdAt" | "activityAt"> {
+  const draftIso = draftUpdatedAtIso(draftUpdatedAt);
+  const baseCreated = conversationCreatedAt(conversation, chat);
+  // A new unsent draft in a Chat composer is composing a fresh message/topic,
+  // matching standalone Chat draft rows consistently in both sort modes.
+  const createdAt =
+    conversation.kind === "main" && draftIso
+      ? latestIsoTimestamp(baseCreated, draftIso)
+      : baseCreated;
+  const activityAt = conversationActivityAt(conversation, chat, draftUpdatedAt);
+  return { createdAt, activityAt };
+}
+
+export function sidebarDraftTimestamps(
+  chat?: Pick<Chat, "createdAt" | "updatedAt">,
+  draftUpdatedAt?: number,
+): Pick<SortableSidebarEntry, "createdAt" | "activityAt" | "fallbackTop"> {
+  const draftIso = draftUpdatedAtIso(draftUpdatedAt);
+  return {
+    createdAt: latestIsoTimestamp(draftIso, chat?.createdAt),
+    activityAt: latestIsoTimestamp(draftIso, chat?.updatedAt, chat?.createdAt),
+    fallbackTop: !draftIso && !chat,
+  };
+}
+
 /**
- * Orders an Agent's sidebar conversation sub-list:
+ * Orders an Agent's unified sidebar child list (conversations + standalone draft rows):
  * 1. Pinned topics stay at the top in their explicit pin order.
  * 2. Unpinned items are ordered newest-created first by default ("created"),
  *    or most-recently-active first ("recent") based on user preference.
  */
-export function compareSidebarConversations(
-  a: SortableSidebarConversation,
-  b: SortableSidebarConversation,
+export function compareSidebarEntries(
+  a: SortableSidebarEntry,
+  b: SortableSidebarEntry,
   sort: AgentTopicSort,
   unpinnedIndex: number,
 ): number {
@@ -95,22 +129,61 @@ export function compareSidebarConversations(
     (a.pinIndex ?? unpinnedIndex) - (b.pinIndex ?? unpinnedIndex);
   if (pinOrder !== 0) return pinOrder;
 
-  const aCreated = conversationCreatedAt(a.conversation, a.chat);
-  const bCreated = conversationCreatedAt(b.conversation, b.chat);
-  const aActivity = conversationActivityAt(a.conversation, a.chat);
-  const bActivity = conversationActivityAt(b.conversation, b.chat);
+  if (Boolean(a.fallbackTop) !== Boolean(b.fallbackTop)) {
+    return a.fallbackTop ? -1 : 1;
+  }
 
   if (sort === "recent") {
-    const activityOrder = compareIsoTimestamps(bActivity, aActivity);
+    const activityOrder = compareIsoTimestamps(b.activityAt, a.activityAt);
     if (activityOrder !== 0) return activityOrder;
-    const createdOrder = compareIsoTimestamps(bCreated, aCreated);
+    const createdOrder = compareIsoTimestamps(b.createdAt, a.createdAt);
     if (createdOrder !== 0) return createdOrder;
   } else {
-    const createdOrder = compareIsoTimestamps(bCreated, aCreated);
+    const createdOrder = compareIsoTimestamps(b.createdAt, a.createdAt);
     if (createdOrder !== 0) return createdOrder;
-    const activityOrder = compareIsoTimestamps(bActivity, aActivity);
+    const activityOrder = compareIsoTimestamps(b.activityAt, a.activityAt);
     if (activityOrder !== 0) return activityOrder;
   }
 
-  return a.conversation.id.localeCompare(b.conversation.id);
+  return a.id.localeCompare(b.id);
+}
+
+export type SortableSidebarConversation = {
+  conversation: Pick<
+    Conversation,
+    "id" | "createdAt" | "messageAt" | "finishedAt"
+  > & { kind?: string };
+  chat?: Pick<Chat, "createdAt" | "updatedAt">;
+  pinIndex?: number;
+  draftUpdatedAt?: number;
+};
+
+export function compareSidebarConversations(
+  a: SortableSidebarConversation,
+  b: SortableSidebarConversation,
+  sort: AgentTopicSort,
+  unpinnedIndex: number,
+): number {
+  return compareSidebarEntries(
+    {
+      id: a.conversation.id,
+      pinIndex: a.pinIndex,
+      ...sidebarConversationTimestamps(
+        a.conversation,
+        a.chat,
+        a.draftUpdatedAt,
+      ),
+    },
+    {
+      id: b.conversation.id,
+      pinIndex: b.pinIndex,
+      ...sidebarConversationTimestamps(
+        b.conversation,
+        b.chat,
+        b.draftUpdatedAt,
+      ),
+    },
+    sort,
+    unpinnedIndex,
+  );
 }

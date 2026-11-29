@@ -5,8 +5,10 @@ import {
   clearSubmission,
   conversationDraftKey,
   formatDraftPreview,
+  getComposerDraftActivitySnapshot,
   hasStoredComposerInput,
   readComposerDraftSummary,
+  readComposerDraftUpdatedAt,
   saveComposerDraft,
   saveSubmission,
   syncAllComposerDrafts,
@@ -317,4 +319,58 @@ test("formatDraftPreview falls back cleanly across draft content kinds", () => {
     ),
     "agents.draftEditing:{}",
   );
+});
+
+test("tracks draft updatedAt on input changes, preserves it on metadata-only updates, and clears on discard", () => {
+  const realNow = Date.now;
+  let now = 1_700_000_000_000;
+  Date.now = () => now;
+  try {
+    saveComposerDraft("chat-a", emptyDraft({ content: textPrompt("") }));
+    assert.equal(readComposerDraftUpdatedAt("chat-a"), undefined);
+    assert.equal(getComposerDraftActivitySnapshot().has("chat-a"), false);
+
+    now = 1_700_000_001_000;
+    saveComposerDraft("chat-a", emptyDraft({ content: textPrompt("第一条草稿") }));
+    assert.equal(readComposerDraftUpdatedAt("chat-a"), 1_700_000_001_000);
+    assert.equal(
+      getComposerDraftActivitySnapshot().get("chat-a"),
+      1_700_000_001_000,
+    );
+
+    // Changing only selection metadata keeps the draft's original activity timestamp.
+    now = 1_700_000_005_000;
+    saveComposerDraft(
+      "chat-a",
+      emptyDraft({
+        content: textPrompt("第一条草稿"),
+        sessionSelection: {
+          provider: "claude",
+          model: "sonnet",
+          effort: "high",
+          fast: false,
+        },
+      }),
+    );
+    assert.equal(readComposerDraftUpdatedAt("chat-a"), 1_700_000_001_000);
+
+    // Editing text advances updatedAt.
+    now = 1_700_000_009_000;
+    saveComposerDraft(
+      "chat-a",
+      emptyDraft({ content: textPrompt("第一条草稿（已更新）") }),
+    );
+    assert.equal(readComposerDraftUpdatedAt("chat-a"), 1_700_000_009_000);
+    assert.equal(
+      getComposerDraftActivitySnapshot().get("chat-a"),
+      1_700_000_009_000,
+    );
+
+    // Clearing the draft removes its activity timestamp.
+    clearComposerDraft("chat-a");
+    assert.equal(readComposerDraftUpdatedAt("chat-a"), undefined);
+    assert.equal(getComposerDraftActivitySnapshot().has("chat-a"), false);
+  } finally {
+    Date.now = realNow;
+  }
 });

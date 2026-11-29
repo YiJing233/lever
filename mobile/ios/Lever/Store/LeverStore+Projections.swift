@@ -132,13 +132,21 @@ extension LeverStore {
                 let agent = agentsMap[aid]
                 let chats = (chatsByAgent[aid] ?? []).sorted { lhs, rhs in
                     let lSessTime = (sessionsByChat[lhs.id] ?? []).reduce(0.0) { acc, s in
-                        max(acc, s.latestSessionActivity.timestamp)
+                        let topicDraftTime = s.type == "topic"
+                            ? (composerDraftUpdatedAt(forKey: topicDraftKey(deviceId: device.id, topicId: s.id)) ?? 0)
+                            : 0
+                        return max(acc, max(s.latestSessionActivity.timestamp, topicDraftTime))
                     }
                     let rSessTime = (sessionsByChat[rhs.id] ?? []).reduce(0.0) { acc, s in
-                        max(acc, s.latestSessionActivity.timestamp)
+                        let topicDraftTime = s.type == "topic"
+                            ? (composerDraftUpdatedAt(forKey: topicDraftKey(deviceId: device.id, topicId: s.id)) ?? 0)
+                            : 0
+                        return max(acc, max(s.latestSessionActivity.timestamp, topicDraftTime))
                     }
-                    let lTime = max(lSessTime, max(LeverDate.timestamp(lhs.updatedAt), LeverDate.timestamp(lhs.createdAt)))
-                    let rTime = max(rSessTime, max(LeverDate.timestamp(rhs.updatedAt), LeverDate.timestamp(rhs.createdAt)))
+                    let lChatDraft = composerDraftUpdatedAt(forKey: chatDraftKey(deviceId: device.id, chatId: lhs.id)) ?? 0
+                    let rChatDraft = composerDraftUpdatedAt(forKey: chatDraftKey(deviceId: device.id, chatId: rhs.id)) ?? 0
+                    let lTime = max(max(lSessTime, lChatDraft), max(LeverDate.timestamp(lhs.updatedAt), LeverDate.timestamp(lhs.createdAt)))
+                    let rTime = max(max(rSessTime, rChatDraft), max(LeverDate.timestamp(rhs.updatedAt), LeverDate.timestamp(rhs.createdAt)))
                     if lTime != rTime { return lTime > rTime }
                     return lhs.id < rhs.id
                 }
@@ -153,6 +161,7 @@ extension LeverStore {
                 var bestSessionTime: TimeInterval = 0
                 var bestSessionPreview: String = ""
                 var bestTimeRaw: String?
+                var bestDraftTime: TimeInterval = 0
                 var topicCandidates: [(createdTime: TimeInterval, activityTime: TimeInterval, cue: ActiveTopicCue)] = []
                 var draftCount = 0
                 var bestTopicDraftPreview: String?
@@ -162,13 +171,16 @@ extension LeverStore {
                 let newDraftPreview = composerDraftPreview(forKey: newDraftKey)
                 if newDraftPreview != nil {
                     draftCount += 1
+                    bestDraftTime = max(bestDraftTime, composerDraftUpdatedAt(forKey: newDraftKey) ?? 0)
                 }
 
                 var visibleChats: [ArchiveRecord] = []
                 for chat in chats {
-                    let hasChatDraft = hasComposerDraftInput(forKey: chatDraftKey(deviceId: device.id, chatId: chat.id))
+                    let cDraftKey = chatDraftKey(deviceId: device.id, chatId: chat.id)
+                    let hasChatDraft = hasComposerDraftInput(forKey: cDraftKey)
                     if hasChatDraft {
                         draftCount += 1
+                        bestDraftTime = max(bestDraftTime, composerDraftUpdatedAt(forKey: cDraftKey) ?? 0)
                     }
                     let chatSessions = sessionsByChat[chat.id] ?? []
                     var hasForegroundSession = false
@@ -239,11 +251,12 @@ extension LeverStore {
                             let tDraftKey = topicDraftKey(deviceId: device.id, topicId: sess.id)
                             let tDraftPreview = composerDraftPreview(forKey: tDraftKey)
                             let hasTopicDraft = tDraftPreview != nil
+                            let tDraftUpdatedAt = hasTopicDraft ? (composerDraftUpdatedAt(forKey: tDraftKey) ?? 0) : 0
                             if let tDraftPreview {
                                 draftCount += 1
-                                let updatedAt = composerDraft(forKey: tDraftKey)?.updatedAt ?? 0
-                                if updatedAt > bestTopicDraftUpdatedAt {
-                                    bestTopicDraftUpdatedAt = updatedAt
+                                bestDraftTime = max(bestDraftTime, tDraftUpdatedAt)
+                                if tDraftUpdatedAt > bestTopicDraftUpdatedAt {
+                                    bestTopicDraftUpdatedAt = tDraftUpdatedAt
                                     bestTopicDraftPreview = tDraftPreview
                                 }
                             }
@@ -259,6 +272,10 @@ extension LeverStore {
                                     cueStatus = "idle"
                                 }
                                 let cueCanClear = !state.blocked && !hasTopicDraft && !isPinned
+                                let topicActivityTime = max(sessTime, tDraftUpdatedAt)
+                                let topicTimeRaw = tDraftUpdatedAt > sessTime
+                                    ? LeverDate.isoString(from: Date(timeIntervalSince1970: tDraftUpdatedAt))
+                                    : sessTimeRaw
                                 let cue = ActiveTopicCue(
                                     id: sess.id,
                                     chatId: chat.id,
@@ -271,13 +288,13 @@ extension LeverStore {
                                     canClear: cueCanClear,
                                     replyCount: sess.replyCount ?? 0,
                                     preview: sess.preview ?? "",
-                                    updatedText: LeverDate.compact(sessTimeRaw),
+                                    updatedText: LeverDate.compact(topicTimeRaw),
                                     isPinned: isPinned,
                                     pinnedAt: pinnedAt,
                                     draftPreview: tDraftPreview,
                                     draftKey: hasTopicDraft ? tDraftKey : nil
                                 )
-                                topicCandidates.append((sess.sessionCreatedTimestamp, sessTime, cue))
+                                topicCandidates.append((sess.sessionCreatedTimestamp, topicActivityTime, cue))
                             }
                         }
                     }
@@ -299,8 +316,8 @@ extension LeverStore {
                 }
                 let chatSortTime = LeverDate.timestamp(latestChatTimeRaw)
                 let agentCreatedTime = LeverDate.timestamp(agent?.createdAt)
-                let sortTime: TimeInterval
-                let displayTimeRaw: String?
+                var sortTime: TimeInterval
+                var displayTimeRaw: String?
                 if bestSessionTime >= chatSortTime && bestSessionTime > 0 {
                     sortTime = bestSessionTime
                     displayTimeRaw = bestTimeRaw
@@ -310,6 +327,10 @@ extension LeverStore {
                 } else {
                     sortTime = agentCreatedTime
                     displayTimeRaw = nil
+                }
+                if bestDraftTime > sortTime {
+                    sortTime = bestDraftTime
+                    displayTimeRaw = LeverDate.isoString(from: Date(timeIntervalSince1970: bestDraftTime))
                 }
 
                 // When an Agent has multiple chats, return to the chat most recently exited on iOS
@@ -573,6 +594,10 @@ extension LeverStore {
                 var mainPreview = ""
                 var bestTime = max(LeverDate.timestamp(chat.updatedAt), LeverDate.timestamp(chat.createdAt))
                 var bestTimeRaw = (chat.updatedAt?.isEmpty == false) ? chat.updatedAt : chat.createdAt
+                if hasChatDraft, let cDraftUpdatedAt = composerDraftUpdatedAt(forKey: cDraftKey), cDraftUpdatedAt > bestTime {
+                    bestTime = cDraftUpdatedAt
+                    bestTimeRaw = LeverDate.isoString(from: Date(timeIntervalSince1970: cDraftUpdatedAt))
+                }
                 var mainIsActive = false
 
                 var hasForegroundSession = false
@@ -635,8 +660,11 @@ extension LeverStore {
                     if !cleared { chatActiveTopicCount += 1 }
 
                     let tActivity = sess.latestSessionActivity
-                    let tRaw = tActivity.raw
-                    let tSort = tActivity.timestamp
+                    let tDraftUpdatedAt = hasTopicDraft ? (composerDraftUpdatedAt(forKey: tDraftKey) ?? 0) : 0
+                    let tSort = max(tActivity.timestamp, tDraftUpdatedAt)
+                    let tRaw = tDraftUpdatedAt > tActivity.timestamp
+                        ? LeverDate.isoString(from: Date(timeIntervalSince1970: tDraftUpdatedAt))
+                        : tActivity.raw
                     if tSort > bestTime {
                         bestTime = tSort
                         bestTimeRaw = tRaw
@@ -933,6 +961,10 @@ extension LeverStore {
             var bestPreview = ""
             var bestTime = max(LeverDate.timestamp(chat.updatedAt), LeverDate.timestamp(chat.createdAt))
             var bestTimeRaw = chat.updatedAt ?? chat.createdAt
+            if hasChatDraft, let cDraftUpdatedAt = composerDraftUpdatedAt(forKey: cDraftKey), cDraftUpdatedAt > bestTime {
+                bestTime = cDraftUpdatedAt
+                bestTimeRaw = LeverDate.isoString(from: Date(timeIntervalSince1970: cDraftUpdatedAt))
+            }
 
             var activeTopicClearMarks: [ClearMark] = []
             var activeTopicReadMarks: [ReadMark] = []
@@ -1015,8 +1047,11 @@ extension LeverStore {
                 }
                 let cleared = isSessionCleared(deviceId: deviceId, session: sess, isActiveRun: blocked, overlay: activeOverlay)
                 let tActivity = sess.latestSessionActivity
-                let tRaw = tActivity.raw
-                let tSort = tActivity.timestamp
+                let tDraftUpdatedAt = hasTopicDraft ? (composerDraftUpdatedAt(forKey: tDraftKey) ?? 0) : 0
+                let tSort = max(tActivity.timestamp, tDraftUpdatedAt)
+                let tRaw = tDraftUpdatedAt > tActivity.timestamp
+                    ? LeverDate.isoString(from: Date(timeIntervalSince1970: tDraftUpdatedAt))
+                    : tActivity.raw
                 if tSort > bestTime {
                     bestTime = tSort
                     bestTimeRaw = tRaw

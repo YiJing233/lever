@@ -1,7 +1,10 @@
 import { useTranslation } from "react-i18next";
 import type { Agent } from "@/api/types.gen";
 import { Composer } from "./Composer";
+import { draftChatId } from "./composerDraft";
 import { ImagePreview, ImagePreviewProvider } from "./ImagePreview";
+
+export { draftChatId };
 
 type NewChatProps = {
   agent: Agent;
@@ -9,8 +12,6 @@ type NewChatProps = {
   visible: boolean;
   onSent: (chatId: string) => void;
 };
-
-export const draftChatId = (agentId: string) => `draft:${agentId}`;
 
 export function NewChatComposer({
   agent,

@@ -48,6 +48,7 @@ type SavedDraft = Omit<Partial<Draft>, "editing"> & {
   selection?: Selection;
   text?: string;
   references?: Reference[];
+  updatedAt?: number;
   editing?: Omit<NonNullable<Draft["editing"]>, "previous"> & {
     previous: SavedDraft;
   };
@@ -60,6 +61,7 @@ const submissionPrefix = "lever:submission:";
 const legacyDraftPrefix = "lever:draft:";
 const draftEvents = new EventTarget();
 const draftKeyListeners = new Set<() => void>();
+const draftActivityListeners = new Set<() => void>();
 const summaryCache = new Map<
   string,
   {
@@ -67,16 +69,23 @@ const summaryCache = new Map<
     rawSubmission: string | null;
     rawLegacy: string | null;
     summary: ComposerDraftSummary | null;
+    updatedAt: number | undefined;
   }
 >();
 const draftCache = new Map<string, { raw: string; draft: Draft }>();
+const submissionUpdatedAt = new Map<string, number>();
 let draftKeysCache: Set<string> | null = null;
 let draftKeysSnapshot: ReadonlySet<string> | null = null;
+let draftActivityCache: Map<string, number> | null = null;
+let draftActivitySnapshot: ReadonlyMap<string, number> | null = null;
+let draftActivityTimer: ReturnType<typeof setTimeout> | null = null;
 let storageListenerAttached = false;
 
 const storageKey = (key: string) => `${composerPrefix}${key}`;
 const submissionStorageKey = (key: string) => `${submissionPrefix}${key}`;
 const legacyDraftStorageKey = (key: string) => `${legacyDraftPrefix}${key}`;
+
+export const draftChatId = (agentId: string) => `draft:${agentId}`;
 
 export function conversationDraftKey(
   conversation: Pick<Conversation, "id" | "chatId" | "kind">,
@@ -165,6 +174,26 @@ function hasInput(draft: Draft) {
   if (draft.editing || draft.files.length || draft.quote) return true;
   const { text, hasReference } = extractPromptText(draft.content);
   return !!(text.trim() || hasReference);
+}
+
+function sameDraftInput(a: Draft, b: Draft) {
+  return (
+    JSON.stringify(a.content) === JSON.stringify(b.content) &&
+    JSON.stringify(a.files) === JSON.stringify(b.files) &&
+    JSON.stringify(a.quote) === JSON.stringify(b.quote) &&
+    JSON.stringify(a.editing ?? null) === JSON.stringify(b.editing ?? null)
+  );
+}
+
+function validUpdatedAt(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value > 0
+    ? value
+    : undefined;
+}
+
+export function draftUpdatedAtIso(updatedAt?: number): string | undefined {
+  const valid = validUpdatedAt(updatedAt);
+  return valid !== undefined ? new Date(valid).toISOString() : undefined;
 }
 
 function restoreDraft(
@@ -276,9 +305,7 @@ function computeDraftSummary(
   };
 }
 
-export function readComposerDraftSummary(
-  key: string,
-): ComposerDraftSummary | null {
+function readComposerDraftEntry(key: string) {
   const rawComposer = localStorage.getItem(storageKey(key));
   const rawSubmission = localStorage.getItem(submissionStorageKey(key));
   const rawLegacy = localStorage.getItem(legacyDraftStorageKey(key));
@@ -289,7 +316,7 @@ export function readComposerDraftSummary(
     cached.rawSubmission === rawSubmission &&
     cached.rawLegacy === rawLegacy
   ) {
-    return cached.summary;
+    return cached;
   }
   if (rawComposer === null && rawSubmission === null && rawLegacy === null) {
     summaryCache.delete(key);
@@ -306,13 +333,32 @@ export function readComposerDraftSummary(
     cached && sameDraftSummary(cached.summary, summary)
       ? cached.summary
       : summary;
-  summaryCache.set(key, {
+  const saved = rawComposer ? parse<SavedDraft>(rawComposer) : null;
+  const updatedAt = stableSummary ? validUpdatedAt(saved?.updatedAt) : undefined;
+  const entry = {
     rawComposer,
     rawSubmission,
     rawLegacy,
     summary: stableSummary,
-  });
-  return stableSummary;
+    updatedAt,
+  };
+  summaryCache.set(key, entry);
+  return entry;
+}
+
+export function readComposerDraftSummary(
+  key: string,
+): ComposerDraftSummary | null {
+  return readComposerDraftEntry(key)?.summary ?? null;
+}
+
+export function readComposerDraftUpdatedAt(key: string): number | undefined {
+  const entry = readComposerDraftEntry(key);
+  if (!entry?.summary) return undefined;
+  const composerTime = entry.updatedAt ?? 0;
+  const pendingTime = submissionUpdatedAt.get(key) ?? 0;
+  const latest = Math.max(composerTime, pendingTime);
+  return latest > 0 ? latest : undefined;
 }
 
 export function formatDraftPreview(
@@ -339,7 +385,7 @@ export function hasStoredComposerInput(key: string) {
   return readComposerDraftSummary(key) !== null;
 }
 
-function scanDraftKeys(): Set<string> {
+function scanDraftActivity(): Map<string, number> {
   const candidates = new Set<string>();
   for (let index = 0; index < localStorage.length; index++) {
     const name = localStorage.key(index);
@@ -347,9 +393,11 @@ function scanDraftKeys(): Set<string> {
     const key = keyFromStorageKey(name);
     if (key) candidates.add(key);
   }
-  const active = new Set<string>();
+  const active = new Map<string, number>();
   for (const key of candidates) {
-    if (hasStoredComposerInput(key)) active.add(key);
+    if (hasStoredComposerInput(key)) {
+      active.set(key, readComposerDraftUpdatedAt(key) ?? 0);
+    }
   }
   return active;
 }
@@ -362,44 +410,126 @@ function sameKeySet(a: ReadonlySet<string>, b: ReadonlySet<string>) {
   return true;
 }
 
+function sameActivityMap(
+  a: ReadonlyMap<string, number>,
+  b: ReadonlyMap<string, number>,
+) {
+  if (a.size !== b.size) return false;
+  for (const [key, value] of a) {
+    if (b.get(key) !== value) return false;
+  }
+  return true;
+}
+
 function notifyDraftKeyListeners() {
   for (const listener of draftKeyListeners) listener();
 }
 
+function notifyDraftActivityListeners() {
+  for (const listener of draftActivityListeners) listener();
+}
+
+function clearDraftActivityTimer() {
+  if (draftActivityTimer !== null) {
+    clearTimeout(draftActivityTimer);
+    draftActivityTimer = null;
+  }
+}
+
+function flushDraftActivitySnapshot() {
+  clearDraftActivityTimer();
+  if (!draftActivityCache) return;
+  draftActivitySnapshot = new Map(draftActivityCache);
+  notifyDraftActivityListeners();
+}
+
+function isLatestDraftKey(map: ReadonlyMap<string, number>, key: string) {
+  const target = map.get(key);
+  if (target === undefined) return false;
+  for (const [otherKey, otherTime] of map) {
+    if (otherKey !== key && otherTime >= target) return false;
+  }
+  return true;
+}
+
 function ensureDraftKeys(): ReadonlySet<string> {
   if (!draftKeysCache || !draftKeysSnapshot) {
-    draftKeysCache = scanDraftKeys();
+    const active = draftActivityCache ?? scanDraftActivity();
+    draftKeysCache = new Set(active.keys());
     draftKeysSnapshot = new Set(draftKeysCache);
   }
   return draftKeysSnapshot;
 }
 
+export function getComposerDraftActivitySnapshot(): ReadonlyMap<
+  string,
+  number
+> {
+  if (!draftActivityCache || !draftActivitySnapshot) {
+    draftActivityCache = scanDraftActivity();
+    draftActivitySnapshot = new Map(draftActivityCache);
+  }
+  return draftActivitySnapshot;
+}
+
 function syncDraftKey(key: string) {
-  if (!draftKeysCache) return;
   const present = hasStoredComposerInput(key);
-  if (present === draftKeysCache.has(key)) return;
-  if (present) draftKeysCache.add(key);
-  else draftKeysCache.delete(key);
-  draftKeysSnapshot = new Set(draftKeysCache);
-  notifyDraftKeyListeners();
+  if (draftKeysCache && present !== draftKeysCache.has(key)) {
+    if (present) draftKeysCache.add(key);
+    else draftKeysCache.delete(key);
+    draftKeysSnapshot = new Set(draftKeysCache);
+    notifyDraftKeyListeners();
+  }
+  if (draftActivityCache) {
+    const prevPresent = draftActivityCache.has(key);
+    const prevTime = draftActivityCache.get(key);
+    const nextTime = present ? (readComposerDraftUpdatedAt(key) ?? 0) : undefined;
+    if (present !== prevPresent) {
+      if (present) draftActivityCache.set(key, nextTime ?? 0);
+      else draftActivityCache.delete(key);
+      flushDraftActivitySnapshot();
+    } else if (present && nextTime !== prevTime) {
+      const wasLatest = isLatestDraftKey(draftActivityCache, key);
+      draftActivityCache.set(key, nextTime ?? 0);
+      if (!wasLatest || draftActivityListeners.size === 0) {
+        flushDraftActivitySnapshot();
+      } else {
+        clearDraftActivityTimer();
+        draftActivityTimer = setTimeout(flushDraftActivitySnapshot, 300);
+      }
+    }
+  }
 }
 
 export function syncAllComposerDrafts() {
+  clearDraftActivityTimer();
   const previousKeys = new Set<string>(summaryCache.keys());
   if (draftKeysCache) {
     for (const key of draftKeysCache) previousKeys.add(key);
   }
+  if (draftActivityCache) {
+    for (const key of draftActivityCache.keys()) previousKeys.add(key);
+  }
   summaryCache.clear();
   draftCache.clear();
-  const next = scanDraftKeys();
-  const changed = !draftKeysCache || !sameKeySet(draftKeysCache, next);
-  draftKeysCache = next;
-  if (changed || !draftKeysSnapshot) {
-    draftKeysSnapshot = new Set(next);
+  submissionUpdatedAt.clear();
+  const nextActivity = scanDraftActivity();
+  const nextKeys = new Set(nextActivity.keys());
+  const keysChanged = !draftKeysCache || !sameKeySet(draftKeysCache, nextKeys);
+  draftKeysCache = nextKeys;
+  if (keysChanged || !draftKeysSnapshot) {
+    draftKeysSnapshot = new Set(nextKeys);
     notifyDraftKeyListeners();
   }
+  const activityChanged =
+    !draftActivityCache || !sameActivityMap(draftActivityCache, nextActivity);
+  draftActivityCache = nextActivity;
+  if (activityChanged || !draftActivitySnapshot) {
+    draftActivitySnapshot = new Map(nextActivity);
+    notifyDraftActivityListeners();
+  }
   const affected = new Set<string>(previousKeys);
-  for (const key of next) affected.add(key);
+  for (const key of nextKeys) affected.add(key);
   for (const key of affected) draftEvents.dispatchEvent(new Event(key));
 }
 
@@ -424,12 +554,14 @@ export function saveSubmission(
   key: string,
   input: SendInput | ComparisonInput,
 ) {
+  submissionUpdatedAt.set(key, Date.now());
   localStorage.setItem(submissionStorageKey(key), JSON.stringify(input));
   syncDraftKey(key);
   draftEvents.dispatchEvent(new Event(key));
 }
 
 export function clearSubmission(key: string) {
+  submissionUpdatedAt.delete(key);
   if (localStorage.getItem(submissionStorageKey(key)) === null) return;
   localStorage.removeItem(submissionStorageKey(key));
   syncDraftKey(key);
@@ -437,7 +569,26 @@ export function clearSubmission(key: string) {
 }
 
 export function saveComposerDraft(key: string, draft: Draft) {
-  const raw = JSON.stringify(draft);
+  const previousRaw = localStorage.getItem(storageKey(key));
+  const previousSaved = previousRaw ? parse<SavedDraft>(previousRaw) : null;
+  const previousDraft = previousRaw ? readDraft(key, previousRaw, null) : null;
+  let updatedAt: number | undefined;
+  if (hasInput(draft)) {
+    const existingUpdatedAt = validUpdatedAt(previousSaved?.updatedAt);
+    if (
+      previousDraft &&
+      hasInput(previousDraft) &&
+      sameDraftInput(previousDraft, draft) &&
+      existingUpdatedAt !== undefined
+    ) {
+      updatedAt = existingUpdatedAt;
+    } else {
+      updatedAt = Date.now();
+    }
+  }
+  const saved: SavedDraft =
+    updatedAt !== undefined ? { ...draft, updatedAt } : draft;
+  const raw = JSON.stringify(saved);
   draftCache.set(key, { raw, draft });
   localStorage.setItem(storageKey(key), raw);
   localStorage.removeItem(legacyDraftStorageKey(key));
@@ -448,6 +599,7 @@ export function saveComposerDraft(key: string, draft: Draft) {
 export function clearComposerDraft(key: string) {
   const raw = localStorage.getItem(storageKey(key));
   const current = raw ? readDraft(key, raw, null) : null;
+  submissionUpdatedAt.delete(key);
   localStorage.removeItem(submissionStorageKey(key));
   localStorage.removeItem(legacyDraftStorageKey(key));
   if (
@@ -526,6 +678,21 @@ function subscribeDraftKeys(notify: () => void) {
 
 export function useComposerDraftKeys(): ReadonlySet<string> {
   return useSyncExternalStore(subscribeDraftKeys, ensureDraftKeys);
+}
+
+function subscribeDraftActivity(notify: () => void) {
+  attachStorageListener();
+  draftActivityListeners.add(notify);
+  return () => {
+    draftActivityListeners.delete(notify);
+  };
+}
+
+export function useComposerDraftActivity(): ReadonlyMap<string, number> {
+  return useSyncExternalStore(
+    subscribeDraftActivity,
+    getComposerDraftActivitySnapshot,
+  );
 }
 
 const noopSubscribe = () => () => {};

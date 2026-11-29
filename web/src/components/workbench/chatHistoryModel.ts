@@ -5,6 +5,10 @@ import type {
   Request,
 } from "../../api/types.gen.ts";
 import { effectiveDelegationVisibility } from "../../features/agents/delegationPolicyModel.ts";
+import {
+  conversationDraftKey,
+  draftUpdatedAtIso,
+} from "../../features/chat/composerDraft.ts";
 
 export type ChatSourceGroup =
   | "user"
@@ -69,6 +73,7 @@ export type ChatHistoryEntry = {
   lastActivityMs: number;
   status?: ChatHistoryStatus;
   unread: boolean;
+  hasDraft?: boolean;
   quiet: boolean;
   tabState: ChatHistoryTabState;
 };
@@ -199,6 +204,7 @@ export function buildChatHistory({
   overview,
   readCursors,
   clearedCursors,
+  draftActivity,
   openTabIds,
   activeTabId,
   titleOf,
@@ -208,6 +214,7 @@ export function buildChatHistory({
   overview?: ChatHistoryOverview;
   readCursors: Record<string, number>;
   clearedCursors?: Record<string, number>;
+  draftActivity?: ReadonlyMap<string, number>;
   openTabIds: ReadonlySet<string>;
   activeTabId?: string;
   titleOf: (chat: Chat) => string;
@@ -270,6 +277,13 @@ export function buildChatHistory({
       parseTime(chat.updatedAt),
       parseTime(chat.createdAt),
     );
+    let hasDraft = Boolean(draftActivity?.has(chat.id));
+    const chatDraftMs = draftActivity?.get(chat.id) ?? 0;
+    const chatDraftIso = draftUpdatedAtIso(chatDraftMs);
+    if (chatDraftIso && chatDraftMs > lastActivityMs) {
+      lastActivityMs = chatDraftMs;
+      lastActivityAt = chatDraftIso;
+    }
     let preview = "";
     let previewMs = -1;
     let topicCount = 0;
@@ -278,6 +292,13 @@ export function buildChatHistory({
     let unread = false;
 
     for (const conversation of conversations) {
+      const draftKey = conversationDraftKey(conversation);
+      const conversationHasDraft = Boolean(draftActivity?.has(draftKey));
+      if (conversationHasDraft) hasDraft = true;
+      const conversationDraftMs = conversationHasDraft
+        ? (draftActivity?.get(draftKey) ?? 0)
+        : 0;
+      const conversationDraftIso = draftUpdatedAtIso(conversationDraftMs);
       const conversationUnread =
         !conversation.backgroundOnly &&
         conversation.unreadSequence > (readCursors[conversation.id] ?? 0);
@@ -287,7 +308,7 @@ export function buildChatHistory({
       if (conversation.kind === "topic") {
         topicCount += 1;
         if (conversation.title) topicTitles.push(conversation.title);
-        if (!conversation.backgroundOnly) {
+        if (!conversation.backgroundOnly || conversationHasDraft) {
           const sessionRuns = runsBySession.get(conversation.id) ?? [];
           const hasActiveRun =
             sessionRuns.some(
@@ -305,6 +326,7 @@ export function buildChatHistory({
             !conversationUnread &&
             !hasActiveRun &&
             !hasPending &&
+            !conversationHasDraft &&
             clearedSeq > 0 &&
             conversation.unreadSequence <= clearedSeq;
           if (!isTopicCleared) {
@@ -314,13 +336,15 @@ export function buildChatHistory({
       }
       const messageMs = parseTime(conversation.messageAt);
       const finishedMs = parseTime(conversation.finishedAt);
-      const itemMs = Math.max(messageMs, finishedMs);
+      const itemMs = Math.max(messageMs, finishedMs, conversationDraftMs);
       if (itemMs > lastActivityMs) {
         lastActivityMs = itemMs;
         lastActivityAt =
-          finishedMs >= messageMs && conversation.finishedAt
-            ? conversation.finishedAt
-            : conversation.messageAt;
+          conversationDraftIso && conversationDraftMs >= Math.max(messageMs, finishedMs)
+            ? conversationDraftIso
+            : finishedMs >= messageMs && conversation.finishedAt
+              ? conversation.finishedAt
+              : conversation.messageAt;
       }
       const candidatePreview = conversation.preview.trim();
       if (candidatePreview && itemMs >= previewMs) {
@@ -334,9 +358,10 @@ export function buildChatHistory({
       chat.source !== "user" &&
       conversations.length > 0 &&
       conversations.every((conversation) => conversation.backgroundOnly);
-    // Keep currently open, attention-needing, or running-visible delegation chats visible even if their runs were quiet.
+    // Keep currently open, drafted, attention-needing, or running-visible delegation chats visible even if their runs were quiet.
     const quiet =
       isBackgroundOnly &&
+      !hasDraft &&
       tabState === "closed" &&
       status !== "waiting_user" &&
       status !== "unknown" &&
@@ -360,16 +385,17 @@ export function buildChatHistory({
       lastActivityMs,
       status,
       unread,
+      hasDraft,
       quiet,
       tabState,
     });
   }
 
   entries.sort((a, b) => {
-    const aHasActiveTopics = a.activeTopicCount > 0 ? 1 : 0;
-    const bHasActiveTopics = b.activeTopicCount > 0 ? 1 : 0;
-    if (aHasActiveTopics !== bHasActiveTopics) {
-      return bHasActiveTopics - aHasActiveTopics;
+    const aHasActive = a.activeTopicCount > 0 || a.hasDraft ? 1 : 0;
+    const bHasActive = b.activeTopicCount > 0 || b.hasDraft ? 1 : 0;
+    if (aHasActive !== bHasActive) {
+      return bHasActive - aHasActive;
     }
     return (
       b.lastActivityMs - a.lastActivityMs || a.chat.id.localeCompare(b.chat.id)

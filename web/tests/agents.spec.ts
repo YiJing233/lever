@@ -3648,6 +3648,149 @@ test("Agents sidebar Topic list defaults to newest created and supports moving r
     ]);
 });
 
+test("new Chat and Topic drafts count as recent activity across Agent list, sub-list, and Recent tab", async ({
+  page,
+}) => {
+  await createAgent(page, "草稿活跃甲");
+  await setComposerMode(page, "chat");
+  await send(page, "甲的主会话");
+  const agentAId = await page.evaluate(
+    () => localStorage.getItem("lever:agent")!,
+  );
+  const overviewAfterMain = (await (
+    await page.request.get("/api/overview")
+  ).json()) as Overview;
+  const mainConv = overviewAfterMain.conversations.find(
+    (item) => item.agentId === agentAId && item.kind === "main",
+  )!;
+
+  const postTopic = async (text: string) => {
+    const res = await page.request.post("/api/messages", {
+      data: {
+        chatId: mainConv.chatId,
+        operation: "topic",
+        commandId: randomUUID(),
+        text,
+      },
+    });
+    expect(res.ok()).toBe(true);
+    const run = (await res.json()) as Run;
+    await expect
+      .poll(async () => {
+        const history = await (
+          await page.request.get(`/api/sessions/${run.sessionId}/runs`)
+        ).json();
+        return history.runs.find((item: Run) => item.id === run.id)?.status;
+      })
+      .toBe("completed");
+    return run;
+  };
+
+  const topic1 = await postTopic("甲的话题一");
+  const topic2 = await postTopic("甲的话题二");
+
+  // Create Agent B afterwards so Agent B is more recently active than Agent A.
+  await createAgent(page, "草稿活跃乙");
+  await send(page, "乙的最新消息");
+  const agentBId = await page.evaluate(
+    () => localStorage.getItem("lever:agent")!,
+  );
+
+  const sidebar = page.locator("#agent-sidebar");
+  const agentOrderIds = () =>
+    sidebar
+      .locator(".agent-group[data-agent-id]")
+      .evaluateAll(
+        (nodes, ids) =>
+          nodes
+            .map((node) => node.getAttribute("data-agent-id"))
+            .filter((id): id is string => id !== null && ids.includes(id)),
+        [agentAId, agentBId],
+      );
+  const groupA = sidebar.locator(`[data-agent-id="${agentAId}"]`);
+  const groupASessionIds = () =>
+    groupA
+      .locator(".agent-activity-item[data-session-id]")
+      .evaluateAll((nodes) =>
+        nodes.map((node) => node.getAttribute("data-session-id")),
+      );
+
+  await expect.poll(agentOrderIds).toEqual([agentBId, agentAId]);
+  await expect
+    .poll(groupASessionIds)
+    .toEqual([topic2.sessionId, topic1.sessionId, mainConv.id]);
+
+  // Pin topic1 so it always stays at the top of Agent A's sub-list.
+  await groupA
+    .locator(`[data-session-id="${topic1.sessionId}"]`)
+    .click({ button: "right" });
+  await page.getByRole("menuitem", { name: "置顶话题", exact: true }).click();
+  await expect
+    .poll(groupASessionIds)
+    .toEqual([topic1.sessionId, topic2.sessionId, mainConv.id]);
+
+  // Typing a new draft in Agent A's Chat counts as recent activity:
+  // Agent A rises above Agent B, and the drafted Chat moves right below pinned topic1.
+  await groupA.locator(`[data-session-id="${mainConv.id}"]`).click();
+  const chatComposer = page
+    .locator(".chat-composer-wrap:visible")
+    .getByRole("textbox", { name: "发送消息", exact: true });
+  await chatComposer.fill("主对话中的新草稿");
+
+  await expect.poll(agentOrderIds).toEqual([agentAId, agentBId]);
+  await expect
+    .poll(groupASessionIds)
+    .toEqual([topic1.sessionId, mainConv.id, topic2.sessionId]);
+
+  // Discarding the draft restores the original order.
+  await groupA
+    .locator(`[data-session-id="${mainConv.id}"]`)
+    .click({ button: "right" });
+  await page.getByRole("menuitem", { name: "清空草稿", exact: true }).click();
+  await expect.poll(agentOrderIds).toEqual([agentBId, agentAId]);
+  await expect
+    .poll(groupASessionIds)
+    .toEqual([topic1.sessionId, topic2.sessionId, mainConv.id]);
+
+  // In "最近活跃上移" mode, drafting inside an older Topic also elevates both
+  // the Topic (right below pinned) and its Agent, as well as the Recent tab.
+  const topic3 = await postTopic("甲的话题三");
+  // Wait for Agent B to remain newest by sending another message in Agent B.
+  await sidebar
+    .locator(`[data-agent-id="${agentBId}"] .agent-select`)
+    .click();
+  await send(page, "乙的新回复");
+  await expect.poll(agentOrderIds).toEqual([agentBId, agentAId]);
+
+  await sidebar
+    .getByRole("button", { name: "Agent 排序", exact: true })
+    .click();
+  await page
+    .getByRole("menuitemradio", { name: "最近活跃上移", exact: true })
+    .click();
+  await expect
+    .poll(groupASessionIds)
+    .toEqual([topic1.sessionId, topic3.sessionId, topic2.sessionId, mainConv.id]);
+
+  await groupA.locator(`[data-session-id="${topic2.sessionId}"]`).click();
+  const topicComposer = page
+    .locator(".topic-composer-wrap:visible")
+    .getByRole("textbox", { name: "回复话题", exact: true });
+  await topicComposer.fill("旧话题中的新草稿");
+
+  await expect
+    .poll(groupASessionIds)
+    .toEqual([topic1.sessionId, topic2.sessionId, topic3.sessionId, mainConv.id]);
+  await expect.poll(agentOrderIds).toEqual([agentAId, agentBId]);
+
+  await sidebar.getByRole("tab", { name: "最近", exact: true }).click();
+  const priority = sidebar.getByRole("region", { name: "优先", exact: true });
+  await expect(priority.locator("[data-session-id]").first()).toHaveAttribute(
+    "data-session-id",
+    topic2.sessionId,
+  );
+});
+
 test("a slow Topic cannot take selection back from a sidebar Chat", async ({
   page,
 }) => {

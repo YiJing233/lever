@@ -120,6 +120,7 @@ import {
 } from "@/features/chat/ComposerContext";
 import {
   hasStoredComposerInput,
+  useComposerDraftActivity,
   useComposerDraftKeys,
 } from "@/features/chat/composerDraft";
 import {
@@ -300,6 +301,7 @@ export default function App() {
   const { preferences } = usePreferences();
   const recentState = useRecentState();
   const draftKeys = useComposerDraftKeys();
+  const draftActivity = useComposerDraftActivity();
   const overview = useQuery({
     queryKey: ["overview"],
     queryFn: fetchLocalOverview,
@@ -312,7 +314,7 @@ export default function App() {
       selectAgentActivity(overview.data, recentState.pinnedIds, draftKeys),
     [overview.data, recentState.pinnedIds, draftKeys],
   );
-  const agentOrder = useAgentOrder(agentActivity);
+  const agentOrder = useAgentOrder(agentActivity, draftActivity);
   useEffect(() => {
     if (pendingRequests) pruneQuestionDrafts(pendingRequests);
   }, [pendingRequests]);
@@ -2105,6 +2107,7 @@ export default function App() {
                   ordering={agentOrder}
                   recent={recentState}
                   draftKeys={draftKeys}
+                  draftActivity={draftActivity}
                   selected={selected}
                   readCursors={readCursors}
                   markRead={markConversationsRead}

@@ -3,30 +3,39 @@ import test from "node:test";
 import {
   compareIsoTimestamps,
   compareSidebarConversations,
+  compareSidebarEntries,
+  sidebarConversationTimestamps,
+  sidebarDraftTimestamps,
   type SortableSidebarConversation,
+  type SortableSidebarEntry,
 } from "../src/features/agents/topicOrder.ts";
 
 function makeItem(
   id: string,
   {
+    kind,
     createdAt,
     messageAt,
     finishedAt,
     chatCreatedAt,
     chatUpdatedAt,
     pinIndex,
+    draftUpdatedAt,
   }: {
+    kind?: string;
     createdAt?: string;
     messageAt?: string;
     finishedAt?: string;
     chatCreatedAt?: string;
     chatUpdatedAt?: string;
     pinIndex?: number;
+    draftUpdatedAt?: number;
   },
 ): SortableSidebarConversation {
   return {
     conversation: {
       id,
+      kind,
       createdAt,
       messageAt: messageAt ?? "",
       finishedAt,
@@ -39,6 +48,7 @@ function makeItem(
           }
         : undefined,
     pinIndex,
+    draftUpdatedAt,
   };
 }
 
@@ -175,5 +185,101 @@ test("falls back gracefully when conversation.createdAt is omitted on legacy row
   assert.deepEqual(
     sorted.map((item) => item.conversation.id),
     ["modern-new", "legacy-old"],
+  );
+});
+
+test("new drafts in a Chat or Topic count as recent activity while keeping pinned topics on top", () => {
+  const draftMs = Date.parse("2026-11-29T12:30:00Z");
+  const pinnedTopic: SortableSidebarEntry = {
+    id: "pin-1",
+    pinIndex: 0,
+    ...sidebarConversationTimestamps({
+      kind: "topic",
+      createdAt: "2026-11-29T08:00:00Z",
+      messageAt: "2026-11-29T08:00:00Z",
+    }),
+  };
+  const newerTopic: SortableSidebarEntry = {
+    id: "topic-new",
+    ...sidebarConversationTimestamps({
+      kind: "topic",
+      createdAt: "2026-11-29T11:00:00Z",
+      messageAt: "2026-11-29T11:00:00Z",
+    }),
+  };
+  const olderTopicDraft: SortableSidebarEntry = {
+    id: "topic-old-draft",
+    ...sidebarConversationTimestamps(
+      {
+        kind: "topic",
+        createdAt: "2026-11-29T09:00:00Z",
+        messageAt: "2026-11-29T09:05:00Z",
+      },
+      undefined,
+      Date.parse("2026-11-29T12:20:00Z"),
+    ),
+  };
+  const mainChatDraft: SortableSidebarEntry = {
+    id: "main-chat-draft",
+    ...sidebarConversationTimestamps(
+      {
+        kind: "main",
+        createdAt: "2026-11-29T07:00:00Z",
+        messageAt: "2026-11-29T07:30:00Z",
+      },
+      undefined,
+      draftMs,
+    ),
+  };
+  const standaloneChatDraft: SortableSidebarEntry = {
+    id: "standalone-chat-draft",
+    ...sidebarDraftTimestamps(
+      {
+        createdAt: "2026-11-29T06:00:00Z",
+        updatedAt: "2026-11-29T06:00:00Z",
+      },
+      Date.parse("2026-11-29T12:40:00Z"),
+    ),
+  };
+
+  // In default 'created' mode: pinned stays on top; Chat drafts (both standalone
+  // and main) sit at the top right below pinned, while existing topics stay in
+  // creation order.
+  const byCreated = [
+    olderTopicDraft,
+    mainChatDraft,
+    newerTopic,
+    standaloneChatDraft,
+    pinnedTopic,
+  ].sort((a, b) => compareSidebarEntries(a, b, "created", 1));
+  assert.deepEqual(
+    byCreated.map((entry) => entry.id),
+    [
+      "pin-1",
+      "standalone-chat-draft",
+      "main-chat-draft",
+      "topic-new",
+      "topic-old-draft",
+    ],
+  );
+
+  // In 'recent' mode: pinned stays on top; all drafted rows (standalone Chat,
+  // main Chat, and older Topic) sort by latest draft activity ahead of idle topics.
+  const byRecent = [
+    newerTopic,
+    olderTopicDraft,
+    mainChatDraft,
+    standaloneChatDraft,
+    pinnedTopic,
+  ].sort((a, b) => compareSidebarEntries(a, b, "recent", 1));
+  assert.deepEqual(
+    byRecent.map((entry) => entry.id),
+    [
+      "pin-1",
+      "standalone-chat-draft",
+      "main-chat-draft",
+      "topic-old-draft",
+      "topic-new",
+    ],
   );
 });

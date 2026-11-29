@@ -92,7 +92,12 @@ import {
 } from "./AgentSidebarMenus";
 import { pinId, type useRecentState } from "./useRecentState";
 import type { AgentSort, useAgentOrder } from "./useAgentOrder";
-import { compareSidebarConversations } from "./topicOrder";
+import {
+  compareSidebarEntries,
+  sidebarConversationTimestamps,
+  sidebarDraftTimestamps,
+  type SortableSidebarEntry,
+} from "./topicOrder";
 import { isWorking } from "@/features/chat/RunStatus";
 import { useEventCallback } from "@/hooks/useEventCallback";
 import { cn } from "@/lib/utils";
@@ -192,6 +197,7 @@ export function AgentSidebar({
   ordering: { agents, sort, setSort, moveAgent },
   recent,
   draftKeys,
+  draftActivity,
   selected,
   readCursors,
   selectedSessionId,
@@ -212,6 +218,7 @@ export function AgentSidebar({
   ordering: ReturnType<typeof useAgentOrder>;
   recent: ReturnType<typeof useRecentState>;
   draftKeys: ReadonlySet<string>;
+  draftActivity?: ReadonlyMap<string, number>;
   selected: string;
   readCursors: Record<string, number>;
   selectedSessionId?: string;
@@ -316,26 +323,16 @@ export function AgentSidebar({
         },
       ];
     });
-    // Show pinned topics first, then sort remaining rows by creation time or latest activity.
-    const activityItems = conversationItems
-      .filter(
-        ({ conversation, unread, run, pending, hasDraft, pinIndex }) =>
-          pinIndex !== undefined ||
-          unread ||
-          run ||
-          pending ||
-          hasDraft ||
-          conversation.unreadSequence >
-            (recent.cleared[conversation.id] ?? 0),
-      )
-      .sort((a, b) =>
-        compareSidebarConversations(
-          a,
-          b,
-          preferences.agentTopicSort,
-          unpinnedIndex,
-        ),
-      );
+    const activityItems = conversationItems.filter(
+      ({ conversation, unread, run, pending, hasDraft, pinIndex }) =>
+        pinIndex !== undefined ||
+        unread ||
+        run ||
+        pending ||
+        hasDraft ||
+        conversation.unreadSequence >
+          (recent.cleared[conversation.id] ?? 0),
+    );
     const itemsByAgent = groupBy(activityItems, ({ agent }) => agent.id);
     // Clear records cover the activity seen at the time, until new work arrives.
     const cleared = conversationItems
@@ -354,6 +351,20 @@ export function AgentSidebar({
       }))
       .sort((a, b) => b.lastActivity - a.lastActivity);
     const clearedByAgent = groupBy(cleared, ({ agent }) => agent.id);
+    type SidebarChildEntry =
+      | {
+          kind: "conversation";
+          item: (typeof conversationItems)[number];
+          sort: SortableSidebarEntry;
+        }
+      | {
+          kind: "draft";
+          draftKey: string;
+          agentId: string;
+          chatId?: string;
+          title: string;
+          sort: SortableSidebarEntry;
+        };
     const all = agents
       .filter((agent) => !agent.archived)
       .map((agent) => {
@@ -361,38 +372,70 @@ export function AgentSidebar({
         const agentRuns = runsByAgent.get(agent.id) ?? [];
         const agentActivity = activityByAgent.get(agent.id) ?? [];
         const agentConversations = itemsByAgent.get(agent.id) ?? [];
-        const draftRows: {
-          draftKey: string;
-          agentId: string;
-          chatId?: string;
-          title: string;
-        }[] = [];
+        const entries: SidebarChildEntry[] = agentConversations.map((item) => ({
+          kind: "conversation",
+          item,
+          sort: {
+            id: item.conversation.id,
+            pinIndex: item.pinIndex,
+            ...sidebarConversationTimestamps(
+              item.conversation,
+              item.chat,
+              item.hasDraft ? draftActivity?.get(item.draftKey) : undefined,
+            ),
+          },
+        }));
+        let standaloneDraftCount = 0;
         const newChatDraftKey = draftChatId(agent.id);
         if (draftKeys.has(newChatDraftKey)) {
-          draftRows.push({
+          standaloneDraftCount += 1;
+          entries.push({
+            kind: "draft",
             draftKey: newChatDraftKey,
             agentId: agent.id,
             title: t("workspace.newChat"),
+            sort: {
+              id: newChatDraftKey,
+              ...sidebarDraftTimestamps(
+                undefined,
+                draftActivity?.get(newChatDraftKey),
+              ),
+            },
           });
         }
         for (const chat of agentChats) {
           if (!mainChats.has(chat.id) && draftKeys.has(chat.id)) {
-            draftRows.push({
+            standaloneDraftCount += 1;
+            entries.push({
+              kind: "draft",
               draftKey: chat.id,
               agentId: agent.id,
               chatId: chat.id,
               title: displayChatTitle(chat, t),
+              sort: {
+                id: chat.id,
+                ...sidebarDraftTimestamps(chat, draftActivity?.get(chat.id)),
+              },
             });
           }
         }
+        // Show pinned topics first, then sort conversations and Chat drafts together.
+        entries.sort((a, b) =>
+          compareSidebarEntries(
+            a.sort,
+            b.sort,
+            preferences.agentTopicSort,
+            unpinnedIndex,
+          ),
+        );
         const draftCount =
           agentConversations.filter(({ hasDraft }) => hasDraft).length +
-          draftRows.length;
+          standaloneDraftCount;
         return {
           agent,
           chats: agentChats,
           conversations: agentConversations,
-          draftRows,
+          entries,
           draftCount,
           cleared: clearedByAgent.get(agent.id) ?? [],
           clearable: agentConversations
@@ -424,6 +467,7 @@ export function AgentSidebar({
     recent.cleared,
     recent.pins,
     draftKeys,
+    draftActivity,
     preferences.agentTopicSort,
     t,
   ]);
@@ -768,6 +812,7 @@ export function AgentSidebar({
             selected={selectedSessionId}
             selectedDraftKey={selectedDraftKey}
             draftKeys={draftKeys}
+            draftActivity={draftActivity}
             readCursors={readCursors}
             recent={recent}
             onMenu={openMenu}
@@ -841,7 +886,7 @@ export function AgentSidebar({
                 waiting,
                 working,
                 conversations,
-                draftRows,
+                entries,
                 draftCount,
                 cleared,
                 clearable: agentClearable,
@@ -855,8 +900,7 @@ export function AgentSidebar({
                   0,
                   cleared.length - visibleCleared.length,
                 );
-                const hasActive =
-                  conversations.length > 0 || draftRows.length > 0;
+                const hasActive = entries.length > 0;
                 const hasChildren = hasActive || lensActive;
                 return (
                   <AgentRow
@@ -906,53 +950,43 @@ export function AgentSidebar({
                   >
                     {hasChildren && (
                       <>
-                        {draftRows.map(({ draftKey, agentId, chatId, title }) => (
-                          <AgentDraftRow
-                            key={draftKey}
-                            t={t}
-                            draftKey={draftKey}
-                            agentId={agentId}
-                            chatId={chatId}
-                            title={title}
-                            selected={selectedDraftKey === draftKey}
-                            onOpenChat={onOpenChat}
-                            onNewChat={onNewChat}
-                            openMenu={openMenu}
-                          />
-                        ))}
-                        {conversations.map(
-                          ({
-                            conversation,
-                            chat,
-                            title,
-                            unread,
-                            run,
-                            pending,
-                            draftKey,
-                            hasDraft,
-                            pinIndex,
-                            canClear,
-                          }) => (
-                            <AgentActivityRow
-                              key={conversation.id}
+                        {entries.map((entry) =>
+                          entry.kind === "draft" ? (
+                            <AgentDraftRow
+                              key={entry.draftKey}
                               t={t}
-                              conversation={conversation}
-                              chatTitle={chat.title}
-                              title={title}
-                              unread={unread}
-                              draftKey={draftKey}
-                              hasDraft={hasDraft}
+                              draftKey={entry.draftKey}
+                              agentId={entry.agentId}
+                              chatId={entry.chatId}
+                              title={entry.title}
+                              selected={selectedDraftKey === entry.draftKey}
+                              onOpenChat={onOpenChat}
+                              onNewChat={onNewChat}
+                              openMenu={openMenu}
+                            />
+                          ) : (
+                            <AgentActivityRow
+                              key={entry.item.conversation.id}
+                              t={t}
+                              conversation={entry.item.conversation}
+                              chatTitle={entry.item.chat.title}
+                              title={entry.item.title}
+                              unread={entry.item.unread}
+                              draftKey={entry.item.draftKey}
+                              hasDraft={entry.item.hasDraft}
                               runStatus={
-                                run?.waiting
-                                  ? run.waitingBlocked
+                                entry.item.run?.waiting
+                                  ? entry.item.run.waitingBlocked
                                     ? "waiting_blocked"
                                     : "waiting"
-                                  : run?.status
+                                  : entry.item.run?.status
                               }
-                              pending={pending}
-                              pinned={pinIndex !== undefined}
-                              canClear={canClear}
-                              selected={selectedSessionId === conversation.id}
+                              pending={entry.item.pending}
+                              pinned={entry.item.pinIndex !== undefined}
+                              canClear={entry.item.canClear}
+                              selected={
+                                selectedSessionId === entry.item.conversation.id
+                              }
                               onConversation={onConversation}
                               openMenu={openMenu}
                               onAction={handleActivityAction}

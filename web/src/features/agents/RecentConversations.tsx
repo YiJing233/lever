@@ -31,10 +31,12 @@ import {
 } from "@/components/ui/tooltip";
 import {
   conversationDraftKey,
+  draftUpdatedAtIso,
   formatDraftPreview,
   useComposerDraftSummary,
 } from "@/features/chat/composerDraft";
 import { draftChatId } from "@/features/chat/NewChat";
+import { latestIsoTimestamp } from "./topicOrder";
 import { isWorking } from "@/features/chat/RunStatus";
 import {
   sharedConversationKey,
@@ -111,6 +113,7 @@ export function RecentConversations({
   selected,
   selectedDraftKey,
   draftKeys,
+  draftActivity,
   readCursors,
   onConversation,
   onOpenChat,
@@ -123,6 +126,7 @@ export function RecentConversations({
   visible: boolean;
   recent: ReturnType<typeof useRecentState>;
   draftKeys: ReadonlySet<string>;
+  draftActivity?: ReadonlyMap<string, number>;
   onMenu: (anchor: MenuAnchor, target: MenuTarget) => void;
   selected?: string;
   selectedDraftKey?: string;
@@ -206,22 +210,23 @@ export function RecentConversations({
         const finishedAt =
           conversation.finishedAt ?? (sequence ? messageAt : undefined);
         const draftKey = conversationDraftKey(conversation);
+        const hasDraft = draftKeys.has(draftKey);
+        const draftIso = hasDraft
+          ? draftUpdatedAtIso(draftActivity?.get(draftKey))
+          : undefined;
         return [
           {
             source: conversation,
             id: conversation.id,
             draftKey,
-            hasDraft: draftKeys.has(draftKey),
+            hasDraft,
             title: topic
               ? conversation.title || t("chat.topic")
               : displayChatTitle(chat, t),
             origin: topic
               ? `${agent.name} · ${displayChatTitle(chat, t)}`
               : agent.name,
-            updatedAt:
-              finishedAt && Date.parse(finishedAt) > Date.parse(messageAt)
-                ? finishedAt
-                : messageAt,
+            updatedAt: latestIsoTimestamp(finishedAt, messageAt, draftIso),
             status: pending.has(conversation.id)
               ? "waiting_user"
               : statusBySession.get(conversation.id),
@@ -242,7 +247,7 @@ export function RecentConversations({
           hasDraft: true,
           title: t("workspace.newChat"),
           origin: agent.name,
-          updatedAt: "",
+          updatedAt: draftUpdatedAtIso(draftActivity?.get(newChatKey)) ?? "",
         });
       }
     }
@@ -262,7 +267,10 @@ export function RecentConversations({
         hasDraft: true,
         title: displayChatTitle(chat, t),
         origin: agent.name,
-        updatedAt: chat.updatedAt || chat.createdAt,
+        updatedAt: latestIsoTimestamp(
+          chat.updatedAt || chat.createdAt,
+          draftUpdatedAtIso(draftActivity?.get(chat.id)),
+        ),
       });
     }
     // A pinned native conversation can age out of the native recent list.
@@ -275,14 +283,18 @@ export function RecentConversations({
       shared.set(sharedConversationKey(session), session);
     for (const [id, session] of shared) {
       const directory = session.cwd.split(/[\\/]/).filter(Boolean).at(-1) ?? "";
+      const hasDraft = draftKeys.has(id);
       entries.push({
         id,
         draftKey: id,
-        hasDraft: draftKeys.has(id),
+        hasDraft,
         source: session,
         title: session.title || t("shared.untitled"),
         origin: directory,
-        updatedAt: session.updatedAt,
+        updatedAt: latestIsoTimestamp(
+          session.updatedAt,
+          hasDraft ? draftUpdatedAtIso(draftActivity?.get(id)) : undefined,
+        ),
         status: session.activity?.status,
       });
     }
@@ -369,6 +381,7 @@ export function RecentConversations({
     pinnedIds,
     cleared,
     draftKeys,
+    draftActivity,
     today,
     i18n.language,
     t,

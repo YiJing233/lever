@@ -28,6 +28,7 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { useComposerDraftActivity } from "@/features/chat/composerDraft";
 import { displayChatTitle } from "@/features/chat/conversationTitle";
 import { usePreferences } from "@/features/settings/Preferences";
 import { binding, formatShortcut } from "@/features/settings/shortcuts";
@@ -157,6 +158,8 @@ export function ChatHistoryPopover({
     [openTabs],
   );
 
+  const draftActivity = useComposerDraftActivity();
+
   const history = useMemo(
     () =>
       buildChatHistory({
@@ -164,12 +167,22 @@ export function ChatHistoryPopover({
         overview,
         readCursors,
         clearedCursors,
+        draftActivity,
         openTabIds,
         activeTabId,
         titleOf: (chat) => displayChatTitle(chat, t),
         sourceLabelOf: (badge) => chatSourceBadgeLabel(badge, t),
       }),
-    [agent.id, overview, readCursors, clearedCursors, openTabIds, activeTabId, t],
+    [
+      agent.id,
+      overview,
+      readCursors,
+      clearedCursors,
+      draftActivity,
+      openTabIds,
+      activeTabId,
+      t,
+    ],
   );
 
   const effectiveFilter: ChatSourceFilter = history.sourceFilters.some(

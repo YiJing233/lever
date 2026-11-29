@@ -3,6 +3,10 @@ import { useTranslation } from "react-i18next";
 import { arrayMove } from "@dnd-kit/sortable";
 import type { Agent } from "@/api/types.gen";
 import type { WorkbenchOverview } from "@/components/workbench/workbenchOverview";
+import {
+  conversationDraftKey,
+  draftChatId,
+} from "@/features/chat/composerDraft";
 
 export type AgentSort = "recent" | "name" | "manual";
 
@@ -22,7 +26,10 @@ function readOrder(): string[] {
   }
 }
 
-export function useAgentOrder(activity?: WorkbenchOverview) {
+export function useAgentOrder(
+  activity?: WorkbenchOverview,
+  draftActivity?: ReadonlyMap<string, number>,
+) {
   const { i18n } = useTranslation();
   const { agents = noAgents, chats, conversations } = activity ?? {};
   const [sort, setSort] = useState<AgentSort>(() => {
@@ -53,17 +60,28 @@ export function useAgentOrder(activity?: WorkbenchOverview) {
 
     const recency = new Map<string, number>();
     if (sort === "recent") {
-      function record(id: string, at: string) {
-        recency.set(
-          id,
-          Math.max(recency.get(id) ?? -Infinity, Date.parse(at) || 0),
-        );
+      function recordMs(id: string, ms: number) {
+        if (!Number.isFinite(ms)) return;
+        recency.set(id, Math.max(recency.get(id) ?? -Infinity, ms));
       }
-      for (const agent of agents) record(agent.id, agent.createdAt);
-      for (const chat of chats ?? []) record(chat.agentId, chat.updatedAt);
+      function record(id: string, at: string) {
+        recordMs(id, Date.parse(at) || 0);
+      }
+      for (const agent of agents) {
+        record(agent.id, agent.createdAt);
+        const newDraftAt = draftActivity?.get(draftChatId(agent.id));
+        if (newDraftAt) recordMs(agent.id, newDraftAt);
+      }
+      for (const chat of chats ?? []) {
+        record(chat.agentId, chat.updatedAt);
+        const chatDraftAt = draftActivity?.get(chat.id);
+        if (chatDraftAt) recordMs(chat.agentId, chatDraftAt);
+      }
       for (const item of conversations ?? []) {
         record(item.agentId, item.messageAt);
         if (item.finishedAt) record(item.agentId, item.finishedAt);
+        const itemDraftAt = draftActivity?.get(conversationDraftKey(item));
+        if (itemDraftAt) recordMs(item.agentId, itemDraftAt);
       }
     }
     const collator = new Intl.Collator(i18n.language, {
@@ -75,7 +93,15 @@ export function useAgentOrder(activity?: WorkbenchOverview) {
         (recency.get(right.id) ?? 0) - (recency.get(left.id) ?? 0) ||
         collator.compare(left.name, right.name),
     );
-  }, [agents, chats, conversations, i18n.language, manualAgents, sort]);
+  }, [
+    agents,
+    chats,
+    conversations,
+    draftActivity,
+    i18n.language,
+    manualAgents,
+    sort,
+  ]);
 
   function moveAgent(id: string, overId: string) {
     if (id === overId) return;
