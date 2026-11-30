@@ -63,6 +63,9 @@ jobs:
           LEVER_RELEASE_PRERELEASE: ${{ steps.release.outputs.prerelease }}
         run: pnpm --dir site build
 
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+
       - uses: actions/upload-pages-artifact@v3
         with:
           path: site/dist
