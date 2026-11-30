@@ -244,32 +244,6 @@
   );
 }
 
-/* Studio Showcase Stage — sculpted architectural backdrop for screenshots & diagrams */
-.studio-stage {
-  position: relative;
-  border-radius: 22px;
-  border: 1px solid var(--surface-border);
-  background: linear-gradient(180deg, var(--stage-from) 0%, var(--stage-to) 100%);
-  box-shadow: var(--shadow-stage);
-  overflow: hidden;
-}
-
-.studio-stage::before {
-  content: "";
-  position: absolute;
-  inset: 0 18% auto 18%;
-  height: 1px;
-  background: linear-gradient(
-    90deg,
-    transparent,
-    rgba(99, 102, 241, 0.28),
-    rgba(16, 185, 129, 0.25),
-    rgba(245, 158, 11, 0.22),
-    transparent
-  );
-  pointer-events: none;
-}
-
 .diagram-stage {
   border-radius: 20px;
   border: 1px solid var(--surface-border);

@@ -171,8 +171,8 @@ const runtimes: { id: RuntimeId; label: string }[] = [
       </div>
     </div>
 
-    <!-- Interactive 4-Surface Workbench Stage (Zero Duplicate Hero/Workbench!) -->
-    <div id="workbench" class="mt-10 scroll-mt-20 sm:mt-14">
+    <!-- Interactive 4-Surface Workbench Tabs -->
+    <div id="workbench" class="mt-10 scroll-mt-20 sm:mt-12">
       <div class="flex justify-center">
         <div class="max-w-full overflow-x-auto no-scrollbar">
           <div
@@ -205,50 +205,55 @@ const runtimes: { id: RuntimeId; label: string }[] = [
           </div>
         </div>
       </div>
-
-      <div class="mt-5">
-        {
-          copy.workbench.tabs.map((tab, idx) => (
-            <div
-              role="tabpanel"
-              id={`panel-${tab.id}`}
-              aria-labelledby={`tab-${tab.id}`}
-              data-showcase-panel={tab.id}
-              class:list={[idx === 0 ? "block" : "hidden"]}
-            >
-              <div class="studio-stage p-3 sm:p-5 md:p-6">
-                <Image
-                  src={imageMap[tab.id]}
-                  alt={tab.imageAlt}
-                  widths={[800, 1280, 1920]}
-                  sizes="(max-width: 768px) 100vw, 1080px"
-                  format="webp"
-                  quality={92}
-                  loading="eager"
-                  fetchpriority={idx === 0 ? "high" : "auto"}
-                  class="block h-auto w-full select-none"
-                />
-              </div>
-
-              <div class="mt-6 grid gap-5 md:grid-cols-3 md:gap-8">
-                {tab.specs.map((spec) => (
-                  <div>
-                    <h2 class="text-[14px] font-semibold tracking-[-0.01em] text-[var(--foreground)]">
-                      {spec.label}
-                    </h2>
-                    <p class="mt-1 text-[13.5px] leading-[1.62] text-[var(--muted-foreground)]">
-                      {spec.detail}
-                    </p>
-                  </div>
-                ))}
-              </div>
-            </div>
-          ))
-        }
-      </div>
     </div>
+  </div>
 
-    <!-- Single-Row Editorial Runtime Strip -->
+  <!-- Full-Bleed Enlarged Product Screenshot (Wider Than Text Column, Zero Outer Box) -->
+  <div class="relative mt-3 sm:mt-5">
+    {
+      copy.workbench.tabs.map((tab, idx) => (
+        <div
+          role="tabpanel"
+          id={`panel-${tab.id}`}
+          aria-labelledby={`tab-${tab.id}`}
+          data-showcase-panel={tab.id}
+          class:list={[idx === 0 ? "block" : "hidden"]}
+        >
+          <div class="mx-auto w-full max-w-[1320px] px-1 sm:px-4 md:px-6">
+            <Image
+              src={imageMap[tab.id]}
+              alt={tab.imageAlt}
+              widths={[960, 1440, 2200]}
+              sizes="(max-width: 768px) 100vw, 1320px"
+              format="webp"
+              quality={92}
+              loading="eager"
+              fetchpriority={idx === 0 ? "high" : "auto"}
+              class="block h-auto w-full select-none"
+            />
+          </div>
+
+          <div class="site-container">
+            <div class="mt-3 grid gap-5 md:grid-cols-3 md:gap-8">
+              {tab.specs.map((spec) => (
+                <div>
+                  <h2 class="text-[14px] font-semibold tracking-[-0.01em] text-[var(--foreground)]">
+                    {spec.label}
+                  </h2>
+                  <p class="mt-1 text-[13.5px] leading-[1.62] text-[var(--muted-foreground)]">
+                    {spec.detail}
+                  </p>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      ))
+    }
+  </div>
+
+  <!-- Single-Row Editorial Runtime Strip -->
+  <div class="site-container relative">
     <div class="mt-12 flex flex-col items-center gap-3.5 border-t border-[var(--surface-border)] pt-8">
       <ul class="flex flex-wrap items-center justify-center gap-x-7 gap-y-3 sm:gap-x-9">
         {
