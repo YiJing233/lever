@@ -47,6 +47,15 @@ struct SwipeActionItem: Identifiable {
 enum SwipeRowStyle: Equatable {
     case standard
     case compact
+    case card
+
+    var isInlinePill: Bool {
+        self == .compact || self == .card
+    }
+
+    var pillCornerRadius: CGFloat {
+        self == .card ? 11 : 10
+    }
 }
 
 // MARK: - Zero-Invalidation Feed Swipe Coordinator & Single Shared UIPanGestureRecognizer
@@ -55,6 +64,13 @@ enum SwipeRowStyle: Equatable {
 /// on the enclosing `UIScrollView`, avoiding both `FeedView` body invalidations and per-row gesture pileup.
 @MainActor
 final class SwipeRowCoordinator {
+    static let panGestureName = "lever.swipeRowPan"
+
+    /// Optional gate to suspend row-swipe recognition during enclosing container transitions (e.g. drawer slide).
+    var isInteractionEnabled: (() -> Bool)? = nil
+
+    var hasOpenRow: Bool { openRowId != nil }
+
     fileprivate struct Entry {
         let rowId: String
         let token: ObjectIdentifier
@@ -183,6 +199,7 @@ private final class FeedSwipePanDriver: NSObject, UIGestureRecognizerDelegate {
 
     lazy var pan: UIPanGestureRecognizer = {
         let g = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
+        g.name = SwipeRowCoordinator.panGestureName
         g.delegate = self
         g.maximumNumberOfTouches = 1
         g.cancelsTouchesInView = true
@@ -232,6 +249,7 @@ private final class FeedSwipePanDriver: NSObject, UIGestureRecognizerDelegate {
             guard gestureRecognizer === pan,
                   let scrollView,
                   let coordinator,
+                  coordinator.isInteractionEnabled?() ?? true,
                   !scrollView.isDecelerating else {
                 activeAnchor = nil
                 activeAnimator = nil
@@ -253,6 +271,8 @@ private final class FeedSwipePanDriver: NSObject, UIGestureRecognizerDelegate {
         MainActor.assumeIsolated {
             guard gestureRecognizer === pan,
                   let host = scrollView,
+                  let coordinator,
+                  coordinator.isInteractionEnabled?() ?? true,
                   let animator = activeAnimator,
                   !host.isDecelerating,
                   !animator.isCommitting else {
@@ -289,8 +309,21 @@ private final class FeedSwipePanDriver: NSObject, UIGestureRecognizerDelegate {
     ) -> Bool {
         MainActor.assumeIsolated {
             guard gestureRecognizer === pan, activeAnimator != nil else { return false }
-            if let sv = scrollView, otherGestureRecognizer === sv.panGestureRecognizer {
-                return !sv.isDecelerating
+            if let sv = scrollView {
+                if otherGestureRecognizer === sv.panGestureRecognizer {
+                    return !sv.isDecelerating
+                }
+                // Yield enclosing horizontal paging ScrollViews (e.g. Works tab pager) when a row swipe
+                // gesture is eligible in this direction, while allowing opposite-direction page swipes
+                // once `gestureRecognizerShouldBegin` returns false.
+                var ancestor = sv.superview
+                while let view = ancestor {
+                    if let ancestorSV = view as? UIScrollView,
+                       otherGestureRecognizer === ancestorSV.panGestureRecognizer {
+                        return !sv.isDecelerating
+                    }
+                    ancestor = view.superview
+                }
             }
             return false
         }
@@ -428,8 +461,8 @@ final class SwipeRowAnimator {
     }
 
     var armThreshold: CGFloat {
-        let w = max(rowWidth, style == .compact ? 260 : 320)
-        if style == .compact {
+        let w = max(rowWidth, style.isInlinePill ? 260 : 320)
+        if style.isInlinePill {
             return min(max(trailingRevealWidth + 52, w * 0.42), 146)
         } else {
             return min(max(trailingRevealWidth + 68, w * 0.40), 172)
@@ -437,7 +470,7 @@ final class SwipeRowAnimator {
     }
 
     private var disarmThreshold: CGFloat {
-        max(trailingRevealWidth + 16, armThreshold - (style == .compact ? 16 : 18))
+        max(trailingRevealWidth + 16, armThreshold - (style.isInlinePill ? 16 : 18))
     }
 
     func syncConfiguration(
@@ -524,7 +557,7 @@ final class SwipeRowAnimator {
             if !isFullSwipeArmed && exposed >= armThreshold {
                 isFullSwipeArmed = true
                 armSpring.target = 1.0
-                armSpring.response = style == .compact ? 0.24 : 0.26
+                armSpring.response = style.isInlinePill ? 0.24 : 0.26
                 armSpring.dampingFraction = 0.72
                 // Tactile micro-pop impulse on the icon.
                 iconPopSpring.position = 0
@@ -948,11 +981,11 @@ struct SwipeableAgentRow<Content: View>: View {
     }
 
     private var actionSlotWidth: CGFloat {
-        style == .compact ? 74 : 68
+        style.isInlinePill ? 74 : 68
     }
 
     private var horizontalPadding: CGFloat {
-        style == .compact ? 4 : 10
+        style.isInlinePill ? 4 : 10
     }
 
     private func compactLeadingSlotWidth(for item: SwipeActionItem) -> CGFloat {
@@ -961,7 +994,7 @@ struct SwipeableAgentRow<Content: View>: View {
 
     private var leadingRevealWidth: CGFloat {
         guard !leadingActions.isEmpty else { return 0 }
-        if style == .compact {
+        if style.isInlinePill {
             let sum = leadingActions.reduce(CGFloat(0)) { $0 + compactLeadingSlotWidth(for: $1) }
             let spacing = CGFloat(max(0, leadingActions.count - 1)) * 4
             return sum + spacing + 6
@@ -971,7 +1004,7 @@ struct SwipeableAgentRow<Content: View>: View {
 
     private var trailingRevealWidth: CGFloat {
         guard !trailingActions.isEmpty else { return 0 }
-        if style == .compact {
+        if style.isInlinePill {
             return CGFloat(trailingActions.count) * actionSlotWidth + 6
         }
         return CGFloat(trailingActions.count) * actionSlotWidth + horizontalPadding * 2
@@ -1090,7 +1123,7 @@ private struct SwipeActionsBackdrop: View {
         let committed = animator.committedAction
 
         ZStack {
-            style == .compact ? LeverTheme.surface : LeverTheme.canvas
+            style.isInlinePill ? LeverTheme.surface : LeverTheme.canvas
 
             if x > 0.01 && !leadingActions.isEmpty {
                 leadingLayer(exposed: x)
@@ -1122,11 +1155,11 @@ private struct SwipeActionsBackdrop: View {
         let overscroll = max(0, exposed - leadingRevealWidth)
         let count = leadingActions.count
 
-        if style == .compact {
+        if style.isInlinePill {
             let eased = smoothstep(progress)
             let scale = 0.84 + 0.16 * eased + min(0.03, overscroll / 800)
             let opacity = min(1, Double(eased) * 1.3)
-            let compactShape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+            let compactShape = RoundedRectangle(cornerRadius: style.pillCornerRadius, style: .continuous)
             HStack(spacing: 0) {
                 HStack(spacing: 4) {
                     ForEach(leadingActions) { item in
@@ -1136,13 +1169,14 @@ private struct SwipeActionsBackdrop: View {
                         } label: {
                             HStack(spacing: 4) {
                                 Image(systemName: item.systemImage)
-                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .font(.system(size: style == .card ? 12.5 : 11.5, weight: .semibold))
                                 Text(item.title)
-                                    .font(.system(size: 12, weight: .semibold))
+                                    .font(.system(size: style == .card ? 12.5 : 12, weight: .semibold))
                                     .lineLimit(1)
                             }
                             .foregroundStyle(item.foreground)
-                            .frame(width: pillWidth, height: 32)
+                            .frame(width: pillWidth, height: style == .card ? nil : 32)
+                            .frame(maxHeight: style == .card ? .infinity : nil)
                             .background(item.background, in: compactShape)
                             .overlay(
                                 compactShape
@@ -1190,7 +1224,7 @@ private struct SwipeActionsBackdrop: View {
         isCommitting: Bool
     ) -> some View {
         if actions.count == 1, let item = actions.first {
-            if style == .compact {
+            if style.isInlinePill {
                 compactTrailingAction(item, exposed: exposed, arm: arm, pop: pop, isCommitting: isCommitting)
             } else if item.fullSwipeBehavior != .none {
                 standardFullSwipeTrailingAction(item, exposed: exposed, arm: arm, pop: pop, isCommitting: isCommitting)
@@ -1366,7 +1400,13 @@ private struct SwipeActionsBackdrop: View {
         let armedDisplayTitle = isCommitting ? "已清理" : (item.fullSwipeTitle ?? item.title)
         let armedDisplayIcon = isCommitting ? "checkmark" : item.systemImage
         let leadingBias = allowsFull ? max(0, (pillWidth - 168) * 0.32 * clampedArm) : 0
-        let compactShape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        let compactShape = RoundedRectangle(cornerRadius: style.pillCornerRadius, style: .continuous)
+        let isCard = style == .card
+        let pillHeight: CGFloat? = isCard ? nil : 32
+        let pillMaxHeight: CGFloat? = isCard ? .infinity : nil
+        let restIconSize: CGFloat = isCard ? 13 : 11.5
+        let armedIconSize: CGFloat = isCard ? 13.5 : 12
+        let labelSize: CGFloat = isCard ? 12.5 : 12
 
         return HStack(spacing: 0) {
             Spacer(minLength: 0)
@@ -1375,16 +1415,17 @@ private struct SwipeActionsBackdrop: View {
             } label: {
                 compactShape
                     .fill(item.background)
-                    .frame(width: max(pillWidth, 1), height: 32)
+                    .frame(width: max(pillWidth, 1), height: pillHeight)
+                    .frame(maxHeight: pillMaxHeight)
                     .overlay {
                         Group {
                             if allowsFull {
                                 ZStack {
                                     HStack(spacing: 4) {
                                         Image(systemName: item.systemImage)
-                                            .font(.system(size: 11.5, weight: .semibold))
+                                            .font(.system(size: restIconSize, weight: .semibold))
                                         Text(item.title)
-                                            .font(.system(size: 12, weight: .semibold))
+                                            .font(.system(size: labelSize, weight: .semibold))
                                             .lineLimit(1)
                                     }
                                     .opacity(max(0, Double(1 - clampedArm * 1.75)))
@@ -1392,10 +1433,10 @@ private struct SwipeActionsBackdrop: View {
 
                                     HStack(spacing: 5) {
                                         Image(systemName: armedDisplayIcon)
-                                            .font(.system(size: 12, weight: .semibold))
+                                            .font(.system(size: armedIconSize, weight: .semibold))
                                             .scaleEffect(1.0 + max(-0.08, pop * 0.16))
                                         Text(armedDisplayTitle)
-                                            .font(.system(size: 12, weight: .semibold))
+                                            .font(.system(size: labelSize, weight: .semibold))
                                             .lineLimit(1)
                                             .fixedSize(horizontal: true, vertical: false)
                                     }
@@ -1407,15 +1448,16 @@ private struct SwipeActionsBackdrop: View {
                             } else {
                                 HStack(spacing: 4) {
                                     Image(systemName: item.systemImage)
-                                        .font(.system(size: 11.5, weight: .semibold))
+                                        .font(.system(size: restIconSize, weight: .semibold))
                                     Text(item.title)
-                                        .font(.system(size: 12, weight: .semibold))
+                                        .font(.system(size: labelSize, weight: .semibold))
                                         .lineLimit(1)
                                 }
                                 .foregroundStyle(item.foreground)
                             }
                         }
-                        .frame(width: max(pillWidth, 1), height: 32)
+                        .frame(width: max(pillWidth, 1), height: pillHeight)
+                        .frame(maxHeight: pillMaxHeight)
                         .clipShape(compactShape)
                     }
                     .overlay(
@@ -1478,8 +1520,8 @@ private struct SwipeRowClipModifier: ViewModifier {
     let style: SwipeRowStyle
 
     func body(content: Content) -> some View {
-        if style == .compact {
-            content.clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        if style.isInlinePill {
+            content.clipShape(RoundedRectangle(cornerRadius: style.pillCornerRadius, style: .continuous))
         } else {
             content.clipped()
         }

@@ -33,7 +33,8 @@ struct AutomationsView: View {
     let onOpenPlan: (PlanRoute) -> Void
     let onOpenRun: (RunRoute) -> Void
 
-    @State private var tab: AutomationWorkbenchTab = .inbox
+    @State private var chromeState = WorkbenchTabChromeState(initial: AutomationWorkbenchTab.inbox)
+    @State private var tabStripHeight: CGFloat = 40
     @State private var deviceFilter: String?
     @State private var showSilentInInbox = false
     @State private var creating: NewPlanTarget?
@@ -57,49 +58,92 @@ struct AutomationsView: View {
         works.runs.filter { inScope($0.device) }
     }
 
-    private var nonSilentRuns: [(device: String, run: AutomationRun)] {
-        scopedRuns.filter { !works.isSilentOutcome($0.run, plan: works.plan($0.device, $0.run.automationId)) }
-    }
-
-    private var hiddenSilentCount: Int {
-        max(0, scopedRuns.count - nonSilentRuns.count)
-    }
-
-    private var attentionRuns: [(device: String, run: AutomationRun)] {
-        scopedRuns.filter { works.runNeedsAttention($0.device, $0.run) }
-    }
-
-    private var attentionPlans: [(device: String, plan: Automation)] {
-        scopedPlans.filter { entry in
+    var body: some View {
+        let plans = scopedPlans
+        let runs = scopedRuns
+        let nonSilent = runs.filter { !works.isSilentOutcome($0.run, plan: works.plan($0.device, $0.run.automationId)) }
+        let hiddenSilent = max(0, runs.count - nonSilent.count)
+        let attnRuns = runs.filter { works.runNeedsAttention($0.device, $0.run) }
+        let attnPlans = plans.filter { entry in
             entry.plan.error != nil
                 || entry.plan.sourceError != nil
                 || entry.plan.sourceDisabled == true
                 || (entry.plan.enabled && works.planHasAskPermission(entry.device, entry.plan))
         }
-    }
+        let attnCount = attnRuns.count + attnPlans.count
+        let activeCount = plans.filter(\.plan.enabled).count
+        let tabItems: [SegmentedOptionItem<AutomationWorkbenchTab>] = [
+            SegmentedOptionItem(
+                value: AutomationWorkbenchTab.inbox,
+                title: "产物",
+                badge: nonSilent.count,
+                badgeTone: .neutral
+            ),
+            SegmentedOptionItem(
+                value: AutomationWorkbenchTab.attention,
+                title: "需处理",
+                badge: attnCount,
+                badgeTone: .attention
+            ),
+            SegmentedOptionItem(
+                value: AutomationWorkbenchTab.plans,
+                title: "计划",
+                badge: plans.count,
+                badgeTone: .neutral
+            ),
+        ]
 
-    private var totalAttentionBadge: Int {
-        attentionRuns.count + attentionPlans.count
-    }
+        ZStack(alignment: .top) {
+            HorizontalTabPager(chromeState: chromeState) {
+                inboxFeedView(
+                    plans: plans,
+                    runs: runs,
+                    nonSilent: nonSilent,
+                    hiddenSilentCount: hiddenSilent
+                )
+                .containerRelativeFrame(.horizontal)
+                .id(AutomationWorkbenchTab.inbox)
 
-    private var activePlanCount: Int {
-        scopedPlans.filter(\.plan.enabled).count
-    }
+                attentionFeedView(
+                    attentionPlans: attnPlans,
+                    attentionRuns: attnRuns
+                )
+                .containerRelativeFrame(.horizontal)
+                .id(AutomationWorkbenchTab.attention)
 
-    var body: some View {
-        Group {
-            switch tab {
-            case .inbox:
-                inboxFeedView
-            case .attention:
-                attentionFeedView
-            case .plans:
-                plansOverviewView
+                plansOverviewView(
+                    plans: plans,
+                    activePlanCount: activeCount,
+                    totalAttentionBadge: attnCount
+                )
+                .containerRelativeFrame(.horizontal)
+                .id(AutomationWorkbenchTab.plans)
+            }
+
+            WorkbenchFloatingTabStrip(chromeState: chromeState) { measured in
+                tabStripHeight = measured
+            } content: {
+                AutomationsFloatingTabBar(
+                    chromeState: chromeState,
+                    items: tabItems,
+                    devices: devices,
+                    deviceFilter: $deviceFilter,
+                    works: works
+                )
             }
         }
         .background(LeverTheme.canvas.ignoresSafeArea())
         .floatingTopBar {
-            automationsFloatingHeader
+            AutomationsTopRowHeader(
+                chromeState: chromeState,
+                tabItems: tabItems,
+                attnCount: attnCount,
+                activeCount: activeCount,
+                onOpenSearch: {
+                    searchPresentation.open(initialDeviceId: deviceFilter, origin: .headerButton)
+                },
+                createButton: { createHeaderButton }
+            )
         }
         .modifier(SoftBottomScrollEdgeModifier())
         .sheet(item: $creating) { item in
@@ -115,100 +159,7 @@ struct AutomationsView: View {
         }
     }
 
-    // MARK: - Floating Liquid Glass Top Chrome
-
-    private var automationsFloatingHeader: some View {
-        let plans = scopedPlans
-        let runs = scopedRuns
-        let nonSilentCount = runs.filter { !works.isSilentOutcome($0.run, plan: works.plan($0.device, $0.run.automationId)) }.count
-        let attnCount = runs.filter { works.runNeedsAttention($0.device, $0.run) }.count + plans.filter { entry in
-            entry.plan.error != nil
-                || entry.plan.sourceError != nil
-                || entry.plan.sourceDisabled == true
-                || (entry.plan.enabled && works.planHasAskPermission(entry.device, entry.plan))
-        }.count
-        let activeCount = plans.filter(\.plan.enabled).count
-
-        return VStack(spacing: 10) {
-            HStack(alignment: .center, spacing: 8) {
-                Text("自动化")
-                    .font(.system(size: 27, weight: .bold))
-                    .foregroundStyle(LeverTheme.inkPrimary)
-                    .fixedSize()
-
-                if attnCount > 0 {
-                    WorkbenchStatusPill(
-                        text: "\(attnCount) 需处理",
-                        showDot: true,
-                        tone: .attention
-                    )
-                } else if activeCount > 0 {
-                    WorkbenchStatusPill(
-                        text: "\(activeCount) 运行中",
-                        showDot: true,
-                        tone: .running
-                    )
-                }
-
-                Spacer(minLength: 4)
-
-                LiquidGlassGroup(spacing: 8) {
-                    HStack(spacing: 8) {
-                        LiquidGlassIconButton(
-                            systemImage: "magnifyingglass",
-                            accessibilityLabel: "搜索自动化",
-                            size: 36
-                        ) {
-                            searchPresentation.open(initialDeviceId: deviceFilter)
-                        }
-
-                        createHeaderButton
-                    }
-                }
-            }
-
-            LiquidGlassSegmentedBar(
-                items: [
-                    SegmentedOptionItem(
-                        value: AutomationWorkbenchTab.inbox,
-                        title: "产物",
-                        badge: nonSilentCount,
-                        badgeTone: .neutral
-                    ),
-                    SegmentedOptionItem(
-                        value: AutomationWorkbenchTab.attention,
-                        title: "需处理",
-                        badge: attnCount,
-                        badgeTone: .attention
-                    ),
-                    SegmentedOptionItem(
-                        value: AutomationWorkbenchTab.plans,
-                        title: "计划",
-                        badge: plans.count,
-                        badgeTone: .neutral
-                    ),
-                ],
-                selection: $tab
-            )
-
-            if devices.count > 1 {
-                DeviceFilterStrip(
-                    hosts: devices,
-                    selectedDeviceId: $deviceFilter,
-                    unreadCount: { devId in
-                        let devRuns = (works.automations[devId]?.runs ?? []).filter { works.runNeedsAttention(devId, $0) }.count
-                        let devPlans = (works.automations[devId]?.automations ?? []).filter {
-                            $0.error != nil || $0.sourceError != nil || $0.sourceDisabled == true
-                        }.count
-                        return devRuns + devPlans
-                    }
-                )
-            }
-        }
-        .padding(.horizontal, 16)
-        .padding(.top, 8)
-        .padding(.bottom, 10)
-    }
+    // MARK: - Create Automation Header Button
 
     @ViewBuilder
     private var createHeaderButton: some View {
@@ -266,8 +217,13 @@ struct AutomationsView: View {
 
     // MARK: - View 1: Deliverable Runs Inbox (Day-Grouped + Silent Filter)
 
-    private var inboxFeedView: some View {
-        let shownRuns = showSilentInInbox ? scopedRuns : nonSilentRuns
+    private func inboxFeedView(
+        plans: [(device: String, plan: Automation)],
+        runs: [(device: String, run: AutomationRun)],
+        nonSilent: [(device: String, run: AutomationRun)],
+        hiddenSilentCount: Int
+    ) -> some View {
+        let shownRuns = showSilentInInbox ? runs : nonSilent
         let dayGroups = groupRunsByDay(shownRuns)
 
         return ScrollView {
@@ -293,7 +249,7 @@ struct AutomationsView: View {
                 }
 
                 if dayGroups.isEmpty {
-                    emptyInboxState
+                    emptyInboxState(hasPlans: !plans.isEmpty)
                         .padding(.top, 44)
                         .padding(.horizontal, 20)
                 } else {
@@ -321,14 +277,24 @@ struct AutomationsView: View {
                     }
                 }
             }
-            .padding(.top, 6)
+            .padding(.top, tabStripHeight + 2)
             .padding(.bottom, 28)
         }
         .scrollDismissesKeyboard(.interactively)
+        .onScrollGeometryChange(for: CGFloat.self) { geo in
+            let scrollY = geo.contentOffset.y + geo.contentInsets.top
+            if scrollY < 0 {
+                return max(-120, scrollY)
+            }
+            guard geo.contentSize.height > geo.containerSize.height + 12 else { return 0 }
+            return min(tabStripHeight + 12, scrollY)
+        } action: { _, clampedY in
+            chromeState.updateScrollY(clampedY, for: .inbox)
+        }
         .refreshable { await works.refresh(forceReconnect: true) }
     }
 
-    private var emptyInboxState: some View {
+    private func emptyInboxState(hasPlans: Bool) -> some View {
         VStack(spacing: 12) {
             Image(systemName: "sparkles")
                 .font(.system(size: 32, weight: .light))
@@ -338,7 +304,7 @@ struct AutomationsView: View {
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(LeverTheme.inkPrimary)
 
-            Text(scopedPlans.isEmpty
+            Text(!hasPlans
                  ? "创建定时或事件驱动的自动化，让 Agent 定期执行巡检、汇报或提议待办。"
                  : "主动交付与重要运行产物会按天汇总在这里。")
                 .font(.system(size: 13))
@@ -347,11 +313,9 @@ struct AutomationsView: View {
                 .padding(.horizontal, 12)
 
             HStack(spacing: 10) {
-                if !scopedPlans.isEmpty {
+                if hasPlans {
                     LiquidGlassCapsuleButton(title: "查看自动化计划", systemImage: "list.bullet", size: .sm) {
-                        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
-                            tab = .plans
-                        }
+                        chromeState.select(.plans, animated: true)
                     }
                 }
                 LiquidGlassProminentButton(title: "新建自动化", systemImage: "plus", size: .sm) {
@@ -365,7 +329,10 @@ struct AutomationsView: View {
 
     // MARK: - View 2: Attention Center (Failed / Pending Approval / Config Alerts)
 
-    private var attentionFeedView: some View {
+    private func attentionFeedView(
+        attentionPlans: [(device: String, plan: Automation)],
+        attentionRuns: [(device: String, run: AutomationRun)]
+    ) -> some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 16) {
                 if attentionPlans.isEmpty && attentionRuns.isEmpty {
@@ -426,33 +393,47 @@ struct AutomationsView: View {
                     }
                 }
             }
-            .padding(.top, 6)
+            .padding(.top, tabStripHeight + 2)
             .padding(.bottom, 28)
         }
         .scrollDismissesKeyboard(.interactively)
+        .onScrollGeometryChange(for: CGFloat.self) { geo in
+            let scrollY = geo.contentOffset.y + geo.contentInsets.top
+            if scrollY < 0 {
+                return max(-120, scrollY)
+            }
+            guard geo.contentSize.height > geo.containerSize.height + 12 else { return 0 }
+            return min(tabStripHeight + 12, scrollY)
+        } action: { _, clampedY in
+            chromeState.updateScrollY(clampedY, for: .attention)
+        }
         .refreshable { await works.refresh(forceReconnect: true) }
     }
 
     // MARK: - View 3: Plans Monitor & Grouped List
 
-    private var plansOverviewView: some View {
-        let deliveryPlans = scopedPlans.filter { $0.plan.enabled && works.notifyPolicy(of: $0.plan) != "silent" }
-        let silentPlans = scopedPlans.filter { $0.plan.enabled && works.notifyPolicy(of: $0.plan) == "silent" }
-        let pausedPlans = scopedPlans.filter { !$0.plan.enabled }
+    private func plansOverviewView(
+        plans: [(device: String, plan: Automation)],
+        activePlanCount: Int,
+        totalAttentionBadge: Int
+    ) -> some View {
+        let deliveryPlans = plans.filter { $0.plan.enabled && works.notifyPolicy(of: $0.plan) != "silent" }
+        let silentPlans = plans.filter { $0.plan.enabled && works.notifyPolicy(of: $0.plan) == "silent" }
+        let pausedPlans = plans.filter { !$0.plan.enabled }
 
         return ScrollView {
             LazyVStack(alignment: .leading, spacing: 16) {
-                if !scopedPlans.isEmpty {
+                if !plans.isEmpty {
                     kpiStrip(
                         active: activePlanCount,
-                        total: scopedPlans.count,
+                        total: plans.count,
                         silent: silentPlans.count,
                         attention: totalAttentionBadge
                     )
                     .padding(.horizontal, 16)
                 }
 
-                if scopedPlans.isEmpty {
+                if plans.isEmpty {
                     VStack(spacing: 12) {
                         Image(systemName: "infinity")
                             .font(.system(size: 32, weight: .light))
@@ -479,10 +460,20 @@ struct AutomationsView: View {
                     planGroupSection(title: "已暂停", items: pausedPlans)
                 }
             }
-            .padding(.top, 6)
+            .padding(.top, tabStripHeight + 2)
             .padding(.bottom, 28)
         }
         .scrollDismissesKeyboard(.interactively)
+        .onScrollGeometryChange(for: CGFloat.self) { geo in
+            let scrollY = geo.contentOffset.y + geo.contentInsets.top
+            if scrollY < 0 {
+                return max(-120, scrollY)
+            }
+            guard geo.contentSize.height > geo.containerSize.height + 12 else { return 0 }
+            return min(tabStripHeight + 12, scrollY)
+        } action: { _, clampedY in
+            chromeState.updateScrollY(clampedY, for: .plans)
+        }
         .refreshable { await works.refresh(forceReconnect: true) }
     }
 
@@ -592,6 +583,99 @@ struct AutomationsView: View {
             }
         }
         return groups
+    }
+}
+
+/// Isolated top bar row for `AutomationsView` so tab-collapse and active-tab switches never
+/// invalidate `AutomationsView` or its three paged list views.
+private struct AutomationsTopRowHeader<CreateButton: View>: View {
+    var chromeState: WorkbenchTabChromeState<AutomationWorkbenchTab>
+    let tabItems: [SegmentedOptionItem<AutomationWorkbenchTab>]
+    let attnCount: Int
+    let activeCount: Int
+    let onOpenSearch: () -> Void
+    @ViewBuilder let createButton: () -> CreateButton
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 8) {
+            Text("自动化")
+                .font(.system(size: 27, weight: .bold))
+                .foregroundStyle(LeverTheme.inkPrimary)
+                .fixedSize()
+
+            WorkbenchCollapsedTabMenu(items: tabItems, chromeState: chromeState)
+
+            if !chromeState.isTabBarCollapsed {
+                if attnCount > 0 {
+                    WorkbenchStatusPill(
+                        text: "\(attnCount) 需处理",
+                        showDot: true,
+                        tone: .attention
+                    )
+                } else if activeCount > 0 {
+                    WorkbenchStatusPill(
+                        text: "\(activeCount) 运行中",
+                        showDot: true,
+                        tone: .running
+                    )
+                }
+            }
+
+            Spacer(minLength: 4)
+
+            LiquidGlassGroup(spacing: 8) {
+                HStack(spacing: 8) {
+                    LiquidGlassIconButton(
+                        systemImage: "magnifyingglass",
+                        accessibilityLabel: "搜索自动化",
+                        size: 36,
+                        action: onOpenSearch
+                    )
+
+                    createButton()
+                }
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+        .padding(.bottom, 8)
+    }
+}
+
+/// Isolated compact Liquid Glass tab strip for `AutomationsView` that scrolls away smoothly on scroll.
+private struct AutomationsFloatingTabBar: View {
+    var chromeState: WorkbenchTabChromeState<AutomationWorkbenchTab>
+    let items: [SegmentedOptionItem<AutomationWorkbenchTab>]
+    let devices: [DeviceInfo]
+    @Binding var deviceFilter: String?
+    let works: WorksStore
+
+    var body: some View {
+        VStack(spacing: 8) {
+            LiquidGlassSegmentedBar(
+                items: items,
+                selection: Binding(
+                    get: { chromeState.selection },
+                    set: { chromeState.select($0, animated: true) }
+                )
+            )
+
+            if devices.count > 1 {
+                DeviceFilterStrip(
+                    hosts: devices,
+                    selectedDeviceId: $deviceFilter,
+                    unreadCount: { devId in
+                        let devRuns = (works.automations[devId]?.runs ?? []).filter { works.runNeedsAttention(devId, $0) }.count
+                        let devPlans = (works.automations[devId]?.automations ?? []).filter {
+                            $0.error != nil || $0.sourceError != nil || $0.sourceDisabled == true
+                        }.count
+                        return devRuns + devPlans
+                    }
+                )
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.bottom, 8)
     }
 }
 

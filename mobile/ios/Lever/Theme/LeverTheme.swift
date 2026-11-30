@@ -79,59 +79,59 @@ enum LeverTheme {
             : UIColor.black.withAlphaComponent(0.135)
     })
 
-    // Adaptive clear autumn-sky light blue user bubble in Light & Dark modes
+    // Inverted monochrome user bubble: black in Light mode, white in Dark mode
     static let userBubbleBg = Color(UIColor { tc in
         tc.userInterfaceStyle == .dark
-            ? UIColor(red: 0.118, green: 0.278, blue: 0.431, alpha: 1) // #1E476E clear twilight sky blue
-            : UIColor(red: 0.796, green: 0.902, blue: 1.000, alpha: 1) // #CBE6FF clear autumn sky blue
+            ? UIColor(red: 0.957, green: 0.957, blue: 0.965, alpha: 1) // #F4F4F6 crisp white
+            : UIColor(red: 0.067, green: 0.067, blue: 0.078, alpha: 1) // #111114 deep matte black
     })
 
     static let userBubbleInk = Color(UIColor { tc in
         tc.userInterfaceStyle == .dark
-            ? UIColor(red: 0.949, green: 0.973, blue: 1.000, alpha: 1) // #F2F8FF crisp sky white
-            : UIColor(red: 0.055, green: 0.125, blue: 0.204, alpha: 1) // #0E2034 crisp deep sky ink
+            ? UIColor(red: 0.067, green: 0.067, blue: 0.078, alpha: 1) // #111114 deep ink on white
+            : UIColor.white                                           // #FFFFFF crisp white on black
     })
 
     static let userBubbleBorder = Color(UIColor { tc in
         tc.userInterfaceStyle == .dark
-            ? UIColor(red: 0.520, green: 0.780, blue: 1.000, alpha: 0.24) // subtle clear-sky rim
-            : UIColor(red: 0.145, green: 0.455, blue: 0.780, alpha: 0.20) // delicate crisp sky edge
+            ? UIColor.white.withAlphaComponent(0.24) // crisp white edge in Dark mode
+            : UIColor.black.withAlphaComponent(0.12) // clean matte black edge in Light mode
     })
 
     static let userBubbleCodeBg = Color(UIColor { tc in
         tc.userInterfaceStyle == .dark
-            ? UIColor.white.withAlphaComponent(0.13)
-            : UIColor(red: 0.039, green: 0.220, blue: 0.400, alpha: 0.09)
+            ? UIColor.black.withAlphaComponent(0.08)
+            : UIColor.white.withAlphaComponent(0.16)
     })
 
     static let userBubbleLink = Color(UIColor { tc in
         tc.userInterfaceStyle == .dark
-            ? UIColor(red: 0.565, green: 0.800, blue: 1.000, alpha: 1) // #90CCFF
-            : UIColor(red: 0.043, green: 0.341, blue: 0.643, alpha: 1) // #0B57A4
+            ? UIColor(red: 0.114, green: 0.306, blue: 0.847, alpha: 1) // #1D4ED8 crisp link blue on white
+            : UIColor(red: 0.376, green: 0.647, blue: 0.980, alpha: 1) // #60A5FA crisp link blue on black
     })
 
     static let userBubbleTableBg = Color(UIColor { tc in
         tc.userInterfaceStyle == .dark
-            ? UIColor.white.withAlphaComponent(0.04)
-            : UIColor.white.withAlphaComponent(0.34)
+            ? UIColor.black.withAlphaComponent(0.035)
+            : UIColor.white.withAlphaComponent(0.05)
     })
 
     static let userBubbleTableHeader = Color(UIColor { tc in
         tc.userInterfaceStyle == .dark
-            ? UIColor.white.withAlphaComponent(0.10)
-            : UIColor(red: 0.039, green: 0.220, blue: 0.400, alpha: 0.08)
+            ? UIColor.black.withAlphaComponent(0.075)
+            : UIColor.white.withAlphaComponent(0.11)
     })
 
     static let userBubbleTableDivider = Color(UIColor { tc in
         tc.userInterfaceStyle == .dark
-            ? UIColor.white.withAlphaComponent(0.16)
-            : UIColor(red: 0.039, green: 0.220, blue: 0.400, alpha: 0.14)
+            ? UIColor.black.withAlphaComponent(0.12)
+            : UIColor.white.withAlphaComponent(0.16)
     })
 
     static let userBubbleTableBorder = Color(UIColor { tc in
         tc.userInterfaceStyle == .dark
-            ? UIColor.white.withAlphaComponent(0.20)
-            : UIColor(red: 0.039, green: 0.220, blue: 0.400, alpha: 0.18)
+            ? UIColor.black.withAlphaComponent(0.16)
+            : UIColor.white.withAlphaComponent(0.22)
     })
 
     // Crisp iOS calibrated switch ON track so white thumb always stays clearly readable

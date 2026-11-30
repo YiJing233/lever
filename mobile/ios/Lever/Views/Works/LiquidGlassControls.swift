@@ -1,3 +1,4 @@
+import Observation
 import SwiftUI
 
 // MARK: - Apple Native Liquid Glass Containers & Buttons (iOS 26+ Native, iOS 18 Fallback)
@@ -271,7 +272,40 @@ struct LiquidGlassSegmentedBar<T: Hashable>: View {
     @Namespace private var thumbNamespace
 
     var body: some View {
-        let row = HStack(spacing: 3) {
+        if #available(iOS 26.0, *) {
+            Picker("", selection: $selection) {
+                ForEach(items) { item in
+                    segmentLabel(for: item)
+                        .tag(item.value)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .controlSize(.regular)
+            .glassEffect(.regular, in: Capsule())
+        } else {
+            legacySegmentedBar
+        }
+    }
+
+    @ViewBuilder
+    private func segmentLabel(for item: SegmentedOptionItem<T>) -> some View {
+        let title = formattedTitle(for: item)
+        if let icon = item.systemImage {
+            Label(title, systemImage: icon)
+        } else {
+            Text(title)
+        }
+    }
+
+    private func formattedTitle(for item: SegmentedOptionItem<T>) -> String {
+        guard item.badge > 0 else { return item.title }
+        let badgeText = item.badge > 99 ? "99+" : "\(item.badge)"
+        return "\(item.title) \(badgeText)"
+    }
+
+    private var legacySegmentedBar: some View {
+        HStack(spacing: 3) {
             ForEach(items) { item in
                 let active = selection == item.value
                 Button {
@@ -301,7 +335,7 @@ struct LiquidGlassSegmentedBar<T: Hashable>: View {
                     }
                     .foregroundStyle(active ? LeverTheme.inkPrimary : LeverTheme.inkSecondary)
                     .frame(maxWidth: .infinity)
-                    .frame(height: 32)
+                    .frame(height: 30)
                     .background {
                         if active {
                             Capsule()
@@ -320,14 +354,8 @@ struct LiquidGlassSegmentedBar<T: Hashable>: View {
             }
         }
         .padding(3)
-
-        if #available(iOS 26.0, *) {
-            row.glassEffect(.regular, in: Capsule())
-        } else {
-            row
-                .background(LeverTheme.surfaceInset, in: Capsule())
-                .overlay(Capsule().strokeBorder(LeverTheme.hairline, lineWidth: 0.5))
-        }
+        .background(LeverTheme.surfaceInset, in: Capsule())
+        .overlay(Capsule().strokeBorder(LeverTheme.hairline, lineWidth: 0.5))
     }
 
     private func badgeForeground(active: Bool, tone: StatusPillTone) -> Color {
@@ -346,6 +374,268 @@ struct LiquidGlassSegmentedBar<T: Hashable>: View {
         case .running, .positive: LeverTheme.runningEmeraldSoft
         case .neutral: active ? LeverTheme.inkPrimary : LeverTheme.surfacePill
         }
+    }
+}
+
+// MARK: - Zero-Invalidation Workbench Tab Pager & Scroll-Away Tab Strip
+
+/// Isolates active sub-tab selection and vertical scroll-collapse telemetry so parent workbench
+/// views (`WorksView`, `AutomationsView`) and sibling pages never re-evaluate during 120Hz
+/// tab switches or list scrolling.
+@Observable
+@MainActor
+final class WorkbenchTabChromeState<Tab: Hashable> {
+    var selection: Tab
+    var activeScrollY: CGFloat = 0
+    var isTabBarCollapsed: Bool = false
+
+    @ObservationIgnored let initialSelection: Tab
+    @ObservationIgnored var tabStripHeight: CGFloat = 40
+    @ObservationIgnored var isProgrammaticScroll: Bool = false
+    @ObservationIgnored private var scrollYByTab: [Tab: CGFloat] = [:]
+
+    private let collapseThreshold: CGFloat = 20
+    private let expandThreshold: CGFloat = 8
+
+    init(initial: Tab) {
+        self.initialSelection = initial
+        self.selection = initial
+    }
+
+    func updateScrollY(_ rawScrollY: CGFloat, for tab: Tab) {
+        let clamped = min(tabStripHeight + 12, max(-120, rawScrollY))
+        scrollYByTab[tab] = clamped
+        guard tab == selection else { return }
+        applyActiveScrollY(clamped, animatedCollapse: true)
+    }
+
+    func select(_ next: Tab, animated: Bool = true) {
+        guard selection != next else { return }
+        selection = next
+        let nextScrollY = scrollYByTab[next] ?? 0
+        if animated {
+            withAnimation(.snappy(duration: 0.22, extraBounce: 0)) {
+                applyActiveScrollY(nextScrollY, animatedCollapse: false)
+            }
+        } else {
+            applyActiveScrollY(nextScrollY, animatedCollapse: false)
+        }
+    }
+
+    private func applyActiveScrollY(_ clamped: CGFloat, animatedCollapse: Bool) {
+        if abs(activeScrollY - clamped) > 0.25 {
+            activeScrollY = clamped
+        }
+        let nextCollapsed: Bool
+        if !isTabBarCollapsed && clamped >= collapseThreshold {
+            nextCollapsed = true
+        } else if isTabBarCollapsed && clamped <= expandThreshold {
+            nextCollapsed = false
+        } else {
+            nextCollapsed = isTabBarCollapsed
+        }
+        if nextCollapsed != isTabBarCollapsed {
+            if animatedCollapse {
+                withAnimation(.spring(response: 0.26, dampingFraction: 0.88)) {
+                    isTabBarCollapsed = nextCollapsed
+                }
+            } else {
+                isTabBarCollapsed = nextCollapsed
+            }
+        }
+    }
+}
+
+/// Floats the secondary Liquid Glass tab strip below the fixed top title row and scrolls it
+/// smoothly away 1:1 with downward content scroll (and downward with pull-to-refresh) without
+/// mutating `safeAreaBar` height or causing list jumps.
+struct WorkbenchFloatingTabStrip<Tab: Hashable, Content: View>: View {
+    var chromeState: WorkbenchTabChromeState<Tab>
+    let onMeasureHeight: (CGFloat) -> Void
+    let content: Content
+
+    init(
+        chromeState: WorkbenchTabChromeState<Tab>,
+        onMeasureHeight: @escaping (CGFloat) -> Void,
+        @ViewBuilder content: () -> Content
+    ) {
+        self.chromeState = chromeState
+        self.onMeasureHeight = onMeasureHeight
+        self.content = content()
+    }
+
+    var body: some View {
+        let scrollY = chromeState.activeScrollY
+        let slotHeight = max(chromeState.tabStripHeight, 36)
+        let positiveScroll = max(0, scrollY)
+        let fadeStart = slotHeight * 0.20
+        let fadeRange = max(slotHeight * 0.70, 18)
+        let fadeProgress = min(1, max(0, (positiveScroll - fadeStart) / fadeRange))
+        let verticalOffset: CGFloat = scrollY < 0
+            ? min(120, -scrollY)
+            : -min(slotHeight, positiveScroll)
+
+        content
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { measured in
+                if measured > 10, abs(chromeState.tabStripHeight - measured) > 0.5 {
+                    chromeState.tabStripHeight = measured
+                    onMeasureHeight(measured)
+                }
+            }
+            .opacity(Double(1 - fadeProgress))
+            .offset(y: verticalOffset)
+            .allowsHitTesting(positiveScroll < slotHeight * 0.55)
+            .frame(maxWidth: .infinity, alignment: .top)
+            .mask(alignment: .top) {
+                // Clip cleanly at the top seam under the floating title bar while preserving
+                // horizontal glass glow/shadows and unrestricted downward pull-to-refresh travel.
+                Rectangle()
+                    .padding(.horizontal, -24)
+                    .padding(.bottom, -200)
+            }
+    }
+}
+
+/// Compact Liquid Glass dropdown pill shown next to the page title once the secondary tab strip
+/// scrolls out of view, letting users see or switch tabs without scrolling back up.
+struct WorkbenchCollapsedTabMenu<Tab: Hashable>: View {
+    let items: [SegmentedOptionItem<Tab>]
+    var chromeState: WorkbenchTabChromeState<Tab>
+
+    var body: some View {
+        if chromeState.isTabBarCollapsed,
+           let active = items.first(where: { $0.value == chromeState.selection }) {
+            let dotColor: Color? = {
+                guard active.badge > 0 else { return nil }
+                switch active.badgeTone {
+                case .attention: return LeverTheme.approvalAmber
+                case .danger: return LeverTheme.unreadRed
+                case .running, .positive: return LeverTheme.runningEmerald
+                case .neutral: return nil
+                }
+            }()
+
+            let pillContent = HStack(spacing: 4.5) {
+                if let dotColor {
+                    Circle()
+                        .fill(dotColor)
+                        .frame(width: 5.5, height: 5.5)
+                }
+                Text(active.title)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(LeverTheme.inkPrimary)
+                    .lineLimit(1)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(LeverTheme.inkTertiary)
+            }
+            .padding(.horizontal, 9.5)
+            .frame(height: 27)
+            .contentShape(Capsule())
+
+            Menu {
+                ForEach(items) { item in
+                    Button {
+                        Haptics.light()
+                        chromeState.select(item.value, animated: true)
+                    } label: {
+                        let label = item.badge > 0
+                            ? "\(item.title) (\(item.badge > 99 ? "99+" : "\(item.badge)"))"
+                            : item.title
+                        if item.value == chromeState.selection {
+                            Label(label, systemImage: "checkmark")
+                        } else {
+                            Text(label)
+                        }
+                    }
+                }
+            } label: {
+                if #available(iOS 26.0, *) {
+                    pillContent.glassEffect(.regular.interactive(), in: Capsule())
+                } else {
+                    pillContent
+                        .background(LeverTheme.surfaceInset, in: Capsule())
+                        .overlay(Capsule().strokeBorder(LeverTheme.hairline, lineWidth: 0.5))
+                }
+            }
+            .transition(.opacity)
+            .accessibilityLabel("切换标签，当前：\(active.title)")
+        }
+    }
+}
+
+/// Horizontally swipeable paging container synchronized bidirectionally with `WorkbenchTabChromeState`.
+/// Keeps sibling pages isolated so tab taps and horizontal swipes run at 120Hz with zero page rebuilds.
+struct HorizontalTabPager<Selection: Hashable, Content: View>: View {
+    var chromeState: WorkbenchTabChromeState<Selection>
+    let content: Content
+
+    @State private var scrollPosition: Selection?
+
+    init(chromeState: WorkbenchTabChromeState<Selection>, @ViewBuilder content: () -> Content) {
+        self.chromeState = chromeState
+        self.content = content()
+        self._scrollPosition = State(initialValue: chromeState.initialSelection)
+    }
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 0) {
+                content
+            }
+            .scrollTargetLayout()
+        }
+        .scrollTargetBehavior(.paging)
+        .scrollPosition(id: $scrollPosition)
+        .onScrollPhaseChange { _, newPhase in
+            switch newPhase {
+            case .interacting:
+                chromeState.isProgrammaticScroll = false
+            case .idle:
+                let wasProgrammatic = chromeState.isProgrammaticScroll
+                chromeState.isProgrammaticScroll = false
+                if !wasProgrammatic, let settled = scrollPosition, settled != chromeState.selection {
+                    chromeState.select(settled, animated: true)
+                }
+            default:
+                break
+            }
+        }
+        .onChange(of: scrollPosition) { _, newValue in
+            guard let newValue else { return }
+            if chromeState.isProgrammaticScroll {
+                if newValue == chromeState.selection {
+                    chromeState.isProgrammaticScroll = false
+                }
+                return
+            }
+            guard newValue != chromeState.selection else { return }
+            Haptics.light()
+            chromeState.select(newValue, animated: true)
+        }
+        .background {
+            PagerSelectionSyncBridge(
+                chromeState: chromeState,
+                scrollPosition: $scrollPosition
+            )
+        }
+    }
+}
+
+private struct PagerSelectionSyncBridge<Selection: Hashable>: View {
+    var chromeState: WorkbenchTabChromeState<Selection>
+    @Binding var scrollPosition: Selection?
+
+    var body: some View {
+        Color.clear
+            .allowsHitTesting(false)
+            .onChange(of: chromeState.selection) { _, newValue in
+                guard scrollPosition != newValue else { return }
+                chromeState.isProgrammaticScroll = true
+                withAnimation(.snappy(duration: 0.22, extraBounce: 0)) {
+                    scrollPosition = newValue
+                }
+            }
     }
 }
 

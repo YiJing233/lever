@@ -10,12 +10,19 @@ struct NotesListView: View {
     @Bindable var works: WorksStore
     let devices: [String]
     var search: String = ""
+    var topContentPadding: CGFloat = 0
+    var onScrollYChange: ((CGFloat) -> Void)? = nil
+    var externalSwipeCoordinator: SwipeRowCoordinator? = nil
     let open: (NoteRoute) -> Void
     var onCreateNote: (() -> Void)? = nil
 
     @State private var stateFilter = "active"
     @State private var projectFilter: String? = nil
-    @State private var swipeCoordinator = SwipeRowCoordinator()
+    @State private var localSwipeCoordinator = SwipeRowCoordinator()
+
+    private var swipeCoordinator: SwipeRowCoordinator {
+        externalSwipeCoordinator ?? localSwipeCoordinator
+    }
 
     private var term: String { search.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
 
@@ -132,6 +139,7 @@ struct NotesListView: View {
                         }
                         .padding(.horizontal, 16)
                     }
+                    .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
                     .padding(.top, 4)
                     .padding(.bottom, 10)
                 }
@@ -174,9 +182,20 @@ struct NotesListView: View {
                         .frame(height: 0.5)
                 }
             }
+            .padding(.top, topContentPadding)
             .padding(.bottom, 28)
         }
         .scrollDismissesKeyboard(.interactively)
+        .onScrollGeometryChange(for: CGFloat.self) { geo in
+            let scrollY = geo.contentOffset.y + geo.contentInsets.top
+            if scrollY < 0 {
+                return max(-120, scrollY)
+            }
+            guard geo.contentSize.height > geo.containerSize.height + 12 else { return 0 }
+            return min(max(topContentPadding, 40) + 12, scrollY)
+        } action: { _, clampedY in
+            onScrollYChange?(clampedY)
+        }
         .onScrollPhaseChange { _, newPhase in
             if newPhase == .interacting {
                 swipeCoordinator.closeOpenRow()

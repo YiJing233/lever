@@ -58,6 +58,7 @@ private struct WorkbenchSearchScaffold<Content: View>: View {
 
     @State private var expandedHeaderHeight: CGFloat
     @State private var cancelButtonWidth: CGFloat = 34
+    @State private var hasExpandedOnce = false
     @Namespace private var glassMorphNamespace
 
     init(
@@ -88,6 +89,11 @@ private struct WorkbenchSearchScaffold<Content: View>: View {
             .onAppear {
                 presentation.triggerPendingExpand(forSession: sessionToken)
             }
+            .onChange(of: presentation.isExpanded) { _, expanded in
+                if expanded && !hasExpandedOnce {
+                    hasExpandedOnce = true
+                }
+            }
             .onChange(of: devices) { _, list in
                 if let current = selectedDeviceId, !list.contains(where: { $0.id == current }) {
                     selectedDeviceId = nil
@@ -97,6 +103,11 @@ private struct WorkbenchSearchScaffold<Content: View>: View {
 
     @ViewBuilder
     private func rootLayout(isExpanded: Bool, travel: CGFloat) -> some View {
+        let fromHeaderButton = presentation.origin == .headerButton
+        let effectiveTravel: CGFloat = fromHeaderButton ? -6 : travel
+        let listCollapsedOffset: CGFloat = fromHeaderButton ? 14 : travel * 0.55
+        let fadeOutHeaderOnClose = fromHeaderButton && hasExpandedOnce && !isExpanded
+
         if #available(iOS 26.0, *) {
             ZStack(alignment: .top) {
                 LeverTheme.canvas
@@ -120,7 +131,7 @@ private struct WorkbenchSearchScaffold<Content: View>: View {
                         .frame(height: expandedHeaderHeight)
                         .allowsHitTesting(false)
                 }
-                .offset(y: isExpanded ? 0 : travel * 0.55)
+                .offset(y: isExpanded ? 0 : listCollapsedOffset)
                 .opacity(isExpanded ? 1 : 0)
                 .allowsHitTesting(isExpanded)
 
@@ -130,7 +141,8 @@ private struct WorkbenchSearchScaffold<Content: View>: View {
                             expandedHeaderHeight = height
                         }
                     }
-                    .offset(y: isExpanded ? 0 : travel)
+                    .opacity(fadeOutHeaderOnClose ? 0 : 1)
+                    .offset(y: isExpanded ? 0 : effectiveTravel)
             }
         } else {
             ZStack(alignment: .top) {
@@ -149,7 +161,7 @@ private struct WorkbenchSearchScaffold<Content: View>: View {
                     .allowsHitTesting(isExpanded)
                 }
                 .padding(.top, expandedHeaderHeight)
-                .offset(y: isExpanded ? 0 : travel)
+                .offset(y: isExpanded ? 0 : listCollapsedOffset)
                 .opacity(isExpanded ? 1 : 0)
 
                 legacyHeader(isExpanded: isExpanded)
@@ -158,7 +170,8 @@ private struct WorkbenchSearchScaffold<Content: View>: View {
                             expandedHeaderHeight = height
                         }
                     }
-                    .offset(y: isExpanded ? 0 : travel)
+                    .opacity(fadeOutHeaderOnClose ? 0 : 1)
+                    .offset(y: isExpanded ? 0 : effectiveTravel)
             }
         }
     }

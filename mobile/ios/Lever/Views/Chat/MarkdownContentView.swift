@@ -1267,7 +1267,22 @@ struct LeverStructuredTextStyle: StructuredText.Style {
     var orderedListMarker: StructuredText.DecimalListMarker { .decimal }
     var tableStyle: LeverTableStyle { LeverTableStyle(isUserBubble: isUserBubble) }
     var tableCellStyle: LeverTableCellStyle { LeverTableCellStyle(isUserBubble: isUserBubble) }
-    var thematicBreakStyle: StructuredText.DividerThematicBreakStyle { .divider }
+    var thematicBreakStyle: LeverThematicBreakStyle { LeverThematicBreakStyle(isUserBubble: isUserBubble) }
+}
+
+struct LeverThematicBreakStyle: StructuredText.ThematicBreakStyle {
+    let isUserBubble: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        if isUserBubble {
+            Rectangle()
+                .fill(LeverTheme.userBubbleTableDivider)
+                .frame(height: 1)
+                .textual.blockSpacing(.fontScaled(top: 1.2, bottom: 1.2))
+        } else {
+            StructuredText.DividerThematicBreakStyle.divider.makeBody(configuration: configuration)
+        }
+    }
 }
 
 struct LeverParagraphStyle: StructuredText.ParagraphStyle {

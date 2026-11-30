@@ -7,9 +7,15 @@ import UIKit
 @Observable
 @MainActor
 final class SearchPresentationState {
+    enum Origin: Equatable {
+        case inlineBar
+        case headerButton
+    }
+
     var isMounted = false
     var isExpanded = false
     var initialDeviceId: String? = nil
+    var origin: Origin = .inlineBar
     var sessionToken = 0
     var focusToken = 0
     var resignToken = 0
@@ -19,11 +25,17 @@ final class SearchPresentationState {
     @ObservationIgnored private var openToken = 0
     @ObservationIgnored private var pendingExpandSession: Int? = nil
 
-    func open(initialDeviceId: String?) {
+    func open(initialDeviceId: String?, origin: Origin = .inlineBar, travel: CGFloat? = nil) {
         dismissTask?.cancel()
         dismissTask = nil
         openToken &+= 1
         self.initialDeviceId = initialDeviceId
+        self.origin = origin
+        if let travel {
+            self.searchBarTravel = travel
+        } else if origin == .headerButton {
+            self.searchBarTravel = 0
+        }
 
         if !isMounted {
             sessionToken &+= 1
@@ -137,6 +149,7 @@ struct SearchView: View {
     @State private var isSearching = false
     @State private var expandedHeaderHeight: CGFloat
     @State private var cancelButtonWidth: CGFloat = 34
+    @State private var hasExpandedOnce = false
     @Namespace private var recentFilterNamespace
     @Namespace private var glassMorphNamespace
 
@@ -224,6 +237,11 @@ struct SearchView: View {
             .onAppear {
                 presentation.triggerPendingExpand(forSession: sessionToken)
             }
+            .onChange(of: presentation.isExpanded) { _, expanded in
+                if expanded && !hasExpandedOnce {
+                    hasExpandedOnce = true
+                }
+            }
             .onChange(of: store.hostDevices) { _, hosts in
                 if let current = selectedDeviceId, !hosts.contains(where: { $0.id == current }) {
                     selectedDeviceId = nil
@@ -249,6 +267,11 @@ struct SearchView: View {
 
     @ViewBuilder
     private func rootLayout(isExpanded: Bool, travel: CGFloat) -> some View {
+        let fromHeaderButton = presentation.origin == .headerButton
+        let effectiveTravel: CGFloat = fromHeaderButton ? -6 : travel
+        let listCollapsedOffset: CGFloat = fromHeaderButton ? 14 : travel * 0.55
+        let fadeOutHeaderOnClose = fromHeaderButton && hasExpandedOnce && !isExpanded
+
         if #available(iOS 26.0, *) {
             ZStack(alignment: .top) {
                 // Full-screen canvas crossfading cleanly over FeedView & bottom Liquid Glass TabBar
@@ -280,18 +303,22 @@ struct SearchView: View {
                         .frame(height: expandedHeaderHeight)
                         .allowsHitTesting(false)
                 }
-                .offset(y: isExpanded ? 0 : travel * 0.55)
+                .offset(y: isExpanded ? 0 : listCollapsedOffset)
                 .opacity(isExpanded ? 1 : 0)
                 .allowsHitTesting(isExpanded)
 
-                // Floating Liquid Glass search bar + circular close button gliding up from FeedView's exact slot.
+                // Floating Liquid Glass search bar + circular close button gliding up from FeedView's exact slot
+                // (or gliding cleanly in-place from the top bar when opened via compact search button).
+                // Keep initial mount at opacity 1 with no scaleEffect so iOS 26 GlassEffectContainer
+                // preserves full button hit-testing across open/close transitions.
                 glassSearchHeader(isExpanded: isExpanded)
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
                         if height > 0, abs(expandedHeaderHeight - height) > 0.5 {
                             expandedHeaderHeight = height
                         }
                     }
-                    .offset(y: isExpanded ? 0 : travel)
+                    .opacity(fadeOutHeaderOnClose ? 0 : 1)
+                    .offset(y: isExpanded ? 0 : effectiveTravel)
             }
         } else {
             ZStack(alignment: .top) {
@@ -314,7 +341,7 @@ struct SearchView: View {
                     .allowsHitTesting(isExpanded)
                 }
                 .padding(.top, expandedHeaderHeight)
-                .offset(y: isExpanded ? 0 : travel)
+                .offset(y: isExpanded ? 0 : listCollapsedOffset)
                 .opacity(isExpanded ? 1 : 0)
 
                 legacySearchHeader(isExpanded: isExpanded)
@@ -323,7 +350,8 @@ struct SearchView: View {
                             expandedHeaderHeight = height
                         }
                     }
-                    .offset(y: isExpanded ? 0 : travel)
+                    .opacity(fadeOutHeaderOnClose ? 0 : 1)
+                    .offset(y: isExpanded ? 0 : effectiveTravel)
 
                 Color.clear
                     .frame(height: 0)

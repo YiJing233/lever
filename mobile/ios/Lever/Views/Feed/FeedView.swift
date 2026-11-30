@@ -1,3 +1,4 @@
+import Observation
 import SwiftUI
 
 enum NavDestination: Hashable {
@@ -24,6 +25,7 @@ struct FeedView: View {
     @State private var selectedDeviceId: String? = nil
     @State private var isReordering = false
     @State private var swipeCoordinator = SwipeRowCoordinator()
+    @State private var headerScrollState = FeedHeaderScrollState()
     @State private var showCreateAgentSheet = false
     @State private var showAdminAccessGuide = false
     @State private var duplicateAgentContext: (deviceId: String, template: ArchiveRecord)? = nil
@@ -119,6 +121,12 @@ struct FeedView: View {
             } else {
                 ScrollView {
                     LazyVStack(spacing: 0) {
+                        FeedInlineSearchBar(
+                            searchPresentation: searchPresentation,
+                            scrollState: headerScrollState,
+                            onOpenSearch: openInlineSearch
+                        )
+
                         if allRows.isEmpty {
                             emptyFeedView
                                 .padding(.top, 72)
@@ -194,6 +202,13 @@ struct FeedView: View {
                     .padding(.bottom, 20)
                 }
                 .background(LeverTheme.canvas)
+                .onScrollGeometryChange(for: CGFloat.self) { geo in
+                    guard geo.contentSize.height > geo.containerSize.height + 16 else { return 0 }
+                    let scrollY = geo.contentOffset.y + geo.contentInsets.top
+                    return min(44, max(0, scrollY))
+                } action: { _, clampedScrollY in
+                    headerScrollState.update(scrollY: clampedScrollY)
+                }
                 .onScrollPhaseChange { _, newPhase in
                     if newPhase == .interacting {
                         swipeCoordinator.closeOpenRow()
@@ -262,21 +277,38 @@ struct FeedView: View {
         guard allRows.count >= 2 else { return }
         Haptics.light()
         swipeCoordinator.closeOpenRow()
+        headerScrollState.reset()
         withAnimation(.spring(response: 0.30, dampingFraction: 0.88)) {
             isReordering = true
         }
     }
 
-    // MARK: - Top Header (Title + Expand/Collapse Topics Toggle + Search Entry)
+    private func openInlineSearch() {
+        Haptics.light()
+        swipeCoordinator.closeOpenRow()
+        searchPresentation.open(
+            initialDeviceId: activeSelectedDeviceId,
+            origin: .inlineBar,
+            travel: headerScrollState.currentInlineTravel
+        )
+    }
+
+    private func openCollapsedHeaderSearch() {
+        Haptics.light()
+        swipeCoordinator.closeOpenRow()
+        searchPresentation.open(
+            initialDeviceId: activeSelectedDeviceId,
+            origin: .headerButton,
+            travel: 0
+        )
+    }
+
+    // MARK: - Top Header (Title + Expand/Collapse Topics Toggle + Collapsible Search Entry)
 
     private var feedHeader: some View {
         FeedSearchHeaderContainer(
             searchPresentation: searchPresentation,
-            onOpenSearch: {
-                Haptics.light()
-                swipeCoordinator.closeOpenRow()
-                searchPresentation.open(initialDeviceId: activeSelectedDeviceId)
-            }
+            scrollState: headerScrollState
         ) {
             HStack(alignment: .center, spacing: 6) {
                 Text("聊天")
@@ -285,10 +317,30 @@ struct FeedView: View {
                     .fixedSize()
 
                 connectionDotPill
+                    .layoutPriority(-1)
 
                 Spacer(minLength: 4)
 
-                feedHeaderActions
+                FeedHeaderActionsView(
+                    scrollState: headerScrollState,
+                    displayedUnreadCount: displayedUnreadCount,
+                    topicsExpanded: store.homeTopicsExpanded,
+                    onOpenSearch: openCollapsedHeaderSearch,
+                    onMarkAllRead: {
+                        swipeCoordinator.closeOpenRow()
+                        store.markAllRead(deviceId: activeSelectedDeviceId)
+                    },
+                    onToggleTopics: {
+                        Haptics.light()
+                        swipeCoordinator.closeOpenRow()
+                        withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+                            store.homeTopicsExpanded.toggle()
+                            manuallyCollapsedAgentIds.removeAll()
+                            manuallyExpandedAgentIds.removeAll()
+                        }
+                    },
+                    onCreateAgent: triggerCreateAgent
+                )
             }
         } deviceStrip: {
             if hasMultipleDevices {
@@ -298,121 +350,6 @@ struct FeedView: View {
                     unreadCount: { unreadCount(forDevice: $0) },
                     onSelect: { swipeCoordinator.closeOpenRow() }
                 )
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var feedHeaderActions: some View {
-        if #available(iOS 26.0, *) {
-            GlassEffectContainer(spacing: 8) {
-                HStack(spacing: 8) {
-                    if displayedUnreadCount > 0 {
-                        Button {
-                            swipeCoordinator.closeOpenRow()
-                            store.markAllRead(deviceId: activeSelectedDeviceId)
-                        } label: {
-                            Image(systemName: "checkmark")
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundStyle(LeverTheme.inkPrimary)
-                                .frame(width: 36, height: 36)
-                                .contentShape(Circle())
-                                .glassEffect(.regular.interactive(), in: Circle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("全部标为已读")
-                    }
-
-                    Button {
-                        Haptics.light()
-                        swipeCoordinator.closeOpenRow()
-                        withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
-                            store.homeTopicsExpanded.toggle()
-                            manuallyCollapsedAgentIds.removeAll()
-                            manuallyExpandedAgentIds.removeAll()
-                        }
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: store.homeTopicsExpanded ? "list.bullet.indent" : "list.bullet")
-                                .font(.system(size: 13, weight: .semibold))
-                            Text(store.homeTopicsExpanded ? "收起话题" : "展开话题")
-                                .font(.system(size: 13, weight: .medium))
-                        }
-                        .fixedSize()
-                        .foregroundStyle(LeverTheme.inkPrimary)
-                        .padding(.horizontal, 12)
-                        .frame(height: 36)
-                        .contentShape(Capsule())
-                        .glassEffect(.regular.interactive(), in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(store.homeTopicsExpanded ? "收起子话题列表" : "展开子话题列表")
-
-                    Button(action: triggerCreateAgent) {
-                        Image(systemName: "plus")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(LeverTheme.inkPrimary)
-                            .frame(width: 36, height: 36)
-                            .contentShape(Circle())
-                            .glassEffect(.regular.interactive(), in: Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("新建 Agent")
-                }
-            }
-        } else {
-            HStack(spacing: 6) {
-                if displayedUnreadCount > 0 {
-                    Button {
-                        swipeCoordinator.closeOpenRow()
-                        store.markAllRead(deviceId: activeSelectedDeviceId)
-                    } label: {
-                        Image(systemName: "checkmark")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(LeverTheme.inkSecondary)
-                            .frame(width: 32, height: 32)
-                            .background(LeverTheme.surfaceInset)
-                            .clipShape(Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("全部标为已读")
-                }
-
-                Button {
-                    Haptics.light()
-                    swipeCoordinator.closeOpenRow()
-                    withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
-                        store.homeTopicsExpanded.toggle()
-                        manuallyCollapsedAgentIds.removeAll()
-                        manuallyExpandedAgentIds.removeAll()
-                    }
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: store.homeTopicsExpanded ? "list.bullet.indent" : "list.bullet")
-                            .font(.system(size: 12.5, weight: .semibold))
-                        Text(store.homeTopicsExpanded ? "收起话题" : "展开话题")
-                            .font(.system(size: 12.5, weight: .medium))
-                    }
-                    .fixedSize()
-                    .foregroundStyle(store.homeTopicsExpanded ? LeverTheme.surface : LeverTheme.inkSecondary)
-                    .padding(.horizontal, 10)
-                    .frame(height: 32)
-                    .background(store.homeTopicsExpanded ? LeverTheme.inkPrimary : LeverTheme.surfaceInset)
-                    .clipShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(store.homeTopicsExpanded ? "收起子话题列表" : "展开子话题列表")
-
-                Button(action: triggerCreateAgent) {
-                    Image(systemName: "plus")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(LeverTheme.inkPrimary)
-                        .frame(width: 32, height: 32)
-                        .background(LeverTheme.surfaceInset)
-                        .clipShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("新建 Agent")
             }
         }
     }
@@ -647,44 +584,72 @@ struct FeedView: View {
     }
 }
 
-/// Isolates Search open/close animation observation to the header chrome only so `FeedView`'s
-/// Agent list and `SwipeableAgentRow` views never re-evaluate during Search transitions.
-private struct FeedSearchHeaderContainer<TitleRow: View, DeviceStrip: View>: View {
+/// Isolates scroll-driven search bar collapse observation to the search pill and top header actions
+/// so `FeedView`'s Agent list and `SwipeableAgentRow` views never re-evaluate while scrolling at 120Hz.
+@Observable
+@MainActor
+private final class FeedHeaderScrollState {
+    var isSearchCollapsed = false
+    var inlineCollapseProgress: CGFloat = 0
+
+    @ObservationIgnored var lastScrollY: CGFloat = 0
+    @ObservationIgnored var headerHeight: CGFloat = 54
+
+    private let collapseThreshold: CGFloat = 24
+    private let expandThreshold: CGFloat = 10
+    private let collapseSpan: CGFloat = 32
+
+    var currentInlineTravel: CGFloat {
+        max(0, headerHeight - 8 - lastScrollY)
+    }
+
+    func update(scrollY: CGFloat) {
+        let clamped = max(0, scrollY)
+        lastScrollY = clamped
+
+        let nextProgress = min(1, clamped / collapseSpan)
+        if abs(inlineCollapseProgress - nextProgress) > 0.005 {
+            inlineCollapseProgress = nextProgress
+        }
+
+        if !isSearchCollapsed && clamped >= collapseThreshold {
+            withAnimation(.spring(response: 0.30, dampingFraction: 0.85)) {
+                isSearchCollapsed = true
+            }
+        } else if isSearchCollapsed && clamped <= expandThreshold {
+            withAnimation(.spring(response: 0.30, dampingFraction: 0.85)) {
+                isSearchCollapsed = false
+            }
+        }
+    }
+
+    func reset() {
+        lastScrollY = 0
+        inlineCollapseProgress = 0
+        isSearchCollapsed = false
+    }
+}
+
+/// Scrollable full-width search bar at the top of the Chat feed that smoothly folds upward
+/// into the compact top-bar magnifying glass button as the user scrolls down.
+private struct FeedInlineSearchBar: View {
     var searchPresentation: SearchPresentationState
+    var scrollState: FeedHeaderScrollState
     let onOpenSearch: () -> Void
-    @ViewBuilder let titleRow: () -> TitleRow
-    @ViewBuilder let deviceStrip: () -> DeviceStrip
 
     var body: some View {
-        let isExpanded = searchPresentation.isExpanded
-        let isMounted = searchPresentation.isMounted
+        let progress = scrollState.inlineCollapseProgress
+        let hiddenForOverlay = searchPresentation.isMounted && searchPresentation.origin == .inlineBar
 
-        VStack(spacing: 10) {
-            titleRow()
-                .opacity(isExpanded ? 0 : 1)
-                .offset(y: isExpanded ? -10 : 0)
-                .animation(
-                    isExpanded ? .easeOut(duration: 0.14) : .easeIn(duration: 0.22),
-                    value: isExpanded
-                )
-                .onGeometryChange(for: CGFloat.self) { $0.size.height + 10 } action: { travel in
-                    if travel > 10, abs(searchPresentation.searchBarTravel - travel) > 0.5 {
-                        searchPresentation.searchBarTravel = travel
-                    }
-                }
-
-            Button(action: onOpenSearch) {
-                searchTriggerPill
-            }
-            .buttonStyle(.plain)
-            .opacity(isMounted ? 0 : 1)
-            .accessibilityLabel("搜索 Agent、对话、话题或消息")
-
-            deviceStrip()
-                .opacity(isMounted ? 0 : 1)
+        Button(action: onOpenSearch) {
+            searchTriggerPill
         }
+        .buttonStyle(.plain)
+        .scaleEffect(x: 1 - 0.04 * progress, y: 1 - 0.08 * progress, anchor: .topTrailing)
+        .opacity(hiddenForOverlay ? 0 : Double(1 - progress))
+        .allowsHitTesting(!hiddenForOverlay && progress < 0.75)
+        .accessibilityLabel("搜索 Agent、对话、话题或消息")
         .padding(.horizontal, 16)
-        .padding(.top, 8)
         .padding(.bottom, 10)
     }
 
@@ -708,6 +673,169 @@ private struct FeedSearchHeaderContainer<TitleRow: View, DeviceStrip: View>: Vie
             content.glassEffect(.regular.interactive(), in: Capsule())
         } else {
             content.background(LeverTheme.surfaceInset, in: Capsule())
+        }
+    }
+}
+
+/// Top-right action cluster in `FeedView` that seamlessly morphs a circular search button into
+/// the floating header when the inline search bar collapses on downward scroll.
+private struct FeedHeaderActionsView: View {
+    var scrollState: FeedHeaderScrollState
+    let displayedUnreadCount: Int
+    let topicsExpanded: Bool
+    let onOpenSearch: () -> Void
+    let onMarkAllRead: () -> Void
+    let onToggleTopics: () -> Void
+    let onCreateAgent: () -> Void
+
+    @Namespace private var headerGlassNamespace
+
+    var body: some View {
+        let isSearchCollapsed = scrollState.isSearchCollapsed
+
+        if #available(iOS 26.0, *) {
+            GlassEffectContainer(spacing: 8) {
+                HStack(spacing: 8) {
+                    if isSearchCollapsed {
+                        Button(action: onOpenSearch) {
+                            Image(systemName: "magnifyingglass")
+                                .font(.system(size: 14.5, weight: .semibold))
+                                .foregroundStyle(LeverTheme.inkPrimary)
+                                .frame(width: 36, height: 36)
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .glassEffect(.regular.interactive(), in: Circle())
+                        .glassEffectID("feedCollapsedSearch", in: headerGlassNamespace)
+                        .glassEffectTransition(.matchedGeometry)
+                        .accessibilityLabel("搜索 Agent、对话、话题或消息")
+                    }
+
+                    if displayedUnreadCount > 0 {
+                        Button(action: onMarkAllRead) {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(LeverTheme.inkPrimary)
+                                .frame(width: 36, height: 36)
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .glassEffect(.regular.interactive(), in: Circle())
+                        .glassEffectID("feedMarkAllRead", in: headerGlassNamespace)
+                        .accessibilityLabel("全部标为已读")
+                    }
+
+                    Button(action: onToggleTopics) {
+                        Image(systemName: topicsExpanded ? "list.bullet.indent" : "list.bullet")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(LeverTheme.inkPrimary)
+                            .frame(width: 36, height: 36)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .glassEffect(.regular.interactive(), in: Circle())
+                    .glassEffectID("feedTopicsToggle", in: headerGlassNamespace)
+                    .accessibilityLabel(topicsExpanded ? "收起子话题列表" : "展开子话题列表")
+
+                    Button(action: onCreateAgent) {
+                        Image(systemName: "plus")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(LeverTheme.inkPrimary)
+                            .frame(width: 36, height: 36)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .glassEffect(.regular.interactive(), in: Circle())
+                    .glassEffectID("feedCreateAgent", in: headerGlassNamespace)
+                    .accessibilityLabel("新建 Agent")
+                }
+            }
+        } else {
+            HStack(spacing: 6) {
+                if isSearchCollapsed {
+                    Button(action: onOpenSearch) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(LeverTheme.inkPrimary)
+                            .frame(width: 32, height: 32)
+                            .background(LeverTheme.surfaceInset)
+                            .clipShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .transition(.scale(scale: 0.85).combined(with: .opacity))
+                    .accessibilityLabel("搜索 Agent、对话、话题或消息")
+                }
+
+                if displayedUnreadCount > 0 {
+                    Button(action: onMarkAllRead) {
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(LeverTheme.inkSecondary)
+                            .frame(width: 32, height: 32)
+                            .background(LeverTheme.surfaceInset)
+                            .clipShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("全部标为已读")
+                }
+
+                Button(action: onToggleTopics) {
+                    Image(systemName: topicsExpanded ? "list.bullet.indent" : "list.bullet")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(topicsExpanded ? LeverTheme.surface : LeverTheme.inkSecondary)
+                        .frame(width: 32, height: 32)
+                        .background(topicsExpanded ? LeverTheme.inkPrimary : LeverTheme.surfaceInset)
+                        .clipShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(topicsExpanded ? "收起子话题列表" : "展开子话题列表")
+
+                Button(action: onCreateAgent) {
+                    Image(systemName: "plus")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(LeverTheme.inkPrimary)
+                        .frame(width: 32, height: 32)
+                        .background(LeverTheme.surfaceInset)
+                        .clipShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("新建 Agent")
+            }
+        }
+    }
+}
+
+/// Isolates Search open/close animation observation to the header chrome only so `FeedView`'s
+/// Agent list and `SwipeableAgentRow` views never re-evaluate during Search transitions.
+private struct FeedSearchHeaderContainer<TitleRow: View, DeviceStrip: View>: View {
+    var searchPresentation: SearchPresentationState
+    var scrollState: FeedHeaderScrollState
+    @ViewBuilder let titleRow: () -> TitleRow
+    @ViewBuilder let deviceStrip: () -> DeviceStrip
+
+    var body: some View {
+        let isExpanded = searchPresentation.isExpanded
+        let isMounted = searchPresentation.isMounted
+
+        VStack(spacing: 10) {
+            titleRow()
+                .opacity(isExpanded ? 0 : 1)
+                .offset(y: isExpanded ? -10 : 0)
+                .animation(
+                    isExpanded ? .easeOut(duration: 0.14) : .easeIn(duration: 0.22),
+                    value: isExpanded
+                )
+
+            deviceStrip()
+                .opacity(isMounted ? 0 : 1)
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+        .padding(.bottom, 10)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+            if height > 10, abs(scrollState.headerHeight - height) > 0.5 {
+                scrollState.headerHeight = height
+            }
         }
     }
 }

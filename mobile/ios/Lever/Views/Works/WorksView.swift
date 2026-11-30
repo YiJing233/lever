@@ -1,8 +1,8 @@
 import SwiftUI
 
 private enum WorksSection: String, CaseIterable, Identifiable {
-    case inbox = "需处理"
     case board = "看板"
+    case inbox = "需处理"
     case notes = "笔记"
     var id: String { rawValue }
 }
@@ -30,7 +30,9 @@ struct WorksView: View {
     var searchPresentation: SearchPresentationState
     let onOpenNote: (NoteRoute) -> Void
 
-    @State private var section: WorksSection = .inbox
+    @State private var chromeState = WorkbenchTabChromeState(initial: WorksSection.board)
+    @State private var tabStripHeight: CGFloat = 40
+    @State private var notesSwipeCoordinator = SwipeRowCoordinator()
     @State private var deviceFilter: String?
     @State private var inboxReasonFilter: InboxReason? = nil
 
@@ -76,25 +78,6 @@ struct WorksView: View {
         scopedDevices.flatMap(works.boardTasks)
     }
 
-    private var allScopedInbox: [(task: BoardTask, reason: InboxReason)] {
-        works.sortedInboxTasks(scopedTasks)
-    }
-
-    private var filteredInbox: [(task: BoardTask, reason: InboxReason)] {
-        guard let reason = inboxReasonFilter else { return allScopedInbox }
-        return allScopedInbox.filter { $0.reason == reason }
-    }
-
-    private var hasUrgentInbox: Bool {
-        allScopedInbox.contains { $0.reason == .request || $0.reason == .attention || $0.reason == .deadline }
-    }
-
-    private var activeConsumingCount: Int {
-        scopedTasks.filter {
-            $0.status == .running || $0.status == .queued
-        }.count
-    }
-
     private var hasSourceWarning: Bool {
         scopedDevices.contains { dev in
             (works.works[dev]?.sources ?? []).contains { $0.error?.isEmpty == false }
@@ -105,16 +88,21 @@ struct WorksView: View {
         works.agentQueueMetrics(for: scopedDevices)
     }
 
-    private var boardFilteredTasks: [BoardTask] {
+    private var singleNoteTargetDeviceId: String? {
+        let targets = (deviceFilter.flatMap(works.device).map { [$0] } ?? writableDevices).filter { works.canEditNotes($0.id) }
+        return targets.count == 1 ? targets.first?.id : nil
+    }
+
+    private func filteredBoardTasks(from tasks: [BoardTask]) -> [BoardTask] {
         let list: [BoardTask]
         if let resolved = resolvedTaskView {
-            list = scopedTasks.filter {
+            list = tasks.filter {
                 $0.deviceId == resolved.device
                     && matches($0, filters: resolved.view.filters)
                     && (agentFilterId == nil || $0.agentId == agentFilterId)
             }
         } else {
-            list = scopedTasks.filter { task in
+            list = tasks.filter { task in
                 if !showDone && (task.status == .done || task.status == .closed) { return false }
                 if !dueFilter.isEmpty && !matchesDue(task, due: [dueFilter]) { return false }
                 if let agentFilterId, task.agentId != agentFilterId { return false }
@@ -125,24 +113,92 @@ struct WorksView: View {
     }
 
     var body: some View {
-        Group {
-            switch section {
-            case .inbox:
-                inboxScrollView
-            case .board:
-                boardScrollView
-            case .notes:
+        let allTasks = scopedTasks
+        let inboxItems = works.sortedInboxTasks(allTasks)
+        let urgentInbox = inboxItems.contains { $0.reason == .request || $0.reason == .attention || $0.reason == .deadline }
+        let consumingCount = allTasks.filter { $0.status == .running || $0.status == .queued }.count
+        let tabItems: [SegmentedOptionItem<WorksSection>] = [
+            SegmentedOptionItem(
+                value: WorksSection.board,
+                title: "看板",
+                badge: consumingCount,
+                badgeTone: .running
+            ),
+            SegmentedOptionItem(
+                value: WorksSection.inbox,
+                title: "需处理",
+                badge: inboxItems.count,
+                badgeTone: urgentInbox ? .attention : .neutral
+            ),
+            SegmentedOptionItem(
+                value: WorksSection.notes,
+                title: "笔记"
+            ),
+        ]
+
+        ZStack(alignment: .top) {
+            HorizontalTabPager(chromeState: chromeState) {
+                boardScrollView(tasks: allTasks)
+                    .containerRelativeFrame(.horizontal)
+                    .id(WorksSection.board)
+
+                inboxScrollView(allInbox: inboxItems)
+                    .containerRelativeFrame(.horizontal)
+                    .id(WorksSection.inbox)
+
                 NotesListView(
                     works: works,
                     devices: scopedDevices,
+                    topContentPadding: tabStripHeight,
+                    onScrollYChange: { chromeState.updateScrollY($0, for: .notes) },
+                    externalSwipeCoordinator: notesSwipeCoordinator,
                     open: onOpenNote,
                     onCreateNote: createNoteAction
+                )
+                .containerRelativeFrame(.horizontal)
+                .id(WorksSection.notes)
+            }
+
+            WorkbenchFloatingTabStrip(chromeState: chromeState) { measured in
+                tabStripHeight = measured
+            } content: {
+                WorksFloatingTabBar(
+                    chromeState: chromeState,
+                    items: tabItems,
+                    devices: devices,
+                    deviceFilter: $deviceFilter,
+                    works: works,
+                    onDeviceSelect: {
+                        if let activeView, let deviceFilter, activeView.deviceId != deviceFilter {
+                            self.activeView = nil
+                        }
+                        agentFilterId = nil
+                    }
                 )
             }
         }
         .background(LeverTheme.canvas.ignoresSafeArea())
         .floatingTopBar {
-            worksFloatingHeader
+            WorksTopRowHeader(
+                chromeState: chromeState,
+                tabItems: tabItems,
+                pendingSyncCount: works.changes.count,
+                consumingCount: consumingCount,
+                hasSourceWarning: hasSourceWarning,
+                canCreateDirectly: primaryWritableDevice != nil,
+                singleNoteDeviceId: singleNoteTargetDeviceId,
+                notesSwipeCoordinator: notesSwipeCoordinator,
+                onOpenSearch: {
+                    searchPresentation.open(initialDeviceId: deviceFilter, origin: .headerButton)
+                },
+                onShowManage: { showingManage = true },
+                onShowAccessGuide: { showingAccessGuide = true },
+                onQuickCreateNote: { dev in
+                    let note = works.createNote(dev, title: "")
+                    onOpenNote(NoteRoute(deviceId: dev, noteId: note.id))
+                },
+                createMenuItems: { createMenuItems }
+            )
         }
         .modifier(SoftBottomScrollEdgeModifier())
         .sheet(item: $selected) { task in
@@ -209,146 +265,7 @@ struct WorksView: View {
         }
     }
 
-    // MARK: - Floating Liquid Glass Header
-
-    private var worksFloatingHeader: some View {
-        let inboxItems = allScopedInbox
-        let urgent = inboxItems.contains { $0.reason == .request || $0.reason == .attention || $0.reason == .deadline }
-        let consuming = activeConsumingCount
-
-        return VStack(spacing: 10) {
-            HStack(alignment: .center, spacing: 8) {
-                Text("工作")
-                    .font(.system(size: 27, weight: .bold))
-                    .foregroundStyle(LeverTheme.inkPrimary)
-                    .fixedSize()
-
-                if !works.changes.isEmpty {
-                    WorkbenchStatusPill(
-                        text: "\(works.changes.count) 待同步",
-                        systemImage: "arrow.triangle.2.circlepath",
-                        tone: .neutral
-                    )
-                }
-
-                Spacer(minLength: 4)
-
-                headerActions(consumingCount: consuming)
-            }
-
-            LiquidGlassSegmentedBar(
-                items: [
-                    SegmentedOptionItem(
-                        value: WorksSection.inbox,
-                        title: "需处理",
-                        badge: inboxItems.count,
-                        badgeTone: urgent ? .attention : .neutral
-                    ),
-                    SegmentedOptionItem(
-                        value: WorksSection.board,
-                        title: "看板",
-                        badge: consuming,
-                        badgeTone: .running
-                    ),
-                    SegmentedOptionItem(
-                        value: WorksSection.notes,
-                        title: "笔记"
-                    ),
-                ],
-                selection: $section
-            )
-
-            if devices.count > 1 {
-                DeviceFilterStrip(
-                    hosts: devices,
-                    selectedDeviceId: $deviceFilter,
-                    unreadCount: { devId in
-                        works.sortedInboxTasks(works.boardTasks(devId)).count
-                    },
-                    onSelect: {
-                        if let activeView, let deviceFilter, activeView.deviceId != deviceFilter {
-                            self.activeView = nil
-                        }
-                        agentFilterId = nil
-                    }
-                )
-            }
-        }
-        .padding(.horizontal, 16)
-        .padding(.top, 8)
-        .padding(.bottom, 10)
-    }
-
-    private func headerActions(consumingCount: Int) -> some View {
-        LiquidGlassGroup(spacing: 8) {
-            HStack(spacing: 8) {
-                LiquidGlassIconButton(
-                    systemImage: "magnifyingglass",
-                    accessibilityLabel: "搜索工作内容",
-                    size: 36
-                ) {
-                    searchPresentation.open(initialDeviceId: deviceFilter)
-                }
-
-                LiquidGlassIconButton(
-                    systemImage: "tray.2",
-                    accessibilityLabel: "队列并发与外部任务源",
-                    size: 36,
-                    badgeDotColor: hasSourceWarning ? LeverTheme.approvalAmber : (consumingCount > 0 ? LeverTheme.runningEmerald : nil)
-                ) {
-                    showingManage = true
-                }
-
-                if primaryWritableDevice != nil {
-                    createTriggerButton
-                } else {
-                    LiquidGlassIconButton(
-                        systemImage: "plus",
-                        accessibilityLabel: "新建工作项或笔记",
-                        size: 36
-                    ) {
-                        showingAccessGuide = true
-                    }
-                }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var createTriggerButton: some View {
-        let targets = deviceFilter.flatMap(works.device).map { [$0] } ?? writableDevices
-        let noteTargets = targets.filter { works.canEditNotes($0.id) }
-
-        if section == .notes, noteTargets.count == 1, let dev = noteTargets.first?.id {
-            LiquidGlassIconButton(
-                systemImage: "plus",
-                accessibilityLabel: "新建工作笔记",
-                size: 36
-            ) {
-                let note = works.createNote(dev, title: "")
-                onOpenNote(NoteRoute(deviceId: dev, noteId: note.id))
-            }
-        } else {
-            let menuGlyph = Image(systemName: "plus")
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(LeverTheme.inkPrimary)
-                .frame(width: 36, height: 36)
-                .contentShape(Circle())
-
-            Menu {
-                createMenuItems
-            } label: {
-                if #available(iOS 26.0, *) {
-                    menuGlyph.glassEffect(.regular.interactive(), in: Circle())
-                } else {
-                    menuGlyph
-                        .background(LeverTheme.surfaceInset, in: Circle())
-                        .overlay(Circle().strokeBorder(LeverTheme.hairline, lineWidth: 0.5))
-                }
-            }
-            .accessibilityLabel("新建待办或笔记")
-        }
-    }
+    // MARK: - Create Menu Items
 
     @ViewBuilder
     private var createMenuItems: some View {
@@ -393,9 +310,10 @@ struct WorksView: View {
 
     // MARK: - Section 1: Inbox (Reason-Classified Triage)
 
-    private var inboxScrollView: some View {
-        let counts = Dictionary(grouping: allScopedInbox, by: \.reason).mapValues(\.count)
+    private func inboxScrollView(allInbox: [(task: BoardTask, reason: InboxReason)]) -> some View {
+        let counts = Dictionary(grouping: allInbox, by: \.reason).mapValues(\.count)
         let activeReasons = InboxReason.allCases.filter { (counts[$0] ?? 0) > 0 }
+        let displayedInbox = inboxReasonFilter.map { reason in allInbox.filter { $0.reason == reason } } ?? allInbox
 
         return ScrollView {
             LazyVStack(alignment: .leading, spacing: 12) {
@@ -404,7 +322,7 @@ struct WorksView: View {
                         HStack(spacing: 6) {
                             filterCapsule(
                                 title: "全部",
-                                count: allScopedInbox.count,
+                                count: allInbox.count,
                                 selected: inboxReasonFilter == nil
                             ) {
                                 inboxReasonFilter = nil
@@ -421,15 +339,16 @@ struct WorksView: View {
                         }
                         .padding(.horizontal, 16)
                     }
+                    .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
                     .padding(.bottom, 2)
                 }
 
-                if filteredInbox.isEmpty {
+                if displayedInbox.isEmpty {
                     inboxEmptyView
                         .padding(.top, 44)
                         .padding(.horizontal, 20)
                 } else {
-                    ForEach(filteredInbox, id: \.task.id) { entry in
+                    ForEach(displayedInbox, id: \.task.id) { entry in
                         InboxTaskCard(
                             works: works,
                             task: entry.task,
@@ -442,10 +361,20 @@ struct WorksView: View {
                     }
                 }
             }
-            .padding(.top, 6)
+            .padding(.top, tabStripHeight + 2)
             .padding(.bottom, 28)
         }
         .scrollDismissesKeyboard(.interactively)
+        .onScrollGeometryChange(for: CGFloat.self) { geo in
+            let scrollY = geo.contentOffset.y + geo.contentInsets.top
+            if scrollY < 0 {
+                return max(-120, scrollY)
+            }
+            guard geo.contentSize.height > geo.containerSize.height + 12 else { return 0 }
+            return min(tabStripHeight + 12, scrollY)
+        } action: { _, clampedY in
+            chromeState.updateScrollY(clampedY, for: .inbox)
+        }
         .refreshable { await works.refresh(forceReconnect: true) }
     }
 
@@ -468,9 +397,7 @@ struct WorksView: View {
             LiquidGlassGroup(spacing: 10) {
                 HStack(spacing: 10) {
                     LiquidGlassCapsuleButton(title: "查看全部看板", systemImage: "rectangle.split.3x1", size: .sm) {
-                        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
-                            section = .board
-                        }
+                        chromeState.select(.board, animated: true)
                     }
 
                     LiquidGlassProminentButton(title: "新建工作项", systemImage: "plus", size: .sm) {
@@ -489,8 +416,8 @@ struct WorksView: View {
 
     // MARK: - Section 2: Board (Agent Queue Dock + Saved Views + Grouped Cards)
 
-    private var boardScrollView: some View {
-        let groups = groupedSections(boardFilteredTasks, by: effectiveGroup)
+    private func boardScrollView(tasks: [BoardTask]) -> some View {
+        let groups = groupedSections(filteredBoardTasks(from: tasks), by: effectiveGroup)
 
         return ScrollView {
             LazyVStack(alignment: .leading, spacing: 14) {
@@ -572,10 +499,20 @@ struct WorksView: View {
                     }
                 }
             }
-            .padding(.top, 4)
+            .padding(.top, tabStripHeight + 2)
             .padding(.bottom, 28)
         }
         .scrollDismissesKeyboard(.interactively)
+        .onScrollGeometryChange(for: CGFloat.self) { geo in
+            let scrollY = geo.contentOffset.y + geo.contentInsets.top
+            if scrollY < 0 {
+                return max(-120, scrollY)
+            }
+            guard geo.contentSize.height > geo.containerSize.height + 12 else { return 0 }
+            return min(tabStripHeight + 12, scrollY)
+        } action: { _, clampedY in
+            chromeState.updateScrollY(clampedY, for: .board)
+        }
         .refreshable { await works.refresh(forceReconnect: true) }
     }
 
@@ -606,6 +543,7 @@ struct WorksView: View {
             }
             .padding(.horizontal, 16)
         }
+        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
     }
 
     private var boardFilterMenu: some View {
@@ -763,6 +701,7 @@ struct WorksView: View {
             }
             .padding(.horizontal, 16)
         }
+        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
     }
 
     private func slotPips(metric: AgentQueueMetric, inverted: Bool) -> some View {
@@ -965,6 +904,152 @@ struct WorksView: View {
                     works.notice = nil
                 }
         }
+    }
+}
+
+/// Isolated top bar row for `WorksView` so tab-collapse and active-tab changes never invalidate
+/// `WorksView` or its three paged list views.
+private struct WorksTopRowHeader<CreateMenu: View>: View {
+    var chromeState: WorkbenchTabChromeState<WorksSection>
+    let tabItems: [SegmentedOptionItem<WorksSection>]
+    let pendingSyncCount: Int
+    let consumingCount: Int
+    let hasSourceWarning: Bool
+    let canCreateDirectly: Bool
+    let singleNoteDeviceId: String?
+    let notesSwipeCoordinator: SwipeRowCoordinator
+    let onOpenSearch: () -> Void
+    let onShowManage: () -> Void
+    let onShowAccessGuide: () -> Void
+    let onQuickCreateNote: (String) -> Void
+    @ViewBuilder let createMenuItems: () -> CreateMenu
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 8) {
+            Text("工作")
+                .font(.system(size: 27, weight: .bold))
+                .foregroundStyle(LeverTheme.inkPrimary)
+                .fixedSize()
+
+            WorkbenchCollapsedTabMenu(items: tabItems, chromeState: chromeState)
+
+            if pendingSyncCount > 0 && !chromeState.isTabBarCollapsed {
+                WorkbenchStatusPill(
+                    text: "\(pendingSyncCount) 待同步",
+                    systemImage: "arrow.triangle.2.circlepath",
+                    tone: .neutral
+                )
+            }
+
+            Spacer(minLength: 4)
+
+            LiquidGlassGroup(spacing: 8) {
+                HStack(spacing: 8) {
+                    LiquidGlassIconButton(
+                        systemImage: "magnifyingglass",
+                        accessibilityLabel: "搜索工作内容",
+                        size: 36,
+                        action: onOpenSearch
+                    )
+
+                    LiquidGlassIconButton(
+                        systemImage: "tray.2",
+                        accessibilityLabel: "队列并发与外部任务源",
+                        size: 36,
+                        badgeDotColor: hasSourceWarning
+                            ? LeverTheme.approvalAmber
+                            : (consumingCount > 0 ? LeverTheme.runningEmerald : nil),
+                        action: onShowManage
+                    )
+
+                    if canCreateDirectly {
+                        createTriggerButton
+                    } else {
+                        LiquidGlassIconButton(
+                            systemImage: "plus",
+                            accessibilityLabel: "新建工作项或笔记",
+                            size: 36,
+                            action: onShowAccessGuide
+                        )
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+        .padding(.bottom, 8)
+        .onChange(of: chromeState.selection) { _, next in
+            if next != .notes {
+                notesSwipeCoordinator.closeOpenRow()
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var createTriggerButton: some View {
+        if chromeState.selection == .notes, let dev = singleNoteDeviceId {
+            LiquidGlassIconButton(
+                systemImage: "plus",
+                accessibilityLabel: "新建工作笔记",
+                size: 36
+            ) {
+                onQuickCreateNote(dev)
+            }
+        } else {
+            let menuGlyph = Image(systemName: "plus")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(LeverTheme.inkPrimary)
+                .frame(width: 36, height: 36)
+                .contentShape(Circle())
+
+            Menu {
+                createMenuItems()
+            } label: {
+                if #available(iOS 26.0, *) {
+                    menuGlyph.glassEffect(.regular.interactive(), in: Circle())
+                } else {
+                    menuGlyph
+                        .background(LeverTheme.surfaceInset, in: Circle())
+                        .overlay(Circle().strokeBorder(LeverTheme.hairline, lineWidth: 0.5))
+                }
+            }
+            .accessibilityLabel("新建待办或笔记")
+        }
+    }
+}
+
+/// Isolated compact Liquid Glass tab strip for `WorksView` that scrolls away smoothly on scroll.
+private struct WorksFloatingTabBar: View {
+    var chromeState: WorkbenchTabChromeState<WorksSection>
+    let items: [SegmentedOptionItem<WorksSection>]
+    let devices: [DeviceInfo]
+    @Binding var deviceFilter: String?
+    let works: WorksStore
+    let onDeviceSelect: () -> Void
+
+    var body: some View {
+        VStack(spacing: 8) {
+            LiquidGlassSegmentedBar(
+                items: items,
+                selection: Binding(
+                    get: { chromeState.selection },
+                    set: { chromeState.select($0, animated: true) }
+                )
+            )
+
+            if devices.count > 1 {
+                DeviceFilterStrip(
+                    hosts: devices,
+                    selectedDeviceId: $deviceFilter,
+                    unreadCount: { devId in
+                        works.sortedInboxTasks(works.boardTasks(devId)).count
+                    },
+                    onSelect: onDeviceSelect
+                )
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.bottom, 8)
     }
 }
 
