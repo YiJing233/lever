@@ -75,7 +75,11 @@ func (m *Mobile) Pair(link string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	if err = a.Pair(ctx, link, "Lever", runtime.GOOS); err != nil {
+	discover := m.lan.DiscoverAddrs
+	if discover == nil {
+		discover = bonjour.DiscoverAddrs
+	}
+	if err = a.PairWithDiscover(ctx, link, "Lever", runtime.GOOS, discover); err != nil {
 		return err
 	}
 	raw, err := json.Marshal(a)

@@ -113,10 +113,18 @@ func ProbeLANIdentity(ctx context.Context, address string) (LANIdentity, error) 
 	if !ValidPeerAddress(address) {
 		return out, errors.New("请输入有效的 Host:Port 地址")
 	}
+	probeCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	ifaceIndex, err := VerifyLANTLS(probeCtx, address, nil, 3*time.Second)
+	if err != nil {
+		return out, err
+	}
 	client := http.Client{Timeout: 3 * time.Second, CheckRedirect: Client.CheckRedirect, Transport: &http.Transport{
-		DisableKeepAlives: true, TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS13, InsecureSkipVerify: true, VerifyConnection: func(cs tls.ConnectionState) error { _, err := PeerCertificate(cs, nil); return err }},
+		DialContext:       LANDialer(3*time.Second, ifaceIndex).DialContext,
+		DisableKeepAlives: true,
+		TLSClientConfig:   LANTLSConfig(nil),
 	}}
-	req, err := http.NewRequestWithContext(ctx, "GET", "https://"+address+"/identity", nil)
+	req, err := http.NewRequestWithContext(probeCtx, "GET", "https://"+address+"/identity", nil)
 	if err != nil {
 		return out, err
 	}

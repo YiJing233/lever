@@ -21,6 +21,7 @@ import (
 
 	"github.com/gorilla/websocket"
 	"lever/internal/app"
+	"lever/internal/bonjour"
 	"lever/internal/device"
 	"lever/internal/lanclient"
 	"lever/internal/model"
@@ -737,6 +738,9 @@ func PairStore(ctx context.Context, s *store.Store, in PairConfig) (model.Shared
 			}
 			pi.Role = p.Controller
 			pi.Reciprocal = in.reciprocal
+			if params.HostID != "" {
+				params.DiscoverAddrs = bonjour.DiscoverAddrs
+			}
 			st, receipt, err := p.PairDirect(ctx, params, pi, priv)
 			if err != nil {
 				return scope, err

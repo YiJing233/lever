@@ -4,16 +4,18 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
-	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 )
 
@@ -124,12 +126,13 @@ type LANReport struct {
 }
 
 type DirectPairParams struct {
-	Reciprocal bool
-	LANAddr    string
-	HostID     string
-	HostPub    ed25519.PublicKey
-	Code       string
-	HostName   string
+	Reciprocal    bool
+	LANAddr       string
+	HostID        string
+	HostPub       ed25519.PublicKey
+	Code          string
+	HostName      string
+	DiscoverAddrs func(context.Context, string) ([]string, error)
 }
 
 type DirectAddrParams struct {
@@ -391,6 +394,118 @@ func ResolveDirectPair(ctx context.Context, params *DirectPairParams) error {
 	return nil
 }
 
+func wrapDirectPairError(err error) error {
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNRESET) {
+		return fmt.Errorf("局域网配对失败（若手机已开启 VPN/代理，请将 100.64.0.0/10 加入直连或绕过列表，或暂时关闭后重试）: %w", err)
+	}
+	return fmt.Errorf("局域网配对失败: %w", err)
+}
+
+func resolvePairTarget(ctx context.Context, params DirectPairParams) (string, int, error) {
+	if params.DiscoverAddrs == nil || params.HostID == "" {
+		iface, err := VerifyLANTLS(ctx, params.LANAddr, params.HostPub, 4*time.Second)
+		return params.LANAddr, iface, err
+	}
+	probeCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	type resolved struct {
+		addr  string
+		iface int
+	}
+	winner := make(chan resolved, 1)
+	var (
+		wg          sync.WaitGroup
+		mu          sync.Mutex
+		seen        = map[string]bool{}
+		primaryErr  error
+		fallbackErr error
+	)
+	recordErr := func(err error, isPrimary bool) {
+		if err == nil {
+			return
+		}
+		mu.Lock()
+		if isPrimary {
+			if primaryErr == nil {
+				primaryErr = err
+			}
+		} else if fallbackErr == nil {
+			fallbackErr = err
+		}
+		mu.Unlock()
+	}
+	tryAddr := func(addr string, isPrimary bool) {
+		addr = strings.TrimSpace(addr)
+		if addr == "" || !ValidPeerAddress(addr) {
+			return
+		}
+		mu.Lock()
+		if seen[addr] {
+			mu.Unlock()
+			return
+		}
+		seen[addr] = true
+		mu.Unlock()
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			iface, err := VerifyLANTLS(probeCtx, addr, params.HostPub, 4*time.Second)
+			if err != nil {
+				recordErr(err, isPrimary)
+				return
+			}
+			select {
+			case winner <- resolved{addr: addr, iface: iface}:
+				cancel()
+			default:
+			}
+		}()
+	}
+
+	tryAddr(params.LANAddr, true)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		addrs, err := params.DiscoverAddrs(probeCtx, params.HostID)
+		if err != nil {
+			recordErr(err, false)
+			return
+		}
+		for _, addr := range addrs {
+			tryAddr(addr, false)
+		}
+	}()
+
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+
+	select {
+	case got := <-winner:
+		cancel()
+		return got.addr, got.iface, nil
+	case <-done:
+		select {
+		case got := <-winner:
+			return got.addr, got.iface, nil
+		default:
+		}
+		if ctx.Err() != nil {
+			return "", 0, ctx.Err()
+		}
+		if primaryErr != nil {
+			return "", 0, primaryErr
+		}
+		if fallbackErr != nil {
+			return "", 0, fallbackErr
+		}
+		return "", 0, errors.New("无法连接到目标设备")
+	}
+}
+
 // PairDirect pairs a controller directly with a Host over TLS 1.3 on the LAN
 // without requiring a Hub. The TLS certificate is pinned to hostPub.
 func PairDirect(ctx context.Context, params DirectPairParams, in PairInput, key ed25519.PrivateKey) (ClientState, DirectPairReceipt, error) {
@@ -402,6 +517,10 @@ func PairDirect(ctx context.Context, params DirectPairParams, in PairInput, key 
 	if len(params.HostPub) != ed25519.PublicKeySize {
 		return state, receipt, errors.New("invalid host public key")
 	}
+	targetAddr, ifaceIndex, err := resolvePairTarget(ctx, params)
+	if err != nil {
+		return state, receipt, wrapDirectPairError(err)
+	}
 	in.Code = params.Code
 	in.Sign(key)
 	body, err := json.Marshal(in)
@@ -412,24 +531,18 @@ func PairDirect(ctx context.Context, params DirectPairParams, in PairInput, key 
 		Timeout:       12 * time.Second,
 		CheckRedirect: Client.CheckRedirect,
 		Transport: &http.Transport{
+			DialContext:       LANDialer(4*time.Second, ifaceIndex).DialContext,
 			DisableKeepAlives: true,
-			TLSClientConfig: &tls.Config{
-				MinVersion:         tls.VersionTLS13,
-				InsecureSkipVerify: true,
-				VerifyConnection: func(cs tls.ConnectionState) error {
-					_, err := PeerCertificate(cs, params.HostPub)
-					return err
-				},
-			},
+			TLSClientConfig:   LANTLSConfig(params.HostPub),
 		},
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://"+params.LANAddr+"/pair", bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://"+targetAddr+"/pair", bytes.NewReader(body))
 	if err != nil {
 		return state, receipt, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if err = Exchange(&client, req, &receipt); err != nil {
-		return state, receipt, fmt.Errorf("局域网配对失败: %w", err)
+		return state, receipt, wrapDirectPairError(err)
 	}
 	m := receipt.Membership
 	if m.DeviceID != in.ID || m.Hub.ID != params.HostID || !bytes.Equal(m.Hub.PublicKey, params.HostPub) || m.SpaceID == "" {
@@ -439,10 +552,14 @@ func PairDirect(ctx context.Context, params DirectPairParams, in PairInput, key 
 	if err != nil || !grant.Authentic(m.Hub, params.HostID, m.SpaceID) || grant.Grant.Controller.ID != in.ID || !bytes.Equal(grant.Grant.Controller.PublicKey, in.PublicKey) {
 		return state, receipt, errors.New("invalid direct LAN grant")
 	}
-	lanAddr := receipt.LANAddr
+	lanAddr := targetAddr
+	if lanAddr == "" {
+		lanAddr = receipt.LANAddr
+	}
 	if lanAddr == "" {
 		lanAddr = params.LANAddr
 	}
+	lanAddrs := SanitizePeerAddrs([]string{targetAddr, receipt.LANAddr, params.LANAddr})
 	hostName := receipt.Host.Name
 	if hostName == "" {
 		hostName = params.HostName
@@ -451,7 +568,7 @@ func PairDirect(ctx context.Context, params DirectPairParams, in PairInput, key 
 		Origin:       "",
 		Direct:       true,
 		LANAddr:      lanAddr,
-		LANAddrs:     SanitizePeerAddrs([]string{lanAddr}),
+		LANAddrs:     lanAddrs,
 		HostName:     hostName,
 		HostPlatform: receipt.Host.Platform,
 		Membership:   m,

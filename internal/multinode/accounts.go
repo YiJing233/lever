@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"lever/internal/bonjour"
 	"lever/internal/lanclient"
 	p "lever/internal/remoteproto"
 )
@@ -28,6 +29,10 @@ type Accounts struct {
 }
 
 func (a *Accounts) Pair(ctx context.Context, link, name, platform string) error {
+	return a.PairWithDiscover(ctx, link, name, platform, bonjour.DiscoverAddrs)
+}
+
+func (a *Accounts) PairWithDiscover(ctx context.Context, link, name, platform string, discoverAddrs func(context.Context, string) ([]string, error)) error {
 	params, direct, err := p.ParseDirectPairLink(link)
 	if err != nil {
 		return err
@@ -57,6 +62,9 @@ func (a *Accounts) Pair(ctx context.Context, link, name, platform string) error 
 	in := p.PairInput{Identity: p.Identity{ID: id, PublicKey: key.Public().(ed25519.PublicKey)}, Role: p.Controller, Name: name, Platform: platform}
 	var st p.ClientState
 	if direct {
+		if discoverAddrs != nil && params.HostID != "" {
+			params.DiscoverAddrs = discoverAddrs
+		}
 		var receipt p.DirectPairReceipt
 		st, receipt, err = p.PairDirect(ctx, params, in, key)
 		if err != nil {
