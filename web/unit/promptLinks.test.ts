@@ -293,10 +293,11 @@ test("autolink respects code, undo, manual unlink, preventAutolink, and preventU
   state = state.apply(state.tr.insertText(" "));
   assert.deepEqual(paragraphLinks(state), []);
 
-  let { state: codeBlockState } = createLinkTestEditor();
+  let { state: codeBlockState, schema: codeSchema } = createLinkTestEditor();
   codeBlockState = codeBlockState.apply(
-    codeBlockState.tr.setBlockType(1, 1, schema.nodes.codeBlock),
+    codeBlockState.tr.setBlockType(1, 1, codeSchema.nodes.codeBlock),
   );
+  assert.equal(codeBlockState.doc.firstChild?.type.name, "codeBlock");
   codeBlockState = codeBlockState.apply(
     codeBlockState.tr.insertText("https://denova-ai.com "),
   );
@@ -312,16 +313,17 @@ test("autolink respects code, undo, manual unlink, preventAutolink, and preventU
   });
   assert.deepEqual(paragraphLinks(undoState), []);
 
-  let { state: unlinkedState } = createLinkTestEditor();
+  let { state: unlinkedState, schema: unlinkedSchema } = createLinkTestEditor();
   unlinkedState = unlinkedState.apply(
     unlinkedState.tr.insertText("https://denova-ai.com "),
   );
   assert.equal(paragraphLinks(unlinkedState).length, 1);
   unlinkedState = unlinkedState.apply(
     unlinkedState.tr
-      .removeMark(1, 22, schema.marks.link)
+      .removeMark(1, 22, unlinkedSchema.marks.link)
       .setMeta("preventAutolink", true),
   );
+  assert.deepEqual(paragraphLinks(unlinkedState), []);
   unlinkedState = unlinkedState.apply(unlinkedState.tr.insertText("hello "));
   assert.deepEqual(paragraphLinks(unlinkedState), []);
 
