@@ -525,6 +525,8 @@ struct NoteEditorView: View {
     @State private var dispatchingLine: NoteLineDispatchContext?
     @State private var presentedWebURL: PresentedWebURL?
     @State private var sharedAttachment: SharedAttachmentFile?
+    @State private var previewImageItem: MarkdownImagePreviewItem?
+    @State private var imageZoomed = false
 
     private var key: String { WorksStore.key(deviceId, noteId) }
     private var draft: NoteDraft? { works.drafts[key] }
@@ -597,26 +599,30 @@ struct NoteEditorView: View {
             }
         }
         .floatingTopBar {
-            VStack(spacing: 0) {
-                LiquidGlassNavHeader(
-                    title: navTitleText,
-                    subtitle: syncSubtitle,
-                    showsTitle: (note?.isMarkdown == true) || editor.titleScrolled,
-                    onBack: {
-                        flushPendingEdits()
-                        dismiss()
+            if !editor.modalOpen {
+                VStack(spacing: 0) {
+                    LiquidGlassNavHeader(
+                        title: navTitleText,
+                        subtitle: syncSubtitle,
+                        showsTitle: (note?.isMarkdown == true) || editor.titleScrolled,
+                        onBack: {
+                            flushPendingEdits()
+                            dismiss()
+                        }
+                    ) {
+                        navTrailingControls
                     }
-                ) {
-                    navTrailingControls
-                }
-                .animation(.spring(response: 0.26, dampingFraction: 0.88), value: editor.titleScrolled)
+                    .animation(.spring(response: 0.26, dampingFraction: 0.88), value: editor.titleScrolled)
 
-                if draft?.conflict == true { conflictBanner }
-                if currentState == "deleted" { deletedBanner }
+                    if draft?.conflict == true { conflictBanner }
+                    if currentState == "deleted" { deletedBanner }
+                }
             }
         }
         .floatingBottomBar {
-            bottomEditingToolbar
+            if !editor.modalOpen {
+                bottomEditingToolbar
+            }
         }
         .background(InteractivePopEnabler())
         .toolbar(.hidden, for: .navigationBar)
@@ -645,6 +651,9 @@ struct NoteEditorView: View {
         .sheet(item: $sharedAttachment) { file in
             ActivityShareSheet(items: [file.url])
                 .presentationDetents([.medium, .large])
+        }
+        .fullScreenCover(item: $previewImageItem) { item in
+            MarkdownImageZoomSheet(item: item, zoomed: $imageZoomed)
         }
         .inAppWebSheet(url: $presentedWebURL)
         .onChange(of: photo) { _, item in
@@ -895,6 +904,10 @@ struct NoteEditorView: View {
                 }
                 .accessibilityLabel("插入图片")
 
+                formatButton("scribble.variable", label: "插入画板", active: editor.block == "noteWhiteboard") {
+                    editor.run(["name": "block", "block": "noteWhiteboard"])
+                }
+
                 formatButton("arrow.uturn.backward", label: "撤销", active: false) {
                     editor.run(["name": "undo"])
                 }
@@ -943,6 +956,8 @@ struct NoteEditorView: View {
             HStack(spacing: 4) {
                 mdSnippetButton("#", insert: "\n# ")
                 mdSnippetButton("##", insert: "\n## ")
+                mdSnippetButton("-", insert: "\n- ")
+                mdSnippetButton("1.", insert: "\n1. ")
                 mdSnippetButton("- [ ]", insert: "\n- [ ] ")
                 mdSnippetButton("粗体", insert: "****")
                 mdSnippetButton("`代码`", insert: "``")
@@ -1176,6 +1191,34 @@ struct NoteEditorView: View {
         editor.onTaskAction = { action in
             handleInlineTaskAction(action)
         }
+        editor.onStoreAsset = { requestId, name, mimeType, data in
+            do {
+                let hash = try WorksStore.storeAsset(data)
+                if !assets.contains(hash) {
+                    assets.append(hash)
+                }
+                let sniffed = WorkspaceAssetCache.sniffDataMIME(data, rawMIME: mimeType, forPath: name)
+                let isImage = sniffed.hasPrefix("image/")
+                editor.resolveAsset(
+                    requestId: requestId,
+                    asset: [
+                        "path": ".assets/\(hash)",
+                        "name": name,
+                        "image": isImage,
+                    ],
+                    error: nil
+                )
+            } catch {
+                works.store.showBanner("附件保存失败：\(error.localizedDescription)")
+                editor.resolveAsset(requestId: requestId, asset: nil, error: error.localizedDescription)
+            }
+        }
+        editor.onOpenAttachment = { hash, preferredName in
+            Task { await openNoteAssetAttachment(hash: hash, preferredName: preferredName) }
+        }
+        editor.onPreviewImage = { hash, src, alt in
+            Task { await openNoteImagePreview(hash: hash, src: src, alt: alt) }
+        }
     }
 
     private func load() async {
@@ -1211,6 +1254,9 @@ struct NoteEditorView: View {
             shown.title = draft.title
             shown.project = draft.project ?? shown.project
             shown.content = draft.content
+            for h in draft.assets where !assets.contains(h) {
+                assets.append(h)
+            }
         }
         note = shown
         let isFreshBlank = (shown.title == "未命名笔记")
@@ -1320,21 +1366,70 @@ struct NoteEditorView: View {
         guard let hash = url.path.split(separator: "/").last.map(String.init), !hash.isEmpty else { return }
         let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
         let preferredName = comps?.queryItems?.first(where: { $0.name == "name" })?.value ?? hash
+        await openNoteAssetAttachment(hash: hash, preferredName: preferredName)
+    }
+
+    private func loadNoteAssetData(hash: String) async -> Data? {
         let local = WorksStore.assetDirectory.appendingPathComponent(hash)
-        var fileData: Data? = try? Data(contentsOf: local)
-        if fileData == nil {
-            fileData = (try? await LeverBridge.shared.fetchBinaryWithContentType("/api/nodes/\(deviceId)/tasks/note-assets/\(hash)"))?.data
+        if let localData = try? Data(contentsOf: local), !localData.isEmpty {
+            return localData
         }
-        guard let data = fileData else {
+        if let fetched = try? await LeverBridge.shared.fetchBinaryWithContentType("/api/nodes/\(deviceId)/tasks/note-assets/\(hash)"),
+           !fetched.data.isEmpty {
+            WorkspaceAssetCache.persistNoteAssetToDisk(hash: hash, data: fetched.data)
+            return fetched.data
+        }
+        return nil
+    }
+
+    private func openNoteAssetAttachment(hash: String, preferredName: String) async {
+        guard let data = await loadNoteAssetData(hash: hash) else {
             works.store.showBanner("附件暂不可用")
             return
         }
-        let safeName = preferredName.replacingOccurrences(of: "/", with: "_")
+        let safeName = (preferredName.isEmpty ? hash : preferredName).replacingOccurrences(of: "/", with: "_")
         let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("NoteShare", isDirectory: true)
         try? FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
         let dst = tmpDir.appendingPathComponent(safeName)
         try? data.write(to: dst, options: .atomic)
         sharedAttachment = SharedAttachmentFile(url: dst)
+    }
+
+    private func openNoteImagePreview(hash: String?, src: String, alt: String) async {
+        var loadedData: Data?
+        var fileName = alt.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if let hash, !hash.isEmpty {
+            loadedData = await loadNoteAssetData(hash: hash)
+        } else if src.hasPrefix("data:image/"), let comma = src.firstIndex(of: ",") {
+            let meta = src[..<comma].lowercased()
+            let payload = String(src[src.index(after: comma)...])
+            if meta.contains(";base64") {
+                loadedData = Data(base64Encoded: payload, options: .ignoreUnknownCharacters)
+            }
+        } else if let url = URL(string: src),
+                  let scheme = url.scheme?.lowercased(),
+                  scheme == "https" || scheme == "http" {
+            if fileName.isEmpty {
+                fileName = url.lastPathComponent
+            }
+            var req = URLRequest(url: url)
+            req.timeoutInterval = 12
+            if let (data, resp) = try? await URLSession.shared.data(for: req),
+               let http = resp as? HTTPURLResponse,
+               (200..<300).contains(http.statusCode),
+               data.count <= 20 * 1024 * 1024 {
+                loadedData = data
+            }
+        }
+
+        guard let data = loadedData,
+              let item = await MarkdownImagePreviewItem.make(title: fileName, data: data) else {
+            return
+        }
+        Haptics.light()
+        imageZoomed = false
+        previewImageItem = item
     }
 
     // MARK: - Top Status Banners
@@ -1563,6 +1658,9 @@ final class NoteWebController {
     @ObservationIgnored var onTaskAction: ((NoteWebTaskAction) -> Void)?
     @ObservationIgnored var onOpenNote: ((String) -> Void)?
     @ObservationIgnored var onCopyText: ((String) -> Void)?
+    @ObservationIgnored var onStoreAsset: ((String, String, String, Data) -> Void)?
+    @ObservationIgnored var onOpenAttachment: ((String, String) -> Void)?
+    @ObservationIgnored var onPreviewImage: ((String?, String, String) -> Void)?
 
     @ObservationIgnored private var pendingLoadScript: String?
     @ObservationIgnored private var pendingSyncScript: String?
@@ -1575,6 +1673,7 @@ final class NoteWebController {
     var canRedo = false
     var focusTarget: NoteFocusTarget = .none
     var titleScrolled = false
+    var modalOpen = false
 
     func load(
         id: String,
@@ -1646,6 +1745,29 @@ final class NoteWebController {
     func flush() {
         guard loaded else { return }
         evaluate("window.leverNote.flush()")
+    }
+
+    func resolveAsset(requestId: String, asset: [String: Any]?, error: String?) {
+        guard let reqData = try? JSONSerialization.data(withJSONObject: [requestId]),
+              let reqArr = String(data: reqData, encoding: .utf8) else { return }
+        let reqLiteral = String(reqArr.dropFirst().dropLast())
+        let assetLiteral: String
+        if let asset,
+           let data = try? JSONSerialization.data(withJSONObject: asset),
+           let json = String(data: data, encoding: .utf8) {
+            assetLiteral = json
+        } else {
+            assetLiteral = "undefined"
+        }
+        let errLiteral: String
+        if let error,
+           let data = try? JSONSerialization.data(withJSONObject: [error]),
+           let arr = String(data: data, encoding: .utf8) {
+            errLiteral = String(arr.dropFirst().dropLast())
+        } else {
+            errLiteral = "undefined"
+        }
+        evaluate("window.leverNote.resolveAsset(\(reqLiteral), \(assetLiteral), \(errLiteral))")
     }
 
     private func encodeJSONValue<T: Encodable>(_ value: T) -> JSONValue? {
@@ -1736,6 +1858,31 @@ final class NoteWebController {
             if let text = message["text"] as? String {
                 onCopyText?(text)
             }
+        case "storeAsset":
+            guard let requestId = message["requestId"] as? String,
+                  let b64 = message["data"] as? String else { return }
+            let name = message["name"] as? String ?? "asset"
+            let mimeType = message["mimeType"] as? String ?? ""
+            guard let data = Data(base64Encoded: b64, options: .ignoreUnknownCharacters) else {
+                resolveAsset(requestId: requestId, asset: nil, error: "无效的附件编码")
+                return
+            }
+            onStoreAsset?(requestId, name, mimeType, data)
+        case "openAttachment":
+            guard let hash = message["hash"] as? String, !hash.isEmpty else { return }
+            let name = message["name"] as? String ?? hash
+            onOpenAttachment?(hash, name)
+        case "previewImage":
+            let hash = message["hash"] as? String
+            let src = message["src"] as? String ?? ""
+            let alt = message["alt"] as? String ?? ""
+            onPreviewImage?(hash, src, alt)
+        case "modal":
+            let open = message["open"] as? Bool ?? false
+            if modalOpen != open {
+                modalOpen = open
+            }
+            webView?.scrollView.isScrollEnabled = !open
         default:
             break
         }
@@ -1924,13 +2071,18 @@ final class NoteSchemeHandler: NSObject, WKURLSchemeHandler {
         if let hash = path.split(separator: "/").last.map(String.init), path.hasPrefix("/api/tasks/note-assets/") {
             let id = ObjectIdentifier(task)
             let device = deviceId
+            let preferredName = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                .queryItems?.first(where: { $0.name == "name" })?.value ?? ""
             Task {
                 let local = WorksStore.assetDirectory.appendingPathComponent(hash)
                 var result: (Data, String)?
-                if let data = try? Data(contentsOf: local) {
-                    result = (data, "image/jpeg")
-                } else if let fetched = try? await LeverBridge.shared.fetchBinaryWithContentType("/api/nodes/\(device)/tasks/note-assets/\(hash)") {
-                    let mime = fetched.contentType.isEmpty ? "application/octet-stream" : fetched.contentType
+                if let data = try? Data(contentsOf: local), !data.isEmpty {
+                    let mime = WorkspaceAssetCache.sniffDataMIME(data, forPath: preferredName)
+                    result = (data, mime)
+                } else if let fetched = try? await LeverBridge.shared.fetchBinaryWithContentType("/api/nodes/\(device)/tasks/note-assets/\(hash)"),
+                          !fetched.data.isEmpty {
+                    WorkspaceAssetCache.persistNoteAssetToDisk(hash: hash, data: fetched.data)
+                    let mime = WorkspaceAssetCache.sniffDataMIME(fetched.data, rawMIME: fetched.contentType, forPath: preferredName)
                     result = (fetched.data, mime)
                 }
                 await MainActor.run {

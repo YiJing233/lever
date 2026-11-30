@@ -1193,7 +1193,7 @@ private struct BoardTaskRowView: View {
             statusToggleButton
 
             Button(action: onOpen) {
-                HStack(alignment: .center, spacing: 10) {
+                HStack(alignment: .center, spacing: 0) {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(task.title)
                             .font(.system(size: 15, weight: task.status == .done || task.status == .closed ? .regular : .medium))
@@ -1204,14 +1204,13 @@ private struct BoardTaskRowView: View {
 
                         metadataRow
                     }
-
                     Spacer(minLength: 4)
-
-                    trailingAccessory
                 }
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+
+            trailingAccessory
         }
         .padding(.horizontal, 13)
         .padding(.vertical, 11)
@@ -1345,25 +1344,34 @@ private struct BoardTaskRowView: View {
     @ViewBuilder
     private var trailingAccessory: some View {
         if let rec = agentRec {
-            AgentAvatarView(
-                name: rec.title ?? "AG",
-                avatar: rec.avatar,
-                avatarSpec: rec.avatarSpec,
-                deviceId: task.deviceId,
-                store: works.store,
-                seed: rec.id,
-                size: 25
-            )
-        } else if editable && works.isOnline(task.deviceId) && task.canHandOff {
+            Button(action: onOpen) {
+                AgentAvatarView(
+                    name: rec.title ?? "AG",
+                    avatar: rec.avatar,
+                    avatarSpec: rec.avatarSpec,
+                    deviceId: task.deviceId,
+                    store: works.store,
+                    seed: rec.id,
+                    size: 25
+                )
+            }
+            .buttonStyle(.plain)
+        } else if editable && task.canHandOff {
+            let online = works.isOnline(task.deviceId)
             Button {
                 Haptics.light()
-                onDispatch()
+                if online {
+                    onDispatch()
+                } else {
+                    works.store.showBanner("设备当前离线，恢复连接后可派发 Agent")
+                }
             } label: {
                 Image(systemName: "paperplane")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(LeverTheme.inkSecondary)
                     .frame(width: 28, height: 28)
                     .background(LeverTheme.surfaceInset, in: Circle())
+                    .opacity(online ? 1 : 0.42)
             }
             .buttonStyle(.plain)
             .accessibilityLabel("交给 Agent")

@@ -29,6 +29,27 @@ final class WorkspaceAssetCache: @unchecked Sendable {
         if let hit = cache.object(forKey: key) {
             return (hit.data, hit.mimeType)
         }
+        if let hash = Self.extractNoteAssetHash(from: path) {
+            let local = WorksStore.assetDirectory.appendingPathComponent(hash)
+            if let localData = try? Data(contentsOf: local), !localData.isEmpty {
+                let mime = Self.sniffDataMIME(localData, forPath: path)
+                cache.setObject(Entry(data: localData, mimeType: mime), forKey: key, cost: localData.count)
+                return (localData, mime)
+            }
+            if let (data, rawMIME) = try? await LeverBridge.shared.fetchBinaryWithContentType("/api/nodes/\(deviceId)/tasks/note-assets/\(hash)"),
+               !data.isEmpty {
+                Self.persistNoteAssetToDisk(hash: hash, data: data)
+                let mime = Self.sniffDataMIME(data, rawMIME: rawMIME, forPath: path)
+                cache.setObject(Entry(data: data, mimeType: mime), forKey: key, cost: data.count)
+                return (data, mime)
+            }
+            if agentId.isEmpty || rootId.isEmpty {
+                throw URLError(.fileDoesNotExist)
+            }
+        }
+        guard !agentId.isEmpty, !rootId.isEmpty else {
+            throw URLError(.fileDoesNotExist)
+        }
         let binaryPath = WorkspaceAPI.rawFileBinaryPath(
             device: deviceId,
             agent: agentId,
@@ -36,13 +57,69 @@ final class WorkspaceAssetCache: @unchecked Sendable {
             path: path
         )
         let (data, rawMIME) = try await LeverBridge.shared.fetchBinaryWithContentType(binaryPath)
-        let mime = Self.resolvedMIME(rawMIME, forPath: path)
+        let mime = Self.sniffDataMIME(data, rawMIME: rawMIME, forPath: path)
         cache.setObject(Entry(data: data, mimeType: mime), forKey: key, cost: data.count)
         return (data, mime)
     }
 
     func removeAll() {
         cache.removeAllObjects()
+    }
+
+    static func extractNoteAssetHash(from path: String) -> String? {
+        let normalized = path.replacingOccurrences(of: "\\", with: "/")
+        let candidate: Substring?
+        if normalized.hasPrefix(".assets/") {
+            candidate = normalized.dropFirst(".assets/".count)
+        } else if let range = normalized.range(of: "/.assets/", options: .backwards) {
+            candidate = normalized[range.upperBound...]
+        } else {
+            candidate = nil
+        }
+        guard let sub = candidate, sub.count == 64 else { return nil }
+        for b in sub.utf8 {
+            let isHex = (b >= 0x30 && b <= 0x39) || (b >= 0x61 && b <= 0x66)
+            if !isHex { return nil }
+        }
+        return String(sub)
+    }
+
+    static func persistNoteAssetToDisk(hash: String, data: Data) {
+        guard hash.count == 64 else { return }
+        let dir = WorksStore.assetDirectory
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let dst = dir.appendingPathComponent(hash)
+        if !FileManager.default.fileExists(atPath: dst.path) {
+            try? data.write(to: dst, options: .atomic)
+        }
+    }
+
+    static func sniffDataMIME(_ data: Data, rawMIME: String = "", forPath path: String = "") -> String {
+        let bytes = [UInt8](data.prefix(64))
+        if bytes.count >= 8, bytes[0...7] == [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A] {
+            return "image/png"
+        }
+        if bytes.count >= 3, bytes[0...2] == [0xFF, 0xD8, 0xFF] {
+            return "image/jpeg"
+        }
+        if bytes.count >= 6, (bytes.starts(with: Array("GIF87a".utf8)) || bytes.starts(with: Array("GIF89a".utf8))) {
+            return "image/gif"
+        }
+        if bytes.count >= 12,
+           bytes[0...3] == [0x52, 0x49, 0x46, 0x46],
+           bytes[8...11] == [0x57, 0x45, 0x42, 0x50] {
+            return "image/webp"
+        }
+        if let head = String(data: data.prefix(512), encoding: .utf8) {
+            let trimmedHead = head.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmedHead.hasPrefix("<svg") || (trimmedHead.hasPrefix("<?xml") && trimmedHead.contains("<svg")) {
+                return "image/svg+xml"
+            }
+            if trimmedHead.hasPrefix("{") || trimmedHead.hasPrefix("[") {
+                return "application/json"
+            }
+        }
+        return resolvedMIME(rawMIME, forPath: path)
     }
 
     static func resolvedMIME(_ raw: String, forPath path: String) -> String {
@@ -182,11 +259,32 @@ private struct MarkdownRenderResponse: Decodable {
     let html: String
 }
 
-private struct MarkdownImagePreviewItem: Identifiable {
+struct MarkdownImagePreviewItem: Identifiable {
     let id = UUID()
     let title: String
     let image: UIImage
     let tempURL: URL?
+
+    static func make(title: String, data: Data) async -> MarkdownImagePreviewItem? {
+        guard let image = UIImage(data: data) else { return nil }
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let displayTitle = trimmed.isEmpty ? "图片预览" : trimmed
+        let tempURL = await Task.detached { () -> URL? in
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+            let base = (displayTitle as NSString).lastPathComponent
+            let safe = ["", ".", "..", "/"].contains(base) ? "image.png" : base
+            let target = dir.appendingPathComponent(safe.contains(".") ? safe : "\(safe).png")
+            do {
+                try data.write(to: target, options: [.atomic, .completeFileProtection])
+                return target
+            } catch {
+                try? FileManager.default.removeItem(at: dir)
+                return nil
+            }
+        }.value
+        return MarkdownImagePreviewItem(title: displayTitle, image: image, tempURL: tempURL)
+    }
 }
 
 private struct MarkdownMermaidPreviewItem: Identifiable {
@@ -339,29 +437,16 @@ struct WorkspaceMarkdownPreview: View {
             }
         }
 
-        guard let data = loadedData, let image = UIImage(data: data) else { return }
-        let displayTitle = fileName.isEmpty ? "图片预览" : fileName
-        let tempURL = await Task.detached { () -> URL? in
-            let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
-            let base = (displayTitle as NSString).lastPathComponent
-            let safe = ["", ".", "..", "/"].contains(base) ? "image.png" : base
-            let target = dir.appendingPathComponent(safe.contains(".") ? safe : "\(safe).png")
-            do {
-                try data.write(to: target, options: [.atomic, .completeFileProtection])
-                return target
-            } catch {
-                try? FileManager.default.removeItem(at: dir)
-                return nil
-            }
-        }.value
-
+        guard let data = loadedData,
+              let item = await MarkdownImagePreviewItem.make(title: fileName, data: data) else {
+            return
+        }
         Haptics.light()
-        previewImageItem = MarkdownImagePreviewItem(title: displayTitle, image: image, tempURL: tempURL)
+        previewImageItem = item
     }
 }
 
-private struct MarkdownImageZoomSheet: View {
+struct MarkdownImageZoomSheet: View {
     let item: MarkdownImagePreviewItem
     @Binding var zoomed: Bool
     @Environment(\.dismiss) private var dismiss
@@ -824,11 +909,15 @@ private struct WorkspaceMarkdownWebView: UIViewRepresentable {
         }
 
         var img = target.closest('img');
-        if (img && !img.closest('a') && !img.classList.contains('md-img-broken') && !img.classList.contains('md-mermaid-img')) {
+        var parentLink = img ? img.closest('a') : null;
+        var linkHref = parentLink ? (parentLink.getAttribute('href') || '') : '';
+        var isNoteAssetLink = linkHref.indexOf('lever-ws-link://') === 0 && (linkHref.indexOf('.assets%2F') !== -1 || linkHref.indexOf('.assets/') !== -1);
+        if (img && (!parentLink || isNoteAssetLink) && !img.classList.contains('md-img-broken') && !img.classList.contains('md-mermaid-img')) {
           var rect = img.getBoundingClientRect();
           if (rect.height >= 48 || (img.naturalHeight || 0) >= 64) {
             var rawSrc = img.getAttribute('src') || img.currentSrc || img.src || '';
             if (rawSrc && !rawSrc.toLowerCase().endsWith('.svg') && rawSrc.toLowerCase().indexOf('image/svg+xml') === -1) {
+              if (parentLink) e.preventDefault();
               window.webkit.messageHandlers.leverMd.postMessage({
                 type: 'previewImage',
                 src: rawSrc,
@@ -1048,9 +1137,15 @@ private struct WorkspaceMarkdownWebView: UIViewRepresentable {
           margin: 0 0 0.95em;
           padding-left: 1.55em;
         }
+        ul { list-style-type: disc; }
+        ul ul { list-style-type: circle; }
+        ul ul ul { list-style-type: square; }
+        ol { list-style-type: decimal; }
+        ol ol { list-style-type: lower-alpha; }
         li { margin: 0.28em 0; }
         li > ul, li > ol { margin-top: 0.25em; margin-bottom: 0.25em; }
-        li:has(> input.md-task-checkbox) {
+        li:has(> input.md-task-checkbox),
+        li:has(> p:first-child > input.md-task-checkbox) {
           list-style: none;
           margin-left: -1.35em;
         }

@@ -2,6 +2,7 @@
 // The app owns saving, sync, sheets and the floating toolbar; this page renders
 // the scrollable header (title + project) and the TipTap document with inline task controls.
 import "@/i18n";
+import i18n from "i18next";
 import {
   useCallback,
   useEffect,
@@ -13,6 +14,8 @@ import {
 import ReactDOM from "react-dom/client";
 import { useTranslation } from "react-i18next";
 import type { JSONContent } from "@tiptap/core";
+import { Fragment, Slice, type Node as ProseMirrorNode } from "@tiptap/pm/model";
+import type { EditorProps } from "@tiptap/pm/view";
 import { EditorContent, useEditor, type Editor } from "@tiptap/react";
 import { active } from "@/api/client";
 import type {
@@ -22,11 +25,18 @@ import type {
   TaskExecution,
   TaskWorkflow,
 } from "@/api/types.gen";
+import { textPrompt } from "@/features/chat/prompt";
 import { NoteAgentsContext } from "@/features/tasks/AgentMentionView";
-import type { NoteAsset } from "@/features/tasks/noteAsset";
+import { uploadNoteAsset, type NoteAsset } from "@/features/tasks/noteAsset";
+import {
+  appendTaskBlocks,
+  imageSlice,
+  taskAtImagePosition,
+} from "@/features/tasks/noteImageEditing";
 import {
   agentMentionContent,
   noteTaskIndex,
+  parseTaskMarkdown,
   setTaskMarker,
   taskImages,
   taskNoteExtensions,
@@ -46,6 +56,11 @@ import "@/index.css";
 import "@/features/tasks/tasks.css";
 import "@/features/tasks/noteBoard.css";
 import "./mobile-note.css";
+
+// Match the iOS app's Chinese interface regardless of WKWebView's default locale.
+if (i18n.language !== "zh-CN") {
+  void i18n.changeLanguage("zh-CN");
+}
 
 // Custom WKURLSchemeHandler (`lever-note://`) runs in a non-secure context where
 // WebKit omits `crypto.randomUUID` and `navigator.clipboard`.
@@ -76,6 +91,80 @@ if (typeof navigator !== "undefined" && !navigator.clipboard) {
   });
 }
 
+function arrayBufferToBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  const chunkSize = 0x8000;
+  const parts: string[] = [];
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    parts.push(
+      String.fromCharCode(...bytes.subarray(i, Math.min(i + chunkSize, bytes.length))),
+    );
+  }
+  return btoa(parts.join(""));
+}
+
+function extractAssetHash(value: string | null | undefined): string | undefined {
+  if (!value) return undefined;
+  const direct = /^\.assets\/([a-f0-9]{64})$/.exec(value)?.[1];
+  if (direct) return direct;
+  const route = /\/api\/tasks\/note-assets\/([a-f0-9]{64})(?:$|\?)/.exec(value)?.[1];
+  return route;
+}
+
+const pendingAssetUploads = new Map<
+  string,
+  { resolve: (asset: NoteAsset) => void; reject: (err: Error) => void }
+>();
+
+// Bridge FormData note-asset uploads (Drawnix whiteboard save, Mermaid-to-board,
+// clipboard image paste) to native WorksStore.storeAsset so they work offline and sync cleanly.
+if (typeof window !== "undefined" && typeof window.fetch === "function") {
+  const nativeFetch = window.fetch.bind(window);
+  window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+    const method = (
+      init?.method ??
+      (input instanceof Request ? input.method : "GET")
+    ).toUpperCase();
+    if (method === "POST" && init?.body instanceof FormData) {
+      const rawURL =
+        typeof input === "string"
+          ? input
+          : input instanceof URL
+            ? input.href
+            : input.url;
+      let pathname = "";
+      try {
+        pathname = new URL(rawURL, window.location.href).pathname;
+      } catch {
+        pathname = "";
+      }
+      if (/^\/api\/tasks\/(?:notes\/[^/]+\/assets|note-assets)$/.test(pathname)) {
+        const entry = init.body.get("file");
+        if (entry instanceof Blob && window.webkit?.messageHandlers.leverNote) {
+          const name = entry instanceof File && entry.name ? entry.name : "asset";
+          const data = arrayBufferToBase64(await entry.arrayBuffer());
+          const requestId = crypto.randomUUID();
+          const asset = await new Promise<NoteAsset>((resolve, reject) => {
+            pendingAssetUploads.set(requestId, { resolve, reject });
+            post({
+              type: "storeAsset",
+              requestId,
+              name,
+              mimeType: entry.type || "",
+              data,
+            });
+          });
+          return new Response(JSON.stringify(asset), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+      }
+    }
+    return nativeFetch(input, init);
+  };
+}
+
 type MobileAgent = Pick<Agent, "id" | "name"> & {
   avatar?: Avatar;
   archived?: boolean;
@@ -92,6 +181,7 @@ type Load = {
   handover?: NoteHandover;
   editable: boolean;
   dark: boolean;
+  loadSeq?: number;
 };
 
 type SyncMeta = {
@@ -122,6 +212,7 @@ declare global {
       replace(content: JSONContent): void;
       command(command: Command): void;
       flush(): void;
+      resolveAsset(requestId: string, asset?: NoteAsset, error?: string): void;
     };
     webkit?: {
       messageHandlers: { leverNote: { postMessage(message: unknown): void } };
@@ -161,6 +252,27 @@ function toggleTaskCheckboxesOff(editor: Editor): boolean {
   return true;
 }
 
+function insertWhiteboardBlock(editor: Editor): void {
+  if (editor.chain().focus().setNoteBlock("noteWhiteboard", true).run()) {
+    return;
+  }
+  const { $from } = editor.state.selection;
+  const task = taskAtImagePosition($from);
+  if (task) {
+    const tr = editor.state.tr;
+    if (
+      appendTaskBlocks(tr, task.id, [
+        editor.schema.nodes.noteWhiteboard.create(),
+      ])
+    ) {
+      isolateNoteEdit(tr);
+      editor.view.dispatch(tr.scrollIntoView());
+      return;
+    }
+  }
+  editor.chain().focus().insertContent({ type: "noteWhiteboard" }).run();
+}
+
 function NoteEditor({
   note,
   onMetaEdited,
@@ -190,6 +302,14 @@ function NoteEditor({
   const focusTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
   );
+  const appliedLoadSeq = useRef<number>(note.loadSeq ?? 0);
+  const editorRef = useRef<Editor | null>(null);
+  const editableRef = useRef(note.editable);
+  editableRef.current = note.editable;
+
+  useEffect(() => {
+    document.body.dataset.noteEditable = String(note.editable);
+  }, [note.editable]);
 
   // Sync external title / project updates when user isn't actively editing that input.
   useEffect(() => {
@@ -344,11 +464,107 @@ function NoteEditor({
     [flushEditorContent],
   );
 
+  const insertPastedFiles = useCallback(
+    async (ed: Editor, files: File[], at: number) => {
+      const task = taskAtImagePosition(ed.state.doc.resolve(at));
+      let position = at;
+      const mapPosition = ({
+        transaction,
+      }: {
+        transaction: { mapping: { map(pos: number): number } };
+      }) => {
+        position = transaction.mapping.map(position);
+      };
+      ed.on("transaction", mapPosition);
+      try {
+        const nodes: ProseMirrorNode[] = [];
+        for (const file of files) {
+          const asset = await uploadNoteAsset(note.id, file);
+          if (ed.isDestroyed) return;
+          nodes.push(ed.schema.nodes.noteAsset.create(asset));
+        }
+        if (!nodes.length || ed.isDestroyed) return;
+        const tr = ed.state.tr;
+        if (!task || !appendTaskBlocks(tr, task.id, nodes)) {
+          tr.insert(
+            Math.min(position, ed.state.doc.content.size),
+            Fragment.fromArray(nodes),
+          );
+        }
+        isolateNoteEdit(tr);
+        ed.view.dispatch(tr.scrollIntoView());
+        dirtyContent.current = true;
+        flushEditorContent(ed);
+        emitState(ed);
+      } catch {
+        // Native side reports banner on asset store failure.
+      } finally {
+        ed.off("transaction", mapPosition);
+      }
+    },
+    [note.id, flushEditorContent, emitState],
+  );
+
+  const insertPastedFilesRef = useRef(insertPastedFiles);
+  insertPastedFilesRef.current = insertPastedFiles;
+
+  const editorProps = useMemo<EditorProps>(
+    () => ({
+      attributes: {
+        role: "textbox",
+        "aria-multiline": "true",
+        "aria-label": t("tasks.note"),
+        "data-placeholder": t("tasks.placeholder"),
+        class: "task-note-prose",
+      },
+      clipboardTextParser: (text, $context, plain, view) => {
+        const literal =
+          plain || $context.marks().some((mark) => mark.type.spec.code);
+        const content = Fragment.fromJSON(
+          view.state.schema,
+          (literal ? textPrompt(text) : parseTaskMarkdown(text)).content,
+        );
+        return Slice.maxOpen(content);
+      },
+      handlePaste: (view, event, slice) => {
+        const data = event.clipboardData;
+        const files = Array.from(data?.files ?? []);
+        const ed = editorRef.current;
+        if (files.length && ed && editableRef.current && !view.composing) {
+          void insertPastedFilesRef.current(
+            ed,
+            files,
+            view.state.selection.to,
+          );
+          return true;
+        }
+        if (
+          !slice.size ||
+          view.state.selection.$from.parent.type.spec.code ||
+          data?.types.includes("vscode-editor-data")
+        ) {
+          return false;
+        }
+        const tr = view.state.tr;
+        const images = imageSlice(slice);
+        const task = images && taskAtImagePosition(view.state.selection.$from);
+        if (!images || !task || !appendTaskBlocks(tr, task.id, images)) {
+          tr.replaceSelection(slice);
+        }
+        tr.scrollIntoView().setMeta("paste", true);
+        isolateNoteEdit(tr);
+        view.dispatch(tr);
+        return true;
+      },
+    }),
+    [t],
+  );
+
   const editor = useEditor({
     extensions,
     content: note.content,
     editable: note.editable,
-    editorProps: { attributes: { class: "task-note-prose" } },
+    editorProps,
     onUpdate: ({ editor: ed }) => {
       scheduleContentPost(ed);
       emitState(ed);
@@ -361,6 +577,7 @@ function NoteEditor({
       reportFocus("none");
     },
   });
+  editorRef.current = editor;
 
   useEffect(() => {
     if (!editor || editor.isDestroyed) return;
@@ -368,6 +585,20 @@ function NoteEditor({
       editor.setEditable(note.editable);
     }
   }, [editor, note.editable]);
+
+  // Apply content updates that arrived via `load` for the same note ID before or after mount.
+  useEffect(() => {
+    const seq = note.loadSeq ?? 0;
+    if (!editor || editor.isDestroyed || appliedLoadSeq.current === seq) return;
+    appliedLoadSeq.current = seq;
+    if (dirtyContent.current) return;
+    const { from } = editor.state.selection;
+    editor.commands.setContent(note.content, { emitUpdate: false });
+    editor.commands.setTextSelection(
+      Math.min(from, editor.state.doc.content.size),
+    );
+    emitState(editor);
+  }, [editor, note.loadSeq, note.content, emitState]);
 
   useEffect(() => {
     if (!editor) return;
@@ -385,6 +616,8 @@ function NoteEditor({
     const onClick = (event: MouseEvent) => {
       const target = event.target;
       if (!(target instanceof Element)) return;
+      if (target.closest("[data-note-image-handle]")) return;
+
       const noteLink = target.closest<HTMLElement>("[data-note-link]");
       if (noteLink) {
         const linkedId = noteLink.dataset.noteLink;
@@ -393,6 +626,72 @@ function NoteEditor({
           event.stopPropagation();
           flushEditorContent(editor);
           post({ type: "openNote", noteId: linkedId });
+        }
+        return;
+      }
+
+      const assetAnchor = target.closest<HTMLAnchorElement>(
+        "figure[data-note-asset] a[href]",
+      );
+      if (assetAnchor) {
+        const figure = assetAnchor.closest<HTMLElement>("figure[data-note-asset]");
+        const hash =
+          extractAssetHash(figure?.dataset.noteAsset) ??
+          extractAssetHash(assetAnchor.getAttribute("href"));
+        if (hash) {
+          event.preventDefault();
+          event.stopPropagation();
+          flushEditorContent(editor);
+          post({
+            type: "openAttachment",
+            hash,
+            name:
+              figure?.dataset.noteAssetName ||
+              assetAnchor.getAttribute("download") ||
+              assetAnchor.textContent ||
+              hash,
+          });
+          return;
+        }
+      }
+
+      const boardImg = target.closest<HTMLImageElement>(".note-board-card > img");
+      if (boardImg) {
+        const hash = extractAssetHash(boardImg.getAttribute("src"));
+        event.preventDefault();
+        event.stopPropagation();
+        post({
+          type: "previewImage",
+          hash: hash ?? null,
+          src: boardImg.currentSrc || boardImg.src || "",
+          alt: boardImg.alt || "画板",
+        });
+        return;
+      }
+
+      const img = target.closest<HTMLImageElement>(
+        "figure[data-note-image] > img, img[data-markdown-src]",
+      );
+      if (img) {
+        const figure = img.closest<HTMLElement>("figure[data-note-image]");
+        const canPreviewWhileEditing =
+          !editableRef.current ||
+          lastFocusTarget.current !== "editor" ||
+          !figure ||
+          figure.classList.contains("ProseMirror-selectednode");
+        if (canPreviewWhileEditing) {
+          const hash =
+            extractAssetHash(figure?.dataset.noteAsset) ??
+            extractAssetHash(img.dataset.markdownSrc) ??
+            extractAssetHash(img.getAttribute("src"));
+          event.preventDefault();
+          event.stopPropagation();
+          post({
+            type: "previewImage",
+            hash: hash ?? null,
+            src: img.currentSrc || img.src || "",
+            alt: img.alt || "图片",
+          });
         }
       }
     };
@@ -523,6 +822,7 @@ function NoteEditor({
   useEffect(() => {
     if (!editor) return;
     window.leverNote.replace = (content) => {
+      if (dirtyContent.current) return;
       const { from } = editor.state.selection;
       editor.commands.setContent(content, { emitUpdate: false });
       editor.commands.setTextSelection(
@@ -551,6 +851,8 @@ function NoteEditor({
         case "block":
           if (command.block === "task" && toggleTaskCheckboxesOff(editor)) {
             editor.commands.focus();
+          } else if (command.block === "noteWhiteboard") {
+            insertWhiteboardBlock(editor);
           } else {
             chain.setNoteBlock(command.block, true).run();
           }
@@ -676,6 +978,22 @@ function NoteEditor({
 function App() {
   const [note, setNote] = useState<Load>();
   const current = useRef<string>(undefined);
+  const loadSeq = useRef(0);
+
+  useEffect(() => {
+    let lastModalOpen = false;
+    const checkModal = () => {
+      const open = Boolean(document.querySelector(".note-board-dialog"));
+      if (open !== lastModalOpen) {
+        lastModalOpen = open;
+        post({ type: "modal", open });
+      }
+    };
+    const observer = new MutationObserver(checkModal);
+    observer.observe(document.body, { childList: true, subtree: true });
+    return () => observer.disconnect();
+  }, []);
+
   useEffect(() => {
     const applyDark = (dark: boolean) => {
       document.documentElement.classList.toggle("dark", dark);
@@ -684,13 +1002,16 @@ function App() {
 
     window.leverNote.load = (next) => {
       applyDark(next.dark);
+      const seq = ++loadSeq.current;
       if (current.current === next.id) {
-        setNote((prev) => (prev ? { ...prev, ...next } : next));
+        setNote((prev) =>
+          prev ? { ...prev, ...next, loadSeq: seq } : { ...next, loadSeq: seq },
+        );
         window.leverNote.replace(next.content);
         return;
       }
       current.current = next.id;
-      setNote(next);
+      setNote({ ...next, loadSeq: seq });
     };
 
     window.leverNote.sync = (meta) => {
@@ -715,6 +1036,17 @@ function App() {
       });
     };
 
+    window.leverNote.resolveAsset = (requestId, asset, error) => {
+      const pending = pendingAssetUploads.get(requestId);
+      if (!pending) return;
+      pendingAssetUploads.delete(requestId);
+      if (asset) {
+        pending.resolve(asset);
+      } else {
+        pending.reject(new Error(error || "附件保存失败"));
+      }
+    };
+
     post({ type: "loaded" });
   }, []);
 
@@ -735,5 +1067,6 @@ window.leverNote = {
   replace() {},
   command() {},
   flush() {},
+  resolveAsset() {},
 };
 ReactDOM.createRoot(document.getElementById("root")!).render(<App />);

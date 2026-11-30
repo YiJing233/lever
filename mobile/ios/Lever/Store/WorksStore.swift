@@ -333,6 +333,10 @@ final class WorksStore {
     private var bridge: LeverBridge { store.bridge }
     @ObservationIgnored private var flushing = false
     @ObservationIgnored private var eventTask: Task<Void, Never>?
+    @ObservationIgnored private var eventDebounceTask: Task<Void, Never>?
+    @ObservationIgnored private var warmNotesTask: Task<Void, Never>?
+    @ObservationIgnored private var pendingRefreshAfterInFlight = false
+    @ObservationIgnored private var consecutiveRefreshFailures: [String: Int] = [:]
     @ObservationIgnored private var draftTasks: [String: Task<Void, Never>] = [:]
 
     // Projection caches (invalidated automatically when underlying state mutates)
@@ -425,16 +429,34 @@ final class WorksStore {
         eventTask = Task { [weak self] in
             guard let self else { return }
             for await event in self.bridge.events() where event.kind == "refresh" {
-                await self.refresh()
+                self.scheduleCoalescedRefresh()
             }
         }
         await refresh()
     }
 
+    private func scheduleCoalescedRefresh() {
+        eventDebounceTask?.cancel()
+        eventDebounceTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(220))
+            guard !Task.isCancelled, let self else { return }
+            await self.refresh()
+        }
+    }
+
     func refresh(forceReconnect: Bool = false) async {
-        guard !refreshing else { return }
+        if refreshing {
+            pendingRefreshAfterInFlight = true
+            return
+        }
         refreshing = true
-        defer { refreshing = false }
+        defer {
+            refreshing = false
+            if pendingRefreshAfterInFlight {
+                pendingRefreshAfterInFlight = false
+                scheduleCoalescedRefresh()
+            }
+        }
         if forceReconnect && (store.hostDevices.contains(where: { !$0.online }) || !unreachable.isEmpty) {
             await store.refreshAll(silent: true, forceReconnect: true)
         }
@@ -447,22 +469,45 @@ final class WorksStore {
                 let plans: AutomationSnapshot = try await bridge.request("GET", path: "/api/nodes/\(device.id)/tasks/automation-snapshot")
                 automations[device.id] = plans
                 db.saveKV(plans, forKey: "automations:\(device.id)")
-                unreachable.remove(device.id)
+                consecutiveRefreshFailures[device.id] = 0
+                if unreachable.contains(device.id) {
+                    unreachable.remove(device.id)
+                }
+            } catch is CancellationError {
+                return
             } catch {
-                unreachable.insert(device.id)
+                if case LeverCoreError.http(404, let msg) = error, msg.localizedCaseInsensitiveContains("unknown device") {
+                    // MobileDirectory has not hydrated this cached device yet; wait for refreshAll().
+                    continue
+                }
+                guard isOffline(error) else { continue }
+                let count = (consecutiveRefreshFailures[device.id] ?? 0) + 1
+                consecutiveRefreshFailures[device.id] = count
+                // Avoid single-shot LAN timeout glitches flipping online UI buttons off and on
+                // while MobileDirectory still considers the Host reachable.
+                if self.device(device.id)?.online != true || count >= 2 || forceReconnect {
+                    if !unreachable.contains(device.id) {
+                        unreachable.insert(device.id)
+                    }
+                }
             }
         }
         await scheduleReminders()
-        Task { await warmNotes() }
+        warmNotesTask?.cancel()
+        warmNotesTask = Task { [weak self] in
+            await self?.warmNotes()
+        }
     }
 
     private func warmNotes() async {
-        for device in devices where canEditWorks(device.id) || level(device.id) == "chat" {
+        for device in devices where (canEditWorks(device.id) || level(device.id) == "chat") && isOnline(device.id) {
             for summary in (works[device.id]?.notes ?? []).filter({ $0.state == "active" && $0.conflict == nil }).prefix(40) {
+                guard !Task.isCancelled, isOnline(device.id) else { break }
                 let key = Self.key(device.id, summary.id)
                 if drafts[key] != nil { continue }
                 if let cached = notes[key], cached.version == summary.version { continue }
-                _ = await reloadNote(device.id, summary.id)
+                let loaded = await reloadNote(device.id, summary.id)
+                if loaded == nil && !isOnline(device.id) { break }
             }
         }
     }
@@ -650,6 +695,7 @@ final class WorksStore {
 
     /// Gateway errors and failed connections mean the change should wait.
     private func isOffline(_ error: Error) -> Bool {
+        if error is CancellationError { return false }
         if case LeverCoreError.http(let status, _) = error { return [502, 503, 504].contains(status) }
         return true
     }

@@ -129,11 +129,65 @@ body {
   line-height: 1.68;
 }
 
-/* Generous touch target & crisp alignment for task checkboxes on mobile */
+/* Crisp bullet, numbered, and nested lists on iOS */
 .mobile-note-editor .task-note-prose {
-  --note-list-indent: 28px;
+  --note-list-indent: 26px;
 }
 
+.mobile-note-editor .task-note-prose :is(ul, ol) {
+  margin-block: 6px;
+  padding-inline-start: var(--note-list-indent);
+}
+
+.mobile-note-editor .task-note-prose ul {
+  list-style-type: disc;
+}
+
+.mobile-note-editor .task-note-prose ul ul {
+  list-style-type: circle;
+}
+
+.mobile-note-editor .task-note-prose ul ul ul {
+  list-style-type: square;
+}
+
+.mobile-note-editor .task-note-prose ol {
+  list-style-type: decimal;
+}
+
+.mobile-note-editor .task-note-prose ol ol {
+  list-style-type: lower-alpha;
+}
+
+.mobile-note-editor .task-note-prose li {
+  margin-block: 3px;
+}
+
+.mobile-note-editor .task-note-prose li::marker {
+  color: var(--muted-foreground);
+}
+
+.mobile-note-editor .task-note-prose li:has(> p[data-task-checkbox="true"]:first-child) {
+  list-style-type: none;
+}
+
+/* Keep ordinary bullet/numbered list items clean instead of floating a Handover
+   pill on every unmarked <li>; show the trigger only on marked tasks or the focused line. */
+.mobile-note-editor .task-note-prose p:not(.task-line) > .task-line-status[data-status="todo"],
+.mobile-note-editor .ProseMirror[contenteditable="false"] .task-line-status[data-status="todo"] {
+  display: none;
+}
+
+.mobile-note-editor .task-note-prose p:not(.task-line) {
+  display: block;
+}
+
+/* Prevent invisible desktop hover fold gutters from intercepting touch taps at line start */
+.mobile-note-editor .note-fold-toggle:not([aria-expanded="false"]) {
+  pointer-events: none;
+}
+
+/* Generous touch target & crisp alignment for task checkboxes on mobile */
 .mobile-note-editor .task-line-check {
   width: 32px;
   min-height: 28px;
@@ -194,15 +248,85 @@ body {
   display: none;
 }
 
-/* Hide desktop-only Drawnix whiteboard modal triggers that require server FormData uploads */
-.mobile-note-editor .note-board-caption button,
-.mobile-note-editor .note-code-tools button:has(svg.lucide-presentation) {
+/* Disable content-visibility:auto inside UIScrollView-driven WKWebView so offscreen
+   code blocks, Mermaid diagrams, and Drawnix whiteboards never fail to paint on scroll. */
+.mobile-note-editor .note-board-card,
+.mobile-note-editor .note-code-block {
+  content-visibility: visible;
+  contain-intrinsic-size: none;
+}
+
+/* Images, whiteboards & code blocks responsive layout on narrow screens */
+.mobile-note-editor .task-note-prose img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 6px;
+}
+
+.mobile-note-editor .note-board-card {
+  border-radius: 10px;
+  background: var(--card);
+}
+
+.mobile-note-editor .note-board-card > img {
+  cursor: zoom-in;
+}
+
+.mobile-note-editor .note-code-tools {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.mobile-note-editor .note-code-tools::-webkit-scrollbar {
   display: none;
+}
+
+/* Hide edit-only triggers when the note is opened read-only */
+body[data-note-editable="false"] .mobile-note-editor .note-board-caption button,
+body[data-note-editable="false"] .mobile-note-editor .note-code-tools button:has(svg.lucide-presentation),
+body[data-note-editable="false"] .mobile-note-editor .note-code-tools button:has(svg.lucide-captions) {
+  display: none;
+}
+
+/* Full-screen safe-area layout for Drawnix whiteboard modal on iPhone / iPad */
+.note-board-dialog[data-slot] {
+  width: 100vw;
+  max-width: 100vw;
+  height: 100dvh;
+  max-height: 100dvh;
+  border: 0;
+  border-radius: 0;
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+/* Stack desktop multi-column blocks cleanly on narrow phone viewports */
+@media (max-width: 560px) {
+  .mobile-note-editor .note-code-tools [data-slot="toggle-group-item"]:nth-child(3) {
+    display: none;
+  }
+
+  .mobile-note-editor .note-columns-content > [data-node-view-content-react] {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+  }
+
+  .mobile-note-editor .note-column-dividers {
+    display: none;
+  }
+
+  .mobile-note-editor [data-note-column] + [data-note-column] {
+    padding-top: 8px;
+    border-top: 1px solid var(--border);
+  }
 }
 
 /* Enforce zero focus ring on buttons per Lever UI rules */
 .mobile-note-shell button:focus,
-.mobile-note-shell button:focus-visible {
+.mobile-note-shell button:focus-visible,
+.note-board-dialog button:focus,
+.note-board-dialog button:focus-visible {
   outline: none !important;
   box-shadow: none !important;
 }

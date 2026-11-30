@@ -153,13 +153,7 @@ struct TaskDetailView: View {
 
                 if !current.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     Divider().overlay(LeverTheme.hairline)
-                    let attr = (try? AttributedString(
-                        markdown: current.body,
-                        options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-                    )) ?? AttributedString(current.body)
-                    Text(attr)
-                        .font(.system(size: 14.5))
-                        .foregroundStyle(LeverTheme.inkSecondary)
+                    MarkdownContentView(text: current.body, foreground: LeverTheme.inkSecondary)
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                 }
