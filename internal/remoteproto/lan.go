@@ -235,11 +235,11 @@ func ResolveReconnectTargets(raw, expectedHostID string, defaultPorts ...int) ([
 		}
 	}
 	if strings.ContainsAny(host, "/@?# ") {
-		return nil, errors.New("请输入有效的电脑 IP 或 IP:端口（如 100.64.0.10）")
+		return nil, errors.New("请输入有效的电脑 IP 或 IP:端口（如 192.0.2.10）")
 	}
 	// Reject malformed host:port inputs (e.g. invalid port) instead of appending another port.
 	if net.ParseIP(host) == nil && strings.Contains(host, ":") {
-		return nil, errors.New("端口号无效，请输入形如 100.64.0.10 或 100.64.0.10:4779 的地址")
+		return nil, errors.New("端口号无效，请输入形如 192.0.2.10 或 192.0.2.10:4779 的地址")
 	}
 	ports := make([]int, 0, len(defaultPorts)+1)
 	seenPort := map[int]bool{}

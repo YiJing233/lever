@@ -1,0 +1,37 @@
+#!/bin/bash
+# Refuse a push whose commits would introduce private values (scripts/privacy_check.py --range):
+# scans changed file blobs and commit messages added on top of the tracked default branch.
+# Install: bash scripts/hooks/install.sh (or make install-hooks)
+set -u
+
+root="$(git rev-parse --show-toplevel)"
+zero="0000000000000000000000000000000000000000"
+refused=""
+
+while read -r local_ref local_sha remote_ref remote_sha; do
+  [ "$local_sha" = "$zero" ] && continue # a deletion
+  local_commit="$(git rev-parse --verify -q "$local_sha^{commit}")" || continue
+
+  from=""
+  unrelated=""
+  for ref in refs/remotes/origin/HEAD refs/remotes/origin/main refs/remotes/origin/master "$remote_sha"; do
+    [ "$ref" = "$zero" ] && continue
+    sha="$(git rev-parse --verify -q "$ref^{commit}")" || continue
+    if git merge-base "$sha" "$local_commit" >/dev/null 2>&1; then
+      from="$sha"
+      break
+    fi
+    unrelated="${unrelated:-$sha}"
+  done
+  from="${from:-$unrelated}" # no shared history: privacy_check then scans all of local_commit
+  if [ -z "$from" ]; then
+    echo "pre-push: cannot find a scan base for $local_ref; fetch origin and set origin/HEAD" >&2
+    refused="$refused $remote_ref"
+    continue
+  fi
+  python3 "$root/scripts/privacy_check.py" --range "$from..$local_commit" </dev/null >&2 || refused="$refused $remote_ref"
+done
+
+[ -z "$refused" ] && exit 0
+echo "pre-push: refused$refused; fix the reported privacy hits before pushing." >&2
+exit 1

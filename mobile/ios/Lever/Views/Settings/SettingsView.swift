@@ -1271,7 +1271,7 @@ struct DirectReconnectSheet: View {
 
                 Section {
                     HStack(spacing: 8) {
-                        TextField("输入电脑 IP（如 100.64.0.10）", text: $addressText)
+                        TextField("输入电脑 IP（如 192.0.2.10）", text: $addressText)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .keyboardType(.URL)

@@ -1,0 +1,6 @@
+#!/bin/bash
+# Refuse a commit whose staged changes contain private values (scripts/privacy_check.py --staged).
+# Install: bash scripts/hooks/install.sh (or make install-hooks)
+set -e
+root="$(git rev-parse --show-toplevel)"
+exec python3 "$root/scripts/privacy_check.py" --staged
