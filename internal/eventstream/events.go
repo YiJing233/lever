@@ -75,7 +75,7 @@ func fromStore(ctx context.Context, st *store.Store, cursor int64, authorize fun
 				return err
 			}
 		}
-		events, err := st.Events(ctx, cursor)
+		events, full, err := st.Events(ctx, cursor)
 		if err != nil {
 			return err
 		}
@@ -94,7 +94,7 @@ func fromStore(ctx context.Context, st *store.Store, cursor int64, authorize fun
 				return err
 			}
 		}
-		if len(events) == 100 {
+		if full {
 			continue
 		}
 		select {

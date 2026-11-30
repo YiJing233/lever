@@ -591,7 +591,7 @@ ORDER BY json_extract(c.data,'$.updatedAt') DESC, c.rowid DESC LIMIT ?`, agentID
 		flusher.Flush()
 		sent := 0
 		for {
-			events, err := a.Store.Events(r.Context(), cursor)
+			events, full, err := a.Store.Events(r.Context(), cursor)
 			if err != nil {
 				return
 			}
@@ -612,7 +612,7 @@ ORDER BY json_extract(c.data,'$.updatedAt') DESC, c.rowid DESC LIMIT ?`, agentID
 					return
 				}
 			}
-			if len(events) == 100 {
+			if full {
 				continue
 			}
 			select {

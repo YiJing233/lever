@@ -403,7 +403,7 @@ func TestRunDependenciesChainOnWaitingTaskAndSidebarActivity(t *testing.T) {
 	}
 
 	// Verify SSE replay emitted an update event for transitive dependent waitC2.
-	events, err := f.a.Store.Events(context.Background(), beforeStop)
+	events, _, err := f.a.Store.Events(context.Background(), beforeStop)
 	if err != nil {
 		t.Fatal(err)
 	}

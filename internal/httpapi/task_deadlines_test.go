@@ -114,7 +114,7 @@ func TestTaskDeadlinesRemindersAndEDFQueue(t *testing.T) {
 	if _, err := f.a.CheckTaskRemindersAt(ctx, time.UnixMilli(earlyDue).Add(-5*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	events, err := f.a.Store.Events(ctx, cursor)
+	events, _, err := f.a.Store.Events(ctx, cursor)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +135,7 @@ func TestTaskDeadlinesRemindersAndEDFQueue(t *testing.T) {
 	if _, err := f.a.CheckTaskRemindersAt(ctx, time.UnixMilli(earlyDue).Add(-4*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	events, err = f.a.Store.Events(ctx, cursor)
+	events, _, err = f.a.Store.Events(ctx, cursor)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,7 +157,7 @@ func TestTaskDeadlinesRemindersAndEDFQueue(t *testing.T) {
 	if _, err := f.a.CheckTaskRemindersAt(ctx, time.UnixMilli(snoozed.SnoozedUntil).Add(time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	events, err = f.a.Store.Events(ctx, cursor)
+	events, _, err = f.a.Store.Events(ctx, cursor)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -190,7 +190,7 @@ func TestTaskDeadlinesRemindersAndEDFQueue(t *testing.T) {
 	if _, err := f.a.CheckTaskRemindersAt(ctx, dayBefore0830); err != nil {
 		t.Fatal(err)
 	}
-	events, err = f.a.Store.Events(ctx, cursor)
+	events, _, err = f.a.Store.Events(ctx, cursor)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -213,7 +213,7 @@ func TestTaskDeadlinesRemindersAndEDFQueue(t *testing.T) {
 	if _, err := f.a.CheckTaskRemindersAt(ctx, sameDay0830); err != nil {
 		t.Fatal(err)
 	}
-	events, err = f.a.Store.Events(ctx, cursor)
+	events, _, err = f.a.Store.Events(ctx, cursor)
 	if err != nil {
 		t.Fatal(err)
 	}

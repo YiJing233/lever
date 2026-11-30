@@ -103,7 +103,7 @@ func TestActivityTracksMessagesAcrossConcurrentSessions(t *testing.T) {
 	if savedRun, err := Get[model.Run](ctx, s.DB, "SELECT data FROM runs WHERE id=?", main.ID); err != nil || savedRun.UnreadSequence != finished.UnreadSequence {
 		t.Fatalf("repeated terminal snapshot lost run unreadSequence: %+v, %v", savedRun, err)
 	}
-	events, err := s.Events(ctx, before)
+	events, _, err := s.Events(ctx, before)
 	if err != nil || len(events) == 0 || events[0].Conversation == nil || *events[0].Conversation != finished {
 		t.Fatalf("replay omitted durable activity: %+v, %v", events, err)
 	}

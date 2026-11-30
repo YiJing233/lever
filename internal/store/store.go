@@ -684,32 +684,44 @@ func (s *Store) Subscribe() (<-chan struct{}, func()) {
 	return ch, func() { s.mu.Lock(); delete(s.watchers, ch); s.mu.Unlock() }
 }
 
-func (s *Store) Events(ctx context.Context, after int64) ([]model.Event, error) {
+// Events keeps the last cursor in each group of consecutive updates to the same
+// run. The second result reports whether the original page was full.
+func (s *Store) Events(ctx context.Context, after int64) ([]model.Event, bool, error) {
+	const pageSize = 100
 	db := s.ReadDB()
-	rows, err := db.QueryContext(ctx, "SELECT sequence,data FROM events WHERE sequence>? ORDER BY sequence LIMIT 100", after)
+	rows, err := db.QueryContext(ctx, "SELECT sequence,data FROM events WHERE sequence>? ORDER BY sequence LIMIT ?", after, pageSize)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer rows.Close()
 	result := []model.Event{}
+	scanned := 0
 	for rows.Next() {
+		scanned++
 		var e model.Event
 		var raw string
-		if err := rows.Scan(&e.Sequence, &raw); err != nil {
-			return nil, err
+		var seq int64
+		if err := rows.Scan(&seq, &raw); err != nil {
+			return nil, false, err
 		}
-		seq := e.Sequence
 		if err := json.Unmarshal([]byte(raw), &e); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		e.Sequence = seq
+		if n := len(result); n > 0 && e.Type == "run" && e.RunID != "" {
+			prev := &result[n-1]
+			if prev.Type == e.Type && prev.ChatID == e.ChatID && prev.RunID == e.RunID {
+				*prev = e
+				continue
+			}
+		}
 		result = append(result, e)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if err := rows.Close(); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	runs := map[string]*model.Run{}
 	requests := map[string]*model.Request{}
@@ -722,7 +734,7 @@ func (s *Store) Events(ctx context.Context, after int64) ([]model.Event, error) 
 				v, err := Get[model.Run](ctx, db, `SELECT `+RunWithOverviewFields+` FROM runs r
 LEFT JOIN channel_deliveries d ON d.run_id=r.id AND d.part='answer' WHERE r.id=?`, e.RunID)
 				if err != nil {
-					return nil, err
+					return nil, false, err
 				}
 				runs[e.RunID] = &v
 			}
@@ -733,7 +745,7 @@ LEFT JOIN channel_deliveries d ON d.run_id=r.id AND d.part='answer' WHERE r.id=?
 			if requests[e.RequestID] == nil {
 				v, err := Get[model.Request](ctx, db, "SELECT data FROM requests WHERE id=?", e.RequestID)
 				if err != nil {
-					return nil, err
+					return nil, false, err
 				}
 				requests[e.RequestID] = &v
 			}
@@ -744,7 +756,7 @@ LEFT JOIN channel_deliveries d ON d.run_id=r.id AND d.part='answer' WHERE r.id=?
 			if conversations[sessionID] == nil {
 				v, err := Get[model.Conversation](ctx, db, ConversationQuery+" WHERE s.id=?", sessionID)
 				if err != nil {
-					return nil, err
+					return nil, false, err
 				}
 				conversations[sessionID] = &v
 			}
@@ -753,7 +765,7 @@ LEFT JOIN channel_deliveries d ON d.run_id=r.id AND d.part='answer' WHERE r.id=?
 			}
 		}
 	}
-	return result, nil
+	return result, scanned == pageSize, nil
 }
 
 type RestartRun struct {
