@@ -33,6 +33,7 @@ import (
 )
 
 type lanServer struct {
+	ln                net.Listener
 	http              *http.Server
 	mdns              io.Closer
 	addr              string
@@ -56,6 +57,9 @@ type LANTicketResult struct {
 func (l *lanServer) close() {
 	if l.mdns != nil {
 		l.mdns.Close()
+	}
+	if l.ln != nil {
+		_ = l.ln.Close()
 	}
 	l.http.Close()
 }
@@ -260,6 +264,7 @@ func (h *Host) listenLAN() (*lanServer, error) {
 	s := &http.Server{Handler: http.HandlerFunc(h.ServeLAN), ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 8 * time.Second, WriteTimeout: 20 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10}
 	go s.Serve(tls.NewListener(l, &tls.Config{MinVersion: tls.VersionTLS13, GetCertificate: getCert}))
 	return &lanServer{
+		ln:                l,
 		http:              s,
 		mdns:              ad,
 		addr:              addr,

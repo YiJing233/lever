@@ -137,16 +137,40 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
-      - name: Run source checks
-        if: matrix.target == 'hub'
+
+  checks:
+    name: Source checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "24"
+      - name: Install pinned pnpm
+        run: npm install --global "$(node -p "require('./web/package.json').packageManager")"
+      - name: Run privacy check and build web assets
+        run: make privacy web
+      - name: Run source tests
         run: |
+          python3 -B -m unittest discover -s internal/plugin/builtin/larkx
           pnpm --dir web test:unit
-          go test -race ./internal/...
+          go test -race -timeout 25m ./internal/...
+          go test -race ./cmd/...
 
   publish:
     name: Publish release
     if: github.ref_type == 'tag'
-    needs: build
+    needs: [build, checks]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -179,8 +203,9 @@ jobs:
 
           - macOS Apple Silicon 下载 DMG，打开后将 Lever 拖入「应用程序」。
           - Windows Intel/AMD 64 位下载 setup.exe。未签名安装器可能显示 SmartScreen 提示。
-          - Android 下载 APK，安装后使用 Lever Hub 的配对码连接。
-          - Hub 选一个对应服务器架构的 Linux 镜像，搭配 Compose 部署包。
+          - macOS 与 Windows 桌面端均支持在「设置 → 更新」中检查并安装签名自动更新。
+          - Android 下载 APK，安装后可通过局域网直连或自托管 Lever Hub 配对连接。
+          - Hub 选一个对应服务器架构的 Linux 镜像（含 Hub 与可选执行节点 Node），搭配 Compose 部署包。
           - 使用 SHA256SUMS 校验下载文件。
           EOF
 

@@ -126,13 +126,17 @@ case "$1" in
     ;;
   hub)
     grep -Fxq "LEVER_HUB_IMAGE=lever-hub:$VERSION" deploy/hub/.env.example
+    grep -Fxq "LEVER_NODE_IMAGE=lever-node:$VERSION" deploy/hub/.env.example
     grep -Fq "\${LEVER_HUB_IMAGE:-lever-hub:$VERSION}" deploy/hub/compose.yaml
+    grep -Fq "\${LEVER_NODE_IMAGE:-lever-node:$VERSION}" deploy/hub/compose.yaml
     docker compose --env-file deploy/hub/.env.example -f deploy/hub/compose.yaml config --quiet
     for arch in arm64 amd64; do
       image="lever-hub:$VERSION"
+      node_image="lever-node:$VERSION"
       WITH_NODE=1 HUB_ARCH="$arch" bash deploy/hub/build-image.sh "$VERSION"
       [[ "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" == "linux/$arch" ]]
-      docker save "$image" "lever-node:$VERSION" | gzip -n > "$package_dir/lever-hub-$VERSION-linux-$arch.tar.gz"
+      [[ "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$node_image")" == "linux/$arch" ]]
+      docker save "$image" "$node_image" | gzip -n > "$package_dir/lever-hub-$VERSION-linux-$arch.tar.gz"
     done
     container=$(docker run --rm -d -p 127.0.0.1::8090 "$image" --listen :8090)
     trap 'docker stop "$container" >/dev/null' EXIT
