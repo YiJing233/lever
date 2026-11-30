@@ -200,8 +200,7 @@ func (n *Node) Open(ctx context.Context, method, path string, body []byte, heade
 		return nil, err
 	}
 	p.CopyPeerRequest(req.Header, headers, u.Path)
-	client := http.Client{CheckRedirect: p.Client.CheckRedirect, Transport: p.Client.Transport}
-	return client.Do(req)
+	return t.Hub.StreamingClient().Do(req)
 }
 
 // DelegationScope preserves a shared Chat's membership restriction and gives a

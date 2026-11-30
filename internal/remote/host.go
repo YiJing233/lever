@@ -78,6 +78,7 @@ type Binding struct {
 	Direct          bool          `json:"direct,omitempty"`
 	model.SharedScope
 	Origin          string   `json:"origin"`
+	TLSPin          string   `json:"tlsPin,omitempty"`
 	SpaceKind       string   `json:"spaceKind,omitempty"`
 	Role            p.Role   `json:"role"`
 	DeviceID        string   `json:"deviceId"`
@@ -168,14 +169,14 @@ func stateFor(ctx context.Context, s *store.Store, scope model.SharedScope) (p.C
 	return st, err
 }
 func (h *Host) Bindings(ctx context.Context) ([]Binding, error) {
-	rows, err := h.App.Store.DB.QueryContext(ctx, "SELECT hub,space,origin,coalesce(json_extract(credential,'$.spaceKind'),'personal'),json_extract(credential,'$.role'),acked,version,lan,expose_all,allow_delegation,coalesce(level,'workspace'),coalesce(read_only,0),CASE WHEN origin='' THEN 0 ELSE coalesce(confirm,0) END FROM remote_memberships LEFT JOIN remote_access USING(hub,space) ORDER BY origin,space")
+	rows, err := h.App.Store.DB.QueryContext(ctx, "SELECT hub,space,origin,coalesce(json_extract(credential,'$.tlsPin'),''),coalesce(json_extract(credential,'$.spaceKind'),'personal'),json_extract(credential,'$.role'),acked,version,lan,expose_all,allow_delegation,coalesce(level,'workspace'),coalesce(read_only,0),CASE WHEN origin='' THEN 0 ELSE coalesce(confirm,0) END FROM remote_memberships LEFT JOIN remote_access USING(hub,space) ORDER BY origin,space")
 	if err != nil {
 		return nil, err
 	}
 	list := []Binding{}
 	for rows.Next() {
 		var v Binding
-		if err = rows.Scan(&v.HubID, &v.SpaceID, &v.Origin, &v.SpaceKind, &v.Role, &v.Acked, &v.Version, &v.LAN, &v.ExposeAll, &v.AllowDelegation, &v.AccessLevel, &v.ReadOnlyFS, &v.RequireApproval); err != nil {
+		if err = rows.Scan(&v.HubID, &v.SpaceID, &v.Origin, &v.TLSPin, &v.SpaceKind, &v.Role, &v.Acked, &v.Version, &v.LAN, &v.ExposeAll, &v.AllowDelegation, &v.AccessLevel, &v.ReadOnlyFS, &v.RequireApproval); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -364,7 +365,7 @@ func (h *Host) sync(ctx context.Context, c *connection) error {
 	if slices.Contains(m.Features, p.FeatureTunnel) {
 		syncPath = "/ws/sync"
 	}
-	dialer := websocket.Dialer{HandshakeTimeout: 10 * time.Second, Proxy: http.ProxyFromEnvironment, TLSClientConfig: p.HubTLSConfig()}
+	dialer := websocket.Dialer{HandshakeTimeout: 10 * time.Second, Proxy: http.ProxyFromEnvironment, TLSClientConfig: st.TLSConfig()}
 	dial := func(path string) (*websocket.Conn, *http.Response, error) {
 		req, err := st.Request(ctx, "GET", path, nil)
 		if err != nil {
@@ -691,6 +692,7 @@ type PairConfig struct {
 	AgentIDs   []string      `json:"agentIds,omitempty"`
 	NoControl  bool          `json:"noControl,omitempty"`
 	Hub        string        `json:"hub"`
+	TLSPin     string        `json:"tlsPin,omitempty"`
 	Code       string        `json:"code"`
 	Role       p.Role        `json:"role"`
 	Name       string        `json:"name,omitempty"`
@@ -770,13 +772,16 @@ func PairStore(ctx context.Context, s *store.Store, in PairConfig) (model.Shared
 			})
 			return model.SharedScope{HubID: m.Hub.ID, SpaceID: m.SpaceID}, err
 		}
-		origin, code, err := p.HubPairLink(in.Link)
+		hubParams, err := p.ParseHubPairLink(in.Link)
 		if err != nil {
 			return scope, err
 		}
-		in.Hub, pi.Code = origin, code
+		in.Hub, pi.Code = hubParams.Origin, hubParams.Code
+		if hubParams.TLSPin != "" {
+			in.TLSPin = hubParams.TLSPin
+		}
 	}
-	state, err := p.Pair(ctx, in.Hub, pi, priv)
+	state, err := p.PairWithPin(ctx, in.Hub, in.TLSPin, pi, priv)
 	if err != nil {
 		return scope, err
 	}

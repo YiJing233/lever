@@ -50,7 +50,11 @@ export function DevicesPanel({
 }) {
   const [pairOpen, setPairOpen] = useState(initialPairOpen);
   const [role, setRole] = useState("workstation");
-  const [ticket, setTicket] = useState<{ code: string; expires: number }>();
+  const [ticket, setTicket] = useState<{
+    code: string;
+    expires: number;
+    tlsPin?: string;
+  }>();
   const [copiedKey, setCopiedKey] = useState("");
   const [editingId, setEditingId] = useState<string>();
   const [confirmRevokeId, setConfirmRevokeId] = useState<string>();
@@ -105,9 +109,9 @@ export function DevicesPanel({
     return a.name.localeCompare(b.name);
   });
 
-  const link = ticket ? deviceLink(ws.origin, ticket.code) : "";
+  const link = ticket ? deviceLink(ws.origin, ticket.code, ticket.tlsPin) : "";
   const cliCommand = ticket
-    ? `lever remote pair --hub ${ws.origin} --code-stdin${role === "executor" ? " --no-control" : ""} --access admin --expose-all`
+    ? `lever remote pair --hub ${ws.origin}${ticket.tlsPin ? ` --tls-pin ${ticket.tlsPin}` : ""} --code-stdin${role === "executor" ? " --no-control" : ""} --access admin --expose-all`
     : "";
   const ticketExpired = !!ticket && ticket.expires <= nowSec;
 

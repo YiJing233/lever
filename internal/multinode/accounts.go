@@ -32,14 +32,13 @@ func (a *Accounts) Pair(ctx context.Context, link, name, platform string) error 
 	if err != nil {
 		return err
 	}
-	var hubOrigin string
-	var hubCode string
+	var hubParams p.HubPairParams
 	if !direct {
-		hubOrigin, hubCode, err = p.HubPairLink(link)
+		hubParams, err = p.ParseHubPairLink(link)
 		if err != nil {
 			return err
 		}
-		if a.Origin != "" && a.Origin != hubOrigin {
+		if a.Origin != "" && a.Origin != hubParams.Origin {
 			return errors.New("已有 Hub 连接，请先解除该 Hub 配对")
 		}
 	}
@@ -65,12 +64,12 @@ func (a *Accounts) Pair(ctx context.Context, link, name, platform string) error 
 		}
 		st.DirectGrant = receipt.Grant
 	} else {
-		in.Code = hubCode
-		st, err = p.Pair(ctx, hubOrigin, in, key)
+		in.Code = hubParams.Code
+		st, err = p.PairWithPin(ctx, hubParams.Origin, hubParams.TLSPin, in, key)
 		if err != nil {
 			return err
 		}
-		if a.Origin == hubOrigin && len(a.Membership.Hub.PublicKey) > 0 && !bytes.Equal(a.Membership.Hub.PublicKey, st.Membership.Hub.PublicKey) {
+		if a.Origin == hubParams.Origin && len(a.Membership.Hub.PublicKey) > 0 && !bytes.Equal(a.Membership.Hub.PublicKey, st.Membership.Hub.PublicKey) {
 			return errors.New("Hub 身份公钥已变更，请先解除旧配对")
 		}
 	}
@@ -102,7 +101,7 @@ func (a *Accounts) Pair(ctx context.Context, link, name, platform string) error 
 				a.Peers = append(a.Peers, st)
 			}
 		}
-	case !direct && a.Origin == hubOrigin:
+	case !direct && a.Origin == hubParams.Origin:
 		a.ClientState = st
 	case id == a.Membership.DeviceID && !direct:
 		a.Peers = append([]p.ClientState{a.ClientState}, a.Peers...)
@@ -361,7 +360,7 @@ func (a Accounts) WatchNodes(ctx context.Context, lan *lanclient.Client, changed
 		}()
 	}
 	if !a.IsDirect() && slices.Contains(a.Membership.Features, p.FeatureTunnel) {
-		client := &http.Client{CheckRedirect: p.Client.CheckRedirect, Transport: p.Client.Transport}
+		client := a.ClientState.StreamingClient()
 		watch(func(cursor string) (*http.Response, error) {
 			req, err := a.Request(ctx, http.MethodGet, a.SpacePath()+"/node-events?scope=all", nil)
 			if err != nil {

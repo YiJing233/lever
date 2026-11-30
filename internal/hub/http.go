@@ -180,7 +180,7 @@ func (h *Hub) Handler(assets fs.FS) http.Handler {
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; worker-src 'self' blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'")
 		w.Header().Set("Cache-Control", "no-store")
-		if r.TLS != nil {
+		if r.TLS != nil && h.TLSPin() == "" {
 			w.Header().Set("Strict-Transport-Security", "max-age=31536000")
 		}
 		if origin := r.Header.Get("Origin"); origin != "" {
@@ -432,7 +432,11 @@ func (h *Hub) me(w http.ResponseWriter, r *http.Request, a principal) error {
 	if err = rows.Err(); err != nil {
 		return err
 	}
-	return send(w, map[string]any{"hub": h.identity, "spaces": spaces, "userId": a.user, "deviceId": a.device, "role": a.role, "sessionId": a.session})
+	out := map[string]any{"hub": h.identity, "spaces": spaces, "userId": a.user, "deviceId": a.device, "role": a.role, "sessionId": a.session}
+	if pin := h.TLSPin(); pin != "" {
+		out["tlsPin"] = pin
+	}
+	return send(w, out)
 }
 func (h *Hub) logout(w http.ResponseWriter, r *http.Request, a principal) error {
 	_, err := h.db.Exec("DELETE FROM sessions WHERE id=?", a.session)
@@ -505,7 +509,11 @@ func (h *Hub) ticket(w http.ResponseWriter, r *http.Request, a principal) error 
 	if err != nil {
 		return err
 	}
-	return send(w, map[string]any{"code": code, "expires": expires})
+	out := map[string]any{"code": code, "expires": expires}
+	if pin := h.TLSPin(); pin != "" {
+		out["tlsPin"] = pin
+	}
+	return send(w, out)
 }
 func (h *Hub) pair(w http.ResponseWriter, r *http.Request, _ principal) error {
 	ip, sharedProxy := h.clientIP(r)

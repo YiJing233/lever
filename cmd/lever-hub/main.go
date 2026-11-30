@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -19,6 +20,7 @@ import (
 	"golang.org/x/crypto/acme/autocert"
 	"golang.org/x/term"
 	"lever/internal/hub"
+	p "lever/internal/remoteproto"
 	"lever/web/hubassets"
 )
 
@@ -47,14 +49,18 @@ func run(args []string) error {
 	if defaultDomain == "" {
 		defaultDomain = os.Getenv("LEVER_HUB_DOMAIN")
 	}
+	defaultSelfSigned := strings.EqualFold(strings.TrimSpace(os.Getenv("LEVER_HUB_TLS_SELF_SIGNED")), "true") || strings.TrimSpace(os.Getenv("LEVER_HUB_TLS_SELF_SIGNED")) == "1"
 	dir := fs.String("data-dir", defaultDir, "Hub data directory")
 	user := fs.String("user", "admin", "administrator name")
+	role := fs.String("role", "workstation", "ticket device role: workstation, controller or executor")
+	origin := fs.String("origin", os.Getenv("LEVER_HUB_PUBLIC_ORIGIN"), "Hub HTTPS origin used to format ticket pairing links")
 	output := fs.String("o", "", "new backup tar.gz")
 	domain := fs.String("tls-domain", defaultDomain, "ACME TLS-ALPN domain")
 	tlsCert := fs.String("tls-cert", os.Getenv("LEVER_HUB_TLS_CERT"), "TLS certificate PEM file")
 	tlsKey := fs.String("tls-key", os.Getenv("LEVER_HUB_TLS_KEY"), "TLS private key PEM file")
+	tlsSelfSigned := fs.Bool("tls-self-signed", defaultSelfSigned, "serve HTTPS with a persistent self-signed ECDSA certificate and SPKI pin")
 	trustedProxies := fs.String("trusted-proxies", os.Getenv("LEVER_HUB_TRUSTED_PROXIES"), "comma-separated reverse proxy IPs or CIDRs")
-	listen := fs.String("listen", "", "HTTP bind address (default 127.0.0.1:8090, or :443 for TLS)")
+	listen := fs.String("listen", "", "HTTP bind address (default 127.0.0.1:8090, :8443 for --tls-self-signed, or :443 for TLS)")
 	stdin := fs.Bool("password-stdin", false, "read administrator password from stdin")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -70,6 +76,34 @@ func run(args []string) error {
 			return errors.New("restore requires one backup path")
 		}
 		return hub.Restore(*dir, fs.Arg(0))
+	case "ticket":
+		code, expires, tlsPin, err := hub.IssueTicket(*dir, *user, p.Role(*role))
+		if err != nil {
+			return err
+		}
+		out := map[string]any{
+			"code":    code,
+			"expires": expires,
+			"role":    *role,
+		}
+		if tlsPin != "" {
+			out["tlsPin"] = tlsPin
+		}
+		if strings.TrimSpace(*origin) != "" {
+			base, err := p.Origin(*origin)
+			if err != nil {
+				return err
+			}
+			pinForLink := tlsPin
+			if !strings.HasPrefix(base, "https://") {
+				pinForLink = ""
+			}
+			out["origin"] = base
+			out["link"] = p.HubPairLinkURL(base, code, pinForLink)
+		}
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetEscapeHTML(false)
+		return enc.Encode(out)
 	case "setup", "reset-password":
 		var pw string
 		if !*stdin && term.IsTerminal(int(os.Stdin.Fd())) {
@@ -103,8 +137,18 @@ func run(args []string) error {
 	if (*tlsCert == "") != (*tlsKey == "") {
 		return errors.New("both --tls-cert and --tls-key are required")
 	}
-	if *domain != "" && *tlsCert != "" {
-		return errors.New("choose either --tls-domain or --tls-cert/--tls-key")
+	tlsModes := 0
+	if *domain != "" {
+		tlsModes++
+	}
+	if *tlsCert != "" {
+		tlsModes++
+	}
+	if *tlsSelfSigned {
+		tlsModes++
+	}
+	if tlsModes > 1 {
+		return errors.New("choose only one of --tls-domain, --tls-cert/--tls-key, or --tls-self-signed")
 	}
 	h, err := hub.Open(*dir)
 	if err != nil {
@@ -112,10 +156,22 @@ func run(args []string) error {
 	}
 	defer h.Close()
 	h.SetTrustedProxies(*trustedProxies)
+	var selfSignedGetCert func(*tls.ClientHelloInfo) (*tls.Certificate, error)
+	var selfSignedPin string
+	if *tlsSelfSigned {
+		selfSignedGetCert, selfSignedPin, err = h.SelfSignedTLS()
+		if err != nil {
+			return err
+		}
+	}
 	if *listen == "" {
-		*listen = "127.0.0.1:8090"
-		if *domain != "" || *tlsCert != "" {
+		switch {
+		case *domain != "" || *tlsCert != "":
 			*listen = ":443"
+		case *tlsSelfSigned:
+			*listen = ":8443"
+		default:
+			*listen = "127.0.0.1:8090"
 		}
 	}
 	server := &http.Server{Addr: *listen, Handler: h.Handler(hubassets.Assets()), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 90 * time.Second, MaxHeaderBytes: 32 << 10}
@@ -137,11 +193,18 @@ func run(args []string) error {
 		case *tlsCert != "":
 			server.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, NextProtos: []string{"h2", "http/1.1"}}
 			ended <- server.ListenAndServeTLS(*tlsCert, *tlsKey)
+		case *tlsSelfSigned:
+			server.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: selfSignedGetCert, NextProtos: []string{"h2", "http/1.1"}}
+			ended <- server.ListenAndServeTLS("", "")
 		default:
 			ended <- server.ListenAndServe()
 		}
 	}()
-	fmt.Fprintln(os.Stderr, "Lever Hub listening on", *listen)
+	if selfSignedPin != "" {
+		fmt.Fprintln(os.Stderr, "Lever Hub listening on", *listen, "(self-signed TLS pin:", selfSignedPin+")")
+	} else {
+		fmt.Fprintln(os.Stderr, "Lever Hub listening on", *listen)
+	}
 	select {
 	case err = <-ended:
 		return err

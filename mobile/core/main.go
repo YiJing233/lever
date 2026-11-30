@@ -384,27 +384,11 @@ func (c *core) prepareReconnect() {
 	}
 }
 
-func parseHubPairLink(link string) (string, string, error) {
-	u, err := url.Parse(strings.TrimSpace(link))
-	if err != nil || u.Scheme != "leverdevice" || u.Host != "pair" || u.User != nil {
-		return "", "", errors.New("请在电脑「设置 → 远程与设备」点击配对新设备获取二维码或链接")
-	}
-	base, err := p.Origin(u.Query().Get("hub"))
-	if err != nil {
-		return "", "", err
-	}
-	code := u.Query().Get("code")
-	if code == "" {
-		return "", "", errors.New("配对链接缺少配对码")
-	}
-	return base, code, nil
-}
-
 func isValidPairLink(link string) bool {
 	if _, isDirect, err := p.ParseDirectPairLink(link); isDirect {
 		return err == nil
 	}
-	_, _, err := parseHubPairLink(link)
+	_, err := p.ParseHubPairLink(link)
 	return err == nil
 }
 
@@ -728,7 +712,7 @@ func (c *core) request(method, path, body string) (json.RawMessage, error) {
 		return nil, err
 	}
 	var out json.RawMessage
-	err = p.Exchange(p.Client, req, &out)
+	err = p.Exchange(st.HTTPClient(), req, &out)
 	if err != nil {
 		var response *p.HTTPError
 		if errors.As(err, &response) {
@@ -830,7 +814,7 @@ func (c *core) watch(active bool) error {
 }
 
 func (c *core) watchEvents(ctx context.Context, st p.ClientState) {
-	client := http.Client{CheckRedirect: p.Client.CheckRedirect}
+	client := st.StreamingClient()
 	for ctx.Err() == nil {
 		req, err := st.Request(ctx, "GET", st.SpacePath()+"/events", nil)
 		if err != nil {
@@ -999,7 +983,7 @@ func (c *core) handlePushRequest(ctx context.Context, accounts multinode.Account
 				var s p.PushSettings
 				req, err := accounts.ClientState.Request(ctx, http.MethodPatch, accounts.SpacePath()+"/push", []byte(body))
 				if err == nil {
-					err = p.Exchange(p.Client, req, &s)
+					err = p.Exchange(accounts.ClientState.HTTPClient(), req, &s)
 				}
 				if err == nil {
 					merged = s
@@ -1046,7 +1030,7 @@ func (c *core) handlePushRequest(ctx context.Context, accounts multinode.Account
 			var out json.RawMessage
 			req, err := accounts.ClientState.Request(ctx, http.MethodPost, accounts.SpacePath()+"/push/test", nil)
 			if err == nil {
-				err = p.Exchange(p.Client, req, &out)
+				err = p.Exchange(accounts.ClientState.HTTPClient(), req, &out)
 			}
 			if err == nil {
 				return out, true, nil
@@ -1097,7 +1081,7 @@ func (c *core) handlePushRequest(ctx context.Context, accounts multinode.Account
 			if err != nil {
 				return nil, true, err
 			}
-			if err := p.Exchange(p.Client, req, &out); err != nil {
+			if err := p.Exchange(accounts.ClientState.HTTPClient(), req, &out); err != nil {
 				return nil, true, err
 			}
 			return out, true, nil
@@ -1136,7 +1120,7 @@ func (c *core) handlePushRequest(ctx context.Context, accounts multinode.Account
 		if !accounts.IsDirect() {
 			req, err := accounts.ClientState.Request(ctx, method, accounts.SpacePath()+"/push/live-activity-start", []byte(body))
 			if err == nil {
-				err = p.Exchange(p.Client, req, nil)
+				err = p.Exchange(accounts.ClientState.HTTPClient(), req, nil)
 			}
 			if err == nil {
 				succeeded = true

@@ -5,6 +5,7 @@ import type { Identity, Space } from "@/api/hub.gen";
 export interface Account {
   hub: Identity;
   origin?: string;
+  tlsPin?: string;
   spaces: Space[];
   userId: string;
   deviceId: string;
@@ -56,8 +57,9 @@ export const mobileTransport: Transport = {
 export function pairPhone(link: string) {
   return call("Mobile.Pair", link);
 }
-export function deviceLink(origin: string, code: string) {
+export function deviceLink(origin: string, code: string, tlsPin?: string) {
   const q = new URLSearchParams({ hub: origin, code });
+  if (tlsPin) q.set("tls", tlsPin);
   return "leverdevice://pair?" + q;
 }
 export function readLocal<T>(key: string, initial: T): T {

@@ -40,6 +40,7 @@ type Hub struct {
 	noncesMu         sync.Mutex
 	nonces           map[string]int64
 	trustedProxies   []netip.Prefix
+	tlsPin           string
 	hashSlots        chan struct{}
 	push             *pushclient.Providers
 }
@@ -223,7 +224,7 @@ CREATE INDEX IF NOT EXISTS live_activity_run ON live_activities(space,host,sessi
 		if err != nil {
 			return err
 		}
-		raw, err = json.Marshal(diskIdentity{p.NewID(), key})
+		raw, err = json.Marshal(diskIdentity{ID: p.NewID(), Key: key})
 		if err != nil {
 			return err
 		}
@@ -259,8 +260,21 @@ CREATE INDEX IF NOT EXISTS live_activity_run ON live_activities(space,host,sessi
 }
 
 type diskIdentity struct {
-	ID  string
-	Key ed25519.PrivateKey
+	ID     string
+	Key    ed25519.PrivateKey
+	TLSKey []byte `json:",omitempty"`
+}
+
+func (h *Hub) SetTLSPin(pin string) {
+	h.mu.Lock()
+	h.tlsPin = strings.TrimSpace(pin)
+	h.mu.Unlock()
+}
+
+func (h *Hub) TLSPin() string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.tlsPin
 }
 
 func parseIdentity(raw []byte) (diskIdentity, error) {

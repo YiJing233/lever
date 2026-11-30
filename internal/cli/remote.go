@@ -104,6 +104,7 @@ func runRemote(args []string, dir string, in io.Reader, out, errOut io.Writer) e
 	fs.StringVar(&v.Scope.HubID, "hub-id", "", "paired Hub ID")
 	fs.StringVar(&v.Scope.SpaceID, "space-id", "", "paired space ID")
 	fs.StringVar(&v.Pair.Hub, "hub", "", "Hub origin")
+	fs.StringVar(&v.Pair.TLSPin, "tls-pin", "", "pinned Hub TLS SPKI fingerprint for self-signed Hub TLS")
 	role := fs.String("role", "workstation", "workstation, executor or controller")
 	fs.StringVar(&v.Pair.Name, "name", "", "device name")
 	fs.StringVar(&v.ControllerID, "controller", "", "paired personal controller ID")

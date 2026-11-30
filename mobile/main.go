@@ -63,23 +63,8 @@ func validPairLink(link string) bool {
 	if _, isDirect, err := p.ParseDirectPairLink(link); isDirect {
 		return err == nil
 	}
-	_, _, err := parsePair(link)
+	_, err := p.ParseHubPairLink(link)
 	return err == nil
-}
-func parsePair(link string) (string, string, error) {
-	u, err := url.Parse(strings.TrimSpace(link))
-	if err != nil || u.Scheme != "leverdevice" || u.Host != "pair" || u.User != nil {
-		return "", "", errors.New("请在电脑「设置 → 远程与设备」点击配对新设备获取二维码或链接")
-	}
-	base, err := p.Origin(u.Query().Get("hub"))
-	if err != nil {
-		return "", "", err
-	}
-	code := u.Query().Get("code")
-	if code == "" {
-		return "", "", errors.New("配对链接缺少配对码")
-	}
-	return base, code, nil
 }
 func (m *Mobile) Pair(link string) error {
 	m.accountMu.Lock()
@@ -225,7 +210,7 @@ func (m *Mobile) Request(method, path, body string) (string, error) {
 		return "", err
 	}
 	var out json.RawMessage
-	err = p.Exchange(p.Client, req, &out)
+	err = p.Exchange(st.HTTPClient(), req, &out)
 	if err != nil {
 		var response *p.HTTPError
 		if errors.As(err, &response) {

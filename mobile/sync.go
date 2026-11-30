@@ -81,7 +81,7 @@ func (m *Mobile) Watch(active bool) error {
 }
 
 func (m *Mobile) watch(ctx context.Context, st p.ClientState) {
-	client := http.Client{CheckRedirect: p.Client.CheckRedirect}
+	client := st.StreamingClient()
 	for ctx.Err() == nil {
 		req, err := st.Request(ctx, "GET", st.SpacePath()+"/events", nil)
 		if err != nil {

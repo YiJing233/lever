@@ -35,7 +35,7 @@ func (h *Host) runTunnel(ctx context.Context, st p.ClientState, link string) {
 		return
 	}
 	dial, cancel := context.WithTimeout(ctx, 10*time.Second)
-	ws, _, err := websocket.Dial(dial, req.URL.String(), &websocket.DialOptions{HTTPHeader: req.Header, HTTPClient: &http.Client{CheckRedirect: p.Client.CheckRedirect, Transport: p.Client.Transport}})
+	ws, _, err := websocket.Dial(dial, req.URL.String(), &websocket.DialOptions{HTTPHeader: req.Header, HTTPClient: st.StreamingClient()})
 	cancel()
 	if err != nil {
 		return

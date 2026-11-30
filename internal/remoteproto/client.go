@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -100,10 +101,23 @@ func (s *ClientState) MergeLANAddrs(addrs []string) {
 }
 
 func Pair(ctx context.Context, origin string, in PairInput, key ed25519.PrivateKey) (ClientState, error) {
+	return PairWithPin(ctx, origin, "", in, key)
+}
+
+func PairWithPin(ctx context.Context, origin, tlsPin string, in PairInput, key ed25519.PrivateKey) (ClientState, error) {
 	var state ClientState
 	base, err := Origin(origin)
 	if err != nil {
 		return state, err
+	}
+	tlsPin = strings.TrimSpace(tlsPin)
+	if tlsPin != "" {
+		if !ValidTLSPin(tlsPin) {
+			return state, errors.New("invalid Hub TLS fingerprint")
+		}
+		if !strings.HasPrefix(base, "https://") {
+			return state, errors.New("pinned Hub pairing requires an HTTPS Hub origin")
+		}
 	}
 	in.Sign(key)
 	body, err := json.Marshal(in)
@@ -115,15 +129,55 @@ func Pair(ctx context.Context, origin string, in PairInput, key ed25519.PrivateK
 		return state, err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	client := Client
+	if tlsPin != "" {
+		client = PinnedClient(tlsPin)
+	}
 	var m Membership
-	if err = Exchange(Client, req, &m); err != nil {
+	if err = Exchange(client, req, &m); err != nil {
 		return state, err
 	}
 	if m.DeviceID != in.ID || m.Role != in.Role || len(m.Hub.PublicKey) != ed25519.PublicKeySize || m.Hub.ID == "" || m.SpaceID == "" || len(m.Token) != 43 {
 		return state, errors.New("invalid pairing receipt")
 	}
+	// Only trust the out-of-band pairing pin supplied by the caller.
+	m.TLSPin = tlsPin
 	return ClientState{Origin: base, Membership: m, Key: key}, nil
 }
+
+func (s ClientState) TLSConfig() *tls.Config {
+	if s.Membership.TLSPin != "" {
+		return PinnedTLSConfig(s.Membership.TLSPin)
+	}
+	return HubTLSConfig()
+}
+
+func (s ClientState) Transport() http.RoundTripper {
+	if s.Membership.TLSPin != "" {
+		return PinnedTransport(s.Membership.TLSPin)
+	}
+	if Client.Transport != nil {
+		return Client.Transport
+	}
+	return http.DefaultTransport
+}
+
+func (s ClientState) HTTPClient() *http.Client {
+	if s.Membership.TLSPin != "" {
+		return PinnedClient(s.Membership.TLSPin)
+	}
+	return Client
+}
+
+// StreamingClient returns a client without the short request timeout for
+// long-lived SSE and WebSocket connections to the Hub.
+func (s ClientState) StreamingClient() *http.Client {
+	return &http.Client{
+		CheckRedirect: Client.CheckRedirect,
+		Transport:     s.Transport(),
+	}
+}
+
 func (s ClientState) SpacePath() string { return "/api/spaces/" + url.PathEscape(s.Membership.SpaceID) }
 func (s ClientState) Request(ctx context.Context, method, path string, body []byte) (*http.Request, error) {
 	if len(s.Key) != ed25519.PrivateKeySize {
@@ -158,5 +212,5 @@ func (s ClientState) Do(ctx context.Context, method, path string, body, out any)
 	if err != nil {
 		return err
 	}
-	return Exchange(Client, req, out)
+	return Exchange(s.HTTPClient(), req, out)
 }

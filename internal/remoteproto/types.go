@@ -47,6 +47,7 @@ type Membership struct {
 	DeviceID  string   `json:"deviceId"`
 	Role      Role     `json:"role"`
 	Token     string   `json:"token"`
+	TLSPin    string   `json:"tlsPin,omitempty"`
 }
 type Space struct {
 	ID   string `json:"id"`

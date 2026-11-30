@@ -27,17 +27,51 @@ func (n NodeDescriptor) Supports(feature string) bool {
 	return n.MinCompatibleProtocol > 0 && n.MinCompatibleProtocol <= Version && n.ProtocolVersion >= Version && slices.Contains(n.Features, feature)
 }
 
-func HubPairLink(link string) (origin, code string, err error) {
+type HubPairParams struct {
+	Origin string
+	Code   string
+	TLSPin string
+}
+
+func ParseHubPairLink(link string) (HubPairParams, error) {
+	var out HubPairParams
 	u, err := url.Parse(strings.TrimSpace(link))
 	if err != nil || u.Scheme != "leverdevice" || u.Host != "pair" || u.User != nil || u.Query().Get("lan") != "" {
-		return "", "", errors.New("invalid Hub pairing link")
+		return out, errors.New("invalid Hub pairing link")
 	}
-	origin, err = Origin(u.Query().Get("hub"))
-	code = strings.TrimSpace(u.Query().Get("code"))
+	origin, err := Origin(u.Query().Get("hub"))
+	code := strings.TrimSpace(u.Query().Get("code"))
 	if err != nil || code == "" {
-		return "", "", errors.New("Hub pairing link requires a Hub and a pairing code")
+		return out, errors.New("Hub pairing link requires a Hub and a pairing code")
 	}
-	return origin, code, nil
+	pin := strings.TrimSpace(u.Query().Get("tls"))
+	if pin != "" {
+		if !ValidTLSPin(pin) {
+			return out, errors.New("invalid Hub TLS fingerprint in pairing link")
+		}
+		if !strings.HasPrefix(origin, "https://") {
+			return out, errors.New("pinned Hub pairing requires an HTTPS Hub origin")
+		}
+	}
+	return HubPairParams{Origin: origin, Code: code, TLSPin: pin}, nil
+}
+
+func HubPairLink(link string) (origin, code string, err error) {
+	params, err := ParseHubPairLink(link)
+	if err != nil {
+		return "", "", err
+	}
+	return params.Origin, params.Code, nil
+}
+
+func HubPairLinkURL(origin, code, tlsPin string) string {
+	q := url.Values{}
+	q.Set("hub", origin)
+	q.Set("code", code)
+	if tlsPin != "" {
+		q.Set("tls", tlsPin)
+	}
+	return "leverdevice://pair?" + q.Encode()
 }
 
 // NodeOverview contains the same resource types that the local workbench uses.

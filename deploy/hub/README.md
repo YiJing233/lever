@@ -10,7 +10,7 @@ docker compose up -d
 
 首次初始化在终端提示时输入至少 12 字节的密码。打开本机 `http://127.0.0.1:8090` 登录。反向代理向该端口转发 HTTPS、WebSocket 和 SSE，保留原始 Host 并关闭 SSE 响应缓冲，通过 `LEVER_HUB_TRUSTED_PROXIES` 指定受信代理 IP/CIDR，并在 `.env` 中设置 `LEVER_HUB_PUBLIC_ORIGIN=https://你的域名`。客户端使用 HTTPS 域名配对。
 
-独立 HTTPS 部署可将 `.env` 的 `LEVER_HUB_ACME_DOMAIN` 设为解析到服务器的公网域名，`LEVER_HUB_BIND` 设为监听网卡地址，`LEVER_HUB_PORT` 设为 443，开放公网 TCP 443 后由 Hub 通过 TLS-ALPN-01 自动申请和续期证书；内网或自有证书部署可通过挂载证书并设置 `LEVER_HUB_TLS_CERT` 与 `LEVER_HUB_TLS_KEY` 直接开启 HTTPS（客户端可通过 `--ca-cert` 或 `LEVER_CA_CERT` 信任私有根证书）。
+独立 HTTPS 部署可将 `.env` 的 `LEVER_HUB_ACME_DOMAIN` 设为解析到服务器的公网域名，`LEVER_HUB_BIND` 设为监听网卡地址，`LEVER_HUB_PORT` 设为 443，开放公网 TCP 443 后由 Hub 通过 TLS-ALPN-01 自动申请和续期证书；内网无域名或不想维护证书时，可设置 `LEVER_HUB_TLS_SELF_SIGNED=1`（或启动参数 `--tls-self-signed`），由 Hub 自动生成持久化 ECDSA 证书并在配对链接/二维码中携带公钥指纹（`tls=...`），手机与桌面端扫码/粘贴即可免装根证书直连验证；也可通过挂载自有证书并设置 `LEVER_HUB_TLS_CERT` 与 `LEVER_HUB_TLS_KEY` 开启 HTTPS（客户端可通过 `--ca-cert` 或 `LEVER_CA_CERT` 信任私有根证书）。使用命令行直接签发一次性配对码与链接可执行 `lever-hub ticket --role controller --origin https://你的地址`。
 
 在 Hub 的「设备」中为新机器签发配对码。在目标机器运行以下命令，输入一次性配对码。该示例允许个人设备使用这台机器的 Agent 工作区。
 

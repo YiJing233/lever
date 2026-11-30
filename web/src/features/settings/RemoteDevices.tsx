@@ -52,6 +52,7 @@ export interface Binding extends SharedScope {
   lanError?: string;
   direct?: boolean;
   origin: string;
+  tlsPin?: string;
   spaceKind?: string;
   deviceId: string;
   role: Role;
@@ -1702,6 +1703,7 @@ function PairDeviceModal({
   const [hubTicket, setHubTicket] = useState<{
     code: string;
     expires: number;
+    tlsPin?: string;
   }>();
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState("");
@@ -1755,7 +1757,11 @@ function PairDeviceModal({
     setErr("");
     setHubTicket(undefined);
     try {
-      const next = await api<{ code: string; expires: number }>("/remote", {
+      const next = await api<{
+        code: string;
+        expires: number;
+        tlsPin?: string;
+      }>("/remote", {
         action: "control",
         scope: { hubId: hubBinding.hubId, spaceId: hubBinding.spaceId },
         method: "POST",
@@ -1834,12 +1840,13 @@ function PairDeviceModal({
     }
   }, [open, tab, channel, canIssueHub, hubDevices.data, hubDevCount]);
 
+  const hubPin = hubTicket?.tlsPin || hubBinding?.tlsPin;
   const hubLink =
     hubTicket && hubBinding
-      ? deviceLink(hubBinding.origin, hubTicket.code)
+      ? deviceLink(hubBinding.origin, hubTicket.code, hubPin)
       : "";
   const cliCommand = hubBinding
-    ? `lever remote pair --hub ${hubBinding.origin} --code-stdin --no-control --access admin --expose-all`
+    ? `lever remote pair --hub ${hubBinding.origin}${hubPin ? ` --tls-pin ${hubPin}` : ""} --code-stdin --no-control --access admin --expose-all`
     : "";
 
   const lanExpired = !!lanTicket && lanTicket.expires <= nowSec;

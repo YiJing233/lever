@@ -535,7 +535,7 @@ func Control(ctx context.Context, st p.ClientState, method, path string, body js
 	var out json.RawMessage
 	req, err := st.Request(ctx, method, path, body)
 	if err == nil {
-		err = p.Exchange(p.Client, req, &out)
+		err = p.Exchange(st.HTTPClient(), req, &out)
 	}
 	return out, err
 }
