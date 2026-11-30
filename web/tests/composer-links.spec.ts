@@ -146,3 +146,57 @@ test("composer links open on click while preserving selection and safety", async
     context.off("page", onBlockedPage);
   }
 });
+
+test("composer autolink ignores bare domains and keeps adjacent Chinese text outside links", async ({
+  page,
+}) => {
+  await page.goto(fixtureContext().url);
+  const input = page.getByRole("textbox", { name: "发送消息", exact: true });
+  await expect(input).toBeVisible();
+
+  // Bare domains and file/code names must not auto-link, even without spaces.
+  await input.click();
+  await page.keyboard.insertText("我希望把");
+  await input.pressSequentially(" denova-ai.com ");
+  await page.keyboard.insertText("的");
+  await input.pressSequentially(" ");
+  await page.keyboard.insertText("我希望把");
+  await input.pressSequentially("denova-ai.com README.md main.py user.id ");
+  await expect(input.locator("a")).toHaveCount(0);
+
+  // Explicit URLs adjacent to Chinese text link only the URL itself.
+  await input.press("ControlOrMeta+A");
+  await input.press("Backspace");
+  const url = "https://example.test/cjk";
+  await page.keyboard.insertText("打开");
+  await input.pressSequentially(`${url} `);
+  await expect(input.locator("a")).toHaveCount(1);
+  await expect(input.locator("a")).toHaveText(url);
+  await expect(input.locator("a")).toHaveAttribute("href", url);
+
+  // Prepending text at the start of a line before a link keeps it outside the link.
+  await input.press("ControlOrMeta+A");
+  await input.press("Backspace");
+  await input.pressSequentially(`${url} `);
+  await page.keyboard.insertText("的");
+  await input.press(process.platform === "darwin" ? "Meta+ArrowLeft" : "Home");
+  await page.keyboard.insertText("我希望把 ");
+  await expect(input).toHaveText(`我希望把 ${url} 的`);
+  await expect(input.locator("a")).toHaveCount(1);
+  await expect(input.locator("a")).toHaveText(url);
+
+  // Pasting a URL next to Chinese and typing directly after it stays outside the link.
+  await input.press("ControlOrMeta+A");
+  await input.press("Backspace");
+  await pastePlainText(input, `（${url}）`);
+  await expect(input.locator("a")).toHaveCount(1);
+  await expect(input.locator("a")).toHaveText(url);
+
+  await input.press("ControlOrMeta+A");
+  await input.press("Backspace");
+  await pastePlainText(input, url);
+  await page.keyboard.insertText("的首页");
+  await expect(input).toHaveText(`${url}的首页`);
+  await expect(input.locator("a")).toHaveCount(1);
+  await expect(input.locator("a")).toHaveText(url);
+});
