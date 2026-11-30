@@ -1,0 +1,1181 @@
+package remote
+
+import (
+	"context"
+	"database/sql"
+	"encoding/hex"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"lever/internal/app"
+	"lever/internal/pushclient"
+	p "lever/internal/remoteproto"
+)
+
+func validLiveActivityMode(mode string) bool {
+	return mode == "always" || mode == "attention" || mode == "off"
+}
+
+func boolToInt(v bool) int {
+	if v {
+		return 1
+	}
+	return 0
+}
+
+func clipPushRunes(s string, maxLen int) string {
+	s = strings.TrimSpace(s)
+	if maxLen <= 0 || s == "" {
+		return ""
+	}
+	runes := []rune(s)
+	if len(runes) <= maxLen {
+		return s
+	}
+	return string(runes[:maxLen-1]) + "…"
+}
+
+func (h *Host) loadInitialPushConfig() {
+	path := strings.TrimSpace(os.Getenv("LEVER_PUSH_CONFIG"))
+	if path == "" && h.App != nil && h.App.Store != nil && h.App.Store.Dir != "" {
+		cand := filepath.Join(h.App.Store.Dir, "push.json")
+		if info, err := os.Stat(cand); err == nil && !info.IsDir() {
+			path = cand
+		}
+	}
+	if path == "" {
+		return
+	}
+	if err := h.ConfigurePush(h.ctx, path); err != nil {
+		slog.Warn("Direct LAN push configuration failed", "path", path, "error", err)
+		return
+	}
+	slog.Info("Direct LAN push enabled", "path", path)
+}
+
+// ConfigurePush loads APNs / FCM / Push Relay credentials for direct LAN controllers.
+func (h *Host) ConfigurePush(ctx context.Context, path string) error {
+	prov, err := pushclient.Load(ctx, path)
+	if err != nil {
+		return err
+	}
+	h.SetPushProviders(prov)
+	return nil
+}
+
+func (h *Host) SetPushProviders(prov *pushclient.Providers) {
+	h.pushMu.Lock()
+	h.push = prov
+	h.pushMu.Unlock()
+	h.wakeDirectPush()
+}
+
+func (h *Host) pushProviders() *pushclient.Providers {
+	h.pushMu.RLock()
+	defer h.pushMu.RUnlock()
+	return h.push
+}
+
+func (h *Host) wakeDirectPush() {
+	if h.pushWake == nil {
+		return
+	}
+	select {
+	case h.pushWake <- struct{}{}:
+	default:
+	}
+}
+
+func (h *Host) directScopeID() string {
+	return h.App.Store.DeviceID
+}
+
+func (h *Host) directActivitySpace() string {
+	return "direct:" + h.App.Store.DeviceID
+}
+
+func (q *peerRequest) isDirectScope() bool {
+	id := q.host.directScopeID()
+	return id != "" && q.actor.scope.HubID == id && q.actor.scope.SpaceID == id
+}
+
+func decodePeerJSON(r *http.Request, out any) error {
+	raw, err := io.ReadAll(io.LimitReader(r.Body, 32<<10))
+	if err != nil {
+		return &app.Error{Status: 400, Message: "invalid request body"}
+	}
+	if len(strings.TrimSpace(string(raw))) == 0 {
+		return nil
+	}
+	if err := p.Decode(raw, out); err != nil {
+		return &app.Error{Status: 400, Message: "invalid JSON: " + err.Error()}
+	}
+	return nil
+}
+
+func (h *Host) readDirectPushSettings(ctx context.Context, controller string, state *p.PushSettings) (bool, error) {
+	id := h.directScopeID()
+	var silence, req, res, fail int
+	foundPush := false
+	err := h.App.Store.DB.QueryRowContext(ctx, `SELECT silence_when_desktop_active,notify_requests,notify_results,notify_failures
+		FROM remote_push_devices WHERE hub=? AND space=? AND controller=?`, id, id, controller).Scan(&silence, &req, &res, &fail)
+	if err == nil {
+		foundPush = true
+		state.Enabled = true
+		state.SilenceWhenDesktopActive = silence != 0
+		state.NotifyRequests = req != 0
+		state.NotifyResults = res != 0
+		state.NotifyFailures = fail != 0
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return false, err
+	}
+	var laMode string
+	var laSilence int
+	err = h.App.Store.DB.QueryRowContext(ctx, `SELECT mode,silence FROM remote_live_activity_devices
+		WHERE hub=? AND space=? AND controller=?`, id, id, controller).Scan(&laMode, &laSilence)
+	if err == nil {
+		if validLiveActivityMode(laMode) {
+			state.LiveActivityMode = laMode
+		}
+		state.LiveActivitySilence = laSilence != 0
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return false, err
+	}
+	return foundPush, nil
+}
+
+func (h *Host) defaultDirectPushSettings() p.PushSettings {
+	prov := h.pushProviders()
+	return p.PushSettings{
+		Available:                prov.Available("ios"),
+		Enabled:                  false,
+		SilenceWhenDesktopActive: true,
+		NotifyRequests:           true,
+		NotifyResults:            true,
+		NotifyFailures:           true,
+		LiveActivityMode:         "always",
+		LiveActivitySilence:      false,
+	}
+}
+
+func (q *peerRequest) getPush(_ http.ResponseWriter, r *http.Request) (any, error) {
+	if !q.isDirectScope() {
+		out := q.host.defaultDirectPushSettings()
+		out.Available = false
+		return out, nil
+	}
+	state := q.host.defaultDirectPushSettings()
+	if _, err := q.host.readDirectPushSettings(r.Context(), q.actor.device, &state); err != nil {
+		return nil, err
+	}
+	return state, nil
+}
+
+func (q *peerRequest) putPush(_ http.ResponseWriter, r *http.Request) (any, error) {
+	if !q.isDirectScope() {
+		return nil, &app.Error{Status: 403, Message: "push registration is only available for direct LAN peers"}
+	}
+	prov := q.host.pushProviders()
+	if !prov.Available("ios") {
+		return nil, &app.Error{Status: 503, Message: "当前电脑尚未配置 APNs / Push Relay 推送服务"}
+	}
+	var in p.PushRegistration
+	if err := decodePeerJSON(r, &in); err != nil {
+		return nil, err
+	}
+	if len(in.Key) != 32 || len(in.Token) < 16 || len(in.Token) > 4096 || strings.ContainsAny(in.Token, " \t\n\r") {
+		return nil, &app.Error{Status: 400, Message: "invalid device push token"}
+	}
+	if _, err := hex.DecodeString(in.Token); err != nil {
+		return nil, &app.Error{Status: 400, Message: "invalid APNs token"}
+	}
+	if in.LiveActivityMode != nil && !validLiveActivityMode(*in.LiveActivityMode) {
+		return nil, &app.Error{Status: 400, Message: "invalid liveActivityMode"}
+	}
+	id := q.host.directScopeID()
+	ctrl := q.actor.device
+	err := q.host.App.Store.Write(r.Context(), func(tx *sql.Tx) error {
+		sil, nReq, nRes, nFail := 1, 1, 1, 1
+		_ = tx.QueryRow(`SELECT silence_when_desktop_active,notify_requests,notify_results,notify_failures
+			FROM remote_push_devices WHERE hub=? AND space=? AND controller=?`, id, id, ctrl).Scan(&sil, &nReq, &nRes, &nFail)
+		if in.SilenceWhenDesktopActive != nil {
+			sil = boolToInt(*in.SilenceWhenDesktopActive)
+		}
+		if in.NotifyRequests != nil {
+			nReq = boolToInt(*in.NotifyRequests)
+		}
+		if in.NotifyResults != nil {
+			nRes = boolToInt(*in.NotifyResults)
+		}
+		if in.NotifyFailures != nil {
+			nFail = boolToInt(*in.NotifyFailures)
+		}
+		res, err := tx.Exec(`INSERT INTO remote_push_devices(hub,space,controller,platform,token,seal_key,silence_when_desktop_active,notify_requests,notify_results,notify_failures)
+			SELECT hub,space,controller,'ios',?,?,?,?,?,? FROM remote_trusted_controllers WHERE hub=? AND space=? AND controller=?
+			ON CONFLICT(hub,space,controller) DO UPDATE SET
+			token=excluded.token,seal_key=excluded.seal_key,
+			silence_when_desktop_active=excluded.silence_when_desktop_active,
+			notify_requests=excluded.notify_requests,notify_results=excluded.notify_results,notify_failures=excluded.notify_failures`,
+			in.Token, in.Key, sil, nReq, nRes, nFail, id, id, ctrl)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			return &app.Error{Status: 403, Message: "untrusted direct controller"}
+		}
+		laMode := "always"
+		laSil := 0
+		_ = tx.QueryRow(`SELECT mode,silence FROM remote_live_activity_devices WHERE hub=? AND space=? AND controller=?`, id, id, ctrl).Scan(&laMode, &laSil)
+		if in.LiveActivityMode != nil {
+			laMode = *in.LiveActivityMode
+		}
+		if in.LiveActivitySilence != nil {
+			laSil = boolToInt(*in.LiveActivitySilence)
+		}
+		_, err = tx.Exec(`INSERT INTO remote_live_activity_devices(hub,space,controller,platform,mode,silence)
+			VALUES(?,?,?,'ios',?,?)
+			ON CONFLICT(hub,space,controller) DO UPDATE SET mode=excluded.mode,silence=excluded.silence`,
+			id, id, ctrl, laMode, laSil)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	q.host.wakeDirectPush()
+	state := q.host.defaultDirectPushSettings()
+	_, err = q.host.readDirectPushSettings(r.Context(), ctrl, &state)
+	return state, err
+}
+
+func (q *peerRequest) patchPush(_ http.ResponseWriter, r *http.Request) (any, error) {
+	if !q.isDirectScope() {
+		return nil, &app.Error{Status: 403, Message: "push preferences are only available for direct LAN peers"}
+	}
+	var in p.PushPreferences
+	if err := decodePeerJSON(r, &in); err != nil {
+		return nil, err
+	}
+	if in.LiveActivityMode != nil && !validLiveActivityMode(*in.LiveActivityMode) {
+		return nil, &app.Error{Status: 400, Message: "invalid liveActivityMode"}
+	}
+	id := q.host.directScopeID()
+	ctrl := q.actor.device
+	err := q.host.App.Store.Write(r.Context(), func(tx *sql.Tx) error {
+		sets := make([]string, 0, 4)
+		args := make([]any, 0, 7)
+		if in.SilenceWhenDesktopActive != nil {
+			sets = append(sets, "silence_when_desktop_active=?")
+			args = append(args, boolToInt(*in.SilenceWhenDesktopActive))
+		}
+		if in.NotifyRequests != nil {
+			sets = append(sets, "notify_requests=?")
+			args = append(args, boolToInt(*in.NotifyRequests))
+		}
+		if in.NotifyResults != nil {
+			sets = append(sets, "notify_results=?")
+			args = append(args, boolToInt(*in.NotifyResults))
+		}
+		if in.NotifyFailures != nil {
+			sets = append(sets, "notify_failures=?")
+			args = append(args, boolToInt(*in.NotifyFailures))
+		}
+		if len(sets) > 0 {
+			args = append(args, id, id, ctrl)
+			if _, err := tx.Exec("UPDATE remote_push_devices SET "+strings.Join(sets, ",")+" WHERE hub=? AND space=? AND controller=?", args...); err != nil {
+				return err
+			}
+		}
+		if in.LiveActivityMode != nil || in.LiveActivitySilence != nil {
+			laMode := "always"
+			laSil := 0
+			_ = tx.QueryRow(`SELECT mode,silence FROM remote_live_activity_devices WHERE hub=? AND space=? AND controller=?`, id, id, ctrl).Scan(&laMode, &laSil)
+			if in.LiveActivityMode != nil {
+				laMode = *in.LiveActivityMode
+			}
+			if in.LiveActivitySilence != nil {
+				laSil = boolToInt(*in.LiveActivitySilence)
+			}
+			if _, err := tx.Exec(`INSERT INTO remote_live_activity_devices(hub,space,controller,platform,mode,silence)
+				SELECT hub,space,controller,'ios',?,? FROM remote_trusted_controllers WHERE hub=? AND space=? AND controller=?
+				ON CONFLICT(hub,space,controller) DO UPDATE SET mode=excluded.mode,silence=excluded.silence`,
+				laMode, laSil, id, id, ctrl); err != nil {
+				return err
+			}
+			if laMode == "off" {
+				if _, err := tx.Exec(`DELETE FROM remote_live_activities WHERE hub=? AND space=? AND controller=?`, id, id, ctrl); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	q.host.wakeDirectPush()
+	state := q.host.defaultDirectPushSettings()
+	found, err := q.host.readDirectPushSettings(r.Context(), ctrl, &state)
+	if err != nil {
+		return nil, err
+	}
+	if !found {
+		if in.SilenceWhenDesktopActive != nil {
+			state.SilenceWhenDesktopActive = *in.SilenceWhenDesktopActive
+		}
+		if in.NotifyRequests != nil {
+			state.NotifyRequests = *in.NotifyRequests
+		}
+		if in.NotifyResults != nil {
+			state.NotifyResults = *in.NotifyResults
+		}
+		if in.NotifyFailures != nil {
+			state.NotifyFailures = *in.NotifyFailures
+		}
+	}
+	return state, nil
+}
+
+func (q *peerRequest) deletePush(_ http.ResponseWriter, r *http.Request) (any, error) {
+	if !q.isDirectScope() {
+		return nil, &app.Error{Status: 403, Message: "push is only available for direct LAN peers"}
+	}
+	id := q.host.directScopeID()
+	if err := q.host.App.Store.Write(r.Context(), func(tx *sql.Tx) error {
+		_, err := tx.Exec(`DELETE FROM remote_push_devices WHERE hub=? AND space=? AND controller=?`, id, id, q.actor.device)
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	state := q.host.defaultDirectPushSettings()
+	_, err := q.host.readDirectPushSettings(r.Context(), q.actor.device, &state)
+	return state, err
+}
+
+func (q *peerRequest) testPush(_ http.ResponseWriter, r *http.Request) (any, error) {
+	if !q.isDirectScope() {
+		return nil, &app.Error{Status: 403, Message: "push test is only available for direct LAN peers"}
+	}
+	prov := q.host.pushProviders()
+	if !prov.Available("ios") {
+		return nil, &app.Error{Status: 503, Message: "当前电脑尚未配置 APNs / Push Relay 推送服务"}
+	}
+	id := q.host.directScopeID()
+	var platform, tok string
+	var sealKey []byte
+	err := q.host.App.Store.DB.QueryRowContext(r.Context(), `SELECT platform,token,seal_key FROM remote_push_devices
+		WHERE hub=? AND space=? AND controller=?`, id, id, q.actor.device).Scan(&platform, &tok, &sealKey)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, &app.Error{Status: 400, Message: "请先开启锁屏与后台通知"}
+	}
+	if err != nil {
+		return nil, err
+	}
+	hostName, _ := os.Hostname()
+	notice := p.PushNotice{
+		HubID:      id,
+		SpaceID:    id,
+		DeviceID:   id,
+		DeviceName: clipPushRunes(hostName, 24),
+		RunID:      p.NewID(),
+		Kind:       "test",
+		Summary:    "局域网直连 APNs 推送链路工作正常",
+	}
+	env, err := p.SealPush(notice, sealKey)
+	if err != nil {
+		return nil, err
+	}
+	timeout, cancel := context.WithTimeout(r.Context(), 12*time.Second)
+	defer cancel()
+	if err := prov.SendNotice(timeout, platform, tok, env); err != nil {
+		if errors.Is(err, pushclient.ErrInvalidPushToken) {
+			_ = q.host.App.Store.Write(r.Context(), func(tx *sql.Tx) error {
+				_, e := tx.Exec(`DELETE FROM remote_push_devices WHERE hub=? AND space=? AND controller=? AND token=?`, id, id, q.actor.device, tok)
+				return e
+			})
+			return nil, &app.Error{Status: 410, Message: "推送令牌已失效，请重新开启锁屏通知"}
+		}
+		return nil, &app.Error{Status: 502, Message: err.Error()}
+	}
+	return true, nil
+}
+
+func (q *peerRequest) putLiveActivity(_ http.ResponseWriter, r *http.Request) (any, error) {
+	if !q.isDirectScope() {
+		return nil, &app.Error{Status: 403, Message: "live activity is only available for direct LAN peers"}
+	}
+	prov := q.host.pushProviders()
+	if !prov.Available("ios") {
+		return nil, &app.Error{Status: 503, Message: "当前电脑尚未配置 APNs / Push Relay 推送服务"}
+	}
+	var in p.LiveActivityRegistration
+	if err := decodePeerJSON(r, &in); err != nil {
+		return nil, err
+	}
+	if in.ActivityID == "" || len(in.ActivityID) > 128 {
+		return nil, &app.Error{Status: 400, Message: "invalid activity"}
+	}
+	rawTok, err := hex.DecodeString(in.Token)
+	if err != nil || len(rawTok) < 16 || len(rawTok) > 256 {
+		return nil, &app.Error{Status: 400, Message: "invalid live activity token"}
+	}
+	var base pushclient.ActivityState
+	if in.State != nil {
+		cand := pushclient.ActivityState{
+			Phase:          in.State.Phase,
+			RunningCount:   in.State.RunningCount,
+			WaitingCount:   in.State.WaitingCount,
+			CompletedCount: in.State.CompletedCount,
+			FailedCount:    in.State.FailedCount,
+			StartedAt:      in.State.StartedAt,
+		}
+		if cand.Valid() {
+			base = cand
+		}
+	}
+	id := q.host.directScopeID()
+	ctrl := q.actor.device
+	now := time.Now().Unix()
+	if err := q.host.App.Store.Write(r.Context(), func(tx *sql.Tx) error {
+		var trusted bool
+		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM remote_trusted_controllers WHERE hub=? AND space=? AND controller=?)`, id, id, ctrl).Scan(&trusted); err != nil {
+			return err
+		}
+		if !trusted {
+			return &app.Error{Status: 403, Message: "untrusted direct controller"}
+		}
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO remote_live_activity_devices(hub,space,controller,platform) VALUES(?,?,?,'ios')`, id, id, ctrl); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`INSERT INTO remote_live_activities(
+			hub,space,controller,activity,token,lifecycle,phase,running_count,waiting_count,completed_count,failed_count,started_at,created_at,dismiss_at,last_sent,last_apns_ts,alert_pending,due,attempts,revision,expires
+		) VALUES(?,?,?,?,?,'active',?,?,?,?,?,?,?,0,0,0,0,0,0,1,?)
+		ON CONFLICT(hub,space,controller) DO UPDATE SET
+			activity=excluded.activity,
+			token=excluded.token,
+			expires=excluded.expires,
+			lifecycle=CASE WHEN activity=excluded.activity THEN lifecycle ELSE 'active' END,
+			phase=CASE WHEN activity=excluded.activity THEN phase ELSE excluded.phase END,
+			running_count=CASE WHEN activity=excluded.activity THEN running_count ELSE excluded.running_count END,
+			waiting_count=CASE WHEN activity=excluded.activity THEN waiting_count ELSE excluded.waiting_count END,
+			completed_count=CASE WHEN activity=excluded.activity THEN completed_count ELSE excluded.completed_count END,
+			failed_count=CASE WHEN activity=excluded.activity THEN failed_count ELSE excluded.failed_count END,
+			started_at=CASE WHEN activity=excluded.activity THEN started_at ELSE excluded.started_at END,
+			created_at=CASE WHEN activity=excluded.activity AND created_at>0 THEN created_at ELSE excluded.created_at END,
+			dismiss_at=CASE WHEN activity=excluded.activity THEN dismiss_at ELSE 0 END,
+			last_apns_ts=CASE WHEN activity=excluded.activity THEN last_apns_ts ELSE 0 END,
+			alert_pending=CASE WHEN activity=excluded.activity THEN alert_pending ELSE 0 END,
+			revision=revision+1,
+			due=CASE WHEN activity=excluded.activity THEN due ELSE 0 END`,
+			id, id, ctrl, in.ActivityID, in.Token,
+			base.Phase, base.RunningCount, base.WaitingCount, base.CompletedCount, base.FailedCount, base.StartedAt, now, now+8*3600)
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	_ = q.host.reconcileDirectLiveActivities(r.Context())
+	q.host.wakeDirectPush()
+	return true, nil
+}
+
+func (q *peerRequest) deleteLiveActivity(_ http.ResponseWriter, r *http.Request) (any, error) {
+	if !q.isDirectScope() {
+		return nil, &app.Error{Status: 403, Message: "live activity is only available for direct LAN peers"}
+	}
+	var in p.LiveActivityRegistration
+	if err := decodePeerJSON(r, &in); err != nil {
+		return nil, err
+	}
+	id := q.host.directScopeID()
+	if err := q.host.App.Store.Write(r.Context(), func(tx *sql.Tx) error {
+		if in.ActivityID != "" {
+			_, err := tx.Exec(`DELETE FROM remote_live_activities WHERE hub=? AND space=? AND controller=? AND activity=?`, id, id, q.actor.device, in.ActivityID)
+			return err
+		}
+		_, err := tx.Exec(`DELETE FROM remote_live_activities WHERE hub=? AND space=? AND controller=?`, id, id, q.actor.device)
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	return true, nil
+}
+
+func (q *peerRequest) putLiveActivityStart(_ http.ResponseWriter, r *http.Request) (any, error) {
+	if !q.isDirectScope() {
+		return nil, &app.Error{Status: 403, Message: "live activity start is only available for direct LAN peers"}
+	}
+	prov := q.host.pushProviders()
+	if !prov.Available("ios") {
+		return nil, &app.Error{Status: 503, Message: "当前电脑尚未配置 APNs / Push Relay 推送服务"}
+	}
+	var in p.LiveActivityStartRegistration
+	if err := decodePeerJSON(r, &in); err != nil {
+		return nil, err
+	}
+	rawTok, err := hex.DecodeString(in.Token)
+	if err != nil || len(rawTok) < 16 || len(rawTok) > 256 {
+		return nil, &app.Error{Status: 400, Message: "invalid live activity start token"}
+	}
+	id := q.host.directScopeID()
+	ctrl := q.actor.device
+	if err := q.host.App.Store.Write(r.Context(), func(tx *sql.Tx) error {
+		res, err := tx.Exec(`INSERT INTO remote_live_activity_devices(hub,space,controller,platform,start_token,last_start_sent,start_retry_after)
+			SELECT hub,space,controller,'ios',?,0,0 FROM remote_trusted_controllers WHERE hub=? AND space=? AND controller=?
+			ON CONFLICT(hub,space,controller) DO UPDATE SET
+			start_token=excluded.start_token,
+			last_start_sent=CASE WHEN start_token=excluded.start_token THEN last_start_sent ELSE 0 END,
+			start_retry_after=0`,
+			in.Token, id, id, ctrl)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			return &app.Error{Status: 403, Message: "untrusted direct controller"}
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	q.host.wakeDirectPush()
+	return true, nil
+}
+
+func (q *peerRequest) deleteLiveActivityStart(_ http.ResponseWriter, r *http.Request) (any, error) {
+	if !q.isDirectScope() {
+		return nil, &app.Error{Status: 403, Message: "live activity start is only available for direct LAN peers"}
+	}
+	id := q.host.directScopeID()
+	if err := q.host.App.Store.Write(r.Context(), func(tx *sql.Tx) error {
+		_, err := tx.Exec(`UPDATE remote_live_activity_devices SET start_token='',last_start_sent=0,start_retry_after=0
+			WHERE hub=? AND space=? AND controller=?`, id, id, q.actor.device)
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	return true, nil
+}
+
+// runDirectPush owns direct-LAN encrypted Alert Push and Live Activity delivery.
+func (h *Host) runDirectPush() {
+	defer h.wg.Done()
+	seenPendingReqs := map[string]bool{}
+	seenTerminalRuns := map[string]bool{}
+	seeded := false
+	seedWatermarks := func() {
+		id := h.directScopeID()
+		rows, err := h.App.Store.DB.QueryContext(h.ctx, `SELECT q.id FROM requests q JOIN peer_chats v ON v.chat_id=q.chat_id AND v.hub=? AND v.space=? WHERE q.status='pending'`, id, id)
+		if err == nil {
+			for rows.Next() {
+				var rid string
+				if rows.Scan(&rid) == nil {
+					seenPendingReqs[rid] = true
+				}
+			}
+			rows.Close()
+		}
+		cutoff := time.Now().UTC().Add(-5 * time.Minute).Format(time.RFC3339)
+		rows, err = h.App.Store.DB.QueryContext(h.ctx, `SELECT r.id FROM runs r JOIN peer_chats v ON v.chat_id=r.chat_id AND v.hub=? AND v.space=?
+			WHERE r.status IN ('completed','failed','interrupted') AND coalesce(json_extract(r.data,'$.finishedAt'),'') >= ?`, id, id, cutoff)
+		if err == nil {
+			for rows.Next() {
+				var rid string
+				if rows.Scan(&rid) == nil {
+					seenTerminalRuns[rid] = true
+				}
+			}
+			rows.Close()
+		}
+		seeded = true
+	}
+
+	var lastRev int64 = -1
+	tick := time.NewTicker(650 * time.Millisecond)
+	defer tick.Stop()
+	for h.ctx.Err() == nil {
+		if h.pushProviders() != nil {
+			if !seeded {
+				seedWatermarks()
+			}
+			var rev int64
+			_ = h.App.Store.DB.QueryRowContext(h.ctx, "SELECT revision FROM peer_clock WHERE singleton=1").Scan(&rev)
+			if rev != lastRev {
+				lastRev = rev
+				_ = h.scanDirectPushEvents(h.ctx, seenPendingReqs, seenTerminalRuns)
+				_ = h.reconcileDirectLiveActivities(h.ctx)
+			}
+			for h.ctx.Err() == nil {
+				sentNotice, err1 := h.deliverDirectPushNext(h.ctx)
+				if err1 != nil && h.ctx.Err() == nil {
+					slog.Warn("Direct LAN push delivery", "error", err1)
+				}
+				sentLive, err2 := h.deliverDirectLiveActivity(h.ctx)
+				if err2 != nil && h.ctx.Err() == nil {
+					slog.Warn("Direct LAN live activity delivery", "error", err2)
+				}
+				if !(sentNotice || sentLive) || err1 != nil || err2 != nil {
+					break
+				}
+			}
+		}
+		select {
+		case <-h.ctx.Done():
+			return
+		case <-h.pushWake:
+			lastRev = -1
+		case <-tick.C:
+		}
+	}
+}
+
+func (h *Host) scanDirectPushEvents(ctx context.Context, seenPendingReqs, seenTerminalRuns map[string]bool) error {
+	id := h.directScopeID()
+	now := time.Now()
+	nowUnix := now.Unix()
+	expires := now.Add(24 * time.Hour).Unix()
+
+	type pendingEv struct {
+		kind, object, status, filterCol string
+	}
+	var queue []pendingEv
+
+	// Pending requests.
+	reqRows, err := h.App.Store.DB.QueryContext(ctx, `SELECT q.id FROM requests q JOIN peer_chats v ON v.chat_id=q.chat_id AND v.hub=? AND v.space=? WHERE q.status='pending'`, id, id)
+	if err == nil {
+		currentPending := map[string]bool{}
+		for reqRows.Next() {
+			var qid string
+			if reqRows.Scan(&qid) == nil {
+				currentPending[qid] = true
+				if !seenPendingReqs[qid] {
+					seenPendingReqs[qid] = true
+					queue = append(queue, pendingEv{kind: "request", object: qid, status: "pending", filterCol: "notify_requests"})
+				}
+			}
+		}
+		reqRows.Close()
+		for old := range seenPendingReqs {
+			if !currentPending[old] {
+				delete(seenPendingReqs, old)
+			}
+		}
+	}
+
+	// Recently finished runs (within 2 minutes).
+	cutoffISO := now.UTC().Add(-2 * time.Minute).Format(time.RFC3339)
+	runRows, err := h.App.Store.DB.QueryContext(ctx, `SELECT r.id, r.status, coalesce(json_extract(r.data,'$.finishedAt'),'')
+		FROM runs r JOIN peer_chats v ON v.chat_id=r.chat_id AND v.hub=? AND v.space=?
+		WHERE coalesce(json_extract(r.data,'$.superseded'),0)=0
+		AND r.status IN ('completed','failed','interrupted')
+		AND coalesce(json_extract(r.data,'$.finishedAt'),'') >= ?`, id, id, cutoffISO)
+	if err == nil {
+		for runRows.Next() {
+			var rid, status, fin string
+			if runRows.Scan(&rid, &status, &fin) == nil {
+				if finUnix := parseISOUnix(fin); finUnix == 0 || nowUnix-finUnix > 120 {
+					continue
+				}
+				if seenTerminalRuns[rid] {
+					continue
+				}
+				seenTerminalRuns[rid] = true
+				col := "notify_results"
+				if status == "failed" || status == "interrupted" {
+					col = "notify_failures"
+				}
+				queue = append(queue, pendingEv{kind: "run", object: rid, status: status, filterCol: col})
+			}
+		}
+		runRows.Close()
+	}
+
+	if len(queue) == 0 {
+		return nil
+	}
+	return h.App.Store.Write(ctx, func(tx *sql.Tx) error {
+		for _, ev := range queue {
+			if _, err := tx.Exec(`INSERT INTO remote_push_outbox(hub,space,controller,kind,object,status,due,expires)
+				SELECT hub,space,controller,?,?,?,?,? FROM remote_push_devices
+				WHERE hub=? AND space=? AND `+ev.filterCol+`=1
+				ON CONFLICT(hub,space,controller,kind,object) DO UPDATE SET status=excluded.status,due=excluded.due,expires=excluded.expires,attempts=0`,
+				ev.kind, ev.object, ev.status, nowUnix, expires, id, id); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func (h *Host) deliverDirectPushNext(ctx context.Context) (bool, error) {
+	prov := h.pushProviders()
+	if prov == nil {
+		return false, nil
+	}
+	id := h.directScopeID()
+	nowUnix := time.Now().Unix()
+
+	var rowID, expires int64
+	var attempts int
+	var controller, kind, object, status, platform, tok string
+	var sealKey []byte
+	var silenceDesktop, nReq, nRes, nFail int
+	err := h.App.Store.DB.QueryRowContext(ctx, `SELECT q.id,q.attempts,q.controller,q.kind,q.object,q.status,q.expires,
+		p.platform,p.token,p.seal_key,p.silence_when_desktop_active,p.notify_requests,p.notify_results,p.notify_failures
+		FROM remote_push_outbox q
+		JOIN remote_push_devices p ON (p.hub,p.space,p.controller)=(q.hub,q.space,q.controller)
+		WHERE q.hub=? AND q.space=? AND q.due<=? ORDER BY q.due,q.id LIMIT 1`, id, id, nowUnix).Scan(
+		&rowID, &attempts, &controller, &kind, &object, &status, &expires,
+		&platform, &tok, &sealKey, &silenceDesktop, &nReq, &nRes, &nFail)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+
+	var notice p.PushNotice
+	valid := false
+	if expires > nowUnix && !(silenceDesktop != 0 && h.App.DesktopActive()) {
+		hostName, _ := os.Hostname()
+		notice = p.PushNotice{
+			HubID:      id,
+			SpaceID:    id,
+			DeviceID:   id,
+			DeviceName: clipPushRunes(hostName, 24),
+		}
+		var chatID, sessionID, agentID, reqType, curStatus string
+		if kind == "request" {
+			err = h.App.Store.DB.QueryRowContext(ctx, `SELECT q.chat_id,coalesce(json_extract(q.data,'$.sessionId'),''),q.run_id,q.status,coalesce(json_extract(q.data,'$.kind'),'')
+				FROM requests q JOIN peer_chats v ON v.chat_id=q.chat_id AND v.hub=? AND v.space=? WHERE q.id=?`, id, id, object).Scan(&chatID, &sessionID, &notice.RunID, &curStatus, &reqType)
+			if err == nil && curStatus == "pending" && nReq != 0 {
+				notice.Kind = "request"
+				notice.RequestID = object
+				if reqType == "question" {
+					notice.Summary = "等待你回答，点击处理"
+				} else {
+					notice.Summary = "等待你审批，点击处理"
+				}
+				valid = true
+			}
+		} else if kind == "run" {
+			err = h.App.Store.DB.QueryRowContext(ctx, `SELECT r.chat_id,r.session_id,r.agent_id,r.status
+				FROM runs r JOIN peer_chats v ON v.chat_id=r.chat_id AND v.hub=? AND v.space=?
+				WHERE r.id=? AND coalesce(json_extract(r.data,'$.superseded'),0)=0`, id, id, object).Scan(&chatID, &sessionID, &agentID, &curStatus)
+			if err == nil && curStatus == status {
+				switch curStatus {
+				case "completed":
+					if nRes != 0 {
+						notice.Kind = "result"
+						notice.RunID = object
+						notice.Summary = "任务已完成，点击查看结果"
+						valid = true
+					}
+				case "failed", "interrupted":
+					if nFail != 0 {
+						notice.Kind = "failure"
+						notice.RunID = object
+						if curStatus == "interrupted" {
+							notice.Summary = "执行已中断，点击查看"
+						} else {
+							notice.Summary = "执行失败，点击查看"
+						}
+						valid = true
+					}
+				}
+			}
+		}
+		if valid {
+			notice.ChatID = chatID
+			var chatTitle, sessTitle, sessKind, agentName string
+			_ = h.App.Store.DB.QueryRowContext(ctx, `SELECT agent_id,coalesce(json_extract(data,'$.title'),'') FROM chats WHERE id=?`, chatID).Scan(&agentID, &chatTitle)
+			if sessionID != "" {
+				_ = h.App.Store.DB.QueryRowContext(ctx, `SELECT kind,coalesce(json_extract(data,'$.title'),'') FROM sessions WHERE id=?`, sessionID).Scan(&sessKind, &sessTitle)
+				if sessKind == "topic" {
+					notice.SessionID = sessionID
+				}
+			}
+			if sessTitle == "" {
+				sessTitle = chatTitle
+			}
+			if agentID != "" {
+				_ = h.App.Store.DB.QueryRowContext(ctx, `SELECT coalesce(json_extract(data,'$.name'),'') FROM agents WHERE id=?`, agentID).Scan(&agentName)
+			}
+			notice.AgentID = agentID
+			notice.AgentName = clipPushRunes(agentName, 32)
+			notice.SessionTitle = clipPushRunes(sessTitle, 48)
+		}
+	}
+
+	if valid && prov.Available(platform) {
+		env, err := p.SealPush(notice, sealKey)
+		if err != nil {
+			return false, err
+		}
+		timeout, cancel := context.WithTimeout(ctx, 12*time.Second)
+		err = prov.SendNotice(timeout, platform, tok, env)
+		cancel()
+		if errors.Is(err, pushclient.ErrInvalidPushToken) {
+			_ = h.App.Store.Write(ctx, func(tx *sql.Tx) error {
+				_, e := tx.Exec(`DELETE FROM remote_push_devices WHERE hub=? AND space=? AND controller=? AND token=?`, id, id, controller, tok)
+				return e
+			})
+			return true, nil
+		}
+		if err != nil {
+			delay := min(3600, 5<<min(attempts, 10))
+			_ = h.App.Store.Write(ctx, func(tx *sql.Tx) error {
+				_, e := tx.Exec(`UPDATE remote_push_outbox SET attempts=attempts+1,due=? WHERE id=? AND status=?`, nowUnix+int64(delay), rowID, status)
+				return e
+			})
+			return true, err
+		}
+	}
+	err = h.App.Store.Write(ctx, func(tx *sql.Tx) error {
+		_, e := tx.Exec(`DELETE FROM remote_push_outbox WHERE id=? AND status=?`, rowID, status)
+		return e
+	})
+	return true, err
+}
+
+func aggregateLiveRunItems(items []p.LiveRunItem, minTerminalAt int64) pushclient.ActivityState {
+	var st pushclient.ActivityState
+	var earliest int64
+	for _, it := range items {
+		switch it.Phase {
+		case "running":
+			st.RunningCount++
+			if it.StartedAt > 0 && (earliest == 0 || it.StartedAt < earliest) {
+				earliest = it.StartedAt
+			}
+		case "waitingUser":
+			st.WaitingCount++
+			if it.StartedAt > 0 && (earliest == 0 || it.StartedAt < earliest) {
+				earliest = it.StartedAt
+			}
+		case "completed":
+			if it.FinishedAt >= minTerminalAt {
+				st.CompletedCount++
+			}
+		case "failed":
+			if it.FinishedAt >= minTerminalAt {
+				st.FailedCount++
+			}
+		}
+	}
+	st.StartedAt = earliest
+	switch {
+	case st.WaitingCount > 0:
+		st.Phase = "waitingUser"
+	case st.RunningCount > 0:
+		st.Phase = "running"
+	case st.FailedCount > 0:
+		st.Phase = "failed"
+	case st.CompletedCount > 0:
+		st.Phase = "completed"
+	}
+	return st
+}
+
+func (h *Host) reconcileDirectLiveActivities(ctx context.Context) error {
+	id := h.directScopeID()
+	items, err := liveRunsSnapshot(ctx, h.App.Store.DB, id, id)
+	if err != nil {
+		return err
+	}
+	now := time.Now().Unix()
+	globalState := aggregateLiveRunItems(items, now-120)
+	desktopActive := h.App.DesktopActive()
+
+	return h.App.Store.Write(ctx, func(tx *sql.Tx) error {
+		if globalState.RunningCount == 0 && globalState.WaitingCount == 0 {
+			if _, err := tx.Exec(`UPDATE remote_live_activity_devices SET last_start_sent=0,start_retry_after=0 WHERE hub=? AND space=?`, id, id); err != nil {
+				return err
+			}
+		}
+
+		rows, err := tx.Query(`SELECT l.controller,l.lifecycle,l.phase,l.running_count,l.waiting_count,l.completed_count,l.failed_count,l.created_at,
+			coalesce(d.mode,'always'),
+			CASE WHEN p.controller IS NOT NULL THEN 1 ELSE 0 END,
+			coalesce(p.silence_when_desktop_active,1),
+			coalesce(p.notify_requests,1),
+			coalesce(p.notify_results,1),
+			coalesce(p.notify_failures,1)
+			FROM remote_live_activities l
+			LEFT JOIN remote_live_activity_devices d ON (d.hub,d.space,d.controller)=(l.hub,l.space,l.controller)
+			LEFT JOIN remote_push_devices p ON (p.hub,p.space,p.controller)=(l.hub,l.space,l.controller)
+			WHERE l.hub=? AND l.space=? AND l.expires>?`, id, id, now)
+		if err != nil {
+			return err
+		}
+		type target struct {
+			controller, lifecycle, oldPhase, mode    string
+			oldRun, oldWait, oldCompleted, oldFailed int
+			createdAt                                int64
+			hasPush, pushSilence                     bool
+			nReq, nRes, nFail                        bool
+		}
+		var targets []target
+		for rows.Next() {
+			var t target
+			var hp, ps, nr, nres, nf int
+			if err = rows.Scan(&t.controller, &t.lifecycle, &t.oldPhase, &t.oldRun, &t.oldWait, &t.oldCompleted, &t.oldFailed, &t.createdAt,
+				&t.mode, &hp, &ps, &nr, &nres, &nf); err != nil {
+				rows.Close()
+				return err
+			}
+			t.hasPush = hp != 0
+			t.pushSilence = ps != 0
+			t.nReq, t.nRes, t.nFail = nr != 0, nres != 0, nf != 0
+			targets = append(targets, t)
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return err
+		}
+
+		for _, t := range targets {
+			regularWillAlert := func(kind string) bool {
+				if !t.hasPush || (t.pushSilence && desktopActive) {
+					return false
+				}
+				switch kind {
+				case "request":
+					return t.nReq
+				case "result":
+					return t.nRes
+				case "failure":
+					return t.nFail
+				default:
+					return false
+				}
+			}
+			if t.mode == "off" {
+				if t.lifecycle != "ending" {
+					if _, err = tx.Exec(`UPDATE remote_live_activities SET lifecycle='ending',phase='completed',running_count=0,waiting_count=0,completed_count=?,dismiss_at=0,alert_pending=0,revision=revision+1,due=?,attempts=0
+						WHERE hub=? AND space=? AND controller=?`, max(1, t.oldCompleted), now, id, id, t.controller); err != nil {
+						return err
+					}
+				}
+				continue
+			}
+
+			minTerminal := now - 120
+			if t.createdAt > 0 && t.createdAt-15 > minTerminal {
+				minTerminal = t.createdAt - 15
+			}
+			next := aggregateLiveRunItems(items, minTerminal)
+
+			if next.Phase == "" {
+				if t.lifecycle == "active" {
+					if _, err = tx.Exec(`UPDATE remote_live_activities SET lifecycle='ending',phase='completed',running_count=0,waiting_count=0,completed_count=?,failed_count=0,dismiss_at=0,alert_pending=0,revision=revision+1,due=?,attempts=0
+						WHERE hub=? AND space=? AND controller=?`, max(1, t.oldCompleted), now, id, id, t.controller); err != nil {
+						return err
+					}
+				}
+				continue
+			}
+
+			if next.Phase == "running" || next.Phase == "waitingUser" {
+				if t.mode == "attention" && next.Phase == "running" {
+					if t.oldPhase == "waitingUser" && t.lifecycle != "ending" {
+						if _, err = tx.Exec(`UPDATE remote_live_activities SET lifecycle='ending',phase='completed',running_count=0,waiting_count=0,completed_count=?,failed_count=0,dismiss_at=0,alert_pending=0,revision=revision+1,due=?,attempts=0
+							WHERE hub=? AND space=? AND controller=?`, max(1, next.CompletedCount), now, id, id, t.controller); err != nil {
+							return err
+						}
+					}
+					continue
+				}
+				if t.lifecycle == "active" && t.oldPhase == next.Phase && t.oldRun == next.RunningCount && t.oldWait == next.WaitingCount &&
+					t.oldCompleted == next.CompletedCount && t.oldFailed == next.FailedCount {
+					continue
+				}
+				needAlert := next.Phase == "waitingUser" && (t.oldPhase != "waitingUser" || next.WaitingCount > t.oldWait) && !regularWillAlert("request")
+				if _, err = tx.Exec(`UPDATE remote_live_activities SET lifecycle='active',phase=?,running_count=?,waiting_count=?,completed_count=?,failed_count=?,started_at=?,dismiss_at=0,alert_pending=?,revision=revision+1,due=?,attempts=0
+					WHERE hub=? AND space=? AND controller=?`,
+					next.Phase, next.RunningCount, next.WaitingCount, next.CompletedCount, next.FailedCount, next.StartedAt, boolToInt(needAlert), now, id, id, t.controller); err != nil {
+					return err
+				}
+				continue
+			}
+
+			if t.lifecycle == "ending" {
+				continue
+			}
+			kind := "result"
+			if next.Phase == "failed" {
+				kind = "failure"
+			}
+			needAlert := !regularWillAlert(kind)
+			if t.lifecycle == "finishing" && t.oldPhase == next.Phase && t.oldCompleted == next.CompletedCount && t.oldFailed == next.FailedCount {
+				continue
+			}
+			if _, err = tx.Exec(`UPDATE remote_live_activities SET lifecycle='finishing',phase=?,running_count=0,waiting_count=0,completed_count=?,failed_count=?,started_at=0,dismiss_at=?,alert_pending=?,revision=revision+1,due=?,attempts=0
+				WHERE hub=? AND space=? AND controller=?`,
+				next.Phase, next.CompletedCount, next.FailedCount, now+pushclient.FinishingHoldSeconds, boolToInt(needAlert), now, id, id, t.controller); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func (h *Host) deliverDirectLiveActivity(ctx context.Context) (bool, error) {
+	prov := h.pushProviders()
+	if !prov.Available("ios") {
+		return false, nil
+	}
+	id := h.directScopeID()
+	now := time.Now().Unix()
+	_ = h.App.Store.Write(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.Exec(`DELETE FROM remote_live_activities WHERE hub=? AND space=? AND expires<=?`, id, id, now); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`UPDATE remote_live_activities
+			SET lifecycle='ending',dismiss_at=0,alert_pending=0,due=?,attempts=0,revision=revision+1
+			WHERE hub=? AND space=? AND lifecycle='finishing' AND due=0 AND dismiss_at>0 AND dismiss_at<=?`, now, id, id, now)
+		return err
+	})
+	if sent, err := h.deliverDirectLiveActivityUpdate(ctx, prov, now); sent || err != nil {
+		return sent, err
+	}
+	return h.deliverDirectLiveActivityStart(ctx, prov, now)
+}
+
+func (h *Host) deliverDirectLiveActivityUpdate(ctx context.Context, prov *pushclient.Providers, now int64) (bool, error) {
+	id := h.directScopeID()
+	var controller, tok, lifecycle string
+	var revision, attempts int
+	var lastAPNsTS int64
+	var silence, alertPending bool
+	var state pushclient.ActivityState
+	err := h.App.Store.DB.QueryRowContext(ctx, `SELECT l.controller,l.token,l.lifecycle,l.revision,l.attempts,l.last_apns_ts,l.alert_pending,
+		l.phase,l.running_count,l.waiting_count,l.completed_count,l.failed_count,l.started_at,coalesce(d.silence,0)
+		FROM remote_live_activities l
+		LEFT JOIN remote_live_activity_devices d ON (d.hub,d.space,d.controller)=(l.hub,l.space,l.controller)
+		WHERE l.hub=? AND l.space=? AND l.due>0 AND l.due<=? AND l.phase!='' ORDER BY l.due LIMIT 1`, id, id, now).Scan(
+		&controller, &tok, &lifecycle, &revision, &attempts, &lastAPNsTS, &alertPending,
+		&state.Phase, &state.RunningCount, &state.WaitingCount, &state.CompletedCount, &state.FailedCount, &state.StartedAt, &silence)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	due, sentAt, nextAPNsTS := int64(0), int64(0), lastAPNsTS
+	remove := false
+	if silence && h.App.DesktopActive() && lifecycle != "ending" {
+		due = now + 15
+	} else {
+		apnsTS := max(now, lastAPNsTS+1)
+		delivery := pushclient.ActivityDelivery{
+			State:     state,
+			Timestamp: apnsTS,
+			Space:     h.directActivitySpace(),
+		}
+		switch lifecycle {
+		case "ending":
+			delivery.Event = pushclient.EventEnd
+			delivery.DismissalDate = now
+		case "finishing":
+			delivery.Event = pushclient.EventUpdate
+			delivery.StaleDate = now + int64(pushclient.FinishingStaleDuration.Seconds())
+			delivery.Alert = alertPending
+		default:
+			delivery.Event = pushclient.EventUpdate
+			delivery.StaleDate = now + int64(pushclient.ActiveStaleDuration.Seconds())
+			delivery.Alert = alertPending
+		}
+		timeout, cancel := context.WithTimeout(ctx, 12*time.Second)
+		err = prov.SendActivity(timeout, tok, delivery)
+		cancel()
+		if errors.Is(err, pushclient.ErrInvalidPushToken) {
+			remove = true
+		} else if err != nil {
+			due = now + int64(min(300, 5<<min(attempts, 6)))
+		} else {
+			sentAt = now
+			nextAPNsTS = apnsTS
+			remove = lifecycle == "ending"
+		}
+	}
+	err = h.App.Store.Write(ctx, func(tx *sql.Tx) error {
+		if remove {
+			_, e := tx.Exec(`DELETE FROM remote_live_activities WHERE hub=? AND space=? AND controller=? AND token=? AND revision=?`, id, id, controller, tok, revision)
+			return e
+		}
+		keepAlert := 0
+		if sentAt == 0 && alertPending {
+			keepAlert = 1
+		}
+		_, e := tx.Exec(`UPDATE remote_live_activities
+			SET due=?,last_sent=max(last_sent,?),last_apns_ts=max(last_apns_ts,?),alert_pending=?,attempts=CASE WHEN ?>0 THEN 0 ELSE attempts+1 END
+			WHERE hub=? AND space=? AND controller=? AND token=? AND revision=?`,
+			due, sentAt, nextAPNsTS, keepAlert, sentAt, id, id, controller, tok, revision)
+		return e
+	})
+	return true, err
+}
+
+func (h *Host) deliverDirectLiveActivityStart(ctx context.Context, prov *pushclient.Providers, now int64) (bool, error) {
+	id := h.directScopeID()
+	items, err := liveRunsSnapshot(ctx, h.App.Store.DB, id, id)
+	if err != nil {
+		return false, err
+	}
+	state := aggregateLiveRunItems(items, now-120)
+	if state.Ended() || state.Phase == "" {
+		return false, nil
+	}
+	var controller, startTok, mode string
+	var silence bool
+	err = h.App.Store.DB.QueryRowContext(ctx, `SELECT d.controller,d.start_token,d.mode,d.silence
+		FROM remote_live_activity_devices d
+		WHERE d.hub=?1 AND d.space=?1 AND d.platform='ios' AND d.start_token!='' AND d.mode IN ('always','attention')
+		AND d.last_start_sent=0 AND d.start_retry_after<=?2
+		AND NOT EXISTS(SELECT 1 FROM remote_live_activities l WHERE l.hub=d.hub AND l.space=d.space AND l.controller=d.controller AND l.expires>?2)
+		ORDER BY d.start_retry_after ASC LIMIT 1`, id, now).Scan(&controller, &startTok, &mode, &silence)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if (silence && h.App.DesktopActive()) || (mode == "attention" && state.WaitingCount == 0) {
+		return false, nil
+	}
+	timeout, cancel := context.WithTimeout(ctx, 12*time.Second)
+	err = prov.SendActivity(timeout, startTok, pushclient.ActivityDelivery{
+		Event:     pushclient.EventStart,
+		State:     state,
+		Timestamp: now,
+		StaleDate: now + int64(pushclient.ActiveStaleDuration.Seconds()),
+		Space:     h.directActivitySpace(),
+		Alert:     true,
+	})
+	cancel()
+	if errors.Is(err, pushclient.ErrInvalidPushToken) {
+		err = h.App.Store.Write(ctx, func(tx *sql.Tx) error {
+			_, e := tx.Exec(`UPDATE remote_live_activity_devices SET start_token='',last_start_sent=0,start_retry_after=0
+				WHERE hub=? AND space=? AND controller=? AND start_token=?`, id, id, controller, startTok)
+			return e
+		})
+		return true, err
+	}
+	if err != nil {
+		_ = h.App.Store.Write(ctx, func(tx *sql.Tx) error {
+			_, e := tx.Exec(`UPDATE remote_live_activity_devices SET start_retry_after=? WHERE hub=? AND space=? AND controller=?`, now+15, id, id, controller)
+			return e
+		})
+		return false, err
+	}
+	err = h.App.Store.Write(ctx, func(tx *sql.Tx) error {
+		_, e := tx.Exec(`UPDATE remote_live_activity_devices SET last_start_sent=?,start_retry_after=0 WHERE hub=? AND space=? AND controller=?`, now, id, id, controller)
+		return e
+	})
+	return true, err
+}

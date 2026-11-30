@@ -20,26 +20,28 @@ import (
 
 	"github.com/gofrs/flock"
 	"golang.org/x/crypto/argon2"
+	"lever/internal/pushclient"
 	p "lever/internal/remoteproto"
 	_ "modernc.org/sqlite"
 )
 
 type Hub struct {
-	db             *sql.DB
-	dir            string
-	lock           *flock.Flock
-	identity       p.Identity
-	key            ed25519.PrivateKey
-	startedAt      int64
-	mu             sync.Mutex
-	links          map[deviceKey]*link
-	wakes          map[string]chan struct{}
-	limits         map[string]attempts
-	noncesMu       sync.Mutex
-	nonces         map[string]int64
-	trustedProxies []netip.Prefix
-	hashSlots      chan struct{}
-	push           *pushProviders
+	db               *sql.DB
+	dir              string
+	lock             *flock.Flock
+	identity         p.Identity
+	key              ed25519.PrivateKey
+	startedAt        int64
+	mu               sync.Mutex
+	links            map[deviceKey]*link
+	disconnectTimers map[deviceKey]*time.Timer
+	wakes            map[string]chan struct{}
+	limits           map[string]attempts
+	noncesMu         sync.Mutex
+	nonces           map[string]int64
+	trustedProxies   []netip.Prefix
+	hashSlots        chan struct{}
+	push             *pushclient.Providers
 }
 type deviceKey struct{ space, device string }
 type attempts struct {
@@ -91,7 +93,7 @@ func Open(dir string) (*Hub, error) {
 		l.Unlock()
 		return nil, err
 	}
-	h := &Hub{db: db, dir: dir, lock: l, startedAt: time.Now().Unix(), links: make(map[deviceKey]*link), wakes: make(map[string]chan struct{}), limits: make(map[string]attempts), nonces: make(map[string]int64), hashSlots: make(chan struct{}, 4)}
+	h := &Hub{db: db, dir: dir, lock: l, startedAt: time.Now().Unix(), links: make(map[deviceKey]*link), disconnectTimers: make(map[deviceKey]*time.Timer), wakes: make(map[string]chan struct{}), limits: make(map[string]attempts), nonces: make(map[string]int64), hashSlots: make(chan struct{}, 4)}
 	if err = h.init(); err != nil {
 		h.Close()
 		return nil, err
@@ -159,6 +161,48 @@ func (h *Hub) init() error {
 			return err
 		}
 		if err := ensureColumn(tx, "live_activities", "started_at", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+			return err
+		}
+		if err := ensureColumn(tx, "live_activities", "lifecycle", "TEXT NOT NULL DEFAULT 'active'"); err != nil {
+			return err
+		}
+		if err := ensureColumn(tx, "live_activities", "created_at", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+			return err
+		}
+		if err := ensureColumn(tx, "live_activities", "dismiss_at", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+			return err
+		}
+		if err := ensureColumn(tx, "live_activities", "last_apns_ts", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+			return err
+		}
+		if err := ensureColumn(tx, "live_activities", "alert_pending", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+			return err
+		}
+		var legacyLAFK bool
+		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='live_activities' AND instr(sql,'push_devices')>0)").Scan(&legacyLAFK); err != nil {
+			return err
+		}
+		if legacyLAFK {
+			if _, err := tx.Exec(`
+CREATE TABLE live_activities_new(space TEXT NOT NULL,recipient TEXT NOT NULL,activity TEXT NOT NULL,host TEXT NOT NULL,
+ session TEXT NOT NULL,run TEXT NOT NULL,token TEXT NOT NULL UNIQUE,last_sent INTEGER NOT NULL DEFAULT 0,expires INTEGER NOT NULL,phase TEXT NOT NULL DEFAULT '',
+ steps INTEGER NOT NULL DEFAULT 0,pending INTEGER NOT NULL DEFAULT 0,source_page TEXT NOT NULL DEFAULT '',due INTEGER NOT NULL DEFAULT 0,
+ attempts INTEGER NOT NULL DEFAULT 0,revision INTEGER NOT NULL DEFAULT 0,
+ running_count INTEGER NOT NULL DEFAULT 0,waiting_count INTEGER NOT NULL DEFAULT 0,completed_count INTEGER NOT NULL DEFAULT 0,failed_count INTEGER NOT NULL DEFAULT 0,started_at INTEGER NOT NULL DEFAULT 0,
+ lifecycle TEXT NOT NULL DEFAULT 'active',created_at INTEGER NOT NULL DEFAULT 0,dismiss_at INTEGER NOT NULL DEFAULT 0,last_apns_ts INTEGER NOT NULL DEFAULT 0,alert_pending INTEGER NOT NULL DEFAULT 0,
+ PRIMARY KEY(space,recipient),
+ FOREIGN KEY(space,recipient) REFERENCES devices(space_id,id) ON DELETE CASCADE);
+INSERT INTO live_activities_new(space,recipient,activity,host,session,run,token,last_sent,expires,phase,steps,pending,source_page,due,attempts,revision,running_count,waiting_count,completed_count,failed_count,started_at,lifecycle,created_at,dismiss_at,last_apns_ts,alert_pending)
+SELECT space,recipient,activity,host,session,run,token,last_sent,expires,phase,steps,pending,source_page,due,attempts,revision,running_count,waiting_count,completed_count,failed_count,started_at,lifecycle,created_at,dismiss_at,last_apns_ts,alert_pending FROM live_activities;
+DROP TABLE live_activities;
+ALTER TABLE live_activities_new RENAME TO live_activities;
+CREATE INDEX IF NOT EXISTS live_activity_run ON live_activities(space,host,session,run);`); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO live_activity_devices(space_id,device_id,platform,start_token,mode,silence,last_start_sent,start_retry_after)
+			SELECT space_id,device_id,platform,live_start_token,live_activity_mode,live_activity_silence,last_start_sent,0
+			FROM push_devices WHERE platform='ios'`); err != nil {
 			return err
 		}
 		return nil
@@ -230,6 +274,10 @@ func (h *Hub) Close() error {
 	h.mu.Lock()
 	for _, l := range h.links {
 		l.conn.Close()
+	}
+	for k, t := range h.disconnectTimers {
+		t.Stop()
+		delete(h.disconnectTimers, k)
 	}
 	h.mu.Unlock()
 	return errors.Join(h.db.Close(), h.lock.Unlock())
@@ -394,17 +442,19 @@ CREATE TABLE IF NOT EXISTS archive_streams(space_id TEXT NOT NULL,device_id TEXT
 CREATE TABLE IF NOT EXISTS archive_updates(space_id TEXT NOT NULL,device_id TEXT NOT NULL,view TEXT NOT NULL,kind TEXT NOT NULL,id TEXT NOT NULL,version INTEGER NOT NULL,PRIMARY KEY(space_id,device_id,view,kind,id),FOREIGN KEY(space_id,device_id) REFERENCES devices);
 CREATE INDEX IF NOT EXISTS archive_updates_version ON archive_updates(space_id,device_id,view,version);
 CREATE TABLE IF NOT EXISTS push_devices(space_id TEXT NOT NULL,device_id TEXT NOT NULL,platform TEXT NOT NULL,token TEXT NOT NULL,seal_key BLOB NOT NULL,PRIMARY KEY(space_id,device_id),UNIQUE(platform,token),FOREIGN KEY(space_id,device_id) REFERENCES devices);
+CREATE TABLE IF NOT EXISTS live_activity_devices(space_id TEXT NOT NULL,device_id TEXT NOT NULL,platform TEXT NOT NULL DEFAULT 'ios',start_token TEXT NOT NULL DEFAULT '',mode TEXT NOT NULL DEFAULT 'always',silence INTEGER NOT NULL DEFAULT 0,last_start_sent INTEGER NOT NULL DEFAULT 0,start_retry_after INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(space_id,device_id),FOREIGN KEY(space_id,device_id) REFERENCES devices(space_id,id) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS live_activities(space TEXT NOT NULL,recipient TEXT NOT NULL,activity TEXT NOT NULL,host TEXT NOT NULL,
  session TEXT NOT NULL,run TEXT NOT NULL,token TEXT NOT NULL UNIQUE,last_sent INTEGER NOT NULL DEFAULT 0,expires INTEGER NOT NULL,phase TEXT NOT NULL DEFAULT '',
  steps INTEGER NOT NULL DEFAULT 0,pending INTEGER NOT NULL DEFAULT 0,source_page TEXT NOT NULL DEFAULT '',due INTEGER NOT NULL DEFAULT 0,
  attempts INTEGER NOT NULL DEFAULT 0,revision INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(space,recipient),
- FOREIGN KEY(space,recipient) REFERENCES push_devices(space_id,device_id) ON DELETE CASCADE);
+ FOREIGN KEY(space,recipient) REFERENCES devices(space_id,id) ON DELETE CASCADE);
 CREATE INDEX IF NOT EXISTS live_activity_run ON live_activities(space,host,session,run);
 CREATE TABLE IF NOT EXISTS hub_live_runs(space_id TEXT NOT NULL,host_id TEXT NOT NULL,run_id TEXT NOT NULL,session_id TEXT NOT NULL,phase TEXT NOT NULL,pending INTEGER NOT NULL DEFAULT 0,started_at INTEGER NOT NULL DEFAULT 0,updated_at INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(space_id,host_id,run_id),FOREIGN KEY(space_id,host_id) REFERENCES devices(space_id,id) ON DELETE CASCADE);
 CREATE INDEX IF NOT EXISTS hub_live_runs_space ON hub_live_runs(space_id,phase,updated_at);
 CREATE TABLE IF NOT EXISTS push_outbox(id INTEGER PRIMARY KEY,space_id TEXT NOT NULL,recipient TEXT NOT NULL,host TEXT NOT NULL,kind TEXT NOT NULL,object TEXT NOT NULL,status TEXT NOT NULL,due INTEGER NOT NULL,expires INTEGER NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,UNIQUE(space_id,recipient,host,kind,object),FOREIGN KEY(space_id,recipient) REFERENCES push_devices ON DELETE CASCADE);
 CREATE INDEX IF NOT EXISTS push_due ON push_outbox(due,id);
 CREATE TRIGGER IF NOT EXISTS revoke_push AFTER UPDATE OF revoked,token ON devices WHEN NEW.revoked OR NEW.token IS NOT OLD.token BEGIN DELETE FROM push_devices WHERE space_id=NEW.space_id AND device_id=NEW.id; END;
+CREATE TRIGGER IF NOT EXISTS revoke_live_activity AFTER UPDATE OF revoked,token ON devices WHEN NEW.revoked OR NEW.token IS NOT OLD.token BEGIN DELETE FROM live_activity_devices WHERE space_id=NEW.space_id AND device_id=NEW.id; DELETE FROM live_activities WHERE space=NEW.space_id AND recipient=NEW.id; END;
 CREATE TABLE IF NOT EXISTS tasks(space_id TEXT NOT NULL REFERENCES spaces(id), id TEXT NOT NULL, create_hash TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(space_id,id));
 CREATE TABLE IF NOT EXISTS dispatches(space_id TEXT NOT NULL, id TEXT NOT NULL,task_id TEXT NOT NULL,device_id TEXT NOT NULL,digest TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(space_id,id),FOREIGN KEY(space_id,task_id) REFERENCES tasks,FOREIGN KEY(space_id,device_id) REFERENCES devices);
 CREATE INDEX IF NOT EXISTS task_dispatches ON dispatches(space_id,task_id);

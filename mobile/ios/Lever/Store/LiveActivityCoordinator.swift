@@ -2,72 +2,148 @@ import ActivityKit
 import Foundation
 import UIKit
 
+struct PushTargets: Codable, Equatable, Sendable {
+    var hub: Bool = false
+    var directHostIds: [String] = []
+
+    var anyAvailable: Bool { hub || !directHostIds.isEmpty }
+
+    func supports(scope: String) -> Bool {
+        if scope.hasPrefix("direct:") {
+            let hostId = String(scope.dropFirst("direct:".count))
+            return directHostIds.contains(hostId)
+        }
+        return hub
+    }
+}
+
+struct LiveActivityDiagnostics: Equatable {
+    var hasStartToken: Bool = false
+    var startTokenSynced: Bool = false
+    var activeCount: Int = 0
+    var activeTokenSyncedCount: Int = 0
+    var lastError: String? = nil
+}
+
 @MainActor
 final class LiveActivityCoordinator {
+    static let shared = LiveActivityCoordinator()
+
     typealias Live = Activity<LeverActivityAttributes>
 
+    private static let activeStaleInterval: TimeInterval = 4 * 3600
+    private static let activeRenewThreshold: TimeInterval = 2 * 3600
+    private static let finishingStaleInterval: TimeInterval = 5 * 60
+
     struct Snapshot: Equatable {
+        let scope: String
         let attributes: LeverActivityAttributes
         let state: LeverActivityAttributes.ContentState
     }
 
     private struct Desired {
         var enabled: Bool = false
-        var snapshot: Snapshot? = nil
-        var hub: String? = nil
-        var push: Bool = false
-        var allowStartToken: Bool = false
+        var snapshotsByScope: [String: Snapshot] = [:]
+        var pushTargets: PushTargets = PushTargets()
     }
 
     private var desired = Desired()
     private var revision = 0
     private var worker: Task<Void, Never>?
-    private var tokenTask: Task<Void, Never>?
     private var startTokenTask: Task<Void, Never>?
     private var activityUpdatesTask: Task<Void, Never>?
-    private var observedID: String?
-    private var registeredToken: String?
+    private var tokenTasksById: [String: Task<Void, Never>] = [:]
+    private var stateTasksById: [String: Task<Void, Never>] = [:]
+    private var registeredTokensById: [String: String] = [:]
     private var registeredStartToken: String?
-    private var retryAfter = Date.distantPast
     private var startRetryAfter = Date.distantPast
+    private var retryAfterById: [String: Date] = [:]
+    private var observersStarted = false
 
-    var hasActiveActivity: Bool {
+    private(set) var diagnostics = LiveActivityDiagnostics()
+    var onDiagnosticsChanged: ((LiveActivityDiagnostics) -> Void)?
+
+    private init() {
+        LeverLiveActivityHooks.onDismissActivities = { dismissed in
+            await MainActor.run {
+                LiveActivityCoordinator.shared.handleDismissedFromIntent(dismissed)
+            }
+        }
+    }
+
+    func hasActiveActivity(forScope scope: String) -> Bool {
+        let canonical = Self.canonicalScope(scope)
+        return Live.activities.contains {
+            ($0.activityState == .active || $0.activityState == .stale)
+                && Self.canonicalScope($0.attributes.space) == canonical
+        }
+    }
+
+    var hasAnyActiveActivity: Bool {
         Live.activities.contains { $0.activityState == .active || $0.activityState == .stale }
     }
 
-    func startSystemObservers() {
-        if activityUpdatesTask == nil {
-            activityUpdatesTask = Task { [weak self] in
-                for await activity in Live.activityUpdates {
-                    guard !Task.isCancelled, let self else { return }
-                    await self.observeToken(for: activity)
-                }
+    static func canonicalScope(_ raw: String) -> String {
+        if raw.hasPrefix("direct:") {
+            return raw
+        }
+        return "hub"
+    }
+
+    private static func isModeEnabledInDefaults() -> Bool {
+        if let raw = UserDefaults.standard.string(forKey: "lever.liveActivityMode") {
+            return raw != LiveActivityMode.off.rawValue
+        }
+        if UserDefaults.standard.object(forKey: "lever.lockScreenProgress") != nil {
+            return UserDefaults.standard.bool(forKey: "lever.lockScreenProgress")
+        }
+        return true
+    }
+
+    /// Starts long-lived ActivityKit observers immediately at process launch
+    /// (including background Push-to-Start cold launches without any SwiftUI Scene).
+    func startBackgroundObservers() {
+        guard !observersStarted else { return }
+        observersStarted = true
+
+        LeverBridge.shared.start()
+
+        activityUpdatesTask = Task { [weak self] in
+            for await activity in Live.activityUpdates {
+                guard !Task.isCancelled, let self else { return }
+                self.attachObservers(for: activity)
             }
         }
-        if startTokenTask == nil {
-            startTokenTask = Task { [weak self] in
-                for await token in Live.pushToStartTokenUpdates {
-                    guard !Task.isCancelled, let self else { return }
-                    await self.registerStartToken(token)
-                }
+
+        startTokenTask = Task { [weak self] in
+            for await token in Live.pushToStartTokenUpdates {
+                guard !Task.isCancelled, let self else { return }
+                await self.registerStartTokenWithRetry(token)
             }
         }
+
+        for activity in Live.activities {
+            attachObservers(for: activity)
+        }
+
+        if let rawToken = Live.pushToStartToken {
+            Task { [weak self] in
+                await self?.registerStartTokenWithRetry(rawToken)
+            }
+        }
+        publishDiagnostics()
     }
 
     func reconcile(
         enabled: Bool,
-        snapshot: Snapshot?,
-        hub: String?,
-        push: Bool = false,
-        allowStartToken: Bool = false
+        snapshotsByScope: [String: Snapshot],
+        pushTargets: PushTargets
     ) {
-        startSystemObservers()
+        startBackgroundObservers()
         desired = Desired(
             enabled: enabled,
-            snapshot: snapshot,
-            hub: hub,
-            push: push,
-            allowStartToken: allowStartToken
+            snapshotsByScope: snapshotsByScope,
+            pushTargets: pushTargets
         )
         revision &+= 1
         guard worker == nil else { return }
@@ -84,166 +160,347 @@ final class LiveActivityCoordinator {
 
     private func apply() async {
         let currentDesired = desired
-        let activeList = Live.activities.filter { $0.activityState == .active || $0.activityState == .stale }
-        var activity = activeList.first
+        let liveActivities = Live.activities.filter { $0.activityState == .active || $0.activityState == .stale }
 
-        // End duplicate stale activities if any accumulated.
-        if activeList.count > 1 {
-            for extra in activeList.dropFirst() {
-                await extra.end(nil, dismissalPolicy: .immediate)
-                await unregister(extra, hub: currentDesired.hub)
-            }
-        }
-
-        // Sync Push-to-Start token lifecycle with Hub.
-        if currentDesired.allowStartToken, currentDesired.push, let hub = currentDesired.hub {
+        // Sync Push-to-Start token lifecycle whenever at least one Hub/Direct target has push.
+        if currentDesired.enabled && currentDesired.pushTargets.anyAvailable {
             if let rawToken = Live.pushToStartToken, Date() >= startRetryAfter {
-                await registerStartToken(rawToken, hub: hub)
+                await registerStartTokenWithRetry(rawToken, maxAttempts: 1)
             }
-        } else if registeredStartToken != nil {
-            await unregisterStartToken(hub: currentDesired.hub)
+        } else if registeredStartToken != nil || (!currentDesired.enabled && Live.pushToStartToken != nil) {
+            await unregisterStartToken()
         }
 
         if !currentDesired.enabled {
-            tokenTask?.cancel()
-            tokenTask = nil
-            observedID = nil
-            registeredToken = nil
             for item in Live.activities {
+                detachObservers(for: item.id)
                 await item.end(nil, dismissalPolicy: .immediate)
-                await unregister(item, hub: currentDesired.hub)
+                await unregisterActivity(id: item.id, scope: item.attributes.space)
             }
+            publishDiagnostics()
             return
         }
 
-        if !currentDesired.push {
-            tokenTask?.cancel()
-            tokenTask = nil
-            if observedID != nil, let activity {
-                await unregister(activity, hub: currentDesired.hub)
-            }
-            observedID = nil
-            registeredToken = nil
+        // Group active activities by canonical scope ("hub" or "direct:<hostId>").
+        var byScope: [String: [Live]] = [:]
+        for item in liveActivities {
+            let scope = Self.canonicalScope(item.attributes.space)
+            byScope[scope, default: []].append(item)
         }
 
-        guard let snapshot = currentDesired.snapshot else {
-            // No active or recent terminal snapshot: close any orphaned live activity to prevent zombies.
-            if let activity {
-                await activity.end(nil, dismissalPolicy: .immediate)
-                await unregister(activity, hub: currentDesired.hub)
+        // Deduplicate multiple activities within the same scope (keep the newest).
+        var primaryByScope: [String: Live] = [:]
+        for (scope, list) in byScope {
+            guard let kept = list.last else { continue }
+            primaryByScope[scope] = kept
+            for extra in list.dropLast() {
+                detachObservers(for: extra.id)
+                await extra.end(nil, dismissalPolicy: .immediate)
+                await unregisterActivity(id: extra.id, scope: extra.attributes.space)
             }
-            tokenTask?.cancel()
-            tokenTask = nil
-            observedID = nil
-            registeredToken = nil
-            return
         }
 
-        if let old = activity, !old.attributes.space.isEmpty, old.attributes.space != snapshot.attributes.space {
-            await old.end(nil, dismissalPolicy: .immediate)
-            await unregister(old, hub: currentDesired.hub)
-            activity = nil
-        }
+        let allScopes = Set(primaryByScope.keys).union(currentDesired.snapshotsByScope.keys)
+        let isForeground = UIApplication.shared.applicationState == .active
+        let activitiesAllowed = ActivityAuthorizationInfo().areActivitiesEnabled
 
-        if snapshot.state.ended {
-            if let activity {
-                let endContent = ActivityContent(state: snapshot.state, staleDate: nil)
-                await activity.end(endContent, dismissalPolicy: .after(Date().addingTimeInterval(120)))
-                await unregister(activity, hub: currentDesired.hub)
+        for scope in allScopes {
+            let existing = primaryByScope[scope]
+            let snapshot = currentDesired.snapshotsByScope[scope]
+            let pushSupported = currentDesired.pushTargets.supports(scope: scope)
+
+            // Never leave an unsupported/non-push activity running to inevitably turn stale.
+            guard pushSupported else {
+                if let existing {
+                    detachObservers(for: existing.id)
+                    await existing.end(nil, dismissalPolicy: .immediate)
+                    await unregisterActivity(id: existing.id, scope: existing.attributes.space)
+                }
+                continue
             }
-            tokenTask?.cancel()
-            tokenTask = nil
-            observedID = nil
-            registeredToken = nil
-            return
-        }
 
-        let staleInterval: TimeInterval = (currentDesired.hub != nil && currentDesired.push) ? 15 * 60 : 90
-        let content = ActivityContent(state: snapshot.state, staleDate: Date().addingTimeInterval(staleInterval))
-
-        if activity == nil {
-            guard UIApplication.shared.applicationState == .active,
-                  ActivityAuthorizationInfo().areActivitiesEnabled else {
-                return
+            guard let snapshot else {
+                if let existing {
+                    detachObservers(for: existing.id)
+                    await existing.end(nil, dismissalPolicy: .immediate)
+                    await unregisterActivity(id: existing.id, scope: existing.attributes.space)
+                }
+                continue
             }
-            if currentDesired.hub != nil {
-                activity = try? Live.request(attributes: snapshot.attributes, content: content, pushType: .token)
-            }
-            if activity == nil {
-                activity = try? Live.request(attributes: snapshot.attributes, content: content)
-            }
-        } else if let activity, activity.content.state != snapshot.state || activity.activityState == .stale {
-            await activity.update(content)
-        }
 
-        guard let activity else { return }
-        await observeToken(for: activity)
-    }
+            if snapshot.state.ended {
+                if let existing {
+                    // Two-Phase foreground display: update to completed/failed instead of
+                    // immediately vanishing from the Dynamic Island.
+                    let content = ActivityContent(
+                        state: snapshot.state,
+                        staleDate: Date().addingTimeInterval(Self.finishingStaleInterval)
+                    )
+                    if existing.content.state != snapshot.state || existing.activityState == .stale {
+                        await existing.update(content)
+                    }
+                    attachObservers(for: existing)
+                }
+                continue
+            }
 
-    private func observeToken(for activity: Live) async {
-        guard desired.enabled, desired.push, let hub = desired.hub else { return }
-        guard activity.activityState == .active || activity.activityState == .stale else { return }
-        if observedID != activity.id {
-            tokenTask?.cancel()
-            observedID = activity.id
-            registeredToken = nil
-            retryAfter = .distantPast
-            tokenTask = Task { [weak self] in
-                for await token in activity.pushTokenUpdates {
-                    guard !Task.isCancelled, let self else { return }
-                    await self.register(token, activity: activity, hub: hub)
+            let targetStaleDate = Date().addingTimeInterval(Self.activeStaleInterval)
+            let content = ActivityContent(state: snapshot.state, staleDate: targetStaleDate)
+
+            if let existing {
+                let remainingStale = existing.content.staleDate?.timeIntervalSinceNow ?? 0
+                let needsRenew = remainingStale < Self.activeRenewThreshold
+                if existing.content.state != snapshot.state || existing.activityState == .stale || needsRenew {
+                    await existing.update(content)
+                }
+                attachObservers(for: existing)
+            } else {
+                guard isForeground, activitiesAllowed else { continue }
+                if let created = try? Live.request(attributes: snapshot.attributes, content: content, pushType: .token) {
+                    attachObservers(for: created)
                 }
             }
         }
-        if let token = activity.pushToken, Date() >= retryAfter {
-            await register(token, activity: activity, hub: hub)
-        }
+
+        publishDiagnostics()
     }
 
-    private func register(_ token: Data, activity: Live, hub: String) async {
-        let value = token.map { String(format: "%02x", $0) }.joined()
-        guard registeredToken != value, observedID == activity.id,
-              desired.enabled, desired.push, desired.hub == hub else { return }
-        do {
-            try await LeverBridge.shared.requestVoid("PUT", path: hub + "/push/live-activity", body: [
-                "activityId": activity.id,
-                "token": value,
-            ])
-            if observedID == activity.id {
-                registeredToken = value
+    private func attachObservers(for activity: Live) {
+        let activityId = activity.id
+        if activity.activityState == .dismissed || activity.activityState == .ended {
+            detachObservers(for: activityId)
+            Task { [weak self] in
+                await self?.unregisterActivity(id: activityId, scope: activity.attributes.space)
             }
-        } catch {
-            retryAfter = Date().addingTimeInterval(30)
+            return
         }
-    }
 
-    private func unregister(_ activity: Live, hub: String?) async {
-        guard let hub else { return }
-        try? await LeverBridge.shared.requestVoid("DELETE", path: hub + "/push/live-activity", body: [
-            "activityId": activity.id,
-        ])
-    }
-
-    private func registerStartToken(_ token: Data, hub explicitHub: String? = nil) async {
-        guard let hub = explicitHub ?? desired.hub, desired.allowStartToken, desired.push else { return }
-        let value = token.map { String(format: "%02x", $0) }.joined()
-        guard registeredStartToken != value else { return }
-        do {
-            try await LeverBridge.shared.requestVoid("PUT", path: hub + "/push/live-activity-start", body: [
-                "token": value,
-            ])
-            if desired.hub == hub {
-                registeredStartToken = value
+        if tokenTasksById[activityId] == nil {
+            tokenTasksById[activityId] = Task { [weak self] in
+                for await token in activity.pushTokenUpdates {
+                    guard !Task.isCancelled, let self else { return }
+                    await self.registerActivityTokenWithRetry(token, activity: activity)
+                }
             }
-        } catch {
-            startRetryAfter = Date().addingTimeInterval(30)
+        }
+
+        if stateTasksById[activityId] == nil {
+            stateTasksById[activityId] = Task { [weak self] in
+                for await state in activity.activityStateUpdates {
+                    guard !Task.isCancelled, let self else { return }
+                    if state == .dismissed || state == .ended {
+                        self.detachObservers(for: activityId)
+                        await self.unregisterActivity(id: activityId, scope: activity.attributes.space)
+                        self.publishDiagnostics()
+                        return
+                    }
+                }
+            }
+        }
+
+        if let token = activity.pushToken, Date() >= (retryAfterById[activityId] ?? .distantPast) {
+            Task { [weak self] in
+                await self?.registerActivityTokenWithRetry(token, activity: activity)
+            }
         }
     }
 
-    private func unregisterStartToken(hub: String?) async {
+    private func detachObservers(for activityId: String) {
+        tokenTasksById[activityId]?.cancel()
+        tokenTasksById.removeValue(forKey: activityId)
+        stateTasksById[activityId]?.cancel()
+        stateTasksById.removeValue(forKey: activityId)
+        registeredTokensById.removeValue(forKey: activityId)
+        retryAfterById.removeValue(forKey: activityId)
+    }
+
+    private func handleDismissedFromIntent(_ dismissed: [(id: String, scope: String)]) {
+        for item in dismissed {
+            detachObservers(for: item.id)
+        }
+        publishDiagnostics()
+        Task { [weak self] in
+            guard let self else { return }
+            await self.withBackgroundTask(name: "lever.la.dismiss") {
+                for item in dismissed {
+                    await self.unregisterActivity(id: item.id, scope: item.scope)
+                }
+            }
+        }
+    }
+
+    private struct LiveActivityBaselinePayload: Encodable {
+        let phase: String
+        let runningCount: Int
+        let waitingCount: Int
+        let completedCount: Int
+        let failedCount: Int
+        let startedAt: Int64
+    }
+
+    private struct LiveActivityRegisterPayload: Encodable {
+        let activityId: String
+        let token: String
+        let scope: String
+        let state: LiveActivityBaselinePayload
+    }
+
+    private func registerActivityTokenWithRetry(_ token: Data, activity: Live) async {
+        guard Self.isModeEnabledInDefaults() else { return }
+        guard activity.activityState == .active || activity.activityState == .stale else { return }
+        let hexToken = token.map { String(format: "%02x", $0) }.joined()
+        guard registeredTokensById[activity.id] != hexToken else { return }
+
+        await withBackgroundTask(name: "lever.la.token") {
+            let status = try? await LeverBridge.shared.status()
+            guard status?.paired == true else { return }
+
+            let scope = Self.canonicalScope(activity.attributes.space)
+            let st = activity.content.state
+            let body = LiveActivityRegisterPayload(
+                activityId: activity.id,
+                token: hexToken,
+                scope: scope,
+                state: LiveActivityBaselinePayload(
+                    phase: st.phase.rawValue,
+                    runningCount: st.runningCount,
+                    waitingCount: st.waitingCount,
+                    completedCount: st.completedCount,
+                    failedCount: st.failedCount,
+                    startedAt: st.startedAt ?? 0
+                )
+            )
+
+            let delays: [UInt64] = [0, 2_000_000_000, 5_000_000_000]
+            var lastErr: Error?
+            for (idx, delay) in delays.enumerated() {
+                if delay > 0 {
+                    try? await Task.sleep(nanoseconds: delay)
+                }
+                guard !Task.isCancelled else { return }
+                guard activity.activityState == .active || activity.activityState == .stale else { return }
+                do {
+                    try await LeverBridge.shared.requestVoid("PUT", path: "/native/push/live-activity", body: body)
+                    self.registeredTokensById[activity.id] = hexToken
+                    self.retryAfterById.removeValue(forKey: activity.id)
+                    self.diagnostics.lastError = nil
+                    self.publishDiagnostics()
+                    return
+                } catch {
+                    lastErr = error
+                    if case LeverCoreError.http(let code, _) = error, code == 503 || code == 403 || code == 400 {
+                        break
+                    }
+                    if idx == delays.count - 1 {
+                        break
+                    }
+                }
+            }
+            if let lastErr {
+                self.retryAfterById[activity.id] = Date().addingTimeInterval(20)
+                self.diagnostics.lastError = lastErr.localizedDescription
+                self.publishDiagnostics()
+            }
+        }
+    }
+
+    private func unregisterActivity(id: String, scope: String) async {
+        registeredTokensById.removeValue(forKey: id)
+        await withBackgroundTask(name: "lever.la.unregister") {
+            let status = try? await LeverBridge.shared.status()
+            guard status?.paired == true else { return }
+            let canonical = Self.canonicalScope(scope)
+            try? await LeverBridge.shared.requestVoid("DELETE", path: "/native/push/live-activity", body: [
+                "activityId": id,
+                "scope": canonical,
+            ])
+        }
+    }
+
+    private func registerStartTokenWithRetry(_ token: Data, maxAttempts: Int = 3) async {
+        guard Self.isModeEnabledInDefaults() else { return }
+        let hexToken = token.map { String(format: "%02x", $0) }.joined()
+        guard registeredStartToken != hexToken else {
+            publishDiagnostics()
+            return
+        }
+        await withBackgroundTask(name: "lever.la.start-token") {
+            let status = try? await LeverBridge.shared.status()
+            guard status?.paired == true else { return }
+            let delays: [UInt64] = [0, 2_000_000_000, 5_000_000_000]
+            let limit = max(1, min(maxAttempts, delays.count))
+            var lastErr: Error?
+            for idx in 0..<limit {
+                if delays[idx] > 0 {
+                    try? await Task.sleep(nanoseconds: delays[idx])
+                }
+                guard !Task.isCancelled else { return }
+                do {
+                    try await LeverBridge.shared.requestVoid("PUT", path: "/native/push/live-activity-start", body: [
+                        "token": hexToken,
+                    ])
+                    self.registeredStartToken = hexToken
+                    self.startRetryAfter = .distantPast
+                    self.diagnostics.lastError = nil
+                    self.publishDiagnostics()
+                    return
+                } catch {
+                    lastErr = error
+                    if case LeverCoreError.http(let code, _) = error, code == 503 || code == 403 || code == 400 {
+                        break
+                    }
+                }
+            }
+            if let lastErr {
+                self.startRetryAfter = Date().addingTimeInterval(30)
+                self.diagnostics.lastError = lastErr.localizedDescription
+                self.publishDiagnostics()
+            }
+        }
+    }
+
+    private func unregisterStartToken() async {
         registeredStartToken = nil
-        guard let hub else { return }
-        try? await LeverBridge.shared.requestVoid("DELETE", path: hub + "/push/live-activity-start")
+        await withBackgroundTask(name: "lever.la.unreg-start") {
+            let status = try? await LeverBridge.shared.status()
+            guard status?.paired == true else { return }
+            try? await LeverBridge.shared.requestVoid("DELETE", path: "/native/push/live-activity-start")
+        }
+        publishDiagnostics()
+    }
+
+    private func withBackgroundTask(name: String, operation: @escaping () async -> Void) async {
+        let app = UIApplication.shared
+        var bgId: UIBackgroundTaskIdentifier = .invalid
+        bgId = app.beginBackgroundTask(withName: name) {
+            if bgId != .invalid {
+                app.endBackgroundTask(bgId)
+                bgId = .invalid
+            }
+        }
+        defer {
+            if bgId != .invalid {
+                app.endBackgroundTask(bgId)
+                bgId = .invalid
+            }
+        }
+        await operation()
+    }
+
+    private func publishDiagnostics() {
+        let active = Live.activities.filter { $0.activityState == .active || $0.activityState == .stale }
+        let synced = active.filter { registeredTokensById[$0.id] != nil }.count
+        let next = LiveActivityDiagnostics(
+            hasStartToken: Live.pushToStartToken != nil,
+            startTokenSynced: registeredStartToken != nil,
+            activeCount: active.count,
+            activeTokenSyncedCount: synced,
+            lastError: diagnostics.lastError
+        )
+        if next != diagnostics {
+            diagnostics = next
+            onDiagnosticsChanged?(next)
+        }
     }
 }
 
@@ -268,25 +525,38 @@ extension LeverStore {
         return String(trimmed.prefix(limit - 1)) + "…"
     }
 
+    func liveActivityScope(forHost hostId: String) -> String {
+        let directSet = Set(coreStatus.directPeerIds ?? [])
+        if isDirectMode || directSet.contains(hostId) {
+            // If this host is also backed by Hub (non-direct mode + Hub supports push),
+            // prefer Hub scope unless this device is direct-only.
+            if !isDirectMode && pushTargets.hub && !pushTargets.directHostIds.contains(hostId) {
+                return "hub"
+            }
+            if isDirectMode || pushTargets.directHostIds.contains(hostId) {
+                return "direct:\(hostId)"
+            }
+        }
+        return "hub"
+    }
+
     func updateLiveActivity() {
         let mode = liveActivityMode
-        let space = activeSpace?.id ?? ""
-        let hubPath = isDirectMode ? nil : spacePath
-        let pushReady = !isDirectMode && (pushSettings.enabled || coreStatus.pushEnabled == true)
-        let allowStart = isPaired && mode != .off && pushReady
 
         guard isPaired, mode != .off else {
             trackedActiveRunsByKey.removeAll()
             recentTerminalRuns.removeAll()
-            activities.reconcile(enabled: false, snapshot: nil, hub: hubPath, push: pushReady, allowStartToken: false)
+            activities.reconcile(enabled: false, snapshotsByScope: [:], pushTargets: pushTargets)
             return
         }
 
         let now = Date()
-        // Prune finished run summaries older than 2 minutes.
-        recentTerminalRuns = recentTerminalRuns.filter { now.timeIntervalSince($0.finishedAt) < 120 }
+        // Keep foreground recent terminal runs for 25s (background completion dwell
+        // is managed authoritatively by Hub/Host for 90s).
+        recentTerminalRuns = recentTerminalRuns.filter { now.timeIntervalSince($0.finishedAt) < 25 }
 
         struct ActiveCandidate {
+            let scope: String
             let meta: TrackedRunMeta
             let isWaiting: Bool
         }
@@ -294,6 +564,7 @@ extension LeverStore {
         var activeNowByKey: [String: ActiveCandidate] = [:]
 
         for host in hostDevices where host.online && !host.revoked {
+            let scope = liveActivityScope(forHost: host.id)
             let index = mergedIndex(for: host.id)
             let agents = Dictionary(index.filter { $0.kind == "agent" }.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             let chats = Dictionary(index.filter { $0.kind == "chat" }.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -326,10 +597,10 @@ extension LeverStore {
 
                 switch run.status {
                 case "waiting_user", "paused":
-                    activeNowByKey[runKey] = ActiveCandidate(meta: meta, isWaiting: true)
+                    activeNowByKey[runKey] = ActiveCandidate(scope: scope, meta: meta, isWaiting: true)
                 case "starting", "running", "cancelling":
                     let waiting = (run.pendingCount ?? 0) > 0
-                    activeNowByKey[runKey] = ActiveCandidate(meta: meta, isWaiting: waiting)
+                    activeNowByKey[runKey] = ActiveCandidate(scope: scope, meta: meta, isWaiting: waiting)
                 case "completed":
                     if trackedActiveRunsByKey[runKey] != nil {
                         recordRecentTerminal(meta: meta, failed: false, at: now)
@@ -344,84 +615,92 @@ extension LeverStore {
             }
         }
 
-        // Keep track of currently active runs so next refresh knows when they complete.
         trackedActiveRunsByKey = activeNowByKey.mapValues(\.meta)
 
-        let waitingList = activeNowByKey.values.filter(\.isWaiting).sorted { $0.meta.startedAt > $1.meta.startedAt }
-        let runningList = activeNowByKey.values.filter { !$0.isWaiting }.sorted { $0.meta.startedAt > $1.meta.startedAt }
-        let completedList = recentTerminalRuns.filter { !$0.failed }
-        let failedList = recentTerminalRuns.filter(\.failed)
-
-        let phase: LeverActivityAttributes.ContentState.Phase?
-        let focusMeta: TrackedRunMeta?
-        switch mode {
-        case .always:
-            if let firstWait = waitingList.first {
-                phase = .waitingUser
-                focusMeta = firstWait.meta
-            } else if let firstRun = runningList.first {
-                phase = .running
-                focusMeta = firstRun.meta
-            } else if activities.hasActiveActivity, let firstFail = failedList.first {
-                phase = .failed
-                focusMeta = firstFail.meta
-            } else if activities.hasActiveActivity, let firstDone = completedList.first {
-                phase = .completed
-                focusMeta = firstDone.meta
-            } else {
-                phase = nil
-                focusMeta = nil
-            }
-        case .attention:
-            if let firstWait = waitingList.first {
-                phase = .waitingUser
-                focusMeta = firstWait.meta
-            } else if activities.hasActiveActivity, let firstFail = failedList.first {
-                phase = .failed
-                focusMeta = firstFail.meta
-            } else if activities.hasActiveActivity, let firstDone = completedList.first {
-                phase = .completed
-                focusMeta = firstDone.meta
-            } else {
-                phase = nil
-                focusMeta = nil
-            }
-        case .off:
-            phase = nil
-            focusMeta = nil
+        // Group active & recent terminal runs by routing scope ("hub" or "direct:<hostId>").
+        var scopes = Set(activeNowByKey.values.map(\.scope))
+        for term in recentTerminalRuns {
+            scopes.insert(liveActivityScope(forHost: term.meta.deviceId))
         }
 
-        let snapshot: LiveActivityCoordinator.Snapshot?
-        if let phase {
-            let earliestStart = activeNowByKey.values.map(\.meta.startedAt).min() ?? focusMeta?.startedAt
-            let state = LeverActivityAttributes.ContentState(
-                phase: phase,
-                runningCount: runningList.count,
-                waitingCount: waitingList.count,
-                completedCount: completedList.count,
-                failedCount: failedList.count,
-                startedAt: earliestStart.map { Int64($0.timeIntervalSince1970) },
-                focusAgent: focusMeta?.agentName,
-                focusTitle: focusMeta?.title,
-                focusDevice: focusMeta?.deviceId,
-                focusChat: focusMeta?.chatId,
-                focusAgentId: focusMeta?.agentId,
-                focusTopic: focusMeta?.isTopic == true ? focusMeta?.sessionId : nil
-            )
-            snapshot = LiveActivityCoordinator.Snapshot(
-                attributes: LeverActivityAttributes(space: space),
-                state: state
-            )
-        } else {
-            snapshot = nil
+        var snapshotsByScope: [String: LiveActivityCoordinator.Snapshot] = [:]
+        for scope in scopes where pushTargets.supports(scope: scope) {
+            let scopeActive = activeNowByKey.values.filter { $0.scope == scope }
+            let scopeTerminals = recentTerminalRuns.filter { liveActivityScope(forHost: $0.meta.deviceId) == scope }
+
+            let waitingList = scopeActive.filter(\.isWaiting).sorted { $0.meta.startedAt > $1.meta.startedAt }
+            let runningList = scopeActive.filter { !$0.isWaiting }.sorted { $0.meta.startedAt > $1.meta.startedAt }
+            let completedList = scopeTerminals.filter { !$0.failed }
+            let failedList = scopeTerminals.filter(\.failed)
+            let hasExisting = activities.hasActiveActivity(forScope: scope)
+
+            let phase: LeverActivityAttributes.ContentState.Phase?
+            let focusMeta: TrackedRunMeta?
+            switch mode {
+            case .always:
+                if let firstWait = waitingList.first {
+                    phase = .waitingUser
+                    focusMeta = firstWait.meta
+                } else if let firstRun = runningList.first {
+                    phase = .running
+                    focusMeta = firstRun.meta
+                } else if hasExisting, let firstFail = failedList.first {
+                    phase = .failed
+                    focusMeta = firstFail.meta
+                } else if hasExisting, let firstDone = completedList.first {
+                    phase = .completed
+                    focusMeta = firstDone.meta
+                } else {
+                    phase = nil
+                    focusMeta = nil
+                }
+            case .attention:
+                if let firstWait = waitingList.first {
+                    phase = .waitingUser
+                    focusMeta = firstWait.meta
+                } else if hasExisting, let firstFail = failedList.first {
+                    phase = .failed
+                    focusMeta = firstFail.meta
+                } else if hasExisting, let firstDone = completedList.first {
+                    phase = .completed
+                    focusMeta = firstDone.meta
+                } else {
+                    phase = nil
+                    focusMeta = nil
+                }
+            case .off:
+                phase = nil
+                focusMeta = nil
+            }
+
+            if let phase {
+                let earliestStart = scopeActive.map(\.meta.startedAt).min() ?? focusMeta?.startedAt
+                let state = LeverActivityAttributes.ContentState(
+                    phase: phase,
+                    runningCount: runningList.count,
+                    waitingCount: waitingList.count,
+                    completedCount: completedList.count,
+                    failedCount: failedList.count,
+                    startedAt: earliestStart.map { Int64($0.timeIntervalSince1970) },
+                    focusAgent: focusMeta?.agentName,
+                    focusTitle: focusMeta?.title,
+                    focusDevice: focusMeta?.deviceId,
+                    focusChat: focusMeta?.chatId,
+                    focusAgentId: focusMeta?.agentId,
+                    focusTopic: focusMeta?.isTopic == true ? focusMeta?.sessionId : nil
+                )
+                snapshotsByScope[scope] = LiveActivityCoordinator.Snapshot(
+                    scope: scope,
+                    attributes: LeverActivityAttributes(space: scope),
+                    state: state
+                )
+            }
         }
 
         activities.reconcile(
             enabled: true,
-            snapshot: snapshot,
-            hub: hubPath,
-            push: pushReady,
-            allowStartToken: allowStart
+            snapshotsByScope: snapshotsByScope,
+            pushTargets: pushTargets
         )
     }
 

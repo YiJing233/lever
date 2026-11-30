@@ -2,6 +2,12 @@ import ActivityKit
 import AppIntents
 import Foundation
 
+/// Process-local hook registered by the main app to notify Hub/Host when a Live
+/// Activity is dismissed from the lock screen / Dynamic Island button.
+enum LeverLiveActivityHooks {
+    nonisolated(unsafe) static var onDismissActivities: (@Sendable ([(id: String, scope: String)]) async -> Void)?
+}
+
 struct LeverActivityAttributes: ActivityAttributes, Hashable {
     struct ContentState: Codable, Hashable {
         enum Phase: String, Codable, Hashable {
@@ -29,6 +35,14 @@ struct LeverActivityAttributes: ActivityAttributes, Hashable {
             return Date(timeIntervalSince1970: TimeInterval(startedAt))
         }
 
+        func aggregateEquals(_ other: ContentState) -> Bool {
+            phase == other.phase
+                && runningCount == other.runningCount
+                && waitingCount == other.waitingCount
+                && completedCount == other.completedCount
+                && failedCount == other.failedCount
+        }
+
         var compactBadgeText: String {
             switch phase {
             case .waitingUser:
@@ -51,6 +65,9 @@ struct LeverActivityAttributes: ActivityAttributes, Hashable {
                 }
                 return "\(w) 项等待处理"
             case .running:
+                if completedCount > 0 {
+                    return "\(max(1, runningCount)) 运行 · \(completedCount) 已完成"
+                }
                 return "\(max(1, runningCount)) 个任务运行中"
             case .completed:
                 return completedCount > 1 ? "\(completedCount) 个任务已完成" : "任务已完成"
@@ -66,7 +83,7 @@ struct LeverActivityAttributes: ActivityAttributes, Hashable {
             switch phase {
             case .waitingUser: return "等待你确认"
             case .running: return "Lever 后台运行中"
-            case .completed: return "全部执行完成"
+            case .completed: return "任务已完成"
             case .failed: return "执行需要查看"
             }
         }
@@ -77,7 +94,11 @@ struct LeverActivityAttributes: ActivityAttributes, Hashable {
             }
             switch phase {
             case .waitingUser: return "点击前往审批或回答"
-            case .running: return "点击查看最新对话进度"
+            case .running:
+                if completedCount > 0 {
+                    return "已有 \(completedCount) 个任务完成，点击查看进度"
+                }
+                return "点击查看最新对话进度"
             case .completed: return "点击查看回复结果"
             case .failed: return "点击查看失败或中断详情"
             }
@@ -103,6 +124,12 @@ struct LeverActivityAttributes: ActivityAttributes, Hashable {
             } else {
                 let focusKind = (phase == .waitingUser || phase == .failed) ? "attention" : "active"
                 items.append(URLQueryItem(name: "focus", value: focusKind))
+                if space.hasPrefix("direct:") {
+                    let hostId = String(space.dropFirst("direct:".count))
+                    if !hostId.isEmpty {
+                        items.append(URLQueryItem(name: "device", value: hostId))
+                    }
+                }
             }
             link.queryItems = items
             return link.url
@@ -121,17 +148,25 @@ struct LeverActivityAttributes: ActivityAttributes, Hashable {
         }
     }
 
+    /// Opaque scope tag: "hub" (or legacy space UUID / "") for Hub-aggregated
+    /// activities, or "direct:<hostId>" for direct LAN host activities.
     let space: String
 }
 
-/// Immediately dismisses the current Lever Live Activity locally without network latency.
+/// Immediately dismisses the current Lever Live Activity locally and notifies
+/// Hub/Host in the background so future Push-to-Start waves are never blocked.
 struct DismissLeverLiveActivityIntent: LiveActivityIntent {
     static var title: LocalizedStringResource = "收起实时状态"
     static var description = IntentDescription("立即收起 Lever 灵动岛与锁屏实时状态")
 
     func perform() async throws -> some IntentResult {
-        for activity in Activity<LeverActivityAttributes>.activities {
+        let existing = Activity<LeverActivityAttributes>.activities
+        let dismissed = existing.map { (id: $0.id, scope: $0.attributes.space) }
+        for activity in existing {
             await activity.end(nil, dismissalPolicy: .immediate)
+        }
+        if !dismissed.isEmpty {
+            await LeverLiveActivityHooks.onDismissActivities?(dismissed)
         }
         return .result()
     }

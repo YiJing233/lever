@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"lever/internal/pushclient"
 	p "lever/internal/remoteproto"
 )
 
@@ -35,7 +36,7 @@ func TestDesktopActiveSilencesPushAndClearedSync(t *testing.T) {
 		_, _ = w.Write([]byte(`{"name":"ok"}`))
 	}))
 	defer fcm.Close()
-	h.push = &pushProviders{android: fcm.Client(), fcmURL: fcm.URL, firebase: &p.FirebaseClient{ProjectID: "test"}}
+	h.push = &pushclient.Providers{Android: fcm.Client(), FCMURL: fcm.URL, Firebase: &p.FirebaseClient{ProjectID: "test"}}
 
 	api := httptest.NewServer(h.Handler(nil))
 	defer api.Close()
@@ -200,7 +201,7 @@ func TestPushEventFiltersEnrichedSealAndTestEndpoint(t *testing.T) {
 		_, _ = w.Write([]byte(`{"name":"ok"}`))
 	}))
 	defer fcm.Close()
-	h.push = &pushProviders{android: fcm.Client(), fcmURL: fcm.URL, firebase: &p.FirebaseClient{ProjectID: "test"}}
+	h.push = &pushclient.Providers{Android: fcm.Client(), FCMURL: fcm.URL, Firebase: &p.FirebaseClient{ProjectID: "test"}}
 
 	api := httptest.NewServer(h.Handler(nil))
 	defer api.Close()

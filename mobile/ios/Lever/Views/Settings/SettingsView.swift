@@ -9,10 +9,28 @@ struct SettingsView: View {
     @State private var showReorderSheet = false
     @State private var showArchivedAgentsSheet = false
     @State private var showDelegationSettingsSheet = false
+    @State private var reconnectTarget: DeviceInfo?
     @State private var unpairTarget: String?
 
     private var isPushOn: Bool {
         store.pushSettings.enabled || store.coreStatus.pushEnabled == true
+    }
+
+    private var hasPushChannel: Bool {
+        store.pushSettings.available || store.pushTargets.anyAvailable
+    }
+
+    private var pushChannelLabel: String {
+        if store.pushTargets.hub && !store.pushTargets.directHostIds.isEmpty {
+            return "Lever Hub + 直连主机"
+        }
+        if store.pushTargets.hub {
+            return "Lever Hub"
+        }
+        if !store.pushTargets.directHostIds.isEmpty {
+            return "局域网直连主机"
+        }
+        return store.isDirectMode ? "直连主机" : "Lever Hub"
     }
 
     var body: some View {
@@ -32,7 +50,7 @@ struct SettingsView: View {
                 }
                 .padding(.vertical, 2)
 
-                if !store.isDirectMode && store.liveActivityMode != .off {
+                if hasPushChannel && store.liveActivityMode != .off {
                     Toggle(isOn: $store.liveActivitySilence) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("桌面活跃时暂停灵动岛推送")
@@ -44,6 +62,21 @@ struct SettingsView: View {
                         }
                     }
                     .tint(LeverTheme.switchTint)
+
+                    HStack {
+                        Text("推送通道状态")
+                            .font(.system(size: 14.5))
+                            .foregroundStyle(LeverTheme.inkPrimary)
+                        Spacer()
+                        HStack(spacing: 6) {
+                            Circle()
+                                .fill(liveActivityStatusDotColor)
+                                .frame(width: 7, height: 7)
+                            Text(liveActivityStatusText)
+                                .font(.system(size: 13))
+                                .foregroundStyle(LeverTheme.inkSecondary)
+                        }
+                    }
                 }
 
                 if store.liveActivityMode != .off && !store.systemLiveActivitiesEnabled {
@@ -70,40 +103,27 @@ struct SettingsView: View {
 
             // Notification Policy (Event Granularity + Privacy + Desktop-Active Silence)
             Section {
-                if !store.isDirectMode {
-                    Toggle(isOn: Binding(
-                        get: { isPushOn },
-                        set: { enabled in
-                            Task { await store.setPushEnabled(enabled) }
-                        }
-                    )) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("锁屏与后台通知")
-                                .font(.system(size: 15, weight: .medium))
-                                .foregroundStyle(LeverTheme.inkPrimary)
-                            Text(store.pushSettings.available || isPushOn ? "通过 Lever Hub 发送端到端加密 APNs 推送" : "当前 Hub 尚未配置 APNs 推送服务")
-                                .font(.system(size: 12))
-                                .foregroundStyle(LeverTheme.inkTertiary)
-                        }
+                Toggle(isOn: Binding(
+                    get: { isPushOn },
+                    set: { enabled in
+                        Task { await store.setPushEnabled(enabled) }
                     }
-                    .tint(LeverTheme.switchTint)
-                    .disabled(!store.pushSettings.available && !isPushOn)
-                } else {
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("锁屏与后台通知")
-                                .font(.system(size: 15, weight: .medium))
-                                .foregroundStyle(LeverTheme.inkPrimary)
-                            Text("后台系统推送需要连接 Lever Hub")
-                                .font(.system(size: 12))
-                                .foregroundStyle(LeverTheme.inkTertiary)
-                        }
-                        Spacer()
-                        Text("仅 Hub")
-                            .font(.system(size: 12.5))
+                )) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("锁屏与后台通知")
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundStyle(LeverTheme.inkPrimary)
+                        Text(hasPushChannel || isPushOn
+                             ? "通过 \(pushChannelLabel) 发送端到端加密 APNs 推送"
+                             : (store.isDirectMode
+                                ? "当前直连主机未配置 APNs / Push Relay（数据目录放 push.json 即可启用）"
+                                : "当前 Hub 尚未配置 APNs 推送服务"))
+                            .font(.system(size: 12))
                             .foregroundStyle(LeverTheme.inkTertiary)
                     }
                 }
+                .tint(LeverTheme.switchTint)
+                .disabled(!hasPushChannel && !isPushOn)
 
                 if let pushError = store.pushErrorMessage, !pushError.isEmpty {
                     HStack(alignment: .top, spacing: 8) {
@@ -140,7 +160,7 @@ struct SettingsView: View {
                     }
                 }
 
-                if !store.isDirectMode && isPushOn {
+                if isPushOn && hasPushChannel {
                     Toggle(isOn: $store.notifyRequests) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("待审批与提问")
@@ -283,7 +303,8 @@ struct SettingsView: View {
                             .foregroundStyle(LeverTheme.inkTertiary)
                     } else {
                         ForEach(store.hostDevices) { host in
-                            HStack(spacing: 10) {
+                            let isDirect = store.isDirectPeer(host.id)
+                            let rowContent = HStack(spacing: 10) {
                                 Image(systemName: host.platform == "darwin" ? "laptopcomputer" : "desktopcomputer")
                                     .font(.system(size: 17))
                                     .foregroundStyle(LeverTheme.inkPrimary)
@@ -296,31 +317,54 @@ struct SettingsView: View {
                                     Text(hostSubtitle(host))
                                         .font(.system(size: 12))
                                         .foregroundStyle(LeverTheme.inkTertiary)
+                                        .lineLimit(1)
                                 }
 
                                 Spacer()
 
-                                HStack(spacing: 5) {
-                                    Circle()
-                                        .fill(host.online ? LeverTheme.runningEmerald : LeverTheme.inkTertiary)
-                                        .frame(width: 7, height: 7)
-                                    Text(host.online ? "在线" : "离线")
-                                        .font(.system(size: 12.5))
-                                        .foregroundStyle(host.online ? LeverTheme.runningEmerald : LeverTheme.inkTertiary)
+                                if isDirect && !host.online {
+                                    Text("重连")
+                                        .font(.system(size: 12.5, weight: .semibold))
+                                        .foregroundStyle(LeverTheme.inkPrimary)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 4)
+                                        .background(LeverTheme.surfacePill)
+                                        .clipShape(Capsule())
+                                } else {
+                                    HStack(spacing: 5) {
+                                        Circle()
+                                            .fill(host.online ? LeverTheme.runningEmerald : LeverTheme.inkTertiary)
+                                            .frame(width: 7, height: 7)
+                                        Text(host.online ? "在线" : "离线")
+                                            .font(.system(size: 12.5))
+                                            .foregroundStyle(host.online ? LeverTheme.runningEmerald : LeverTheme.inkTertiary)
+                                    }
                                 }
 
-                                if store.coreStatus.directPeerIds?.contains(host.id) == true {
-                                    Button("解除", role: .destructive) {
-                                        unpairTarget = host.id
-                                        confirmUnpair = true
-                                    }
-                                    .font(.system(size: 12.5, weight: .medium))
-                                    .buttonStyle(.borderless)
+                                if isDirect {
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundStyle(LeverTheme.inkTertiary)
                                 }
                             }
                             .padding(.vertical, 2)
+                            .contentShape(Rectangle())
+
+                            Group {
+                                if isDirect {
+                                    Button {
+                                        Haptics.light()
+                                        reconnectTarget = host
+                                    } label: {
+                                        rowContent
+                                    }
+                                    .buttonStyle(.plain)
+                                } else {
+                                    rowContent
+                                }
+                            }
                             .swipeActions {
-                                if store.coreStatus.directPeerIds?.contains(host.id) == true {
+                                if isDirect {
                                     Button("解除直连", role: .destructive) {
                                         unpairTarget = host.id
                                         confirmUnpair = true
@@ -542,12 +586,16 @@ struct SettingsView: View {
             .modifier(SoftBottomScrollEdgeModifier())
             .task {
                 await store.refreshNotificationDiagnostics()
+                await store.refreshDirectPeerEndpoints()
                 if !store.isDirectMode {
                     await store.refreshPushSettings()
                 }
             }
             .sheet(isPresented: $pairAnother) {
                 PairingView(store: store)
+            }
+            .sheet(item: $reconnectTarget) { device in
+                DirectReconnectSheet(store: store, device: device)
             }
             .sheet(isPresented: $showReorderSheet) {
                 AgentReorderSheetView(store: store)
@@ -579,17 +627,44 @@ struct SettingsView: View {
             }
     }
 
+    private var liveActivityStatusDotColor: Color {
+        if !store.systemLiveActivitiesEnabled { return LeverTheme.approvalAmberDot }
+        if store.liveActivityDiagnostics.lastError != nil { return LeverTheme.unreadRed }
+        if store.liveActivityDiagnostics.startTokenSynced || store.liveActivityDiagnostics.activeTokenSyncedCount > 0 {
+            return LeverTheme.runningEmerald
+        }
+        return LeverTheme.approvalAmberDot
+    }
+
+    private var liveActivityStatusText: String {
+        if !store.systemLiveActivitiesEnabled { return "系统权限未开启" }
+        let diag = store.liveActivityDiagnostics
+        if let err = diag.lastError, !err.isEmpty {
+            return "同步异常"
+        }
+        if diag.activeCount > 0 {
+            return diag.activeTokenSyncedCount > 0 ? "已连接（\(pushChannelLabel)）" : "令牌同步中…"
+        }
+        if diag.startTokenSynced {
+            return "已就绪（\(pushChannelLabel)）"
+        }
+        return "等待系统分配令牌"
+    }
+
     private var liveActivityFooterText: String {
         if store.liveActivityMode == .off {
             return store.liveActivityMode.descriptionText
         }
-        if store.isDirectMode {
-            return "\(store.liveActivityMode.descriptionText)。当前为局域网直连，锁屏后台实时更新与远程唤起需连接 Lever Hub。"
+        if !hasPushChannel {
+            if store.isDirectMode {
+                return "\(store.liveActivityMode.descriptionText)。当前直连主机未配置 APNs / Push Relay，锁屏后台无法实时更新，因此不会创建离线灵动岛；在电脑端数据目录配置 push.json 或连接 Hub 即可启用。"
+            }
+            return "\(store.liveActivityMode.descriptionText)。当前 Hub 尚未配置 APNs 推送服务，灵动岛暂不可用。"
         }
-        if !isPushOn {
-            return "\(store.liveActivityMode.descriptionText)。开启下方「锁屏与后台通知」后可支持锁屏自动唤起与后台实时更新。"
+        if let err = store.liveActivityDiagnostics.lastError, !err.isEmpty {
+            return "\(store.liveActivityMode.descriptionText)。最近同步提示：\(err)"
         }
-        return "\(store.liveActivityMode.descriptionText)。已支持锁屏自动唤起与高优先级后台更新。"
+        return "\(store.liveActivityMode.descriptionText)。已通过 \(pushChannelLabel) 独立接入 APNs 实时更新与任务完成两阶段提醒（无需开启下方弹窗通知也可工作）。"
     }
 
     private func openSystemSettings() {
@@ -622,6 +697,9 @@ struct SettingsView: View {
             presence = "桌面打开活跃"
         } else {
             presence = "后台或已锁屏"
+        }
+        if let lanAddr = store.directPeerEndpoints[host.id]?.lanAddr, !lanAddr.isEmpty {
+            return "\(host.platform) · \(presence) · \(lanAddr)"
         }
         return "\(host.platform) · \(presence)"
     }
@@ -870,6 +948,257 @@ private struct DelegationSettingsSheetView: View {
             _ = try await store.saveDelegationSettings(deviceId: selectedDeviceId, settings: spec)
             Haptics.medium()
             store.showBanner("已更新委派协作策略")
+            dismiss()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+}
+
+struct DirectReconnectSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @Bindable var store: LeverStore
+    let device: DeviceInfo
+
+    @State private var addressText = ""
+    @State private var isConnecting = false
+    @State private var activeSavedAddress: String?
+    @State private var errorMessage: String?
+    @State private var showScanner = false
+    @State private var confirmUnpair = false
+
+    private var liveDevice: DeviceInfo {
+        store.hostDevices.first { $0.id == device.id } ?? device
+    }
+
+    private var savedAddresses: [String] {
+        store.directPeerEndpoints[device.id]?.savedAddresses ?? []
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    HStack(spacing: 12) {
+                        Image(systemName: liveDevice.platform == "darwin" ? "laptopcomputer" : "desktopcomputer")
+                            .font(.system(size: 20))
+                            .foregroundStyle(LeverTheme.inkPrimary)
+                            .frame(width: 36, height: 36)
+                            .background(LeverTheme.surfaceInset)
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(liveDevice.name)
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(LeverTheme.inkPrimary)
+                            HStack(spacing: 5) {
+                                Circle()
+                                    .fill(liveDevice.online ? LeverTheme.runningEmerald : LeverTheme.inkTertiary)
+                                    .frame(width: 7, height: 7)
+                                Text(liveDevice.online ? "当前在线" : "局域网未连接")
+                                    .font(.system(size: 12.5))
+                                    .foregroundStyle(liveDevice.online ? LeverTheme.runningEmerald : LeverTheme.inkSecondary)
+                            }
+                        }
+                        Spacer()
+                    }
+                    .padding(.vertical, 2)
+                } footer: {
+                    Text("设备身份与配对凭证保持不变，换网后只需更新当前局域网地址即可恢复直连，无需重新配对。")
+                }
+
+                Section {
+                    Button {
+                        Haptics.light()
+                        errorMessage = nil
+                        showScanner = true
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: "qrcode.viewfinder")
+                                .font(.system(size: 16, weight: .semibold))
+                            Text("扫描电脑端地址码")
+                                .font(.system(size: 15, weight: .semibold))
+                        }
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 44)
+                        .background(LeverTheme.inkPrimary)
+                        .foregroundStyle(LeverTheme.surface)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isConnecting)
+                    .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16))
+                } footer: {
+                    Text("在电脑端「设置 → 远程与设备」点击本机旁的「地址码」即可扫码。")
+                }
+
+                Section {
+                    HStack(spacing: 8) {
+                        TextField("输入电脑 IP（如 100.64.0.10）", text: $addressText)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .keyboardType(.URL)
+                            .font(.system(size: 14, design: .monospaced))
+                            .foregroundStyle(LeverTheme.inkPrimary)
+                            .submitLabel(.go)
+                            .onSubmit {
+                                let trimmed = addressText.trimmingCharacters(in: .whitespacesAndNewlines)
+                                if !trimmed.isEmpty {
+                                    Task { await connect(using: trimmed) }
+                                }
+                            }
+
+                        if addressText.isEmpty {
+                            Button("粘贴") {
+                                if let pasted = UIPasteboard.general.string {
+                                    addressText = pasted.trimmingCharacters(in: .whitespacesAndNewlines)
+                                    Haptics.light()
+                                }
+                            }
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(LeverTheme.inkSecondary)
+                        } else {
+                            Button {
+                                addressText = ""
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .foregroundStyle(LeverTheme.inkTertiary)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+
+                    Button {
+                        let trimmed = addressText.trimmingCharacters(in: .whitespacesAndNewlines)
+                        Task { await connect(using: trimmed) }
+                    } label: {
+                        HStack(spacing: 8) {
+                            Spacer()
+                            if isConnecting && activeSavedAddress == nil {
+                                ProgressView().controlSize(.small)
+                            }
+                            Text(isConnecting && activeSavedAddress == nil ? "正在校验并连接…" : "连接并更新地址")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(LeverTheme.inkPrimary)
+                            Spacer()
+                        }
+                    }
+                    .disabled(isConnecting || addressText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                    if let err = errorMessage, !err.isEmpty {
+                        Text(err)
+                            .font(.system(size: 13))
+                            .foregroundStyle(LeverTheme.unreadRed)
+                    }
+                } header: {
+                    Text("手动输入局域网地址")
+                } footer: {
+                    Text("默认使用固定端口 4779，直接输入电脑 IP 即可；也可输入完整 IP:端口。连接前会校验设备 Ed25519 公钥，不会误连其他设备。")
+                }
+
+                if !savedAddresses.isEmpty {
+                    Section {
+                        ForEach(Array(savedAddresses.enumerated()), id: \.element) { index, addr in
+                            Button {
+                                Task { await connect(using: addr, savedAddress: addr) }
+                            } label: {
+                                HStack(spacing: 10) {
+                                    Text(addr)
+                                        .font(.system(size: 13.5, design: .monospaced))
+                                        .foregroundStyle(LeverTheme.inkPrimary)
+                                        .lineLimit(1)
+
+                                    if index == 0 {
+                                        Text("最近使用")
+                                            .font(.system(size: 11, weight: .medium))
+                                            .foregroundStyle(LeverTheme.inkSecondary)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(LeverTheme.surfaceInset)
+                                            .clipShape(Capsule())
+                                    }
+
+                                    Spacer()
+
+                                    if isConnecting && activeSavedAddress == addr {
+                                        ProgressView().controlSize(.small)
+                                    } else {
+                                        Text("尝试")
+                                            .font(.system(size: 12.5, weight: .medium))
+                                            .foregroundStyle(LeverTheme.inkSecondary)
+                                    }
+                                }
+                            }
+                            .disabled(isConnecting)
+                        }
+                    } header: {
+                        Text("已记住的局域网地址")
+                    } footer: {
+                        Text("回到常用局域网时会自动并发尝试这些地址，也可以点按任意一条立即重连。")
+                    }
+                }
+
+                Section {
+                    Button(role: .destructive) {
+                        confirmUnpair = true
+                    } label: {
+                        Text("解除此设备直连")
+                    }
+                    .disabled(isConnecting)
+                }
+            }
+            .listStyle(.insetGrouped)
+            .scrollContentBackground(.hidden)
+            .background(LeverTheme.canvas)
+            .navigationTitle(liveDevice.online ? "连接地址" : "重新连接设备")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }
+                        .foregroundStyle(LeverTheme.inkSecondary)
+                }
+            }
+            .task {
+                await store.refreshDirectPeerEndpoints()
+            }
+            .sheet(isPresented: $showScanner) {
+                QRScannerSheet(
+                    title: "扫描地址码",
+                    hint: "对准电脑端「设置 → 远程与设备 → 地址码」",
+                    unavailableHint: "请返回上一页直接输入电脑端显示的局域网 IP"
+                ) { scanned in
+                    showScanner = false
+                    Task { await connect(using: scanned) }
+                }
+            }
+            .alert("解除设备配对？", isPresented: $confirmUnpair) {
+                Button("取消", role: .cancel) {}
+                Button("解除配对", role: .destructive) {
+                    Task {
+                        await store.unpair(peer: device.id)
+                        dismiss()
+                    }
+                }
+            } message: {
+                Text("将解除与「\(liveDevice.name)」的局域网直连配对。")
+            }
+        }
+    }
+
+    @MainActor
+    private func connect(using input: String, savedAddress: String? = nil) async {
+        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        isConnecting = true
+        activeSavedAddress = savedAddress
+        errorMessage = nil
+        defer {
+            isConnecting = false
+            activeSavedAddress = nil
+        }
+        do {
+            let result = try await store.reconnectDirectPeer(hostId: device.id, address: trimmed)
+            store.showBanner("已重新连接「\(result.device.name)」(\(result.lanAddr))")
             dismiss()
         } catch {
             errorMessage = error.localizedDescription

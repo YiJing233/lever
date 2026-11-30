@@ -155,9 +155,13 @@ final class LeverStore {
     @ObservationIgnored var liveRunsByDevice: [String: [ArchiveRecord]] = [:]
     @ObservationIgnored var trackedActiveRunsByKey: [String: TrackedRunMeta] = [:]
     @ObservationIgnored var recentTerminalRuns: [RecentTerminalRun] = []
-    @ObservationIgnored let activities = LiveActivityCoordinator()
+    @ObservationIgnored var activities: LiveActivityCoordinator { .shared }
     @ObservationIgnored private var pendingActivityLink: URL?
     @ObservationIgnored private var pendingPushPayload: String?
+
+    var pushTargets: PushTargets = PushTargets()
+    var directPeerEndpoints: [String: DirectPeerEndpoint] = [:]
+    var liveActivityDiagnostics: LiveActivityDiagnostics = LiveActivityCoordinator.shared.diagnostics
 
     var liveActivityMode: LiveActivityMode = .always {
         didSet {
@@ -165,7 +169,7 @@ final class LeverStore {
             UserDefaults.standard.set(liveActivityMode.rawValue, forKey: "lever.liveActivityMode")
             UserDefaults.standard.set(liveActivityMode != .off, forKey: "lever.lockScreenProgress")
             updateLiveActivity()
-            if !isDirectMode && !isApplyingRemotePushSettings {
+            if !isApplyingRemotePushSettings {
                 Task { await syncPushPreferencesToHub() }
             }
         }
@@ -174,7 +178,7 @@ final class LeverStore {
         didSet {
             guard oldValue != notifyRequests else { return }
             UserDefaults.standard.set(notifyRequests, forKey: "lever.notifyRequests")
-            if !isDirectMode && !isApplyingRemotePushSettings {
+            if !isApplyingRemotePushSettings {
                 Task { await syncPushPreferencesToHub() }
             }
         }
@@ -183,7 +187,7 @@ final class LeverStore {
         didSet {
             guard oldValue != notifyResults else { return }
             UserDefaults.standard.set(notifyResults, forKey: "lever.notifyResults")
-            if !isDirectMode && !isApplyingRemotePushSettings {
+            if !isApplyingRemotePushSettings {
                 Task { await syncPushPreferencesToHub() }
             }
         }
@@ -192,7 +196,7 @@ final class LeverStore {
         didSet {
             guard oldValue != notifyFailures else { return }
             UserDefaults.standard.set(notifyFailures, forKey: "lever.notifyFailures")
-            if !isDirectMode && !isApplyingRemotePushSettings {
+            if !isApplyingRemotePushSettings {
                 Task { await syncPushPreferencesToHub() }
             }
         }
@@ -201,7 +205,7 @@ final class LeverStore {
         didSet {
             guard oldValue != liveActivitySilence else { return }
             UserDefaults.standard.set(liveActivitySilence, forKey: "lever.liveActivitySilence")
-            if !isDirectMode && !isApplyingRemotePushSettings {
+            if !isApplyingRemotePushSettings {
                 Task { await syncPushPreferencesToHub() }
             }
         }
@@ -368,6 +372,13 @@ final class LeverStore {
         if UserDefaults.standard.object(forKey: "lever.deadlineRemindersEnabled") != nil {
             deadlineRemindersEnabled = UserDefaults.standard.bool(forKey: "lever.deadlineRemindersEnabled")
         }
+        if let rawTargets = UserDefaults.standard.data(forKey: "lever.pushTargets"),
+           let decoded = try? JSONDecoder().decode(PushTargets.self, from: rawTargets) {
+            pushTargets = decoded
+        }
+        LiveActivityCoordinator.shared.onDiagnosticsChanged = { [weak self] diag in
+            self?.liveActivityDiagnostics = diag
+        }
     }
 
     var isPaired: Bool { coreStatus.paired }
@@ -384,6 +395,14 @@ final class LeverStore {
 
     var hostDevices: [DeviceInfo] {
         devices.filter { $0.role != "controller" && !$0.revoked }
+    }
+
+    func isDirectPeer(_ deviceId: String) -> Bool {
+        coreStatus.directPeerIds?.contains(deviceId) == true
+    }
+
+    var firstOfflineDirectDevice: DeviceInfo? {
+        hostDevices.first { !$0.online && isDirectPeer($0.id) }
     }
 
     var anyDesktopActive: Bool {
@@ -436,12 +455,13 @@ final class LeverStore {
             await pair(link: autoLink)
         } else if coreStatus.paired {
             await restoreCachedWorkspace()
+            await refreshDirectPeerEndpoints()
             isBootstrapping = false
-            activities.startSystemObservers()
+            activities.startBackgroundObservers()
             await refreshNotificationDiagnostics()
+            await syncPushStateOnForeground(reconcileLiveActivity: false)
             await bridge.watch(true)
             await refreshAll(silent: true)
-            await syncPushStateOnForeground()
             startPollingLoop()
         } else {
             isBootstrapping = false
@@ -449,12 +469,13 @@ final class LeverStore {
         #else
         if coreStatus.paired {
             await restoreCachedWorkspace()
+            await refreshDirectPeerEndpoints()
             isBootstrapping = false
-            activities.startSystemObservers()
+            activities.startBackgroundObservers()
             await refreshNotificationDiagnostics()
+            await syncPushStateOnForeground(reconcileLiveActivity: false)
             await bridge.watch(true)
             await refreshAll(silent: true)
-            await syncPushStateOnForeground()
             startPollingLoop()
         } else {
             isBootstrapping = false
@@ -476,19 +497,24 @@ final class LeverStore {
         #endif
     }
 
-    func handleScenePhase(_ phase: ScenePhase) {
+    func handleScenePhase(_ phase: ScenePhase, networkChanged: Bool = false) {
         switch phase {
         case .active:
             guard isPaired else { return }
             prewarmActiveConversationMarkdown()
             sceneLifecycleTask?.cancel()
             sceneLifecycleTask = Task {
-                await bridge.prepareReconnect()
+                if networkChanged {
+                    await bridge.networkChanged()
+                } else {
+                    await bridge.prepareReconnect()
+                }
                 guard !Task.isCancelled else { return }
                 await refreshNotificationDiagnostics()
+                await syncPushStateOnForeground(reconcileLiveActivity: false)
                 await bridge.watch(true)
                 await refreshAll(silent: true)
-                await syncPushStateOnForeground()
+                await refreshDirectPeerEndpoints()
                 startPollingLoop()
             }
         case .inactive:
@@ -514,6 +540,12 @@ final class LeverStore {
             openPendingActivity()
             return
         }
+        if url.scheme == "leverdevice", url.host == "addr" {
+            guard isPaired else { return }
+            let raw = url.absoluteString
+            Task { await reconnectDirectLink(raw) }
+            return
+        }
         let raw = url.absoluteString
         guard bridge.isValidPairLink(raw) else { return }
         if !isPaired {
@@ -529,7 +561,14 @@ final class LeverStore {
               let parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return }
         func field(_ name: String) -> String? { parts.queryItems?.first { $0.name == name }?.value }
         let linkSpace = field("space") ?? ""
-        if !linkSpace.isEmpty, linkSpace != activeSpace?.id { return }
+        let directScopeHost: String?
+        if linkSpace.hasPrefix("direct:") {
+            let hostId = String(linkSpace.dropFirst("direct:".count))
+            directScopeHost = hostId.isEmpty ? nil : hostId
+        } else {
+            directScopeHost = nil
+            if !linkSpace.isEmpty, linkSpace != "hub", linkSpace != activeSpace?.id { return }
+        }
 
         if let tab = field("tab"), !tab.isEmpty {
             pendingActivityLink = nil
@@ -538,7 +577,8 @@ final class LeverStore {
         }
 
         if let focus = field("focus"), !focus.isEmpty {
-            if let route = resolveFocusRoute(focus: focus) {
+            let preferredDevice = field("device") ?? directScopeHost
+            if let route = resolveFocusRoute(focus: focus, deviceId: preferredDevice) {
                 pendingActivityLink = nil
                 pendingNavigationRoute = route
             } else if !cachedFeedRows.isEmpty {
@@ -557,9 +597,16 @@ final class LeverStore {
         pendingNavigationRoute = ChatRoute(deviceId: device, agentId: agent, chatId: chat, isPrivate: conversation.isPrivate, initialTopicId: topic)
     }
 
-    private func resolveFocusRoute(focus: String) -> ChatRoute? {
+    private func resolveFocusRoute(focus: String, deviceId: String? = nil) -> ChatRoute? {
+        let rows: [AgentFeedRow]
+        if let deviceId, !deviceId.isEmpty {
+            let scoped = cachedFeedRows.filter { $0.device.id == deviceId }
+            rows = scoped.isEmpty ? cachedFeedRows : scoped
+        } else {
+            rows = cachedFeedRows
+        }
         if focus == "attention" {
-            if let row = cachedFeedRows.first(where: { $0.pendingApprovalCount > 0 }) {
+            if let row = rows.first(where: { $0.pendingApprovalCount > 0 }) {
                 if let topic = row.activeTopics.first(where: { $0.pendingCount > 0 || $0.status == "approval" }) {
                     return ChatRoute(
                         deviceId: row.device.id,
@@ -580,9 +627,9 @@ final class LeverStore {
                 }
             }
         }
-        if let row = cachedFeedRows.first(where: { $0.isRunning || $0.pendingApprovalCount > 0 })
-            ?? cachedFeedRows.first(where: { $0.unreadSessionCount > 0 })
-            ?? cachedFeedRows.first {
+        if let row = rows.first(where: { $0.isRunning || $0.pendingApprovalCount > 0 })
+            ?? rows.first(where: { $0.unreadSessionCount > 0 })
+            ?? rows.first {
             if let topic = row.activeTopics.first(where: { $0.pendingCount > 0 || $0.status == "approval" || $0.status == "running" }) {
                 return ChatRoute(
                     deviceId: row.device.id,
@@ -615,7 +662,7 @@ final class LeverStore {
     }
 
     func handleAPNsDeviceToken(_ tokenHex: String) {
-        guard isPaired, !isDirectMode else { return }
+        guard isPaired else { return }
         Task {
             do {
                 pushErrorMessage = nil
@@ -735,15 +782,69 @@ final class LeverStore {
             try await bridge.pair(link: trimmed, deviceName: deviceName)
             pendingPairLink = nil
             coreStatus = try await bridge.status()
+            await refreshDirectPeerEndpoints()
             Haptics.success()
+            await bridge.watch(true)
+            await refreshPushSettings(reconcileLiveActivity: false)
+            await refreshAll(silent: false)
+            startPollingLoop()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func refreshDirectPeerEndpoints() async {
+        guard isPaired else {
+            directPeerEndpoints = [:]
+            return
+        }
+        if let list: [DirectPeerEndpoint] = try? await bridge.request("GET", path: "/native/direct-peers") {
+            directPeerEndpoints = Dictionary(uniqueKeysWithValues: list.map { ($0.nodeId, $0) })
+        }
+    }
+
+    @discardableResult
+    func reconnectDirectPeer(hostId: String, address: String) async throws -> DirectReconnectResult {
+        let result: DirectReconnectResult = try await bridge.request(
+            "POST",
+            path: "/native/direct-peers/\(hostId)/reconnect",
+            body: ["address": address]
+        )
+        directPeerEndpoints[result.nodeId] = DirectPeerEndpoint(
+            nodeId: result.nodeId,
+            hostName: result.device.name,
+            hostPlatform: result.device.platform,
+            lanAddr: result.lanAddr,
+            lanAddrs: result.lanAddrs
+        )
+        Haptics.success()
+        await bridge.watch(true)
+        await refreshAll(silent: false)
+        startPollingLoop()
+        return result
+    }
+
+    func reconnectDirectLink(_ link: String) async {
+        do {
+            let result: DirectReconnectResult = try await bridge.request(
+                "POST",
+                path: "/native/direct-peers/reconnect-link",
+                body: ["link": link]
+            )
+            directPeerEndpoints[result.nodeId] = DirectPeerEndpoint(
+                nodeId: result.nodeId,
+                hostName: result.device.name,
+                hostPlatform: result.device.platform,
+                lanAddr: result.lanAddr,
+                lanAddrs: result.lanAddrs
+            )
+            Haptics.success()
+            showBanner("已重新连接「\(result.device.name)」")
             await bridge.watch(true)
             await refreshAll(silent: false)
             startPollingLoop()
-            if !isDirectMode {
-                await refreshPushSettings()
-            }
         } catch {
-            errorMessage = error.localizedDescription
+            showBanner(error.localizedDescription)
         }
     }
 
@@ -789,6 +890,7 @@ final class LeverStore {
         pruneTopicPinState(retainingDeviceIds: retained)
         await resetWorkspaceState(clearDisk: false)
         coreStatus = remaining
+        await refreshDirectPeerEndpoints()
         await bridge.watch(true)
         await refreshAll(silent: false)
         startPollingLoop()
@@ -823,7 +925,10 @@ final class LeverStore {
             draftVersion &+= 1
             draftDiscardToken &+= 1
         }
-        activities.reconcile(enabled: false, snapshot: nil, hub: spacePath, push: false, allowStartToken: false)
+        pushTargets = PushTargets()
+        directPeerEndpoints = [:]
+        UserDefaults.standard.removeObject(forKey: "lever.pushTargets")
+        activities.reconcile(enabled: false, snapshotsByScope: [:], pushTargets: PushTargets())
         pendingActivityLink = nil
         pendingPushPayload = nil
         pendingTabSelection = nil
@@ -911,16 +1016,17 @@ final class LeverStore {
         systemLiveActivitiesEnabled = ActivityAuthorizationInfo().areActivitiesEnabled
     }
 
-    func syncPushStateOnForeground() async {
+    func syncPushStateOnForeground(reconcileLiveActivity: Bool = true) async {
         guard isPaired else { return }
-        if !isDirectMode {
-            await refreshPushSettings()
-            if (pushSettings.enabled || coreStatus.pushEnabled == true),
-               systemNotificationStatus == .authorized {
-                UIApplication.shared.registerForRemoteNotifications()
-            }
+        await refreshPushSettings(reconcileLiveActivity: reconcileLiveActivity)
+        if (pushSettings.enabled || coreStatus.pushEnabled == true),
+           pushSettings.available,
+           systemNotificationStatus == .authorized {
+            UIApplication.shared.registerForRemoteNotifications()
         }
-        updateLiveActivity()
+        if reconcileLiveActivity {
+            updateLiveActivity()
+        }
         syncAppIconBadge()
     }
 
@@ -933,13 +1039,21 @@ final class LeverStore {
         }
     }
 
-    func refreshPushSettings() async {
-        guard let sPath = spacePath, !isDirectMode else { return }
-        if let settings: PushSettings = try? await bridge.request("GET", path: "\(sPath)/push") {
+    func refreshPushSettings(reconcileLiveActivity: Bool = true) async {
+        guard isPaired else { return }
+        if let targets: PushTargets = try? await bridge.request("GET", path: "/native/push/targets") {
+            if pushTargets != targets {
+                pushTargets = targets
+                if let encoded = try? JSONEncoder().encode(targets) {
+                    UserDefaults.standard.set(encoded, forKey: "lever.pushTargets")
+                }
+            }
+        }
+        if let settings: PushSettings = try? await bridge.request("GET", path: "/native/push") {
             pushSettings = settings
+            isApplyingRemotePushSettings = true
+            defer { isApplyingRemotePushSettings = false }
             if settings.enabled {
-                isApplyingRemotePushSettings = true
-                defer { isApplyingRemotePushSettings = false }
                 if let remoteSilence = settings.silenceWhenDesktopActive {
                     silenceWhenDesktopActive = remoteSilence
                 }
@@ -952,6 +1066,8 @@ final class LeverStore {
                 if let remoteFail = settings.notifyFailures {
                     notifyFailures = remoteFail
                 }
+            }
+            if settings.available {
                 if let remoteModeRaw = settings.liveActivityMode,
                    let remoteMode = LiveActivityMode(rawValue: remoteModeRaw) {
                     liveActivityMode = remoteMode
@@ -960,18 +1076,19 @@ final class LeverStore {
                     liveActivitySilence = remoteLaSilence
                 }
             }
-            updateLiveActivity()
+            if reconcileLiveActivity {
+                updateLiveActivity()
+            }
         }
     }
 
     func setSilenceWhenDesktopActive(_ enabled: Bool) async {
         silenceWhenDesktopActive = enabled
-        guard !isDirectMode else { return }
         await syncPushPreferencesToHub()
     }
 
     func syncPushPreferencesToHub() async {
-        guard let sPath = spacePath, !isDirectMode else { return }
+        guard isPaired else { return }
         let body = PushPreferencesRequest(
             silenceWhenDesktopActive: silenceWhenDesktopActive,
             notifyRequests: notifyRequests,
@@ -980,17 +1097,13 @@ final class LeverStore {
             liveActivityMode: liveActivityMode.rawValue,
             liveActivitySilence: liveActivitySilence
         )
-        if let updated: PushSettings = try? await bridge.request("PATCH", path: "\(sPath)/push", body: body) {
+        if let updated: PushSettings = try? await bridge.request("PATCH", path: "/native/push", body: body) {
             pushSettings = updated
         }
     }
 
     func setPushEnabled(_ enabled: Bool) async {
         pushErrorMessage = nil
-        guard !isDirectMode else {
-            pushErrorMessage = "锁屏与后台通知需要连接 Lever Hub"
-            return
-        }
         if !enabled {
             do {
                 try await bridge.disablePush()
@@ -1001,6 +1114,12 @@ final class LeverStore {
                 pushErrorMessage = error.localizedDescription
                 errorMessage = error.localizedDescription
             }
+            return
+        }
+        guard pushSettings.available || pushTargets.anyAvailable else {
+            pushErrorMessage = isDirectMode
+                ? "当前直连主机尚未配置 APNs / Push Relay（在电脑端数据目录配置 push.json 后重启即可启用）"
+                : "当前 Hub 尚未配置 APNs 推送服务"
             return
         }
         do {
@@ -1036,16 +1155,13 @@ final class LeverStore {
     }
 
     func sendTestPush() async {
-        guard let sPath = spacePath, !isDirectMode else {
-            pushErrorMessage = "测试远端推送需要连接 Lever Hub"
-            return
-        }
+        guard isPaired else { return }
         guard !isTestingPush else { return }
         isTestingPush = true
         pushErrorMessage = nil
         defer { isTestingPush = false }
         do {
-            try await bridge.requestVoid("POST", path: "\(sPath)/push/test")
+            try await bridge.requestVoid("POST", path: "/native/push/test")
             showBanner("测试通知已发出，请留意系统横幅")
         } catch {
             pushErrorMessage = "测试通知发送失败：\(error.localizedDescription)"

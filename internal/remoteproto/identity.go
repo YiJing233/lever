@@ -91,6 +91,8 @@ func ValidPeerAddress(address string) bool {
 	return true
 }
 
+var ErrHostIdentityMismatch = errors.New("Host identity mismatch")
+
 func PeerCertificate(cs tls.ConnectionState, expected []byte) (ed25519.PublicKey, error) {
 	if len(cs.PeerCertificates) == 1 {
 		leaf := cs.PeerCertificates[0]
@@ -100,7 +102,7 @@ func PeerCertificate(cs tls.ConnectionState, expected []byte) (ed25519.PublicKey
 			return key, nil
 		}
 	}
-	return nil, errors.New("Host identity mismatch")
+	return nil, ErrHostIdentityMismatch
 }
 
 // ProbeLANIdentity queries /identity over TLS 1.3 and verifies the leaf Ed25519

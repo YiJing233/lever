@@ -172,7 +172,7 @@ func (h *Host) Manage(ctx context.Context, in Management) (any, error) {
 			hostName = "Lever"
 		}
 		h.mu.Lock()
-		lanAddr, lanError := h.lanAddr, h.lanError
+		lanAddr, lanAddrs, lanError := h.lanAddr, slices.Clone(h.lanAddrs), h.lanError
 		h.mu.Unlock()
 		return map[string]any{
 			"deviceId":       h.App.Store.DeviceID,
@@ -181,6 +181,8 @@ func (h *Host) Manage(ctx context.Context, in Management) (any, error) {
 			"login":          device.LoginEnabled(h.App.Store.Dir),
 			"loginSupported": runtime.GOOS == "darwin" || runtime.GOOS == "windows",
 			"lanAddr":        lanAddr,
+			"lanAddrs":       lanAddrs,
+			"lanAddrLink":    p.DirectAddrLink(lanAddr, h.App.Store.DeviceID, hostName),
 			"lanError":       lanError,
 			"policy":         readLocalPolicy(ctx, h.App.Store.DB),
 		}, nil

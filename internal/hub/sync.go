@@ -58,7 +58,7 @@ func (h *Hub) connect(w http.ResponseWriter, r *http.Request, a principal) error
 	k := deviceKey{a.space, a.device}
 	l := &link{checkpoint: make(chan struct{}, 1), conn: ws, tunnelID: p.NewID(), ended: make(chan struct{})}
 	defer close(l.ended)
-	hello := p.Frame{Features: []string{p.FeatureTunnel, p.FeatureHotCache, p.FeatureMailbox}, TunnelID: l.tunnelID, Type: "hello", Protocol: p.Version, SpaceID: a.space, DeviceID: a.device}
+	hello := p.Frame{Features: []string{p.FeatureTunnel, p.FeatureHotCache, p.FeatureMailbox, p.FeatureLiveRuns}, TunnelID: l.tunnelID, Type: "hello", Protocol: p.Version, SpaceID: a.space, DeviceID: a.device}
 	err = h.db.QueryRow("UPDATE devices SET generation=generation+1,seen=? WHERE space_id=? AND id=? AND token=? AND revoked=0 RETURNING generation,epoch,version", time.Now().Unix(), a.space, a.device, a.token).Scan(&l.generation, &hello.Epoch, &hello.Version)
 	if err != nil {
 		return nil
@@ -70,17 +70,26 @@ func (h *Hub) connect(w http.ResponseWriter, r *http.Request, a principal) error
 		return nil
 	}
 	h.links[k] = l
+	if t := h.disconnectTimers[k]; t != nil {
+		t.Stop()
+		delete(h.disconnectTimers, k)
+	}
 	h.mu.Unlock()
 	if old != nil {
 		old.conn.Close()
 	}
 	h.notify(a.space)
 	defer func() {
+		removed := false
 		h.mu.Lock()
 		if h.links[k] == l {
 			delete(h.links, k)
+			removed = true
 		}
 		h.mu.Unlock()
+		if removed && a.role.Executes() {
+			h.scheduleHostLiveRunsExpiry(k, a.user)
+		}
 		h.notify(a.space)
 	}()
 	if err = h.db.QueryRow("SELECT policy FROM spaces WHERE id=?", a.space).Scan(&hello.Policy); err != nil {
@@ -120,6 +129,7 @@ func (h *Hub) connect(w http.ResponseWriter, r *http.Request, a principal) error
 			if f.Node == nil || f.Node.NodeID != a.device || !f.Node.Supports(p.FeaturePeer) {
 				return nil
 			}
+			f.Node.LANAddrs = p.SanitizePeerAddrs(f.Node.LANAddrs)
 			result, err := h.db.ExecContext(ctx, "UPDATE devices SET node=? WHERE space_id=? AND id=? AND generation=? AND pub=? AND revoked=0", encoded(f.Node), k.space, k.device, l.generation, f.Node.PublicKey)
 			if err != nil {
 				return nil
@@ -154,6 +164,15 @@ func (h *Hub) connect(w http.ResponseWriter, r *http.Request, a principal) error
 				case ch.(chan bool) <- f.Idle:
 				default:
 				}
+			}
+		case "live_runs":
+			if len(f.LiveRuns) > 128 {
+				return nil
+			}
+			if err := write(h.db, func(tx *sql.Tx) error {
+				return replaceHostLiveRuns(tx, k.space, k.device, a.user, f.LiveRuns)
+			}); err != nil {
+				return nil
 			}
 		case "desktop_presence":
 			var until int64

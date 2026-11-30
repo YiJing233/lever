@@ -326,6 +326,14 @@ type ClearSync struct {
 	DeviceID string      `json:"deviceId,omitempty"`
 	Items    []ClearMark `json:"items"`
 }
+type LiveRunItem struct {
+	RunID      string `json:"runId"`
+	SessionID  string `json:"sessionId,omitempty"`
+	Phase      string `json:"phase"`
+	Pending    int    `json:"pending,omitempty"`
+	StartedAt  int64  `json:"startedAt,omitempty"`
+	FinishedAt int64  `json:"finishedAt,omitempty"`
+}
 type Frame struct {
 	Features      []string        `json:"features,omitempty"`
 	TunnelID      string          `json:"tunnelId,omitempty"`
@@ -352,6 +360,7 @@ type Frame struct {
 	Changes       []Change        `json:"changes,omitempty"`
 	ReadMarks     []ReadMark      `json:"readMarks,omitempty"`
 	ClearMarks    []ClearMark     `json:"clearMarks,omitempty"`
+	LiveRuns      []LiveRunItem   `json:"liveRuns,omitempty"`
 }
 type ChatRef struct {
 	DeviceID  string `json:"deviceId"`
@@ -472,6 +481,7 @@ const (
 	FeatureWorks             = "works_v1"
 	FeatureAutomations       = "automations_v1"
 	FeatureMailbox           = "mailbox_v1"
+	FeatureLiveRuns          = "live_runs_v1"
 )
 
 type BrowseRootInfo struct {
@@ -481,6 +491,7 @@ type BrowseRootInfo struct {
 
 type NodeDescriptor struct {
 	BrowseRoots           []BrowseRootInfo `json:"browseRoots,omitempty"`
+	LANAddrs              []string         `json:"lanAddrs,omitempty"`
 	LeverVersion          string           `json:"leverVersion,omitempty"`
 	DelegationEnabled     *bool            `json:"delegationEnabled,omitempty"`
 	CacheEpoch            string           `json:"cacheEpoch,omitempty"`

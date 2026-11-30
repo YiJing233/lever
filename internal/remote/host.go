@@ -24,6 +24,7 @@ import (
 	"lever/internal/device"
 	"lever/internal/lanclient"
 	"lever/internal/model"
+	"lever/internal/pushclient"
 	p "lever/internal/remoteproto"
 	"lever/internal/store"
 )
@@ -41,11 +42,15 @@ type Host struct {
 	listenAddr, advertiseAddr string
 	lan                       *lanServer
 	lanAddr                   string
+	lanAddrs                  []string
 	lanError                  string
 	lanAttempts               int
 	lanTickets                map[string]int64
 	lanNoncesMu               sync.Mutex
 	lanNonces                 map[string]int64
+	pushMu                    sync.RWMutex
+	push                      *pushclient.Providers
+	pushWake                  chan struct{}
 	App                       *app.App
 	ctx                       context.Context
 	cancel                    context.CancelFunc
@@ -122,7 +127,8 @@ func readLocalPolicy(ctx context.Context, db *sql.DB) LocalPolicy {
 // Start runs remote access. works serves the local Works API to paired devices.
 func Start(a *app.App, works http.Handler) *Host {
 	ctx, cancel := context.WithCancel(a.Context())
-	h := &Host{works: works, nodes: map[string]*connectedNode{}, nodesChanged: make(chan struct{}, 1), App: a, ctx: ctx, cancel: cancel, configChanged: make(chan struct{}, 1), clients: map[model.SharedScope]*connection{}, lanTickets: map[string]int64{}}
+	h := &Host{works: works, nodes: map[string]*connectedNode{}, nodesChanged: make(chan struct{}, 1), pushWake: make(chan struct{}, 1), App: a, ctx: ctx, cancel: cancel, configChanged: make(chan struct{}, 1), clients: map[model.SharedScope]*connection{}, lanTickets: map[string]int64{}}
+	h.loadInitialPushConfig()
 	h.lanClient.OnAddressResolved = func(_ p.ClientState, host, addr string) {
 		if host == "" || addr == "" {
 			return
@@ -133,9 +139,10 @@ func Start(a *app.App, works http.Handler) *Host {
 			_, _ = h.App.Store.DB.ExecContext(wctx, "UPDATE remote_peers SET address=? WHERE node_id=? AND address<>?", addr, host, addr)
 		}()
 	}
-	h.wg.Add(2)
+	h.wg.Add(3)
 	go h.pollNodes()
 	go h.manage()
+	go h.runDirectPush()
 	return h
 }
 func (h *Host) Close() { h.cancel(); h.wg.Wait() }
@@ -233,11 +240,13 @@ func (h *Host) syncLANLocked(want bool) (string, error) {
 		h.mu.Lock()
 		h.lanError = ""
 		h.lanAddr = ""
+		h.lanAddrs = nil
 		if err != nil {
 			h.lanError = err.Error()
 		} else {
 			h.lan = lan
 			h.lanAddr = lan.addr
+			h.lanAddrs = lan.allAddrs()
 		}
 		h.mu.Unlock()
 		if err != nil {
@@ -250,6 +259,7 @@ func (h *Host) syncLANLocked(want bool) (string, error) {
 		h.lan = nil
 		h.mu.Lock()
 		h.lanAddr = ""
+		h.lanAddrs = nil
 		h.lanError = ""
 		h.mu.Unlock()
 	}
@@ -492,6 +502,11 @@ func (h *Host) sync(ctx context.Context, c *connection) error {
 	lastPresenceAt := time.Time{}
 	lastDescriptor := ""
 	var checkedDescriptorAt time.Time
+	supportsLiveRuns := slices.Contains(hello.Features, p.FeatureLiveRuns)
+	var lastLiveRunsRev int64 = -1
+	lastLiveRunsDigest := ""
+	lastLiveRunsEmpty := true
+	var checkedLiveRunsAt time.Time
 	sendPresence := func(force bool) error {
 		if !m.Role.Executes() {
 			return nil
@@ -507,6 +522,24 @@ func (h *Host) sync(ctx context.Context, c *connection) error {
 					return err
 				}
 				lastDescriptor = data
+			}
+		}
+		if supportsLiveRuns {
+			var rev int64
+			_ = h.App.Store.DB.QueryRowContext(ctx, "SELECT revision FROM peer_clock WHERE singleton=1").Scan(&rev)
+			if force || rev != lastLiveRunsRev || (!lastLiveRunsEmpty && time.Since(checkedLiveRunsAt) >= 5*time.Second) {
+				checkedLiveRunsAt = time.Now()
+				if items, err := liveRunsSnapshot(ctx, h.App.Store.DB, m.Hub.ID, m.SpaceID); err == nil {
+					lastLiveRunsRev = rev
+					digest := store.JSON(items)
+					if force || digest != lastLiveRunsDigest {
+						if err = send(p.Frame{Type: "live_runs", LiveRuns: items}); err != nil {
+							return err
+						}
+						lastLiveRunsDigest = digest
+						lastLiveRunsEmpty = len(items) == 0
+					}
+				}
 			}
 		}
 		active := h.App.DesktopActive()

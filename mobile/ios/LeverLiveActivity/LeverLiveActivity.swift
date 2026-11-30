@@ -24,8 +24,8 @@ struct LeverLiveActivity: Widget {
                 }
                 DynamicIslandExpandedRegion(.trailing) {
                     Group {
-                        if context.isStale {
-                            Text("待同步")
+                        if context.isStale && !state.ended {
+                            Text("连接中断")
                                 .font(.caption2.weight(.medium))
                                 .foregroundStyle(.secondary)
                         } else if !state.ended, let started = state.startedDate {
@@ -45,16 +45,16 @@ struct LeverLiveActivity: Widget {
                 DynamicIslandExpandedRegion(.bottom) {
                     HStack(spacing: 10) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(context.isStale ? "锁屏状态已过期" : state.focusHeadline)
+                            Text(context.isStale && !state.ended ? "实时连接已中断" : state.focusHeadline)
                                 .font(.footnote.weight(.semibold))
                                 .lineLimit(1)
-                            Text(context.isStale ? "点开 Lever 同步最新进度" : state.focusSubtitle)
+                            Text(context.isStale && !state.ended ? "打开 Lever 重新同步最新进度" : state.focusSubtitle)
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
                         }
                         Spacer(minLength: 6)
-                        expandedActions(state: state, space: context.attributes.space, destination: dest, isStale: context.isStale)
+                        expandedActions(state: state, space: context.attributes.space, destination: dest, isStale: context.isStale && !state.ended)
                     }
                     .padding(.horizontal, 4)
                     .padding(.top, 2)
@@ -62,10 +62,10 @@ struct LeverLiveActivity: Widget {
             } compactLeading: {
                 statusIcon(state, size: 14)
             } compactTrailing: {
-                Text(context.isStale ? "待同步" : state.compactBadgeText)
+                Text(context.isStale && !state.ended ? "离线" : state.compactBadgeText)
                     .font(.caption2.weight(.semibold))
                     .monospacedDigit()
-                    .foregroundStyle(compactTextColor(state, isStale: context.isStale))
+                    .foregroundStyle(compactTextColor(state, isStale: context.isStale && !state.ended))
                     .lineLimit(1)
             } minimal: {
                 statusIcon(state, size: 14)
@@ -77,6 +77,7 @@ struct LeverLiveActivity: Widget {
     @ViewBuilder
     private func lockScreenView(_ context: ActivityViewContext<LeverActivityAttributes>) -> some View {
         let state = context.state
+        let isStale = context.isStale && !state.ended
         let dest = state.destination(space: context.attributes.space)
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 7) {
@@ -85,8 +86,8 @@ struct LeverLiveActivity: Widget {
                     .font(.subheadline.weight(.semibold))
                     .lineLimit(1)
                 Spacer(minLength: 8)
-                if context.isStale {
-                    Text("状态待同步")
+                if isStale {
+                    Text("连接中断")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 } else if !state.ended, let started = state.startedDate {
@@ -101,10 +102,10 @@ struct LeverLiveActivity: Widget {
             }
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(context.isStale ? "点击刷新最新任务状态" : state.focusHeadline)
+                    Text(isStale ? "打开 Lever 重新同步最新状态" : state.focusHeadline)
                         .font(.footnote.weight(.medium))
                         .lineLimit(1)
-                    if !context.isStale {
+                    if !isStale {
                         Text(state.focusSubtitle)
                             .font(.caption)
                             .foregroundStyle(.secondary)
@@ -112,7 +113,7 @@ struct LeverLiveActivity: Widget {
                     }
                 }
                 Spacer(minLength: 8)
-                expandedActions(state: state, space: context.attributes.space, destination: dest, isStale: context.isStale)
+                expandedActions(state: state, space: context.attributes.space, destination: dest, isStale: isStale)
             }
         }
         .padding(.horizontal, 16)
@@ -151,7 +152,7 @@ struct LeverLiveActivity: Widget {
         } else if isStale {
             if let overview = state.overviewDestination(space: space) {
                 Link(destination: overview) {
-                    Text("刷新")
+                    Text("同步")
                         .font(.caption.weight(.semibold))
                         .padding(.horizontal, 10)
                         .padding(.vertical, 5)

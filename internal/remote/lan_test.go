@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -453,5 +454,71 @@ func TestSyncLANRefreshesStaleIPAndDeadBonjour(t *testing.T) {
 	}
 	if !hasMDNS {
 		t.Fatal("expected Bonjour advertisement to be re-registered")
+	}
+}
+
+func TestLANListenerUsesPreferredOrPersistedPort(t *testing.T) {
+	s, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	h := &Host{App: &app.App{Store: s}, configChanged: make(chan struct{}, 1), lanTickets: map[string]int64{}}
+
+	// Occupy DefaultLANPort if free so we deterministically exercise persisted fallback port reuse.
+	blocker, blockErr := net.Listen("tcp", ":"+strconv.Itoa(p.DefaultLANPort))
+	if blockErr == nil {
+		defer blocker.Close()
+	}
+
+	addr1, err := h.syncLAN(true)
+	if err != nil {
+		t.Skipf("no non-loopback LAN IP available in test environment: %v", err)
+	}
+	_, port1, err := net.SplitHostPort(addr1)
+	if err != nil {
+		t.Fatalf("SplitHostPort(%q): %v", addr1, err)
+	}
+	var persisted string
+	if err := s.DB.QueryRow("SELECT value FROM settings WHERE key=?", lanListenPortSetting).Scan(&persisted); err != nil {
+		t.Fatalf("expected persisted lan_listen_port setting: %v", err)
+	}
+	if persisted != port1 {
+		t.Fatalf("persisted port = %q, want %q", persisted, port1)
+	}
+
+	// Stop and restart on the same store: should rebind the exact same persisted port.
+	_, _ = h.syncLAN(false)
+	addr2, err := h.syncLAN(true)
+	if err != nil {
+		t.Fatalf("second syncLAN failed: %v", err)
+	}
+	defer func() { _, _ = h.syncLAN(false) }()
+	_, port2, _ := net.SplitHostPort(addr2)
+	if port2 != port1 {
+		t.Fatalf("restarted LAN port = %q, want persisted %q", port2, port1)
+	}
+
+	// Descriptor includes LANAddrs only when m.lan=1.
+	scope, _, err := h.ensureDirectScope(t.Context(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	desc, err := h.descriptor(t.Context(), p.Membership{Hub: p.Identity{ID: scope.HubID}, SpaceID: scope.SpaceID, Role: p.Workstation})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(desc.LANAddrs) == 0 || desc.LANAddrs[0] != addr2 {
+		t.Fatalf("descriptor.LANAddrs = %v, want first %q", desc.LANAddrs, addr2)
+	}
+	if _, err := s.DB.Exec("UPDATE remote_memberships SET lan=0 WHERE hub=? AND space=?", scope.HubID, scope.SpaceID); err != nil {
+		t.Fatal(err)
+	}
+	descOff, err := h.descriptor(t.Context(), p.Membership{Hub: p.Identity{ID: scope.HubID}, SpaceID: scope.SpaceID, Role: p.Workstation})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(descOff.LANAddrs) != 0 {
+		t.Fatalf("descriptor.LANAddrs should be empty when lan=0, got %v", descOff.LANAddrs)
 	}
 }

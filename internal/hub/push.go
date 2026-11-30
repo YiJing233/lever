@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"lever/internal/model"
+	"lever/internal/pushclient"
 	p "lever/internal/remoteproto"
 )
 
@@ -55,25 +56,36 @@ func defaultPushSettings(available bool, firebase *p.FirebaseClient) p.PushSetti
 func (h *Hub) readPushSettings(ctx context.Context, space, device string, state *p.PushSettings) (bool, error) {
 	var silence, req, res, fail, laSilence bool
 	var laMode string
+	foundPush := false
 	err := h.db.QueryRowContext(ctx, `SELECT silence_when_desktop_active,notify_requests,notify_results,notify_failures,live_activity_mode,live_activity_silence
 		FROM push_devices WHERE space_id=? AND device_id=?`, space, device).Scan(&silence, &req, &res, &fail, &laMode, &laSilence)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
+	if err == nil {
+		foundPush = true
+		if !validLiveActivityMode(laMode) {
+			laMode = "always"
+		}
+		state.Enabled = true
+		state.SilenceWhenDesktopActive = silence
+		state.NotifyRequests = req
+		state.NotifyResults = res
+		state.NotifyFailures = fail
+		state.LiveActivityMode = laMode
+		state.LiveActivitySilence = laSilence
+	} else if !errors.Is(err, sql.ErrNoRows) {
 		return false, err
 	}
-	if !validLiveActivityMode(laMode) {
-		laMode = "always"
+	var devMode string
+	var devSilence bool
+	err = h.db.QueryRowContext(ctx, `SELECT mode,silence FROM live_activity_devices WHERE space_id=? AND device_id=?`, space, device).Scan(&devMode, &devSilence)
+	if err == nil {
+		if validLiveActivityMode(devMode) {
+			state.LiveActivityMode = devMode
+		}
+		state.LiveActivitySilence = devSilence
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return false, err
 	}
-	state.Enabled = true
-	state.SilenceWhenDesktopActive = silence
-	state.NotifyRequests = req
-	state.NotifyResults = res
-	state.NotifyFailures = fail
-	state.LiveActivityMode = laMode
-	state.LiveActivitySilence = laSilence
-	return true, nil
+	return foundPush, nil
 }
 
 func (h *Hub) pushDevice(w http.ResponseWriter, r *http.Request, a principal) error {
@@ -85,10 +97,10 @@ func (h *Hub) pushDevice(w http.ResponseWriter, r *http.Request, a principal) er
 		return err
 	}
 	var firebase *p.FirebaseClient
-	if h.push.available(platform) && platform == "android" {
-		firebase = h.push.firebase
+	if h.push.Available(platform) && platform == "android" {
+		firebase = h.push.Firebase
 	}
-	state := defaultPushSettings(h.push.available(platform), firebase)
+	state := defaultPushSettings(h.push.Available(platform), firebase)
 	switch r.Method {
 	case http.MethodPut:
 		if !state.Available {
@@ -154,8 +166,31 @@ func (h *Hub) pushDevice(w http.ResponseWriter, r *http.Request, a principal) er
 			if _, err := h.db.ExecContext(r.Context(), "UPDATE push_devices SET "+strings.Join(sets, ",")+" WHERE space_id=? AND device_id=?", args...); err != nil {
 				return err
 			}
-			if in.LiveActivityMode != nil && *in.LiveActivityMode == "off" {
-				_, _ = h.db.ExecContext(r.Context(), "DELETE FROM live_activities WHERE space=? AND recipient=?", a.space, a.device)
+		}
+		if platform == "ios" && (in.LiveActivityMode != nil || in.LiveActivitySilence != nil) {
+			if err := write(h.db, func(tx *sql.Tx) error {
+				mode := "always"
+				sil := 0
+				_ = tx.QueryRowContext(r.Context(), `SELECT mode,silence FROM live_activity_devices WHERE space_id=? AND device_id=?`, a.space, a.device).Scan(&mode, &sil)
+				if in.LiveActivityMode != nil {
+					mode = *in.LiveActivityMode
+				}
+				if in.LiveActivitySilence != nil {
+					sil = boolToInt(*in.LiveActivitySilence)
+				}
+				if _, err := tx.ExecContext(r.Context(), `INSERT INTO live_activity_devices(space_id,device_id,platform,mode,silence)
+					VALUES(?,?,'ios',?,?)
+					ON CONFLICT(space_id,device_id) DO UPDATE SET mode=excluded.mode,silence=excluded.silence`,
+					a.space, a.device, mode, sil); err != nil {
+					return err
+				}
+				if mode == "off" {
+					_, err := tx.ExecContext(r.Context(), "DELETE FROM live_activities WHERE space=? AND recipient=?", a.space, a.device)
+					return err
+				}
+				return syncUserLiveActivities(tx, a.space, a.user)
+			}); err != nil {
+				return err
 			}
 		}
 		found, err := h.readPushSettings(r.Context(), a.space, a.device, &state)
@@ -186,6 +221,9 @@ func (h *Hub) pushDevice(w http.ResponseWriter, r *http.Request, a principal) er
 		if _, err := h.db.ExecContext(r.Context(), "DELETE FROM push_devices WHERE space_id=? AND device_id=?", a.space, a.device); err != nil {
 			return err
 		}
+		if _, err := h.readPushSettings(r.Context(), a.space, a.device, &state); err != nil {
+			return err
+		}
 	default:
 		if _, err := h.readPushSettings(r.Context(), a.space, a.device, &state); err != nil {
 			return err
@@ -210,16 +248,16 @@ func (h *Hub) testPush(w http.ResponseWriter, r *http.Request, a principal) erro
 	if err != nil {
 		return err
 	}
-	if !h.push.available(platform) {
+	if !h.push.Available(platform) {
 		return problem{503, "Hub 尚未配置此平台的系统推送"}
 	}
 	notice := p.PushNotice{
-		HubID:   h.identity.ID,
-		SpaceID: a.space,
+		HubID:    h.identity.ID,
+		SpaceID:  a.space,
 		DeviceID: a.device,
-		RunID:   p.NewID(),
-		Kind:    "test",
-		Summary: "APNs 推送链路工作正常",
+		RunID:    p.NewID(),
+		Kind:     "test",
+		Summary:  "APNs 推送链路工作正常",
 	}
 	envelope, err := p.SealPush(notice, sealKey)
 	if err != nil {
@@ -227,8 +265,8 @@ func (h *Hub) testPush(w http.ResponseWriter, r *http.Request, a principal) erro
 	}
 	timeout, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 	defer cancel()
-	if err := h.push.send(timeout, platform, token, envelope); err != nil {
-		if errors.Is(err, errInvalidPushToken) {
+	if err := h.push.SendNotice(timeout, platform, token, envelope); err != nil {
+		if errors.Is(err, pushclient.ErrInvalidPushToken) {
 			_, _ = h.db.ExecContext(r.Context(), "DELETE FROM push_devices WHERE space_id=? AND device_id=? AND token=?", a.space, a.device, token)
 			return problem{410, "推送令牌已失效，请重新开启锁屏通知"}
 		}
@@ -298,6 +336,16 @@ func (h *Hub) registerPush(ctx context.Context, a principal, platform string, in
 	}
 	if n, err := res.RowsAffected(); err != nil || n != 1 {
 		return denied
+	}
+	if platform == "ios" {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO live_activity_devices(space_id,device_id,platform,mode,silence)
+			VALUES(?,?,'ios',?,?)
+			ON CONFLICT(space_id,device_id) DO UPDATE SET
+			mode=CASE WHEN ?=1 THEN excluded.mode ELSE live_activity_devices.mode END,
+			silence=CASE WHEN ?=1 THEN excluded.silence ELSE live_activity_devices.silence END`,
+			a.space, a.device, laMode, laSilenceVal, boolToInt(in.LiveActivityMode != nil), boolToInt(in.LiveActivitySilence != nil)); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }
@@ -519,9 +567,9 @@ func (h *Hub) deliverNext(ctx context.Context) (bool, error) {
 			return false, err
 		}
 		timeout, cancel := context.WithTimeout(ctx, 12*time.Second)
-		err = h.push.send(timeout, d.platform, d.token, envelope)
+		err = h.push.SendNotice(timeout, d.platform, d.token, envelope)
 		cancel()
-		if errors.Is(err, errInvalidPushToken) {
+		if errors.Is(err, pushclient.ErrInvalidPushToken) {
 			_, err = h.db.ExecContext(ctx, "DELETE FROM push_devices WHERE space_id=? AND device_id=? AND token=?", d.notice.SpaceID, d.recipient, d.token)
 			// A simultaneous token rotation should retry this job using the new token.
 			return true, err

@@ -1,3 +1,4 @@
+import Darwin
 import Network
 import SwiftUI
 import UIKit
@@ -33,6 +34,10 @@ final class LeverAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificatio
         let center = UNUserNotificationCenter.current()
         center.delegate = self
         registerNotificationCategories(center: center)
+        LeverBridge.shared.start()
+        MainActor.assumeIsolated {
+            LiveActivityCoordinator.shared.startBackgroundObservers()
+        }
         return true
     }
 
@@ -152,6 +157,7 @@ struct LeverApp: App {
     @Environment(\.scenePhase) private var scenePhase
     @State private var store = LeverStore()
     @State private var pathMonitor: NWPathMonitor?
+    @State private var networkTracker = NetworkFingerprintTracker()
 
     var body: some Scene {
         WindowGroup {
@@ -167,7 +173,8 @@ struct LeverApp: App {
                     store.handleIncomingURL(url)
                 }
                 .onChange(of: scenePhase) { _, phase in
-                    store.handleScenePhase(phase)
+                    let ipChanged = (phase == .active) ? networkTracker.consumeForegroundIPv4Change() : false
+                    store.handleScenePhase(phase, networkChanged: ipChanged)
                 }
         }
     }
@@ -183,20 +190,31 @@ struct LeverApp: App {
     private func startNetworkMonitor() {
         guard pathMonitor == nil else { return }
         let monitor = NWPathMonitor()
-        var lastSignature: String?
+        let tracker = networkTracker
         monitor.pathUpdateHandler = { path in
-            let ifaces = path.availableInterfaces
+            // Ignore transient virtual interfaces (awdl0, llw0, utun*, anpi*) and IPv6 RA
+            // gateway churn so routine peer-to-peer radio activity does not wipe verified LAN routes,
+            // while still detecting Wi-Fi A -> Wi-Fi B subnet switches via physical IPv4 addresses.
+            let physicalInterfaces = path.availableInterfaces.filter {
+                switch $0.type {
+                case .wifi, .wiredEthernet, .cellular, .loopback:
+                    return true
+                default:
+                    return false
+                }
+            }
+            let ifaces = physicalInterfaces
                 .map { "\($0.name):\($0.type)" }
                 .sorted()
                 .joined(separator: ",")
-            let gateways = path.gateways
-                .map { $0.debugDescription }
-                .sorted()
-                .joined(separator: ",")
-            let signature = "\(path.status)|\(ifaces)|\(gateways)|\(path.isExpensive)|\(path.isConstrained)"
-            let previous = lastSignature
-            lastSignature = signature
-            guard let previous, previous != signature else { return }
+            let lanNames = Set(
+                physicalInterfaces
+                    .filter { $0.type == .wifi || $0.type == .wiredEthernet }
+                    .map(\.name)
+            )
+            let ipv4s = NetworkFingerprintTracker.physicalIPv4Fingerprint(allowedNames: lanNames)
+            let signature = "\(path.status)|\(ifaces)|\(ipv4s)|\(path.isExpensive)|\(path.isConstrained)"
+            guard tracker.recordPathUpdate(signature: signature, ipv4s: ipv4s) else { return }
             let isSatisfied = path.status == .satisfied
             Task { @MainActor in
                 store.handleNetworkChanged(isSatisfied: isSatisfied)
@@ -204,6 +222,72 @@ struct LeverApp: App {
         }
         monitor.start(queue: DispatchQueue(label: "app.lever.mobile.network"))
         pathMonitor = monitor
+    }
+}
+
+private final class NetworkFingerprintTracker: @unchecked Sendable {
+    private let lock = NSLock()
+    private var lastSignature: String?
+    private var lastIPv4s: String?
+
+    func recordPathUpdate(signature: String, ipv4s: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        let previous = lastSignature
+        lastSignature = signature
+        lastIPv4s = ipv4s
+        return previous != nil && previous != signature
+    }
+
+    func consumeForegroundIPv4Change() -> Bool {
+        let current = Self.physicalIPv4Fingerprint(allowedNames: nil)
+        lock.lock()
+        defer { lock.unlock() }
+        guard let previous = lastIPv4s else {
+            lastIPv4s = current
+            return false
+        }
+        if previous != current {
+            lastIPv4s = current
+            return true
+        }
+        return false
+    }
+
+    static func physicalIPv4Fingerprint(allowedNames: Set<String>?) -> String {
+        var ifaddr: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return "" }
+        defer { freeifaddrs(ifaddr) }
+
+        var entries: [String] = []
+        var cursor: UnsafeMutablePointer<ifaddrs>? = first
+        while let current = cursor {
+            defer { cursor = current.pointee.ifa_next }
+            let flags = Int32(current.pointee.ifa_flags)
+            guard (flags & IFF_UP) != 0,
+                  (flags & IFF_RUNNING) != 0,
+                  (flags & IFF_LOOPBACK) == 0,
+                  let addr = current.pointee.ifa_addr,
+                  addr.pointee.sa_family == UInt8(AF_INET),
+                  let namePtr = current.pointee.ifa_name else {
+                continue
+            }
+            let name = String(cString: namePtr)
+            if let allowedNames {
+                guard allowedNames.contains(name) else { continue }
+            } else {
+                guard name.hasPrefix("en") else { continue }
+            }
+            var sin = addr.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee }
+            var buf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+            if inet_ntop(AF_INET, &sin.sin_addr, &buf, socklen_t(INET_ADDRSTRLEN)) != nil {
+                let ip = String(cString: buf)
+                if !ip.hasPrefix("169.254.") {
+                    entries.append("\(name)=\(ip)")
+                }
+            }
+        }
+        return entries.sorted().joined(separator: ",")
     }
 }
 

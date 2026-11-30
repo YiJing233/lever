@@ -19,6 +19,29 @@ type PushRegistration struct {
 	LiveActivitySilence      *bool   `json:"liveActivitySilence,omitempty"`
 }
 
+type LiveActivityBaseline struct {
+	Phase          string `json:"phase,omitempty"`
+	RunningCount   int    `json:"runningCount,omitempty"`
+	WaitingCount   int    `json:"waitingCount,omitempty"`
+	CompletedCount int    `json:"completedCount,omitempty"`
+	FailedCount    int    `json:"failedCount,omitempty"`
+	StartedAt      int64  `json:"startedAt,omitempty"`
+}
+
+type LiveActivityRegistration struct {
+	ActivityID string                `json:"activityId"`
+	DeviceID   string                `json:"deviceId,omitempty"`
+	SessionID  string                `json:"sessionId,omitempty"`
+	RunID      string                `json:"runId,omitempty"`
+	Token      string                `json:"token,omitempty"`
+	Scope      string                `json:"scope,omitempty"`
+	State      *LiveActivityBaseline `json:"state,omitempty"`
+}
+
+type LiveActivityStartRegistration struct {
+	Token string `json:"token"`
+}
+
 // The phone shares its notification key only with its own paired Hub.
 // The optional delivery relay and platform receive a generic alert plus
 // an opaque route which the app can open on LAN even when the Hub is down.

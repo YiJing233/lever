@@ -191,10 +191,24 @@ func (h *Host) refreshNodes(ctx context.Context) {
 			continue
 		}
 		probe, cancel := context.WithTimeout(ctx, 3*time.Second)
-		var devices []p.Device
-		err = st.Do(probe, "GET", st.SpacePath()+"/devices", nil, &devices)
+		var entries []struct {
+			p.Device
+			LANProof string `json:"lanProof"`
+		}
+		err = st.Do(probe, "GET", st.SpacePath()+"/devices?lan=1", nil, &entries)
 		cancel()
+		var devices []p.Device
 		if err == nil {
+			devices = make([]p.Device, 0, len(entries))
+			for _, item := range entries {
+				if item.LANProof != "" {
+					h.lanClient.RememberHost(st, item.ID, item.LANProof)
+				}
+				if item.Node != nil {
+					h.lanClient.RememberHostAddrs(st, item.ID, item.Node.LANAddrs)
+				}
+				devices = append(devices, item.Device)
+			}
 			h.pruneRevokedHubControllers(ctx, b.SharedScope, devices)
 		} else {
 			var he *p.HTTPError

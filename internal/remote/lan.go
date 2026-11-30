@@ -139,6 +139,60 @@ func issueSelfSignedCert(priv ed25519.PrivateKey) (*tls.Certificate, time.Time, 
 	return &tls.Certificate{Certificate: [][]byte{der}, PrivateKey: priv}, now.Add(60 * 24 * time.Hour), nil
 }
 
+const lanListenPortSetting = "lan_listen_port"
+
+func (l *lanServer) allAddrs() []string {
+	if l == nil {
+		return nil
+	}
+	if l.explicitAdvertise {
+		return p.SanitizePeerAddrs([]string{l.addr})
+	}
+	raw := make([]string, 0, len(l.ips)+1)
+	if l.addr != "" {
+		raw = append(raw, l.addr)
+	}
+	if l.port > 0 {
+		portStr := strconv.Itoa(l.port)
+		for _, ip := range l.ips {
+			raw = append(raw, net.JoinHostPort(ip, portStr))
+		}
+	}
+	return p.SanitizePeerAddrs(raw)
+}
+
+func (h *Host) openLANListener() (net.Listener, int, error) {
+	if h.listenAddr != "" {
+		l, err := net.Listen("tcp", h.listenAddr)
+		return l, 0, err
+	}
+	var savedPort int
+	var raw string
+	if err := h.App.Store.DB.QueryRow("SELECT value FROM settings WHERE key=?", lanListenPortSetting).Scan(&raw); err == nil {
+		if n, err := strconv.Atoi(strings.TrimSpace(raw)); err == nil && n > 0 && n <= 65535 {
+			savedPort = n
+		}
+	}
+	candidates := make([]int, 0, 3)
+	candidates = append(candidates, p.DefaultLANPort)
+	if savedPort > 0 && savedPort != p.DefaultLANPort {
+		candidates = append(candidates, savedPort)
+	}
+	candidates = append(candidates, 0)
+
+	var (
+		l   net.Listener
+		err error
+	)
+	for _, port := range candidates {
+		l, err = net.Listen("tcp", ":"+strconv.Itoa(port))
+		if err == nil {
+			return l, savedPort, nil
+		}
+	}
+	return nil, savedPort, err
+}
+
 func (h *Host) listenLAN() (*lanServer, error) {
 	var key []byte
 	if err := h.App.Store.DB.QueryRow("SELECT key FROM remote_identity").Scan(&key); err != nil {
@@ -166,11 +220,7 @@ func (h *Host) listenLAN() (*lanServer, error) {
 		}
 		return cachedCert, nil
 	}
-	bind := h.listenAddr
-	if bind == "" {
-		bind = ":0"
-	}
-	l, err := net.Listen("tcp", bind)
+	l, savedPort, err := h.openLANListener()
 	if err != nil {
 		return nil, err
 	}
@@ -193,6 +243,14 @@ func (h *Host) listenLAN() (*lanServer, error) {
 	if err != nil || hostname == "" || strings.ContainsAny(hostname, "/@?#%") || (net.ParseIP(hostname) != nil && net.ParseIP(hostname).IsUnspecified()) || portErr != nil || number <= 0 || number > 65535 {
 		l.Close()
 		return nil, errors.New("advertise requires a concrete host and TCP port")
+	}
+	if h.listenAddr == "" && actual.Port > 0 && actual.Port != savedPort {
+		wctx, wcancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_ = h.App.Store.Write(wctx, func(tx *sql.Tx) error {
+			_, err := tx.Exec("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", lanListenPortSetting, strconv.Itoa(actual.Port))
+			return err
+		})
+		wcancel()
 	}
 	var ad io.Closer
 	if !actual.IP.IsLoopback() && len(ips) > 0 {
@@ -239,9 +297,16 @@ func (h *Host) refreshLANLocked() {
 	if !h.lan.explicitAdvertise && len(ips) > 0 {
 		newAddr := net.JoinHostPort(ips[0].String(), strconv.Itoa(h.lan.port))
 		h.lan.addr = newAddr
+	}
+	h.lan.ips = ipStrs
+	if !h.lan.explicitAdvertise {
+		addrs := h.lan.allAddrs()
 		h.mu.Lock()
-		h.lanAddr = newAddr
-		h.lanError = ""
+		if len(ips) > 0 {
+			h.lanAddr = h.lan.addr
+			h.lanError = ""
+		}
+		h.lanAddrs = addrs
 		h.mu.Unlock()
 	}
 	if len(ips) > 0 {
@@ -251,7 +316,6 @@ func (h *Host) refreshLANLocked() {
 		}
 		h.lan.mdns, _ = bonjour.Advertise(h.App.Store.DeviceID, h.lan.port, ips)
 	}
-	h.lan.ips = ipStrs
 	if ipsChanged {
 		h.lanClient.NetworkChanged()
 	}

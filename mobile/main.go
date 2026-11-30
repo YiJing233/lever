@@ -280,6 +280,9 @@ func (m *Mobile) Request(method, path, body string) (string, error) {
 			if d.LANProof != "" {
 				m.lan.RememberHost(st, d.ID, d.LANProof)
 			}
+			if d.Node != nil {
+				m.lan.RememberHostAddrs(st, d.ID, d.Node.LANAddrs)
+			}
 			devices = append(devices, d.Device)
 		}
 		out, _ = json.Marshal(m.directory.Refresh(ctx, accounts, &m.lan, devices))

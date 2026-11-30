@@ -16,6 +16,34 @@ struct CoreStatus: Codable, Sendable, Equatable {
     var directPeerIds: [String]? = nil
 }
 
+struct DirectPeerEndpoint: Codable, Sendable, Equatable, Identifiable {
+    let nodeId: String
+    let hostName: String
+    let hostPlatform: String
+    let lanAddr: String?
+    let lanAddrs: [String]?
+
+    var id: String { nodeId }
+
+    var savedAddresses: [String] {
+        var out: [String] = []
+        if let primary = lanAddr, !primary.isEmpty {
+            out.append(primary)
+        }
+        for addr in lanAddrs ?? [] where !addr.isEmpty && !out.contains(addr) {
+            out.append(addr)
+        }
+        return out
+    }
+}
+
+struct DirectReconnectResult: Codable, Sendable {
+    let nodeId: String
+    let lanAddr: String
+    let lanAddrs: [String]
+    let device: DeviceInfo
+}
+
 struct RemoteIdentity: Codable, Sendable, Equatable {
     let id: String
     let publicKey: String?

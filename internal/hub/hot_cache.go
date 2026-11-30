@@ -117,7 +117,7 @@ func (h *Hub) refreshHot(ctx context.Context, k deviceKey, user string, generati
 			if err != nil || updated == 0 {
 				return err
 			}
-			if len(progress) > 0 {
+			if len(progress) > 0 && !n.Supports(p.FeatureLiveRuns) {
 				for _, r := range progress {
 					if err = recordLiveRun(tx, k.space, k.device, r); err != nil {
 						return err

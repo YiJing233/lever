@@ -228,8 +228,11 @@ struct PairingView: View {
     }
 }
 
-private struct QRScannerSheet: View {
+struct QRScannerSheet: View {
     @Environment(\.dismiss) private var dismiss
+    var title: String = "扫码配对"
+    var hint: String = "对准电脑端 Lever 显示的配对二维码"
+    var unavailableHint: String = "请返回上一页直接粘贴电脑端生成的配对链接"
     let onScanned: (String) -> Void
     @State private var cameraUnavailable = false
 
@@ -245,7 +248,7 @@ private struct QRScannerSheet: View {
                         Text("当前设备无法启用相机")
                             .font(.system(size: 16, weight: .semibold))
                             .foregroundStyle(.white)
-                        Text("请返回上一页直接粘贴电脑端生成的配对链接")
+                        Text(unavailableHint)
                             .font(.system(size: 13))
                             .foregroundStyle(.white.opacity(0.65))
                     }
@@ -264,7 +267,7 @@ private struct QRScannerSheet: View {
                             .frame(width: 248, height: 248)
                             .background(Color.clear)
                         Spacer()
-                        Text("对准电脑端 Lever 显示的配对二维码")
+                        Text(hint)
                             .font(.system(size: 14, weight: .medium))
                             .foregroundStyle(.white)
                             .padding(.horizontal, 16)
@@ -275,7 +278,7 @@ private struct QRScannerSheet: View {
                     }
                 }
             }
-            .navigationTitle("扫码配对")
+            .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

@@ -84,6 +84,8 @@ interface LocalInfo {
   login: boolean;
   loginSupported: boolean;
   lanAddr?: string;
+  lanAddrs?: string[];
+  lanAddrLink?: string;
   lanError?: string;
   policy?: LocalPolicy;
 }
@@ -240,6 +242,7 @@ export function RemoteDevices({
   const qc = useQueryClient();
   const [addingHub, setAddingHub] = useState(false);
   const [pairModalOpen, setPairModalOpen] = useState(false);
+  const [lanAddrModalOpen, setLanAddrModalOpen] = useState(false);
   const [editingDevice, setEditingDevice] = useState<UnifiedDevice>();
   const [unpairHubTarget, setUnpairHubTarget] = useState<Binding>();
   const [manualControllerId, setManualControllerId] = useState("");
@@ -418,6 +421,12 @@ export function RemoteDevices({
     directBinding?.lanAddr ??
     hubBindings.find((b) => b.lanAddr)?.lanAddr ??
     localInfo.data?.lanAddr;
+  const lanAddrs = useMemo(() => {
+    const list = localInfo.data?.lanAddrs ?? [];
+    if (list.length > 0) return list;
+    return lanAddr ? [lanAddr] : [];
+  }, [localInfo.data?.lanAddrs, lanAddr]);
+  const lanAddrLink = localInfo.data?.lanAddrLink;
   const lanError =
     directBinding?.lanError ??
     hubBindings.find((b) => b.lanError)?.lanError ??
@@ -712,6 +721,16 @@ export function RemoteDevices({
             }
           >
             <div className="flex items-center gap-2">
+              {effectivePolicy.lan && lanAddr && lanAddrLink && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setLanAddrModalOpen(true)}
+                >
+                  <QrCode data-icon="inline-start" />
+                  地址码
+                </Button>
+              )}
               {ownDeviceId && (
                 <Button
                   variant="ghost"
@@ -824,16 +843,28 @@ export function RemoteDevices({
                 .filter(Boolean)
                 .join(" · ")}
             >
-              {(!isSelf || (d.viaHub && d.hubCanControl && d.hubOnline)) && (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => setEditingDevice(d)}
-                >
-                  <SlidersHorizontal data-icon="inline-start" />
-                  管理
-                </Button>
-              )}
+              <div className="flex items-center gap-2">
+                {isSelf && effectivePolicy.lan && lanAddr && lanAddrLink && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setLanAddrModalOpen(true)}
+                  >
+                    <QrCode data-icon="inline-start" />
+                    地址码
+                  </Button>
+                )}
+                {(!isSelf || (d.viaHub && d.hubCanControl && d.hubOnline)) && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setEditingDevice(d)}
+                  >
+                    <SlidersHorizontal data-icon="inline-start" />
+                    管理
+                  </Button>
+                )}
+              </div>
             </SettingsRow>
           );
         })}
@@ -1031,13 +1062,25 @@ export function RemoteDevices({
                   : "开启后本机在局域网提供 TLS 1.3 端到端加密直连服务。")
               }
             >
-              <Switch
-                aria-label="局域网直连"
-                checked={effectivePolicy.lan}
-                onCheckedChange={(enabled) =>
-                  mutation.mutate({ action: "lan", enabled })
-                }
-              />
+              <div className="flex items-center gap-2">
+                {effectivePolicy.lan && lanAddr && lanAddrLink && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setLanAddrModalOpen(true)}
+                  >
+                    <QrCode data-icon="inline-start" />
+                    地址码
+                  </Button>
+                )}
+                <Switch
+                  aria-label="局域网直连"
+                  checked={effectivePolicy.lan}
+                  onCheckedChange={(enabled) =>
+                    mutation.mutate({ action: "lan", enabled })
+                  }
+                />
+              </div>
             </SettingsRow>
           )}
           {loginSupported && (
@@ -1065,6 +1108,57 @@ export function RemoteDevices({
           </Button>
         </div>
       )}
+
+      {/* Lightweight Local LAN Address QR Dialog (Reconnect existing paired devices without re-pairing) */}
+      <Dialog open={lanAddrModalOpen} onOpenChange={setLanAddrModalOpen}>
+        <DialogContent className="sm:max-w-sm">
+          <DialogHeader>
+            <DialogTitle>本机局域网直连地址</DialogTitle>
+            <DialogDescription>
+              已配对设备换网重连时，在对应设备里扫码或输入地址即可恢复直连，无需重新配对。
+            </DialogDescription>
+          </DialogHeader>
+          {lanAddr && lanAddrLink ? (
+            <div className="flex flex-col items-center gap-4 py-1">
+              <div className="rounded-xl border border-border bg-white p-3.5 shadow-xs">
+                <QRCodeSVG value={lanAddrLink} size={176} marginSize={1} />
+              </div>
+              <div className="flex w-full flex-col gap-1.5">
+                {lanAddrs.map((addr, idx) => (
+                  <div
+                    key={addr}
+                    className="flex items-center justify-between gap-2 rounded-lg border border-border bg-muted/40 px-3 py-2"
+                  >
+                    <code className="truncate font-mono text-xs text-foreground tabular-nums">
+                      {addr}
+                    </code>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() =>
+                        void copyText(
+                          addr,
+                          idx === 0 ? "已复制局域网直连地址" : "已复制备选地址",
+                        )
+                      }
+                    >
+                      <Copy data-icon="inline-start" />
+                      复制
+                    </Button>
+                  </div>
+                ))}
+              </div>
+              <p className="text-center text-xs text-muted-foreground">
+                地址码不含配对密钥、不会过期，仅用于更新已配对设备的连接地址。
+              </p>
+            </div>
+          ) : (
+            <p className="py-4 text-center text-xs text-muted-foreground">
+              当前未检测到可用的局域网地址，请确认已开启局域网直连并连接网络。
+            </p>
+          )}
+        </DialogContent>
+      </Dialog>
 
       {/* Pair Device Modal: Issue Ticket OR Connect to Another Device / Hub */}
       <PairDeviceModal

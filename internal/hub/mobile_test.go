@@ -18,6 +18,7 @@ import (
 
 	"github.com/sideshow/apns2"
 	"lever/internal/model"
+	"lever/internal/pushclient"
 	p "lever/internal/remoteproto"
 )
 
@@ -44,7 +45,7 @@ func TestMobileArchiveAndPush(t *testing.T) {
 		}
 	}))
 	defer fcm.Close()
-	h.push = &pushProviders{android: fcm.Client(), fcmURL: fcm.URL, firebase: &p.FirebaseClient{ProjectID: "test"}}
+	h.push = &pushclient.Providers{Android: fcm.Client(), FCMURL: fcm.URL, Firebase: &p.FirebaseClient{ProjectID: "test"}}
 	api := httptest.NewServer(h.Handler(nil))
 	defer api.Close()
 	device := func(role p.Role, platform string) p.ClientState {
@@ -260,16 +261,16 @@ func TestPushRelayDeliversOpaqueAPNsAlert(t *testing.T) {
 	}))
 	defer apns.Close()
 	key := p.Token()
-	publisher := &Hub{push: &pushProviders{relayKey: key, topic: "app.lever.mobile", apple: &apns2.Client{Host: apns.URL, HTTPClient: apns.Client()}}}
+	publisher := &Hub{push: &pushclient.Providers{RelayKey: key, Topic: "app.lever.mobile", Apple: &apns2.Client{Host: apns.URL, HTTPClient: apns.Client()}}}
 	relay := httptest.NewServer(publisher.Handler(nil))
 	defer relay.Close()
-	tenant := &pushProviders{relay: &relayConfig{Origin: relay.URL, key: key, IOS: true}}
+	tenant := &pushclient.Providers{Relay: &pushclient.RelayConfig{Origin: relay.URL, Key: key, IOS: true}}
 	n := p.PushNotice{Kind: "request", DeviceID: p.NewID(), ChatID: p.NewID(), RequestID: p.NewID()}
 	envelope, err := p.SealPush(n, make([]byte, 32))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := tenant.send(t.Context(), "ios", strings.Repeat("ab", 32), envelope); err != nil {
+	if err := tenant.SendNotice(t.Context(), "ios", strings.Repeat("ab", 32), envelope); err != nil {
 		t.Fatal(err)
 	}
 	var packet struct {
@@ -279,8 +280,8 @@ func TestPushRelayDeliversOpaqueAPNsAlert(t *testing.T) {
 	if err := json.Unmarshal(received, &packet); err != nil || packet.Lever != envelope.Payload || packet.Aps.Alert["body"] == "" {
 		t.Fatal(packet, err)
 	}
-	tenant.relay.key = p.Token()
-	if err := tenant.send(t.Context(), "ios", strings.Repeat("ab", 32), envelope); err == nil {
+	tenant.Relay.Key = p.Token()
+	if err := tenant.SendNotice(t.Context(), "ios", strings.Repeat("ab", 32), envelope); err == nil {
 		t.Fatal("unauthenticated relay delivery")
 	}
 }
@@ -380,22 +381,22 @@ func testLiveActivityDelivery(t *testing.T, h *Hub, phone p.ClientState, owner p
 	}))
 	defer apns.Close()
 	key := p.Token()
-	publisher := &Hub{push: &pushProviders{relayKey: key, topic: "app.lever.mobile", apple: &apns2.Client{Host: apns.URL, HTTPClient: apns.Client()}}}
+	publisher := &Hub{push: &pushclient.Providers{RelayKey: key, Topic: "app.lever.mobile", Apple: &apns2.Client{Host: apns.URL, HTTPClient: apns.Client()}}}
 	relay := httptest.NewServer(publisher.Handler(nil))
 	defer relay.Close()
 	original := h.push
 	defer func() { h.push = original }()
-	h.push = &pushProviders{relay: &relayConfig{Origin: relay.URL, key: key, IOS: true}}
-	defer phone.Do(t.Context(), "DELETE", phone.SpacePath()+"/push", nil, nil)
-	if err := phone.Do(t.Context(), "PUT", phone.SpacePath()+"/push", p.PushRegistration{Token: strings.Repeat("ab", 32), Key: make([]byte, 32)}, nil); err != nil {
-		t.Fatal(err)
-	}
-	// Verify Push-to-Start fires when start token is registered without an active Live Activity.
+	h.push = &pushclient.Providers{Relay: &pushclient.RelayConfig{Origin: relay.URL, Key: key, IOS: true}}
+	defer phone.Do(t.Context(), "DELETE", phone.SpacePath()+"/push/live-activity", map[string]string{}, nil)
+	defer phone.Do(t.Context(), "DELETE", phone.SpacePath()+"/push/live-activity-start", nil, nil)
+
+	// Verify Push-to-Start works WITHOUT registering regular Alert Push (decoupled).
 	startPath := phone.SpacePath() + "/push/live-activity-start"
 	if err := phone.Do(t.Context(), "PUT", startPath, map[string]string{"token": strings.Repeat("de", 32)}, nil); err != nil {
 		t.Fatal(err)
 	}
-	deliver := func(want bool, event string) map[string]json.RawMessage {
+	var lastTS int64
+	deliverFull := func(want bool, event string) (map[string]json.RawMessage, int64, int64, map[string]any) {
 		t.Helper()
 		posted = nil
 		priority = ""
@@ -407,7 +408,7 @@ func testLiveActivityDelivery(t *testing.T, h *Hub, phone p.ClientState, owner p
 			if len(posted) > 0 {
 				t.Fatal("unexpected APNs delivery", string(posted))
 			}
-			return nil
+			return nil, 0, 0, nil
 		}
 		if priority != "10" {
 			t.Fatalf("expected high priority APNs live activity (10), got %q", priority)
@@ -415,48 +416,61 @@ func testLiveActivityDelivery(t *testing.T, h *Hub, phone p.ClientState, owner p
 		var data struct {
 			Aps struct {
 				Event          string                     `json:"event"`
+				Timestamp      int64                      `json:"timestamp"`
+				StaleDate      int64                      `json:"stale-date"`
 				AttributesType string                     `json:"attributes-type"`
+				Attributes     map[string]any             `json:"attributes"`
+				Alert          map[string]any             `json:"alert"`
 				State          map[string]json.RawMessage `json:"content-state"`
 			} `json:"aps"`
 		}
 		if json.Unmarshal(posted, &data) != nil || data.Aps.Event != event || data.Aps.State["phase"] == nil || data.Aps.State["runningCount"] == nil || data.Aps.State["waitingCount"] == nil || data.Aps.State["completedCount"] == nil || data.Aps.State["failedCount"] == nil {
 			t.Fatal("invalid ActivityKit payload", string(posted))
 		}
-		if event == "start" && data.Aps.AttributesType != "LeverActivityAttributes" {
-			t.Fatalf("unexpected attributes-type: %q", data.Aps.AttributesType)
+		if event == "start" {
+			if data.Aps.AttributesType != "LeverActivityAttributes" || data.Aps.Attributes["space"] != "hub" {
+				t.Fatalf("unexpected start attributes: %+v", data.Aps)
+			}
+		}
+		if event != "end" && data.Aps.StaleDate <= 0 {
+			t.Fatalf("expected stale-date on %s payload: %s", event, string(posted))
 		}
 		for _, secret := range []string{run.ID, run.SessionID, run.ChatID, "private fixture", "secret command"} {
 			if bytes.Contains(posted, []byte(secret)) {
 				t.Fatal("private data in ActivityKit payload", secret)
 			}
 		}
-		return data.Aps.State
+		return data.Aps.State, data.Aps.Timestamp, data.Aps.StaleDate, data.Aps.Alert
+	}
+	deliver := func(want bool, event string) map[string]json.RawMessage {
+		t.Helper()
+		st, ts, _, _ := deliverFull(want, event)
+		if ts > 0 {
+			lastTS = ts
+		}
+		return st
 	}
 	deliver(true, "start")
-	// Cooldown prevents spamming Push-to-Start while waiting for per-activity token.
+	// One Push-to-Start per active wave: no spam while waiting for activity token.
 	deliver(false, "")
 
 	path := phone.SpacePath() + "/push/live-activity"
-	in := map[string]string{"activityId": "fixture", "token": strings.Repeat("bc", 32)}
-	if err := phone.Do(t.Context(), "PUT", path, in, nil); err != nil {
+	// Baseline state matches current runningCount=1 -> zero redundant initial APNs overwrite!
+	inWithBase := p.LiveActivityRegistration{
+		ActivityID: "fixture",
+		Token:      strings.Repeat("bc", 32),
+		State:      &p.LiveActivityBaseline{Phase: "running", RunningCount: 1},
+	}
+	if err := phone.Do(t.Context(), "PUT", path, inWithBase, nil); err != nil {
 		t.Fatal(err)
 	}
+	deliver(false, "")
+
 	queue := func(r p.Record) {
 		t.Helper()
 		if err := write(h.db, func(tx *sql.Tx) error { return queueLiveActivity(tx, owner.space, owner.device, "", r) }); err != nil {
 			t.Fatal(err)
 		}
-	}
-	advance := func() {
-		t.Helper()
-		if _, err := h.db.Exec("UPDATE live_activities SET last_sent=0"); err != nil {
-			t.Fatal(err)
-		}
-	}
-	// Initial aggregate state synced upon activity registration: 1 running.
-	state := deliver(true, "update")
-	if string(state["runningCount"]) != "1" || string(state["waitingCount"]) != "0" {
-		t.Fatalf("expected runningCount=1 waitingCount=0, got %+v", state)
 	}
 	// Same running state should not trigger duplicate APNs delivery.
 	queue(run)
@@ -465,11 +479,11 @@ func testLiveActivityDelivery(t *testing.T, h *Hub, phone p.ClientState, owner p
 	// Second concurrent run enters running -> runningCount=2.
 	run2 := p.Record{Kind: "run", ID: p.NewID(), ChatID: run.ChatID, SessionID: run.SessionID, Status: "running"}
 	queue(run2)
-	advance()
-	state = deliver(true, "update")
+	state, ts1, _, _ := deliverFull(true, "update")
 	if string(state["runningCount"]) != "2" || string(state["waitingCount"]) != "0" {
 		t.Fatalf("expected runningCount=2 waitingCount=0, got %+v", state)
 	}
+	lastTS = ts1
 
 	// Desktop active does NOT block Live Activity by default (liveActivitySilence=false).
 	if _, err := h.db.Exec("UPDATE devices SET desktop_active_until=unixepoch()+60 WHERE id=?", owner.device); err != nil {
@@ -477,11 +491,18 @@ func testLiveActivityDelivery(t *testing.T, h *Hub, phone p.ClientState, owner p
 	}
 	run.Status = "waiting_user"
 	queue(run)
-	advance()
-	state = deliver(true, "update")
+	state, ts2, _, alert := deliverFull(true, "update")
 	if string(state["phase"]) != `"waitingUser"` || string(state["waitingCount"]) != "1" || string(state["runningCount"]) != "1" {
 		t.Fatalf("expected waitingUser with 1 waiting + 1 running, got %+v", state)
 	}
+	if ts2 <= lastTS {
+		t.Fatalf("expected strictly monotonic APNs timestamp: prev=%d next=%d", lastTS, ts2)
+	}
+	// Because regular Alert Push is not enabled, Live Activity waitingUser includes alert!
+	if alert == nil {
+		t.Fatalf("expected alert on waitingUser when regular push is off")
+	}
+	lastTS = ts2
 
 	// Opting into liveActivitySilence=true defers Live Activity updates while Desktop is active.
 	on := true
@@ -490,22 +511,41 @@ func testLiveActivityDelivery(t *testing.T, h *Hub, phone p.ClientState, owner p
 	}
 	run2.Status = "completed"
 	queue(run2)
-	advance()
 	deliver(true, "")
 	if _, err := h.db.Exec("UPDATE devices SET desktop_active_until=0 WHERE id=?", owner.device); err != nil {
 		t.Fatal(err)
 	}
 	run.Status = "completed"
 	queue(run)
-	state = deliver(true, "end")
+	// Two-Phase Completion Phase 1: sends event:"update" with completedCount=2 and alert (since regular push is off)!
+	state, ts3, _, endAlert := deliverFull(true, "update")
 	if string(state["phase"]) != `"completed"` || string(state["completedCount"]) != "2" {
-		t.Fatalf("expected completedCount=2 on end, got %+v", state)
+		t.Fatalf("expected completedCount=2 on finishing update, got %+v", state)
 	}
+	if ts3 <= lastTS {
+		t.Fatalf("expected strictly monotonic APNs timestamp on completion: prev=%d next=%d", lastTS, ts3)
+	}
+	if endAlert == nil || endAlert["sound"] != "default" {
+		t.Fatalf("expected completion alert when regular push is off, got %+v", endAlert)
+	}
+	// Nothing sent until 90s hold expires.
 	deliver(false, "")
-	if err := phone.Do(t.Context(), "PUT", path, in, nil); err != nil {
+	// Fast-forward dismiss_at -> Two-Phase Completion Phase 2: silent event:"end"!
+	if _, err := h.db.Exec("UPDATE live_activities SET dismiss_at=unixepoch()-1"); err != nil {
 		t.Fatal(err)
 	}
-	if err := phone.Do(t.Context(), "DELETE", phone.SpacePath()+"/push", nil, nil); err != nil {
+	state, ts4, _, silentEndAlert := deliverFull(true, "end")
+	if string(state["phase"]) != `"completed"` || silentEndAlert != nil || ts4 <= ts3 {
+		t.Fatalf("expected silent end with monotonic ts, got state=%+v alert=%+v ts=%d", state, silentEndAlert, ts4)
+	}
+	deliver(false, "")
+
+	// Turning off Live Activity mode deletes active registration.
+	if err := phone.Do(t.Context(), "PUT", path, map[string]string{"activityId": "fixture-2", "token": strings.Repeat("be", 32)}, nil); err != nil {
+		t.Fatal(err)
+	}
+	offMode := "off"
+	if err := phone.Do(t.Context(), "PATCH", phone.SpacePath()+"/push", p.PushPreferences{LiveActivityMode: &offMode}, nil); err != nil {
 		t.Fatal(err)
 	}
 	deliver(false, "")

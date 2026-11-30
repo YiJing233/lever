@@ -9,11 +9,19 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
 	"time"
+)
+
+const (
+	// DefaultLANPort is the preferred stable TCP port for Lever's LAN TLS listener.
+	DefaultLANPort = 4779
+	// MaxSavedLANAddrs bounds per-device remembered and Hub-hinted LAN addresses.
+	MaxSavedLANAddrs = 8
 )
 
 type Grant struct {
@@ -122,6 +130,162 @@ type DirectPairParams struct {
 	HostPub    ed25519.PublicKey
 	Code       string
 	HostName   string
+}
+
+type DirectAddrParams struct {
+	LANAddr  string
+	HostID   string
+	HostName string
+}
+
+// DirectAddrLink formats a secret-free, non-expiring address link/QR for
+// reconnecting an already-paired device on a new LAN without re-pairing.
+func DirectAddrLink(lanAddr, hostID, hostName string) string {
+	lanAddr = strings.TrimSpace(lanAddr)
+	hostID = strings.TrimSpace(hostID)
+	if !ValidPeerAddress(lanAddr) || hostID == "" {
+		return ""
+	}
+	q := url.Values{}
+	q.Set("lan", lanAddr)
+	q.Set("node", hostID)
+	if name := strings.TrimSpace(hostName); name != "" {
+		q.Set("name", name)
+	}
+	return "leverdevice://addr?" + q.Encode()
+}
+
+func ParseDirectAddrLink(link string) (DirectAddrParams, bool, error) {
+	var out DirectAddrParams
+	u, err := url.Parse(strings.TrimSpace(link))
+	if err != nil || u.Scheme != "leverdevice" || u.Host != "addr" || u.User != nil {
+		return out, false, nil
+	}
+	q := u.Query()
+	lanAddr := strings.TrimSpace(q.Get("lan"))
+	if !ValidPeerAddress(lanAddr) {
+		return out, true, errors.New("局域网连接地址格式无效")
+	}
+	hostID := strings.TrimSpace(q.Get("node"))
+	if hostID == "" {
+		return out, true, errors.New("连接地址二维码缺少设备标识")
+	}
+	out = DirectAddrParams{
+		LANAddr:  lanAddr,
+		HostID:   hostID,
+		HostName: strings.TrimSpace(q.Get("name")),
+	}
+	return out, true, nil
+}
+
+// ResolveReconnectTargets parses user input from the existing-device reconnect
+// flow (bare IP, IP:Port, hostname, leverdevice://addr link, or direct pair QR)
+// into validated host:port probe candidates.
+func ResolveReconnectTargets(raw, expectedHostID string, defaultPorts ...int) ([]string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, errors.New("请输入电脑当前的局域网 IP 或扫描地址二维码")
+	}
+	if params, ok, err := ParseDirectAddrLink(trimmed); ok {
+		if err != nil {
+			return nil, err
+		}
+		if expectedHostID != "" && params.HostID != expectedHostID {
+			if params.HostName != "" {
+				return nil, fmt.Errorf("该二维码属于「%s」，与当前要重连的设备不一致", params.HostName)
+			}
+			return nil, errors.New("该二维码属于其他设备，与当前要重连的设备不一致")
+		}
+		return []string{params.LANAddr}, nil
+	}
+	if params, direct, err := ParseDirectPairLink(trimmed); direct {
+		if err != nil {
+			return nil, err
+		}
+		if expectedHostID != "" && params.HostID != "" && params.HostID != expectedHostID {
+			if params.HostName != "" {
+				return nil, fmt.Errorf("该二维码属于「%s」，与当前要重连的设备不一致", params.HostName)
+			}
+			return nil, errors.New("该二维码属于其他设备，与当前要重连的设备不一致")
+		}
+		return []string{params.LANAddr}, nil
+	}
+	if u, err := url.Parse(trimmed); err == nil && u.Scheme != "" {
+		switch strings.ToLower(u.Scheme) {
+		case "leverdevice":
+			return nil, errors.New("该链接不是局域网直连地址，请扫描电脑端「地址码」或直接输入 IP")
+		case "http", "https":
+			if u.Host == "" {
+				return nil, errors.New("请输入有效的电脑 IP 或 IP:端口")
+			}
+			trimmed = u.Host
+		}
+	}
+	if ValidPeerAddress(trimmed) {
+		return []string{trimmed}, nil
+	}
+	host := trimmed
+	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+		inner := host[1 : len(host)-1]
+		if net.ParseIP(inner) != nil {
+			host = inner
+		}
+	}
+	if strings.ContainsAny(host, "/@?# ") {
+		return nil, errors.New("请输入有效的电脑 IP 或 IP:端口（如 100.64.0.10）")
+	}
+	// Reject malformed host:port inputs (e.g. invalid port) instead of appending another port.
+	if net.ParseIP(host) == nil && strings.Contains(host, ":") {
+		return nil, errors.New("端口号无效，请输入形如 100.64.0.10 或 100.64.0.10:4779 的地址")
+	}
+	ports := make([]int, 0, len(defaultPorts)+1)
+	seenPort := map[int]bool{}
+	addPort := func(port int) {
+		if port < 1 || port > 65535 || seenPort[port] {
+			return
+		}
+		seenPort[port] = true
+		ports = append(ports, port)
+	}
+	addPort(DefaultLANPort)
+	for _, port := range defaultPorts {
+		addPort(port)
+	}
+	candidates := make([]string, 0, len(ports))
+	for _, port := range ports {
+		candidate := net.JoinHostPort(host, strconv.Itoa(port))
+		if ValidPeerAddress(candidate) {
+			candidates = append(candidates, candidate)
+		}
+	}
+	if len(candidates) == 0 {
+		return nil, errors.New("请输入有效的电脑 IP 或 IP:端口")
+	}
+	return candidates, nil
+}
+
+// SanitizePeerAddrs filters, deduplicates, and caps a list of LAN host:port strings.
+func SanitizePeerAddrs(addrs []string) []string {
+	if len(addrs) == 0 {
+		return nil
+	}
+	out := make([]string, 0, min(len(addrs), MaxSavedLANAddrs))
+	seen := make(map[string]bool, len(addrs))
+	for _, raw := range addrs {
+		addr := strings.TrimSpace(raw)
+		if addr == "" || seen[addr] || !ValidPeerAddress(addr) {
+			continue
+		}
+		seen[addr] = true
+		out = append(out, addr)
+		if len(out) >= MaxSavedLANAddrs {
+			break
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 func DirectPairLink(lanAddr, hostID string, hostPub ed25519.PublicKey, code, hostName string) string {
@@ -287,6 +451,7 @@ func PairDirect(ctx context.Context, params DirectPairParams, in PairInput, key 
 		Origin:       "",
 		Direct:       true,
 		LANAddr:      lanAddr,
+		LANAddrs:     SanitizePeerAddrs([]string{lanAddr}),
 		HostName:     hostName,
 		HostPlatform: receipt.Host.Platform,
 		Membership:   m,

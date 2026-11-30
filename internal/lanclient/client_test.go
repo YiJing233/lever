@@ -307,3 +307,193 @@ func TestOpenPeerEvictsDeadCachedRouteAndRetriesGETOnly(t *testing.T) {
 		t.Fatalf("POST OpenPeer must not rediscover and replay after transport failure; got %d discoveries", postDiscoveries.Load())
 	}
 }
+
+func TestOpenPeerPoolsNonStreamingConnections(t *testing.T) {
+	hostID := p.NewID()
+	_, hostPriv, _ := ed25519.GenerateKey(rand.Reader)
+	var seen sync.Map
+	addr, closeHost := startFakeLANHost(t, hostID, hostPriv, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen.Store(r.RemoteAddr, true)
+		_, _ = io.WriteString(w, "ok")
+	}))
+	defer closeHost()
+
+	st := makeDirectState(t, hostID, hostPriv, addr)
+	client := &Client{
+		DiscoverAddrs: func(_ context.Context, _ string) ([]string, error) {
+			return []string{addr}, nil
+		},
+	}
+
+	for range 4 {
+		resp, err := client.OpenPeer(t.Context(), st, hostID, http.MethodGet, "/peer/v1/tasks/snapshot", nil, nil)
+		if err != nil {
+			t.Fatalf("OpenPeer failed: %v", err)
+		}
+		_, _ = io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+	}
+
+	remoteAddrs := 0
+	seen.Range(func(_, _ any) bool {
+		remoteAddrs++
+		return true
+	})
+	if remoteAddrs != 1 {
+		t.Fatalf("expected pooled OpenPeer requests to reuse 1 TCP connection, got %d", remoteAddrs)
+	}
+}
+
+func TestDirectRacesMultipleSavedAddrsWhenMDNSBlocked(t *testing.T) {
+	hostID := p.NewID()
+	hostPub, hostPriv, _ := ed25519.GenerateKey(rand.Reader)
+	officeBlackhole, closeBlackhole := startBlackholeListener(t)
+	defer closeBlackhole()
+
+	homeAddr, closeHome := startFakeLANHost(t, hostID, hostPriv, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(p.Device{
+			Identity: p.Identity{ID: hostID, PublicKey: hostPub},
+			Online:   true,
+			Name:     "home-mac",
+		})
+	}))
+	defer closeHome()
+
+	st := makeDirectState(t, hostID, hostPriv, officeBlackhole)
+	st.LANAddrs = []string{officeBlackhole, homeAddr}
+
+	var resolved string
+	client := &Client{
+		DiscoverAddrs: func(ctx context.Context, _ string) ([]string, error) {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		},
+		OnAddressResolved: func(_ p.ClientState, host, addr string) {
+			if host == hostID {
+				resolved = addr
+			}
+		},
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 1000*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	dev, err := client.HostInfo(ctx, st, hostID)
+	elapsed := time.Since(start)
+	if err != nil || !dev.Online || dev.Name != "home-mac" {
+		t.Fatalf("HostInfo failed: dev=%+v err=%v", dev, err)
+	}
+	if elapsed > 400*time.Millisecond {
+		t.Fatalf("secondary saved addr took too long (%v)", elapsed)
+	}
+	if resolved != homeAddr {
+		t.Fatalf("OnAddressResolved = %q, want %q", resolved, homeAddr)
+	}
+}
+
+func TestHubModeUsesRememberedHostAddrsWithoutMDNS(t *testing.T) {
+	hubID := p.NewID()
+	hubPub, hubPriv, _ := ed25519.GenerateKey(rand.Reader)
+	hostID := p.NewID()
+	hostPub, hostPriv, _ := ed25519.GenerateKey(rand.Reader)
+	ctrlPub, ctrlPriv, _ := ed25519.GenerateKey(rand.Reader)
+	ctrlID := p.NewID()
+	spaceID := p.NewID()
+
+	blackholeAddr, closeBlackhole := startBlackholeListener(t)
+	defer closeBlackhole()
+	liveAddr, closeLive := startFakeLANHost(t, hostID, hostPriv, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(p.Device{
+			Identity: p.Identity{ID: hostID, PublicKey: hostPub},
+			Online:   true,
+			Name:     "corp-mac",
+		})
+	}))
+	defer closeLive()
+
+	st := p.ClientState{
+		Origin: "https://hub.example.test",
+		Key:    ctrlPriv,
+		Membership: p.Membership{
+			Hub:      p.Identity{ID: hubID, PublicKey: hubPub},
+			SpaceID:  spaceID,
+			UserID:   "u1",
+			DeviceID: ctrlID,
+			Role:     p.Controller,
+		},
+	}
+	grant := p.IssueGrant(p.Grant{
+		HubID:      hubID,
+		SpaceID:    spaceID,
+		UserID:     "u1",
+		Controller: p.Identity{ID: ctrlID, PublicKey: ctrlPub},
+		Host:       p.Identity{ID: hostID, PublicKey: hostPub},
+		Policy:     1,
+		Expires:    time.Now().Add(4 * time.Minute).Unix(),
+	}, hubPriv)
+
+	client := &Client{
+		DiscoverAddrs: func(ctx context.Context, _ string) ([]string, error) {
+			return nil, errors.New("mdns blocked")
+		},
+	}
+	client.RememberHost(st, hostID, grant)
+	client.RememberHostAddrs(st, hostID, []string{blackholeAddr, liveAddr})
+
+	ctx, cancel := context.WithTimeout(t.Context(), 1000*time.Millisecond)
+	defer cancel()
+	dev, err := client.HostInfo(ctx, st, hostID)
+	if err != nil || !dev.Online || dev.Name != "corp-mac" {
+		t.Fatalf("Hub-mode LAN direct via RememberHostAddrs failed: dev=%+v err=%v", dev, err)
+	}
+}
+
+func TestVerifyAndPinDirectAddrChecksIdentityAndPinsRoute(t *testing.T) {
+	hostID := p.NewID()
+	hostPub, hostPriv, _ := ed25519.GenerateKey(rand.Reader)
+	_, otherPriv, _ := ed25519.GenerateKey(rand.Reader)
+
+	var wrongHostReceivedHTTP atomic.Bool
+	wrongAddr, closeWrong := startFakeLANHost(t, p.NewID(), otherPriv, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		wrongHostReceivedHTTP.Store(true)
+		http.NotFound(w, r)
+	}))
+	defer closeWrong()
+
+	rightAddr, closeRight := startFakeLANHost(t, hostID, hostPriv, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(p.Device{
+			Identity: p.Identity{ID: hostID, PublicKey: hostPub},
+			Online:   true,
+			Name:     "my-mac",
+			Platform: "darwin",
+		})
+	}))
+	defer closeRight()
+
+	st := makeDirectState(t, hostID, hostPriv, "192.0.2.99:4779")
+	client := &Client{
+		DiscoverAddrs: func(_ context.Context, _ string) ([]string, error) {
+			return nil, errors.New("mdns blocked")
+		},
+	}
+
+	// Wrong device at entered IP must be rejected at TLS handshake before any HTTP request is sent.
+	if _, _, err := client.VerifyAndPinDirectAddr(t.Context(), st, hostID, []string{wrongAddr}); err == nil {
+		t.Fatal("expected VerifyAndPinDirectAddr to reject mismatched host identity")
+	}
+	if wrongHostReceivedHTTP.Load() {
+		t.Fatal("credentials/HTTP request must never be sent to mismatched TLS peer")
+	}
+
+	// Racing wrong/dead port + live port succeeds and pins rightAddr immediately.
+	verified, dev, err := client.VerifyAndPinDirectAddr(t.Context(), st, hostID, []string{"127.0.0.1:1", rightAddr})
+	if err != nil || verified != rightAddr || dev.Name != "my-mac" {
+		t.Fatalf("VerifyAndPinDirectAddr failed: addr=%q dev=%+v err=%v", verified, dev, err)
+	}
+
+	// Subsequent HostInfo reuses the pinned route directly without needing discovery.
+	dev2, err := client.HostInfo(t.Context(), st, hostID)
+	if err != nil || !dev2.Online || dev2.Name != "my-mac" {
+		t.Fatalf("HostInfo after VerifyAndPinDirectAddr failed: dev=%+v err=%v", dev2, err)
+	}
+}

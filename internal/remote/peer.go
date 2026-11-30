@@ -13,6 +13,7 @@ import (
 	"os"
 	"runtime"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -62,7 +63,7 @@ func (h *Host) peerPolicy(ctx context.Context, a peerActor) (peerPolicy, error) 
 }
 
 func (h *Host) descriptor(ctx context.Context, m p.Membership) (p.NodeDescriptor, error) {
-	n := p.NodeDescriptor{NodeID: h.App.Store.DeviceID, Platform: runtime.GOOS, Online: true, CanControl: m.Role.Controls(), ProtocolVersion: p.Version, MinCompatibleProtocol: p.Version, Features: []string{p.FeaturePeer, p.FeatureFiles, p.FeatureWorkspaceAssets, p.FeatureManage, p.FeatureTerminal, p.FeatureDelegate, p.FeatureGit, p.FeatureHotCache, p.FeatureChatControls, p.FeatureHealth, p.FeatureAgentSkills, p.FeatureDelegationTargets, p.FeatureWorks, p.FeatureAutomations, p.FeatureMailbox}}
+	n := p.NodeDescriptor{NodeID: h.App.Store.DeviceID, Platform: runtime.GOOS, Online: true, CanControl: m.Role.Controls(), ProtocolVersion: p.Version, MinCompatibleProtocol: p.Version, Features: []string{p.FeaturePeer, p.FeatureFiles, p.FeatureWorkspaceAssets, p.FeatureManage, p.FeatureTerminal, p.FeatureDelegate, p.FeatureGit, p.FeatureHotCache, p.FeatureChatControls, p.FeatureHealth, p.FeatureAgentSkills, p.FeatureDelegationTargets, p.FeatureWorks, p.FeatureAutomations, p.FeatureMailbox, p.FeatureLiveRuns}}
 	n.Name, _ = os.Hostname()
 	n.LeverVersion = h.App.Version
 	if n.LeverVersion == "" {
@@ -72,7 +73,13 @@ func (h *Host) descriptor(ctx context.Context, m p.Membership) (p.NodeDescriptor
 	}
 	var confirm bool
 	var direct bool
-	err := h.App.Store.DB.QueryRowContext(ctx, `SELECT substr(key,33,32),coalesce(x.level,'none'),coalesce(x.read_only,0),coalesce(x.confirm,0),m.origin='',CASE WHEN x.hub IS NOT NULL AND (m.origin='' OR (x.confirm=0 AND json_extract(m.credential,'$.spaceKind')='personal')) THEN m.epoch||':'||clock.visibility ELSE '' END,clock.revision,clock.works FROM remote_identity,peer_clock clock,remote_memberships m LEFT JOIN remote_access x USING(hub,space) WHERE m.hub=? AND m.space=?`, m.Hub.ID, m.SpaceID).Scan(&n.PublicKey, &n.AccessLevel, &n.ReadOnlyFS, &confirm, &direct, &n.CacheEpoch, &n.CacheRevision, &n.WorksRevision)
+	var lanEnabled bool
+	err := h.App.Store.DB.QueryRowContext(ctx, `SELECT substr(key,33,32),coalesce(x.level,'none'),coalesce(x.read_only,0),coalesce(x.confirm,0),m.origin='',m.lan,CASE WHEN x.hub IS NOT NULL AND (m.origin='' OR (x.confirm=0 AND json_extract(m.credential,'$.spaceKind')='personal')) THEN m.epoch||':'||clock.visibility ELSE '' END,clock.revision,clock.works FROM remote_identity,peer_clock clock,remote_memberships m LEFT JOIN remote_access x USING(hub,space) WHERE m.hub=? AND m.space=?`, m.Hub.ID, m.SpaceID).Scan(&n.PublicKey, &n.AccessLevel, &n.ReadOnlyFS, &confirm, &direct, &lanEnabled, &n.CacheEpoch, &n.CacheRevision, &n.WorksRevision)
+	if err == nil && lanEnabled {
+		h.mu.Lock()
+		n.LANAddrs = slices.Clone(h.lanAddrs)
+		h.mu.Unlock()
+	}
 	if !direct && confirm {
 		n.RequireApproval = true
 	}
@@ -153,6 +160,15 @@ func (h *Host) peerRoutes() http.Handler {
 	handle("PUT /peer/v1/settings/delegation", p.AccessAdmin, "", (*peerRequest).saveDelegationSettings)
 	handle("GET /peer/v1/cache/index", p.AccessChat, "", (*peerRequest).cacheIndex)
 	handle("GET /peer/v1/health", p.AccessChat, "", func(*peerRequest, http.ResponseWriter, *http.Request) (any, error) { return true, nil })
+	handle("GET /peer/v1/push", p.AccessChat, "", (*peerRequest).getPush)
+	handle("PUT /peer/v1/push", p.AccessChat, "", (*peerRequest).putPush)
+	handle("PATCH /peer/v1/push", p.AccessChat, "", (*peerRequest).patchPush)
+	handle("DELETE /peer/v1/push", p.AccessChat, "", (*peerRequest).deletePush)
+	handle("POST /peer/v1/push/test", p.AccessChat, "", (*peerRequest).testPush)
+	handle("PUT /peer/v1/push/live-activity", p.AccessChat, "", (*peerRequest).putLiveActivity)
+	handle("DELETE /peer/v1/push/live-activity", p.AccessChat, "", (*peerRequest).deleteLiveActivity)
+	handle("PUT /peer/v1/push/live-activity-start", p.AccessChat, "", (*peerRequest).putLiveActivityStart)
+	handle("DELETE /peer/v1/push/live-activity-start", p.AccessChat, "", (*peerRequest).deleteLiveActivityStart)
 	handle("GET /peer/v1/overview", p.AccessChat, "", (*peerRequest).overview)
 	handle("GET /peer/v1/chats/{id}", p.AccessChat, "chat", (*peerRequest).chat)
 	handle("GET /peer/v1/chats/{id}/delegations", p.AccessChat, "chat", (*peerRequest).chatDelegations)

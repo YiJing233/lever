@@ -8,9 +8,11 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -35,6 +37,7 @@ type Client struct {
 	OnAddressResolved func(st p.ClientState, host, addr string)
 	mu                sync.Mutex
 	routes            map[string]route
+	hints             map[string][]string
 	misses            map[string]time.Time
 	staleSaved        map[string]bool
 	transports        map[string]*http.Transport
@@ -80,7 +83,33 @@ func (c *Client) RememberHost(st p.ClientState, host, token string) {
 	}
 }
 
-// Forget drops grants and transports from an explicitly detached pairing.
+// RememberHostAddrs stores Hub-distributed (untrusted) LAN endpoint hints for a
+// Host so clients on mDNS-restricted networks can still upgrade directly to LAN
+// after verifying the Host's Ed25519 leaf certificate.
+func (c *Client) RememberHostAddrs(st p.ClientState, host string, addrs []string) {
+	if host == "" {
+		return
+	}
+	clean := p.SanitizePeerAddrs(addrs)
+	key := routeKey(st, host)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(clean) == 0 {
+		delete(c.hints, key)
+		return
+	}
+	if slices.Equal(c.hints[key], clean) {
+		return
+	}
+	if c.hints == nil {
+		c.hints = make(map[string][]string)
+	}
+	c.hints[key] = clean
+	delete(c.misses, key)
+	delete(c.staleSaved, key)
+}
+
+// Forget drops grants, hints, and transports from an explicitly detached pairing.
 func (c *Client) Forget(st p.ClientState) {
 	prefix := st.Membership.Hub.ID + "/" + st.Membership.SpaceID + "/" + st.Membership.DeviceID + "/"
 	var closed []*http.Transport
@@ -95,6 +124,11 @@ func (c *Client) Forget(st p.ClientState) {
 			delete(c.routes, key)
 			delete(c.misses, key)
 			delete(c.staleSaved, key)
+		}
+	}
+	for key := range c.hints {
+		if strings.HasPrefix(key, prefix) {
+			delete(c.hints, key)
 		}
 	}
 	c.mu.Unlock()
@@ -279,11 +313,11 @@ func pickReachableAddr(ctx context.Context, addrs []string, pub []byte) (string,
 	}
 }
 
-// resolveDirectAddr races Bonjour discovery against the saved LAN address using
-// TLS 1.3 leaf-key verification so a blackholed address from a previous network
-// never blocks discovery on the new LAN, while still succeeding immediately on
-// networks where mDNS is disabled.
-func (c *Client) resolveDirectAddr(ctx context.Context, key string, st p.ClientState, host string, pub []byte, forceDiscover, staleSaved bool) (string, error) {
+// resolveAddr races Bonjour discovery against remembered/hinted LAN addresses
+// using TLS 1.3 leaf-key verification so blackholed addresses from previous
+// networks never block discovery on a new LAN, while still connecting
+// immediately on networks where mDNS is disabled.
+func (c *Client) resolveAddr(ctx context.Context, key, host string, pub []byte, candidates []string, forceDiscover, staleSaved bool, skipAddr string) (string, error) {
 	probeCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	winner := make(chan string, 1)
@@ -291,6 +325,7 @@ func (c *Client) resolveDirectAddr(ctx context.Context, key string, st p.ClientS
 		wg       sync.WaitGroup
 		mu       sync.Mutex
 		seen     = map[string]bool{}
+		savedSet = map[string]bool{}
 		firstErr error
 	)
 	recordErr := func(err error) {
@@ -313,17 +348,15 @@ func (c *Client) resolveDirectAddr(ctx context.Context, key string, st p.ClientS
 			return
 		}
 		seen[addr] = true
+		if isSaved {
+			savedSet[addr] = true
+		}
 		mu.Unlock()
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			err := verifyTLSAddr(probeCtx, addr, pub)
 			if err == nil {
-				if isSaved {
-					c.mu.Lock()
-					delete(c.staleSaved, key)
-					c.mu.Unlock()
-				}
 				select {
 				case winner <- addr:
 					cancel()
@@ -331,24 +364,22 @@ func (c *Client) resolveDirectAddr(ctx context.Context, key string, st p.ClientS
 				}
 				return
 			}
-			if isSaved && probeCtx.Err() == nil {
-				c.mu.Lock()
-				if c.staleSaved == nil {
-					c.staleSaved = map[string]bool{}
-				}
-				c.staleSaved[key] = true
-				c.mu.Unlock()
-			}
 			recordErr(err)
 		}()
 	}
 
-	saved := ""
-	if st.LANAddr != "" && host == st.Membership.Hub.ID {
-		saved = st.LANAddr
+	filtered := make([]string, 0, len(candidates))
+	for _, addr := range candidates {
+		if addr != "" && addr != skipAddr {
+			filtered = append(filtered, addr)
+		}
 	}
-	if saved != "" && !forceDiscover && !staleSaved {
-		tryAddr(saved, true)
+	triedCandidatesUpfront := false
+	if len(filtered) > 0 && !staleSaved && (!forceDiscover || skipAddr != "") {
+		triedCandidatesUpfront = true
+		for _, addr := range filtered {
+			tryAddr(addr, true)
+		}
 	}
 	wg.Add(1)
 	go func() {
@@ -356,16 +387,20 @@ func (c *Client) resolveDirectAddr(ctx context.Context, key string, st p.ClientS
 		addrs, err := c.discoverAddrs(probeCtx, host)
 		if err != nil {
 			recordErr(err)
-			if saved != "" && !forceDiscover && staleSaved && probeCtx.Err() == nil {
-				tryAddr(saved, true)
+			if len(filtered) > 0 && !triedCandidatesUpfront && probeCtx.Err() == nil {
+				for _, addr := range filtered {
+					tryAddr(addr, true)
+				}
 			}
 			return
 		}
 		for _, addr := range addrs {
 			tryAddr(addr, false)
 		}
-		if len(addrs) == 0 && saved != "" && !forceDiscover && staleSaved && probeCtx.Err() == nil {
-			tryAddr(saved, true)
+		if len(addrs) == 0 && len(filtered) > 0 && !triedCandidatesUpfront && probeCtx.Err() == nil {
+			for _, addr := range filtered {
+				tryAddr(addr, true)
+			}
 		}
 	}()
 
@@ -377,12 +412,28 @@ func (c *Client) resolveDirectAddr(ctx context.Context, key string, st p.ClientS
 	select {
 	case addr := <-winner:
 		cancel()
+		mu.Lock()
+		fromSaved := savedSet[addr]
+		mu.Unlock()
+		if fromSaved {
+			c.mu.Lock()
+			delete(c.staleSaved, key)
+			c.mu.Unlock()
+		}
 		return addr, nil
 	case <-done:
 		select {
 		case addr := <-winner:
 			return addr, nil
 		default:
+		}
+		if len(filtered) > 0 && ctx.Err() == nil {
+			c.mu.Lock()
+			if c.staleSaved == nil {
+				c.staleSaved = map[string]bool{}
+			}
+			c.staleSaved[key] = true
+			c.mu.Unlock()
 		}
 		if ctx.Err() != nil {
 			return "", ctx.Err()
@@ -412,11 +463,99 @@ func (c *Client) ensureHubGrant(ctx context.Context, key string, st p.ClientStat
 	return nil
 }
 
-func (c *Client) readRoute(ctx context.Context, st p.ClientState, host string, renew, forceDiscover bool) (route, bool, error) {
+// VerifyAndPinDirectAddr verifies an existing paired direct Host at one of the
+// candidate addresses using TLS 1.3 Ed25519 leaf pinning and a signed /host
+// probe, then pins the verified route immediately without re-pairing.
+func (c *Client) VerifyAndPinDirectAddr(ctx context.Context, st p.ClientState, host string, candidates []string) (string, p.Device, error) {
+	var zero p.Device
+	if !st.IsDirect() || host == "" || host != st.Membership.Hub.ID {
+		return "", zero, errors.New("不是已配对的局域网直连设备")
+	}
+	candidates = p.SanitizePeerAddrs(candidates)
+	if len(candidates) == 0 {
+		return "", zero, errors.New("请输入有效的电脑 IP 或 IP:端口")
+	}
+	s, err := p.ParseGrant(st.DirectGrant)
+	if err != nil || !s.Authentic(st.Membership.Hub, host, st.Membership.SpaceID) || s.Grant.Controller.ID != st.Membership.DeviceID {
+		return "", zero, errors.New("缺少局域网直连凭证，请重新扫码配对")
+	}
+	pub := s.Grant.Host.PublicKey
+
+	probeCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	winner := make(chan string, 1)
+	var (
+		wg               sync.WaitGroup
+		errMu            sync.Mutex
+		identityMismatch bool
+	)
+	for _, candidate := range candidates {
+		wg.Add(1)
+		go func(addr string) {
+			defer wg.Done()
+			if err := verifyTLSAddr(probeCtx, addr, pub); err != nil {
+				if errors.Is(err, p.ErrHostIdentityMismatch) {
+					errMu.Lock()
+					identityMismatch = true
+					errMu.Unlock()
+				}
+				return
+			}
+			select {
+			case winner <- addr:
+				cancel()
+			default:
+			}
+		}(candidate)
+	}
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+
+	var verifiedAddr string
+	select {
+	case verifiedAddr = <-winner:
+		cancel()
+	case <-done:
+		select {
+		case verifiedAddr = <-winner:
+		default:
+			if identityMismatch {
+				return "", zero, errors.New("该地址对应的不是这台已配对设备，请确认电脑端显示的直连地址")
+			}
+			return "", zero, errors.New("无法连接到 " + candidates[0] + "，请确认手机与电脑在同一局域网且电脑端已开启局域网直连")
+		}
+	}
+
+	r := route{address: verifiedAddr, token: st.DirectGrant, grant: s}
+	var dev p.Device
+	if err := c.direct(ctx, st, r, http.MethodGet, "/host", nil, &dev); err != nil {
+		return "", zero, err
+	}
+	if dev.ID != host || !bytes.Equal(dev.PublicKey, pub) {
+		return "", zero, errors.New("该地址对应的不是这台已配对设备，请确认电脑端显示的直连地址")
+	}
+
+	key := routeKey(st, host)
+	c.mu.Lock()
+	if c.routes == nil {
+		c.routes = map[string]route{}
+	}
+	c.routes[key] = r
+	delete(c.misses, key)
+	delete(c.staleSaved, key)
+	c.mu.Unlock()
+	return verifiedAddr, dev, nil
+}
+
+func (c *Client) readRoute(ctx context.Context, st p.ClientState, host string, renew, forceDiscover bool, skipAddr string) (route, bool, error) {
 	key := routeKey(st, host)
 	c.mu.Lock()
 	r := c.routes[key]
 	staleSaved := c.staleSaved[key]
+	hintAddrs := slices.Clone(c.hints[key])
 	c.mu.Unlock()
 
 	if r.token == "" && !renew {
@@ -440,7 +579,11 @@ func (c *Client) readRoute(ctx context.Context, st p.ClientState, host string, r
 	if r.address == "" || forceDiscover {
 		discovered = true
 		if st.IsDirect() {
-			address, err := c.resolveDirectAddr(ctx, key, st, host, r.grant.Grant.Host.PublicKey, forceDiscover, staleSaved)
+			var saved []string
+			if host == st.Membership.Hub.ID {
+				saved = st.SavedLANAddrs()
+			}
+			address, err := c.resolveAddr(ctx, key, host, r.grant.Grant.Host.PublicKey, saved, forceDiscover, staleSaved, skipAddr)
 			if err != nil {
 				return route{}, discovered, err
 			}
@@ -455,40 +598,52 @@ func (c *Client) readRoute(ctx context.Context, st p.ClientState, host string, r
 					return route{}, false, errors.New("LAN discovery cooling down")
 				}
 			}
-			addrs, err := c.discoverAddrs(ctx, host)
-			if err != nil || len(addrs) == 0 {
-				if useCooldown {
-					c.mu.Lock()
-					if c.misses == nil {
-						c.misses = map[string]time.Time{}
-					}
-					c.misses[key] = time.Now().Add(15 * time.Second)
-					c.mu.Unlock()
+			recordCooldown := func() {
+				if !useCooldown {
+					return
 				}
-				if err == nil {
-					err = errors.New("Host not on this LAN")
+				c.mu.Lock()
+				if c.misses == nil {
+					c.misses = map[string]time.Time{}
 				}
-				return route{}, discovered, err
+				c.misses[key] = time.Now().Add(15 * time.Second)
+				c.mu.Unlock()
 			}
-			if r.token == "" || renew {
-				if err := c.ensureHubGrant(ctx, key, st, host, &r); err != nil {
+			if len(hintAddrs) > 0 {
+				if r.token == "" || renew {
+					if err := c.ensureHubGrant(ctx, key, st, host, &r); err != nil {
+						return route{}, discovered, err
+					}
+					renew = false
+				}
+				address, err := c.resolveAddr(ctx, key, host, r.grant.Grant.Host.PublicKey, hintAddrs, forceDiscover, staleSaved, skipAddr)
+				if err != nil {
+					recordCooldown()
 					return route{}, discovered, err
 				}
-				renew = false
-			}
-			address, err := pickReachableAddr(ctx, addrs, r.grant.Grant.Host.PublicKey)
-			if err != nil {
-				if useCooldown {
-					c.mu.Lock()
-					if c.misses == nil {
-						c.misses = map[string]time.Time{}
+				r.address = address
+			} else {
+				addrs, err := c.discoverAddrs(ctx, host)
+				if err != nil || len(addrs) == 0 {
+					recordCooldown()
+					if err == nil {
+						err = errors.New("Host not on this LAN")
 					}
-					c.misses[key] = time.Now().Add(15 * time.Second)
-					c.mu.Unlock()
+					return route{}, discovered, err
 				}
-				return route{}, discovered, err
+				if r.token == "" || renew {
+					if err := c.ensureHubGrant(ctx, key, st, host, &r); err != nil {
+						return route{}, discovered, err
+					}
+					renew = false
+				}
+				address, err := pickReachableAddr(ctx, addrs, r.grant.Grant.Host.PublicKey)
+				if err != nil {
+					recordCooldown()
+					return route{}, discovered, err
+				}
+				r.address = address
 			}
-			r.address = address
 		}
 	}
 	if !st.IsDirect() && (r.token == "" || renew) {
@@ -508,7 +663,7 @@ func (c *Client) readRoute(ctx context.Context, st p.ClientState, host string, r
 	return r, discovered, nil
 }
 func (c *Client) exchange(ctx context.Context, st p.ClientState, host, method, path string, body []byte, out any) error {
-	r, discovered, err := c.readRoute(ctx, st, host, false, false)
+	r, discovered, err := c.readRoute(ctx, st, host, false, false, "")
 	if err != nil {
 		return err
 	}
@@ -518,7 +673,7 @@ func (c *Client) exchange(ctx context.Context, st p.ClientState, host, method, p
 		if st.IsDirect() || response.Revoked {
 			return err
 		}
-		fresh, _, renewErr := c.readRoute(ctx, st, host, true, false)
+		fresh, _, renewErr := c.readRoute(ctx, st, host, true, false, "")
 		if renewErr != nil {
 			return err
 		}
@@ -528,9 +683,9 @@ func (c *Client) exchange(ctx context.Context, st p.ClientState, host, method, p
 	if err != nil && !errors.As(err, &response) {
 		c.clearRouteAddress(routeKey(st, host), r)
 		// If a saved or cached IP/port failed (e.g. Host restarted on a new port
-		// or changed Wi-Fi IP), fall back to Bonjour discovery once.
+		// or changed Wi-Fi IP), fall back to discovery and alternate saved addresses once.
 		if (st.IsDirect() || method == http.MethodGet) && !discovered && ctx.Err() == nil {
-			if fresh, _, discErr := c.readRoute(ctx, st, host, false, true); discErr == nil && fresh.address != r.address {
+			if fresh, _, discErr := c.readRoute(ctx, st, host, false, true, r.address); discErr == nil && fresh.address != r.address {
 				r = fresh
 				err = c.direct(ctx, st, r, method, path, body, out)
 				if err == nil {
@@ -565,30 +720,63 @@ func (c *Client) direct(ctx context.Context, st p.ClientState, r route, method, 
 	return p.Exchange(client, req, out)
 }
 
+func isStreamingPeerRequest(path string, headers http.Header) bool {
+	if headers.Get("Upgrade") != "" {
+		return true
+	}
+	u, err := url.ParseRequestURI(path)
+	cleanPath := path
+	if err == nil {
+		cleanPath = u.Path
+	}
+	return cleanPath == "/peer/v1/events" || strings.HasSuffix(cleanPath, "/events")
+}
+
 // OpenPeer keeps a streaming response on its authenticated route. Writes are
 // never retried after an ambiguous transport failure.
 func (c *Client) OpenPeer(ctx context.Context, st p.ClientState, host, method, path string, body []byte, headers http.Header) (*http.Response, error) {
-	r, discovered, err := c.readRoute(ctx, st, host, false, false)
+	r, discovered, err := c.readRoute(ctx, st, host, false, false, "")
 	if err != nil {
 		return nil, err
 	}
-	client, req, err := signedLANRequest(ctx, st, r, nil, method, path, body, 0)
-	if err != nil {
-		return nil, err
+	streaming := isStreamingPeerRequest(path, headers)
+	transportFor := func(rt route) *http.Transport {
+		if streaming {
+			return nil
+		}
+		return c.pooledTransport(rt)
 	}
-	p.CopyPeerRequest(req.Header, headers, req.URL.Path)
-	resp, err := client.Do(req)
+	do := func(rt route) (*http.Response, error) {
+		client, req, reqErr := signedLANRequest(ctx, st, rt, transportFor(rt), method, path, body, 0)
+		if reqErr != nil {
+			return nil, reqErr
+		}
+		p.CopyPeerRequest(req.Header, headers, req.URL.Path)
+		return client.Do(req)
+	}
+	resp, err := do(r)
+	if err == nil && resp.StatusCode == http.StatusForbidden && !st.IsDirect() && resp.Header.Get(p.HeaderRevoked) != "1" && method == http.MethodGet && headers.Get("Upgrade") == "" {
+		b, readErr := io.ReadAll(io.LimitReader(resp.Body, 256))
+		if readErr == nil && strings.TrimSpace(string(b)) == "LAN authorization expired or revoked" {
+			_ = resp.Body.Close()
+			if fresh, _, renewErr := c.readRoute(ctx, st, host, true, false, ""); renewErr == nil {
+				r = fresh
+				resp, err = do(r)
+			} else {
+				resp.Body = io.NopCloser(bytes.NewReader(b))
+				return resp, nil
+			}
+		} else {
+			resp.Body = io.NopCloser(io.MultiReader(bytes.NewReader(b), resp.Body))
+		}
+	}
 	if err != nil && ctx.Err() == nil {
 		c.clearRouteAddress(routeKey(st, host), r)
 		if !discovered && method == http.MethodGet && headers.Get("Upgrade") == "" {
-			if fresh, _, discErr := c.readRoute(ctx, st, host, false, true); discErr == nil && fresh.address != r.address {
-				retryClient, retryReq, reqErr := signedLANRequest(ctx, st, fresh, nil, method, path, body, 0)
-				if reqErr == nil {
-					p.CopyPeerRequest(retryReq.Header, headers, retryReq.URL.Path)
-					resp, err = retryClient.Do(retryReq)
-					if err != nil && ctx.Err() == nil {
-						c.clearRouteAddress(routeKey(st, host), fresh)
-					}
+			if fresh, _, discErr := c.readRoute(ctx, st, host, false, true, r.address); discErr == nil && fresh.address != r.address {
+				resp, err = do(fresh)
+				if err != nil && ctx.Err() == nil {
+					c.clearRouteAddress(routeKey(st, host), fresh)
 				}
 			}
 		}

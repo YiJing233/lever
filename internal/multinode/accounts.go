@@ -80,6 +80,7 @@ func (a *Accounts) Pair(ctx context.Context, link, name, platform string) error 
 		if len(a.Membership.Hub.PublicKey) > 0 && !bytes.Equal(a.Membership.Hub.PublicKey, st.Membership.Hub.PublicKey) {
 			return errors.New("该设备公钥已变更，请先解除旧配对")
 		}
+		st.MergeLANAddrs(a.ClientState.SavedLANAddrs())
 		a.ClientState = st
 	case direct:
 		replaced := false
@@ -88,6 +89,7 @@ func (a *Accounts) Pair(ctx context.Context, link, name, platform string) error 
 				if len(saved.Membership.Hub.PublicKey) > 0 && !bytes.Equal(saved.Membership.Hub.PublicKey, st.Membership.Hub.PublicKey) {
 					return errors.New("该设备公钥已变更，请先解除旧配对")
 				}
+				st.MergeLANAddrs(saved.SavedLANAddrs())
 				a.Peers[i] = st
 				replaced = true
 				break
@@ -133,6 +135,7 @@ func (a Accounts) direct() []p.ClientState {
 	}
 	return a.Peers
 }
+func (a Accounts) DirectPeers() []p.ClientState { return a.direct() }
 func (a Accounts) DirectIDs() []string {
 	peers := a.direct()
 	ids := make([]string, 0, len(peers))
@@ -142,26 +145,57 @@ func (a Accounts) DirectIDs() []string {
 	return ids
 }
 
-// UpdateDirectAddr updates the last verified LAN address for a paired direct
-// peer so app restarts and screen unlocks on the same LAN reconnect immediately.
+func (a Accounts) DirectPeer(hostID string) (p.ClientState, bool) {
+	if hostID == "" {
+		return p.ClientState{}, false
+	}
+	for _, st := range a.direct() {
+		if st.Membership.Hub.ID == hostID {
+			return st, true
+		}
+	}
+	return p.ClientState{}, false
+}
+
+// UpdateDirectAddr promotes a verified LAN address to the front of a paired
+// direct peer's remembered address list so returning to common LANs reconnects
+// immediately even when mDNS is unavailable.
 func (a *Accounts) UpdateDirectAddr(hostID, addr string) bool {
 	if hostID == "" || addr == "" {
 		return false
 	}
 	if a.IsDirect() && a.Membership.Hub.ID == hostID {
-		if a.LANAddr == addr {
-			return false
-		}
-		a.LANAddr = addr
-		return true
+		return a.ClientState.RememberLANAddr(addr)
 	}
 	for i := range a.Peers {
 		if a.Peers[i].IsDirect() && a.Peers[i].Membership.Hub.ID == hostID {
-			if a.Peers[i].LANAddr == addr {
-				return false
-			}
-			a.Peers[i].LANAddr = addr
-			return true
+			return a.Peers[i].RememberLANAddr(addr)
+		}
+	}
+	return false
+}
+
+// UpdateDirectMeta refreshes cached HostName/HostPlatform metadata after a
+// verified direct reconnect.
+func (a *Accounts) UpdateDirectMeta(hostID, hostName, hostPlatform string) bool {
+	update := func(st *p.ClientState) bool {
+		changed := false
+		if hostName != "" && st.HostName != hostName {
+			st.HostName = hostName
+			changed = true
+		}
+		if hostPlatform != "" && st.HostPlatform != hostPlatform {
+			st.HostPlatform = hostPlatform
+			changed = true
+		}
+		return changed
+	}
+	if a.IsDirect() && a.Membership.Hub.ID == hostID {
+		return update(&a.ClientState)
+	}
+	for i := range a.Peers {
+		if a.Peers[i].IsDirect() && a.Peers[i].Membership.Hub.ID == hostID {
+			return update(&a.Peers[i])
 		}
 	}
 	return false

@@ -5,37 +5,23 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"net/http"
 	"time"
 
-	"github.com/sideshow/apns2"
 	"lever/internal/model"
+	"lever/internal/pushclient"
 	p "lever/internal/remoteproto"
 )
 
-// The only application fields allowed across APNs or the delivery relay.
-// Lock screens derive all display strings locally; no IDs, titles, or prompts cross APNs.
-type activityState struct {
-	Phase          string `json:"phase"`
-	RunningCount   int    `json:"runningCount"`
-	WaitingCount   int    `json:"waitingCount"`
-	CompletedCount int    `json:"completedCount"`
-	FailedCount    int    `json:"failedCount"`
-	StartedAt      int64  `json:"startedAt,omitempty"`
-}
+type activityState = pushclient.ActivityState
 
-func (s activityState) valid() bool {
-	return (s.Phase == "running" || s.Phase == "waitingUser" || s.Phase == "completed" || s.Phase == "failed") &&
-		s.RunningCount >= 0 && s.WaitingCount >= 0 && s.CompletedCount >= 0 && s.FailedCount >= 0 && s.StartedAt >= 0
-}
-func (s activityState) ended() bool { return s.Phase == "completed" || s.Phase == "failed" }
+var hostDisconnectLiveGrace = 45 * time.Second
 
 func (h *Hub) liveActivity(w http.ResponseWriter, r *http.Request, a principal) error {
 	if a.device == "" || a.role != p.Controller {
 		return denied
 	}
-	var in struct{ ActivityID, DeviceID, SessionID, RunID, Token string }
+	var in p.LiveActivityRegistration
 	if err := read(r, &in); err != nil {
 		return err
 	}
@@ -61,28 +47,63 @@ func (h *Hub) liveActivity(w http.ResponseWriter, r *http.Request, a principal) 
 	if err != nil || len(token) < 16 || len(token) > 256 || len(in.DeviceID) > 128 || len(in.RunID) > 128 || len(in.SessionID) > 128 {
 		return invalid("invalid live activity registration")
 	}
-	if !h.push.available("ios") {
+	if !h.push.Available("ios") {
 		return problem{503, "Hub 尚未配置 APNs"}
 	}
+	var base activityState
+	if in.State != nil {
+		cand := activityState{
+			Phase:          in.State.Phase,
+			RunningCount:   in.State.RunningCount,
+			WaitingCount:   in.State.WaitingCount,
+			CompletedCount: in.State.CompletedCount,
+			FailedCount:    in.State.FailedCount,
+			StartedAt:      in.State.StartedAt,
+		}
+		if cand.Valid() {
+			base = cand
+		}
+	}
+	now := time.Now().Unix()
 	err = write(h.db, func(tx *sql.Tx) error {
-		result, err := tx.ExecContext(r.Context(), `INSERT INTO live_activities(space,recipient,activity,host,session,run,token,expires)
-        SELECT ?,?,?,?,?,?,?,? FROM push_devices p JOIN devices controller ON (controller.space_id,controller.id)=(p.space_id,p.device_id)
-        WHERE p.space_id=? AND p.device_id=? AND p.platform='ios' AND controller.token=? AND controller.revoked=0
-        ON CONFLICT(space,recipient) DO UPDATE SET activity=excluded.activity,host=excluded.host,session=excluded.session,
-        run=excluded.run,token=excluded.token,expires=excluded.expires,
-        phase=CASE WHEN activity=excluded.activity THEN phase ELSE '' END,
-        running_count=CASE WHEN activity=excluded.activity THEN running_count ELSE 0 END,
-        waiting_count=CASE WHEN activity=excluded.activity THEN waiting_count ELSE 0 END,
-        completed_count=CASE WHEN activity=excluded.activity THEN completed_count ELSE 0 END,
-        failed_count=CASE WHEN activity=excluded.activity THEN failed_count ELSE 0 END,
-        revision=revision+1,due=CASE WHEN activity=excluded.activity THEN due ELSE 0 END`,
-			a.space, a.device, in.ActivityID, in.DeviceID, in.SessionID, in.RunID, in.Token, time.Now().Add(8*time.Hour).Unix(),
-			a.space, a.device, a.token)
-		if err != nil {
+		var ok bool
+		if err := tx.QueryRowContext(r.Context(), `SELECT EXISTS(
+			SELECT 1 FROM devices WHERE space_id=? AND id=? AND platform='ios' AND token=? AND revoked=0
+		)`, a.space, a.device, a.token).Scan(&ok); err != nil {
 			return err
 		}
-		if count, err := result.RowsAffected(); err != nil || count != 1 {
+		if !ok {
 			return denied
+		}
+		if _, err := tx.ExecContext(r.Context(), `INSERT OR IGNORE INTO live_activity_devices(space_id,device_id,platform) VALUES(?,?,'ios')`, a.space, a.device); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(r.Context(), `INSERT INTO live_activities(
+			space,recipient,activity,host,session,run,token,expires,lifecycle,phase,running_count,waiting_count,completed_count,failed_count,started_at,created_at,dismiss_at,last_apns_ts,alert_pending,due,attempts,revision
+		) VALUES(?,?,?,?,?,?,?,?,'active',?,?,?,?,?,?,?,0,0,0,0,0,1)
+		ON CONFLICT(space,recipient) DO UPDATE SET
+			activity=excluded.activity,
+			host=excluded.host,
+			session=excluded.session,
+			run=excluded.run,
+			token=excluded.token,
+			expires=excluded.expires,
+			lifecycle=CASE WHEN activity=excluded.activity THEN lifecycle ELSE 'active' END,
+			phase=CASE WHEN activity=excluded.activity THEN phase ELSE excluded.phase END,
+			running_count=CASE WHEN activity=excluded.activity THEN running_count ELSE excluded.running_count END,
+			waiting_count=CASE WHEN activity=excluded.activity THEN waiting_count ELSE excluded.waiting_count END,
+			completed_count=CASE WHEN activity=excluded.activity THEN completed_count ELSE excluded.completed_count END,
+			failed_count=CASE WHEN activity=excluded.activity THEN failed_count ELSE excluded.failed_count END,
+			started_at=CASE WHEN activity=excluded.activity THEN started_at ELSE excluded.started_at END,
+			created_at=CASE WHEN activity=excluded.activity AND created_at>0 THEN created_at ELSE excluded.created_at END,
+			dismiss_at=CASE WHEN activity=excluded.activity THEN dismiss_at ELSE 0 END,
+			last_apns_ts=CASE WHEN activity=excluded.activity THEN last_apns_ts ELSE 0 END,
+			alert_pending=CASE WHEN activity=excluded.activity THEN alert_pending ELSE 0 END,
+			revision=revision+1,
+			due=CASE WHEN activity=excluded.activity THEN due ELSE 0 END`,
+			a.space, a.device, in.ActivityID, in.DeviceID, in.SessionID, in.RunID, in.Token, now+8*3600,
+			base.Phase, base.RunningCount, base.WaitingCount, base.CompletedCount, base.FailedCount, base.StartedAt, now); err != nil {
+			return err
 		}
 		return syncUserLiveActivities(tx, a.space, a.user)
 	})
@@ -98,13 +119,14 @@ func (h *Hub) liveActivityStart(w http.ResponseWriter, r *http.Request, a princi
 		return denied
 	}
 	if r.Method == http.MethodDelete {
-		_, err := h.db.ExecContext(r.Context(), "UPDATE push_devices SET live_start_token='',last_start_sent=0 WHERE space_id=? AND device_id=?", a.space, a.device)
+		_, err := h.db.ExecContext(r.Context(), `UPDATE live_activity_devices SET start_token='',last_start_sent=0,start_retry_after=0 WHERE space_id=? AND device_id=?`, a.space, a.device)
 		if err != nil {
 			return err
 		}
+		_, _ = h.db.ExecContext(r.Context(), `UPDATE push_devices SET live_start_token='',last_start_sent=0 WHERE space_id=? AND device_id=?`, a.space, a.device)
 		return send(w, true)
 	}
-	var in struct{ Token string }
+	var in p.LiveActivityStartRegistration
 	if err := read(r, &in); err != nil {
 		return err
 	}
@@ -112,18 +134,34 @@ func (h *Hub) liveActivityStart(w http.ResponseWriter, r *http.Request, a princi
 	if err != nil || len(token) < 16 || len(token) > 256 {
 		return invalid("invalid live activity start token")
 	}
-	if !h.push.available("ios") {
+	if !h.push.Available("ios") {
 		return problem{503, "Hub 尚未配置 APNs"}
 	}
-	res, err := h.db.ExecContext(r.Context(), `UPDATE push_devices SET live_start_token=?,last_start_sent=0
-		WHERE space_id=? AND device_id=? AND platform='ios'
-		AND EXISTS(SELECT 1 FROM devices d WHERE d.space_id=push_devices.space_id AND d.id=push_devices.device_id AND d.token=? AND d.revoked=0)`,
-		in.Token, a.space, a.device, a.token)
+	err = write(h.db, func(tx *sql.Tx) error {
+		var ok bool
+		if err := tx.QueryRowContext(r.Context(), `SELECT EXISTS(
+			SELECT 1 FROM devices WHERE space_id=? AND id=? AND platform='ios' AND token=? AND revoked=0
+		)`, a.space, a.device, a.token).Scan(&ok); err != nil {
+			return err
+		}
+		if !ok {
+			return denied
+		}
+		_, err := tx.ExecContext(r.Context(), `INSERT INTO live_activity_devices(space_id,device_id,platform,start_token,last_start_sent,start_retry_after)
+			VALUES(?,?,'ios',?,0,0)
+			ON CONFLICT(space_id,device_id) DO UPDATE SET
+			start_token=excluded.start_token,
+			last_start_sent=CASE WHEN start_token=excluded.start_token THEN last_start_sent ELSE 0 END,
+			start_retry_after=0`,
+			a.space, a.device, in.Token)
+		if err != nil {
+			return err
+		}
+		_, _ = tx.ExecContext(r.Context(), `UPDATE push_devices SET live_start_token=?,last_start_sent=0 WHERE space_id=? AND device_id=?`, in.Token, a.space, a.device)
+		return nil
+	})
 	if err != nil {
 		return err
-	}
-	if n, err := res.RowsAffected(); err != nil || n != 1 {
-		return denied
 	}
 	return send(w, true)
 }
@@ -151,6 +189,54 @@ func (h *Hub) wakeUserHosts(space, user string) {
 		}
 	}
 	h.mu.Unlock()
+}
+
+func (h *Hub) cancelHostDisconnectTimer(k deviceKey) {
+	h.mu.Lock()
+	if t := h.disconnectTimers[k]; t != nil {
+		t.Stop()
+		delete(h.disconnectTimers, k)
+	}
+	h.mu.Unlock()
+}
+
+func (h *Hub) scheduleHostLiveRunsExpiry(k deviceKey, user string) {
+	grace := hostDisconnectLiveGrace
+	if grace <= 0 {
+		h.clearHostActiveLiveRuns(k, user)
+		return
+	}
+	h.mu.Lock()
+	if old := h.disconnectTimers[k]; old != nil {
+		old.Stop()
+	}
+	var timer *time.Timer
+	timer = time.AfterFunc(grace, func() {
+		h.mu.Lock()
+		if h.disconnectTimers[k] == timer {
+			delete(h.disconnectTimers, k)
+		}
+		stillOffline := h.links[k] == nil
+		h.mu.Unlock()
+		if stillOffline {
+			h.clearHostActiveLiveRuns(k, user)
+		}
+	})
+	h.disconnectTimers[k] = timer
+	h.mu.Unlock()
+}
+
+func (h *Hub) clearHostActiveLiveRuns(k deviceKey, user string) {
+	_ = write(h.db, func(tx *sql.Tx) error {
+		res, err := tx.Exec(`DELETE FROM hub_live_runs WHERE space_id=? AND host_id=? AND phase IN ('running','waitingUser')`, k.space, k.device)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return nil
+		}
+		return syncUserLiveActivities(tx, k.space, user)
+	})
 }
 
 func parseRunStartedAt(createdAt string, fallback int64) int64 {
@@ -187,7 +273,101 @@ func runLivePhase(r p.Record) (string, int) {
 	}
 }
 
+// replaceHostLiveRuns performs authoritative full-set reconciliation for a
+// Host's active and recently finished runs received over /ws/sync.
+func replaceHostLiveRuns(tx *sql.Tx, space, host, user string, items []p.LiveRunItem) error {
+	now := time.Now().Unix()
+	activeSet := make(map[string]p.LiveRunItem)
+	var terminals []p.LiveRunItem
+	for _, it := range items {
+		if it.RunID == "" || len(it.RunID) > 160 || len(it.SessionID) > 160 {
+			continue
+		}
+		switch it.Phase {
+		case "running", "waitingUser":
+			if it.StartedAt <= 0 {
+				it.StartedAt = now
+			}
+			if it.Phase == "waitingUser" && it.Pending <= 0 {
+				it.Pending = 1
+			}
+			activeSet[it.RunID] = it
+		case "completed", "failed":
+			if it.FinishedAt <= 0 {
+				it.FinishedAt = now
+			}
+			if it.FinishedAt >= now-180 {
+				terminals = append(terminals, it)
+			}
+		}
+	}
+
+	// Remove any active rows for this host that are no longer active.
+	rows, err := tx.Query(`SELECT run_id FROM hub_live_runs WHERE space_id=? AND host_id=? AND phase IN ('running','waitingUser')`, space, host)
+	if err != nil {
+		return err
+	}
+	var staleIDs []string
+	for rows.Next() {
+		var id string
+		if err = rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
+		}
+		if _, keep := activeSet[id]; !keep {
+			staleIDs = append(staleIDs, id)
+		}
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return err
+	}
+	for _, id := range staleIDs {
+		if _, err = tx.Exec(`DELETE FROM hub_live_runs WHERE space_id=? AND host_id=? AND run_id=?`, space, host, id); err != nil {
+			return err
+		}
+	}
+
+	for _, it := range activeSet {
+		if _, err = tx.Exec(`INSERT INTO hub_live_runs(space_id,host_id,run_id,session_id,phase,pending,started_at,updated_at)
+			VALUES(?,?,?,?,?,?,?,?)
+			ON CONFLICT(space_id,host_id,run_id) DO UPDATE SET
+			session_id=CASE WHEN excluded.session_id!='' THEN excluded.session_id ELSE session_id END,
+			phase=excluded.phase,pending=excluded.pending,
+			started_at=CASE WHEN started_at>0 THEN started_at ELSE excluded.started_at END,
+			updated_at=excluded.updated_at`,
+			space, host, it.RunID, it.SessionID, it.Phase, it.Pending, it.StartedAt, now); err != nil {
+			return err
+		}
+	}
+
+	for _, it := range terminals {
+		if _, keepActive := activeSet[it.RunID]; keepActive {
+			continue
+		}
+		startedAt := it.StartedAt
+		if startedAt <= 0 {
+			startedAt = it.FinishedAt
+		}
+		if _, err = tx.Exec(`INSERT INTO hub_live_runs(space_id,host_id,run_id,session_id,phase,pending,started_at,updated_at)
+			VALUES(?,?,?,?,?,0,?,?)
+			ON CONFLICT(space_id,host_id,run_id) DO UPDATE SET
+			session_id=CASE WHEN excluded.session_id!='' THEN excluded.session_id ELSE session_id END,
+			phase=excluded.phase,pending=0,updated_at=max(updated_at,excluded.updated_at)`,
+			space, host, it.RunID, it.SessionID, it.Phase, startedAt, it.FinishedAt); err != nil {
+			return err
+		}
+	}
+
+	return syncUserLiveActivities(tx, space, user)
+}
+
 func recordLiveRun(tx *sql.Tx, space, host string, r p.Record) error {
+	if r.Kind == "run" && r.ID != "" && r.Superseded {
+		_, err := tx.Exec(`DELETE FROM hub_live_runs WHERE space_id=? AND host_id=? AND run_id=? AND phase IN ('running','waitingUser')`, space, host, r.ID)
+		return err
+	}
 	phase, pending := runLivePhase(r)
 	if phase == "" {
 		return nil
@@ -214,8 +394,6 @@ func recordLiveRun(tx *sql.Tx, space, host string, r p.Record) error {
 	if n, _ := res.RowsAffected(); n > 0 {
 		return nil
 	}
-	// If an active Live Activity explicitly bound to this short-lived run, still
-	// record the terminal transition so the lock screen receives the end event.
 	var bound bool
 	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM live_activities WHERE space=? AND host=? AND run=? AND expires>?)`, space, host, r.ID, now).Scan(&bound); err != nil {
 		return err
@@ -232,7 +410,7 @@ func recordLiveRun(tx *sql.Tx, space, host string, r p.Record) error {
 
 func computeUserActivityState(q interface {
 	QueryRow(string, ...any) *sql.Row
-}, space, user string, now int64) (activityState, error) {
+}, space, user string, minTerminalAt int64) (activityState, error) {
 	var state activityState
 	var earliest int64
 	err := q.QueryRow(`SELECT
@@ -243,7 +421,7 @@ func computeUserActivityState(q interface {
 		coalesce(min(CASE WHEN r.phase IN ('running','waitingUser') AND r.started_at>0 THEN r.started_at END), 0)
 		FROM hub_live_runs r JOIN devices h ON (h.space_id,h.id)=(r.space_id,r.host_id)
 		WHERE r.space_id=? AND h.user_id=? AND h.revoked=0`,
-		now-180, now-180, space, user).Scan(&state.RunningCount, &state.WaitingCount, &state.CompletedCount, &state.FailedCount, &earliest)
+		minTerminalAt, minTerminalAt, space, user).Scan(&state.RunningCount, &state.WaitingCount, &state.CompletedCount, &state.FailedCount, &earliest)
 	if err != nil {
 		return state, err
 	}
@@ -268,41 +446,61 @@ func syncUserLiveActivities(tx *sql.Tx, space, user string) error {
 		(phase IN ('running','waitingUser') AND updated_at<?))`, space, now-180, now-8*3600); err != nil {
 		return err
 	}
-	state, err := computeUserActivityState(tx, space, user, now)
+	globalState, err := computeUserActivityState(tx, space, user, now-180)
 	if err != nil {
 		return err
 	}
-	if state.RunningCount == 0 && state.WaitingCount == 0 {
-		// Allow immediate Push-to-Start on the next active session.
-		if _, err := tx.Exec(`UPDATE push_devices SET last_start_sent=0
+	if globalState.RunningCount == 0 && globalState.WaitingCount == 0 {
+		// Active wave finished: allow immediate Push-to-Start on the next wave.
+		if _, err := tx.Exec(`UPDATE live_activity_devices SET last_start_sent=0,start_retry_after=0
 			WHERE space_id=? AND device_id IN (SELECT id FROM devices WHERE space_id=? AND user_id=? AND role='controller')`,
 			space, space, user); err != nil {
 			return err
 		}
 	}
-	if state.Phase == "" {
-		return nil
-	}
-	rows, err := tx.Query(`SELECT l.recipient,l.phase,l.running_count,l.waiting_count,l.completed_count,l.failed_count,p.live_activity_mode
+
+	var desktopActiveUntil int64
+	_ = tx.QueryRow(`SELECT coalesce(max(desktop_active_until),0) FROM devices
+		WHERE space_id=? AND user_id=? AND role!='controller' AND revoked=0`, space, user).Scan(&desktopActiveUntil)
+	desktopActive := desktopActiveUntil > now
+
+	rows, err := tx.Query(`SELECT l.recipient,l.lifecycle,l.phase,l.running_count,l.waiting_count,l.completed_count,l.failed_count,l.created_at,
+		coalesce(d.mode,'always'),
+		CASE WHEN p.device_id IS NOT NULL THEN 1 ELSE 0 END,
+		coalesce(p.silence_when_desktop_active,1),
+		coalesce(p.notify_requests,1),
+		coalesce(p.notify_results,1),
+		coalesce(p.notify_failures,1)
 		FROM live_activities l
-		JOIN push_devices p ON (p.space_id,p.device_id)=(l.space,l.recipient)
 		JOIN devices c ON (c.space_id,c.id)=(l.space,l.recipient)
-		WHERE l.space=? AND c.user_id=? AND c.revoked=0 AND l.expires>? AND l.phase NOT IN ('completed','failed')`,
+		LEFT JOIN live_activity_devices d ON (d.space_id,d.device_id)=(l.space,l.recipient)
+		LEFT JOIN push_devices p ON (p.space_id,p.device_id)=(l.space,l.recipient)
+		WHERE l.space=? AND c.user_id=? AND c.revoked=0 AND l.expires>?`,
 		space, user, now)
 	if err != nil {
 		return err
 	}
 	type target struct {
-		recipient, oldPhase, mode                    string
+		recipient, lifecycle, oldPhase, mode     string
 		oldRun, oldWait, oldCompleted, oldFailed int
+		createdAt                                int64
+		hasAlertPush, alertSilence               bool
+		notifyReq, notifyRes, notifyFail         bool
 	}
 	var targets []target
 	for rows.Next() {
 		var t target
-		if err = rows.Scan(&t.recipient, &t.oldPhase, &t.oldRun, &t.oldWait, &t.oldCompleted, &t.oldFailed, &t.mode); err != nil {
+		var hasPush, alertSil, nReq, nRes, nFail int
+		if err = rows.Scan(&t.recipient, &t.lifecycle, &t.oldPhase, &t.oldRun, &t.oldWait, &t.oldCompleted, &t.oldFailed, &t.createdAt,
+			&t.mode, &hasPush, &alertSil, &nReq, &nRes, &nFail); err != nil {
 			rows.Close()
 			return err
 		}
+		t.hasAlertPush = hasPush != 0
+		t.alertSilence = alertSil != 0
+		t.notifyReq = nReq != 0
+		t.notifyRes = nRes != 0
+		t.notifyFail = nFail != 0
 		targets = append(targets, t)
 	}
 	err = rows.Err()
@@ -310,29 +508,123 @@ func syncUserLiveActivities(tx *sql.Tx, space, user string) error {
 	if err != nil {
 		return err
 	}
+
 	for _, t := range targets {
-		if t.mode == "off" {
-			continue
-		}
-		next := state
-		if t.mode == "attention" && next.Phase == "running" {
-			if t.oldPhase == "waitingUser" {
-				// Attention resolved while background tasks continue; dismiss quietly.
-				next.Phase = "completed"
-				next.WaitingCount = 0
-				next.RunningCount = 0
-				next.CompletedCount = max(1, next.CompletedCount)
-			} else {
-				continue
+		regularWillAlert := func(kind string) bool {
+			if !t.hasAlertPush {
+				return false
+			}
+			if t.alertSilence && desktopActive {
+				return false
+			}
+			switch kind {
+			case "request":
+				return t.notifyReq
+			case "result":
+				return t.notifyRes
+			case "failure":
+				return t.notifyFail
+			default:
+				return false
 			}
 		}
-		if t.oldPhase == next.Phase && t.oldRun == next.RunningCount && t.oldWait == next.WaitingCount &&
-			t.oldCompleted == next.CompletedCount && t.oldFailed == next.FailedCount {
+
+		if t.mode == "off" {
+			if t.lifecycle != "ending" {
+				endPhase := t.oldPhase
+				if endPhase == "" || (endPhase != "completed" && endPhase != "failed") {
+					endPhase = "completed"
+				}
+				if _, err = tx.Exec(`UPDATE live_activities SET lifecycle='ending',phase=?,running_count=0,waiting_count=0,completed_count=?,dismiss_at=0,alert_pending=0,revision=revision+1,due=?,attempts=0
+					WHERE space=? AND recipient=?`,
+					endPhase, max(1, t.oldCompleted), now, space, t.recipient); err != nil {
+					return err
+				}
+			}
 			continue
 		}
-		if _, err = tx.Exec(`UPDATE live_activities SET phase=?,running_count=?,waiting_count=?,completed_count=?,failed_count=?,started_at=?,revision=revision+1,due=?,attempts=0
+
+		minTerminal := now - 180
+		if t.createdAt > 0 && t.createdAt-15 > minTerminal {
+			minTerminal = t.createdAt - 15
+		}
+		next := globalState
+		if minTerminal != now-180 {
+			next, err = computeUserActivityState(tx, space, user, minTerminal)
+			if err != nil {
+				return err
+			}
+		}
+
+		if next.Phase == "" {
+			// No active or recent terminal runs: dismiss stale active activity cleanly.
+			if t.lifecycle == "active" {
+				if _, err = tx.Exec(`UPDATE live_activities SET lifecycle='ending',phase='completed',running_count=0,waiting_count=0,completed_count=?,failed_count=0,dismiss_at=0,alert_pending=0,revision=revision+1,due=?,attempts=0
+					WHERE space=? AND recipient=?`,
+					max(1, t.oldCompleted), now, space, t.recipient); err != nil {
+					return err
+				}
+			}
+			continue
+		}
+
+		if next.Phase == "running" || next.Phase == "waitingUser" {
+			if t.mode == "attention" && next.Phase == "running" {
+				if t.oldPhase == "waitingUser" && t.lifecycle != "ending" {
+					// Attention resolved while background tasks continue; dismiss quietly.
+					if _, err = tx.Exec(`UPDATE live_activities SET lifecycle='ending',phase='completed',running_count=0,waiting_count=0,completed_count=?,failed_count=0,dismiss_at=0,alert_pending=0,revision=revision+1,due=?,attempts=0
+						WHERE space=? AND recipient=?`,
+						max(1, next.CompletedCount), now, space, t.recipient); err != nil {
+						return err
+					}
+				}
+				continue
+			}
+			if t.lifecycle == "active" && t.oldPhase == next.Phase && t.oldRun == next.RunningCount && t.oldWait == next.WaitingCount &&
+				t.oldCompleted == next.CompletedCount && t.oldFailed == next.FailedCount {
+				continue
+			}
+			needAlert := next.Phase == "waitingUser" && (t.oldPhase != "waitingUser" || next.WaitingCount > t.oldWait) && !regularWillAlert("request")
+			if _, err = tx.Exec(`UPDATE live_activities SET lifecycle='active',phase=?,running_count=?,waiting_count=?,completed_count=?,failed_count=?,started_at=?,dismiss_at=0,alert_pending=?,revision=revision+1,due=?,attempts=0
+				WHERE space=? AND recipient=?`,
+				next.Phase, next.RunningCount, next.WaitingCount, next.CompletedCount, next.FailedCount, next.StartedAt, boolToInt(needAlert), now, space, t.recipient); err != nil {
+				return err
+			}
+			continue
+		}
+
+		// Terminal state ("completed" or "failed"): two-phase completion!
+		// Phase 1 sends event:"update" (+ optional alert) and holds for 90s;
+		// Phase 2 promotes to lifecycle='ending' and sends silent event:"end".
+		if t.lifecycle == "ending" {
+			continue
+		}
+		if t.lifecycle == "finishing" {
+			if t.oldPhase == next.Phase && t.oldCompleted == next.CompletedCount && t.oldFailed == next.FailedCount {
+				continue
+			}
+			kind := "result"
+			if next.Phase == "failed" {
+				kind = "failure"
+			}
+			needAlert := !regularWillAlert(kind)
+			if _, err = tx.Exec(`UPDATE live_activities SET phase=?,running_count=0,waiting_count=0,completed_count=?,failed_count=?,started_at=0,dismiss_at=?,alert_pending=?,revision=revision+1,due=?,attempts=0
+				WHERE space=? AND recipient=?`,
+				next.Phase, next.CompletedCount, next.FailedCount, now+pushclient.FinishingHoldSeconds, boolToInt(needAlert), now, space, t.recipient); err != nil {
+				return err
+			}
+			continue
+		}
+
+		// Transition active -> finishing.
+		kind := "result"
+		if next.Phase == "failed" {
+			kind = "failure"
+		}
+		needAlert := !regularWillAlert(kind)
+		if _, err = tx.Exec(`UPDATE live_activities SET lifecycle='finishing',phase=?,running_count=0,waiting_count=0,completed_count=?,failed_count=?,started_at=0,dismiss_at=?,alert_pending=?,revision=revision+1,due=?,attempts=0
 			WHERE space=? AND recipient=?`,
-			next.Phase, next.RunningCount, next.WaitingCount, next.CompletedCount, next.FailedCount, next.StartedAt, now, space, t.recipient); err != nil {
+			next.Phase, next.CompletedCount, next.FailedCount, now+pushclient.FinishingHoldSeconds, boolToInt(needAlert), now, space, t.recipient); err != nil {
 			return err
 		}
 	}
@@ -392,6 +684,12 @@ func (h *Hub) deliverLiveActivity(ctx context.Context) (bool, error) {
 	if _, err := h.db.ExecContext(ctx, "DELETE FROM live_activities WHERE expires<=?", now); err != nil {
 		return false, err
 	}
+	// Promote expired finishing activities to silent end.
+	if _, err := h.db.ExecContext(ctx, `UPDATE live_activities
+		SET lifecycle='ending',dismiss_at=0,alert_pending=0,due=?,attempts=0,revision=revision+1
+		WHERE lifecycle='finishing' AND due=0 AND dismiss_at>0 AND dismiss_at<=?`, now, now); err != nil {
+		return false, err
+	}
 	if sent, err := h.deliverLiveActivityUpdate(ctx, now); sent || err != nil {
 		return sent, err
 	}
@@ -399,25 +697,28 @@ func (h *Hub) deliverLiveActivity(ctx context.Context) (bool, error) {
 }
 
 func (h *Hub) deliverLiveActivityUpdate(ctx context.Context, now int64) (bool, error) {
-	var space, recipient, token string
+	if !h.push.Available("ios") {
+		return false, nil
+	}
+	var space, recipient, token, lifecycle string
 	var revision, attempts int
-	var activeUntil int64
-	var visible bool
+	var activeUntil, lastAPNsTS int64
+	var visible, alertPending bool
 	var state activityState
-	err := h.db.QueryRowContext(ctx, `SELECT l.space,l.recipient,l.token,l.revision,l.attempts,
+	err := h.db.QueryRowContext(ctx, `SELECT l.space,l.recipient,l.token,l.lifecycle,l.revision,l.attempts,l.last_apns_ts,l.alert_pending,
 		l.phase,l.running_count,l.waiting_count,l.completed_count,l.failed_count,l.started_at,
-		CASE WHEN p.live_activity_silence!=0 THEN coalesce((
+		CASE WHEN coalesce(d.silence,0)!=0 THEN coalesce((
 			SELECT max(h.desktop_active_until) FROM devices h
 			WHERE h.space_id=l.space AND h.user_id=c.user_id AND h.role!='controller' AND h.revoked=0
 		), 0) ELSE 0 END,
-		c.revoked=0 AND p.live_activity_mode!='off' AND EXISTS(
+		c.revoked=0 AND (coalesce(d.mode,'always')!='off' OR l.lifecycle='ending') AND EXISTS(
 			SELECT 1 FROM devices h WHERE h.space_id=l.space AND h.user_id=c.user_id AND h.role!='controller' AND h.revoked=0
 		)
 		FROM live_activities l
-		JOIN push_devices p ON (p.space_id,p.device_id)=(l.space,l.recipient)
 		JOIN devices c ON (c.space_id,c.id)=(l.space,l.recipient)
-		WHERE l.due>0 AND l.due<=?1 AND l.last_sent<?1 AND l.phase!='' ORDER BY l.due LIMIT 1`, now).Scan(
-		&space, &recipient, &token, &revision, &attempts,
+		LEFT JOIN live_activity_devices d ON (d.space_id,d.device_id)=(l.space,l.recipient)
+		WHERE l.due>0 AND l.due<=?1 AND l.phase!='' ORDER BY l.due LIMIT 1`, now).Scan(
+		&space, &recipient, &token, &lifecycle, &revision, &attempts, &lastAPNsTS, &alertPending,
 		&state.Phase, &state.RunningCount, &state.WaitingCount, &state.CompletedCount, &state.FailedCount, &state.StartedAt,
 		&activeUntil, &visible)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -426,54 +727,81 @@ func (h *Hub) deliverLiveActivityUpdate(ctx context.Context, now int64) (bool, e
 	if err != nil {
 		return false, err
 	}
-	due, sentAt := int64(0), int64(0)
+	due, sentAt, nextAPNsTS := int64(0), int64(0), lastAPNsTS
 	remove := !visible
-	if visible && activeUntil > now {
+	if visible && activeUntil > now && lifecycle != "ending" {
 		due = activeUntil
 	} else if visible {
+		apnsTS := max(now, lastAPNsTS+1)
+		delivery := pushclient.ActivityDelivery{
+			State:     state,
+			Timestamp: apnsTS,
+			Space:     "hub",
+		}
+		switch lifecycle {
+		case "ending":
+			delivery.Event = pushclient.EventEnd
+			delivery.DismissalDate = now
+		case "finishing":
+			delivery.Event = pushclient.EventUpdate
+			delivery.StaleDate = now + int64(pushclient.FinishingStaleDuration.Seconds())
+			delivery.Alert = alertPending
+		default:
+			delivery.Event = pushclient.EventUpdate
+			delivery.StaleDate = now + int64(pushclient.ActiveStaleDuration.Seconds())
+			delivery.Alert = alertPending
+		}
 		timeout, cancel := context.WithTimeout(ctx, 12*time.Second)
-		err = h.push.sendActivity(timeout, token, state)
+		err = h.push.SendActivity(timeout, token, delivery)
 		cancel()
-		if errors.Is(err, errInvalidPushToken) {
+		if errors.Is(err, pushclient.ErrInvalidPushToken) {
 			remove = true
 		} else if err != nil {
 			due = now + int64(min(300, 5<<min(attempts, 6)))
 		} else {
 			sentAt = now
-			remove = state.ended()
+			nextAPNsTS = apnsTS
+			remove = lifecycle == "ending"
 		}
 	}
 	if remove {
 		_, err = h.db.ExecContext(ctx, "DELETE FROM live_activities WHERE space=? AND recipient=? AND token=? AND revision=?", space, recipient, token, revision)
 	} else {
-		_, err = h.db.ExecContext(ctx, "UPDATE live_activities SET due=?,last_sent=max(last_sent,?),attempts=attempts+1 WHERE space=? AND recipient=? AND token=? AND revision=?", due, sentAt, space, recipient, token, revision)
+		clearAlert := 0
+		if sentAt == 0 && alertPending {
+			clearAlert = 1
+		}
+		_, err = h.db.ExecContext(ctx, `UPDATE live_activities
+			SET due=?,last_sent=max(last_sent,?),last_apns_ts=max(last_apns_ts,?),alert_pending=?,attempts=CASE WHEN ?>0 THEN 0 ELSE attempts+1 END
+			WHERE space=? AND recipient=? AND token=? AND revision=?`,
+			due, sentAt, nextAPNsTS, clearAlert, sentAt, space, recipient, token, revision)
 	}
 	return true, err
 }
 
 func (h *Hub) deliverLiveActivityStart(ctx context.Context, now int64) (bool, error) {
-	if !h.push.available("ios") {
+	if !h.push.Available("ios") {
 		return false, nil
 	}
 	var space, recipient, user, startToken, mode string
 	var activeUntil int64
-	err := h.db.QueryRowContext(ctx, `SELECT p.space_id,p.device_id,c.user_id,p.live_start_token,p.live_activity_mode,
-		CASE WHEN p.live_activity_silence!=0 THEN coalesce((
+	err := h.db.QueryRowContext(ctx, `SELECT d.space_id,d.device_id,c.user_id,d.start_token,d.mode,
+		CASE WHEN d.silence!=0 THEN coalesce((
 			SELECT max(h.desktop_active_until) FROM devices h
-			WHERE h.space_id=p.space_id AND h.user_id=c.user_id AND h.role!='controller' AND h.revoked=0
+			WHERE h.space_id=d.space_id AND h.user_id=c.user_id AND h.role!='controller' AND h.revoked=0
 		), 0) ELSE 0 END
-		FROM push_devices p
-		JOIN devices c ON (c.space_id,c.id)=(p.space_id,p.device_id)
-		WHERE p.platform='ios' AND p.live_start_token!='' AND p.live_activity_mode IN ('always','attention')
-		AND p.last_start_sent<=?1-45 AND c.revoked=0
-		AND NOT EXISTS(SELECT 1 FROM live_activities l WHERE l.space=p.space_id AND l.recipient=p.device_id AND l.expires>?1)
+		FROM live_activity_devices d
+		JOIN devices c ON (c.space_id,c.id)=(d.space_id,d.device_id)
+		WHERE d.platform='ios' AND d.start_token!='' AND d.mode IN ('always','attention')
+		AND d.last_start_sent=0 AND d.start_retry_after<=?1 AND c.revoked=0
+		AND NOT EXISTS(SELECT 1 FROM live_activities l WHERE l.space=d.space_id AND l.recipient=d.device_id AND l.expires>?1)
 		AND EXISTS(
 			SELECT 1 FROM hub_live_runs r JOIN devices h ON (h.space_id,h.id)=(r.space_id,r.host_id)
-			WHERE r.space_id=p.space_id AND h.user_id=c.user_id AND h.revoked=0
-			AND ((p.live_activity_mode='always' AND r.phase IN ('running','waitingUser'))
-			     OR (p.live_activity_mode='attention' AND r.phase='waitingUser'))
+			WHERE r.space_id=d.space_id AND h.user_id=c.user_id AND h.revoked=0
+			AND ((d.mode='always' AND r.phase IN ('running','waitingUser'))
+			     OR (d.mode='attention' AND r.phase='waitingUser'))
 		)
-		ORDER BY p.last_start_sent ASC LIMIT 1`, now).Scan(&space, &recipient, &user, &startToken, &mode, &activeUntil)
+		ORDER BY d.start_retry_after ASC LIMIT 1`, now).Scan(&space, &recipient, &user, &startToken, &mode, &activeUntil)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -483,78 +811,32 @@ func (h *Hub) deliverLiveActivityStart(ctx context.Context, now int64) (bool, er
 	if activeUntil > now {
 		return false, nil
 	}
-	state, err := computeUserActivityState(h.db, space, user, now)
+	state, err := computeUserActivityState(h.db, space, user, now-180)
 	if err != nil {
 		return false, err
 	}
-	if state.ended() || state.Phase == "" || (mode == "attention" && state.WaitingCount == 0) {
+	if state.Ended() || state.Phase == "" || (mode == "attention" && state.WaitingCount == 0) {
 		return false, nil
 	}
 	timeout, cancel := context.WithTimeout(ctx, 12*time.Second)
-	err = h.push.sendActivityStart(timeout, startToken, state)
+	err = h.push.SendActivity(timeout, startToken, pushclient.ActivityDelivery{
+		Event:     pushclient.EventStart,
+		State:     state,
+		Timestamp: now,
+		StaleDate: now + int64(pushclient.ActiveStaleDuration.Seconds()),
+		Space:     "hub",
+		Alert:     true,
+	})
 	cancel()
-	if errors.Is(err, errInvalidPushToken) {
-		_, err = h.db.ExecContext(ctx, "UPDATE push_devices SET live_start_token='',last_start_sent=0 WHERE space_id=? AND device_id=? AND live_start_token=?", space, recipient, startToken)
+	if errors.Is(err, pushclient.ErrInvalidPushToken) {
+		_, err = h.db.ExecContext(ctx, "UPDATE live_activity_devices SET start_token='',last_start_sent=0,start_retry_after=0 WHERE space_id=? AND device_id=? AND start_token=?", space, recipient, startToken)
 		return true, err
 	}
 	if err != nil {
-		// Back off 15 seconds on transient delivery failure.
-		_, _ = h.db.ExecContext(ctx, "UPDATE push_devices SET last_start_sent=? WHERE space_id=? AND device_id=?", now-30, space, recipient)
+		// Transient failure: retry in 15s without burning the active wave.
+		_, _ = h.db.ExecContext(ctx, "UPDATE live_activity_devices SET start_retry_after=? WHERE space_id=? AND device_id=?", now+15, space, recipient)
 		return false, err
 	}
-	_, err = h.db.ExecContext(ctx, "UPDATE push_devices SET last_start_sent=? WHERE space_id=? AND device_id=?", now, space, recipient)
+	_, err = h.db.ExecContext(ctx, "UPDATE live_activity_devices SET last_start_sent=?,start_retry_after=0 WHERE space_id=? AND device_id=?", now, space, recipient)
 	return true, err
-}
-
-func (d *pushProviders) sendActivity(ctx context.Context, token string, state activityState) error {
-	if !d.available("ios") || !state.valid() {
-		return errors.New("invalid live activity delivery")
-	}
-	if d.relay != nil {
-		return d.relay.forward(ctx, relayDelivery{Platform: "ios", Token: token, Activity: &state})
-	}
-	now := time.Now()
-	aps := map[string]any{"timestamp": now.Unix(), "event": "update", "content-state": state}
-	if state.ended() {
-		aps["event"] = "end"
-		aps["dismissal-date"] = now.Add(2 * time.Minute).Unix()
-	}
-	return d.sendApple(ctx, &apns2.Notification{
-		DeviceToken: token,
-		Topic:       d.topic + ".push-type.liveactivity",
-		PushType:    apns2.PushTypeLiveActivity,
-		Priority:    apns2.PriorityHigh,
-		Expiration:  now.Add(5 * time.Minute),
-		Payload:     map[string]any{"aps": aps},
-	})
-}
-
-func (d *pushProviders) sendActivityStart(ctx context.Context, token string, state activityState) error {
-	if !d.available("ios") || !state.valid() || state.ended() {
-		return errors.New("invalid live activity start delivery")
-	}
-	if d.relay != nil {
-		return d.relay.forward(ctx, relayDelivery{Platform: "ios", Token: token, Activity: &state, ActivityStart: true})
-	}
-	now := time.Now()
-	alertBody := fmt.Sprintf("%d 个任务运行中", max(1, state.RunningCount))
-	if state.WaitingCount > 0 {
-		alertBody = fmt.Sprintf("%d 项等待你处理", state.WaitingCount)
-	}
-	aps := map[string]any{
-		"timestamp":       now.Unix(),
-		"event":           "start",
-		"content-state":   state,
-		"attributes-type": "LeverActivityAttributes",
-		"attributes":      map[string]any{"space": ""},
-		"alert":           map[string]string{"title": "Lever", "body": alertBody},
-	}
-	return d.sendApple(ctx, &apns2.Notification{
-		DeviceToken: token,
-		Topic:       d.topic + ".push-type.liveactivity",
-		PushType:    apns2.PushTypeLiveActivity,
-		Priority:    apns2.PriorityHigh,
-		Expiration:  now.Add(5 * time.Minute),
-		Payload:     map[string]any{"aps": aps},
-	})
 }

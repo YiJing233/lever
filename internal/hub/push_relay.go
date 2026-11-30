@@ -1,101 +1,66 @@
 package hub
 
 import (
-	"bytes"
 	"context"
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
-	"os"
 	"strings"
 	"time"
 
-	p "lever/internal/remoteproto"
+	"lever/internal/pushclient"
 )
-
-type relayConfig struct {
-	Origin    string
-	TokenFile string
-	IOS       bool
-	Firebase  *p.FirebaseClient
-	key       string
-}
-type relayDelivery struct {
-	Activity      *activityState `json:"activity,omitempty"`
-	ActivityStart bool           `json:"activityStart,omitempty"`
-	Platform      string         `json:"platform"`
-	Token         string         `json:"token"`
-	Notice        p.PushEnvelope `json:"notice"`
-}
-
-func readRelayKey(path string) (string, error) {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return "", err
-	}
-	key := strings.TrimSpace(string(b))
-	if len(key) < 32 || len(key) > 256 || strings.ContainsAny(key, " \t\r\n") {
-		return "", errors.New("invalid push relay credential")
-	}
-	return key, nil
-}
-func (c *relayConfig) forward(ctx context.Context, msg relayDelivery) error {
-	raw, _ := json.Marshal(msg)
-	req, err := http.NewRequestWithContext(ctx, "POST", c.Origin+"/api/push-relay", bytes.NewReader(raw))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+c.key)
-	resp, err := p.Client.Do(req)
-	if err != nil {
-		return errors.New("push relay connection failed")
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusGone {
-		return errInvalidPushToken
-	}
-	if resp.StatusCode/100 != 2 {
-		return fmt.Errorf("push relay HTTP %d", resp.StatusCode)
-	}
-	return nil
-}
 
 // Only a publisher that explicitly supplies a relay credential serves this
 // route. A tenant cannot select a destination URL, title or notification body.
 func (h *Hub) relayPush(w http.ResponseWriter, r *http.Request, _ principal) error {
-	if h.push == nil || h.push.relayKey == "" {
+	if h.push == nil || h.push.RelayKey == "" {
 		return problem{404, "not found"}
 	}
-	if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+h.push.relayKey)) != 1 {
+	if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+h.push.RelayKey)) != 1 {
 		return denied
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 12<<10)
-	var d relayDelivery
+	var d pushclient.RelayDelivery
 	if err := read(r, &d); err != nil {
 		return err
 	}
 	if d.Activity != nil {
 		token, e := hex.DecodeString(d.Token)
-		if e != nil || len(token) < 16 || len(token) > 256 || d.Platform != "ios" || !d.Activity.valid() {
+		if e != nil || len(token) < 16 || len(token) > 256 || d.Platform != "ios" || !d.Activity.Valid() || !pushclient.ValidActivitySpace(d.Space) {
 			return invalid("invalid live activity")
+		}
+		event := d.ActivityEvent
+		if event == "" {
+			switch {
+			case d.ActivityStart:
+				event = pushclient.EventStart
+			case d.Activity.Ended():
+				event = pushclient.EventEnd
+			default:
+				event = pushclient.EventUpdate
+			}
+		}
+		if event != pushclient.EventStart && event != pushclient.EventUpdate && event != pushclient.EventEnd {
+			return invalid("invalid live activity event")
+		}
+		if event == pushclient.EventStart && d.Activity.Ended() {
+			return invalid("invalid live activity start")
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 		defer cancel()
-		var err error
-		if d.ActivityStart {
-			if d.Activity.ended() {
-				return invalid("invalid live activity start")
-			}
-			err = h.push.sendActivityStart(ctx, d.Token, *d.Activity)
-		} else {
-			err = h.push.sendActivity(ctx, d.Token, *d.Activity)
-		}
-		if errors.Is(err, errInvalidPushToken) {
+		err := h.push.SendActivity(ctx, d.Token, pushclient.ActivityDelivery{
+			Event:         event,
+			State:         *d.Activity,
+			Timestamp:     d.Timestamp,
+			StaleDate:     d.StaleDate,
+			DismissalDate: d.DismissalDate,
+			Space:         d.Space,
+			Alert:         d.Alert,
+		})
+		if errors.Is(err, pushclient.ErrInvalidPushToken) {
 			return problem{410, "activity expired"}
 		}
 		if err != nil {
@@ -103,7 +68,7 @@ func (h *Hub) relayPush(w http.ResponseWriter, r *http.Request, _ principal) err
 		}
 		return send(w, true)
 	}
-	if !h.push.available(d.Platform) || len(d.Token) < 16 || len(d.Token) > 4096 || strings.ContainsAny(d.Token, " \t\r\n") || len(d.Notice.Payload) > 4096 || len(d.Notice.Tag) != 64 {
+	if !h.push.Available(d.Platform) || len(d.Token) < 16 || len(d.Token) > 4096 || strings.ContainsAny(d.Token, " \t\r\n") || len(d.Notice.Payload) > 4096 || len(d.Notice.Tag) != 64 {
 		return invalid("invalid notification")
 	}
 	if d.Platform == "ios" {
@@ -125,8 +90,8 @@ func (h *Hub) relayPush(w http.ResponseWriter, r *http.Request, _ principal) err
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 	defer cancel()
-	err = h.push.send(ctx, d.Platform, d.Token, d.Notice)
-	if errors.Is(err, errInvalidPushToken) {
+	err = h.push.SendNotice(ctx, d.Platform, d.Token, d.Notice)
+	if errors.Is(err, pushclient.ErrInvalidPushToken) {
 		return problem{410, "device token expired"}
 	}
 	if err != nil {

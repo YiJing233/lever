@@ -102,3 +102,66 @@ func TestLANKeyTagRejectsMITMIdentity(t *testing.T) {
 		t.Fatal("ValidPeerAddress hostname/CGNAT/unspecified check failed")
 	}
 }
+
+func TestClientStateRememberLANAddrLRU(t *testing.T) {
+	var st ClientState
+	if !st.RememberLANAddr("192.0.2.10:4779") {
+		t.Fatal("expected initial address to be stored")
+	}
+	if st.RememberLANAddr("192.0.2.10:4779") {
+		t.Fatal("re-remembering current head must return false")
+	}
+	if !st.RememberLANAddr("100.64.0.10:4779") {
+		t.Fatal("expected second address to be promoted")
+	}
+	got := st.SavedLANAddrs()
+	if len(got) != 2 || got[0] != "100.64.0.10:4779" || got[1] != "192.0.2.10:4779" {
+		t.Fatalf("unexpected SavedLANAddrs: %v", got)
+	}
+	// Returning to home Wi-Fi promotes home address back to front without losing office address.
+	if !st.RememberLANAddr("192.0.2.10:4779") {
+		t.Fatal("expected home address promotion")
+	}
+	got = st.SavedLANAddrs()
+	if len(got) != 2 || got[0] != "192.0.2.10:4779" || got[1] != "100.64.0.10:4779" {
+		t.Fatalf("unexpected reordered SavedLANAddrs: %v", got)
+	}
+	// Verify LRU cap.
+	for i := 1; i <= MaxSavedLANAddrs+3; i++ {
+		st.RememberLANAddr("198.51.100." + string(rune('1'+i%9)) + ":" + string(rune('1'+i%9)) + "000")
+	}
+	if len(st.SavedLANAddrs()) > MaxSavedLANAddrs {
+		t.Fatalf("SavedLANAddrs exceeded cap: %d", len(st.SavedLANAddrs()))
+	}
+}
+
+func TestDirectAddrLinkAndReconnectTargets(t *testing.T) {
+	link := DirectAddrLink("100.64.0.10:4779", "node-1", "MacBook Pro")
+	params, ok, err := ParseDirectAddrLink(link)
+	if !ok || err != nil || params.LANAddr != "100.64.0.10:4779" || params.HostID != "node-1" || params.HostName != "MacBook Pro" {
+		t.Fatalf("ParseDirectAddrLink = (%+v, %v, %v)", params, ok, err)
+	}
+	// Matching node ID succeeds.
+	targets, err := ResolveReconnectTargets(link, "node-1")
+	if err != nil || len(targets) != 1 || targets[0] != "100.64.0.10:4779" {
+		t.Fatalf("ResolveReconnectTargets(link) = (%v, %v)", targets, err)
+	}
+	// Mismatched node ID is rejected.
+	if _, err := ResolveReconnectTargets(link, "node-other"); err == nil {
+		t.Fatal("expected mismatch error for different node ID")
+	}
+	// Bare IP expands with DefaultLANPort and saved fallback port.
+	targets, err = ResolveReconnectTargets("100.64.0.10", "node-1", 51663)
+	if err != nil || len(targets) != 2 || targets[0] != "100.64.0.10:4779" || targets[1] != "100.64.0.10:51663" {
+		t.Fatalf("ResolveReconnectTargets(bare IP) = (%v, %v)", targets, err)
+	}
+	// Explicit IP:Port stays single target.
+	targets, err = ResolveReconnectTargets("https://198.51.100.34:51663/", "node-1")
+	if err != nil || len(targets) != 1 || targets[0] != "198.51.100.34:51663" {
+		t.Fatalf("ResolveReconnectTargets(https URL) = (%v, %v)", targets, err)
+	}
+	// Hub link is rejected cleanly.
+	if _, err := ResolveReconnectTargets("leverdevice://pair?hub=https://hub.example.com&code=123456", "node-1"); err == nil {
+		t.Fatal("expected Hub pair link to be rejected for direct reconnect")
+	}
+}

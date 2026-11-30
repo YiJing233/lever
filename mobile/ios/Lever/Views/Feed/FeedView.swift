@@ -28,6 +28,7 @@ struct FeedView: View {
     @State private var showAdminAccessGuide = false
     @State private var duplicateAgentContext: (deviceId: String, template: ArchiveRecord)? = nil
     @State private var editingProfileTarget: ProfileSheetTarget? = nil
+    @State private var reconnectTargetDevice: DeviceInfo? = nil
 
     private struct ProfileSheetTarget: Identifiable {
         let deviceId: String
@@ -240,6 +241,9 @@ struct FeedView: View {
                     showCreateAgentSheet = true
                 }
             )
+        }
+        .sheet(item: $reconnectTargetDevice) { device in
+            DirectReconnectSheet(store: store, device: device)
         }
     }
 
@@ -527,21 +531,41 @@ struct FeedView: View {
         .accessibilityLabel("重置顺序")
     }
 
+    @ViewBuilder
     private var connectionDotPill: some View {
         let online = store.hostDevices.contains(where: \.online)
-        return HStack(spacing: 5) {
+        let offlineDirect = store.firstOfflineDirectDevice
+        let pill = HStack(spacing: 5) {
             Circle()
                 .fill(online ? LeverTheme.runningEmerald : LeverTheme.inkTertiary)
                 .frame(width: 6, height: 6)
             Text(store.connectionSummary)
                 .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(LeverTheme.inkTertiary)
+                .foregroundStyle(offlineDirect != nil && !online ? LeverTheme.inkPrimary : LeverTheme.inkTertiary)
                 .lineLimit(1)
+            if offlineDirect != nil && !online {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 8.5, weight: .semibold))
+                    .foregroundStyle(LeverTheme.inkTertiary)
+            }
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 3.5)
         .background(LeverTheme.surfaceInset)
         .clipShape(Capsule())
+
+        if let offlineDirect, !online {
+            Button {
+                Haptics.light()
+                reconnectTargetDevice = offlineDirect
+            } label: {
+                pill
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("重新连接 \(offlineDirect.name)")
+        } else {
+            pill
+        }
     }
 
     private var emptyFeedView: some View {
