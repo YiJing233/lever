@@ -2,7 +2,13 @@ import type { TFunction } from "i18next";
 import type { NativeCommand, Reference } from "@/api/types.gen";
 import { searchComposerOptions } from "./composerSearch.ts";
 
-export type ComposerCommand = "chat" | "topic" | "model" | "compare" | "after";
+export type ComposerCommand =
+  | "chat"
+  | "topic"
+  | "side"
+  | "model"
+  | "compare"
+  | "after";
 export type ComposerPage = "actions" | "command" | "mention" | "goal";
 export type ComposerBrowser = { page: ComposerPage; query: string };
 export type ComposerOption = {
@@ -15,9 +21,75 @@ export type ComposerOption = {
   action?: "attach" | "runApprovals" | "command" | "mention" | "goal";
 };
 
+export type SideCommandMatch = {
+  matched: boolean;
+  hasDelimiter: boolean;
+  text: string;
+  references: Reference[];
+};
+
+const sideCommandPattern = /^[ \t]*\/side(?:([ \t\r\n]+)|$)/i;
+
+const nonSettledRunStatuses = new Set([
+  "queued",
+  "steering",
+  "steered",
+  "cancelled",
+  "starting",
+  "running",
+  "waiting_user",
+  "cancelling",
+]);
+
+export function isSettledHistoryStatus(status: string): boolean {
+  return !nonSettledRunStatuses.has(status);
+}
+
+export function extractSideCommand(prompt: {
+  text: string;
+  references: Reference[];
+}): SideCommandMatch {
+  const match = sideCommandPattern.exec(prompt.text);
+  if (!match) {
+    return {
+      matched: false,
+      hasDelimiter: false,
+      text: prompt.text,
+      references: prompt.references,
+    };
+  }
+  const prefixLength = match[0].length;
+  const overlapsReference = prompt.references.some(
+    (ref) => ref.start !== undefined && ref.start < prefixLength,
+  );
+  if (overlapsReference) {
+    return {
+      matched: false,
+      hasDelimiter: false,
+      text: prompt.text,
+      references: prompt.references,
+    };
+  }
+  return {
+    matched: true,
+    hasDelimiter: Boolean(match[1]),
+    text: prompt.text.slice(prefixLength),
+    references: prompt.references.map((ref) =>
+      ref.start !== undefined && ref.end !== undefined
+        ? {
+            ...ref,
+            start: ref.start - prefixLength,
+            end: ref.end - prefixLength,
+          }
+        : ref,
+    ),
+  };
+}
+
 const reserved = new Set([
   "chat",
   "topic",
+  "side",
   "model",
   "compare",
   "after",
@@ -89,6 +161,7 @@ export function actionOptions(
     "/after",
     "/chat",
     "/topic",
+    "/side",
     "/goal",
     "/model",
   ].flatMap((name) => candidates.find((option) => option.name === name) ?? []);

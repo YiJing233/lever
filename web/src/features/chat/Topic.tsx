@@ -51,6 +51,7 @@ import { useGitRoots } from "@/features/diff/useGitRoots";
 import { usePrefersReducedMotion } from "@/hooks/usePrefersReducedMotion";
 import { cn } from "@/lib/utils";
 import { Composer } from "./Composer";
+import { isSettledHistoryStatus } from "./composerActions";
 import type { OpenChatFile } from "./ChatResponse";
 import { ComposerContext } from "./ComposerContext";
 import { displayChatTitle } from "./conversationTitle";
@@ -1032,6 +1033,12 @@ function TopicConversationContent({
             session.id,
             runs,
           ).some((d) => isDelegatedRunActive(d.status))}
+          hasHistory={
+            Boolean(props.source) ||
+            Boolean(session.handoffFrom) ||
+            runs.some((run) => isSettledHistoryStatus(run.status)) ||
+            Boolean(query.hasNextPage)
+          }
           archived={agent.archived}
           visible={enabled}
           onSent={() => {

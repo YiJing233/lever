@@ -45,6 +45,7 @@ import { useProviders } from "@/features/runtime/queries";
 import { useFeishuChannel } from "@/features/plugins/channelQuery";
 import { usePreferences } from "@/features/settings/Preferences";
 import { Composer } from "./Composer";
+import { isSettledHistoryStatus } from "./composerActions";
 import { hasDraggedFiles } from "./composerFiles";
 import type { OpenChatFile } from "./ChatResponse";
 import { ComparisonMessage } from "./ComparisonMessage";
@@ -806,6 +807,11 @@ function ChatContent(props: ChatProps) {
             resumableRun={resumableMainRun}
             queuedRuns={queuedRuns}
             hasActiveDelegations={hasActiveMainDelegations}
+            hasHistory={
+              Boolean(main) &&
+              (mainRuns.some((run) => isSettledHistoryStatus(run.status)) ||
+                Boolean(view.hasNextPage))
+            }
             archived={agent.archived}
             visible={enabled}
             onSent={onSent}

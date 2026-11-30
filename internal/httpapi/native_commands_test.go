@@ -228,6 +228,111 @@ func TestFreshTopicHandoffAndClaudeCatalogCompact(t *testing.T) {
 	}
 }
 
+func TestSideTopicChainedAndActiveSourceHandoff(t *testing.T) {
+	f := newFixture(t)
+	agent := f.agent("codex")
+
+	// Cannot branch while the only turn is still running and no settled history exists.
+	earlyChat := f.chat(agent)
+	initialActive := f.wait(f.send(earlyChat.ID, "main", "", "[hang] first unfinished turn").ID, "running")
+	f.request("POST", "/messages", model.SendInput{
+		CommandID:            app.ID(),
+		ChatID:               earlyChat.ID,
+		Operation:            "topic",
+		HandoffFromSessionID: initialActive.SessionID,
+		Text:                 "too early to branch",
+	}, 409, nil)
+	f.request("POST", "/runs/"+initialActive.ID+"/stop", map[string]bool{}, 200, nil)
+	f.wait(initialActive.ID, "interrupted")
+
+	chat := f.chat(agent)
+	settled := f.wait(f.send(chat.ID, "main", "", "settled main decision").ID, "completed")
+	activeMain := f.wait(f.send(chat.ID, "main", "", "[hang] active main work").ID, "running")
+
+	// Branching while main is active starts immediately in parallel and snapshots up to the last settled turn.
+	var topicB model.Run
+	f.request("POST", "/messages", model.SendInput{
+		CommandID:            app.ID(),
+		ChatID:               chat.ID,
+		Operation:            "topic",
+		HandoffFromSessionID: settled.SessionID,
+		Text:                 "side question B",
+	}, 200, &topicB)
+	topicB = f.wait(topicB.ID, "completed")
+	var viewB model.SessionView
+	f.request("GET", "/sessions/"+topicB.SessionID, nil, 200, &viewB)
+	if viewB.Session.HandoffFrom == nil ||
+		viewB.Session.HandoffFrom.SessionID != settled.SessionID ||
+		viewB.Session.HandoffFrom.UpToRunID != settled.ID ||
+		viewB.Session.HandoffFrom.UpToSequence != settled.Sequence {
+		t.Fatalf("expected snapshot to stop at settled run, got %+v", viewB.Session.HandoffFrom)
+	}
+	historyBBytes, err := os.ReadFile(filepath.Join(f.a.Store.Dir, "sessions", topicB.SessionID, "history-"+topicB.ID+".jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	historyB := string(historyBBytes)
+	if !strings.Contains(historyB, "settled main decision") || strings.Contains(historyB, "active main work") {
+		t.Fatalf("topic B history should include settled run and exclude active run: %s", historyB)
+	}
+
+	// Chained side branch (main -> topic B -> topic C) carries both main and topic B history in order.
+	var topicC model.Run
+	f.request("POST", "/messages", model.SendInput{
+		CommandID:            app.ID(),
+		ChatID:               chat.ID,
+		Operation:            "topic",
+		HandoffFromSessionID: topicB.SessionID,
+		Text:                 "side question C",
+	}, 200, &topicC)
+	topicC = f.wait(topicC.ID, "completed")
+	historyCBytes, err := os.ReadFile(filepath.Join(f.a.Store.Dir, "sessions", topicC.SessionID, "history-"+topicC.ID+".jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	historyC := string(historyCBytes)
+	mainIdx := strings.Index(historyC, "settled main decision")
+	bIdx := strings.Index(historyC, "side question B")
+	if mainIdx < 0 || bIdx < 0 || mainIdx >= bIdx || strings.Contains(historyC, "active main work") {
+		t.Fatalf("chained handoff history missing ancestor order or leaked active run: %s", historyC)
+	}
+
+	// Even while a handoff topic's first run is still running, branching again inherits its ancestor history.
+	var activeBranch model.Run
+	f.request("POST", "/messages", model.SendInput{
+		CommandID:            app.ID(),
+		ChatID:               chat.ID,
+		Operation:            "topic",
+		HandoffFromSessionID: topicB.SessionID,
+		Text:                 "[hang] active branch D",
+	}, 200, &activeBranch)
+	f.wait(activeBranch.ID, "running")
+	var topicE model.Run
+	f.request("POST", "/messages", model.SendInput{
+		CommandID:            app.ID(),
+		ChatID:               chat.ID,
+		Operation:            "topic",
+		HandoffFromSessionID: activeBranch.SessionID,
+		Text:                 "side question E from active branch",
+	}, 200, &topicE)
+	topicE = f.wait(topicE.ID, "completed")
+	historyEBytes, err := os.ReadFile(filepath.Join(f.a.Store.Dir, "sessions", topicE.SessionID, "history-"+topicE.ID+".jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	historyE := string(historyEBytes)
+	if !strings.Contains(historyE, "settled main decision") ||
+		!strings.Contains(historyE, "side question B") ||
+		strings.Contains(historyE, "active branch D") {
+		t.Fatalf("branch from active handoff topic had unexpected history: %s", historyE)
+	}
+
+	f.request("POST", "/runs/"+activeMain.ID+"/stop", map[string]bool{}, 200, nil)
+	f.request("POST", "/runs/"+activeBranch.ID+"/stop", map[string]bool{}, 200, nil)
+	f.wait(activeMain.ID, "interrupted")
+	f.wait(activeBranch.ID, "interrupted")
+}
+
 func TestAntigravityFiltersKnownAndDisabledSkillsFromRuntimeCommands(t *testing.T) {
 	geminiHome := t.TempDir()
 	t.Setenv("GEMINI_HOME", geminiHome)

@@ -21,6 +21,7 @@ export type DraftSelection = Selection & {
 export type Draft = {
   content: JSONContent;
   topic: boolean;
+  side?: boolean;
   comparisonAgents?: string[];
   comparisonSelection?: Selection;
   comparisonModels?: Record<string, Selection>;
@@ -229,6 +230,9 @@ function restoreDraft(
     topic:
       saved?.topic ??
       (send ? send.operation === "topic" : defaultComposerTopic),
+    side: saved?.content
+      ? saved.side
+      : (saved?.side ?? Boolean(send?.handoffFromSessionId)),
     sessionSelection: saved?.sessionSelection,
     topicSelection: saved?.topicSelection,
     files: saved?.files ?? [],

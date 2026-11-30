@@ -83,28 +83,45 @@ func (e *execution) handoff(assets string) (string, error) {
 		}
 		return rows.Err()
 	}
-	if from := e.session.HandoffFrom; from != nil {
+	type handoffHop struct {
+		session      model.Session
+		upToSequence int64
+	}
+	var hops []handoffHop
+	seen := map[string]bool{e.session.ID: true}
+	const maxHandoffHops = 16
+	for from := e.session.HandoffFrom; from != nil && len(hops) < maxHandoffHops; {
+		if from.SessionID == "" || seen[from.SessionID] {
+			break
+		}
+		seen[from.SessionID] = true
 		source, err := store.Get[model.Session](e.ctx, e.app.Store.DB, "SELECT data FROM sessions WHERE id=? AND chat_id=?", from.SessionID, e.session.ChatID)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		if errors.Is(err, sql.ErrNoRows) {
+			break
+		}
+		if err != nil {
 			return "", err
 		}
-		if err == nil {
-			if source.SourceRunID != "" {
-				topicSource, err := store.ReadTopicSource(e.ctx, e.app.Store.DB, source)
-				if err != nil {
-					return "", err
-				}
-				if err := write(&topicSource.Message, "completed", topicSource.Items); err != nil {
-					return "", err
-				}
+		hops = append(hops, handoffHop{session: source, upToSequence: from.UpToSequence})
+		from = source.HandoffFrom
+	}
+	slices.Reverse(hops)
+	for _, hop := range hops {
+		if hop.session.SourceRunID != "" {
+			topicSource, err := store.ReadTopicSource(e.ctx, e.app.Store.DB, hop.session)
+			if err != nil {
+				return "", err
 			}
-			if from.UpToSequence > 0 {
-				if err := writeRuns(
-					"SELECT data FROM runs WHERE session_id=? AND position IS NOT NULL AND position<=? AND status NOT IN ('queued','steering','steered','cancelled') ORDER BY position",
-					source.ID, from.UpToSequence,
-				); err != nil {
-					return "", err
-				}
+			if err := write(&topicSource.Message, "completed", topicSource.Items); err != nil {
+				return "", err
+			}
+		}
+		if hop.upToSequence > 0 {
+			if err := writeRuns(
+				"SELECT data FROM runs WHERE session_id=? AND position IS NOT NULL AND position<=? AND status NOT IN ('queued','steering','steered','cancelled','starting','running','waiting_user','cancelling') ORDER BY position",
+				hop.session.ID, hop.upToSequence,
+			); err != nil {
+				return "", err
 			}
 		}
 	}

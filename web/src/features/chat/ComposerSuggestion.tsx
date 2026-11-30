@@ -4,6 +4,7 @@ import {
   Clock,
   Columns2,
   CornerDownLeft,
+  GitBranch,
   MessageCircle,
   MessagesCircle,
   Paperclip,
@@ -28,6 +29,7 @@ const icons = {
   after: Clock,
   chat: MessageCircle,
   topic: MessagesCircle,
+  side: GitBranch,
   model: SlidersHorizontal,
 };
 

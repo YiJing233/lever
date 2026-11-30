@@ -22,6 +22,7 @@ import {
   CornerUpRight,
   Folder,
   Folders,
+  GitBranch,
   ListPlus,
   Check,
   X,
@@ -63,7 +64,11 @@ import { Attachments } from "./Attachments";
 import { useImagePreview } from "./ImagePreview";
 import { ModelPicker } from "./ModelPicker";
 import { ComposerInput, type ComposerInputHandle } from "./ComposerInput";
-import type { ComposerBrowser, ComposerCommand } from "./composerActions";
+import {
+  extractSideCommand,
+  type ComposerBrowser,
+  type ComposerCommand,
+} from "./composerActions";
 import { extractDroppedFiles, hasDraggedFiles } from "./composerFiles";
 import {
   MAX_ATTACHMENT_COUNT,
@@ -166,6 +171,7 @@ export function Composer({
   resumableRun,
   queuedRuns = [],
   hasActiveDelegations,
+  hasHistory,
   archived,
   autoFocus,
   visible,
@@ -187,6 +193,7 @@ export function Composer({
   resumableRun?: Run;
   queuedRuns?: Run[];
   hasActiveDelegations?: boolean;
+  hasHistory?: boolean;
   archived?: boolean;
   autoFocus?: boolean;
   visible?: boolean;
@@ -209,14 +216,50 @@ export function Composer({
   const [draft, setDraft] = useComposerDraft(key);
   const preferences = useRuntimePreferences(agentId);
   const pending = readSubmission(key);
+  const prompt = serializePrompt(draft.content);
   const backToMessagesButton = topicLauncher?.backButton;
   const launchTopic = !!topicLauncher && !draft.editing && !pending;
-  const topicMode = !reply && !fixedSession && (launchTopic || draft.topic);
-  const operation = reply ? "reply" : topicMode ? "topic" : "main";
+  const canStartSide = Boolean(
+    hasHistory &&
+      session &&
+      !fixedSession &&
+      !topicLauncher &&
+      !draftAgentId &&
+      !draft.editing &&
+      !archived,
+  );
+  const sidePrefix = extractSideCommand(prompt);
+  const inlineSide = Boolean(
+    canStartSide &&
+      !draft.side &&
+      !draft.comparisonAgents &&
+      sidePrefix.matched &&
+      (sidePrefix.hasDelimiter ||
+        draft.files.length > 0 ||
+        Boolean(draft.quote)),
+  );
+  const sideMode = Boolean(
+    canStartSide && !draft.comparisonAgents && (draft.side || inlineSide),
+  );
+  const effectivePrompt =
+    sideMode && sidePrefix.matched
+      ? { text: sidePrefix.text, references: sidePrefix.references }
+      : prompt;
+  const topicMode =
+    sideMode || (!reply && !fixedSession && (launchTopic || draft.topic));
+  const operation = sideMode
+    ? "topic"
+    : reply
+      ? "reply"
+      : topicMode
+        ? "topic"
+        : "main";
   const selectionField =
     topicMode && !draft.editing ? "topicSelection" : "sessionSelection";
   const comparisonAgents =
-    topicMode && !draft.editing ? draft.comparisonAgents : undefined;
+    topicMode && !sideMode && !draft.editing
+      ? draft.comparisonAgents
+      : undefined;
   const shareScope = Boolean(comparisonAgents && draft.comparisonSharedScope);
   const replaceRunId = draft.editing?.sent ? draft.editing.runId : undefined;
   const editingSent = !!replaceRunId;
@@ -282,7 +325,8 @@ export function Composer({
     state.lastSent = nowMs;
     void api(`/sessions/${targetSessionId}/typing`, { active: true }).catch(() => {});
   });
-  const choosingDirectory = topicMode && !draft.editing && !comparisonAgents;
+  const choosingDirectory =
+    topicMode && !sideMode && !draft.editing && !comparisonAgents;
   const copyId = choosingDirectory ? draft.workingCopyId : undefined;
   const copies = useWorkingCopies(
     profile.projectId || agentId,
@@ -292,7 +336,7 @@ export function Composer({
   );
   const copy = copies.data?.find((item) => item.id === copyId);
   const copyAvailable = availableGroup(copy);
-  const scopeSession = !topicMode || shareScope ? session : undefined;
+  const scopeSession = !topicMode || shareScope || sideMode ? session : undefined;
   const currentScope = scopeSession ?? copy ?? profile;
   const cwd = primaryDirectory(currentScope);
   useEffect(() => {
@@ -308,7 +352,9 @@ export function Composer({
   }, [hasActiveDelegations, scopeSession?.id, topicMode, visible]);
   const profileSelection = agentProfileSelection(profile);
   const sessionSelection =
-    !topicMode && session?.selection.provider ? session.selection : undefined;
+    (!topicMode || sideMode) && session?.selection.provider
+      ? session.selection
+      : undefined;
   const currentSelection = sessionSelection ?? profileSelection;
   function selectionForProvider(
     provider: string,
@@ -429,7 +475,6 @@ export function Composer({
       },
     }));
   }
-  const prompt = serializePrompt(draft.content);
   const comparisonMessage = comparisonAgents && {
     chatId: draftAgentId ? "" : chatId,
     ...(draftAgentId ? { agentId: draftAgentId } : {}),
@@ -573,7 +618,7 @@ export function Composer({
   );
   const afterError = blockedAfterRun ? t("after.blockedDraft") : "";
   const capabilities = catalog.data?.capabilities ?? runtime?.capabilities;
-  const hasLeverReferences = prompt.references.some(isLeverReference);
+  const hasLeverReferences = effectivePrompt.references.some(isLeverReference);
   const delegationDefaults = overview.data?.delegationSettings;
   const senderDelegationPolicy = effectiveDelegationPolicy(
     profile,
@@ -663,7 +708,7 @@ export function Composer({
         )
       : capabilities?.mcp === false)
       ? t("composer.unsupportedReferences")
-      : prompt.references.some((ref) => {
+      : effectivePrompt.references.some((ref) => {
             if (ref.kind !== "agent") return false;
             if (ref.deviceId) {
               return !isRemoteAgentAllowed(ref.deviceId, ref.id ?? "");
@@ -708,6 +753,8 @@ export function Composer({
       if (preview.file) preview.close({ restoreFocus: false });
       const isSessionMessage =
         "operation" in input && input.operation !== "topic";
+      const isHandoffTopic =
+        "operation" in input && Boolean(input.handoffFromSessionId);
       // Keep a queued choice while it waits. A steer saves its choice in the
       // session itself, where the queue action can update it too.
       const queuedSelection =
@@ -723,6 +770,7 @@ export function Composer({
             content: textPrompt(""),
             files: [],
             quote: null,
+            side: undefined,
             workingCopyId: undefined,
             comparisonAgents: undefined,
             comparisonSelection: undefined,
@@ -750,8 +798,14 @@ export function Composer({
       else if (!reply && !fixedSession) recoverTopicLauncherDraft(chatId);
       if ("operation" in input && input.replaceRunId)
         void queryClient.invalidateQueries({ queryKey: ["message-search"] });
+      const openHandoffTopic =
+        isHandoffTopic &&
+        "sessionId" in result &&
+        appPreferences.openNewTopicOnCreate &&
+        Boolean(onOpenHandoffTopic);
       const root = composerRoot.current;
       if (
+        !openHandoffTopic &&
         !draftAgentId &&
         root &&
         !root.closest("[inert], [hidden]") &&
@@ -759,6 +813,25 @@ export function Composer({
           root.contains(document.activeElement))
       )
         textbox.current?.focus();
+      if (isHandoffTopic && "sessionId" in result) {
+        if (openHandoffTopic && onOpenHandoffTopic) {
+          onOpenHandoffTopic(result);
+        } else {
+          toast.success(
+            t("chat.topicCreated"),
+            onOpenHandoffTopic
+              ? {
+                  action: {
+                    label: t("queue.openTopic"),
+                    onClick: () => onOpenHandoffTopic(result),
+                  },
+                }
+              : undefined,
+          );
+          if (!reply) onSent(result, launchedFromTopicId);
+        }
+        return;
+      }
       onSent(result, launchedFromTopicId);
     },
   });
@@ -978,12 +1051,24 @@ export function Composer({
       : afterRunIds !== undefined
         ? t("after.sendShort")
         : defaultAction && t(defaultAction.shortLabel);
-  const promptEmpty = !prompt.text.trim() && !prompt.references.length;
-  const hasContent = !promptEmpty || draft.files.length > 0 || !!draft.quote;
+  const editorEmpty = !prompt.text.trim() && !prompt.references.length;
+  const effectivePromptEmpty =
+    !effectivePrompt.text.trim() && !effectivePrompt.references.length;
+  const bareSideCommand = Boolean(
+    canStartSide &&
+      !draft.comparisonAgents &&
+      sidePrefix.matched &&
+      effectivePromptEmpty &&
+      !draft.files.length &&
+      !draft.quote,
+  );
+  const hasContent =
+    !effectivePromptEmpty || draft.files.length > 0 || !!draft.quote;
   const canResume = Boolean(
     resumableRun &&
       !running &&
       !topicMode &&
+      editorEmpty &&
       !hasContent &&
       !draft.editing &&
       !comparisonAgents &&
@@ -991,7 +1076,8 @@ export function Composer({
       !archived &&
       !resumableRun.channel,
   );
-  const hasInput = hasContent || !!draft.editing || uploading || sending;
+  const hasInput =
+    hasContent || !editorEmpty || !!draft.editing || uploading || sending;
   useEffect(() => {
     if (hasInput) keepOpen?.();
   }, [hasInput, keepOpen]);
@@ -1048,7 +1134,7 @@ export function Composer({
           : ""));
   const scopePath = (path: string) =>
     path.replace(/\\/g, "/").replace(/\/$/, "");
-  const staleFiles = prompt.references.some(
+  const staleFiles = effectivePrompt.references.some(
     (ref) =>
       ref.kind === "file" &&
       !currentScope.roots.some((root) => {
@@ -1096,6 +1182,17 @@ export function Composer({
     (!editingSent || !activeRun) &&
     (!running || activeRun?.status !== "unknown" || !!draft.editing);
   function submit(alternate = false) {
+    if (bareSideCommand && !sending && !uploading) {
+      setDraft((d) => ({
+        ...d,
+        content: textPrompt(""),
+        side: true,
+        comparisonAgents: undefined,
+        comparisonModels: undefined,
+      }));
+      textbox.current?.focus();
+      return;
+    }
     if (!canSend) return;
     const pending = readSubmission(key);
     if (launchTopic && !draft.topic) setDraft((d) => ({ ...d, topic: true }));
@@ -1126,8 +1223,9 @@ export function Composer({
       commandId: previousSend?.commandId ?? crypto.randomUUID(),
       chatId: draftAgentId ? "" : chatId,
       ...(draftAgentId ? { agentId: draftAgentId } : {}),
-      sessionId: reply ? session?.id : undefined,
+      sessionId: operation === "reply" ? session?.id : undefined,
       operation,
+      ...(sideMode && session ? { handoffFromSessionId: session.id } : {}),
       // A retry keeps its original delivery even if the preference has changed.
       delivery: previousSend ? previousSend.delivery : delivery,
       steerRunId: previousSend
@@ -1140,10 +1238,12 @@ export function Composer({
         ? { replaceRunId }
         : { editRunId: draft.editing?.runId }),
       ...(copyId ? { workingCopyId: copyId } : {}),
-      text: prompt.text,
+      text: effectivePrompt.text,
       selection: nextSelection,
       attachmentIds: draft.files.map((file) => file.id),
-      ...(prompt.references.length ? { references: prompt.references } : {}),
+      ...(effectivePrompt.references.length
+        ? { references: effectivePrompt.references }
+        : {}),
       ...(draft.quote ? { quote: draft.quote } : {}),
     };
     if (
@@ -1268,9 +1368,31 @@ export function Composer({
         : d,
     );
   }
+  function cancelSide() {
+    if (sending || uploading || !sideMode) return;
+    setDraft((d) => ({
+      ...d,
+      side: undefined,
+      content: sidePrefix.matched
+        ? messagePrompt(effectivePrompt.text, effectivePrompt.references)
+        : d.content,
+    }));
+    textbox.current?.focus();
+  }
   function chooseCommand(command: ComposerCommand) {
     if (command === "model") {
       setModelOpen(true);
+    } else if (command === "side") {
+      if (sideMode) {
+        cancelSide();
+      } else if (canStartSide) {
+        setDraft((d) => ({
+          ...d,
+          side: true,
+          comparisonAgents: undefined,
+          comparisonModels: undefined,
+        }));
+      }
     } else if (command === "compare") {
       if (comparisonAgents) {
         setDraft((d) => ({
@@ -1282,6 +1404,7 @@ export function Composer({
         setDraft((d) => ({
           ...d,
           topic: true,
+          side: undefined,
           afterRunIds: undefined,
           comparisonSelection: {
             ...selection,
@@ -1310,6 +1433,7 @@ export function Composer({
       setDraft((d) => ({
         ...d,
         topic: command === "topic",
+        side: undefined,
         comparisonAgents: undefined,
         comparisonModels: undefined,
       }));
@@ -1575,6 +1699,29 @@ export function Composer({
             />
           </InputGroupAddon>
         )}
+        {sideMode && (
+          <InputGroupAddon
+            align="block-start"
+            className="min-w-0 justify-between gap-2 text-xs text-muted-foreground"
+          >
+            <span className="flex min-w-0 items-center gap-1.5">
+              <GitBranch className="size-3.5 shrink-0" aria-hidden="true" />
+              <span className="truncate">
+                {t(reply ? "side.fromTopic" : "side.fromChat")}
+              </span>
+            </span>
+            <InputGroupButton
+              variant="ghost"
+              size="icon-xs"
+              aria-label={t("side.cancel")}
+              title={t("side.cancel")}
+              disabled={sending || uploading}
+              onClick={cancelSide}
+            >
+              <X />
+            </InputGroupButton>
+          </InputGroupAddon>
+        )}
         {sessionRuntime?.goal && (
           <InputGroupAddon
             align="block-start"
@@ -1597,9 +1744,11 @@ export function Composer({
               ? preview.close
               : draft.editing && !sending && !uploading
                 ? cancelEdit
-                : undefined
+                : sideMode && !sending && !uploading
+                  ? cancelSide
+                  : undefined
           }
-          empty={promptEmpty}
+          empty={editorEmpty}
           textbox={textbox}
           chatId={chatId}
           draftAgentId={draftAgentId}
@@ -1612,8 +1761,10 @@ export function Composer({
           }}
           disabledSkills={profile.disabledSkills}
           commandText={
-            !draft.quote && !draft.files.length && !prompt.references.length
-              ? prompt.text.trim()
+            !draft.quote &&
+            !draft.files.length &&
+            !effectivePrompt.references.length
+              ? effectivePrompt.text.trim()
               : undefined
           }
           goal={sessionRuntime?.goal}
@@ -1649,24 +1800,30 @@ export function Composer({
           canStartComparison={canStartComparison}
           canStartAfter={canStartAfter}
           waitingForRuns={afterRunIds !== undefined}
+          canStartSide={canStartSide}
+          sideActive={sideMode}
           collaboratorIds={collaboratorIds}
           remoteCollaborators={remoteCollaborators}
           onCommand={chooseCommand}
           label={t(
-            reply
-              ? "chat.reply"
-              : topicLauncher && topicMode
-                ? "chat.newTopicDestination"
-                : "chat.message",
+            sideMode
+              ? "side.title"
+              : reply
+                ? "chat.reply"
+                : topicLauncher && topicMode
+                  ? "chat.newTopicDestination"
+                  : "chat.message",
           )}
           placeholder={
-            reply
-              ? t("chat.replyPlaceholder")
-              : comparisonAgents
-                ? t("comparison.placeholder")
-                : topicMode
-                  ? t("chat.topicPlaceholder")
-                  : t("chat.placeholder")
+            sideMode
+              ? t("side.placeholder")
+              : reply
+                ? t("chat.replyPlaceholder")
+                : comparisonAgents
+                  ? t("comparison.placeholder")
+                  : topicMode
+                    ? t("chat.topicPlaceholder")
+                    : t("chat.placeholder")
           }
           value={draft.content}
           onChange={(content) => {
@@ -1743,7 +1900,11 @@ export function Composer({
                   )}
                 </InputGroupButton>
                 {!compact && backToMessagesButton}
-                {!reply && !fixedSession && !topicLauncher && !editingSent && (
+                {!reply &&
+                  !fixedSession &&
+                  !topicLauncher &&
+                  !editingSent &&
+                  !sideMode && (
                   <MotionInputGroupButton
                     variant="ghost"
                     size="sm"
