@@ -1,9 +1,10 @@
+import Observation
 import SwiftUI
 import UIKit
 
 /// Right-edge slide-over drawer inside ChatDetailView & TopicDetailView displaying the current Agent's
 /// un-cleared Topics and Chats, with an interactive toggle to inspect and restore
-/// cleared Topics and Chats (bidirectionally synced with Lever Desktop).
+/// cleared Topics and Chats (bidirectionally synced with Lever Desktop), plus 120Hz left-swipe-to-clear.
 struct AgentDrawerView: View {
     @Bindable var store: LeverStore
     let deviceId: String
@@ -13,6 +14,7 @@ struct AgentDrawerView: View {
     let agentAvatarSpec: AvatarSpec?
     let currentChatId: String?
     var currentTopicId: String? = nil
+    let swipeCoordinator: SwipeRowCoordinator
     let onSelectTopic: (AgentDrawerTopicItem) -> Void
     let onSelectChat: (AgentDrawerChatItem) -> Void
     let onStartNewChat: () -> Void
@@ -129,8 +131,16 @@ struct AgentDrawerView: View {
                             .transition(.opacity)
                     } else {
                         ForEach(data.activeTopics) { item in
-                            topicRow(item, clearedStyle: false)
-                                .transition(.opacity)
+                            SwipeableAgentRow(
+                                rowId: "drawer-topic:\(deviceId):\(item.id)",
+                                coordinator: swipeCoordinator,
+                                style: .card,
+                                leadingActions: [],
+                                trailingActions: topicTrailingSwipeActions(item)
+                            ) {
+                                topicRow(item, clearedStyle: false)
+                            }
+                            .transition(.opacity)
                         }
                     }
                 }
@@ -148,8 +158,16 @@ struct AgentDrawerView: View {
                             newChatDraftRow(preview: newPreview, draftKey: newKey)
                         }
                         ForEach(activeChatList) { item in
-                            chatRow(item, historyStyle: false)
-                                .transition(.opacity)
+                            SwipeableAgentRow(
+                                rowId: "drawer-chat:\(deviceId):\(item.id)",
+                                coordinator: swipeCoordinator,
+                                style: .card,
+                                leadingActions: [],
+                                trailingActions: chatTrailingSwipeActions(item)
+                            ) {
+                                chatRow(item, historyStyle: false)
+                            }
+                            .transition(.opacity)
                         }
                     }
                 }
@@ -233,6 +251,18 @@ struct AgentDrawerView: View {
             .padding(.bottom, 16)
         }
         .scrollIndicators(.hidden)
+        .onScrollPhaseChange { _, newPhase in
+            if newPhase == .interacting {
+                swipeCoordinator.closeOpenRow()
+            }
+        }
+        .task(id: "\(deviceId):\(agentId)") {
+            store.prewarmDrawerSessionsFromDisk(
+                deviceId: deviceId,
+                topics: data.activeTopics,
+                chats: visibleActiveChats
+            )
+        }
         .drawerTopBar {
             drawerHeader
         }
@@ -285,6 +315,7 @@ struct AgentDrawerView: View {
     private var drawerHeader: some View {
         HStack(spacing: 10) {
             Button {
+                swipeCoordinator.closeOpenRow()
                 Haptics.light()
                 showProfileSheet = true
             } label: {
@@ -369,6 +400,7 @@ struct AgentDrawerView: View {
                 get: { showCleared },
                 set: { next in
                     Haptics.light()
+                    swipeCoordinator.closeOpenRow()
                     withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
                         showCleared = next
                     }
@@ -388,6 +420,7 @@ struct AgentDrawerView: View {
             GlassEffectContainer(spacing: 10) {
                 HStack(spacing: 10) {
                     Button {
+                        swipeCoordinator.closeOpenRow()
                         withAnimation(.spring(response: 0.30, dampingFraction: 0.88)) {
                             store.clearAgentCompleted(
                                 deviceId: deviceId,
@@ -443,6 +476,7 @@ struct AgentDrawerView: View {
         } else {
             HStack(spacing: 10) {
                 Button {
+                    swipeCoordinator.closeOpenRow()
                     withAnimation(.spring(response: 0.30, dampingFraction: 0.88)) {
                         store.clearAgentCompleted(
                             deviceId: deviceId,
@@ -502,6 +536,161 @@ struct AgentDrawerView: View {
         }
     }
 
+    // MARK: - Swipe Actions (Feed-Aligned Left-Swipe-to-Clear)
+
+    private func topicTrailingSwipeActions(_ item: AgentDrawerTopicItem) -> [SwipeActionItem] {
+        if item.canClear {
+            return [
+                SwipeActionItem(
+                    id: "clear-topic",
+                    title: "清理",
+                    fullSwipeTitle: "松手清理",
+                    systemImage: "archivebox.fill",
+                    background: LeverTheme.inkPrimary,
+                    foreground: LeverTheme.surface,
+                    fullSwipeBehavior: .sweepOut,
+                    action: {
+                        withAnimation(.spring(response: 0.30, dampingFraction: 0.88)) {
+                            store.clearSingleTopic(
+                                deviceId: deviceId,
+                                topicId: item.id,
+                                unreadSequence: item.unreadSequence
+                            )
+                        }
+                    }
+                )
+            ]
+        } else if item.isPinned && item.status != "approval" && item.status != "running" {
+            return [
+                SwipeActionItem(
+                    id: "clear-topic-pinned",
+                    title: "已置顶",
+                    systemImage: "pin.fill",
+                    background: LeverTheme.surfaceInset,
+                    foreground: LeverTheme.inkTertiary,
+                    labelColor: LeverTheme.inkTertiary,
+                    action: {
+                        store.showBanner("已置顶的话题暂不支持清理，点击图钉或长按可取消置顶")
+                    }
+                )
+            ]
+        } else if item.hasDraft && item.status != "approval" && item.status != "running" {
+            return [
+                SwipeActionItem(
+                    id: "clear-topic-draft",
+                    title: "有草稿",
+                    systemImage: "pencil.line",
+                    background: LeverTheme.surfaceInset,
+                    foreground: LeverTheme.inkTertiary,
+                    labelColor: LeverTheme.inkTertiary,
+                    action: {
+                        store.showBanner("有未发送草稿的话题暂不支持清理")
+                    }
+                )
+            ]
+        } else {
+            return [
+                SwipeActionItem(
+                    id: "clear-topic-busy",
+                    title: item.status == "approval" ? "待审批" : "运行中",
+                    systemImage: "archivebox",
+                    background: LeverTheme.surfaceInset,
+                    foreground: LeverTheme.inkTertiary,
+                    labelColor: LeverTheme.inkTertiary,
+                    action: {
+                        store.clearSingleTopic(
+                            deviceId: deviceId,
+                            topicId: item.id,
+                            unreadSequence: item.unreadSequence
+                        )
+                    }
+                )
+            ]
+        }
+    }
+
+    private func chatTrailingSwipeActions(_ item: AgentDrawerChatItem) -> [SwipeActionItem] {
+        if !item.clearMarks.isEmpty {
+            let willLeaveActiveList = item.clearsCompletely && (showCleared || item.id != currentChatId)
+            return [
+                SwipeActionItem(
+                    id: "clear-chat",
+                    title: "清理",
+                    fullSwipeTitle: "松手清理",
+                    systemImage: "archivebox.fill",
+                    background: LeverTheme.inkPrimary,
+                    foreground: LeverTheme.surface,
+                    fullSwipeBehavior: willLeaveActiveList ? .sweepOut : .returnHome,
+                    action: {
+                        withAnimation(.spring(response: 0.30, dampingFraction: 0.88)) {
+                            store.clearSessions(
+                                deviceId: deviceId,
+                                marks: item.clearMarks,
+                                alsoMarkRead: item.clearReadMarks
+                            )
+                        }
+                    }
+                )
+            ]
+        } else if item.hasAnyPending || item.hasAnyRunning {
+            return [
+                SwipeActionItem(
+                    id: "clear-chat-busy",
+                    title: item.hasAnyPending ? "待审批" : "运行中",
+                    systemImage: "archivebox",
+                    background: LeverTheme.surfaceInset,
+                    foreground: LeverTheme.inkTertiary,
+                    labelColor: LeverTheme.inkTertiary,
+                    action: {
+                        store.showBanner("运行中的会话或话题暂不支持清理")
+                    }
+                )
+            ]
+        } else if item.hasAnyDraft {
+            return [
+                SwipeActionItem(
+                    id: "clear-chat-draft",
+                    title: "有草稿",
+                    systemImage: "pencil.line",
+                    background: LeverTheme.surfaceInset,
+                    foreground: LeverTheme.inkTertiary,
+                    labelColor: LeverTheme.inkTertiary,
+                    action: {
+                        store.showBanner("有未发送草稿的会话暂不支持清理")
+                    }
+                )
+            ]
+        } else if item.hasPinnedTopics {
+            return [
+                SwipeActionItem(
+                    id: "clear-chat-pinned",
+                    title: "已置顶",
+                    systemImage: "pin.fill",
+                    background: LeverTheme.surfaceInset,
+                    foreground: LeverTheme.inkTertiary,
+                    labelColor: LeverTheme.inkTertiary,
+                    action: {
+                        store.showBanner("已置顶的话题不会被清理")
+                    }
+                )
+            ]
+        } else {
+            return [
+                SwipeActionItem(
+                    id: "clear-chat-empty",
+                    title: "已清空",
+                    systemImage: "checkmark.circle",
+                    background: LeverTheme.surfaceInset,
+                    foreground: LeverTheme.inkTertiary,
+                    labelColor: LeverTheme.inkTertiary,
+                    action: {
+                        store.showBanner("暂无可清理的已完成会话")
+                    }
+                )
+            ]
+        }
+    }
+
     // MARK: - Section & Rows
 
     private func sectionHeader(title: String, count: Int) -> some View {
@@ -533,6 +722,7 @@ struct AgentDrawerView: View {
         return HStack(spacing: 8) {
             Button {
                 Haptics.light()
+                swipeCoordinator.closeOpenRow()
                 onSelectTopic(item)
             } label: {
                 HStack(spacing: 8) {
@@ -630,6 +820,7 @@ struct AgentDrawerView: View {
                 .buttonStyle(.plain)
             } else if item.isPinned {
                 Button {
+                    swipeCoordinator.closeOpenRow()
                     withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
                         store.toggleTopicPin(
                             deviceId: deviceId,
@@ -647,26 +838,6 @@ struct AgentDrawerView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("取消置顶话题「\(item.title)」")
-            } else if item.canClear {
-                Button {
-                    withAnimation(.spring(response: 0.30, dampingFraction: 0.88)) {
-                        store.clearSingleTopic(
-                            deviceId: deviceId,
-                            topicId: item.id,
-                            unreadSequence: item.unreadSequence
-                        )
-                    }
-                } label: {
-                    Text("清理")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(LeverTheme.inkSecondary)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(LeverTheme.surfaceInset)
-                        .clipShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("清理话题「\(item.title)」")
             }
         }
         .padding(.horizontal, 10)
@@ -786,6 +957,7 @@ struct AgentDrawerView: View {
         let isCurrent = item.id == currentChatId
         return Button {
             Haptics.light()
+            swipeCoordinator.closeOpenRow()
             onSelectChat(item)
         } label: {
             HStack(spacing: 8) {
@@ -934,113 +1106,107 @@ private extension View {
     }
 }
 
-// MARK: - Isolated 120fps Interactive Right-Edge Drawer Container
+// MARK: - Isolated 120fps Interactive Right-Edge Drawer Controller & Overlay
 
-/// Shared stepless interactive drawer overlay for ChatDetailView & TopicDetailView.
-/// Owns `progress` locally so 120fps dragging never re-evaluates the underlying timeline,
-/// and uses a screen-scoped UIKit `UIPanGestureRecognizer` so pulling out and pushing back
-/// track the finger 1:1 over both the drawer's `ScrollView` and the dimmed backdrop.
-struct RightEdgeDrawerOverlay: View {
-    @Binding var isOpen: Bool
-    let store: LeverStore
-    let deviceId: String
-    let agentId: String
-    let agentName: String
-    let agentAvatar: String?
-    let agentAvatarSpec: AvatarSpec?
-    let currentChatId: String?
-    var currentTopicId: String? = nil
-    let onDismissKeyboard: () -> Void
-    let onSelectTopic: (AgentDrawerTopicItem) -> Void
-    let onSelectChat: (AgentDrawerChatItem) -> Void
-    let onStartNewChat: () -> Void
+/// Isolated `@Observable` drawer state controller shared by `ChatDetailView` and `TopicDetailView`.
+/// Per-property observation guarantees that 120Hz `progress` updates ONLY invalidate
+/// `DrawerBackdropView` and `DrawerSlideModifier` — never the underlying conversation timeline,
+/// `RightEdgeDrawerOverlay`, or `AgentDrawerView`.
+@Observable
+@MainActor
+final class RightEdgeDrawerController {
+    static let drawerWidth: CGFloat = 312
 
-    @State private var progress: CGFloat = 0
-    @State private var isPresented = false
-    @State private var isDragging = false
-    @State private var dragStartProgress: CGFloat = 0
+    /// Low-frequency logical open state (observed only by pop-guard & hit-testing leaf views).
+    var isOpen: Bool = false
+    /// Low-frequency mount state (observed only by `RightEdgeDrawerOverlay`).
+    var isPresented: Bool = false
+    /// Low-frequency drag state (flips only on pan begin/end).
+    var isDragging: Bool = false
+    /// High-frequency 120Hz motion progress (observed ONLY by `DrawerBackdropView` & `DrawerSlideModifier`).
+    var progress: CGFloat = 0
 
-    private let drawerWidth: CGFloat = 312
+    @ObservationIgnored var dragStartProgress: CGFloat = 0
+    @ObservationIgnored private var animationGeneration: Int = 0
+    @ObservationIgnored let swipeCoordinator = SwipeRowCoordinator()
 
-    private var offsetX: CGFloat {
-        (1 - progress) * drawerWidth
+    init() {
+        swipeCoordinator.isInteractionEnabled = { [weak self] in
+            guard let self else { return false }
+            return self.isOpen && !self.isDragging && self.progress >= 0.99
+        }
     }
 
-    var body: some View {
-        ZStack(alignment: .trailing) {
-            if isPresented {
-                Color.black
-                    .opacity(0.32 * Double(progress))
-                    .ignoresSafeArea()
-                    .allowsHitTesting(isOpen || isDragging)
-                    .onTapGesture {
-                        close()
-                    }
-                    .zIndex(20)
-
-                AgentDrawerView(
-                    store: store,
-                    deviceId: deviceId,
-                    agentId: agentId,
-                    agentName: agentName,
-                    agentAvatar: agentAvatar,
-                    agentAvatarSpec: agentAvatarSpec,
-                    currentChatId: currentChatId,
-                    currentTopicId: currentTopicId,
-                    onSelectTopic: { item in
-                        close()
-                        onSelectTopic(item)
-                    },
-                    onSelectChat: { item in
-                        close()
-                        onSelectChat(item)
-                    },
-                    onStartNewChat: {
-                        close()
-                        onStartNewChat()
-                    },
-                    onClose: {
-                        close()
-                    }
-                )
-                .frame(width: drawerWidth)
-                .offset(x: offsetX)
-                .shadow(color: Color.black.opacity(0.18 * Double(progress)), radius: 24, x: -8, y: 0)
-                .allowsHitTesting(isOpen)
-                .zIndex(30)
-            }
+    func open(initialVelocity: Double = 0, haptic: Bool = false) {
+        animationGeneration &+= 1
+        let gen = animationGeneration
+        if haptic {
+            Haptics.light()
         }
-        .background(
-            DrawerPanGestureInstaller(
-                drawerWidth: drawerWidth,
-                isOpen: isOpen,
-                currentProgress: progress,
-                onBegin: handlePanBegan,
-                onDelta: handlePanDelta,
-                onEnd: handlePanEnded
-            )
-        )
-        .onChange(of: isOpen) { _, newValue in
-            guard !isDragging else { return }
-            if newValue {
-                if !isPresented || progress < 0.999 {
-                    animateDrawer(open: true)
+        if !isPresented {
+            var tx = Transaction()
+            tx.disablesAnimations = true
+            withTransaction(tx) {
+                progress = 0
+                isPresented = true
+                isOpen = true
+            }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.animationGeneration == gen, self.isOpen, !self.isDragging else { return }
+                withAnimation(.interpolatingSpring(duration: 0.28, bounce: 0.0, initialVelocity: initialVelocity)) {
+                    self.progress = 1
                 }
-            } else {
-                if isPresented && progress > 0.001 {
-                    animateDrawer(open: false)
-                }
+            }
+        } else {
+            isOpen = true
+            withAnimation(.interpolatingSpring(duration: 0.28, bounce: 0.0, initialVelocity: initialVelocity)) {
+                progress = 1
             }
         }
     }
 
-    private func handlePanBegan() {
+    func close(
+        fast: Bool = false,
+        initialVelocity: Double = 0,
+        completion: (() -> Void)? = nil
+    ) {
+        swipeCoordinator.closeOpenRow()
+        animationGeneration &+= 1
+        let gen = animationGeneration
+
+        if !isPresented || progress <= 0.001 {
+            isOpen = false
+            progress = 0
+            isPresented = false
+            completion?()
+            return
+        }
+
+        let duration: Double = fast ? 0.19 : 0.26
+        isOpen = false
+        withAnimation(
+            .interpolatingSpring(duration: duration, bounce: 0.0, initialVelocity: initialVelocity),
+            completionCriteria: .logicallyComplete
+        ) {
+            progress = 0
+        } completion: { [weak self] in
+            guard let self, self.animationGeneration == gen else { return }
+            if !self.isOpen && !self.isDragging && self.progress <= 0.001 {
+                self.isPresented = false
+            }
+            completion?()
+        }
+    }
+
+    fileprivate func handlePanBegan(onDismissKeyboard: () -> Void, onFlushDrafts: () -> Void) {
+        animationGeneration &+= 1
+        swipeCoordinator.closeOpenRow()
         isDragging = true
         let start: CGFloat = isOpen ? (progress > 0.001 ? progress : 1) : progress
         dragStartProgress = start
         if start < 0.05 {
             onDismissKeyboard()
-            store.flushComposerDrafts()
+            onFlushDrafts()
         }
         var tx = Transaction()
         tx.disablesAnimations = true
@@ -1050,8 +1216,8 @@ struct RightEdgeDrawerOverlay: View {
         }
     }
 
-    private func handlePanDelta(_ deltaX: CGFloat) {
-        let clamped = max(0, min(1, progress - deltaX / drawerWidth))
+    fileprivate func handlePanDelta(_ deltaX: CGFloat) {
+        let clamped = max(0, min(1, progress - deltaX / Self.drawerWidth))
         var tx = Transaction()
         tx.disablesAnimations = true
         withTransaction(tx) {
@@ -1059,8 +1225,8 @@ struct RightEdgeDrawerOverlay: View {
         }
     }
 
-    private func handlePanEnded(_ deltaX: CGFloat, velocityX: CGFloat) {
-        let current = max(0, min(1, progress - deltaX / drawerWidth))
+    fileprivate func handlePanEnded(_ deltaX: CGFloat, velocityX: CGFloat) {
+        let current = max(0, min(1, progress - deltaX / Self.drawerWidth))
         var tx = Transaction()
         tx.disablesAnimations = true
         withTransaction(tx) {
@@ -1081,7 +1247,7 @@ struct RightEdgeDrawerOverlay: View {
 
         let target: CGFloat = targetOpen ? 1 : 0
         let remaining = target - current
-        let progressVelocity = -velocityX / drawerWidth
+        let progressVelocity = -velocityX / Self.drawerWidth
         let initialVelocity: Double
         if abs(remaining) > 0.04 {
             initialVelocity = max(-6, min(12, Double(progressVelocity / remaining)))
@@ -1089,73 +1255,141 @@ struct RightEdgeDrawerOverlay: View {
             initialVelocity = 0
         }
 
-        let shouldTriggerHaptic = targetOpen && !isOpen
-        animateDrawer(open: targetOpen, initialVelocity: initialVelocity, hapticOnOpen: shouldTriggerHaptic)
-    }
-
-    private func animateDrawer(open: Bool, initialVelocity: Double = 0, hapticOnOpen: Bool = false) {
-        if open {
-            if hapticOnOpen {
-                Haptics.light()
-            }
-            if !isPresented {
-                var tx = Transaction()
-                tx.disablesAnimations = true
-                withTransaction(tx) {
-                    progress = 0
-                    isPresented = true
-                    isOpen = true
-                }
-                DispatchQueue.main.async {
-                    guard isOpen && !isDragging else { return }
-                    withAnimation(.interpolatingSpring(duration: 0.30, bounce: 0.0, initialVelocity: initialVelocity)) {
-                        progress = 1
-                    }
-                }
-            } else {
-                isOpen = true
-                withAnimation(.interpolatingSpring(duration: 0.30, bounce: 0.0, initialVelocity: initialVelocity)) {
-                    progress = 1
-                }
-            }
+        if targetOpen {
+            open(initialVelocity: initialVelocity, haptic: !isOpen)
         } else {
-            if progress <= 0.001 {
-                isOpen = false
-                progress = 0
-                isPresented = false
-                return
-            }
-            withAnimation(
-                .interpolatingSpring(duration: 0.28, bounce: 0.0, initialVelocity: initialVelocity),
-                completionCriteria: .logicallyComplete
-            ) {
-                isOpen = false
-                progress = 0
-            } completion: {
-                if !isOpen && !isDragging && progress <= 0.001 {
-                    isPresented = false
-                }
-            }
+            close(fast: false, initialVelocity: initialVelocity)
         }
     }
+}
 
-    private func close() {
-        animateDrawer(open: false)
+/// Isolated leaf view that suspends native left-edge swipe-back only while the right drawer is open,
+/// without ever invalidating `ChatDetailView` or `TopicDetailView`.
+struct DrawerInteractivePopGuard: View {
+    let controller: RightEdgeDrawerController
+
+    var body: some View {
+        InteractivePopEnabler(isEnabled: !controller.isOpen)
+    }
+}
+
+/// Isolated dimmed backdrop observing ONLY `controller.progress`, `controller.isOpen`, and `controller.isDragging`.
+private struct DrawerBackdropView: View {
+    let controller: RightEdgeDrawerController
+    let onTap: () -> Void
+
+    var body: some View {
+        Color.black
+            .opacity(0.32 * Double(controller.progress))
+            .ignoresSafeArea()
+            .allowsHitTesting(controller.isOpen || controller.isDragging)
+            .onTapGesture(perform: onTap)
+    }
+}
+
+/// Isolated 120Hz translation & lightweight edge shadow modifier observing ONLY `controller.progress`
+/// so `AgentDrawerView` performs 0 SwiftUI re-evaluations while dragging or animating.
+private struct DrawerSlideModifier: ViewModifier {
+    let controller: RightEdgeDrawerController
+    let drawerWidth: CGFloat
+
+    func body(content: Content) -> some View {
+        let p = controller.progress
+        content
+            .overlay(alignment: .leading) {
+                LinearGradient(
+                    colors: [.clear, Color.black.opacity(0.14 * Double(p))],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
+                .frame(width: 18)
+                .ignoresSafeArea()
+                .offset(x: -18)
+                .allowsHitTesting(false)
+            }
+            .offset(x: (1 - p) * drawerWidth)
+    }
+}
+
+/// Isolated hit-testing gate observing ONLY `controller.isOpen`.
+private struct DrawerHitTestingModifier: ViewModifier {
+    let controller: RightEdgeDrawerController
+
+    func body(content: Content) -> some View {
+        content.allowsHitTesting(controller.isOpen)
+    }
+}
+
+/// Shared stepless interactive drawer overlay for ChatDetailView & TopicDetailView.
+/// Delegates motion state to `RightEdgeDrawerController` so 120Hz dragging & closing never
+/// re-evaluate the underlying timeline or `AgentDrawerView`.
+struct RightEdgeDrawerOverlay: View {
+    let controller: RightEdgeDrawerController
+    let store: LeverStore
+    let deviceId: String
+    let agentId: String
+    let agentName: String
+    let agentAvatar: String?
+    let agentAvatarSpec: AvatarSpec?
+    let currentChatId: String?
+    var currentTopicId: String? = nil
+    let onDismissKeyboard: () -> Void
+    let onSelectTopic: (AgentDrawerTopicItem) -> Void
+    let onSelectChat: (AgentDrawerChatItem) -> Void
+    let onStartNewChat: () -> Void
+
+    var body: some View {
+        ZStack(alignment: .trailing) {
+            if controller.isPresented {
+                DrawerBackdropView(controller: controller) {
+                    controller.close()
+                }
+                .zIndex(20)
+
+                AgentDrawerView(
+                    store: store,
+                    deviceId: deviceId,
+                    agentId: agentId,
+                    agentName: agentName,
+                    agentAvatar: agentAvatar,
+                    agentAvatarSpec: agentAvatarSpec,
+                    currentChatId: currentChatId,
+                    currentTopicId: currentTopicId,
+                    swipeCoordinator: controller.swipeCoordinator,
+                    onSelectTopic: onSelectTopic,
+                    onSelectChat: onSelectChat,
+                    onStartNewChat: onStartNewChat,
+                    onClose: {
+                        controller.close()
+                    }
+                )
+                .frame(width: RightEdgeDrawerController.drawerWidth)
+                .modifier(DrawerSlideModifier(controller: controller, drawerWidth: RightEdgeDrawerController.drawerWidth))
+                .modifier(DrawerHitTestingModifier(controller: controller))
+                .zIndex(30)
+            }
+        }
+        .background(
+            DrawerPanGestureInstaller(
+                controller: controller,
+                onDismissKeyboard: onDismissKeyboard,
+                onFlushDrafts: {
+                    store.flushComposerDrafts()
+                }
+            )
+        )
     }
 }
 
 private struct DrawerPanGestureInstaller: UIViewControllerRepresentable {
-    let drawerWidth: CGFloat
-    let isOpen: Bool
-    let currentProgress: CGFloat
-    let onBegin: () -> Void
-    let onDelta: (CGFloat) -> Void
-    let onEnd: (CGFloat, CGFloat) -> Void
+    let controller: RightEdgeDrawerController
+    let onDismissKeyboard: () -> Void
+    let onFlushDrafts: () -> Void
 
     func makeUIViewController(context: Context) -> DrawerPanGestureController {
-        let controller = DrawerPanGestureController()
-        apply(to: controller)
-        return controller
+        let vc = DrawerPanGestureController()
+        apply(to: vc)
+        return vc
     }
 
     func updateUIViewController(_ uiViewController: DrawerPanGestureController, context: Context) {
@@ -1167,23 +1401,17 @@ private struct DrawerPanGestureInstaller: UIViewControllerRepresentable {
         uiViewController.uninstall()
     }
 
-    private func apply(to controller: DrawerPanGestureController) {
-        controller.drawerWidth = drawerWidth
-        controller.isOpen = isOpen
-        controller.currentProgress = currentProgress
-        controller.onBegin = onBegin
-        controller.onDelta = onDelta
-        controller.onEnd = onEnd
+    private func apply(to vc: DrawerPanGestureController) {
+        vc.drawerController = controller
+        vc.onDismissKeyboard = onDismissKeyboard
+        vc.onFlushDrafts = onFlushDrafts
     }
 }
 
 private final class DrawerPanGestureController: UIViewController, UIGestureRecognizerDelegate {
-    var drawerWidth: CGFloat = 312
-    var isOpen: Bool = false
-    var currentProgress: CGFloat = 0
-    var onBegin: () -> Void = {}
-    var onDelta: (CGFloat) -> Void = { _ in }
-    var onEnd: (CGFloat, CGFloat) -> Void = { _, _ in }
+    weak var drawerController: RightEdgeDrawerController?
+    var onDismissKeyboard: () -> Void = {}
+    var onFlushDrafts: () -> Void = {}
 
     private weak var installedView: UIView?
     private var touchStartX: CGFloat = 0
@@ -1248,68 +1476,94 @@ private final class DrawerPanGestureController: UIViewController, UIGestureRecog
     }
 
     @objc private func handlePan(_ recognizer: UIPanGestureRecognizer) {
-        guard let host = installedView else { return }
-        switch recognizer.state {
-        case .began:
-            didBeginPan = true
-            recognizer.setTranslation(.zero, in: host)
-            onBegin()
-        case .changed:
-            guard didBeginPan else { return }
-            let deltaX = recognizer.translation(in: host).x
-            recognizer.setTranslation(.zero, in: host)
-            onDelta(deltaX)
-        case .ended, .cancelled:
-            guard didBeginPan else { return }
-            didBeginPan = false
-            let deltaX = recognizer.translation(in: host).x
-            let velocityX = recognizer.velocity(in: host).x
-            onEnd(deltaX, velocityX)
-        default:
-            break
+        MainActor.assumeIsolated {
+            guard let host = installedView, let drawer = drawerController else { return }
+            switch recognizer.state {
+            case .began:
+                didBeginPan = true
+                recognizer.setTranslation(.zero, in: host)
+                drawer.handlePanBegan(onDismissKeyboard: onDismissKeyboard, onFlushDrafts: onFlushDrafts)
+            case .changed:
+                guard didBeginPan else { return }
+                let deltaX = recognizer.translation(in: host).x
+                recognizer.setTranslation(.zero, in: host)
+                drawer.handlePanDelta(deltaX)
+            case .ended, .cancelled:
+                guard didBeginPan else { return }
+                didBeginPan = false
+                let deltaX = recognizer.translation(in: host).x
+                let velocityX = recognizer.velocity(in: host).x
+                drawer.handlePanEnded(deltaX, velocityX: velocityX)
+            default:
+                break
+            }
         }
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        guard gestureRecognizer === panGesture, let host = installedView else { return true }
-        touchStartX = touch.location(in: host).x
-        touchView = touch.view
-        let drawerActive = isOpen || currentProgress > 0.01
-        if !drawerActive && touchStartX < 44 {
-            return false
+        MainActor.assumeIsolated {
+            guard gestureRecognizer === panGesture,
+                  let host = installedView,
+                  let drawer = drawerController else { return true }
+            touchStartX = touch.location(in: host).x
+            touchView = touch.view
+            let drawerActive = drawer.isOpen || drawer.progress > 0.01
+            if !drawerActive && touchStartX < 44 {
+                return false
+            }
+            if isInsideInteractiveControl(touch.view, drawerActive: drawerActive) {
+                return false
+            }
+            return true
         }
-        if isInsideInteractiveControl(touch.view, drawerActive: drawerActive) {
-            return false
-        }
-        return true
     }
 
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        guard gestureRecognizer === panGesture, let host = installedView else { return false }
-        let vel = panGesture.velocity(in: host)
-        let trans = panGesture.translation(in: host)
-        let dx = abs(vel.x) > 1 ? vel.x : trans.x
-        let dy = abs(vel.y) > 1 ? vel.y : trans.y
-        let drawerActive = isOpen || currentProgress > 0.01
+        MainActor.assumeIsolated {
+            guard gestureRecognizer === panGesture,
+                  let host = installedView,
+                  let drawer = drawerController else { return false }
+            let vel = panGesture.velocity(in: host)
+            let trans = panGesture.translation(in: host)
+            let dx = abs(vel.x) > 1 ? vel.x : trans.x
+            let dy = abs(vel.y) > 1 ? vel.y : trans.y
+            let drawerActive = drawer.isOpen || drawer.progress > 0.01
 
-        if drawerActive {
-            guard abs(dx) > abs(dy) * 1.1 else { return false }
-            if isOpen && currentProgress >= 0.99 {
-                return dx > 0
+            if drawerActive {
+                guard abs(dx) > abs(dy) * 1.1 else { return false }
+                if drawer.isOpen && drawer.progress >= 0.99 {
+                    return dx > 0
+                }
+                return true
+            } else {
+                guard dx < 0 else { return false }
+                let isFromRightEdge = touchStartX >= host.bounds.width - 44
+                let horizontalRatio: CGFloat = isFromRightEdge ? 1.15 : 1.5
+                guard abs(dx) > abs(dy) * horizontalRatio else { return false }
+                if !isFromRightEdge && hasHorizontalScrollRoomToRight(from: touchView) {
+                    return false
+                }
+                if !isFromRightEdge && isScrollViewDecelerating(from: touchView) {
+                    return false
+                }
+                return true
             }
-            return true
-        } else {
-            guard dx < 0 else { return false }
-            let isFromRightEdge = touchStartX >= host.bounds.width - 44
-            let horizontalRatio: CGFloat = isFromRightEdge ? 1.15 : 1.5
-            guard abs(dx) > abs(dy) * horizontalRatio else { return false }
-            if !isFromRightEdge && hasHorizontalScrollRoomToRight(from: touchView) {
+        }
+    }
+
+    func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldRequireFailureOf otherGestureRecognizer: UIGestureRecognizer
+    ) -> Bool {
+        MainActor.assumeIsolated {
+            guard gestureRecognizer === panGesture,
+                  let drawer = drawerController,
+                  drawer.isOpen && drawer.progress >= 0.99 else {
                 return false
             }
-            if !isFromRightEdge && isScrollViewDecelerating(from: touchView) {
-                return false
-            }
-            return true
+            // When the drawer is fully open, give row-swipe first refusal so left-swiping a row
+            // clears it and right-swiping an already-open row closes that row before dismissing the drawer.
+            return otherGestureRecognizer.name == SwipeRowCoordinator.panGestureName
         }
     }
 
@@ -1317,33 +1571,39 @@ private final class DrawerPanGestureController: UIViewController, UIGestureRecog
         _ gestureRecognizer: UIGestureRecognizer,
         shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer
     ) -> Bool {
-        guard gestureRecognizer === panGesture else { return false }
-        let drawerActive = isOpen || currentProgress > 0.01
+        MainActor.assumeIsolated {
+            guard gestureRecognizer === panGesture, let drawer = drawerController else { return false }
+            let drawerActive = drawer.isOpen || drawer.progress > 0.01
 
-        if let scrollView = otherGestureRecognizer.view as? UIScrollView,
-           otherGestureRecognizer === scrollView.panGestureRecognizer {
-            if drawerActive {
-                return !scrollView.isDecelerating
+            if otherGestureRecognizer.name == SwipeRowCoordinator.panGestureName {
+                return drawerActive && !(drawer.isOpen && drawer.progress >= 0.99)
             }
-            let hostWidth = installedView?.bounds.width ?? 0
-            if touchStartX >= hostWidth - 44 {
-                return true
+
+            if let scrollView = otherGestureRecognizer.view as? UIScrollView,
+               otherGestureRecognizer === scrollView.panGestureRecognizer {
+                if drawerActive {
+                    return !scrollView.isDecelerating
+                }
+                let hostWidth = installedView?.bounds.width ?? 0
+                if touchStartX >= hostWidth - 44 {
+                    return true
+                }
+                let isHorizontallyScrollable = scrollView.contentSize.width > scrollView.bounds.width + 2
+                return !isHorizontallyScrollable && !scrollView.isDecelerating
             }
-            let isHorizontallyScrollable = scrollView.contentSize.width > scrollView.bounds.width + 2
-            return !isHorizontallyScrollable && !scrollView.isDecelerating
+
+            if drawerActive, let nav = navigationController {
+                if otherGestureRecognizer === nav.interactivePopGestureRecognizer {
+                    return true
+                }
+                if #available(iOS 26.0, *),
+                   otherGestureRecognizer === nav.interactiveContentPopGestureRecognizer {
+                    return true
+                }
+            }
+
+            return false
         }
-
-        if drawerActive, let nav = navigationController {
-            if otherGestureRecognizer === nav.interactivePopGestureRecognizer {
-                return true
-            }
-            if #available(iOS 26.0, *),
-               otherGestureRecognizer === nav.interactiveContentPopGestureRecognizer {
-                return true
-            }
-        }
-
-        return false
     }
 
     private func isInsideInteractiveControl(_ view: UIView?, drawerActive: Bool) -> Bool {

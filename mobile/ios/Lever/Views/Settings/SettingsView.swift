@@ -8,6 +8,7 @@ struct SettingsView: View {
     @State private var pairAnother = false
     @State private var showReorderSheet = false
     @State private var showArchivedAgentsSheet = false
+    @State private var showPermissionSettingsSheet = false
     @State private var showDelegationSettingsSheet = false
     @State private var reconnectTarget: DeviceInfo?
     @State private var unpairTarget: String?
@@ -405,8 +406,28 @@ struct SettingsView: View {
                     }
                 }
 
-                // Agent Management & Global Delegation Defaults
-                Section("Agent 与委派协作") {
+                // Agent Management, Global Permission & Delegation Defaults
+                Section("Agent 与权限协作") {
+                    Button {
+                        Haptics.light()
+                        showPermissionSettingsSheet = true
+                    } label: {
+                        HStack {
+                            Text("默认权限模式")
+                                .foregroundStyle(LeverTheme.inkPrimary)
+                            Spacer()
+                            let firstDev = store.adminManageableDevices.first?.id ?? store.hostDevices.first?.id
+                            let mode = firstDev.map { store.effectiveGlobalPermissionMode(for: $0) } ?? "auto"
+                            Text(mode == "yolo" ? "YOLO" : "Auto")
+                                .font(.system(size: 13.5))
+                                .foregroundStyle(mode == "yolo" ? LeverTheme.unreadRed : LeverTheme.inkSecondary)
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(LeverTheme.inkTertiary)
+                        }
+                    }
+                    .disabled(store.hostDevices.isEmpty)
+
                     Button {
                         Haptics.light()
                         showDelegationSettingsSheet = true
@@ -612,6 +633,9 @@ struct SettingsView: View {
                         }
                 }
             }
+            .sheet(isPresented: $showPermissionSettingsSheet) {
+                PermissionSettingsSheetView(store: store)
+            }
             .sheet(isPresented: $showDelegationSettingsSheet) {
                 DelegationSettingsSheetView(store: store)
             }
@@ -712,12 +736,210 @@ struct SettingsView: View {
     }
 }
 
+private struct PermissionSettingsSheetView: View {
+    @Environment(\.dismiss) private var dismiss
+    let store: LeverStore
+
+    @State private var selectedDeviceId: String = ""
+    @State private var defaultMode: String = "auto"
+    @State private var isLoading = false
+    @State private var isSaving = false
+    @State private var errorMessage: String?
+
+    private var canEdit: Bool {
+        store.canManageAgents(on: selectedDeviceId)
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    if store.hostDevices.count > 1 {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(store.hostDevices) { host in
+                                    let active = host.id == selectedDeviceId
+                                    Button {
+                                        guard host.id != selectedDeviceId else { return }
+                                        Haptics.light()
+                                        selectedDeviceId = host.id
+                                        Task { await loadSettings(for: host.id) }
+                                    } label: {
+                                        Text(host.name)
+                                            .font(.system(size: 13, weight: active ? .semibold : .medium))
+                                            .foregroundStyle(active ? LeverTheme.canvas : LeverTheme.inkPrimary)
+                                            .padding(.horizontal, 12)
+                                            .frame(height: 32)
+                                            .background(
+                                                Capsule()
+                                                    .fill(active ? LeverTheme.inkPrimary : LeverTheme.surface)
+                                                    .overlay(Capsule().strokeBorder(active ? Color.clear : LeverTheme.hairline, lineWidth: 0.5))
+                                            )
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                    }
+
+                    if let reason = store.agentManageReadOnlyReason(for: selectedDeviceId) {
+                        HStack(spacing: 8) {
+                            Image(systemName: "lock.fill")
+                                .font(.system(size: 12))
+                                .foregroundStyle(LeverTheme.inkTertiary)
+                            Text(reason)
+                                .font(.system(size: 12.5))
+                                .foregroundStyle(LeverTheme.inkSecondary)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 9)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(LeverTheme.surfaceInset))
+                    }
+
+                    VStack(alignment: .leading, spacing: 14) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("新对话与跟随全局的 Agent 默认权限")
+                                .font(.system(size: 12.5, weight: .medium))
+                                .foregroundStyle(LeverTheme.inkSecondary)
+                            MonochromeSegmentedControl(
+                                options: [
+                                    ("auto", "Auto · 智能自动"),
+                                    ("yolo", "YOLO · 完全访问"),
+                                ],
+                                selection: $defaultMode
+                            )
+                            .disabled(!canEdit)
+                        }
+
+                        Divider().overlay(LeverTheme.hairline)
+
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(spacing: 6) {
+                                Image(systemName: defaultMode == "yolo" ? "exclamationmark.shield" : "checkmark.shield")
+                                    .font(.system(size: 13.5, weight: .medium))
+                                    .foregroundStyle(defaultMode == "yolo" ? LeverTheme.unreadRed : LeverTheme.runningEmerald)
+                                Text(defaultMode == "yolo" ? "完全访问模式（免审批）" : "智能自动模式（推荐）")
+                                    .font(.system(size: 14, weight: .medium))
+                                    .foregroundStyle(LeverTheme.inkPrimary)
+                            }
+                            Text(defaultMode == "yolo"
+                                 ? "所有跟随全局的 Agent 将默认使用运行时的最高权限模式，跳过工具与命令确认。"
+                                 : "工作区内常规编辑与操作自动通过，高风险或沙箱外操作先自动审查或请求确认。")
+                                .font(.system(size: 12.5))
+                                .foregroundStyle(LeverTheme.inkSecondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Text(defaultMode == "yolo"
+                                 ? "运行时映射：Codex 完全访问 · Claude 完全访问 · Pi 完全访问 · Antigravity 极速"
+                                 : "运行时映射：Codex 代我审批 · Claude 自动 · Pi 自动接受编辑 · Antigravity 自动")
+                                .font(.system(size: 12))
+                                .foregroundStyle(LeverTheme.inkTertiary)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .padding(.top, 2)
+                        }
+                    }
+                    .padding(14)
+                    .background(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(LeverTheme.surface)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .strokeBorder(LeverTheme.hairline, lineWidth: 0.5)
+                            )
+                    )
+                    .opacity(isLoading ? 0.6 : 1)
+
+                    Text("仅影响「执行权限」设为「默认 / 跟随全局」的 Agent，已单独指定权限的 Agent 与现有会话不受影响。")
+                        .font(.system(size: 12))
+                        .foregroundStyle(LeverTheme.inkTertiary)
+                        .padding(.horizontal, 4)
+
+                    if let errorMessage, !errorMessage.isEmpty {
+                        Text(errorMessage)
+                            .font(.system(size: 13))
+                            .foregroundStyle(LeverTheme.unreadRed)
+                            .padding(.horizontal, 4)
+                    }
+                }
+                .padding(.horizontal, 18)
+                .padding(.top, 12)
+                .padding(.bottom, 32)
+            }
+            .background(LeverTheme.canvas.ignoresSafeArea())
+            .navigationTitle("默认权限模式")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button(canEdit ? "取消" : "关闭") { dismiss() }
+                        .font(.system(size: 15))
+                        .foregroundStyle(LeverTheme.inkSecondary)
+                }
+                if canEdit {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button {
+                            Task { await save() }
+                        } label: {
+                            if isSaving {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Text("保存")
+                                    .font(.system(size: 15, weight: .semibold))
+                            }
+                        }
+                        .disabled(isSaving)
+                        .foregroundStyle(LeverTheme.inkPrimary)
+                    }
+                }
+            }
+            .task {
+                if let first = store.adminManageableDevices.first?.id ?? store.hostDevices.first?.id {
+                    selectedDeviceId = first
+                    await loadSettings(for: first)
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+    }
+
+    @MainActor
+    private func loadSettings(for devId: String) async {
+        errorMessage = nil
+        defaultMode = store.effectiveGlobalPermissionMode(for: devId)
+        guard store.hasNativeOwner(devId) else { return }
+        isLoading = true
+        defer { isLoading = false }
+        if let fetched = try? await store.fetchPermissionSettings(deviceId: devId) {
+            defaultMode = fetched.effectiveDefaultMode
+        }
+    }
+
+    @MainActor
+    private func save() async {
+        guard canEdit else { return }
+        isSaving = true
+        errorMessage = nil
+        defer { isSaving = false }
+        do {
+            _ = try await store.savePermissionSettings(deviceId: selectedDeviceId, defaultMode: defaultMode)
+            Haptics.medium()
+            store.showBanner("默认权限模式已更新为 \(defaultMode == "yolo" ? "YOLO" : "Auto")")
+            dismiss()
+        } catch let LeverCoreError.http(code, _) where code == 404 {
+            errorMessage = "请升级桌面端 Lever 以支持移动端修改全局默认权限"
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+}
+
 private struct DelegationSettingsSheetView: View {
     @Environment(\.dismiss) private var dismiss
     let store: LeverStore
 
     @State private var selectedDeviceId: String = ""
     @State private var defaultPolicy: String = "none"
+    @State private var waitMode: String = "async"
     @State private var visibility: String = "silent"
     @State private var chatMode: String = "single"
     @State private var maxDepth: Int = 1
@@ -785,6 +1007,19 @@ private struct DelegationSettingsSheetView: View {
                             MonochromeSegmentedControl(
                                 options: [("none", "默认关闭"), ("all", "允许全部协作")],
                                 selection: $defaultPolicy
+                            )
+                            .disabled(!canEdit)
+                        }
+
+                        Divider().overlay(LeverTheme.hairline)
+
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("委派等待方式")
+                                .font(.system(size: 12.5, weight: .medium))
+                                .foregroundStyle(LeverTheme.inkSecondary)
+                            MonochromeSegmentedControl(
+                                options: [("async", "后台异步"), ("auto", "按需等待")],
+                                selection: $waitMode
                             )
                             .disabled(!canEdit)
                         }
@@ -925,6 +1160,7 @@ private struct DelegationSettingsSheetView: View {
 
     private func applySpec(_ spec: DelegationSettingsSpec) {
         defaultPolicy = spec.defaultPolicy == "all" ? "all" : "none"
+        waitMode = spec.effectiveWaitMode
         visibility = spec.effectiveVisibility
         chatMode = spec.effectiveChatMode
         maxDepth = spec.effectiveMaxDepth
@@ -942,7 +1178,8 @@ private struct DelegationSettingsSheetView: View {
             maxDepth: maxDepth,
             maxConcurrent: maxConcurrent,
             visibility: visibility,
-            chatMode: chatMode
+            chatMode: chatMode,
+            waitMode: waitMode
         )
         do {
             _ = try await store.saveDelegationSettings(deviceId: selectedDeviceId, settings: spec)

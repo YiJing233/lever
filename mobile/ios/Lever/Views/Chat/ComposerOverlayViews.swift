@@ -173,6 +173,379 @@ enum EffortMapper {
     }
 }
 
+// MARK: - Cross-Provider Permission Policy & Localization (Desktop Permissions.tsx Parity)
+
+enum PermissionHelper {
+    struct EffectiveCatalog: Equatable {
+        let providerType: String
+        let permissions: [PermissionOption]
+        let legacyPermissions: [PermissionOption]
+        let defaultPermission: String
+        let policyPermissions: [String: String]
+
+        func find(_ id: String?) -> PermissionOption? {
+            guard let id, !id.isEmpty else { return nil }
+            return permissions.first(where: { $0.id == id })
+                ?? legacyPermissions.first(where: { $0.id == id })
+        }
+
+        func resolveAgentPolicy(_ policy: String?) -> String {
+            let trimmed = (policy ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty {
+                return defaultPermission
+            }
+            if let mapped = policyPermissions[trimmed], !mapped.isEmpty {
+                return mapped
+            }
+            // Support older records that already stored a native permission ID directly
+            if let direct = find(trimmed) {
+                return direct.id
+            }
+            return defaultPermission
+        }
+    }
+
+    static func normalizeKey(_ text: String) -> String {
+        text.trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+            .replacingOccurrences(of: "-", with: "_")
+            .replacingOccurrences(of: " ", with: "_")
+    }
+
+    static func inferredProviderType(catalog: ProviderCatalog?, fallbackProviderType: String?) -> String {
+        let candidates = [catalog?.type, fallbackProviderType, catalog?.id]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+            .filter { !$0.isEmpty }
+        for raw in candidates {
+            if raw == "codex" || raw.hasPrefix("codex") { return "codex" }
+            if raw == "claude" || raw.hasPrefix("claude") { return "claude" }
+            if raw == "pi" || raw.hasPrefix("pi-") || raw.hasPrefix("pi_") { return "pi" }
+            if raw == "antigravity" || raw.hasPrefix("antigravity") || raw == "agy" { return "antigravity" }
+        }
+        return candidates.first ?? ""
+    }
+
+    static func effectiveCatalog(
+        for catalog: ProviderCatalog?,
+        fallbackProviderType: String? = nil,
+        globalMode: String = "auto"
+    ) -> EffectiveCatalog {
+        let pType = inferredProviderType(catalog: catalog, fallbackProviderType: fallbackProviderType)
+        let isYOLO = globalMode == "yolo"
+
+        if let perms = catalog?.permissions, !perms.isEmpty {
+            let legacy = catalog?.legacyPermissions ?? []
+            var policyMap = catalog?.policyPermissions ?? [:]
+            if policyMap.isEmpty {
+                let all = perms + legacy
+                if let m = matchOption(all, prefs: ["ask", "request_review", "default"]) { policyMap["ask"] = m.id }
+                if let m = matchOption(all, prefs: ["auto", "auto_review", "accept_edits", "auto_edit", "workspace_edit"]) { policyMap["auto"] = m.id }
+                if let m = matchOption(all, prefs: ["full_access", "bypass_permissions", "yolo", "turbo"]) { policyMap["full_access"] = m.id }
+                if let m = matchOption(all, prefs: ["read_only", "plan", "request_review", "ask"]) { policyMap["read_only"] = m.id }
+            }
+            var defPerm = catalog?.defaultPermission ?? ""
+            if defPerm.isEmpty {
+                let prefs = isYOLO
+                    ? ["full_access", "bypass_permissions", "yolo", "turbo", "auto", "auto_review", "accept_edits"]
+                    : ["auto", "auto_review", "accept_edits", "auto_edit", "workspace_edit"]
+                defPerm = matchOption(perms, prefs: prefs)?.id ?? perms.first?.id ?? ""
+            }
+            return EffectiveCatalog(
+                providerType: pType,
+                permissions: perms,
+                legacyPermissions: legacy,
+                defaultPermission: defPerm,
+                policyPermissions: policyMap
+            )
+        }
+
+        // Built-in fallback matching internal/provider/registry.go & antigravity_permissions.go
+        // for older desktops or before composerMeta finishes loading.
+        switch pType {
+        case "codex":
+            return EffectiveCatalog(
+                providerType: "codex",
+                permissions: [
+                    PermissionOption(id: "ask", mode: "ask"),
+                    PermissionOption(id: "auto_review", mode: "auto"),
+                    PermissionOption(id: "full_access", mode: "full_access"),
+                ],
+                legacyPermissions: [
+                    PermissionOption(id: "read_only", mode: "read_only"),
+                ],
+                defaultPermission: isYOLO ? "full_access" : "auto_review",
+                policyPermissions: [
+                    "ask": "ask",
+                    "auto": "auto_review",
+                    "full_access": "full_access",
+                    "read_only": "read_only",
+                ]
+            )
+        case "claude":
+            return EffectiveCatalog(
+                providerType: "claude",
+                permissions: [
+                    PermissionOption(id: "ask", mode: "ask"),
+                    PermissionOption(id: "accept_edits", mode: "accept_edits"),
+                    PermissionOption(id: "auto", mode: "auto"),
+                    PermissionOption(id: "plan", mode: "plan"),
+                    PermissionOption(id: "full_access", mode: "full_access"),
+                ],
+                legacyPermissions: [
+                    PermissionOption(id: "dont_ask", mode: "dont_ask"),
+                ],
+                defaultPermission: isYOLO ? "full_access" : "auto",
+                policyPermissions: [
+                    "ask": "ask",
+                    "auto": "auto",
+                    "full_access": "full_access",
+                    "read_only": "plan",
+                ]
+            )
+        case "pi":
+            return EffectiveCatalog(
+                providerType: "pi",
+                permissions: [
+                    PermissionOption(id: "ask", mode: "ask", nextTurnOnly: true),
+                    PermissionOption(id: "accept_edits", mode: "accept_edits", nextTurnOnly: true),
+                    PermissionOption(id: "full_access", mode: "full_access", nextTurnOnly: true),
+                ],
+                legacyPermissions: [],
+                defaultPermission: isYOLO ? "full_access" : "accept_edits",
+                policyPermissions: [
+                    "ask": "ask",
+                    "auto": "accept_edits",
+                    "full_access": "full_access",
+                    "read_only": "ask",
+                ]
+            )
+        case "antigravity":
+            return EffectiveCatalog(
+                providerType: "antigravity",
+                permissions: [
+                    PermissionOption(id: "request-review", mode: "request_review", nextTurnOnly: true),
+                    PermissionOption(id: "default", mode: "ask", nextTurnOnly: true),
+                    PermissionOption(id: "auto", mode: "auto", nextTurnOnly: true),
+                    PermissionOption(id: "turbo", mode: "full_access", nextTurnOnly: true),
+                ],
+                legacyPermissions: [
+                    PermissionOption(id: "accept-edits", mode: "accept_edits"),
+                    PermissionOption(id: "auto_edit", mode: "accept_edits"),
+                    PermissionOption(id: "plan", mode: "plan"),
+                    PermissionOption(id: "yolo", mode: "full_access"),
+                ],
+                defaultPermission: isYOLO ? "turbo" : "auto",
+                policyPermissions: [
+                    "ask": "default",
+                    "auto": "auto",
+                    "full_access": "turbo",
+                    "read_only": "request-review",
+                ]
+            )
+        default:
+            return EffectiveCatalog(
+                providerType: pType,
+                permissions: [],
+                legacyPermissions: [],
+                defaultPermission: "",
+                policyPermissions: [:]
+            )
+        }
+    }
+
+    private static func matchOption(_ options: [PermissionOption], prefs: [String]) -> PermissionOption? {
+        for pref in prefs {
+            if let match = options.first(where: { opt in
+                if let m = opt.mode, !m.isEmpty { return m == pref }
+                return normalizeKey(opt.id) == pref || normalizeKey(opt.name ?? "") == pref
+            }) {
+                return match
+            }
+        }
+        return nil
+    }
+
+    static func label(providerType: String, optionId: String, fallbackName: String? = nil) -> String {
+        guard !optionId.isEmpty else { return "运行时默认" }
+        switch (providerType.lowercased(), optionId) {
+        case ("codex", "ask"): return "按需审批"
+        case ("codex", "auto_review"): return "代我审批"
+        case ("codex", "read_only"): return "只读沙箱"
+        case ("codex", "full_access"): return "完全访问"
+        case ("claude", "ask"): return "默认审批"
+        case ("claude", "accept_edits"): return "自动接受编辑"
+        case ("claude", "auto"): return "自动"
+        case ("claude", "plan"): return "计划"
+        case ("claude", "dont_ask"): return "不询问"
+        case ("claude", "full_access"): return "完全访问"
+        case ("pi", "ask"): return "更改前询问"
+        case ("pi", "accept_edits"): return "自动接受编辑"
+        case ("pi", "full_access"): return "完全访问"
+        case ("antigravity", "request-review"): return "请求审查"
+        case ("antigravity", "default"): return "默认"
+        case ("antigravity", "accept-edits"), ("antigravity", "auto_edit"): return "接受编辑"
+        case ("antigravity", "auto"): return "自动"
+        case ("antigravity", "plan"): return "计划"
+        case ("antigravity", "turbo"), ("antigravity", "yolo"): return "极速"
+        default:
+            if let fallbackName, !fallbackName.isEmpty { return fallbackName }
+            switch normalizeKey(optionId) {
+            case "ask": return "按需审批"
+            case "auto", "auto_review": return "自动"
+            case "accept_edits", "auto_edit", "workspace_edit": return "自动接受编辑"
+            case "full_access", "bypass_permissions", "yolo", "turbo": return "完全访问"
+            case "read_only": return "只读"
+            case "plan": return "计划"
+            case "request_review": return "请求审查"
+            case "dont_ask": return "不询问"
+            default: return optionId
+            }
+        }
+    }
+
+    static func detail(providerType: String, option: PermissionOption) -> String {
+        switch (providerType.lowercased(), option.id) {
+        case ("codex", "ask"): return "可在工作区沙箱内写入，超出范围时由你审批。"
+        case ("codex", "auto_review"): return "沙箱外操作先由 Codex 自动审查，有风险再由你审批。"
+        case ("codex", "read_only"): return "禁止编辑文件，不会请求提升权限。"
+        case ("codex", "full_access"): return "脱离沙箱运行，无需审批。"
+        case ("claude", "ask"): return "按 Claude Code 的审批规则执行。"
+        case ("claude", "accept_edits"): return "自动批准当前工作区内的文件修改。"
+        case ("claude", "auto"): return "由 Claude Code 在执行前自动审查操作。"
+        case ("claude", "plan"): return "先查看项目，再提交计划供你确认。"
+        case ("claude", "dont_ask"): return "直接拒绝需要审批的操作。"
+        case ("claude", "full_access"): return "跳过 Claude Code 的工具审批。"
+        case ("pi", "ask"): return "修改文件或运行命令前由你审批。"
+        case ("pi", "accept_edits"): return "工作区内文件编辑自动通过，执行命令前由你审批。"
+        case ("pi", "full_access"): return "所有工具无需审批直接执行。"
+        case ("antigravity", "request-review"): return "每条命令均需审批。"
+        case ("antigravity", "default"): return "在沙箱内自动执行，超出范围时询问。"
+        case ("antigravity", "accept-edits"), ("antigravity", "auto_edit"): return "自动批准工作区内的文件编辑。"
+        case ("antigravity", "auto"): return "由系统自动审查并执行。"
+        case ("antigravity", "plan"): return "先制定计划，再执行任务。"
+        case ("antigravity", "turbo"), ("antigravity", "yolo"): return "免审批直接执行所有操作。"
+        default:
+            return option.description ?? ""
+        }
+    }
+
+    static func appearance(for option: PermissionOption?, autoApproving: Bool = false) -> (symbol: String, color: Color) {
+        if autoApproving {
+            return ("exclamationmark.shield.fill", LeverTheme.unreadRed)
+        }
+        guard let option else {
+            return ("shield", LeverTheme.inkSecondary)
+        }
+        let key = (option.mode?.isEmpty == false) ? option.mode! : normalizeKey(option.id)
+        switch key {
+        case "ask":
+            return ("shield.lefthalf.filled", LeverTheme.approvalAmber)
+        case "request_review":
+            return ("eye", LeverTheme.approvalAmber)
+        case "auto":
+            return ("checkmark.shield", LeverTheme.runningEmerald)
+        case "accept_edits", "workspace_edit":
+            return ("pencil.line", LeverTheme.runningEmerald)
+        case "full_access", "bypass_permissions":
+            return ("exclamationmark.shield", LeverTheme.unreadRed)
+        case "read_only":
+            return ("lock.shield", LeverTheme.inkSecondary)
+        case "plan":
+            return ("list.clipboard", LeverTheme.inkSecondary)
+        default:
+            return ("shield", LeverTheme.inkSecondary)
+        }
+    }
+
+    static func mapPermission(
+        _ currentId: String?,
+        from fromCatalog: EffectiveCatalog,
+        to toCatalog: EffectiveCatalog
+    ) -> String? {
+        guard let currentId, !currentId.isEmpty else { return nil }
+        if fromCatalog.providerType == toCatalog.providerType, toCatalog.find(currentId) != nil {
+            return currentId
+        }
+        let sourceOpt = fromCatalog.find(currentId)
+        let mode = (sourceOpt?.mode?.isEmpty == false) ? sourceOpt!.mode! : normalizeKey(currentId)
+        if let direct = toCatalog.permissions.first(where: { $0.mode == mode }) {
+            return direct.id
+        }
+        let policyKey: String? = {
+            switch mode {
+            case "ask", "request_review": return "ask"
+            case "auto", "accept_edits", "workspace_edit": return "auto"
+            case "full_access", "bypass_permissions", "turbo", "yolo": return "full_access"
+            case "read_only", "plan": return "read_only"
+            default: return nil
+            }
+        }()
+        if let policyKey,
+           let mapped = toCatalog.policyPermissions[policyKey],
+           toCatalog.permissions.contains(where: { $0.id == mapped }) {
+            return mapped
+        }
+        return nil
+    }
+
+    static func isAskPermission(_ permissionId: String?, catalog: EffectiveCatalog) -> Bool {
+        let id = (permissionId?.isEmpty == false) ? permissionId! : catalog.defaultPermission
+        guard !id.isEmpty else { return false }
+        if let opt = catalog.find(id) {
+            if let mode = opt.mode, !mode.isEmpty {
+                return mode == "ask" || mode == "request_review"
+            }
+            let keyId = normalizeKey(opt.id)
+            let keyName = normalizeKey(opt.name ?? "")
+            return keyId == "ask" || keyId == "request_review" || keyName == "ask" || keyName == "request_review"
+        }
+        let key = normalizeKey(id)
+        return key == "ask" || key == "request_review"
+    }
+
+    static func recommendedUnattendedPermission(
+        for catalog: EffectiveCatalog,
+        globalMode: String = "auto"
+    ) -> PermissionOption? {
+        let prefs = globalMode == "yolo"
+            ? ["full_access", "bypass_permissions", "auto", "accept_edits", "workspace_edit"]
+            : ["auto", "accept_edits", "workspace_edit", "full_access", "bypass_permissions"]
+        for mode in prefs {
+            if let match = catalog.permissions.first(where: { $0.mode == mode }) {
+                return match
+            }
+        }
+        return catalog.permissions.first(where: { !isAskPermission($0.id, catalog: catalog) })
+    }
+
+    static func policyLabel(_ policy: String?, globalMode: String) -> String {
+        switch policy ?? "" {
+        case "auto": return "自动"
+        case "ask": return "询问"
+        case "full_access": return "完全访问"
+        case "read_only": return "只读"
+        default:
+            return globalMode == "yolo" ? "跟随全局（YOLO）" : "跟随全局（Auto）"
+        }
+    }
+
+    static func policyHint(_ policy: String?, globalMode: String) -> String {
+        switch policy ?? "" {
+        case "auto":
+            return "使用运行时的自动审批或自动编辑模式。"
+        case "ask":
+            return "写入文件或执行命令前需要你确认。"
+        case "full_access":
+            return "使用运行时的完全访问模式，无需审批。"
+        case "read_only":
+            return "已保留旧版只读策略，切换其他选项后生效。"
+        default:
+            let modeDesc = globalMode == "yolo" ? "完全访问 (YOLO)" : "智能自动 (Auto)"
+            return "跟随全局默认权限模式（当前：\(modeDesc)）。"
+        }
+    }
+}
+
 // MARK: - Resolved Composer Model / Effort / Speed State
 
 struct ResolvedComposerModel {

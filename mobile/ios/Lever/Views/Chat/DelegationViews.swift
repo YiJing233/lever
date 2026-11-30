@@ -41,7 +41,7 @@ struct DelegationPeekItem: Identifiable, Equatable {
     }
 }
 
-// MARK: - Auto-Wake Delegation Receipts Banner (Replaces Blue User Bubble)
+// MARK: - Auto-Wake Delegation Receipts Banner (Replaces User Bubble)
 
 struct DelegationReceiptsBannerView: View {
     let receipts: [DelegationReceiptSpec]

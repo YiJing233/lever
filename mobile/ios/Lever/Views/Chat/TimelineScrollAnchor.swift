@@ -42,6 +42,7 @@ extension View {
 /// preserves reading position when older turns prepend at the top, and avoids fighting
 /// user gestures or re-evaluating views during 120Hz scroll frames.
 struct TimelineScrollAnchor: ViewModifier {
+    var conversationKey: String = ""
     let firstID: String?
     var lastID: String? = nil
     var latestToken: String? = nil
@@ -69,6 +70,7 @@ struct TimelineScrollAnchor: ViewModifier {
     @State private var tracker = ScrollTracker()
 
     init(
+        conversationKey: String = "",
         firstID: String?,
         lastID: String? = nil,
         latestToken: String? = nil,
@@ -84,6 +86,7 @@ struct TimelineScrollAnchor: ViewModifier {
         onUserScrollInteraction: (() -> Void)? = nil,
         onAnchorFinished: ((String) -> Void)? = nil
     ) {
+        self.conversationKey = conversationKey
         self.firstID = firstID
         self.lastID = lastID
         self.latestToken = latestToken
@@ -335,6 +338,9 @@ struct TimelineScrollAnchor: ViewModifier {
                     }
                 }
             }
+            .onChange(of: conversationKey) { _, _ in
+                resetForConversationSwitch()
+            }
             .onChange(of: firstID) { old, new in
                 if old == nil && new != nil && following && !holdBottomFollow && tracker.activeAnchorID == nil {
                     tracker.lastFirstID = new
@@ -462,6 +468,50 @@ struct TimelineScrollAnchor: ViewModifier {
                 .background(.regularMaterial, in: Circle())
                 .overlay(Circle().strokeBorder(LeverTheme.hairlineStrong, lineWidth: 0.5))
                 .shadow(color: Color.black.opacity(0.08), radius: 8, x: 0, y: 2)
+        }
+    }
+
+    private func resetForConversationSwitch() {
+        tracker.followTask?.cancel()
+        tracker.followTask = nil
+        tracker.anchorSettleTask?.cancel()
+        tracker.anchorSettleTask = nil
+        tracker.scrolling = false
+        tracker.programmaticAnimating = false
+        tracker.lastFirstID = firstID
+        tracker.lastLastID = lastID
+        tracker.lastFollowRequest = followRequest
+        tracker.lastAnimatedFollowRequest = animatedFollowRequest
+        tracker.lastPrependRequest = prependRequest
+        tracker.lastAnchorRequest = anchorRequest
+        tracker.allowPrependUntil = nil
+        tracker.prependBottomDistance = nil
+        tracker.prependDeadline = nil
+        tracker.preferAnimatedFollowUntil = nil
+        tracker.suppressFollowUntil = nil
+        tracker.animatedScrollTargetY = nil
+        tracker.activeAnchorID = nil
+        tracker.anchorApplied = false
+        tracker.anchorDeadline = nil
+        tracker.anchorHardDeadline = nil
+
+        if farFromBottom { farFromBottom = false }
+        if unseen { unseen = false }
+
+        let deferBottom = holdBottomFollow || anchorTargetID != nil
+        following = !deferBottom
+        var tx = Transaction()
+        tx.disablesAnimations = true
+        withTransaction(tx) {
+            if deferBottom {
+                position = ScrollPosition()
+            } else {
+                position = ScrollPosition(edge: .bottom)
+            }
+        }
+        if let target = anchorTargetID {
+            armAnchor(targetID: target)
+            applyAnchorIfReady()
         }
     }
 

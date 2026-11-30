@@ -11,6 +11,7 @@ struct ChatDetailView: View {
     @Bindable var store: LeverStore
     let route: ChatRoute
     let onOpenTopic: (TopicRoute) -> Void
+    var onLiveChatRouteChange: ((ChatRoute) -> Void)? = nil
     var onBottomBarHeightChange: ((CGFloat) -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
@@ -23,11 +24,13 @@ struct ChatDetailView: View {
         store: LeverStore,
         route: ChatRoute,
         onOpenTopic: @escaping (TopicRoute) -> Void,
+        onLiveChatRouteChange: ((ChatRoute) -> Void)? = nil,
         onBottomBarHeightChange: ((CGFloat) -> Void)? = nil
     ) {
         self.store = store
         self.route = route
         self.onOpenTopic = onOpenTopic
+        self.onLiveChatRouteChange = onLiveChatRouteChange
         self.onBottomBarHeightChange = onBottomBarHeightChange
         _currentChatId = State(initialValue: route.chatId)
         _currentIsPrivate = State(initialValue: route.isPrivate)
@@ -93,8 +96,9 @@ struct ChatDetailView: View {
     // Progressive history loading
     @State private var visibleEntryLimit: Int = 24
 
-    // Drawer open state ONLY (drag offset lives inside isolated RightEdgeDrawerOverlay for 120fps)
-    @State private var isDrawerOpen = false
+    // Isolated drawer controller (progress lives strictly on backdrop/slide modifiers for 120fps)
+    @State private var drawerController = RightEdgeDrawerController()
+    @State private var pendingSwitchTask: Task<Void, Never>? = nil
 
     // Desktop-aligned Composer state (Default: Topic mode!)
     @State private var composerText = ""
@@ -103,6 +107,8 @@ struct ChatDetailView: View {
     @State private var selectedModelId: String?
     @State private var selectedEffort: String?
     @State private var selectedSpeed: String?
+    @State private var selectedPermission: String?
+    @State private var isUpdatingPermission = false
     @State private var selectedWorkingCopyId: String?
     @State private var draftAttachments: [DraftAttachmentItem] = []
     @State private var draftReferences: [MessageReference] = []
@@ -116,6 +122,7 @@ struct ChatDetailView: View {
     @State private var editingQueuedRun: ArchiveRecord? = nil
     @State private var preEditDraft: ComposerDraft? = nil
     @State private var showModelPicker = false
+    @State private var restoreFocusAfterModelPicker = false
     @State private var showExpandedComposer = false
     @State private var activePeekItem: DelegationPeekItem? = nil
     @State private var inspectingAgentRef: CreatedAgentRef? = nil
@@ -155,6 +162,10 @@ struct ChatDetailView: View {
 
     private var activeDraftKey: String {
         draftKey(forChatId: currentChatId)
+    }
+
+    private var activeChatTaskKey: String {
+        "\(currentChatId ?? "new")|\(currentIsPrivate ? "1" : "0")"
     }
 
     private var agentRecord: ArchiveRecord? {
@@ -327,6 +338,7 @@ struct ChatDetailView: View {
         let modelId: String?
         let effort: String?
         let speed: String
+        var permission: String? = nil
         let badgeText: String
         let isRemembered: Bool
     }
@@ -384,6 +396,7 @@ struct ChatDetailView: View {
                     modelId: remSess.model.isEmpty ? nil : remSess.model,
                     effort: remSess.effort,
                     speed: remSess.speed,
+                    permission: remSess.permission ?? snapshot.mainPermission,
                     badgeText: "上次选择",
                     isRemembered: true
                 )
@@ -394,6 +407,7 @@ struct ChatDetailView: View {
                     modelId: snapshot.mainModel,
                     effort: snapshot.mainEffort,
                     speed: snapshot.mainSpeed,
+                    permission: snapshot.mainPermission,
                     badgeText: "当前会话",
                     isRemembered: false
                 )
@@ -441,6 +455,25 @@ struct ChatDetailView: View {
 
     private var effectiveProviderCatalog: ProviderCatalog? {
         resolvedComposerModel.providerCatalog
+    }
+
+    private var effectiveComposerPermission: String? {
+        let globalMode = store.effectiveGlobalPermissionMode(for: route.deviceId)
+        let cat = PermissionHelper.effectiveCatalog(
+            for: effectiveProviderCatalog,
+            fallbackProviderType: effectiveProviderId,
+            globalMode: globalMode
+        )
+        if let explicit = selectedPermission, !explicit.isEmpty, cat.find(explicit) != nil {
+            return explicit
+        }
+        let defs = composerDefaults
+        let sameProvider = selectedProviderId == nil || selectedProviderId == defs.providerId
+        if sameProvider, let dp = defs.permission, !dp.isEmpty, cat.find(dp) != nil {
+            return dp
+        }
+        let resolved = cat.resolveAgentPolicy(agentRecord?.permission)
+        return resolved.isEmpty ? nil : resolved
     }
 
     private var activeTrigger: ComposerTrigger? {
@@ -518,6 +551,11 @@ struct ChatDetailView: View {
         if let ap = active.provider, !ap.isEmpty, let ep = effectiveProviderId, !ep.isEmpty, ap != ep {
             return false
         }
+        if let aPerm = active.permission, !aPerm.isEmpty,
+           let ePerm = effectiveComposerPermission, !ePerm.isEmpty,
+           aPerm != ePerm {
+            return false
+        }
         return true
     }
 
@@ -543,6 +581,13 @@ struct ChatDetailView: View {
                             if let cid = currentChatId, remainingOlderCount > 0 || hasMoreRemoteMain {
                                 loadOlderButton(chatId: cid)
                             }
+
+                            let childRequestsByRun = localChildRequestsByRun
+                            let lastMainRunId = mainRuns.last?.id
+                            let mainCleared = snapshot.mainSession.map {
+                                store.isSessionCleared(deviceId: route.deviceId, session: $0)
+                            } ?? false
+                            let outgoingDelegations = snapshot.delegations?.outgoing
 
                             ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
                                 let entry = item.entry
@@ -570,8 +615,8 @@ struct ChatDetailView: View {
                                         primaryRootId: agentRecord?.primaryRootId,
                                         agentSeed: agentSeed,
                                         isBusy: isSending,
-                                        isSessionCleared: snapshot.mainSession.map { store.isSessionCleared(deviceId: route.deviceId, session: $0) } ?? false,
-                                        canRetry: run.id == mainRuns.last?.id,
+                                        isSessionCleared: mainCleared,
+                                        canRetry: run.id == lastMainRunId,
                                         lazySteps: store.runSteps(deviceId: route.deviceId, runId: run.id),
                                         isLoadingSteps: store.isLoadingRunSteps(deviceId: route.deviceId, runId: run.id),
                                         onLoadSteps: { runId in
@@ -611,8 +656,8 @@ struct ChatDetailView: View {
                                         onOpenRunDependency: { dep in
                                             openRunDependency(dep)
                                         },
-                                        delegatedRuns: snapshot.delegations?.outgoing?[run.id] ?? [],
-                                        localChildRequestsByRun: localChildRequestsByRun,
+                                        delegatedRuns: outgoingDelegations?[run.id] ?? [],
+                                        localChildRequestsByRun: childRequestsByRun,
                                         onPeekDelegation: { peek in
                                             activePeekItem = peek
                                         },
@@ -821,6 +866,7 @@ struct ChatDetailView: View {
                 isEnabled: inputFocused && isComposerEmpty
             )
             .modifier(TimelineScrollAnchor(
+                conversationKey: activeChatTaskKey,
                 firstID: displayedEntryViewIDs.first,
                 lastID: displayedEntryViewIDs.last,
                 latestToken: latestEntryToken,
@@ -951,7 +997,7 @@ struct ChatDetailView: View {
 
             // Isolated Right-Edge Interactive Drawer (owns dragOffset so timeline performs 0 re-evals at 120fps)
             RightEdgeDrawerOverlay(
-                isOpen: $isDrawerOpen,
+                controller: drawerController,
                 store: store,
                 deviceId: route.deviceId,
                 agentId: route.agentId,
@@ -963,87 +1009,74 @@ struct ChatDetailView: View {
                     dismissKeyboardOnNavigation()
                 },
                 onSelectTopic: { item in
-                    persistCurrentDraft(immediate: true)
-                    if currentChatId != item.chatId || currentIsPrivate != item.isPrivate {
-                        arrivalState.reset()
-                        currentChatId = item.chatId
-                        currentIsPrivate = item.isPrivate
-                        visibleEntryLimit = 24
-                        cancelUnreadStartForExplicitFollow()
-                        awaitingFreshUnreadFetch = false
-                        followRequest &+= 1
-                        restoreDraft(forChatId: item.chatId)
-                    }
-                    store.recordLastExitedChat(deviceId: route.deviceId, agentId: route.agentId, chatId: item.chatId)
+                    persistCurrentDraft(immediate: false)
                     store.prepareTopicForOpen(
                         deviceId: route.deviceId,
                         chatId: item.chatId,
                         isPrivate: item.isPrivate,
                         topicId: item.id
                     )
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) {
-                        onOpenTopic(TopicRoute(
-                            deviceId: route.deviceId,
-                            agentId: route.agentId,
-                            chatId: item.chatId,
-                            isPrivate: item.isPrivate,
-                            topicId: item.id
-                        ))
+                    let targetTopic = TopicRoute(
+                        deviceId: route.deviceId,
+                        agentId: route.agentId,
+                        chatId: item.chatId,
+                        isPrivate: item.isPrivate,
+                        topicId: item.id
+                    )
+                    pendingSwitchTask?.cancel()
+                    drawerController.close(fast: true) {
+                        store.recordLastExitedChat(deviceId: route.deviceId, agentId: route.agentId, chatId: item.chatId)
+                        onOpenTopic(targetTopic)
                     }
                 },
                 onSelectChat: { item in
-                    guard currentChatId != item.id || currentIsPrivate != item.isPrivate else { return }
-                    persistCurrentDraft(immediate: true)
-                    arrivalState.reset()
-                    currentChatId = item.id
-                    currentIsPrivate = item.isPrivate
-                    visibleEntryLimit = 24
-                    initialLoadFinished = false
-                    selectedProviderId = nil
-                    selectedModelId = nil
-                    selectedEffort = nil
-                    selectedSpeed = nil
-                    restoreDraft(forChatId: item.id)
-                    store.activeChatKey = store.chatKey(deviceId: route.deviceId, chatId: item.id, isPrivate: item.isPrivate)
-                    store.recordLastExitedChat(deviceId: route.deviceId, agentId: route.agentId, chatId: item.id)
-                    let armedUnread = prepareUnreadStart(forChatId: item.id, isPrivate: item.isPrivate)
-                    if !armedUnread {
-                        followRequest &+= 1
+                    guard currentChatId != item.id || currentIsPrivate != item.isPrivate else {
+                        drawerController.close(fast: true)
+                        return
                     }
-                    markMainSessionRead()
+                    persistCurrentDraft(immediate: false)
+                    store.prepareChatForOpen(
+                        deviceId: route.deviceId,
+                        chatId: item.id,
+                        isPrivate: item.isPrivate
+                    )
                     let targetChatId = item.id
                     let targetIsPrivate = item.isPrivate
-                    Task {
-                        await store.loadChat(deviceId: route.deviceId, chatId: targetChatId, isPrivate: targetIsPrivate)
-                        guard currentChatId == targetChatId && currentIsPrivate == targetIsPrivate else { return }
-                        initialLoadFinished = true
-                        finishFreshUnreadFetch(forChatId: targetChatId)
-                        await store.loadComposerMeta(deviceId: route.deviceId, agentId: route.agentId, chatId: targetChatId)
+                    pendingSwitchTask?.cancel()
+                    drawerController.close(fast: true) {
                         guard currentChatId == targetChatId && currentIsPrivate == targetIsPrivate else { return }
                         markMainSessionRead()
                     }
+                    pendingSwitchTask = Task { @MainActor in
+                        // Yield one runloop turn so the GPU drawer-close spring commits immediately on Frame 0.
+                        await Task.yield()
+                        await store.awaitChatReadyForSwitch(
+                            deviceId: route.deviceId,
+                            chatId: targetChatId,
+                            isPrivate: targetIsPrivate,
+                            timeout: .milliseconds(55)
+                        )
+                        guard !Task.isCancelled else { return }
+                        applyInPlaceChatSwitch(chatId: targetChatId, isPrivate: targetIsPrivate)
+                    }
                 },
                 onStartNewChat: {
-                    persistCurrentDraft(immediate: true)
-                    arrivalState.reset()
-                    arrivalState.baselineEstablished = true
-                    currentChatId = nil
-                    currentIsPrivate = false
-                    visibleEntryLimit = 24
-                    initialLoadFinished = true
-                    cancelUnreadStartForExplicitFollow()
-                    awaitingFreshUnreadFetch = false
-                    followRequest &+= 1
-                    selectedProviderId = nil
-                    selectedModelId = nil
-                    selectedEffort = nil
-                    selectedSpeed = nil
-                    restoreDraft(forChatId: nil)
-                    store.activeChatKey = nil
+                    guard currentChatId != nil else {
+                        drawerController.close(fast: true)
+                        return
+                    }
+                    persistCurrentDraft(immediate: false)
+                    pendingSwitchTask?.cancel()
+                    drawerController.close(fast: true)
+                    pendingSwitchTask = Task { @MainActor in
+                        await Task.yield()
+                        guard !Task.isCancelled else { return }
+                        applyInPlaceNewChatSwitch()
+                    }
                 }
             )
         }
-        .background(InteractivePopEnabler(isEnabled: !isDrawerOpen))
+        .background(DrawerInteractivePopGuard(controller: drawerController))
         .chatLinkHandling(ChatLinkContext(
             device: store.devices.first { $0.id == route.deviceId },
             agentId: route.agentId,
@@ -1054,6 +1087,7 @@ struct ChatDetailView: View {
         .toolbar(.hidden, for: .navigationBar)
         .onAppear {
             isVisible = true
+            notifyLiveChatRoute()
             reconcileArrivalState()
             if store.activeTopicId == nil, let cid = currentChatId {
                 let key = store.chatKey(deviceId: route.deviceId, chatId: cid, isPrivate: currentIsPrivate)
@@ -1064,7 +1098,7 @@ struct ChatDetailView: View {
             handleReturningToChatIfNeeded()
             markMainSessionRead()
         }
-        .task {
+        .task(id: activeChatTaskKey) {
             let cid = currentChatId
             let isPrivate = currentIsPrivate
             async let metaTask: Void = store.loadComposerMeta(
@@ -1073,12 +1107,16 @@ struct ChatDetailView: View {
                 chatId: cid
             )
             if let cid {
-                markMainSessionRead()
+                if !drawerController.isPresented {
+                    markMainSessionRead()
+                }
                 await store.loadChat(deviceId: route.deviceId, chatId: cid, isPrivate: isPrivate)
                 if !Task.isCancelled, currentChatId == cid, currentIsPrivate == isPrivate {
                     initialLoadFinished = true
                     finishFreshUnreadFetch(forChatId: cid)
-                    markMainSessionRead()
+                    if !drawerController.isPresented {
+                        markMainSessionRead()
+                    }
                 }
             } else {
                 initialLoadFinished = true
@@ -1088,7 +1126,10 @@ struct ChatDetailView: View {
         }
         .onDisappear {
             isVisible = false
+            pendingSwitchTask?.cancel()
+            pendingSwitchTask = nil
             wasCoveredOrHidden = true
+            restoreFocusAfterModelPicker = false
             dismissKeyboardOnNavigation()
             persistCurrentDraft(immediate: true)
             let matchesActiveChat = currentChatId.map {
@@ -1235,7 +1276,7 @@ struct ChatDetailView: View {
         .sheet(isPresented: Binding(
             get: { comparisonModelPickerAgentId != nil },
             set: { if !$0 { comparisonModelPickerAgentId = nil } }
-        )) {
+        ), onDismiss: restoreComposerFocusAfterModelPicker) {
             if let aid = comparisonModelPickerAgentId {
                 let targetAgent = store.agentRecord(deviceId: route.deviceId, agentId: aid)
                 let currentSel = comparisonSelections[aid]
@@ -1280,6 +1321,16 @@ struct ChatDetailView: View {
                             s.speed = val
                             comparisonSelections[aid] = s
                         }
+                    ),
+                    showPermissionControl: true,
+                    agentPermissionPolicy: targetAgent?.permission,
+                    selectedPermission: Binding(
+                        get: { comparisonSelections[aid]?.permission },
+                        set: { val in
+                            var s = comparisonSelections[aid] ?? ComparisonAgentSelection()
+                            s.permission = val
+                            comparisonSelections[aid] = s
+                        }
                     )
                 )
                 .presentationDetents([.fraction(0.72), .large])
@@ -1287,7 +1338,7 @@ struct ChatDetailView: View {
                 .presentationContentInteraction(.scrolls)
             }
         }
-        .sheet(isPresented: $showModelPicker) {
+        .sheet(isPresented: $showModelPicker, onDismiss: restoreComposerFocusAfterModelPicker) {
             let defs = composerDefaults
             ModelPickerSheetView(
                 store: store,
@@ -1303,6 +1354,12 @@ struct ChatDetailView: View {
                 selectedModelId: $selectedModelId,
                 selectedEffort: $selectedEffort,
                 selectedSpeed: $selectedSpeed,
+                showPermissionControl: true,
+                defaultPermission: composeNewTopic ? nil : defs.permission,
+                agentPermissionPolicy: agentRecord?.permission,
+                selectedPermission: $selectedPermission,
+                activeRun: (!composeNewTopic && editingQueuedRun == nil) ? activeMainRun : nil,
+                isUpdatingPermission: isUpdatingPermission,
                 onSelectionChanged: { provider, model, effort, speed in
                     store.saveComposerSelection(
                         deviceId: route.deviceId,
@@ -1313,8 +1370,15 @@ struct ChatDetailView: View {
                         model: model,
                         effort: effort,
                         speed: speed,
+                        permission: selectedPermission,
                         agentRecord: agentRecord
                     )
+                },
+                onSelectPermission: { permission, liveRun in
+                    handlePermissionSelection(permission, liveRun: liveRun)
+                },
+                onToggleAllowApprovals: { run, allow in
+                    handleToggleAllowApprovals(run: run, allow: allow)
                 }
             )
             .presentationDetents([.fraction(0.72), .large])
@@ -1367,12 +1431,16 @@ struct ChatDetailView: View {
                 defaultModelId: defs.modelId ?? agentRecord?.model,
                 defaultEffort: defs.effort,
                 defaultSpeed: defs.speed,
+                defaultPermission: composeNewTopic ? nil : defs.permission,
                 defaultBadgeText: defs.badgeText,
                 fallbackAgent: agentRecord,
                 selectedProviderId: $selectedProviderId,
                 selectedModelId: $selectedModelId,
                 selectedEffort: $selectedEffort,
                 selectedSpeed: $selectedSpeed,
+                selectedPermission: $selectedPermission,
+                activeRun: (!composeNewTopic && editingQueuedRun == nil) ? activeMainRun : nil,
+                isUpdatingPermission: isUpdatingPermission,
                 onModelSelectionChanged: { provider, model, effort, speed in
                     store.saveComposerSelection(
                         deviceId: route.deviceId,
@@ -1383,8 +1451,15 @@ struct ChatDetailView: View {
                         model: model,
                         effort: effort,
                         speed: speed,
+                        permission: selectedPermission,
                         agentRecord: agentRecord
                     )
+                },
+                onSelectPermission: { permission, liveRun in
+                    handlePermissionSelection(permission, liveRun: liveRun)
+                },
+                onToggleAllowApprovals: { run, allow in
+                    handleToggleAllowApprovals(run: run, allow: allow)
                 },
                 isSending: isSending,
                 canSend: canSendNow,
@@ -1576,8 +1651,7 @@ struct ChatDetailView: View {
                             showComparisonAgentPicker = true
                         },
                         onPickModelForAgent: { aid in
-                            dismissComposerKeyboard()
-                            comparisonModelPickerAgentId = aid
+                            openComparisonModelPicker(for: aid)
                         },
                         onRemoveAgent: { aid in
                             comparisonAgentIds?.removeAll { $0 == aid }
@@ -1701,8 +1775,7 @@ struct ChatDetailView: View {
                             speed: modelState.speed,
                             action: {
                                 Haptics.light()
-                                dismissComposerKeyboard()
-                                showModelPicker = true
+                                openModelPicker()
                             }
                         )
                     }
@@ -1875,6 +1948,33 @@ struct ChatDetailView: View {
         composerController.resignFocus()
     }
 
+    private func openModelPicker() {
+        restoreFocusAfterModelPicker = inputFocused || composerController.isFocused
+        dismissComposerKeyboard()
+        showModelPicker = true
+    }
+
+    private func openComparisonModelPicker(for agentId: String) {
+        restoreFocusAfterModelPicker = inputFocused || composerController.isFocused
+        dismissComposerKeyboard()
+        comparisonModelPickerAgentId = agentId
+    }
+
+    private func restoreComposerFocusAfterModelPicker() {
+        guard restoreFocusAfterModelPicker else { return }
+        restoreFocusAfterModelPicker = false
+        guard isVisible, !drawerController.isOpen, !showExpandedComposer, !showModelPicker, comparisonModelPickerAgentId == nil else {
+            return
+        }
+        inputFocused = true
+        DispatchQueue.main.async {
+            guard inputFocused, isVisible, !drawerController.isOpen, !showExpandedComposer, !showModelPicker, comparisonModelPickerAgentId == nil else {
+                return
+            }
+            composerController.requestFocus()
+        }
+    }
+
     private func dismissKeyboardOnNavigation() {
         inputFocused = false
         composerController.resignFocus()
@@ -1883,9 +1983,76 @@ struct ChatDetailView: View {
 
     private func openDrawer() {
         dismissKeyboardOnNavigation()
-        persistCurrentDraft(immediate: true)
-        Haptics.light()
-        isDrawerOpen = true
+        persistCurrentDraft(immediate: false)
+        drawerController.open(haptic: true)
+    }
+
+    private func notifyLiveChatRoute() {
+        onLiveChatRouteChange?(ChatRoute(
+            deviceId: route.deviceId,
+            agentId: route.agentId,
+            chatId: currentChatId,
+            isPrivate: currentIsPrivate,
+            initialTopicId: nil
+        ))
+    }
+
+    private func applyInPlaceChatSwitch(chatId: String, isPrivate: Bool) {
+        var tx = Transaction()
+        tx.disablesAnimations = true
+        withTransaction(tx) {
+            editingQueuedRun = nil
+            preEditDraft = nil
+            inlineError = nil
+            selectedProviderId = nil
+            selectedModelId = nil
+            selectedEffort = nil
+            selectedSpeed = nil
+            selectedPermission = nil
+            visibleEntryLimit = 24
+            initialLoadFinished = false
+            arrivalState.reset()
+            currentChatId = chatId
+            currentIsPrivate = isPrivate
+            restoreDraft(forChatId: chatId)
+            let armedUnread = prepareUnreadStart(forChatId: chatId, isPrivate: isPrivate)
+            if !armedUnread {
+                followRequest &+= 1
+            }
+        }
+        store.activeChatKey = store.chatKey(deviceId: route.deviceId, chatId: chatId, isPrivate: isPrivate)
+        store.recordLastExitedChat(deviceId: route.deviceId, agentId: route.agentId, chatId: chatId)
+        notifyLiveChatRoute()
+        if !drawerController.isPresented {
+            markMainSessionRead()
+        }
+    }
+
+    private func applyInPlaceNewChatSwitch() {
+        var tx = Transaction()
+        tx.disablesAnimations = true
+        withTransaction(tx) {
+            editingQueuedRun = nil
+            preEditDraft = nil
+            inlineError = nil
+            selectedProviderId = nil
+            selectedModelId = nil
+            selectedEffort = nil
+            selectedSpeed = nil
+            selectedPermission = nil
+            visibleEntryLimit = 24
+            initialLoadFinished = true
+            arrivalState.reset()
+            arrivalState.baselineEstablished = true
+            currentChatId = nil
+            currentIsPrivate = false
+            cancelUnreadStartForExplicitFollow()
+            awaitingFreshUnreadFetch = false
+            followRequest &+= 1
+            restoreDraft(forChatId: nil)
+        }
+        store.activeChatKey = nil
+        notifyLiveChatRoute()
     }
 
     private func currentDraftPayload() -> ComposerDraft {
@@ -2150,7 +2317,10 @@ struct ChatDetailView: View {
     }
 
     private func buildSelection() -> ModelSelection? {
-        let hasOverride = selectedProviderId != nil || selectedModelId != nil || selectedEffort != nil || selectedSpeed != nil
+        let explicitPerm = selectedPermission?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let sessionPerm = (!composeNewTopic && selectedProviderId == nil) ? composerDefaults.permission : nil
+        let perm = (explicitPerm?.isEmpty == false) ? explicitPerm : ((sessionPerm?.isEmpty == false && composerDefaults.isRemembered) ? sessionPerm : nil)
+        let hasOverride = selectedProviderId != nil || selectedModelId != nil || selectedEffort != nil || selectedSpeed != nil || perm != nil
         guard hasOverride || composerDefaults.isRemembered else { return nil }
         let modelState = resolvedComposerModel
         let speed = selectedSpeed ?? modelState.speed
@@ -2160,8 +2330,89 @@ struct ChatDetailView: View {
             effort: selectedEffort ?? modelState.effort,
             fast: speed == "fast",
             speed: speed.isEmpty ? nil : speed,
-            permission: nil
+            permission: perm
         )
+    }
+
+    private func handlePermissionSelection(_ permission: String, liveRun: ArchiveRecord?) {
+        let modelState = resolvedComposerModel
+        let prov = selectedProviderId ?? modelState.providerId ?? agentRecord?.provider ?? ""
+        let mod = selectedModelId ?? modelState.modelId ?? agentRecord?.model ?? ""
+        let eff = selectedEffort ?? modelState.effort
+        let spd = selectedSpeed ?? modelState.speed
+        let targetSessionId = composeNewTopic ? nil : snapshot.mainSession?.id
+
+        if let liveRun, let cid = currentChatId ?? liveRun.chatId {
+            isUpdatingPermission = true
+            Task {
+                defer { isUpdatingPermission = false }
+                do {
+                    try await store.setRunPermission(
+                        deviceId: route.deviceId,
+                        chatId: cid,
+                        isPrivate: currentIsPrivate,
+                        sessionId: liveRun.sessionId ?? targetSessionId,
+                        runId: liveRun.id,
+                        permission: permission
+                    )
+                    selectedPermission = permission
+                    store.saveSessionPermission(
+                        deviceId: route.deviceId,
+                        sessionId: targetSessionId,
+                        baseRunSequence: latestMainRunSequence,
+                        provider: prov,
+                        model: mod,
+                        effort: eff,
+                        speed: spd,
+                        permission: permission
+                    )
+                    let cat = PermissionHelper.effectiveCatalog(
+                        for: effectiveProviderCatalog,
+                        fallbackProviderType: effectiveProviderId,
+                        globalMode: store.effectiveGlobalPermissionMode(for: route.deviceId)
+                    )
+                    let label = PermissionHelper.label(providerType: cat.providerType, optionId: permission, fallbackName: cat.find(permission)?.name)
+                    store.showBanner("已切换权限为「\(label)」")
+                } catch {
+                    Haptics.error()
+                    inlineError = error.localizedDescription
+                }
+            }
+        } else {
+            selectedPermission = permission
+            store.saveSessionPermission(
+                deviceId: route.deviceId,
+                sessionId: targetSessionId,
+                baseRunSequence: latestMainRunSequence,
+                provider: prov,
+                model: mod,
+                effort: eff,
+                speed: spd,
+                permission: permission
+            )
+        }
+    }
+
+    private func handleToggleAllowApprovals(run: ArchiveRecord, allow: Bool) {
+        guard let cid = currentChatId ?? run.chatId else { return }
+        isUpdatingPermission = true
+        Task {
+            defer { isUpdatingPermission = false }
+            do {
+                try await store.setRunApprovals(
+                    deviceId: route.deviceId,
+                    chatId: cid,
+                    isPrivate: currentIsPrivate,
+                    sessionId: run.sessionId,
+                    runId: run.id,
+                    allow: allow
+                )
+                store.showBanner(allow ? "本轮已开启自动批准" : "已恢复本轮询问确认")
+            } catch {
+                Haptics.error()
+                inlineError = error.localizedDescription
+            }
+        }
     }
 
     private func appendReference(_ ref: MessageReference, replacingRange: Range<String.Index>?, refocusInline: Bool = true) {
@@ -2236,8 +2487,7 @@ struct ChatDetailView: View {
         if cmd == "model" {
             composerText.replaceSubrange(replacingRange, with: "")
             suggestionDismissed = true
-            dismissComposerKeyboard()
-            showModelPicker = true
+            openModelPicker()
             return
         }
         composerText.replaceSubrange(replacingRange, with: "/\(cmd) ")
@@ -2410,11 +2660,13 @@ struct ChatDetailView: View {
         if let e = run.effort, !e.isEmpty { selectedEffort = e }
         let sp = run.resolvedSpeed
         selectedSpeed = sp.isEmpty ? nil : sp
+        selectedPermission = (run.permission?.isEmpty == false) ? run.permission : nil
         inputFocused = true
     }
 
     private func cancelEditingQueuedRun() {
         editingQueuedRun = nil
+        selectedPermission = nil
         if let prev = preEditDraft {
             preEditDraft = nil
             composerText = prev.text
@@ -2469,7 +2721,7 @@ struct ChatDetailView: View {
                 effort: resolved.effort ?? "",
                 fast: resolved.speed == "fast",
                 speed: resolved.speed.isEmpty ? nil : resolved.speed,
-                permission: nil,
+                permission: (ov?.permission?.isEmpty == false) ? ov?.permission : nil,
                 modelName: resolved.modelName.isEmpty ? nil : resolved.modelName
             )
         }
@@ -2535,6 +2787,7 @@ struct ChatDetailView: View {
                         initialLoadFinished = true
                         store.activeChatKey = store.chatKey(deviceId: route.deviceId, chatId: created.chatId, isPrivate: currentIsPrivate)
                         store.recordLastExitedChat(deviceId: route.deviceId, agentId: route.agentId, chatId: created.chatId)
+                        notifyLiveChatRoute()
                     }
                 } catch {
                     Haptics.error()
@@ -2697,6 +2950,7 @@ struct ChatDetailView: View {
                                 initialLoadFinished = true
                                 store.activeChatKey = store.chatKey(deviceId: route.deviceId, chatId: createdChatId, isPrivate: currentIsPrivate)
                                 store.recordLastExitedChat(deviceId: route.deviceId, agentId: route.agentId, chatId: createdChatId)
+                                notifyLiveChatRoute()
                             } else if store.lastExitedChatByAgent[store.lastExitedChatKey(deviceId: route.deviceId, agentId: route.agentId)] == LeverStore.newChatDraftSentinel {
                                 store.recordLastExitedChat(deviceId: route.deviceId, agentId: route.agentId, chatId: createdChatId)
                             }

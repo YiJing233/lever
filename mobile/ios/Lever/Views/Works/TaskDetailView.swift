@@ -1058,6 +1058,26 @@ struct WorkbenchRuntimeOverrideCard: View {
         selection.provider ?? agent?.provider
     }
 
+    private var effectiveProviderCatalog: ProviderCatalog? {
+        let providers = works.store.providerCatalogs(deviceId: deviceId, fallbackAgent: agent)
+        if let pid = effectiveProviderId, !pid.isEmpty {
+            return providers.first(where: { $0.id == pid })
+        }
+        return providers.first
+    }
+
+    private var globalPermissionMode: String {
+        works.store.effectiveGlobalPermissionMode(for: deviceId)
+    }
+
+    private var permissionCatalog: PermissionHelper.EffectiveCatalog {
+        PermissionHelper.effectiveCatalog(
+            for: effectiveProviderCatalog,
+            fallbackProviderType: effectiveProviderId,
+            globalMode: globalPermissionMode
+        )
+    }
+
     private var effectiveModelDisplay: String {
         if let mid = selection.model, !mid.isEmpty {
             if let match = works.models(deviceId, agentId).first(where: { $0.id == mid }) {
@@ -1080,17 +1100,32 @@ struct WorkbenchRuntimeOverrideCard: View {
     }
 
     private var isEffectiveAsk: Bool {
-        let resolved = effectivePermission.isEmpty ? (agent?.permission ?? "") : effectivePermission
-        return WorksStore.isAskPermissionString(resolved)
+        let resolved = effectivePermission.isEmpty
+            ? permissionCatalog.resolveAgentPolicy(agent?.permission)
+            : effectivePermission
+        return PermissionHelper.isAskPermission(resolved, catalog: permissionCatalog)
     }
 
-    private let permissionChoices: [(String, String)] = [
-        ("", "默认"),
-        ("auto", "自动"),
-        ("full_access", "完全访问"),
-        ("read_only", "只读"),
-        ("ask", "询问"),
-    ]
+    private var recommendedUnattended: PermissionOption? {
+        PermissionHelper.recommendedUnattendedPermission(
+            for: permissionCatalog,
+            globalMode: globalPermissionMode
+        )
+    }
+
+    private var permissionChoices: [(String, String)] {
+        let cat = permissionCatalog
+        var list: [(String, String)] = [("", "默认")]
+        for opt in cat.permissions {
+            let label = PermissionHelper.label(
+                providerType: cat.providerType,
+                optionId: opt.id,
+                fallbackName: opt.name
+            )
+            list.append((opt.id, label))
+        }
+        return list
+    }
 
     var body: some View {
         WorkbenchCard(padding: 13) {
@@ -1132,11 +1167,23 @@ struct WorkbenchRuntimeOverrideCard: View {
                     if hasModelOverride {
                         Button {
                             Haptics.light()
+                            let oldCat = permissionCatalog
                             selection.provider = nil
                             selection.model = nil
                             selection.effort = nil
                             selection.speed = nil
                             selection.fast = nil
+                            if let curPerm = selection.permission, !curPerm.isEmpty {
+                                let baseProviderId = agent?.provider
+                                let baseCatalog = works.store.providerCatalogs(deviceId: deviceId, fallbackAgent: agent)
+                                    .first(where: { $0.id == baseProviderId })
+                                let targetCat = PermissionHelper.effectiveCatalog(
+                                    for: baseCatalog,
+                                    fallbackProviderType: baseProviderId,
+                                    globalMode: globalPermissionMode
+                                )
+                                selection.permission = PermissionHelper.mapPermission(curPerm, from: oldCat, to: targetCat)
+                            }
                         } label: {
                             Image(systemName: "arrow.counterclockwise")
                                 .font(.system(size: 12, weight: .semibold))
@@ -1149,44 +1196,60 @@ struct WorkbenchRuntimeOverrideCard: View {
                     }
                 }
 
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        Text("执行权限")
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(LeverTheme.inkSecondary)
-                        Spacer()
-                        Text(permissionHint(effectivePermission))
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(LeverTheme.inkTertiary)
-                    }
+                if !permissionCatalog.permissions.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("执行权限")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(LeverTheme.inkSecondary)
+                            Spacer()
+                            Text(permissionHint(effectivePermission))
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(LeverTheme.inkTertiary)
+                                .lineLimit(1)
+                        }
 
-                    MonochromeSegmentedControl(
-                        options: permissionChoices,
-                        selection: Binding(
-                            get: { selection.permission ?? "" },
-                            set: { selection.permission = $0.isEmpty ? nil : $0 }
-                        )
-                    )
+                        if permissionChoices.count <= 4 {
+                            MonochromeSegmentedControl(
+                                options: permissionChoices,
+                                selection: Binding(
+                                    get: { selection.permission ?? "" },
+                                    set: { selection.permission = $0.isEmpty ? nil : $0 }
+                                )
+                            )
+                        } else {
+                            permissionDropdownControl
+                        }
+                    }
                 }
 
-                if warnOnAskPermission && isEffectiveAsk {
+                if warnOnAskPermission && isEffectiveAsk, let rec = recommendedUnattended {
+                    let recLabel = PermissionHelper.label(
+                        providerType: permissionCatalog.providerType,
+                        optionId: rec.id,
+                        fallbackName: rec.name
+                    )
                     HStack(alignment: .top, spacing: 8) {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .font(.system(size: 12.5))
                             .foregroundStyle(LeverTheme.approvalAmber)
                             .padding(.top, 1)
-                        Text("当前为「询问确认」权限，无人值守自动运行遇到写操作时会暂停等待审批，建议切换为「自动」。")
+                        Text("当前为询问审批模式，无人值守自动运行遇到操作时会暂停等待审批，建议切换为「\(recLabel)」。")
                             .font(.system(size: 12))
                             .foregroundStyle(LeverTheme.inkSecondary)
                         Spacer(minLength: 4)
-                        LiquidGlassCapsuleButton(title: "切为自动", size: .xs) {
-                            selection.permission = "auto"
+                        LiquidGlassCapsuleButton(title: "切为\(recLabel)", size: .xs) {
+                            selection.permission = rec.id
                         }
                     }
                     .padding(10)
                     .background(LeverTheme.approvalAmberSoft, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
             }
+        }
+        .task(id: "\(deviceId):\(agentId)") {
+            guard !deviceId.isEmpty, !agentId.isEmpty else { return }
+            await works.store.loadComposerMeta(deviceId: deviceId, agentId: agentId)
         }
         .sheet(isPresented: $showingModelPicker) {
             ModelPickerSheetView(
@@ -1201,7 +1264,16 @@ struct WorkbenchRuntimeOverrideCard: View {
                 fallbackAgent: agent,
                 selectedProviderId: Binding(
                     get: { selection.provider },
-                    set: { selection.provider = $0 }
+                    set: { nextProvider in
+                        let oldCat = permissionCatalog
+                        selection.provider = nextProvider
+                        if let curPerm = selection.permission, !curPerm.isEmpty, oldCat.providerType != PermissionHelper.inferredProviderType(catalog: works.store.providerCatalogs(deviceId: deviceId, fallbackAgent: agent).first(where: { $0.id == (nextProvider ?? agent?.provider) }), fallbackProviderType: nextProvider ?? agent?.provider) {
+                            let targetPid = nextProvider ?? agent?.provider
+                            let targetProv = works.store.providerCatalogs(deviceId: deviceId, fallbackAgent: agent).first(where: { $0.id == targetPid })
+                            let targetCat = PermissionHelper.effectiveCatalog(for: targetProv, fallbackProviderType: targetPid, globalMode: globalPermissionMode)
+                            selection.permission = PermissionHelper.mapPermission(curPerm, from: oldCat, to: targetCat)
+                        }
+                    }
                 ),
                 selectedModelId: Binding(
                     get: { selection.model },
@@ -1224,14 +1296,99 @@ struct WorkbenchRuntimeOverrideCard: View {
         }
     }
 
-    private func permissionHint(_ p: String) -> String {
-        switch p {
-        case "auto": "工作区内自动执行，高危需确认"
-        case "full_access": "免确认完全访问"
-        case "read_only": "仅允许只读分析"
-        case "ask": "每次操作均询问"
-        default: "继承 Agent 默认设置"
+    private var permissionDropdownControl: some View {
+        let cat = permissionCatalog
+        let currentId = selection.permission ?? ""
+        let resolvedOpt = currentId.isEmpty ? nil : cat.find(currentId)
+        let appearance = PermissionHelper.appearance(for: resolvedOpt)
+        let displayTitle: String = {
+            if currentId.isEmpty {
+                let inheritedId = cat.resolveAgentPolicy(agent?.permission)
+                let inheritedLabel = PermissionHelper.label(
+                    providerType: cat.providerType,
+                    optionId: inheritedId,
+                    fallbackName: cat.find(inheritedId)?.name
+                )
+                return inheritedId.isEmpty ? "默认（跟随 Agent）" : "默认（\(inheritedLabel)）"
+            }
+            return PermissionHelper.label(
+                providerType: cat.providerType,
+                optionId: currentId,
+                fallbackName: resolvedOpt?.name
+            )
+        }()
+
+        return Menu {
+            Button {
+                Haptics.light()
+                selection.permission = nil
+            } label: {
+                Text("继承 Agent 默认")
+                Image(systemName: currentId.isEmpty ? "checkmark" : "shield")
+            }
+
+            Divider()
+
+            ForEach(cat.permissions) { opt in
+                let isSelected = currentId == opt.id
+                let label = PermissionHelper.label(
+                    providerType: cat.providerType,
+                    optionId: opt.id,
+                    fallbackName: opt.name
+                )
+                let detail = PermissionHelper.detail(providerType: cat.providerType, option: opt)
+                let optApp = PermissionHelper.appearance(for: opt)
+                Button {
+                    Haptics.light()
+                    selection.permission = opt.id
+                } label: {
+                    Text(label)
+                    if !detail.isEmpty {
+                        Text(detail)
+                    }
+                    Image(systemName: isSelected ? "checkmark" : optApp.symbol)
+                }
+            }
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: appearance.symbol)
+                    .font(.system(size: 13.5, weight: .medium))
+                    .foregroundStyle(currentId.isEmpty ? LeverTheme.inkSecondary : appearance.color)
+                Text(displayTitle)
+                    .font(.system(size: 13.5, weight: .medium))
+                    .foregroundStyle(LeverTheme.inkPrimary)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(LeverTheme.inkTertiary)
+            }
+            .padding(.horizontal, 11)
+            .frame(height: 36)
+            .background(LeverTheme.surfaceInset, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
+    }
+
+    private func permissionHint(_ p: String) -> String {
+        let cat = permissionCatalog
+        if p.isEmpty {
+            let inheritedId = cat.resolveAgentPolicy(agent?.permission)
+            if !inheritedId.isEmpty {
+                let inheritedLabel = PermissionHelper.label(
+                    providerType: cat.providerType,
+                    optionId: inheritedId,
+                    fallbackName: cat.find(inheritedId)?.name
+                )
+                return "继承默认 · \(inheritedLabel)"
+            }
+            return "继承 Agent 默认设置"
+        }
+        if let opt = cat.find(p) {
+            let detail = PermissionHelper.detail(providerType: cat.providerType, option: opt)
+            if !detail.isEmpty { return detail }
+            return PermissionHelper.label(providerType: cat.providerType, optionId: opt.id, fallbackName: opt.name)
+        }
+        return PermissionHelper.label(providerType: cat.providerType, optionId: p)
     }
 }
 

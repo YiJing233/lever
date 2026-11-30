@@ -117,7 +117,7 @@ extension LeverStore {
             )
         }
         db.saveKV(localTopicPinOverrides, forKey: "pinned_topics")
-        invalidateAllProjections()
+        invalidateDerivedProjections(deviceId: deviceId)
 
         let cleanTitle = title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if pinned {
@@ -430,7 +430,7 @@ extension LeverStore {
             localClearedCursors[key] = max(localClearedCursors[key] ?? 0, m.sequence)
         }
         db.saveKV(localClearedCursors, forKey: "cleared_cursors")
-        invalidateAllProjections()
+        invalidateDerivedProjections(deviceId: deviceId)
         guard let sPath = spacePath else { return }
         let clearPayload = ClearSyncRequest(deviceId: deviceId, items: normalized)
         let readPayload = filteredReadMarks.isEmpty ? nil : ReadSyncRequest(deviceId: deviceId, items: filteredReadMarks)
@@ -496,7 +496,7 @@ extension LeverStore {
             localClearedCursors["\(deviceId):\(id)"] = 0
         }
         db.saveKV(localClearedCursors, forKey: "cleared_cursors")
-        invalidateAllProjections()
+        invalidateDerivedProjections(deviceId: deviceId)
         if let banner { showBanner(banner) }
         guard let sPath = spacePath else { return }
         let payload = ClearSyncRequest(deviceId: deviceId, items: marks)
@@ -531,7 +531,7 @@ extension LeverStore {
             localReadCursors[key] = max(localReadCursors[key] ?? 0, mark.sequence)
         }
         db.saveKV(localReadCursors, forKey: "read_cursors")
-        invalidateAllProjections()
+        invalidateDerivedProjections(deviceId: deviceId)
 
         if let banner {
             showBanner(banner)
@@ -598,7 +598,7 @@ extension LeverStore {
             pinnedAgentKeys.insert(rowId, at: 0)
         }
         UserDefaults.standard.set(pinnedAgentKeys, forKey: "lever.pinnedAgents")
-        invalidateAllProjections()
+        invalidateDerivedProjections()
     }
 
     func seedManualOrderIfNeeded() {
@@ -688,7 +688,7 @@ extension LeverStore {
             agentSortPreference = .manual
         }
         isBatchingSortUpdate = false
-        invalidateAllProjections()
+        invalidateDerivedProjections()
     }
 
     func removeAgentOrderState(forDevice deviceId: String) {

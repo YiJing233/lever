@@ -7,6 +7,7 @@ struct ComparisonAgentSelection: Equatable {
     var modelId: String?
     var effort: String?
     var speed: String?
+    var permission: String?
 }
 
 // MARK: - Inline Composer Bar for `/compare` (Desktop ComparisonPicker.tsx Parity)

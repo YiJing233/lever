@@ -16,7 +16,15 @@ struct ModelPickerSheetView: View {
     @Binding var selectedModelId: String?
     @Binding var selectedEffort: String?
     @Binding var selectedSpeed: String?
+    var showPermissionControl: Bool = false
+    var defaultPermission: String? = nil
+    var agentPermissionPolicy: String? = nil
+    var selectedPermission: Binding<String?> = .constant(nil)
+    var activeRun: ArchiveRecord? = nil
+    var isUpdatingPermission: Bool = false
     var onSelectionChanged: ((String, String, String?, String) -> Void)? = nil
+    var onSelectPermission: ((String, ArchiveRecord?) -> Void)? = nil
+    var onToggleAllowApprovals: ((ArchiveRecord, Bool) -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
     @State private var activeTab: ProviderRailTab = .provider("")
@@ -153,6 +161,84 @@ struct ModelPickerSheetView: View {
         return availableEfforts.last ?? ""
     }
 
+    private var globalPermissionMode: String {
+        store.effectiveGlobalPermissionMode(for: deviceId)
+    }
+
+    private var activePermissionCatalog: PermissionHelper.EffectiveCatalog {
+        PermissionHelper.effectiveCatalog(
+            for: activeProvider,
+            fallbackProviderType: effectiveProviderId,
+            globalMode: globalPermissionMode
+        )
+    }
+
+    private var matchingActiveRun: ArchiveRecord? {
+        guard let run = activeRun,
+              (run.status == "running" || run.status == "waiting_user"),
+              let rp = run.provider, !rp.isEmpty,
+              rp == effectiveProviderId else {
+            return nil
+        }
+        return run
+    }
+
+    private var livePermissionRun: ArchiveRecord? {
+        guard let run = matchingActiveRun, run.permissionMutable == true else { return nil }
+        return run
+    }
+
+    private var approvalRun: ArchiveRecord? {
+        guard let run = matchingActiveRun,
+              (run.permission == "ask" || run.allowApprovals == true) else {
+            return nil
+        }
+        return run
+    }
+
+    private var effectivePermissionId: String {
+        let cat = activePermissionCatalog
+        if let explicit = selectedPermission.wrappedValue, !explicit.isEmpty {
+            if cat.find(explicit) != nil { return explicit }
+        }
+        if let live = livePermissionRun, let lp = live.permission, !lp.isEmpty, cat.find(lp) != nil {
+            return lp
+        }
+        let sameProviderAsDefault = selectedProviderId == nil || selectedProviderId == defaultProviderId
+        if sameProviderAsDefault, let defPerm = defaultPermission, !defPerm.isEmpty, cat.find(defPerm) != nil {
+            return defPerm
+        }
+        return cat.resolveAgentPolicy(agentPermissionPolicy ?? fallbackAgent?.permission)
+    }
+
+    private var activePermissionOption: PermissionOption? {
+        activePermissionCatalog.find(effectivePermissionId)
+    }
+
+    private var permissionMenuHeader: String {
+        let cat = activePermissionCatalog
+        let currentLabel = PermissionHelper.label(
+            providerType: cat.providerType,
+            optionId: effectivePermissionId,
+            fallbackName: activePermissionOption?.name
+        )
+        if let run = matchingActiveRun {
+            if livePermissionRun != nil {
+                if let activePerm = run.permission, !activePerm.isEmpty, activePerm != effectivePermissionId {
+                    let activeLabel = PermissionHelper.label(
+                        providerType: cat.providerType,
+                        optionId: activePerm,
+                        fallbackName: cat.find(activePerm)?.name
+                    )
+                    return "执行权限 · 本轮 \(activeLabel)，下轮 \(currentLabel)"
+                }
+                return "执行权限 · \(currentLabel)（支持实时切换）"
+            }
+            return "执行权限 · \(currentLabel)（下条消息生效）"
+        }
+        return "执行权限 · \(currentLabel)"
+    }
+
     var body: some View {
         NavigationStack {
             ScrollViewReader { proxy in
@@ -211,6 +297,11 @@ struct ModelPickerSheetView: View {
             .navigationTitle("模型与推理强度")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                if showPermissionControl && !activePermissionCatalog.permissions.isEmpty {
+                    ToolbarItem(placement: .topBarLeading) {
+                        permissionToolbarMenu
+                    }
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("完成") { dismiss() }
                         .fontWeight(.semibold)
@@ -234,6 +325,94 @@ struct ModelPickerSheetView: View {
                 }
             }
         }
+    }
+
+    private var permissionToolbarMenu: some View {
+        let cat = activePermissionCatalog
+        let autoApproving = approvalRun?.allowApprovals == true
+        let appearance = PermissionHelper.appearance(for: activePermissionOption, autoApproving: autoApproving)
+        let currentLabel = PermissionHelper.label(
+            providerType: cat.providerType,
+            optionId: effectivePermissionId,
+            fallbackName: activePermissionOption?.name
+        )
+        let isLegacyCurrent = !effectivePermissionId.isEmpty
+            && !cat.permissions.contains(where: { $0.id == effectivePermissionId })
+
+        return Menu {
+            Section(permissionMenuHeader) {
+                ForEach(cat.permissions) { opt in
+                    let isSelected = opt.id == effectivePermissionId
+                    let optLabel = PermissionHelper.label(
+                        providerType: cat.providerType,
+                        optionId: opt.id,
+                        fallbackName: opt.name
+                    )
+                    let baseDetail = PermissionHelper.detail(providerType: cat.providerType, option: opt)
+                    let subtitle: String = {
+                        if matchingActiveRun != nil && opt.nextTurnOnly == true {
+                            return baseDetail.isEmpty ? "下条消息生效" : "\(baseDetail)（下条消息生效）"
+                        }
+                        return baseDetail
+                    }()
+                    let optAppearance = PermissionHelper.appearance(for: opt)
+                    Button {
+                        Haptics.light()
+                        let liveTarget = (opt.nextTurnOnly == true) ? nil : livePermissionRun
+                        if liveTarget == nil {
+                            selectedPermission.wrappedValue = opt.id
+                        }
+                        onSelectPermission?(opt.id, liveTarget)
+                    } label: {
+                        Text(optLabel)
+                        if !subtitle.isEmpty {
+                            Text(subtitle)
+                        }
+                        Image(systemName: isSelected ? "checkmark" : optAppearance.symbol)
+                    }
+                }
+                if isLegacyCurrent {
+                    Text("当前已保存：\(currentLabel)")
+                }
+            }
+
+            if let run = approvalRun, let onToggleAllowApprovals {
+                Section {
+                    if run.allowApprovals == true {
+                        Button {
+                            Haptics.light()
+                            onToggleAllowApprovals(run, false)
+                        } label: {
+                            Label("本次运行恢复询问", systemImage: "shield.lefthalf.filled")
+                        }
+                    } else {
+                        Button {
+                            Haptics.light()
+                            onToggleAllowApprovals(run, true)
+                        } label: {
+                            Text("本轮自动批准")
+                            Text("本轮内可单次批准的操作将自动获准")
+                            Image(systemName: "checkmark.shield")
+                        }
+                    }
+                }
+            }
+        } label: {
+            Group {
+                if isUpdatingPermission {
+                    ProgressView()
+                        .controlSize(.small)
+                } else {
+                    Image(systemName: appearance.symbol)
+                        .font(.system(size: 16, weight: .medium))
+                        .foregroundStyle(appearance.color)
+                }
+            }
+            .frame(width: 32, height: 32)
+            .contentShape(Rectangle())
+        }
+        .disabled(isUpdatingPermission)
+        .accessibilityLabel("执行权限：\(autoApproving ? "\(currentLabel)，本轮自动批准" : currentLabel)")
     }
 
     private func scrollToSelectedModel(proxy: ScrollViewProxy) {
@@ -610,12 +789,33 @@ struct ModelPickerSheetView: View {
 
     private func selectModel(_ entry: ModelRowEntry) {
         Haptics.light()
+        let previousProviderId = effectiveProviderId
+        let previousPermissionCatalog = activePermissionCatalog
+        let previousExplicitPermission = selectedPermission.wrappedValue
         let previousEffort = effectiveEffort
         let previousEfforts = availableEfforts
         let previousSpeed = effectiveSpeed
         searchFocused = false
         selectedProviderId = entry.provider.id
         selectedModelId = entry.model.id
+
+        // Harmonize explicit permission across providers when switching provider.
+        if showPermissionControl && entry.provider.id != previousProviderId {
+            let targetCatalog = PermissionHelper.effectiveCatalog(
+                for: entry.provider,
+                fallbackProviderType: entry.provider.id,
+                globalMode: globalPermissionMode
+            )
+            if let prevPerm = previousExplicitPermission, !prevPerm.isEmpty {
+                selectedPermission.wrappedValue = PermissionHelper.mapPermission(
+                    prevPerm,
+                    from: previousPermissionCatalog,
+                    to: targetCatalog
+                )
+            } else {
+                selectedPermission.wrappedValue = nil
+            }
+        }
 
         // Harmonize effort for the newly chosen model while preserving the user's effort habit across scales.
         let efforts = entry.model.efforts ?? []

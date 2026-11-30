@@ -303,6 +303,7 @@ extension LeverStore {
         model: String,
         effort: String?,
         speed: String,
+        permission: String? = nil,
         agentRecord: ArchiveRecord?
     ) {
         let cleanProvider = provider.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -312,6 +313,8 @@ extension LeverStore {
         let cleanEffortRaw = effort?.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanEffort = (cleanEffortRaw?.isEmpty == false) ? cleanEffortRaw : nil
         let cleanSpeed = ProfileSelectionSnapshot.normalizeSpeed(speed)
+        let cleanPermissionRaw = permission?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanPermission = (cleanPermissionRaw?.isEmpty == false) ? cleanPermissionRaw : nil
 
         let agentKey = agentSelectionKey(deviceId: deviceId, agentId: agentId)
         let currentProfile = profileSelectionSnapshot(for: agentRecord)
@@ -324,12 +327,17 @@ extension LeverStore {
             return currentProfile
         }()
 
+        var permsMap = rememberedSelectionsByAgent[agentKey]?.permissions ?? [:]
+        if let cleanPermission, !cleanProvider.isEmpty {
+            permsMap[cleanProvider] = cleanPermission
+        }
         let remembered = RememberedModelSelection(
             provider: cleanProvider,
             model: cleanModel,
             effort: cleanEffort,
             speed: cleanSpeed,
-            baselineProfile: existingBaseline
+            baselineProfile: existingBaseline,
+            permissions: permsMap.isEmpty ? nil : permsMap
         )
         if rememberedSelectionsByAgent[agentKey] != remembered {
             rememberedSelectionsByAgent[agentKey] = remembered
@@ -338,11 +346,14 @@ extension LeverStore {
 
         if let sessionId, !sessionId.isEmpty {
             let sessKey = sessionSelectionKey(deviceId: deviceId, sessionId: sessionId)
+            let prevSess = rememberedSelectionsBySession[sessKey]
+            let nextPerm = cleanPermission ?? (prevSess?.provider == cleanProvider ? prevSess?.permission : nil)
             let sessionDraft = RememberedSessionSelection(
                 provider: cleanProvider,
                 model: cleanModel,
                 effort: cleanEffort,
                 speed: cleanSpeed,
+                permission: nextPerm,
                 baseRunSequence: baseRunSequence
             )
             if rememberedSelectionsBySession[sessKey] != sessionDraft {
@@ -383,11 +394,43 @@ extension LeverStore {
                 effort: updated.profile.effort,
                 speed: updated.record.resolvedSpeed
             )
-            if var current = self.rememberedSelectionsByAgent[agentKey], current == expected {
+            if var current = self.rememberedSelectionsByAgent[agentKey], current.asProfileSnapshot == expected.asProfileSnapshot {
                 current.baselineProfile = syncedBaseline
                 self.rememberedSelectionsByAgent[agentKey] = current
                 self.db.saveKV(self.rememberedSelectionsByAgent, forKey: "composer_selections")
             }
+        }
+    }
+
+    func saveSessionPermission(
+        deviceId: String,
+        sessionId: String?,
+        baseRunSequence: Int64,
+        provider: String,
+        model: String,
+        effort: String?,
+        speed: String,
+        permission: String
+    ) {
+        guard let sessionId, !sessionId.isEmpty else { return }
+        let cleanProvider = provider.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanPerm = permission.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanPerm.isEmpty else { return }
+        let sessKey = sessionSelectionKey(deviceId: deviceId, sessionId: sessionId)
+        let cleanEffortRaw = effort?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanEffort = (cleanEffortRaw?.isEmpty == false) ? cleanEffortRaw : nil
+        let sessionDraft = RememberedSessionSelection(
+            provider: cleanProvider,
+            model: cleanModel,
+            effort: cleanEffort,
+            speed: ProfileSelectionSnapshot.normalizeSpeed(speed),
+            permission: cleanPerm,
+            baseRunSequence: baseRunSequence
+        )
+        if rememberedSelectionsBySession[sessKey] != sessionDraft {
+            rememberedSelectionsBySession[sessKey] = sessionDraft
+            db.saveKV(rememberedSelectionsBySession, forKey: "composer_session_selections")
         }
     }
 
@@ -1306,6 +1349,80 @@ extension LeverStore {
 
     func resolveUnknownRun(deviceId: String, chatId: String, isPrivate: Bool, runId: String) async throws {
         try await sendRunAction(kind: "resolve_unknown", deviceId: deviceId, chatId: chatId, isPrivate: isPrivate, runId: runId)
+    }
+
+    func setRunPermission(
+        deviceId: String,
+        chatId: String,
+        isPrivate: Bool,
+        sessionId: String?,
+        runId: String,
+        permission: String
+    ) async throws {
+        guard let sPath = spacePath else { throw LeverCoreError.message("尚未连接工作区") }
+        let intent = CommandIntent(
+            privateFlag: isPrivate ? true : nil,
+            id: UUID().uuidString.lowercased(),
+            kind: "set_permission",
+            deviceId: deviceId,
+            agentId: nil,
+            workingCopyId: nil,
+            chatId: chatId,
+            sessionId: sessionId,
+            runId: runId,
+            requestId: nil,
+            operation: nil,
+            delivery: nil,
+            permission: permission,
+            text: nil,
+            selection: nil,
+            answer: nil
+        )
+        let _: InboxItem = try await submit(intent, space: sPath)
+        Haptics.success()
+        if let sid = sessionId, activeTopicId == sid {
+            await refreshTopic(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate, topicId: sid)
+        } else {
+            await refreshChatByKey(chatKey(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate))
+        }
+        await refreshAll(silent: true)
+    }
+
+    func setRunApprovals(
+        deviceId: String,
+        chatId: String,
+        isPrivate: Bool,
+        sessionId: String?,
+        runId: String,
+        allow: Bool
+    ) async throws {
+        guard let sPath = spacePath else { throw LeverCoreError.message("尚未连接工作区") }
+        let intent = CommandIntent(
+            privateFlag: isPrivate ? true : nil,
+            id: UUID().uuidString.lowercased(),
+            kind: "allow_run",
+            deviceId: deviceId,
+            agentId: nil,
+            workingCopyId: nil,
+            chatId: chatId,
+            sessionId: sessionId,
+            runId: runId,
+            requestId: nil,
+            operation: nil,
+            delivery: nil,
+            allowApprovals: allow,
+            text: nil,
+            selection: nil,
+            answer: nil
+        )
+        let _: InboxItem = try await submit(intent, space: sPath)
+        Haptics.success()
+        if let sid = sessionId, activeTopicId == sid {
+            await refreshTopic(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate, topicId: sid)
+        } else {
+            await refreshChatByKey(chatKey(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate))
+        }
+        await refreshAll(silent: true)
     }
 
     private func sendRunAction(kind: String, deviceId: String, chatId: String, isPrivate: Bool, runId: String) async throws {

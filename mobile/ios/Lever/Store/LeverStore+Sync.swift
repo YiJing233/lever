@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 extension LeverStore {
     // MARK: - Sync Engine (Change-Gated + Backend Progressive Pagination)
@@ -83,6 +84,7 @@ extension LeverStore {
                     liveRunsByDevice[removedId] = nil
                     overviewRunsByDevice.removeValue(forKey: removedId)
                     delegationSettingsByDevice.removeValue(forKey: removedId)
+                    permissionSettingsByDevice.removeValue(forKey: removedId)
                     remoteTargetsByDevice.removeValue(forKey: removedId)
                     let removedPrefix = "\(removedId):"
                     comparisonResultsByKey = comparisonResultsByKey.filter { !$0.key.hasPrefix(removedPrefix) }
@@ -235,6 +237,7 @@ extension LeverStore {
         case "answer": path = "requests/\(intent.requestId ?? "")/answer"
         case "cancel_request_timeout": path = "requests/\(intent.requestId ?? "")/cancel-timeout"
         case "allow_run": path = "runs/\(intent.runId ?? "")/approvals"
+        case "set_permission": path = "runs/\(intent.runId ?? "")/permission"
         case "queue_action": path = "runs/\(intent.runId ?? "")/queue"
         case "stop": path = "runs/\(intent.runId ?? "")/stop"
         case "pause": path = "runs/\(intent.runId ?? "")/pause"
@@ -274,6 +277,13 @@ extension LeverStore {
             for (tKey, entry) in inFlightTopicRefreshTasks where tKey.hasPrefix(topicPrefix) {
                 entry.task.cancel()
                 inFlightTopicRefreshTasks.removeValue(forKey: tKey)
+            }
+            for (tKey, task) in inFlightTopicDiskHydrationTasks where tKey.hasPrefix(topicPrefix) {
+                task.cancel()
+                inFlightTopicDiskHydrationTasks.removeValue(forKey: tKey)
+            }
+            if let chatHydration = inFlightChatHydrationTasks.removeValue(forKey: key) {
+                chatHydration.cancel()
             }
             if chatTopicPrefetchTargetChatKey == key {
                 chatTopicPrefetchTask?.cancel()
@@ -322,6 +332,12 @@ extension LeverStore {
                     db.saveKV(delegationSettingsByDevice, forKey: "delegation_settings_by_device")
                     delegationSettingsChanged = true
                 }
+                var permissionSettingsChanged = false
+                if let ps = index.permissionSettings, permissionSettingsByDevice[deviceId] != ps {
+                    permissionSettingsByDevice[deviceId] = ps
+                    db.saveKV(permissionSettingsByDevice, forKey: "permission_settings_by_device")
+                    permissionSettingsChanged = true
+                }
                 let nextOverviewRuns = (index.runs ?? []).map(\.record)
                 let overviewRunsChanged = overviewRunsByDevice[deviceId] != nextOverviewRuns
                 if overviewRunsChanged {
@@ -359,6 +375,7 @@ extension LeverStore {
                     || prevOverlaySig != nextOverlaySig
                     || overviewRunsChanged
                     || delegationSettingsChanged
+                    || permissionSettingsChanged
                     || pinReconciled
                 if changed {
                     let visible = Set(rows.filter { $0.kind == "chat" }.map(\.id))
@@ -497,6 +514,160 @@ extension LeverStore {
         return floor
     }
 
+    private func invalidateDrawerCache(forDevice deviceId: String) {
+        let prefix = "\(deviceId):"
+        for key in Array(drawerDataCache.keys) where key.hasPrefix(prefix) {
+            drawerDataCache.removeValue(forKey: key)
+        }
+    }
+
+    private func awaitTaskBounded(_ task: Task<Void, Never>, timeout: Duration) async {
+        guard !Task.isCancelled else { return }
+        struct WaitState {
+            var resumed = false
+            var cont: CheckedContinuation<Void, Never>?
+            var timer: Task<Void, Never>?
+        }
+        let gate = OSAllocatedUnfairLock(initialState: WaitState())
+        let resumeOnce: @Sendable () -> Void = {
+            let (cont, timer) = gate.withLock { st -> (CheckedContinuation<Void, Never>?, Task<Void, Never>?) in
+                guard !st.resumed else { return (nil, nil) }
+                st.resumed = true
+                let c = st.cont
+                let t = st.timer
+                st.cont = nil
+                st.timer = nil
+                return (c, t)
+            }
+            timer?.cancel()
+            cont?.resume()
+        }
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                let alreadyDone = gate.withLock { st -> Bool in
+                    if st.resumed { return true }
+                    st.cont = continuation
+                    st.timer = Task.detached(priority: .userInitiated) {
+                        try? await Task.sleep(for: timeout)
+                        resumeOnce()
+                    }
+                    return false
+                }
+                if alreadyDone {
+                    continuation.resume()
+                    return
+                }
+                Task.detached(priority: .userInitiated) {
+                    await task.value
+                    resumeOnce()
+                }
+            }
+        } onCancel: {
+            resumeOnce()
+        }
+    }
+
+    private func hydrateChatTailFromDisk(
+        chatKey key: String,
+        revision: Int,
+        isBackground: Bool
+    ) async {
+        guard chatRecordsByKey[key] == nil else { return }
+        if let existingTask = inFlightChatHydrationTasks[key] {
+            await existingTask.value
+            return
+        }
+        let task = Task<Void, Never>(priority: isBackground ? .utility : .userInitiated) { [weak self] in
+            defer {
+                if let self, !Task.isCancelled {
+                    self.inFlightChatHydrationTasks.removeValue(forKey: key)
+                }
+            }
+            guard let self else { return }
+            let scope = "chat:\(key)"
+            let cachedRecords = await self.db.loadChatTailRecordsAsync(scope: scope, topicId: nil, runLimit: self.pageSize * 2)
+            guard !Task.isCancelled, revision == self.workspaceRevision else { return }
+            if self.chatRecordsByKey[key] == nil && !cachedRecords.isEmpty {
+                let mainSessId = cachedRecords.first(where: { $0.kind == "session" && $0.type == "main" })?.id
+                await self.prewarmMarkdownNow(
+                    from: cachedRecords,
+                    focusSessionId: mainSessId,
+                    maxConcurrent: isBackground ? 2 : 4,
+                    priority: isBackground ? .utility : .userInitiated,
+                    timeout: isBackground ? .milliseconds(350) : .milliseconds(160)
+                )
+                guard !Task.isCancelled, revision == self.workspaceRevision else { return }
+                if self.chatRecordsByKey[key] == nil {
+                    self.chatRecordsByKey[key] = self.sortRecords(cachedRecords)
+                    self.invalidateChatCache(forKey: key)
+                }
+            }
+        }
+        inFlightChatHydrationTasks[key] = task
+        await task.value
+    }
+
+    /// Kicks off high-priority local SQLite hydration & Markdown pre-warming immediately when the user
+    /// selects a Chat in the right drawer so the switch lands with formatted Markdown on Frame 0.
+    func prepareChatForOpen(deviceId: String, chatId: String, isPrivate: Bool) {
+        guard isPaired, !deviceId.isEmpty, !chatId.isEmpty else { return }
+        let key = chatKey(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate)
+        cancelBackgroundTopicPrefetches()
+
+        if let existing = chatRecordsByKey[key] {
+            let mainSessId = existing.first(where: { $0.kind == "session" && $0.type == "main" })?.id
+            let ordered = orderedRunsForPrewarm(from: existing, focusSessionId: mainSessId)
+            let batches = MarkdownRenderExtractor.prewarmBatches(from: ordered)
+            if !batches.final.isEmpty || !batches.streaming.isEmpty {
+                Task(priority: .userInitiated) {
+                    await CachedMarkdownParser.shared.prewarmNow(
+                        final: batches.final,
+                        streaming: batches.streaming,
+                        maxConcurrent: 4,
+                        priority: .userInitiated,
+                        timeout: nil
+                    )
+                }
+            }
+            return
+        }
+
+        guard inFlightChatHydrationTasks[key] == nil else { return }
+        let revision = workspaceRevision
+        let task = Task<Void, Never>(priority: .userInitiated) { [weak self] in
+            guard let self else { return }
+            await self.hydrateChatTailFromDisk(chatKey: key, revision: revision, isBackground: false)
+        }
+        _ = task
+    }
+
+    func awaitChatReadyForSwitch(
+        deviceId: String,
+        chatId: String,
+        isPrivate: Bool,
+        timeout: Duration = .milliseconds(55)
+    ) async {
+        guard isPaired, !deviceId.isEmpty, !chatId.isEmpty else { return }
+        let key = chatKey(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate)
+        if chatRecordsByKey[key] == nil {
+            if let existing = inFlightChatHydrationTasks[key] {
+                await awaitTaskBounded(existing, timeout: timeout)
+            } else {
+                let revision = workspaceRevision
+                let task = Task<Void, Never>(priority: .userInitiated) { [weak self] in
+                    guard let self else { return }
+                    await self.hydrateChatTailFromDisk(chatKey: key, revision: revision, isBackground: false)
+                }
+                await awaitTaskBounded(task, timeout: timeout)
+            }
+            return
+        }
+        if let existing = chatRecordsByKey[key] {
+            let mainSessId = existing.first(where: { $0.kind == "session" && $0.type == "main" })?.id
+            await prewarmMarkdownNow(from: existing, focusSessionId: mainSessId, timeout: timeout)
+        }
+    }
+
     func loadChat(deviceId: String, chatId: String, isPrivate: Bool) async {
         let revision = workspaceRevision
         let key = chatKey(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate)
@@ -506,18 +677,8 @@ extension LeverStore {
         // Read the indexed tail before requesting the next Owner page, and pre-parse
         // Markdown off-main-thread before publishing so the first rendered frame never flashes raw text.
         if chatRecordsByKey[key] == nil {
-            let scope = "chat:\(key)"
-            let cachedRecords = await db.loadChatTailRecordsAsync(scope: scope, topicId: nil, runLimit: pageSize * 2)
-            guard revision == workspaceRevision else { return }
-            if chatRecordsByKey[key] == nil && !cachedRecords.isEmpty {
-                let mainSessId = cachedRecords.first(where: { $0.kind == "session" && $0.type == "main" })?.id
-                await prewarmMarkdownNow(from: cachedRecords, focusSessionId: mainSessId, timeout: .milliseconds(220))
-                guard revision == workspaceRevision else { return }
-                if chatRecordsByKey[key] == nil {
-                    chatRecordsByKey[key] = sortRecords(cachedRecords)
-                    invalidateChatCache(forKey: key)
-                }
-            }
+            await hydrateChatTailFromDisk(chatKey: key, revision: revision, isBackground: false)
+            guard !Task.isCancelled, revision == workspaceRevision else { return }
         } else if let existing = chatRecordsByKey[key] {
             let mainSessId = existing.first(where: { $0.kind == "session" && $0.type == "main" })?.id
             prewarmMarkdownBackground(from: existing, focusSessionId: mainSessId)
@@ -657,7 +818,9 @@ extension LeverStore {
             reconcilePendingSends(deviceId: parsed.deviceId, chatId: parsed.chatId, isPrivate: parsed.isPrivate)
             if chatChanged {
                 invalidateChatCache(forKey: key)
-                drawerDataCache.removeAll(keepingCapacity: true)
+                if key == activeChatKey {
+                    invalidateDrawerCache(forDevice: parsed.deviceId)
+                }
             }
             if key == activeChatKey, let comps = comparisonsByChatKey[key], !comps.isEmpty {
                 refreshActiveComparisons(deviceId: parsed.deviceId, comparisons: comps)
@@ -791,6 +954,8 @@ extension LeverStore {
         chatTopicPrefetchTargetChatKey = nil
         hotTopicPrefetchTask?.cancel()
         hotTopicPrefetchTask = nil
+        drawerPrewarmTask?.cancel()
+        drawerPrewarmTask = nil
         for (tKey, entry) in inFlightTopicRefreshTasks where entry.isBackground && tKey != keepTopicKey {
             entry.task.cancel()
             inFlightTopicRefreshTasks.removeValue(forKey: tKey)
@@ -827,22 +992,131 @@ extension LeverStore {
         isBackground: Bool
     ) async {
         guard !loadedTailKeys.contains(tKey) else { return }
-        let scope = "chat:\(key)"
-        let cachedRecords = await db.loadChatTailRecordsAsync(scope: scope, topicId: topicId, runLimit: pageSize * 2)
-        guard !Task.isCancelled, revision == workspaceRevision, !cachedRecords.isEmpty else { return }
-        let focusRuns = cachedRecords.filter { $0.kind == "run" && $0.sessionId == topicId }
-        await prewarmMarkdownNow(
-            from: focusRuns.isEmpty ? cachedRecords : focusRuns,
-            focusSessionId: topicId,
-            maxConcurrent: isBackground ? 2 : 4,
-            priority: isBackground ? .utility : .userInitiated,
-            timeout: isBackground ? .milliseconds(450) : .milliseconds(250)
-        )
-        guard !Task.isCancelled, revision == workspaceRevision else { return }
-        let merged = mergeRecords(existing: chatRecordsByKey[key] ?? [], incoming: cachedRecords)
-        if chatRecordsByKey[key] != merged {
-            chatRecordsByKey[key] = merged
-            invalidateChatCache(forKey: key)
+        if let existingTask = inFlightTopicDiskHydrationTasks[tKey] {
+            await existingTask.value
+            return
+        }
+        let task = Task<Void, Never>(priority: isBackground ? .utility : .userInitiated) { [weak self] in
+            defer {
+                if let self, !Task.isCancelled {
+                    self.inFlightTopicDiskHydrationTasks.removeValue(forKey: tKey)
+                }
+            }
+            guard let self else { return }
+            let scope = "chat:\(key)"
+            let cachedRecords = await self.db.loadChatTailRecordsAsync(scope: scope, topicId: topicId, runLimit: self.pageSize * 2)
+            guard !Task.isCancelled, revision == self.workspaceRevision, !cachedRecords.isEmpty else { return }
+            let focusRuns = cachedRecords.filter { $0.kind == "run" && $0.sessionId == topicId }
+            await self.prewarmMarkdownNow(
+                from: focusRuns.isEmpty ? cachedRecords : focusRuns,
+                focusSessionId: topicId,
+                maxConcurrent: isBackground ? 2 : 4,
+                priority: isBackground ? .utility : .userInitiated,
+                timeout: isBackground ? .milliseconds(450) : .milliseconds(200)
+            )
+            guard !Task.isCancelled, revision == self.workspaceRevision else { return }
+            let merged = self.mergeRecords(existing: self.chatRecordsByKey[key] ?? [], incoming: cachedRecords)
+            if self.chatRecordsByKey[key] != merged {
+                self.chatRecordsByKey[key] = merged
+                self.invalidateChatCache(forKey: key)
+            }
+        }
+        inFlightTopicDiskHydrationTasks[tKey] = task
+        await task.value
+    }
+
+    func awaitTopicReadyForSwitch(
+        deviceId: String,
+        chatId: String,
+        isPrivate: Bool,
+        topicId: String,
+        timeout: Duration = .milliseconds(55)
+    ) async {
+        guard isPaired, !deviceId.isEmpty, !chatId.isEmpty, !topicId.isEmpty else { return }
+        let key = chatKey(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate)
+        let tKey = topicPageKey(chatKey: key, topicId: topicId)
+
+        if let diskTask = inFlightTopicDiskHydrationTasks[tKey] {
+            await awaitTaskBounded(diskTask, timeout: timeout)
+            return
+        }
+        let existingTopicRuns = (chatRecordsByKey[key] ?? []).filter {
+            $0.kind == "run" && $0.sessionId == topicId && $0.superseded != true
+        }
+        if !existingTopicRuns.isEmpty {
+            await prewarmMarkdownNow(from: existingTopicRuns, focusSessionId: topicId, timeout: timeout)
+            return
+        }
+        guard !loadedTailKeys.contains(tKey) else { return }
+        let revision = workspaceRevision
+        let task = Task<Void, Never>(priority: .userInitiated) { [weak self] in
+            guard let self else { return }
+            await self.hydrateTopicTailFromDisk(
+                chatKey: key,
+                topicKey: tKey,
+                topicId: topicId,
+                revision: revision,
+                isBackground: false
+            )
+        }
+        await awaitTaskBounded(task, timeout: timeout)
+    }
+
+    /// Quietly warms local SQLite records and Markdown cache for the top active items visible
+    /// in the right drawer (disk-only, zero network requests) so tapping any topic/chat renders instantly.
+    func prewarmDrawerSessionsFromDisk(
+        deviceId: String,
+        topics: [AgentDrawerTopicItem],
+        chats: [AgentDrawerChatItem]
+    ) {
+        guard isPaired, !deviceId.isEmpty else { return }
+        drawerPrewarmTask?.cancel()
+        let topTopics = Array(topics.prefix(5))
+        let topChats = Array(chats.prefix(3))
+        guard !topTopics.isEmpty || !topChats.isEmpty else { return }
+        let revision = workspaceRevision
+        drawerPrewarmTask = Task(priority: .utility) { [weak self] in
+            defer {
+                if let self, !Task.isCancelled {
+                    self.drawerPrewarmTask = nil
+                }
+            }
+            // Let the drawer open spring finish smoothly before touching SQLite or Markdown prewarm.
+            try? await Task.sleep(for: .milliseconds(240))
+            guard !Task.isCancelled, let self, revision == self.workspaceRevision else { return }
+
+            for topic in topTopics {
+                guard !Task.isCancelled, revision == self.workspaceRevision else { return }
+                let key = self.chatKey(deviceId: deviceId, chatId: topic.chatId, isPrivate: topic.isPrivate)
+                let tKey = self.topicPageKey(chatKey: key, topicId: topic.id)
+                let existingRuns = (self.chatRecordsByKey[key] ?? []).filter {
+                    $0.kind == "run" && $0.sessionId == topic.id && $0.superseded != true
+                }
+                if !existingRuns.isEmpty {
+                    self.prewarmMarkdownBackground(from: existingRuns, focusSessionId: topic.id)
+                } else if !self.loadedTailKeys.contains(tKey) {
+                    await self.hydrateTopicTailFromDisk(
+                        chatKey: key,
+                        topicKey: tKey,
+                        topicId: topic.id,
+                        revision: revision,
+                        isBackground: true
+                    )
+                }
+                await Task.yield()
+            }
+
+            for chat in topChats {
+                guard !Task.isCancelled, revision == self.workspaceRevision else { return }
+                let key = self.chatKey(deviceId: deviceId, chatId: chat.id, isPrivate: chat.isPrivate)
+                if let existing = self.chatRecordsByKey[key] {
+                    let mainSessId = existing.first(where: { $0.kind == "session" && $0.type == "main" })?.id
+                    self.prewarmMarkdownBackground(from: existing, focusSessionId: mainSessId)
+                } else {
+                    await self.hydrateChatTailFromDisk(chatKey: key, revision: revision, isBackground: true)
+                }
+                await Task.yield()
+            }
         }
     }
 
@@ -1066,7 +1340,9 @@ extension LeverStore {
             reconcilePendingSends(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate)
             if topicChanged {
                 invalidateChatCache(forKey: key)
-                drawerDataCache.removeAll(keepingCapacity: true)
+                if key == activeChatKey {
+                    invalidateDrawerCache(forDevice: deviceId)
+                }
             }
             if chatLoadErrorByKey[tKey] != nil {
                 chatLoadErrorByKey.removeValue(forKey: tKey)
@@ -1448,6 +1724,7 @@ extension LeverStore {
         starredModelsByDevice = await db.loadKVAsync("starred_models", as: [String: [String: [String]]].self) ?? [:]
         providersByDevice = await db.loadKVAsync("providers_by_device", as: [String: [ProviderCatalog]].self) ?? [:]
         delegationSettingsByDevice = await db.loadKVAsync("delegation_settings_by_device", as: [String: DelegationSettingsSpec].self) ?? [:]
+        permissionSettingsByDevice = await db.loadKVAsync("permission_settings_by_device", as: [String: PermissionSettingsSpec].self) ?? [:]
         rememberedSelectionsByAgent = await db.loadKVAsync("composer_selections", as: [String: RememberedModelSelection].self) ?? [:]
         rememberedSelectionsBySession = await db.loadKVAsync("composer_session_selections", as: [String: RememberedSessionSelection].self) ?? [:]
         lastExitedChatByAgent = await db.loadKVAsync("last_exited_chat_by_agent", as: [String: String].self) ?? [:]

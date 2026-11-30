@@ -705,6 +705,15 @@ final class MarkdownEditorController {
         textView?.markedTextRange != nil
     }
 
+    var isFocused: Bool {
+        textView?.isFirstResponder == true
+    }
+
+    func requestFocus() {
+        guard let tv = textView, !tv.isFirstResponder, tv.window != nil else { return }
+        tv.becomeFirstResponder()
+    }
+
     func resignFocus() {
         guard let tv = textView, tv.isFirstResponder else { return }
         tv.resignFirstResponder()
@@ -1089,13 +1098,19 @@ struct ExpandedComposerSheetView: View {
     let defaultModelId: String?
     let defaultEffort: String?
     let defaultSpeed: String
+    var defaultPermission: String? = nil
     let defaultBadgeText: String
     let fallbackAgent: ArchiveRecord?
     @Binding var selectedProviderId: String?
     @Binding var selectedModelId: String?
     @Binding var selectedEffort: String?
     @Binding var selectedSpeed: String?
+    var selectedPermission: Binding<String?> = .constant(nil)
+    var activeRun: ArchiveRecord? = nil
+    var isUpdatingPermission: Bool = false
     let onModelSelectionChanged: (String, String, String?, String) -> Void
+    var onSelectPermission: ((String, ArchiveRecord?) -> Void)? = nil
+    var onToggleAllowApprovals: ((ArchiveRecord, Bool) -> Void)? = nil
 
     let isSending: Bool
     let canSend: Bool
@@ -1110,6 +1125,7 @@ struct ExpandedComposerSheetView: View {
     @State private var showFileImporter = false
     @State private var showMentionSheet = false
     @State private var showModelPicker = false
+    @State private var restoreFocusAfterModelPicker = false
     @State private var editorController = MarkdownEditorController()
 
     private enum EditorMode: String, CaseIterable {
@@ -1261,7 +1277,7 @@ struct ExpandedComposerSheetView: View {
                 .presentationDragIndicator(.visible)
                 .presentationContentInteraction(.scrolls)
             }
-            .sheet(isPresented: $showModelPicker) {
+            .sheet(isPresented: $showModelPicker, onDismiss: restoreEditorFocusAfterModelPicker) {
                 ModelPickerSheetView(
                     store: store,
                     deviceId: deviceId,
@@ -1276,7 +1292,15 @@ struct ExpandedComposerSheetView: View {
                     selectedModelId: $selectedModelId,
                     selectedEffort: $selectedEffort,
                     selectedSpeed: $selectedSpeed,
-                    onSelectionChanged: onModelSelectionChanged
+                    showPermissionControl: true,
+                    defaultPermission: defaultPermission,
+                    agentPermissionPolicy: fallbackAgent?.permission,
+                    selectedPermission: selectedPermission,
+                    activeRun: activeRun,
+                    isUpdatingPermission: isUpdatingPermission,
+                    onSelectionChanged: onModelSelectionChanged,
+                    onSelectPermission: onSelectPermission,
+                    onToggleAllowApprovals: onToggleAllowApprovals
                 )
                 .presentationDetents([.fraction(0.72), .large])
                 .presentationDragIndicator(.visible)
@@ -1372,9 +1396,15 @@ struct ExpandedComposerSheetView: View {
                     },
                     onSelectSlashCommand: { cmd in
                         if case .slash(let range, _) = trigger {
-                            onSelectSlashCommand(cmd, range)
-                            suggestionDismissed = true
-                            editorFocused = true
+                            if cmd == "model" {
+                                text.replaceSubrange(range, with: "")
+                                suggestionDismissed = true
+                                openModelPicker()
+                            } else {
+                                onSelectSlashCommand(cmd, range)
+                                suggestionDismissed = true
+                                editorFocused = true
+                            }
                         }
                     },
                     onSelectMention: { ref in
@@ -1449,14 +1479,31 @@ struct ExpandedComposerSheetView: View {
                     speed: modelState.speed,
                     action: {
                         Haptics.light()
-                        editorFocused = false
-                        showModelPicker = true
+                        openModelPicker()
                     }
                 )
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 9)
             .background(LeverTheme.surface)
+        }
+    }
+
+    private func openModelPicker() {
+        restoreFocusAfterModelPicker = editorMode == .edit && (editorFocused || editorController.isFocused)
+        editorFocused = false
+        editorController.resignFocus()
+        showModelPicker = true
+    }
+
+    private func restoreEditorFocusAfterModelPicker() {
+        guard restoreFocusAfterModelPicker else { return }
+        restoreFocusAfterModelPicker = false
+        guard editorMode == .edit, !showModelPicker else { return }
+        editorFocused = true
+        DispatchQueue.main.async {
+            guard editorFocused, editorMode == .edit, !showModelPicker else { return }
+            editorController.requestFocus()
         }
     }
 }

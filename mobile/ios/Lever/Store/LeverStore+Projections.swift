@@ -4,6 +4,8 @@ extension LeverStore {
     // MARK: - Projection Cache Management
 
     func invalidateAllProjections() {
+        feedProjectionRebuildTask?.cancel()
+        feedProjectionRebuildTask = nil
         mergedIndexCache.removeAll(keepingCapacity: true)
         agentRecordCache.removeAll(keepingCapacity: true)
         timelineSnapshotCache.removeAll(keepingCapacity: true)
@@ -13,7 +15,43 @@ extension LeverStore {
         dataVersion &+= 1
     }
 
+    /// Invalidates projections derived from read/cleared/pin/order state without discarding raw
+    /// merged-index or agent-record caches (or unrelated devices' timeline & drawer snapshots).
+    func invalidateDerivedProjections(deviceId: String? = nil) {
+        feedProjectionRebuildTask?.cancel()
+        feedProjectionRebuildTask = nil
+        if let deviceId, !deviceId.isEmpty {
+            let chatPrefix = "\(deviceId)|"
+            for key in Array(timelineSnapshotCache.keys) where key.hasPrefix(chatPrefix) {
+                timelineSnapshotCache.removeValue(forKey: key)
+            }
+            let drawerPrefix = "\(deviceId):"
+            for key in Array(drawerDataCache.keys) where key.hasPrefix(drawerPrefix) {
+                drawerDataCache.removeValue(forKey: key)
+            }
+        } else {
+            timelineSnapshotCache.removeAll(keepingCapacity: true)
+            drawerDataCache.removeAll(keepingCapacity: true)
+        }
+        recentConversationsCache = nil
+        rebuildFeedProjection()
+        dataVersion &+= 1
+    }
+
+    private func scheduleFeedProjectionRebuild() {
+        feedProjectionRebuildTask?.cancel()
+        let revision = workspaceRevision
+        feedProjectionRebuildTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(80))
+            guard !Task.isCancelled, let self, revision == self.workspaceRevision else { return }
+            self.feedProjectionRebuildTask = nil
+            self.rebuildFeedProjection()
+        }
+    }
+
     func invalidateDraftProjections(topicChatKeys: Set<String> = []) {
+        feedProjectionRebuildTask?.cancel()
+        feedProjectionRebuildTask = nil
         drawerDataCache.removeAll(keepingCapacity: true)
         recentConversationsCache = nil
         rebuildFeedProjection()
@@ -41,7 +79,7 @@ extension LeverStore {
         guard lastExitedChatByAgent[key] != chatId else { return }
         lastExitedChatByAgent[key] = chatId
         db.saveKV(lastExitedChatByAgent, forKey: "last_exited_chat_by_agent")
-        rebuildFeedProjection()
+        scheduleFeedProjectionRebuild()
     }
 
     func recordLastExitedNewChatDraft(deviceId: String, agentId: String) {
@@ -50,7 +88,7 @@ extension LeverStore {
         guard lastExitedChatByAgent[key] != Self.newChatDraftSentinel else { return }
         lastExitedChatByAgent[key] = Self.newChatDraftSentinel
         db.saveKV(lastExitedChatByAgent, forKey: "last_exited_chat_by_agent")
-        rebuildFeedProjection()
+        scheduleFeedProjectionRebuild()
     }
 
     func removeLastExitedChats(forDevice deviceId: String) {
@@ -371,7 +409,6 @@ extension LeverStore {
                         .joined(separator: " · ")
                 }
 
-                let topicLimit = max(4, pinnedTopicCount)
                 let topicSort = topicSortPreference
                 let sortedTopics = topicCandidates.sorted { lhs, rhs in
                     AgentFeedSorting.isTopicOrderedBefore(
@@ -387,7 +424,7 @@ extension LeverStore {
                         rhsId: rhs.cue.id,
                         preference: topicSort
                     )
-                }.prefix(topicLimit).map(\.cue)
+                }.map(\.cue)
 
                 let strippedPreview = stripMarkdownPreview(preview)
                 let cleanPreview = strippedPreview.isEmpty ? preview : strippedPreview
@@ -413,7 +450,7 @@ extension LeverStore {
                     preview: preview,
                     cleanPreview: cleanPreview,
                     isPrivate: preferredChat?.isPrivate ?? false,
-                    activeTopics: Array(sortedTopics),
+                    activeTopics: sortedTopics,
                     unreadSessionMarks: unreadMarks,
                     clearableMarks: clearableMarks,
                     clearableReadMarks: clearableReadMarks,
@@ -956,6 +993,8 @@ extension LeverStore {
             var chatActiveTopicCount = 0
             var chatHasAnyRunning = false
             var chatHasAnyPending = false
+            var chatHasPinnedTopics = false
+            var chatHasAnyDraft = hasChatDraft
             var chatHasForegroundSession = false
             var chatHasBackgroundSession = false
             var bestPreview = ""
@@ -1059,6 +1098,8 @@ extension LeverStore {
 
                 if isForegroundTopic && !cleared {
                     chatActiveTopicCount += 1
+                    if isPinned { chatHasPinnedTopics = true }
+                    if hasTopicDraft { chatHasAnyDraft = true }
                     if !blocked && !hasTopicDraft && !isPinned {
                         let uSeq = sess.unreadSequence ?? 0
                         let cMark = ClearMark(sessionId: sess.id, sequence: max(uSeq, 1))
@@ -1155,7 +1196,11 @@ extension LeverStore {
                 timeText: LeverDate.compact(bestTimeRaw),
                 draftPreview: cDraftPreview,
                 draftKey: hasChatDraft ? cDraftKey : nil,
-                sourceBadge: chatSourceBadge
+                sourceBadge: chatSourceBadge,
+                hasAnyRunning: chatHasAnyRunning,
+                hasAnyPending: chatHasAnyPending,
+                hasPinnedTopics: chatHasPinnedTopics,
+                hasAnyDraft: chatHasAnyDraft
             )
             let isNonUserChat = (chat.source?.isEmpty == false) && chat.source != "user"
             if isNonUserChat && chatHasBackgroundSession && !chatHasForegroundSession && !hasChatDraft {
@@ -1480,6 +1525,8 @@ extension LeverStore {
             ?? ((effectiveMainSess?.effort?.isEmpty == false) ? effectiveMainSess?.effort : nil)
         let mainSpeed = latestMainModelRun?.resolvedSpeed ?? (effectiveMainSess?.resolvedSpeed ?? "")
         let mainFast = mainSpeed == "fast"
+        let mainPermission = ((latestMainModelRun?.permission?.isEmpty == false) ? latestMainModelRun?.permission : nil)
+            ?? ((effectiveMainSess?.permission?.isEmpty == false) ? effectiveMainSess?.permission : nil)
         let oldestMainSeq = mainRuns.compactMap(\.sequence).min()
 
         var topics: [TopicSummary] = []
@@ -1600,6 +1647,8 @@ extension LeverStore {
             let topicFast = topicSpeed == "fast"
             let topicProvider = ((latestModelRun?.provider?.isEmpty == false) ? latestModelRun?.provider : nil)
                 ?? ((sess.provider?.isEmpty == false) ? sess.provider : nil)
+            let topicPermission = ((latestModelRun?.permission?.isEmpty == false) ? latestModelRun?.permission : nil)
+                ?? ((sess.permission?.isEmpty == false) ? sess.permission : nil)
             let oldestTopicSeq = tRuns.compactMap(\.sequence).min()
 
             let anchorTime: TimeInterval
@@ -1644,6 +1693,7 @@ extension LeverStore {
                 fast: topicFast,
                 speed: topicSpeed,
                 provider: topicProvider,
+                permission: topicPermission,
                 replyCount: max(tRuns.count, effectiveSess.replyCount ?? 0),
                 unreadSequence: effectiveSess.unreadSequence ?? 0,
                 isUnread: unread,
@@ -1729,6 +1779,7 @@ extension LeverStore {
             mainEffort: mainEffort,
             mainFast: mainFast,
             mainSpeed: mainSpeed,
+            mainPermission: mainPermission,
             oldestMainSequence: oldestMainSeq
         )
     }

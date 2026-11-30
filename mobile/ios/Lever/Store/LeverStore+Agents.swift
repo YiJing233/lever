@@ -183,6 +183,47 @@ extension LeverStore {
         return saved
     }
 
+    // MARK: - Global Default Permission Settings
+
+    func effectiveGlobalPermissionMode(for deviceId: String) -> String {
+        permissionSettingsByDevice[deviceId]?.effectiveDefaultMode ?? "auto"
+    }
+
+    func fetchPermissionSettings(deviceId: String) async throws -> PermissionSettingsSpec {
+        guard let sPath = spacePath else { throw LeverCoreError.message("尚未连接工作区") }
+        let settings: PermissionSettingsSpec = try await bridge.request(
+            "GET",
+            path: "\(sPath)/nodes/\(deviceId)/settings/permissions"
+        )
+        if permissionSettingsByDevice[deviceId] != settings {
+            permissionSettingsByDevice[deviceId] = settings
+            db.saveKV(permissionSettingsByDevice, forKey: "permission_settings_by_device")
+            invalidateAllProjections()
+        }
+        return settings
+    }
+
+    @discardableResult
+    func savePermissionSettings(deviceId: String, defaultMode: String) async throws -> PermissionSettingsSpec {
+        guard let sPath = spacePath else { throw LeverCoreError.message("尚未连接工作区") }
+        struct Payload: Encodable { let defaultMode: String }
+        let saved: PermissionSettingsSpec = try await bridge.request(
+            "PUT",
+            path: "\(sPath)/nodes/\(deviceId)/settings/permissions",
+            body: Payload(defaultMode: defaultMode == "yolo" ? "yolo" : "auto")
+        )
+        permissionSettingsByDevice[deviceId] = saved
+        db.saveKV(permissionSettingsByDevice, forKey: "permission_settings_by_device")
+        invalidateAllProjections()
+        // Refresh cached provider catalogs so defaultPermission reflects the new global mode.
+        if let firstAgent = mergedIndex(for: deviceId).first(where: { $0.kind == "agent" }) {
+            Task { [weak self] in
+                await self?.loadComposerMeta(deviceId: deviceId, agentId: firstAgent.id)
+            }
+        }
+        return saved
+    }
+
     func refreshRemoteDelegationTargets(
         deviceId: String,
         chatId: String? = nil,

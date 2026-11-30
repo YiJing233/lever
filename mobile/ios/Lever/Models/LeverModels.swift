@@ -179,6 +179,7 @@ struct RememberedModelSelection: Codable, Sendable, Equatable {
     var effort: String?
     var speed: String
     var baselineProfile: ProfileSelectionSnapshot?
+    var permissions: [String: String]? = nil
 
     var asProfileSnapshot: ProfileSelectionSnapshot {
         ProfileSelectionSnapshot(provider: provider, model: model, effort: effort, speed: speed)
@@ -190,6 +191,7 @@ struct RememberedSessionSelection: Codable, Sendable, Equatable {
     var model: String
     var effort: String?
     var speed: String
+    var permission: String? = nil
     var baseRunSequence: Int64
 }
 
@@ -318,6 +320,28 @@ struct ProviderCapabilities: Codable, Sendable, Equatable, Hashable {
     var resume: Bool?
 }
 
+struct PermissionOption: Codable, Sendable, Equatable, Hashable, Identifiable {
+    let id: String
+    let name: String?
+    let description: String?
+    let mode: String?
+    let nextTurnOnly: Bool?
+
+    init(
+        id: String,
+        name: String? = nil,
+        description: String? = nil,
+        mode: String? = nil,
+        nextTurnOnly: Bool? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.description = description
+        self.mode = mode
+        self.nextTurnOnly = nextTurnOnly
+    }
+}
+
 struct ProviderCatalog: Codable, Sendable, Equatable, Hashable, Identifiable {
     let id: String
     let name: String
@@ -326,6 +350,10 @@ struct ProviderCatalog: Codable, Sendable, Equatable, Hashable, Identifiable {
     let models: [ModelOption]?
     let commands: [SlashCommandOption]?
     var capabilities: ProviderCapabilities? = nil
+    var permissions: [PermissionOption]? = nil
+    var legacyPermissions: [PermissionOption]? = nil
+    var defaultPermission: String? = nil
+    var policyPermissions: [String: String]? = nil
 }
 
 struct ComposerMeta: Codable, Sendable, Equatable {
@@ -490,12 +518,26 @@ struct DelegationRuleSpec: Codable, Sendable, Equatable, Hashable, Identifiable 
     var id: String { "\(deviceId ?? ""):\(agentId)" }
 }
 
+struct PermissionSettingsSpec: Codable, Sendable, Equatable {
+    var defaultMode: String = "auto" // "auto" | "yolo"
+    var needsSetup: Bool? = nil
+
+    var effectiveDefaultMode: String {
+        defaultMode == "yolo" ? "yolo" : "auto"
+    }
+
+    var isYOLO: Bool {
+        effectiveDefaultMode == "yolo"
+    }
+}
+
 struct DelegationSettingsSpec: Codable, Sendable, Equatable {
     var defaultPolicy: String = "none" // "none" | "all"
     var maxDepth: Int? = nil
     var maxConcurrent: Int? = nil
     var visibility: String? = nil // "silent" | "running" | "always"
     var chatMode: String? = nil // "single" | "bySender" | "newChat"
+    var waitMode: String? = nil // "async" | "auto"
 
     var effectiveVisibility: String {
         switch visibility {
@@ -512,6 +554,15 @@ struct DelegationSettingsSpec: Codable, Sendable, Equatable {
             return chatMode!
         default:
             return "single"
+        }
+    }
+
+    var effectiveWaitMode: String {
+        switch waitMode {
+        case "async", "auto":
+            return waitMode!
+        default:
+            return "async"
         }
     }
 
@@ -701,6 +752,7 @@ struct PeerAgentEditBody: Encodable, Sendable {
     var acceptDelegations: Bool? = nil
     var allowRemoteDelegation: Bool? = nil
     var maxDelegationDepth: Int? = nil
+    var delegationWaitMode: String? = nil
     var taskConcurrency: Int? = nil
     var taskStartIntervalMinutes: Int? = nil
     var taskQueuePaused: Bool? = nil
@@ -852,6 +904,7 @@ struct ArchiveRecord: Codable, Sendable, Equatable, Identifiable {
     var acceptDelegations: Bool?
     var allowRemoteDelegation: Bool?
     var maxDelegationDepth: Int?
+    var delegationWaitMode: String?
     var taskConcurrency: Int?
     var taskStartIntervalMinutes: Int?
     var taskQueuePaused: Bool?
@@ -878,7 +931,7 @@ struct ArchiveRecord: Codable, Sendable, Equatable, Identifiable {
         case pendingCount, replyCount, sourceRunId, sequence, createdAt, updatedAt
         case questions, options, answer, allowOnce, expiresAt, autoAnswered
         case instructions, projectId, skills, disabledSkills
-        case delegationPolicy, delegations, acceptDelegations, allowRemoteDelegation, maxDelegationDepth
+        case delegationPolicy, delegations, acceptDelegations, allowRemoteDelegation, maxDelegationDepth, delegationWaitMode
         case taskConcurrency, taskStartIntervalMinutes, taskQueuePaused, localOnly, archived
         case source, delegationSender, backgroundOnly, parentRunId
         case localDelegation, createdAgents, delegationReceipts, delegationAgentId, subagentId
@@ -908,6 +961,13 @@ struct ArchiveRecord: Codable, Sendable, Equatable, Identifiable {
             return d
         }
         return defaults?.effectiveMaxDepth ?? 1
+    }
+
+    func effectiveDelegationWaitMode(defaults: DelegationSettingsSpec?) -> String {
+        if let m = delegationWaitMode, m == "async" || m == "auto" {
+            return m
+        }
+        return defaults?.effectiveWaitMode ?? "async"
     }
 
     /// Latest activity timestamp for a session record (`max(messageAt, finishedAt)`, falling back to `createdAt`)
@@ -1034,6 +1094,7 @@ struct CommandIntent: Codable, Sendable, Equatable {
     var editRunId: String? = nil
     var referenceSource: Bool? = nil
     var allowApprovals: Bool? = nil
+    var permission: String? = nil
     var text: String?
     var selection: ModelSelection?
     var attachmentIds: [String]?
@@ -1042,7 +1103,7 @@ struct CommandIntent: Codable, Sendable, Equatable {
 
     enum CodingKeys: String, CodingKey {
         case id, kind, deviceId, agentId, workingCopyId, chatId, sessionId
-        case runId, requestId, operation, delivery, steerRunId, afterRunIds, editRunId, referenceSource, allowApprovals
+        case runId, requestId, operation, delivery, steerRunId, afterRunIds, editRunId, referenceSource, allowApprovals, permission
         case text, selection, attachmentIds, references, answer
         case privateFlag = "private"
     }
@@ -1234,22 +1295,26 @@ enum AgentSortPreference: String, CaseIterable, Identifiable {
 }
 
 enum TopicSortPreference: String, CaseIterable, Identifiable {
-    case created = "created"
+    case createdAsc = "created-asc"
+    case createdDesc = "created-desc"
     case recent = "recent"
 
     var id: String { rawValue }
 
     var label: String {
         switch self {
-        case .created: return "最近创建"
+        case .createdAsc: return "按创建顺序"
+        case .createdDesc: return "最新创建在前"
         case .recent: return "最近活跃上移"
         }
     }
 
     var descriptionText: String {
         switch self {
-        case .created:
-            return "默认按创建时间将最新话题排在顶部；置顶话题保持在顶部。"
+        case .createdAsc:
+            return "默认按创建时间从上往下排列，与对话内话题生长方向一致；置顶话题保持在顶部。"
+        case .createdDesc:
+            return "按创建时间将最新话题排在顶部；置顶话题保持在顶部。"
         case .recent:
             return "话题有新消息或动态时自动移至顶部；置顶话题保持在顶部。"
         }
@@ -1350,8 +1415,9 @@ enum AgentFeedSorting {
     }
 
     /// Orders an Agent's topic sub-list consistently across Home feed and Agent drawer:
-    /// pinned topics stay at the top in pin order, then unpinned topics follow either
-    /// newest-created first (default) or most-recently-active first.
+    /// pinned topics stay at the top in pin order, then unpinned topics follow
+    /// chronological creation order (default, growing downward), newest-created first,
+    /// or most-recently-active first.
     static func isTopicOrderedBefore(
         lhsPinned: Bool,
         lhsPinnedAt: Int64,
@@ -1371,7 +1437,11 @@ enum AgentFeedSorting {
             return lhsId < rhsId
         }
         switch preference {
-        case .created:
+        case .createdAsc:
+            if lhsCreated != rhsCreated { return lhsCreated < rhsCreated }
+            if lhsActivity != rhsActivity { return lhsActivity < rhsActivity }
+            return lhsId < rhsId
+        case .createdDesc:
             if lhsCreated != rhsCreated { return lhsCreated > rhsCreated }
             if lhsActivity != rhsActivity { return lhsActivity > rhsActivity }
             return lhsId < rhsId
@@ -1512,8 +1582,18 @@ struct AgentDrawerChatItem: Identifiable, Equatable {
     var draftPreview: String? = nil
     var draftKey: String? = nil
     var sourceBadge: String? = nil
+    var hasAnyRunning: Bool = false
+    var hasAnyPending: Bool = false
+    var hasPinnedTopics: Bool = false
+    var hasAnyDraft: Bool = false
 
     var hasDraft: Bool { draftKey != nil }
+
+    /// True when clearing `clearMarks` leaves no active, running, pending, pinned, or drafted sessions
+    /// so the chat moves cleanly from "活跃对话" to "历史对话".
+    var clearsCompletely: Bool {
+        !clearMarks.isEmpty && !hasAnyRunning && !hasAnyPending && !hasPinnedTopics && !hasAnyDraft
+    }
 }
 
 struct AgentDrawerData: Equatable {
@@ -1670,6 +1750,7 @@ struct TopicSummary: Identifiable, Equatable {
     let fast: Bool
     let speed: String
     let provider: String?
+    var permission: String? = nil
     let replyCount: Int
     let unreadSequence: Int64
     let isUnread: Bool
@@ -1709,6 +1790,7 @@ struct TimelineSnapshot: Equatable {
     let mainEffort: String?
     let mainFast: Bool
     let mainSpeed: String
+    var mainPermission: String? = nil
     let oldestMainSequence: Int64?
 
     static let empty = TimelineSnapshot(
@@ -1726,6 +1808,7 @@ struct TimelineSnapshot: Equatable {
         mainEffort: nil,
         mainFast: false,
         mainSpeed: "",
+        mainPermission: nil,
         oldestMainSequence: nil
     )
 }
@@ -2119,6 +2202,7 @@ struct PeerIndex: Decodable {
             let delegations: [DelegationRuleSpec]?
             let acceptDelegations, allowRemoteDelegation: Bool?
             let maxDelegationDepth: Int?
+            let delegationWaitMode: String?
             let taskConcurrency, taskStartIntervalMinutes: Int?
             let taskQueuePaused: Bool?
         }
@@ -2153,6 +2237,7 @@ struct PeerIndex: Decodable {
             r.acceptDelegations = profile.acceptDelegations
             r.allowRemoteDelegation = profile.allowRemoteDelegation
             r.maxDelegationDepth = profile.maxDelegationDepth
+            r.delegationWaitMode = profile.delegationWaitMode
             r.taskConcurrency = profile.taskConcurrency
             r.taskStartIntervalMinutes = profile.taskStartIntervalMinutes
             r.taskQueuePaused = profile.taskQueuePaused
@@ -2192,6 +2277,7 @@ struct PeerIndex: Decodable {
         }
     }
     let delegationSettings: DelegationSettingsSpec?
+    let permissionSettings: PermissionSettingsSpec?
     let agents: [Agent]?
     let chats: [Chat]?
     let conversations: [Session]?
@@ -2380,7 +2466,7 @@ struct PeerComparisonResponse: Decodable {
 
 struct PeerCommandBody: Encodable {
     var intent: CommandIntent
-    enum Keys: String, CodingKey { case commandId, action, steerRunId, allow }
+    enum Keys: String, CodingKey { case commandId, action, steerRunId, allow, permission }
     func encode(to encoder: Encoder) throws {
         switch intent.kind {
         case "send":
@@ -2394,6 +2480,9 @@ struct PeerCommandBody: Encodable {
         case "allow_run":
             var c = encoder.container(keyedBy: Keys.self)
             try c.encodeIfPresent(intent.allowApprovals, forKey: .allow)
+        case "set_permission":
+            var c = encoder.container(keyedBy: Keys.self)
+            try c.encodeIfPresent(intent.permission, forKey: .permission)
         default:
             break
         }

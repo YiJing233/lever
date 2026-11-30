@@ -26,6 +26,7 @@ struct MonochromeSegmentedControl<T: Hashable>: View {
                             RoundedRectangle(cornerRadius: 7, style: .continuous)
                                 .fill(active ? LeverTheme.segmentedThumb : Color.clear)
                         )
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }
@@ -439,6 +440,7 @@ struct CreateAgentSheetView: View {
     @State private var acceptDelegations: Bool = true
     @State private var allowRemoteDelegation: Bool = true
     @State private var maxDelegationDepth: Int = 0
+    @State private var delegationWaitMode: String = ""
 
     @State private var showMoreOptions = false
     @State private var showingAvatarPicker = false
@@ -894,6 +896,7 @@ struct CreateAgentSheetView: View {
                     acceptDelegations: $acceptDelegations,
                     allowRemoteDelegation: $allowRemoteDelegation,
                     maxDelegationDepth: $maxDelegationDepth,
+                    delegationWaitMode: $delegationWaitMode,
                     selectedSkillCount: selectedSkillIds.count,
                     providerSupportsMCP: providerCaps?.mcp != false,
                     onOpenSkills: { showingSkillsPicker = true },
@@ -944,6 +947,7 @@ struct CreateAgentSheetView: View {
         acceptDelegations = tpl.canAcceptDelegations
         allowRemoteDelegation = tpl.allowsRemoteDelegation
         maxDelegationDepth = tpl.maxDelegationDepth ?? 0
+        delegationWaitMode = tpl.delegationWaitMode ?? ""
     }
 
     @MainActor
@@ -999,6 +1003,7 @@ struct CreateAgentSheetView: View {
         if maxDelegationDepth > 0 {
             body.maxDelegationDepth = maxDelegationDepth
         }
+        body.delegationWaitMode = delegationWaitMode
 
         do {
             let created = try await store.saveAgent(deviceId: selectedDeviceId, agentId: nil, body: body)
@@ -1028,6 +1033,7 @@ private struct AgentPermissionAndDelegationSection: View {
     @Binding var acceptDelegations: Bool
     @Binding var allowRemoteDelegation: Bool
     @Binding var maxDelegationDepth: Int
+    @Binding var delegationWaitMode: String
     let selectedSkillCount: Int?
     let providerSupportsMCP: Bool
     let onOpenSkills: () -> Void
@@ -1063,6 +1069,13 @@ private struct AgentPermissionAndDelegationSection: View {
                     ],
                     selection: $permission
                 )
+                Text(PermissionHelper.policyHint(
+                    permission,
+                    globalMode: store.effectiveGlobalPermissionMode(for: deviceId)
+                ))
+                .font(.system(size: 12))
+                .foregroundStyle(LeverTheme.inkTertiary)
+                .fixedSize(horizontal: false, vertical: true)
 
                 Divider().overlay(LeverTheme.hairline)
 
@@ -1159,6 +1172,16 @@ private struct AgentPermissionAndDelegationSection: View {
                         .foregroundStyle(LeverTheme.inkPrimary)
                         .tint(LeverTheme.switchTint)
 
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("委派等待方式")
+                            .font(.system(size: 14))
+                            .foregroundStyle(LeverTheme.inkPrimary)
+                        MonochromeSegmentedControl(
+                            options: [("", "默认"), ("async", "后台异步"), ("auto", "按需等待")],
+                            selection: $delegationWaitMode
+                        )
+                    }
+
                     HStack {
                         Text("最大委派深度")
                             .font(.system(size: 14))
@@ -1223,6 +1246,7 @@ struct AgentProfileSheetView: View {
     @State private var acceptDelegations: Bool = true
     @State private var allowRemoteDelegation: Bool = true
     @State private var maxDelegationDepth: Int = 0
+    @State private var delegationWaitMode: String = ""
 
     @State private var taskConcurrency: Int = 1
     @State private var taskStartIntervalMinutes: Int = 0
@@ -1264,6 +1288,7 @@ struct AgentProfileSheetView: View {
         var acceptDelegations: Bool
         var allowRemoteDelegation: Bool
         var maxDelegationDepth: Int
+        var delegationWaitMode: String
         var taskConcurrency: Int
         var taskStartIntervalMinutes: Int
         var taskQueuePaused: Bool
@@ -1292,6 +1317,7 @@ struct AgentProfileSheetView: View {
             acceptDelegations: acceptDelegations,
             allowRemoteDelegation: allowRemoteDelegation,
             maxDelegationDepth: maxDelegationDepth,
+            delegationWaitMode: delegationWaitMode,
             taskConcurrency: taskConcurrency,
             taskStartIntervalMinutes: taskStartIntervalMinutes,
             taskQueuePaused: taskQueuePaused,
@@ -1316,9 +1342,16 @@ struct AgentProfileSheetView: View {
         return currentSnapshot != baselineSnapshot
     }
 
+    private var workspaceChanged: Bool {
+        guard let baselineSnapshot else { return true }
+        return selectedProjectId != baselineSnapshot.selectedProjectId
+            || selectedRoots != baselineSnapshot.selectedRoots
+            || primaryRootId != baselineSnapshot.primaryRootId
+    }
+
     private var canSave: Bool {
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let hasScope = (selectedProjectId?.isEmpty == false) || !selectedRoots.isEmpty
+        let hasScope = !workspaceChanged || (selectedProjectId?.isEmpty == false) || !selectedRoots.isEmpty
         return canEdit && isDirty && !trimmedName.isEmpty && hasScope && !isSaving
     }
 
@@ -1678,6 +1711,7 @@ struct AgentProfileSheetView: View {
                 acceptDelegations: $acceptDelegations,
                 allowRemoteDelegation: $allowRemoteDelegation,
                 maxDelegationDepth: $maxDelegationDepth,
+                delegationWaitMode: $delegationWaitMode,
                 selectedSkillCount: hasModifiedSkills ? selectedSkillIds.count : (agentRecord?.skills?.count ?? nil),
                 providerSupportsMCP: providerCaps?.mcp != false,
                 onOpenSkills: { showingSkillsPicker = true },
@@ -1795,15 +1829,10 @@ struct AgentProfileSheetView: View {
             default: return "不主动委派"
             }
         }()
-        let permLabel: String = {
-            switch rec?.permission ?? "" {
-            case "auto": return "自动审批"
-            case "ask": return "每次询问"
-            case "full_access": return "完全访问"
-            case "read_only": return "只读"
-            default: return "跟随全局默认"
-            }
-        }()
+        let permLabel = PermissionHelper.policyLabel(
+            rec?.permission,
+            globalMode: store.effectiveGlobalPermissionMode(for: deviceId)
+        )
 
         return VStack(alignment: .leading, spacing: 16) {
             VStack(spacing: 10) {
@@ -1841,6 +1870,13 @@ struct AgentProfileSheetView: View {
                 }
                 Divider().overlay(LeverTheme.hairline).padding(.leading, 14)
                 inspectorRow(label: "委派策略", value: policyLabel)
+                if effPolicy != "none" {
+                    Divider().overlay(LeverTheme.hairline).padding(.leading, 14)
+                    inspectorRow(
+                        label: "等待方式",
+                        value: (rec?.effectiveDelegationWaitMode(defaults: defaults) ?? "async") == "auto" ? "按需等待" : "后台异步"
+                    )
+                }
                 Divider().overlay(LeverTheme.hairline).padding(.leading, 14)
                 inspectorRow(label: "接收委派", value: acceptDelegations ? "允许" : "不允许")
             }
@@ -1919,6 +1955,7 @@ struct AgentProfileSheetView: View {
         acceptDelegations = rec.canAcceptDelegations
         allowRemoteDelegation = rec.allowsRemoteDelegation
         maxDelegationDepth = rec.maxDelegationDepth ?? 0
+        delegationWaitMode = rec.delegationWaitMode ?? ""
         taskConcurrency = max(1, rec.taskConcurrency ?? 1)
         taskStartIntervalMinutes = max(0, rec.taskStartIntervalMinutes ?? 0)
         taskQueuePaused = rec.taskQueuePaused == true
@@ -1959,13 +1996,15 @@ struct AgentProfileSheetView: View {
         body.fast = speed == "fast"
         body.permission = permission
 
-        if let pid = selectedProjectId, !pid.isEmpty {
-            body.projectId = pid
-        } else {
-            body.projectId = ""
-            if !selectedRoots.isEmpty {
-                body.roots = selectedRoots
-                body.primaryRootId = primaryRootId
+        if workspaceChanged {
+            if let pid = selectedProjectId, !pid.isEmpty {
+                body.projectId = pid
+            } else {
+                body.projectId = ""
+                if !selectedRoots.isEmpty {
+                    body.roots = selectedRoots
+                    body.primaryRootId = primaryRootId
+                }
             }
         }
 
@@ -1979,6 +2018,7 @@ struct AgentProfileSheetView: View {
         body.acceptDelegations = acceptDelegations
         body.allowRemoteDelegation = allowRemoteDelegation
         body.maxDelegationDepth = maxDelegationDepth
+        body.delegationWaitMode = delegationWaitMode
         body.taskConcurrency = taskConcurrency
         body.taskStartIntervalMinutes = taskStartIntervalMinutes
         body.taskQueuePaused = taskQueuePaused

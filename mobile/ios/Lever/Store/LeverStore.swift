@@ -101,6 +101,7 @@ final class LeverStore {
     var loadingComparisonKeys: Set<String> = []
     var overviewRunsByDevice: [String: [ArchiveRecord]] = [:]
     var delegationSettingsByDevice: [String: DelegationSettingsSpec] = [:]
+    var permissionSettingsByDevice: [String: PermissionSettingsSpec] = [:]
     var chatDelegationsByKey: [String: ChatDelegationsSpec] = [:]
     var remoteTargetsByDevice: [String: [RemoteAgentTargetSpec]] = [:]
     var pendingScrollToRunId: String? = nil
@@ -273,7 +274,7 @@ final class LeverStore {
             }
         }
     }
-    var topicSortPreference: TopicSortPreference = .created {
+    var topicSortPreference: TopicSortPreference = .createdAsc {
         didSet {
             guard oldValue != topicSortPreference else { return }
             UserDefaults.standard.set(topicSortPreference.rawValue, forKey: "lever.topicSort")
@@ -305,13 +306,17 @@ final class LeverStore {
     @ObservationIgnored var chatTopicPrefetchTask: Task<Void, Never>?
     @ObservationIgnored var chatTopicPrefetchTargetChatKey: String?
     @ObservationIgnored var hotTopicPrefetchTask: Task<Void, Never>?
+    @ObservationIgnored var drawerPrewarmTask: Task<Void, Never>?
     @ObservationIgnored var inFlightTopicRefreshTasks: [String: (id: UUID, task: Task<Bool, Never>, isBackground: Bool)] = [:]
+    @ObservationIgnored var inFlightTopicDiskHydrationTasks: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored var inFlightChatHydrationTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored var selectionSyncTasksByAgent: [String: Task<Void, Never>] = [:]
     @ObservationIgnored var topicPinSyncTasksByKey: [String: Task<Void, Never>] = [:]
     @ObservationIgnored var lastTopicPinTimestamp: Int64 = 0
     @ObservationIgnored var composerDrafts: [String: ComposerDraft] = [:]
     @ObservationIgnored var draftSaveTask: Task<Void, Never>?
     @ObservationIgnored var draftProjectionTask: Task<Void, Never>?
+    @ObservationIgnored var feedProjectionRebuildTask: Task<Void, Never>?
     @ObservationIgnored var recentWarmupTask: Task<Void, Never>?
     @ObservationIgnored var draftDiskDirty = false
     @ObservationIgnored var draftProjectionsDirty = false
@@ -905,6 +910,8 @@ final class LeverStore {
         draftSaveTask = nil
         draftProjectionTask?.cancel()
         draftProjectionTask = nil
+        feedProjectionRebuildTask?.cancel()
+        feedProjectionRebuildTask = nil
         recentWarmupTask?.cancel()
         recentWarmupTask = nil
         draftDiskDirty = false
@@ -959,6 +966,7 @@ final class LeverStore {
         loadingComparisonKeys = []
         overviewRunsByDevice = [:]
         delegationSettingsByDevice = [:]
+        permissionSettingsByDevice = [:]
         chatDelegationsByKey = [:]
         remoteTargetsByDevice = [:]
         pendingScrollToRunId = nil
@@ -996,8 +1004,14 @@ final class LeverStore {
         chatTopicPrefetchTargetChatKey = nil
         hotTopicPrefetchTask?.cancel()
         hotTopicPrefetchTask = nil
+        drawerPrewarmTask?.cancel()
+        drawerPrewarmTask = nil
         for entry in inFlightTopicRefreshTasks.values { entry.task.cancel() }
         inFlightTopicRefreshTasks.removeAll()
+        for task in inFlightTopicDiskHydrationTasks.values { task.cancel() }
+        inFlightTopicDiskHydrationTasks.removeAll()
+        for task in inFlightChatHydrationTasks.values { task.cancel() }
+        inFlightChatHydrationTasks.removeAll()
         CachedMarkdownParser.shared.clearAll()
         for task in selectionSyncTasksByAgent.values { task.cancel() }
         selectionSyncTasksByAgent.removeAll()

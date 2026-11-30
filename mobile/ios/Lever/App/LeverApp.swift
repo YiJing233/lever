@@ -302,6 +302,7 @@ private struct RootContainerView: View {
     @Bindable var store: LeverStore
     @State private var selectedTab: RootTab = .chats
     @State private var navPath: [NavDestination] = []
+    @State private var liveChatRoute: ChatRoute? = nil
     @State private var works: WorksStore?
     @State private var searchPresentation = SearchPresentationState()
     @State private var worksSearchPresentation = SearchPresentationState()
@@ -420,6 +421,11 @@ private struct RootContainerView: View {
                                     )
                                     navPath.append(.topic(topicRoute))
                                 },
+                                onLiveChatRouteChange: { liveRoute in
+                                    if liveChatRoute != liveRoute {
+                                        liveChatRoute = liveRoute
+                                    }
+                                },
                                 onBottomBarHeightChange: { height in
                                     if abs(chatBottomBarHeight - height) > 0.5 {
                                         chatBottomBarHeight = height
@@ -457,10 +463,18 @@ private struct RootContainerView: View {
                                     }
                                 },
                                 onSelectChat: { chatRoute in
-                                    navPath = [.chat(chatRoute)]
+                                    if navPath.count == 2, case .chat = navPath[0], liveChatRoute == chatRoute {
+                                        navPath.removeLast()
+                                    } else {
+                                        navPath = [.chat(chatRoute)]
+                                    }
                                 },
                                 onStartNewChat: { newChatRoute in
-                                    navPath = [.chat(newChatRoute)]
+                                    if navPath.count == 2, case .chat = navPath[0], liveChatRoute == newChatRoute {
+                                        navPath.removeLast()
+                                    } else {
+                                        navPath = [.chat(newChatRoute)]
+                                    }
                                 },
                                 onBottomBarHeightChange: { height in
                                     if abs(topicBottomBarHeight - height) > 0.5 {
@@ -529,6 +543,9 @@ private struct RootContainerView: View {
         }
         .onChange(of: navPath) { _, path in
             dismissKeyboard()
+            if !path.contains(where: { if case .chat = $0 { return true }; return false }) {
+                liveChatRoute = nil
+            }
             switch path.last {
             case nil, .note, .automationPlan, .automationRun:
                 if store.activeTopicId != nil { store.activeTopicId = nil }

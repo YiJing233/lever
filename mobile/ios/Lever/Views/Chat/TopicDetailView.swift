@@ -17,14 +17,21 @@ struct TopicDetailView: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
-    @State private var isDrawerOpen = false
+    @State private var currentChatId: String
+    @State private var currentIsPrivate: Bool
+    @State private var currentTopicId: String
+    @State private var drawerController = RightEdgeDrawerController()
+    @State private var pendingSwitchTask: Task<Void, Never>? = nil
     @State private var isVisible = false
     @State private var replyText = ""
     @State private var selectedProviderId: String?
     @State private var selectedModelId: String?
     @State private var selectedEffort: String?
     @State private var selectedSpeed: String?
+    @State private var selectedPermission: String?
+    @State private var isUpdatingPermission = false
     @State private var showModelPicker = false
+    @State private var restoreFocusAfterModelPicker = false
     @State private var showExpandedComposer = false
     @State private var activePeekItem: DelegationPeekItem? = nil
     @State private var inspectingAgentRef: CreatedAgentRef? = nil
@@ -78,6 +85,9 @@ struct TopicDetailView: View {
         self.onSelectChat = onSelectChat
         self.onStartNewChat = onStartNewChat
         self.onBottomBarHeightChange = onBottomBarHeightChange
+        _currentChatId = State(initialValue: route.chatId)
+        _currentIsPrivate = State(initialValue: route.isPrivate)
+        _currentTopicId = State(initialValue: route.topicId)
         let key = store.topicDraftKey(deviceId: route.deviceId, topicId: route.topicId)
         if let draft = store.composerDraft(forKey: key) {
             _replyText = State(initialValue: draft.text)
@@ -108,7 +118,14 @@ struct TopicDetailView: View {
                 readCursor: preReadCursor,
                 unreadSequence: unreadSeq
             )
-            let cachedRuns = Self.resolvedContiguousRuns(store: store, route: route, topic: initialTopic)
+            let cachedRuns = Self.resolvedContiguousRuns(
+                store: store,
+                deviceId: route.deviceId,
+                chatId: route.chatId,
+                isPrivate: route.isPrivate,
+                topicId: route.topicId,
+                topic: initialTopic
+            )
             let match = pickFirstUnreadRun(runs: cachedRuns, readCursor: preReadCursor)
             if match.matched, let target = match.run {
                 pending.alignedRunId = target.id
@@ -125,12 +142,16 @@ struct TopicDetailView: View {
         }
     }
 
+    private var activeTopicTaskKey: String {
+        "\(currentChatId)|\(currentIsPrivate ? "1" : "0")|\(currentTopicId)"
+    }
+
     private var activeDraftKey: String {
-        store.topicDraftKey(deviceId: route.deviceId, topicId: route.topicId)
+        store.topicDraftKey(deviceId: route.deviceId, topicId: currentTopicId)
     }
 
     private var parentChatKey: String {
-        store.chatKey(deviceId: route.deviceId, chatId: route.chatId, isPrivate: route.isPrivate)
+        store.chatKey(deviceId: route.deviceId, chatId: currentChatId, isPrivate: currentIsPrivate)
     }
 
     private var agentRecord: ArchiveRecord? {
@@ -147,12 +168,12 @@ struct TopicDetailView: View {
     }
 
     private var topic: TopicSummary? {
-        let snap = store.timelineSnapshot(deviceId: route.deviceId, chatId: route.chatId, isPrivate: route.isPrivate)
-        return snap.topics.first(where: { $0.id == route.topicId })
+        let snap = store.timelineSnapshot(deviceId: route.deviceId, chatId: currentChatId, isPrivate: currentIsPrivate)
+        return snap.topics.first(where: { $0.id == currentTopicId })
     }
 
     private var chatDelegations: ChatDelegationsSpec? {
-        store.timelineSnapshot(deviceId: route.deviceId, chatId: route.chatId, isPrivate: route.isPrivate).delegations
+        store.timelineSnapshot(deviceId: route.deviceId, chatId: currentChatId, isPrivate: currentIsPrivate).delegations
     }
 
     private var localChildRequestsByRun: [String: [ArchiveRecord]] {
@@ -173,7 +194,7 @@ struct TopicDetailView: View {
             if topicRunIds.contains(parentRunId) {
                 out.append(contentsOf: list)
             } else {
-                out.append(contentsOf: list.filter { $0.parentSessionId == route.topicId })
+                out.append(contentsOf: list.filter { $0.parentSessionId == currentTopicId })
             }
         }
         return out
@@ -186,7 +207,7 @@ struct TopicDetailView: View {
             return title
         }
         if let idxTitle = store.mergedIndex(for: route.deviceId)
-            .first(where: { $0.kind == "session" && $0.id == route.topicId })?
+            .first(where: { $0.kind == "session" && $0.id == currentTopicId })?
             .title?.trimmingCharacters(in: .whitespacesAndNewlines),
            !idxTitle.isEmpty {
             return idxTitle
@@ -195,28 +216,35 @@ struct TopicDetailView: View {
     }
 
     private var isLoadingTopic: Bool {
-        store.isLoadingTopic(deviceId: route.deviceId, chatId: route.chatId, isPrivate: route.isPrivate, topicId: route.topicId)
+        store.isLoadingTopic(deviceId: route.deviceId, chatId: currentChatId, isPrivate: currentIsPrivate, topicId: currentTopicId)
     }
 
     private var topicLoadError: String? {
-        store.topicLoadError(deviceId: route.deviceId, chatId: route.chatId, isPrivate: route.isPrivate, topicId: route.topicId)
+        store.topicLoadError(deviceId: route.deviceId, chatId: currentChatId, isPrivate: currentIsPrivate, topicId: currentTopicId)
     }
 
     private var hasMoreRemote: Bool {
-        store.hasMoreTopicRuns(deviceId: route.deviceId, chatId: route.chatId, isPrivate: route.isPrivate, topicId: route.topicId)
+        store.hasMoreTopicRuns(deviceId: route.deviceId, chatId: currentChatId, isPrivate: currentIsPrivate, topicId: currentTopicId)
     }
 
     private var isLoadingOlder: Bool {
-        store.isLoadingOlderTopic(deviceId: route.deviceId, chatId: route.chatId, isPrivate: route.isPrivate, topicId: route.topicId)
+        store.isLoadingOlderTopic(deviceId: route.deviceId, chatId: currentChatId, isPrivate: currentIsPrivate, topicId: currentTopicId)
     }
 
-    private static func resolvedContiguousRuns(store: LeverStore, route: TopicRoute, topic: TopicSummary?) -> [ArchiveRecord] {
+    private static func resolvedContiguousRuns(
+        store: LeverStore,
+        deviceId: String,
+        chatId: String,
+        isPrivate: Bool,
+        topicId: String,
+        topic: TopicSummary?
+    ) -> [ArchiveRecord] {
         guard let runs = topic?.runs else { return [] }
         if let floor = store.topicContiguousMinSequence(
-            deviceId: route.deviceId,
-            chatId: route.chatId,
-            isPrivate: route.isPrivate,
-            topicId: route.topicId
+            deviceId: deviceId,
+            chatId: chatId,
+            isPrivate: isPrivate,
+            topicId: topicId
         ) {
             let filtered = runs.filter { ($0.sequence ?? Int64.max) >= floor }
             if !filtered.isEmpty { return filtered }
@@ -225,13 +253,20 @@ struct TopicDetailView: View {
     }
 
     private var contiguousRuns: [ArchiveRecord] {
-        Self.resolvedContiguousRuns(store: store, route: route, topic: topic)
+        Self.resolvedContiguousRuns(
+            store: store,
+            deviceId: route.deviceId,
+            chatId: currentChatId,
+            isPrivate: currentIsPrivate,
+            topicId: currentTopicId,
+            topic: topic
+        )
     }
 
     private var unreadEvalToken: String {
         let runs = contiguousRuns
         let maxUnread = runs.compactMap(\.unreadSequence).max() ?? 0
-        return "\(runs.count)|\(runs.first?.id ?? "")|\(runs.last?.id ?? "")|\(maxUnread)|\(awaitingFreshUnreadFetch)|\(hasMoreRemote)|\(isLoadingOlder)|\(topicLoadError ?? "")"
+        return "\(currentChatId)|\(currentTopicId)|\(runs.count)|\(runs.first?.id ?? "")|\(runs.last?.id ?? "")|\(maxUnread)|\(awaitingFreshUnreadFetch)|\(hasMoreRemote)|\(isLoadingOlder)|\(topicLoadError ?? "")"
     }
 
     private struct DisplayRun: Identifiable {
@@ -261,7 +296,7 @@ struct TopicDetailView: View {
 
     private var topicReadToken: String? {
         guard let uSeq = topic?.unreadSequence, uSeq > 0 else { return nil }
-        return "\(route.topicId):\(uSeq)"
+        return "\(currentTopicId):\(uSeq)"
     }
 
     private var latestRunToken: String? {
@@ -275,6 +310,7 @@ struct TopicDetailView: View {
         let modelId: String?
         let effort: String?
         let speed: String
+        var permission: String? = nil
         let badgeText: String
         let isRemembered: Bool
     }
@@ -286,7 +322,7 @@ struct TopicDetailView: View {
     private var composerDefaults: ComposerDefaults {
         if let remSess = store.rememberedSessionSelection(
             deviceId: route.deviceId,
-            sessionId: route.topicId,
+            sessionId: currentTopicId,
             latestRunSequence: latestTopicRunSequence
         ) {
             return ComposerDefaults(
@@ -294,6 +330,7 @@ struct TopicDetailView: View {
                 modelId: remSess.model.isEmpty ? nil : remSess.model,
                 effort: remSess.effort,
                 speed: remSess.speed,
+                permission: remSess.permission ?? topic?.permission,
                 badgeText: "上次选择",
                 isRemembered: true
             )
@@ -304,6 +341,7 @@ struct TopicDetailView: View {
                 modelId: topic?.model,
                 effort: topic?.effort,
                 speed: topic?.speed ?? "",
+                permission: topic?.permission,
                 badgeText: "当前话题模型",
                 isRemembered: false
             )
@@ -356,6 +394,25 @@ struct TopicDetailView: View {
         resolvedComposerModel.providerCatalog
     }
 
+    private var effectiveComposerPermission: String? {
+        let globalMode = store.effectiveGlobalPermissionMode(for: route.deviceId)
+        let cat = PermissionHelper.effectiveCatalog(
+            for: effectiveProviderCatalog,
+            fallbackProviderType: effectiveProviderId,
+            globalMode: globalMode
+        )
+        if let explicit = selectedPermission, !explicit.isEmpty, cat.find(explicit) != nil {
+            return explicit
+        }
+        let defs = composerDefaults
+        let sameProvider = selectedProviderId == nil || selectedProviderId == defs.providerId
+        if sameProvider, let dp = defs.permission, !dp.isEmpty, cat.find(dp) != nil {
+            return dp
+        }
+        let resolved = cat.resolveAgentPolicy(agentRecord?.permission)
+        return resolved.isEmpty ? nil : resolved
+    }
+
     private var activeTrigger: ComposerTrigger? {
         guard !suggestionDismissed else { return nil }
         return ComposerTrigger.detect(in: replyText)
@@ -369,7 +426,7 @@ struct TopicDetailView: View {
         store.listWaitableRuns(
             deviceId: route.deviceId,
             currentRoots: agentRecord?.workspaceRoots ?? [],
-            excludeSessionId: route.topicId,
+            excludeSessionId: currentTopicId,
             excludeRunId: editingQueuedRun?.id
         )
     }
@@ -410,6 +467,11 @@ struct TopicDetailView: View {
         if let ap = active.provider, !ap.isEmpty, let ep = effectiveProviderId, !ep.isEmpty, ap != ep {
             return false
         }
+        if let aPerm = active.permission, !aPerm.isEmpty,
+           let ePerm = effectiveComposerPermission, !ePerm.isEmpty,
+           aPerm != ePerm {
+            return false
+        }
         return true
     }
 
@@ -426,6 +488,8 @@ struct TopicDetailView: View {
                     let items = displayRuns
                     let viewIDs = items.map(\.id)
                     let lastRunId = contiguousRuns.last?.id
+                    let childRequestsByRun = localChildRequestsByRun
+                    let outgoingDelegations = chatDelegations?.outgoing
                     ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
                         let shouldAnimate = arrivalState.shouldAnimateEntrance(
                             for: item.id,
@@ -438,7 +502,9 @@ struct TopicDetailView: View {
                             item: item,
                             topic: topic,
                             canRetry: item.run.id == lastRunId,
-                            shouldAnimate: shouldAnimate
+                            shouldAnimate: shouldAnimate,
+                            delegatedRuns: outgoingDelegations?[item.run.id] ?? [],
+                            childRequestsByRun: childRequestsByRun
                         )
                     }
                 }
@@ -577,22 +643,27 @@ struct TopicDetailView: View {
                         activePeekItem = .fromRun(dRun)
                     },
                     onStopOne: { dRun in
+                        let targetChatId = currentChatId
+                        let targetIsPrivate = currentIsPrivate
                         Task {
                             await store.stopDelegationRun(
                                 deviceId: route.deviceId,
-                                chatId: route.chatId,
-                                isPrivate: route.isPrivate,
+                                chatId: targetChatId,
+                                isPrivate: targetIsPrivate,
                                 run: dRun
                             )
                         }
                     },
                     onStopAll: {
+                        let targetChatId = currentChatId
+                        let targetIsPrivate = currentIsPrivate
+                        let targetTopicId = currentTopicId
                         Task {
                             await store.stopAllSessionDelegations(
                                 deviceId: route.deviceId,
-                                chatId: route.chatId,
-                                isPrivate: route.isPrivate,
-                                sessionId: route.topicId
+                                chatId: targetChatId,
+                                isPrivate: targetIsPrivate,
+                                sessionId: targetTopicId
                             )
                         }
                     }
@@ -622,6 +693,7 @@ struct TopicDetailView: View {
             isEnabled: inputFocused && isComposerEmpty
         )
         .modifier(TimelineScrollAnchor(
+            conversationKey: activeTopicTaskKey,
             firstID: displayedRunViewIDs.first,
             lastID: displayedRunViewIDs.last,
             latestToken: latestRunToken,
@@ -662,7 +734,7 @@ struct TopicDetailView: View {
             topicScrollView
 
             RightEdgeDrawerOverlay(
-                isOpen: $isDrawerOpen,
+                controller: drawerController,
                 store: store,
                 deviceId: route.deviceId,
                 agentId: route.agentId,
@@ -670,58 +742,85 @@ struct TopicDetailView: View {
                 agentAvatar: agentRecord?.avatar,
                 agentAvatarSpec: agentRecord?.avatarSpec,
                 currentChatId: nil,
-                currentTopicId: route.topicId,
+                currentTopicId: currentTopicId,
                 onDismissKeyboard: {
                     dismissKeyboardOnNavigation()
                 },
                 onSelectTopic: { item in
-                    guard item.id != route.topicId || item.chatId != route.chatId || item.isPrivate != route.isPrivate else { return }
-                    persistCurrentDraft(immediate: true)
-                    store.recordLastExitedChat(deviceId: route.deviceId, agentId: route.agentId, chatId: item.chatId)
+                    guard item.id != currentTopicId || item.chatId != currentChatId || item.isPrivate != currentIsPrivate else {
+                        drawerController.close(fast: true)
+                        return
+                    }
+                    persistCurrentDraft(immediate: false)
                     store.prepareTopicForOpen(
                         deviceId: route.deviceId,
                         chatId: item.chatId,
                         isPrivate: item.isPrivate,
                         topicId: item.id
                     )
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) {
-                        onSelectTopic(TopicRoute(
+                    let targetChatId = item.chatId
+                    let targetIsPrivate = item.isPrivate
+                    let targetTopicId = item.id
+                    pendingSwitchTask?.cancel()
+                    drawerController.close(fast: true) {
+                        guard currentTopicId == targetTopicId && currentChatId == targetChatId && currentIsPrivate == targetIsPrivate else { return }
+                        markTopicRead()
+                    }
+                    pendingSwitchTask = Task { @MainActor in
+                        // Yield one runloop turn so the GPU drawer-close spring commits immediately on Frame 0.
+                        await Task.yield()
+                        await store.awaitTopicReadyForSwitch(
                             deviceId: route.deviceId,
-                            agentId: route.agentId,
-                            chatId: item.chatId,
-                            isPrivate: item.isPrivate,
-                            topicId: item.id
-                        ))
+                            chatId: targetChatId,
+                            isPrivate: targetIsPrivate,
+                            topicId: targetTopicId,
+                            timeout: .milliseconds(55)
+                        )
+                        guard !Task.isCancelled else { return }
+                        applyInPlaceTopicSwitch(
+                            chatId: targetChatId,
+                            isPrivate: targetIsPrivate,
+                            topicId: targetTopicId
+                        )
                     }
                 },
                 onSelectChat: { item in
-                    persistCurrentDraft(immediate: true)
-                    store.recordLastExitedChat(deviceId: route.deviceId, agentId: route.agentId, chatId: item.id)
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) {
-                        onSelectChat(ChatRoute(
-                            deviceId: route.deviceId,
-                            agentId: route.agentId,
-                            chatId: item.id,
-                            isPrivate: item.isPrivate,
-                            initialTopicId: nil
-                        ))
+                    persistCurrentDraft(immediate: false)
+                    store.prepareChatForOpen(
+                        deviceId: route.deviceId,
+                        chatId: item.id,
+                        isPrivate: item.isPrivate
+                    )
+                    let targetRoute = ChatRoute(
+                        deviceId: route.deviceId,
+                        agentId: route.agentId,
+                        chatId: item.id,
+                        isPrivate: item.isPrivate,
+                        initialTopicId: nil
+                    )
+                    pendingSwitchTask?.cancel()
+                    drawerController.close(fast: true) {
+                        store.recordLastExitedChat(deviceId: route.deviceId, agentId: route.agentId, chatId: item.id)
+                        onSelectChat(targetRoute)
                     }
                 },
                 onStartNewChat: {
-                    persistCurrentDraft(immediate: true)
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) {
-                        onStartNewChat(ChatRoute(
-                            deviceId: route.deviceId,
-                            agentId: route.agentId,
-                            chatId: nil,
-                            isPrivate: false,
-                            initialTopicId: nil
-                        ))
+                    persistCurrentDraft(immediate: false)
+                    let targetRoute = ChatRoute(
+                        deviceId: route.deviceId,
+                        agentId: route.agentId,
+                        chatId: nil,
+                        isPrivate: false,
+                        initialTopicId: nil
+                    )
+                    pendingSwitchTask?.cancel()
+                    drawerController.close(fast: true) {
+                        onStartNewChat(targetRoute)
                     }
                 }
             )
         }
-        .background(InteractivePopEnabler(isEnabled: !isDrawerOpen))
+        .background(DrawerInteractivePopGuard(controller: drawerController))
         .chatLinkHandling(ChatLinkContext(
             device: store.devices.first { $0.id == route.deviceId },
             agentId: route.agentId,
@@ -735,29 +834,38 @@ struct TopicDetailView: View {
         .onAppear {
             isVisible = true
             reconcileArrivalState()
-            store.activeChatKey = store.chatKey(deviceId: route.deviceId, chatId: route.chatId, isPrivate: route.isPrivate)
-            store.activeTopicId = route.topicId
-            store.recordLastExitedChat(deviceId: route.deviceId, agentId: route.agentId, chatId: route.chatId)
+            store.activeChatKey = store.chatKey(deviceId: route.deviceId, chatId: currentChatId, isPrivate: currentIsPrivate)
+            store.activeTopicId = currentTopicId
+            store.recordLastExitedChat(deviceId: route.deviceId, agentId: route.agentId, chatId: currentChatId)
             markTopicRead()
         }
-        .task {
-            markTopicRead()
+        .task(id: activeTopicTaskKey) {
+            let targetChatId = currentChatId
+            let targetIsPrivate = currentIsPrivate
+            let targetTopicId = currentTopicId
+            if !drawerController.isPresented {
+                markTopicRead()
+            }
             await store.loadTopic(
                 deviceId: route.deviceId,
-                chatId: route.chatId,
-                isPrivate: route.isPrivate,
-                topicId: route.topicId
+                chatId: targetChatId,
+                isPrivate: targetIsPrivate,
+                topicId: targetTopicId
             )
+            guard !Task.isCancelled,
+                  currentChatId == targetChatId,
+                  currentIsPrivate == targetIsPrivate,
+                  currentTopicId == targetTopicId else { return }
             initialLoadFinished = true
-            if !Task.isCancelled {
-                finishFreshUnreadFetch()
+            finishFreshUnreadFetch()
+            if !drawerController.isPresented {
                 markTopicRead()
             }
             await store.loadComposerMeta(
                 deviceId: route.deviceId,
                 agentId: route.agentId,
-                chatId: route.chatId,
-                sessionId: route.topicId,
+                chatId: targetChatId,
+                sessionId: targetTopicId,
                 providerId: effectiveProviderId
             )
         }
@@ -771,12 +879,14 @@ struct TopicDetailView: View {
             advanceUnreadStart()
         }
         .onChange(of: selectedProviderId) { _, newProvider in
+            let targetChatId = currentChatId
+            let targetTopicId = currentTopicId
             Task {
                 await store.loadComposerMeta(
                     deviceId: route.deviceId,
                     agentId: route.agentId,
-                    chatId: route.chatId,
-                    sessionId: route.topicId,
+                    chatId: targetChatId,
+                    sessionId: targetTopicId,
                     providerId: newProvider
                 )
             }
@@ -807,9 +917,12 @@ struct TopicDetailView: View {
         }
         .onDisappear {
             isVisible = false
+            pendingSwitchTask?.cancel()
+            pendingSwitchTask = nil
+            restoreFocusAfterModelPicker = false
             dismissKeyboardOnNavigation()
             persistCurrentDraft(immediate: true)
-            if store.activeTopicId == route.topicId {
+            if store.activeTopicId == currentTopicId {
                 store.activeTopicId = nil
             }
         }
@@ -819,7 +932,7 @@ struct TopicDetailView: View {
         .onChange(of: scenePhase) { _, newPhase in
             if newPhase != .active {
                 persistCurrentDraft(immediate: true)
-                store.recordLastExitedChat(deviceId: route.deviceId, agentId: route.agentId, chatId: route.chatId)
+                store.recordLastExitedChat(deviceId: route.deviceId, agentId: route.agentId, chatId: currentChatId)
             }
             markTopicRead()
         }
@@ -853,7 +966,7 @@ struct TopicDetailView: View {
                 store: store,
                 deviceId: route.deviceId,
                 currentAgentId: route.agentId,
-                currentSessionId: route.topicId
+                currentSessionId: currentTopicId
             ) { ref in
                 appendReference(ref, replacingRange: nil)
             }
@@ -875,7 +988,7 @@ struct TopicDetailView: View {
             .presentationDragIndicator(.visible)
             .presentationContentInteraction(.scrolls)
         }
-        .sheet(isPresented: $showModelPicker) {
+        .sheet(isPresented: $showModelPicker, onDismiss: restoreComposerFocusAfterModelPicker) {
             let defs = composerDefaults
             ModelPickerSheetView(
                 store: store,
@@ -891,18 +1004,31 @@ struct TopicDetailView: View {
                 selectedModelId: $selectedModelId,
                 selectedEffort: $selectedEffort,
                 selectedSpeed: $selectedSpeed,
+                showPermissionControl: true,
+                defaultPermission: defs.permission,
+                agentPermissionPolicy: agentRecord?.permission,
+                selectedPermission: $selectedPermission,
+                activeRun: editingQueuedRun == nil ? activeTopicRun : nil,
+                isUpdatingPermission: isUpdatingPermission,
                 onSelectionChanged: { provider, model, effort, speed in
                     store.saveComposerSelection(
                         deviceId: route.deviceId,
                         agentId: route.agentId,
-                        sessionId: route.topicId,
+                        sessionId: currentTopicId,
                         baseRunSequence: latestTopicRunSequence,
                         provider: provider,
                         model: model,
                         effort: effort,
                         speed: speed,
+                        permission: selectedPermission,
                         agentRecord: agentRecord
                     )
+                },
+                onSelectPermission: { permission, liveRun in
+                    handlePermissionSelection(permission, liveRun: liveRun)
+                },
+                onToggleAllowApprovals: { run, allow in
+                    handleToggleAllowApprovals(run: run, allow: allow)
                 }
             )
             .presentationDetents([.fraction(0.72), .large])
@@ -920,7 +1046,7 @@ struct TopicDetailView: View {
                 store: store,
                 deviceId: route.deviceId,
                 agentId: route.agentId,
-                currentSessionId: route.topicId,
+                currentSessionId: currentTopicId,
                 placeholder: "继续回复此话题，支持 Markdown 语法、/ 命令或 @ 引用…",
                 allowModeCommands: false,
                 text: $replyText,
@@ -957,24 +1083,35 @@ struct TopicDetailView: View {
                 defaultModelId: defs.modelId ?? agentRecord?.model,
                 defaultEffort: defs.effort,
                 defaultSpeed: defs.speed,
+                defaultPermission: defs.permission,
                 defaultBadgeText: defs.badgeText,
                 fallbackAgent: agentRecord,
                 selectedProviderId: $selectedProviderId,
                 selectedModelId: $selectedModelId,
                 selectedEffort: $selectedEffort,
                 selectedSpeed: $selectedSpeed,
+                selectedPermission: $selectedPermission,
+                activeRun: editingQueuedRun == nil ? activeTopicRun : nil,
+                isUpdatingPermission: isUpdatingPermission,
                 onModelSelectionChanged: { provider, model, effort, speed in
                     store.saveComposerSelection(
                         deviceId: route.deviceId,
                         agentId: route.agentId,
-                        sessionId: route.topicId,
+                        sessionId: currentTopicId,
                         baseRunSequence: latestTopicRunSequence,
                         provider: provider,
                         model: model,
                         effort: effort,
                         speed: speed,
+                        permission: selectedPermission,
                         agentRecord: agentRecord
                     )
+                },
+                onSelectPermission: { permission, liveRun in
+                    handlePermissionSelection(permission, liveRun: liveRun)
+                },
+                onToggleAllowApprovals: { run, allow in
+                    handleToggleAllowApprovals(run: run, allow: allow)
                 },
                 isSending: isSending,
                 canSend: canSendNow,
@@ -989,8 +1126,8 @@ struct TopicDetailView: View {
             DelegationPeekSheetView(
                 store: store,
                 parentDeviceId: route.deviceId,
-                parentChatId: route.chatId,
-                parentIsPrivate: route.isPrivate,
+                parentChatId: currentChatId,
+                parentIsPrivate: currentIsPrivate,
                 item: peek,
                 onEnterFullConversation: { targetDev, target, isTopic in
                     store.pendingNavigationRoute = ChatRoute(
@@ -1019,9 +1156,13 @@ struct TopicDetailView: View {
         item: DisplayRun,
         topic: TopicSummary,
         canRetry: Bool,
-        shouldAnimate: Bool
+        shouldAnimate: Bool,
+        delegatedRuns: [DelegatedRunSpec],
+        childRequestsByRun: [String: [ArchiveRecord]]
     ) -> some View {
         let run = item.run
+        let targetChatId = currentChatId
+        let targetIsPrivate = currentIsPrivate
         RunTurnView(
             run: run,
             requests: topic.requestsByRun[run.id] ?? [],
@@ -1069,8 +1210,8 @@ struct TopicDetailView: View {
             onOpenRunDependency: { dep in
                 openRunDependency(dep)
             },
-            delegatedRuns: chatDelegations?.outgoing?[run.id] ?? [],
-            localChildRequestsByRun: localChildRequestsByRun,
+            delegatedRuns: delegatedRuns,
+            localChildRequestsByRun: childRequestsByRun,
             onPeekDelegation: { peek in
                 activePeekItem = peek
             },
@@ -1078,8 +1219,8 @@ struct TopicDetailView: View {
                 Task {
                     await store.stopDelegationRun(
                         deviceId: route.deviceId,
-                        chatId: route.chatId,
-                        isPrivate: route.isPrivate,
+                        chatId: targetChatId,
+                        isPrivate: targetIsPrivate,
                         run: dRun
                     )
                 }
@@ -1090,8 +1231,8 @@ struct TopicDetailView: View {
                 Task {
                     await store.answerRemoteDelegationRequest(
                         parentDeviceId: route.deviceId,
-                        chatId: route.chatId,
-                        isPrivate: route.isPrivate,
+                        chatId: targetChatId,
+                        isPrivate: targetIsPrivate,
                         remoteRowId: rowId,
                         requestId: req.id,
                         answer: finalAns,
@@ -1139,9 +1280,12 @@ struct TopicDetailView: View {
                 disabled: isSending,
                 editingRunId: editingQueuedRun?.id,
                 onResumeQueue: {
+                    let targetChatId = currentChatId
+                    let targetIsPrivate = currentIsPrivate
+                    let targetTopicId = currentTopicId
                     Task {
                         do {
-                            try await store.resumeQueue(deviceId: route.deviceId, chatId: route.chatId, isPrivate: route.isPrivate, sessionId: route.topicId)
+                            try await store.resumeQueue(deviceId: route.deviceId, chatId: targetChatId, isPrivate: targetIsPrivate, sessionId: targetTopicId)
                         } catch {
                             inlineError = error.localizedDescription
                         }
@@ -1174,9 +1318,9 @@ struct TopicDetailView: View {
 
     private var topicHeader: some View {
         let hasOtherUnreadTopics = store.agentDrawerData(deviceId: route.deviceId, agentId: route.agentId)
-            .activeTopics.contains { $0.id != route.topicId && $0.isUnread }
-        let isTopicPinned = topic?.isPinned ?? store.isTopicPinned(deviceId: route.deviceId, topicId: route.topicId)
-        let delSource = topic?.delegationSource ?? chatDelegations?.sources?[route.topicId] ?? chatDelegations?.source
+            .activeTopics.contains { $0.id != currentTopicId && $0.isUnread }
+        let isTopicPinned = topic?.isPinned ?? store.isTopicPinned(deviceId: route.deviceId, topicId: currentTopicId)
+        let delSource = topic?.delegationSource ?? chatDelegations?.sources?[currentTopicId] ?? chatDelegations?.source
 
         return VStack(spacing: 2) {
             ConversationTopBar(
@@ -1187,14 +1331,14 @@ struct TopicDetailView: View {
                 agentName: agentName,
                 agentRoots: agentRecord?.workspaceRoots ?? [],
                 primaryRootId: agentRecord?.primaryRootId,
-                chatId: route.chatId,
-                sessionId: route.topicId,
+                chatId: currentChatId,
+                sessionId: currentTopicId,
                 showDrawerUnreadDot: hasOtherUnreadTopics,
                 isPinned: isTopicPinned,
                 onTogglePin: {
                     store.toggleTopicPin(
                         deviceId: route.deviceId,
-                        topicId: route.topicId,
+                        topicId: currentTopicId,
                         title: topicTitle
                     )
                 },
@@ -1232,6 +1376,23 @@ struct TopicDetailView: View {
         composerController.resignFocus()
     }
 
+    private func openModelPicker() {
+        restoreFocusAfterModelPicker = inputFocused || composerController.isFocused
+        dismissComposerKeyboard()
+        showModelPicker = true
+    }
+
+    private func restoreComposerFocusAfterModelPicker() {
+        guard restoreFocusAfterModelPicker else { return }
+        restoreFocusAfterModelPicker = false
+        guard isVisible, !drawerController.isOpen, !showExpandedComposer, !showModelPicker else { return }
+        inputFocused = true
+        DispatchQueue.main.async {
+            guard inputFocused, isVisible, !drawerController.isOpen, !showExpandedComposer, !showModelPicker else { return }
+            composerController.requestFocus()
+        }
+    }
+
     private func dismissKeyboardOnNavigation() {
         inputFocused = false
         composerController.resignFocus()
@@ -1240,9 +1401,104 @@ struct TopicDetailView: View {
 
     private func openDrawer() {
         dismissKeyboardOnNavigation()
-        persistCurrentDraft(immediate: true)
-        Haptics.light()
-        isDrawerOpen = true
+        persistCurrentDraft(immediate: false)
+        drawerController.open(haptic: true)
+    }
+
+    private func restoreDraft(forTopicId topicId: String) {
+        editingQueuedRun = nil
+        preEditDraft = nil
+        let key = store.topicDraftKey(deviceId: route.deviceId, topicId: topicId)
+        if let draft = store.composerDraft(forKey: key) {
+            replyText = draft.text
+            draftReferences = draft.references
+            draftAttachments = draft.attachments.map(DraftAttachmentItem.fromPersisted)
+            afterRunIds = draft.afterRunIds
+        } else {
+            replyText = ""
+            draftReferences = []
+            draftAttachments = []
+            afterRunIds = nil
+        }
+        suggestionDismissed = false
+    }
+
+    @discardableResult
+    private func prepareUnreadStart(chatId: String, isPrivate: Bool, topicId: String) -> Bool {
+        unreadAnchorID = nil
+        unreadAnchorMeasurement = nil
+        pendingUnread = nil
+        awaitingFreshUnreadFetch = true
+        let snap = store.timelineSnapshot(deviceId: route.deviceId, chatId: chatId, isPrivate: isPrivate)
+        let targetTopic = snap.topics.first(where: { $0.id == topicId })
+        let indexSess = store.mergedIndex(for: route.deviceId).first {
+            $0.kind == "session" && $0.id == topicId
+        }
+        let serverRead = indexSess?.readSequence ?? 0
+        let preReadCursor = store.effectiveReadCursor(
+            deviceId: route.deviceId,
+            sessionId: topicId,
+            serverReadSequence: serverRead
+        )
+        let unreadSeq = max(targetTopic?.unreadSequence ?? 0, indexSess?.unreadSequence ?? 0)
+        openUnreadBaseline = OpenUnreadBaseline(
+            sessionId: topicId,
+            readCursor: preReadCursor
+        )
+        guard unreadSeq > preReadCursor else { return false }
+        var pending = PendingUnreadStart(
+            sessionId: topicId,
+            readCursor: preReadCursor,
+            unreadSequence: unreadSeq
+        )
+        let cachedRuns = Self.resolvedContiguousRuns(
+            store: store,
+            deviceId: route.deviceId,
+            chatId: chatId,
+            isPrivate: isPrivate,
+            topicId: topicId,
+            topic: targetTopic
+        )
+        let match = pickFirstUnreadRun(runs: cachedRuns, readCursor: preReadCursor)
+        if match.matched, let target = match.run {
+            ensureRunVisible(runId: target.id, in: cachedRuns)
+            pending.alignedRunId = target.id
+            requestUnreadAnchor(runId: target.id)
+        }
+        pendingUnread = pending
+        return true
+    }
+
+    private func applyInPlaceTopicSwitch(chatId: String, isPrivate: Bool, topicId: String) {
+        var tx = Transaction()
+        tx.disablesAnimations = true
+        withTransaction(tx) {
+            editingQueuedRun = nil
+            preEditDraft = nil
+            inlineError = nil
+            selectedProviderId = nil
+            selectedModelId = nil
+            selectedEffort = nil
+            selectedSpeed = nil
+            selectedPermission = nil
+            visibleRunLimit = 25
+            initialLoadFinished = false
+            arrivalState.reset()
+            currentChatId = chatId
+            currentIsPrivate = isPrivate
+            currentTopicId = topicId
+            restoreDraft(forTopicId: topicId)
+            let armedUnread = prepareUnreadStart(chatId: chatId, isPrivate: isPrivate, topicId: topicId)
+            if !armedUnread {
+                followRequest &+= 1
+            }
+        }
+        store.activeChatKey = store.chatKey(deviceId: route.deviceId, chatId: chatId, isPrivate: isPrivate)
+        store.activeTopicId = topicId
+        store.recordLastExitedChat(deviceId: route.deviceId, agentId: route.agentId, chatId: chatId)
+        if !drawerController.isPresented {
+            markTopicRead()
+        }
     }
 
     private func currentDraftPayload() -> ComposerDraft {
@@ -1278,7 +1534,7 @@ struct TopicDetailView: View {
                         return store.mentionCandidates(
                             deviceId: route.deviceId,
                             currentAgentId: route.agentId,
-                            currentSessionId: route.topicId,
+                            currentSessionId: currentTopicId,
                             query: q
                         )
                     }
@@ -1422,14 +1678,15 @@ struct TopicDetailView: View {
                         speed: modelState.speed,
                         action: {
                             Haptics.light()
-                            dismissComposerKeyboard()
-                            showModelPicker = true
+                            openModelPicker()
+                            let targetChatId = currentChatId
+                            let targetTopicId = currentTopicId
                             Task {
                                 await store.loadComposerMeta(
                                     deviceId: route.deviceId,
                                     agentId: route.agentId,
-                                    chatId: route.chatId,
-                                    sessionId: route.topicId,
+                                    chatId: targetChatId,
+                                    sessionId: targetTopicId,
                                     providerId: effectiveProviderId
                                 )
                             }
@@ -1483,13 +1740,17 @@ struct TopicDetailView: View {
     private func retryTopicLoad() {
         Haptics.light()
         initialLoadFinished = false
+        let targetChatId = currentChatId
+        let targetIsPrivate = currentIsPrivate
+        let targetTopicId = currentTopicId
         Task {
             await store.loadTopic(
                 deviceId: route.deviceId,
-                chatId: route.chatId,
-                isPrivate: route.isPrivate,
-                topicId: route.topicId
+                chatId: targetChatId,
+                isPrivate: targetIsPrivate,
+                topicId: targetTopicId
             )
+            guard currentChatId == targetChatId && currentIsPrivate == targetIsPrivate && currentTopicId == targetTopicId else { return }
             initialLoadFinished = true
         }
     }
@@ -1500,12 +1761,15 @@ struct TopicDetailView: View {
         let prevRemaining = remainingOlderCount
         visibleRunLimit += 25
         if prevRemaining <= 25 && hasMoreRemote {
+            let targetChatId = currentChatId
+            let targetIsPrivate = currentIsPrivate
+            let targetTopicId = currentTopicId
             Task {
                 await store.loadOlderTopicRuns(
                     deviceId: route.deviceId,
-                    chatId: route.chatId,
-                    isPrivate: route.isPrivate,
-                    topicId: route.topicId
+                    chatId: targetChatId,
+                    isPrivate: targetIsPrivate,
+                    topicId: targetTopicId
                 )
             }
         }
@@ -1541,7 +1805,7 @@ struct TopicDetailView: View {
             let freshUnread = topic?.unreadSequence ?? 0
             if freshUnread > baseline.readCursor {
                 pendingUnread = PendingUnreadStart(
-                    sessionId: route.topicId,
+                    sessionId: currentTopicId,
                     readCursor: baseline.readCursor,
                     unreadSequence: freshUnread
                 )
@@ -1587,12 +1851,15 @@ struct TopicDetailView: View {
             if !isLoadingOlder {
                 pending.pagesFetched += 1
                 pendingUnread = pending
+                let targetChatId = currentChatId
+                let targetIsPrivate = currentIsPrivate
+                let targetTopicId = currentTopicId
                 Task {
                     await store.loadOlderTopicRuns(
                         deviceId: route.deviceId,
-                        chatId: route.chatId,
-                        isPrivate: route.isPrivate,
-                        topicId: route.topicId
+                        chatId: targetChatId,
+                        isPrivate: targetIsPrivate,
+                        topicId: targetTopicId
                     )
                 }
             } else {
@@ -1622,12 +1889,15 @@ struct TopicDetailView: View {
         guard let uSeq = topic?.unreadSequence, uSeq > 0 else { return }
         store.markSessionsRead(
             deviceId: route.deviceId,
-            marks: [ReadMark(sessionId: route.topicId, sequence: uSeq)]
+            marks: [ReadMark(sessionId: currentTopicId, sequence: uSeq)]
         )
     }
 
     private func buildSelection() -> ModelSelection? {
-        let hasOverride = selectedProviderId != nil || selectedModelId != nil || selectedEffort != nil || selectedSpeed != nil
+        let explicitPerm = selectedPermission?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let sessionPerm = (selectedProviderId == nil) ? composerDefaults.permission : nil
+        let perm = (explicitPerm?.isEmpty == false) ? explicitPerm : ((sessionPerm?.isEmpty == false && composerDefaults.isRemembered) ? sessionPerm : nil)
+        let hasOverride = selectedProviderId != nil || selectedModelId != nil || selectedEffort != nil || selectedSpeed != nil || perm != nil
         guard hasOverride || composerDefaults.isRemembered else { return nil }
         let modelState = resolvedComposerModel
         let speed = selectedSpeed ?? modelState.speed
@@ -1637,8 +1907,87 @@ struct TopicDetailView: View {
             effort: selectedEffort ?? modelState.effort,
             fast: speed == "fast",
             speed: speed.isEmpty ? nil : speed,
-            permission: nil
+            permission: perm
         )
+    }
+
+    private func handlePermissionSelection(_ permission: String, liveRun: ArchiveRecord?) {
+        let modelState = resolvedComposerModel
+        let prov = selectedProviderId ?? modelState.providerId ?? agentRecord?.provider ?? ""
+        let mod = selectedModelId ?? modelState.modelId ?? agentRecord?.model ?? ""
+        let eff = selectedEffort ?? modelState.effort
+        let spd = selectedSpeed ?? modelState.speed
+
+        if let liveRun {
+            isUpdatingPermission = true
+            Task {
+                defer { isUpdatingPermission = false }
+                do {
+                    try await store.setRunPermission(
+                        deviceId: route.deviceId,
+                        chatId: currentChatId,
+                        isPrivate: currentIsPrivate,
+                        sessionId: currentTopicId,
+                        runId: liveRun.id,
+                        permission: permission
+                    )
+                    selectedPermission = permission
+                    store.saveSessionPermission(
+                        deviceId: route.deviceId,
+                        sessionId: currentTopicId,
+                        baseRunSequence: latestTopicRunSequence,
+                        provider: prov,
+                        model: mod,
+                        effort: eff,
+                        speed: spd,
+                        permission: permission
+                    )
+                    let cat = PermissionHelper.effectiveCatalog(
+                        for: effectiveProviderCatalog,
+                        fallbackProviderType: effectiveProviderId,
+                        globalMode: store.effectiveGlobalPermissionMode(for: route.deviceId)
+                    )
+                    let label = PermissionHelper.label(providerType: cat.providerType, optionId: permission, fallbackName: cat.find(permission)?.name)
+                    store.showBanner("已切换权限为「\(label)」")
+                } catch {
+                    Haptics.error()
+                    inlineError = error.localizedDescription
+                }
+            }
+        } else {
+            selectedPermission = permission
+            store.saveSessionPermission(
+                deviceId: route.deviceId,
+                sessionId: currentTopicId,
+                baseRunSequence: latestTopicRunSequence,
+                provider: prov,
+                model: mod,
+                effort: eff,
+                speed: spd,
+                permission: permission
+            )
+        }
+    }
+
+    private func handleToggleAllowApprovals(run: ArchiveRecord, allow: Bool) {
+        isUpdatingPermission = true
+        Task {
+            defer { isUpdatingPermission = false }
+            do {
+                try await store.setRunApprovals(
+                    deviceId: route.deviceId,
+                    chatId: currentChatId,
+                    isPrivate: currentIsPrivate,
+                    sessionId: currentTopicId,
+                    runId: run.id,
+                    allow: allow
+                )
+                store.showBanner(allow ? "本轮已开启自动批准" : "已恢复本轮询问确认")
+            } catch {
+                Haptics.error()
+                inlineError = error.localizedDescription
+            }
+        }
     }
 
     private func appendReference(_ ref: MessageReference, replacingRange: Range<String.Index>?, refocusInline: Bool = true) {
@@ -1662,6 +2011,7 @@ struct TopicDetailView: View {
     private func handlePickedPhotos(_ items: [PhotosPickerItem]) {
         let originDraftKey = activeDraftKey
         let chatKey = parentChatKey
+        let targetChatId = currentChatId
         for (idx, item) in items.enumerated() {
             guard draftAttachments.count < 8 else { break }
             let draftId = UUID()
@@ -1671,17 +2021,21 @@ struct TopicDetailView: View {
             ))
             Task {
                 guard let prepared = await ComposerMediaHelper.preparePhoto(item: item, index: idx + 1) else {
-                    updateDraftAttachment(draftId) { $0.isUploading = false; $0.error = "读取图片失败" }
+                    if activeDraftKey == originDraftKey {
+                        updateDraftAttachment(draftId) { $0.isUploading = false; $0.error = "读取图片失败" }
+                    }
                     return
                 }
-                updateDraftAttachment(draftId) {
-                    $0.thumbnail = prepared.thumbnail
-                    $0.fileName = prepared.fileName
+                if activeDraftKey == originDraftKey {
+                    updateDraftAttachment(draftId) {
+                        $0.thumbnail = prepared.thumbnail
+                        $0.fileName = prepared.fileName
+                    }
                 }
                 do {
                     let ref = try await store.uploadAttachment(
                         deviceId: route.deviceId,
-                        chatId: route.chatId,
+                        chatId: targetChatId,
                         agentId: route.agentId,
                         fileName: prepared.fileName,
                         data: prepared.data
@@ -1692,7 +2046,7 @@ struct TopicDetailView: View {
                         isImage: true,
                         uploaded: ref
                     )
-                    if isVisible {
+                    if isVisible && activeDraftKey == originDraftKey {
                         if draftAttachments.contains(where: { $0.id == draftId }) {
                             updateDraftAttachment(draftId) {
                                 $0.uploaded = ref
@@ -1709,9 +2063,11 @@ struct TopicDetailView: View {
                         )
                     }
                 } catch {
-                    updateDraftAttachment(draftId) {
-                        $0.isUploading = false
-                        $0.error = error.localizedDescription
+                    if activeDraftKey == originDraftKey {
+                        updateDraftAttachment(draftId) {
+                            $0.isUploading = false
+                            $0.error = error.localizedDescription
+                        }
                     }
                 }
             }
@@ -1721,6 +2077,7 @@ struct TopicDetailView: View {
     private func handlePickedFiles(_ urls: [URL]) {
         let originDraftKey = activeDraftKey
         let chatKey = parentChatKey
+        let targetChatId = currentChatId
         for url in urls {
             guard draftAttachments.count < 8 else { break }
             let draftId = UUID()
@@ -1731,17 +2088,21 @@ struct TopicDetailView: View {
             ))
             Task {
                 guard let prepared = await ComposerMediaHelper.prepareFile(url: url) else {
-                    updateDraftAttachment(draftId) { $0.isUploading = false; $0.error = "文件超过 8MB 或不可读" }
+                    if activeDraftKey == originDraftKey {
+                        updateDraftAttachment(draftId) { $0.isUploading = false; $0.error = "文件超过 8MB 或不可读" }
+                    }
                     return
                 }
-                updateDraftAttachment(draftId) {
-                    $0.fileName = prepared.fileName
-                    $0.thumbnail = prepared.thumbnail
+                if activeDraftKey == originDraftKey {
+                    updateDraftAttachment(draftId) {
+                        $0.fileName = prepared.fileName
+                        $0.thumbnail = prepared.thumbnail
+                    }
                 }
                 do {
                     let ref = try await store.uploadAttachment(
                         deviceId: route.deviceId,
-                        chatId: route.chatId,
+                        chatId: targetChatId,
                         agentId: route.agentId,
                         fileName: prepared.fileName,
                         data: prepared.data
@@ -1752,7 +2113,7 @@ struct TopicDetailView: View {
                         isImage: false,
                         uploaded: ref
                     )
-                    if isVisible {
+                    if isVisible && activeDraftKey == originDraftKey {
                         if draftAttachments.contains(where: { $0.id == draftId }) {
                             updateDraftAttachment(draftId) {
                                 $0.uploaded = ref
@@ -1769,9 +2130,11 @@ struct TopicDetailView: View {
                         )
                     }
                 } catch {
-                    updateDraftAttachment(draftId) {
-                        $0.isUploading = false
-                        $0.error = error.localizedDescription
+                    if activeDraftKey == originDraftKey {
+                        updateDraftAttachment(draftId) {
+                            $0.isUploading = false
+                            $0.error = error.localizedDescription
+                        }
                     }
                 }
             }
@@ -1812,14 +2175,15 @@ struct TopicDetailView: View {
         case "model":
             replyText.replaceSubrange(range, with: "")
             suggestionDismissed = true
-            dismissComposerKeyboard()
-            showModelPicker = true
+            openModelPicker()
+            let targetChatId = currentChatId
+            let targetTopicId = currentTopicId
             Task {
                 await store.loadComposerMeta(
                     deviceId: route.deviceId,
                     agentId: route.agentId,
-                    chatId: route.chatId,
-                    sessionId: route.topicId,
+                    chatId: targetChatId,
+                    sessionId: targetTopicId,
                     providerId: effectiveProviderId
                 )
             }
@@ -1857,11 +2221,13 @@ struct TopicDetailView: View {
         if let e = run.effort, !e.isEmpty { selectedEffort = e }
         let sp = run.resolvedSpeed
         selectedSpeed = sp.isEmpty ? nil : sp
+        selectedPermission = (run.permission?.isEmpty == false) ? run.permission : nil
         inputFocused = true
     }
 
     private func cancelEditingQueuedRun() {
         editingQueuedRun = nil
+        selectedPermission = nil
         if let prev = preEditDraft {
             preEditDraft = nil
             replyText = prev.text
@@ -1880,20 +2246,34 @@ struct TopicDetailView: View {
         dismissKeyboardOnNavigation()
         persistCurrentDraft(immediate: true)
         if dep.topic == true {
-            guard dep.sessionId != route.topicId || dep.chatId != route.chatId else { return }
-            onSelectTopic(TopicRoute(
-                deviceId: route.deviceId,
-                agentId: dep.agentId,
-                chatId: dep.chatId,
-                isPrivate: route.isPrivate,
-                topicId: dep.sessionId
-            ))
+            guard dep.sessionId != currentTopicId || dep.chatId != currentChatId else { return }
+            if dep.agentId == route.agentId {
+                store.prepareTopicForOpen(
+                    deviceId: route.deviceId,
+                    chatId: dep.chatId,
+                    isPrivate: currentIsPrivate,
+                    topicId: dep.sessionId
+                )
+                applyInPlaceTopicSwitch(
+                    chatId: dep.chatId,
+                    isPrivate: currentIsPrivate,
+                    topicId: dep.sessionId
+                )
+            } else {
+                onSelectTopic(TopicRoute(
+                    deviceId: route.deviceId,
+                    agentId: dep.agentId,
+                    chatId: dep.chatId,
+                    isPrivate: currentIsPrivate,
+                    topicId: dep.sessionId
+                ))
+            }
         } else if !dep.chatId.isEmpty {
             onSelectChat(ChatRoute(
                 deviceId: route.deviceId,
                 agentId: dep.agentId,
                 chatId: dep.chatId,
-                isPrivate: route.isPrivate,
+                isPrivate: currentIsPrivate,
                 initialTopicId: nil
             ))
         }
@@ -1906,6 +2286,10 @@ struct TopicDetailView: View {
         let uploadedIds = uploadedRefs.map(\.id)
         guard (!text.isEmpty || !uploadedIds.isEmpty), !isSending else { return }
 
+        let targetChatId = currentChatId
+        let targetIsPrivate = currentIsPrivate
+        let targetTopicId = currentTopicId
+
         // 1. Editing an existing queued message in this topic
         if let editing = editingQueuedRun {
             Haptics.light()
@@ -1913,6 +2297,7 @@ struct TopicDetailView: View {
             let savedAfterIds = afterRunIds
             let resolvedRefs = ComposerMediaHelper.resolveReferences(in: text, references: draftReferences)
             let savedPreEdit = preEditDraft
+            let originDraftKey = activeDraftKey
 
             isSending = true
             inlineError = nil
@@ -1922,10 +2307,10 @@ struct TopicDetailView: View {
                     _ = try await store.sendMessage(
                         deviceId: route.deviceId,
                         agentId: route.agentId,
-                        chatId: route.chatId,
-                        isPrivate: route.isPrivate,
+                        chatId: targetChatId,
+                        isPrivate: targetIsPrivate,
                         text: text,
-                        mode: .topicReply(route.topicId),
+                        mode: .topicReply(targetTopicId),
                         selection: selection,
                         attachmentIds: uploadedIds.isEmpty ? nil : uploadedIds,
                         references: resolvedRefs.isEmpty ? nil : resolvedRefs,
@@ -1933,6 +2318,7 @@ struct TopicDetailView: View {
                         afterRunIds: savedAfterIds,
                         editRunId: editing.id
                     )
+                    guard activeDraftKey == originDraftKey else { return }
                     editingQueuedRun = nil
                     preEditDraft = nil
                     if let prev = savedPreEdit {
@@ -1982,10 +2368,10 @@ struct TopicDetailView: View {
             let pending = store.beginPendingSend(
                 deviceId: route.deviceId,
                 agentId: route.agentId,
-                chatId: route.chatId,
-                isPrivate: route.isPrivate,
+                chatId: targetChatId,
+                isPrivate: targetIsPrivate,
                 text: text,
-                mode: .topicReply(route.topicId),
+                mode: .topicReply(targetTopicId),
                 attachments: uploadedRefs,
                 selection: selection
             )
@@ -2014,10 +2400,10 @@ struct TopicDetailView: View {
                 _ = try await store.sendMessage(
                     deviceId: route.deviceId,
                     agentId: route.agentId,
-                    chatId: route.chatId,
-                    isPrivate: route.isPrivate,
+                    chatId: targetChatId,
+                    isPrivate: targetIsPrivate,
                     text: text,
-                    mode: .topicReply(route.topicId),
+                    mode: .topicReply(targetTopicId),
                     selection: selection,
                     attachmentIds: uploadedIds.isEmpty ? nil : uploadedIds,
                     references: resolvedRefs.isEmpty ? nil : resolvedRefs,
@@ -2044,16 +2430,20 @@ struct TopicDetailView: View {
                     topicChatKey: chatKey,
                     immediate: true
                 )
-                replyText = rawText
-                draftAttachments = savedAttachments
-                draftReferences = savedReferences
-                afterRunIds = savedAfterIds
+                if activeDraftKey == sourceDraftKey {
+                    replyText = rawText
+                    draftAttachments = savedAttachments
+                    draftReferences = savedReferences
+                    afterRunIds = savedAfterIds
+                }
                 inlineError = error.localizedDescription
             }
         }
     }
 
     private func handleQueueAction(run: ArchiveRecord, action: String, steerRunId: String? = nil) {
+        let targetChatId = currentChatId
+        let targetIsPrivate = currentIsPrivate
         isSending = true
         inlineError = nil
         Task {
@@ -2061,8 +2451,8 @@ struct TopicDetailView: View {
             do {
                 try await store.queueAction(
                     deviceId: route.deviceId,
-                    chatId: route.chatId,
-                    isPrivate: route.isPrivate,
+                    chatId: targetChatId,
+                    isPrivate: targetIsPrivate,
                     sessionId: run.sessionId,
                     runId: run.id,
                     action: action,
@@ -2075,6 +2465,8 @@ struct TopicDetailView: View {
     }
 
     private func handleBranchQueuedRunToTopic(run: ArchiveRecord) {
+        let targetChatId = currentChatId
+        let targetIsPrivate = currentIsPrivate
         isSending = true
         inlineError = nil
         let sel: ModelSelection? = (run.provider?.isEmpty == false) ? ModelSelection(
@@ -2091,8 +2483,8 @@ struct TopicDetailView: View {
                 let receipt = try await store.sendMessage(
                     deviceId: route.deviceId,
                     agentId: route.agentId,
-                    chatId: route.chatId,
-                    isPrivate: route.isPrivate,
+                    chatId: targetChatId,
+                    isPrivate: targetIsPrivate,
                     text: run.text ?? "",
                     mode: .newTopic,
                     selection: sel,
@@ -2104,13 +2496,18 @@ struct TopicDetailView: View {
                     referenceSource: true
                 )
                 if let newTopicId = receipt.sessionId, !newTopicId.isEmpty {
-                    onSelectTopic(TopicRoute(
+                    let nextChatId = receipt.chatId ?? targetChatId
+                    store.prepareTopicForOpen(
                         deviceId: route.deviceId,
-                        agentId: route.agentId,
-                        chatId: receipt.chatId ?? route.chatId,
-                        isPrivate: route.isPrivate,
+                        chatId: nextChatId,
+                        isPrivate: targetIsPrivate,
                         topicId: newTopicId
-                    ))
+                    )
+                    applyInPlaceTopicSwitch(
+                        chatId: nextChatId,
+                        isPrivate: targetIsPrivate,
+                        topicId: newTopicId
+                    )
                 }
             } catch {
                 inlineError = error.localizedDescription
@@ -2119,13 +2516,15 @@ struct TopicDetailView: View {
     }
 
     private func handleCancelTimeout(requestId: String) {
+        let targetChatId = currentChatId
+        let targetIsPrivate = currentIsPrivate
         inlineError = nil
         Task {
             do {
                 try await store.cancelRequestTimeout(
                     deviceId: route.deviceId,
-                    chatId: route.chatId,
-                    isPrivate: route.isPrivate,
+                    chatId: targetChatId,
+                    isPrivate: targetIsPrivate,
                     requestId: requestId
                 )
             } catch {
@@ -2135,6 +2534,8 @@ struct TopicDetailView: View {
     }
 
     private func handleAnswer(request: ArchiveRecord, answer: RequestAnswer?, allowRun: Bool) {
+        let targetChatId = currentChatId
+        let targetIsPrivate = currentIsPrivate
         cancelUnreadStartForExplicitFollow()
         followRequest &+= 1
         isSending = true
@@ -2144,8 +2545,8 @@ struct TopicDetailView: View {
             do {
                 try await store.answerRequest(
                     deviceId: route.deviceId,
-                    chatId: route.chatId,
-                    isPrivate: route.isPrivate,
+                    chatId: targetChatId,
+                    isPrivate: targetIsPrivate,
                     request: request,
                     answer: answer,
                     allowRun: allowRun
@@ -2161,6 +2562,8 @@ struct TopicDetailView: View {
     }
 
     private func handleRunAction(runId: String, kind: String) {
+        let targetChatId = currentChatId
+        let targetIsPrivate = currentIsPrivate
         cancelUnreadStartForExplicitFollow()
         followRequest &+= 1
         isSending = true
@@ -2170,15 +2573,15 @@ struct TopicDetailView: View {
             do {
                 switch kind {
                 case "pause":
-                    try await store.pauseRun(deviceId: route.deviceId, chatId: route.chatId, isPrivate: route.isPrivate, runId: runId)
+                    try await store.pauseRun(deviceId: route.deviceId, chatId: targetChatId, isPrivate: targetIsPrivate, runId: runId)
                 case "resume":
-                    try await store.resumeRun(deviceId: route.deviceId, chatId: route.chatId, isPrivate: route.isPrivate, runId: runId)
+                    try await store.resumeRun(deviceId: route.deviceId, chatId: targetChatId, isPrivate: targetIsPrivate, runId: runId)
                 case "retry":
-                    try await store.retryRun(deviceId: route.deviceId, chatId: route.chatId, isPrivate: route.isPrivate, runId: runId)
+                    try await store.retryRun(deviceId: route.deviceId, chatId: targetChatId, isPrivate: targetIsPrivate, runId: runId)
                 case "resolve_unknown":
-                    try await store.resolveUnknownRun(deviceId: route.deviceId, chatId: route.chatId, isPrivate: route.isPrivate, runId: runId)
+                    try await store.resolveUnknownRun(deviceId: route.deviceId, chatId: targetChatId, isPrivate: targetIsPrivate, runId: runId)
                 default:
-                    try await store.stopRun(deviceId: route.deviceId, chatId: route.chatId, isPrivate: route.isPrivate, runId: runId)
+                    try await store.stopRun(deviceId: route.deviceId, chatId: targetChatId, isPrivate: targetIsPrivate, runId: runId)
                 }
             } catch {
                 inlineError = error.localizedDescription

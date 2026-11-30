@@ -1627,10 +1627,27 @@ final class WorksStore {
         return normalized == "ask" || normalized == "request_review"
     }
 
+    private func permissionCatalog(device: String, agentId: String, providerOverride: String?) -> PermissionHelper.EffectiveCatalog {
+        let agent = agentRecord(device, agentId)
+        let pid = (providerOverride?.isEmpty == false) ? providerOverride : agent?.provider
+        let provCatalog = store.providerCatalogs(deviceId: device, fallbackAgent: agent)
+            .first(where: { $0.id == pid })
+        return PermissionHelper.effectiveCatalog(
+            for: provCatalog,
+            fallbackProviderType: pid,
+            globalMode: store.effectiveGlobalPermissionMode(for: device)
+        )
+    }
+
     func planHasAskPermission(_ device: String, _ plan: Automation) -> Bool {
         for target in plan.effectiveTargets where target.enabled != false {
-            let effectivePerm = target.selection?.permission ?? plan.selection?.permission ?? agentRecord(device, target.agentId)?.permission
-            if Self.isAskPermissionString(effectivePerm) {
+            let sel = target.selection ?? plan.selection
+            let cat = permissionCatalog(device: device, agentId: target.agentId, providerOverride: sel?.provider)
+            let explicit = sel?.permission?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let effectivePerm = explicit.isEmpty
+                ? cat.resolveAgentPolicy(agentRecord(device, target.agentId)?.permission)
+                : explicit
+            if PermissionHelper.isAskPermission(effectivePerm, catalog: cat) {
                 return true
             }
         }
@@ -1662,21 +1679,32 @@ final class WorksStore {
 
     @discardableResult
     func switchPlanToAutoPermission(_ device: String, _ plan: Automation) async throws -> Automation {
+        let globalMode = store.effectiveGlobalPermissionMode(for: device)
         var next = plan.input
         if var targets = next.targets, !targets.isEmpty {
             for idx in targets.indices where targets[idx].enabled != false {
-                let effective = targets[idx].selection?.permission ?? plan.selection?.permission ?? agentRecord(device, targets[idx].agentId)?.permission
-                if Self.isAskPermissionString(effective) {
+                let effectiveSel = targets[idx].selection ?? plan.selection
+                let cat = permissionCatalog(device: device, agentId: targets[idx].agentId, providerOverride: effectiveSel?.provider)
+                let explicit = effectiveSel?.permission?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let effective = explicit.isEmpty
+                    ? cat.resolveAgentPolicy(agentRecord(device, targets[idx].agentId)?.permission)
+                    : explicit
+                if PermissionHelper.isAskPermission(effective, catalog: cat),
+                   let rec = PermissionHelper.recommendedUnattendedPermission(for: cat, globalMode: globalMode) {
                     var sel = targets[idx].selection ?? AutomationSelection()
-                    sel.permission = "auto"
+                    sel.permission = rec.id
                     targets[idx].selection = sel
                 }
             }
             next.targets = targets
         } else {
-            var sel = next.selection ?? AutomationSelection()
-            sel.permission = "auto"
-            next.selection = sel
+            let primaryAgentId = plan.effectiveTargets.first?.agentId ?? plan.destination.agentId ?? ""
+            let cat = permissionCatalog(device: device, agentId: primaryAgentId, providerOverride: next.selection?.provider)
+            if let rec = PermissionHelper.recommendedUnattendedPermission(for: cat, globalMode: globalMode) {
+                var sel = next.selection ?? AutomationSelection()
+                sel.permission = rec.id
+                next.selection = sel
+            }
         }
         return try await savePlan(device, id: plan.id, next)
     }
