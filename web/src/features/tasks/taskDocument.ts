@@ -22,6 +22,7 @@ import {
   promptStarter,
   textPrompt,
 } from "@/features/chat/prompt";
+import { configureAutoLinkMarkdown } from "@/features/chat/promptLinks";
 import { AgentMentionView } from "./AgentMentionView";
 import {
   emptyTaskAttrs,
@@ -788,6 +789,7 @@ export const taskNoteExtensions = (noteId = "") => [
   }),
 ];
 const markdown = new MarkdownManager({ extensions: taskNoteExtensions() });
+configureAutoLinkMarkdown(markdown);
 export const taskNoteSchema = getSchema(taskNoteExtensions());
 export function parseNoteFile(source: string): JSONContent {
   if (!source.trim()) return textPrompt(source);

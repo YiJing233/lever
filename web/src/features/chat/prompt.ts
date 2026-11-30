@@ -1,14 +1,31 @@
-import type { JSONContent } from "@tiptap/core";
+import type { JSONContent, Mark } from "@tiptap/core";
 import { MarkdownManager } from "@tiptap/markdown";
 import StarterKit from "@tiptap/starter-kit";
 import CodeBlock from "@tiptap/extension-code-block";
 import type { Reference } from "@/api/types.gen";
+import {
+  configureAutoLinkMarkdown,
+  extendPromptLink,
+  isAutoLinkUrl,
+} from "./promptLinks.ts";
 
 export const promptStarter = StarterKit.configure({
-  link: { openOnClick: false },
+  link: {
+    openOnClick: false,
+    defaultProtocol: "https",
+    shouldAutoLink: isAutoLinkUrl,
+  },
   codeBlock: false,
   underline: false,
   trailingNode: false,
+}).extend({
+  addExtensions() {
+    return (this.parent?.() ?? []).map((extension) =>
+      extension.name === "link"
+        ? extendPromptLink(extension as Mark)
+        : extension,
+    );
+  },
 });
 
 export const promptCodeBlock = CodeBlock.extend({
@@ -55,6 +72,7 @@ export const promptExtensions = [
 ];
 
 const markdown = new MarkdownManager({ extensions: promptExtensions });
+configureAutoLinkMarkdown(markdown);
 
 export function markdownPrompt(text: string): JSONContent {
   // Unsupported constructs must stay editable source, never disappear on paste.

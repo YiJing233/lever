@@ -563,6 +563,7 @@ export function ComposerInput({
         closeHistory(view.state.tr)
           .insertText(text, from, to)
           .scrollIntoView()
+          .setMeta("preventAutolink", true)
           .setMeta("paste", true)
           .setMeta("uiEvent", "paste"),
       );
@@ -576,6 +577,7 @@ export function ComposerInput({
       closeHistory(view.state.tr)
         .replaceSelection(Slice.maxOpen(content))
         .scrollIntoView()
+        .setMeta("preventAutolink", true)
         .setMeta("paste", true)
         .setMeta("uiEvent", "paste"),
     );
@@ -793,6 +795,7 @@ export function ComposerInput({
           closeHistory(view.state.tr)
             .replaceSelection(Slice.maxOpen(content))
             .scrollIntoView()
+            .setMeta("preventAutolink", true)
             .setMeta("paste", true)
             .setMeta("uiEvent", "paste"),
         );

@@ -861,7 +861,7 @@ export function TaskNoteEditor({
       const task = images && taskAtImagePosition(view.state.selection.$from);
       if (!images || !task || !appendTaskBlocks(tr, task.id, images))
         tr.replaceSelection(slice);
-      tr.scrollIntoView().setMeta("paste", true);
+      tr.scrollIntoView().setMeta("preventAutolink", true).setMeta("paste", true);
       isolateNoteEdit(tr);
       view.dispatch(tr);
       return true;
