@@ -360,8 +360,8 @@ func TestPersonalNodeTunnel(t *testing.T) {
 	until := time.Now().Add(12 * time.Second)
 	for {
 		var count int
-		err = cache.QueryRow(`SELECT count(*) FROM node_hot_pages p JOIN devices d ON p.space_id=d.space_id AND p.device_id=d.id WHERE p.path=? AND p.epoch=json_extract(d.node,'$.cacheEpoch') AND instr(p.data,?)>0`, "chats/"+older.ID, first.RunID).Scan(&count)
-		if err == nil && count == 1 {
+		err = cache.QueryRow(`SELECT count(*) FROM node_hot_pages p JOIN devices d ON p.space_id=d.space_id AND p.device_id=d.id WHERE p.epoch=json_extract(d.node,'$.cacheEpoch') AND ((p.path=? AND instr(p.data,?)>0) OR p.path='overview')`, "chats/"+older.ID, first.RunID).Scan(&count)
+		if err == nil && count == 2 {
 			break
 		}
 		if time.Now().After(until) {
