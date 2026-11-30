@@ -148,12 +148,11 @@ func (a *App) ConfigurePersonal(ctx context.Context, id string, settings model.P
 			return invalid("Use numeric conversation IDs")
 		}
 	}
-	commands, agents := map[string]bool{}, map[string]bool{}
+	commands := map[string]bool{}
 	for _, route := range settings.Routes {
-		if agents[route.AgentID] || len(route.Commands) == 0 || len(route.Commands) > 24 {
-			return invalid("Each Agent needs one route with 1–24 unique commands")
+		if len(route.Commands) == 0 || len(route.Commands) > 24 {
+			return invalid("Each route needs 1–24 unique commands")
 		}
-		agents[route.AgentID] = true
 		agent, err := store.Get[model.Agent](ctx, a.Store.DB, "SELECT data FROM agents WHERE id=?", route.AgentID)
 		if err != nil || agent.Archived && route.Enabled {
 			return invalid("Choose an active Agent or disable its route")

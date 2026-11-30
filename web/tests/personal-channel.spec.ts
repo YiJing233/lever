@@ -86,12 +86,18 @@ test("personal channel saves owner-only routes and reply preferences", async ({
           return false;
         return !match || match(response.request().postDataJSON());
       });
-    const picker = page.getByRole("button", { name: "选择 Agent" });
+    const routesSection = page.getByRole("region", { name: "指令与 Agent" });
+    await expect(routesSection.getByText(/尚未绑定 Agent/)).toBeVisible();
+    const picker = routesSection.getByRole("button", { name: "添加 Agent" });
     await picker.click();
-    const option = page.getByRole("option").first();
-    await expect(option).toBeVisible();
-    await option.click();
-    await page.getByPlaceholder("/agent /ai").fill("/审查 /agent /abc");
+    const firstOption = page.getByRole("option").first();
+    await expect(firstOption).toBeVisible();
+    const firstAgentName = (await firstOption.getAttribute("aria-label")) ?? "";
+    expect(firstAgentName).not.toBe("");
+    await firstOption.click();
+    const firstInput = routesSection.getByPlaceholder("/agent /ai").first();
+    await expect(firstInput).toBeFocused();
+    await firstInput.fill("/审查 /agent /abc");
     await expect(
       page.getByRole("radio", { name: "单 Chat（话题分组）" }),
     ).toBeChecked();
@@ -102,9 +108,49 @@ test("personal channel saves owner-only routes and reply preferences", async ({
     await expect(
       page.getByText(/每个飞书私聊或群聊各自对应 1 个独立 Chat/),
     ).toBeVisible();
-    await expect(page.getByRole("radio", { name: "跟随 Agent" })).toBeChecked();
-    await page.getByRole("radio", { name: "指定模型" }).click();
-    await page.getByRole("button", { name: "选择模型和运行时" }).click();
+
+    // Bind the same Agent a second time with a different command and independent model.
+    await picker.click();
+    const sameAgentOption = page.getByRole("option", {
+      name: firstAgentName,
+      exact: true,
+    });
+    await expect(sameAgentOption).toBeVisible();
+    await expect(sameAgentOption).toContainText("已绑定 /审查 /agent /abc");
+    await sameAgentOption.click();
+    const routeInputs = routesSection.getByPlaceholder("/agent /ai");
+    await expect(routeInputs).toHaveCount(2);
+    const secondInput = routeInputs.nth(1);
+    await expect(secondInput).toBeFocused();
+    const autoSecondCommand = await secondInput.inputValue();
+    expect(autoSecondCommand).toMatch(/^\/.+/);
+    expect(autoSecondCommand.toLowerCase()).not.toBe("/agent");
+
+    // Duplicate commands across two bindings of the same Agent show inline errors on both.
+    await secondInput.fill("/AGENT");
+    await expect(routesSection.getByRole("alert")).toHaveCount(2);
+    await expect(routesSection.getByRole("alert").first()).toContainText(
+      "重复",
+    );
+    await secondInput.fill("/fast");
+    await expect(routesSection.getByRole("alert")).toHaveCount(0);
+
+    const firstRouteCard = routesSection.getByRole("group", {
+      name: `${firstAgentName} /审查`,
+    });
+    const secondRouteCard = routesSection.getByRole("group", {
+      name: `${firstAgentName} /fast`,
+    });
+    await expect(
+      firstRouteCard.getByRole("radio", { name: "跟随 Agent" }),
+    ).toBeChecked();
+    await expect(
+      secondRouteCard.getByRole("radio", { name: "跟随 Agent" }),
+    ).toBeChecked();
+    await firstRouteCard.getByRole("radio", { name: "指定模型" }).click();
+    await firstRouteCard
+      .getByRole("button", { name: "选择模型和运行时" })
+      .click();
     const models = page.getByRole("dialog", { name: "选择模型和运行时" });
     await models.getByRole("radio", { name: "Codex", exact: true }).click();
     await models
@@ -151,8 +197,16 @@ test("personal channel saves owner-only routes and reply preferences", async ({
           commands: ["/审查", "/agent", "/abc"],
           selection: { provider: "codex", model: "gpt-review", effort: "high" },
         },
+        {
+          enabled: true,
+          commands: ["/fast"],
+        },
       ],
     });
+    expect(view.settings.routes[1].agentId).toBe(
+      view.settings.routes[0].agentId,
+    );
+    expect(view.settings.routes[1].selection).toBeUndefined();
     const reopenSettings = async () => {
       await page.reload();
       await page
@@ -186,8 +240,11 @@ test("personal channel saves owner-only routes and reply preferences", async ({
     await page.getByRole("radio", { name: "单 Chat（话题分组）" }).click();
     await savedSingle;
     await expect(
-      page.getByRole("button", { name: "选择模型和运行时" }),
+      firstRouteCard.getByRole("button", { name: "选择模型和运行时" }),
     ).toContainText("GPT Review");
+    await expect(
+      secondRouteCard.getByRole("radio", { name: "跟随 Agent" }),
+    ).toBeChecked();
     await expect(page.getByLabel("渠道提示词", { exact: true })).toHaveValue(
       "先给结论。",
     );
@@ -195,11 +252,19 @@ test("personal channel saves owner-only routes and reply preferences", async ({
       "YouAreTheBest",
     );
     const savedInherit = waitChannelSave();
-    await page.getByRole("radio", { name: "跟随 Agent" }).click();
+    await firstRouteCard.getByRole("radio", { name: "跟随 Agent" }).click();
     await savedInherit;
+    const savedRemovedSecond = waitChannelSave(
+      (body) => Array.isArray(body.routes) && body.routes.length === 1,
+    );
+    await secondRouteCard
+      .getByRole("button", { name: `移除 ${firstAgentName} /fast 的指令` })
+      .click();
+    await savedRemovedSecond;
     const restored = await (
       await page.request.get(`/api/plugins/${id}/channel`)
     ).json();
+    expect(restored.settings.routes).toHaveLength(1);
     expect(restored.settings.routes[0].selection).toBeUndefined();
     expect(restored.settings.reaction).toBe("YouAreTheBest");
     await reaction.click();

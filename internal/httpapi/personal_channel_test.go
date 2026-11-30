@@ -595,3 +595,107 @@ done
 		t.Fatalf("second account must not reuse first account's unified Chat: %s", r216.ChatID)
 	}
 }
+
+func TestPersonalChannelMultiRoutePerAgent(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX stdio fixture")
+	}
+	f := newFixture(t)
+	agent := f.agent("codex")
+	agent.Profile.Model = "gpt-test"
+	f.request("PUT", "/agents/"+agent.ID, agent, 200, &agent)
+	dir := t.TempDir()
+	write := func(name, contents string, mode os.FileMode) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(contents), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	manifest := `{"manifestVersion":1,"id":"example.personal-multi","name":"Larkx","version":"1","contributes":{"channels":[{"id":"personal","name":"Larkx","driver":"personal-stdio-v1","command":"bridge"}]}}`
+	write("lever-plugin.json", manifest, 0600)
+	write("bridge", `#!/bin/sh
+set -eu
+printf '{"event":"online","account":"100","region":"feishu"}\n'
+if test -f inbox; then
+  sed "s/\"created\":0/\"created\":$(date +%s)/" inbox
+fi
+while IFS= read -r input; do
+  id=$(printf '%s\n' "$input" | sed 's/.*"id":"\([^"]*\)".*/\1/')
+  printf '{"id":"%s","status":"ok","remoteId":"999"}\n' "$id"
+done
+`, 0700)
+	var installed model.Plugin
+	f.request("POST", "/plugins", map[string]string{"directory": dir}, 200, &installed)
+	path := "/plugins/" + installed.ID + "/channel"
+	var view model.PersonalChannelView
+	f.request("GET", path, nil, 200, &view)
+	settings := view.Settings
+	settings.ContextLimit = 0
+
+	// Conflicting commands across two routes of the same Agent are rejected (even if one is disabled).
+	settings.Routes = []model.PersonalChannelRoute{
+		{AgentID: agent.ID, Commands: []string{"/ai"}, Enabled: true},
+		{AgentID: agent.ID, Commands: []string{"/AI"}, Enabled: false},
+	}
+	f.request("PUT", path, settings, 400, nil)
+
+	// Distinct commands bound to the same Agent with independent model overrides are accepted.
+	settings.Routes = []model.PersonalChannelRoute{
+		{AgentID: agent.ID, Commands: []string{"/ai"}, Enabled: true},
+		{AgentID: agent.ID, Commands: []string{"/review"}, Enabled: true, Selection: &model.Selection{Provider: "claude", Model: "claude-review", Effort: "high"}},
+		{AgentID: agent.ID, Commands: []string{"/off"}, Enabled: false},
+	}
+	f.request("PUT", path, settings, 200, nil)
+	f.request("GET", path, nil, 200, &view)
+	if len(view.Settings.Routes) != 3 {
+		t.Fatalf("expected 3 saved routes for the same Agent, got %d", len(view.Settings.Routes))
+	}
+
+	event := func(id, text, thread string) string {
+		data, err := json.Marshal(map[string]any{"event": "message", "message": map[string]any{
+			"id": id, "sender": "100", "chat": "300", "chatName": "研发群", "text": text,
+			"kind": "group", "thread": thread, "parent": "", "created": 0,
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	write("inbox", strings.Join([]string{
+		event("301", "/ai [wire] default model", ""),
+		event("302", "/review [wire] override model", "301"),
+		event("303", "/off ignored", ""),
+	}, "\n")+"\n", 0600)
+	f.request("POST", path+"/login", map[string]string{"region": "feishu"}, 200, nil)
+
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		var count int
+		if err := f.a.Store.DB.QueryRow("SELECT count(*) FROM channel_deliveries WHERE part='answer' AND status='sent'").Scan(&count); err == nil && count == 2 {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	runByMessage := func(message string) model.Run {
+		t.Helper()
+		var id string
+		if err := f.a.Store.DB.QueryRow("SELECT run_id FROM channel_deliveries WHERE part='answer' AND message_id=?", message).Scan(&id); err != nil {
+			t.Fatal(message, err)
+		}
+		return f.wait(id, "completed")
+	}
+	r301, r302 := runByMessage("301"), runByMessage("302")
+	if r301.Selection.Provider != "codex" || r301.Selection.Model != "gpt-test" {
+		t.Fatalf("first route should inherit Agent profile, got %+v", r301.Selection)
+	}
+	if r302.Selection.Provider != "claude" || r302.Selection.Model != "claude-review" || r302.Selection.Effort != "high" {
+		t.Fatalf("second route should use its own model override, got %+v", r302.Selection)
+	}
+	if r302.ChatID != r301.ChatID || r302.SessionID != r301.SessionID {
+		t.Fatalf("second route for the same Agent in the same thread should continue the Topic: r301=(%s,%s) r302=(%s,%s)", r301.ChatID, r301.SessionID, r302.ChatID, r302.SessionID)
+	}
+	var totalRuns int
+	if err := f.a.Store.DB.QueryRow("SELECT COUNT(*) FROM runs").Scan(&totalRuns); err != nil || totalRuns != 2 {
+		t.Fatalf("disabled route should not trigger a run: totalRuns=%d err=%v", totalRuns, err)
+	}
+}

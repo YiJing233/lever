@@ -38,10 +38,11 @@ export function SearchableSelect({
   defaultOpen = false,
   align = "end",
   className,
+  trigger,
 }: {
   id?: string;
   label: string;
-  placeholder: string;
+  placeholder?: string;
   searchLabel: string;
   emptyLabel: string;
   options: readonly Option[];
@@ -53,6 +54,7 @@ export function SearchableSelect({
   defaultOpen?: boolean;
   align?: ComponentProps<typeof PopoverContent>["align"];
   className?: string;
+  trigger?: ReactNode;
 }) {
   const [open, setOpen] = useState(defaultOpen);
   const valueId = useId();
@@ -61,29 +63,34 @@ export function SearchableSelect({
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
-        <Button
-          id={id}
-          type="button"
-          variant="outline"
-          className={cn("min-w-0 justify-between font-normal", className)}
-          aria-label={label}
-          aria-describedby={valueLabel ? valueId : undefined}
-          disabled={disabled}
-        >
-          <span className="flex min-w-0 items-center gap-2">
-            {selected?.icon}
-            <span
-              id={valueId}
-              className={cn("truncate", !valueLabel && "text-muted-foreground")}
-            >
-              {valueLabel ?? placeholder}
+        {trigger ?? (
+          <Button
+            id={id}
+            type="button"
+            variant="outline"
+            className={cn("min-w-0 justify-between font-normal", className)}
+            aria-label={label}
+            aria-describedby={valueLabel ? valueId : undefined}
+            disabled={disabled}
+          >
+            <span className="flex min-w-0 items-center gap-2">
+              {selected?.icon}
+              <span
+                id={valueId}
+                className={cn(
+                  "truncate",
+                  !valueLabel && "text-muted-foreground",
+                )}
+              >
+                {valueLabel ?? placeholder}
+              </span>
             </span>
-          </span>
-          <ChevronDown
-            data-icon="inline-end"
-            className="text-muted-foreground"
-          />
-        </Button>
+            <ChevronDown
+              data-icon="inline-end"
+              className="text-muted-foreground"
+            />
+          </Button>
+        )}
       </PopoverTrigger>
       <PopoverContent
         align={align}

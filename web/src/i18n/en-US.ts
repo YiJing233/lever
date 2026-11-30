@@ -989,11 +989,13 @@ export const enUS = {
   "personal.state.dependency":
     "Runtime setup failed. Check the network connection and try again.",
   "personal.routes": "Commands and Agents",
-  "personal.add": "Add an Agent",
+  "personal.add": "Add Agent",
   "personal.commandsHint":
-    "Separate commands and aliases with spaces, for example /review /ai.",
+    "Separate commands and aliases with spaces, for example /review /ai. The same Agent can be bound multiple times with non-conflicting commands.",
+  "personal.emptyRoutes": "No Agents bound yet. Click Add Agent to configure a /command.",
+  "personal.boundCommands": "Bound: {{commands}}",
   "personal.remove": "Remove {{name}}’s route",
-  "personal.noAgents": "No more available Agents",
+  "personal.noAgents": "No available Agents",
   "personal.chatMode": "Chats in Lever",
   "personal.chatMode.single": "Single Chat (Topics)",
   "personal.chatMode.byChat": "One Chat per Feishu chat",
@@ -1018,7 +1020,7 @@ export const enUS = {
   "personal.replySuffix": "Reply suffix",
   "personal.replySuffixHint":
     "Use Markdown, URLs, or emoji. {agent} inserts the Agent name. Replies add a leading ——. Leave blank to omit the suffix.",
-  "personal.routeModel": "Channel model for {{name}}",
+  "personal.routeModel": "Channel model",
   "personal.inheritModel": "Follow Agent",
   "personal.overrideModel": "Choose model",
   "personal.receipts": "Message receipt",
@@ -1050,6 +1052,8 @@ export const enUS = {
     "Added to the Agent’s instructions for subsequent Feishu commands.",
   "personal.invalidCommands":
     "Enter unique /commands using letters, numbers, hyphens, or underscores.",
+  "personal.duplicateCommands":
+    "Duplicate commands ({{commands}}). Use non-conflicting commands.",
   "personal.invalidEmoji": "Enter a valid reaction key.",
   "personal.invalidChatIds":
     "Enter numeric conversation IDs separated by spaces.",

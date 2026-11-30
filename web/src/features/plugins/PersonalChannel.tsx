@@ -1,5 +1,4 @@
 import {
-  Fragment,
   useEffect,
   useId,
   useRef,
@@ -8,7 +7,8 @@ import {
   type KeyboardEvent,
 } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { Trash2 } from "lucide-react";
+import { Plus, Trash2 } from "lucide-react";
+import { AnimatePresence, motion } from "motion/react";
 import { QRCodeSVG } from "qrcode.react";
 import { useTranslation } from "react-i18next";
 import { api, queryClient } from "@/api/client";
@@ -24,11 +24,12 @@ import type {
 } from "@/api/types.gen";
 import { ErrorNotice, Loading } from "@/components/common";
 import { Button } from "@/components/ui/button";
-import { FieldError } from "@/components/ui/field";
+import { FieldError, FieldGroup } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { SearchableSelect } from "@/components/ui/searchable-select";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
+import { AgentAvatar } from "@/features/agents/AgentAvatar";
 import { ModelPicker } from "@/features/chat/ModelPicker";
 import { connectionName } from "@/features/runtime/connections";
 import { useModels, useProviders } from "@/features/runtime/queries";
@@ -38,6 +39,7 @@ import {
   SettingsRow,
 } from "@/features/settings/SettingsControls";
 import { useAutoSave } from "@/hooks/useAutoSave";
+import { usePrefersReducedMotion } from "@/hooks/usePrefersReducedMotion";
 import type { AutoSaveMode } from "@/lib/autoSave";
 import {
   CUSTOM_REACTION_OPTION as customReactionOption,
@@ -48,6 +50,7 @@ import {
 
 const commandPattern = /^\/[\p{L}\p{N}_-]{1,48}$/u;
 const chatIdPattern = /^[1-9][0-9]{0,30}$/;
+const maxPersonalRoutes = 64;
 const personalChatModes: readonly PersonalChannelChatMode[] = [
   "single",
   "byChat",
@@ -57,7 +60,17 @@ function words(value: string) {
   return value.split(/[\s,，]+/u).filter(Boolean);
 }
 
-type RouteDraft = PersonalChannelRoute & { input: string };
+let nextRouteDraftKey = 0;
+function newRouteDraftKey() {
+  nextRouteDraftKey += 1;
+  return `route-${nextRouteDraftKey}`;
+}
+
+type RouteDraft = PersonalChannelRoute & { key: string; input: string };
+
+type RouteIssue =
+  | { kind: "syntax" }
+  | { kind: "duplicate"; commands: string[] };
 
 type PersonalChannelPayload = Omit<
   PersonalChannelSettings,
@@ -81,6 +94,7 @@ function draftFromSettings(initial: PersonalChannelSettings): PersonalDraft {
     settings: initial,
     routes: (initial.routes ?? []).map((route) => ({
       ...route,
+      key: newRouteDraftKey(),
       input: route.commands.join(" "),
     })),
     restricted: !!initial.chatIds?.length,
@@ -126,8 +140,23 @@ function settingsSignature(
 }
 
 function validateDraft(draft: PersonalDraft) {
-  const invalidRoutes = new Set<string>();
-  const seenCommands = new Map<string, string>();
+  const routeIssues = new Map<string, RouteIssue>();
+  const seenCommands = new Map<string, { routeKey: string; command: string }>();
+  const markDuplicate = (routeKey: string, command: string) => {
+    const existing = routeIssues.get(routeKey);
+    if (existing?.kind === "syntax") return;
+    if (existing?.kind === "duplicate") {
+      if (
+        !existing.commands.some(
+          (item) => item.toLowerCase() === command.toLowerCase(),
+        )
+      ) {
+        existing.commands.push(command);
+      }
+      return;
+    }
+    routeIssues.set(routeKey, { kind: "duplicate", commands: [command] });
+  };
   for (const route of draft.routes) {
     const commands = words(route.input);
     if (
@@ -135,17 +164,17 @@ function validateDraft(draft: PersonalDraft) {
       commands.length > 24 ||
       commands.some((cmd) => !commandPattern.test(cmd))
     ) {
-      invalidRoutes.add(route.agentId);
+      routeIssues.set(route.key, { kind: "syntax" });
       continue;
     }
     for (const cmd of commands) {
       const lower = cmd.toLowerCase();
       const existingOwner = seenCommands.get(lower);
       if (existingOwner !== undefined) {
-        invalidRoutes.add(existingOwner);
-        invalidRoutes.add(route.agentId);
+        markDuplicate(existingOwner.routeKey, existingOwner.command);
+        markDuplicate(route.key, cmd);
       } else {
-        seenCommands.set(lower, route.agentId);
+        seenCommands.set(lower, { routeKey: route.key, command: cmd });
       }
     }
   }
@@ -165,10 +194,10 @@ function validateDraft(draft: PersonalDraft) {
     !!draft.settings.contextLimit &&
     (!/^\d+$/.test(limitText) || limitNum < 1 || limitNum > 50);
   const valid =
-    invalidRoutes.size === 0 && !emojiInvalid && !chatsInvalid && !limitInvalid;
+    routeIssues.size === 0 && !emojiInvalid && !chatsInvalid && !limitInvalid;
   return {
     valid,
-    invalidRoutes,
+    routeIssues,
     emojiEmpty,
     emojiInvalid,
     chatsEmpty,
@@ -210,6 +239,7 @@ function uniqueRouteCommand(name: string, routes: RouteDraft[]) {
     name
       .trim()
       .replace(/[^\p{L}\p{N}_-]+/gu, "-")
+      .replace(/^-+|-+$/g, "")
       .slice(0, 48) || "agent";
   const taken = new Set(
     routes.flatMap((route) =>
@@ -260,7 +290,7 @@ function RouteModel({
   return (
     <>
       <SettingsChoiceRow
-        title={t("personal.routeModel", { name: agent.name })}
+        title={t("personal.routeModel")}
         description={
           choice
             ? undefined
@@ -500,6 +530,9 @@ function PersonalSettings({
 }) {
   const { t } = useTranslation();
   const key = useId();
+  const routesHeadingId = useId();
+  const reducedMotion = usePrefersReducedMotion();
+  const pendingFocusRouteKey = useRef<string | null>(null);
   // A new desktop window can reattach to an older backend that owns active runs.
   const supportsChannelModel = typeof initial.prompt === "string";
   const supportsChatMode =
@@ -577,7 +610,7 @@ function PersonalSettings({
     updateDraft({ ...draft, settings: { ...draft.settings, ...change } }, mode);
 
   const routeChange = (
-    id: string,
+    routeKey: string,
     patch: Partial<RouteDraft>,
     mode: AutoSaveMode,
   ) =>
@@ -585,11 +618,21 @@ function PersonalSettings({
       {
         ...draft,
         routes: draft.routes.map((route) =>
-          route.agentId === id ? { ...route, ...patch } : route,
+          route.key === routeKey ? { ...route, ...patch } : route,
         ),
       },
       mode,
     );
+
+  function focusRouteInput(routeKey: string) {
+    const input = document.getElementById(
+      key + routeKey,
+    ) as HTMLInputElement | null;
+    if (!input) return false;
+    input.focus();
+    input.select();
+    return true;
+  }
 
   function flushOnEnter(event: KeyboardEvent<HTMLInputElement>) {
     if (event.key === "Enter") {
@@ -613,10 +656,16 @@ function PersonalSettings({
   const showChatsError =
     validation.chatsInvalid && (!validation.chatsEmpty || touchedChats);
 
-  const available = agents.filter(
-    (agent) =>
-      !agent.archived && !routes.some((route) => route.agentId === agent.id),
-  );
+  const available = agents.filter((agent) => !agent.archived);
+  const canAddRoute = available.length > 0 && routes.length < maxPersonalRoutes;
+  const routeCommandsByAgent = new Map<string, string[]>();
+  for (const route of routes) {
+    const commands = words(route.input);
+    if (commands.length === 0) continue;
+    const existing = routeCommandsByAgent.get(route.agentId);
+    if (existing) existing.push(...commands);
+    else routeCommandsByAgent.set(route.agentId, [...commands]);
+  }
 
   return (
     <div className="flex min-w-0 flex-col gap-6">
@@ -625,133 +674,225 @@ function PersonalSettings({
           {t("personal.restartForModel")}
         </p>
       )}
-      <SettingsGroup title={t("personal.routes")}>
-        {routes.map((route) => {
-          const agent = agents.find((agent) => agent.id === route.agentId);
-          const name = agent?.name ?? t("channels.unavailableAgent");
-          const routeInvalid = validation.invalidRoutes.has(route.agentId);
-          return (
-            <Fragment key={route.agentId}>
-              <SettingsRow id={key + route.agentId} title={name}>
-                <div className="flex min-w-0 flex-1 flex-col gap-1">
-                  <div className="flex min-w-0 items-center gap-2">
-                    <Input
-                      id={key + route.agentId}
-                      className="min-w-0 font-mono"
-                      required
-                      placeholder="/agent /ai"
-                      value={route.input}
-                      aria-invalid={routeInvalid || undefined}
-                      aria-describedby={
-                        routeInvalid
-                          ? `${key}${route.agentId}-error`
-                          : undefined
-                      }
-                      onChange={(event) =>
-                        routeChange(
-                          route.agentId,
-                          { input: event.target.value },
-                          "debounced",
-                        )
-                      }
-                      onBlur={() => autoSave.flush()}
-                      onKeyDown={flushOnEnter}
-                    />
-                    <Switch
-                      aria-label={t("plugins.enabled", { name })}
-                      checked={route.enabled}
-                      onCheckedChange={(enabled) =>
-                        routeChange(route.agentId, { enabled }, "immediate")
-                      }
-                    />
-                    <Button
-                      type="button"
-                      size="icon-sm"
-                      variant="ghost"
-                      aria-label={t("personal.remove", { name })}
-                      onClick={() =>
-                        updateDraft(
-                          {
-                            ...draft,
-                            routes: routes.filter((item) => item !== route),
-                          },
-                          "immediate",
-                        )
-                      }
+      <section className="settings-section" aria-labelledby={routesHeadingId}>
+        <div className="flex min-w-0 flex-col gap-1">
+          <div className="settings-section-heading">
+            <h3 id={routesHeadingId}>{t("personal.routes")}</h3>
+            <SearchableSelect
+              label={t("personal.add")}
+              searchLabel={t("skills.agentFilter")}
+              emptyLabel={t("personal.noAgents")}
+              disabled={!canAddRoute}
+              trigger={
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="shrink-0"
+                  disabled={!canAddRoute}
+                >
+                  <Plus data-icon="inline-start" />
+                  {t("personal.add")}
+                </Button>
+              }
+              options={available.map((agent) => {
+                const bound = routeCommandsByAgent.get(agent.id);
+                return {
+                  id: agent.id,
+                  label: agent.name,
+                  icon: <AgentAvatar agent={agent} size="xs" />,
+                  description: bound?.length
+                    ? t("personal.boundCommands", {
+                        commands:
+                          bound.length > 3
+                            ? `${bound.slice(0, 3).join(" ")} …`
+                            : bound.join(" "),
+                      })
+                    : agent.profile.model || t("profile.defaultModel"),
+                  keywords: bound,
+                };
+              })}
+              onCloseAutoFocus={(event) => {
+                const targetKey = pendingFocusRouteKey.current;
+                if (!targetKey) return;
+                pendingFocusRouteKey.current = null;
+                event.preventDefault();
+                if (!focusRouteInput(targetKey)) {
+                  requestAnimationFrame(() => focusRouteInput(targetKey));
+                }
+              }}
+              onChange={(agentId) => {
+                const agent = available.find((item) => item.id === agentId);
+                if (!agent) return;
+                const routeKey = newRouteDraftKey();
+                const command = uniqueRouteCommand(agent.name, routes);
+                pendingFocusRouteKey.current = routeKey;
+                updateDraft(
+                  {
+                    ...draft,
+                    routes: [
+                      ...routes,
+                      {
+                        key: routeKey,
+                        agentId,
+                        commands: [],
+                        input: command,
+                        enabled: true,
+                      },
+                    ],
+                  },
+                  "immediate",
+                );
+              }}
+            />
+          </div>
+          <p className="text-xs leading-relaxed text-muted-foreground">
+            {t("personal.commandsHint")}
+          </p>
+        </div>
+        {routes.length === 0 ? (
+          <div className="settings-group panel-surface flex min-h-16 items-center py-4 text-xs text-muted-foreground">
+            {available.length > 0
+              ? t("personal.emptyRoutes")
+              : t("personal.noAgents")}
+          </div>
+        ) : (
+          <div className="flex min-w-0 flex-col gap-3">
+            <AnimatePresence initial={false}>
+              {routes.map((route) => {
+                const agent = agents.find((item) => item.id === route.agentId);
+                const name = agent?.name ?? t("channels.unavailableAgent");
+                const primaryCommand = words(route.input)[0];
+                const routeTarget = primaryCommand
+                  ? `${name} ${primaryCommand}`
+                  : name;
+                const routeIssue = validation.routeIssues.get(route.key);
+                const routeInvalid = !!routeIssue;
+                const routeErrorMessage =
+                  routeIssue?.kind === "duplicate"
+                    ? t("personal.duplicateCommands", {
+                        commands: routeIssue.commands.join(" "),
+                      })
+                    : t("personal.invalidCommands");
+                return (
+                  <motion.div
+                    key={route.key}
+                    initial={reducedMotion ? false : { opacity: 0, y: -4 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={reducedMotion ? undefined : { opacity: 0, y: -4 }}
+                    transition={{ duration: reducedMotion ? 0 : 0.15 }}
+                  >
+                    <FieldGroup
+                      role="group"
+                      aria-label={routeTarget}
+                      className="settings-group panel-surface"
                     >
-                      <Trash2 />
-                    </Button>
-                  </div>
-                  {routeInvalid && (
-                    <FieldError
-                      id={`${key}${route.agentId}-error`}
-                      className="text-xs"
-                    >
-                      {t("personal.invalidCommands")}
-                    </FieldError>
-                  )}
-                </div>
-              </SettingsRow>
-              {agent && supportsChannelModel && (
-                <RouteModel
-                  agent={agent}
-                  choice={route.selection}
-                  change={(selection) =>
-                    routeChange(route.agentId, { selection }, "immediate")
-                  }
-                />
-              )}
-            </Fragment>
-          );
-        })}
-        <SettingsRow
-          title={t("personal.add")}
-          description={t("personal.commandsHint")}
-        >
-          <SearchableSelect
-            label={t("channels.chooseAgent")}
-            placeholder={t("channels.chooseAgent")}
-            searchLabel={t("skills.agentFilter")}
-            emptyLabel={t("personal.noAgents")}
-            options={available.map((agent) => ({
-              id: agent.id,
-              label: agent.name,
-            }))}
-            onChange={(agentId) => {
-              const name = available.find(
-                (agent) => agent.id === agentId,
-              )!.name;
-              const command = uniqueRouteCommand(name, routes);
-              updateDraft(
-                {
-                  ...draft,
-                  routes: [
-                    ...routes,
-                    { agentId, commands: [], input: command, enabled: true },
-                  ],
-                },
-                "immediate",
-              );
-            }}
-          />
-        </SettingsRow>
-        {supportsChatMode && (
-          <SettingsChoiceRow
-            title={t("personal.chatMode")}
-            description={t(
-              settings.chatMode === "byChat"
-                ? "personal.chatModeHint.byChat"
-                : "personal.chatModeHint.single",
-            )}
-            value={settings.chatMode === "byChat" ? "byChat" : "single"}
-            options={personalChatModes.map((value) => ({
-              value,
-              label: t(`personal.chatMode.${value}`),
-            }))}
-            onChange={(value) => set({ chatMode: value }, "immediate")}
-          />
+                      <SettingsRow
+                        id={key + route.key}
+                        title={
+                          agent ? (
+                            <span className="flex min-w-0 max-w-full items-center gap-2">
+                              <AgentAvatar agent={agent} size="xs" />
+                              <span className="truncate" title={name}>
+                                {name}
+                              </span>
+                            </span>
+                          ) : (
+                            name
+                          )
+                        }
+                        description={
+                          agent?.archived
+                            ? t("channels.unavailableAgent")
+                            : undefined
+                        }
+                      >
+                        <div className="flex min-w-0 flex-1 flex-col gap-1">
+                          <div className="flex min-w-0 items-center gap-2">
+                            <Input
+                              id={key + route.key}
+                              className="min-w-0 font-mono"
+                              required
+                              placeholder="/agent /ai"
+                              value={route.input}
+                              aria-invalid={routeInvalid || undefined}
+                              aria-describedby={
+                                routeInvalid
+                                  ? `${key}${route.key}-error`
+                                  : undefined
+                              }
+                              onChange={(event) =>
+                                routeChange(
+                                  route.key,
+                                  { input: event.target.value },
+                                  "debounced",
+                                )
+                              }
+                              onBlur={() => autoSave.flush()}
+                              onKeyDown={flushOnEnter}
+                            />
+                            <Switch
+                              aria-label={t("plugins.enabled", {
+                                name: routeTarget,
+                              })}
+                              checked={route.enabled}
+                              onCheckedChange={(enabled) =>
+                                routeChange(
+                                  route.key,
+                                  { enabled },
+                                  "immediate",
+                                )
+                              }
+                            />
+                            <Button
+                              type="button"
+                              size="icon-sm"
+                              variant="ghost"
+                              aria-label={t("personal.remove", {
+                                name: routeTarget,
+                              })}
+                              onClick={() =>
+                                updateDraft(
+                                  {
+                                    ...draft,
+                                    routes: routes.filter(
+                                      (item) => item.key !== route.key,
+                                    ),
+                                  },
+                                  "immediate",
+                                )
+                              }
+                            >
+                              <Trash2 />
+                            </Button>
+                          </div>
+                          {routeInvalid && (
+                            <FieldError
+                              id={`${key}${route.key}-error`}
+                              className="text-xs"
+                            >
+                              {routeErrorMessage}
+                            </FieldError>
+                          )}
+                        </div>
+                      </SettingsRow>
+                      {agent && supportsChannelModel && (
+                        <RouteModel
+                          agent={agent}
+                          choice={route.selection}
+                          change={(selection) =>
+                            routeChange(route.key, { selection }, "immediate")
+                          }
+                        />
+                      )}
+                    </FieldGroup>
+                  </motion.div>
+                );
+              })}
+            </AnimatePresence>
+          </div>
         )}
-      </SettingsGroup>
+      </section>
       <SettingsGroup title={t("personal.receipts")}>
         <SettingsRow
           id={key + "reaction"}
@@ -875,6 +1016,22 @@ function PersonalSettings({
         )}
       </SettingsGroup>
       <SettingsGroup title={t("personal.reply")}>
+        {supportsChatMode && (
+          <SettingsChoiceRow
+            title={t("personal.chatMode")}
+            description={t(
+              settings.chatMode === "byChat"
+                ? "personal.chatModeHint.byChat"
+                : "personal.chatModeHint.single",
+            )}
+            value={settings.chatMode === "byChat" ? "byChat" : "single"}
+            options={personalChatModes.map((value) => ({
+              value,
+              label: t(`personal.chatMode.${value}`),
+            }))}
+            onChange={(value) => set({ chatMode: value }, "immediate")}
+          />
+        )}
         <SettingsChoiceRow
           title={t("personal.where")}
           description={t("personal.threadHint")}

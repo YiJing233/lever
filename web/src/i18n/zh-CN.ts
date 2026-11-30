@@ -963,7 +963,10 @@ export const zhCN: Record<keyof typeof enUS, string> = {
   "personal.state.dependency": "运行环境准备失败。请检查网络连接后重试。",
   "personal.routes": "指令与 Agent",
   "personal.add": "添加 Agent",
-  "personal.commandsHint": "主指令和别名用空格分隔，例如 /审查 /ai。",
+  "personal.commandsHint":
+    "主指令和别名用空格分隔，例如 /审查 /ai；同一 Agent 可多次绑定，指令不冲突即可。",
+  "personal.emptyRoutes": "尚未绑定 Agent。点击右上角「添加 Agent」配置 / 指令。",
+  "personal.boundCommands": "已绑定 {{commands}}",
   "personal.remove": "移除 {{name}} 的指令",
   "personal.noAgents": "没有可添加的 Agent",
   "personal.chatMode": "Lever 中的对话形式",
@@ -990,7 +993,7 @@ export const zhCN: Record<keyof typeof enUS, string> = {
   "personal.replySuffix": "回复后缀",
   "personal.replySuffixHint":
     "支持 Markdown、网址和 emoji，{agent} 会替换为 Agent 名称。发送时自动加上「——」，留空即可关闭。",
-  "personal.routeModel": "{{name}} 的渠道模型",
+  "personal.routeModel": "渠道模型",
   "personal.inheritModel": "跟随 Agent",
   "personal.overrideModel": "指定模型",
   "personal.receipts": "消息回执",
@@ -1018,6 +1021,7 @@ export const zhCN: Record<keyof typeof enUS, string> = {
   "personal.prompt": "渠道提示词",
   "personal.promptHint": "附加到 Agent 的指令中，对之后收到的飞书指令生效。",
   "personal.invalidCommands": "请输入以 / 开头且不重复的指令。",
+  "personal.duplicateCommands": "指令 {{commands}} 重复，请使用不冲突的指令。",
   "personal.invalidEmoji": "请输入有效的表情标识。",
   "personal.invalidChatIds": "请输入纯数字会话 ID（空格分隔）。",
   "personal.invalidContextLimit": "请输入 1 至 50 之间的整数。",
