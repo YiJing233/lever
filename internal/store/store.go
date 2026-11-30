@@ -410,6 +410,9 @@ CREATE INDEX IF NOT EXISTS comparison_runs ON runs(session_id, sequence) WHERE j
 		err = s.initRemote()
 	}
 	if err == nil {
+		err = s.initMessageSearch()
+	}
+	if err == nil {
 		s.readDB, err = openConnection(dir, true)
 	}
 	if err != nil {
@@ -571,6 +574,9 @@ func SaveRun(tx *sql.Tx, run model.Run) error {
 	if _, err := tx.Exec("UPDATE runs SET status=?,data=? WHERE id=?", run.Status, JSON(run), run.ID); err != nil {
 		return err
 	}
+	if err := syncRunMessages(tx, previous, run); err != nil {
+		return err
+	}
 	if err := Event(tx, model.Event{Type: "run", ChatID: run.ChatID, Run: &run}); err != nil {
 		return err
 	}
@@ -642,6 +648,9 @@ func InsertRun(tx *sql.Tx, run *model.Run, commandID, hash string) error {
 
 // SupersedeRuns removes turns from the active conversation while preserving their outcomes.
 func SupersedeRuns(tx *sql.Tx, from model.Run, session *model.Session) error {
+	if err := deleteSupersededRunMessages(tx, from); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(`UPDATE runs SET data=json_set(data,'$.superseded',json('true'))
 WHERE session_id=? AND position>=? AND status IN ('completed','failed','interrupted','paused')`, from.SessionID, from.Sequence); err != nil {
 		return err

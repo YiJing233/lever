@@ -239,26 +239,33 @@ func (a *App) findChatContext(ctx context.Context, chatID, currentRunID string, 
 		return out, invalid("Search query must be at most 256 bytes")
 	}
 	match := regexp.MustCompile("(?i)" + regexp.QuoteMeta(query))
-	err := walkContextRuns(ctx, a.Store.DB, "SELECT r.data,s.kind FROM runs r JOIN sessions s ON s.id=r.session_id WHERE r.chat_id=? AND r.id<>? AND "+contextRunFilter+" ORDER BY r.position DESC", []any{chatID, currentRunID}, func(run model.Run, kind string) (bool, error) {
-		messages := contextMessages(run, kind)
-		slices.Reverse(messages)
-		for _, message := range messages {
-			hit := match.FindStringIndex(message.Text)
-			if hit == nil {
-				continue
-			}
-			start := contextTextEnd(message.Text, 0, max(0, hit[0]-64))
-			end := contextTextEnd(message.Text, hit[1], 96)
-			message.Text = message.Text[start:end]
-			message.Anchor.Offset = start
-			out.Matches = append(out.Matches, message)
-			if len(store.JSON(out)) > contextPageBytes {
-				out.Matches = out.Matches[:len(out.Matches)-1]
-				return false, nil
-			}
-			if len(out.Matches) == contextPageRecords {
-				return false, nil
-			}
+	err := a.Store.WalkSearchableMessages(ctx, store.MessageSearchFilter{
+		Query:        query,
+		ChatID:       chatID,
+		ExcludeRunID: currentRunID,
+	}, func(row store.IndexedMessage) (bool, error) {
+		hit := match.FindStringIndex(row.Text)
+		if hit == nil {
+			return true, nil
+		}
+		start := contextTextEnd(row.Text, 0, max(0, hit[0]-64))
+		end := contextTextEnd(row.Text, hit[1], 96)
+		message := ContextMessage{
+			SessionID: row.SessionID,
+			Kind:      row.SessionKind,
+			Anchor:    ContextAnchor{RunID: row.RunID, ItemID: row.ItemID, Offset: start},
+			Role:      row.Role,
+			Status:    row.Status,
+			CreatedAt: row.CreatedAt,
+			Text:      row.Text[start:end],
+		}
+		out.Matches = append(out.Matches, message)
+		if len(store.JSON(out)) > contextPageBytes {
+			out.Matches = out.Matches[:len(out.Matches)-1]
+			return false, nil
+		}
+		if len(out.Matches) == contextPageRecords {
+			return false, nil
 		}
 		return true, nil
 	})

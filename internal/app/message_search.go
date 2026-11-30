@@ -14,6 +14,7 @@ import (
 	"golang.org/x/net/html"
 
 	"lever/internal/model"
+	"lever/internal/store"
 )
 
 var searchMarkdown = goldmark.New(goldmark.WithExtensions(extension.GFM))
@@ -30,62 +31,54 @@ func (a *App) SearchMessages(ctx context.Context, query, agentID, chatID, kind s
 	if !utf8.ValidString(query) || utf8.RuneCountInString(query) > 256 {
 		return nil, invalid("Search query must be valid UTF-8 and at most 256 characters")
 	}
-	match := regexp.MustCompile("(?i)" + regexp.QuoteMeta(query))
-	statement := "SELECT r.data,s.kind FROM runs r JOIN sessions s ON s.id=r.session_id JOIN chats c ON c.id=r.chat_id WHERE " + contextRunFilter
 	switch kind {
-	case "":
-	case "main":
-		statement += " AND s.kind='main'"
-	case "topic":
-		statement += " AND s.kind='topic' AND json_type(s.data,'$.comparison') IS NULL"
-	case "comparison":
-		statement += " AND json_type(s.data,'$.comparison')='object'"
+	case "", "main", "topic", "comparison":
 	default:
 		return nil, invalid("Message kind must be main, topic, or comparison")
 	}
-	var args []any
-	if agentID != "" {
-		statement += " AND c.agent_id=?"
-		args = append(args, agentID)
-	}
-	if chatID != "" {
-		statement += " AND (r.chat_id=? OR json_extract(s.data,'$.comparison.chatId')=?)"
-		args = append(args, chatID, chatID)
-	}
+	match := regexp.MustCompile("(?i)" + regexp.QuoteMeta(query))
 	const limit = 40
-	// Every comparison Topic starts with the same prompt. Show it once.
+	// Emit at most one snippet per turn, and show a shared comparison prompt once.
+	seenRuns := map[string]bool{}
 	prompts := map[string]bool{}
-	err := walkContextRuns(ctx, a.Store.DB, statement+" ORDER BY r.position DESC", args, func(run model.Run, sessionKind string) (bool, error) {
-		messages := contextMessages(run, sessionKind)
-		for _, message := range slices.Backward(messages) {
-			hit := match.FindStringIndex(message.Text)
-			if hit == nil {
-				continue
-			}
-			if run.ComparisonID != "" && message.Anchor.ItemID == "" {
-				if prompts[run.ComparisonID] {
-					break
-				}
-				prompts[run.ComparisonID] = true
-			}
-			start, end := messageSnippetBounds(message.Text, hit)
-			snippet := message.Text[start:end]
-			if start > 0 {
-				snippet = "…" + snippet
-			}
-			if end < len(message.Text) {
-				snippet += "…"
-			}
-			result := model.MessageMatch{
-				ChatID: run.ChatID, RunID: run.ID, Text: snippet,
-				Preview: markdownSearchPreview(message.Text, match),
-			}
-			if sessionKind == "topic" {
-				result.TopicID = run.SessionID
-			}
-			matches = append(matches, result)
-			break
+	err := a.Store.WalkSearchableMessages(ctx, store.MessageSearchFilter{
+		Query:              query,
+		AgentID:            agentID,
+		ChatID:             chatID,
+		IncludeComparisons: true,
+		Kind:               kind,
+	}, func(message store.IndexedMessage) (bool, error) {
+		if seenRuns[message.RunID] {
+			return true, nil
 		}
+		hit := match.FindStringIndex(message.Text)
+		if hit == nil {
+			return true, nil
+		}
+		if message.ComparisonID != "" && message.ItemID == "" {
+			if prompts[message.ComparisonID] {
+				seenRuns[message.RunID] = true
+				return true, nil
+			}
+			prompts[message.ComparisonID] = true
+		}
+		seenRuns[message.RunID] = true
+		start, end := messageSnippetBounds(message.Text, hit)
+		snippet := message.Text[start:end]
+		if start > 0 {
+			snippet = "…" + snippet
+		}
+		if end < len(message.Text) {
+			snippet += "…"
+		}
+		result := model.MessageMatch{
+			ChatID: message.ChatID, RunID: message.RunID, Text: snippet,
+			Preview: markdownSearchPreview(message.Text, match),
+		}
+		if message.SessionKind == "topic" {
+			result.TopicID = message.SessionID
+		}
+		matches = append(matches, result)
 		return len(matches) < limit, nil
 	})
 	return matches, err
