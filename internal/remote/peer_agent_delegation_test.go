@@ -245,3 +245,88 @@ func TestPeerChatDelegationsAndChildRequestForwarding(t *testing.T) {
 		t.Fatalf("expected delegation source back-reference to Alpha on sess-child, got %+v", childView.Delegations)
 	}
 }
+
+func TestPeerPermissionSettingsComposerMetaAndRunPermission(t *testing.T) {
+	wsHost, wsActor, _ := setupPeerTestHost(t, p.AccessWorkspace)
+	callPeer(t, wsHost, wsActor, http.MethodPut, "/peer/v1/settings/permissions", map[string]any{
+		"defaultMode": "yolo",
+	}, http.StatusForbidden)
+	var wsSettings model.PermissionSettings
+	if err := json.Unmarshal(callPeer(t, wsHost, wsActor, http.MethodGet, "/peer/v1/settings/permissions", nil, http.StatusOK), &wsSettings); err != nil {
+		t.Fatal(err)
+	}
+	if wsSettings.DefaultMode != model.DefaultPermissionAuto {
+		t.Fatalf("expected default permission mode auto, got %+v", wsSettings)
+	}
+
+	h, actor, rootDir := setupPeerTestHost(t, p.AccessAdmin)
+	var saved model.PermissionSettings
+	if err := json.Unmarshal(callPeer(t, h, actor, http.MethodPut, "/peer/v1/settings/permissions", map[string]any{
+		"defaultMode": "yolo",
+	}, http.StatusOK), &saved); err != nil {
+		t.Fatal(err)
+	}
+	if saved.DefaultMode != model.DefaultPermissionYOLO {
+		t.Fatalf("expected saved permission mode yolo, got %+v", saved)
+	}
+
+	var overview p.NodeOverview
+	if err := json.Unmarshal(callPeer(t, h, actor, http.MethodGet, "/peer/v1/overview", nil, http.StatusOK), &overview); err != nil {
+		t.Fatal(err)
+	}
+	if overview.PermissionSettings == nil || overview.PermissionSettings.DefaultMode != model.DefaultPermissionYOLO {
+		t.Fatalf("expected overview permissionSettings=yolo, got %+v", overview.PermissionSettings)
+	}
+
+	var meta p.ComposerMeta
+	if err := json.Unmarshal(callPeer(t, h, actor, http.MethodGet, "/peer/v1/agents/agent-a/composer", nil, http.StatusOK), &meta); err != nil {
+		t.Fatal(err)
+	}
+	if len(meta.Providers) == 0 {
+		t.Fatalf("expected providers in composer meta")
+	}
+	codex := meta.Providers[0]
+	if codex.DefaultPermission != "full_access" {
+		t.Fatalf("expected codex defaultPermission=full_access under yolo, got %+v", codex)
+	}
+	if len(codex.Permissions) == 0 || codex.PolicyPermissions["auto"] != "auto_review" {
+		t.Fatalf("expected normalized codex permissions and policyPermissions, got %+v", codex)
+	}
+
+	// Switch back to auto and confirm composer meta updates defaultPermission accordingly.
+	callPeer(t, h, actor, http.MethodPut, "/peer/v1/settings/permissions", map[string]any{
+		"defaultMode": "auto",
+	}, http.StatusOK)
+	if err := json.Unmarshal(callPeer(t, h, actor, http.MethodGet, "/peer/v1/agents/agent-a/composer", nil, http.StatusOK), &meta); err != nil {
+		t.Fatal(err)
+	}
+	if meta.Providers[0].DefaultPermission != "auto_review" {
+		t.Fatalf("expected codex defaultPermission=auto_review under auto, got %+v", meta.Providers[0])
+	}
+
+	// Verify POST /peer/v1/runs/{id}/permission dispatches to App.SetRunPermission.
+	if err := h.App.Store.Write(t.Context(), func(tx *sql.Tx) error {
+		chat := model.Chat{ID: "chat-perm", AgentID: "agent-a", Title: "Perm", Source: "user", CreatedAt: "2026-04-19T10:00:00Z", UpdatedAt: "2026-04-19T10:00:00Z"}
+		sess := model.Session{ID: "sess-perm", ChatID: "chat-perm", AgentID: "agent-a", Kind: "main", Scope: model.Scope{PrimaryRootID: "root-1", Roots: []model.Root{{ID: "root-1", Path: rootDir}}}, CreatedAt: "2026-04-19T10:00:00Z"}
+		run := model.Run{ID: "run-perm", SessionID: "sess-perm", ChatID: "chat-perm", AgentID: "agent-a", Sequence: 1, Input: "Hi", Status: "completed", CreatedAt: "2026-04-19T10:00:00Z"}
+		if _, err := tx.Exec("INSERT INTO chats(id,agent_id,data) VALUES(?,?,?)", chat.ID, chat.AgentID, store.JSON(chat)); err != nil {
+			return err
+		}
+		if _, err := tx.Exec("INSERT INTO sessions(id,chat_id,kind,data) VALUES(?,?,?,?)", sess.ID, sess.ChatID, sess.Kind, store.JSON(sess)); err != nil {
+			return err
+		}
+		_, err := tx.Exec("INSERT INTO runs(id,session_id,chat_id,agent_id,command_id,input_hash,status,data) VALUES(?,?,?,?,?,?,?,?)",
+			run.ID, run.SessionID, run.ChatID, run.AgentID, "cmd-perm", "h-perm", run.Status, store.JSON(run))
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	callPeer(t, h, actor, http.MethodPost, "/peer/v1/runs/run-perm/permission", map[string]any{
+		"commandId":  "11111111-1111-4111-8111-111111111111",
+		"permission": "",
+	}, http.StatusBadRequest)
+	callPeer(t, h, actor, http.MethodPost, "/peer/v1/runs/run-perm/permission", map[string]any{
+		"commandId":  "22222222-2222-4222-8222-222222222222",
+		"permission": "full_access",
+	}, http.StatusConflict)
+}

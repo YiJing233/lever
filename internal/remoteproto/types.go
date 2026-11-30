@@ -129,14 +129,25 @@ type ProviderCapabilities struct {
 	Skills   bool `json:"skills,omitempty"`
 	Resume   bool `json:"resume,omitempty"`
 }
+type PermissionOption struct {
+	ID           string `json:"id"`
+	Name         string `json:"name,omitempty"`
+	Description  string `json:"description,omitempty"`
+	Mode         string `json:"mode,omitempty"`
+	NextTurnOnly bool   `json:"nextTurnOnly,omitempty"`
+}
 type ProviderCatalog struct {
-	ID           string                `json:"id"`
-	Name         string                `json:"name"`
-	Type         string                `json:"type"`
-	PluginID     string                `json:"pluginId,omitempty"`
-	Models       []ModelOption         `json:"models,omitempty"`
-	Commands     []SlashCommand        `json:"commands,omitempty"`
-	Capabilities *ProviderCapabilities `json:"capabilities,omitempty"`
+	ID                string                `json:"id"`
+	Name              string                `json:"name"`
+	Type              string                `json:"type"`
+	PluginID          string                `json:"pluginId,omitempty"`
+	Models            []ModelOption         `json:"models,omitempty"`
+	Commands          []SlashCommand        `json:"commands,omitempty"`
+	Capabilities      *ProviderCapabilities `json:"capabilities,omitempty"`
+	Permissions       []PermissionOption    `json:"permissions,omitempty"`
+	LegacyPermissions []PermissionOption    `json:"legacyPermissions,omitempty"`
+	DefaultPermission string                `json:"defaultPermission,omitempty"`
+	PolicyPermissions map[string]string     `json:"policyPermissions,omitempty"`
 }
 type ComposerMeta struct {
 	Providers     []ProviderCatalog   `json:"providers"`
@@ -433,6 +444,7 @@ type Intent struct {
 	EditRunID       string            `json:"editRunId,omitempty"`
 	ReferenceSource bool              `json:"referenceSource,omitempty"`
 	AllowApprovals  *bool             `json:"allowApprovals,omitempty"`
+	Permission      string            `json:"permission,omitempty"`
 	Text            string            `json:"text,omitempty"`
 	Selection      *ModelSelection   `json:"selection,omitempty"`
 	AttachmentIDs  []string          `json:"attachmentIds,omitempty"`

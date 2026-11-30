@@ -224,7 +224,7 @@ func (a *App) reviewRemote(ctx context.Context, scope model.SharedScope, i p.Int
 			return tx.QueryRow("SELECT id FROM requests WHERE id=? AND chat_id=?", i.RequestID, chat.ID).Scan(&id)
 		case "cancel_request_timeout":
 			return tx.QueryRow("SELECT id FROM requests WHERE id=? AND chat_id=?", i.RequestID, chat.ID).Scan(&id)
-		case "allow_run", "stop", "resolve_unknown", "retry", "resume", "pause", "queue_action":
+		case "allow_run", "set_permission", "stop", "resolve_unknown", "retry", "resume", "pause", "queue_action":
 			return tx.QueryRow("SELECT id FROM runs WHERE id=? AND chat_id=?", i.RunID, chat.ID).Scan(&id)
 		case "resume_queue":
 			return tx.QueryRow("SELECT id FROM sessions WHERE id=? AND chat_id=?", i.SessionID, chat.ID).Scan(&id)
@@ -269,6 +269,8 @@ func (a *App) reviewRemote(ctx context.Context, scope model.SharedScope, i p.Int
 			allow = *i.AllowApprovals
 		}
 		err = a.SetRunApprovals(ctx, i.RunID, allow)
+	case "set_permission":
+		err = a.SetRunPermission(ctx, i.RunID, i.Permission)
 	case "queue_action":
 		err = a.QueueAction(ctx, i.RunID, i.Operation, i.SteerRunID)
 	case "resolve_unknown":

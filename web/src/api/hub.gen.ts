@@ -41,6 +41,7 @@ export interface Membership {
   deviceId: string;
   role: Role;
   token: string;
+  tlsPin?: string;
 }
 export interface Space {
   id: string;
@@ -319,6 +320,14 @@ export interface ClearSync {
   deviceId?: string;
   items: ClearMark[];
 }
+export interface LiveRunItem {
+  runId: string;
+  sessionId?: string;
+  phase: string;
+  pending?: number /* int */;
+  startedAt?: number /* int64 */;
+  finishedAt?: number /* int64 */;
+}
 export interface Frame {
   features?: string[];
   tunnelId?: string;
@@ -345,6 +354,7 @@ export interface Frame {
   changes?: Change[];
   readMarks?: ReadMark[];
   clearMarks?: ClearMark[];
+  liveRuns?: LiveRunItem[];
 }
 export interface ChatRef {
   deviceId: string;
@@ -461,13 +471,15 @@ export const FeatureFiles = "fs_v1";
 export const FeatureWorks = "works_v1";
 export const FeatureAutomations = "automations_v1";
 export const FeatureMailbox = "mailbox_v1";
-export type Feature = typeof FeatureWorkspaceAssets | typeof FeatureAgentSkills | typeof FeatureHealth | typeof FeatureChatControls | typeof FeatureTerminal | typeof FeatureDelegationTargets | typeof FeatureDelegate | typeof FeatureManage | typeof FeatureGit | typeof FeatureHotCache | typeof FeaturePeer | typeof FeatureTunnel | typeof FeatureFiles | typeof FeatureWorks | typeof FeatureAutomations | typeof FeatureMailbox;
+export const FeatureLiveRuns = "live_runs_v1";
+export type Feature = typeof FeatureWorkspaceAssets | typeof FeatureAgentSkills | typeof FeatureHealth | typeof FeatureChatControls | typeof FeatureTerminal | typeof FeatureDelegationTargets | typeof FeatureDelegate | typeof FeatureManage | typeof FeatureGit | typeof FeatureHotCache | typeof FeaturePeer | typeof FeatureTunnel | typeof FeatureFiles | typeof FeatureWorks | typeof FeatureAutomations | typeof FeatureMailbox | typeof FeatureLiveRuns;
 export interface BrowseRootInfo {
   id: string;
   name: string;
 }
 export interface NodeDescriptor {
   browseRoots?: BrowseRootInfo[];
+  lanAddrs?: string[];
   leverVersion?: string;
   delegationEnabled?: boolean;
   cacheEpoch?: string;

@@ -27,6 +27,7 @@ import (
 
 	"lever/internal/bonjour"
 	"lever/internal/model"
+	"lever/internal/provider"
 	p "lever/internal/remoteproto"
 	"lever/internal/store"
 )
@@ -1179,9 +1180,34 @@ func (h *Host) composerMeta(ctx context.Context, g p.Grant, agentID, chatID, ses
 		Skills:        []p.Reference{},
 	}
 
+	permSettings, _ := h.App.PermissionSettings(ctx)
 	providers, err := store.List[model.Provider](ctx, h.App.Store.DB, "SELECT data FROM providers ORDER BY rowid")
 	if err != nil {
 		return meta, err
+	}
+	mapPermissions := func(items []model.PermissionInfo) []p.PermissionOption {
+		if len(items) == 0 {
+			return nil
+		}
+		out := make([]p.PermissionOption, 0, len(items))
+		for _, opt := range items {
+			if opt.ID == "" {
+				continue
+			}
+			name, _ := clipped(opt.Name, 128)
+			var desc string
+			if opt.Description != nil {
+				desc, _ = clipped(*opt.Description, 240)
+			}
+			out = append(out, p.PermissionOption{
+				ID:           opt.ID,
+				Name:         name,
+				Description:  desc,
+				Mode:         opt.Mode,
+				NextTurnOnly: opt.NextTurnOnly,
+			})
+		}
+		return out
 	}
 	for _, prov := range providers {
 		if !prov.Enabled || prov.ID == "" {
@@ -1200,7 +1226,19 @@ func (h *Host) composerMeta(ctx context.Context, g p.Grant, agentID, chatID, ses
 		if pc.Name == "" {
 			pc.Name = prov.ID
 		}
-		if cat, err := store.Get[model.Catalog](ctx, h.App.Store.DB, "SELECT data FROM provider_catalogs WHERE provider_id=? ORDER BY length(data) DESC LIMIT 1", prov.ID); err == nil {
+		cat, catErr := store.Get[model.Catalog](ctx, h.App.Store.DB, "SELECT data FROM provider_catalogs WHERE provider_id=? ORDER BY length(data) DESC LIMIT 1", prov.ID)
+		if catErr != nil {
+			cat = model.Catalog{}
+		}
+		cat = provider.NormalizeCatalog(prov, cat)
+		cat = provider.ApplyDefaultPermission(prov, cat, permSettings.DefaultMode)
+		pc.DefaultPermission = cat.DefaultPermission
+		if len(cat.PolicyPermissions) > 0 {
+			pc.PolicyPermissions = cat.PolicyPermissions
+		}
+		pc.Permissions = mapPermissions(cat.Permissions)
+		pc.LegacyPermissions = mapPermissions(cat.LegacyPermissions)
+		if catErr == nil || cat.Capabilities != (model.ProviderCapabilities{}) {
 			pc.Capabilities = &p.ProviderCapabilities{
 				Steering: cat.Capabilities.Steering,
 				Images:   cat.Capabilities.Images,
@@ -1209,6 +1247,8 @@ func (h *Host) composerMeta(ctx context.Context, g p.Grant, agentID, chatID, ses
 				Skills:   cat.Capabilities.Skills,
 				Resume:   cat.Capabilities.Resume,
 			}
+		}
+		if catErr == nil {
 			for _, mInfo := range cat.Models {
 				if mInfo.ID == "" || hidden[mInfo.ID] {
 					continue

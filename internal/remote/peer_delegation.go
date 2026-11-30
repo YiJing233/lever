@@ -425,3 +425,15 @@ func (q *peerRequest) saveDelegationSettings(w http.ResponseWriter, r *http.Requ
 	}
 	return q.host.App.SaveDelegationSettings(r.Context(), in)
 }
+
+func (q *peerRequest) permissionSettings(_ http.ResponseWriter, r *http.Request) (any, error) {
+	return q.host.App.PermissionSettings(r.Context())
+}
+
+func (q *peerRequest) savePermissionSettings(w http.ResponseWriter, r *http.Request) (any, error) {
+	var in model.PermissionSettings
+	if err := peerBody(w, r, &in); err != nil {
+		return nil, err
+	}
+	return q.host.App.SavePermissionSettings(r.Context(), in)
+}

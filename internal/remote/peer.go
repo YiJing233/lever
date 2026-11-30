@@ -158,6 +158,8 @@ func (h *Host) peerRoutes() http.Handler {
 	handle("GET /peer/v1/delegation/remote-targets", p.AccessChat, "", (*peerRequest).remoteDelegationTargets)
 	handle("GET /peer/v1/settings/delegation", p.AccessChat, "", (*peerRequest).delegationSettings)
 	handle("PUT /peer/v1/settings/delegation", p.AccessAdmin, "", (*peerRequest).saveDelegationSettings)
+	handle("GET /peer/v1/settings/permissions", p.AccessChat, "", (*peerRequest).permissionSettings)
+	handle("PUT /peer/v1/settings/permissions", p.AccessAdmin, "", (*peerRequest).savePermissionSettings)
 	handle("GET /peer/v1/cache/index", p.AccessChat, "", (*peerRequest).cacheIndex)
 	handle("GET /peer/v1/health", p.AccessChat, "", func(*peerRequest, http.ResponseWriter, *http.Request) (any, error) { return true, nil })
 	handle("GET /peer/v1/push", p.AccessChat, "", (*peerRequest).getPush)
@@ -302,6 +304,9 @@ func (q *peerRequest) overview(_ http.ResponseWriter, r *http.Request) (any, err
 	out := NodeOverview{Node: n}
 	if ds, dsErr := q.host.App.DelegationSettings(ctx); dsErr == nil {
 		out.DelegationSettings = &ds
+	}
+	if ps, psErr := q.host.App.PermissionSettings(ctx); psErr == nil {
+		out.PermissionSettings = &ps
 	}
 	tx, err := st.DB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
@@ -782,10 +787,11 @@ func (q *peerRequest) receipt(_ http.ResponseWriter, r *http.Request) (any, erro
 }
 func (q *peerRequest) command(w http.ResponseWriter, r *http.Request, resource, kind string) (any, error) {
 	var in struct {
-		CommandID string `json:"commandId"`
-		Allow     *bool  `json:"allow"`
-		OptionID  string `json:"optionId"`
-		Answers   map[string][]string `json:"answers"`
+		CommandID  string              `json:"commandId"`
+		Allow      *bool               `json:"allow"`
+		Permission string              `json:"permission"`
+		OptionID   string              `json:"optionId"`
+		Answers    map[string][]string `json:"answers"`
 	}
 	if err := peerBody(w, r, &in); err != nil {
 		return nil, err
@@ -801,6 +807,9 @@ func (q *peerRequest) command(w http.ResponseWriter, r *http.Request, resource, 
 		i.RunID = id
 		if kind == "allow_run" {
 			i.AllowApprovals = in.Allow
+		}
+		if kind == "set_permission" {
+			i.Permission = in.Permission
 		}
 	case "session":
 		i.SessionID = id
@@ -839,7 +848,7 @@ func (q *peerRequest) queueAction(w http.ResponseWriter, r *http.Request) (any, 
 	})
 }
 func (q *peerRequest) runAction(w http.ResponseWriter, r *http.Request) (any, error) {
-	kind, ok := map[string]string{"pause": "pause", "retry": "retry", "resume": "resume", "stop": "stop", "resolve": "resolve_unknown", "approvals": "allow_run"}[r.PathValue("action")]
+	kind, ok := map[string]string{"pause": "pause", "retry": "retry", "resume": "resume", "stop": "stop", "resolve": "resolve_unknown", "approvals": "allow_run", "permission": "set_permission"}[r.PathValue("action")]
 	if !ok {
 		return nil, sql.ErrNoRows
 	}
