@@ -3244,6 +3244,25 @@ test("Agent sidebar supports single-row steady actions, whole-row toggle, steady
   await expect(contact).toHaveAttribute("data-layout", "single");
   await expect(filesButton).toBeVisible();
   await expect(chatButton).toBeVisible();
+  const listBox = (await sidebar.locator(".agent-list:visible").boundingBox())!;
+  const filtersBox = (await sidebar.locator(".sidebar-filters").boundingBox())!;
+  const contactBox = (await contact.boundingBox())!;
+  const topicABox = (await topicARow.boundingBox())!;
+  const leftInset = contactBox.x - listBox.x;
+  const rightInset = listBox.x + listBox.width - (contactBox.x + contactBox.width);
+  expect(leftInset).toBeGreaterThanOrEqual(10);
+  expect(Math.abs(rightInset - leftInset)).toBeLessThanOrEqual(1);
+  expect(Math.abs(contactBox.x - filtersBox.x)).toBeLessThanOrEqual(1);
+  expect(
+    Math.abs(
+      contactBox.x + contactBox.width - (filtersBox.x + filtersBox.width),
+    ),
+  ).toBeLessThanOrEqual(1);
+  expect(
+    Math.abs(
+      topicABox.x + topicABox.width - (filtersBox.x + filtersBox.width),
+    ),
+  ).toBeLessThanOrEqual(1);
   const clearBox = (await clear.boundingBox())!;
   const filesBoxBefore = (await filesButton.boundingBox())!;
   const chatBoxBefore = (await chatButton.boundingBox())!;
@@ -3600,7 +3619,7 @@ for (const [view, sameAgent] of [
       sameAgent ? firstChat : await seedChat("第二个分组"),
       "第二个话题",
     );
-    const [target, previous] = [first, second];
+    const [target, previous] = sameAgent ? [second, first] : [first, second];
     const sidebar = page.locator("#agent-sidebar");
     await sidebar.getByRole("tab", { name: view, exact: true }).click();
     const list = sidebar.getByRole("tabpanel");
@@ -3687,7 +3706,7 @@ for (const [view, sameAgent] of [
   });
 }
 
-test("Agents sidebar Topic list defaults to newest created and supports moving recently active to top", async ({
+test("Agents sidebar Topic list defaults to growing downward and supports newest-first and recently-active modes", async ({
   page,
 }) => {
   await page.goto(context().url);
@@ -3737,6 +3756,7 @@ test("Agents sidebar Topic list defaults to newest created and supports moving r
   const topic1 = await postAndWait("第一条话题");
   const topic2 = await postAndWait("第二条话题");
   const topic3 = await postAndWait("第三条话题");
+  const topic4 = await postAndWait("第四条话题");
 
   const sidebar = page.locator("#agent-sidebar");
   const group = sidebar.locator(`[data-agent-id="${agent.id}"]`);
@@ -3747,16 +3767,26 @@ test("Agents sidebar Topic list defaults to newest created and supports moving r
         nodes.map((node) => node.getAttribute("data-session-id")),
       );
 
-  // Default order: most recently created topic on top.
+  // Default order: oldest created on top, growing downward like topics in Chat.
   await expect
     .poll(sessionIds)
-    .toEqual([topic3.sessionId, topic2.sessionId, topic1.sessionId]);
+    .toEqual([
+      topic1.sessionId,
+      topic2.sessionId,
+      topic3.sessionId,
+      topic4.sessionId,
+    ]);
 
-  // Replying to the oldest topic keeps creation order by default.
-  await postAndWait("旧话题的新回复", topic1.sessionId);
+  // Replying to an older topic keeps downward creation order by default.
+  await postAndWait("中间话题的新回复", topic3.sessionId);
   await expect
     .poll(sessionIds)
-    .toEqual([topic3.sessionId, topic2.sessionId, topic1.sessionId]);
+    .toEqual([
+      topic1.sessionId,
+      topic2.sessionId,
+      topic3.sessionId,
+      topic4.sessionId,
+    ]);
 
   // Pinned topic stays at the top regardless of sort preference.
   await group
@@ -3765,31 +3795,60 @@ test("Agents sidebar Topic list defaults to newest created and supports moving r
   await page.getByRole("menuitem", { name: "置顶话题", exact: true }).click();
   await expect
     .poll(sessionIds)
-    .toEqual([topic2.sessionId, topic3.sessionId, topic1.sessionId]);
+    .toEqual([
+      topic2.sessionId,
+      topic1.sessionId,
+      topic3.sessionId,
+      topic4.sessionId,
+    ]);
 
-  // Switch to "最近活跃上移" from sidebar sort menu: topic1 (latest reply) moves above topic3.
+  // Switch to "最新创建在前" from sidebar sort menu: newest created unpinned topic moves below pinned.
   const sortMenu = sidebar.getByRole("button", {
     name: "Agent 排序",
     exact: true,
   });
   await sortMenu.click();
   await expect(
-    page.getByRole("menuitemradio", { name: "最近创建", exact: true }),
+    page.getByRole("menuitemradio", { name: "按创建顺序", exact: true }),
   ).toHaveAttribute("aria-checked", "true");
+  await page
+    .getByRole("menuitemradio", { name: "最新创建在前", exact: true })
+    .click();
+  await expect
+    .poll(sessionIds)
+    .toEqual([
+      topic2.sessionId,
+      topic4.sessionId,
+      topic3.sessionId,
+      topic1.sessionId,
+    ]);
+
+  // Switch to "最近活跃上移" from sidebar sort menu: topic3 (latest reply) moves above topic4.
+  await sortMenu.click();
   await page
     .getByRole("menuitemradio", { name: "最近活跃上移", exact: true })
     .click();
   await expect
     .poll(sessionIds)
-    .toEqual([topic2.sessionId, topic1.sessionId, topic3.sessionId]);
+    .toEqual([
+      topic2.sessionId,
+      topic3.sessionId,
+      topic4.sessionId,
+      topic1.sessionId,
+    ]);
 
   // Preference persists across reload.
   await page.reload();
   await expect
     .poll(sessionIds)
-    .toEqual([topic2.sessionId, topic1.sessionId, topic3.sessionId]);
+    .toEqual([
+      topic2.sessionId,
+      topic3.sessionId,
+      topic4.sessionId,
+      topic1.sessionId,
+    ]);
 
-  // Settings reflects the preference and switching back to "最近创建" restores creation order.
+  // Settings reflects the preference and switching back to "按创建顺序" restores downward growth.
   await page.getByRole("button", { name: "设置", exact: true }).click();
   await page
     .getByRole("navigation", { name: "设置分类" })
@@ -3803,7 +3862,7 @@ test("Agents sidebar Topic list defaults to newest created and supports moving r
     topicSortGroup.getByRole("radio", { name: "最近活跃上移", exact: true }),
   ).toHaveAttribute("aria-checked", "true");
   await topicSortGroup
-    .getByRole("radio", { name: "最近创建", exact: true })
+    .getByRole("radio", { name: "按创建顺序", exact: true })
     .click();
   await page
     .getByRole("navigation", { name: "主导航" })
@@ -3811,17 +3870,23 @@ test("Agents sidebar Topic list defaults to newest created and supports moving r
     .click();
   await expect
     .poll(sessionIds)
-    .toEqual([topic2.sessionId, topic3.sessionId, topic1.sessionId]);
+    .toEqual([
+      topic2.sessionId,
+      topic1.sessionId,
+      topic3.sessionId,
+      topic4.sessionId,
+    ]);
 
-  // Creating a new topic places it right below pinned topics.
-  const topic4 = await postAndWait("第四条最新话题");
+  // Creating a new topic appends it at the bottom in default creation order.
+  const topic5 = await postAndWait("第五条最新话题");
   await expect
     .poll(sessionIds)
     .toEqual([
       topic2.sessionId,
-      topic4.sessionId,
-      topic3.sessionId,
       topic1.sessionId,
+      topic3.sessionId,
+      topic4.sessionId,
+      topic5.sessionId,
     ]);
 });
 
@@ -3895,7 +3960,7 @@ test("new Chat and Topic drafts count as recent activity across Agent list, sub-
   await expect.poll(agentOrderIds).toEqual([agentBId, agentAId]);
   await expect
     .poll(groupASessionIds)
-    .toEqual([topic2.sessionId, topic1.sessionId, mainConv.id]);
+    .toEqual([mainConv.id, topic1.sessionId, topic2.sessionId]);
 
   // Pin topic1 so it always stays at the top of Agent A's sub-list.
   await groupA
@@ -3904,10 +3969,11 @@ test("new Chat and Topic drafts count as recent activity across Agent list, sub-
   await page.getByRole("menuitem", { name: "置顶话题", exact: true }).click();
   await expect
     .poll(groupASessionIds)
-    .toEqual([topic1.sessionId, topic2.sessionId, mainConv.id]);
+    .toEqual([topic1.sessionId, mainConv.id, topic2.sessionId]);
 
   // Typing a new draft in Agent A's Chat counts as recent activity:
-  // Agent A rises above Agent B, and the drafted Chat moves right below pinned topic1.
+  // Agent A rises above Agent B, and in default downward creation order
+  // the drafted Chat moves to the growing (bottom) end of the sub-list.
   await groupA.locator(`[data-session-id="${mainConv.id}"]`).click();
   const chatComposer = page
     .locator(".chat-composer-wrap:visible")
@@ -3917,7 +3983,7 @@ test("new Chat and Topic drafts count as recent activity across Agent list, sub-
   await expect.poll(agentOrderIds).toEqual([agentAId, agentBId]);
   await expect
     .poll(groupASessionIds)
-    .toEqual([topic1.sessionId, mainConv.id, topic2.sessionId]);
+    .toEqual([topic1.sessionId, topic2.sessionId, mainConv.id]);
 
   // Discarding the draft restores the original order.
   await groupA
@@ -3927,7 +3993,7 @@ test("new Chat and Topic drafts count as recent activity across Agent list, sub-
   await expect.poll(agentOrderIds).toEqual([agentBId, agentAId]);
   await expect
     .poll(groupASessionIds)
-    .toEqual([topic1.sessionId, topic2.sessionId, mainConv.id]);
+    .toEqual([topic1.sessionId, mainConv.id, topic2.sessionId]);
 
   // In "最近活跃上移" mode, drafting inside an older Topic also elevates both
   // the Topic (right below pinned) and its Agent, as well as the Recent tab.

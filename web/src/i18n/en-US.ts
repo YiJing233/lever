@@ -2179,7 +2179,8 @@ export const enUS = {
   "agents.sortName": "Name",
   "agents.sortManual": "Manual order",
   "agents.topicSort": "Sort Topics",
-  "agents.topicSortCreated": "Recently created",
+  "agents.topicSortCreatedAsc": "Creation order",
+  "agents.topicSortCreatedDesc": "Newest first",
   "agents.topicSortRecent": "Move active to top",
   "agents.toggleActivity": "Expand or collapse {{name}} activity",
   "agents.dragInstructions":
@@ -2527,8 +2528,9 @@ export const enUS = {
     "Show ongoing and unread Chats / Topics under each Agent.",
   "settings.agentTopicSort": "Topic list order",
   "settings.agentTopicSortDescription":
-    "Show newly created Topics at the top by default, or automatically move recently active Topics to the top.",
-  "settings.agentTopicSort.created": "Recently created",
+    "Grow downward in creation order by default to match the chat timeline, or show newly created or recently active Topics at the top.",
+  "settings.agentTopicSort.created-asc": "Creation order",
+  "settings.agentTopicSort.created-desc": "Newest first",
   "settings.agentTopicSort.recent": "Move active to top",
   "settings.expanded": "Expanded",
   "settings.collapsed": "Collapsed",

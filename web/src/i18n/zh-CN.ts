@@ -2090,7 +2090,8 @@ export const zhCN: Record<keyof typeof enUS, string> = {
   "agents.sortName": "名称",
   "agents.sortManual": "手动排序",
   "agents.topicSort": "话题排序",
-  "agents.topicSortCreated": "最近创建",
+  "agents.topicSortCreatedAsc": "按创建顺序",
+  "agents.topicSortCreatedDesc": "最新创建在前",
   "agents.topicSortRecent": "最近活跃上移",
   "agents.toggleActivity": "展开或收起 {{name}} 的活动会话",
   "agents.dragInstructions":
@@ -2427,8 +2428,9 @@ export const zhCN: Record<keyof typeof enUS, string> = {
     "在 Agent 下展示进行中和未读的对话 / 话题。",
   "settings.agentTopicSort": "话题子列表排序",
   "settings.agentTopicSortDescription":
-    "默认按创建时间将最新话题排在顶部；也可设为有新动态时将最近活跃话题自动移至顶部。",
-  "settings.agentTopicSort.created": "最近创建",
+    "默认按创建时间从上往下排列，与对话内话题生长方向一致；也可设为最新创建在前，或有新动态时将最近活跃话题自动移至顶部。",
+  "settings.agentTopicSort.created-asc": "按创建顺序",
+  "settings.agentTopicSort.created-desc": "最新创建在前",
   "settings.agentTopicSort.recent": "最近活跃上移",
   "settings.expanded": "展开",
   "settings.collapsed": "折叠",

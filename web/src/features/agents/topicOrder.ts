@@ -78,7 +78,7 @@ export type SortableSidebarEntry = {
   pinIndex?: number;
   createdAt?: string;
   activityAt?: string;
-  fallbackTop?: boolean;
+  fallbackNewest?: boolean;
 };
 
 export function sidebarConversationTimestamps(
@@ -92,7 +92,7 @@ export function sidebarConversationTimestamps(
   const draftIso = draftUpdatedAtIso(draftUpdatedAt);
   const baseCreated = conversationCreatedAt(conversation, chat);
   // A new unsent draft in a Chat composer is composing a fresh message/topic,
-  // matching standalone Chat draft rows consistently in both sort modes.
+  // matching standalone Chat draft rows consistently across all sort modes.
   const createdAt =
     conversation.kind === "main" && draftIso
       ? latestIsoTimestamp(baseCreated, draftIso)
@@ -104,20 +104,20 @@ export function sidebarConversationTimestamps(
 export function sidebarDraftTimestamps(
   chat?: Pick<Chat, "createdAt" | "updatedAt">,
   draftUpdatedAt?: number,
-): Pick<SortableSidebarEntry, "createdAt" | "activityAt" | "fallbackTop"> {
+): Pick<SortableSidebarEntry, "createdAt" | "activityAt" | "fallbackNewest"> {
   const draftIso = draftUpdatedAtIso(draftUpdatedAt);
   return {
     createdAt: latestIsoTimestamp(draftIso, chat?.createdAt),
     activityAt: latestIsoTimestamp(draftIso, chat?.updatedAt, chat?.createdAt),
-    fallbackTop: !draftIso && !chat,
+    fallbackNewest: !draftIso && !chat,
   };
 }
 
 /**
  * Orders an Agent's unified sidebar child list (conversations + standalone draft rows):
  * 1. Pinned topics stay at the top in their explicit pin order.
- * 2. Unpinned items are ordered newest-created first by default ("created"),
- *    or most-recently-active first ("recent") based on user preference.
+ * 2. Unpinned items grow downward in creation order by default ("created-asc"),
+ *    or place newest-created ("created-desc") or most-recently-active ("recent") first.
  */
 export function compareSidebarEntries(
   a: SortableSidebarEntry,
@@ -129,8 +129,9 @@ export function compareSidebarEntries(
     (a.pinIndex ?? unpinnedIndex) - (b.pinIndex ?? unpinnedIndex);
   if (pinOrder !== 0) return pinOrder;
 
-  if (Boolean(a.fallbackTop) !== Boolean(b.fallbackTop)) {
-    return a.fallbackTop ? -1 : 1;
+  if (Boolean(a.fallbackNewest) !== Boolean(b.fallbackNewest)) {
+    const newestFirst = sort !== "created-asc";
+    return a.fallbackNewest ? (newestFirst ? -1 : 1) : newestFirst ? 1 : -1;
   }
 
   if (sort === "recent") {
@@ -138,10 +139,15 @@ export function compareSidebarEntries(
     if (activityOrder !== 0) return activityOrder;
     const createdOrder = compareIsoTimestamps(b.createdAt, a.createdAt);
     if (createdOrder !== 0) return createdOrder;
-  } else {
+  } else if (sort === "created-desc") {
     const createdOrder = compareIsoTimestamps(b.createdAt, a.createdAt);
     if (createdOrder !== 0) return createdOrder;
     const activityOrder = compareIsoTimestamps(b.activityAt, a.activityAt);
+    if (activityOrder !== 0) return activityOrder;
+  } else {
+    const createdOrder = compareIsoTimestamps(a.createdAt, b.createdAt);
+    if (createdOrder !== 0) return createdOrder;
+    const activityOrder = compareIsoTimestamps(a.activityAt, b.activityAt);
     if (activityOrder !== 0) return activityOrder;
   }
 

@@ -633,15 +633,21 @@ button:focus-visible,
   overflow: hidden auto;
   scrollbar-gutter: stable both-edges;
 }
-@media (forced-colors: none) {
+@media (forced-colors: none) and (hover: hover) and (pointer: fine) {
   @supports (scrollbar-gutter: stable) and selector(::-webkit-scrollbar) {
     .agent-list {
-      /* Reserve the sidebar's trailing inset for the scrollbar. */
+      /* Reserve the sidebar's trailing inset for the scrollbar. WebKit keeps
+         scrollbar-gutter: stable at 0px on macOS overlay scrollbars unless the
+         custom ::-webkit-scrollbar track is allocated via overflow-y: scroll. */
       padding-inline-end: 0;
+      overflow-y: scroll;
       scrollbar-gutter: stable;
     }
     .agent-list::-webkit-scrollbar {
       width: var(--sidebar-gutter);
+    }
+    .agent-list::-webkit-scrollbar-track {
+      background: transparent;
     }
     .agent-list::-webkit-scrollbar-button {
       display: none;

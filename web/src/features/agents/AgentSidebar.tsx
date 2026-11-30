@@ -776,8 +776,11 @@ export function AgentSidebar({
                     })
                   }
                 >
-                  <DropdownMenuRadioItem value="created">
-                    {t("agents.topicSortCreated")}
+                  <DropdownMenuRadioItem value="created-asc">
+                    {t("agents.topicSortCreatedAsc")}
+                  </DropdownMenuRadioItem>
+                  <DropdownMenuRadioItem value="created-desc">
+                    {t("agents.topicSortCreatedDesc")}
                   </DropdownMenuRadioItem>
                   <DropdownMenuRadioItem value="recent">
                     {t("agents.topicSortRecent")}

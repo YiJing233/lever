@@ -18,7 +18,11 @@ export const sendShortcuts = ["enter", "mod-enter"] as const;
 export const followUpBehaviors = ["queue", "steer"] as const;
 export const agentSidebarLayouts = ["single", "two-line"] as const;
 export type AgentSidebarLayout = (typeof agentSidebarLayouts)[number];
-export const agentTopicSorts = ["created", "recent"] as const;
+export const agentTopicSorts = [
+  "created-asc",
+  "created-desc",
+  "recent",
+] as const;
 export type AgentTopicSort = (typeof agentTopicSorts)[number];
 export const workspaceTools = [
   "files",
@@ -69,7 +73,7 @@ const defaults: Preferences = {
   openNewTopicOnCreate: true,
   desktopNotifications: false,
   agentSidebarLayout: "single",
-  agentTopicSort: "created",
+  agentTopicSort: "created-asc",
   expandAgentActivity: true,
   secondarySidebarWidth: null,
   maxWorkspaceTabs: 5,
