@@ -20,13 +20,24 @@ const ConversationQuery = `SELECT COALESCE(CASE
   WHEN s.activity IS NULL THEN NULL
   ELSE json_set(
     CASE
+      WHEN COALESCE(json_extract(s.data,'$.workingCopyId'),'')<>'' THEN json_set(
+        CASE
+          WHEN s.kind='main' THEN json_set(s.activity,'$.title',json_extract(c.data,'$.title'))
+          WHEN json_type(s.data,'$.comparison')='object' THEN json_set(s.activity,'$.comparison',json_extract(s.data,'$.comparison'))
+          ELSE s.activity
+        END,
+        '$.workingCopyId', json_extract(s.data,'$.workingCopyId')
+      )
       WHEN s.kind='main' THEN json_set(s.activity,'$.title',json_extract(c.data,'$.title'))
       WHEN json_type(s.data,'$.comparison')='object' THEN json_set(s.activity,'$.comparison',json_extract(s.data,'$.comparison'))
       ELSE s.activity
     END,
-    '$.createdAt', COALESCE(NULLIF(json_extract(s.data,'$.createdAt'),''), CASE WHEN s.kind='main' THEN NULLIF(json_extract(c.data,'$.createdAt'),'') END, '')
+    '$.createdAt', COALESCE(NULLIF(json_extract(s.data,'$.createdAt'),''), CASE WHEN s.kind='main' THEN NULLIF(json_extract(c.data,'$.createdAt'),'') END, ''),
+    '$.primaryRootId', s.data->>'$.primaryRootId',
+    '$.usesAgentScope', json(CASE WHEN s.data->>'$.primaryRootId'=a.data->>'$.profile.primaryRootId'
+      AND s.data->'$.roots'=a.data->'$.profile.roots' THEN 'true' ELSE 'false' END)
   )
-END,'null') FROM sessions s JOIN chats c ON c.id=s.chat_id`
+END,'null') FROM sessions s JOIN chats c ON c.id=s.chat_id LEFT JOIN agents a ON a.id=c.agent_id`
 
 type sidebarMessage struct{ key, preview string }
 

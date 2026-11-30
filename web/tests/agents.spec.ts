@@ -2476,6 +2476,61 @@ test("remote history loads steps and tool bodies only on expansion", async ({
     .toBe(40);
 });
 
+test("Git status follows the saved Chat scope after the Agent changes directory", async ({
+  page,
+}) => {
+  await createAgent(page, "Git 快照目录");
+  await setComposerMode(page, "chat");
+  const sent = page.waitForResponse(
+    (response) =>
+      response.url().endsWith("/api/messages") &&
+      response.request().method() === "POST",
+  );
+  await send(page, "保留原仓库");
+  const run = (await (await sent).json()) as Run;
+  const overview = (await (
+    await page.request.get("/api/overview")
+  ).json()) as Overview;
+  const agent = overview.agents.find((item) => item.id === run.agentId)!;
+  expect(
+    overview.conversations.find((item) => item.id === run.sessionId)
+      ?.usesAgentScope,
+  ).toBe(true);
+  const scopedSummary = page.waitForResponse((response) => {
+    const url = new URL(response.url());
+    return (
+      url.pathname.endsWith("/git-summary") &&
+      url.searchParams.get("sessionId") === run.sessionId
+    );
+  });
+  const saved = await page.request.put(`/api/agents/${agent.id}`, {
+    data: {
+      ...agent,
+      profile: {
+        ...agent.profile,
+        roots: agent.profile.roots.map((root) => ({
+          ...root,
+          path: context().otherScope,
+        })),
+      },
+    },
+  });
+  expect(saved.ok()).toBe(true);
+  expect((await (await scopedSummary).json())[0].root.path).toBe(
+    agent.profile.roots[0].path,
+  );
+  await page.getByRole("button", { name: "Git 状态", exact: true }).click();
+  const diff = page.waitForResponse((response) => {
+    const url = new URL(response.url());
+    return (
+      url.pathname.endsWith("/diff") &&
+      url.searchParams.get("sessionId") === run.sessionId
+    );
+  });
+  await page.locator(".git-status-popover .git-status-action-row").click();
+  expect((await diff).ok()).toBe(true);
+});
+
 test("Last Turn stays in its Chat and pins its patch until refresh", async ({
   page,
 }) => {

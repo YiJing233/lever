@@ -589,8 +589,6 @@ export default function App() {
   ) {
     choose(agents[0].id);
   }
-  const gitRoots = useGitRoots(agent?.id, agent?.profile.roots);
-  const canOpenDiff = !!gitRoots.data?.length;
   const chats = useMemo(
     () => overview.data?.chats.filter((c) => c.agentId === selected) ?? [],
     [overview.data?.chats, selected],
@@ -747,6 +745,23 @@ export default function App() {
         : undefined;
   const activeSessionId =
     activeTab?.sessionId ?? activeTab?.diff?.sessionId ?? selectedSessionId;
+  const gitConversation = useMemo(
+    () =>
+      overview.data?.conversations.find((item) => item.id === activeSessionId),
+    [activeSessionId, overview.data?.conversations],
+  );
+  const gitSessionId =
+    activeTab?.kind === "shared" ||
+    (gitConversation?.usesAgentScope &&
+      !gitConversation.workingCopyId &&
+      !gitConversation.comparison)
+      ? undefined
+      : activeSessionId;
+  const gitAgent = gitConversation && activeTab?.kind !== "shared"
+    ? agents.find((item) => item.id === gitConversation.agentId)
+    : agent;
+  const gitRoots = useGitRoots(gitAgent?.id, gitAgent?.profile.roots, gitSessionId);
+  const canOpenDiff = !!gitRoots.data?.length;
   function contextualTool(tab: WorkspaceTab, source?: WorkspaceTab) {
     if (tab.kind === "browser")
       return {
@@ -2097,11 +2112,14 @@ export default function App() {
     );
   });
   const gitStatus =
-    agent && canOpenDiff ? (
+    gitAgent && canOpenDiff ? (
       <GitStatusControl
-        key={agent.id}
-        agent={agent}
-        sessionId={activeSessionId}
+        key={JSON.stringify([gitAgent.id, gitSessionId])}
+        agent={gitAgent}
+        sessionId={gitSessionId}
+        primaryRootId={
+          gitConversation?.primaryRootId || gitAgent.profile.primaryRootId
+        }
         enabled={page === "agents" && canOpenDiff}
         active={!split && mainTab?.kind === "diff"}
         onOpenDiff={openGitDiff}
@@ -3048,6 +3066,7 @@ export default function App() {
                                       sessionIdFor(t)
                                     }
                                     agent={agent}
+                                    agents={agents}
                                     dark={dark}
                                     active={
                                       page === "agents" &&
@@ -3443,6 +3462,7 @@ const ScopedTool = memo(function ScopedTool({
   tab: WorkspaceTab;
   sessionId?: string;
   agent: Agent;
+  agents: Agent[];
   dark: boolean;
   active: boolean;
   openFile: (
@@ -3459,16 +3479,17 @@ const ScopedTool = memo(function ScopedTool({
   const composer = useContext(ComposerContext);
   const externalFile = tab.file?.source ? tab.file : undefined;
   const workingCopyId = sessionId ? undefined : tab.workingCopyId;
+  const view = useQuery({
+    ...sessionQuery(sessionId ?? ""),
+    enabled: !!sessionId,
+  });
+  const agent = agents.find((item) => item.id === view.data?.session.agentId) ?? workspaceAgent;
   const fileSource: AgentFileSource = {
     kind: "agent",
     id: agent.id,
     sessionId,
     workingCopyId,
   };
-  const view = useQuery({
-    ...sessionQuery(sessionId ?? ""),
-    enabled: !!sessionId,
-  });
   const copies = useWorkingCopies(
     agent.profile.projectId || agent.id,
     !!workingCopyId,

@@ -16,7 +16,12 @@ export function useGitSummary(
   enabled: boolean,
 ) {
   return useQuery({
-    queryKey: ["git-summary", agentId, sessionId ?? "", roots],
+    queryKey: [
+      "git-summary",
+      agentId,
+      sessionId ?? "",
+      sessionId ? undefined : roots,
+    ],
     queryFn: ({ signal }) =>
       api<GitRootSummary[]>(
         `/agents/${encodeURIComponent(agentId!)}/git-summary?${new URLSearchParams(scopeParams(sessionId))}`,
@@ -24,7 +29,7 @@ export function useGitSummary(
         "GET",
         signal,
       ),
-    enabled: enabled && !!agentId && !!roots?.length,
+    enabled: enabled && !!agentId && (!!sessionId || !!roots?.length),
     refetchOnWindowFocus: "always",
   });
 }

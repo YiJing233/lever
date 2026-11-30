@@ -78,12 +78,14 @@ function branchLabel(repo: GitRootSummary, detached: string) {
 export function GitStatusControl({
   agent,
   sessionId,
+  primaryRootId,
   enabled,
   active,
   onOpenDiff,
 }: {
   agent: Agent;
   sessionId?: string;
+  primaryRootId: string;
   enabled: boolean;
   active?: boolean;
   onOpenDiff: (target: DiffTarget) => void;
@@ -102,7 +104,7 @@ export function GitStatusControl({
   const repos = summary.data ?? [];
   const activeRepo =
     repos.find((item) => item.root.id === selectedRootId) ??
-    repos.find((item) => item.root.id === agent.profile.primaryRootId) ??
+    repos.find((item) => item.root.id === primaryRootId) ??
     repos[0];
 
   const commits = useQuery({

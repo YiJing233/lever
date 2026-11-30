@@ -1356,6 +1356,9 @@ export interface Conversation {
   nodeId?: string; // Assigned by the multi-device HTTP gateway.
   backgroundOnly?: boolean; // No foreground activity in this session yet.
   comparison?: ComparisonOrigin;
+  workingCopyId?: string;
+  usesAgentScope?: boolean;
+  primaryRootId?: string;
   id: string;
   chatId: string;
   agentId: string;

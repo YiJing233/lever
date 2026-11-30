@@ -325,6 +325,11 @@ func (q *peerRequest) overview(_ http.ResponseWriter, r *http.Request) (any, err
 	if err != nil {
 		return nil, err
 	}
+	if !q.policy.level.Allows(p.AccessWorkspace) {
+		for i := range out.Conversations {
+			out.Conversations[i].PrimaryRootID, out.Conversations[i].UsesAgentScope = "", false
+		}
+	}
 	if r.URL.Query().Get("progress") == "1" {
 		active, err := store.List[p.Record](ctx, tx, `SELECT json_object('kind','run','id',r.id,'chatId',r.chat_id,
             'agentId',r.agent_id,'sessionId',r.session_id,'createdAt',json_extract(r.data,'$.createdAt'),'status',r.status,
@@ -916,6 +921,11 @@ func (q *peerRequest) events(w http.ResponseWriter, r *http.Request) (any, error
 			run := *e.Run
 			peerRun(&run, q.policy.level.Allows(p.AccessWorkspace))
 			e.Run = &run
+		}
+		if e.Conversation != nil && !q.policy.level.Allows(p.AccessWorkspace) {
+			conversation := *e.Conversation
+			conversation.PrimaryRootID, conversation.UsesAgentScope = "", false
+			e.Conversation = &conversation
 		}
 		return err == nil, err
 	})

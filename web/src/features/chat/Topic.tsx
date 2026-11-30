@@ -665,8 +665,8 @@ function TopicConversationContent({
   );
   const gitRoots = useGitRoots(
     agent.id,
-    session.workingCopyId || session.comparison ? session.roots : undefined,
-    session.id,
+    undefined,
+    session.workingCopyId || session.comparison ? session.id : undefined,
   );
   const cwd = session.roots.find(
     (root) => root.id === session.primaryRootId,

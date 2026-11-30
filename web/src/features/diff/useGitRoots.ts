@@ -14,7 +14,7 @@ export function useGitRoots(
       "git-roots",
       nodeId ? [nodeId, agentId] : agentId,
       sessionId,
-      roots,
+      sessionId ? undefined : roots,
     ],
     queryFn: ({ signal }) =>
       api<Root[]>(
@@ -23,7 +23,7 @@ export function useGitRoots(
         "GET",
         signal,
       ),
-    enabled: !!agentId && !!roots?.length,
+    enabled: !!agentId && (!!sessionId || !!roots?.length),
     refetchOnWindowFocus: "always",
   });
 }
