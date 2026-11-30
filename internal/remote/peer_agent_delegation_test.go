@@ -82,6 +82,7 @@ func TestPeerAgentCreateEditArchiveRestoreAndAvatar(t *testing.T) {
 		"acceptDelegations":     true,
 		"allowRemoteDelegation": false,
 		"maxDelegationDepth":    2,
+		"delegationWaitMode":    "auto",
 		"taskConcurrency":       3,
 	}, http.StatusOK)
 	if err := json.Unmarshal(createResp, &created); err != nil {
@@ -95,6 +96,7 @@ func TestPeerAgentCreateEditArchiveRestoreAndAvatar(t *testing.T) {
 		len(created.Profile.Delegations) != 1 ||
 		!created.Profile.Delegations[0].Confirm ||
 		created.Profile.MaxDelegationDepth != 2 ||
+		created.Profile.DelegationWaitMode != model.DelegationWaitModeAuto ||
 		created.Profile.TaskConcurrency != 3 {
 		t.Fatalf("created profile fields mismatch: %+v", created.Profile)
 	}
@@ -150,12 +152,13 @@ func TestPeerChatDelegationsAndChildRequestForwarding(t *testing.T) {
 		"defaultPolicy": "all",
 		"visibility":    "running",
 		"chatMode":      "bySender",
+		"waitMode":      "auto",
 		"maxDepth":      2,
 		"maxConcurrent": 6,
 	}, http.StatusOK), &savedSettings); err != nil {
 		t.Fatal(err)
 	}
-	if savedSettings.DefaultPolicy != model.DelegationPolicyAll || savedSettings.Visibility != model.DelegationVisibilityRunningOnly {
+	if savedSettings.DefaultPolicy != model.DelegationPolicyAll || savedSettings.Visibility != model.DelegationVisibilityRunningOnly || savedSettings.WaitMode != model.DelegationWaitModeAuto {
 		t.Fatalf("unexpected saved delegation settings: %+v", savedSettings)
 	}
 

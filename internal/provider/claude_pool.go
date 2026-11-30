@@ -392,7 +392,9 @@ func claudeLaunchFingerprint(in Input, executablePath, cwd, entrypoint string, a
 		Instructions          string
 		Delegations           []model.DelegationRule
 		DelegationEnabled     bool
+		DelegationAllowWait   bool
 		DelegationPolicy      model.DelegationPolicy
+		DelegationWaitMode    model.DelegationWaitMode
 		AllowRemoteDelegation bool
 		SkillsAssets          string
 		SkillsBundled        []string
@@ -417,7 +419,9 @@ func claudeLaunchFingerprint(in Input, executablePath, cwd, entrypoint string, a
 		Instructions:          in.Profile.Instructions,
 		Delegations:           in.Profile.Delegations,
 		DelegationEnabled:     in.DelegationEnabled,
+		DelegationAllowWait:   in.DelegationAllowWait,
 		DelegationPolicy:      in.Profile.DelegationPolicy,
+		DelegationWaitMode:    in.Profile.DelegationWaitMode,
 		AllowRemoteDelegation: in.Profile.AllowsRemoteDelegation(),
 		SkillsAssets:          in.Skills.Assets,
 		SkillsBundled:        bundledDigest,

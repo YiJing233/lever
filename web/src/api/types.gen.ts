@@ -1227,12 +1227,16 @@ export const DelegationChatModeSingle = "single";
 export const DelegationChatModeBySender = "bySender";
 export const DelegationChatModeNewChat = "newChat";
 export type DelegationChatMode = typeof DelegationChatModeSingle | typeof DelegationChatModeBySender | typeof DelegationChatModeNewChat;
+export const DelegationWaitModeAsync = "async";
+export const DelegationWaitModeAuto = "auto";
+export type DelegationWaitMode = typeof DelegationWaitModeAsync | typeof DelegationWaitModeAuto;
 export interface DelegationSettings {
   defaultPolicy: 'none' | 'all';
   maxDepth?: number /* int */;
   maxConcurrent?: number /* int */;
   visibility?: 'silent' | 'running' | 'always';
   chatMode?: 'single' | 'bySender' | 'newChat';
+  waitMode?: 'async' | 'auto';
 }
 export const MaxDelegationHops = 3;
 export type DefaultPermissionMode = string;
@@ -1285,6 +1289,7 @@ export interface Profile extends Scope {
   acceptDelegations?: boolean;
   allowRemoteDelegation?: boolean;
   maxDelegationDepth?: number /* int */;
+  delegationWaitMode?: '' | 'async' | 'auto';
   worktreeSetup?: { [key: string]: string}; // Keyed by the Git common directory.
   taskConcurrency?: number /* int */;
   taskStartIntervalMinutes?: number /* int */;

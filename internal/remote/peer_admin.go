@@ -348,6 +348,7 @@ type agentEdit struct {
 	AcceptDelegations        *bool                        `json:"acceptDelegations"`
 	AllowRemoteDelegation    *bool                        `json:"allowRemoteDelegation"`
 	MaxDelegationDepth       *int                         `json:"maxDelegationDepth"`
+	DelegationWaitMode       *model.DelegationWaitMode    `json:"delegationWaitMode"`
 	TaskConcurrency          *int                         `json:"taskConcurrency"`
 	TaskStartIntervalMinutes *int                         `json:"taskStartIntervalMinutes"`
 	TaskQueuePaused          *bool                        `json:"taskQueuePaused"`
@@ -547,6 +548,9 @@ func (q *peerRequest) saveAgent(w http.ResponseWriter, r *http.Request) (any, er
 	}
 	if in.MaxDelegationDepth != nil {
 		saved.Profile.MaxDelegationDepth = *in.MaxDelegationDepth
+	}
+	if in.DelegationWaitMode != nil {
+		saved.Profile.DelegationWaitMode = *in.DelegationWaitMode
 	}
 	if in.TaskConcurrency != nil {
 		saved.Profile.TaskConcurrency = *in.TaskConcurrency

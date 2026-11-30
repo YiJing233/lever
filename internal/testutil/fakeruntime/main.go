@@ -911,7 +911,15 @@ func delegate(config object, target string) (string, error) {
 		return "", err
 	}
 	defer session.Close()
+	tools, err := session.ListTools(ctx, nil)
+	if err != nil {
+		return "", err
+	}
+	canWait := slices.ContainsFunc(tools.Tools, func(t *mcp.Tool) bool { return t.Name == "delegate_wait" })
 	in := object{"agentId": target, "requestKey": "fixture-task", "task": "Review the implementation"}
+	if !canWait {
+		in["autoWake"] = false
+	}
 	result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "delegate_start", Arguments: in})
 	if err != nil {
 		return "", err
@@ -930,6 +938,9 @@ func delegate(config object, target string) (string, error) {
 	againRaw, _ := json.Marshal(again.StructuredContent)
 	if string(raw) != string(againRaw) {
 		return "", fmt.Errorf("delegation was duplicated")
+	}
+	if !canWait {
+		return string(raw), nil
 	}
 	result, err = session.CallTool(ctx, &mcp.CallToolParams{Name: "delegate_wait", Arguments: object{"id": d["id"]}})
 	if err != nil {

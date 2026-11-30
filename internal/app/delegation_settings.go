@@ -16,6 +16,7 @@ var defaultDelegationSettings = model.DelegationSettings{
 	DefaultPolicy: model.DelegationPolicyNone,
 	Visibility:    model.DelegationVisibilitySilent,
 	ChatMode:      model.DelegationChatModeSingle,
+	WaitMode:      model.DelegationWaitModeAsync,
 }
 
 func delegationSettings(ctx context.Context, q store.Queryer) (model.DelegationSettings, error) {
@@ -42,6 +43,7 @@ func delegationSettings(ctx context.Context, q store.Queryer) (model.DelegationS
 	}
 	parsed.Visibility = parsed.EffectiveVisibility()
 	parsed.ChatMode = parsed.EffectiveChatMode()
+	parsed.WaitMode = parsed.EffectiveWaitMode()
 	return parsed, nil
 }
 
@@ -65,8 +67,12 @@ func (a *App) SaveDelegationSettings(ctx context.Context, input model.Delegation
 	if !input.ChatMode.Valid() {
 		return model.DelegationSettings{}, invalid("Delegation chat mode must be 'single', 'bySender', or 'newChat'")
 	}
+	if !input.WaitMode.Valid() {
+		return model.DelegationSettings{}, invalid("Delegation wait mode must be 'async' or 'auto'")
+	}
 	input.Visibility = input.EffectiveVisibility()
 	input.ChatMode = input.EffectiveChatMode()
+	input.WaitMode = input.EffectiveWaitMode()
 	err := a.Store.Write(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `
 INSERT INTO settings(key,value) VALUES(?,?)

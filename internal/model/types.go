@@ -116,12 +116,24 @@ func (m DelegationChatMode) Valid() bool {
 	return m == "" || m == DelegationChatModeSingle || m == DelegationChatModeBySender || m == DelegationChatModeNewChat
 }
 
+type DelegationWaitMode string
+
+const (
+	DelegationWaitModeAsync DelegationWaitMode = "async"
+	DelegationWaitModeAuto  DelegationWaitMode = "auto"
+)
+
+func (m DelegationWaitMode) Valid() bool {
+	return m == "" || m == DelegationWaitModeAsync || m == DelegationWaitModeAuto
+}
+
 type DelegationSettings struct {
 	DefaultPolicy DelegationPolicy     `json:"defaultPolicy" tstype:"'none' | 'all'"`
 	MaxDepth      int                  `json:"maxDepth,omitempty"`
 	MaxConcurrent int                  `json:"maxConcurrent,omitempty"`
 	Visibility    DelegationVisibility `json:"visibility,omitempty" tstype:"'silent' | 'running' | 'always'"`
 	ChatMode      DelegationChatMode   `json:"chatMode,omitempty" tstype:"'single' | 'bySender' | 'newChat'"`
+	WaitMode      DelegationWaitMode   `json:"waitMode,omitempty" tstype:"'async' | 'auto'"`
 }
 
 const MaxDelegationHops = 3
@@ -152,6 +164,15 @@ func (s DelegationSettings) EffectiveChatMode() DelegationChatMode {
 		return s.ChatMode
 	default:
 		return DelegationChatModeSingle
+	}
+}
+
+func (s DelegationSettings) EffectiveWaitMode() DelegationWaitMode {
+	switch s.WaitMode {
+	case DelegationWaitModeAsync, DelegationWaitModeAuto:
+		return s.WaitMode
+	default:
+		return DelegationWaitModeAsync
 	}
 }
 
@@ -221,6 +242,7 @@ type Profile struct {
 	AcceptDelegations        *bool                 `json:"acceptDelegations,omitempty"`
 	AllowRemoteDelegation    *bool                 `json:"allowRemoteDelegation,omitempty"`
 	MaxDelegationDepth       int                   `json:"maxDelegationDepth,omitempty"`
+	DelegationWaitMode       DelegationWaitMode    `json:"delegationWaitMode,omitempty" tstype:"'' | 'async' | 'auto'"`
 	WorktreeSetup            map[string]string     `json:"worktreeSetup,omitempty"` // Keyed by the Git common directory.
 	TaskConcurrency          int                   `json:"taskConcurrency,omitempty"`
 	TaskStartIntervalMinutes int                   `json:"taskStartIntervalMinutes,omitempty"`
@@ -245,6 +267,15 @@ func (p Profile) EffectiveMaxDelegationDepth(defaults DelegationSettings) int {
 		return min(p.MaxDelegationDepth, MaxDelegationHops)
 	}
 	return defaults.EffectiveMaxDepth()
+}
+
+func (p Profile) EffectiveDelegationWaitMode(defaults DelegationSettings) DelegationWaitMode {
+	switch p.DelegationWaitMode {
+	case DelegationWaitModeAsync, DelegationWaitModeAuto:
+		return p.DelegationWaitMode
+	default:
+		return defaults.EffectiveWaitMode()
+	}
 }
 
 func (p Profile) CanAcceptDelegations() bool {

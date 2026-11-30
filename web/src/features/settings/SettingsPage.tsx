@@ -89,8 +89,10 @@ import {
   defaultDelegationSettings,
   delegationChatModes,
   delegationVisibilities,
+  delegationWaitModes,
   effectiveDelegationChatMode,
   effectiveDelegationVisibility,
+  effectiveGlobalDelegationWaitMode,
   useDelegationSettings,
   useSaveDelegationSettings,
 } from "@/features/agents/delegationPolicy";
@@ -173,6 +175,10 @@ const sectionGroups = [
           "agentDefaultsDescription",
           "defaultDelegationPolicy",
           "defaultDelegationPolicyDescription",
+          "delegationWaitMode",
+          "delegationWaitModeDescription",
+          "delegationWaitMode.async",
+          "delegationWaitMode.auto",
           "delegationVisibility",
           "delegationVisibilityDescription",
           "delegationVisibility.silent",
@@ -857,6 +863,31 @@ export function SettingsPage({
                   </ToggleGroupItem>
                 </ToggleGroup>
               </SettingsRow>
+              <SettingsChoiceRow
+                title={t("settings.delegationWaitMode")}
+                description={t("settings.delegationWaitModeDescription")}
+                value={effectiveGlobalDelegationWaitMode(delegationSettings)}
+                disabled={saveDelegationSettings.isPending}
+                onChange={(value) => {
+                  const waitMode = delegationWaitModes.find(
+                    (mode) => mode === value,
+                  );
+                  if (
+                    waitMode &&
+                    waitMode !==
+                      effectiveGlobalDelegationWaitMode(delegationSettings)
+                  ) {
+                    saveDelegationSettings.mutate(
+                      { ...delegationSettings, waitMode },
+                      { onError: (error) => toast.error(error.message) },
+                    );
+                  }
+                }}
+                options={delegationWaitModes.map((value) => ({
+                  value,
+                  label: t(`settings.delegationWaitMode.${value}`),
+                }))}
+              />
               <SettingsRow
                 title={t("settings.nestedDelegation")}
                 description={t("settings.nestedDelegationDescription")}

@@ -81,6 +81,22 @@ test("Agent delegation policy defaults to off, supports global default and per-A
     await policyGroup
       .getByRole("radio", { name: "全部 Agent（含新增）" })
       .click();
+    const waitModeGroup = page.getByRole("radiogroup", {
+      name: "委派等待方式",
+    });
+    await expect(
+      waitModeGroup.getByRole("radio", { name: "跟随全局", exact: true }),
+    ).toBeChecked();
+    const savedWaitMode = page.waitForResponse(
+      (resp) =>
+        resp.url().endsWith(`/api/agents/${lead.id}`) &&
+        resp.request().method() === "PUT",
+    );
+    await waitModeGroup.getByRole("radio", { name: "按需等待", exact: true }).click();
+    expect((await savedWaitMode).ok()).toBeTruthy();
+    await expect(
+      waitModeGroup.getByRole("radio", { name: "按需等待", exact: true }),
+    ).toBeChecked();
     const profileForm = page.locator(".profile-form");
     await expect(
       profileForm.getByText(helper.name, { exact: true }),
@@ -144,6 +160,7 @@ test("Agent delegation policy defaults to off, supports global default and per-A
         defaultPolicy: "none",
         visibility: "silent",
         chatMode: "single",
+        waitMode: "async",
       },
     });
   }
@@ -186,6 +203,7 @@ test("Delegation defaults to quiet sidebar and unified Topic chat, and supports 
         defaultPolicy: "none",
         visibility: "silent",
         chatMode: "single",
+        waitMode: "async",
       },
     });
 
@@ -209,6 +227,12 @@ test("Delegation defaults to quiet sidebar and unified Topic chat, and supports 
     });
     await expect(
       chatModeGroup.getByRole("radio", { name: "统一对话", exact: true }),
+    ).toBeChecked();
+    const globalWaitGroup = page.getByRole("radiogroup", {
+      name: "委派等待方式",
+    });
+    await expect(
+      globalWaitGroup.getByRole("radio", { name: "后台异步", exact: true }),
     ).toBeChecked();
 
     // 2. Under default silent + single mode, delegate from lead -> helper stays quiet in sidebar,
@@ -361,6 +385,7 @@ test("Delegation defaults to quiet sidebar and unified Topic chat, and supports 
         defaultPolicy: "none",
         visibility: "silent",
         chatMode: "single",
+        waitMode: "async",
       },
     });
   }

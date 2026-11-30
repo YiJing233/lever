@@ -3,6 +3,7 @@ import type {
   DelegationPolicy,
   DelegationSettings,
   DelegationVisibility,
+  DelegationWaitMode,
   Profile,
 } from "../../api/types.gen.ts";
 
@@ -18,10 +19,16 @@ export const delegationChatModes: readonly DelegationChatMode[] = [
   "newChat",
 ];
 
+export const delegationWaitModes: readonly DelegationWaitMode[] = [
+  "async",
+  "auto",
+];
+
 export const defaultDelegationSettings: DelegationSettings = {
   defaultPolicy: "none",
   visibility: "silent",
   chatMode: "single",
+  waitMode: "async",
 };
 
 export function effectiveDelegationVisibility(
@@ -48,6 +55,28 @@ export function effectiveDelegationChatMode(
     return defaults.chatMode;
   }
   return "single";
+}
+
+export function effectiveGlobalDelegationWaitMode(
+  defaults?: Pick<DelegationSettings, "waitMode">,
+): DelegationWaitMode {
+  if (defaults?.waitMode === "async" || defaults?.waitMode === "auto") {
+    return defaults.waitMode;
+  }
+  return "async";
+}
+
+export function effectiveDelegationWaitMode(
+  profile?: Pick<Profile, "delegationWaitMode">,
+  defaults?: Pick<DelegationSettings, "waitMode">,
+): DelegationWaitMode {
+  if (
+    profile?.delegationWaitMode === "async" ||
+    profile?.delegationWaitMode === "auto"
+  ) {
+    return profile.delegationWaitMode;
+  }
+  return effectiveGlobalDelegationWaitMode(defaults);
 }
 
 export function effectiveDelegationPolicy(

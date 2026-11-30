@@ -50,6 +50,7 @@ type Input struct {
 	DelegationContext                              string `json:",omitempty"`
 	RequireMCP                                     bool
 	DelegationEnabled                              bool
+	DelegationAllowWait                            bool
 	Recovery                                       *Recovery
 }
 
@@ -135,14 +136,18 @@ func (in Input) Message() string {
 		case "chat", "topic":
 			text += fmt.Sprintf("\n\n[Referenced %s %q: use read_chat_context with target %q for dialogue.]", ref.Kind, ref.Name, ref.ID)
 		case "agent":
+			waitHint := "End your turn after delegating so the user can continue chatting; Lever will automatically wake this conversation with a receipt when the collaborator finishes."
+			if in.DelegationAllowWait {
+				waitHint = "Prefer ending your turn after delegating so the user can continue chatting and receive an automatic receipt; only use delegate_wait if this reply strictly needs a quick result."
+			}
 			if ref.DeviceID != "" {
 				deviceLabel := ref.DeviceName
 				if deviceLabel == "" {
 					deviceLabel = ref.DeviceID
 				}
-				text += fmt.Sprintf("\n\n[Collaborate with remote Agent %q on device %q using delegate_start with deviceId %q and agentId %q (or delegate_reply to continue an existing delegation). Use delegate_wait to collect results or end your turn to receive an automatic receipt.]", ref.Name, deviceLabel, ref.DeviceID, ref.ID)
+				text += fmt.Sprintf("\n\n[Collaborate with remote Agent %q on device %q using delegate_start with deviceId %q and agentId %q (or delegate_reply to continue an existing delegation). %s]", ref.Name, deviceLabel, ref.DeviceID, ref.ID, waitHint)
 			} else {
-				text += fmt.Sprintf("\n\n[Collaborate with Agent %q using delegate_start with agentId %q (or delegate_reply to continue an existing delegation). Use delegate_wait to collect results or end your turn to receive an automatic receipt.]", ref.Name, ref.ID)
+				text += fmt.Sprintf("\n\n[Collaborate with Agent %q using delegate_start with agentId %q (or delegate_reply to continue an existing delegation). %s]", ref.Name, ref.ID, waitHint)
 			}
 		case "note", "workItem", "noteTask", "externalTask", "automationTask":
 			text += fmt.Sprintf("\n\n[Referenced %s %q: use read_reference with kind %q and id %q for its current content.]", ref.Kind, ref.Name, ref.Kind, ref.ID)

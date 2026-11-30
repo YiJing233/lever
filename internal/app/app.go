@@ -399,6 +399,9 @@ func (a *App) saveAgentLocked(ctx context.Context, agent model.Agent, afterSave 
 	if !p.DelegationPolicy.Valid() {
 		return agent, invalid("Invalid delegation policy")
 	}
+	if !p.DelegationWaitMode.Valid() {
+		return agent, invalid("Invalid delegation wait mode")
+	}
 	if p.MaxDelegationDepth < 0 || p.MaxDelegationDepth > model.MaxDelegationHops {
 		return agent, invalid("Max delegation depth must be between 1 and 3")
 	}
@@ -1732,7 +1735,7 @@ func (a *App) newExecution(run model.Run, session model.Session, profile model.P
 	if session.ParentRunID != "" || session.DelegatedFrom != nil {
 		maxDepth = min(session.DelegationMaxDepth, model.MaxDelegationHops)
 	}
-	execution := &execution{app: a, ctx: runCtx, cancel: cancel, runtimeCtx: runtimeCtx, interrupt: interrupt, run: run, session: session, profile: profile, profileUpdatedAt: profileUpdatedAt, delegationPolicy: profile.EffectiveDelegationPolicy(defaults), delegationMaxDepth: maxDepth, provider: config, recovery: recovery, requests: map[string]chan model.Answer{}, token: ID() + ID(), done: make(chan struct{}), steers: make(chan struct{}, 1)}
+	execution := &execution{app: a, ctx: runCtx, cancel: cancel, runtimeCtx: runtimeCtx, interrupt: interrupt, run: run, session: session, profile: profile, profileUpdatedAt: profileUpdatedAt, delegationPolicy: profile.EffectiveDelegationPolicy(defaults), delegationMaxDepth: maxDepth, delegationWaitMode: profile.EffectiveDelegationWaitMode(defaults), provider: config, recovery: recovery, requests: map[string]chan model.Answer{}, token: ID() + ID(), done: make(chan struct{}), steers: make(chan struct{}, 1)}
 	if config.Type == "pi" {
 		execution.contextToken = ID() + ID()
 	}

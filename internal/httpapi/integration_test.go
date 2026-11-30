@@ -605,6 +605,7 @@ func TestDelegationIsScopedAndIdempotent(t *testing.T) {
 	initial := f.send(chat.ID, "main", "", "before enabling delegation")
 	f.wait(initial.ID, "completed")
 	parent.Profile.Delegations = []model.DelegationRule{{AgentID: child.ID, Confirm: true}}
+	parent.Profile.DelegationWaitMode = model.DelegationWaitModeAuto
 	f.request("PUT", "/agents/"+parent.ID, parent, 200, &parent)
 	var run model.Run
 	f.request("POST", "/messages", model.SendInput{CommandID: app.ID(), ChatID: chat.ID, Operation: "main",

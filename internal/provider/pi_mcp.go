@@ -47,7 +47,10 @@ func preparePiMCP(in Input) (dir string, env []string, err error) {
 	}
 	var required []string
 	if in.DelegationEnabled || (in.Session.DelegationDepthAllowsMore() && len(in.Profile.Delegations) > 0) {
-		required = []string{"delegate_targets", "delegate_start", "delegate_reply", "delegate_wait", "delegate_list", "delegate_cancel"}
+		required = []string{"delegate_targets", "delegate_start", "delegate_reply", "delegate_list", "delegate_cancel"}
+		if in.DelegationAllowWait {
+			required = append(required, "delegate_wait")
+		}
 	}
 	for _, ref := range in.References {
 		if tool := ref.MCPTool(); tool != "" && !slices.Contains(required, tool) {

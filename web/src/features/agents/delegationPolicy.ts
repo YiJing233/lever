@@ -8,9 +8,12 @@ export {
   defaultDelegationSettings,
   delegationChatModes,
   delegationVisibilities,
+  delegationWaitModes,
   effectiveDelegationChatMode,
   effectiveDelegationPolicy,
   effectiveDelegationVisibility,
+  effectiveDelegationWaitMode,
+  effectiveGlobalDelegationWaitMode,
   effectiveMaxDelegationDepth,
 } from "./delegationPolicyModel";
 

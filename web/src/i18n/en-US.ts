@@ -3584,9 +3584,24 @@ export const enUS = {
   "profile.delegationNested": "Maximum delegation depth",
   "profile.delegationNestedHint":
     "Allow up to three successive delegations from the originating Agent. Repeated targets are blocked.",
+  "profile.delegationWaitMode": "Delegation waiting",
+  "profile.delegationWaitMode.inherit": "Default",
+  "profile.delegationWaitMode.async": "Background",
+  "profile.delegationWaitMode.auto": "Wait when needed",
+  "profile.delegationWaitMode.inheritHint":
+    "Follows the global setting (currently {{mode}}).",
+  "profile.delegationWaitMode.asyncHint":
+    "Hands the chat back immediately after delegating; finished tasks wake this conversation automatically.",
+  "profile.delegationWaitMode.autoHint":
+    "Prefers non-blocking; allows waiting only for quick tasks or when the current reply strictly depends on the result.",
   "settings.nestedDelegation": "Default delegation depth",
   "settings.nestedDelegationDescription":
     "Allow up to three successive delegations from the originating Agent. Repeated targets are blocked.",
+  "settings.delegationWaitMode": "Delegation waiting",
+  "settings.delegationWaitModeDescription":
+    "Control whether Agents may wait synchronously after delegating. Background hides the wait tool so the turn ends immediately and wakes on receipt; Wait when needed allows waiting for quick or strictly dependent tasks.",
+  "settings.delegationWaitMode.async": "Background",
+  "settings.delegationWaitMode.auto": "Wait when needed",
   "settings.delegationVisibility": "Delegated sidebar visibility",
   "settings.delegationVisibilityDescription":
     "Control how local delegations appear in the sidebar activity list. Incoming remote delegations stay visible; approvals still surface when needed.",

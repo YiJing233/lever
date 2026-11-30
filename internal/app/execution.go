@@ -34,6 +34,7 @@ type execution struct {
 	profileUpdatedAt   string
 	delegationPolicy   model.DelegationPolicy
 	delegationMaxDepth int
+	delegationWaitMode model.DelegationWaitMode
 	provider           model.Provider
 	recovery          *provider.Recovery
 	hosted            bool
@@ -481,10 +482,11 @@ func (e *execution) execute() error {
 		input.MCPToken = e.token
 		input.ContextToken = e.contextToken
 		input.DelegationEnabled = e.canDelegate()
+		input.DelegationAllowWait = e.allowsDelegationWait()
 		input.RequireMCP = slices.ContainsFunc(run.References, model.Reference.RequiresMCP)
 		if err == nil && (!run.Quiet || run.LocalDelegation) && e.canDelegate() {
 			if cmdName, _ := provider.Command(run.Input, len(run.Attachments) != 0, len(run.References) != 0); cmdName == "" {
-				input.DelegationContext = e.app.sessionDelegationSnapshot(e.ctx, e.session.ID)
+				input.DelegationContext = e.app.sessionDelegationSnapshot(e.ctx, e.session.ID, input.DelegationAllowWait)
 			}
 		}
 		if err == nil && input.Provider.Type == "antigravity" {

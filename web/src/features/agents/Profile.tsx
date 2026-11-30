@@ -118,6 +118,7 @@ import {
   canAcceptDelegations,
   defaultDelegationSettings,
   effectiveDelegationPolicy,
+  effectiveGlobalDelegationWaitMode,
   effectiveMaxDelegationDepth,
   useDelegationSettings,
   useRemoteDelegationTargets,
@@ -153,6 +154,7 @@ function profileContentSignature(agent: Agent, homeDir: string) {
       acceptDelegations: rest.profile.acceptDelegations !== false,
       allowRemoteDelegation: rest.profile.allowRemoteDelegation !== false,
       maxDelegationDepth: rest.profile.maxDelegationDepth || 0,
+      delegationWaitMode: rest.profile.delegationWaitMode || "",
       delegations: (rest.profile.delegations ?? []).map((rule) => ({
         deviceId: rule.deviceId || "",
         agentId: rule.agentId,
@@ -1747,6 +1749,55 @@ export function Profile({
             )}
           </div>
         ))}
+
+      {effectivePolicy !== "none" && (
+        <div className="flex flex-wrap items-start justify-between gap-3 rounded-lg border border-border/70 px-3 py-2.5">
+          <div className="min-w-0 flex-1">
+            <label
+              htmlFor={`${scopeId}-delegation-wait-mode`}
+              className="text-xs font-medium"
+            >
+              {t("profile.delegationWaitMode")}
+            </label>
+            <p className="mt-0.5 text-xs text-muted-foreground">
+              {!p.delegationWaitMode
+                ? t("profile.delegationWaitMode.inheritHint", {
+                    mode: t(
+                      `profile.delegationWaitMode.${effectiveGlobalDelegationWaitMode(delegationDefaults)}`,
+                    ),
+                  })
+                : t(`profile.delegationWaitMode.${p.delegationWaitMode}Hint`)}
+            </p>
+          </div>
+          <ToggleGroup
+            id={`${scopeId}-delegation-wait-mode`}
+            type="single"
+            variant="outline"
+            spacing={0}
+            size="sm"
+            aria-label={t("profile.delegationWaitMode")}
+            value={p.delegationWaitMode || "inherit"}
+            disabled={busy}
+            onValueChange={(value) => {
+              if (value === "inherit") {
+                change({ delegationWaitMode: "" }, "immediate");
+              } else if (value === "async" || value === "auto") {
+                change({ delegationWaitMode: value }, "immediate");
+              }
+            }}
+          >
+            <ToggleGroupItem value="inherit">
+              {t("profile.delegationWaitMode.inherit")}
+            </ToggleGroupItem>
+            <ToggleGroupItem value="async">
+              {t("profile.delegationWaitMode.async")}
+            </ToggleGroupItem>
+            <ToggleGroupItem value="auto">
+              {t("profile.delegationWaitMode.auto")}
+            </ToggleGroupItem>
+          </ToggleGroup>
+        </div>
+      )}
 
       {effectivePolicy !== "none" && (
         <div className="flex items-start justify-between gap-3 rounded-lg border border-border/70 px-3 py-2.5">

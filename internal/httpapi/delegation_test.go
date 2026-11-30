@@ -100,10 +100,13 @@ func TestDelegationWorkspaceInheritMultiTurnReplyAndList(t *testing.T) {
 			"agentId": child.ID, "requestKey": "agent-task", "task": "[worktree-setup] inspect own scope", "workspace": "agent", "autoWake": autoWakeFalse,
 		}},
 	)
-	for _, want := range []string{"delegate_start", "delegate_reply", "delegate_wait", "delegate_list", "delegate_cancel"} {
+	for _, want := range []string{"delegate_targets", "delegate_start", "delegate_reply", "delegate_list", "delegate_cancel"} {
 		if !slices.Contains(r1.Tools, want) {
 			t.Fatalf("missing delegation tool %q in %v", want, r1.Tools)
 		}
+	}
+	if slices.Contains(r1.Tools, "delegate_wait") {
+		t.Fatalf("default async waitMode must not expose delegate_wait, got %v", r1.Tools)
 	}
 	if r1.Results[0].Error != "" || r1.Results[1].Error != "" {
 		t.Fatalf("delegate_start failed: %+v", r1.Results)
@@ -209,6 +212,7 @@ func TestDelegationParallelWaitAndAsyncReceiptAutoWake(t *testing.T) {
 		{AgentID: gemini.ID, Confirm: false},
 		{AgentID: codex.ID, Confirm: false},
 	}
+	lead.Profile.DelegationWaitMode = model.DelegationWaitModeAuto
 	f.request("PUT", "/agents/"+lead.ID, lead, 200, &lead)
 	chat := f.chat(lead)
 
@@ -857,6 +861,7 @@ func TestDelegationReadChatContextAndLiveSnapshot(t *testing.T) {
 	f := newFixture(t)
 	lead := f.agent("codex")
 	lead.Profile.DelegationPolicy = model.DelegationPolicyAll
+	lead.Profile.DelegationWaitMode = model.DelegationWaitModeAuto
 	f.request("PUT", "/agents/"+lead.ID, lead, 200, &lead)
 	worker := f.agent("codex")
 	worker.Name = "Backend Worker"
@@ -1488,5 +1493,164 @@ func TestDelegationSettingsVisibilityAndChatModes(t *testing.T) {
 		if c.ID == dNew1.SessionID && (c.BackgroundOnly || c.UnreadSequence == 0 || c.Kind != "main") {
 			t.Fatalf("always+newChat delegation should be foreground main session with unread: %+v", c)
 		}
+	}
+}
+
+func TestDelegationWaitModeDefaultAsyncAndOverrides(t *testing.T) {
+	f := newFixture(t)
+
+	// 1. Global settings default to waitMode=async and reject invalid values.
+	var settings model.DelegationSettings
+	f.request("GET", "/settings/delegation", nil, 200, &settings)
+	if settings.WaitMode != model.DelegationWaitModeAsync {
+		t.Fatalf("expected default waitMode=async, got %+v", settings)
+	}
+	f.request("PUT", "/settings/delegation", model.DelegationSettings{
+		DefaultPolicy: model.DelegationPolicyNone,
+		WaitMode:      model.DelegationWaitMode("invalid"),
+	}, 400, nil)
+
+	leadDefault := f.agent("codex")
+	leadDefault.Name = "Default Lead"
+	leadDefault.Profile.DelegationPolicy = model.DelegationPolicyAll
+	leadDefault.Profile.MaxDelegationDepth = 2
+	f.request("PUT", "/agents/"+leadDefault.ID, leadDefault, 200, &leadDefault)
+
+	// Invalid per-agent wait mode is rejected.
+	invalidAgent := leadDefault
+	invalidAgent.Profile.DelegationWaitMode = model.DelegationWaitMode("sync")
+	f.request("PUT", "/agents/"+invalidAgent.ID, invalidAgent, 400, nil)
+
+	leadAuto := f.agent("codex")
+	leadAuto.Name = "Auto Wait Lead"
+	leadAuto.Profile.DelegationPolicy = model.DelegationPolicyAll
+	leadAuto.Profile.DelegationWaitMode = model.DelegationWaitModeAuto
+	f.request("PUT", "/agents/"+leadAuto.ID, leadAuto, 200, &leadAuto)
+
+	leadAsync := f.agent("codex")
+	leadAsync.Name = "Forced Async Lead"
+	leadAsync.Profile.DelegationPolicy = model.DelegationPolicyAll
+	leadAsync.Profile.DelegationWaitMode = model.DelegationWaitModeAsync
+	f.request("PUT", "/agents/"+leadAsync.ID, leadAsync, 200, &leadAsync)
+
+	midLead := f.agent("codex")
+	midLead.Name = "Nested Mid Lead"
+	midLead.Profile.DelegationPolicy = model.DelegationPolicyAll
+	f.request("PUT", "/agents/"+midLead.ID, midLead, 200, &midLead)
+
+	worker := f.agent("codex")
+	worker.Name = "Worker"
+	f.request("PUT", "/agents/"+worker.ID, worker, 200, &worker)
+
+	// 2. Under global async default, leadDefault hides delegate_wait, omits it from <delegation-context>,
+	//    and @agent mention instructs ending the turn for automatic receipt.
+	chatDefault := f.chat(leadDefault)
+	startPayload, _ := json.Marshal([]mcpCall{{
+		Name: "delegate_start",
+		Arguments: map[string]any{
+			"agentId": worker.ID, "requestKey": "async-default", "task": "background job", "autoWake": false,
+		},
+	}})
+	var mentionRun model.Run
+	f.request("POST", "/messages", model.SendInput{
+		CommandID: app.ID(),
+		ChatID:    chatDefault.ID,
+		Operation: "main",
+		Text:      "[chat-context] " + string(startPayload),
+		References: []model.Reference{{
+			Kind: "agent",
+			ID:   worker.ID,
+			Name: worker.Name,
+		}},
+	}, 200, &mentionRun)
+	mentionRun = f.wait(mentionRun.ID, "completed")
+	var rDefault mcpTurnReceipt
+	if err := json.Unmarshal([]byte(strings.TrimPrefix(mentionRun.Items[0].Text, "context:")), &rDefault); err != nil {
+		t.Fatalf("parse receipt: %v", err)
+	}
+	if slices.Contains(rDefault.Tools, "delegate_wait") {
+		t.Fatalf("expected delegate_wait hidden under default async mode, got %v", rDefault.Tools)
+	}
+	if strings.Contains(rDefault.Input, "delegate_wait") {
+		t.Fatalf("async @agent prompt must not mention delegate_wait: %q", rDefault.Input)
+	}
+	var dDefault model.Delegation
+	_ = json.Unmarshal(rDefault.Results[0].Body, &dDefault)
+	f.wait(dDefault.RunID, "completed")
+
+	// Next turn injects <delegation-context> without delegate_wait.
+	_, rFollowup := runMCPTurn(f, chatDefault.ID, "main", "", mcpCall{Name: "delegate_list", Arguments: map[string]any{}})
+	if !strings.Contains(rFollowup.Input, "<delegation-context>") || strings.Contains(rFollowup.Input, "delegate_wait") {
+		t.Fatalf("expected async <delegation-context> without delegate_wait, got %q", rFollowup.Input)
+	}
+
+	// 3. Per-agent override to auto exposes delegate_wait even while global default is async.
+	chatAuto := f.chat(leadAuto)
+	_, rAuto := runMCPTurn(f, chatAuto.ID, "main", "",
+		mcpCall{Name: "delegate_start", Arguments: map[string]any{
+			"agentId": worker.ID, "requestKey": "auto-override", "task": "quick check", "autoWake": false,
+		}},
+	)
+	if !slices.Contains(rAuto.Tools, "delegate_wait") {
+		t.Fatalf("expected delegate_wait exposed for auto-override agent, got %v", rAuto.Tools)
+	}
+	var dAuto model.Delegation
+	_ = json.Unmarshal(rAuto.Results[0].Body, &dAuto)
+	_, rAutoWait := runMCPTurn(f, chatAuto.ID, "main", "",
+		mcpCall{Name: "delegate_wait", Arguments: map[string]any{"id": dAuto.ID, "timeoutSeconds": 10}},
+	)
+	if rAutoWait.Results[0].Error != "" {
+		t.Fatalf("delegate_wait failed for auto-override agent: %s", rAutoWait.Results[0].Error)
+	}
+
+	// 4. Nested delegated sub-lead (depth > 0) keeps delegate_wait available even under global async default
+	//    so it can collect its own worker before replying upstream.
+	nestedChildCalls, _ := json.Marshal([]mcpCall{{
+		Name: "delegate_start",
+		Arguments: map[string]any{
+			"agentId": worker.ID, "requestKey": "depth-2-work", "task": "subtask", "autoWake": false,
+		},
+	}})
+	_, rNested := runMCPTurn(f, chatDefault.ID, "main", "",
+		mcpCall{Name: "delegate_start", Arguments: map[string]any{
+			"agentId": midLead.ID, "requestKey": "depth-1-lead", "task": "[chat-context] " + string(nestedChildCalls), "autoWake": false,
+		}},
+	)
+	var dNested model.Delegation
+	_ = json.Unmarshal(rNested.Results[0].Body, &dNested)
+	nestedRun := f.wait(dNested.RunID, "completed")
+	var nestedReceipt mcpTurnReceipt
+	if err := json.Unmarshal([]byte(strings.TrimPrefix(nestedRun.Items[0].Text, "context:")), &nestedReceipt); err != nil {
+		t.Fatalf("parse nested receipt: %v", err)
+	}
+	if !slices.Contains(nestedReceipt.Tools, "delegate_wait") {
+		t.Fatalf("expected depth-1 delegated sub-lead to retain delegate_wait, got %v", nestedReceipt.Tools)
+	}
+	var dDepth2 model.Delegation
+	_ = json.Unmarshal(nestedReceipt.Results[0].Body, &dDepth2)
+	f.wait(dDepth2.RunID, "completed")
+
+	// 5. Switching global waitMode to auto makes unconfigured leadDefault expose delegate_wait,
+	//    while leadAsync (explicitly async) still hides it.
+	f.request("PUT", "/settings/delegation", model.DelegationSettings{
+		DefaultPolicy: model.DelegationPolicyNone,
+		Visibility:    model.DelegationVisibilitySilent,
+		ChatMode:      model.DelegationChatModeSingle,
+		WaitMode:      model.DelegationWaitModeAuto,
+	}, 200, &settings)
+	if settings.WaitMode != model.DelegationWaitModeAuto {
+		t.Fatalf("expected waitMode=auto, got %+v", settings)
+	}
+
+	chatDefaultAfter := f.chat(leadDefault)
+	_, rInheritedAuto := runMCPTurn(f, chatDefaultAfter.ID, "main", "", mcpCall{Name: "delegate_list", Arguments: map[string]any{}})
+	if !slices.Contains(rInheritedAuto.Tools, "delegate_wait") {
+		t.Fatalf("expected unconfigured agent to inherit global waitMode=auto, got %v", rInheritedAuto.Tools)
+	}
+
+	chatForcedAsync := f.chat(leadAsync)
+	_, rForcedAsync := runMCPTurn(f, chatForcedAsync.ID, "main", "", mcpCall{Name: "delegate_list", Arguments: map[string]any{}})
+	if slices.Contains(rForcedAsync.Tools, "delegate_wait") {
+		t.Fatalf("expected explicit async agent to keep hiding delegate_wait under global auto, got %v", rForcedAsync.Tools)
 	}
 }

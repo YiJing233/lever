@@ -3429,9 +3429,23 @@ export const zhCN: Record<keyof typeof enUS, string> = {
   "profile.delegationNested": "委派层数上限",
   "profile.delegationNestedHint":
     "从发起 Agent 算起，最多允许连续委派三次。重复的目标会被拦截。",
+  "profile.delegationWaitMode": "委派等待方式",
+  "profile.delegationWaitMode.inherit": "跟随全局",
+  "profile.delegationWaitMode.async": "后台异步",
+  "profile.delegationWaitMode.auto": "按需等待",
+  "profile.delegationWaitMode.inheritHint": "跟随全局设置（当前：{{mode}}）。",
+  "profile.delegationWaitMode.asyncHint":
+    "派发后立刻交还对话，不提供同步等待工具，完成后自动回执唤醒。",
+  "profile.delegationWaitMode.autoHint":
+    "优先不阻塞，仅在短任务或本轮强依赖结果时允许同步等待。",
   "settings.nestedDelegation": "默认委派层数上限",
   "settings.nestedDelegationDescription":
     "从发起 Agent 算起，最多允许连续委派三次。重复的目标会被拦截。",
+  "settings.delegationWaitMode": "委派等待方式",
+  "settings.delegationWaitModeDescription":
+    "控制发起委派后是否允许在当前轮同步等待。「后台异步」会隐藏等待工具，派发后立刻交还对话并由回执自动唤醒；「按需等待」允许在短任务或强依赖结果时同步等待。",
+  "settings.delegationWaitMode.async": "后台异步",
+  "settings.delegationWaitMode.auto": "按需等待",
   "settings.delegationVisibility": "委派会话侧栏显示",
   "settings.delegationVisibilityDescription":
     "控制本机委派在左侧运行与活动列表中的显示方式。来自远程设备的委派仍默认可见；需要审批时会自动浮出提醒。",

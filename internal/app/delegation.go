@@ -149,14 +149,14 @@ type delegateInput struct {
 	RequestKey    string `json:"requestKey" jsonschema:"Stable key for this task within the current turn; reuse it when retrying the same task"`
 	Task          string `json:"task" jsonschema:"Self-contained task and necessary context; parent transcript is not shared"`
 	Workspace     string `json:"workspace,omitempty" jsonschema:"Workspace scope for local delegations: 'inherit' (default, share current conversation scope/worktree for tight same-task collaboration) or 'agent' (use target Agent's own scope; when the default checkout is busy with another active task, automatically picks an idle pre-created worktree if available). Remote delegations always use 'agent'."`
-	AutoWake      *bool  `json:"autoWake,omitempty" jsonschema:"When true (default), automatically wake this conversation with a receipt if the child finishes after this turn ends without its result being collected via delegate_wait"`
+	AutoWake      *bool  `json:"autoWake,omitempty" jsonschema:"When true (default), automatically wake this conversation with a receipt when the collaborator finishes after this turn ends"`
 }
 
 type delegateReplyInput struct {
 	ID         string `json:"id" jsonschema:"Delegation ID returned by delegate_start or delegate_list"`
 	RequestKey string `json:"requestKey" jsonschema:"Stable key for this follow-up within the current turn; reuse it when retrying"`
 	Message    string `json:"message" jsonschema:"Follow-up instructions, feedback, or review comments for the collaborator"`
-	AutoWake   *bool  `json:"autoWake,omitempty" jsonschema:"When true (default), automatically wake this conversation with a receipt if this turn finishes after the parent turn ends without collecting the result"`
+	AutoWake   *bool  `json:"autoWake,omitempty" jsonschema:"When true (default), automatically wake this conversation with a receipt when this turn finishes after the parent turn ends"`
 }
 
 type delegateWaitInput struct {
@@ -245,9 +245,7 @@ func (e *execution) nextDelegationChain() []string {
 	return chain
 }
 
-func (e *execution) canDelegate() bool {
-	e.mu.Lock()
-	defer e.mu.Unlock()
+func (e *execution) canDelegateLocked() bool {
 	if !e.session.DelegationDepthAllowsMore() {
 		return false
 	}
@@ -259,6 +257,26 @@ func (e *execution) canDelegate() bool {
 	default:
 		return false
 	}
+}
+
+func (e *execution) canDelegate() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.canDelegateLocked()
+}
+
+func (e *execution) allowsDelegationWait() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if !e.canDelegateLocked() {
+		return false
+	}
+	// Nested delegated sub-leads (depth > 0) keep delegate_wait available so
+	// they can collect their child workers before returning a receipt upstream.
+	if e.session.ParentRunID != "" || e.session.DelegatedFrom != nil {
+		return true
+	}
+	return e.delegationWaitMode == model.DelegationWaitModeAuto
 }
 
 func (e *execution) delegationRuleFor(deviceID, agentID string) (model.DelegationRule, bool) {
@@ -510,6 +528,15 @@ func (a *App) listEligibleTargets(ctx context.Context, owner *execution, query, 
 }
 
 func (a *App) addDelegationTools(server *mcp.Server, owner *execution) {
+	allowWait := owner.allowsDelegationWait()
+	startDesc := "Start a task on another collaborator Agent (child permissions are capped to this turn's permission level; delegation depth and cycles are enforced by session policy). Call delegate_targets first to inspect collaborator IDs, remote deviceIds, descriptions, models, busy status, and available workingCopies—or pass the agentId (and deviceId for remote Agents) directly when already provided in the conversation. Omit deviceId for a local Agent (defaults to workspace='inherit' to share the current checkout for tight same-task collaboration; pass workspace='agent' for its own scope—auto-picking an idle pre-created worktree if its default checkout is busy—or pass workingCopyId to target a specific worktree), or pass deviceId (and optional workingCopyId) for a remote device Agent. "
+	replyDesc := "Send a follow-up message to an existing delegated conversation (local or remote) owned by this session. Preserves the collaborator's conversation memory and workspace."
+	if allowWait {
+		startDesc += "You may start multiple tasks in parallel, continue an existing delegation with delegate_reply, or inspect child transcripts via read_chat_context. Defaults to autoWake=true: prefer ending your turn after starting delegated work so the user can continue chatting and receive an automatic receipt when collaborator(s) finish; only call delegate_wait when a task is expected to finish very quickly or this reply strictly requires its result."
+	} else {
+		startDesc += "Delegation runs asynchronously in the background (autoWake defaults to true): start one or more tasks in parallel and finish your turn immediately so the user can continue chatting—Lever will automatically wake this conversation with a receipt when collaborator(s) finish. Use delegate_reply to follow up, delegate_list to check status, delegate_cancel to stop, or read_chat_context to inspect child transcripts."
+		replyDesc += " Runs asynchronously (autoWake defaults to true): finish your turn after sending so the user can keep chatting and Lever will wake this conversation when the collaborator replies."
+	}
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "delegate_targets",
 		Description: "Discover available collaborator Agents on this device and connected remote devices, including their IDs, deviceIds, descriptions, models, defaultBusy status, and pre-created workingCopies (with busy flags).",
@@ -518,25 +545,27 @@ func (a *App) addDelegationTools(server *mcp.Server, owner *execution) {
 	})
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "delegate_start",
-		Description: "Start a task on another collaborator Agent (child permissions are capped to this turn's permission level; delegation depth and cycles are enforced by session policy). Call delegate_targets first to inspect collaborator IDs, remote deviceIds, descriptions, models, busy status, and available workingCopies—or pass the agentId (and deviceId for remote Agents) directly when already provided in the conversation. Omit deviceId for a local Agent (defaults to workspace='inherit' to share the current checkout for tight same-task collaboration; pass workspace='agent' for its own scope—auto-picking an idle pre-created worktree if its default checkout is busy—or pass workingCopyId to target a specific worktree), or pass deviceId (and optional workingCopyId) for a remote device Agent. You may start multiple tasks in parallel, wait with delegate_wait, continue an existing delegation with delegate_reply, inspect child transcripts via read_chat_context, or finish your turn to automatically receive a receipt when autoWake is true (default).",
+		Description: startDesc,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in delegateInput) (*mcp.CallToolResult, *model.Delegation, error) {
 		d, err := a.delegate(ctx, owner, in)
 		return nil, &d, err
 	})
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "delegate_reply",
-		Description: "Send a follow-up message to an existing delegated conversation (local or remote) owned by this session. Preserves the collaborator's conversation memory and workspace.",
+		Description: replyDesc,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in delegateReplyInput) (*mcp.CallToolResult, *model.Delegation, error) {
 		d, err := a.delegateReply(ctx, owner, in)
 		return nil, &d, err
 	})
-	mcp.AddTool(server, &mcp.Tool{
-		Name:        "delegate_wait",
-		Description: "Wait for one (id) or multiple (ids) delegated tasks (local or remote) owned by this session and return their current status and output. Defaults to waiting up to 30 seconds (max 120s). For long-running work you can also end your turn and rely on automatic receipt wakeups.",
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in delegateWaitInput) (*mcp.CallToolResult, *delegationWaitResult, error) {
-		res, err := a.delegateWait(ctx, owner, in)
-		return nil, res, err
-	})
+	if allowWait {
+		mcp.AddTool(server, &mcp.Tool{
+			Name:        "delegate_wait",
+			Description: "Optionally wait for one (id) or multiple (ids) delegated tasks (local or remote) owned by this session and return their current status and output. Defaults to waiting up to 30 seconds (max 120s). Prefer NOT blocking the user: only wait when a task is very quick or the current reply strictly depends on its result; otherwise end your turn and rely on automatic receipt wakeups.",
+		}, func(ctx context.Context, _ *mcp.CallToolRequest, in delegateWaitInput) (*mcp.CallToolResult, *delegationWaitResult, error) {
+			res, err := a.delegateWait(ctx, owner, in)
+			return nil, res, err
+		})
+	}
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "delegate_list",
 		Description: "List all delegated conversations (local and remote) started in this session across turns, with their IDs, target Agents/devices, turn counts, statuses, and summaries.",
@@ -1778,7 +1807,7 @@ WHERE parent_session_id=? AND status IN ('queued','starting','running','waiting_
 	})
 }
 
-func (a *App) sessionDelegationSnapshot(ctx context.Context, sessionID string) string {
+func (a *App) sessionDelegationSnapshot(ctx context.Context, sessionID string, allowWait bool) string {
 	if sessionID == "" {
 		return ""
 	}
@@ -1912,7 +1941,11 @@ ORDER BY dr.created_at DESC`, sessionID)
 	const maxFinished = 3
 	const maxBytes = 1800
 	var b strings.Builder
-	b.WriteString("<delegation-context>\nBackground delegations owned by this conversation (use delegate_list, delegate_wait, delegate_reply, delegate_cancel, or read_chat_context(target=<sessionId>)):\n")
+	if allowWait {
+		b.WriteString("<delegation-context>\nBackground delegations owned by this conversation (use delegate_list, delegate_wait, delegate_reply, delegate_cancel, or read_chat_context(target=<sessionId>)):\n")
+	} else {
+		b.WriteString("<delegation-context>\nBackground delegations owned by this conversation (use delegate_list, delegate_reply, delegate_cancel, or read_chat_context(target=<sessionId>); finished tasks wake this conversation automatically):\n")
+	}
 	writeItem := func(it snapItem) bool {
 		var line strings.Builder
 		fmt.Fprintf(&line, "- [%s] %s", it.status, it.agentName)

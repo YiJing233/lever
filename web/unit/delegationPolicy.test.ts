@@ -7,6 +7,8 @@ import {
   effectiveDelegationChatMode,
   effectiveDelegationPolicy,
   effectiveDelegationVisibility,
+  effectiveDelegationWaitMode,
+  effectiveGlobalDelegationWaitMode,
   effectiveMaxDelegationDepth,
 } from "../src/features/agents/delegationPolicyModel.ts";
 
@@ -99,4 +101,30 @@ test("effectiveDelegationVisibility and effectiveDelegationChatMode default to s
     "bySender",
   );
   assert.equal(effectiveDelegationChatMode({ chatMode: "newChat" }), "newChat");
+});
+
+test("effectiveDelegationWaitMode defaults to async, inherits global auto, and honors per-agent override", () => {
+  assert.equal(effectiveGlobalDelegationWaitMode(undefined), "async");
+  assert.equal(
+    effectiveGlobalDelegationWaitMode(defaultDelegationSettings),
+    "async",
+  );
+  assert.equal(effectiveGlobalDelegationWaitMode({ waitMode: "auto" }), "auto");
+
+  assert.equal(effectiveDelegationWaitMode({}, defaultDelegationSettings), "async");
+  assert.equal(effectiveDelegationWaitMode({}, { waitMode: "auto" }), "auto");
+  assert.equal(
+    effectiveDelegationWaitMode(
+      { delegationWaitMode: "auto" },
+      defaultDelegationSettings,
+    ),
+    "auto",
+  );
+  assert.equal(
+    effectiveDelegationWaitMode(
+      { delegationWaitMode: "async" },
+      { waitMode: "auto" },
+    ),
+    "async",
+  );
 });
