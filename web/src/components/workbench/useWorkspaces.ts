@@ -489,89 +489,106 @@ export function useWorkspaces(agentId: string, fallback: Workspace) {
       );
     },
     focusPane(pane: Pane) {
-      update((current) =>
-        current.activePane === pane
-          ? current
-          : { ...current, activePane: pane },
+      update(
+        (current) =>
+          current.activePane === pane
+            ? current
+            : { ...current, activePane: pane },
+        agentId,
+        true,
       );
     },
     closeTabs(ids: ReadonlySet<string>, targetAgentId = agentId) {
-      update((current) => {
-        const tabs = current.tabs.filter((tab) => !ids.has(tab.id));
-        if (tabs.length === current.tabs.length) return current;
-        const previews = current.previews && {
-          main: ids.has(current.previews.main ?? "")
-            ? undefined
-            : current.previews.main,
-          side: ids.has(current.previews.side ?? "")
-            ? undefined
-            : current.previews.side,
-        };
-        const next = { ...current, tabs, previews };
-        const { mainTab, sideTab, sideVisible, activeTab } = workspaceView(
-          current,
-          false,
-        );
-        for (const selected of [mainTab, sideTab]) {
-          if (!selected || !ids.has(selected.id)) continue;
-          const pane = paneOf(selected);
-          const remaining = tabs.filter((tab) => paneOf(tab) === pane);
-          const index = current.tabs
-            .slice(0, current.tabs.indexOf(selected))
-            .filter((tab) => paneOf(tab) === pane && !ids.has(tab.id)).length;
-          const replacement =
-            mostRecentlyLeftTab(remaining, current) ??
-            remaining[Math.min(index, remaining.length - 1)];
-          next[selectionKey(pane)] = replacement?.id ?? "";
-        }
-        if (!activeTab || !ids.has(activeTab.id)) return next;
+      update(
+        (current) => {
+          const tabs = current.tabs.filter((tab) => !ids.has(tab.id));
+          if (tabs.length === current.tabs.length) return current;
+          const previews = current.previews && {
+            main: ids.has(current.previews.main ?? "")
+              ? undefined
+              : current.previews.main,
+            side: ids.has(current.previews.side ?? "")
+              ? undefined
+              : current.previews.side,
+          };
+          const next = { ...current, tabs, previews };
+          const { mainTab, sideTab, sideVisible, activeTab } = workspaceView(
+            current,
+            false,
+          );
+          for (const selected of [mainTab, sideTab]) {
+            if (!selected || !ids.has(selected.id)) continue;
+            const pane = paneOf(selected);
+            const remaining = tabs.filter((tab) => paneOf(tab) === pane);
+            const index = current.tabs
+              .slice(0, current.tabs.indexOf(selected))
+              .filter((tab) => paneOf(tab) === pane && !ids.has(tab.id)).length;
+            const replacement =
+              mostRecentlyLeftTab(remaining, current) ??
+              remaining[Math.min(index, remaining.length - 1)];
+            next[selectionKey(pane)] = replacement?.id ?? "";
+          }
+          if (!activeTab || !ids.has(activeTab.id)) return next;
 
-        const pane = paneOf(activeTab);
-        const replacement = selectedTab(next, pane);
-        const other = sideVisible
-          ? selectedTab(next, pane === "main" ? "side" : "main")
-          : undefined;
-        const previous =
-          recentTab(
-            [replacement, other].filter((tab) => tab !== undefined),
-            current.tabHistory,
-          ) ??
-          replacement ??
-          other;
-        return previous
-          ? selectPaneTab(next, previous.id, paneOf(previous))
-          : next;
-      }, targetAgentId);
+          const pane = paneOf(activeTab);
+          const replacement = selectedTab(next, pane);
+          const other = sideVisible
+            ? selectedTab(next, pane === "main" ? "side" : "main")
+            : undefined;
+          const previous =
+            recentTab(
+              [replacement, other].filter((tab) => tab !== undefined),
+              current.tabHistory,
+            ) ??
+            replacement ??
+            other;
+          return previous
+            ? selectPaneTab(next, previous.id, paneOf(previous))
+            : next;
+        },
+        targetAgentId,
+        true,
+      );
     },
     moveTab(id: string, pane: Pane, targetId?: string) {
-      update((current) => {
-        const source = current.tabs.find((tab) => tab.id === id);
-        if (!source) return current;
-        const tabs = current.tabs.map((tab) =>
-          tab.id === id ? { ...tab, pane } : tab,
-        );
-        const from = tabs.findIndex((tab) => tab.id === id);
-        const to = targetId
-          ? tabs.findIndex((tab) => tab.id === targetId && paneOf(tab) === pane)
-          : tabs.length - 1;
-        if (to < 0) return current;
-        return {
-          ...keepTabOpen(current, id),
-          tabs: arrayMove(tabs, from, to),
-          ...(pane === "side" && { sideVisible: true }),
-          ...(pane === "main" && { sideMaximized: false }),
-          ...(paneOf(source) !== pane && {
-            [selectionKey(pane)]: id,
-            activePane: pane,
-          }),
-        };
-      });
+      update(
+        (current) => {
+          const source = current.tabs.find((tab) => tab.id === id);
+          if (!source) return current;
+          const tabs = current.tabs.map((tab) =>
+            tab.id === id ? { ...tab, pane } : tab,
+          );
+          const from = tabs.findIndex((tab) => tab.id === id);
+          const to = targetId
+            ? tabs.findIndex(
+                (tab) => tab.id === targetId && paneOf(tab) === pane,
+              )
+            : tabs.length - 1;
+          if (to < 0) return current;
+          return {
+            ...keepTabOpen(current, id),
+            tabs: arrayMove(tabs, from, to),
+            ...(pane === "side" && { sideVisible: true }),
+            ...(pane === "main" && { sideMaximized: false }),
+            ...(paneOf(source) !== pane && {
+              [selectionKey(pane)]: id,
+              activePane: pane,
+            }),
+          };
+        },
+        agentId,
+        true,
+      );
     },
     toggleSidePane() {
-      update((current) => ({
-        ...current,
-        sideVisible: current.sideVisible === false,
-      }));
+      update(
+        (current) => ({
+          ...current,
+          sideVisible: current.sideVisible === false,
+        }),
+        agentId,
+        true,
+      );
     },
     toggleSideMaximized() {
       update((current) => ({

@@ -16,6 +16,22 @@ function isSameCalendarDay(a: Date, b: Date) {
   );
 }
 
+const formatterCache = new Map<string, Intl.DateTimeFormat>();
+
+function cachedFormatter(
+  locale: string,
+  key: string,
+  options: Intl.DateTimeFormatOptions,
+) {
+  const cacheKey = `${locale}\0${key}`;
+  let formatter = formatterCache.get(cacheKey);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat(locale, options);
+    formatterCache.set(cacheKey, formatter);
+  }
+  return formatter;
+}
+
 export function formatMessageTime(
   timestamp: string | undefined,
   locale: string,
@@ -26,12 +42,12 @@ export function formatMessageTime(
   if (!Number.isFinite(date.getTime())) return null;
 
   const now = options?.now ?? new Date();
-  const time = new Intl.DateTimeFormat(locale, {
+  const time = cachedFormatter(locale, "time", {
     hour: "2-digit",
     minute: "2-digit",
     hourCycle: "h23",
   }).format(date);
-  const full = new Intl.DateTimeFormat(locale, {
+  const full = cachedFormatter(locale, "full", {
     dateStyle: "medium",
     timeStyle: "medium",
     hourCycle: "h23",
@@ -51,14 +67,18 @@ export function formatMessageTime(
   }
 
   const sameYear = date.getFullYear() === now.getFullYear();
-  const displayed = new Intl.DateTimeFormat(locale, {
-    ...(sameYear ? {} : { year: "numeric" }),
-    month: "short",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-    hourCycle: "h23",
-  }).format(date);
+  const displayed = cachedFormatter(
+    locale,
+    sameYear ? "sameYear" : "otherYear",
+    {
+      ...(sameYear ? {} : { year: "numeric" }),
+      month: "short",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23",
+    },
+  ).format(date);
 
   return { displayed, full };
 }

@@ -56,13 +56,90 @@ func listSharedClaude(ctx context.Context, config model.Provider, managed map[st
 	return items, err
 }
 
+func findSharedClaudeFile(ctx context.Context, projects, nativeID string) claudeSharedFile {
+	var best claudeSharedFile
+	if !sharedUUID.MatchString(nativeID) {
+		return best
+	}
+	entries, err := os.ReadDir(projects)
+	if err != nil {
+		return best
+	}
+	fileName := nativeID + ".jsonl"
+	for _, entry := range entries {
+		if ctx.Err() != nil {
+			return best
+		}
+		if !entry.IsDir() {
+			continue
+		}
+		candidate := filepath.Join(projects, entry.Name(), fileName)
+		if info, err := os.Stat(candidate); err == nil && info.Mode().IsRegular() && info.ModTime().After(best.updated) {
+			best = claudeSharedFile{candidate, info.ModTime()}
+		}
+	}
+	return best
+}
+
 func sharedClaudeThreads(ctx context.Context, config model.Provider, id string) ([]claudeSharedThread, error) {
 	dir := SharedStore(config)
 	if dir == "" {
 		return nil, os.ErrNotExist
 	}
-	files := map[string]claudeSharedFile{}
+	thread := func(key, transcript, title, cwd string, file claudeSharedFile) claudeSharedThread {
+		return claudeSharedThread{SharedConversation: model.SharedConversation{
+			ID: key, Provider: config.ID, Runtime: "claude", Title: sharedSnippet(title), Cwd: cwd, UpdatedAt: sharedTime(file.updated.UnixMilli()),
+		}, transcript: transcript, path: file.path}
+	}
 	projects := filepath.Join(dir, "projects")
+	if id != "" {
+		if _, err := os.Stat(projects); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+		if strings.HasPrefix(id, "local_") {
+			for _, desktop := range readSharedClaudeDesktop(ctx, id) {
+				if desktop.Archived || desktop.ID != id {
+					continue
+				}
+				file := findSharedClaudeFile(ctx, projects, desktop.CLI)
+				if file.path == "" {
+					if _, ok := findSharedClaudePeer(dir, desktop.CLI); !ok {
+						continue
+					}
+					file.updated = desktop.updated
+				}
+				return []claudeSharedThread{thread(desktop.ID, desktop.CLI, desktop.Title, desktop.Cwd, file)}, ctx.Err()
+			}
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			return nil, os.ErrNotExist
+		}
+		file := findSharedClaudeFile(ctx, projects, id)
+		if file.path == "" {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			return nil, os.ErrNotExist
+		}
+		for _, desktop := range readSharedClaudeDesktop(ctx, "") {
+			if desktop.CLI == id || slices.Contains(desktop.Prior, id) {
+				return nil, os.ErrNotExist
+			}
+		}
+		title, cwd, interactive := sharedClaudeMeta(file.path)
+		if !interactive {
+			return nil, os.ErrNotExist
+		}
+		if named := sharedClaudeTitle(ctx, file.path); named != "" {
+			title = named
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return []claudeSharedThread{thread(id, id, title, cwd, file)}, nil
+	}
+	files := map[string]claudeSharedFile{}
 	entries, err := os.ReadDir(projects)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
@@ -86,19 +163,14 @@ func sharedClaudeThreads(ctx context.Context, config model.Provider, id string) 
 			}
 		}
 	}
-	thread := func(key, transcript, title, cwd string, file claudeSharedFile) claudeSharedThread {
-		return claudeSharedThread{SharedConversation: model.SharedConversation{
-			ID: key, Provider: config.ID, Runtime: "claude", Title: sharedSnippet(title), Cwd: cwd, UpdatedAt: sharedTime(file.updated.UnixMilli()),
-		}, transcript: transcript, path: file.path}
-	}
 	items := []claudeSharedThread{}
-	for _, desktop := range readSharedClaudeDesktop(ctx) {
+	for _, desktop := range readSharedClaudeDesktop(ctx, "") {
 		file := files[desktop.CLI]
 		delete(files, desktop.CLI)
 		for _, prior := range desktop.Prior {
 			delete(files, prior)
 		}
-		if desktop.Archived || id != "" && id != desktop.ID {
+		if desktop.Archived {
 			continue
 		}
 		if file.path == "" {
@@ -111,39 +183,32 @@ func sharedClaudeThreads(ctx context.Context, config model.Provider, id string) 
 		}
 		items = append(items, thread(desktop.ID, desktop.CLI, desktop.Title, desktop.Cwd, file))
 	}
-	if !strings.HasPrefix(id, "local_") {
-		keys := make([]string, 0, len(files))
-		for key := range files {
-			if id == "" || id == key {
-				keys = append(keys, key)
-			}
+	keys := make([]string, 0, len(files))
+	for key := range files {
+		keys = append(keys, key)
+	}
+	slices.SortFunc(keys, func(a, b string) int { return files[b].updated.Compare(files[a].updated) })
+	for _, key := range keys {
+		if len(items) >= SharedListLimit || ctx.Err() != nil {
+			break
 		}
-		slices.SortFunc(keys, func(a, b string) int { return files[b].updated.Compare(files[a].updated) })
-		for _, key := range keys {
-			if len(items) >= SharedListLimit || ctx.Err() != nil {
-				break
+		file := files[key]
+		title, cwd, interactive := sharedClaudeMeta(file.path)
+		if interactive {
+			if named := sharedClaudeTitle(ctx, file.path); named != "" {
+				title = named
 			}
-			file := files[key]
-			title, cwd, interactive := sharedClaudeMeta(file.path)
-			if interactive {
-				if named := sharedClaudeTitle(ctx, file.path); named != "" {
-					title = named
-				}
-				items = append(items, thread(key, key, title, cwd, file))
-			}
+			items = append(items, thread(key, key, title, cwd, file))
 		}
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if id != "" && len(items) == 0 {
-		return nil, os.ErrNotExist
-	}
 	slices.SortFunc(items, func(a, b claudeSharedThread) int { return strings.Compare(b.UpdatedAt, a.UpdatedAt) })
 	return items[:min(len(items), SharedListLimit)], nil
 }
 
-func readSharedClaudeDesktop(ctx context.Context) []claudeDesktopRecord {
+func readSharedClaudeDesktop(ctx context.Context, onlyID string) []claudeDesktopRecord {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return nil
@@ -160,11 +225,17 @@ func readSharedClaudeDesktop(ctx context.Context) []claudeDesktopRecord {
 	default:
 		return nil
 	}
+	pattern := "local_*.json"
+	if strings.HasPrefix(onlyID, "local_") && sharedUUID.MatchString(strings.TrimPrefix(onlyID, "local_")) {
+		pattern = onlyID + ".json"
+	} else if onlyID != "" {
+		return nil
+	}
 	var result []claudeDesktopRecord
 	for _, variant := range []string{"Claude", "Claude-3p"} {
 		root := filepath.Join(base, variant, "claude-code-sessions")
 		// Desktop stores an index entry two directories below this root.
-		matches, _ := filepath.Glob(filepath.Join(root, "*", "*", "local_*.json"))
+		matches, _ := filepath.Glob(filepath.Join(root, "*", "*", pattern))
 		for _, path := range matches {
 			if ctx.Err() != nil {
 				return result

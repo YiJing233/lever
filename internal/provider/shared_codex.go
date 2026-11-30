@@ -58,6 +58,38 @@ func listSharedCodex(ctx context.Context, config model.Provider, managed map[str
 	return list, ctx.Err()
 }
 
+func isSharedCodexOriginator(originator string) bool {
+	switch originator {
+	case "Codex Desktop", "codex_work_desktop", "persona_codex_app":
+		return true
+	default:
+		return false
+	}
+}
+
+func readSharedCodexDesktopIDs(dir string) ([]string, map[string]bool) {
+	var index struct {
+		Projectless []string                   `json:"projectless-thread-ids"`
+		Assigned    map[string]json.RawMessage `json:"thread-project-assignments"`
+	}
+	_ = readSharedJSON(filepath.Join(dir, ".codex-global-state.json"), &index)
+	desktopIDs := make([]string, 0, len(index.Projectless)+len(index.Assigned))
+	lookup := make(map[string]bool, len(index.Projectless)+len(index.Assigned))
+	for _, item := range index.Projectless {
+		if sharedUUID.MatchString(item) {
+			desktopIDs = append(desktopIDs, item)
+			lookup[item] = true
+		}
+	}
+	for item := range index.Assigned {
+		if sharedUUID.MatchString(item) {
+			desktopIDs = append(desktopIDs, item)
+			lookup[item] = true
+		}
+	}
+	return desktopIDs, lookup
+}
+
 func sharedCodexThreads(ctx context.Context, config model.Provider, id string) ([]sharedCodexThread, error) {
 	dir := SharedStore(config)
 	db, err := openSharedCodexDB(dir, "state_")
@@ -68,35 +100,42 @@ func sharedCodexThreads(ctx context.Context, config model.Provider, id string) (
 		return nil, err
 	}
 	defer db.Close()
+	if id != "" {
+		if !sharedUUID.MatchString(id) {
+			return nil, os.ErrNotExist
+		}
+		var item sharedCodexThread
+		var ms int64
+		var originator string
+		err := db.QueryRowContext(ctx, `SELECT id, COALESCE(NULLIF(name,''),title,''), COALESCE(cwd,''),
+			COALESCE(recency_at_ms,updated_at_ms,updated_at*1000,0), COALESCE(history_mode,''), COALESCE(rollout_path,''), COALESCE(originator,'')
+			FROM threads WHERE id=? AND archived=0 AND source IN ('vscode','cli','appServer')`, id).Scan(
+			&item.ID, &item.Title, &item.Cwd, &ms, &item.mode, &item.path, &originator,
+		)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, os.ErrNotExist
+		}
+		if err != nil {
+			return nil, err
+		}
+		if !isSharedCodexOriginator(originator) {
+			if _, lookup := readSharedCodexDesktopIDs(dir); !lookup[id] {
+				return nil, os.ErrNotExist
+			}
+		}
+		item.Runtime, item.Provider = "codex", config.ID
+		item.Title, item.UpdatedAt = sharedSnippet(item.Title), sharedTime(ms)
+		return []sharedCodexThread{item}, nil
+	}
 	// The desktop index also identifies older chats whose originator is NULL
 	// after migration. The desktop writer owns only interactive threads here.
-	var index struct {
-		Projectless []string                   `json:"projectless-thread-ids"`
-		Assigned    map[string]json.RawMessage `json:"thread-project-assignments"`
-	}
-	_ = readSharedJSON(filepath.Join(dir, ".codex-global-state.json"), &index)
-	var desktopIDs = make([]string, 0, len(index.Projectless)+len(index.Assigned))
-	for _, item := range index.Projectless {
-		if sharedUUID.MatchString(item) {
-			desktopIDs = append(desktopIDs, item)
-		}
-	}
-	for item := range index.Assigned {
-		if sharedUUID.MatchString(item) {
-			desktopIDs = append(desktopIDs, item)
-		}
-	}
+	desktopIDs, _ := readSharedCodexDesktopIDs(dir)
 	keys, _ := json.Marshal(desktopIDs)
 	q := `SELECT id, COALESCE(NULLIF(name,''),title,''), COALESCE(cwd,''), COALESCE(recency_at_ms,updated_at_ms,updated_at*1000,0),
 		COALESCE(history_mode,''), COALESCE(rollout_path,'') FROM threads
 		WHERE archived=0 AND source IN ('vscode','cli','appServer')
 		AND (originator IN ('Codex Desktop','codex_work_desktop','persona_codex_app') OR id IN (SELECT value FROM json_each(?)))`
-	args := []any{string(keys)}
-	if id != "" {
-		q += ` AND id=?`
-		args = append(args, id)
-	}
-	rows, err := db.QueryContext(ctx, q+` ORDER BY 4 DESC LIMIT ?`, append(args, SharedListLimit)...)
+	rows, err := db.QueryContext(ctx, q+` ORDER BY 4 DESC LIMIT ?`, string(keys), SharedListLimit)
 	if err != nil {
 		return nil, err
 	}

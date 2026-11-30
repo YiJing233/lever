@@ -410,6 +410,46 @@ func (a *App) checkInitializing(scope model.Scope) error {
 // UseScope resolves tool paths. Writes and terminals hold the scope until
 // they finish so removal cannot race them; reads may observe a removal.
 func (a *App) UseScope(ctx context.Context, agentID, sessionID, copyID string, hold bool) (model.Scope, func(), error) {
+	if !hold {
+		var scope model.Scope
+		db := a.Store.ReadDB()
+		if sessionID == "" {
+			agent, err := store.Get[model.Agent](ctx, db, "SELECT data FROM agents WHERE id=?", agentID)
+			if err != nil {
+				return scope, nil, err
+			}
+			scope = agent.Profile.Scope
+			if copyID != "" {
+				copy, err := a.selectGroup(ctx, db, agent, copyID)
+				if err != nil {
+					return scope, nil, err
+				}
+				scope = copy.Scope
+			}
+		} else {
+			session, err := store.Get[model.Session](ctx, db, "SELECT data FROM sessions WHERE id=?", sessionID)
+			if err != nil {
+				return scope, nil, err
+			}
+			if session.AgentID != agentID {
+				return scope, nil, invalid("Session must belong to this Agent")
+			}
+			if err := checkScope(session.Scope); err != nil {
+				return scope, nil, err
+			}
+			scope = session.Scope
+		}
+		a.mu.Lock()
+		err := a.checkRemoval(scope)
+		if err == nil && sessionID != "" {
+			err = a.checkInitializing(scope)
+		}
+		a.mu.Unlock()
+		if err != nil {
+			return scope, nil, err
+		}
+		return scope, func() {}, nil
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	var scope model.Scope

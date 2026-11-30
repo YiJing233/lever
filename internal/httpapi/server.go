@@ -16,6 +16,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -956,13 +957,48 @@ func (s *Server) routes(mux *http.ServeMux) {
 			return
 		}
 		defer release()
+		if len(dirs.Roots) <= 1 {
+			roots := make([]model.Root, 0, len(dirs.Roots))
+			for _, root := range dirs.Roots {
+				if _, err := workspace.CheckoutRoot(ctx, root.Path); err == nil {
+					roots = append(roots, root)
+				} else if !errors.Is(err, workspace.ErrNotRepository) {
+					respond(w, nil, err)
+					return
+				}
+			}
+			respond(w, roots, ctx.Err())
+			return
+		}
+		type rootCheck struct {
+			keep bool
+			err  error
+		}
+		checks := make([]rootCheck, len(dirs.Roots))
+		sem := make(chan struct{}, 6)
+		var wg sync.WaitGroup
+		for i, root := range dirs.Roots {
+			wg.Add(1)
+			go func(idx int, item model.Root) {
+				defer wg.Done()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				if _, err := workspace.CheckoutRoot(ctx, item.Path); err == nil {
+					checks[idx].keep = true
+				} else if !errors.Is(err, workspace.ErrNotRepository) {
+					checks[idx].err = err
+				}
+			}(i, root)
+		}
+		wg.Wait()
 		roots := make([]model.Root, 0, len(dirs.Roots))
-		for _, root := range dirs.Roots {
-			if _, err := workspace.CheckoutRoot(ctx, root.Path); err == nil {
-				roots = append(roots, root)
-			} else if !errors.Is(err, workspace.ErrNotRepository) {
-				respond(w, nil, err)
+		for i, check := range checks {
+			if check.err != nil {
+				respond(w, nil, check.err)
 				return
+			}
+			if check.keep {
+				roots = append(roots, dirs.Roots[i])
 			}
 		}
 		respond(w, roots, ctx.Err())
@@ -976,21 +1012,61 @@ func (s *Server) routes(mux *http.ServeMux) {
 			return
 		}
 		defer release()
-		summaries := make([]model.GitRootSummary, 0, len(dirs.Roots))
-		for _, root := range dirs.Roots {
-			summary, err := workspace.GitSummary(ctx, root)
-			if errors.Is(err, workspace.ErrNotRepository) {
-				continue
+		if len(dirs.Roots) <= 1 {
+			summaries := make([]model.GitRootSummary, 0, len(dirs.Roots))
+			for _, root := range dirs.Roots {
+				summary, err := workspace.GitSummary(ctx, root)
+				if errors.Is(err, workspace.ErrNotRepository) {
+					continue
+				}
+				if err != nil {
+					if ctx.Err() != nil {
+						respond(w, nil, ctx.Err())
+						return
+					}
+					summaries = append(summaries, model.GitRootSummary{Root: root, Error: err.Error()})
+					continue
+				}
+				summaries = append(summaries, summary)
 			}
-			if err != nil {
-				if ctx.Err() != nil {
-					respond(w, nil, ctx.Err())
+			respond(w, summaries, ctx.Err())
+			return
+		}
+		type summaryResult struct {
+			summary model.GitRootSummary
+			skip    bool
+		}
+		results := make([]summaryResult, len(dirs.Roots))
+		sem := make(chan struct{}, 6)
+		var wg sync.WaitGroup
+		for i, root := range dirs.Roots {
+			wg.Add(1)
+			go func(idx int, item model.Root) {
+				defer wg.Done()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				summary, err := workspace.GitSummary(ctx, item)
+				if errors.Is(err, workspace.ErrNotRepository) {
+					results[idx].skip = true
 					return
 				}
-				summaries = append(summaries, model.GitRootSummary{Root: root, Error: err.Error()})
-				continue
+				if err != nil {
+					results[idx].summary = model.GitRootSummary{Root: item, Error: err.Error()}
+					return
+				}
+				results[idx].summary = summary
+			}(i, root)
+		}
+		wg.Wait()
+		if ctx.Err() != nil {
+			respond(w, nil, ctx.Err())
+			return
+		}
+		summaries := make([]model.GitRootSummary, 0, len(dirs.Roots))
+		for _, res := range results {
+			if !res.skip {
+				summaries = append(summaries, res.summary)
 			}
-			summaries = append(summaries, summary)
 		}
 		respond(w, summaries, ctx.Err())
 	})

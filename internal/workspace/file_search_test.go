@@ -3,6 +3,7 @@ package workspace
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -89,5 +90,32 @@ func TestSearchFilesBoundsAndCancellation(t *testing.T) {
 	}
 	if _, err := SearchFiles(context.Background(), profile, "\xff", true); err == nil {
 		t.Fatal("invalid UTF-8 query accepted")
+	}
+}
+
+func TestSearchFilesBatchedOrderAndUnicodeMatchers(t *testing.T) {
+	root := t.TempDir()
+	for i := range 80 {
+		name := fmt.Sprintf("f-%03d.txt", i)
+		body := fmt.Sprintf("plain line %d\n", i)
+		if i%10 == 0 {
+			body += fmt.Sprintf("PPE_ENV_%03d 账号分团 ÉCOLE\n", i)
+		}
+		if err := os.WriteFile(filepath.Join(root, name), []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	profile := model.Scope{Roots: []model.Root{{ID: "root", Path: root}}}
+	for _, query := range []string{"ppe_env_", "账号分团", "école"} {
+		result, err := SearchFiles(context.Background(), profile, query, true)
+		if err != nil || result.Truncated || len(result.Matches) != 8 {
+			t.Fatalf("%q: got %d matches (truncated=%v, err=%v)", query, len(result.Matches), result.Truncated, err)
+		}
+		for idx, match := range result.Matches {
+			want := fmt.Sprintf("f-%03d.txt", idx*10)
+			if match.Path != want || match.Line != 2 {
+				t.Fatalf("%q[%d]: got %s:%d, want %s:2", query, idx, match.Path, match.Line, want)
+			}
+		}
 	}
 }

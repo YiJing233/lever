@@ -1,5 +1,6 @@
 import { useTranslation } from "react-i18next";
 import { runtime } from "mygo-runtime";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { DesktopTitlebar } from "@/components/workbench/DesktopTitlebar";
 import {
   WorkbenchShell,
@@ -2709,10 +2710,7 @@ export default function App() {
                                 ? `tab-${encodeURIComponent(t.id)}`
                                 : undefined
                             }
-                            hidden={
-                              (t.kind === "chat" && !active) ||
-                              (!conversation && !isSelected(t.id))
-                            }
+                            hidden={!conversation && !isSelected(t.id)}
                             inert={!active}
                             aria-hidden={!active}
                           >
@@ -3409,50 +3407,53 @@ export default function App() {
     </ComposerContext.Provider>
   );
   return (
-    <AgentOrderContext value={agentOrder.agents}>
-      {windowsDesktop ? (
-        <div className="desktop-shell">
-          <DesktopTitlebar
-            dark={dark}
-            sidebarOpen={sidebar}
-            onNewChat={
-              overview.isSuccess && agent && !agent.archived
-                ? () => openNewWorkspaceChat(agent.id)
-                : undefined
-            }
-            onCloseTab={
-              canUseAgentActions && activeTab
-                ? () => closeWorkspaceTab(activeTab.id)
-                : undefined
-            }
-            onSearch={
-              overview.isSuccess
-                ? (trigger) => showWorkspaceSearch({ trigger })
-                : undefined
-            }
-            onFind={
-              canUseAgentActions && findChatId ? findInCurrentChat : undefined
-            }
-            onToggleSidebar={canUseAgentActions ? toggleAgentSidebar : undefined}
-            onOpenSettings={openSettings}
-            onCheckForUpdates={() => {
-              openUpdatesSettings();
-              void desktopUpdates.check();
-            }}
-          />
-          {workbenchContent}
-        </div>
-      ) : (
-        workbenchContent
-      )}
-    </AgentOrderContext>
+    <TooltipProvider delayDuration={300}>
+      <AgentOrderContext value={agentOrder.agents}>
+        {windowsDesktop ? (
+          <div className="desktop-shell">
+            <DesktopTitlebar
+              dark={dark}
+              sidebarOpen={sidebar}
+              onNewChat={
+                overview.isSuccess && agent && !agent.archived
+                  ? () => openNewWorkspaceChat(agent.id)
+                  : undefined
+              }
+              onCloseTab={
+                canUseAgentActions && activeTab
+                  ? () => closeWorkspaceTab(activeTab.id)
+                  : undefined
+              }
+              onSearch={
+                overview.isSuccess
+                  ? (trigger) => showWorkspaceSearch({ trigger })
+                  : undefined
+              }
+              onFind={
+                canUseAgentActions && findChatId ? findInCurrentChat : undefined
+              }
+              onToggleSidebar={canUseAgentActions ? toggleAgentSidebar : undefined}
+              onOpenSettings={openSettings}
+              onCheckForUpdates={() => {
+                openUpdatesSettings();
+                void desktopUpdates.check();
+              }}
+            />
+            {workbenchContent}
+          </div>
+        ) : (
+          workbenchContent
+        )}
+      </AgentOrderContext>
+    </TooltipProvider>
   );
 }
 
 const ScopedTool = memo(function ScopedTool({
   tab,
   sessionId,
-  agent,
+  agent: workspaceAgent,
+  agents,
   dark,
   active,
   openFile,

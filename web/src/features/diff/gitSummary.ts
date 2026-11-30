@@ -22,6 +22,22 @@ export function summarizeGitRoots(roots: GitRootSummary[] | undefined) {
   return { files, additions, deletions, truncated };
 }
 
+const commitFormatterCache = new Map<string, Intl.DateTimeFormat>();
+
+function cachedCommitFormatter(
+  locale: string,
+  key: string,
+  options: Intl.DateTimeFormatOptions,
+) {
+  const cacheKey = `${locale}\0${key}`;
+  let formatter = commitFormatterCache.get(cacheKey);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat(locale, options);
+    commitFormatterCache.set(cacheKey, formatter);
+  }
+  return formatter;
+}
+
 export function formatCompactCommitTime(
   timestamp: string,
   locale: string,
@@ -29,18 +45,25 @@ export function formatCompactCommitTime(
 ) {
   const date = new Date(timestamp);
   if (Number.isNaN(date.getTime())) return null;
-  const full = date.toLocaleString(locale, {
+  const full = cachedCommitFormatter(locale, "full", {
     dateStyle: "medium",
     timeStyle: "short",
-  });
-  const displayed =
-    date.toDateString() === now.toDateString()
-      ? date.toLocaleTimeString(locale, { hour: "numeric", minute: "2-digit" })
-      : date.toLocaleDateString(locale, {
+  }).format(date);
+  const sameDay = date.toDateString() === now.toDateString();
+  const sameYear = date.getFullYear() === now.getFullYear();
+  const displayed = sameDay
+    ? cachedCommitFormatter(locale, "today", {
+        hour: "numeric",
+        minute: "2-digit",
+      }).format(date)
+    : cachedCommitFormatter(
+        locale,
+        sameYear ? "sameYear" : "otherYear",
+        {
           month: "short",
           day: "numeric",
-          year:
-            date.getFullYear() !== now.getFullYear() ? "numeric" : undefined,
-        });
+          year: sameYear ? undefined : "numeric",
+        },
+      ).format(date);
   return { displayed, full };
 }

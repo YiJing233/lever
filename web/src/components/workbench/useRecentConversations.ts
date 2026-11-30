@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { WorkspaceTab } from "./useWorkspaces";
 
 const retainedConversationCount = 6;
@@ -16,36 +16,46 @@ export function useRecentConversations(
 ) {
   const mainConversation = isConversationTab(main) ? main : undefined;
   const sideConversation = isConversationTab(side) ? side : undefined;
-  const [recent, setRecent] = useState<ConversationPanel[]>([]);
-  const visible = [mainConversation, sideConversation].flatMap((tab) =>
-    tab ? [{ agentId, tab }] : [],
-  );
-  if (visible.some(({ tab }, index) => recent[index]?.tab !== tab)) {
-    // Evict old panels in the same render that selects the next conversation.
-    setRecent(
-      [
-        ...visible,
-        ...recent.filter(({ tab }) =>
-          visible.every((entry) => entry.tab.id !== tab.id),
-        ),
-      ].slice(0, retainedConversationCount),
+  const recentRef = useRef<ConversationPanel[]>([]);
+  const [version, setVersion] = useState(0);
+  const recent = useMemo(() => {
+    void version;
+    const visible = [mainConversation, sideConversation].flatMap((tab) =>
+      tab ? [{ agentId, tab }] : [],
     );
-  }
-  function forgetClosed(
-    agentId: string,
-    ids: ReadonlySet<string>,
-    tabs: WorkspaceTab[],
-  ) {
-    const hasConversation = tabs.some(
-      (tab) => isConversationTab(tab) && !ids.has(tab.id),
-    );
-    setRecent((current) =>
-      current.filter(
-        (entry) =>
-          entry.agentId !== agentId ||
-          (hasConversation && !ids.has(entry.tab.id)),
+    return [
+      ...visible,
+      ...recentRef.current.filter(({ tab }) =>
+        visible.every((entry) => entry.tab.id !== tab.id),
       ),
-    );
-  }
+    ].slice(0, retainedConversationCount);
+  }, [agentId, mainConversation, sideConversation, version]);
+
+  useLayoutEffect(() => {
+    recentRef.current = recent;
+  }, [recent]);
+
+  const forgetClosed = useCallback(
+    (
+      targetAgentId: string,
+      ids: ReadonlySet<string>,
+      tabs: WorkspaceTab[],
+    ) => {
+      const hasConversation = tabs.some(
+        (tab) => isConversationTab(tab) && !ids.has(tab.id),
+      );
+      const next = recentRef.current.filter(
+        (entry) =>
+          entry.agentId !== targetAgentId ||
+          (hasConversation && !ids.has(entry.tab.id)),
+      );
+      if (next.length !== recentRef.current.length) {
+        recentRef.current = next;
+        setVersion((current) => current + 1);
+      }
+    },
+    [],
+  );
+
   return { recent, forgetClosed };
 }

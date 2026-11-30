@@ -2,7 +2,6 @@ import { useMemo } from "react";
 import { defaultRehypePlugins, type Components } from "streamdown";
 import type { Citation, Item, Root, Session } from "@/api/types.gen";
 import { MessageResponse } from "@/components/ai-elements/message-response";
-import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   absoluteFilePath,
   type FileSelection,
@@ -324,18 +323,16 @@ export function ChatMarkdown({
   return (
     <ChatPreviewEndpoint.Provider value={endpoint}>
       <ChatCitationsContext.Provider value={activeCitations}>
-        <TooltipProvider delayDuration={300}>
-          <InlineHtmlPreview>
-            <MessageResponse
-              className="chat-response"
-              text={markdown}
-              running={running}
-              components={components}
-              rehypePlugins={rehypePlugins}
-              BlockComponent={endpoint ? VisualizationBlock : undefined}
-            />
-          </InlineHtmlPreview>
-        </TooltipProvider>
+        <InlineHtmlPreview>
+          <MessageResponse
+            className="chat-response"
+            text={markdown}
+            running={running}
+            components={components}
+            rehypePlugins={rehypePlugins}
+            BlockComponent={endpoint ? VisualizationBlock : undefined}
+          />
+        </InlineHtmlPreview>
       </ChatCitationsContext.Provider>
     </ChatPreviewEndpoint.Provider>
   );

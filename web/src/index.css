@@ -1696,8 +1696,9 @@ button:focus-visible,
 .tab-panel[data-visible="false"] {
   visibility: hidden;
   opacity: 0;
+  pointer-events: none;
 }
-/* Preserve a hidden Topic's scroll container while skipping transcript layout. */
+/* Preserve a hidden conversation's scroll container while skipping transcript layout. */
 .tab-panel[data-conversation][data-visible="false"]:not([hidden]) {
   content-visibility: hidden;
 }
