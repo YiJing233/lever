@@ -10,6 +10,8 @@ node_modules/
 /output/
 /web/dist/
 /web/hubassets/dist/
+/site/dist/
+/site/.astro/
 /mobile/dist/
 /mobile/.mygo/
 /mobile/ios/build/

@@ -1,0 +1,25 @@
+---
+import BaseLayout from "../../layouts/BaseLayout.astro";
+import Header from "../../components/Header.astro";
+import Hero from "../../components/Hero.astro";
+import ArchitectureSection from "../../components/ArchitectureSection.astro";
+import CapabilitiesSection from "../../components/CapabilitiesSection.astro";
+import QuickStart from "../../components/QuickStart.astro";
+import Footer from "../../components/Footer.astro";
+import { SITE_COPY } from "../../data/content";
+import { getReleaseInfo } from "../../data/release";
+
+const copy = SITE_COPY.zh;
+const release = getReleaseInfo();
+---
+
+<BaseLayout copy={copy}>
+  <Header copy={copy} release={release} />
+  <main>
+    <Hero copy={copy} release={release} />
+    <ArchitectureSection copy={copy} />
+    <CapabilitiesSection copy={copy} release={release} />
+    <QuickStart copy={copy} release={release} />
+  </main>
+  <Footer copy={copy} release={release} />
+</BaseLayout>

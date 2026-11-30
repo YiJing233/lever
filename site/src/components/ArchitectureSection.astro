@@ -1,0 +1,75 @@
+---
+import { Image } from "astro:assets";
+import ideaEn from "../../../docs/images/idea.png";
+import ideaZh from "../../../docs/images/idea.zh.png";
+import delegationEn from "../assets/delegation.png";
+import delegationZh from "../assets/delegation.zh.png";
+import type { SiteCopy } from "../data/content";
+
+interface Props {
+  copy: SiteCopy;
+}
+
+const { copy } = Astro.props;
+const isZh = copy.lang === "zh";
+const diagrams = {
+  idea: isZh ? ideaZh : ideaEn,
+  delegation: isZh ? delegationZh : delegationEn,
+};
+---
+
+<section id="architecture" class="scroll-mt-14 border-t border-[var(--surface-border)] bg-[var(--canvas)]/55 py-20 sm:py-28">
+  <div class="site-container space-y-24 sm:space-y-32">
+    {
+      copy.architecture.chapters.map((chapter) => (
+        <article>
+          <!-- Linear-style Asymmetric Editorial Header -->
+          <div class="grid items-end gap-5 lg:grid-cols-12 lg:gap-10">
+            <div class="lg:col-span-7">
+              <div class="flex items-center gap-2.5 font-mono text-[12px] font-medium uppercase tracking-[0.1em] text-[var(--subtle-foreground)]">
+                <span class="tabular-nums text-[var(--foreground)]">{chapter.index}</span>
+                <span aria-hidden="true">/</span>
+                <span>{copy.architecture.eyebrow}</span>
+              </div>
+              <h2 class="mt-2.5 text-balance text-[26px] font-semibold leading-[1.18] tracking-[-0.028em] text-[var(--foreground)] sm:text-[34px]">
+                {chapter.title}
+              </h2>
+            </div>
+            <p class="text-[14.5px] leading-[1.7] text-[var(--muted-foreground)] lg:col-span-5">
+              {chapter.summary}
+            </p>
+          </div>
+
+          <!-- Full-Width Architectural Diagram -->
+          <div class="diagram-stage mt-8 sm:mt-10">
+            <Image
+              src={diagrams[chapter.diagram]}
+              alt={chapter.imageAlt}
+              widths={[800, 1280, 1920]}
+              sizes="(max-width: 768px) 100vw, 1080px"
+              format="webp"
+              quality={92}
+              loading="eager"
+              decoding="sync"
+              class="block h-auto w-full select-none"
+            />
+          </div>
+
+          <!-- Clean 3-Column Spec Footnote -->
+          <div class="mt-7 grid gap-6 md:grid-cols-3 md:gap-8">
+            {chapter.specs.map((spec) => (
+              <div class="border-t border-[var(--surface-border)] pt-4">
+                <h3 class="text-[14.5px] font-semibold tracking-[-0.01em] text-[var(--foreground)]">
+                  {spec.label}
+                </h3>
+                <p class="mt-1.5 text-[13.5px] leading-[1.65] text-[var(--muted-foreground)]">
+                  {spec.detail}
+                </p>
+              </div>
+            ))}
+          </div>
+        </article>
+      ))
+    }
+  </div>
+</section>

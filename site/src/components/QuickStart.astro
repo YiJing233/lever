@@ -1,0 +1,234 @@
+---
+import type { SiteCopy } from "../data/content";
+import type { ReleaseInfo } from "../data/release";
+
+interface Props {
+  copy: SiteCopy;
+  release: ReleaseInfo;
+}
+
+const { copy, release } = Astro.props;
+
+const downloadHref = {
+  macos: release.assets.macosArm64.url,
+  windows: release.assets.windowsX64.url,
+  android: release.assets.androidApk.url,
+  hub: release.assets.hubDeploy.url,
+};
+---
+
+<section id="quick-start" class="scroll-mt-14 border-t border-[var(--surface-border)] bg-[var(--canvas)]/55 py-20 sm:py-28">
+  <div class="site-container">
+    <div class="mx-auto max-w-[640px] text-center">
+      <p class="font-mono text-[12px] font-medium uppercase tracking-[0.1em] text-[var(--subtle-foreground)]">
+        {copy.quickStart.eyebrow}
+      </p>
+      <h2 class="mt-2.5 text-[30px] font-semibold leading-[1.15] tracking-[-0.03em] text-[var(--foreground)] sm:text-[42px]">
+        {copy.quickStart.title}
+      </h2>
+      <p class="mt-3 text-balance text-[15.5px] leading-[1.68] text-[var(--muted-foreground)]">
+        {copy.quickStart.subtitle}
+      </p>
+    </div>
+
+    <!-- Signature Dark Terminal Window for Agent-Assisted Install & Migration -->
+    <div class="terminal-card mx-auto mt-10 max-w-[860px]">
+      <div class="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 px-4 py-3 sm:px-5">
+        <div class="flex items-center gap-3">
+          <div class="hidden items-center gap-1.5 sm:flex" aria-hidden="true">
+            <span class="h-2.5 w-2.5 rounded-full bg-white/18"></span>
+            <span class="h-2.5 w-2.5 rounded-full bg-white/18"></span>
+            <span class="h-2.5 w-2.5 rounded-full bg-white/18"></span>
+          </div>
+
+          <div
+            role="tablist"
+            aria-label={copy.quickStart.terminalLabel}
+            data-prompt-tablist
+            class="inline-flex flex-nowrap items-center gap-1 rounded-full bg-white/[0.06] p-0.5"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected="true"
+              data-prompt-tab="install"
+              class="shrink-0 whitespace-nowrap rounded-full bg-white px-3 py-1 text-[12.5px] font-medium text-[#111113] transition-colors"
+            >
+              {copy.quickStart.tabInstall}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected="false"
+              data-prompt-tab="migrate"
+              class="shrink-0 whitespace-nowrap rounded-full px-3 py-1 text-[12.5px] font-medium text-white/65 transition-colors hover:text-white focus-visible:bg-white/15"
+            >
+              {copy.quickStart.tabMigrate}
+            </button>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          data-copy-active-prompt
+          data-label-default={copy.quickStart.copyBtn}
+          data-label-copied={copy.quickStart.copiedBtn}
+          class="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-white px-3.5 text-[12.5px] font-medium text-[#111113] transition-colors hover:bg-white/90 focus-visible:bg-white/80"
+        >
+          <svg
+            data-icon-copy
+            class="h-3.5 w-3.5 shrink-0"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+            <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+          </svg>
+          <svg
+            data-icon-check
+            class="hidden h-3.5 w-3.5 shrink-0 text-emerald-600"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2.4"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <polyline points="20 6 9 17 4 12" />
+          </svg>
+          <span data-copy-label>{copy.quickStart.copyBtn}</span>
+        </button>
+      </div>
+
+      <div data-prompt-panel="install" class="p-5 sm:p-6">
+        <div class="text-[12.5px] text-white/50">{copy.quickStart.installHint}</div>
+        <pre
+          data-prompt-text
+          class="mt-3 overflow-x-auto whitespace-pre-wrap text-[13px] leading-[1.72] text-white/90"
+        >{copy.quickStart.installPrompt}</pre>
+      </div>
+
+      <div data-prompt-panel="migrate" class="hidden p-5 sm:p-6">
+        <div class="text-[12.5px] text-white/50">{copy.quickStart.migrateHint}</div>
+        <pre
+          data-prompt-text
+          class="mt-3 overflow-x-auto whitespace-pre-wrap text-[13px] leading-[1.72] text-white/90"
+        >{copy.quickStart.migratePrompt}</pre>
+      </div>
+    </div>
+
+    <!-- Clean Compact Direct Download Dock -->
+    <div class="mx-auto mt-10 max-w-[860px]">
+      <div class="flex items-center justify-between gap-3 px-1 pb-3">
+        <span class="text-[13px] font-medium text-[var(--muted-foreground)]">
+          {copy.quickStart.downloadHeading}
+        </span>
+        <span class="tabular-nums font-mono text-[12px] text-[var(--subtle-foreground)]">
+          {release.tag}
+        </span>
+      </div>
+
+      <div class="hairline-grid grid grid-cols-1 gap-px sm:grid-cols-2 lg:grid-cols-4">
+        {
+          copy.quickStart.platforms.map((platform) => (
+            <a
+              href={downloadHref[platform.key]}
+              class="hairline-cell group flex items-center justify-between gap-3 p-4 transition-colors hover:bg-[var(--control-hover)] focus-visible:bg-[var(--control-focus)] sm:flex-col sm:items-start sm:justify-between sm:p-5"
+            >
+              <div>
+                <div class="text-[15px] font-semibold text-[var(--foreground)]">
+                  {platform.name}
+                </div>
+                <div class="mt-0.5 font-mono text-[11.5px] text-[var(--muted-foreground)]">
+                  {platform.spec}
+                </div>
+              </div>
+              <span class="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-[13px] font-medium text-[var(--foreground)] sm:mt-4">
+                <span>{platform.action}</span>
+                <span class="transition-transform group-hover:translate-x-0.5" aria-hidden="true">→</span>
+              </span>
+            </a>
+          ))
+        }
+      </div>
+
+      <div class="mt-4 flex flex-wrap items-center justify-center gap-x-4 gap-y-1.5 text-[12.5px] text-[var(--subtle-foreground)]">
+        <span>{copy.quickStart.footnoteUpdate}</span>
+        <span aria-hidden="true">·</span>
+        <a
+          href={release.assets.checksums.url}
+          class="whitespace-nowrap font-mono transition-colors hover:text-[var(--foreground)]"
+        >
+          {copy.quickStart.footnoteChecksums}
+        </a>
+        <span aria-hidden="true">·</span>
+        <a
+          href={`${release.repoUrl}#quick-start`}
+          target="_blank"
+          rel="noopener noreferrer"
+          class="whitespace-nowrap font-mono transition-colors hover:text-[var(--foreground)]"
+        >
+          {copy.quickStart.footnoteSource}
+        </a>
+      </div>
+    </div>
+  </div>
+</section>
+
+<script>
+  const promptTablist = document.querySelector<HTMLElement>("[data-prompt-tablist]");
+  if (promptTablist) {
+    const pTabs = Array.from(promptTablist.querySelectorAll<HTMLButtonElement>("[data-prompt-tab]"));
+    const pPanels = Array.from(document.querySelectorAll<HTMLElement>("[data-prompt-panel]"));
+
+    const selectPrompt = (id: string) => {
+      for (const tab of pTabs) {
+        const on = tab.dataset.promptTab === id;
+        tab.setAttribute("aria-selected", on ? "true" : "false");
+        tab.classList.toggle("bg-white", on);
+        tab.classList.toggle("text-[#111113]", on);
+        tab.classList.toggle("text-white/65", !on);
+      }
+      for (const panel of pPanels) {
+        panel.classList.toggle("hidden", panel.dataset.promptPanel !== id);
+      }
+    };
+
+    for (const tab of pTabs) {
+      tab.addEventListener("click", () => {
+        if (tab.dataset.promptTab) selectPrompt(tab.dataset.promptTab);
+      });
+    }
+  }
+
+  const copyBtn = document.querySelector<HTMLButtonElement>("[data-copy-active-prompt]");
+  if (copyBtn) {
+    let timer: number | undefined;
+    copyBtn.addEventListener("click", async () => {
+      const visiblePanel = document.querySelector<HTMLElement>("[data-prompt-panel]:not(.hidden)");
+      const text = visiblePanel?.querySelector<HTMLElement>("[data-prompt-text]")?.textContent?.trim() || "";
+      const label = copyBtn.querySelector<HTMLElement>("[data-copy-label]");
+      const copyIcon = copyBtn.querySelector<SVGElement>("[data-icon-copy]");
+      const checkIcon = copyBtn.querySelector<SVGElement>("[data-icon-check]");
+      if (!text) return;
+      try {
+        await navigator.clipboard.writeText(text);
+        if (label) label.textContent = copyBtn.dataset.labelCopied || "Copied";
+        copyIcon?.classList.add("hidden");
+        checkIcon?.classList.remove("hidden");
+        window.clearTimeout(timer);
+        timer = window.setTimeout(() => {
+          if (label) label.textContent = copyBtn.dataset.labelDefault || "";
+          copyIcon?.classList.remove("hidden");
+          checkIcon?.classList.add("hidden");
+        }, 2000);
+      } catch {}
+    });
+  }
+</script>

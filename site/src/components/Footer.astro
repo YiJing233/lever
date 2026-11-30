@@ -1,0 +1,69 @@
+---
+import { Image } from "astro:assets";
+import leverMark from "../assets/lever-mark.png";
+import type { SiteCopy } from "../data/content";
+import type { ReleaseInfo } from "../data/release";
+
+interface Props {
+  copy: SiteCopy;
+  release: ReleaseInfo;
+}
+
+const { copy, release } = Astro.props;
+const base = import.meta.env.BASE_URL;
+
+const linkHref = {
+  design: `${release.docsBaseUrl}/docs/design.md`,
+  matrix: `${release.docsBaseUrl}/docs/provider-capabilities.md`,
+  plugins: `${release.docsBaseUrl}/docs/plugins.md`,
+  releases: release.releasesUrl,
+  changelog: release.changelogUrl,
+  github: release.repoUrl,
+  license: release.licenseUrl,
+};
+---
+
+<footer class="border-t border-[var(--surface-border)] bg-[var(--background)]">
+  <div class="site-container flex flex-col gap-6 py-10 md:flex-row md:items-center md:justify-between">
+    <div class="flex items-center gap-3">
+      <Image
+        src={leverMark}
+        alt="Lever"
+        width={24}
+        height={24}
+        densities={[1, 2, 3]}
+        format="png"
+        loading="eager"
+        class="lever-mark h-6 w-6"
+      />
+      <div class="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[13px]">
+        <span class="font-semibold text-[var(--foreground)]">Lever</span>
+        <span class="tabular-nums font-mono text-[12px] text-[var(--subtle-foreground)]">{release.tag}</span>
+        <span class="text-[var(--subtle-foreground)]" aria-hidden="true">·</span>
+        <span class="text-[var(--muted-foreground)]">{copy.footer.tagline}</span>
+      </div>
+    </div>
+
+    <div class="flex flex-wrap items-center gap-x-5 gap-y-2 text-[13px]">
+      {
+        copy.footer.links.map((link) => (
+          <a
+            href={linkHref[link.kind]}
+            target="_blank"
+            rel="noopener noreferrer"
+            class="whitespace-nowrap text-[var(--muted-foreground)] transition-colors hover:text-[var(--foreground)]"
+          >
+            {link.label}
+          </a>
+        ))
+      }
+      <span class="text-[var(--surface-border-strong)]" aria-hidden="true">|</span>
+      <a
+        href={copy.lang === "zh" ? base : `${base}zh/`}
+        class="whitespace-nowrap font-medium text-[var(--foreground)] transition-opacity hover:opacity-75"
+      >
+        {copy.lang === "zh" ? "English" : "简体中文"}
+      </a>
+    </div>
+  </div>
+</footer>

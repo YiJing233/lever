@@ -1,0 +1,366 @@
+---
+import { Image } from "astro:assets";
+import agentsEn from "../../../docs/images/agents.png";
+import agentsZh from "../../../docs/images/agents.zh.png";
+import worksEn from "../../../docs/images/works.png";
+import worksZh from "../../../docs/images/works.zh.png";
+import automationsEn from "../../../docs/images/automations.png";
+import automationsZh from "../../../docs/images/automations.zh.png";
+import reviewEn from "../assets/review.png";
+import reviewZh from "../assets/review.zh.png";
+import leverMark from "../assets/lever-mark.png";
+import RuntimeMark from "./RuntimeMark.astro";
+import type { RuntimeId, SiteCopy } from "../data/content";
+import type { ReleaseInfo } from "../data/release";
+
+interface Props {
+  copy: SiteCopy;
+  release: ReleaseInfo;
+}
+
+const { copy, release } = Astro.props;
+const isZh = copy.lang === "zh";
+
+const imageMap = {
+  topics: isZh ? agentsZh : agentsEn,
+  review: isZh ? reviewZh : reviewEn,
+  works: isZh ? worksZh : worksEn,
+  automations: isZh ? automationsZh : automationsEn,
+};
+
+const runtimes: { id: RuntimeId; label: string }[] = [
+  { id: "codex", label: "Codex" },
+  { id: "claude", label: "Claude Code" },
+  { id: "pi", label: "Pi" },
+  { id: "antigravity", label: "Antigravity" },
+  { id: "dsh", label: "DeepSeek" },
+  { id: "acp", label: "Custom ACP" },
+];
+---
+
+<section class="hero-backdrop overflow-hidden pb-16 pt-12 sm:pb-24 sm:pt-16">
+  <div class="hero-grid pointer-events-none absolute inset-x-0 top-0 h-[560px]" aria-hidden="true"></div>
+  <div class="hero-prism pointer-events-none absolute inset-x-0 top-0 h-[440px]" aria-hidden="true"></div>
+
+  <div class="site-container relative">
+    <div class="mx-auto flex max-w-[820px] flex-col items-center text-center">
+      <!-- Crisp Retina App Mark + Minimal Release Pill -->
+      <Image
+        src={leverMark}
+        alt="Lever"
+        width={52}
+        height={52}
+        densities={[1, 2, 3]}
+        format="png"
+        loading="eager"
+        class="lever-mark mb-5 h-[52px] w-[52px]"
+      />
+
+      <a
+        href={release.releaseTagUrl}
+        target="_blank"
+        rel="noopener noreferrer"
+        class="inline-flex items-center gap-2 whitespace-nowrap rounded-full border border-[var(--surface-border)] bg-[var(--background)]/88 px-3.5 py-1 text-[12px] font-medium text-[var(--muted-foreground)] backdrop-blur-sm transition-colors hover:border-[var(--surface-border-strong)] hover:text-[var(--foreground)] focus-visible:bg-[var(--control-focus)] sm:text-[12.5px]"
+      >
+        <span class="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--status-positive)]" aria-hidden="true"></span>
+        <span>{copy.hero.badgeText}</span>
+        <span class="tabular-nums font-mono text-[11.5px] text-[var(--foreground)]">{release.tag}</span>
+      </a>
+
+      <!-- Sculptural Display Headline -->
+      <h1
+        class="mt-6 text-[36px] font-semibold leading-[1.08] tracking-[-0.038em] text-[var(--foreground)] sm:text-[54px] md:text-[62px]"
+      >
+        <span>{copy.hero.headlineLine1}</span>
+        <br />
+        <span class="text-[var(--muted-foreground)]">{copy.hero.headlineLine2}</span>
+      </h1>
+
+      <p class="mt-5 max-w-[660px] text-balance text-[15.5px] leading-[1.68] text-[var(--muted-foreground)] sm:text-[17px]">
+        {copy.hero.subtitle}
+      </p>
+
+      <!-- Single-Row Non-Wrapping Actions -->
+      <div class="mt-8 flex flex-wrap items-center justify-center gap-3">
+        <a
+          href={release.assets.macosArm64.url}
+          data-os-download
+          data-mac-url={release.assets.macosArm64.url}
+          data-win-url={release.assets.windowsX64.url}
+          data-android-url={release.assets.androidApk.url}
+          data-mac-label={copy.hero.primaryCtaMac}
+          data-win-label={copy.hero.primaryCtaWin}
+          data-android-label={copy.hero.primaryCtaAndroid}
+          data-default-label={copy.hero.primaryCtaDefault}
+          class="btn-primary"
+        >
+          <svg
+            class="h-4 w-4 shrink-0"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+            <polyline points="7 10 12 15 17 10" />
+            <line x1="12" x2="12" y1="15" y2="3" />
+          </svg>
+          <span data-os-download-label>{copy.hero.primaryCtaMac}</span>
+        </a>
+
+        <button
+          type="button"
+          data-copy-hero-prompt
+          data-prompt={copy.quickStart.installPrompt}
+          data-label-default={copy.hero.secondaryCta}
+          data-label-copied={copy.hero.copiedCta}
+          class="btn-secondary"
+        >
+          <svg
+            data-icon-copy
+            class="h-4 w-4 shrink-0 text-[var(--muted-foreground)]"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <polyline points="4 17 10 11 4 5" />
+            <line x1="12" x2="20" y1="19" y2="19" />
+          </svg>
+          <svg
+            data-icon-check
+            class="hidden h-4 w-4 shrink-0 text-[var(--status-positive)]"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2.2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <polyline points="20 6 9 17 4 12" />
+          </svg>
+          <span data-copy-label>{copy.hero.secondaryCta}</span>
+        </button>
+      </div>
+
+      <div class="mt-4 flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1 text-[12.5px] text-[var(--subtle-foreground)]">
+        <span>{copy.hero.platformsPrefix}</span>
+        <a href={release.assets.macosArm64.url} class="whitespace-nowrap transition-colors hover:text-[var(--foreground)]">macOS Apple Silicon</a>
+        <span aria-hidden="true">·</span>
+        <a href={release.assets.windowsX64.url} class="whitespace-nowrap transition-colors hover:text-[var(--foreground)]">Windows x64</a>
+        <span aria-hidden="true">·</span>
+        <a href={release.assets.androidApk.url} class="whitespace-nowrap transition-colors hover:text-[var(--foreground)]">Android</a>
+        <span aria-hidden="true">·</span>
+        <a href="#quick-start" class="whitespace-nowrap transition-colors hover:text-[var(--foreground)]">Linux Hub</a>
+        <span aria-hidden="true">·</span>
+        <a
+          href={release.releasesUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          class="whitespace-nowrap transition-colors hover:text-[var(--foreground)]"
+        >
+          {copy.hero.allReleases}
+        </a>
+      </div>
+    </div>
+
+    <!-- Interactive 4-Surface Workbench Stage (Zero Duplicate Hero/Workbench!) -->
+    <div id="workbench" class="mt-10 scroll-mt-20 sm:mt-14">
+      <div class="flex justify-center">
+        <div class="max-w-full overflow-x-auto no-scrollbar">
+          <div
+            role="tablist"
+            aria-label={copy.workbench.eyebrow}
+            data-showcase-tablist
+            class="inline-flex flex-nowrap items-center gap-1 rounded-full border border-[var(--surface-border)] bg-[var(--canvas)] p-1"
+          >
+            {
+              copy.workbench.tabs.map((tab, idx) => (
+                <button
+                  type="button"
+                  role="tab"
+                  id={`tab-${tab.id}`}
+                  aria-selected={idx === 0 ? "true" : "false"}
+                  aria-controls={`panel-${tab.id}`}
+                  tabindex={idx === 0 ? 0 : -1}
+                  data-showcase-tab={tab.id}
+                  class:list={[
+                    "shrink-0 whitespace-nowrap rounded-full px-4 py-1.5 text-[13px] font-medium transition-colors sm:text-[13.5px]",
+                    idx === 0
+                      ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
+                      : "text-[var(--muted-foreground)] hover:bg-[var(--control-hover)] hover:text-[var(--foreground)] focus-visible:bg-[var(--control-focus)]",
+                  ]}
+                >
+                  {tab.label}
+                </button>
+              ))
+            }
+          </div>
+        </div>
+      </div>
+
+      <div class="mt-5">
+        {
+          copy.workbench.tabs.map((tab, idx) => (
+            <div
+              role="tabpanel"
+              id={`panel-${tab.id}`}
+              aria-labelledby={`tab-${tab.id}`}
+              data-showcase-panel={tab.id}
+              class:list={[idx === 0 ? "block" : "hidden"]}
+            >
+              <div class="studio-stage p-3 sm:p-5 md:p-6">
+                <Image
+                  src={imageMap[tab.id]}
+                  alt={tab.imageAlt}
+                  widths={[800, 1280, 1920]}
+                  sizes="(max-width: 768px) 100vw, 1080px"
+                  format="webp"
+                  quality={92}
+                  loading="eager"
+                  fetchpriority={idx === 0 ? "high" : "auto"}
+                  class="block h-auto w-full select-none"
+                />
+              </div>
+
+              <div class="mt-6 grid gap-5 md:grid-cols-3 md:gap-8">
+                {tab.specs.map((spec) => (
+                  <div>
+                    <h2 class="text-[14px] font-semibold tracking-[-0.01em] text-[var(--foreground)]">
+                      {spec.label}
+                    </h2>
+                    <p class="mt-1 text-[13.5px] leading-[1.62] text-[var(--muted-foreground)]">
+                      {spec.detail}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ))
+        }
+      </div>
+    </div>
+
+    <!-- Single-Row Editorial Runtime Strip -->
+    <div class="mt-12 flex flex-col items-center gap-3.5 border-t border-[var(--surface-border)] pt-8">
+      <ul class="flex flex-wrap items-center justify-center gap-x-7 gap-y-3 sm:gap-x-9">
+        {
+          runtimes.map((rt) => (
+            <li class="inline-flex shrink-0 items-center gap-2 whitespace-nowrap text-[13.5px] font-medium text-[var(--foreground)]/85">
+              <RuntimeMark id={rt.id} size={17} />
+              <span>{rt.label}</span>
+            </li>
+          ))
+        }
+      </ul>
+      <p class="text-center text-[12.5px] text-[var(--subtle-foreground)]">
+        {copy.hero.runtimeCaption}
+      </p>
+    </div>
+  </div>
+</section>
+
+<script>
+  const dlLink = document.querySelector<HTMLAnchorElement>("[data-os-download]");
+  const dlLabel = dlLink?.querySelector<HTMLElement>("[data-os-download-label]");
+  if (dlLink && dlLabel) {
+    const ua = navigator.userAgent;
+    if (/Android/i.test(ua)) {
+      dlLink.href = dlLink.dataset.androidUrl || dlLink.href;
+      dlLabel.textContent = dlLink.dataset.androidLabel || dlLabel.textContent;
+    } else if (/Windows/i.test(ua)) {
+      dlLink.href = dlLink.dataset.winUrl || dlLink.href;
+      dlLabel.textContent = dlLink.dataset.winLabel || dlLabel.textContent;
+    } else if (/Macintosh|Mac OS X/i.test(ua)) {
+      dlLink.href = dlLink.dataset.macUrl || dlLink.href;
+      dlLabel.textContent = dlLink.dataset.macLabel || dlLabel.textContent;
+    } else {
+      dlLink.href = "#quick-start";
+      dlLabel.textContent = dlLink.dataset.defaultLabel || dlLabel.textContent;
+    }
+  }
+
+  const heroCopyBtn = document.querySelector<HTMLButtonElement>("[data-copy-hero-prompt]");
+  if (heroCopyBtn) {
+    let timer: number | undefined;
+    heroCopyBtn.addEventListener("click", async () => {
+      const text = heroCopyBtn.dataset.prompt || "";
+      const label = heroCopyBtn.querySelector<HTMLElement>("[data-copy-label]");
+      const copyIcon = heroCopyBtn.querySelector<SVGElement>("[data-icon-copy]");
+      const checkIcon = heroCopyBtn.querySelector<SVGElement>("[data-icon-check]");
+      try {
+        await navigator.clipboard.writeText(text);
+        if (label) label.textContent = heroCopyBtn.dataset.labelCopied || "Copied";
+        copyIcon?.classList.add("hidden");
+        checkIcon?.classList.remove("hidden");
+        window.clearTimeout(timer);
+        timer = window.setTimeout(() => {
+          if (label) label.textContent = heroCopyBtn.dataset.labelDefault || "";
+          copyIcon?.classList.remove("hidden");
+          checkIcon?.classList.add("hidden");
+        }, 2200);
+      } catch {
+        window.location.hash = "quick-start";
+      }
+    });
+  }
+
+  const tablist = document.querySelector<HTMLElement>("[data-showcase-tablist]");
+  if (tablist) {
+    const tabs = Array.from(tablist.querySelectorAll<HTMLButtonElement>("[data-showcase-tab]"));
+    const panels = Array.from(document.querySelectorAll<HTMLElement>("[data-showcase-panel]"));
+
+    const activeClasses = ["bg-[var(--primary)]", "text-[var(--primary-foreground)]"];
+    const idleClasses = [
+      "text-[var(--muted-foreground)]",
+      "hover:bg-[var(--control-hover)]",
+      "hover:text-[var(--foreground)]",
+      "focus-visible:bg-[var(--control-focus)]",
+    ];
+
+    function selectTab(targetId: string, focusTab = false) {
+      for (const tab of tabs) {
+        const isSelected = tab.dataset.showcaseTab === targetId;
+        tab.setAttribute("aria-selected", isSelected ? "true" : "false");
+        tab.tabIndex = isSelected ? 0 : -1;
+        if (isSelected) {
+          tab.classList.remove(...idleClasses);
+          tab.classList.add(...activeClasses);
+          if (focusTab) tab.focus();
+        } else {
+          tab.classList.remove(...activeClasses);
+          tab.classList.add(...idleClasses);
+        }
+      }
+      for (const panel of panels) {
+        panel.classList.toggle("hidden", panel.dataset.showcasePanel !== targetId);
+      }
+    }
+
+    for (const tab of tabs) {
+      tab.addEventListener("click", () => {
+        if (tab.dataset.showcaseTab) selectTab(tab.dataset.showcaseTab);
+      });
+      tab.addEventListener("keydown", (event) => {
+        const index = tabs.indexOf(tab);
+        let next = -1;
+        if (event.key === "ArrowRight") next = (index + 1) % tabs.length;
+        else if (event.key === "ArrowLeft") next = (index - 1 + tabs.length) % tabs.length;
+        else if (event.key === "Home") next = 0;
+        else if (event.key === "End") next = tabs.length - 1;
+        if (next !== -1) {
+          event.preventDefault();
+          const nextId = tabs[next]?.dataset.showcaseTab;
+          if (nextId) selectTab(nextId, true);
+        }
+      });
+    }
+  }
+</script>
