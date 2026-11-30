@@ -527,7 +527,7 @@ func codex(ctx context.Context, in Input, sink Sink) (err error) {
 		}
 		err = ErrPaused
 	}()
-	if _, err = call("initialize", object{"clientInfo": object{"name": "lever", "version": "0.1.0"}, "capabilities": object{"experimentalApi": true}}); err != nil {
+	if _, err = call("initialize", object{"clientInfo": object{"name": "lever", "version": "0.2.0"}, "capabilities": object{"experimentalApi": true}}); err != nil {
 		return err
 	}
 	if err = p.Send(object{"method": "initialized"}); err != nil {

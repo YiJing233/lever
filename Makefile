@@ -1,5 +1,5 @@
-.PHONY: web hub-web hub hub-image hub-deploy mobile-ios-core mobile-ios mobile-ios-install mobile-ios-simulator mobile-android build desktop package dev privacy test generate
-VERSION ?= 0.1.0
+.PHONY: web hub-web hub hub-image hub-deploy mobile-ios-core mobile-ios mobile-ios-install mobile-ios-simulator mobile-android build desktop package dev privacy install-hooks test generate
+VERSION ?= 0.2.0
 TARGETS ?= darwin/arm64
 PACKAGE_FLAGS ?= -skip-dmg -skip-notarize -skip-installer
 MYGO_VERSION := $(shell go list -m -f '{{.Version}}' github.com/egoist/mygo)
@@ -17,6 +17,8 @@ dev:
 	go run -tags dev ./cmd/lever --dev-origin http://127.0.0.1:5179
 privacy:
 	python3 scripts/privacy_check.py
+install-hooks:
+	bash scripts/hooks/install.sh
 test: privacy
 	go test -race ./internal/...
 	python3 -B -m unittest discover -s internal/plugin/builtin/larkx

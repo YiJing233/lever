@@ -481,7 +481,7 @@ def generate() -> None:
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.1.0;
+				MARKETING_VERSION = 0.2.0;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-framework",
@@ -512,7 +512,7 @@ def generate() -> None:
         CODE_SIGN_STYLE = Automatic;
         CURRENT_PROJECT_VERSION = 1;
         IPHONEOS_DEPLOYMENT_TARGET = 18.0;
-        MARKETING_VERSION = 0.1.0;
+        MARKETING_VERSION = 0.2.0;
         INFOPLIST_FILE = LeverLiveActivity/Info.plist;
         PRODUCT_BUNDLE_IDENTIFIER = "app.lever.mobile.live-activity";
         PRODUCT_NAME = LeverLiveActivityExtension;
@@ -532,7 +532,7 @@ def generate() -> None:
         CODE_SIGN_STYLE = Automatic;
         CURRENT_PROJECT_VERSION = 1;
         IPHONEOS_DEPLOYMENT_TARGET = 18.0;
-        MARKETING_VERSION = 0.1.0;
+        MARKETING_VERSION = 0.2.0;
         INFOPLIST_FILE = LeverNotificationService/Info.plist;
         PRODUCT_BUNDLE_IDENTIFIER = "app.lever.mobile.notification-service";
         PRODUCT_NAME = LeverNotificationServiceExtension;
