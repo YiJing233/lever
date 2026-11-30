@@ -52,6 +52,8 @@ export function RunWork({
   requests,
   runtime,
   previewEndpoint,
+  hasWork,
+  onOpenChange,
   children,
 }: {
   run: Run;
@@ -59,6 +61,8 @@ export function RunWork({
   requests: Request[];
   runtime: string;
   previewEndpoint?: string;
+  hasWork?: boolean;
+  onOpenChange?: (open: boolean) => void;
   children?: ReactNode;
 }) {
   const { t } = useTranslation();
@@ -86,6 +90,7 @@ export function RunWork({
     (item) => statusFor(item) === "waiting_user",
   ).length;
   const hasSubagents = subagents.length > 0;
+  const expandable = hasSubagents || Boolean(hasWork ?? children);
   const summary = hasSubagents
     ? [
         runtime,
@@ -96,13 +101,15 @@ export function RunWork({
         .filter(Boolean)
         .join(" · ")
     : undefined;
-  if (!label && !hasSubagents && !children) return null;
-  return hasSubagents || children ? (
+  if (!label && !expandable) return null;
+  return expandable ? (
     <RunWorkDetails
       label={hasSubagents || !label ? t("chat.activity") : label}
       hint={hasSubagents ? undefined : t("chat.elapsedHint")}
       summary={summary}
       defaultOpen={running + waiting > 0}
+      expandable
+      onOpenChange={onOpenChange}
     >
       {hasSubagents && (
         <Trace
@@ -132,15 +139,19 @@ export function RunWorkDetails({
   hint,
   summary,
   defaultOpen,
+  expandable,
+  onOpenChange,
   children,
 }: {
   label?: ReactNode;
   hint?: string;
   summary?: string;
   defaultOpen?: boolean;
+  expandable?: boolean;
+  onOpenChange?: (open: boolean) => void;
   children?: ReactNode;
 }) {
-  if (!children) {
+  if (!expandable && !children) {
     return (
       <div className="run-work" title={hint}>
         {label}
@@ -148,7 +159,11 @@ export function RunWorkDetails({
     );
   }
   return (
-    <Collapsible className="run-work" defaultOpen={defaultOpen}>
+    <Collapsible
+      className="run-work"
+      defaultOpen={defaultOpen}
+      onOpenChange={onOpenChange}
+    >
       <CollapsibleTrigger
         className="group/run-work-toggle run-work-toggle inline-flex max-w-full items-center gap-1.5 rounded-lg whitespace-nowrap transition-colors duration-150 select-none hover:bg-control-hover hover:text-foreground focus-visible:bg-control-focus focus-visible:text-foreground motion-reduce:transition-none"
         data-subagents={!!summary || undefined}

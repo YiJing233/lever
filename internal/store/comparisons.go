@@ -8,6 +8,10 @@ import (
 )
 
 func (s *Store) ComparisonResults(ctx context.Context, id string) ([]model.ComparisonResult, error) {
+	return s.ComparisonResultsLazy(ctx, id, false)
+}
+
+func (s *Store) ComparisonResultsLazy(ctx context.Context, id string, lazyToolOutputs bool) ([]model.ComparisonResult, error) {
 	tx, err := s.ReadDB().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, err
@@ -27,6 +31,11 @@ func (s *Store) ComparisonResults(ctx context.Context, id string) ([]model.Compa
 AND json_extract(data,'$.comparisonId')=? ORDER BY sequence DESC LIMIT 1`, sessionID, id)
 		if err != nil {
 			return nil, err
+		}
+		if !lazyToolOutputs {
+			if err := HydrateRunToolOutputs(ctx, tx, &run); err != nil {
+				return nil, err
+			}
 		}
 		requests, err := List[model.Request](ctx, tx, "SELECT data FROM requests WHERE run_id=? ORDER BY rowid", run.ID)
 		if err != nil {

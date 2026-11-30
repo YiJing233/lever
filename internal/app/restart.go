@@ -54,6 +54,9 @@ func (a *App) reserveRestart(entry store.RestartRun) (run model.Run, session mod
 		if err != nil || config.Type != "codex" {
 			return err
 		}
+		if err := store.HydrateRunToolOutputs(a.ctx, tx, &previous); err != nil {
+			return err
+		}
 		run = previous
 		run.Status, run.Error, run.FinishedAt = "starting", "", ""
 		run.ResumeAfterShutdown = false

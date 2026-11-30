@@ -1894,10 +1894,12 @@ export interface ChatView {
   sessions: Session[];
   entries: TimelineEntry[];
   runs: Run[];
+  topicPreviews?: { [key: string]: Run[]};
   requests: Request[];
   comparisons?: Comparison[];
   cursor: number /* int64 */;
   hasMore: boolean;
+  nextAfter?: number /* int64 */;
 }
 export interface SessionView {
   session: Session;
@@ -1940,6 +1942,7 @@ export interface SessionRuns {
   requests?: Request[];
   cursor: number /* int64 */;
   nextBefore?: number /* int64 */;
+  nextAfter?: number /* int64 */;
 }
 export interface ProviderInfo extends Provider {
   contributionName?: string;

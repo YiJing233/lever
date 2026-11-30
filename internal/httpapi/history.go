@@ -1,15 +1,28 @@
 package httpapi
 
 import (
+	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 
 	"lever/internal/model"
 )
 
+func afterPosition(r *http.Request) int64 {
+	after, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
+	return after
+}
+
 func deferHistoryToolOutput(runs []model.Run) {
 	for i := range runs {
 		deferRunToolOutput(&runs[i])
+	}
+}
+
+func deferHistorySteps(runs []model.Run) {
+	for i := range runs {
+		runs[i].DeferCompletedSteps()
 	}
 }
 

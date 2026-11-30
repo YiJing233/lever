@@ -790,6 +790,10 @@ func (h *Host) ServeLAN(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "run steps unavailable", 500)
 			return
 		}
+		if err := store.HydrateRunToolOutputs(r.Context(), h.App.Store.DB, &run); err != nil {
+			http.Error(w, "run steps unavailable", 500)
+			return
+		}
 		writeLANJSON(w, r, projectRunSteps(run.Items))
 		return
 	}

@@ -14,10 +14,15 @@ export function useRevealEntry(
   focusEntry: boolean | "expand" = true,
   requestKey?: number,
   align: ScrollAlign = "center",
+  history?: {
+    anchor?: string;
+    target?: string;
+    setAnchor: (id: string) => void;
+  },
 ) {
   const scroller = useMessageScroller();
-  const { data, isFetching, hasNextPage, isFetchNextPageError, fetchNextPage } =
-    view;
+  const { data, isFetching, hasNextPage, hasPreviousPage } = view;
+  const { anchor, target, setAnchor } = history ?? {};
 
   useEffect(() => {
     if (!visible || !data || !scroller.current) return;
@@ -49,24 +54,31 @@ export function useRevealEntry(
       });
       observer.observe(element, { childList: true, subtree: true });
       return () => observer.disconnect();
-    } else if (hasNextPage && !isFetching && !isFetchNextPageError) {
-      void fetchNextPage({ cancelRefetch: false });
-    } else if (!hasNextPage && !isFetching) {
-      onRevealed();
+    } else if (!isFetching) {
+      if (
+        target &&
+        setAnchor &&
+        anchor !== target &&
+        (hasNextPage || hasPreviousPage)
+      )
+        setAnchor(target);
+      else onRevealed();
     }
   }, [
     data,
-    fetchNextPage,
     focusEntry,
     hasNextPage,
+    hasPreviousPage,
     isFetching,
-    isFetchNextPageError,
     onRevealed,
     panel,
     requestKey,
     align,
     scroller,
     messageId,
+    anchor,
+    target,
+    setAnchor,
     visible,
   ]);
 }

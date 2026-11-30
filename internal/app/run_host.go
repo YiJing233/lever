@@ -57,6 +57,9 @@ func (a *App) restoreRunHosts() error {
 		if err != nil {
 			return err
 		}
+		if err := store.HydrateRunToolOutputs(a.ctx, a.Store.DB, &run); err != nil {
+			return err
+		}
 		session, err := store.Get[model.Session](a.ctx, a.Store.DB, "SELECT data FROM sessions WHERE id=?", run.SessionID)
 		if err != nil {
 			return err
@@ -246,12 +249,7 @@ func (e *execution) drainHostEvents() (bool, error) {
 		}
 		e.mu.Lock()
 		defer e.mu.Unlock()
-		err := e.app.Store.Write(context.Background(), func(tx *sql.Tx) error {
-			if e.dirty {
-				if err := store.SaveRun(tx, e.run); err != nil {
-					return err
-				}
-			}
+		err := e.flushLocked(func(tx *sql.Tx) error {
 			// A worker can coalesce another text delta while we project the previous
 			// value. Only acknowledge the version that reached the durable transcript.
 			for _, v := range pendingItems {
@@ -262,7 +260,6 @@ func (e *execution) drainHostEvents() (bool, error) {
 			return nil
 		})
 		if err == nil {
-			e.dirty = false
 			pendingItems = pendingItems[:0]
 		}
 		return err

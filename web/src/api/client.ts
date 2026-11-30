@@ -428,6 +428,7 @@ export function connectEvents(after: number, onEvent?: (event: Event) => void) {
       // An older snapshot must not hide a pending request or a final outcome.
       const needsRefresh = !active(run.status) || run.status === "waiting_user";
       if (needsRefresh) {
+        void queryClient.invalidateQueries({ queryKey: ["run-steps", run.id] });
         void queryClient.invalidateQueries({
           queryKey: ["activity-detail", `/runs/${encodeURIComponent(run.id)}`],
         });
@@ -454,7 +455,7 @@ export function connectEvents(after: number, onEvent?: (event: Event) => void) {
         return { ...old, runs };
       });
       queryClient.setQueriesData<InfiniteData<ChatView>>(
-        { queryKey: ["chat", run.chatId], exact: true },
+        { queryKey: ["chat", run.chatId] },
         (old) => updateHistoryRun(old, run),
       );
       queryClient.setQueriesData<InfiniteData<SessionRuns>>(
@@ -495,7 +496,7 @@ export function connectEvents(after: number, onEvent?: (event: Event) => void) {
           },
       );
       queryClient.setQueriesData<InfiniteData<ChatView>>(
-        { queryKey: ["chat", request.chatId], exact: true },
+        { queryKey: ["chat", request.chatId] },
         (old) => updateHistoryRequest(old, request),
       );
       queryClient.setQueriesData<InfiniteData<SessionRuns>>(

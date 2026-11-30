@@ -29,6 +29,9 @@ import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { responseParts } from "@/features/chat/runActivityLogic";
 import { RunActivity } from "@/features/chat/RunActivity";
+import { RunWorkDetails } from "@/features/chat/RunWork";
+import { initialHistoryPageSize, historyPageSize } from "@/features/chat/queries";
+import { useTranslation } from "react-i18next";
 import { ChatMarkdown } from "@/features/chat/ChatResponse";
 import {
   ImagePreview,
@@ -103,7 +106,7 @@ export function NodeWorkspace({
   useEffect(() => {
     if (openWorkspace || !node.online || !view || !selected) return;
     const source = new EventSource(
-      `/api${nodePath(id, "/events")}?chat=${encodeURIComponent(selected)}&after=${view.cursor}`,
+      `/api${nodePath(id, "/events")}?chat=${encodeURIComponent(selected)}&after=${view.cursor}&toolOutput=lazy`,
     );
     let timer: ReturnType<typeof setTimeout> | undefined;
     const refresh = () => {
@@ -128,6 +131,13 @@ export function NodeWorkspace({
           },
         );
         if (matched && run.status === "running" && !event.request) return;
+        void qc.invalidateQueries({ queryKey: ["node", id, "run", run.id] });
+        void qc.invalidateQueries({
+          queryKey: [
+            "activity-detail",
+            nodePath(id, `/runs/${encodeURIComponent(run.id)}`),
+          ],
+        });
       }
       if (event.type === "conversation-read")
         void qc.invalidateQueries({ queryKey: ["node", id, "overview"] });
@@ -481,13 +491,14 @@ function NodeChat({
   });
   const [unconfirmed, setUnconfirmed] = useState(false);
   const applying = useRef(false);
-  const key = ["node", id, "chat", chat, topic];
+  const firstPageSize = targetRecord ? historyPageSize : initialHistoryPageSize;
+  const key = ["node", id, "chat", chat, topic, firstPageSize];
   const pages = useInfiniteQuery({
     queryKey: key,
     enabled: !!chat && (node.online || !!node.cacheEpoch),
     initialPageParam: 0,
     queryFn: async ({ pageParam, signal }) => {
-      const before = `?limit=40&before=${pageParam}`;
+      const before = `?limit=${pageParam ? historyPageSize : firstPageSize}&before=${pageParam}&steps=collapsed&toolOutput=lazy`;
       if (topic) {
         const page = await nodeApi<
           SessionRuns & { requests: ChatView["requests"] }
@@ -495,10 +506,7 @@ function NodeChat({
         return {
           runs: (page.runs ?? []).slice().reverse(),
           requests: page.requests ?? [],
-          next:
-            page.runs?.length === 40
-              ? Math.min(...page.runs.map((r) => r.sequence))
-              : undefined,
+          next: page.nextBefore,
         };
       }
       const page = await nodeApi<ChatView>(
@@ -646,51 +654,14 @@ function NodeChat({
                   showAttachments={showAttachments}
                   previewFiles={previewFiles}
                 />
-                {responseParts(run.items ?? []).map((part) =>
-                  Array.isArray(part) ? (
-                    <RunActivity
-                      key={part[0].id}
-                      items={part}
-                      runStatus={run.status}
-                      live={node.online && run.status === "running"}
-                      autoExpandThinking={
-                        run.selection?.provider === "antigravity"
-                      }
-                      previewEndpoint={
-                        previewFiles
-                          ? `${apiBase}/runs/${encodeURIComponent(run.id)}/preview`
-                          : undefined
-                      }
-                    />
-                  ) : part.kind === "user" ? (
-                    part.message && (
-                      <UserMessage
-                        key={part.id}
-                        message={part.message}
-                        apiBase={apiBase}
-                        showAttachments={showAttachments}
-                        previewFiles={previewFiles}
-                      />
-                    )
-                  ) : (
-                    <ChatMarkdown
-                      key={part.id}
-                      text={part.text}
-                      citations={part.citations}
-                      fallbackItems={run.items}
-                      running={
-                        node.online &&
-                        run.status === "running" &&
-                        part.status === "running"
-                      }
-                      endpoint={
-                        previewFiles
-                          ? `${apiBase}/runs/${encodeURIComponent(run.id)}/preview`
-                          : undefined
-                      }
-                    />
-                  ),
-                )}
+                <NodeRunResponse
+                  nodeId={id}
+                  online={node.online}
+                  run={run}
+                  apiBase={apiBase}
+                  showAttachments={showAttachments}
+                  previewFiles={previewFiles}
+                />
                 {run.status === "unverifiable" && (
                   <p role="status">连接中断，运行结果待确认</p>
                 )}
@@ -883,6 +854,103 @@ function NodeChat({
           {pending ? (unconfirmed ? "重新提交" : "查询发送结果") : "发送"}
         </Button>
       </form>
+    </>
+  );
+}
+
+function NodeRunResponse({
+  nodeId,
+  online,
+  run,
+  apiBase,
+  showAttachments,
+  previewFiles,
+}: {
+  nodeId: string;
+  online: boolean;
+  run: Run;
+  apiBase: string;
+  showAttachments: boolean;
+  previewFiles: boolean;
+}) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  const hasSteps = (run.stepCount ?? 0) > 0;
+  const path = `/runs/${encodeURIComponent(run.id)}`;
+  const previewEndpoint = previewFiles
+    ? `${apiBase}${path}/preview`
+    : undefined;
+  const detail = useQuery({
+    queryKey: ["node", nodeId, "run", run.id, run.status],
+    queryFn: ({ signal }) =>
+      nodeApi<{ run: Run }>(
+        nodeId,
+        `${path}?toolOutput=lazy`,
+        undefined,
+        "GET",
+        signal,
+      ),
+    enabled: open && hasSteps,
+    staleTime: 60_000,
+  });
+  const full = hasSteps && open ? detail.data?.run : undefined;
+  const render = (items: Run["items"]) =>
+    responseParts(items).map((part) =>
+      Array.isArray(part) ? (
+        <RunActivity
+          key={part[0].id}
+          items={part}
+          detailPath={nodePath(nodeId, path)}
+          runStatus={run.status}
+          live={online && run.status === "running"}
+          autoExpandThinking={run.selection?.provider === "antigravity"}
+          previewEndpoint={previewEndpoint}
+        />
+      ) : part.kind === "user" ? (
+        part.message && (
+          <UserMessage
+            key={part.id}
+            message={part.message}
+            apiBase={apiBase}
+            showAttachments={showAttachments}
+            previewFiles={previewFiles}
+          />
+        )
+      ) : (
+        <ChatMarkdown
+          key={part.id}
+          text={part.text}
+          citations={part.citations}
+          fallbackItems={full?.items ?? run.items}
+          running={
+            online && run.status === "running" && part.status === "running"
+          }
+          endpoint={previewEndpoint}
+        />
+      ),
+    );
+  if (!hasSteps) return render(run.items ?? []);
+  const last = full?.items.at(-1);
+  const hasAnswer = last?.kind === "text";
+  return (
+    <>
+      <RunWorkDetails
+        label={t("chat.activity")}
+        expandable
+        onOpenChange={setOpen}
+      >
+        {full ? (
+          render(hasAnswer ? full.items.slice(0, -1) : full.items)
+        ) : detail.error ? (
+          <ErrorNotice
+            error={detail.error}
+            retry={() => void detail.refetch()}
+          />
+        ) : (
+          <Loading />
+        )}
+      </RunWorkDetails>
+      {full ? hasAnswer && render([last]) : render(run.items ?? [])}
     </>
   );
 }

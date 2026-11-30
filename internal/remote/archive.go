@@ -251,6 +251,11 @@ AND (m.expose_all=1 OR EXISTS(SELECT 1 FROM hub_exposed_agents e WHERE e.hub=m.h
 		if err != nil {
 			return r, err
 		}
+		if !lazySteps {
+			if err := store.HydrateRunToolOutputs(ctx, tx, &run); err != nil {
+				return r, err
+			}
+		}
 		r.AgentID = run.AgentID
 		r.ChatID = run.ChatID
 		r.SessionID = run.SessionID

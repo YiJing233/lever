@@ -47,6 +47,9 @@ LEFT JOIN channel_deliveries d ON d.run_id=r.id AND d.part='answer' WHERE r.id=?
 	if err != nil {
 		return cliRunView{}, err
 	}
+	if err := store.HydrateRunToolOutputs(ctx, s.App.Store.DB, &run); err != nil {
+		return cliRunView{}, err
+	}
 	pending, err := store.List[model.Request](ctx, s.App.Store.DB, `SELECT data FROM requests WHERE run_id=? AND status='pending' ORDER BY rowid`, id)
 	if err != nil {
 		return cliRunView{}, err

@@ -183,6 +183,12 @@ CREATE TABLE IF NOT EXISTS runtime_commands(
 );
 CREATE INDEX IF NOT EXISTS runtime_command_order ON runtime_commands(run_id,kind,seq);
 CREATE TABLE IF NOT EXISTS run_turn_diffs(run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE, patch TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS run_tool_outputs(
+  run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  item_id TEXT NOT NULL,
+  text TEXT NOT NULL,
+  PRIMARY KEY(run_id, item_id)
+);
 CREATE INDEX IF NOT EXISTS session_runs ON runs(session_id, sequence);
 CREATE INDEX IF NOT EXISTS chat_runs ON runs(chat_id, sequence);
 CREATE TABLE IF NOT EXISTS task_triage(
@@ -410,6 +416,9 @@ CREATE INDEX IF NOT EXISTS comparison_runs ON runs(session_id, sequence) WHERE j
 		err = s.initRemote()
 	}
 	if err == nil {
+		err = s.extractToolOutputs()
+	}
+	if err == nil {
 		err = s.initMessageSearch()
 	}
 	if err == nil {
@@ -563,6 +572,11 @@ func Event(tx *sql.Tx, event model.Event) error {
 }
 
 func SaveRun(tx *sql.Tx, run model.Run) error {
+	return SaveRunSnapshot(tx, &run)
+}
+
+func SaveRunSnapshot(tx *sql.Tx, snapshot *model.Run) error {
+	run := *snapshot
 	previous, err := Get[model.Run](context.Background(), tx, "SELECT data FROM runs WHERE id=?", run.ID)
 	if err != nil {
 		return err
@@ -571,7 +585,14 @@ func SaveRun(tx *sql.Tx, run model.Run) error {
 		run.UnreadSequence = previous.UnreadSequence
 	}
 	run.Channel, run.WaitingOn, run.ScopePaths = nil, nil, nil
-	if _, err := tx.Exec("UPDATE runs SET status=?,data=? WHERE id=?", run.Status, JSON(run), run.ID); err != nil {
+	stored := run
+	if err := offloadRunToolOutputs(tx, &stored); err != nil {
+		return err
+	}
+	if err := removeReplacedToolOutputs(tx, &previous, &stored); err != nil {
+		return err
+	}
+	if _, err := tx.Exec("UPDATE runs SET status=?,data=? WHERE id=?", stored.Status, JSON(stored), stored.ID); err != nil {
 		return err
 	}
 	if err := syncRunMessages(tx, previous, run); err != nil {
@@ -588,7 +609,11 @@ func SaveRun(tx *sql.Tx, run model.Run) error {
 			return err
 		}
 	}
-	return updateActivity(tx, previous, run)
+	if err := updateActivity(tx, previous, run); err != nil {
+		return err
+	}
+	snapshot.Items = stored.Items
+	return nil
 }
 
 func notifyDependentRuns(tx *sql.Tx, afterRunID string) error {
@@ -696,6 +721,10 @@ func (s *Store) Subscribe() (<-chan struct{}, func()) {
 // Events keeps the last cursor in each group of consecutive updates to the same
 // run. The second result reports whether the original page was full.
 func (s *Store) Events(ctx context.Context, after int64) ([]model.Event, bool, error) {
+	return s.EventsLazy(ctx, after, false)
+}
+
+func (s *Store) EventsLazy(ctx context.Context, after int64, lazyToolOutputs bool) ([]model.Event, bool, error) {
 	const pageSize = 100
 	db := s.ReadDB()
 	rows, err := db.QueryContext(ctx, "SELECT sequence,data FROM events WHERE sequence>? ORDER BY sequence LIMIT ?", after, pageSize)
@@ -744,6 +773,11 @@ func (s *Store) Events(ctx context.Context, after int64) ([]model.Event, bool, e
 LEFT JOIN channel_deliveries d ON d.run_id=r.id AND d.part='answer' WHERE r.id=?`, e.RunID)
 				if err != nil {
 					return nil, false, err
+				}
+				if !lazyToolOutputs {
+					if err := HydrateRunToolOutputs(ctx, db, &v); err != nil {
+						return nil, false, err
+					}
 				}
 				runs[e.RunID] = &v
 			}
@@ -907,7 +941,18 @@ AND NOT (
 	return restarts, err
 }
 
+type PageOptions struct {
+	ThroughID            string
+	After                int64
+	LazyToolOutputs      bool
+	IncludeTopicPreviews bool
+}
+
 func (s *Store) SessionView(ctx context.Context, id string) (model.SessionView, error) {
+	return s.SessionViewLazy(ctx, id, false)
+}
+
+func (s *Store) SessionViewLazy(ctx context.Context, id string, lazyToolOutputs bool) (model.SessionView, error) {
 	var v model.SessionView
 	tx, err := s.ReadDB().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
@@ -930,6 +975,11 @@ func (s *Store) SessionView(ctx context.Context, id string) (model.SessionView, 
 LEFT JOIN channel_deliveries d ON d.run_id=r.id AND d.part='answer'
 WHERE r.session_id=? AND r.position IS NOT NULL AND r.status NOT IN ('steering','steered','cancelled') ORDER BY r.position LIMIT 1`, id)
 	if err == nil {
+		if !lazyToolOutputs {
+			if err := HydrateRunToolOutputs(ctx, tx, &root); err != nil {
+				return v, err
+			}
+		}
 		v.Root = &root
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return v, err
@@ -939,6 +989,25 @@ WHERE r.session_id=? AND r.position IS NOT NULL AND r.status NOT IN ('steering',
 
 func (s *Store) SessionRuns(ctx context.Context, id string, before int64) (model.SessionRuns, error) {
 	return s.SessionRunPage(ctx, id, before, 40)
+}
+
+func (s *Store) ReadRun(ctx context.Context, id string, lazyToolOutputs bool) (model.Run, error) {
+	tx, err := s.ReadDB().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return model.Run{}, err
+	}
+	defer tx.Rollback()
+	run, err := Get[model.Run](ctx, tx, `SELECT `+RunWithWaitingOn+` FROM runs r
+LEFT JOIN channel_deliveries d ON d.run_id=r.id AND d.part='answer' WHERE r.id=?`, id)
+	if err != nil {
+		return run, err
+	}
+	if !lazyToolOutputs {
+		if err := HydrateRunToolOutputs(ctx, tx, &run); err != nil {
+			return run, err
+		}
+	}
+	return run, tx.Commit()
 }
 
 func pageRequests(ctx context.Context, q Queryer, chatID, sessionID string, runs []model.Run) ([]model.Request, error) {
@@ -955,39 +1024,43 @@ ORDER BY q.rowid`, chatID, sessionID, JSON(ids))
 }
 
 func (s *Store) SessionRunPage(ctx context.Context, id string, before int64, limit int) (model.SessionRuns, error) {
-	if limit < 1 || limit > 40 {
-		limit = 40
-	}
+	return s.SessionRunPageWithOptions(ctx, id, before, limit, PageOptions{})
+}
+
+func (s *Store) SessionRunPageWithOptions(ctx context.Context, id string, before int64, limit int, opts PageOptions) (model.SessionRuns, error) {
 	var v model.SessionRuns
 	tx, err := s.ReadDB().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return v, err
 	}
 	defer tx.Rollback()
-	if before == 0 {
-		before = 1 << 62
+	var target int64
+	if opts.ThroughID != "" {
+		err := tx.QueryRowContext(ctx, `SELECT position FROM runs WHERE id=? AND session_id=? AND position IS NOT NULL
+AND status NOT IN ('queued','steering','steered','cancelled')`, opts.ThroughID, id).Scan(&target)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return v, err
+		}
 	}
-	const pageFilter = `r.session_id=? AND r.position<? AND r.status NOT IN ('queued','steering','steered','cancelled')`
-	v.Runs, err = List[model.Run](ctx, tx, `SELECT `+RunWithWaitingOn+` FROM runs r
-LEFT JOIN channel_deliveries d ON d.run_id=r.id AND d.part='answer'
-WHERE `+pageFilter+` ORDER BY r.position DESC LIMIT ?`, id, before, limit)
+	window, err := readHistoryWindow(ctx, tx, "SELECT r.position FROM runs r"+sessionHistoryFilter, id, before, opts.After, target, limit)
 	if err != nil {
 		return v, err
+	}
+	v.NextBefore, v.NextAfter = window.nextBefore, window.nextAfter
+	v.Runs, err = List[model.Run](ctx, tx, `SELECT `+RunWithWaitingOn+` FROM runs r
+LEFT JOIN channel_deliveries d ON d.run_id=r.id AND d.part='answer'`+sessionHistoryFilter+
+		" ORDER BY r.position DESC", id, window.first, window.last)
+	if err != nil {
+		return v, err
+	}
+	if !opts.LazyToolOutputs {
+		if err := HydrateRunsToolOutputs(ctx, tx, v.Runs); err != nil {
+			return v, err
+		}
 	}
 	v.Requests, err = pageRequests(ctx, tx, "", id, v.Runs)
 	if err != nil {
 		return v, err
-	}
-	if len(v.Runs) == limit {
-		// Probe the position index without loading another potentially large run.
-		oldest := v.Runs[len(v.Runs)-1].Sequence
-		var more bool
-		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM runs r WHERE "+pageFilter+")", id, oldest).Scan(&more); err != nil {
-			return v, err
-		}
-		if more {
-			v.NextBefore = oldest
-		}
 	}
 	if err := tx.QueryRowContext(ctx, "SELECT COALESCE(MAX(sequence),0) FROM events").Scan(&v.Cursor); err != nil {
 		return v, err
@@ -1105,10 +1178,30 @@ const RunWithWaitingOn = `CASE WHEN EXISTS(SELECT 1 FROM run_dependencies rd WHE
 
 const RunWithOverviewFields = `CASE WHEN r.status IN ('starting','running','waiting_user','cancelling','unknown','queued','paused') THEN json_set(` + RunWithWaitingOn + `,'$.scopePaths',json(COALESCE((SELECT json_group_array(root.value->>'path') FROM sessions rs, json_each(rs.data,'$.roots') root WHERE rs.id=r.session_id),'[]'))) ELSE ` + RunWithWaitingOn + ` END`
 
-func (s *Store) ChatPage(ctx context.Context, chatID string, before int64, limit int) (model.ChatView, error) {
-	if limit < 1 || limit > 40 {
-		limit = 40
+func resolveChatRevealPosition(ctx context.Context, tx *sql.Tx, chatID, targetID string) (int64, error) {
+	var position int64
+	err := tx.QueryRowContext(ctx, `SELECT position FROM comparisons WHERE chat_id=?1 AND id=?2
+UNION ALL SELECT COALESCE(CASE
+  WHEN s.kind='main' THEN target.position
+  WHEN s.data->>'$.comparison.chatId'=?1 THEN (SELECT position FROM comparisons WHERE chat_id=?1 AND id=s.data->>'$.comparison.id')
+  WHEN s.data->>'$.sourceRunId' IS NOT NULL THEN (SELECT position FROM runs WHERE chat_id=?1 AND id=s.data->>'$.sourceRunId')
+  ELSE (SELECT MIN(position) FROM runs WHERE session_id=s.id AND status NOT IN ('steering','steered','cancelled'))
+END,0) FROM (
+  SELECT id AS session_id, NULL AS position FROM sessions WHERE id=?2 AND kind='topic'
+  UNION ALL SELECT session_id,position FROM runs WHERE id=?2 AND position IS NOT NULL AND status NOT IN ('steering','steered','cancelled')
+) target JOIN sessions s ON s.id=target.session_id WHERE s.chat_id=?1
+LIMIT 1`, chatID, targetID).Scan(&position)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
 	}
+	return position, err
+}
+
+func (s *Store) ChatPage(ctx context.Context, chatID string, before int64, limit int) (model.ChatView, error) {
+	return s.ChatPageWithOptions(ctx, chatID, before, limit, PageOptions{})
+}
+
+func (s *Store) ChatPageWithOptions(ctx context.Context, chatID string, before int64, limit int, opts PageOptions) (model.ChatView, error) {
 	v := model.ChatView{Sessions: []model.Session{}, Entries: []model.TimelineEntry{}, Runs: []model.Run{}, Requests: []model.Request{}}
 	tx, err := s.ReadDB().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
@@ -1119,22 +1212,32 @@ func (s *Store) ChatPage(ctx context.Context, chatID string, before int64, limit
 	if err != nil {
 		return v, err
 	}
-	if before == 0 {
-		before = 1 << 62
+	var target int64
+	if opts.ThroughID != "" {
+		target, err = resolveChatRevealPosition(ctx, tx, chatID, opts.ThroughID)
+		if err != nil {
+			return v, err
+		}
 	}
+	window, err := readHistoryWindow(ctx, tx, chatHistoryPositions, chatID, before, opts.After, target, limit)
+	if err != nil {
+		return v, err
+	}
+	v.HasMore, v.NextAfter = window.nextBefore != 0, window.nextAfter
 	// A comparison takes one position in its source Chat. Its local Topic is
 	// represented by that entry. Other Agents retain their normal Topic entries.
 	// A Topic created from a turn is represented by the action on that turn.
-	rows, err := tx.QueryContext(ctx, `SELECT r.position, s.kind, `+RunWithWaitingOn+`, COALESCE(topic.id,'') FROM runs r JOIN sessions s ON r.session_id=s.id
+	rows, err := tx.QueryContext(ctx, `SELECT r.position, s.kind, `+RunWithWaitingOn+`,
+CASE WHEN s.kind='main' THEN COALESCE((
+  SELECT topic.id FROM sessions topic
+  WHERE topic.kind='topic' AND json_extract(topic.data,'$.sourceRunId') IS NOT NULL
+    AND json_extract(topic.data,'$.sourceRunId')=r.id AND topic.chat_id=r.chat_id
+  LIMIT 1
+),'') ELSE '' END
+FROM runs r JOIN sessions s ON r.session_id=s.id
 LEFT JOIN channel_deliveries d ON d.run_id=r.id AND d.part='answer'
-LEFT JOIN sessions topic ON s.kind='main' AND topic.chat_id=r.chat_id AND topic.kind='topic' AND json_extract(topic.data,'$.sourceRunId')=r.id
-WHERE r.chat_id=? AND r.position<? AND r.status NOT IN ('steering','steered','cancelled')
-AND COALESCE(json_extract(s.data,'$.comparison.chatId'),'')!=r.chat_id
-AND ((s.kind='main' AND r.status!='queued') OR (s.kind='topic' AND json_extract(s.data,'$.sourceRunId') IS NULL AND r.position=(
-  SELECT MIN(position) FROM runs WHERE session_id=s.id AND status NOT IN ('steering','steered','cancelled')
-)))
-UNION ALL SELECT position,'comparison',data,'' FROM comparisons WHERE chat_id=? AND position<?
-ORDER BY 1 DESC LIMIT ?`, chatID, before, chatID, before, limit+1)
+`+chatHistoryFilter+` UNION ALL SELECT position,'comparison',data,''`+comparisonHistoryFrom+
+		" ORDER BY 1 DESC", chatID, window.first, window.last)
 	if err != nil {
 		return v, err
 	}
@@ -1143,7 +1246,7 @@ ORDER BY 1 DESC LIMIT ?`, chatID, before, chatID, before, limit+1)
 		position                  int64
 		kind, data, sourceTopicID string
 	}
-	entries := make([]entry, 0, limit+1)
+	entries := make([]entry, 0)
 	for rows.Next() {
 		var e entry
 		if err := rows.Scan(&e.position, &e.kind, &e.data, &e.sourceTopicID); err != nil {
@@ -1156,10 +1259,6 @@ ORDER BY 1 DESC LIMIT ?`, chatID, before, chatID, before, limit+1)
 	}
 	if err := rows.Close(); err != nil {
 		return v, err
-	}
-	v.HasMore = len(entries) > limit
-	if v.HasMore {
-		entries = entries[:limit]
 	}
 	sessions := map[string]model.Session{}
 	main, err := Get[model.Session](ctx, tx, "SELECT data FROM sessions WHERE chat_id=? AND kind='main'", chatID)
@@ -1206,6 +1305,34 @@ ORDER BY 1 DESC LIMIT ?`, chatID, before, chatID, before, limit+1)
 	}
 	if _, seen := sessions[main.ID]; main.ID != "" && !seen {
 		v.Sessions = append(v.Sessions, main)
+	}
+	if !opts.LazyToolOutputs {
+		if err := HydrateRunsToolOutputs(ctx, tx, v.Runs); err != nil {
+			return v, err
+		}
+	}
+	if opts.IncludeTopicPreviews {
+		for _, item := range v.Entries {
+			if item.Kind != "topic" || item.ReplyCount <= 0 || item.SessionID == "" {
+				continue
+			}
+			preview, err := List[model.Run](ctx, tx, `SELECT `+RunWithWaitingOn+` FROM runs r
+LEFT JOIN channel_deliveries d ON d.run_id=r.id AND d.part='answer'
+WHERE r.session_id=? AND r.position<? AND r.status NOT IN ('queued','steering','steered','cancelled')
+ORDER BY r.position DESC LIMIT 3`, item.SessionID, int64(1)<<62)
+			if err != nil {
+				return v, err
+			}
+			if !opts.LazyToolOutputs {
+				if err := HydrateRunsToolOutputs(ctx, tx, preview); err != nil {
+					return v, err
+				}
+			}
+			if v.TopicPreviews == nil {
+				v.TopicPreviews = make(map[string][]model.Run)
+			}
+			v.TopicPreviews[item.SessionID] = preview
+		}
 	}
 	v.Requests, err = pageRequests(ctx, tx, chatID, "", v.Runs)
 	if err != nil {

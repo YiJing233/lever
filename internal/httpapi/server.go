@@ -556,9 +556,27 @@ func (s *Server) routes(mux *http.ServeMux) {
 		q := r.URL.Query()
 		before, _ := strconv.ParseInt(q.Get("before"), 10, 64)
 		limit, _ := strconv.Atoi(q.Get("limit"))
-		v, err := a.Store.ChatPage(r.Context(), r.PathValue("id"), before, limit)
-		if q.Get("toolOutput") == "lazy" {
+		lazyTools := q.Get("toolOutput") == "lazy"
+		lazySteps := q.Get("steps") == "lazy"
+		v, err := a.Store.ChatPageWithOptions(r.Context(), r.PathValue("id"), before, limit, store.PageOptions{
+			ThroughID:            q.Get("through"),
+			After:                afterPosition(r),
+			LazyToolOutputs:      lazyTools || lazySteps,
+			IncludeTopicPreviews: true,
+		})
+		if lazyTools {
 			deferHistoryToolOutput(v.Runs)
+			for k, preview := range v.TopicPreviews {
+				deferHistoryToolOutput(preview)
+				v.TopicPreviews[k] = preview
+			}
+		}
+		if lazySteps {
+			deferHistorySteps(v.Runs)
+			for k, preview := range v.TopicPreviews {
+				deferHistorySteps(preview)
+				v.TopicPreviews[k] = preview
+			}
 		}
 		respond(w, v, err)
 	})
@@ -699,9 +717,17 @@ func (s *Server) routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/chats/{id}/suggestions", suggestions)
 	mux.HandleFunc("GET /api/agents/{agentId}/suggestions", suggestions)
 	mux.HandleFunc("GET /api/sessions/{id}", func(w http.ResponseWriter, r *http.Request) {
-		v, err := a.Store.SessionView(r.Context(), r.PathValue("id"))
-		if v.Root != nil && r.URL.Query().Get("toolOutput") == "lazy" {
-			deferRunToolOutput(v.Root)
+		q := r.URL.Query()
+		lazyTools := q.Get("toolOutput") == "lazy"
+		lazySteps := q.Get("steps") == "lazy"
+		v, err := a.Store.SessionViewLazy(r.Context(), r.PathValue("id"), lazyTools || lazySteps)
+		if v.Root != nil {
+			if lazyTools {
+				deferRunToolOutput(v.Root)
+			}
+			if lazySteps {
+				v.Root.DeferCompletedSteps()
+			}
 		}
 		respond(w, v, err)
 	})
@@ -709,9 +735,18 @@ func (s *Server) routes(mux *http.ServeMux) {
 		q := r.URL.Query()
 		before, _ := strconv.ParseInt(q.Get("before"), 10, 64)
 		limit, _ := strconv.Atoi(q.Get("limit"))
-		v, err := a.Store.SessionRunPage(r.Context(), r.PathValue("id"), before, limit)
-		if q.Get("toolOutput") == "lazy" {
+		lazyTools := q.Get("toolOutput") == "lazy"
+		lazySteps := q.Get("steps") == "lazy"
+		v, err := a.Store.SessionRunPageWithOptions(r.Context(), r.PathValue("id"), before, limit, store.PageOptions{
+			ThroughID:       q.Get("through"),
+			After:           afterPosition(r),
+			LazyToolOutputs: lazyTools || lazySteps,
+		})
+		if lazyTools {
 			deferHistoryToolOutput(v.Runs)
+		}
+		if lazySteps {
+			deferHistorySteps(v.Runs)
 		}
 		respond(w, v, err)
 	})
@@ -775,25 +810,32 @@ func (s *Server) routes(mux *http.ServeMux) {
 		respond(w, v, err)
 	})
 	mux.HandleFunc("GET /api/comparisons/{id}", func(w http.ResponseWriter, r *http.Request) {
-		v, err := a.Store.ComparisonResults(r.Context(), r.PathValue("id"))
-		if r.URL.Query().Get("toolOutput") == "lazy" {
+		q := r.URL.Query()
+		lazyTools := q.Get("toolOutput") == "lazy"
+		lazySteps := q.Get("steps") == "lazy"
+		v, err := a.Store.ComparisonResultsLazy(r.Context(), r.PathValue("id"), lazyTools || lazySteps)
+		if lazyTools {
 			for i := range v {
 				deferRunToolOutput(&v[i].Run)
+			}
+		}
+		if lazySteps {
+			for i := range v {
+				v[i].Run.DeferCompletedSteps()
 			}
 		}
 		respond(w, v, err)
 	})
 	mux.HandleFunc("GET /api/runs/{id}", func(w http.ResponseWriter, r *http.Request) {
-		run, err := store.Get[model.Run](r.Context(), a.Store.ReadDB(), `SELECT `+store.RunWithWaitingOn+` FROM runs r
-LEFT JOIN channel_deliveries d ON d.run_id=r.id AND d.part='answer' WHERE r.id=?`, r.PathValue("id"))
+		lazyTools := r.URL.Query().Get("toolOutput") == "lazy"
+		run, err := a.Store.ReadRun(r.Context(), r.PathValue("id"), lazyTools)
+		if err == nil && lazyTools {
+			deferRunToolOutput(&run)
+		}
 		respond(w, run, err)
 	})
 	mux.HandleFunc("GET /api/runs/{id}/details/{entry}", func(w http.ResponseWriter, r *http.Request) {
-		var text string
-		err := a.Store.ReadDB().QueryRowContext(r.Context(), `SELECT coalesce(item.value->>'$.text','')
-FROM runs r, json_each(r.data,'$.items') item
-WHERE r.id=? AND item.value->>'$.id'=? AND item.value->>'$.kind'='tool' LIMIT 1`,
-			r.PathValue("id"), r.PathValue("entry")).Scan(&text)
+		text, err := a.Store.LookupRunToolOutput(r.Context(), r.PathValue("id"), r.PathValue("entry"))
 		respond(w, text, err)
 	})
 	mux.HandleFunc("POST /api/runs/{id}/stop", func(w http.ResponseWriter, r *http.Request) {
@@ -1029,7 +1071,7 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	eventstream.Merge(w, r, id, func(ctx context.Context) map[string]eventstream.Source {
 		sources := s.Remote.EventSources(ctx)
 		if r.URL.Query().Get("scope") != "remote" {
-			sources[id] = eventstream.LocalVisible(s.App.Store, project)
+			sources[id] = eventstream.LocalVisibleLazy(s.App.Store, lazy, project)
 		}
 		return sources
 	})

@@ -274,6 +274,10 @@ func (a *App) BeginDesktopRestart() bool {
 }
 
 func (a *App) Overview(ctx context.Context) (model.Overview, error) {
+	return a.OverviewLazy(ctx, false)
+}
+
+func (a *App) OverviewLazy(ctx context.Context, lazyToolOutputs bool) (model.Overview, error) {
 	o := model.Overview{DataDir: a.Store.Dir, DeviceID: a.Store.DeviceID, Platform: runtime.GOOS}
 	o.HomeDir, _ = os.UserHomeDir()
 	o.DeviceName, _ = os.Hostname()
@@ -310,6 +314,11 @@ WHERE r.status IN ('starting','running','waiting_user','cancelling','unknown','q
 ORDER BY r.sequence`)
 	if err != nil {
 		return o, err
+	}
+	if !lazyToolOutputs {
+		if err := store.HydrateRunsToolOutputs(ctx, tx, o.Runs); err != nil {
+			return o, err
+		}
 	}
 	o.Requests, err = store.List[model.Request](ctx, tx, "SELECT data FROM requests WHERE status='pending'")
 	if err != nil {

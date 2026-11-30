@@ -955,14 +955,16 @@ type TimelineEntry struct {
 }
 
 type ChatView struct {
-	Chat        Chat            `json:"chat"`
-	Sessions    []Session       `json:"sessions"`
-	Entries     []TimelineEntry `json:"entries"`
-	Runs        []Run           `json:"runs"`
-	Requests    []Request       `json:"requests"`
-	Comparisons []Comparison    `json:"comparisons,omitempty"`
-	Cursor      int64           `json:"cursor"`
-	HasMore     bool            `json:"hasMore"`
+	Chat          Chat               `json:"chat"`
+	Sessions      []Session          `json:"sessions"`
+	Entries       []TimelineEntry    `json:"entries"`
+	Runs          []Run              `json:"runs"`
+	TopicPreviews map[string][]Run   `json:"topicPreviews,omitempty"`
+	Requests      []Request          `json:"requests"`
+	Comparisons   []Comparison       `json:"comparisons,omitempty"`
+	Cursor        int64              `json:"cursor"`
+	HasMore       bool               `json:"hasMore"`
+	NextAfter     int64              `json:"nextAfter,omitempty"`
 }
 
 type SessionView struct {
@@ -1010,6 +1012,7 @@ type SessionRuns struct {
 	Requests   []Request `json:"requests,omitempty"`
 	Cursor     int64     `json:"cursor"`
 	NextBefore int64     `json:"nextBefore,omitempty"`
+	NextAfter  int64     `json:"nextAfter,omitempty"`
 }
 
 type ProviderInfo struct {

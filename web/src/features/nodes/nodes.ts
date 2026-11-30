@@ -35,6 +35,12 @@ export const canUseFiles = (n: NodeDescriptor) =>
 
 export function clearNodeState(id: string, client: QueryClient) {
   client.removeQueries({ queryKey: ["node", id] });
+  client.removeQueries({
+    queryKey: ["activity-detail"],
+    predicate: ({ queryKey }) =>
+      typeof queryKey[1] === "string" &&
+      queryKey[1].startsWith(nodePath(id, "/")),
+  });
   for (const key of Object.keys(sessionStorage))
     if (key.startsWith(`lever:node:${id}:`)) sessionStorage.removeItem(key);
 }

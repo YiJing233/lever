@@ -2899,6 +2899,7 @@ export default function App() {
                                               : "side",
                                           )
                                         }
+                                        chatId={t.topic.chatId}
                                         sessionId={t.topic.sessionId}
                                         onOpenRun={chatNavigation.onOpenRun}
                                         onOpenAgent={chatNavigation.onOpenAgent}

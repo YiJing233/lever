@@ -439,7 +439,11 @@ function ActivityDetail({
     queryFn: async () => {
       const parts = await Promise.all(
         ids.map((id) =>
-          api<string>(`${path}/details/${encodeURIComponent(id)}`),
+          api<string>(
+            path.startsWith("/nodes/")
+              ? `${path}/details?${new URLSearchParams({ item: id })}`
+              : `${path}/details/${encodeURIComponent(id)}`,
+          ),
         ),
       );
       return parts.filter(Boolean).join("\n\n");

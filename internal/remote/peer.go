@@ -177,6 +177,9 @@ func (h *Host) peerRoutes() http.Handler {
 	handle("GET /peer/v1/sessions/{id}/runs", p.AccessChat, "session", (*peerRequest).runs)
 	handle("POST /peer/v1/sessions/{id}/delegations/stop", p.AccessChat, "session", (*peerRequest).stopSessionDelegations)
 	handle("GET /peer/v1/runs/{id}", p.AccessChat, "run", (*peerRequest).run)
+	handle("GET /peer/v1/runs/{id}/details", p.AccessChat, "run", func(q *peerRequest, _ http.ResponseWriter, r *http.Request) (any, error) {
+		return q.host.App.Store.LookupRunToolOutput(r.Context(), r.PathValue("id"), r.URL.Query().Get("item"))
+	})
 	handle("POST /peer/v1/delegations", p.AccessChat, "", (*peerRequest).delegate)
 	handle("POST /peer/v1/delegations/{id}/stop", p.AccessChat, "delegation", (*peerRequest).stopDelegation)
 	handle("POST /peer/v1/delegations/remote/{id}/stop", p.AccessChat, "remote_delegation", (*peerRequest).stopRemoteDelegation)
@@ -459,24 +462,32 @@ func stripLazySteps(r *model.Run) {
 	r.Items = kept
 	r.StepCount = steps
 }
+
+func projectPeerSteps(run *model.Run, mode string) {
+	switch mode {
+	case "lazy":
+		stripLazySteps(run)
+	case "collapsed":
+		run.DeferCompletedSteps()
+	}
+}
+
 func (q *peerRequest) chat(_ http.ResponseWriter, r *http.Request) (any, error) {
 	b, l, e := peerPage(r)
 	if e != nil {
 		return nil, e
 	}
 	afterSeq, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
-	lazySteps := r.URL.Query().Get("steps") == "lazy"
+	steps := r.URL.Query().Get("steps")
 	allowWorkspace := q.policy.level.Allows(p.AccessWorkspace)
-	page, e := q.host.App.Store.ChatPage(r.Context(), r.PathValue("id"), b, l)
+	page, e := q.host.App.Store.ChatPageWithOptions(r.Context(), r.PathValue("id"), b, l, store.PageOptions{LazyToolOutputs: steps == "lazy" || r.URL.Query().Get("toolOutput") == "lazy"})
 	if e != nil {
 		return nil, e
 	}
 	page.Runs = filterRunsAfter(page.Runs, afterSeq)
 	for i := range page.Runs {
 		peerRun(&page.Runs[i], allowWorkspace)
-		if lazySteps {
-			stripLazySteps(&page.Runs[i])
-		}
+		projectPeerSteps(&page.Runs[i], steps)
 	}
 	for i := range page.Sessions {
 		page.Sessions[i].NativeID = ""
@@ -530,19 +541,17 @@ func (q *peerRequest) runs(_ http.ResponseWriter, r *http.Request) (any, error) 
 		return nil, e
 	}
 	afterSeq, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
-	lazySteps := r.URL.Query().Get("steps") == "lazy"
+	steps := r.URL.Query().Get("steps")
 	allowWorkspace := q.policy.level.Allows(p.AccessWorkspace)
 	sessionID := r.PathValue("id")
-	page, e := q.host.App.Store.SessionRunPage(r.Context(), sessionID, b, l)
+	page, e := q.host.App.Store.SessionRunPageWithOptions(r.Context(), sessionID, b, l, store.PageOptions{LazyToolOutputs: steps == "lazy" || r.URL.Query().Get("toolOutput") == "lazy"})
 	if e != nil {
 		return nil, e
 	}
 	page.Runs = filterRunsAfter(page.Runs, afterSeq)
 	for i := range page.Runs {
 		peerRun(&page.Runs[i], allowWorkspace)
-		if lazySteps {
-			stripLazySteps(&page.Runs[i])
-		}
+		projectPeerSteps(&page.Runs[i], steps)
 	}
 	var sess *model.Session
 	if s, err := store.Get[model.Session](r.Context(), q.host.App.Store.DB, "SELECT data FROM sessions WHERE id=?", sessionID); err == nil {
@@ -727,7 +736,7 @@ func (q *peerRequest) comparison(_ http.ResponseWriter, r *http.Request) (any, e
 	id := r.PathValue("id")
 	allowWorkspace := q.policy.level.Allows(p.AccessWorkspace)
 	lazySteps := r.URL.Query().Get("steps") == "lazy"
-	results, err := q.host.App.Store.ComparisonResults(ctx, id)
+	results, err := q.host.App.Store.ComparisonResultsLazy(ctx, id, lazySteps)
 	if err != nil {
 		return nil, err
 	}

@@ -1,6 +1,9 @@
-import type { ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
+import { api } from "@/api/client";
 import type { Agent, Item, Request, Run, Session } from "@/api/types.gen";
+import { ErrorNotice, Loading } from "@/components/common";
 import { useProviders } from "@/features/runtime/queries";
 import { ChatResponse, type OpenChatFile } from "./ChatResponse";
 import type { MessageActionHandlers } from "./MessageActions";
@@ -37,11 +40,70 @@ export function useRunResponse({
   );
   const runtimeName = provider?.name ?? run.selection.provider;
   const autoExpandThinking = provider?.type === "antigravity";
-  const subagents = run.items.filter((item) => item.kind === "subagent");
-  const ordinaryItems = subagents.length
-    ? run.items.filter((item) => item.kind !== "subagent")
-    : run.items;
-  const parts = responseParts(ordinaryItems);
+  const [workOpen, setWorkOpen] = useState(false);
+
+  const baseBreakdown = useMemo(() => {
+    const subagents = run.items.filter((item) => item.kind === "subagent");
+    const ordinaryItems = subagents.length
+      ? run.items.filter((item) => item.kind !== "subagent")
+      : run.items;
+    return {
+      subagents,
+      parts: responseParts(ordinaryItems),
+      hasUserItem: run.items.some((item) => item.kind === "user"),
+    };
+  }, [run.items]);
+
+  const baseLastPart = baseBreakdown.parts.at(-1);
+  const baseCollapseWork =
+    run.status === "completed" &&
+    !baseBreakdown.hasUserItem &&
+    (baseBreakdown.parts.length > 1 || (run.stepCount ?? 0) > 0) &&
+    !Array.isArray(baseLastPart) &&
+    baseLastPart?.kind === "text";
+  const baseEarlierParts = baseCollapseWork
+    ? baseBreakdown.parts.slice(0, -1)
+    : [];
+  const baseWorkParts = run.continued
+    ? baseEarlierParts.filter(Array.isArray)
+    : baseEarlierParts;
+  const needsLazySteps =
+    baseCollapseWork && baseWorkParts.length === 0 && (run.stepCount ?? 0) > 0;
+
+  const defaultWorkOpen = baseBreakdown.subagents.some(
+    (item) =>
+      item.status === "running" ||
+      item.status === "waiting_user" ||
+      pendingRequests.some(({ subagentId }) => subagentId === item.id),
+  );
+  const shouldRenderWork = workOpen || defaultWorkOpen;
+
+  const runPath = `/runs/${encodeURIComponent(run.id)}`;
+  const fullSteps = useQuery({
+    queryKey: ["run-steps", run.id],
+    queryFn: ({ signal }) =>
+      api<Run>(`${runPath}?toolOutput=lazy`, undefined, "GET", signal),
+    enabled: needsLazySteps && shouldRenderWork,
+    staleTime: Infinity,
+  });
+
+  const activeItems =
+    shouldRenderWork && needsLazySteps && fullSteps.data
+      ? fullSteps.data.items
+      : run.items;
+  const { subagents, parts, hasUserItem } = useMemo(() => {
+    if (activeItems === run.items) return baseBreakdown;
+    const subagents = activeItems.filter((item) => item.kind === "subagent");
+    const ordinaryItems = subagents.length
+      ? activeItems.filter((item) => item.kind !== "subagent")
+      : activeItems;
+    return {
+      subagents,
+      parts: responseParts(ordinaryItems),
+      hasUserItem: activeItems.some((item) => item.kind === "user"),
+    };
+  }, [activeItems, run.items, baseBreakdown]);
+
   const lastPart = parts.at(-1);
   const lastItem = Array.isArray(lastPart) ? lastPart.at(-1) : lastPart;
   const activityStatus =
@@ -62,20 +124,20 @@ export function useRunResponse({
     runActive && !Array.isArray(lastPart) && !streamingFinalText;
   const collapseWork =
     run.status === "completed" &&
-    !run.items.some((item) => item.kind === "user") &&
-    parts.length > 1 &&
+    !hasUserItem &&
+    (parts.length > 1 || (run.stepCount ?? 0) > 0) &&
     !Array.isArray(lastPart) &&
     lastPart?.kind === "text";
   const earlierParts = collapseWork ? parts.slice(0, -1) : [];
   const workParts = run.continued
     ? earlierParts.filter(Array.isArray)
     : earlierParts;
+  const hasWorkParts = workParts.length > 0 || needsLazySteps;
   const visibleParts = !collapseWork
     ? parts
     : run.continued
       ? parts.filter((part) => !Array.isArray(part))
       : parts.slice(-1);
-  const runPath = `/runs/${encodeURIComponent(run.id)}`;
   const previewEndpoint = `/api${runPath}/preview`;
   const renderPart = (part: Item | Item[]) =>
     Array.isArray(part) ? (
@@ -117,13 +179,26 @@ export function useRunResponse({
         runId={run.id}
         text={part.text}
         citations={part.citations}
-        fallbackItems={run.items}
+        fallbackItems={activeItems}
         running={isWorking(run.status) && part.status === "running"}
         session={session}
         agentRoots={agent?.profile.roots}
         onOpenFile={onOpenFile}
       />
     );
+  const renderWork = () => {
+    if (!shouldRenderWork) return null;
+    if (workParts.length) return workParts.map(renderPart);
+    if (!needsLazySteps) return null;
+    if (fullSteps.error)
+      return (
+        <ErrorNotice
+          error={fullSteps.error}
+          retry={() => void fullSteps.refetch()}
+        />
+      );
+    return fullSteps.isPending ? <Loading /> : null;
+  };
   const work = (
     <RunWork
       run={run}
@@ -131,8 +206,10 @@ export function useRunResponse({
       requests={pendingRequests}
       runtime={runtimeName}
       previewEndpoint={previewEndpoint}
+      hasWork={hasWorkParts}
+      onOpenChange={setWorkOpen}
     >
-      {workParts.length ? workParts.map(renderPart) : undefined}
+      {renderWork()}
     </RunWork>
   );
   const body = (parts.length > 0 || trailingThinking) && (
@@ -152,7 +229,7 @@ export function useRunResponse({
   return {
     body,
     work,
-    hasWorkDetails: workParts.length > 0 || subagents.length > 0,
+    hasWorkDetails: hasWorkParts || subagents.length > 0,
     subagents,
     runtimeName,
   };

@@ -15,8 +15,33 @@ import type {
 } from "@/api/types.gen";
 import type { WorkspaceTab } from "@/components/workbench/useWorkspaces";
 
-const initialHistoryPageSize = 12;
-const historyPageSize = 40;
+export const initialHistoryPageSize = 12;
+export const historyPageSize = 40;
+type HistoryCursor =
+  | { before: number }
+  | { after: number }
+  | { through: string };
+
+function firstCursor(anchor?: string): HistoryCursor {
+  return anchor ? { through: anchor } : { before: 0 };
+}
+
+function historyParams(cursor: HistoryCursor, firstSize: number) {
+  const limit =
+    "before" in cursor && !cursor.before ? firstSize : historyPageSize;
+  const position =
+    "through" in cursor
+      ? `through=${encodeURIComponent(cursor.through)}`
+      : "after" in cursor
+        ? `after=${cursor.after}`
+        : `before=${cursor.before}`;
+  return `${position}&limit=${limit}&toolOutput=lazy&steps=lazy`;
+}
+
+const newerCursor = (page: {
+  nextAfter?: number;
+}): HistoryCursor | undefined =>
+  page.nextAfter ? { after: page.nextAfter } : undefined;
 
 export function useChatActivity(chatId: string, enabled: boolean) {
   return useQuery({
@@ -54,7 +79,7 @@ export function comparisonQuery(id: string) {
     queryKey: ["comparison", id],
     queryFn: ({ signal }) =>
       api<ComparisonResult[]>(
-        `/comparisons/${id}?toolOutput=lazy`,
+        `/comparisons/${id}?toolOutput=lazy&steps=lazy`,
         undefined,
         "GET",
         signal,
@@ -62,19 +87,22 @@ export function comparisonQuery(id: string) {
   });
 }
 
-export function chatQuery(chatId: string) {
+export function chatQuery(chatId: string, anchor?: string) {
   return infiniteQueryOptions({
-    queryKey: ["chat", chatId],
-    initialPageParam: 0,
+    queryKey: anchor ? ["chat", chatId, "around", anchor] : ["chat", chatId],
+    initialPageParam: firstCursor(anchor),
     queryFn: ({ pageParam, signal }) =>
       api<ChatView>(
-        `/chats/${chatId}?before=${pageParam}&limit=${pageParam ? historyPageSize : initialHistoryPageSize}&toolOutput=lazy`,
+        `/chats/${chatId}?${historyParams(pageParam, initialHistoryPageSize)}`,
         undefined,
         "GET",
         signal,
       ),
-    getNextPageParam: (page) =>
-      page.hasMore ? page.entries[0]?.sequence : undefined,
+    getNextPageParam: (page): HistoryCursor | undefined =>
+      page.hasMore && page.entries[0]
+        ? { before: page.entries[0].sequence }
+        : undefined,
+    getPreviousPageParam: newerCursor,
   });
 }
 
@@ -83,7 +111,7 @@ export function sessionQuery(sessionId: string) {
     queryKey: ["session", sessionId, "info"],
     queryFn: ({ signal }) =>
       api<SessionView>(
-        `/sessions/${sessionId}?toolOutput=lazy`,
+        `/sessions/${sessionId}?toolOutput=lazy&steps=lazy`,
         undefined,
         "GET",
         signal,
@@ -94,30 +122,34 @@ export function sessionQuery(sessionId: string) {
 export function sessionRunsQuery(
   sessionId: string,
   firstPageSize = historyPageSize,
+  anchor?: string,
 ) {
+  const baseKey = ["session", sessionId, "runs", firstPageSize];
   return infiniteQueryOptions({
-    queryKey: ["session", sessionId, "runs", firstPageSize],
-    initialPageParam: 0,
+    queryKey: anchor ? [...baseKey, "around", anchor] : baseKey,
+    initialPageParam: firstCursor(anchor),
     queryFn: ({ pageParam, signal }) =>
       api<SessionRuns>(
-        `/sessions/${sessionId}/runs?before=${pageParam}&limit=${pageParam ? historyPageSize : firstPageSize}&toolOutput=lazy`,
+        `/sessions/${sessionId}/runs?${historyParams(pageParam, firstPageSize)}`,
         undefined,
         "GET",
         signal,
       ),
-    getNextPageParam: (page) => page.nextBefore,
+    getNextPageParam: (page): HistoryCursor | undefined =>
+      page.nextBefore ? { before: page.nextBefore } : undefined,
+    getPreviousPageParam: newerCursor,
   });
 }
 
-export const topicHistoryQuery = (id: string) =>
-  sessionRunsQuery(id, initialHistoryPageSize);
+export const topicHistoryQuery = (id: string, anchor?: string) =>
+  sessionRunsQuery(id, initialHistoryPageSize, anchor);
 
 export function topicPreviewQuery(sessionId: string) {
   return queryOptions({
     queryKey: ["session", sessionId, "preview"],
     queryFn: ({ signal }) =>
       api<SessionRuns>(
-        `/sessions/${sessionId}/runs?before=0&limit=3&toolOutput=lazy`,
+        `/sessions/${sessionId}/runs?before=0&limit=3&toolOutput=lazy&steps=lazy`,
         undefined,
         "GET",
         signal,
@@ -128,9 +160,9 @@ export function topicPreviewQuery(sessionId: string) {
 export function prefetchConversation(tab: WorkspaceTab) {
   if (tab.kind === "chat") {
     prefetchChat(tab.id);
-    if (tab.expandedTopicId) prefetchTopic(tab.expandedTopicId);
+    if (tab.expandedTopicId) prefetchTopic(tab.expandedTopicId, tab.id);
   } else if (tab.kind === "topic") {
-    prefetchTopic(tab.topic.sessionId);
+    prefetchTopic(tab.topic.sessionId, tab.topic.chatId);
   }
 }
 
@@ -138,20 +170,28 @@ function prefetchChat(chatId: string) {
   const query = chatQuery(chatId);
   if (!queryClient.getQueryData(query.queryKey))
     void queryClient.prefetchInfiniteQuery(query);
+  const delegations = chatDelegationsQuery(chatId);
+  if (!queryClient.getQueryData(delegations.queryKey))
+    void queryClient.prefetchQuery(delegations);
 }
 
-export function prefetchTopic(sessionId: string) {
+export function prefetchTopic(sessionId: string, chatId?: string) {
   const info = sessionQuery(sessionId);
   if (!queryClient.getQueryData(info.queryKey))
     void queryClient.prefetchQuery(info);
   const query = topicHistoryQuery(sessionId);
   if (!queryClient.getQueryData(query.queryKey))
     void queryClient.prefetchInfiniteQuery(query);
+  if (chatId) {
+    const delegations = chatDelegationsQuery(chatId);
+    if (!queryClient.getQueryData(delegations.queryKey))
+      void queryClient.prefetchQuery(delegations);
+  }
 }
 
 export function conversationIntent(chatId: string, topicId?: string) {
   const prefetch = () =>
-    topicId ? prefetchTopic(topicId) : prefetchChat(chatId);
+    topicId ? prefetchTopic(topicId, chatId) : prefetchChat(chatId);
   return {
     onFocus: prefetch,
     onPointerEnter(event: PointerEvent<HTMLElement>) {

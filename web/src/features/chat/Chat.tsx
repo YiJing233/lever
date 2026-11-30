@@ -203,8 +203,9 @@ function ChatContent(props: ChatProps) {
   );
   const providers = useProviders();
   const preview = useImagePreview();
+  const [anchor, setAnchor] = useState(() => props.positions.get(chatId)?.anchor);
   const view = useInfiniteQuery({
-    ...chatQuery(chatId),
+    ...chatQuery(chatId, anchor),
     enabled,
     subscribed: enabled,
   });
@@ -219,26 +220,35 @@ function ChatContent(props: ChatProps) {
     [overview?.runs],
   );
   const scroller = useMessageScroller();
-  const { entries, sessions, runs, comparisons, hasMainMessages } =
-    useMemo(() => {
-      const pages = [...(view.data?.pages ?? [])].reverse();
-      const entries = pages.flatMap((page) => page.entries);
-      return {
-        entries,
-        sessions: new Map(
-          pages.flatMap((page) => page.sessions.map((s) => [s.id, s])),
+  const {
+    entries,
+    sessions,
+    runs,
+    comparisons,
+    topicPreviews,
+    hasMainMessages,
+  } = useMemo(() => {
+    const pages = [...(view.data?.pages ?? [])].reverse();
+    const entries = pages.flatMap((page) => page.entries);
+    return {
+      entries,
+      sessions: new Map(
+        pages.flatMap((page) => page.sessions.map((s) => [s.id, s])),
+      ),
+      runs: new Map(
+        pages.flatMap((page) => page.runs.map((run) => [run.id, run])),
+      ),
+      comparisons: new Map(
+        pages.flatMap((page) =>
+          (page.comparisons ?? []).map((item) => [item.id, item]),
         ),
-        runs: new Map(
-          pages.flatMap((page) => page.runs.map((run) => [run.id, run])),
-        ),
-        comparisons: new Map(
-          pages.flatMap((page) =>
-            (page.comparisons ?? []).map((item) => [item.id, item]),
-          ),
-        ),
-        hasMainMessages: entries.some((entry) => entry.kind === "main"),
-      };
-    }, [view.data?.pages]);
+      ),
+      topicPreviews: new Map(
+        pages.flatMap((page) => Object.entries(page.topicPreviews ?? {})),
+      ),
+      hasMainMessages: entries.some((entry) => entry.kind === "main"),
+    };
+  }, [view.data?.pages]);
   const latestPage = view.data?.pages[0];
   const channel = latestPage?.chat.channel;
   const botChat = channel === "feishu";
@@ -276,7 +286,7 @@ function ChatContent(props: ChatProps) {
     onError: (error) => toast.error(error.message),
   });
   const main = latestPage?.sessions.find((session) => session.kind === "main");
-  const readCursor = latestPage?.cursor;
+  const readCursor = view.hasPreviousPage ? undefined : latestPage?.cursor;
   useEffect(() => {
     if (
       visible &&
@@ -300,8 +310,10 @@ function ChatContent(props: ChatProps) {
   const onSent = useEventCallback(
     (result: Run | Comparison, launchedFromTopicId?: string) => {
       if (!launchedFromTopicId) {
-        if (!inlineTopic)
+        if (!inlineTopic) {
+          setAnchor(undefined);
           requestAnimationFrame(() => scroller.current?.scrollToEnd());
+        }
         return;
       }
       if (!("operation" in result) || result.operation !== "topic") return;
@@ -364,7 +376,7 @@ function ChatContent(props: ChatProps) {
   useUnreadStart({
     active: enabled && !inlineTopic,
     ready: !!overview && !!latestPage,
-    suppressed: externalReveal || !!returnToTopic,
+    suppressed: externalReveal || !!returnToTopic || !!anchor,
     readCursor: lastReadCursor,
     unreadSequence,
     latestCursor: readCursor,
@@ -387,6 +399,11 @@ function ChatContent(props: ChatProps) {
     externalReveal ? (visible ? focusRevealedEntry : false) : "expand",
     externalReveal ? revealKey : undefined,
     revealRun && !revealComparison && !revealTopic ? "start" : "center",
+    {
+      anchor,
+      target: revealComparison || revealRun || topicToReveal,
+      setAnchor,
+    },
   );
   if (!overview || !latestPage)
     return view.error ? (
@@ -437,7 +454,11 @@ function ChatContent(props: ChatProps) {
       className={inlineTopic ? "chat-panel chat-topic-view" : "chat-panel"}
       ref={panel}
     >
-      {latestPage.chat.localOnly && <span className="self-start px-3 text-xs text-muted-foreground">仅本机可见</span>}
+      {latestPage.chat.localOnly && (
+        <span className="self-start px-3 text-xs text-muted-foreground">
+          仅本机可见
+        </span>
+      )}
       <div key={inlineTopic ? "topic" : "list"} className="chat-view-content">
         {inlineTopic ? (
           <ChatTopicView
@@ -517,6 +538,7 @@ function ChatContent(props: ChatProps) {
             )}
             <MessageTimeline
               items={entries}
+              historyAnchor={anchor}
               itemKey={timelineKey}
               className="chat-history"
               busy={
@@ -525,6 +547,13 @@ function ChatContent(props: ChatProps) {
               }
               inert={!!preview.file}
               overlay={<ImagePreview />}
+              onLoadNewer={
+                view.hasPreviousPage
+                  ? () => void view.fetchPreviousPage({ cancelRefetch: false })
+                  : undefined
+              }
+              loadingNewer={view.isFetching}
+              onLatest={anchor ? () => setAnchor(undefined) : undefined}
               onLoadEarlier={
                 view.hasNextPage && !view.isFetching && !view.error
                   ? () => void view.fetchNextPage({ cancelRefetch: false })
@@ -535,9 +564,11 @@ function ChatContent(props: ChatProps) {
                   <ErrorNotice
                     error={view.error}
                     retry={() =>
-                      void (view.isFetchNextPageError
-                        ? view.fetchNextPage()
-                        : view.refetch())
+                      void (view.isFetchPreviousPageError
+                        ? view.fetchPreviousPage()
+                        : view.isFetchNextPageError
+                          ? view.fetchNextPage()
+                          : view.refetch())
                     }
                   />
                 )
@@ -634,6 +665,8 @@ function ChatContent(props: ChatProps) {
                     agent={agent}
                     activeRuns={overview.runs}
                     replyCount={entry.replyCount}
+                    previewRuns={topicPreviews.get(session.id)}
+                    previewUpdatedAt={view.dataUpdatedAt}
                     enabled={enabled}
                     selected={openTopics.includes(session.id)}
                     pinned={pinnedTopicIds.has(session.id)}

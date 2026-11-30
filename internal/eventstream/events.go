@@ -21,12 +21,13 @@ func Serve(w http.ResponseWriter, r *http.Request, st *store.Store, authorize fu
 	if h := r.Header.Get("Last-Event-ID"); h != "" {
 		cursor, _ = strconv.ParseInt(h, 10, 64)
 	}
+	lazy := r.URL.Query().Get("toolOutput") == "lazy"
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
 	f.Flush()
-	_ = fromStore(r.Context(), st, cursor, authorize, visible, func(rec Record) error {
+	_ = fromStore(r.Context(), st, cursor, lazy, authorize, visible, func(rec Record) error {
 		if rec.Type == "heartbeat" {
 			_, err := fmt.Fprint(w, ": heartbeat\n\n")
 			f.Flush()
@@ -47,8 +48,12 @@ func Local(st *store.Store) Source {
 }
 
 func LocalVisible(st *store.Store, visible func(*model.Event) (bool, error)) Source {
+	return LocalVisibleLazy(st, false, visible)
+}
+
+func LocalVisibleLazy(st *store.Store, lazyToolOutputs bool, visible func(*model.Event) (bool, error)) Source {
 	return func(ctx context.Context, cursor int64, emit func(Record) error) error {
-		return fromStore(ctx, st, cursor, nil, visible, func(rec Record) error {
+		return fromStore(ctx, st, cursor, lazyToolOutputs, nil, visible, func(rec Record) error {
 			if rec.Type == "heartbeat" {
 				return nil
 			}
@@ -56,7 +61,7 @@ func LocalVisible(st *store.Store, visible func(*model.Event) (bool, error)) Sou
 		})
 	}
 }
-func fromStore(ctx context.Context, st *store.Store, cursor int64, authorize func() bool, visible func(*model.Event) (bool, error), emit func(Record) error) error {
+func fromStore(ctx context.Context, st *store.Store, cursor int64, lazyToolOutputs bool, authorize func() bool, visible func(*model.Event) (bool, error), emit func(Record) error) error {
 	ch, unsubscribe := st.Subscribe()
 	defer unsubscribe()
 	ticker := time.NewTicker(15 * time.Second)
@@ -75,7 +80,7 @@ func fromStore(ctx context.Context, st *store.Store, cursor int64, authorize fun
 				return err
 			}
 		}
-		events, full, err := st.Events(ctx, cursor)
+		events, full, err := st.EventsLazy(ctx, cursor, lazyToolOutputs)
 		if err != nil {
 			return err
 		}

@@ -2354,6 +2354,128 @@ test("workspace Search stays in place and Diff uses Git directories in the Scope
   await expect(searchButton).toBeVisible();
 });
 
+test("remote history loads steps and tool bodies only on expansion", async ({
+  page,
+}) => {
+  const node = {
+    nodeId: "history-node",
+    name: "历史节点",
+    online: true,
+    accessLevel: "chat",
+    features: ["peer_v1"],
+  };
+  const agent = {
+    id: "remote-author",
+    name: "远程历史",
+    profile: { roots: [], primaryRootId: "" },
+  };
+  const chat = { id: "remote-chat", agentId: agent.id, title: "历史" };
+  const topic = {
+    id: "remote-topic",
+    kind: "topic",
+    chatId: chat.id,
+    agentId: agent.id,
+    title: "远程话题",
+  };
+  const index = {
+    node,
+    agents: [agent],
+    chats: [chat],
+    conversations: [topic],
+    cursor: 1,
+  };
+  const answer = {
+    id: "answer",
+    kind: "text",
+    title: "",
+    text: "已读完远程日志",
+    status: "completed",
+  };
+  const toolId = "read/日志 50%";
+  const tool = {
+    id: toolId,
+    kind: "tool",
+    title: "查看远程日志",
+    text: "",
+    status: "completed",
+    detailIds: [toolId],
+  };
+  const run = {
+    id: "remote-run",
+    chatId: chat.id,
+    sessionId: topic.id,
+    agentId: agent.id,
+    status: "completed",
+    sequence: 30,
+    input: "读日志",
+    createdAt: "2026-11-01T00:00:00Z",
+    items: [answer],
+    selection: { provider: "codex" },
+    stepCount: 1,
+  };
+  let steps = 0,
+    bodies = 0;
+  const limits = new Map<string, number>();
+  await page.route("**/api/nodes", (route) => route.fulfill({ json: [index] }));
+  await page.route("**/api/nodes/history-node/**", async (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname.endsWith("/overview"))
+      return route.fulfill({ json: index });
+    if (url.pathname.endsWith("/events"))
+      return route.fulfill({
+        contentType: "text/event-stream",
+        body: ": connected\n\n",
+      });
+    if (url.pathname.includes("/chats/") || url.pathname.endsWith("/runs")) {
+      expect(url.searchParams.get("steps")).toBe("collapsed");
+      expect(url.searchParams.get("toolOutput")).toBe("lazy");
+      limits.set(
+        url.pathname + ":" + url.searchParams.get("before"),
+        Number(url.searchParams.get("limit")),
+      );
+      const first = url.searchParams.get("before") === "0";
+      return route.fulfill({
+        json: {
+          runs: first ? [run] : [],
+          sessions: [],
+          entries: [],
+          requests: [],
+          nextBefore: first ? 30 : undefined,
+        },
+      });
+    }
+    if (url.pathname.endsWith("/details")) {
+      expect(url.searchParams.get("item")).toBe(toolId);
+      bodies++;
+      return route.fulfill({ json: "来自节点的完整工具正文" });
+    }
+    expect(url.pathname).toMatch(/\/runs\/remote-run$/);
+    expect(url.searchParams.get("toolOutput")).toBe("lazy");
+    steps++;
+    return route.fulfill({ json: { run: { ...run, items: [tool, answer] } } });
+  });
+  await page.goto(context().url);
+  await page.getByTitle("远程历史 · 历史节点").click();
+  const message = page.locator("#hub-record-remote-run");
+  await expect(message.getByText(answer.text)).toBeVisible();
+  await page.getByRole("button", { name: topic.title, exact: true }).click();
+  await expect(message.getByText(answer.text)).toBeVisible();
+  expect([...limits.values()]).toEqual([12, 12]);
+  expect([steps, bodies]).toEqual([0, 0]);
+  await message.getByRole("button", { name: "执行过程" }).click();
+  await message.getByRole("button", { name: "1 次工具调用" }).click();
+  expect([steps, bodies]).toEqual([1, 0]);
+  await message.getByRole("button", { name: tool.title }).click();
+  await expect(message.getByText("来自节点的完整工具正文")).toBeVisible();
+  expect([steps, bodies]).toEqual([1, 1]);
+  await page.getByRole("button", { name: "加载更早对话" }).click();
+  await expect
+    .poll(() =>
+      limits.get("/api/nodes/history-node/sessions/remote-topic/runs:30"),
+    )
+    .toBe(40);
+});
+
 test("Last Turn stays in its Chat and pins its patch until refresh", async ({
   page,
 }) => {
@@ -5544,7 +5666,11 @@ test("work duration uses persisted times and expands activity before the final a
   page,
 }) => {
   await createAgent(page, "工作时间");
+  await setComposerMode(page, "chat");
   await send(page, "梳理项目结构。");
+  let full: Run;
+  let attempts = 0;
+  let available = false;
   await page.route("**/api/chats/*?before=*", async (route) => {
     const response = await route.fetch();
     const view = (await response.json()) as ChatView;
@@ -5600,7 +5726,14 @@ test("work duration uses persisted times and expands activity before the final a
         },
       ],
     };
+    full = view.runs[0];
+    view.runs[0] = { ...full, stepCount: full.items.length - 1, items: full.items.slice(-1) };
     await route.fulfill({ response, json: view });
+  });
+  await page.route("**/api/runs/*?toolOutput=lazy", async (route) => {
+    attempts++;
+    if (!available) await route.fulfill({ status: 503, body: "步骤暂不可用" });
+    else await route.fulfill({ json: full });
   });
   await page.reload();
   const message = page.locator(".agent-message");
@@ -5623,8 +5756,12 @@ test("work duration uses persisted times and expands activity before the final a
   );
   await expect(message.locator(".run-status")).toHaveCount(0);
   await page.screenshot({ path: "../output/e2e/message-actions-light.png" });
+  expect(attempts).toBe(0);
   await work.click();
   await expect(work).toHaveAttribute("aria-expanded", "true");
+  await expect(message.getByRole("alert")).toContainText("步骤暂不可用");
+  available = true;
+  await message.getByRole("button", { name: "重试" }).click();
   await expect(
     message.getByText("先检查目录结构。", { exact: true }),
   ).toBeVisible();
@@ -11604,12 +11741,12 @@ test("sidebar Topics keep their Chat position across prepend pagination, fresh m
   ).join("\n\n");
   await postAndWait("main", `消息 0\n\n${tall}`);
   const oldTopic = await postAndWait("topic", "很早的话题 T1");
-  for (let i = 2; i <= 10; i++) {
+  for (let i = 2; i <= 65; i++) {
     await postAndWait("main", `消息 ${i}\n\n${tall}`);
   }
   // Lands at the top of the 12-item first page, triggering onLoadEarlier when scrolled to.
   const midTopic = await postAndWait("topic", "首屏顶部话题 T2");
-  for (let i = 12; i <= 22; i++) {
+  for (let i = 67; i <= 77; i++) {
     await postAndWait("main", `消息 ${i}\n\n${tall}`);
   }
 
@@ -11631,9 +11768,28 @@ test("sidebar Topics keep their Chat position across prepend pagination, fresh m
   await page.waitForTimeout(550);
   await expect(mainTopic(midTopic.sessionId)).toBeInViewport();
 
-  // 2. Clicking an older Topic from page 2 scrolls to it in the left pane.
+  const around = page.waitForResponse((response) => {
+    const url = new URL(response.url());
+    return (
+      url.pathname === `/api/chats/${chat.id}` &&
+      url.searchParams.get("through") === oldTopic.sessionId
+    );
+  });
   await sidebar.locator(`[data-session-id="${oldTopic.sessionId}"]`).click();
   await expect(mainTopic(oldTopic.sessionId)).toBeInViewport();
+  const window = (await (await around).json()) as ChatView;
+  expect(window.entries.length).toBeLessThanOrEqual(40);
+  expect(window.nextAfter).toBe(window.entries.at(-1)!.sequence);
+  const newer = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).searchParams.get("after") ===
+        String(window.nextAfter) &&
+      new URL(response.url()).pathname === `/api/chats/${chat.id}`,
+  );
+  await mainPanel.getByRole("button", { name: "加载较新的消息" }).click();
+  const more = (await (await newer).json()) as ChatView;
+  expect(more.entries[0].sequence).toBeGreaterThan(window.nextAfter!);
+  expect(more.entries.length).toBeLessThanOrEqual(40);
 
   // 3. After manually scrolling away, clicking the same Topic again re-locates it.
   await mainPanel.locator(".chat-scroll").evaluate((el) => {

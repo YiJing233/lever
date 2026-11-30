@@ -99,6 +99,8 @@ type TopicProps = {
   agent: Agent;
   activeRuns: Run[];
   replyCount: number;
+  previewRuns?: Run[];
+  previewUpdatedAt?: number;
   enabled: boolean;
 };
 
@@ -161,9 +163,12 @@ export function Topic({
     onOpenRun?: OpenRun;
   }) {
   const { t } = useTranslation();
-  const { session, root, agent, activeRuns } = props;
+  const { session, root, agent, activeRuns, previewRuns, previewUpdatedAt } =
+    props;
   const query = useQuery({
     ...topicPreviewQuery(session.id),
+    initialData: previewRuns ? { runs: previewRuns, cursor: 0 } : undefined,
+    initialDataUpdatedAt: previewRuns ? previewUpdatedAt : undefined,
     subscribed: props.enabled,
     enabled:
       props.enabled &&
@@ -408,6 +413,7 @@ export function Topic({
 export type TopicConversationProps = {
   compactReply?: boolean;
   positions: MessagePositions;
+  chatId?: string;
   sessionId: string;
   agent: Agent;
   onForward: (message: MessageQuote) => void;
@@ -522,15 +528,21 @@ function TopicCornerButton({
 
 export function TopicConversation(props: TopicConversationProps) {
   const { t } = useTranslation();
+  const [anchor, setAnchor] = useState(() => props.positions.get(`topic:${props.sessionId}`)?.anchor);
   const view = useQuery({
     ...sessionQuery(props.sessionId),
     enabled: props.enabled,
     subscribed: props.enabled,
   });
   const history = useInfiniteQuery({
-    ...topicHistoryQuery(props.sessionId),
+    ...topicHistoryQuery(props.sessionId, anchor),
     enabled: props.enabled,
     subscribed: props.enabled,
+  });
+  useQuery({
+    ...chatDelegationsQuery(props.chatId ?? ""),
+    enabled: props.enabled && Boolean(props.chatId),
+    subscribed: false,
   });
   if (!view.data)
     return (
@@ -568,7 +580,13 @@ export function TopicConversation(props: TopicConversationProps) {
       positions={props.positions}
     >
       <ImagePreviewProvider>
-        <TopicConversationContent {...props} {...view.data} query={history} />
+        <TopicConversationContent
+          {...props}
+          {...view.data}
+          query={history}
+          anchor={anchor}
+          setAnchor={setAnchor}
+        />
       </ImagePreviewProvider>
     </MessageScrollerProvider>
   );
@@ -579,6 +597,8 @@ const topicRowKey = (row: Run | TopicSource) =>
 
 function TopicConversationContent({
   query,
+  anchor,
+  setAnchor,
   onForward,
   onOpenFile,
   onOpenTool,
@@ -602,6 +622,8 @@ function TopicConversationContent({
 }: TopicConversationProps &
   SessionView & {
     query: UseInfiniteQueryResult<InfiniteData<SessionRuns>>;
+    anchor?: string;
+    setAnchor: (id?: string) => void;
   }) {
   const { t } = useTranslation();
   const composer = useContext(ComposerContext);
@@ -634,11 +656,11 @@ function TopicConversationContent({
     () =>
       mergeTopicRuns(
         session.id,
-        props.root,
+        query.hasNextPage ? undefined : props.root,
         query.data?.pages.flatMap((page) => page.runs) ?? [],
-        overview?.runs ?? [],
+        query.hasPreviousPage ? [] : overview?.runs ?? [],
       ),
-    [session.id, props.root, query.data?.pages, overview?.runs],
+    [session.id, props.root, query.data?.pages, query.hasNextPage, query.hasPreviousPage, overview?.runs],
   );
   const gitRoots = useGitRoots(
     agent.id,
@@ -648,15 +670,18 @@ function TopicConversationContent({
   const cwd = session.roots.find(
     (root) => root.id === session.primaryRootId,
   )?.path;
-  const readCursor = query.isSuccess ? query.data.pages[0]?.cursor : undefined;
+  const readCursor =
+    query.isSuccess && !query.hasPreviousPage
+      ? query.data.pages[0]?.cursor
+      : undefined;
   useEffect(() => {
     if (visible && !preview.file && readCursor !== undefined)
       onRead(session.id, readCursor);
   }, [session.id, visible, preview.file, readCursor, onRead]);
   const scroller = useMessageScroller();
   const rows = useMemo(
-    () => (props.source ? [props.source, ...runs] : runs),
-    [props.source, runs],
+    () => (props.source && !query.hasNextPage ? [props.source, ...runs] : runs),
+    [props.source, query.hasNextPage, runs],
   );
   const topicQuestions = useMemo(
     () => selectSessionQuestions(overview?.requests, session.id, runs),
@@ -683,7 +708,7 @@ function TopicConversationContent({
   const activeRun = overview?.runs.find(
     (run) => run.sessionId === session.id && active(run.status),
   );
-  const latestRun = runs.at(-1);
+  const latestRun = query.hasPreviousPage ? undefined : runs.at(-1);
   const pausedRun = overview?.runs.find(
     (run) => run.sessionId === session.id && run.status === "paused",
   );
@@ -696,7 +721,7 @@ function TopicConversationContent({
   useUnreadStart({
     active: enabled,
     ready: !!overview && !!query.data,
-    suppressed: !!revealRun,
+    suppressed: !!revealRun || !!anchor,
     readCursor: lastReadCursor,
     unreadSequence,
     latestCursor: readCursor,
@@ -713,6 +738,7 @@ function TopicConversationContent({
     visible,
     revealKey,
     "start",
+    { anchor, target: revealRun, setAnchor },
   );
   useFocusComposer(panel, focus, onFocused);
   const channelOrigin =
@@ -899,6 +925,7 @@ function TopicConversationContent({
         ) : (
           <MessageTimeline
             items={rows}
+            historyAnchor={anchor}
             itemKey={topicRowKey}
             busy={
               query.isFetchingNextPage ||
@@ -906,6 +933,13 @@ function TopicConversationContent({
             }
             inert={!!preview.file}
             overlay={<ImagePreview />}
+            onLoadNewer={
+              query.hasPreviousPage
+                ? () => void query.fetchPreviousPage({ cancelRefetch: false })
+                : undefined
+            }
+            loadingNewer={query.isFetching}
+            onLatest={anchor ? () => setAnchor(undefined) : undefined}
             onLoadEarlier={
               query.hasNextPage && !query.isFetching && !query.error
                 ? () => void query.fetchNextPage({ cancelRefetch: false })
@@ -916,9 +950,11 @@ function TopicConversationContent({
                 <ErrorNotice
                   error={query.error}
                   retry={() =>
-                    void (query.isFetchNextPageError
-                      ? query.fetchNextPage()
-                      : query.refetch())
+                    void (query.isFetchPreviousPageError
+                      ? query.fetchPreviousPage()
+                      : query.isFetchNextPageError
+                        ? query.fetchNextPage()
+                        : query.refetch())
                   }
                 />
               )
@@ -998,9 +1034,10 @@ function TopicConversationContent({
           ).some((d) => isDelegatedRunActive(d.status))}
           archived={agent.archived}
           visible={enabled}
-          onSent={() =>
-            requestAnimationFrame(() => scroller.current?.scrollToEnd())
-          }
+          onSent={() => {
+            setAnchor(undefined);
+            requestAnimationFrame(() => scroller.current?.scrollToEnd());
+          }}
           onOpenHandoffTopic={(run) => {
             if (onOpenSiblingTopic) onOpenSiblingTopic(run.sessionId);
             else

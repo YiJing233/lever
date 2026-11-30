@@ -7,7 +7,7 @@ import { cn } from "@/lib/utils";
 
 export type MessagePositions = Map<
   string,
-  { item: VirtualItem; offset: number }
+  { item: VirtualItem; offset: number; anchor?: string }
 >;
 
 export type ScrollAlign = "start" | "center";
@@ -110,6 +110,10 @@ export function MessageTimeline<Item>({
   itemKey,
   children,
   onLoadEarlier,
+  historyAnchor,
+  onLoadNewer,
+  loadingNewer,
+  onLatest,
   empty,
   notice,
   overlay,
@@ -121,6 +125,10 @@ export function MessageTimeline<Item>({
   itemKey: (item: Item) => string;
   children: (item: Item, index: number) => React.ReactNode;
   onLoadEarlier?: () => void;
+  historyAnchor?: string;
+  onLoadNewer?: () => void;
+  loadingNewer?: boolean;
+  onLatest?: () => void;
   empty?: React.ReactNode;
   notice?: React.ReactNode;
   overlay?: React.ReactNode;
@@ -143,6 +151,8 @@ export function MessageTimeline<Item>({
   itemsRef.current = items;
   const itemKeyRef = React.useRef(itemKey);
   itemKeyRef.current = itemKey;
+  const windowRef = React.useRef({ anchor: historyAnchor, hasNewer: !!onLoadNewer });
+  windowRef.current = { anchor: historyAnchor, hasNewer: !!onLoadNewer };
   const pendingReveal = React.useRef<{
     id: string;
     index: number;
@@ -171,9 +181,9 @@ export function MessageTimeline<Item>({
       setAtEnd(end);
       if (!historyId || !positions) return;
       const item = instance.getVirtualItemForOffset(top);
-      if (end) positions.delete(historyId);
+      if (end && !windowRef.current.hasNewer) positions.delete(historyId);
       else if (item)
-        positions.set(historyId, { item, offset: top - item.start });
+        positions.set(historyId, { item, offset: top - item.start, anchor: windowRef.current.anchor });
     },
     [historyId, positions],
   );
@@ -265,6 +275,7 @@ export function MessageTimeline<Item>({
   React.useImperativeHandle(controls, () => ({
     scrollToEnd: () => {
       clearPendingReveal();
+      if (historyId && !windowRef.current.hasNewer) positions?.delete(historyId);
       list.scrollToEnd();
     },
     scrollToMessage: (id, align = "center") => {
@@ -444,13 +455,25 @@ export function MessageTimeline<Item>({
           ))}
           {!items.length && empty}
         </div>
+        {onLoadNewer && (
+          <div className="flex justify-center pb-14">
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={loadingNewer}
+              onClick={onLoadNewer}
+            >
+              {t("chat.loadNewer")}
+            </Button>
+          </div>
+        )}
       </div>
       {notice && !inert && (
         <div className="absolute inset-x-0 top-0 z-10 mx-auto w-fit max-w-full bg-background">
           {notice}
         </div>
       )}
-      {!atEnd && !inert && (
+      {(!atEnd || onLoadNewer) && !inert && (
         <Button
           type="button"
           variant="outline"
@@ -460,7 +483,11 @@ export function MessageTimeline<Item>({
           title={t("chat.latest")}
           onClick={() => {
             clearPendingReveal();
-            list.scrollToEnd({ behavior: "instant" });
+            if (onLatest) {
+              if (historyId) positions?.delete(historyId);
+              onLatest();
+              requestAnimationFrame(() => controls.current?.scrollToEnd());
+            } else list.scrollToEnd({ behavior: "instant" });
           }}
         >
           <ArrowDown />

@@ -277,11 +277,27 @@ func (e *execution) TurnDiff(patch string) error {
 func (e *execution) flush() error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if !e.dirty {
+	return e.flushLocked(nil)
+}
+
+func (e *execution) flushLocked(ack func(*sql.Tx) error) error {
+	if !e.dirty && ack == nil {
 		return nil
 	}
-	err := e.app.Store.Write(context.Background(), func(tx *sql.Tx) error { return store.SaveRun(tx, e.run) })
+	snapshot := e.run
+	err := e.app.Store.Write(context.Background(), func(tx *sql.Tx) error {
+		if e.dirty {
+			if err := store.SaveRunSnapshot(tx, &snapshot); err != nil {
+				return err
+			}
+		}
+		if ack != nil {
+			return ack(tx)
+		}
+		return nil
+	})
 	if err == nil {
+		e.run.Items = snapshot.Items
 		e.dirty = false
 	}
 	return err

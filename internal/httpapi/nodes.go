@@ -10,12 +10,13 @@ import (
 )
 
 func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
-	local, err := s.App.Overview(r.Context())
+	lazy := r.URL.Query().Get("toolOutput") == "lazy"
+	local, err := s.App.OverviewLazy(r.Context(), lazy)
 	if err != nil {
 		respond(w, nil, err)
 		return
 	}
-	if r.URL.Query().Get("toolOutput") == "lazy" {
+	if lazy {
 		deferHistoryToolOutput(local.Runs)
 	}
 	id := s.App.Store.DeviceID

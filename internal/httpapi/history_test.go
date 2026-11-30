@@ -1,6 +1,7 @@
 package httpapi_test
 
 import (
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/url"
@@ -10,6 +11,7 @@ import (
 	"testing"
 
 	"lever/internal/model"
+	"lever/internal/store"
 )
 
 func TestHistoryDefersToolTextUntilRequested(t *testing.T) {
@@ -113,5 +115,139 @@ func TestSessionHistoryCursorAcrossPageSizes(t *testing.T) {
 	f.request("GET", fmt.Sprintf("%s?limit=2&before=%d", path, head.NextBefore), nil, 200, &tail)
 	if len(tail.Runs) != 2 || tail.Runs[0].ID != second.ID || tail.Runs[1].ID != first.ID || tail.NextBefore != 0 {
 		t.Fatal("an exactly full final page must contain every remaining run and end pagination")
+	}
+}
+
+func TestStreamingToolSnapshotReplacesAndRemovesDetails(t *testing.T) {
+	f := newFixture(t)
+	chat := f.chat(f.agent("codex"))
+	run := f.wait(f.send(chat.ID, "main", "", "tools").ID, "completed")
+	tool := model.Item{ID: "read", Kind: "tool", Status: "completed", Text: strings.Repeat("x", 4096)}
+	run.Items = []model.Item{tool}
+	save := func() {
+		t.Helper()
+		snapshot := run
+		if err := f.a.Store.Write(t.Context(), func(tx *sql.Tx) error { return store.SaveRunSnapshot(tx, &snapshot) }); err != nil {
+			t.Fatal(err)
+		}
+		run = snapshot
+	}
+	save()
+	if run.Items[0].Text != "" || !slices.Equal(run.Items[0].DetailIDs, []string{tool.ID}) {
+		t.Fatal("live snapshot retained the tool body")
+	}
+	db := f.a.Store.DB
+	if _, err := db.Exec(`CREATE TEMP TRIGGER forbid_rebinding BEFORE INSERT ON run_tool_outputs
+BEGIN SELECT raise(ABORT, 'unchanged tool rebound'); END`); err != nil {
+		t.Fatal(err)
+	}
+	run.Items = append(run.Items, model.Item{ID: "answer", Kind: "text", Text: "more"})
+	save()
+	if _, err := db.Exec("DROP TRIGGER forbid_rebinding"); err != nil {
+		t.Fatal(err)
+	}
+	path := "/runs/" + run.ID + "/details/read"
+	var detail string
+	f.request("GET", path, nil, 200, &detail)
+	if detail != tool.Text {
+		t.Fatal("unmodified reference no longer resolves")
+	}
+	for _, text := range []string{strings.Repeat("z", 4096), "ok", tool.Text} {
+		run.Items[0] = tool
+		run.Items[0].Text = text
+		save()
+		f.request("GET", path, nil, 200, &detail)
+		if detail != text {
+			t.Fatalf("changed tool: got %d bytes, want %d", len(detail), len(text))
+		}
+	}
+	run.Items[1].Text = "Source \ue200cite\ue202turn0search0\ue201"
+	save()
+	if run.Items[0].Text != tool.Text || len(run.Items[0].DetailIDs) != 0 {
+		t.Fatal("legacy citations need the original inline tool output")
+	}
+	run.Items = run.Items[:1]
+	save()
+	run.Items = nil
+	save()
+	var count int
+	if err := db.QueryRow("SELECT count(*) FROM run_tool_outputs WHERE run_id=?", run.ID).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("obsolete tool rows: %d (%v)", count, err)
+	}
+	f.request("GET", path, nil, 404, nil)
+}
+
+func TestHistoryOffloadsToolsStepsAndThroughReveal(t *testing.T) {
+	f := newFixture(t)
+	chat := f.chat(f.agent("codex"))
+	oldest := f.wait(f.send(chat.ID, "topic", "", "oldest topic").ID, "completed")
+	f.wait(f.send(chat.ID, "reply", oldest.SessionID, "oldest reply").ID, "completed")
+	for i := 0; i < 6; i++ {
+		f.wait(f.send(chat.ID, "topic", "", fmt.Sprintf("topic %d", i)).ID, "completed")
+	}
+	latest := f.wait(f.send(chat.ID, "topic", "", "latest topic").ID, "completed")
+	f.wait(f.send(chat.ID, "reply", latest.SessionID, "latest reply").ID, "completed")
+
+	bigTool := strings.Repeat("tool-output-line\n", 200)
+	fullItems := []model.Item{
+		{ID: "thought-1", Kind: "reasoning", Text: "Checking directory layout.", Status: "completed"},
+		{ID: "tool-1", Kind: "tool", Title: "Read files", Text: bigTool, Status: "completed", ToolAction: model.ToolActionRead},
+		{ID: "final", Kind: "text", Text: "Summary complete.", Status: "completed"},
+	}
+	if err := f.a.Store.Write(t.Context(), func(tx *sql.Tx) error {
+		run, err := store.Get[model.Run](t.Context(), tx, "SELECT data FROM runs WHERE id=?", latest.ID)
+		if err != nil {
+			return err
+		}
+		run.Items = fullItems
+		return store.SaveRun(tx, run)
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var storedLen int
+	if err := f.a.Store.ReadDB().QueryRow("SELECT length(data) FROM runs WHERE id=?", latest.ID).Scan(&storedLen); err != nil {
+		t.Fatal(err)
+	}
+	if storedLen >= len(bigTool) {
+		t.Fatalf("expected SaveRun to offload large tool output out of runs.data, got length %d", storedLen)
+	}
+
+	var chatPage model.ChatView
+	f.request("GET", "/chats/"+chat.ID+"?limit=2&toolOutput=lazy&steps=lazy", nil, 200, &chatPage)
+	if len(chatPage.TopicPreviews[latest.SessionID]) == 0 {
+		t.Fatal("expected ChatView to include topicPreviews for visible replied topics")
+	}
+	var projected *model.Run
+	for i := range chatPage.Runs {
+		if chatPage.Runs[i].ID == latest.ID {
+			projected = &chatPage.Runs[i]
+		}
+	}
+	if projected == nil || projected.StepCount != 2 || len(projected.Items) != 1 || projected.Items[0].ID != "final" {
+		t.Fatalf("unexpected steps=lazy projection: %+v", projected)
+	}
+
+	var lazyStepsRun, fullRun model.Run
+	f.request("GET", "/runs/"+latest.ID+"?toolOutput=lazy", nil, 200, &lazyStepsRun)
+	if len(lazyStepsRun.Items) != 3 || lazyStepsRun.Items[1].Text != "" || !slices.Equal(lazyStepsRun.Items[1].DetailIDs, []string{"tool-1"}) {
+		t.Fatalf("expected /runs/{id}?toolOutput=lazy to return all items with deferred tool output: %+v", lazyStepsRun.Items)
+	}
+	f.request("GET", "/runs/"+latest.ID, nil, 200, &fullRun)
+	if !reflect.DeepEqual(fullRun.Items, fullItems) {
+		t.Fatal("expected /runs/{id} without lazy flag to hydrate full tool output")
+	}
+	var detail string
+	f.request("GET", "/runs/"+latest.ID+"/details/tool-1", nil, 200, &detail)
+	if detail != bigTool {
+		t.Fatal("LookupRunToolOutput did not return offloaded tool output")
+	}
+
+	// Single-roundtrip through= reveal reaches oldest topic despite limit=2.
+	var throughPage model.ChatView
+	f.request("GET", fmt.Sprintf("/chats/%s?before=%d&limit=2&toolOutput=lazy&steps=lazy&through=%s",
+		chat.ID, chatPage.Entries[0].Sequence, oldest.SessionID), nil, 200, &throughPage)
+	if !slices.ContainsFunc(throughPage.Entries, func(e model.TimelineEntry) bool { return e.SessionID == oldest.SessionID }) {
+		t.Fatal("expected through= query to reach target topic in a single request")
 	}
 }

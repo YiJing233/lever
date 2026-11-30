@@ -66,6 +66,9 @@ func (a *App) Resume(ctx context.Context, runID, nativeTurnID string) error {
 		if session.NativeID == "" || session.Selection.Provider != run.Selection.Provider || !provider.SupportsTurnContinuation(config.Type) {
 			return conflict("The original runtime is no longer available to continue this reply")
 		}
+		if err := store.HydrateRunToolOutputs(ctx, tx, &run); err != nil {
+			return err
+		}
 		profile = agent.Profile
 		run.Status, run.Error = "starting", ""
 		run.Continued = true
