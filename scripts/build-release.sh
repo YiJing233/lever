@@ -90,7 +90,7 @@ case "$1" in
     pnpm --dir web install --frozen-lockfile
     pnpm --dir web build
     mygo_version=$(go list -m -f '{{.Version}}' github.com/egoist/mygo)
-    go run "github.com/egoist/mygo/cmd/mygo@$mygo_version" build -platform windows/amd64 desktop
+    go run "github.com/egoist/mygo/cmd/mygo@$mygo_version" build -platform windows/amd64 -skip-notarize desktop
     mv "desktop/dist/windows-amd64/lever-setup-$VERSION-amd64.exe" \
       "$package_dir/lever-$VERSION-windows-amd64-setup.exe"
     collect_desktop_updates "desktop/dist/windows-amd64" "windows-amd64"

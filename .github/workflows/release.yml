@@ -106,9 +106,27 @@ jobs:
         if: matrix.target == 'android'
         with:
           packages: "platforms;android-36 build-tools;36.0.0 ndk;27.3.13750724"
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        if: matrix.target == 'android'
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-android-${{ hashFiles('go.sum', 'mobile/mygo.json') }}
+          restore-keys: gradle-android-
       - name: Build Android APK
         if: matrix.target == 'android'
-        run: ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.3.13750724" make mobile-android
+        run: |
+          for attempt in 1 2 3; do
+            if ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.3.13750724" make mobile-android; then
+              exit 0
+            fi
+            if [[ "$attempt" -eq 3 ]]; then
+              exit 1
+            fi
+            echo "Android build attempt $attempt failed; retrying after $((attempt * 15))s..." >&2
+            sleep $((attempt * 15))
+          done
       - name: Package Android APK
         if: matrix.target == 'android'
         env:
