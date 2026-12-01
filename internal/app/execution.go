@@ -181,16 +181,19 @@ func (e *execution) Item(item model.Item) error {
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	e.itemLocked(item)
+	return nil
+}
+
+func (e *execution) itemLocked(item model.Item) {
+	e.dirty = true
 	for i := range e.run.Items {
 		if e.run.Items[i].ID == item.ID {
 			e.run.Items[i] = item
-			e.dirty = true
-			return nil
+			return
 		}
 	}
 	e.run.Items = append(e.run.Items, item)
-	e.dirty = true
-	return nil
 }
 
 func (e *execution) UpdateRuntime(update func(*model.SessionRuntime)) error {
@@ -477,28 +480,6 @@ func (e *execution) execute() error {
 	if flushErr := e.flush(); flushErr != nil {
 		err = flushErr
 	}
-	stopFlush := make(chan struct{})
-	flushDone := make(chan struct{})
-	go func() {
-		defer close(flushDone)
-		ticker := time.NewTicker(200 * time.Millisecond)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-stopFlush:
-				return
-			case <-ticker.C:
-				if err := e.flush(); err != nil {
-					if e.app.independentProviders {
-						slog.Warn("persist running execution", "run", e.run.ID, "error", err)
-						continue
-					}
-					e.cancel()
-					return
-				}
-			}
-		}
-	}()
 	if err == nil {
 		if e.recovery == nil {
 			e.captureChanges(false)
@@ -532,7 +513,7 @@ func (e *execution) execute() error {
 			if e.app.independentProviders {
 				err = e.startHost(input)
 			} else {
-				err = provider.Run(e.runtimeCtx, input, e)
+				err = e.runEmbedded(input)
 			}
 		}
 	}
@@ -543,14 +524,37 @@ func (e *execution) execute() error {
 	if permissionChange != nil {
 		<-permissionChange
 	}
-	close(stopFlush)
-	<-flushDone
 	if e.hosted && e.app.ctx.Err() != nil {
 		return errHostDetached
 	}
 	if !e.hosted {
 		e.captureChanges(true)
 	}
+	return err
+}
+
+func (e *execution) runEmbedded(input provider.Input) error {
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(200 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-ticker.C:
+				if err := e.flush(); err != nil {
+					e.cancel()
+					return
+				}
+			}
+		}
+	}()
+	err := provider.Run(e.runtimeCtx, input, e)
+	close(stop)
+	<-done
 	return err
 }
 

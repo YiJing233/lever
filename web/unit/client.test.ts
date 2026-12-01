@@ -9,21 +9,26 @@ import type {
   SessionRuns,
 } from "../src/api/types.gen.ts";
 
-function mockRunStream() {
+function mockRunStream(onEvent?: (event: Event) => void) {
   const originalEventSource = globalThis.EventSource;
   let receive: ((message: { data: string }) => void) | undefined;
+  const listeners = new Map<string, NonNullable<typeof receive>>();
   class Stream {
     set onmessage(callback: typeof receive) {
       receive = callback;
     }
-    addEventListener() {}
+    addEventListener(name: string, callback: NonNullable<typeof receive>) {
+      listeners.set(name, callback);
+    }
     close() {}
   }
   globalThis.EventSource = Stream as unknown as typeof EventSource;
-  const close = connectEvents(1);
+  const close = connectEvents(1, onEvent);
   return {
-    send(event: Event) {
-      receive!({ data: JSON.stringify(event) });
+    send(event: Event, name?: string) {
+      const handler = name ? listeners.get(name) : receive;
+      assert.ok(handler);
+      handler({ data: JSON.stringify(event) });
     },
     close() {
       close();
@@ -47,6 +52,42 @@ const run: Run = {
   items: [],
   handoff: false,
 };
+
+test("cursorless frames patch loaded text without advancing history or notifying", () => {
+  const notifications: Event[] = [];
+  const stream = mockRunStream((event) => notifications.push(event));
+  const key = ["session", run.sessionId, "runs", 12];
+  const active = {
+    ...run,
+    items: [{ id: "answer", kind: "text", title: "", status: "running", text: "a" }],
+  };
+  const frame = {
+    type: "run-progress",
+    sequence: 0,
+    runId: run.id,
+    sessionId: run.sessionId,
+    chatId: run.chatId,
+    progress: { id: "answer", kind: "text", base: "a", append: "bc" },
+  };
+  const page = () => queryClient.getQueryData<{ pages: SessionRuns[] }>(key)!.pages[0];
+  queryClient.setQueryData(key, {
+    pages: [{ runs: [active], cursor: 12 }],
+    pageParams: [0],
+  });
+  try {
+    stream.send(frame, "run-progress");
+    assert.equal(page().runs[0].items[0].text, "abc");
+    assert.equal(page().cursor, 12);
+    assert.equal(queryClient.getQueryState(["run", run.id]), undefined);
+    const final = { ...active, status: "completed" };
+    stream.send({ type: "run", sequence: 13, run: final });
+    stream.send(frame, "run-progress");
+    assert.equal(page().runs[0].items[0].text, "a");
+    assert.deepEqual(notifications.map((event) => event.sequence), [13]);
+  } finally {
+    stream.close();
+  }
+});
 
 test("quiet successes suppress desktop alerts while attention and foreground results are delivered once", () => {
   const kinds: string[] = [];

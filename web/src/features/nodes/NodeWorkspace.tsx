@@ -24,6 +24,7 @@ import type {
   TurnReview,
 } from "@/api/types.gen";
 import { APIError, updateHistoryRun } from "@/api/client";
+import { progressHistory } from "@/api/runProgress";
 import { ErrorNotice, Loading } from "@/components/common";
 import { Button } from "@/components/ui/button";
 import {
@@ -114,8 +115,15 @@ export function NodeWorkspace({
   useEffect(() => {
     if (openWorkspace || !node.online || !view || !selected) return;
     const source = new EventSource(
-      `/api${nodePath(id, "/events")}?chat=${encodeURIComponent(selected)}&after=${view.cursor}&toolOutput=lazy`,
+      `/api${nodePath(id, "/events")}?chat=${encodeURIComponent(selected)}&after=${view.cursor}&live=1&toolOutput=lazy`,
     );
+    source.addEventListener("run-progress", ({ data }) => {
+      const event = JSON.parse(data) as LeverEvent;
+      qc.setQueriesData<InfiniteData<HistoryPage>>(
+        { queryKey: ["node", id, "chat", selected] },
+        (history) => progressHistory(history, event),
+      );
+    });
     let timer: ReturnType<typeof setTimeout> | undefined;
     const refresh = () => {
       if (timer) return;

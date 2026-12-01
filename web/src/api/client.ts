@@ -17,6 +17,7 @@ import type {
   SessionRuns,
   TaskExecution,
 } from "./types.gen";
+import { applyRunProgress, progressHistory, progressRuns } from "./runProgress.ts";
 
 // Native windows can regain focus without changing document visibility.
 // Queries still opt into refresh through refetchOnWindowFocus.
@@ -182,8 +183,45 @@ function sameConversation(a: Conversation, b: Conversation) {
 
 export function connectEvents(after: number, onEvent?: (event: Event) => void) {
   const stream = new EventSource(
-    `/api/events?scope=local&toolOutput=lazy&after=${after}`,
+    `/api/events?scope=local&live=1&toolOutput=lazy&after=${after}`,
   );
+  stream.addEventListener("run-progress", ({ data }) => {
+    const event = JSON.parse(data) as Event;
+    notifyManager.batch(() => {
+      queryClient.setQueryData<Overview>(["overview"], (old) => {
+        const runs = old && progressRuns(old.runs, event);
+        return old && runs ? { ...old, runs } : undefined;
+      });
+      queryClient.setQueriesData<InfiniteData<ChatView>>(
+        { queryKey: ["chat", event.chatId] },
+        (old) => progressHistory(old, event),
+      );
+      queryClient.setQueriesData<InfiniteData<SessionRuns>>(
+        { queryKey: ["session", event.sessionId, "runs"] },
+        (old) => progressHistory(old, event),
+      );
+      queryClient.setQueryData<Run>(["run", event.runId], (old) => {
+        const next = old && applyRunProgress(old, event);
+        return next !== old ? next : undefined;
+      });
+      queryClient.setQueriesData<ComparisonResult[]>(
+        {
+          queryKey: ["comparison"],
+          type: "active",
+          predicate: (query) => query.queryKey.length === 2,
+        },
+        (old) => {
+          const index = old?.findIndex((item) => item.run.id === event.runId) ?? -1;
+          if (!old || index < 0) return;
+          const run = applyRunProgress(old[index].run, event);
+          if (run === old[index].run) return;
+          const results = old.slice();
+          results[index] = { ...results[index], run };
+          return results;
+        },
+      );
+    });
+  });
   stream.addEventListener("reset", () => {
     void queryClient.invalidateQueries();
   });

@@ -19,6 +19,7 @@ import (
 )
 
 type Store struct {
+	LiveText LiveText
 	DeviceID string
 	DB       *sql.DB
 	readDB   *sql.DB
@@ -1034,6 +1035,7 @@ LEFT JOIN channel_deliveries d ON d.run_id=r.id AND d.part='answer' WHERE r.id=?
 			return run, err
 		}
 	}
+	s.LiveText.Overlay(&run)
 	return run, tx.Commit()
 }
 
@@ -1085,6 +1087,7 @@ LEFT JOIN channel_deliveries d ON d.run_id=r.id AND d.part='answer'`+sessionHist
 			return v, err
 		}
 	}
+	s.LiveText.overlayRuns(v.Runs)
 	v.Requests, err = pageRequests(ctx, tx, "", id, v.Runs)
 	if err != nil {
 		return v, err
@@ -1355,12 +1358,14 @@ ORDER BY r.position DESC LIMIT 3`, item.SessionID, int64(1)<<62)
 					return v, err
 				}
 			}
+			s.LiveText.overlayRuns(preview)
 			if v.TopicPreviews == nil {
 				v.TopicPreviews = make(map[string][]model.Run)
 			}
 			v.TopicPreviews[item.SessionID] = preview
 		}
 	}
+	s.LiveText.overlayRuns(v.Runs)
 	v.Requests, err = pageRequests(ctx, tx, chatID, "", v.Runs)
 	if err != nil {
 		return v, err

@@ -1,0 +1,106 @@
+package store
+
+import (
+	"database/sql"
+	"testing"
+
+	"lever/internal/model"
+)
+
+func TestProgressIsAReadOverlayNotACommit(t *testing.T) {
+	s := activityStore(t)
+	item := model.Item{ID: "answer", Kind: "text", Status: "running", Text: "one"}
+	run := model.Run{ID: "run", ChatID: "chat", SessionID: "main", AgentID: "agent", Status: "running", Items: []model.Item{item}}
+	if err := s.Write(t.Context(), func(tx *sql.Tx) error { return InsertRun(tx, &run, run.ID, run.ID) }); err != nil {
+		t.Fatal(err)
+	}
+	watch, stop := s.LiveText.Subscribe("chat")
+	defer stop()
+	other, stopOther := s.LiveText.Subscribe("private")
+	defer stopOther()
+	var before, after int64
+	if err := s.DB.QueryRow("SELECT max(sequence) FROM events").Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	s.LiveText.Checkpoint(run.ID, item, 11)
+	s.LiveText.Publish(run, item.ID, 11, " two")
+	select {
+	case e := <-watch:
+		if e.Sequence != 0 || e.Run != nil || e.RunID != run.ID || e.Progress.Append != " two" {
+			t.Fatal(e)
+		}
+	default:
+		t.Fatal("missing frame")
+	}
+	select {
+	case <-other:
+		t.Fatal("unrelated chat received a frame")
+	default:
+	}
+	current, err := s.ReadRun(t.Context(), run.ID, true)
+	if err != nil || current.Items[0].Text != "one two" {
+		t.Fatal(current.Items, err)
+	}
+	chat, err := s.ChatPage(t.Context(), "chat", 0, 40)
+	if err != nil || len(chat.Runs) != 1 || chat.Runs[0].Items[0].Text != "one two" {
+		t.Fatal(chat.Runs, err)
+	}
+	session, err := s.SessionRunPage(t.Context(), "main", 0, 40)
+	if err != nil || len(session.Runs) != 1 || session.Runs[0].Items[0].Text != "one two" {
+		t.Fatal(session.Runs, err)
+	}
+	var stored string
+	if err := s.DB.QueryRow("SELECT data->>'$.items[0].text',(SELECT max(sequence) FROM events) FROM runs WHERE id=?", run.ID).Scan(&stored, &after); err != nil || stored != "one" || before != after {
+		t.Fatalf("stored=%q cursor=%d/%d err=%v", stored, before, after, err)
+	}
+	run.Items[0].Text, run.Items[0].Status = "final", "completed"
+	s.LiveText.Overlay(&run)
+	if run.Items[0].Text != "final" {
+		t.Fatal("late progress replaced final item")
+	}
+	s.LiveText.Checkpoint(run.ID, item, 12)
+	s.LiveText.Publish(run, item.ID, 11, " from previous block")
+	select {
+	case event := <-watch:
+		t.Fatal("accepted old checkpoint after reusing the same item ID and text", event)
+	default:
+	}
+}
+
+func TestPeerRevisionsSeparatePreviewReadAndTopicContent(t *testing.T) {
+	s := activityStore(t)
+	stamp := func() [4]int64 {
+		t.Helper()
+		var revisions [4]int64
+		err := s.DB.QueryRow(`SELECT revision,(SELECT revision FROM peer_chat_revisions WHERE chat_id='chat'),(SELECT revision FROM peer_session_revisions WHERE session_id='main'),(SELECT revision FROM peer_session_revisions WHERE session_id='topic') FROM peer_clock`).Scan(&revisions[0], &revisions[1], &revisions[2], &revisions[3])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return revisions
+	}
+	for _, session := range []string{"topic", "main"} {
+		run := model.Run{ID: session, ChatID: "chat", SessionID: session, AgentID: "agent", Status: "running", Input: "start"}
+		if err := s.Write(t.Context(), func(tx *sql.Tx) error { return InsertRun(tx, &run, run.ID, run.ID) }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	prior := stamp()
+	if _, err := s.DB.Exec(`UPDATE sessions SET activity=json_set(activity,'$.preview','new text','$.messageAt','now') WHERE id='main'`); err != nil {
+		t.Fatal(err)
+	}
+	if after := stamp(); after != prior {
+		t.Fatal("preview advanced revisions", prior, after)
+	}
+	if _, err := s.DB.Exec(`UPDATE sessions SET activity=json_set(activity,'$.readSequence',10) WHERE id='main'`); err != nil {
+		t.Fatal(err)
+	}
+	if after := stamp(); after[0] <= prior[0] || after[1] != prior[1] || after[2] != prior[2] || after[3] != prior[3] {
+		t.Fatal("read invalidated history", prior, after)
+	}
+	if _, err := s.DB.Exec(`UPDATE runs SET status='completed' WHERE id='main'`); err != nil {
+		t.Fatal(err)
+	}
+	if after := stamp(); after[1] <= prior[1] || after[2] <= prior[2] || after[3] != prior[3] {
+		t.Fatal("completion invalidated wrong topic", prior, after)
+	}
+}

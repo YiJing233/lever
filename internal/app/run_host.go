@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"net/http"
 	"os"
 	"strings"
 	"time"
@@ -17,6 +18,27 @@ import (
 )
 
 var errHostDetached = errors.New("backend detached from provider worker")
+
+func (a *App) WorkerProgress(w http.ResponseWriter, r *http.Request) {
+	e := a.executionWithToken(r.Header.Get("Authorization"), true)
+	if e == nil {
+		http.Error(w, "Invalid execution capability", http.StatusForbidden)
+		return
+	}
+	var updates []runhost.ItemProgress
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2<<20)).Decode(&updates); err != nil {
+		http.Error(w, "Invalid progress frame", http.StatusBadRequest)
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.hosted && e.ctx.Err() == nil && e.run.Status == "running" {
+		for _, update := range updates {
+			a.Store.LiveText.Publish(e.run, update.ID, update.Checkpoint, update.Append)
+		}
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
 
 // Publish the exact input and the before-checkpoint before any provider can
 // claim the turn. This is also the point at which a desktop restart is safe.
@@ -107,6 +129,7 @@ func (e *execution) cleanHostFiles() {
 type hostEvent struct {
 	seq        int64
 	kind, data string
+	item       model.Item
 }
 
 func (e *execution) followHost() error {
@@ -249,36 +272,49 @@ func (e *execution) drainHostEvents() (bool, error) {
 		}
 		e.mu.Lock()
 		defer e.mu.Unlock()
+		for index := range pendingItems {
+			event := &pendingItems[index]
+			if err := json.Unmarshal([]byte(event.data), &event.item); err != nil {
+				return err
+			}
+			e.app.Store.LiveText.Checkpoint(e.run.ID, event.item, 0)
+			e.itemLocked(event.item)
+		}
 		err := e.flushLocked(func(tx *sql.Tx) error {
 			// A worker can coalesce another text delta while we project the previous
 			// value. Only acknowledge the version that reached the durable transcript.
-			for _, v := range pendingItems {
-				if _, err := tx.Exec("DELETE FROM runtime_events WHERE seq=? AND data=?", v.seq, v.data); err != nil {
+			for index, v := range pendingItems {
+				result, err := tx.Exec("DELETE FROM runtime_events WHERE seq=? AND data=?", v.seq, v.data)
+				if err != nil {
 					return err
+				}
+				count, err := result.RowsAffected()
+				if err != nil {
+					return err
+				}
+				if count == 0 {
+					pendingItems[index].seq = 0
 				}
 			}
 			return nil
 		})
 		if err == nil {
+			for _, event := range pendingItems {
+				e.app.Store.LiveText.Checkpoint(e.run.ID, event.item, event.seq)
+			}
 			pendingItems = pendingItems[:0]
 		}
 		return err
 	}
 	for _, v := range events {
 		if v.kind == "item" {
-			var item model.Item
-			if err = json.Unmarshal([]byte(v.data), &item); err != nil {
-				return false, err
-			}
-			if err = e.Item(item); err != nil {
-				return false, err
-			}
 			pendingItems = append(pendingItems, v)
 			continue
 		}
 		if err = flushItems(); err != nil {
 			return false, err
 		}
+		e.app.Store.LiveText.Forget(e.run.ID)
 		if err = e.applyHostEvent(v); err != nil {
 			return false, err
 		}
@@ -340,15 +376,6 @@ func (e *execution) applyHostEvent(v hostEvent) error {
 		e.run.Changes = changes
 		e.dirty = true
 		e.mu.Unlock()
-		return e.flush()
-	case "item":
-		var item model.Item
-		if err := json.Unmarshal([]byte(v.data), &item); err != nil {
-			return err
-		}
-		if err := e.Item(item); err != nil {
-			return err
-		}
 		return e.flush()
 	case "ask":
 		var r model.Request

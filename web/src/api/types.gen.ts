@@ -1141,6 +1141,16 @@ export interface TaskReminderNotice {
 }
 
 //////////
+// source: text_progress.go
+
+export interface TextProgress {
+  id: string;
+  kind: string;
+  base: string;
+  append: string;
+}
+
+//////////
 // source: types.go
 /*
 Package model defines Lever's persisted and HTTP data contracts.
@@ -2093,6 +2103,7 @@ export interface Overview {
   platform: string;
 }
 export interface Event {
+  progress?: TextProgress;
   readSequence?: number /* int64 */;
   nodeId?: string; // Assigned by the multi-device HTTP gateway.
   sessionId?: string;

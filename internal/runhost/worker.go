@@ -164,7 +164,9 @@ func Serve(dir, id string) error {
 
 func serveRun(db *sql.DB, dir, id string) error {
 	var raw string
-	err := db.QueryRow("UPDATE runtime_hosts SET phase='running' WHERE run_id=? AND phase='ready' RETURNING input", id).Scan(&raw)
+	err := durableWrite(func(ctx context.Context) error {
+		return db.QueryRowContext(ctx, "UPDATE runtime_hosts SET phase='running' WHERE run_id=? AND phase='ready' RETURNING input", id).Scan(&raw)
+	})
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -192,37 +194,43 @@ func serveRun(db *sql.DB, dir, id string) error {
 		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
 	workspace.FinishRunChanges(ctx, id, in.Changes)
-	tx, err := db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if len(in.Changes) > 0 {
-		if _, err = tx.Exec("INSERT INTO runtime_events(run_id,kind,data) VALUES(?,'changes',?)", id, store.JSON(in.Changes)); err != nil {
+	cancel()
+	return durableWrite(func(ctx context.Context) error {
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
 			return err
 		}
-	}
-	if _, err = tx.Exec("UPDATE runtime_hosts SET phase=?,error=?,finished_at=? WHERE run_id=?", phase, detail, finished, id); err != nil {
-		return err
-	}
-	return tx.Commit()
+		defer tx.Rollback()
+		if len(in.Changes) > 0 {
+			if _, err = tx.Exec("INSERT INTO runtime_events(run_id,kind,data) VALUES(?,'changes',?)", id, store.JSON(in.Changes)); err != nil {
+				return err
+			}
+		}
+		if _, err = tx.Exec("UPDATE runtime_hosts SET phase=?,error=?,finished_at=? WHERE run_id=?", phase, detail, finished, id); err != nil {
+			return err
+		}
+		return tx.Commit()
+	})
 }
 
 type worker struct {
-	db         *sql.DB
-	id         string
-	ctx        context.Context
-	cancel     context.CancelCauseFunc
-	steers     chan struct{}
-	mu         sync.Mutex
-	runtime    model.SessionRuntime
-	lastUsage  []model.UsageWindow
-	lastTitle  string
-	items      []model.Item
-	positions  map[string]int
-	permission func(context.Context, string) error
+	db           *sql.DB
+	id           string
+	ctx          context.Context
+	cancel       context.CancelCauseFunc
+	steers       chan struct{}
+	mu           sync.Mutex
+	runtime      model.SessionRuntime
+	lastUsage    []model.UsageWindow
+	lastTitle    string
+	items        []model.Item
+	positions    map[string]int
+	checkpoints  map[string]itemCheckpoint
+	checkpointAt time.Time
+	changed      bool
+	progress     chan []ItemProgress
+	permission   func(context.Context, string) error
 }
 
 func drive(db *sql.DB, dir string, in provider.Input) error {
@@ -231,6 +239,8 @@ func drive(db *sql.DB, dir string, in provider.Input) error {
 	ctx, cancel := context.WithCancelCause(signalCtx)
 	defer cancel(nil)
 	w := &worker{db: db, id: in.RunID, ctx: ctx, cancel: cancel, steers: make(chan struct{}, 1), positions: make(map[string]int)}
+	w.progress = make(chan []ItemProgress)
+	go sendProgress(ctx, dir, in.MCPToken, w.progress)
 	if in.Session.Runtime != nil {
 		w.runtime = *in.Session.Runtime
 	}
@@ -242,7 +252,7 @@ func drive(db *sql.DB, dir string, in provider.Input) error {
 	defer relay.Close()
 	in.MCPURL = "http://" + relay.Addr + "/mcp"
 	// Check a stop recorded before the new process was scheduled.
-	if err = w.controls(); err != nil {
+	if err = retryBusy(ctx, w.controls); err != nil {
 		return err
 	}
 	if ctx.Err() != nil {
@@ -257,13 +267,13 @@ func drive(db *sql.DB, dir string, in provider.Input) error {
 			case <-ctx.Done():
 				done <- nil
 				return
-			case <-ticker.C:
-				if err := w.flush(); err != nil {
+			case now := <-ticker.C:
+				if err := w.pollItems(now); err != nil && !isBusy(err) && ctx.Err() == nil {
 					cancel(nil)
 					done <- err
 					return
 				}
-				if err := w.controls(); err != nil {
+				if err := w.controls(); err != nil && !isBusy(err) {
 					cancel(nil)
 					done <- err
 					return
@@ -275,7 +285,7 @@ func drive(db *sql.DB, dir string, in provider.Input) error {
 	stopped := ctx.Err() != nil && !errors.Is(context.Cause(ctx), provider.ErrPauseRequested)
 	cancel(nil)
 	pollErr := <-done
-	if flushErr := w.flush(); flushErr != nil {
+	if flushErr := durableWrite(w.flush); flushErr != nil {
 		return errors.Join(provider.ErrUnconfirmed, flushErr)
 	}
 	if pollErr != nil {
@@ -287,27 +297,60 @@ func drive(db *sql.DB, dir string, in provider.Input) error {
 	return err
 }
 
-func (w *worker) flush() error {
+func (w *worker) flush(ctx context.Context) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return w.flushLocked()
+	return w.commitLocked(ctx, "", nil)
 }
-func (w *worker) flushLocked() error {
-	if len(w.items) == 0 {
+
+func (w *worker) commitLocked(ctx context.Context, kind string, value any) error {
+	if len(w.items) == 0 && kind == "" {
 		return nil
 	}
-	tx, err := w.db.Begin()
+	tx, err := w.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	for _, item := range w.items {
-		if _, err = tx.Exec(`INSERT INTO runtime_events(run_id,kind,item_id,data) VALUES(?,'item',?,?)
-   ON CONFLICT(run_id,item_id) DO UPDATE SET data=excluded.data`, w.id, item.ID, store.JSON(item)); err != nil {
+	sequences := make([]int64, len(w.items))
+	for index, item := range w.items {
+		if err = tx.QueryRow(`INSERT INTO runtime_events(run_id,kind,item_id,data) VALUES(?,'item',?,?)
+   ON CONFLICT(run_id,item_id) DO UPDATE SET data=excluded.data RETURNING seq`, w.id, item.ID, store.JSON(item)).Scan(&sequences[index]); err != nil {
+			return err
+		}
+		if item.Status != "running" {
+			if _, err := tx.Exec("UPDATE runtime_events SET item_id=NULL WHERE run_id=? AND item_id=?", w.id, item.ID); err != nil {
+				return err
+			}
+		}
+	}
+	if kind != "" {
+		if _, err := tx.Exec("UPDATE runtime_events SET item_id=NULL WHERE run_id=? AND item_id IS NOT NULL", w.id); err != nil {
+			return err
+		}
+		if _, err := tx.Exec("INSERT INTO runtime_events(run_id,kind,data) VALUES(?,?,?)", w.id, kind, store.JSON(value)); err != nil {
 			return err
 		}
 	}
 	if err = tx.Commit(); err == nil {
+		if kind != "" {
+			clear(w.checkpoints)
+		} else {
+			if w.checkpoints == nil {
+				w.checkpoints = make(map[string]itemCheckpoint)
+			}
+			for index, item := range w.items {
+				if item.StreamsText() {
+					w.checkpoints[item.ID] = itemCheckpoint{Item: item, seq: sequences[index]}
+				} else {
+					delete(w.checkpoints, item.ID)
+				}
+			}
+		}
+		if len(w.items) > 0 {
+			w.checkpointAt = time.Now()
+		}
+		w.changed = false
 		clear(w.positions)
 		w.items = nil
 	}
@@ -319,11 +362,7 @@ func (w *worker) emit(kind string, value any) error {
 	return w.emitLocked(kind, value)
 }
 func (w *worker) emitLocked(kind string, value any) error {
-	if err := w.flushLocked(); err != nil {
-		return err
-	}
-	_, err := w.db.Exec("INSERT INTO runtime_events(run_id,kind,data) VALUES(?,?,?)", w.id, kind, store.JSON(value))
-	return err
+	return durableWrite(func(ctx context.Context) error { return w.commitLocked(ctx, kind, value) })
 }
 func (w *worker) Bind(id string) error        { return w.emit("bind", id) }
 func (w *worker) BindTurn(id string) error    { return w.emit("turn", id) }
@@ -331,11 +370,15 @@ func (w *worker) TurnDiff(patch string) error { return w.emit("patch", patch) }
 func (w *worker) Item(item model.Item) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	w.changed = true
 	if i, ok := w.positions[item.ID]; ok {
 		w.items[i] = item
 	} else {
 		w.positions[item.ID] = len(w.items)
 		w.items = append(w.items, item)
+	}
+	if item.Status != "running" {
+		return durableWrite(func(ctx context.Context) error { return w.commitLocked(ctx, "", nil) })
 	}
 	return nil
 }
@@ -376,10 +419,11 @@ func (w *worker) EnablePermissionChanges(set func(context.Context, string) error
 	}
 }
 func (w *worker) controls() error {
-	var stop, pause, steers bool
+	var stop, pause, steers, permissions bool
 	if err := w.db.QueryRow(`SELECT h.stop, COALESCE(r.data->>'pauseRequested',0),
-  EXISTS(SELECT 1 FROM runtime_commands WHERE run_id=h.run_id AND kind='steer' AND taken=0)
-  FROM runtime_hosts h JOIN runs r ON r.id=h.run_id WHERE h.run_id=?`, w.id).Scan(&stop, &pause, &steers); err != nil {
+  EXISTS(SELECT 1 FROM runtime_commands WHERE run_id=h.run_id AND kind='steer' AND taken=0),
+  EXISTS(SELECT 1 FROM runtime_commands WHERE run_id=h.run_id AND kind='permission' AND taken=0)
+  FROM runtime_hosts h JOIN runs r ON r.id=h.run_id WHERE h.run_id=?`, w.id).Scan(&stop, &pause, &steers, &permissions); err != nil {
 		return err
 	}
 	if stop {
@@ -399,7 +443,7 @@ func (w *worker) controls() error {
 	w.mu.Lock()
 	set := w.permission
 	w.mu.Unlock()
-	if set == nil {
+	if set == nil || !permissions {
 		return nil
 	}
 	var id, permission string
@@ -413,7 +457,10 @@ func (w *worker) controls() error {
 	ctx, cancel := context.WithTimeout(w.ctx, 10*time.Second)
 	err = set(ctx, permission)
 	cancel()
-	_, dbErr := w.db.Exec("UPDATE runtime_commands SET result=? WHERE id=?", store.JSON(Result(err)), id)
+	dbErr := durableWrite(func(ctx context.Context) error {
+		_, writeErr := w.db.ExecContext(ctx, "UPDATE runtime_commands SET result=? WHERE id=?", store.JSON(Result(err)), id)
+		return writeErr
+	})
 	if errors.Is(err, provider.ErrUnconfirmed) {
 		w.cancel(nil)
 	}
@@ -463,7 +510,9 @@ func (w *worker) Title(title string) error {
 
 func (w *worker) NextSteer() (*provider.Input, error) {
 	var raw string
-	err := w.db.QueryRow("UPDATE runtime_commands SET taken=1 WHERE seq=(SELECT min(seq) FROM runtime_commands WHERE run_id=? AND kind='steer' AND taken=0) RETURNING data", w.id).Scan(&raw)
+	err := durableWrite(func(ctx context.Context) error {
+		return w.db.QueryRowContext(ctx, "UPDATE runtime_commands SET taken=1 WHERE seq=(SELECT min(seq) FROM runtime_commands WHERE run_id=? AND kind='steer' AND taken=0) RETURNING data", w.id).Scan(&raw)
+	})
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}

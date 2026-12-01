@@ -18,7 +18,7 @@ func TestSteerStateUsesCompatibleRuntimeSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if _, err := db.Exec("CREATE TABLE runtime_events(run_id, kind, data)"); err != nil {
+	if _, err := db.Exec("CREATE TABLE runtime_events(run_id, kind, data, item_id)"); err != nil {
 		t.Fatal(err)
 	}
 	runtime := model.SessionRuntime{Context: &model.ContextUsage{Used: 73, Window: 100}}
@@ -64,7 +64,7 @@ func TestUsageUsesCompatibleRuntimeSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if _, err := db.Exec("CREATE TABLE runtime_events(run_id, kind, data)"); err != nil {
+	if _, err := db.Exec("CREATE TABLE runtime_events(run_id, kind, data, item_id)"); err != nil {
 		t.Fatal(err)
 	}
 	runtime := model.SessionRuntime{Context: &model.ContextUsage{Used: 42, Window: 100}}
@@ -101,7 +101,7 @@ func TestTitleUsesCompatibleRuntimeSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if _, err := db.Exec("CREATE TABLE runtime_events(run_id, kind, data)"); err != nil {
+	if _, err := db.Exec("CREATE TABLE runtime_events(run_id, kind, data, item_id)"); err != nil {
 		t.Fatal(err)
 	}
 	runtime := model.SessionRuntime{Context: &model.ContextUsage{Used: 42, Window: 100}}

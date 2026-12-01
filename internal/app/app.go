@@ -1764,6 +1764,7 @@ func (a *App) trackLocked(e *execution, run func() error) {
 			e.finish(err)
 		}
 		e.cancel()
+		a.Store.LiveText.Forget(id)
 		delete(a.active, id)
 		a.wakeTaskQueue()
 		if err := a.advanceQueueLocked(sessionID); err != nil {

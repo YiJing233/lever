@@ -89,9 +89,11 @@ function instrument() {
     constructor(url: string | URL, init?: EventSourceInit) {
       super(url, init);
       if (!String(url).includes("/api/events")) return;
-      this.addEventListener("message", (event) => {
+      const record = (event: MessageEvent<string>) => {
         perf.sse.push({ at: performance.now(), chars: event.data.length });
-      });
+      };
+      this.addEventListener("message", record);
+      this.addEventListener("run-progress", record);
     }
   };
 }

@@ -19,11 +19,11 @@ type View struct {
 }
 
 type Options struct {
-	Signal, Lazy bool
+	Signal, Lazy, Live bool
 }
 
 func StreamOptions(query url.Values) Options {
-	return Options{Signal: query.Get("mode") == "signal", Lazy: query.Get("toolOutput") == "lazy"}
+	return Options{Signal: query.Get("mode") == "signal", Lazy: query.Get("toolOutput") == "lazy", Live: query.Get("live") == "1"}
 }
 
 func (o Options) PeerQuery() string {
@@ -57,11 +57,19 @@ func Serve(w http.ResponseWriter, r *http.Request, st *store.Store, authorize fu
 	w.WriteHeader(http.StatusOK)
 	f.Flush()
 	options := StreamOptions(query)
-	_ = fromStore(r.Context(), st, cursor, options, authorize, view, func(rec Record) error {
+	var live <-chan model.Event
+	if options.Live && !options.Signal {
+		var stop func()
+		live, stop = st.LiveText.Subscribe(query.Get("chat"))
+		defer stop()
+	}
+	_ = fromStore(r.Context(), st, cursor, options, authorize, view, live, func(rec Record) error {
 		var err error
 		switch rec.Type {
 		case "heartbeat":
 			_, err = fmt.Fprint(w, ": heartbeat\n\n")
+		case "run-progress":
+			_, err = fmt.Fprintf(w, "event: run-progress\ndata: %s\n\n", rec.Data)
 		case "reset":
 			_, err = fmt.Fprintf(w, "id: %d\nevent: reset\ndata: {}\n\n", rec.ID)
 		default:
@@ -74,7 +82,7 @@ func Serve(w http.ResponseWriter, r *http.Request, st *store.Store, authorize fu
 
 func Local(st *store.Store, options Options, view View) Source {
 	return func(ctx context.Context, cursor int64, emit func(Record) error) error {
-		return fromStore(ctx, st, cursor, options, nil, view, func(rec Record) error {
+		return fromStore(ctx, st, cursor, options, nil, view, nil, func(rec Record) error {
 			if rec.Type == "heartbeat" {
 				return nil
 			}
@@ -83,7 +91,7 @@ func Local(st *store.Store, options Options, view View) Source {
 	}
 }
 
-func fromStore(ctx context.Context, st *store.Store, cursor int64, options Options, authorize func() bool, view View, emit func(Record) error) error {
+func fromStore(ctx context.Context, st *store.Store, cursor int64, options Options, authorize func() bool, view View, live <-chan model.Event, emit func(Record) error) error {
 	ch, unsubscribe := st.Subscribe()
 	defer unsubscribe()
 	ticker := time.NewTicker(15 * time.Second)
@@ -139,6 +147,8 @@ func fromStore(ctx context.Context, st *store.Store, cursor int64, options Optio
 			}
 			if options.Signal {
 				e = signal(e)
+			} else if live != nil && e.Run != nil {
+				st.LiveText.Overlay(e.Run)
 			}
 			if view.Project != nil {
 				view.Project(&e)
@@ -150,13 +160,35 @@ func fromStore(ctx context.Context, st *store.Store, cursor int64, options Optio
 		if page.Full {
 			continue
 		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-ch:
-		case <-ticker.C:
-			if err := emit(Record{Type: "heartbeat"}); err != nil {
-				return err
+	wait:
+		for {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-ch:
+				break wait
+			case <-ticker.C:
+				if err := emit(Record{Type: "heartbeat"}); err != nil {
+					return err
+				}
+				break wait
+			case e := <-live:
+				if !st.LiveText.Latest(&e) {
+					continue
+				}
+				if authorize != nil && !authorize() {
+					return nil
+				}
+				ok, err := canSee(&e)
+				if err != nil {
+					return err
+				}
+				if !ok {
+					continue
+				}
+				if err := emit(Record{Type: "run-progress", Data: []byte(store.JSON(e))}); err != nil {
+					return err
+				}
 			}
 		}
 	}

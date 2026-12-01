@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"lever/internal/app"
 	"lever/internal/cli"
 	"lever/internal/eventstream"
 	"lever/internal/model"
@@ -181,5 +182,61 @@ func TestBackgroundReplayNeverLoadsTranscripts(t *testing.T) {
 	var reset model.Event
 	if err := json.Unmarshal(out.Bytes(), &reset); err != nil || reset.Type != "reset" || reset.Sequence != cursor+2 {
 		t.Fatalf("reset %s: %v", out.String(), err)
+	}
+}
+
+func TestHostedLiveTextSurvivesWriterContention(t *testing.T) {
+	f := openFixture(t, app.OpenServer).withLocalProviders()
+	f.startLocalCLI()
+	chat := f.chat(f.agent("codex"))
+	ctx, cancel := context.WithTimeout(t.Context(), 18*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, f.s.URL+"/api/events?scope=local&live=1&toolOutput=lazy", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+f.s.Token)
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	run := f.send(chat.ID, "main", "", "[stream-load:2]")
+	err = eventstream.Consume(ctx, res.Body, func(record eventstream.Record) error {
+		if record.Type != "run-progress" {
+			return nil
+		}
+		var e model.Event
+		if err := json.Unmarshal(record.Data, &e); err != nil {
+			return err
+		}
+		if record.ID != 0 || e.Sequence != 0 || e.Run != nil || e.RunID != run.ID || e.Progress == nil || e.Progress.Append == "" {
+			t.Fatalf("invalid transient frame: %+v", e)
+		}
+		return io.EOF
+	})
+	if !errors.Is(err, io.EOF) {
+		t.Fatal(err)
+	}
+	cancel()
+	writer, err := store.OpenConnection(f.a.Store.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
+	tx, err := writer.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	time.Sleep(5500 * time.Millisecond)
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	final := f.wait(run.ID, "completed")
+	if !slices.ContainsFunc(final.Items, func(item model.Item) bool {
+		return item.Status == "completed" && strings.Contains(item.Text, "Stream load finished.")
+	}) {
+		t.Fatalf("missing final response: %+v", final.Items)
 	}
 }

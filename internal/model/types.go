@@ -1178,8 +1178,9 @@ type Overview struct {
 }
 
 type Event struct {
-	ReadSequence int64  `json:"readSequence,omitempty"`
-	NodeID       string `json:"nodeId,omitempty"` // Assigned by the multi-device HTTP gateway.
+	Progress     *TextProgress `json:"progress,omitempty"`
+	ReadSequence int64         `json:"readSequence,omitempty"`
+	NodeID       string        `json:"nodeId,omitempty"` // Assigned by the multi-device HTTP gateway.
 
 	SessionID    string              `json:"sessionId,omitempty"`
 	RunID        string              `json:"runId,omitempty"`

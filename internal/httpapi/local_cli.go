@@ -79,6 +79,7 @@ func (s *Server) StartLocalCLI(desktop http.Handler) error {
 		})
 	}
 	mux.HandleFunc("/mcp", a.MCP)
+	mux.HandleFunc("POST /internal/run-progress", a.WorkerProgress)
 	if desktop != nil {
 		mux.Handle("POST /desktop/attach", desktop)
 		mux.Handle("POST /desktop/restart", desktop)
