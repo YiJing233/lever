@@ -1,5 +1,30 @@
 import SwiftUI
 
+/// Displays elapsed execution duration for a run (or subagent), matching Desktop `RunWork.tsx`.
+/// Completed durations render as static `Text` with zero timer overhead; active runs isolate
+/// their 1-second `TimelineView` tick inside this leaf view so surrounding Markdown never re-renders.
+struct RunElapsedDurationView: View, Equatable {
+    let timing: RunTiming
+    var prefix: String = "用时 "
+
+    var body: some View {
+        if let end = timing.end {
+            if let formatted = LeverDuration.format(end.timeIntervalSince(timing.start)) {
+                Text("\(prefix)\(formatted)")
+                    .monospacedDigit()
+            }
+        } else if timing.isTicking {
+            TimelineView(.periodic(from: .now, by: 1.0)) { context in
+                let elapsed = max(0, context.date.timeIntervalSince(timing.start))
+                if let formatted = LeverDuration.format(elapsed) {
+                    Text("\(prefix)\(formatted)")
+                        .monospacedDigit()
+                }
+            }
+        }
+    }
+}
+
 /// Renders a single Run (user bubble + quiet Desktop-style continuous Agent prose +
 /// collapsible tool steps + compact aggregate diff badge + interactive approval/question cards).
 /// Conforms to `Equatable` so unchanged completed turns never re-evaluate during live streaming or scroll.
@@ -131,9 +156,14 @@ struct RunTurnView: View, Equatable {
         run.resolvedDiff
     }
 
+    private var runTiming: RunTiming? {
+        run.resolvedRunTiming(effectiveStatus: effectiveStatus)
+    }
+
     private struct StructuralMotionKey: Equatable {
         let contentCount: Int
         let hasSteps: Bool
+        let hasTiming: Bool
         let isSendingPending: Bool
         let isActive: Bool
         let isPaused: Bool
@@ -146,6 +176,7 @@ struct RunTurnView: View, Equatable {
         StructuralMotionKey(
             contentCount: contentItems.count,
             hasSteps: displayedStepCount > 0,
+            hasTiming: runTiming != nil,
             isSendingPending: isSendingPending,
             isActive: isActive,
             isPaused: isPaused,
@@ -222,7 +253,7 @@ struct RunTurnView: View, Equatable {
                 )
             }
 
-            if !contentItems.isEmpty || displayedStepCount > 0 || isActive || isSendingPending || isPaused || diffSummary != nil || !(run.error ?? "").isEmpty {
+            if !contentItems.isEmpty || displayedStepCount > 0 || runTiming != nil || isActive || isSendingPending || isPaused || diffSummary != nil || !(run.error ?? "").isEmpty {
                 HStack(alignment: .top, spacing: 9) {
                     AgentAvatarView(
                         name: agentName,
@@ -251,9 +282,18 @@ struct RunTurnView: View, Equatable {
                                 HStack(spacing: 6) {
                                     Image(systemName: showTools ? "chevron.down" : "chevron.right")
                                         .font(.system(size: 10, weight: .semibold))
+                                    if let timing = runTiming {
+                                        RunElapsedDurationView(timing: timing)
+                                            .font(.system(size: 12, weight: .medium))
+                                            .lineLimit(1)
+                                            .layoutPriority(1)
+                                        Text("·")
+                                            .font(.system(size: 12, weight: .medium))
+                                    }
                                     Text("\(displayedStepCount) 个执行步骤")
                                         .font(.system(size: 12, weight: .medium))
-                                    Spacer()
+                                        .lineLimit(1)
+                                    Spacer(minLength: 4)
                                     if isLoadingSteps {
                                         ProgressView()
                                             .scaleEffect(0.62)
@@ -304,6 +344,15 @@ struct RunTurnView: View, Equatable {
                                             let isExpanded = expandedToolIds.contains(item.id)
                                             let detail = item.text ?? ""
                                             let canExpand = detail.count > 160 || detail.contains("\n")
+                                            let subagentTiming: RunTiming? = {
+                                                guard let sub = item.subagent,
+                                                      let subStart = LeverDate.parse(sub.startedAt) else { return nil }
+                                                if let subEnd = LeverDate.parse(sub.finishedAt) {
+                                                    return subEnd >= subStart ? RunTiming(start: subStart, end: subEnd, isTicking: false) : nil
+                                                }
+                                                let ticking = item.status == "running" || item.status == "waiting_user"
+                                                return ticking ? RunTiming(start: subStart, end: nil, isTicking: true) : nil
+                                            }()
                                             VStack(alignment: .leading, spacing: 4) {
                                                 HStack(spacing: 6) {
                                                     Text(item.title?.isEmpty == false ? item.title! : item.kind)
@@ -311,6 +360,11 @@ struct RunTurnView: View, Equatable {
                                                         .foregroundStyle(LeverTheme.inkSecondary)
                                                         .lineLimit(isExpanded ? nil : 2)
                                                     Spacer(minLength: 4)
+                                                    if let subagentTiming {
+                                                        RunElapsedDurationView(timing: subagentTiming, prefix: "")
+                                                            .font(.system(size: 10.5, weight: .medium))
+                                                            .foregroundStyle(LeverTheme.inkTertiary)
+                                                    }
                                                     if !detail.isEmpty {
                                                         Button {
                                                             UIPasteboard.general.string = detail
@@ -358,6 +412,11 @@ struct RunTurnView: View, Equatable {
                                     }
                                 }
                             }
+                        } else if let timing = runTiming {
+                            RunElapsedDurationView(timing: timing)
+                                .font(.system(size: 12, weight: .regular))
+                                .foregroundStyle(LeverTheme.inkTertiary)
+                                .padding(.top, 3)
                         }
 
                         ForEach(contentItems) { item in

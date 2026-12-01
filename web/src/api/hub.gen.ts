@@ -232,6 +232,7 @@ export interface Record {
   pinnedAt?: number /* int64 */;
   preview?: string;
   messageAt?: string;
+  startedAt?: string;
   finishedAt?: string;
   activeStatus?: string;
   pendingCount?: number /* int */;

@@ -102,6 +102,9 @@ func TestProjectClearedPausedSessionAndAggregateDiff(t *testing.T) {
 			Sequence:       1,
 			UnreadSequence: 50,
 			Input:          "do work",
+			CreatedAt:      "2026-11-28T10:00:00Z",
+			StartedAt:      "2026-11-28T10:00:05Z",
+			FinishedAt:     "2026-11-28T10:02:18Z",
 			TurnDiff: &model.TurnPatch{
 				Reported: true,
 				Files: []model.DiffFile{
@@ -156,6 +159,9 @@ func TestProjectClearedPausedSessionAndAggregateDiff(t *testing.T) {
 	}
 	if runRec.UnreadSequence != 50 {
 		t.Fatalf("expected run archive projection to preserve unreadSequence=50, got %d", runRec.UnreadSequence)
+	}
+	if runRec.CreatedAt != "2026-11-28T10:00:00Z" || runRec.StartedAt != "2026-11-28T10:00:05Z" || runRec.FinishedAt != "2026-11-28T10:02:18Z" || runRec.UpdatedAt != "2026-11-28T10:02:18Z" {
+		t.Fatalf("expected run timing fields to be preserved, got createdAt=%q startedAt=%q finishedAt=%q updatedAt=%q", runRec.CreatedAt, runRec.StartedAt, runRec.FinishedAt, runRec.UpdatedAt)
 	}
 	if len(runRec.Files) != 0 {
 		t.Fatalf("expected per-file Files list to be omitted in favor of aggregate Diff, got %d files", len(runRec.Files))

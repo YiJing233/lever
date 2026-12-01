@@ -399,6 +399,13 @@ struct RunItemMessage: Codable, Sendable, Equatable {
     let createdAt: String?
 }
 
+struct SubagentActivity: Codable, Sendable, Equatable {
+    let prompt: String?
+    let progress: String?
+    let startedAt: String?
+    let finishedAt: String?
+}
+
 struct RunItem: Codable, Sendable, Equatable, Identifiable {
     let id: String
     let kind: String
@@ -407,6 +414,7 @@ struct RunItem: Codable, Sendable, Equatable, Identifiable {
     let truncated: Bool?
     var status: String? = nil
     var message: RunItemMessage? = nil
+    var subagent: SubagentActivity? = nil
     var citations: [Citation]? = nil
 
     var displayText: String {
@@ -881,6 +889,7 @@ struct ArchiveRecord: Codable, Sendable, Equatable, Identifiable {
     var pinnedAt: Int64?
     var preview: String?
     var messageAt: String?
+    var startedAt: String?
     var finishedAt: String?
     var activeStatus: String?
     var pendingCount: Int?
@@ -927,7 +936,7 @@ struct ArchiveRecord: Codable, Sendable, Equatable, Identifiable {
         case groups, attachments, text, items, stepCount, files, diff, error, truncated, superseded, canSteer, steerPending, canPause, pauseRequested
         case allowApprovals, permissionMutable, operation, delivery, steerRunId, afterRunIds, waitingOn, scopePaths, references, comparisonId, comparison, quiet
         case queuePaused, workingCopyId, workingCopyName, answeredByUserId
-        case unreadSequence, readSequence, clearedSequence, pinnedAt, preview, messageAt, finishedAt, activeStatus
+        case unreadSequence, readSequence, clearedSequence, pinnedAt, preview, messageAt, startedAt, finishedAt, activeStatus
         case pendingCount, replyCount, sourceRunId, sequence, createdAt, updatedAt
         case questions, options, answer, allowOnce, expiresAt, autoAnswered
         case instructions, projectId, skills, disabledSkills
@@ -1898,6 +1907,60 @@ enum LeverDate {
     }
 }
 
+struct RunTiming: Equatable, Sendable {
+    let start: Date
+    let end: Date?
+    let isTicking: Bool
+}
+
+enum LeverDuration {
+    /// Formats an elapsed duration in seconds matching Desktop `RunWork.tsx` (`zh-CN`).
+    static func format(_ elapsedSeconds: TimeInterval) -> String? {
+        guard elapsedSeconds.isFinite, elapsedSeconds >= 0 else { return nil }
+        let total = Int(floor(elapsedSeconds))
+        var parts: [String] = []
+        if total >= 3600 {
+            parts.append("\(total / 3600) 小时")
+        }
+        if total >= 60 {
+            parts.append("\((total / 60) % 60) 分")
+        }
+        parts.append("\(total % 60) 秒")
+        return parts.joined(separator: " ")
+    }
+}
+
+extension ArchiveRecord {
+    /// Resolves start/end timing for a run, matching Desktop `RunWork.tsx` semantics:
+    /// - Start prefers `startedAt` and falls back to `createdAt`.
+    /// - End uses `finishedAt` (or legacy archive `updatedAt` for terminal runs).
+    /// - Active working/waiting runs without a finish time tick live every second.
+    func resolvedRunTiming(effectiveStatus: String? = nil) -> RunTiming? {
+        let st = effectiveStatus ?? status
+        guard st != "sending", st != "queued" else { return nil }
+        let startRaw = (startedAt?.isEmpty == false) ? startedAt : createdAt
+        guard let start = LeverDate.parse(startRaw) else { return nil }
+
+        let endRaw: String? = {
+            if let f = finishedAt, !f.isEmpty { return f }
+            if let s = st, ["completed", "failed", "interrupted", "cancelled"].contains(s),
+               let u = updatedAt, !u.isEmpty {
+                return u
+            }
+            return nil
+        }()
+
+        if let end = LeverDate.parse(endRaw) {
+            guard end >= start else { return nil }
+            return RunTiming(start: start, end: end, isTicking: false)
+        }
+
+        let ticking = st == "starting" || st == "running" || st == "cancelling" || st == "waiting_user"
+        guard ticking else { return nil }
+        return RunTiming(start: start, end: nil, isTicking: true)
+    }
+}
+
 func formatEffortLabel(_ raw: String) -> String {
     switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
     case "default": return "Default"
@@ -2335,7 +2398,7 @@ struct PeerHistory: Decodable {
     struct Run: Decodable {
         let id, sessionId, chatId, input, status: String
         let agentId: String?
-        let error, createdAt, updatedAt, finishedAt: String?
+        let error, createdAt, startedAt, updatedAt, finishedAt: String?
         let superseded: Bool?
         let canSteer: Bool?
         let steerPending: Bool?
@@ -2386,6 +2449,7 @@ struct PeerHistory: Decodable {
             r.delegationReceipts = delegationReceipts
             r.error = error
             r.createdAt = createdAt
+            r.startedAt = startedAt
             r.updatedAt = updatedAt
             r.finishedAt = finishedAt
             r.provider = selection?.provider

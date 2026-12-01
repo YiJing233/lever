@@ -249,6 +249,7 @@ type Record struct {
 	PinnedAt          int64           `json:"pinnedAt,omitempty"`
 	Preview           string          `json:"preview,omitempty"`
 	MessageAt         string          `json:"messageAt,omitempty"`
+	StartedAt         string          `json:"startedAt,omitempty"`
 	FinishedAt        string          `json:"finishedAt,omitempty"`
 	ActiveStatus      string          `json:"activeStatus,omitempty"`
 	PendingCount      int             `json:"pendingCount,omitempty"`

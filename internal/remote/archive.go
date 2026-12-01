@@ -288,6 +288,8 @@ AND (m.expose_all=1 OR EXISTS(SELECT 1 FROM hub_exposed_agents e WHERE e.hub=m.h
 		r.Sequence = run.Sequence
 		r.UnreadSequence = run.UnreadSequence
 		r.CreatedAt = run.CreatedAt
+		r.StartedAt = run.StartedAt
+		r.FinishedAt = run.FinishedAt
 		r.UpdatedAt = run.FinishedAt
 		r.Text, r.Truncated = clipped(run.Input, 48<<10)
 		r.Error, _ = clipped(run.Error, 2048)

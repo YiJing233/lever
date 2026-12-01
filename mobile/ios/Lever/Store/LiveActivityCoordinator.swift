@@ -582,7 +582,8 @@ extension LeverStore {
                 let isTopic = summary.type == "topic"
                 let rawTitle = (isTopic ? summary.title : nil) ?? chats[chat]?.title ?? (isTopic ? "话题" : "主对话")
                 let title = Self.clipActivityText(rawTitle, limit: 34) ?? (isTopic ? "话题" : "主对话")
-                let started = LeverDate.parse(run.createdAt) ?? now
+                let startedRaw = (run.startedAt?.isEmpty == false) ? run.startedAt : run.createdAt
+                let started = LeverDate.parse(startedRaw) ?? now
                 let meta = TrackedRunMeta(
                     deviceId: host.id,
                     runId: run.id,
