@@ -1013,7 +1013,7 @@ export const enUS = {
   "personal.reply": "Replies and context",
   "personal.where": "Group replies",
   "personal.threadHint":
-    "Thread starts a separate thread per group command; Main chat replies in the group and keeps one continuous conversation. Messages already in a thread stay in that thread.",
+    "Thread starts a separate thread per group command; Main chat quotes your message in the group and keeps one continuous conversation. Messages already in a thread stay in that thread.",
   "personal.thread": "Thread",
   "personal.direct": "Main chat",
   "personal.signature": "Signature · {agent} inserts the Agent name",

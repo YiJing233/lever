@@ -986,7 +986,7 @@ export const zhCN: Record<keyof typeof enUS, string> = {
   "personal.reply": "回复与上下文",
   "personal.where": "普通群回复位置",
   "personal.threadHint":
-    "话题回复：每条群指令在飞书开独立话题并按话题续聊；直接回复：回复在群主聊天中，同一群连续续聊。已在话题内的消息始终回原话题。",
+    "话题回复：每条群指令在飞书开独立话题并按话题续聊；直接回复：在群主聊天中引用原消息回复，同一群连续续聊。已在话题内的消息始终回原话题。",
   "personal.thread": "话题回复",
   "personal.direct": "直接回复",
   "personal.signature": "署名 · {agent} 替换为 Agent 名",

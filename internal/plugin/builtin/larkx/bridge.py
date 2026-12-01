@@ -1157,17 +1157,17 @@ class Channel:
             return {"status": "failed" if 400 <= status < 500 else "unknown"}
         return {"status": "ok" if count > 0 else "unknown"}
 
-    def _send_managed_text(self, chat, message, thread, thread_chat, text):
-        if thread:
-            from google.protobuf.json_format import MessageToDict
-            # The SDK's high-level send sets the parent to the thread root.
-            request = self.compose.message_request(chat, text=text, root_id=thread, thread_chat=thread_chat)
-            request.parentId = message
-            result = self.client.api("messages.PutMessageRequest", MessageToDict(request, preserving_proto_field_name=True))
-            return ((result or {}).get("message") or {}).get("id")
-        return self.client.send_msg(text, chat)
+    def _send_managed_text(self, chat, message, root_id, thread, thread_chat, text):
+        from google.protobuf.json_format import MessageToDict
+        # Build via PutMessageRequest so thread replies keep parentId=message and
+        # direct replies quote the command in the main chat without isReplyInThread.
+        request = self.compose.message_request(chat, text=text, root_id=thread or None, thread_chat=thread_chat)
+        request.rootId = root_id
+        request.parentId = message
+        result = self.client.api("messages.PutMessageRequest", MessageToDict(request, preserving_proto_field_name=True))
+        return ((result or {}).get("message") or {}).get("id")
 
-    def _send_managed_markdown(self, chat, message, thread, thread_chat, text, blocks):
+    def _send_managed_markdown(self, chat, message, root_id, thread, thread_chat, text, blocks):
         from google.protobuf.json_format import MessageToDict
         lark_all = getattr(self.compose, "_lark_all", None)
         if lark_all is not None:
@@ -1175,18 +1175,18 @@ class Channel:
             request.type = TYPE_POST
             request.content.richText.Clear()
             if not fill_markdown_rich_text(request.content.richText, blocks, lark_all().entities.RichTextElement):
-                return self._send_managed_text(chat, message, thread, thread_chat, text)
+                return self._send_managed_text(chat, message, root_id, thread, thread_chat, text)
         else:
             request = self.compose.message_request(chat, markdown=render_normalized_markdown(blocks),
                                                    root_id=thread or None, thread_chat=thread_chat)
-        if thread:
-            request.parentId = message
+        request.rootId = root_id
+        request.parentId = message
         try:
             result = self.client.api("messages.PutMessageRequest", MessageToDict(request, preserving_proto_field_name=True))
         except Exception as error:
             status = getattr(getattr(error, "response", None), "status_code", 0)
             if 400 <= status < 500:
-                return self._send_managed_text(chat, message, thread, thread_chat, text)
+                return self._send_managed_text(chat, message, root_id, thread, thread_chat, text)
             raise
         return ((result or {}).get("message") or {}).get("id")
 
@@ -1223,12 +1223,13 @@ class Channel:
         text, blocks, use_markdown = prepare_reply(req["text"], req.get("signature", ""))
         if not text:
             return {"status": "failed"}
+        root_id = thread or identifier(raw.get("rootId")) or message
         try:
             if self.compose is None:  # Explicitly provided lark-twin environment.
                 payload = ({"kind": "markdown", "text": render_normalized_markdown(blocks)}
                            if use_markdown else {"kind": "text", "text": text})
-                answer = self.client.send_message(payload, chat, root_id=thread or None,
-                                                  parent_id=message if thread else None, in_thread=bool(thread), fallback=False)
+                answer = self.client.send_message(payload, chat, root_id=root_id,
+                                                  parent_id=message, in_thread=bool(thread), fallback=False)
             else:
                 thread_chat = False
                 if thread:
@@ -1237,9 +1238,9 @@ class Channel:
                         return {"status": "failed"}
                     thread_chat = self.decoders.is_thread_chat(info)
                 if use_markdown:
-                    answer = self._send_managed_markdown(chat, message, thread, thread_chat, text, blocks)
+                    answer = self._send_managed_markdown(chat, message, root_id, thread, thread_chat, text, blocks)
                 else:
-                    answer = self._send_managed_text(chat, message, thread, thread_chat, text)
+                    answer = self._send_managed_text(chat, message, root_id, thread, thread_chat, text)
         except Exception:
             return {"status": "unknown"}
         return {"status": "ok", "remoteId": str(answer)} if identifier(answer) else {"status": "unknown"}

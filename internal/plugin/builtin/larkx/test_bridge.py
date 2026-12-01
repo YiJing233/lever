@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 import types
 import unittest
-from unittest.mock import Mock, call
+from unittest.mock import Mock
 
 from bridge import (
     Channel,
@@ -98,11 +98,16 @@ class BridgeTest(unittest.TestCase):
             self.assertIn('"event":"message"', output.getvalue())
 
     def test_group_quote_is_not_a_thread(self):
+        self.assertEqual(self.request("reply", text="direct")["status"], "ok")
+        self.assertEqual(self.client.send_message.call_args.kwargs,
+                         {"root_id": "50", "parent_id": "50", "in_thread": False, "fallback": False})
         self.raw.update(parentId="45", rootId="42")
         self.assertEqual(self.request("reply", text="direct")["status"], "ok")
-        self.assertIsNone(self.client.send_message.call_args.kwargs["root_id"])
+        self.assertEqual(self.client.send_message.call_args.kwargs,
+                         {"root_id": "42", "parent_id": "50", "in_thread": False, "fallback": False})
         self.assertEqual(self.request("reply", text="thread", thread="50")["status"], "ok")
-        self.assertEqual(self.client.send_message.call_args.kwargs["root_id"], "50")
+        self.assertEqual(self.client.send_message.call_args.kwargs,
+                         {"root_id": "50", "parent_id": "50", "in_thread": True, "fallback": False})
 
     def test_thread_cannot_escape_and_unknown_is_not_retried(self):
         self.raw.update(threadId="40", threadMessageType=2)
@@ -160,18 +165,42 @@ class BridgeTest(unittest.TestCase):
 
     def test_managed_sdk_decodes_owner_and_replies_to_the_command_in_its_thread(self):
         try:
-            from larkx.proto import compose, decoders, proto_pb2
+            from larkx.proto import compose, decoders, gateway, proto_pb2
         except ModuleNotFoundError as error:
             if error.name not in ("larkx", "larkx.proto"):
                 raise
             self.skipTest("run with the plugin's managed interpreter to exercise the pinned SDK")
         channel = Channel(self.client, "12", decoders, compose)
+        _, req_cls, _ = gateway.resolve_cmd("messages.PutMessageRequest")
         self.raw.update(type=4, chatType=2, fromType="USER", createTime=channel.started,
                         content=proto_pb2.TextContent(text="/ai hi").SerializeToString())
-        self.client.send_msg.return_value = "911"
+        sent = []
+
+        def direct_gateway(method, params):
+            if method == "messages.PullMessagesByIdsRequest":
+                return {"messages": {"50": self.raw}}
+            if method == "reactions.PutReactionRequest":
+                return self.react(params)
+            self.assertEqual(method, "messages.PutMessageRequest")
+            sent.append(params)
+            return {"message": {"id": "911"}}
+
+        self.client.api.side_effect = direct_gateway
         request = {"method": "reply", "chat": "66", "message": "50", "text": "answer"}
-        self.assertEqual(channel.handle(request), {"status": "ok", "remoteId": "911"})
-        self.client.send_msg.assert_called_once_with("answer", "66")
+        for patch, want_root in [({}, "50"), ({"parentId": "45", "rootId": "42"}, "42"), ({"chatType": 1}, "50")]:
+            sent.clear()
+            saved = dict(self.raw)
+            self.raw.update(patch)
+            try:
+                self.assertEqual(channel.handle(request), {"status": "ok", "remoteId": "911"})
+            finally:
+                self.raw = saved
+            self.assertEqual(len(sent), 1)
+            self.assertEqual((sent[0]["chatId"], sent[0]["rootId"], sent[0]["parentId"]), ("66", want_root, "50"))
+            self.assertNotIn("isReplyInThread", sent[0])
+            parsed = gateway.request_from_dict(req_cls, sent[0])
+            self.assertEqual((parsed.type, parsed.content.richText.innerText), (4, "answer"))
+        self.client.send_msg.assert_not_called()
         self.assertEqual(channel.handle({**request, "method": "react", "reaction": "DONE"})["status"], "ok")
         self.raw.update(type=2, content=proto_pb2.PostContent(text="/ai rich").SerializeToString())
         output = io.StringIO()
@@ -181,18 +210,18 @@ class BridgeTest(unittest.TestCase):
         self.raw.update(threadId="40", threadMessageType=2)
         for info, in_thread in [({"chatMode": 1}, True), ({"type": 3}, False)]:
             self.client.get_chat_info.return_value = info
-            def gateway(method, params):
+            def thread_gateway(method, params):
                 if method == "messages.PullMessagesByIdsRequest":
                     return {"messages": {"50": self.raw}}
                 self.assertEqual(method, "messages.PutMessageRequest")
                 self.assertEqual((params["chatId"], params["rootId"], params["parentId"]), ("66", "40", "50"))
                 self.assertEqual(params.get("isReplyInThread", False), in_thread)
                 return {"message": {"id": "912"}}
-            self.client.api.side_effect = gateway
+            self.client.api.side_effect = thread_gateway
             self.assertEqual(channel.handle({**request, "thread": "40"}), {"status": "ok", "remoteId": "912"})
         self.raw["fromType"] = "BOT"
         self.assertEqual(channel.handle({**request, "thread": "40"})["status"], "failed")
-        self.assertEqual(self.client.send_msg.call_args_list, [call("answer", "66")])
+        self.client.send_msg.assert_not_called()
 
     def test_context_is_bounded_to_thread_and_quote(self):
         self.raw.update(threadId="40", threadMessageType=2, threadPosition=7, parentId="45")
@@ -594,13 +623,13 @@ class BridgeTest(unittest.TestCase):
             return {"message": {"id": "920"}}
 
         self.client.api.side_effect = gateway_ok
-        # 1. Direct reply sends TYPE_POST via PutMessageRequest with no rootId/parentId.
+        # 1. Direct reply sends TYPE_POST via PutMessageRequest quoting the command without isReplyInThread.
         res = channel.handle({"method": "reply", "chat": "66", "message": "50", "text": md})
         self.assertEqual(res, {"status": "ok", "remoteId": "920"})
         self.client.send_msg.assert_not_called()
         self.assertEqual(len(captured), 1)
-        self.assertNotIn("rootId", captured[0])
-        self.assertNotIn("parentId", captured[0])
+        self.assertEqual((captured[0]["chatId"], captured[0]["rootId"], captured[0]["parentId"]), ("66", "50", "50"))
+        self.assertNotIn("isReplyInThread", captured[0])
         rt_req = gateway.request_from_dict(req_cls, captured[0])
         self.assertEqual(rt_req.type, TYPE_POST)
         self.assertEqual(rt_req.content.richText.version, 1)
@@ -678,38 +707,54 @@ class BridgeTest(unittest.TestCase):
             self.assertEqual(captured[0].get("isReplyInThread", False), in_thread)
             self.assertEqual(gateway.request_from_dict(req_cls, captured[0]).type, TYPE_POST)
 
-        # 4. Explicit HTTP 400 on TYPE_POST falls back once to plain text; timeout/500 returns unknown without retry.
-        self.raw.update(threadId="50", threadMessageType=0)
+        # 4. Explicit HTTP 400 on direct TYPE_POST falls back once to quoted plain text; 5xx returns unknown without retry.
+        self.raw.update(threadId="50", threadMessageType=0, parentId="45", rootId="42")
         self.client.get_chat_info.return_value = {"chatMode": 1}
         self.client.send_msg.reset_mock()
-        self.client.send_msg.return_value = "921"
+        direct_attempts = []
 
-        def reject_400(method, params):
+        def reject_direct_post(method, params):
             if method == "messages.PullMessagesByIdsRequest":
                 return {"messages": {"50": self.raw}}
-            err = RuntimeError("bad rich text")
-            err.response = Mock(status_code=400)
-            raise err
+            parsed = gateway.request_from_dict(req_cls, params)
+            direct_attempts.append((parsed.type, parsed.rootId, parsed.parentId, "isReplyInThread" in params, parsed.content.richText.innerText))
+            if parsed.type == TYPE_POST:
+                err = RuntimeError("bad rich text")
+                err.response = Mock(status_code=400)
+                raise err
+            return {"message": {"id": "921"}}
 
-        self.client.api.side_effect = reject_400
+        self.client.api.side_effect = reject_direct_post
         res = channel.handle({"method": "reply", "chat": "66", "message": "50", "text": "**bold**"})
         self.assertEqual(res, {"status": "ok", "remoteId": "921"})
-        self.client.send_msg.assert_called_once_with("**bold**", "66")
+        self.assertEqual(direct_attempts, [
+            (TYPE_POST, "42", "50", False, "bold"),
+            (4, "42", "50", False, "**bold**"),
+        ])
 
+        self.raw.pop("parentId", None)
+        self.raw.pop("rootId", None)
         for sig, want in [
             ("[Lever](https://github.com/alfredxw/lever)", "完成\n\n—— Lever (https://github.com/alfredxw/lever)"),
             ("[Lever](github.com/alfredxw/lever)", "完成\n\n—— Lever (https://github.com/alfredxw/lever)"),
             ("github.com/alfredxw/lever", "完成\n\n—— https://github.com/alfredxw/lever"),
         ]:
-            self.client.send_msg.reset_mock()
+            direct_attempts.clear()
             res = channel.handle({"method": "reply", "chat": "66", "message": "50", "text": "完成", "signature": sig})
             self.assertEqual(res, {"status": "ok", "remoteId": "921"})
-            self.client.send_msg.assert_called_once_with(want, "66")
-        self.client.send_msg.reset_mock()
+            self.assertEqual([(t, r, p, flag) for t, r, p, flag, _ in direct_attempts], [
+                (TYPE_POST, "50", "50", False),
+                (4, "50", "50", False),
+            ])
+            self.assertEqual(direct_attempts[1][4], want)
+        self.client.send_msg.assert_not_called()
+
+        fail_500_calls = []
 
         def fail_500(method, params):
             if method == "messages.PullMessagesByIdsRequest":
                 return {"messages": {"50": self.raw}}
+            fail_500_calls.append(params)
             err = RuntimeError("server error")
             err.response = Mock(status_code=502)
             raise err
@@ -717,9 +762,10 @@ class BridgeTest(unittest.TestCase):
         self.client.api.side_effect = fail_500
         res = channel.handle({"method": "reply", "chat": "66", "message": "50", "text": "**bold**"})
         self.assertEqual(res, {"status": "unknown"})
+        self.assertEqual(len(fail_500_calls), 1)
         self.client.send_msg.assert_not_called()
 
-        # 5. Thread HTTP 400 falls back to threaded plain text (TYPE_TEXT=4) preserving rootId/parentId.
+        # 5. Thread HTTP 400 falls back to threaded plain text (TYPE_TEXT=4) preserving rootId/parentId/isReplyInThread.
         self.raw.update(threadId="40", threadMessageType=2)
         self.client.get_chat_info.return_value = {"chatMode": 1}
         thread_types = []
@@ -728,7 +774,7 @@ class BridgeTest(unittest.TestCase):
             if method == "messages.PullMessagesByIdsRequest":
                 return {"messages": {"50": self.raw}}
             parsed = gateway.request_from_dict(req_cls, params)
-            thread_types.append((parsed.type, parsed.rootId, parsed.parentId))
+            thread_types.append((parsed.type, parsed.rootId, parsed.parentId, params.get("isReplyInThread", False)))
             if parsed.type == TYPE_POST:
                 err = RuntimeError("bad rich text")
                 err.response = Mock(status_code=400)
@@ -738,4 +784,4 @@ class BridgeTest(unittest.TestCase):
         self.client.api.side_effect = reject_post_accept_text
         res = channel.handle({"method": "reply", "chat": "66", "message": "50", "thread": "40", "text": "**bold**"})
         self.assertEqual(res, {"status": "ok", "remoteId": "922"})
-        self.assertEqual(thread_types, [(2, "40", "50"), (4, "40", "50")])
+        self.assertEqual(thread_types, [(2, "40", "50", True), (4, "40", "50", True)])
