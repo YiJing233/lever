@@ -123,6 +123,7 @@ struct ChatDetailView: View {
     @State private var preEditDraft: ComposerDraft? = nil
     @State private var showModelPicker = false
     @State private var restoreFocusAfterModelPicker = false
+    @State private var isModelPickerTransitioning = false
     @State private var showExpandedComposer = false
     @State private var activePeekItem: DelegationPeekItem? = nil
     @State private var inspectingAgentRef: CreatedAgentRef? = nil
@@ -1130,6 +1131,7 @@ struct ChatDetailView: View {
             pendingSwitchTask = nil
             wasCoveredOrHidden = true
             restoreFocusAfterModelPicker = false
+            isModelPickerTransitioning = false
             dismissKeyboardOnNavigation()
             persistCurrentDraft(immediate: true)
             let matchesActiveChat = currentChatId.map {
@@ -1709,6 +1711,7 @@ struct ChatDetailView: View {
                         isExpanded: false,
                         minHeight: 34,
                         maxHeight: 120,
+                        suspendFocusSync: isModelPickerTransitioning,
                         controller: composerController
                     )
 
@@ -1950,28 +1953,32 @@ struct ChatDetailView: View {
 
     private func openModelPicker() {
         restoreFocusAfterModelPicker = inputFocused || composerController.isFocused
-        dismissComposerKeyboard()
+        isModelPickerTransitioning = true
         showModelPicker = true
     }
 
     private func openComparisonModelPicker(for agentId: String) {
         restoreFocusAfterModelPicker = inputFocused || composerController.isFocused
-        dismissComposerKeyboard()
+        isModelPickerTransitioning = true
         comparisonModelPickerAgentId = agentId
     }
 
     private func restoreComposerFocusAfterModelPicker() {
-        guard restoreFocusAfterModelPicker else { return }
+        let shouldRestore = restoreFocusAfterModelPicker
         restoreFocusAfterModelPicker = false
-        guard isVisible, !drawerController.isOpen, !showExpandedComposer, !showModelPicker, comparisonModelPickerAgentId == nil else {
+        guard shouldRestore, isVisible, !drawerController.isOpen, !showExpandedComposer, !showModelPicker, comparisonModelPickerAgentId == nil else {
+            isModelPickerTransitioning = false
             return
         }
         inputFocused = true
-        DispatchQueue.main.async {
-            guard inputFocused, isVisible, !drawerController.isOpen, !showExpandedComposer, !showModelPicker, comparisonModelPickerAgentId == nil else {
-                return
+        isModelPickerTransitioning = false
+        if !composerController.isFocused {
+            DispatchQueue.main.async {
+                guard inputFocused, isVisible, !drawerController.isOpen, !showExpandedComposer, !showModelPicker, comparisonModelPickerAgentId == nil, !isModelPickerTransitioning else {
+                    return
+                }
+                composerController.requestFocus()
             }
-            composerController.requestFocus()
         }
     }
 

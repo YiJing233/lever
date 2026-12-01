@@ -32,6 +32,7 @@ struct TopicDetailView: View {
     @State private var isUpdatingPermission = false
     @State private var showModelPicker = false
     @State private var restoreFocusAfterModelPicker = false
+    @State private var isModelPickerTransitioning = false
     @State private var showExpandedComposer = false
     @State private var activePeekItem: DelegationPeekItem? = nil
     @State private var inspectingAgentRef: CreatedAgentRef? = nil
@@ -920,6 +921,7 @@ struct TopicDetailView: View {
             pendingSwitchTask?.cancel()
             pendingSwitchTask = nil
             restoreFocusAfterModelPicker = false
+            isModelPickerTransitioning = false
             dismissKeyboardOnNavigation()
             persistCurrentDraft(immediate: true)
             if store.activeTopicId == currentTopicId {
@@ -1378,18 +1380,24 @@ struct TopicDetailView: View {
 
     private func openModelPicker() {
         restoreFocusAfterModelPicker = inputFocused || composerController.isFocused
-        dismissComposerKeyboard()
+        isModelPickerTransitioning = true
         showModelPicker = true
     }
 
     private func restoreComposerFocusAfterModelPicker() {
-        guard restoreFocusAfterModelPicker else { return }
+        let shouldRestore = restoreFocusAfterModelPicker
         restoreFocusAfterModelPicker = false
-        guard isVisible, !drawerController.isOpen, !showExpandedComposer, !showModelPicker else { return }
+        guard shouldRestore, isVisible, !drawerController.isOpen, !showExpandedComposer, !showModelPicker else {
+            isModelPickerTransitioning = false
+            return
+        }
         inputFocused = true
-        DispatchQueue.main.async {
-            guard inputFocused, isVisible, !drawerController.isOpen, !showExpandedComposer, !showModelPicker else { return }
-            composerController.requestFocus()
+        isModelPickerTransitioning = false
+        if !composerController.isFocused {
+            DispatchQueue.main.async {
+                guard inputFocused, isVisible, !drawerController.isOpen, !showExpandedComposer, !showModelPicker, !isModelPickerTransitioning else { return }
+                composerController.requestFocus()
+            }
         }
     }
 
@@ -1618,6 +1626,7 @@ struct TopicDetailView: View {
                         isExpanded: false,
                         minHeight: 34,
                         maxHeight: 120,
+                        suspendFocusSync: isModelPickerTransitioning,
                         controller: composerController
                     )
 

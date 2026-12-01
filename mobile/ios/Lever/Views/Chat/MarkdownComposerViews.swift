@@ -839,6 +839,7 @@ struct MarkdownComposerTextView: UIViewRepresentable {
     var isExpanded: Bool = false
     var minHeight: CGFloat = 34
     var maxHeight: CGFloat = 120
+    var suspendFocusSync: Bool = false
     var controller: MarkdownEditorController? = nil
 
     func makeCoordinator() -> Coordinator {
@@ -904,16 +905,25 @@ struct MarkdownComposerTextView: UIViewRepresentable {
         }
 
         // Sync focus cleanly without causing re-entrant SwiftUI layout warnings.
-        if isFocused && !uiView.isFirstResponder && uiView.window != nil {
-            DispatchQueue.main.async {
-                if context.coordinator.parent.isFocused && !uiView.isFirstResponder && uiView.window != nil {
-                    uiView.becomeFirstResponder()
+        // While a child modal sheet is presenting/dismissing, let UIKit own the
+        // first-responder snapshot & lockstep keyboard transition without interference.
+        if !suspendFocusSync {
+            if isFocused && !uiView.isFirstResponder && uiView.window != nil {
+                DispatchQueue.main.async {
+                    if !context.coordinator.parent.suspendFocusSync
+                        && context.coordinator.parent.isFocused
+                        && !uiView.isFirstResponder
+                        && uiView.window != nil {
+                        uiView.becomeFirstResponder()
+                    }
                 }
-            }
-        } else if !isFocused && uiView.isFirstResponder {
-            DispatchQueue.main.async {
-                if !context.coordinator.parent.isFocused && uiView.isFirstResponder {
-                    uiView.resignFirstResponder()
+            } else if !isFocused && uiView.isFirstResponder {
+                DispatchQueue.main.async {
+                    if !context.coordinator.parent.suspendFocusSync
+                        && !context.coordinator.parent.isFocused
+                        && uiView.isFirstResponder {
+                        uiView.resignFirstResponder()
+                    }
                 }
             }
         }
@@ -1126,6 +1136,7 @@ struct ExpandedComposerSheetView: View {
     @State private var showMentionSheet = false
     @State private var showModelPicker = false
     @State private var restoreFocusAfterModelPicker = false
+    @State private var isModelPickerTransitioning = false
     @State private var editorController = MarkdownEditorController()
 
     private enum EditorMode: String, CaseIterable {
@@ -1164,6 +1175,7 @@ struct ExpandedComposerSheetView: View {
                         isFocused: $editorFocused,
                         placeholder: placeholder,
                         isExpanded: true,
+                        suspendFocusSync: isModelPickerTransitioning,
                         controller: editorController
                     )
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1228,6 +1240,10 @@ struct ExpandedComposerSheetView: View {
                         editorFocused = true
                     }
                 }
+            }
+            .onDisappear {
+                restoreFocusAfterModelPicker = false
+                isModelPickerTransitioning = false
             }
             .onChange(of: text) { _, _ in
                 suggestionDismissed = false
@@ -1491,19 +1507,24 @@ struct ExpandedComposerSheetView: View {
 
     private func openModelPicker() {
         restoreFocusAfterModelPicker = editorMode == .edit && (editorFocused || editorController.isFocused)
-        editorFocused = false
-        editorController.resignFocus()
+        isModelPickerTransitioning = true
         showModelPicker = true
     }
 
     private func restoreEditorFocusAfterModelPicker() {
-        guard restoreFocusAfterModelPicker else { return }
+        let shouldRestore = restoreFocusAfterModelPicker
         restoreFocusAfterModelPicker = false
-        guard editorMode == .edit, !showModelPicker else { return }
+        guard shouldRestore, editorMode == .edit, !showModelPicker else {
+            isModelPickerTransitioning = false
+            return
+        }
         editorFocused = true
-        DispatchQueue.main.async {
-            guard editorFocused, editorMode == .edit, !showModelPicker else { return }
-            editorController.requestFocus()
+        isModelPickerTransitioning = false
+        if !editorController.isFocused {
+            DispatchQueue.main.async {
+                guard editorFocused, editorMode == .edit, !showModelPicker, !isModelPickerTransitioning else { return }
+                editorController.requestFocus()
+            }
         }
     }
 }
