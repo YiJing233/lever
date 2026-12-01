@@ -27,6 +27,7 @@ import {
   EyeOff,
   Folders,
   History,
+  Hourglass,
   LoaderCircle,
   MessageCircle,
   PencilLine,
@@ -98,6 +99,10 @@ import {
   sidebarDraftTimestamps,
   type SortableSidebarEntry,
 } from "./topicOrder";
+import {
+  autoClearRemainingDisplay,
+  type AutoClearEvaluation,
+} from "./autoClear";
 import { isWorking } from "@/features/chat/RunStatus";
 import { useEventCallback } from "@/hooks/useEventCallback";
 import { cn } from "@/lib/utils";
@@ -128,6 +133,21 @@ const sidebarCollisionDetection: CollisionDetection = (args) => {
   }
   return closestCenter(args);
 };
+
+function formatAutoClearWarning(
+  evaluation: AutoClearEvaluation | undefined,
+  t: TFunction,
+): string | undefined {
+  if (evaluation?.phase !== "warning" || evaluation.remainingMs === undefined) {
+    return undefined;
+  }
+  const display = autoClearRemainingDisplay(evaluation.remainingMs);
+  if (display.unit === "soon") return t("agents.autoClearWarningSoon");
+  if (display.unit === "hours") {
+    return t("agents.autoClearWarningHours", { count: display.count });
+  }
+  return t("agents.autoClearWarningDays", { count: display.count });
+}
 
 function formatClearedTime(timestamp: number, locale: string) {
   if (!timestamp) return "";
@@ -203,6 +223,9 @@ export function AgentSidebar({
   selectedSessionId,
   selectedDraftKey,
   visible,
+  autoClearWarnings,
+  revealClearedNonce,
+  onInteractingChange,
   markRead,
   onSearch,
   onCreate,
@@ -224,6 +247,9 @@ export function AgentSidebar({
   selectedSessionId?: string;
   selectedDraftKey?: string;
   visible: boolean;
+  autoClearWarnings?: ReadonlyMap<string, AutoClearEvaluation>;
+  revealClearedNonce?: number;
+  onInteractingChange?: (interacting: boolean) => void;
   markRead: (items: Conversation[]) => void;
   onSearch: MouseEventHandler<HTMLButtonElement>;
   onCreate: () => void;
@@ -254,6 +280,9 @@ export function AgentSidebar({
   const [lensCollapsed, setLensCollapsed] = useState<Record<string, boolean>>(
     {},
   );
+  const [pointerInside, setPointerInside] = useState(false);
+  const [focusInside, setFocusInside] = useState(false);
+  const lastRevealClearedRef = useRef(revealClearedNonce ?? 0);
   const sidebarRef = useRef<HTMLDivElement>(null);
   const allPanelRef = useRef<HTMLDivElement>(null);
   const clearedToggleRef = useRef<HTMLButtonElement>(null);
@@ -474,6 +503,25 @@ export function AgentSidebar({
 
   const showingCleared =
     filter === "all" && showCleared && sidebarItems.totalCleared > 0;
+  const interacting =
+    visible && (pointerInside || focusInside || Boolean(menu) || showingCleared);
+
+  useEffect(() => {
+    onInteractingChange?.(interacting);
+  }, [interacting, onInteractingChange]);
+  useEffect(
+    () => () => onInteractingChange?.(false),
+    [onInteractingChange],
+  );
+  useEffect(() => {
+    if (!revealClearedNonce || revealClearedNonce === lastRevealClearedRef.current)
+      return;
+    lastRevealClearedRef.current = revealClearedNonce;
+    setFilter("all");
+    setShowCleared(true);
+    setMutedCleared({});
+    setLensCollapsed({});
+  }, [revealClearedNonce]);
 
   const captureScrollAnchor = useCallback(
     (agentId: string | undefined, revealGroup: boolean) => {
@@ -698,6 +746,14 @@ export function AgentSidebar({
       className="agent-sidebar-content gap-0"
       value={filter}
       onValueChange={(value) => selectView(value as AgentView)}
+      onPointerEnter={() => setPointerInside(true)}
+      onPointerLeave={() => setPointerInside(false)}
+      onFocusCapture={() => setFocusInside(true)}
+      onBlurCapture={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+          setFocusInside(false);
+        }
+      }}
     >
       <div className="sidebar-heading">
         <h1>{t("nav.agents")}</h1>
@@ -987,6 +1043,12 @@ export function AgentSidebar({
                               pending={entry.item.pending}
                               pinned={entry.item.pinIndex !== undefined}
                               canClear={entry.item.canClear}
+                              autoClearNotice={formatAutoClearWarning(
+                                autoClearWarnings?.get(
+                                  entry.item.conversation.id,
+                                ),
+                                t,
+                              )}
                               selected={
                                 selectedSessionId === entry.item.conversation.id
                               }
@@ -1291,6 +1353,7 @@ const AgentActivityRow = memo(function AgentActivityRow({
   pending,
   pinned,
   canClear,
+  autoClearNotice,
   selected,
   onConversation,
   openMenu,
@@ -1307,6 +1370,7 @@ const AgentActivityRow = memo(function AgentActivityRow({
   pending: boolean;
   pinned: boolean;
   canClear: boolean;
+  autoClearNotice?: string;
   selected: boolean;
   onConversation: SidebarNavigation["onConversation"];
   openMenu: (anchor: MenuAnchor, target: MenuTarget) => void;
@@ -1351,6 +1415,12 @@ const AgentActivityRow = memo(function AgentActivityRow({
   const actionLabel = pinned
     ? t("agents.unpinConversation")
     : t("agents.clearActivity", { title: label });
+  const showAutoClearNotice =
+    Boolean(autoClearNotice) &&
+    !hasDraft &&
+    !StatusIcon &&
+    !unread &&
+    !pinned;
   return (
     <li className="agent-activity-row">
       <button
@@ -1359,6 +1429,7 @@ const AgentActivityRow = memo(function AgentActivityRow({
         data-session-id={conversation.id}
         data-draft={hasDraft ? "true" : undefined}
         data-draft-key={draftKey}
+        data-auto-clear-warning={showAutoClearNotice ? "true" : undefined}
         aria-current={selected ? "true" : undefined}
         aria-label={label}
         {...conversationIntent(
@@ -1371,6 +1442,7 @@ const AgentActivityRow = memo(function AgentActivityRow({
           draftTitle,
           status,
           unread ? t("agents.unread") : "",
+          showAutoClearNotice ? autoClearNotice : "",
         ]
           .filter(Boolean)
           .join("\n")}
@@ -1385,6 +1457,13 @@ const AgentActivityRow = memo(function AgentActivityRow({
         )}
       >
         <span className="truncate">{label}</span>
+        {showAutoClearNotice && (
+          <Hourglass
+            className="agent-auto-clear-notice"
+            role="img"
+            aria-label={autoClearNotice}
+          />
+        )}
         {hasDraft && (
           <PencilLine
             className="agent-draft"

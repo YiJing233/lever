@@ -5,14 +5,20 @@ import { sharedConversationKey } from "@/features/chat/sharedConversations";
 import { loadSessionCursors } from "./useConversationReadState";
 
 type PinEntry = string | SharedConversation;
-type RecentState = { pins: PinEntry[]; cleared: Record<string, number> };
+type RecentState = {
+  pins: PinEntry[];
+  cleared: Record<string, number>;
+  touched: Record<string, number>;
+};
 const storageKey = "lever:recent-conversations";
 const legacyClearedKey = "lever:dismissed-agent-activity";
+const maxTouchedEntries = 500;
 export const pinId = (pin: PinEntry) =>
   typeof pin === "string" ? pin : sharedConversationKey(pin);
 
 function readRecentState(): RecentState {
   const cleared = loadSessionCursors(legacyClearedKey);
+  const touched: Record<string, number> = {};
   try {
     const saved = JSON.parse(
       localStorage.getItem(storageKey) ?? "null",
@@ -21,9 +27,14 @@ function readRecentState(): RecentState {
       if (Number.isSafeInteger(sequence) && sequence >= 0)
         cleared[id] = Math.max(cleared[id] ?? 0, sequence);
     }
-    return { pins: saved?.pins ?? [], cleared };
+    for (const [id, ts] of Object.entries(saved?.touched ?? {})) {
+      if (typeof ts === "number" && Number.isFinite(ts) && ts > 0) {
+        touched[id] = ts;
+      }
+    }
+    return { pins: saved?.pins ?? [], cleared, touched };
   } catch {
-    return { pins: [], cleared };
+    return { pins: [], cleared, touched };
   }
 }
 
@@ -85,6 +96,12 @@ export function useRecentState() {
       const toPush: { sessionId: string; sequence: number }[] = [];
       updateState((current) => {
         let cleared = current.cleared;
+        let touched = current.touched;
+        const now = Date.now();
+        const activeIds =
+          Object.keys(touched).length > maxTouchedEntries
+            ? new Set(conversations.map((item) => item.id))
+            : undefined;
         for (const item of conversations) {
           const serverSeq = item.clearedSequence ?? 0;
           const prevServer = serverClearedRef.current[item.id] ?? 0;
@@ -96,10 +113,12 @@ export function useRecentState() {
             cleared[item.id] = serverSeq;
             pushedClearedRef.current[item.id] = serverSeq;
           } else if (serverSeq === 0 && prevServer > 0 && hasLocal) {
-            // Restored from another device (e.g. mobile drawer)
+            // Restored from another device (e.g. mobile drawer); reset auto-clear clock.
             if (cleared === current.cleared) cleared = { ...current.cleared };
             delete cleared[item.id];
             delete pushedClearedRef.current[item.id];
+            if (touched === current.touched) touched = { ...current.touched };
+            touched[item.id] = Math.max(touched[item.id] ?? 0, now);
           } else if (hasLocal && serverSeq === 0) {
             const target = Math.max(localSeq, item.unreadSequence, 1);
             if ((pushedClearedRef.current[item.id] ?? -1) < target) {
@@ -107,7 +126,17 @@ export function useRecentState() {
             }
           }
         }
-        return cleared === current.cleared ? current : { ...current, cleared };
+        if (activeIds) {
+          for (const id of Object.keys(touched)) {
+            if (!activeIds.has(id)) {
+              if (touched === current.touched) touched = { ...current.touched };
+              delete touched[id];
+            }
+          }
+        }
+        if (cleared === current.cleared && touched === current.touched)
+          return current;
+        return { ...current, cleared, touched };
       });
       if (toPush.length) pushClearedMarks(toPush);
     },
@@ -206,8 +235,16 @@ export function useRecentState() {
           typeof entry === "string"
             ? entry
             : { ...entry, activity: undefined, preview: undefined };
+        const touched =
+          !pinned && typeof entry === "string"
+            ? {
+                ...current.touched,
+                [entry]: Math.max(current.touched[entry] ?? 0, Date.now()),
+              }
+            : current.touched;
         return {
           ...current,
+          touched,
           pins: pinned
             ? [pin, ...current.pins]
             : current.pins.filter((p) => pinId(p) !== id),
@@ -221,36 +258,81 @@ export function useRecentState() {
     },
     [nextPinTimestamp, pushPinnedMarks, updateState],
   );
-  function clearConversations(
-    items: Pick<Conversation, "id" | "unreadSequence">[],
-  ) {
-    const syncItems: { sessionId: string; sequence: number }[] = [];
-    updateState((current) => {
-      const cleared = { ...current.cleared };
-      for (const { id, unreadSequence } of items) {
-        const seq = Math.max(cleared[id] ?? 0, unreadSequence, 1);
-        cleared[id] = seq;
-        syncItems.push({ sessionId: id, sequence: seq });
-      }
-      return { ...current, cleared };
-    });
-    if (syncItems.length) pushClearedMarks(syncItems);
-  }
-  function restoreConversation(id: string) {
-    updateState((current) => {
-      if (!Object.hasOwn(current.cleared, id)) return current;
-      const cleared = { ...current.cleared };
-      delete cleared[id];
-      return { ...current, cleared };
-    });
-    pushClearedMarks([{ sessionId: id, sequence: 0 }]);
-  }
+  const touchConversations = useCallback(
+    (
+      ids: readonly string[],
+      { at = Date.now(), minIntervalMs = 0 }: { at?: number; minIntervalMs?: number } = {},
+    ) => {
+      if (!ids.length || !Number.isFinite(at) || at <= 0) return;
+      updateState((current) => {
+        let touched = current.touched;
+        for (const id of ids) {
+          if (!id) continue;
+          const prev = touched[id] ?? 0;
+          if (at <= prev || at - prev <= minIntervalMs) continue;
+          if (touched === current.touched) touched = { ...current.touched };
+          touched[id] = at;
+        }
+        return touched === current.touched ? current : { ...current, touched };
+      });
+    },
+    [updateState],
+  );
+  const clearConversations = useCallback(
+    (items: Pick<Conversation, "id" | "unreadSequence">[]) => {
+      const syncItems: { sessionId: string; sequence: number }[] = [];
+      updateState((current) => {
+        const cleared = { ...current.cleared };
+        for (const { id, unreadSequence } of items) {
+          const seq = Math.max(cleared[id] ?? 0, unreadSequence, 1);
+          cleared[id] = seq;
+          syncItems.push({ sessionId: id, sequence: seq });
+        }
+        return { ...current, cleared };
+      });
+      if (syncItems.length) pushClearedMarks(syncItems);
+    },
+    [pushClearedMarks, updateState],
+  );
+  const restoreConversations = useCallback(
+    (ids: readonly string[]) => {
+      const unique = Array.from(new Set(ids.filter(Boolean)));
+      if (!unique.length) return;
+      const now = Date.now();
+      updateState((current) => {
+        let cleared = current.cleared;
+        let touched = current.touched;
+        for (const id of unique) {
+          if (Object.hasOwn(cleared, id)) {
+            if (cleared === current.cleared) cleared = { ...current.cleared };
+            delete cleared[id];
+          }
+          const prev = touched[id] ?? 0;
+          if (now > prev) {
+            if (touched === current.touched) touched = { ...current.touched };
+            touched[id] = now;
+          }
+        }
+        if (cleared === current.cleared && touched === current.touched)
+          return current;
+        return { ...current, cleared, touched };
+      });
+      pushClearedMarks(unique.map((sessionId) => ({ sessionId, sequence: 0 })));
+    },
+    [pushClearedMarks, updateState],
+  );
+  const restoreConversation = useCallback(
+    (id: string) => restoreConversations([id]),
+    [restoreConversations],
+  );
   return {
     ...state,
     pinnedIds,
     setPinned,
+    touchConversations,
     clearConversations,
     restoreConversation,
+    restoreConversations,
     syncServerCleared,
     syncServerPinned,
   };

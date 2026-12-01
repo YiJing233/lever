@@ -12460,3 +12460,238 @@ test("starter Lever Agent shows Lever logo and Agents support custom image avata
     animations: "disabled",
   });
 });
+
+test("Sidebar two-phase auto-clear warns before clearing, protects active contexts, and supports undo", async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await createAgent(page, "自动清理测试");
+  const agentId = await page.evaluate(
+    () => localStorage.getItem("lever:agent")!,
+  );
+  const sidebar = page.locator("#agent-sidebar");
+  const list = sidebar.getByRole("tabpanel");
+  const settings = page.locator(".settings-page");
+  const item = (name: string) =>
+    page.getByRole("menuitem", { name, exact: true });
+
+  // Phase A: default OFF and dynamic lead-time option clamping in Settings.
+  await page.getByRole("button", { name: "设置", exact: true }).click();
+  const autoClearGroup = settings.getByRole("radiogroup", {
+    name: "自动清理已读会话",
+    exact: true,
+  });
+  const noticeGroup = settings.getByRole("radiogroup", {
+    name: "清理前提示",
+    exact: true,
+  });
+  await expect(
+    autoClearGroup.getByRole("radio", { name: "关闭", exact: true }),
+  ).toHaveAttribute("aria-checked", "true");
+  await expect(noticeGroup).toHaveCount(0);
+
+  await autoClearGroup.getByRole("radio", { name: "1 天", exact: true }).click();
+  await expect(noticeGroup).toBeVisible();
+  await expect(
+    noticeGroup.getByRole("radio", { name: "提前 6 小时", exact: true }),
+  ).toHaveAttribute("aria-checked", "true");
+  await expect(
+    noticeGroup.getByRole("radio", { name: "提前 12 小时", exact: true }),
+  ).toBeVisible();
+
+  await autoClearGroup.getByRole("radio", { name: "7 天", exact: true }).click();
+  await expect(
+    noticeGroup.getByRole("radio", { name: "提前 1 天", exact: true }),
+  ).toHaveAttribute("aria-checked", "true");
+  await noticeGroup
+    .getByRole("radio", { name: "提前 3 天", exact: true })
+    .click();
+
+  await autoClearGroup.getByRole("radio", { name: "3 天", exact: true }).click();
+  await expect(
+    noticeGroup.getByRole("radio", { name: "提前 2 天", exact: true }),
+  ).toHaveAttribute("aria-checked", "true");
+  await noticeGroup
+    .getByRole("radio", { name: "提前 1 天", exact: true })
+    .click();
+  await autoClearGroup.getByRole("radio", { name: "关闭", exact: true }).click();
+  await expect(noticeGroup).toHaveCount(0);
+
+  // Phase B: create representative topics and backdate their activity timestamps.
+  await page.getByRole("button", { name: "智能体", exact: true }).click();
+  const start = async (text: string) => {
+    const response = await page.request.post("/api/messages", {
+      data: { agentId, operation: "topic", commandId: randomUUID(), text },
+    });
+    expect(response.ok()).toBeTruthy();
+    const run: Run = await response.json();
+    return {
+      id: run.sessionId,
+      row: list.locator(`[data-session-id="${run.sessionId}"]`),
+    };
+  };
+
+  const warnTopic = await start("即将过期话题");
+  const dueTopic = await start("已超期话题");
+  const openTopic = await start("已打开标签页话题");
+  const pinnedTopic = await start("已置顶话题");
+  const pausedTopic = await start("暂停中话题 [hang]");
+  const unreadTopic = await start("未读话题");
+
+  for (const topic of [warnTopic, dueTopic, openTopic, pinnedTopic, unreadTopic]) {
+    await expect(topic.row.locator(".agent-unread")).toBeVisible();
+  }
+  await expect(pausedTopic.row.locator(".agent-working")).toBeVisible();
+  await pausedTopic.row.click({ button: "right" });
+  await item("暂停回复").click();
+  await expect(pausedTopic.row.locator(".agent-unread")).toBeVisible();
+
+  for (const topic of [warnTopic, dueTopic, pinnedTopic, pausedTopic]) {
+    await topic.row.click({ button: "right" });
+    await item("标为已读").click();
+    await expect(topic.row.locator(".agent-unread")).toHaveCount(0);
+  }
+  await pinnedTopic.row.click({ button: "right" });
+  await item("置顶话题").click();
+
+  // Open openTopic in a kept tab so it persists across reload.
+  await openTopic.row.click({ button: "right" });
+  await item("在新标签页打开").click();
+  await expect(openTopic.row.locator(".agent-unread")).toHaveCount(0);
+
+  const aged4dIds = [
+    dueTopic.id,
+    openTopic.id,
+    pinnedTopic.id,
+    pausedTopic.id,
+    unreadTopic.id,
+  ];
+  await page.route("**/api/overview*", async (route) => {
+    const response = await route.fetch();
+    const overview = (await response.json()) as Overview;
+    const now = Date.now();
+    const day = 24 * 60 * 60 * 1000;
+    for (const conv of overview.conversations) {
+      if (conv.id === warnTopic.id) {
+        const stamp = new Date(now - 2.5 * day).toISOString();
+        conv.finishedAt = stamp;
+        conv.messageAt = stamp;
+      } else if (aged4dIds.includes(conv.id)) {
+        const stamp = new Date(now - 4 * day).toISOString();
+        conv.finishedAt = stamp;
+        conv.messageAt = stamp;
+      }
+    }
+    await route.fulfill({ response, json: overview });
+  });
+
+  // Reset local touch timestamps from setup so backdated idle age takes effect cleanly.
+  await page.evaluate(() => {
+    const saved = JSON.parse(
+      localStorage.getItem("lever:recent-conversations") ?? "{}",
+    );
+    saved.touched = {};
+    localStorage.setItem("lever:recent-conversations", JSON.stringify(saved));
+  });
+  await page.reload();
+
+  for (const topic of [
+    warnTopic,
+    dueTopic,
+    openTopic,
+    pinnedTopic,
+    pausedTopic,
+    unreadTopic,
+  ]) {
+    await expect(topic.row).toBeVisible();
+    await expect(topic.row).not.toHaveAttribute("data-auto-clear-warning");
+  }
+
+  // Phase C: enable 3-day auto-clear (with 1-day pre-clear hint) and verify Undo + Stage 1 + guardrails.
+  await page.getByRole("button", { name: "设置", exact: true }).click();
+  await autoClearGroup.getByRole("radio", { name: "3 天", exact: true }).click();
+  await expect(
+    noticeGroup.getByRole("radio", { name: "提前 1 天", exact: true }),
+  ).toHaveAttribute("aria-checked", "true");
+
+  const clearToast = page
+    .locator("[data-sonner-toast]")
+    .filter({ hasText: "已自动清理 1 条已读会话" });
+  await expect(clearToast).toBeVisible();
+  await clearToast.getByRole("button", { name: "撤销", exact: true }).click();
+
+  await page.getByRole("button", { name: "智能体", exact: true }).click();
+  // Undo restored dueTopic and refreshed its rolling clock so it stays active without warning.
+  await expect(dueTopic.row).toBeVisible();
+  await expect(dueTopic.row).not.toHaveAttribute("data-auto-clear-warning");
+
+  // warnTopic enters Stage 1 subtle warning; hover swaps hourglass for the clear button.
+  await expect(warnTopic.row).toHaveAttribute("data-auto-clear-warning", "true");
+  const warningIcon = warnTopic.row.locator(".agent-auto-clear-notice");
+  await expect(warningIcon).toBeVisible();
+  await expect(warningIcon).toHaveAttribute(
+    "aria-label",
+    /约 12 小时后自动清理/,
+  );
+  await warnTopic.row.hover();
+  await expect(warningIcon).toHaveCSS("display", "none");
+  await expect(
+    warnTopic.row
+      .locator("..")
+      .getByRole("button", { name: "从活动列表清除 即将过期话题", exact: true }),
+  ).toHaveCSS("opacity", "1");
+
+  // Protected topics remain visible, never show warning, and pausedTopic stays resumable.
+  for (const protectedTopic of [openTopic, pinnedTopic, pausedTopic, unreadTopic]) {
+    await expect(protectedTopic.row).toBeVisible();
+    await expect(protectedTopic.row).not.toHaveAttribute(
+      "data-auto-clear-warning",
+    );
+  }
+  await pausedTopic.row.click({ button: "right" });
+  await expect(item("继续")).toBeVisible();
+  await page.keyboard.press("Escape");
+
+  // Opening and then closing warnTopic resets its rolling inactivity clock.
+  await warnTopic.row.click();
+  await expect(warnTopic.row).not.toHaveAttribute("data-auto-clear-warning");
+  const sideTabList = page.getByRole("tablist", {
+    name: "侧边分区",
+    exact: true,
+  });
+  await sideTabList
+    .getByRole("tab", { name: "即将过期话题", exact: true })
+    .hover();
+  await sideTabList
+    .getByRole("button", { name: "关闭 即将过期话题", exact: true })
+    .click();
+  await expect(warnTopic.row).toBeVisible();
+  await expect(warnTopic.row).not.toHaveAttribute("data-auto-clear-warning");
+
+  // Trigger Stage 2 again for dueTopic and verify Toast "查看" jumps to Cleared Lens.
+  await page.getByRole("button", { name: "设置", exact: true }).click();
+  await autoClearGroup.getByRole("radio", { name: "关闭", exact: true }).click();
+  await page.evaluate((id) => {
+    const saved = JSON.parse(
+      localStorage.getItem("lever:recent-conversations") ?? "{}",
+    );
+    if (saved.touched) delete saved.touched[id];
+    localStorage.setItem("lever:recent-conversations", JSON.stringify(saved));
+  }, dueTopic.id);
+  await page.reload();
+  await page.getByRole("button", { name: "设置", exact: true }).click();
+  await autoClearGroup.getByRole("radio", { name: "3 天", exact: true }).click();
+
+  const secondToast = page
+    .locator("[data-sonner-toast]")
+    .filter({ hasText: "已自动清理 1 条已读会话" });
+  await expect(secondToast).toBeVisible();
+  await secondToast.getByRole("button", { name: "查看", exact: true }).click();
+
+  const showCleared = sidebar.getByRole("button", {
+    name: "显示已清理会话",
+    exact: true,
+  });
+  await expect(showCleared).toHaveAttribute("aria-pressed", "true");
+  await expect(dueTopic.row).toHaveAttribute("data-cleared", "true");
+});

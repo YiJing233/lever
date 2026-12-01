@@ -20,10 +20,18 @@ export function loadSessionCursors(key: string): Record<string, number> {
 
 export function useConversationReadState(
   conversations: Conversation[] | undefined,
+  onSessionsRead?: (ids: string[]) => void,
 ) {
   const [cursors, setCursors] = useState(() => loadSessionCursors(storageKey));
   const [legacy] = useState(() => loadSessionCursors("lever:read-chats"));
+  const cursorsRef = useRef(cursors);
+  cursorsRef.current = cursors;
   const syncedRef = useRef<Record<string, number>>({});
+  const onSessionsReadRef = useRef(onSessionsRead);
+  onSessionsReadRef.current = onSessionsRead;
+  const hadKnownStateRef = useRef(
+    Object.keys(cursors).length > 0 || Object.keys(legacy).length > 0,
+  );
 
   const pushReadMarks = useCallback(
     (items: { sessionId: string; sequence: number }[]) => {
@@ -47,6 +55,22 @@ export function useConversationReadState(
 
   useEffect(() => {
     if (!conversations) return;
+    const newlyReadFromServer: string[] = [];
+    const hadKnownState = hadKnownStateRef.current;
+    for (const item of conversations) {
+      const prev =
+        cursors[item.id] ??
+        (cursors[item.id] === undefined ? (legacy[item.chatId] ?? 0) : 0);
+      const merged = Math.max(prev, item.readSequence ?? 0);
+      if (
+        hadKnownState &&
+        item.unreadSequence > 0 &&
+        prev < item.unreadSequence &&
+        merged >= item.unreadSequence
+      ) {
+        newlyReadFromServer.push(item.id);
+      }
+    }
     setCursors((current) => {
       let next = current;
       for (const item of conversations) {
@@ -62,6 +86,12 @@ export function useConversationReadState(
       }
       return next;
     });
+    if (conversations.length > 0) {
+      hadKnownStateRef.current = true;
+    }
+    if (newlyReadFromServer.length) {
+      onSessionsReadRef.current?.(newlyReadFromServer);
+    }
     const toSync: { sessionId: string; sequence: number }[] = [];
     for (const item of conversations) {
       const serverSeq = item.readSequence ?? 0;
@@ -128,19 +158,27 @@ export function useConversationReadState(
   }, [cursors]);
   const markConversationsRead = useCallback(
     (items: Pick<Conversation, "id" | "unreadSequence">[]) => {
+      const currentCursors = cursorsRef.current;
       const syncItems: { sessionId: string; sequence: number }[] = [];
+      const newlyRead: string[] = [];
+      for (const { id, unreadSequence } of items) {
+        if (unreadSequence > 0) {
+          syncItems.push({ sessionId: id, sequence: unreadSequence });
+        }
+        if (unreadSequence > (currentCursors[id] ?? 0)) {
+          newlyRead.push(id);
+        }
+      }
       setCursors((current) => {
         let next = current;
         for (const { id, unreadSequence } of items) {
-          if (unreadSequence > 0) {
-            syncItems.push({ sessionId: id, sequence: unreadSequence });
-          }
           if (unreadSequence <= (next[id] ?? 0)) continue;
           if (next === current) next = { ...current };
           next[id] = unreadSequence;
         }
         return next;
       });
+      if (newlyRead.length) onSessionsReadRef.current?.(newlyRead);
       if (syncItems.length) pushReadMarks(syncItems);
     },
     [pushReadMarks],

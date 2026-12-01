@@ -930,6 +930,33 @@ button:focus-visible,
   height: 5px;
   flex-shrink: 0;
 }
+.agent-activity-item[data-auto-clear-warning="true"] {
+  color: color-mix(
+    in oklab,
+    var(--sidebar-foreground) 74%,
+    var(--muted-foreground)
+  );
+}
+.agent-activity-row:where(:hover)
+  > .agent-activity-item[data-auto-clear-warning="true"],
+.agent-activity-item[data-auto-clear-warning="true"]:is(
+    .selected,
+    :focus-visible
+  ) {
+  color: var(--sidebar-foreground);
+}
+.agent-auto-clear-notice {
+  width: 11px;
+  height: 11px;
+  flex-shrink: 0;
+  color: var(--muted-foreground);
+  opacity: 0.72;
+}
+@media (hover: hover) {
+  .agent-activity-row:is(:hover, :has(:focus-visible)) .agent-auto-clear-notice {
+    display: none;
+  }
+}
 .agent-activity-action {
   position: absolute;
   top: 50%;

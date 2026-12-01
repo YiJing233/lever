@@ -48,6 +48,7 @@ import { WorkspaceDivider } from "@/components/workbench/WorkspaceDivider";
 import {
   selectAgentActivity,
   selectWorkbenchOverview,
+  type WorkbenchOverview,
 } from "@/components/workbench/workbenchOverview";
 import { WorkspaceLayout } from "@/components/workbench/WorkspaceLayout";
 import { WorkspaceStart } from "@/components/workbench/WorkspaceStart";
@@ -121,6 +122,7 @@ import {
   type ComposerInsertion,
 } from "@/features/chat/ComposerContext";
 import {
+  conversationDraftKey,
   hasStoredComposerInput,
   saveComposerDraft,
   useComposerDraftActivity,
@@ -156,6 +158,12 @@ import {
 } from "@/features/agents/desktopNotifications";
 import { useConversationReadState } from "@/features/agents/useConversationReadState";
 import { useRecentState } from "@/features/agents/useRecentState";
+import {
+  collectOpenSessionIds,
+  conversationAutoClearBaseMs,
+  evaluateAutoClear,
+  type AutoClearEvaluation,
+} from "@/features/agents/autoClear";
 import {
   NodeDirectory,
   NodeFilter,
@@ -246,6 +254,13 @@ const WorkspaceNotes = lazy(() => import("@/features/tasks/WorkspaceNotes"));
 const BrowserPanel = lazy(() => import("@/features/browser/BrowserPanel"));
 const windowsDesktop = isDesktop && runtime().platform === "win32";
 const noAgents: Agent[] = [];
+const noAutoClearPlan = {
+  warnings: new Map<string, AutoClearEvaluation>() as ReadonlyMap<
+    string,
+    AutoClearEvaluation
+  >,
+  due: [] as Conversation[],
+};
 const noProjects: Project[] = [];
 const noChats: Overview["chats"] = [];
 const noRequests: Overview["requests"] = [];
@@ -487,7 +502,10 @@ export default function App() {
     focused,
     markRead,
     markConversationsRead,
-  } = useConversationReadState(overview.data?.conversations);
+  } = useConversationReadState(
+    overview.data?.conversations,
+    recentState.touchConversations,
+  );
   useEffect(() => {
     recentState.syncServerCleared(overview.data?.conversations);
     recentState.syncServerPinned(overview.data?.conversations);
@@ -744,6 +762,197 @@ export default function App() {
       : activeTab?.kind === "chat" && !activeTab.expandedTopicId
         ? activeTab.id
         : undefined;
+  const [sidebarInteracting, setSidebarInteracting] = useState(false);
+  const [revealClearedNonce, setRevealClearedNonce] = useState(0);
+  const [autoClearNowMs, setAutoClearNowMs] = useState(() => Date.now());
+  const autoClearDays = preferences.sidebarAutoClearDays;
+  const autoClearNoticeHours = preferences.sidebarAutoClearNoticeHours;
+
+  useEffect(() => {
+    if (autoClearDays === null) return;
+    const refresh = () => setAutoClearNowMs(Date.now());
+    refresh();
+    const timer = window.setInterval(refresh, 60_000);
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") refresh();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("focus", refresh);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("focus", refresh);
+    };
+  }, [autoClearDays, autoClearNoticeHours]);
+
+  const openSessionIds = useMemo(() => {
+    const allWorkspaces = selected
+      ? { ...workspaces, [selected]: workspace }
+      : workspaces;
+    return collectOpenSessionIds(
+      allWorkspaces,
+      overview.data?.conversations ?? [],
+      selectedSessionId,
+    );
+  }, [
+    workspaces,
+    workspace,
+    selected,
+    overview.data?.conversations,
+    selectedSessionId,
+  ]);
+
+  const prevOpenSessionIdsRef = useRef<Set<string> | null>(null);
+  useEffect(() => {
+    const prev = prevOpenSessionIdsRef.current;
+    if (prev) {
+      const closed: string[] = [];
+      for (const id of prev) {
+        if (!openSessionIds.has(id)) closed.push(id);
+      }
+      if (closed.length) recentState.touchConversations(closed);
+    }
+    prevOpenSessionIdsRef.current = new Set(openSessionIds);
+  }, [openSessionIds, recentState.touchConversations]);
+
+  useEffect(() => {
+    if (page === "agents" && selectedSessionId) {
+      recentState.touchConversations([selectedSessionId], {
+        minIntervalMs: 60_000,
+      });
+    }
+  }, [page, selectedSessionId, recentState.touchConversations]);
+
+  const autoClearPlan = useMemo(() => {
+    if (autoClearDays === null || !agentActivity) {
+      return noAutoClearPlan;
+    }
+    const warnings = new Map<string, AutoClearEvaluation>();
+    const due: Conversation[] = [];
+    const agentsById = new Map(
+      agentActivity.agents.map((item) => [item.id, item]),
+    );
+    const chatsById = new Map(
+      agentActivity.chats.map((item) => [item.id, item]),
+    );
+    const runsBySession = new Map<string, WorkbenchOverview["runs"]>();
+    for (const run of agentActivity.runs) {
+      const list = runsBySession.get(run.sessionId);
+      if (list) list.push(run);
+      else runsBySession.set(run.sessionId, [run]);
+    }
+    const pendingSessions = new Set(
+      agentActivity.requests.map((request) => request.sessionId),
+    );
+    for (const conversation of agentActivity.conversations) {
+      const owner = agentsById.get(conversation.agentId);
+      const chat = chatsById.get(conversation.chatId);
+      if (!owner || owner.archived || !chat) continue;
+      const sessionRuns = runsBySession.get(conversation.id);
+      const hasActiveOrWaitingRun = Boolean(
+        sessionRuns?.some(
+          (run) =>
+            (run.status !== "queued" && run.status !== "paused") || run.waiting,
+        ),
+      );
+      const hasPausedOrQueuedRun = Boolean(
+        sessionRuns?.some(
+          (run) => run.status === "paused" || run.status === "queued",
+        ),
+      );
+      const draftKey = conversationDraftKey(conversation);
+      const unread =
+        conversation.unreadSequence > (readCursors[conversation.id] ?? 0);
+      const clearedSequence = Math.max(
+        recentState.cleared[conversation.id] ?? 0,
+        conversation.clearedSequence ?? 0,
+      );
+      const pinned =
+        recentState.pinnedIds.has(conversation.id) ||
+        (conversation.pinnedAt ?? 0) > 0;
+      const evaluation = evaluateAutoClear(
+        {
+          id: conversation.id,
+          unreadSequence: conversation.unreadSequence,
+          clearedSequence,
+          unread,
+          hasActiveOrWaitingRun,
+          hasPausedOrQueuedRun,
+          pending: pendingSessions.has(conversation.id),
+          hasDraft: draftKeys.has(draftKey),
+          pinned,
+          openInTab: openSessionIds.has(conversation.id),
+          lastActiveAtMs: conversationAutoClearBaseMs(
+            conversation,
+            chat,
+            recentState.touched[conversation.id],
+          ),
+        },
+        {
+          autoClearDays,
+          noticeHours: autoClearNoticeHours,
+          nowMs: autoClearNowMs,
+        },
+      );
+      if (evaluation.phase === "warning") {
+        warnings.set(conversation.id, evaluation);
+      } else if (evaluation.phase === "due") {
+        due.push(conversation);
+      }
+    }
+    return warnings.size === 0 && due.length === 0
+      ? noAutoClearPlan
+      : { warnings, due };
+  }, [
+    autoClearDays,
+    autoClearNoticeHours,
+    autoClearNowMs,
+    agentActivity,
+    readCursors,
+    recentState.cleared,
+    recentState.pinnedIds,
+    recentState.touched,
+    draftKeys,
+    openSessionIds,
+  ]);
+
+  useEffect(() => {
+    if (
+      !overview.isSuccess ||
+      autoClearDays === null ||
+      sidebarInteracting ||
+      autoClearPlan.due.length === 0
+    ) {
+      return;
+    }
+    const items = autoClearPlan.due;
+    const ids = items.map((item) => item.id);
+    recentState.clearConversations(items);
+    toast(t("agents.autoClearedToast", { count: items.length }), {
+      id: `sidebar-auto-clear:${ids.join(",")}`,
+      duration: 8000,
+      action: {
+        label: t("agents.autoClearUndo"),
+        onClick: () => recentState.restoreConversations(ids),
+      },
+      cancel: {
+        label: t("agents.autoClearViewCleared"),
+        onClick: () => {
+          setPage("agents");
+          setSidebar(true);
+          setRevealClearedNonce((count) => count + 1);
+        },
+      },
+    });
+  }, [
+    overview.isSuccess,
+    autoClearDays,
+    sidebarInteracting,
+    autoClearPlan.due,
+    recentState.clearConversations,
+    recentState.restoreConversations,
+    t,
+  ]);
   const activeSessionId =
     activeTab?.sessionId ?? activeTab?.diff?.sessionId ?? selectedSessionId;
   const gitConversation = useMemo(
@@ -2403,6 +2612,9 @@ export default function App() {
                   selectedSessionId={selectedSessionId}
                   selectedDraftKey={selectedDraftKey}
                   visible={page === "agents" && sidebar}
+                  autoClearWarnings={autoClearPlan.warnings}
+                  revealClearedNonce={revealClearedNonce}
+                  onInteractingChange={setSidebarInteracting}
                   onShared={openSharedConversation}
                   onSearch={(event) =>
                     showWorkspaceSearch({ trigger: event.currentTarget })

@@ -69,6 +69,13 @@ import { ShortcutSettings, shortcutGroups } from "./ShortcutSettings";
 import { formatShortcut, isMac, pasteAsTextShortcut } from "./shortcuts";
 import { SecondarySidebar } from "@/components/workbench/SecondarySidebar";
 import { AgentAvatar } from "@/features/agents/AgentAvatar";
+import {
+  isSidebarAutoClearDays,
+  isSidebarAutoClearNoticeHours,
+  noticeHourOptionsForDays,
+  resolveAutoClearNoticeHours,
+  sidebarAutoClearDaysOptions,
+} from "@/features/agents/autoClear";
 import { hasDesktopNotifications } from "@/features/agents/desktopNotifications";
 import { useProviders } from "@/features/runtime/queries";
 import { AutomationTimePicker } from "@/features/automations/AutomationTimePicker";
@@ -161,6 +168,10 @@ const sectionGroups = [
           "agentTopicSort.created-asc",
           "agentTopicSort.created-desc",
           "agentTopicSort.recent",
+          "sidebarAutoClear",
+          "sidebarAutoClearDescription",
+          "sidebarAutoClearNotice",
+          "sidebarAutoClearNoticeDescription",
           "maxWorkspaceTabs",
           "maxWorkspaceTabsDescription",
           "notifications",
@@ -751,6 +762,71 @@ export function SettingsPage({
                   label: t(`settings.agentTopicSort.${value}`),
                 }))}
               />
+              <SettingsChoiceRow
+                title={t("settings.sidebarAutoClear")}
+                description={t("settings.sidebarAutoClearDescription")}
+                value={
+                  preferences.sidebarAutoClearDays === null
+                    ? "off"
+                    : String(preferences.sidebarAutoClearDays)
+                }
+                onChange={(value) => {
+                  if (value === "off") {
+                    preference.mutate({ sidebarAutoClearDays: null });
+                    return;
+                  }
+                  const days = Number(value);
+                  if (!isSidebarAutoClearDays(days)) return;
+                  preference.mutate({
+                    sidebarAutoClearDays: days,
+                    sidebarAutoClearNoticeHours: resolveAutoClearNoticeHours(
+                      days,
+                      preferences.sidebarAutoClearNoticeHours,
+                    ),
+                  });
+                }}
+                options={[
+                  { value: "off", label: t("settings.sidebarAutoClear.off") },
+                  ...sidebarAutoClearDaysOptions.map((days) => ({
+                    value: String(days),
+                    label: t(`settings.sidebarAutoClear.${days}`),
+                  })),
+                ]}
+              />
+              {preferences.sidebarAutoClearDays !== null && (
+                <SettingsChoiceRow
+                  title={t("settings.sidebarAutoClearNotice")}
+                  description={t("settings.sidebarAutoClearNoticeDescription")}
+                  value={(() => {
+                    const resolved = resolveAutoClearNoticeHours(
+                      preferences.sidebarAutoClearDays,
+                      preferences.sidebarAutoClearNoticeHours,
+                    );
+                    return resolved === null ? "off" : String(resolved);
+                  })()}
+                  onChange={(value) => {
+                    if (value === "off") {
+                      preference.mutate({ sidebarAutoClearNoticeHours: null });
+                      return;
+                    }
+                    const hours = Number(value);
+                    if (!isSidebarAutoClearNoticeHours(hours)) return;
+                    preference.mutate({
+                      sidebarAutoClearNoticeHours: hours,
+                    });
+                  }}
+                  options={noticeHourOptionsForDays(
+                    preferences.sidebarAutoClearDays,
+                  ).map((hours) => ({
+                    value: hours === null ? "off" : String(hours),
+                    label: t(
+                      hours === null
+                        ? "settings.sidebarAutoClearNotice.off"
+                        : `settings.sidebarAutoClearNotice.${hours}`,
+                    ),
+                  }))}
+                />
+              )}
               <WorkspaceTabLimitSetting
                 value={preferences.maxWorkspaceTabs}
                 onChange={(maxWorkspaceTabs) =>
