@@ -1128,26 +1128,23 @@ func (s *Server) routes(mux *http.ServeMux) {
 
 func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	id := s.App.Store.DeviceID
-	lazy := r.URL.Query().Get("toolOutput") == "lazy"
-	project := func(e *model.Event) (bool, error) {
-		if lazy && e.Run != nil {
+	options := eventstream.StreamOptions(r.URL.Query())
+	view := eventstream.View{Project: func(e *model.Event) {
+		e.NodeID = id
+		if options.Lazy && e.Run != nil {
 			run := *e.Run
 			deferRunToolOutput(&run)
 			e.Run = &run
 		}
-		return true, nil
-	}
+	}}
 	if r.URL.Query().Get("scope") == "local" {
-		eventstream.Serve(w, r, s.App.Store, nil, func(e *model.Event) (bool, error) {
-			e.NodeID = id
-			return project(e)
-		})
+		eventstream.Serve(w, r, s.App.Store, nil, view)
 		return
 	}
 	eventstream.Merge(w, r, id, func(ctx context.Context) map[string]eventstream.Source {
-		sources := s.Remote.EventSources(ctx)
+		sources := s.Remote.EventSources(ctx, options)
 		if r.URL.Query().Get("scope") != "remote" {
-			sources[id] = eventstream.LocalVisibleLazy(s.App.Store, lazy, project)
+			sources[id] = eventstream.Local(s.App.Store, options, view)
 		}
 		return sources
 	})

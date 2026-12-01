@@ -315,7 +315,7 @@ func (h *Host) followNode(ctx context.Context, n *connectedNode) {
 				h.nodesMu.RUnlock()
 				go func(done chan struct{}, after int64) {
 					defer close(done)
-					resp, err := n.router.Open(child, "GET", "/events?after="+strconv.FormatInt(after, 10), nil, nil)
+					resp, err := n.router.Open(child, "GET", "/events?mode=signal&toolOutput=lazy&after="+strconv.FormatInt(after, 10), nil, nil)
 					if err != nil {
 						return
 					}
@@ -422,7 +422,7 @@ func (h *Host) RouteNode(w http.ResponseWriter, r *http.Request) {
 
 }
 
-func (h *Host) EventSources(ctx context.Context) map[string]eventstream.Source {
+func (h *Host) EventSources(ctx context.Context, options eventstream.Options) map[string]eventstream.Source {
 	sources := map[string]eventstream.Source{}
 	h.nodesMu.RLock()
 	defer h.nodesMu.RUnlock()
@@ -439,7 +439,7 @@ func (h *Host) EventSources(ctx context.Context) map[string]eventstream.Source {
 					node.wakeWatch()
 				}
 			}()
-			resp, err := node.router.Open(ctx, "GET", "/events?after="+strconv.FormatInt(after, 10), nil, nil)
+			resp, err := node.router.Open(ctx, "GET", "/events?after="+strconv.FormatInt(after, 10)+options.PeerQuery(), nil, nil)
 			if err != nil {
 				return err
 			}

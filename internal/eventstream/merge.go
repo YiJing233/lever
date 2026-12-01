@@ -80,6 +80,7 @@ func Merge(w http.ResponseWriter, r *http.Request, local string, sources func(co
 		raw = r.URL.Query().Get("after")
 	}
 	cursors := mergeCursors(raw, local)
+	signals := StreamOptions(r.URL.Query()).Signal
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Accel-Buffering", "no")
@@ -154,6 +155,9 @@ func Merge(w http.ResponseWriter, r *http.Request, local string, sources func(co
 				continue
 			}
 			ev.NodeID = item.node
+			if signals {
+				ev = signal(ev)
+			}
 			if item.rec.Type == "reset" {
 				ev.Type = "reset"
 			}

@@ -917,9 +917,9 @@ func (q *peerRequest) events(w http.ResponseWriter, r *http.Request) (any, error
 	// Works events are opt-in so older clients keep their chat-only stream.
 	works := r.URL.Query().Get("scope") == "all" && q.policy.level.Allows(p.AccessWorkspace)
 	eventstream.Serve(w, r, q.host.App.Store, func() bool {
-		_, err := q.host.peerPolicy(ctx, q.actor)
-		return err == nil
-	}, func(e *model.Event) (bool, error) {
+		policy, err := q.host.peerPolicy(ctx, q.actor)
+		return err == nil && policy == q.policy
+	}, eventstream.View{Visible: func(e *model.Event) (bool, error) {
 		if works && e.ChatID == "" && worksEvents[e.Type] {
 			e.NodeID = q.host.App.Store.DeviceID
 			return true, nil
@@ -932,6 +932,8 @@ func (q *peerRequest) events(w http.ResponseWriter, r *http.Request) (any, error
 		if errors.Is(err, sql.ErrNoRows) {
 			return false, nil
 		}
+		return err == nil, err
+	}, Project: func(e *model.Event) {
 		if e.Run != nil {
 			run := *e.Run
 			peerRun(&run, q.policy.level.Allows(p.AccessWorkspace))
@@ -942,8 +944,7 @@ func (q *peerRequest) events(w http.ResponseWriter, r *http.Request) (any, error
 			conversation.PrimaryRootID, conversation.UsesAgentScope = "", false
 			e.Conversation = &conversation
 		}
-		return err == nil, err
-	})
+	}})
 	return nil, nil
 }
 

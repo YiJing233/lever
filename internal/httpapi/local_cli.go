@@ -594,18 +594,20 @@ ORDER BY json_extract(c.data,'$.updatedAt') DESC, c.rowid DESC LIMIT ?`, agentID
 		flusher.Flush()
 		sent := 0
 		for {
-			events, full, err := a.Store.Events(r.Context(), cursor)
+			page, err := a.Store.ReplayPage(r.Context(), cursor)
 			if err != nil {
 				return
 			}
+			cursor = page.Cursor
+			events := slices.DeleteFunc(page.Events, func(event model.Event) bool {
+				return (len(types) > 0 && !slices.Contains(types, event.Type)) || (chatFilter != "" && event.ChatID != chatFilter)
+			})
+			if page.Reset {
+				events = []model.Event{{Type: "reset", Sequence: cursor}}
+			} else if err := a.Store.HydrateEvents(r.Context(), events, false); err != nil {
+				return
+			}
 			for _, event := range events {
-				cursor = event.Sequence
-				if len(types) > 0 && !slices.Contains(types, event.Type) {
-					continue
-				}
-				if chatFilter != "" && event.ChatID != chatFilter {
-					continue
-				}
 				if _, err := fmt.Fprintln(w, store.JSON(event)); err != nil {
 					return
 				}
@@ -615,7 +617,7 @@ ORDER BY json_extract(c.data,'$.updatedAt') DESC, c.rowid DESC LIMIT ?`, agentID
 					return
 				}
 			}
-			if full {
+			if page.Full {
 				continue
 			}
 			select {

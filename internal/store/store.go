@@ -724,18 +724,41 @@ func (s *Store) Subscribe() (<-chan struct{}, func()) {
 // Events keeps the last cursor in each group of consecutive updates to the same
 // run. The second result reports whether the original page was full.
 func (s *Store) Events(ctx context.Context, after int64) ([]model.Event, bool, error) {
-	return s.EventsLazy(ctx, after, false)
+	page, err := s.ReplayPage(ctx, after)
+	if err == nil {
+		err = s.HydrateEvents(ctx, page.Events, false)
+	}
+	return page.Events, page.Full, err
 }
 
-func (s *Store) EventsLazy(ctx context.Context, after int64, lazyToolOutputs bool) ([]model.Event, bool, error) {
+type ReplayPage struct {
+	Events []model.Event
+	Cursor int64
+	Full   bool
+	Reset  bool
+}
+
+func (s *Store) ReplayPage(ctx context.Context, after int64) (ReplayPage, error) {
 	const pageSize = 100
-	db := s.ReadDB()
-	rows, err := db.QueryContext(ctx, "SELECT sequence,data FROM events WHERE sequence>? ORDER BY sequence LIMIT ?", after, pageSize)
+	page := ReplayPage{Cursor: after}
+	tx, err := s.ReadDB().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		return nil, false, err
+		return page, err
+	}
+	defer tx.Rollback()
+	var first, last int64
+	if err := tx.QueryRowContext(ctx, "SELECT coalesce((SELECT min(sequence) FROM events),0), coalesce((SELECT max(sequence) FROM events),0)").Scan(&first, &last); err != nil {
+		return page, err
+	}
+	if after < first-1 || after > last {
+		page.Reset, page.Cursor = true, last
+		return page, nil
+	}
+	rows, err := tx.QueryContext(ctx, "SELECT sequence,data FROM events WHERE sequence>? ORDER BY sequence LIMIT ?", after, pageSize)
+	if err != nil {
+		return page, err
 	}
 	defer rows.Close()
-	result := []model.Event{}
 	scanned := 0
 	for rows.Next() {
 		scanned++
@@ -743,43 +766,44 @@ func (s *Store) EventsLazy(ctx context.Context, after int64, lazyToolOutputs boo
 		var raw string
 		var seq int64
 		if err := rows.Scan(&seq, &raw); err != nil {
-			return nil, false, err
+			return page, err
 		}
 		if err := json.Unmarshal([]byte(raw), &e); err != nil {
-			return nil, false, err
+			return page, err
 		}
 		e.Sequence = seq
-		if n := len(result); n > 0 && e.Type == "run" && e.RunID != "" {
-			prev := &result[n-1]
+		page.Cursor = seq
+		if n := len(page.Events); n > 0 && e.Type == "run" && e.RunID != "" {
+			prev := &page.Events[n-1]
 			if prev.Type == e.Type && prev.ChatID == e.ChatID && prev.RunID == e.RunID {
 				*prev = e
 				continue
 			}
 		}
-		result = append(result, e)
+		page.Events = append(page.Events, e)
 	}
-	if err := rows.Err(); err != nil {
-		return nil, false, err
-	}
-	if err := rows.Close(); err != nil {
-		return nil, false, err
-	}
+	page.Full = scanned == pageSize
+	return page, rows.Err()
+}
+
+func (s *Store) HydrateEvents(ctx context.Context, events []model.Event, lazyToolOutputs bool) error {
+	db := s.ReadDB()
 	runs := map[string]*model.Run{}
 	requests := map[string]*model.Request{}
 	conversations := map[string]*model.Conversation{}
-	for i := range result {
-		e := &result[i]
+	for i := range events {
+		e := &events[i]
 		var sessionID string
 		if e.RunID != "" {
 			if runs[e.RunID] == nil {
 				v, err := Get[model.Run](ctx, db, `SELECT `+RunWithOverviewFields+` FROM runs r
 LEFT JOIN channel_deliveries d ON d.run_id=r.id AND d.part='answer' WHERE r.id=?`, e.RunID)
 				if err != nil {
-					return nil, false, err
+					return err
 				}
 				if !lazyToolOutputs {
 					if err := HydrateRunToolOutputs(ctx, db, &v); err != nil {
-						return nil, false, err
+						return err
 					}
 				}
 				runs[e.RunID] = &v
@@ -791,7 +815,7 @@ LEFT JOIN channel_deliveries d ON d.run_id=r.id AND d.part='answer' WHERE r.id=?
 			if requests[e.RequestID] == nil {
 				v, err := Get[model.Request](ctx, db, "SELECT data FROM requests WHERE id=?", e.RequestID)
 				if err != nil {
-					return nil, false, err
+					return err
 				}
 				requests[e.RequestID] = &v
 			}
@@ -802,7 +826,7 @@ LEFT JOIN channel_deliveries d ON d.run_id=r.id AND d.part='answer' WHERE r.id=?
 			if conversations[sessionID] == nil {
 				v, err := Get[model.Conversation](ctx, db, ConversationQuery+" WHERE s.id=?", sessionID)
 				if err != nil {
-					return nil, false, err
+					return err
 				}
 				conversations[sessionID] = &v
 			}
@@ -811,7 +835,7 @@ LEFT JOIN channel_deliveries d ON d.run_id=r.id AND d.part='answer' WHERE r.id=?
 			}
 		}
 	}
-	return result, scanned == pageSize, nil
+	return nil
 }
 
 type RestartRun struct {

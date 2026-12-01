@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -124,5 +125,61 @@ func TestReplayCoalescesAdjacentRunUpdates(t *testing.T) {
 				t.Fatalf("replayed offsets %v, want %v", offsets, test.offsets)
 			}
 		})
+	}
+}
+
+func TestBackgroundReplayNeverLoadsTranscripts(t *testing.T) {
+	f := newFixture(t)
+	f.startLocalCLI()
+	var cursor int64
+	if err := f.a.Store.Write(t.Context(), func(tx *sql.Tx) error {
+		if err := tx.QueryRow("SELECT coalesce(max(sequence),0) FROM events").Scan(&cursor); err != nil {
+			return err
+		}
+		if err := store.Event(tx, model.Event{Type: "run", ChatID: "hidden", RunID: "not-in-store"}); err != nil {
+			return err
+		}
+		return store.Event(tx, model.Event{Type: "conversation-read", ChatID: "visible", SessionID: "session", ReadSequence: 22, Conversation: &model.Conversation{Preview: "private transcript"}})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, signals := range []bool{false, true} {
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		var seen []model.Event
+		source := eventstream.Local(f.a.Store, eventstream.Options{Signal: signals}, eventstream.View{Visible: func(e *model.Event) (bool, error) { return signals || e.ChatID == "visible", nil }})
+		err := source(ctx, cursor, func(record eventstream.Record) error {
+			var e model.Event
+			if err := json.Unmarshal(record.Data, &e); err != nil {
+				return err
+			}
+			seen = append(seen, e)
+			if e.Type == "conversation-read" {
+				return io.EOF
+			}
+			return nil
+		})
+		cancel()
+		if !errors.Is(err, io.EOF) || len(seen) == 0 {
+			t.Fatal(signals, seen, err)
+		}
+		last := seen[len(seen)-1]
+		if last.ReadSequence != 22 || last.Sequence != cursor+2 || (signals && (len(seen) != 2 || last.Conversation != nil || seen[0].RunID != "not-in-store")) || (!signals && (len(seen) != 1 || last.Conversation == nil)) {
+			t.Fatal(seen)
+		}
+	}
+	var out bytes.Buffer
+	if _, err := cli.Run([]string{"events", "tail", "--after", strconv.FormatInt(cursor, 10), "--chat", "visible", "--limit", "1", "--timeout", "2s"}, f.a.Store.Dir, &out, io.Discard); err != nil || !strings.Contains(out.String(), "conversation-read") {
+		t.Fatalf("filtered tail %s: %v", out.String(), err)
+	}
+	if _, err := f.a.Store.DB.Exec("DELETE FROM events WHERE sequence<=?", cursor+1); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if _, err := cli.Run([]string{"events", "tail", "--after", strconv.FormatInt(cursor, 10), "--type", "run", "--limit", "1", "--timeout", "2s"}, f.a.Store.Dir, &out, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	var reset model.Event
+	if err := json.Unmarshal(out.Bytes(), &reset); err != nil || reset.Type != "reset" || reset.Sequence != cursor+2 {
+		t.Fatalf("reset %s: %v", out.String(), err)
 	}
 }

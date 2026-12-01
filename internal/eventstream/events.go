@@ -4,56 +4,77 @@ package eventstream
 import (
 	"context"
 	"fmt"
-	"lever/internal/model"
-	"lever/internal/store"
 	"net/http"
+	"net/url"
 	"strconv"
 	"time"
+
+	"lever/internal/model"
+	"lever/internal/store"
 )
 
-func Serve(w http.ResponseWriter, r *http.Request, st *store.Store, authorize func() bool, visible func(*model.Event) (bool, error)) {
+type View struct {
+	Visible func(*model.Event) (bool, error)
+	Project func(*model.Event)
+}
+
+type Options struct {
+	Signal, Lazy bool
+}
+
+func StreamOptions(query url.Values) Options {
+	return Options{Signal: query.Get("mode") == "signal", Lazy: query.Get("toolOutput") == "lazy"}
+}
+
+func (o Options) PeerQuery() string {
+	if o.Signal {
+		return "&mode=signal&toolOutput=lazy"
+	}
+	if o.Lazy {
+		return "&toolOutput=lazy"
+	}
+	return ""
+}
+
+func signal(e model.Event) model.Event {
+	return model.Event{Type: e.Type, Sequence: e.Sequence, ChatID: e.ChatID, SessionID: e.SessionID, RunID: e.RunID, RequestID: e.RequestID, ReadSequence: e.ReadSequence, NodeID: e.NodeID}
+}
+
+func Serve(w http.ResponseWriter, r *http.Request, st *store.Store, authorize func() bool, view View) {
 	f, ok := w.(http.Flusher)
 	if !ok {
 		http.Error(w, "Streaming unavailable", 500)
 		return
 	}
-	cursor, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
+	query := r.URL.Query()
+	cursor, _ := strconv.ParseInt(query.Get("after"), 10, 64)
 	if h := r.Header.Get("Last-Event-ID"); h != "" {
 		cursor, _ = strconv.ParseInt(h, 10, 64)
 	}
-	lazy := r.URL.Query().Get("toolOutput") == "lazy"
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
 	f.Flush()
-	_ = fromStore(r.Context(), st, cursor, lazy, authorize, visible, func(rec Record) error {
-		if rec.Type == "heartbeat" {
-			_, err := fmt.Fprint(w, ": heartbeat\n\n")
-			f.Flush()
-			return err
+	options := StreamOptions(query)
+	_ = fromStore(r.Context(), st, cursor, options, authorize, view, func(rec Record) error {
+		var err error
+		switch rec.Type {
+		case "heartbeat":
+			_, err = fmt.Fprint(w, ": heartbeat\n\n")
+		case "reset":
+			_, err = fmt.Fprintf(w, "id: %d\nevent: reset\ndata: {}\n\n", rec.ID)
+		default:
+			_, err = fmt.Fprintf(w, "id: %d\ndata: %s\n\n", rec.ID, rec.Data)
 		}
-		var kind string
-		if rec.Type != "" {
-			kind = "event: " + rec.Type + "\n"
-		}
-		_, err := fmt.Fprintf(w, "id: %d\n%sdata: %s\n\n", rec.ID, kind, rec.Data)
 		f.Flush()
 		return err
 	})
 }
 
-func Local(st *store.Store) Source {
-	return LocalVisible(st, nil)
-}
-
-func LocalVisible(st *store.Store, visible func(*model.Event) (bool, error)) Source {
-	return LocalVisibleLazy(st, false, visible)
-}
-
-func LocalVisibleLazy(st *store.Store, lazyToolOutputs bool, visible func(*model.Event) (bool, error)) Source {
+func Local(st *store.Store, options Options, view View) Source {
 	return func(ctx context.Context, cursor int64, emit func(Record) error) error {
-		return fromStore(ctx, st, cursor, lazyToolOutputs, nil, visible, func(rec Record) error {
+		return fromStore(ctx, st, cursor, options, nil, view, func(rec Record) error {
 			if rec.Type == "heartbeat" {
 				return nil
 			}
@@ -61,33 +82,54 @@ func LocalVisibleLazy(st *store.Store, lazyToolOutputs bool, visible func(*model
 		})
 	}
 }
-func fromStore(ctx context.Context, st *store.Store, cursor int64, lazyToolOutputs bool, authorize func() bool, visible func(*model.Event) (bool, error), emit func(Record) error) error {
+
+func fromStore(ctx context.Context, st *store.Store, cursor int64, options Options, authorize func() bool, view View, emit func(Record) error) error {
 	ch, unsubscribe := st.Subscribe()
 	defer unsubscribe()
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
+	canSee := func(event *model.Event) (bool, error) {
+		if view.Visible == nil {
+			return true, nil
+		}
+		return view.Visible(event)
+	}
 	for ctx.Err() == nil {
 		if authorize != nil && !authorize() {
 			return nil
 		}
-		var min, max int64
-		if err := st.ReadDB().QueryRowContext(ctx, "SELECT coalesce(min(sequence),0),coalesce(max(sequence),0) FROM events").Scan(&min, &max); err != nil {
-			return err
-		}
-		if cursor < min-1 || cursor > max {
-			cursor = max
-			if err := emit(Record{ID: max, Type: "reset", Data: []byte("{}")}); err != nil {
-				return err
-			}
-		}
-		events, full, err := st.EventsLazy(ctx, cursor, lazyToolOutputs)
+		page, err := st.ReplayPage(ctx, cursor)
 		if err != nil {
 			return err
 		}
-		for _, e := range events {
-			cursor = e.Sequence
-			if visible != nil {
-				ok, err := visible(&e)
+		cursor = page.Cursor
+		if page.Reset {
+			if err := emit(Record{ID: cursor, Type: "reset", Data: []byte("{}")}); err != nil {
+				return err
+			}
+		}
+		visible := page.Events
+		if !options.Signal {
+			visible = visible[:0]
+			for _, e := range page.Events {
+				ok, err := canSee(&e)
+				if err != nil {
+					return err
+				}
+				if ok {
+					visible = append(visible, e)
+				}
+			}
+			if err := st.HydrateEvents(ctx, visible, options.Lazy); err != nil {
+				return err
+			}
+		}
+		for _, e := range visible {
+			if authorize != nil && !authorize() {
+				return nil
+			}
+			if options.Signal || authorize != nil {
+				ok, err := canSee(&e)
 				if err != nil {
 					return err
 				}
@@ -95,11 +137,17 @@ func fromStore(ctx context.Context, st *store.Store, cursor int64, lazyToolOutpu
 					continue
 				}
 			}
+			if options.Signal {
+				e = signal(e)
+			}
+			if view.Project != nil {
+				view.Project(&e)
+			}
 			if err := emit(Record{ID: e.Sequence, Data: []byte(store.JSON(e))}); err != nil {
 				return err
 			}
 		}
-		if full {
+		if page.Full {
 			continue
 		}
 		select {

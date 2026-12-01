@@ -34,7 +34,7 @@ export function useNodeDirectory() {
       .replace(/\//g, "_")
       .replace(/=+$/, "");
     const stream = new EventSource(
-      `/api/events?scope=remote&after=v1.${cursor}`,
+      `/api/events?scope=remote&mode=signal&after=v1.${cursor}`,
     );
     stream.onmessage = ({ data }) => {
       const e = JSON.parse(data) as LeverEvent;
