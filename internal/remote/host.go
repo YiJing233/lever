@@ -528,10 +528,10 @@ func (h *Host) sync(ctx context.Context, c *connection) error {
 		}
 		if supportsLiveRuns {
 			var rev int64
-			_ = h.App.Store.DB.QueryRowContext(ctx, "SELECT revision FROM peer_clock WHERE singleton=1").Scan(&rev)
+			_ = h.App.Store.ReadDB().QueryRowContext(ctx, "SELECT revision FROM peer_clock WHERE singleton=1").Scan(&rev)
 			if force || rev != lastLiveRunsRev || (!lastLiveRunsEmpty && time.Since(checkedLiveRunsAt) >= 5*time.Second) {
 				checkedLiveRunsAt = time.Now()
-				if items, err := liveRunsSnapshot(ctx, h.App.Store.DB, m.Hub.ID, m.SpaceID); err == nil {
+				if items, err := liveRunsSnapshot(ctx, h.App.Store.ReadDB(), m.Hub.ID, m.SpaceID); err == nil {
 					lastLiveRunsRev = rev
 					digest := store.JSON(items)
 					if force || digest != lastLiveRunsDigest {

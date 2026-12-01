@@ -13,7 +13,11 @@ const WorksEventTypes = `'task-note','note-handover','work-items','external-task
 func initPeerCheckpoints(tx *sql.Tx) error {
 	if _, err := tx.Exec(`CREATE TABLE IF NOT EXISTS peer_clock(singleton INTEGER PRIMARY KEY, revision INTEGER NOT NULL, visibility INTEGER NOT NULL);
 		INSERT OR IGNORE INTO peer_clock(singleton,revision,visibility) VALUES(1,1,1);
-		CREATE TABLE IF NOT EXISTS peer_chat_revisions(chat_id TEXT PRIMARY KEY REFERENCES chats ON DELETE CASCADE,revision INTEGER NOT NULL)`); err != nil {
+		CREATE TABLE IF NOT EXISTS peer_chat_revisions(chat_id TEXT PRIMARY KEY REFERENCES chats ON DELETE CASCADE,revision INTEGER NOT NULL);
+		CREATE TABLE IF NOT EXISTS peer_session_revisions(session_id TEXT PRIMARY KEY REFERENCES sessions ON DELETE CASCADE,revision INTEGER NOT NULL);
+		DROP TRIGGER IF EXISTS peer_index_run; DROP TRIGGER IF EXISTS peer_index_run_state;
+		DROP TRIGGER IF EXISTS peer_index_request; DROP TRIGGER IF EXISTS peer_index_answer;
+		DROP TRIGGER IF EXISTS peer_index_request_timeout; DROP TRIGGER IF EXISTS peer_index_activity`); err != nil {
 		return err
 	}
 	// Works changes are file and table writes announced as events. Their
@@ -46,7 +50,8 @@ func initPeerCheckpoints(tx *sql.Tx) error {
 		{"run", "runs", "INSERT", "", "NEW.chat_id", false}, {"run_state", "runs", "UPDATE OF status", " WHEN NEW.status<>OLD.status", "NEW.chat_id", false},
 		{"request", "requests", "INSERT", "", "NEW.chat_id", false}, {"answer", "requests", "UPDATE OF status", " WHEN NEW.status<>OLD.status", "NEW.chat_id", false},
 		{"request_timeout", "requests", "UPDATE OF data", " WHEN json_extract(NEW.data,'$.expiresAt') IS NOT json_extract(OLD.data,'$.expiresAt')", "NEW.chat_id", false},
-		{"activity", "sessions", "UPDATE OF activity", " WHEN OLD.activity IS NOT NEW.activity", "NEW.chat_id", false},
+		{"activity", "sessions", "UPDATE OF activity", " WHEN json_remove(OLD.activity,'$.preview','$.messageAt') IS NOT json_remove(NEW.activity,'$.preview','$.messageAt')", "", false},
+		{"session_title", "sessions", "UPDATE OF data", " WHEN NEW.data->>'$.title' IS NOT OLD.data->>'$.title'", "NEW.chat_id", false},
 	} {
 		body := "UPDATE peer_clock SET revision=revision+1"
 		if v.privacy {
@@ -55,6 +60,16 @@ func initPeerCheckpoints(tx *sql.Tx) error {
 		body += " WHERE singleton=1;"
 		if v.chat != "" {
 			body += fmt.Sprintf("INSERT INTO peer_chat_revisions SELECT %s,revision FROM peer_clock WHERE singleton=1 ON CONFLICT(chat_id) DO UPDATE SET revision=excluded.revision;", v.chat)
+		}
+		var session string
+		switch v.table {
+		case "runs":
+			session = "NEW.session_id"
+		case "requests":
+			session = "(SELECT session_id FROM runs WHERE id=NEW.run_id)"
+		}
+		if session != "" {
+			body += fmt.Sprintf("INSERT INTO peer_session_revisions SELECT %s,revision FROM peer_clock WHERE singleton=1 ON CONFLICT(session_id) DO UPDATE SET revision=excluded.revision;", session)
 		}
 		query := fmt.Sprintf("CREATE TRIGGER IF NOT EXISTS peer_index_%s AFTER %s ON %s%s BEGIN %s END", v.name, v.event, v.table, v.when, body)
 		if _, err := tx.Exec(query); err != nil {

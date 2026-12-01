@@ -88,7 +88,8 @@ type NodeOverview struct {
 }
 type CacheIndex struct {
 	NodeOverview
-	Revisions map[string]int64 `json:"revisions"`
+	Revisions        map[string]int64 `json:"revisions"`
+	SessionRevisions map[string]int64 `json:"sessionRevisions,omitempty"`
 }
 
 func (v *NodeOverview) TagResources() {

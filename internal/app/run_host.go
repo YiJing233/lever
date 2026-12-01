@@ -120,7 +120,7 @@ func (e *execution) followHost() error {
 			return errHostDetached
 		}
 		var phase, detail, finished string
-		err := e.app.Store.DB.QueryRowContext(e.app.ctx, "SELECT phase,error,finished_at FROM runtime_hosts WHERE run_id=?", e.run.ID).Scan(&phase, &detail, &finished)
+		err := e.app.Store.ReadDB().QueryRowContext(e.app.ctx, "SELECT phase,error,finished_at FROM runtime_hosts WHERE run_id=?", e.run.ID).Scan(&phase, &detail, &finished)
 		active := phase == "ready" || phase == "running"
 		ensureInterval := time.Second
 		if phase == "ready" {
@@ -226,7 +226,7 @@ func (e *execution) returnUnsentSteers() error {
 
 func (e *execution) drainHostEvents() (bool, error) {
 	db := e.app.Store.DB
-	rows, err := db.QueryContext(e.app.ctx, "SELECT seq,kind,data FROM runtime_events WHERE run_id=? ORDER BY seq LIMIT 64", e.run.ID)
+	rows, err := e.app.Store.ReadDB().QueryContext(e.app.ctx, "SELECT seq,kind,data FROM runtime_events WHERE run_id=? ORDER BY seq LIMIT 64", e.run.ID)
 	if err != nil {
 		return false, err
 	}

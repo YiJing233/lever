@@ -231,6 +231,9 @@ func (h *Hub) refreshHot(ctx context.Context, k deviceKey, user string, generati
 		path := "sessions/" + url.PathEscape(s.ID) + "/runs"
 		wanted[path] = true
 		rev := index.Revisions[s.ChatID]
+		if sessionRev, ok := index.SessionRevisions[s.ID]; ok {
+			rev = sessionRev
+		}
 		if known[path] == rev && rev != 0 {
 			continue
 		}

@@ -568,7 +568,7 @@ func (h *Host) runDirectPush() {
 	seeded := false
 	seedWatermarks := func() {
 		id := h.directScopeID()
-		rows, err := h.App.Store.DB.QueryContext(h.ctx, `SELECT q.id FROM requests q JOIN peer_chats v ON v.chat_id=q.chat_id AND v.hub=? AND v.space=? WHERE q.status='pending'`, id, id)
+		rows, err := h.App.Store.ReadDB().QueryContext(h.ctx, `SELECT q.id FROM requests q JOIN peer_chats v ON v.chat_id=q.chat_id AND v.hub=? AND v.space=? WHERE q.status='pending'`, id, id)
 		if err == nil {
 			for rows.Next() {
 				var rid string
@@ -579,7 +579,7 @@ func (h *Host) runDirectPush() {
 			rows.Close()
 		}
 		cutoff := time.Now().UTC().Add(-5 * time.Minute).Format(time.RFC3339)
-		rows, err = h.App.Store.DB.QueryContext(h.ctx, `SELECT r.id FROM runs r JOIN peer_chats v ON v.chat_id=r.chat_id AND v.hub=? AND v.space=?
+		rows, err = h.App.Store.ReadDB().QueryContext(h.ctx, `SELECT r.id FROM runs r JOIN peer_chats v ON v.chat_id=r.chat_id AND v.hub=? AND v.space=?
 			WHERE r.status IN ('completed','failed','interrupted') AND coalesce(json_extract(r.data,'$.finishedAt'),'') >= ?`, id, id, cutoff)
 		if err == nil {
 			for rows.Next() {
@@ -602,7 +602,7 @@ func (h *Host) runDirectPush() {
 				seedWatermarks()
 			}
 			var rev int64
-			_ = h.App.Store.DB.QueryRowContext(h.ctx, "SELECT revision FROM peer_clock WHERE singleton=1").Scan(&rev)
+			_ = h.App.Store.ReadDB().QueryRowContext(h.ctx, "SELECT revision FROM peer_clock WHERE singleton=1").Scan(&rev)
 			if rev != lastRev {
 				lastRev = rev
 				_ = h.scanDirectPushEvents(h.ctx, seenPendingReqs, seenTerminalRuns)
@@ -644,7 +644,7 @@ func (h *Host) scanDirectPushEvents(ctx context.Context, seenPendingReqs, seenTe
 	var queue []pendingEv
 
 	// Pending requests.
-	reqRows, err := h.App.Store.DB.QueryContext(ctx, `SELECT q.id FROM requests q JOIN peer_chats v ON v.chat_id=q.chat_id AND v.hub=? AND v.space=? WHERE q.status='pending'`, id, id)
+	reqRows, err := h.App.Store.ReadDB().QueryContext(ctx, `SELECT q.id FROM requests q JOIN peer_chats v ON v.chat_id=q.chat_id AND v.hub=? AND v.space=? WHERE q.status='pending'`, id, id)
 	if err == nil {
 		currentPending := map[string]bool{}
 		for reqRows.Next() {
@@ -667,7 +667,7 @@ func (h *Host) scanDirectPushEvents(ctx context.Context, seenPendingReqs, seenTe
 
 	// Recently finished runs (within 2 minutes).
 	cutoffISO := now.UTC().Add(-2 * time.Minute).Format(time.RFC3339)
-	runRows, err := h.App.Store.DB.QueryContext(ctx, `SELECT r.id, r.status, coalesce(json_extract(r.data,'$.finishedAt'),'')
+	runRows, err := h.App.Store.ReadDB().QueryContext(ctx, `SELECT r.id, r.status, coalesce(json_extract(r.data,'$.finishedAt'),'')
 		FROM runs r JOIN peer_chats v ON v.chat_id=r.chat_id AND v.hub=? AND v.space=?
 		WHERE coalesce(json_extract(r.data,'$.superseded'),0)=0
 		AND r.status IN ('completed','failed','interrupted')
@@ -882,7 +882,7 @@ func aggregateLiveRunItems(items []p.LiveRunItem, minTerminalAt int64) pushclien
 
 func (h *Host) reconcileDirectLiveActivities(ctx context.Context) error {
 	id := h.directScopeID()
-	items, err := liveRunsSnapshot(ctx, h.App.Store.DB, id, id)
+	items, err := liveRunsSnapshot(ctx, h.App.Store.ReadDB(), id, id)
 	if err != nil {
 		return err
 	}
@@ -1123,7 +1123,7 @@ func (h *Host) deliverDirectLiveActivityUpdate(ctx context.Context, prov *pushcl
 
 func (h *Host) deliverDirectLiveActivityStart(ctx context.Context, prov *pushclient.Providers, now int64) (bool, error) {
 	id := h.directScopeID()
-	items, err := liveRunsSnapshot(ctx, h.App.Store.DB, id, id)
+	items, err := liveRunsSnapshot(ctx, h.App.Store.ReadDB(), id, id)
 	if err != nil {
 		return false, err
 	}

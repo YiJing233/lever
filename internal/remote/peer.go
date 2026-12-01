@@ -44,7 +44,7 @@ func (h *Host) peerPolicy(ctx context.Context, a peerActor) (peerPolicy, error) 
 	var direct, lan bool
 	var epoch int64
 	var trustedKey []byte
-	err := h.App.Store.DB.QueryRowContext(ctx, `SELECT x.level,x.read_only,m.origin='',m.lan,m.policy,t.pub
+	err := h.App.Store.ReadDB().QueryRowContext(ctx, `SELECT x.level,x.read_only,m.origin='',m.lan,m.policy,t.pub
 		FROM remote_memberships m JOIN remote_access x USING(hub,space)
 		LEFT JOIN remote_trusted_controllers t ON (t.hub,t.space,t.controller)=(m.hub,m.space,?3)
 		WHERE m.hub=?1 AND m.space=?2 AND json_extract(m.credential,'$.userId')=?4
@@ -74,7 +74,7 @@ func (h *Host) descriptor(ctx context.Context, m p.Membership) (p.NodeDescriptor
 	var confirm bool
 	var direct bool
 	var lanEnabled bool
-	err := h.App.Store.DB.QueryRowContext(ctx, `SELECT substr(key,33,32),coalesce(x.level,'none'),coalesce(x.read_only,0),coalesce(x.confirm,0),m.origin='',m.lan,CASE WHEN x.hub IS NOT NULL AND (m.origin='' OR (x.confirm=0 AND json_extract(m.credential,'$.spaceKind')='personal')) THEN m.epoch||':'||clock.visibility ELSE '' END,clock.revision,clock.works FROM remote_identity,peer_clock clock,remote_memberships m LEFT JOIN remote_access x USING(hub,space) WHERE m.hub=? AND m.space=?`, m.Hub.ID, m.SpaceID).Scan(&n.PublicKey, &n.AccessLevel, &n.ReadOnlyFS, &confirm, &direct, &lanEnabled, &n.CacheEpoch, &n.CacheRevision, &n.WorksRevision)
+	err := h.App.Store.ReadDB().QueryRowContext(ctx, `SELECT substr(key,33,32),coalesce(x.level,'none'),coalesce(x.read_only,0),coalesce(x.confirm,0),m.origin='',m.lan,CASE WHEN x.hub IS NOT NULL AND (m.origin='' OR (x.confirm=0 AND json_extract(m.credential,'$.spaceKind')='personal')) THEN m.epoch||':'||clock.visibility ELSE '' END,clock.revision,clock.works FROM remote_identity,peer_clock clock,remote_memberships m LEFT JOIN remote_access x USING(hub,space) WHERE m.hub=? AND m.space=?`, m.Hub.ID, m.SpaceID).Scan(&n.PublicKey, &n.AccessLevel, &n.ReadOnlyFS, &confirm, &direct, &lanEnabled, &n.CacheEpoch, &n.CacheRevision, &n.WorksRevision)
 	if err == nil && lanEnabled {
 		h.mu.Lock()
 		n.LANAddrs = slices.Clone(h.lanAddrs)
@@ -282,7 +282,7 @@ func (q *peerRequest) target(ctx context.Context, kind, id string) (string, erro
 		query = "SELECT v.chat_id FROM peer_chats v JOIN runs r USING(chat_id) JOIN remote_delegation_runs dr ON dr.parent_run_id=r.id WHERE v.hub=?1 AND v.space=?2 AND dr.id=?3"
 	}
 	var result string
-	err := q.host.App.Store.DB.QueryRowContext(ctx, query, q.actor.scope.HubID, q.actor.scope.SpaceID, id).Scan(&result)
+	err := q.host.App.Store.ReadDB().QueryRowContext(ctx, query, q.actor.scope.HubID, q.actor.scope.SpaceID, id).Scan(&result)
 	return result, err
 }
 
@@ -292,7 +292,7 @@ func (q *peerRequest) overview(_ http.ResponseWriter, r *http.Request) (any, err
 	ctx := r.Context()
 	scope := q.actor.scope
 	st := q.host.App.Store
-	m, err := store.Get[p.Membership](ctx, st.DB, "SELECT credential FROM remote_memberships WHERE hub=? AND space=?", scope.HubID, scope.SpaceID)
+	m, err := store.Get[p.Membership](ctx, st.ReadDB(), "SELECT credential FROM remote_memberships WHERE hub=? AND space=?", scope.HubID, scope.SpaceID)
 	if err != nil {
 		return nil, err
 	}
@@ -308,7 +308,7 @@ func (q *peerRequest) overview(_ http.ResponseWriter, r *http.Request) (any, err
 	if ps, psErr := q.host.App.PermissionSettings(ctx); psErr == nil {
 		out.PermissionSettings = &ps
 	}
-	tx, err := st.DB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := st.ReadDB().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, err
 	}
@@ -397,19 +397,25 @@ func (q *peerRequest) cacheIndex(w http.ResponseWriter, r *http.Request) (any, e
 			AcceptDelegations: a.Profile.AcceptDelegations,
 		}
 	}
-	index := p.CacheIndex{NodeOverview: view, Revisions: map[string]int64{}}
-	rows, err := q.host.App.Store.DB.QueryContext(r.Context(), `SELECT v.chat_id,coalesce(g.revision,1) FROM peer_chats v LEFT JOIN peer_chat_revisions g ON g.chat_id=v.chat_id WHERE v.hub=? AND v.space=?`, q.actor.scope.HubID, q.actor.scope.SpaceID)
+	index := p.CacheIndex{NodeOverview: view, Revisions: map[string]int64{}, SessionRevisions: map[string]int64{}}
+	rows, err := q.host.App.Store.ReadDB().QueryContext(r.Context(), `SELECT v.chat_id,coalesce(g.revision,1),coalesce(s.id,''),coalesce(t.revision,1)
+		FROM peer_chats v LEFT JOIN peer_chat_revisions g ON g.chat_id=v.chat_id
+		LEFT JOIN sessions s ON s.chat_id=v.chat_id AND s.kind='topic'
+		LEFT JOIN peer_session_revisions t ON t.session_id=s.id WHERE v.hub=? AND v.space=?`, q.actor.scope.HubID, q.actor.scope.SpaceID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var id string
-		var seq int64
-		if err = rows.Scan(&id, &seq); err != nil {
+		var id, session string
+		var seq, sessionRev int64
+		if err = rows.Scan(&id, &seq, &session, &sessionRev); err != nil {
 			return nil, err
 		}
 		index.Revisions[id] = seq
+		if session != "" {
+			index.SessionRevisions[session] = sessionRev
+		}
 	}
 	return index, rows.Err()
 }

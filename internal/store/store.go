@@ -292,6 +292,9 @@ CREATE TABLE IF NOT EXISTS attachments(id TEXT PRIMARY KEY, chat_id TEXT NOT NUL
 CREATE TABLE IF NOT EXISTS draft_attachments(id TEXT PRIMARY KEY, agent_id TEXT NOT NULL REFERENCES agents(id), data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS run_attachments(run_id TEXT NOT NULL REFERENCES runs(id), attachment_id TEXT NOT NULL REFERENCES attachments(id), PRIMARY KEY(run_id, attachment_id));
 CREATE TABLE IF NOT EXISTS requests(id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES runs(id), chat_id TEXT NOT NULL REFERENCES chats(id), status TEXT NOT NULL, data TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS requests_run_status ON requests(run_id,status);
+CREATE INDEX IF NOT EXISTS requests_pending_chat ON requests(chat_id) WHERE status='pending';
+CREATE INDEX IF NOT EXISTS runs_status_finished ON runs(status,coalesce(json_extract(data,'$.finishedAt'),''));
 CREATE TABLE IF NOT EXISTS delegations(id TEXT PRIMARY KEY, parent_run_id TEXT NOT NULL REFERENCES runs(id), request_key TEXT NOT NULL, input_hash TEXT NOT NULL, data TEXT NOT NULL, UNIQUE(parent_run_id, request_key));
 CREATE TABLE IF NOT EXISTS delegation_runs(
   id TEXT PRIMARY KEY,
