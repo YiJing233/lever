@@ -375,7 +375,7 @@ struct RunTurnView: View, Equatable {
                                         .foregroundStyle(LeverTheme.inkTertiary)
 
                                         if !steerAtts.isEmpty {
-                                            AttachmentPreviewViews(attachments: steerAtts, device: device, store: store)
+                                            AttachmentPreviewViews(attachments: steerAtts, device: device, store: store, alignment: .leading)
                                         }
                                         if !steerText.isEmpty {
                                             MarkdownTextView(text: steerText, foreground: LeverTheme.userBubbleInk, isUserBubble: true)
