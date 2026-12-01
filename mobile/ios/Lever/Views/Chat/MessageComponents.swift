@@ -92,11 +92,70 @@ struct RunTurnView: View, Equatable {
         run.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     }
 
+    private var requestsById: [String: ArchiveRecord] {
+        Dictionary(requests.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+    }
+
     private var contentItems: [RunItem] {
-        (run.items ?? []).filter {
-            ($0.kind == "text" || $0.kind == "user")
-                && (!$0.displayText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !$0.displayAttachments.isEmpty)
+        let reqs = requestsById
+        return (run.items ?? []).filter { item in
+            if item.kind == "question" {
+                return reqs[item.id] != nil
+            }
+            return (item.kind == "text" || item.kind == "user")
+                && (!item.displayText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !item.displayAttachments.isEmpty)
         }
+    }
+
+    private var lastTextItemId: String? {
+        contentItems.last(where: { $0.kind == "text" })?.id
+    }
+
+    private var anchoredRequestIds: Set<String> {
+        Set(contentItems.filter { $0.kind == "question" }.map(\.id))
+    }
+
+    private static func isResolvedQuestion(_ req: ArchiveRecord) -> Bool {
+        req.status != "pending" && req.type == "question" && !(req.questions ?? []).isEmpty
+    }
+
+    private var unanchoredResolvedQuestions: [ArchiveRecord] {
+        let anchored = anchoredRequestIds
+        return requests.filter { !anchored.contains($0.id) && Self.isResolvedQuestion($0) }
+    }
+
+    private var unanchoredTrailingRequests: [ArchiveRecord] {
+        let anchored = anchoredRequestIds
+        return requests.filter { !anchored.contains($0.id) && !Self.isResolvedQuestion($0) }
+    }
+
+    private func requestSourceLabel(for req: ArchiveRecord) -> String? {
+        if let targetAid = req.delegationAgentId, !targetAid.isEmpty {
+            if let dev = deviceId, let targetRec = store?.agentRecord(deviceId: dev, agentId: targetAid) {
+                return "委派协作确认 · 目标：\(targetRec.title ?? targetAid)"
+            }
+            return "委派协作确认"
+        }
+        if let sub = req.subagentId, !sub.isEmpty {
+            return "来自内部子代理"
+        }
+        return nil
+    }
+
+    @ViewBuilder
+    private func requestCardView(for req: ArchiveRecord) -> some View {
+        RequestActionCard(
+            request: req,
+            disabled: isBusy,
+            sourceLabel: requestSourceLabel(for: req),
+            onSubmit: { ans, allowRun in
+                onAnswer(req, ans, allowRun)
+            },
+            onCancelTimeout: onCancelTimeout.map { handler in
+                { handler(req.id) }
+            }
+        )
+        .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .top)))
     }
 
     private var fullAssistantText: String {
@@ -115,7 +174,7 @@ struct RunTurnView: View, Equatable {
     }
 
     private var embeddedToolItems: [RunItem] {
-        let raw = (run.items ?? []).filter { $0.kind != "text" && $0.kind != "user" }
+        let raw = (run.items ?? []).filter { $0.kind != "text" && $0.kind != "user" && $0.kind != "question" }
         guard !delegatedRuns.isEmpty else { return raw }
         return raw.filter { !Self.isRedundantDelegationTool($0) }
     }
@@ -253,7 +312,7 @@ struct RunTurnView: View, Equatable {
                 )
             }
 
-            if !contentItems.isEmpty || displayedStepCount > 0 || runTiming != nil || isActive || isSendingPending || isPaused || diffSummary != nil || !(run.error ?? "").isEmpty {
+            if !contentItems.isEmpty || !unanchoredResolvedQuestions.isEmpty || displayedStepCount > 0 || runTiming != nil || isActive || isSendingPending || isPaused || diffSummary != nil || !(run.error ?? "").isEmpty {
                 HStack(alignment: .top, spacing: 9) {
                     AgentAvatarView(
                         name: agentName,
@@ -419,9 +478,15 @@ struct RunTurnView: View, Equatable {
                                 .padding(.top, 3)
                         }
 
+                        ForEach(unanchoredResolvedQuestions) { req in
+                            requestCardView(for: req)
+                        }
+
                         ForEach(contentItems) { item in
                             Group {
-                                if item.kind == "user" {
+                                if item.kind == "question", let req = requestsById[item.id] {
+                                    requestCardView(for: req)
+                                } else if item.kind == "user" {
                                     let steerText = item.displayText.trimmingCharacters(in: .whitespacesAndNewlines)
                                     let steerAtts = item.displayAttachments
                                     VStack(alignment: .leading, spacing: 5) {
@@ -462,7 +527,7 @@ struct RunTurnView: View, Equatable {
                                     MarkdownTextView(
                                         text: itemText,
                                         foreground: LeverTheme.inkPrimary,
-                                        isStreaming: isActive && item.id == contentItems.last?.id,
+                                        isStreaming: isActive && item.id == lastTextItemId,
                                         citations: item.citations
                                     )
                                     .contextMenu {
@@ -692,31 +757,8 @@ struct RunTurnView: View, Equatable {
                 )
             }
 
-            ForEach(requests) { req in
-                let autoSource: String? = {
-                    if let targetAid = req.delegationAgentId, !targetAid.isEmpty {
-                        if let dev = deviceId, let targetRec = store?.agentRecord(deviceId: dev, agentId: targetAid) {
-                            return "委派协作确认 · 目标：\(targetRec.title ?? targetAid)"
-                        }
-                        return "委派协作确认"
-                    }
-                    if let sub = req.subagentId, !sub.isEmpty {
-                        return "来自内部子代理"
-                    }
-                    return nil
-                }()
-                RequestActionCard(
-                    request: req,
-                    disabled: isBusy,
-                    sourceLabel: autoSource,
-                    onSubmit: { ans, allowRun in
-                        onAnswer(req, ans, allowRun)
-                    },
-                    onCancelTimeout: onCancelTimeout.map { handler in
-                        { handler(req.id) }
-                    }
-                )
-                .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .top)))
+            ForEach(unanchoredTrailingRequests) { req in
+                requestCardView(for: req)
             }
         }
         .animation(.easeOut(duration: 0.22), value: structuralMotionKey)

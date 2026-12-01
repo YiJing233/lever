@@ -182,6 +182,10 @@ export function RunMessages({
   const delegateApprovals = pendingRequests.filter(
     (request) => request.delegationAgentId,
   );
+  const inlinePendingRequests = pendingRequests.filter(
+    (request) =>
+      !request.delegationAgentId && !dockedRequestIds?.has(request.id),
+  );
   const topicLabel = t(sourceTopicId ? "chat.openSourceTopic" : "chat.toTopic");
   const topicAction = onOpenSourceTopic && (
     <Button
@@ -198,11 +202,20 @@ export function RunMessages({
     </Button>
   );
   const createTopicAction = sourceTopicId ? undefined : topicAction;
-  const { body, work, subagents, runtimeName } = useRunResponse({
+  const {
+    body,
+    work,
+    subagents,
+    runtimeName,
+    unanchoredResolvedQuestions,
+    unanchoredPendingRequests,
+  } = useRunResponse({
     run,
     session,
     agent,
     requests: pendingRequests,
+    resolvedQuestions,
+    inlinePendingRequests,
     onOpenFile,
     onQuote,
     onForward,
@@ -270,6 +283,26 @@ export function RunMessages({
             </MessageHeader>
           )}
           {!hasCollaboration && work}
+          {unanchoredResolvedQuestions.map((request) => {
+            const title =
+              request.subagentId &&
+              subagentTitle(
+                subagents.find((item) => item.id === request.subagentId),
+              );
+            return (
+              <AnsweredQuestionCard
+                key={request.id}
+                request={request}
+                source={
+                  request.subagentId
+                    ? title
+                      ? t("chat.requestFromNamedSubagent", { title })
+                      : t("chat.requestFromSubagent")
+                    : undefined
+                }
+              />
+            );
+          })}
           {wrapBody ? wrapBody(body) : body}
           {run.createdAgents?.map(({ agentId, name }) => {
             const created = agents.find((agent) => agent.id === agentId);
@@ -308,14 +341,14 @@ export function RunMessages({
             onOpenRun={onOpenRun}
           />
           {hasCollaboration && work}
-          {resolvedQuestions?.map((request) => {
+          {unanchoredPendingRequests.map((request) => {
             const title =
               request.subagentId &&
               subagentTitle(
                 subagents.find((item) => item.id === request.subagentId),
               );
             return (
-              <AnsweredQuestionCard
+              <RequestCard
                 key={request.id}
                 request={request}
                 source={
@@ -328,31 +361,6 @@ export function RunMessages({
               />
             );
           })}
-          {pendingRequests
-            .filter(
-              (request) =>
-                !request.delegationAgentId && !dockedRequestIds?.has(request.id),
-            )
-            .map((request) => {
-              const title =
-                request.subagentId &&
-                subagentTitle(
-                  subagents.find((item) => item.id === request.subagentId),
-                );
-              return (
-                <RequestCard
-                  key={request.id}
-                  request={request}
-                  source={
-                    request.subagentId
-                      ? title
-                        ? t("chat.requestFromNamedSubagent", { title })
-                        : t("chat.requestFromSubagent")
-                      : undefined
-                  }
-                />
-              );
-            })}
           {run.error && run.status !== "unknown" && (
             <Alert
               variant={run.status === "interrupted" ? "default" : "destructive"}

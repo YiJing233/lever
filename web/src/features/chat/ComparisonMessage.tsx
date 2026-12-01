@@ -307,19 +307,26 @@ function ComparisonReply({
 }: RunResponseProps & { resolvedQuestions?: Request[] }) {
   const { t } = useTranslation();
   const { run } = props;
-  const { body, work, hasWorkDetails } = useRunResponse(props);
+  const { body, work, hasWorkDetails, unanchoredResolvedQuestions } =
+    useRunResponse({
+      ...props,
+      resolvedQuestions,
+    });
   return (
     <div className="comparison-response flex min-w-0 flex-col gap-2">
       {hasWorkDetails && work}
-      {body ||
-        (!hasWorkDetails && run.status === "completed" && !run.error && (
-          <span className="text-sm text-muted-foreground">
-            {t("comparison.noReply")}
-          </span>
-        ))}
-      {resolvedQuestions?.map((request) => (
+      {unanchoredResolvedQuestions.map((request) => (
         <AnsweredQuestionCard key={request.id} request={request} />
       ))}
+      {body ||
+        (!hasWorkDetails &&
+          unanchoredResolvedQuestions.length === 0 &&
+          run.status === "completed" &&
+          !run.error && (
+            <span className="text-sm text-muted-foreground">
+              {t("comparison.noReply")}
+            </span>
+          ))}
       {run.error && (
         <span className="text-xs text-destructive">{run.error}</span>
       )}

@@ -392,11 +392,13 @@ func (e *execution) openHostRequest(r model.Request) error {
 	next := e.run
 	var deadline time.Time
 	var hasDeadline bool
+	var created bool
 	err := e.app.Store.Write(e.ctx, func(tx *sql.Tx) error {
 		var exists bool
 		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM requests WHERE id=?)", r.ID).Scan(&exists); err != nil || exists {
 			return err
 		}
+		created = true
 		r.RunID, r.ChatID, r.SessionID, r.Status = next.ID, next.ChatID, next.SessionID, "pending"
 		if r.Questions == nil {
 			r.Questions = []model.Question{}
@@ -413,13 +415,16 @@ func (e *execution) openHostRequest(r model.Request) error {
 				return err
 			}
 		}
+		next.Items = appendTimelineQuestionItem(next.Items, r)
 		if err := store.SaveRequest(tx, r); err != nil {
 			return err
 		}
-		return store.SaveRun(tx, next)
+		return store.SaveRunSnapshot(tx, &next)
 	})
-	if err == nil {
+	if err == nil && created {
 		e.run.Status = next.Status
+		e.run.Items = next.Items
+		e.dirty = false
 	}
 	e.mu.Unlock()
 	if err == nil && hasDeadline {

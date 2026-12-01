@@ -400,11 +400,15 @@ func projectRunItems(items []model.Item, alreadyTruncated bool, includeSteps boo
 	truncated := alreadyTruncated
 	stepCount := 0
 
-	// Pass 1: prioritize text & user items from the end backwards so the final answer
-	// always receives full budget first.
+	// Pass 1: prioritize text, user, and question anchor items from the end backwards
+	// so the final answer always receives full budget first while preserving timeline order.
 	textBudget := textTotalBudget
 	for idx := len(items) - 1; idx >= 0; idx-- {
 		it := items[idx]
+		if it.Kind == "question" {
+			projected[idx] = &p.Item{ID: it.ID, Kind: it.Kind}
+			continue
+		}
 		if it.Kind != "text" && it.Kind != "user" {
 			stepCount++
 			continue
@@ -434,7 +438,7 @@ func projectRunItems(items []model.Item, alreadyTruncated bool, includeSteps boo
 		toolCount := 0
 		for idx := len(items) - 1; idx >= 0; idx-- {
 			it := items[idx]
-			if it.Kind == "text" || it.Kind == "user" {
+			if it.Kind == "text" || it.Kind == "user" || it.Kind == "question" {
 				continue
 			}
 			if toolCount >= maxToolItems {
@@ -481,7 +485,7 @@ func projectRunSteps(items []model.Item) []p.Item {
 	count := 0
 	for idx := len(items) - 1; idx >= 0; idx-- {
 		it := items[idx]
-		if it.Kind == "text" || it.Kind == "user" {
+		if it.Kind == "text" || it.Kind == "user" || it.Kind == "question" {
 			continue
 		}
 		if count >= maxSteps {

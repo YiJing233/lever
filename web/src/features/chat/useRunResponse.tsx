@@ -5,10 +5,12 @@ import { api } from "@/api/client";
 import type { Agent, Item, Request, Run, Session } from "@/api/types.gen";
 import { ErrorNotice, Loading } from "@/components/common";
 import { useProviders } from "@/features/runtime/queries";
+import { AnsweredQuestionCard } from "./AnsweredQuestionCard";
 import { ChatResponse, type OpenChatFile } from "./ChatResponse";
 import type { MessageActionHandlers } from "./MessageActions";
+import { RequestCard } from "./RequestCard";
 import { RunActivity } from "./RunActivity";
-import { RunWork } from "./RunWork";
+import { RunWork, subagentTitle } from "./RunWork";
 import { isWorking } from "./RunStatus";
 import { UserMessage } from "./UserMessage";
 
@@ -19,15 +21,54 @@ export type RunResponseProps = MessageActionHandlers & {
   session: Session;
   agent?: Agent;
   requests: Request[];
+  resolvedQuestions?: Request[];
+  inlinePendingRequests?: Request[];
   onOpenFile: OpenChatFile;
   userLeadingAction?: ReactNode;
 };
+
+function breakdownItems(
+  items: Item[],
+  resolvedById: ReadonlyMap<string, Request>,
+  inlinePendingById: ReadonlyMap<string, Request>,
+) {
+  const subagents: Item[] = [];
+  const ordinaryItems: Item[] = [];
+  const anchoredQuestionIds = new Set<string>();
+  let hasInteractiveItem = false;
+  for (const item of items) {
+    if (item.kind === "subagent") {
+      subagents.push(item);
+      continue;
+    }
+    if (item.kind === "question") {
+      if (resolvedById.has(item.id) || inlinePendingById.has(item.id)) {
+        ordinaryItems.push(item);
+        anchoredQuestionIds.add(item.id);
+        hasInteractiveItem = true;
+      }
+      continue;
+    }
+    if (item.kind === "user") {
+      hasInteractiveItem = true;
+    }
+    ordinaryItems.push(item);
+  }
+  return {
+    subagents,
+    parts: responseParts(ordinaryItems),
+    hasInteractiveItem,
+    anchoredQuestionIds,
+  };
+}
 
 export function useRunResponse({
   run,
   session,
   agent,
   requests: pendingRequests,
+  resolvedQuestions,
+  inlinePendingRequests,
   onOpenFile,
   onQuote,
   onForward,
@@ -42,22 +83,31 @@ export function useRunResponse({
   const autoExpandThinking = provider?.type === "antigravity";
   const [workOpen, setWorkOpen] = useState(false);
 
-  const baseBreakdown = useMemo(() => {
-    const subagents = run.items.filter((item) => item.kind === "subagent");
-    const ordinaryItems = subagents.length
-      ? run.items.filter((item) => item.kind !== "subagent")
-      : run.items;
-    return {
-      subagents,
-      parts: responseParts(ordinaryItems),
-      hasUserItem: run.items.some((item) => item.kind === "user"),
-    };
-  }, [run.items]);
+  const resolvedById = useMemo(() => {
+    const map = new Map<string, Request>();
+    for (const request of resolvedQuestions ?? []) {
+      map.set(request.id, request);
+    }
+    return map;
+  }, [resolvedQuestions]);
+
+  const inlinePendingById = useMemo(() => {
+    const map = new Map<string, Request>();
+    for (const request of inlinePendingRequests ?? []) {
+      map.set(request.id, request);
+    }
+    return map;
+  }, [inlinePendingRequests]);
+
+  const baseBreakdown = useMemo(
+    () => breakdownItems(run.items, resolvedById, inlinePendingById),
+    [run.items, resolvedById, inlinePendingById],
+  );
 
   const baseLastPart = baseBreakdown.parts.at(-1);
   const baseCollapseWork =
     run.status === "completed" &&
-    !baseBreakdown.hasUserItem &&
+    !baseBreakdown.hasInteractiveItem &&
     (baseBreakdown.parts.length > 1 || (run.stepCount ?? 0) > 0) &&
     !Array.isArray(baseLastPart) &&
     baseLastPart?.kind === "text";
@@ -91,18 +141,38 @@ export function useRunResponse({
     shouldRenderWork && needsLazySteps && fullSteps.data
       ? fullSteps.data.items
       : run.items;
-  const { subagents, parts, hasUserItem } = useMemo(() => {
-    if (activeItems === run.items) return baseBreakdown;
-    const subagents = activeItems.filter((item) => item.kind === "subagent");
-    const ordinaryItems = subagents.length
-      ? activeItems.filter((item) => item.kind !== "subagent")
-      : activeItems;
-    return {
-      subagents,
-      parts: responseParts(ordinaryItems),
-      hasUserItem: activeItems.some((item) => item.kind === "user"),
-    };
-  }, [activeItems, run.items, baseBreakdown]);
+  const { subagents, parts, hasInteractiveItem, anchoredQuestionIds } = useMemo(
+    () =>
+      activeItems === run.items
+        ? baseBreakdown
+        : breakdownItems(activeItems, resolvedById, inlinePendingById),
+    [activeItems, run.items, baseBreakdown, resolvedById, inlinePendingById],
+  );
+
+  const unanchoredResolvedQuestions = useMemo(
+    () =>
+      (resolvedQuestions ?? []).filter(
+        (request) => !anchoredQuestionIds.has(request.id),
+      ),
+    [resolvedQuestions, anchoredQuestionIds],
+  );
+  const unanchoredPendingRequests = useMemo(
+    () =>
+      (inlinePendingRequests ?? []).filter(
+        (request) => !anchoredQuestionIds.has(request.id),
+      ),
+    [inlinePendingRequests, anchoredQuestionIds],
+  );
+
+  const requestSource = (request: Request) => {
+    if (!request.subagentId) return undefined;
+    const title = subagentTitle(
+      subagents.find((item) => item.id === request.subagentId),
+    );
+    return title
+      ? t("chat.requestFromNamedSubagent", { title })
+      : t("chat.requestFromSubagent");
+  };
 
   const lastPart = parts.at(-1);
   const lastItem = Array.isArray(lastPart) ? lastPart.at(-1) : lastPart;
@@ -124,7 +194,7 @@ export function useRunResponse({
     runActive && !Array.isArray(lastPart) && !streamingFinalText;
   const collapseWork =
     run.status === "completed" &&
-    !hasUserItem &&
+    !hasInteractiveItem &&
     (parts.length > 1 || (run.stepCount ?? 0) > 0) &&
     !Array.isArray(lastPart) &&
     lastPart?.kind === "text";
@@ -151,6 +221,30 @@ export function useRunResponse({
         runningSubagents={runningSubagents}
         previewEndpoint={previewEndpoint}
       />
+    ) : part.kind === "question" ? (
+      (() => {
+        const resolved = resolvedById.get(part.id);
+        if (resolved) {
+          return (
+            <AnsweredQuestionCard
+              key={resolved.id}
+              request={resolved}
+              source={requestSource(resolved)}
+            />
+          );
+        }
+        const pending = inlinePendingById.get(part.id);
+        if (pending) {
+          return (
+            <RequestCard
+              key={pending.id}
+              request={pending}
+              source={requestSource(pending)}
+            />
+          );
+        }
+        return null;
+      })()
     ) : part.kind === "user" && part.message ? (
       <div key={part.id}>
         <UserMessage
@@ -232,5 +326,7 @@ export function useRunResponse({
     hasWorkDetails: hasWorkParts || subagents.length > 0,
     subagents,
     runtimeName,
+    unanchoredResolvedQuestions,
+    unanchoredPendingRequests,
   };
 }

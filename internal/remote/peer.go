@@ -463,7 +463,7 @@ func stripLazySteps(r *model.Run) {
 	kept := make([]model.Item, 0, 4)
 	steps := 0
 	for _, it := range r.Items {
-		if it.Kind == "text" || it.Kind == "user" {
+		if it.Kind == "text" || it.Kind == "user" || it.Kind == "question" {
 			kept = append(kept, it)
 		} else {
 			steps++

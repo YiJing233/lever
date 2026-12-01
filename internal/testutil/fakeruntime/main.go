@@ -292,6 +292,13 @@ func main() {
 				complete(fmt.Sprintf("Approvals accepted: %d", approved))
 				continue
 			}
+			if frame["id"] == "question-1" && strings.Contains(fixtureCommands(input), "[question-then-steer]") {
+				post := "Post-question update: " + fmt.Sprint(frame["result"])
+				send(object{"method": "item/started", "params": object{"threadId": native, "turnId": turn, "item": object{"id": "post-question", "type": "agentMessage", "text": ""}}})
+				send(object{"method": "item/agentMessage/delta", "params": object{"threadId": native, "turnId": turn, "itemId": "post-question", "delta": post}})
+				send(object{"method": "item/completed", "params": object{"threadId": native, "turnId": turn, "item": object{"id": "post-question", "type": "agentMessage", "text": post}}})
+				continue
+			}
 			complete("Approval received: " + fmt.Sprint(frame["result"]))
 			continue
 		}
@@ -760,6 +767,12 @@ func main() {
 						},
 					},
 				})
+			case strings.Contains(commands, "[question-then-steer]"):
+				pre := "Pre-question intro."
+				notify("item/started", object{"item": object{"id": "pre-question", "type": "agentMessage", "text": ""}})
+				notify("item/agentMessage/delta", object{"itemId": "pre-question", "delta": pre})
+				notify("item/completed", object{"item": object{"id": "pre-question", "type": "agentMessage", "text": pre}})
+				send(object{"id": "question-1", "method": "item/tool/requestUserInput", "params": object{"threadId": native, "questions": []object{{"id": "choice", "header": "Color", "question": "Choose a color", "options": []object{{"label": "Green (Recommended)", "description": "Calm"}, {"label": "Blue", "description": "Cool"}}}}}})
 			case strings.Contains(commands, "[question]"):
 				send(object{"id": "question-1", "method": "item/tool/requestUserInput", "params": object{"threadId": native, "questions": []object{{"id": "choice", "header": "Color", "question": "Choose a color", "options": []object{{"label": "Green", "description": "Calm"}, {"label": "Blue", "description": "Cool"}}}}}})
 			case strings.Contains(commands, "[pausable]"):

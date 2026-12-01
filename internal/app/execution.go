@@ -303,6 +303,22 @@ func (e *execution) flushLocked(ack func(*sql.Tx) error) error {
 	return err
 }
 
+func appendTimelineQuestionItem(items []model.Item, r model.Request) []model.Item {
+	if r.Kind != "question" || len(r.Questions) == 0 || r.DelegationAgentID != "" {
+		return items
+	}
+	for _, item := range items {
+		if item.Kind == "question" && item.ID == r.ID {
+			return items
+		}
+	}
+	return append(slices.Clone(items), model.Item{
+		ID:     r.ID,
+		Kind:   "question",
+		Status: "completed",
+	})
+}
+
 func (e *execution) Ask(ctx context.Context, r model.Request) (model.Answer, error) {
 	r.ID = ID()
 	r.RunID = e.run.ID
@@ -325,8 +341,9 @@ func (e *execution) Ask(ctx context.Context, r model.Request) (model.Answer, err
 		return *r.Answer, err
 	}
 	e.requests[r.ID] = ch
-	previous := e.run.Status
-	e.run.Status = "waiting_user"
+	next := e.run
+	next.Status = "waiting_user"
+	next.Items = appendTimelineQuestionItem(e.run.Items, r)
 	var deadline time.Time
 	var hasDeadline bool
 	err := e.app.Store.Write(ctx, func(tx *sql.Tx) error {
@@ -338,11 +355,14 @@ func (e *execution) Ask(ctx context.Context, r model.Request) (model.Answer, err
 		if err := store.SaveRequest(tx, r); err != nil {
 			return err
 		}
-		return store.SaveRun(tx, e.run)
+		return store.SaveRunSnapshot(tx, &next)
 	})
 	if err != nil {
 		delete(e.requests, r.ID)
-		e.run.Status = previous
+	} else {
+		e.run.Status = next.Status
+		e.run.Items = next.Items
+		e.dirty = false
 	}
 	e.mu.Unlock()
 	if err != nil {

@@ -413,3 +413,107 @@ test("question timeout setting persists and auto-proceeds with recommendation on
     });
   }
 });
+
+test("resolved question card stays anchored at question time rather than pinned below later replies and steered messages", async ({
+  page,
+}) => {
+  test.setTimeout(90_000);
+  const { url, scope } = testFixture();
+  await page.goto(url);
+  await page.waitForURL((address) => !address.hash);
+
+  const codexAgent = await createAgent(
+    page.request,
+    "Anchored Question Codex",
+    "codex",
+    scope,
+  );
+  const run = await sendMain(
+    page.request,
+    codexAgent.id,
+    "[question-then-steer]",
+  );
+  await waitRunStatus(page.request, run.id, "waiting_user");
+
+  await page.reload();
+  await page
+    .getByRole("button", { name: codexAgent.name, exact: true })
+    .first()
+    .click();
+
+  const runLocator = page.locator(`[data-run-id="${run.id}"]`);
+  const panel = page.locator('[data-question-panel="docked"]:visible');
+  await expect(panel).toBeVisible();
+  await expect(runLocator).toContainText("Pre-question intro.");
+
+  // Answer the question; the agent emits a post-question update and stays active for steering.
+  await panel.getByRole("radio", { name: /Green/ }).click();
+  await panel.getByRole("button", { name: "提交回答", exact: true }).click();
+  await expect(panel).toHaveCount(0);
+
+  const answeredCard = runLocator.locator("[data-answered-question]");
+  await expect(answeredCard).toBeVisible();
+  await expect(runLocator).toContainText("Post-question update:");
+
+  const assertBefore = async (
+    earlier: ReturnType<typeof runLocator.locator>,
+    later: ReturnType<typeof runLocator.locator>,
+    description: string,
+  ) => {
+    const [a, b] = await Promise.all([
+      earlier.boundingBox(),
+      later.boundingBox(),
+    ]);
+    expect(a, `${description}: earlier bounding box`).not.toBeNull();
+    expect(b, `${description}: later bounding box`).not.toBeNull();
+    expect(a!.y + a!.height, description).toBeLessThanOrEqual(b!.y + 1);
+  };
+
+  // While the run is still active, the card sits between pre-question text and post-question text.
+  const preText = runLocator.getByText("Pre-question intro.");
+  const postText = runLocator.getByText(/Post-question update:/);
+  await assertBefore(preText, answeredCard, "pre-question text before card");
+  await assertBefore(answeredCard, postText, "card before post-question text");
+
+  // Send a steered follow-up message into the same run.
+  const steerRes = await page.request.post("/api/messages", {
+    data: {
+      commandId: crypto.randomUUID(),
+      chatId: run.chatId,
+      operation: "main",
+      text: "Check git history too",
+      delivery: "steer",
+      steerRunId: run.id,
+    },
+  });
+  expect(steerRes.ok()).toBeTruthy();
+
+  await waitRunStatus(page.request, run.id, "completed");
+
+  const steerMessage = runLocator.getByText("Check git history too", {
+    exact: true,
+  });
+  const steeredReply = runLocator.getByText(/Steered: Check git history too/);
+  await expect(steerMessage).toBeVisible();
+  await expect(steeredReply).toBeVisible();
+
+  // After steering and completion, the card stays at its original position above the post-question
+  // reply, steered user message, and final steered reply.
+  await assertBefore(preText, answeredCard, "completed: pre-question text before card");
+  await assertBefore(answeredCard, postText, "completed: card before post-question text");
+  await assertBefore(postText, steerMessage, "completed: post-question text before steer message");
+  await assertBefore(steerMessage, steeredReply, "completed: steer message before steered reply");
+
+  // Reload and verify the exact same anchored order persists from lazy history.
+  await page.reload();
+  await page
+    .getByRole("button", { name: codexAgent.name, exact: true })
+    .first()
+    .click();
+  await expect(answeredCard).toBeVisible();
+  await expect(steeredReply).toBeVisible();
+  await assertBefore(preText, answeredCard, "reloaded: pre-question text before card");
+  await assertBefore(answeredCard, postText, "reloaded: card before post-question text");
+  await assertBefore(postText, steerMessage, "reloaded: post-question text before steer message");
+  await assertBefore(steerMessage, steeredReply, "reloaded: steer message before steered reply");
+});

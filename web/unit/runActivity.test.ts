@@ -5,6 +5,7 @@ import {
   deriveLiveActivity,
   formatToolTarget,
   liveThoughtLine,
+  responseParts,
   shouldAutoExpandThinking,
   thoughtSummary,
   toolAction,
@@ -290,4 +291,27 @@ test("image generation and image view tools map to dedicated actions and clean t
     { live: false, runStatus: "completed" },
   );
   assert.equal(live.counts.get("image"), 1);
+});
+
+test("responseParts keeps question anchors standalone between activity, text, and steered user items", () => {
+  const parts = responseParts([
+    item({ id: "t1", kind: "tool", title: "Read", status: "completed" }),
+    item({ id: "m1", kind: "text", text: "Before question", status: "completed" }),
+    item({ id: "q1", kind: "question", status: "completed" }),
+    item({ id: "t2", kind: "tool", title: "Edit", status: "completed" }),
+    item({ id: "m2", kind: "text", text: "After question", status: "completed" }),
+    item({
+      id: "u1",
+      kind: "user",
+      status: "completed",
+      message: { id: "u1", input: "Follow-up", attachments: [], createdAt: "2026-11-30T00:00:00Z" },
+    }),
+  ]);
+  assert.equal(parts.length, 6);
+  assert.ok(Array.isArray(parts[0]) && parts[0][0].id === "t1");
+  assert.ok(!Array.isArray(parts[1]) && parts[1].id === "m1");
+  assert.ok(!Array.isArray(parts[2]) && parts[2].kind === "question" && parts[2].id === "q1");
+  assert.ok(Array.isArray(parts[3]) && parts[3][0].id === "t2");
+  assert.ok(!Array.isArray(parts[4]) && parts[4].id === "m2");
+  assert.ok(!Array.isArray(parts[5]) && parts[5].kind === "user" && parts[5].id === "u1");
 });

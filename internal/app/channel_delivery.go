@@ -254,7 +254,7 @@ func channelReply(d channelDelivery) string {
 				if text := strings.TrimSpace(item.Text); text != "" {
 					parts = append(parts, text)
 				}
-			case "tool", "user":
+			case "tool", "user", "question":
 				parts = nil
 			}
 		}

@@ -11,7 +11,7 @@ func (run *Run) DeferCompletedSteps() {
 	omitted := 0
 	for i := range run.Items {
 		item := &run.Items[i]
-		if item.Kind == "user" {
+		if item.Kind == "user" || item.Kind == "question" {
 			return
 		}
 		if item.Kind == "text" && len(item.Citations) == 0 && strings.ContainsRune(item.Text, '\ue200') {

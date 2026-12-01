@@ -76,7 +76,7 @@ export function AnsweredQuestionCard({
       id={id}
       data-answered-question=""
       data-outcome={outcome}
-      className="overflow-hidden rounded-xl border border-border/75 bg-(--panel-background)"
+      className="overflow-hidden rounded-xl border border-border/75 bg-(--panel-background) leading-normal"
     >
       <button
         type="button"

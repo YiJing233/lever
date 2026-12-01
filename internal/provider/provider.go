@@ -204,7 +204,7 @@ type continuationSink struct {
 }
 
 func (s continuationSink) Item(item model.Item) error {
-	if item.Kind != "user" {
+	if item.Kind != "user" && item.Kind != "question" {
 		item.ID = s.prefix + item.ID
 	}
 	return s.Sink.Item(item)

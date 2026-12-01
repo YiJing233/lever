@@ -1,4 +1,11 @@
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import {
+  lazy,
+  Suspense,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import {
   type InfiniteData,
   useInfiniteQuery,
@@ -10,6 +17,7 @@ import type { ComposerMeta, NodeDescriptor, Receipt } from "@/api/hub.gen";
 import type {
   ChatView,
   Event as LeverEvent,
+  Request,
   SessionRuns,
   Attachment,
   Run,
@@ -622,9 +630,71 @@ function NodeChat({
   }, [targetRecord, pages.dataUpdatedAt, pages.isSuccess]);
   if (accessWithdrawn) return <ErrorNotice error={pages.error!} />;
   const history = (pages.data?.pages ?? []).slice().reverse();
+  const runs = history.flatMap((p) => p.runs);
+  const runIds = new Set(runs.map((run) => run.id));
   const requests = new Map(
     history.flatMap((p) => p.requests).map((r) => [r.id, r]),
   );
+  const requestsByRun = new Map<string, Request[]>();
+  const orphanRequests: Request[] = [];
+  for (const request of requests.values()) {
+    if (runIds.has(request.runId)) {
+      const list = requestsByRun.get(request.runId);
+      if (list) list.push(request);
+      else requestsByRun.set(request.runId, [request]);
+    } else {
+      orphanRequests.push(request);
+    }
+  }
+  const renderNodeRequest = (request: Request) =>
+    request.status !== "pending" ? (
+      request.kind === "question" && (request.questions?.length ?? 0) > 0 ? (
+        <AnsweredQuestionCard
+          key={request.id}
+          id={"hub-record-" + request.id}
+          request={request}
+        />
+      ) : (
+        <p
+          key={request.id}
+          id={"hub-record-" + request.id}
+          className="text-sm text-muted-foreground"
+        >
+          {request.title} ·{" "}
+          {request.answer
+            ? request.answer.allow
+              ? "已允许"
+              : "已拒绝"
+            : "已处理"}
+        </p>
+      )
+    ) : (
+      <div key={request.id} id={"hub-record-" + request.id}>
+        <RequestCard
+          request={{ ...request, questions: request.questions ?? [] }}
+          onSubmit={async (answer) => {
+            if (!node.online) throw new Error("设备离线");
+            await confirmedAction(
+              id,
+              answer === "allow-run"
+                ? `/runs/${request.runId}/approvals`
+                : `/requests/${request.id}/answer`,
+              answer === "allow-run" ? {} : answer,
+            );
+            void qc.invalidateQueries({ queryKey: key });
+          }}
+          onCancelTimeout={async () => {
+            if (!node.online) throw new Error("设备离线");
+            await confirmedAction(
+              id,
+              `/requests/${request.id}/cancel-timeout`,
+              {},
+            );
+            void qc.invalidateQueries({ queryKey: key });
+          }}
+        />
+      </div>
+    );
   return (
     <>
       <div className="min-h-0 flex-1 overflow-auto px-4 py-2">
@@ -640,35 +710,35 @@ function NodeChat({
           )}
           {pages.isError && <ErrorNotice error={pages.error} />}
           {pages.isLoading && <Loading />}
-          {history
-            .flatMap((p) => p.runs)
-            .map((run) => (
-              <article
-                id={"hub-record-" + run.id}
-                key={run.id}
-                className="flex min-w-0 flex-col gap-2"
-              >
-                <UserMessage
-                  message={run}
-                  apiBase={apiBase}
-                  showAttachments={showAttachments}
-                  previewFiles={previewFiles}
-                />
-                <NodeRunResponse
-                  nodeId={id}
-                  online={node.online}
-                  run={run}
-                  apiBase={apiBase}
-                  showAttachments={showAttachments}
-                  previewFiles={previewFiles}
-                />
-                {run.status === "unverifiable" && (
-                  <p role="status">连接中断，运行结果待确认</p>
-                )}
-                {run.error && <p role="alert">{run.error}</p>}
-                <RunActions node={node} run={run} />
-              </article>
-            ))}
+          {runs.map((run) => (
+            <article
+              id={"hub-record-" + run.id}
+              key={run.id}
+              className="flex min-w-0 flex-col gap-2"
+            >
+              <UserMessage
+                message={run}
+                apiBase={apiBase}
+                showAttachments={showAttachments}
+                previewFiles={previewFiles}
+              />
+              <NodeRunResponse
+                nodeId={id}
+                online={node.online}
+                run={run}
+                requests={requestsByRun.get(run.id) ?? []}
+                renderRequest={renderNodeRequest}
+                apiBase={apiBase}
+                showAttachments={showAttachments}
+                previewFiles={previewFiles}
+              />
+              {run.status === "unverifiable" && (
+                <p role="status">连接中断，运行结果待确认</p>
+              )}
+              {run.error && <p role="alert">{run.error}</p>}
+              <RunActions node={node} run={run} />
+            </article>
+          ))}
           {history[history.length - 1]?.queue && (
             <NodeAction
               node={node}
@@ -676,59 +746,12 @@ function NodeChat({
               label="恢复队列"
             />
           )}
-          {[...requests.values()]
+          {orphanRequests
             .filter((r) => r.status !== "pending")
-            .map((r) =>
-              r.kind === "question" && (r.questions?.length ?? 0) > 0 ? (
-                <AnsweredQuestionCard
-                  key={r.id}
-                  id={"hub-record-" + r.id}
-                  request={r}
-                />
-              ) : (
-                <p
-                  key={r.id}
-                  id={"hub-record-" + r.id}
-                  className="text-sm text-muted-foreground"
-                >
-                  {r.title} ·{" "}
-                  {r.answer
-                    ? r.answer.allow
-                      ? "已允许"
-                      : "已拒绝"
-                    : "已处理"}
-                </p>
-              ),
-            )}
-          {[...requests.values()]
+            .map(renderNodeRequest)}
+          {orphanRequests
             .filter((r) => r.status === "pending")
-            .map((request) => (
-              <div key={request.id} id={"hub-record-" + request.id}>
-                <RequestCard
-                  request={{ ...request, questions: request.questions ?? [] }}
-                  onSubmit={async (answer) => {
-                    if (!node.online) throw new Error("设备离线");
-                    await confirmedAction(
-                      id,
-                      answer === "allow-run"
-                        ? `/runs/${request.runId}/approvals`
-                        : `/requests/${request.id}/answer`,
-                      answer === "allow-run" ? {} : answer,
-                    );
-                    void qc.invalidateQueries({ queryKey: key });
-                  }}
-                  onCancelTimeout={async () => {
-                    if (!node.online) throw new Error("设备离线");
-                    await confirmedAction(
-                      id,
-                      `/requests/${request.id}/cancel-timeout`,
-                      {},
-                    );
-                    void qc.invalidateQueries({ queryKey: key });
-                  }}
-                />
-              </div>
-            ))}
+            .map(renderNodeRequest)}
         </div>
       </div>
       <form
@@ -862,6 +885,8 @@ function NodeRunResponse({
   nodeId,
   online,
   run,
+  requests,
+  renderRequest,
   apiBase,
   showAttachments,
   previewFiles,
@@ -869,6 +894,8 @@ function NodeRunResponse({
   nodeId: string;
   online: boolean;
   run: Run;
+  requests: Request[];
+  renderRequest: (request: Request) => ReactNode;
   apiBase: string;
   showAttachments: boolean;
   previewFiles: boolean;
@@ -894,8 +921,32 @@ function NodeRunResponse({
     staleTime: 60_000,
   });
   const full = hasSteps && open ? detail.data?.run : undefined;
+  const requestById = new Map(requests.map((request) => [request.id, request]));
+  const visibleItems = full?.items ?? run.items ?? [];
+  const anchoredQuestionIds = new Set<string>();
+  for (const item of visibleItems) {
+    if (item.kind === "question" && requestById.has(item.id)) {
+      anchoredQuestionIds.add(item.id);
+    }
+  }
+  const unanchoredRequests = requests.filter(
+    (request) => !anchoredQuestionIds.has(request.id),
+  );
+  const isResolvedQuestion = (request: Request) =>
+    request.status !== "pending" &&
+    request.kind === "question" &&
+    (request.questions?.length ?? 0) > 0;
+  const unanchoredResolvedQuestions =
+    unanchoredRequests.filter(isResolvedQuestion);
+  const unanchoredTrailingRequests = unanchoredRequests.filter(
+    (request) => !isResolvedQuestion(request),
+  );
   const render = (items: Run["items"]) =>
-    responseParts(items).map((part) =>
+    responseParts(
+      items.filter(
+        (item) => item.kind !== "question" || requestById.has(item.id),
+      ),
+    ).map((part) =>
       Array.isArray(part) ? (
         <RunActivity
           key={part[0].id}
@@ -906,6 +957,11 @@ function NodeRunResponse({
           autoExpandThinking={run.selection?.provider === "antigravity"}
           previewEndpoint={previewEndpoint}
         />
+      ) : part.kind === "question" ? (
+        (() => {
+          const request = requestById.get(part.id);
+          return request ? renderRequest(request) : null;
+        })()
       ) : part.kind === "user" ? (
         part.message && (
           <UserMessage
@@ -929,10 +985,9 @@ function NodeRunResponse({
         />
       ),
     );
-  if (!hasSteps) return render(run.items ?? []);
-  const last = full?.items.at(-1);
-  const hasAnswer = last?.kind === "text";
-  return (
+  const body = !hasSteps ? (
+    render(run.items ?? [])
+  ) : (
     <>
       <RunWorkDetails
         label={t("chat.activity")}
@@ -940,7 +995,11 @@ function NodeRunResponse({
         onOpenChange={setOpen}
       >
         {full ? (
-          render(hasAnswer ? full.items.slice(0, -1) : full.items)
+          render(
+            full.items.at(-1)?.kind === "text"
+              ? full.items.slice(0, -1)
+              : full.items,
+          )
         ) : detail.error ? (
           <ErrorNotice
             error={detail.error}
@@ -950,7 +1009,16 @@ function NodeRunResponse({
           <Loading />
         )}
       </RunWorkDetails>
-      {full ? hasAnswer && render([last]) : render(run.items ?? [])}
+      {full
+        ? full.items.at(-1)?.kind === "text" && render([full.items.at(-1)!])
+        : render(run.items ?? [])}
+    </>
+  );
+  return (
+    <>
+      {unanchoredResolvedQuestions.map(renderRequest)}
+      {body}
+      {unanchoredTrailingRequests.map(renderRequest)}
     </>
   );
 }

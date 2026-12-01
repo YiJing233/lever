@@ -393,7 +393,7 @@ export function deriveLiveActivity(
   };
 }
 
-// Keep consecutive activity together until there is a visible message.
+// Keep consecutive activity together until there is a visible message or question.
 export function responseParts(items: Item[]) {
   const parts: (Item | Item[])[] = [];
   for (const item of items) {
@@ -404,7 +404,12 @@ export function responseParts(items: Item[]) {
       continue;
     }
     const previous = parts.at(-1);
-    if (item.kind === "text" || item.kind === "user") parts.push(item);
+    if (
+      item.kind === "text" ||
+      item.kind === "user" ||
+      item.kind === "question"
+    )
+      parts.push(item);
     else if (Array.isArray(previous)) previous.push(item);
     else parts.push([item]);
   }

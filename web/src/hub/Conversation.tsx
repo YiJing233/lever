@@ -1013,6 +1013,80 @@ export function Conversation({
             const requests = records.filter(
               (q) => q.kind === "request" && q.runId === r.id,
             );
+            const requestById = new Map(requests.map((q) => [q.id, q]));
+            const anchoredRequestIds = new Set<string>();
+            type Segment =
+              | {
+                  type: "items";
+                  items: NonNullable<typeof r.items>;
+                }
+              | {
+                  type: "request";
+                  request: (typeof requests)[number];
+                };
+            const segments: Segment[] = [];
+            let pendingItems: NonNullable<typeof r.items> = [];
+            const flushItems = () => {
+              if (pendingItems.length > 0) {
+                segments.push({ type: "items", items: pendingItems });
+                pendingItems = [];
+              }
+            };
+            for (const item of r.items ?? []) {
+              if (item.kind === "question") {
+                const req = requestById.get(item.id);
+                if (req) {
+                  anchoredRequestIds.add(req.id);
+                  flushItems();
+                  segments.push({ type: "request", request: req });
+                }
+                continue;
+              }
+              pendingItems.push(item);
+            }
+            flushItems();
+            const unanchoredRequests = requests.filter(
+              (q) => !anchoredRequestIds.has(q.id),
+            );
+            const isResolvedQuestion = (q: (typeof requests)[number]) =>
+              q.status !== "pending" &&
+              q.type === "question" &&
+              (q.questions?.length ?? 0) > 0;
+            const unanchoredResolvedQuestions =
+              unanchoredRequests.filter(isResolvedQuestion);
+            const unanchoredTrailingRequests = unanchoredRequests.filter(
+              (q) => !isResolvedQuestion(q),
+            );
+            const renderRequestCard = (q: (typeof requests)[number]) => (
+              <Card
+                key={q.id}
+                q={q}
+                disabled={
+                  !canSend ||
+                  awaitingNotice ||
+                  (q.id === target && query.isFetching)
+                }
+                onAnswer={(answer) =>
+                  void enqueue({
+                    kind: answer === "allow_run" ? "allow_run" : "answer",
+                    deviceId: device.id,
+                    chatId: chat,
+                    runId: r.id,
+                    requestId: q.id,
+                    answer: answer === "allow_run" ? undefined : answer,
+                  })
+                }
+                onCancelTimeout={() =>
+                  void enqueue({
+                    kind: "cancel_request_timeout",
+                    deviceId: device.id,
+                    chatId: chat,
+                    runId: r.id,
+                    requestId: q.id,
+                  })
+                }
+              />
+            );
             const isActive = [
               "starting",
               "running",
@@ -1033,7 +1107,7 @@ export function Conversation({
                 )}
 
                 {/* Agent response bubble */}
-                {(r.items?.length ||
+                {(segments.length > 0 ||
                   r.error ||
                   r.files?.length ||
                   requests.length > 0 ||
@@ -1065,42 +1139,51 @@ export function Conversation({
                         )}
                       </div>
 
-                      {(r.items?.length || r.error) && (
+                      {unanchoredResolvedQuestions.map(renderRequestCard)}
+
+                      {segments.map((seg, segIndex) =>
+                        seg.type === "request" ? (
+                          renderRequestCard(seg.request)
+                        ) : (
+                          <div key={`seg-${segIndex}`} className="hub-bubble-agent">
+                            {seg.items.map((v, j) => (
+                              <div
+                                key={v.id + ":" + j}
+                                className={
+                                  v.kind === "text"
+                                    ? "leading-relaxed whitespace-pre-wrap"
+                                    : "rounded-lg border border-border/80 bg-muted/40 px-2.5 py-2 text-xs"
+                                }
+                              >
+                                {v.title && (
+                                  <div className="mb-0.5 font-medium text-foreground">
+                                    {v.title}
+                                  </div>
+                                )}
+                                {v.text && (
+                                  <div className="whitespace-pre-wrap break-words">
+                                    {v.text}
+                                  </div>
+                                )}
+                                {v.truncated && (
+                                  <span className="mt-1 inline-block text-[11px] text-muted-foreground">
+                                    输出已截断
+                                  </span>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        ),
+                      )}
+
+                      {r.error && (
                         <div className="hub-bubble-agent">
-                          {r.items?.map((v, j) => (
-                            <div
-                              key={v.id + ":" + j}
-                              className={
-                                v.kind === "text"
-                                  ? "leading-relaxed whitespace-pre-wrap"
-                                  : "rounded-lg border border-border/80 bg-muted/40 px-2.5 py-2 text-xs"
-                              }
-                            >
-                              {v.title && (
-                                <div className="mb-0.5 font-medium text-foreground">
-                                  {v.title}
-                                </div>
-                              )}
-                              {v.text && (
-                                <div className="whitespace-pre-wrap break-words">
-                                  {v.text}
-                                </div>
-                              )}
-                              {v.truncated && (
-                                <span className="mt-1 inline-block text-[11px] text-muted-foreground">
-                                  输出已截断
-                                </span>
-                              )}
-                            </div>
-                          ))}
-                          {r.error && (
-                            <p
-                              role="alert"
-                              className="rounded-lg bg-destructive/10 px-2.5 py-2 text-xs text-destructive"
-                            >
-                              {r.error}
-                            </p>
-                          )}
+                          <p
+                            role="alert"
+                            className="rounded-lg bg-destructive/10 px-2.5 py-2 text-xs text-destructive"
+                          >
+                            {r.error}
+                          </p>
                         </div>
                       )}
 
@@ -1124,37 +1207,7 @@ export function Conversation({
                         </div>
                       )}
 
-                      {requests.map((q) => (
-                        <Card
-                          key={q.id}
-                          q={q}
-                          disabled={
-                            !canSend ||
-                            awaitingNotice ||
-                            (q.id === target && query.isFetching)
-                          }
-                          onAnswer={(answer) =>
-                            void enqueue({
-                              kind:
-                                answer === "allow_run" ? "allow_run" : "answer",
-                              deviceId: device.id,
-                              chatId: chat,
-                              runId: r.id,
-                              requestId: q.id,
-                              answer: answer === "allow_run" ? undefined : answer,
-                            })
-                          }
-                          onCancelTimeout={() =>
-                            void enqueue({
-                              kind: "cancel_request_timeout",
-                              deviceId: device.id,
-                              chatId: chat,
-                              runId: r.id,
-                              requestId: q.id,
-                            })
-                          }
-                        />
-                      ))}
+                      {unanchoredTrailingRequests.map(renderRequestCard)}
 
                       {isActive && (
                         <div>

@@ -660,7 +660,7 @@ func liveRunRecords(runs []model.Run, requests []model.Request) []p.Record {
 	for _, r := range runs {
 		steps := 0
 		for _, it := range r.Items {
-			if it.Kind != "text" && it.Kind != "user" {
+			if it.Kind != "text" && it.Kind != "user" && it.Kind != "question" {
 				steps++
 			}
 		}

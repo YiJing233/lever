@@ -468,3 +468,96 @@ func TestQuestionTimeoutSettingsAndAutoProceedAcrossProviders(t *testing.T) {
 	}, 200, nil)
 	f.wait(offRun.ID, "completed")
 }
+
+func TestQuestionTimelinePositionAnchoredBeforeSubsequentRepliesAndSteer(t *testing.T) {
+	f := newFixture(t)
+	codexChat := f.chat(f.agent("codex"))
+
+	run := f.send(codexChat.ID, "main", "", "[question-then-steer]")
+	f.wait(run.ID, "waiting_user")
+	req := f.pendingRequestForRun(run.ID)
+
+	f.request("POST", "/requests/"+req.ID+"/answer", model.Answer{
+		Allow:   true,
+		Answers: map[string][]string{"choice": {"Green (Recommended)"}},
+	}, 200, nil)
+
+	// Wait until the post-question assistant reply is recorded while the turn stays active.
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		var current model.Run
+		f.request("GET", "/runs/"+run.ID, nil, 200, &current)
+		if current.Status == "running" && strings.Contains(runTextOutput(current), "Post-question update:") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for post-question output: status=%s items=%+v", current.Status, current.Items)
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+
+	// Steer a follow-up user message into the active run.
+	var steered model.Run
+	f.request("POST", "/messages", model.SendInput{
+		CommandID:  "steer-after-question",
+		ChatID:     codexChat.ID,
+		Operation:  "main",
+		Text:       "Check git history too",
+		Delivery:   "steer",
+		SteerRunID: run.ID,
+	}, 200, &steered)
+	done := f.wait(run.ID, "completed")
+
+	checkOrder := func(label string, items []model.Item) {
+		t.Helper()
+		preIdx, qIdx, postIdx, userIdx, finalIdx := -1, -1, -1, -1, -1
+		for i, item := range items {
+			switch {
+			case item.Kind == "text" && strings.Contains(item.Text, "Pre-question intro."):
+				preIdx = i
+			case item.Kind == "question" && item.ID == req.ID:
+				qIdx = i
+			case item.Kind == "text" && strings.Contains(item.Text, "Post-question update:"):
+				postIdx = i
+			case item.Kind == "user" && item.Message != nil && item.Message.Input == "Check git history too":
+				userIdx = i
+			case item.Kind == "text" && strings.Contains(item.Text, "Steered: Check git history too"):
+				finalIdx = i
+			}
+		}
+		if !(preIdx >= 0 && preIdx < qIdx && qIdx < postIdx && postIdx < userIdx && userIdx < finalIdx) {
+			t.Fatalf("%s: expected pre(%d) < question(%d) < post(%d) < user(%d) < final(%d); items=%+v",
+				label, preIdx, qIdx, postIdx, userIdx, finalIdx, items)
+		}
+	}
+
+	checkOrder("GET /runs/{id}", done.Items)
+
+	var chatPage model.ChatView
+	f.request("GET", "/chats/"+codexChat.ID+"?before=0&limit=10&toolOutput=lazy&steps=lazy", nil, 200, &chatPage)
+	var found *model.Run
+	for i := range chatPage.Runs {
+		if chatPage.Runs[i].ID == run.ID {
+			found = &chatPage.Runs[i]
+			break
+		}
+	}
+	if found == nil {
+		t.Fatalf("run %s missing from ChatPage", run.ID)
+	}
+	checkOrder("ChatPage steps=lazy", found.Items)
+
+	var sessionRuns model.SessionRuns
+	f.request("GET", "/sessions/"+run.SessionID+"/runs?before=0&limit=10&toolOutput=lazy&steps=lazy", nil, 200, &sessionRuns)
+	found = nil
+	for i := range sessionRuns.Runs {
+		if sessionRuns.Runs[i].ID == run.ID {
+			found = &sessionRuns.Runs[i]
+			break
+		}
+	}
+	if found == nil {
+		t.Fatalf("run %s missing from SessionRunPage", run.ID)
+	}
+	checkOrder("SessionRunPage steps=lazy", found.Items)
+}

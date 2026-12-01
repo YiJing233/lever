@@ -56,6 +56,46 @@ func TestProjectRunItemsPreservesFinalTextAfterVerboseTools(t *testing.T) {
 	}
 }
 
+func TestProjectRunItemsPreservesQuestionAnchorOrder(t *testing.T) {
+	items := []model.Item{
+		{ID: "tool-1", Kind: "tool", Title: "Inspect", Text: "inspect output"},
+		{ID: "text-1", Kind: "text", Text: "Before question"},
+		{ID: "req-1", Kind: "question", Status: "completed"},
+		{ID: "tool-2", Kind: "tool", Title: "Apply", Text: "apply output"},
+		{ID: "text-2", Kind: "text", Text: "After question"},
+		{ID: "steer-1", Kind: "user", Status: "completed", Message: &model.Message{ID: "steer-1", Input: "Follow-up"}},
+		{ID: "text-3", Kind: "text", Text: "After steer"},
+	}
+
+	lazyItems, lazySteps, _ := projectRunItems(items, false, false)
+	if lazySteps != 2 {
+		t.Fatalf("expected 2 tool steps (excluding question anchor), got %d", lazySteps)
+	}
+	wantKinds := []string{"text", "question", "text", "user", "text"}
+	if len(lazyItems) != len(wantKinds) {
+		t.Fatalf("expected %d projected items, got %d: %+v", len(wantKinds), len(lazyItems), lazyItems)
+	}
+	for i, kind := range wantKinds {
+		if lazyItems[i].Kind != kind {
+			t.Fatalf("item %d: expected kind %q, got %+v", i, kind, lazyItems[i])
+		}
+	}
+	if lazyItems[1].ID != "req-1" {
+		t.Fatalf("expected question anchor ID req-1, got %+v", lazyItems[1])
+	}
+
+	steps := projectRunSteps(items)
+	if len(steps) != 2 || steps[0].ID != "tool-1" || steps[1].ID != "tool-2" {
+		t.Fatalf("expected projectRunSteps to exclude question anchor, got %+v", steps)
+	}
+
+	peerCopy := model.Run{ID: "run-q", Items: append([]model.Item(nil), items...)}
+	stripLazySteps(&peerCopy)
+	if peerCopy.StepCount != 2 || len(peerCopy.Items) != 5 || peerCopy.Items[1].Kind != "question" || peerCopy.Items[1].ID != "req-1" {
+		t.Fatalf("expected stripLazySteps to keep question anchor in place, got stepCount=%d items=%+v", peerCopy.StepCount, peerCopy.Items)
+	}
+}
+
 func TestProjectClearedPausedSessionAndAggregateDiff(t *testing.T) {
 	dir := t.TempDir()
 	a, err := app.Open(dir)
