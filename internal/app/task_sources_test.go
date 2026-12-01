@@ -1,6 +1,7 @@
 package app
 
 import (
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -160,7 +161,7 @@ VALUES('source','lever.lark-todos','lark-todos','account','Tasks')`); err != nil
 	all[0].Done = true
 	items = nil // Already cached items can enter or leave the visible set.
 	save([]string{"daily"}, "")
-	if got := read(); !slices.Equal(got, []model.ExternalTask{all[0], all[2]}) {
+	if got := read(); !reflect.DeepEqual(got, []model.ExternalTask{all[0], all[2]}) {
 		t.Fatalf("narrowing lost local work or kept an unselected task: %+v", got)
 	}
 	save([]string{}, "response")
@@ -168,11 +169,11 @@ VALUES('source','lever.lark-todos','lark-todos','account','Tasks')`); err != nil
 		t.Fatalf("failed pull changed the visible snapshot: %+v", got)
 	}
 	save([]string{}, "")
-	if got := read(); !slices.Equal(got, all[:1]) {
+	if got := read(); !reflect.DeepEqual(got, all[:1]) {
 		t.Fatalf("empty selection failed to retire old tasks: %+v", got)
 	}
 	save([]string{"old", "local", "daily"}, "")
-	if got := read(); !slices.Equal(got, all) {
+	if got := read(); !reflect.DeepEqual(got, all) {
 		t.Fatalf("restoring groups changed local IDs or completion: %+v", got)
 	}
 }

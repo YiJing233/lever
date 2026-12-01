@@ -33,6 +33,7 @@ import { TaskAssignee } from "./TaskAssignee";
 import { TaskBoardActions } from "./TaskBoardActions";
 import { TaskDeadlineBadge } from "./TaskDeadlineBadge";
 import { defaultReminderSettings } from "./taskDeadlines";
+import { extractTaskDetails } from "./taskDetailSummary";
 import { TaskPriorityIcon } from "./TaskPriorityIcon";
 import {
   canHandOffTask,
@@ -281,7 +282,41 @@ export function TaskListView({
   return (
     <div className="task-list-view">
       <div className="task-list-scroll">
-        {grouped.map((bucket, bucketIndex) => {
+        <div className="task-list-header">
+          <Checkbox
+            aria-label={t("tasks.selectAllTasks")}
+            checked={
+              allChecked ? true : someChecked ? "indeterminate" : false
+            }
+            onCheckedChange={(checked) => toggleAll(checked === true)}
+          />
+          <div className="task-list-header-cols" aria-hidden="true">
+            <span className="task-list-row-prio" />
+            <span className="task-list-header-cell">
+              {t("tasks.column.task")}
+            </span>
+            <span className="task-list-header-cell task-list-row-detail">
+              {t("tasks.column.details")}
+            </span>
+            <span className="task-list-header-cell task-list-row-status">
+              {t("tasks.filterStatus")}
+            </span>
+            <span className="task-list-header-cell task-list-row-owner">
+              {t("tasks.assignee")}
+            </span>
+            <span className="task-list-header-cell task-list-row-meta">
+              {t("tasks.column.updated")}
+            </span>
+          </div>
+          <span
+            className="task-list-header-cell task-list-row-due"
+            aria-hidden="true"
+          >
+            {t("tasks.deadline.shortLabel")}
+          </span>
+          <span className="task-list-row-actions" aria-hidden="true" />
+        </div>
+        {grouped.map((bucket) => {
           const metrics = bucket.agent
             ? agentMetrics.get(bucket.agent.id)
             : undefined;
@@ -292,21 +327,7 @@ export function TaskListView({
               data-group-key={bucket.key}
             >
               <div className="task-list-group-bar">
-                {bucketIndex === 0 ? (
-                  <Checkbox
-                    aria-label={t("tasks.selectAllTasks")}
-                    checked={
-                      allChecked
-                        ? true
-                        : someChecked
-                          ? "indeterminate"
-                          : false
-                    }
-                    onCheckedChange={(checked) => toggleAll(checked === true)}
-                  />
-                ) : (
-                  <span className="task-list-check-spacer" aria-hidden="true" />
-                )}
+                <span className="task-list-check-spacer" aria-hidden="true" />
                 <h2 className="task-list-group-head">
                   {bucket.statusDot ? (
                     <span
@@ -510,6 +531,19 @@ function TaskListRow({
   const canAssign = canHandOffTask(task);
   const contextTag =
     (group === "project" ? "" : task.project) || task.noteTitle || "";
+  const details = useMemo(
+    () =>
+      extractTaskDetails(task, {
+        contextTag,
+        kindLabel: task.kind
+          ? t("tasks.kind." + task.kind, { defaultValue: task.kind })
+          : undefined,
+        remoteLabel: task.remote
+          ? t("tasks.remote." + task.remote, { defaultValue: task.remote })
+          : undefined,
+      }),
+    [task, contextTag, t],
+  );
   const waitText =
     waitState?.kind === "paused"
       ? t("tasks.waitReason.paused")
@@ -587,7 +621,12 @@ function TaskListRow({
               data-status={chipStatus}
               aria-hidden="true"
             />
-            <span className="task-list-row-title truncate">{task.title}</span>
+            <span
+              className="task-list-row-title truncate"
+              title={task.title}
+            >
+              {task.title}
+            </span>
             {contextTag && (
               <span className="task-list-tag truncate" title={contextTag}>
                 {contextTag}
@@ -597,6 +636,19 @@ function TaskListRow({
               <span className="task-list-tag task-list-ref shrink-0">
                 {task.reference}
               </span>
+            )}
+          </span>
+          <span
+            className="task-list-row-detail"
+            title={details.tooltip || undefined}
+          >
+            {details.chips.map((chip, index) => (
+              <span key={`${chip}-${index}`} className="task-list-detail-chip">
+                {chip}
+              </span>
+            ))}
+            {details.summary && (
+              <span className="task-list-detail-text">{details.summary}</span>
             )}
           </span>
           <span className="task-list-row-status">

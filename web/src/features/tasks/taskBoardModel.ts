@@ -57,6 +57,8 @@ export type BoardTask = TaskDispatchTarget & {
   priority?: WorkItemPriority | "";
   createdByAgentId?: string;
   body?: string;
+  summary?: string;
+  meta?: string[];
   updatedAt?: string;
   deadline?: EffectiveTaskDeadline;
 };
@@ -479,6 +481,8 @@ export function useBoardTasks({
         remote: task.state,
         reference: task.reference,
         body: task.body,
+        summary: task.summary,
+        meta: task.meta,
       }),
     );
     const automated: BoardTask[] = [];

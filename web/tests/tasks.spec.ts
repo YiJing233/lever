@@ -2941,3 +2941,157 @@ test("Board and Inbox details expose work item actions and confirm deletion", as
   await expect(card).toHaveCount(0);
   expect((await page.request.get(itemUrl)).status()).toBe(404);
 });
+
+test("Board remembers list/board mode per view and shows Details column for multi-source items", async ({
+  page,
+}) => {
+  const { url } = taskFixture();
+  await page.goto(url);
+  await page.waitForURL((address) => !address.hash);
+
+  const meegoTask = {
+    id: "00000000-0000-4000-8000-000000000701",
+    source: "meego",
+    project: "Meego",
+    reference: "#M-1042",
+    kind: "story",
+    state: "open",
+    title: "支持看板详情列",
+    done: false,
+    summary: "## 描述\n同步阶段字段与看板视图模式",
+    meta: ["需求", "阶段: 开发中", "P0"],
+  };
+  const legacyKvTask = {
+    id: "00000000-0000-4000-8000-000000000702",
+    source: "meego",
+    project: "Meego",
+    reference: "#M-1043",
+    kind: "bug",
+    state: "open",
+    title: "修复阶段同步异常",
+    done: false,
+    summary: "- 阶段：测试中\n- 当前节点：QA验收",
+  };
+
+  await page.route("**/api/tasks/external", (route) =>
+    route.fulfill({ json: [meegoTask, legacyKvTask] }),
+  );
+  await page.route(`**/api/tasks/external/${meegoTask.id}`, (route) =>
+    route.fulfill({
+      json: {
+        ...meegoTask,
+        body: "## 描述\n同步阶段字段与看板视图模式",
+      },
+    }),
+  );
+
+  const workItemResp = await page.request.post("/api/tasks/work-items", {
+    data: {
+      title: "本地工作项详情",
+      body: "补充列表详情列展示不同来源信息",
+      project: "Core",
+    },
+  });
+  expect(workItemResp.ok()).toBeTruthy();
+
+  await page.getByRole("button", { name: "工作", exact: true }).click();
+  const sidebar = page.locator("#task-sidebar");
+  await sidebar.getByRole("button", { name: "全部", exact: true }).click();
+
+  const board = page.locator(".tasks-board");
+  const displayGroup = board.getByRole("radiogroup", { name: "视图模式" });
+  const boardRadio = displayGroup.getByRole("radio", {
+    name: "看板",
+    exact: true,
+  });
+  const listRadio = displayGroup.getByRole("radio", {
+    name: "列表",
+    exact: true,
+  });
+
+  // Default is board; Meego structured metadata chips are glanceable on Kanban cards.
+  await expect(boardRadio).toBeChecked();
+  const meegoCard = board
+    .locator(".task-board-card")
+    .filter({ hasText: "支持看板详情列" });
+  await expect(meegoCard).toContainText("阶段: 开发中");
+
+  // Switch "全部" to List mode and inspect the dedicated Details column.
+  await listRadio.click();
+  await expect(listRadio).toBeChecked();
+  await expect(board.locator(".task-list-header")).toContainText("详情");
+
+  const meegoRow = board
+    .locator(".task-list-row")
+    .filter({ hasText: "支持看板详情列" });
+  await expect(meegoRow.locator(".task-list-row-detail")).toContainText("需求");
+  await expect(meegoRow.locator(".task-list-row-detail")).toContainText(
+    "阶段: 开发中",
+  );
+  await expect(meegoRow.locator(".task-list-row-detail")).toContainText("P0");
+  await expect(meegoRow.locator(".task-list-row-detail")).toContainText(
+    "同步阶段字段与看板视图模式",
+  );
+
+  const legacyRow = board
+    .locator(".task-list-row")
+    .filter({ hasText: "修复阶段同步异常" });
+  await expect(legacyRow.locator(".task-list-row-detail")).toContainText(
+    "阶段: 测试中",
+  );
+  await expect(legacyRow.locator(".task-list-row-detail")).toContainText(
+    "当前节点: QA验收",
+  );
+
+  const nativeRow = board
+    .locator(".task-list-row")
+    .filter({ hasText: "本地工作项详情" });
+  await expect(nativeRow.locator(".task-list-row-detail")).toContainText(
+    "补充列表详情列展示不同来源信息",
+  );
+
+  // Open detail dialog for Meego item and verify external meta tags are shown.
+  await meegoRow.locator(".task-list-row-open").click();
+  const detailDialog = page.locator(".task-board-detail");
+  await expect(detailDialog.locator(".task-detail-meta-list")).toContainText(
+    "阶段: 开发中",
+  );
+  await detailDialog.getByRole("button", { name: "关闭任务详情" }).click();
+  await expect(detailDialog).toBeHidden();
+
+  // Create a new saved view ("Meego 视图") which starts in Board mode independently of "全部".
+  await sidebar.getByRole("button", { name: "新建视图" }).click();
+  const newViewDialog = page.getByRole("dialog", { name: "新建视图" });
+  await newViewDialog.getByRole("textbox", { name: "视图名称" }).fill("Meego 视图");
+  await newViewDialog
+    .getByRole("button", { name: "创建视图", exact: true })
+    .click();
+  await expect(newViewDialog).toBeHidden();
+  await expect(boardRadio).toBeChecked();
+
+  // Switching back to "全部" restores List mode; switching back to "Meego 视图" restores Board mode.
+  await sidebar.getByRole("button", { name: "全部", exact: true }).click();
+  await expect(listRadio).toBeChecked();
+  await sidebar.getByRole("button", { name: "Meego 视图", exact: true }).click();
+  await expect(boardRadio).toBeChecked();
+
+  // Leave "Meego 视图" in List mode and "全部" in Board mode, navigate away and reload.
+  await listRadio.click();
+  await expect(listRadio).toBeChecked();
+  await sidebar.getByRole("button", { name: "全部", exact: true }).click();
+  await expect(listRadio).toBeChecked();
+  await boardRadio.click();
+  await expect(boardRadio).toBeChecked();
+
+  await sidebar.getByRole("button", { name: /^需我处理/ }).click();
+  await expect(page.locator(".task-inbox")).toBeVisible();
+  await sidebar.getByRole("button", { name: "Meego 视图", exact: true }).click();
+  await expect(listRadio).toBeChecked();
+
+  await page.reload();
+  await page.getByRole("button", { name: "工作", exact: true }).click();
+  await sidebar.getByRole("button", { name: "全部", exact: true }).click();
+  await expect(boardRadio).toBeChecked();
+  await sidebar.getByRole("button", { name: "Meego 视图", exact: true }).click();
+  await expect(listRadio).toBeChecked();
+});

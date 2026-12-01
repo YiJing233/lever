@@ -457,18 +457,20 @@ type TaskSourceUpdate struct {
 }
 
 type ExternalTask struct {
-	ID        string `json:"id"`
-	Source    string `json:"source"`
-	Project   string `json:"project"`
-	Reference string `json:"reference"`
-	Kind      string `json:"kind"`
-	State     string `json:"state"`
-	Title     string `json:"title"`
-	Done      bool   `json:"done"`
-	URL       string `json:"url,omitempty"`
-	Body      string `json:"body,omitempty"`
-	DueAt     int64  `json:"dueAt,omitempty"`
-	DueDate   string `json:"dueDate,omitempty"`
+	ID        string   `json:"id"`
+	Source    string   `json:"source"`
+	Project   string   `json:"project"`
+	Reference string   `json:"reference"`
+	Kind      string   `json:"kind"`
+	State     string   `json:"state"`
+	Title     string   `json:"title"`
+	Done      bool     `json:"done"`
+	URL       string   `json:"url,omitempty"`
+	Body      string   `json:"body,omitempty"`
+	Summary   string   `json:"summary,omitempty"`
+	Meta      []string `json:"meta,omitempty"`
+	DueAt     int64    `json:"dueAt,omitempty"`
+	DueDate   string   `json:"dueDate,omitempty"`
 }
 
 // TaskDeadline stores local deadline and reminder overrides/state for any task

@@ -12,6 +12,8 @@ const externalTaskColumns = `'id',e.id,'source',s.contribution_id,'project',s.na
   'reference',json_extract(e.data,'$.reference'),'kind',json_extract(e.data,'$.kind'),
   'state',json_extract(e.data,'$.state'),'title',json_extract(e.data,'$.title'),
   'done',json(CASE WHEN e.done THEN 'true' ELSE 'false' END),
+  'summary',substr(COALESCE(json_extract(e.data,'$.body'),''),1,512),
+  'meta',CASE WHEN json_type(e.data,'$.meta')='array' THEN json(json_extract(e.data,'$.meta')) END,
   'dueAt',COALESCE(json_extract(e.data,'$.dueAt'),0),
   'dueDate',COALESCE(json_extract(e.data,'$.dueDate'),'')`
 

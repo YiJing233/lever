@@ -1097,6 +1097,8 @@ export interface ExternalTask {
   done: boolean;
   url?: string;
   body?: string;
+  summary?: string;
+  meta?: string[];
   dueAt?: number /* int64 */;
   dueDate?: string;
 }

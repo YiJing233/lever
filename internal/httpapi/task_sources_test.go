@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -117,7 +118,7 @@ func TestGitHubTaskSourceKeepsCursorAndChatAcrossFailedPages(t *testing.T) {
 	stage.Store(1)
 	syncPath := "/tasks/sources/" + source.ID + "/sync"
 	f.request("POST", syncPath, nil, 200, nil)
-	if failed := awaitSource("response"); failed.LastSyncedAt != first.LastSyncedAt || !slices.Equal(readTasks(), tasks) {
+	if failed := awaitSource("response"); failed.LastSyncedAt != first.LastSyncedAt || !reflect.DeepEqual(readTasks(), tasks) {
 		t.Fatal("failed pagination replaced the saved snapshot")
 	}
 
@@ -479,7 +480,7 @@ case "$input" in
   *'"action":"pull"'*)
     case "$input" in
       *'"mode":"view"'*)
-        printf '{"summary":"View mode","items":[{"externalId":"p:2","reference":"#2","kind":"story","state":"open","title":"Item two","url":"https://example.invalid/2","body":"Details 2"}],"visibleIds":["p:2"]}'
+        printf '{"summary":"View mode","items":[{"externalId":"p:2","reference":"#2","kind":"story","state":"open","title":"Item two","url":"https://example.invalid/2","body":"Details 2","meta":["阶段: 开发中","P0"]}],"visibleIds":["p:2"]}'
         ;;
       *)
         printf '{"summary":"Todo mode","items":[{"externalId":"p:1","reference":"#1","kind":"issue","state":"open","title":"Item one","url":"https://example.invalid/1","body":"Details 1"}],"visibleIds":["p:1"]}'
@@ -525,16 +526,28 @@ esac
 	}
 
 	deadline := time.Now().Add(5 * time.Second)
+	var syncedTasks []model.ExternalTask
 	for {
 		var tasks []model.ExternalTask
 		f.request("GET", "/tasks/external", nil, 200, &tasks)
 		if len(tasks) == 2 {
+			syncedTasks = tasks
 			break
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("expected 2 synced external tasks, got %+v", tasks)
 		}
 		time.Sleep(25 * time.Millisecond)
+	}
+	byTitle := map[string]model.ExternalTask{}
+	for _, task := range syncedTasks {
+		byTitle[task.Title] = task
+	}
+	if byTitle["Item one"].Summary != "Details 1" || len(byTitle["Item one"].Meta) != 0 {
+		t.Fatalf("unexpected Item one summary/meta: %+v", byTitle["Item one"])
+	}
+	if byTitle["Item two"].Summary != "Details 2" || !slices.Equal(byTitle["Item two"].Meta, []string{"阶段: 开发中", "P0"}) {
+		t.Fatalf("unexpected Item two summary/meta: %+v", byTitle["Item two"])
 	}
 
 	// Updating config switches mode, updates summary, and refreshes in_scope tasks.

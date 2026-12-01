@@ -88,6 +88,8 @@ import {
   useSaveTaskDeadline,
 } from "./taskDeadlines";
 import { TaskListView } from "./TaskListView";
+import { useBoardDisplayMode } from "./taskBoardDisplay";
+import { extractTaskCardTags } from "./taskDetailSummary";
 import { TaskPriorityIcon } from "./TaskPriorityIcon";
 import { TaskQuickCreate } from "./TaskQuickCreate";
 import { taskStatuses } from "./TaskStatusIcon";
@@ -134,6 +136,7 @@ type ActiveCardDrag = {
 };
 
 export function TaskBoard({
+  viewKey,
   name,
   consumingOnly = false,
   tasks,
@@ -162,6 +165,7 @@ export function TaskBoard({
   onOpen,
   onAssign,
 }: {
+  viewKey: string;
   name: string;
   consumingOnly?: boolean;
   tasks: BoardTask[];
@@ -199,7 +203,7 @@ export function TaskBoard({
   const setSort = (nextSort: BoardSort) =>
     onViewChange({ group, sort: nextSort, filters, quickFilter });
 
-  const [display, setDisplay] = useState<"board" | "list">("board");
+  const [display, setDisplay] = useBoardDisplayMode(viewKey);
   const [showDone, setShowDone] = useState(false);
   const [activeDrag, setActiveDrag] = useState<ActiveCardDrag>();
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -318,6 +322,8 @@ export function TaskBoard({
           task.agent?.name,
           task.reference,
           task.reference && task.project + task.reference,
+          ...(task.meta ?? []),
+          task.summary,
         ].some((value) => value?.toLocaleLowerCase().includes(term)))
     );
   });
@@ -1453,6 +1459,14 @@ function TaskCard({
   const context =
     project || (!task.reference && (task.noteTitle || sourceLabel));
   const showNote = !!project && !!task.noteTitle && project !== task.noteTitle;
+  const cardTags = useMemo(
+    () =>
+      extractTaskCardTags(task, {
+        contextTag: context || undefined,
+        maxChips: 2,
+      }),
+    [task, context],
+  );
   const runStatus =
     (task.status === "running" || task.status === "attention" ||
       (task.status === "todo" && hasUnfinishedTaskRun(task.execution))) &&
@@ -1578,7 +1592,7 @@ function TaskCard({
           >
             {task.title}
           </span>
-          {(showStatus || showNote || task.remote) && (
+          {(showStatus || showNote || task.remote || cardTags.length > 0) && (
             <span className="task-board-card-tags">
               {showStatus && (
                 <span className="task-status-chip" data-status={task.status}>
@@ -1595,6 +1609,15 @@ function TaskCard({
                   {task.noteTitle}
                 </span>
               )}
+              {cardTags.map((tag, index) => (
+                <span
+                  key={`${tag}-${index}`}
+                  className="task-list-tag truncate"
+                  title={tag}
+                >
+                  {tag}
+                </span>
+              ))}
               {task.remote && (
                 <span className="task-list-tag">
                   {t("tasks.remote." + task.remote)}

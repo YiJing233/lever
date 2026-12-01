@@ -45,6 +45,12 @@ import {
   taskNotesQuery,
 } from "./noteQueries";
 import { TaskBoard, type BoardView } from "./TaskBoard";
+import {
+  boardViewStorageKey,
+  deleteBoardDisplayMode,
+  getBoardDisplayMode,
+  setBoardDisplayMode,
+} from "./taskBoardDisplay";
 import { TaskDispatchPanel } from "./TaskDispatchPanel";
 import { TaskInbox } from "./TaskInbox";
 import { TaskLabelDialog } from "./TaskLabelDialog";
@@ -161,6 +167,7 @@ export default function TasksPage({
     ? defaultBoard
     : (selectedView ?? defaultBoard);
   const boardView = boardEdits?.view ?? savedBoard;
+  const boardViewKey = boardViewStorageKey({ activePreset, viewId });
   const [selected, setSelected] = useState(
     () => localStorage.getItem(selectedTaskNoteKey) ?? "",
   );
@@ -319,7 +326,10 @@ export default function TasksPage({
 
   const deleteView = useMutation({
     mutationFn: removeTaskView,
-    onSuccess: () => setDeletingView(undefined),
+    onSuccess: (_, removed) => {
+      deleteBoardDisplayMode(boardViewStorageKey({ viewId: removed.id }));
+      setDeletingView(undefined);
+    },
     onError: () => void views.refetch(),
   });
   const updateView = useMutation({
@@ -756,6 +766,7 @@ export default function TasksPage({
           <Loading />
         ) : showBoard ? (
           <TaskBoard
+            viewKey={boardViewKey}
             name={
               activePreset
                 ? t("tasks.focus.active")
@@ -966,6 +977,12 @@ export default function TasksPage({
               name,
               revision: 0,
             });
+            if (viewDialog.mode === "saveAs") {
+              setBoardDisplayMode(
+                boardViewStorageKey({ viewId: saved.id }),
+                getBoardDisplayMode(boardViewKey),
+              );
+            }
             if (viewDialog.mode === "new") setSearch("");
             openBoard(saved.id);
           }}

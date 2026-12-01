@@ -1009,6 +1009,24 @@ export function BoardTaskDetail({
                       <span>{t("tasks.remote." + external.state)}</span>
                     </div>
                   </div>
+                  {external.meta && external.meta.length > 0 && (
+                    <div className="task-detail-prop-cell task-detail-prop-cell-wide">
+                      <span className="task-detail-prop-label">
+                        {t("tasks.column.details")}
+                      </span>
+                      <div className="task-detail-meta-list">
+                        {external.meta.map((item, index) => (
+                          <span
+                            key={`${item}-${index}`}
+                            className="task-list-detail-chip"
+                            title={item}
+                          >
+                            {item}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </>
               )}
             </div>
