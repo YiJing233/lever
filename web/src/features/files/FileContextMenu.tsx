@@ -109,7 +109,7 @@ export function FileContextMenu({
       restoreFocus: directory,
       run: onOpen,
     },
-    ...(native
+    ...(native && !absolute.startsWith("~")
       ? [
           {
             id: "reveal",
@@ -239,9 +239,11 @@ export function FileContextMenu({
       if (isSkillEntry(source, target.path) && moveActions.has(action.id))
         return false;
       if (
-        source.kind === "skill" &&
+        (source.kind === "skill" || source.kind === "host") &&
         ["add-to-chat", "copy-reference"].includes(action.id)
       )
+        return false;
+      if (source.kind === "host" && action.id === "copy-relative-path")
         return false;
       return true;
     })

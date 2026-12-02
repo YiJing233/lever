@@ -8,7 +8,12 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover";
 import { FileTree } from "./FileTree";
-import { absoluteFilePath, rootName, type FileSelection } from "./filePaths";
+import {
+  absoluteFilePath,
+  hostFileSelection,
+  rootName,
+  type FileSelection,
+} from "./filePaths";
 import { useFileSource } from "./fileSource";
 export function FileToolbar({
   root,
@@ -30,10 +35,18 @@ export function FileToolbar({
     displayPath ||
     (root ? (path ? absoluteFilePath({ root, path }) : root.path) : undefined);
   const segments = path?.split("/") ?? [];
-  const hostSegments =
-    host && fullPath
-      ? fullPath.replaceAll("\\", "/").split("/").filter(Boolean)
-      : [];
+  const normalizedHostPath =
+    host && fullPath ? fullPath.replaceAll("\\", "/") : "";
+  const hostSegments = normalizedHostPath
+    ? normalizedHostPath.split("/").filter(Boolean)
+    : [];
+  const hostAncestorTarget = (index: number) => {
+    if (index === hostSegments.length - 1) return null;
+    const prefix = normalizedHostPath.startsWith("/") ? "/" : "";
+    return hostFileSelection(
+      `${prefix}${hostSegments.slice(0, index + 1).join("/")}`,
+    );
+  };
   const breadcrumb = useRef<HTMLElement>(null);
   useEffect(() => {
     const element = breadcrumb.current!;
@@ -55,19 +68,32 @@ export function FileToolbar({
       >
         <ol>
           {host ? (
-            hostSegments.map((segment, index) => (
-              <li key={index}>
-                {index > 0 && <ChevronRight size={14} aria-hidden="true" />}
-                <span
-                  className="file-breadcrumb-segment"
-                  aria-current={
-                    index === hostSegments.length - 1 ? "page" : undefined
-                  }
-                >
-                  {segment}
-                </span>
-              </li>
-            ))
+            hostSegments.map((segment, index) => {
+              const target = hostAncestorTarget(index);
+              return (
+                <li key={index}>
+                  {index > 0 && <ChevronRight size={14} aria-hidden="true" />}
+                  {target ? (
+                    <button
+                      type="button"
+                      aria-label={t("files.browsePath", { name: segment })}
+                      onClick={() => onFile(target)}
+                    >
+                      {segment}
+                    </button>
+                  ) : (
+                    <span
+                      className="file-breadcrumb-segment"
+                      aria-current={
+                        index === hostSegments.length - 1 ? "page" : undefined
+                      }
+                    >
+                      {segment}
+                    </span>
+                  )}
+                </li>
+              );
+            })
           ) : (
             <>
               {root ? (

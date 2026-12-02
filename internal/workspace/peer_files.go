@@ -159,12 +159,25 @@ func OpenPeerAsset(root, path, dataDir string) (*os.File, string, error) {
 
 func PeerFile(root, path, dataDir string, write *model.FileWrite) (model.FileContent, error) {
 	var empty model.FileContent
+	if write == nil && (path == "" || path == ".") {
+		dir, err := peerDirectory(root, ".", dataDir, false)
+		if err != nil {
+			return empty, err
+		}
+		dir.Close()
+		return empty, ErrDirectory
+	}
 	parent, err := guardedParent(root, path, dataDir, write != nil)
 	if err != nil {
 		return empty, err
 	}
 	defer parent.Close()
 	name := filepath.Base(path)
+	if write == nil {
+		if info, err := parent.Lstat(name); err == nil && info.IsDir() {
+			return empty, ErrDirectory
+		}
+	}
 	f, _, err := openPeerFile(parent, name)
 	if err != nil {
 		return empty, err

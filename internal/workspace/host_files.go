@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -52,4 +53,50 @@ func ReadHostImage(canonical string) ([]byte, string, error) {
 	}
 	defer f.Close()
 	return readImage(f, canonical)
+}
+
+// ListHost lists a canonical host directory for read-only browsing, skipping
+// symlinks and any child excluded by allow. Callers must validate canonical first.
+func ListHost(ctx context.Context, canonical string, allow func(string) bool) ([]model.FileEntry, error) {
+	if !filepath.IsAbs(canonical) {
+		return nil, fmt.Errorf("%w: expected an absolute directory path", ErrInvalidFile)
+	}
+	info, err := os.Lstat(canonical)
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() {
+		return nil, fmt.Errorf("%w: expected a directory", ErrInvalidFile)
+	}
+	r, err := os.OpenRoot(canonical)
+	if err != nil {
+		return nil, err
+	}
+	defer r.Close()
+	f, err := r.Open(".")
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	opened, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !opened.IsDir() {
+		return nil, fmt.Errorf("%w: expected a directory", ErrInvalidFile)
+	}
+	entries, err := listDirectory(ctx, f, ".", false)
+	if err != nil {
+		return nil, err
+	}
+	if allow == nil {
+		return entries, nil
+	}
+	out := entries[:0]
+	for _, entry := range entries {
+		if allow(filepath.Join(canonical, entry.Name)) {
+			out = append(out, entry)
+		}
+	}
+	return out, nil
 }

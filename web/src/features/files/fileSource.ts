@@ -8,6 +8,7 @@ import {
   type Root,
 } from "@/api/types.gen";
 import { scopeParams } from "@/features/worktrees/scope";
+import { absoluteFilePath } from "./filePaths";
 
 export { SkillEntry as skillEntry };
 export type ReferenceScope = {
@@ -120,11 +121,24 @@ export const fileEntriesQuery = (source: FileSource, root: Root, path = ".") =>
       path,
       fileScopeKey(source),
     ],
-    queryFn: ({ signal }) =>
-      api<FileEntry[]>(
+    queryFn: async ({ signal }) => {
+      if (source.kind === "host") {
+        const entries = await api<FileEntry[]>(
+          `/host-files?${new URLSearchParams({ path: absoluteFilePath({ root, path }) })}`,
+          undefined,
+          "GET",
+          signal,
+        );
+        return entries.map((entry) => ({
+          ...entry,
+          path: path === "." ? entry.name : `${path}/${entry.name}`,
+        }));
+      }
+      return api<FileEntry[]>(
         fileEndpoint(source, "files", { root: root.id, path }),
         undefined,
         "GET",
         signal,
-      ),
+      );
+    },
   });

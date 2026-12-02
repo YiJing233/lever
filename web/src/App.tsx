@@ -186,6 +186,7 @@ import { useUnsavedFileWarning } from "@/features/files/fileDrafts";
 import {
   absoluteFilePath,
   resolveWorkspaceFile,
+  selectionTitle,
   type FileSelection,
 } from "@/features/files/filePaths";
 import {
@@ -2039,7 +2040,7 @@ export default function App() {
         sessionId: file.source ? undefined : source.sessionId,
         workingCopyId: file.source ? undefined : source.workingCopyId,
         kind: "files",
-        title: path.split("/").pop()!,
+        title: selectionTitle(file),
         // Each open request can reveal the same file and line again.
         file: {
           ...file,
@@ -2071,7 +2072,7 @@ export default function App() {
         {
           id,
           kind: "files",
-          title: file.path.split("/").pop()!,
+          title: selectionTitle(file),
           file: {
             ...file,
             source: hostFileSource,

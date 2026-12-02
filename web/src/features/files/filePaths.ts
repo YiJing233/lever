@@ -92,7 +92,14 @@ export function resolveWorkspaceFile(
     .sort((a, b) => b.path!.length - a.path!.length);
   for (const candidate of candidates) {
     const rootPath = candidate.path!.replace(/\/$/, "");
-    const prefix = `${windows ? rootPath.toLowerCase() : rootPath}/`;
+    const comparableRoot = windows ? rootPath.toLowerCase() : rootPath;
+    const exactRoot = !comparableRoot
+      ? "/"
+      : /^[a-z]:$/i.test(comparableRoot)
+        ? `${comparableRoot}/`
+        : comparableRoot;
+    if (comparable === exactRoot) return { root: candidate.root, path: "." };
+    const prefix = `${comparableRoot}/`;
     if (comparable.startsWith(prefix) && path.length > prefix.length)
       return { root: candidate.root, path: path.slice(prefix.length) };
   }
@@ -140,6 +147,9 @@ export const rootName = (root: Root) =>
     .replace(/[\\/]+$/, "")
     .split(/[\\/]/)
     .pop() || root.path;
+
+export const selectionTitle = ({ root, path }: DirectorySelection) =>
+  path === "." ? rootName(root) : path.split("/").pop()!;
 
 export function absoluteFilePath({ root, path }: DirectorySelection) {
   const separator = root.path.includes("\\") ? "\\" : "/";

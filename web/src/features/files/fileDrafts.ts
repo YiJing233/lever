@@ -94,8 +94,15 @@ export const fileContentQuery = (target: FileTarget) =>
     queryKey: fileQueryKey(target),
     queryFn: ({ signal }) => readFile(target, signal),
     retry: (count, error) =>
-      !(error instanceof APIError && error.status === 415) && count < 1,
+      !(
+        (error instanceof APIError && error.status === 415) ||
+        isDirectoryError(error)
+      ) && count < 1,
   });
+
+export function isDirectoryError(error: unknown) {
+  return error instanceof APIError && error.code === "file_is_directory";
+}
 
 async function cacheFile(target: FileTarget, file: FileContent) {
   const sameFile = { queryKey: ["file", keyFor(target)] };

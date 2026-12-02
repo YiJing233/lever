@@ -15,6 +15,7 @@ import {
 import {
   absoluteFilePath,
   hostFileSelection,
+  selectionTitle,
 } from "../src/features/files/filePaths.ts";
 
 const origin = "http://localhost:4789";
@@ -181,6 +182,23 @@ test("resolveChatFile distinguishes workspace files from read-only host files", 
       },
     },
   );
+
+  const rootDir = resolveChatFile(
+    "http://localhost:4789/work/lever",
+    scope,
+    [root],
+    origin,
+  );
+  assert.deepEqual(rootDir, {
+    host: false,
+    file: {
+      root,
+      path: ".",
+      location: undefined,
+    },
+  });
+  assert.equal(selectionTitle(rootDir!.file), "lever");
+  assert.equal(absoluteFilePath(rootDir!.file), "/work/lever");
 
   const brainPath =
     "file:///fixtures/.gemini/antigravity-cli/brain/abc/design.md";

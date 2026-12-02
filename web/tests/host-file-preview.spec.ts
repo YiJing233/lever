@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import {
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
@@ -7,7 +8,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 function context() {
@@ -173,5 +174,109 @@ test("chat opens read-only host Markdown artifacts with absolute images, carouse
   } finally {
     rmSync(hostDir, { recursive: true, force: true });
     rmSync(workspaceNote, { force: true });
+  }
+});
+
+test("chat opens workspace and host directory links as browsable trees", async ({
+  page,
+}) => {
+  const { scope, url } = context();
+  const realScope = realpathSync(scope);
+  const subDir = join(realScope, "hybrid_config_dir");
+  mkdirSync(subDir, { recursive: true });
+  writeFileSync(join(subDir, "README.md"), "# Hybrid Config\n\nWorkspace directory file.\n");
+
+  const hostDir = realpathSync(mkdtempSync(join(tmpdir(), "lever-host-dir-")));
+  const hostNested = join(hostDir, "nested");
+  mkdirSync(hostNested, { recursive: true });
+  writeFileSync(join(hostNested, "note.md"), "# Host Note\n\nInside host directory.\n");
+
+  try {
+    await createAgent(page, "目录链接预览 Agent", scope);
+    const origin = new URL(url).origin;
+    await page.route(
+      "**/api/messages",
+      async (route) => {
+        const response = await route.fetch({
+          postData: {
+            ...route.request().postDataJSON(),
+            text: [
+              `工作区目录：[hybrid_config_dir](${origin}${subDir})`,
+              `工作区根目录：[workspace-root](${origin}${realScope})`,
+              `宿主机目录：[host-dir](${pathToFileURL(hostDir).href})`,
+            ].join("\n\n"),
+          },
+        });
+        await route.fulfill({ response });
+      },
+      { times: 1 },
+    );
+
+    await send(page, "查看目录链接");
+    const response = page.locator(".run-content").last().locator(".chat-response");
+
+    // 1. Workspace subdirectory link opens a browsable tree without an error banner.
+    await response.getByRole("link", { name: "hybrid_config_dir" }).click();
+    const subPanel = page.getByRole("tabpanel", {
+      name: "hybrid_config_dir",
+      exact: true,
+    });
+    await expect(subPanel).toBeVisible();
+    await expect(subPanel.locator(".error-notice")).toHaveCount(0);
+    await expect(
+      subPanel.getByRole("button", { name: /自动换行/ }),
+    ).toHaveCount(0);
+    const readmeItem = subPanel.getByRole("treeitem", {
+      name: "README.md",
+      exact: true,
+    });
+    await expect(readmeItem).toBeVisible();
+    await readmeItem.click();
+    await expect(
+      subPanel.getByRole("heading", { name: "Hybrid Config" }),
+    ).toBeVisible();
+
+    // 2. Workspace root directory link resolves inside the workspace and lists its root.
+    await response.getByRole("link", { name: "workspace-root" }).click();
+    const rootPanel = page.getByRole("tabpanel", {
+      name: basename(realScope),
+      exact: true,
+    });
+    await expect(rootPanel).toBeVisible();
+    await expect(rootPanel.locator(".error-notice")).toHaveCount(0);
+    await expect(
+      rootPanel.getByRole("treeitem", {
+        name: "hybrid_config_dir",
+        exact: true,
+      }),
+    ).toBeVisible();
+
+    // 3. Host directory link opens a read-only browsable tree and lets breadcrumbs navigate back up.
+    await response.getByRole("link", { name: "host-dir" }).click();
+    const hostPanel = page.getByRole("tabpanel", {
+      name: basename(hostDir),
+      exact: true,
+    });
+    await expect(hostPanel).toBeVisible();
+    await expect(hostPanel.locator(".error-notice")).toHaveCount(0);
+    await expect(hostPanel.locator(".file-save-status")).toHaveText("只读");
+    await hostPanel
+      .getByRole("treeitem", { name: "nested", exact: true })
+      .click();
+    await hostPanel
+      .getByRole("treeitem", { name: "note.md", exact: true })
+      .click();
+    await expect(
+      hostPanel.getByRole("heading", { name: "Host Note" }),
+    ).toBeVisible();
+    await hostPanel
+      .getByRole("button", { name: `浏览 ${basename(hostDir)}`, exact: true })
+      .click();
+    await expect(
+      hostPanel.getByRole("treeitem", { name: "nested", exact: true }),
+    ).toBeVisible();
+  } finally {
+    rmSync(subDir, { recursive: true, force: true });
+    rmSync(hostDir, { recursive: true, force: true });
   }
 });

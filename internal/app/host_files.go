@@ -38,7 +38,7 @@ func (a *App) ResolveHostFile(raw string) (string, error) {
 	if err != nil || isNetworkHostPath(canonical) {
 		return "", os.ErrNotExist
 	}
-	if a.isBlockedHostPath(canonical) {
+	if a.IsBlockedHostPath(canonical) {
 		return "", os.ErrNotExist
 	}
 	return canonical, nil
@@ -48,7 +48,9 @@ func isNetworkHostPath(path string) bool {
 	return strings.HasPrefix(path, "//") || strings.HasPrefix(path, `\\`)
 }
 
-func (a *App) isBlockedHostPath(canonical string) bool {
+// IsBlockedHostPath reports whether canonical points to a host or Lever-internal
+// location that must never be listed or previewed.
+func (a *App) IsBlockedHostPath(canonical string) bool {
 	if runtime.GOOS != "windows" {
 		for _, blocked := range []string{"/dev/fd", "/proc/self/fd"} {
 			if _, ok := hostPathWithin(blocked, canonical); ok {

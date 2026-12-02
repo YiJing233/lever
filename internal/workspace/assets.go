@@ -19,12 +19,17 @@ func OpenAsset(root, path string) (*os.File, string, error) {
 
 func assetFromFile(f *os.File, path string) (*os.File, string, error) {
 	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() {
+	if err != nil {
 		f.Close()
-		if err == nil {
-			err = fmt.Errorf("%w: only regular files can be previewed", ErrInvalidFile)
-		}
 		return nil, "", err
+	}
+	if info.IsDir() {
+		f.Close()
+		return nil, "", ErrDirectory
+	}
+	if !info.Mode().IsRegular() {
+		f.Close()
+		return nil, "", fmt.Errorf("%w: only regular files can be previewed", ErrInvalidFile)
 	}
 	mediaType := assetTypes[strings.ToLower(filepath.Ext(path))]
 	if mediaType == "" {

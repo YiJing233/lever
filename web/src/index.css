@@ -3236,6 +3236,12 @@ button:focus-visible,
   flex-direction: column;
   overflow: hidden;
 }
+.file-directory-preview {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  padding: 8px var(--sidebar-gutter);
+}
 .file-warning {
   padding: 8px 20px;
   font-size: 11px;

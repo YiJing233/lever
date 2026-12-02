@@ -281,6 +281,9 @@ func respond(w http.ResponseWriter, v any, err error) {
 		} else if errors.Is(err, workspace.ErrFileConflict) {
 			status = http.StatusConflict
 			body["code"] = "file_conflict"
+		} else if errors.Is(err, workspace.ErrDirectory) {
+			status = http.StatusBadRequest
+			body["code"] = "file_is_directory"
 		} else if errors.Is(err, sql.ErrNoRows) || errors.Is(err, os.ErrNotExist) {
 			status = 404
 		}

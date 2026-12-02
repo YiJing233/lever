@@ -2,12 +2,13 @@ import { useTranslation } from "react-i18next";
 import {
   lazy,
   Suspense,
+  useCallback,
   useEffect,
   useRef,
   useState,
   type ReactNode,
 } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertCircle,
   Copy,
@@ -58,12 +59,14 @@ import {
   fileContentQuery,
   fileSaveError,
   fileURL,
+  isDirectoryError,
   isFileConflict,
   useFileDraft,
 } from "./fileDrafts";
 import { FileToolbar } from "./FileToolbar";
 import { ToolbarButton } from "@/components/ui/toolbar-button";
 import { FileSidebar } from "./FileSidebar";
+import { FileTree } from "./FileTree";
 import {
   absoluteFilePath,
   type FileSelection,
@@ -73,6 +76,7 @@ import { savedPreference, useFilePreviewMode } from "./filePreferences";
 import {
   FileSourceContext,
   fileReadOnly,
+  fileSourceKey,
   isSkillEntry,
   useFileSource,
   type FileSource,
@@ -121,6 +125,14 @@ export type FileDocumentControls = {
 
 type DocumentHeader = (document?: FileDocumentControls) => ReactNode;
 
+const parentDirectory = (selection: FileSelection): DirectorySelection => ({
+  root: selection.root,
+  path:
+    selection.path === "."
+      ? "."
+      : selection.path.split("/").slice(0, -1).join("/") || ".",
+});
+
 export function Files({
   source,
   scope,
@@ -156,12 +168,18 @@ export function Files({
   const directoryToggle = useRef<HTMLButtonElement>(null);
   const [file, setFile] = useState<FileSelection | undefined>(initialFile);
   const [directory, setDirectory] = useState<DirectorySelection | undefined>(
-    () =>
-      initialFile && {
-        root: initialFile.root,
-        path: initialFile.path.split("/").slice(0, -1).join("/") || ".",
-      },
+    () => initialFile && parentDirectory(initialFile),
   );
+  const revealDirectory = useCallback((next: DirectorySelection) => {
+    setDirectory((current) =>
+      current &&
+      current.root.id === next.root.id &&
+      current.root.path === next.root.path &&
+      current.path === next.path
+        ? current
+        : next,
+    );
+  }, []);
   const compact = useCompactPanel(panel);
   const [wideSidebar, setWideSidebar] = useState<SidebarView>(
     !host && initialDirectoryOpen ? "path" : "closed",
@@ -196,10 +214,7 @@ export function Files({
         requestAnimationFrame(() => directoryToggle.current?.focus());
       setCompactSidebar(undefined);
     }
-    setDirectory({
-      root: next.root,
-      path: next.path.split("/").slice(0, -1).join("/") || ".",
-    });
+    setDirectory(parentDirectory(next));
   };
   useEffect(() => {
     if (initialFile) selectFile(initialFile);
@@ -282,6 +297,7 @@ export function Files({
               }}
               workspaceRoots={workspaceRoots}
               onFile={selectFile}
+              onDirectoryDetected={revealDirectory}
               onOpenExternalFile={onOpenExternalFile}
             />
           ) : (
@@ -332,6 +348,7 @@ function FilePreview({
   setPreview,
   workspaceRoots,
   onFile,
+  onDirectoryDetected,
   onOpenExternalFile,
 }: {
   file: FileSelection;
@@ -344,10 +361,12 @@ function FilePreview({
   preview: boolean;
   setPreview: (value: boolean) => void;
   workspaceRoots?: Root[];
-  onFile: (file: FileSelection) => void;
+  onFile: (file: FileSelection, created?: boolean) => void;
+  onDirectoryDetected?: (directory: DirectorySelection) => void;
   onOpenExternalFile?: (file: ExternalFileSelection) => void;
 }) {
   const { t } = useTranslation();
+  const queryClient = useQueryClient();
   const source = useFileSource();
   const host = source.kind === "host";
   const native = isMyGo();
@@ -361,8 +380,12 @@ function FilePreview({
   const resource = `/api${fileURL(target)}`;
   const content = useQuery({
     ...fileContentQuery(target),
-    enabled: editable,
+    enabled: editable && path !== ".",
   });
+  const isDirectory = path === "." || isDirectoryError(content.error);
+  useEffect(() => {
+    if (isDirectory) onDirectoryDetected?.({ root, path });
+  }, [isDirectory, onDirectoryDetected, root, path]);
   const {
     draft,
     changingFile,
@@ -386,6 +409,7 @@ function FilePreview({
   const fileBusy =
     draft?.saving || draft?.reloading || content.isFetching || changingFile;
   const canSave =
+    !isDirectory &&
     writable &&
     !!draft &&
     !draft.saving &&
@@ -399,10 +423,17 @@ function FilePreview({
       if (canSave) save();
       return true;
     },
-    active && writable && !unsupported,
+    active && writable && !unsupported && !isDirectory,
   );
   const reload = async () => {
     setConfirmReload(false);
+    if (isDirectory) {
+      await queryClient.invalidateQueries({
+        queryKey: ["files", fileSourceKey(source), root.id, root.path],
+      });
+      if (path !== ".") void content.refetch();
+      return;
+    }
     if (kind === "html") setRevision((value) => value + 1);
     if (!editable) {
       setRevision((value) => value + 1);
@@ -439,7 +470,9 @@ function FilePreview({
   };
   const fullPath = (host ? data?.path : undefined) || absoluteFilePath(file);
   const canOpenNative = native && !fullPath.startsWith("~");
-  const readOnly = !writable || !!data?.truncated;
+  const readOnly = isDirectory
+    ? fileReadOnly(source)
+    : !writable || !!data?.truncated;
   const status = (readOnly || draft) && (
     <span className="file-save-status" role="status" data-dirty={!!draft}>
       {readOnly
@@ -455,8 +488,8 @@ function FilePreview({
     if (documentHeader)
       return documentHeader({
         path,
-        preview: showPreview || !editable || unsupported,
-        sourceAvailable: editable && !!data && !unsupported,
+        preview: showPreview || !editable || unsupported || isDirectory,
+        sourceAvailable: editable && !!data && !unsupported && !isDirectory,
         readOnly,
         status,
         setPreview,
@@ -466,12 +499,12 @@ function FilePreview({
     return (
       <FileToolbar
         root={root}
-        path={path}
+        path={path === "." ? undefined : path}
         displayPath={host ? fullPath : undefined}
         onFile={onFile}
       >
         {status}
-        {richText && (
+        {richText && !isDirectory && (
           <ToolbarButton
             label={t(showPreview ? "files.showSource" : "files.preview")}
             active={showPreview}
@@ -481,7 +514,7 @@ function FilePreview({
             <Eye />
           </ToolbarButton>
         )}
-        {editable && !unsupported && (
+        {editable && !unsupported && !isDirectory && (
           <ToolbarButton
             label={t(wordWrap ? "files.disableWrap" : "files.enableWrap")}
             active={wordWrap}
@@ -503,13 +536,13 @@ function FilePreview({
                 <Copy />
                 {t("files.copyPath")}
               </DropdownMenuItem>
-              {!host && (
+              {!host && path !== "." && (
                 <DropdownMenuItem onSelect={() => void copy(path)}>
                   <Copy />
                   {t("files.copyRelativePath")}
                 </DropdownMenuItem>
               )}
-              {editable && !unsupported && (
+              {editable && !unsupported && !isDirectory && (
                 <DropdownMenuItem
                   disabled={text === undefined}
                   onSelect={() => void copy(text ?? "")}
@@ -518,7 +551,7 @@ function FilePreview({
                   {t("files.copyContents")}
                 </DropdownMenuItem>
               )}
-              {host && canOpenNative && (
+              {(host || isDirectory) && canOpenNative && (
                 <>
                   <DropdownMenuItem
                     onSelect={() => void Dialogs.showItemInFolder(fullPath)}
@@ -538,19 +571,21 @@ function FilePreview({
                   </DropdownMenuItem>
                 </>
               )}
-              <DropdownMenuItem asChild>
-                <a
-                  href={`${resource}&download=true`}
-                  download={path.split("/").at(-1)}
-                >
-                  <Download />
-                  {t("files.download")}
-                </a>
-              </DropdownMenuItem>
+              {!isDirectory && (
+                <DropdownMenuItem asChild>
+                  <a
+                    href={`${resource}&download=true`}
+                    download={path.split("/").at(-1)}
+                  >
+                    <Download />
+                    {t("files.download")}
+                  </a>
+                </DropdownMenuItem>
+              )}
             </DropdownMenuGroup>
             <DropdownMenuSeparator />
             <DropdownMenuGroup>
-              {writable && !unsupported && (
+              {writable && !unsupported && !isDirectory && (
                 <DropdownMenuItem
                   disabled={!canSave}
                   aria-keyshortcuts={ariaShortcut(fileSaveShortcut)}
@@ -567,7 +602,7 @@ function FilePreview({
                 }
               >
                 <RefreshCw />
-                {t("files.refresh")}
+                {t(isDirectory ? "files.refreshTree" : "files.refresh")}
               </DropdownMenuItem>
             </DropdownMenuGroup>
           </DropdownMenuContent>
@@ -605,6 +640,7 @@ function FilePreview({
             )
           )}
           {content.error &&
+            !isDirectory &&
             (unsupported ? (
               <PreviewUnavailable />
             ) : (
@@ -613,7 +649,9 @@ function FilePreview({
                 retry={() => void content.refetch()}
               />
             ))}
-          {!editable ? (
+          {isDirectory ? (
+            <DirectoryPreview root={root} path={path} onFile={onFile} />
+          ) : !editable ? (
             <Suspense fallback={<Loading />}>
               <AssetPreview
                 key={revision}
@@ -721,5 +759,35 @@ function FilePreview({
         </DialogContent>
       </Dialog>
     </>
+  );
+}
+
+function DirectoryPreview({
+  root,
+  path,
+  onFile,
+}: {
+  root: Root;
+  path: string;
+  onFile: (file: FileSelection, created?: boolean) => void;
+}) {
+  const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
+  return (
+    <div className="file-directory-preview">
+      <FileTree
+        root={root}
+        path={path}
+        expanded={expanded}
+        onExpandedChange={(key, open) =>
+          setExpanded((old) => {
+            const next = new Set(old);
+            if (open) next.add(key);
+            else next.delete(key);
+            return next;
+          })
+        }
+        onFile={onFile}
+      />
+    </div>
   );
 }

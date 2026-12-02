@@ -268,3 +268,21 @@ func TestCreateScopeBoundaries(t *testing.T) {
 		t.Fatalf("concurrent create: %d successes, %d conflicts", succeeded, conflicts)
 	}
 }
+
+func TestReadDirectoryReturnsErrDirectory(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "sub"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"", ".", "sub"} {
+		if _, err := Read(root, path); !errors.Is(err, ErrDirectory) {
+			t.Fatalf("Read(%q) = %v, want ErrDirectory", path, err)
+		}
+		if f, _, err := OpenAsset(root, path); !errors.Is(err, ErrDirectory) {
+			if f != nil {
+				f.Close()
+			}
+			t.Fatalf("OpenAsset(%q) = %v, want ErrDirectory", path, err)
+		}
+	}
+}

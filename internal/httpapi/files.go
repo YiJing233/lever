@@ -102,6 +102,9 @@ func fileRoutes(mux *http.ServeMux, base string, resolve fileScopeResolver, prot
 		if query.Get("raw") == "true" || download || htmlPreview {
 			file, mediaType, err := workspace.OpenAsset(root, path)
 			if err != nil {
+				if errors.Is(err, workspace.ErrInvalidFile) {
+					err = &app.Error{Status: 400, Message: err.Error()}
+				}
 				respond(w, nil, err)
 				return
 			}
@@ -128,6 +131,8 @@ func fileRoutes(mux *http.ServeMux, base string, resolve fileScopeResolver, prot
 		v, err := workspace.Read(root, path)
 		if errors.Is(err, workspace.ErrUnsupportedPreview) {
 			err = &app.Error{Status: http.StatusUnsupportedMediaType, Message: err.Error()}
+		} else if errors.Is(err, workspace.ErrInvalidFile) {
+			err = &app.Error{Status: 400, Message: err.Error()}
 		}
 		respond(w, v, err)
 	})
@@ -198,6 +203,20 @@ func fileRoutes(mux *http.ServeMux, base string, resolve fileScopeResolver, prot
 }
 
 func hostFileRoute(mux *http.ServeMux, a *app.App) {
+	mux.HandleFunc("GET /api/host-files", func(w http.ResponseWriter, r *http.Request) {
+		canonical, err := a.ResolveHostFile(r.URL.Query().Get("path"))
+		if err != nil {
+			respond(w, nil, err)
+			return
+		}
+		v, err := workspace.ListHost(r.Context(), canonical, func(entry string) bool {
+			return !a.IsBlockedHostPath(entry)
+		})
+		if errors.Is(err, workspace.ErrInvalidFile) {
+			err = &app.Error{Status: 400, Message: err.Error()}
+		}
+		respond(w, v, err)
+	})
 	mux.HandleFunc("GET /api/host-file", func(w http.ResponseWriter, r *http.Request) {
 		query := r.URL.Query()
 		canonical, err := a.ResolveHostFile(query.Get("path"))

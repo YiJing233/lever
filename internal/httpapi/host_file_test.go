@@ -205,10 +205,78 @@ func TestHostFilePreview(t *testing.T) {
 
 	t.Run("rejects invalid paths and directories", func(t *testing.T) {
 		for _, bad := range []string{"", "relative.md", "//server/share/file.md", `\\server\share\file.md`, hostDir, filepath.Join(hostDir, "missing.md")} {
-			res, _ := doGet(f.s.URL+"/api/host-file?path="+url.QueryEscape(bad), true, "")
+			res, body := doGet(f.s.URL+"/api/host-file?path="+url.QueryEscape(bad), true, "")
 			if res.StatusCode < 400 {
 				t.Fatalf("invalid path %q returned %d", bad, res.StatusCode)
 			}
+			if bad == hostDir {
+				var failure map[string]string
+				if err := json.Unmarshal(body, &failure); err != nil || res.StatusCode != http.StatusBadRequest || failure["code"] != "file_is_directory" {
+					t.Fatalf("host directory read = %d %s, want 400 file_is_directory", res.StatusCode, body)
+				}
+			}
+		}
+	})
+
+	t.Run("lists host directories read-only and hides blocked paths", func(t *testing.T) {
+		subDir := filepath.Join(hostDir, "nested")
+		if err := os.Mkdir(subDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		res, body := doGet(f.s.URL+"/api/host-files?path="+url.QueryEscape(hostDir), true, "")
+		if res.StatusCode != http.StatusOK {
+			t.Fatalf("host-files status = %d, body = %s", res.StatusCode, body)
+		}
+		var entries []model.FileEntry
+		if err := json.Unmarshal(body, &entries); err != nil {
+			t.Fatal(err)
+		}
+		names := map[string]bool{}
+		for _, entry := range entries {
+			names[entry.Name] = entry.Directory
+		}
+		if !names["nested"] || names["design.md"] {
+			t.Fatalf("unexpected directory entries: %+v", entries)
+		}
+
+		unauthRes, _ := doGet(f.s.URL+"/api/host-files?path="+url.QueryEscape(hostDir), false, "")
+		if unauthRes.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("unauthenticated host-files status = %d, want 401", unauthRes.StatusCode)
+		}
+		fileRes, _ := doGet(f.s.URL+"/api/host-files?path="+url.QueryEscape(mdPath), true, "")
+		if fileRes.StatusCode != http.StatusBadRequest {
+			t.Fatalf("host-files on regular file = %d, want 400", fileRes.StatusCode)
+		}
+		storeRes, _ := doGet(f.s.URL+"/api/host-files?path="+url.QueryEscape(f.a.Store.Dir), true, "")
+		if storeRes.StatusCode != http.StatusNotFound {
+			t.Fatalf("host-files on Store.Dir = %d, want 404", storeRes.StatusCode)
+		}
+		parentRes, parentBody := doGet(f.s.URL+"/api/host-files?path="+url.QueryEscape(filepath.Dir(f.a.Store.Dir)), true, "")
+		if parentRes.StatusCode != http.StatusOK {
+			t.Fatalf("host-files on parent of Store.Dir = %d, body = %s", parentRes.StatusCode, parentBody)
+		}
+		var parentEntries []model.FileEntry
+		if err := json.Unmarshal(parentBody, &parentEntries); err != nil {
+			t.Fatal(err)
+		}
+		storeName := filepath.Base(f.a.Store.Dir)
+		for _, entry := range parentEntries {
+			if entry.Name == storeName {
+				t.Fatalf("Store.Dir %q leaked in parent listing", storeName)
+			}
+		}
+	})
+
+	t.Run("workspace file endpoint reports file_is_directory for directories", func(t *testing.T) {
+		agent := f.agent("codex")
+		sub := filepath.Join(f.root, "sub_project")
+		if err := os.Mkdir(sub, 0700); err != nil {
+			t.Fatal(err)
+		}
+		res, body := doGet(f.s.URL+"/api/agents/"+agent.ID+"/file?path=sub_project", true, "")
+		var failure map[string]string
+		if err := json.Unmarshal(body, &failure); err != nil || res.StatusCode != http.StatusBadRequest || failure["code"] != "file_is_directory" {
+			t.Fatalf("workspace directory read = %d %s, want 400 file_is_directory", res.StatusCode, body)
 		}
 	})
 

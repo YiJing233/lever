@@ -193,7 +193,7 @@ function MarkdownDocument({
       const resolved = workspaceFilePath(target.path, docDir);
       if (!resolved) return;
       const inside = resolveWorkspaceFile(resolved, undefined, [root]);
-      if (inside) {
+      if (inside && inside.path !== ".") {
         return `/api${fileURL({ source: fileSource, root: inside.root, path: inside.path })}&asset=true${target.fragment}`;
       }
       if (isHostPath(resolved)) return hostImageURL(resolved, target.fragment);

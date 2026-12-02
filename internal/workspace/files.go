@@ -24,6 +24,7 @@ const MaxFileBytes = 2 << 20
 var (
 	ErrFileConflict       = errors.New("file changed on disk; reload before saving")
 	ErrInvalidFile        = errors.New("file cannot be edited")
+	ErrDirectory          = errors.New("path is a directory")
 	ErrUnsupportedPreview = errors.New("file format is not supported for text preview")
 	fileWriteMu           sync.Mutex
 )
@@ -223,8 +224,11 @@ func readFile(f *os.File, path string) (model.FileContent, error) {
 	if err != nil {
 		return result, err
 	}
+	if st.IsDir() {
+		return result, ErrDirectory
+	}
 	if !st.Mode().IsRegular() {
-		return result, errors.New("only regular files can be previewed")
+		return result, fmt.Errorf("%w: only regular files can be previewed", ErrInvalidFile)
 	}
 	b, err := io.ReadAll(io.LimitReader(f, MaxFileBytes+1))
 	if err != nil {

@@ -24,6 +24,7 @@ import (
 	"lever/internal/model"
 	p "lever/internal/remoteproto"
 	"lever/internal/store"
+	"lever/internal/workspace"
 )
 
 type peerActor struct {
@@ -241,6 +242,13 @@ func (h *Host) servePeer(w http.ResponseWriter, r *http.Request, a peerActor) {
 func peerError(w http.ResponseWriter, err error) {
 	var ae *app.Error
 	switch {
+	case errors.Is(err, workspace.ErrDirectory):
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(http.StatusBadRequest)
+		_ = json.NewEncoder(w).Encode(map[string]string{
+			"error": err.Error(),
+			"code":  "file_is_directory",
+		})
 	case errors.As(err, &ae):
 		http.Error(w, ae.Message, ae.Status)
 	case errors.Is(err, sql.ErrNoRows), errors.Is(err, os.ErrNotExist):
