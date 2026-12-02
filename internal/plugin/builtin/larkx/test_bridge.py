@@ -608,6 +608,7 @@ class BridgeTest(unittest.TestCase):
             "- [x] 已完成\r\n- [ ] 待办\r\n  补充说明\r\n\r\n"
             "3. 第三步\r\n4. 第四步\r\n\r\n"
             "| 文件 | 改动 |\r\n| --- | --- |\r\n| `bridge.py` | 支持 `a | b` |\r\n\r\n"
+            "```text\r\nlog_id: 123\r\n\r\n  error: oops\r\n```\r\n\r\n"
             "```ts\r\nconst x: number = 1;\r\n```\r\n\r\n"
             "````markdown\r\n```py\r\nprint(1)\r\n```\r\n````\r\n\r\n"
             "—— AI · Agent"
@@ -638,12 +639,32 @@ class BridgeTest(unittest.TestCase):
         self.assertEqual(sorted(d.keys(), key=int), [str(i + 1) for i in range(len(d))])
         self.assertTrue(all(d[k].HasField("property") for k in d))
         self.assertNotIn(30, {d[k].tag for k in d})  # CODE(30) never emitted
-        # Verify CodeBlock languages (ts -> JS=0, markdown -> MARKDOWN=12) and inner fenced block preserved.
-        code_blocks = [E.CodeBlockProperty.FromString(d[k].property) for k in sorted(d, key=int) if d[k].tag == 31]
-        self.assertEqual([(cb.language, cb.content) for cb in code_blocks], [
-            (0, "const x: number = 1;\n"),
-            (12, "```py\nprint(1)\n```\n"),
-        ])
+        self.assertNotIn(31, {d[k].tag for k in d})  # legacy CODE_BLOCK(31) never emitted
+        # Verify CodeBlockV2 nodes are wrapped in P(3) under DOCS(22) with proper V2 languages and lines.
+        docs = d[rt_req.content.richText.elementIds[0]]
+        cb_ids = [k for k in sorted(d, key=int) if d[k].tag == 37]
+        for cb_id in cb_ids:
+            parents = [pk for pk, pel in d.items() if cb_id in pel.childIds]
+            self.assertEqual(len(parents), 1)
+            self.assertEqual(d[parents[0]].tag, 3)
+            self.assertIn(parents[0], docs.childIds)
+        code_blocks = [E.CodeBlockV2Property.FromString(d[k].property) for k in cb_ids]
+        self.assertEqual(
+            [
+                (
+                    cb.language,
+                    cb.wordWrap,
+                    cb.version,
+                    [[(c.content, c.type) for c in line.contents] for line in cb.contents],
+                )
+                for cb in code_blocks
+            ],
+            [
+                (0, True, 0, [[("log_id: 123", 0)], [], [("  error: oops", 0)]]),
+                (64, True, 0, [[("const x: number = 1;", 0)]]),
+                (40, True, 0, [[("```py", 0)], [("print(1)", 0)], [("```", 0)]]),
+            ],
+        )
         # Verify links (custom anchors + bare URL with uppercase scheme and trimmed CJK punct).
         anchors = [(E.AnchorProperty.FromString(d[k].property), dict(d[k].style))
                    for k in sorted(d, key=int) if d[k].tag == 6]
@@ -679,6 +700,8 @@ class BridgeTest(unittest.TestCase):
         self.assertIn("- ☑ 已完成", extracted)
         self.assertIn("1. 第三步", extracted)
         self.assertIn("文件：bridge.py", extracted)
+        self.assertIn("log_id: 123", extracted)
+        self.assertIn("const x: number = 1;", extracted)
         self.assertFalse(extracted.startswith("[富文本]"))
 
         # 2. Hidden slash inside Markdown never triggers origin() when echoed back as POST.

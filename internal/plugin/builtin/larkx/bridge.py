@@ -184,41 +184,84 @@ def install_full_push_decoder(decoders, gateway):
 
 
 TYPE_POST = 2
-RT_TEXT, RT_PARA, RT_LINK, RT_DOCS, RT_UL, RT_OL, RT_LI, RT_QUOTE, RT_CODE_BLOCK = 1, 3, 6, 22, 26, 27, 28, 29, 31
+RT_TEXT, RT_PARA, RT_LINK, RT_DOCS, RT_UL, RT_OL, RT_LI, RT_QUOTE, RT_CODE_BLOCK_V2 = 1, 3, 6, 22, 26, 27, 28, 29, 37
 RT_BOLD = ("fontWeight", "bold")
 RT_ITALIC = ("fontStyle", "italic")
 RT_ANCHOR_CUSTOM = 3  # AnchorProperty.Scene.CUSTOM_EDIT
 
-# CodeBlockProperty.Language (V1 enum); unknown languages default to SHELL (20).
+# CodeBlockV2Property.Language; unknown languages default to PLAIN_TEXT (0).
 CODE_LANGS = {
-    "js": 0, "javascript": 0, "jsx": 0, "mjs": 0, "cjs": 0, "ts": 0, "typescript": 0, "tsx": 0,
-    "apache": 1, "apacheconf": 1,
-    "bash": 2, "sh": 2, "zsh": 2, "fish": 2, "console": 2,
-    "cs": 3, "csharp": 3, "c#": 3,
-    "cpp": 4, "c++": 4, "c": 4, "cc": 4, "cxx": 4, "h": 4, "hpp": 4, "hh": 4,
-    "coffee": 5, "coffeescript": 5,
-    "html": 6, "htm": 6, "xhtml": 6, "vue": 6, "svelte": 6,
-    "xml": 7, "svg": 7, "plist": 7, "xsl": 7, "xsd": 7,
-    "http": 8,
-    "json": 9, "jsonc": 9, "json5": 9, "jsonl": 9,
-    "java": 10,
-    "makefile": 11, "make": 11, "mk": 11,
-    "markdown": 12, "md": 12, "mdx": 12,
-    "nginx": 13, "nginxconf": 13,
-    "objc": 14, "obj-c": 14, "objectivec": 14, "objective-c": 14,
-    "php": 15,
-    "perl": 16, "pl": 16,
-    "py": 17, "python": 17, "python3": 17, "pyi": 17,
-    "ruby": 18, "rb": 18,
-    "sql": 19, "mysql": 19, "postgresql": 19, "postgres": 19, "sqlite": 19, "plsql": 19,
-    "shell": 20,
-    "go": 21, "golang": 21,
-    "scss": 22, "sass": 22, "css": 22, "less": 22,
-    "lua": 23,
-    "django": 24, "jinja": 24, "jinja2": 24,
-    "kotlin": 25, "kt": 25, "kts": 25,
+    "text": 0, "txt": 0, "plain": 0, "plaintext": 0, "plain_text": 0, "log": 0,
+    "abap": 1,
+    "ada": 2,
+    "apache": 3, "apacheconf": 3,
+    "apex": 4,
+    "asm": 5, "assembly": 5, "nasm": 5,
+    "bash": 6, "sh": 6, "zsh": 6, "fish": 6, "console": 6,
+    "cs": 7, "csharp": 7, "c#": 7, "c_sharp": 7,
+    "cpp": 8, "c++": 8, "cc": 8, "cxx": 8, "hpp": 8, "hh": 8,
+    "c": 9, "h": 9,
+    "cmake": 10,
+    "cobol": 11,
+    "css": 12,
+    "coffee": 13, "coffeescript": 13, "coffee_script": 13,
+    "d": 14,
+    "dart": 15,
+    "delphi": 16, "pascal": 16,
+    "diff": 17, "patch": 17,
+    "django": 18, "jinja": 18, "jinja2": 18,
+    "dockerfile": 19, "docker": 19, "docker_file": 19,
+    "erlang": 20, "erl": 20,
+    "fortran": 21, "f90": 21,
+    "gherkin": 22, "cucumber": 22,
+    "go": 23, "golang": 23,
+    "graphql": 24, "gql": 24,
+    "groovy": 25, "gradle": 25,
+    "html": 26, "htm": 26, "xhtml": 26, "vue": 26, "svelte": 26,
+    "htmlbars": 27, "handlebars": 27, "hbs": 27,
+    "http": 28,
+    "haskell": 29, "hs": 29,
+    "json": 30, "jsonc": 30, "json5": 30, "jsonl": 30,
+    "java": 31,
+    "js": 32, "javascript": 32, "jsx": 32, "mjs": 32, "cjs": 32,
+    "julia": 33, "jl": 33,
+    "kotlin": 34, "kt": 34, "kts": 34,
+    "latex": 35, "tex": 35,
+    "lisp": 36, "elisp": 36, "cl": 36,
+    "lua": 37,
+    "matlab": 38,
+    "makefile": 39, "make": 39, "mk": 39,
+    "markdown": 40, "md": 40, "mdx": 40,
+    "nginx": 41, "nginxconf": 41,
+    "objc": 42, "obj-c": 42, "objectivec": 42, "objective-c": 42, "objective_c": 42,
+    "glsl": 43,
+    "php": 44,
+    "perl": 45, "pl": 45,
+    "powershell": 46, "ps1": 46, "pwsh": 46,
+    "prolog": 47,
+    "properties": 48, "ini": 48, "conf": 48, "cfg": 48, "env": 48, "dotenv": 48,
+    "protobuf": 49, "proto": 49,
+    "py": 50, "python": 50, "python3": 50, "pyi": 50,
+    "r": 51,
+    "ruby": 52, "rb": 52,
+    "rust": 53, "rs": 53,
+    "sas": 54,
+    "scss": 55, "sass": 55, "less": 55,
+    "sql": 56, "mysql": 56, "postgresql": 56, "postgres": 56, "sqlite": 56, "plsql": 56,
+    "scala": 57,
+    "scheme": 58, "scm": 58,
+    "shell": 59,
+    "solidity": 60, "sol": 60,
+    "swift": 61,
+    "toml": 62,
+    "thrift": 63,
+    "ts": 64, "typescript": 64, "tsx": 64,
+    "vbscript": 65, "vbs": 65,
+    "vb": 66, "visualbasic": 66, "visual_basic": 66, "vbnet": 66,
+    "xml": 67, "svg": 67, "plist": 67, "xsl": 67, "xsd": 67,
+    "yaml": 68, "yml": 68,
 }
-DEFAULT_CODE_LANG = 20
+DEFAULT_CODE_LANG = 0
 
 FENCE_BACKTICK_RE = re.compile(r"^[ \t]*(`{3,})[ \t]*([^\s`]*)(?:[ \t]+[^`]*)?$")
 FENCE_TILDE_RE = re.compile(r"^[ \t]*(~{3,})[ \t]*([^\s~]*).*$")
@@ -804,6 +847,22 @@ class _RichTextBuilder:
             self.inner.append("\n")
 
 
+def _code_block_v2_property(element_cls, lang, code):
+    cb_cls = element_cls.CodeBlockV2Property
+    line_cls = cb_cls.LineContent
+    content_cls = cb_cls.Content
+    lines = [
+        line_cls(contents=[content_cls(content=line, type=0)]) if line else line_cls()
+        for line in code.split("\n")
+    ]
+    return cb_cls(
+        language=CODE_LANGS.get(lang.lower(), DEFAULT_CODE_LANG),
+        contents=lines,
+        wordWrap=True,
+        version=0,
+    ).SerializeToString()
+
+
 def fill_markdown_rich_text(rich, blocks, element_cls):
     builder = _RichTextBuilder(rich, element_cls)
     root_children = []
@@ -813,11 +872,8 @@ def fill_markdown_rich_text(rich, blocks, element_cls):
             lang, code = block[1], block[2]
             if code:
                 builder.inner.append(code)
-            prop = builder.E.CodeBlockProperty(
-                language=CODE_LANGS.get(lang.lower(), DEFAULT_CODE_LANG),
-                content=code + "\n",
-            ).SerializeToString()
-            root_children.append(builder.node(RT_CODE_BLOCK, prop))
+            cb = builder.node(RT_CODE_BLOCK_V2, _code_block_v2_property(builder.E, lang, code))
+            root_children.append(builder.node(RT_PARA, children=(cb,)))
             builder.end_block()
         elif kind == "heading":
             children = builder.inline(block[1], (RT_BOLD,))
