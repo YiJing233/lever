@@ -168,6 +168,14 @@ func (a *App) continueInterruptedLocked(ctx context.Context, runID, commandID st
 		if err := store.SaveRun(tx, run); err != nil {
 			return err
 		}
+		if run.AutomationID != "" {
+			if _, err := tx.ExecContext(ctx, "UPDATE automation_runs SET done=0 WHERE run_id=?", run.ID); err != nil {
+				return err
+			}
+			if err := store.Event(tx, model.Event{Type: "automation-runs"}); err != nil {
+				return err
+			}
+		}
 		fresh = true
 		return nil
 	})

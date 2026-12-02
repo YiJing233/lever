@@ -80,7 +80,16 @@ func (a *App) resumePausedLocked(ctx context.Context, runID, nativeTurnID string
 		if err := initRunSteerState(tx, &run, session, config); err != nil {
 			return err
 		}
-		return store.SaveRun(tx, run)
+		if err := store.SaveRun(tx, run); err != nil {
+			return err
+		}
+		if run.AutomationID != "" {
+			if _, err := tx.ExecContext(ctx, "UPDATE automation_runs SET done=0 WHERE run_id=?", run.ID); err != nil {
+				return err
+			}
+			return store.Event(tx, model.Event{Type: "automation-runs"})
+		}
+		return nil
 	})
 	if err == nil {
 		a.launchLocked(run, session, profile, config, &provider.Recovery{

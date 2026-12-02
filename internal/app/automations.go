@@ -41,26 +41,21 @@ const automationProjection = `SELECT json_patch(a.data, json_object(
 const automationFrom = `)) FROM automations a LEFT JOIN automation_event_sources src ON src.automation_id=a.id` +
 	automationPluginJoin + ` WHERE a.state <> 'archived'`
 
-func (a *App) Automations(ctx context.Context) ([]model.Automation, error) {
-	return store.List[model.Automation](ctx, a.Store.DB, automationProjection+`,
-  'recentRuns',(SELECT json_group_array(json_object('runId',run_id,'targetId',target_id,'agentId',agent_id,'status',status,'createdAt',created_at)) FROM (
+const automationRecentRuns = `,
+  'recentRuns',(SELECT json_group_array(json_object('runId',run_id,'targetId',target_id,'agentId',agent_id,'status',status,'done',json(CASE done WHEN 1 THEN 'true' ELSE 'false' END),'createdAt',created_at)) FROM (
     SELECT ar.run_id, NULLIF(ar.target_id,'') AS target_id,
       COALESCE(NULLIF(ar.agent_id,''), r.agent_id) AS agent_id,
-      COALESCE(r.status,NULLIF(ar.status,''),'cancelled') AS status, ar.created_at
+      COALESCE(r.status,NULLIF(ar.status,''),'cancelled') AS status, ar.done, ar.created_at
     FROM automation_runs ar LEFT JOIN runs r ON r.id=ar.run_id
     WHERE ar.automation_id=a.id ORDER BY ar.rowid DESC LIMIT 14
-  ))`+automationFrom+" ORDER BY a.rowid DESC")
+  ))`
+
+func (a *App) Automations(ctx context.Context) ([]model.Automation, error) {
+	return store.List[model.Automation](ctx, a.Store.DB, automationProjection+automationRecentRuns+automationFrom+" ORDER BY a.rowid DESC")
 }
 
 func (a *App) Automation(ctx context.Context, id string) (model.Automation, error) {
-	return store.Get[model.Automation](ctx, a.Store.DB, automationProjection+`,
-  'recentRuns',(SELECT json_group_array(json_object('runId',run_id,'targetId',target_id,'agentId',agent_id,'status',status,'createdAt',created_at)) FROM (
-    SELECT ar.run_id, NULLIF(ar.target_id,'') AS target_id,
-      COALESCE(NULLIF(ar.agent_id,''), r.agent_id) AS agent_id,
-      COALESCE(r.status,NULLIF(ar.status,''),'cancelled') AS status, ar.created_at
-    FROM automation_runs ar LEFT JOIN runs r ON r.id=ar.run_id
-    WHERE ar.automation_id=a.id ORDER BY ar.rowid DESC LIMIT 14
-  ))`+automationFrom+" AND a.id=?", id)
+	return store.Get[model.Automation](ctx, a.Store.DB, automationProjection+automationRecentRuns+automationFrom+" AND a.id=?", id)
 }
 
 func getAutomation(ctx context.Context, q store.Queryer, id string) (model.Automation, error) {

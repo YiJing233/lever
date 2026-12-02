@@ -96,6 +96,7 @@ export interface AutomationRunSummary {
   targetId?: string;
   agentId?: string;
   status: string;
+  done?: boolean;
   createdAt: string;
 }
 export interface AutomationPullRequest {
@@ -139,6 +140,7 @@ export interface AutomationRun {
   eventCount?: number /* int */;
   eventPayload?: string;
   status: string;
+  done?: boolean;
   error?: string;
   summary?: string;
   pullRequests?: AutomationPullRequest[];

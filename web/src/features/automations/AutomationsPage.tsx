@@ -4,6 +4,7 @@ import {
   Activity,
   Bell,
   BellOff,
+  CheckCheck,
   Inbox,
   InfinityIcon,
   Plus,
@@ -74,6 +75,7 @@ import {
   automationWorkItemsQuery,
   dayGroupLabel,
   eventSourceKey,
+  isAutomationRunDismissible,
   isSilentOutcome,
   nextLabel,
   notifyPolicyOf,
@@ -159,6 +161,7 @@ export default function AutomationsPage({
     seq: number;
   }>();
   const [dispatchTarget, setDispatchTarget] = useState<AutomationDispatchTarget>();
+  const [pendingDoneIds, setPendingDoneIds] = useState<string[]>([]);
   const dispatchTrigger = useRef<HTMLButtonElement | null>(null);
   const [now, setNow] = useState(Date.now);
 
@@ -228,6 +231,97 @@ export default function AutomationsPage({
       });
     },
     onError: (error) => toast.error(error.message),
+  });
+
+  function updateRunsDoneCache(ids: readonly string[], done: boolean) {
+    const idSet = new Set(ids);
+    queryClient.setQueriesData<AutomationRun[]>(
+      { queryKey: automationRunsFeedQuery.queryKey },
+      (cached) =>
+        cached?.map((item) =>
+          idSet.has(item.id)
+            ? {
+                ...item,
+                done,
+                execution: item.execution
+                  ? { ...item.execution, done }
+                  : undefined,
+              }
+            : item,
+        ),
+    );
+    void queryClient.invalidateQueries({
+      queryKey: automationRunsFeedQuery.queryKey,
+    });
+    void queryClient.invalidateQueries({
+      queryKey: automationsQuery.queryKey,
+    });
+    void queryClient.invalidateQueries({ queryKey: ["task-executions"] });
+  }
+
+  const setRunDone = useMutation({
+    mutationFn: async ({ id, done }: { id: string; done: boolean }) => {
+      setPendingDoneIds((old) => (old.includes(id) ? old : [...old, id]));
+      try {
+        await api(`/tasks/automation-runs/${id}`, { done }, "PATCH");
+      } finally {
+        setPendingDoneIds((old) => old.filter((item) => item !== id));
+      }
+    },
+    onSuccess: (_result, { id, done }) => {
+      updateRunsDoneCache([id], done);
+      if (done) {
+        toast.success(t("automations.runMarkedHandled"), {
+          action: {
+            label: t("common.undo"),
+            onClick: () => setRunDone.mutate({ id, done: false }),
+          },
+        });
+      } else {
+        toast.success(t("automations.runReopened"));
+      }
+    },
+    onError: (error) => toast.error(error.message),
+  });
+
+  const markAllHandled = useMutation({
+    mutationFn: async (ids: string[]) => {
+      setPendingDoneIds((old) => [...new Set([...old, ...ids])]);
+      try {
+        await Promise.all(
+          ids.map((id) =>
+            api(`/tasks/automation-runs/${id}`, { done: true }, "PATCH"),
+          ),
+        );
+      } finally {
+        const idSet = new Set(ids);
+        setPendingDoneIds((old) => old.filter((item) => !idSet.has(item)));
+      }
+      return ids;
+    },
+    onSuccess: (ids) => {
+      updateRunsDoneCache(ids, true);
+      toast.success(t("automations.runsMarkedHandled", { count: ids.length }), {
+        action: {
+          label: t("common.undo"),
+          onClick: () => {
+            void Promise.all(
+              ids.map((id) =>
+                api(`/tasks/automation-runs/${id}`, { done: false }, "PATCH"),
+              ),
+            )
+              .then(() => updateRunsDoneCache(ids, false))
+              .catch((error: Error) => toast.error(error.message));
+          },
+        },
+      });
+    },
+    onError: (error) => {
+      void queryClient.invalidateQueries({
+        queryKey: automationRunsFeedQuery.queryKey,
+      });
+      toast.error(error.message);
+    },
   });
 
   const sources: EventSourceOption[] = useMemo(
@@ -440,6 +534,15 @@ export default function AutomationsPage({
   }
   const searchedRuns = term ? allFeedRuns.filter(matchesOutput) : allFeedRuns;
   const visibleRuns = term ? feedRuns.filter(matchesOutput) : feedRuns;
+  const dismissibleAttentionRuns = useMemo(
+    () =>
+      !selectedRow && view === "attention"
+        ? visibleRuns.filter((run) =>
+            isAutomationRunDismissible(run, workflows),
+          )
+        : [],
+    [selectedRow, view, visibleRuns, workflows],
+  );
   const outputPlanIds = new Set(
     [...searchedRuns, ...visibleRuns].map((run) => run.automationId),
   );
@@ -516,6 +619,7 @@ export default function AutomationsPage({
         workItems={runWorkItems}
         workflows={workflows}
         executions={executions}
+        donePending={pendingDoneIds.includes(run.id)}
         onSelect={() => openRun(run)}
         onEditRule={
           plan
@@ -527,6 +631,7 @@ export default function AutomationsPage({
               }
             : undefined
         }
+        onSetDone={(done) => setRunDone.mutate({ id: run.id, done })}
         onOpenChat={onOpenChat}
         onDispatchWorkItem={openDispatch}
       />
@@ -854,7 +959,11 @@ export default function AutomationsPage({
                   workItems={activeRunWorkItems}
                   workflows={workflows}
                   executions={executions}
+                  donePending={pendingDoneIds.includes(activeRun.id)}
                   onClose={() => setReaderClosed(true)}
+                  onSetDone={(done) =>
+                    setRunDone.mutate({ id: activeRun.id, done })
+                  }
                   onOpenChat={onOpenChat}
                   onOpenFile={onOpenFile}
                   onOpenRun={onOpenRun}
@@ -930,6 +1039,26 @@ export default function AutomationsPage({
                 </span>
               </div>
               <div className="automation-stage-actions">
+                {view === "attention" &&
+                  dismissibleAttentionRuns.length > 1 && (
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      disabled={markAllHandled.isPending}
+                      onClick={() =>
+                        markAllHandled.mutate(
+                          dismissibleAttentionRuns.map((run) => run.id),
+                        )
+                      }
+                    >
+                      <CheckCheck data-icon="inline-start" />
+                      {dismissibleAttentionRuns.length === visibleRuns.length
+                        ? t("automations.markAllHandled")
+                        : t("automations.markFailedHandled", {
+                            count: dismissibleAttentionRuns.length,
+                          })}
+                    </Button>
+                  )}
                 {view === "inbox" && silentRunsCount > 0 && (
                   <Button
                     size="xs"
@@ -1043,7 +1172,11 @@ export default function AutomationsPage({
                   workItems={activeRunWorkItems}
                   workflows={workflows}
                   executions={executions}
+                  donePending={pendingDoneIds.includes(activeRun.id)}
                   onClose={() => setReaderClosed(true)}
+                  onSetDone={(done) =>
+                    setRunDone.mutate({ id: activeRun.id, done })
+                  }
                   onOpenChat={onOpenChat}
                   onOpenFile={onOpenFile}
                   onOpenRun={onOpenRun}
@@ -1247,16 +1380,21 @@ function AutomationNavItem({
 }) {
   const { t } = useTranslation();
   const silent = notifyPolicyOf(plan) === "silent";
-  const status = plan.recentRuns?.[0]?.status;
+  const latest = plan.recentRuns?.[0];
+  const latestStatus =
+    latest &&
+    ((latest.status === "failed" && !latest.done) ||
+      latest.status === "waiting_user")
+      ? latest.status
+      : undefined;
   const issue =
     plan.error ||
     plan.sourceError ||
     (plan.sourceDisabled && t("automations.sourceDisabled")) ||
-    ((status === "failed" || status === "waiting_user") &&
-      t("status." + status)) ||
+    (latestStatus && t("status." + latestStatus)) ||
     (hasAttention && t("automations.attention"));
   const issueTone =
-    status === "failed" || plan.error || plan.sourceError || silent
+    latestStatus === "failed" || plan.error || plan.sourceError || silent
       ? "danger"
       : "attention";
 

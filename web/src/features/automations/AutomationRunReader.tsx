@@ -2,7 +2,9 @@ import { useCallback, useContext, useMemo, useRef, useState } from "react";
 import { useInfiniteQuery, useMutation, useQuery } from "@tanstack/react-query";
 import {
   ArrowUpRight,
+  Check,
   ChevronDown,
+  RotateCcw,
   Sparkles,
   SquareKanban,
   X,
@@ -58,9 +60,12 @@ import {
 import {
   automationPath,
   automationsQuery,
+  canReopenAutomationRun,
   deliveryModeOf,
   formatCompactTime,
   formatRunDuration,
+  isAutomationRunDismissible,
+  isAutomationRunDone,
   isSilentOutcome,
   planTargets,
 } from "./automationsQuery";
@@ -90,7 +95,9 @@ type AutomationRunReaderProps = {
   workItems: WorkItem[];
   workflows: ReadonlyMap<string, TaskWorkflow>;
   executions: ReadonlyMap<string, TaskExecution>;
+  donePending?: boolean;
   onClose?: () => void;
+  onSetDone?: (done: boolean) => void;
   onOpenChat: (execution: TaskExecution, title: string) => void;
   onOpenFile: OpenChatFile;
   onOpenRun: OpenRun;
@@ -121,7 +128,9 @@ function AutomationRunReaderContent({
   workItems,
   workflows,
   executions,
+  donePending,
   onClose,
+  onSetDone,
   onOpenChat,
   onOpenFile,
   onOpenRun,
@@ -364,6 +373,14 @@ function AutomationRunReaderContent({
   });
 
   const effectiveStatus = rootRun?.status ?? run.status;
+  const handled =
+    effectiveStatus === "failed" && isAutomationRunDone(run, workflows);
+  const dismissible = isAutomationRunDismissible(
+    run,
+    workflows,
+    effectiveStatus,
+  );
+  const reopenable = canReopenAutomationRun(run, workflows, effectiveStatus);
   const report =
     !!run.reportItems?.length && !!plan && deliveryModeOf(plan) === "audit";
   const hasRootChat = Boolean(rootRun && session && agent);
@@ -479,6 +496,12 @@ function AutomationRunReaderContent({
               status={effectiveStatus}
               silent={silent}
             />
+            {handled && (
+              <span className="automation-pill" data-tone="muted">
+                <Check className="size-3" aria-hidden="true" />
+                {t("automations.handled")}
+              </span>
+            )}
             <span className="text-xs text-muted-foreground">{triggerText}</span>
             {rootRunId && (!canReply || effectiveStatus === "queued") && (
               <AutomationRunControls
@@ -487,16 +510,39 @@ function AutomationRunReaderContent({
                 canPause={rootRun?.canPause ?? run.canPause}
               />
             )}
-            <Button
-              size="xs"
-              variant="ghost"
-              className="ml-auto"
-              disabled={convertToWorkItem.isPending}
-              onClick={() => convertToWorkItem.mutate()}
-            >
-              <SquareKanban data-icon="inline-start" />
-              {t("automations.convertToWorkItem")}
-            </Button>
+            <div className="ml-auto flex flex-wrap items-center gap-1">
+              {dismissible && onSetDone && (
+                <Button
+                  size="xs"
+                  variant="outline"
+                  disabled={donePending}
+                  onClick={() => onSetDone(true)}
+                >
+                  <Check data-icon="inline-start" />
+                  {t("automations.markHandled")}
+                </Button>
+              )}
+              {reopenable && onSetDone && (
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  disabled={donePending}
+                  onClick={() => onSetDone(false)}
+                >
+                  <RotateCcw data-icon="inline-start" />
+                  {t("automations.reopenAttention")}
+                </Button>
+              )}
+              <Button
+                size="xs"
+                variant="ghost"
+                disabled={convertToWorkItem.isPending}
+                onClick={() => convertToWorkItem.mutate()}
+              >
+                <SquareKanban data-icon="inline-start" />
+                {t("automations.convertToWorkItem")}
+              </Button>
+            </div>
           </div>
 
           {report && outputSection}

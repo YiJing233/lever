@@ -475,6 +475,7 @@ const automationRunSelect = `SELECT json_object(
     'eventCount',ar.event_count,
     'eventPayload',NULLIF(ar.event_payload,''),
     'status',COALESCE(r.status,NULLIF(ar.status,''),'cancelled'),
+    'done',json(CASE ar.done WHEN 1 THEN 'true' ELSE 'false' END),
     'error',COALESCE(NULLIF(ar.error,''),json_extract(r.data,'$.error')),
     'scopePath',COALESCE((SELECT root.value->>'path' FROM json_each(s.data,'$.roots') root
       WHERE root.value->>'id'=s.data->>'primaryRootId' LIMIT 1),json_extract(s.data,'$.roots[0].path')),
@@ -530,7 +531,15 @@ func (a *App) SetAutomationRunDone(ctx context.Context, id string, done bool) er
 }
 
 func setAutomationRunDone(ctx context.Context, tx *sql.Tx, id, runID string, done bool) error {
-	result, err := tx.ExecContext(ctx, "UPDATE automation_runs SET done=? WHERE id=? AND run_id IS NOT NULL AND work_item=1 AND (?='' OR run_id=?)", done, id, runID, runID)
+	var (
+		result sql.Result
+		err    error
+	)
+	if runID != "" {
+		result, err = tx.ExecContext(ctx, "UPDATE automation_runs SET done=? WHERE id=? AND run_id=? AND work_item=1", done, id, runID)
+	} else {
+		result, err = tx.ExecContext(ctx, "UPDATE automation_runs SET done=? WHERE id=?", done, id)
+	}
 	if err != nil {
 		return err
 	}

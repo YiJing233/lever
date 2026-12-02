@@ -108,6 +108,7 @@ type AutomationRunSummary struct {
 	TargetID  string `json:"targetId,omitempty"`
 	AgentID   string `json:"agentId,omitempty"`
 	Status    string `json:"status"`
+	Done      bool   `json:"done,omitempty"`
 	CreatedAt string `json:"createdAt"`
 }
 
@@ -152,6 +153,7 @@ type AutomationRun struct {
 	EventCount       int                      `json:"eventCount,omitempty"`
 	EventPayload     string                   `json:"eventPayload,omitempty"`
 	Status           string                   `json:"status"`
+	Done             bool                     `json:"done,omitempty"`
 	Error            string                   `json:"error,omitempty"`
 	Summary          string                   `json:"summary,omitempty"`
 	PullRequests     []AutomationPullRequest  `json:"pullRequests,omitempty"`

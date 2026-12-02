@@ -8,12 +8,15 @@ import type {
   AutomationRun,
   AutomationTarget,
   EventSourceContribution,
-  Request,
-  TaskExecution,
-  TaskWorkflow,
   WorkItem,
 } from "@/api/types.gen";
 import { intervalParts, isWorkweek, weekdayOrder } from "./automationSchedule";
+export {
+  canReopenAutomationRun,
+  isAutomationRunDismissible,
+  isAutomationRunDone,
+  runNeedsAttention,
+} from "./automationAttention";
 
 export const automationPath = "/tasks/automations";
 
@@ -129,30 +132,6 @@ export function isSilentOutcome(run: AutomationRun, plan?: Automation) {
   if (run.status === "skipped") return true;
   if (plan && notifyPolicyOf(plan) === "silent" && run.status === "completed")
     return true;
-  return false;
-}
-
-export function runNeedsAttention(
-  run: AutomationRun,
-  requests: readonly Request[],
-  workItemsById: ReadonlyMap<string, WorkItem>,
-  workflows: ReadonlyMap<string, TaskWorkflow>,
-  executions: ReadonlyMap<string, TaskExecution>,
-) {
-  if (run.status === "failed" || run.status === "waiting_user") return true;
-  if (
-    run.execution?.runId &&
-    requests.some((request) => request.runId === run.execution?.runId)
-  )
-    return true;
-  for (const id of run.workItemIds ?? []) {
-    const item = workItemsById.get(id);
-    if (!item || item.done) continue;
-    const workflow = workflows.get(id);
-    const execution = executions.get(id);
-    if (!workflow?.accepted && !workflow?.closed && !workflow?.queue && !execution)
-      return true;
-  }
   return false;
 }
 

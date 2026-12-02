@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { expect, test } from "@playwright/test";
-import type { Agent, Automation } from "../src/api/types.gen";
+import type { Agent, Automation, AutomationRun } from "../src/api/types.gen";
 
 function taskFixture() {
   return JSON.parse(
@@ -145,4 +145,123 @@ test("automations support model and task-level permission overrides with ask-mod
   await fullAccessItem.click();
   const withFullAccess: Automation = await (await permSave).json();
   expect(withFullAccess.selection?.permission).toBe("full_access");
+});
+
+test("failed automation runs in Needs attention can be marked handled, undone, reopened, and batch cleared", async ({
+  page,
+}) => {
+  const { url, scope } = taskFixture();
+  await page.goto(url);
+  await page.waitForURL((address) => !address.hash);
+
+  const agent: Agent = await (
+    await page.request.post("/api/agents", {
+      data: {
+        name: "Attention Cleanup Agent",
+        profile: {
+          provider: "codex",
+          permission: "auto",
+          roots: [{ id: "root", path: scope }],
+          primaryRootId: "root",
+        },
+      },
+    })
+  ).json();
+
+  const createFailedPlan = async (name: string) => {
+    const plan: Automation = await (
+      await page.request.post("/api/tasks/automations", {
+        data: {
+          name,
+          prompt: "[fail-after-partial] Inspect repository health",
+          notifyPolicy: "always",
+          deliveryMode: "deliver",
+          workItem: false,
+          trigger: { kind: "schedule", schedule: { intervalMinutes: 1440 } },
+          destination: { mode: "topic", agentId: agent.id },
+        },
+      })
+    ).json();
+    const runRes = await page.request.post(`/api/tasks/automations/${plan.id}/run`, {
+      data: { commandId: crypto.randomUUID() },
+    });
+    expect(runRes.ok()).toBeTruthy();
+    await expect
+      .poll(async () => {
+        const runs: AutomationRun[] = await (
+          await page.request.get(`/api/tasks/automations/${plan.id}/history`)
+        ).json();
+        return runs[0]?.status;
+      })
+      .toBe("failed");
+    return plan;
+  };
+
+  const firstPlan = await createFailedPlan("每日仓库技术债检查");
+
+  const nav = page.getByRole("navigation", { name: "主导航" });
+  await nav.getByRole("button", { name: "自动化", exact: true }).click();
+  const sidebar = page.locator("#automation-sidebar");
+  const attentionNav = sidebar.getByRole("button", { name: /^需我处理/ });
+  await expect(attentionNav.locator(".automation-nav-badge")).toHaveText("1");
+  await expect(
+    sidebar.getByTitle(firstPlan.name).locator(".automation-dot"),
+  ).toHaveCount(1);
+
+  await attentionNav.click();
+  const card = page
+    .locator(".automation-run-card")
+    .filter({ hasText: firstPlan.name });
+  await expect(card).toBeVisible();
+
+  // 1. Mark handled directly from the card, then undo via toast.
+  await card.getByRole("button", { name: "标为已处理", exact: true }).click();
+  await expect(card).toHaveCount(0);
+  await expect(page.getByText("当前没有需要处理的异常或待确认项")).toBeVisible();
+  await expect(attentionNav.locator(".automation-nav-badge")).toHaveCount(0);
+  await expect(
+    sidebar.getByTitle(firstPlan.name).locator(".automation-dot"),
+  ).toHaveCount(0);
+
+  const undoToast = page
+    .locator("[data-sonner-toast]")
+    .filter({ hasText: "已标为已处理" })
+    .last();
+  await expect(undoToast).toBeVisible();
+  await undoToast.getByRole("button", { name: "撤销", exact: true }).click();
+  await expect(card).toBeVisible();
+  await expect(attentionNav.locator(".automation-nav-badge")).toHaveText("1");
+
+  // 2. Mark handled from the right-hand detail reader.
+  const reader = page.locator(".automation-reader");
+  await expect(reader).toBeVisible();
+  await reader.getByRole("button", { name: "标为已处理", exact: true }).click();
+  await expect(card).toHaveCount(0);
+  await expect(attentionNav.locator(".automation-nav-badge")).toHaveCount(0);
+
+  // 3. Handled failure remains in Inbox with a badge and can be reopened in the reader.
+  await sidebar.getByRole("button", { name: /^产物收件箱/ }).click();
+  const inboxCard = page
+    .locator(".automation-run-card")
+    .filter({ hasText: firstPlan.name });
+  await expect(inboxCard).toBeVisible();
+  await expect(inboxCard.getByText("已处理", { exact: true })).toBeVisible();
+  await inboxCard.click();
+  await expect(reader).toBeVisible();
+  await reader.getByRole("button", { name: "恢复待处理", exact: true }).click();
+  await expect(attentionNav.locator(".automation-nav-badge")).toHaveText("1");
+
+  // 4. Multiple failed runs in Needs attention expose batch "全部标为已处理".
+  const secondPlan = await createFailedPlan("每周依赖巡检");
+  await attentionNav.click();
+  await expect(attentionNav.locator(".automation-nav-badge")).toHaveText("2");
+  await expect(
+    page.locator(".automation-run-card").filter({ hasText: secondPlan.name }),
+  ).toBeVisible();
+  await page
+    .getByRole("button", { name: "全部标为已处理", exact: true })
+    .click();
+  await expect(page.locator(".automation-run-card")).toHaveCount(0);
+  await expect(attentionNav.locator(".automation-nav-badge")).toHaveCount(0);
+  await expect(page.getByText("当前没有需要处理的异常或待确认项")).toBeVisible();
 });

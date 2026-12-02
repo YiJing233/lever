@@ -541,6 +541,95 @@ func TestAutomationOutputsAndRepliesStayWithTheirRun(t *testing.T) {
 	}
 }
 
+func TestAutomationRunDoneForNonWorkItemPreDispatchAndRetry(t *testing.T) {
+	f := newFixture(t)
+	acpAgent := f.acpAgent(f.acpProvider("automation-done-acp"))
+	codexAgent := f.agent("codex")
+	plan := f.createAutomation(model.AutomationInput{
+		Name: "Daily debt check", Prompt: "[fail-before-output-once] Check tech debt",
+		Trigger:     model.AutomationTrigger{Kind: "schedule", Schedule: &model.AutomationSchedule{IntervalMinutes: 1440}},
+		Destination: model.AutomationDestination{Mode: "topic", AgentID: acpAgent.ID},
+		WorkItem:    new(false),
+	})
+	path := "/tasks/automations/" + plan.ID
+	f.request("POST", path+"/run", map[string]string{"commandId": app.ID()}, http.StatusOK, nil)
+	entry := f.waitAutomationRuns(plan.ID, 1)[0]
+	f.wait(entry.Execution.RunID, "failed")
+
+	// Marking a non-workItem automation run done succeeds without adding it to Works.
+	f.request("PATCH", "/tasks/automation-runs/"+entry.ID, map[string]bool{"done": true}, http.StatusOK, nil)
+	var feed []model.AutomationRun
+	f.request("GET", "/tasks/automation-runs", nil, http.StatusOK, &feed)
+	if len(feed) != 1 || !feed[0].Done || feed[0].Execution == nil || !feed[0].Execution.Done {
+		t.Fatalf("feed did not reflect done state: %+v", feed)
+	}
+	gotPlan := f.automation(plan.ID)
+	if len(gotPlan.RecentRuns) != 1 || !gotPlan.RecentRuns[0].Done {
+		t.Fatalf("recentRuns did not reflect done state: %+v", gotPlan.RecentRuns)
+	}
+	var executions []model.TaskExecution
+	f.request("GET", "/tasks/executions", nil, http.StatusOK, &executions)
+	if len(executions) != 0 {
+		t.Fatalf("non-workItem automation run leaked into Works: %+v", executions)
+	}
+
+	// Reopening clears done.
+	f.request("PATCH", "/tasks/automation-runs/"+entry.ID, map[string]bool{"done": false}, http.StatusOK, nil)
+	var reopened []model.AutomationRun
+	f.request("GET", "/tasks/automation-runs", nil, http.StatusOK, &reopened)
+	if len(reopened) != 1 || reopened[0].Done || reopened[0].Execution.Done {
+		t.Fatalf("reopening did not clear done state: %+v", reopened)
+	}
+
+	// Fresh retry resets a previously marked-done run back to done=false.
+	f.request("PATCH", "/tasks/automation-runs/"+entry.ID, map[string]bool{"done": true}, http.StatusOK, nil)
+	var retried model.Run
+	f.request("POST", "/runs/"+entry.Execution.RunID+"/retry", map[string]string{"commandId": app.ID()}, http.StatusOK, &retried)
+	f.wait(retried.ID, "completed")
+	var retriedHistory []model.AutomationRun
+	f.request("GET", path+"/history", nil, http.StatusOK, &retriedHistory)
+	if len(retriedHistory) != 1 || retriedHistory[0].Done || retriedHistory[0].Execution.RunID != retried.ID {
+		t.Fatalf("fresh retry did not reset done state: %+v", retriedHistory)
+	}
+
+	// In-place continuation of a partial failure also resets done=false.
+	partialPlan := f.createAutomation(model.AutomationInput{
+		Name: "Partial check", Prompt: "[fail-after-partial] Inspect changes",
+		Trigger:     model.AutomationTrigger{Kind: "schedule", Schedule: &model.AutomationSchedule{IntervalMinutes: 1440}},
+		Destination: model.AutomationDestination{Mode: "topic", AgentID: codexAgent.ID},
+		WorkItem:    new(false),
+	})
+	f.request("POST", "/tasks/automations/"+partialPlan.ID+"/run", map[string]string{"commandId": app.ID()}, http.StatusOK, nil)
+	partialEntry := f.waitAutomationRuns(partialPlan.ID, 1)[0]
+	f.wait(partialEntry.Execution.RunID, "failed")
+	f.request("PATCH", "/tasks/automation-runs/"+partialEntry.ID, map[string]bool{"done": true}, http.StatusOK, nil)
+	var continued model.Run
+	f.request("POST", "/runs/"+partialEntry.Execution.RunID+"/retry", map[string]string{"commandId": app.ID()}, http.StatusOK, &continued)
+	if continued.ID != partialEntry.Execution.RunID {
+		t.Fatalf("expected in-place continuation of %s, got %s", partialEntry.Execution.RunID, continued.ID)
+	}
+	f.wait(continued.ID, "completed")
+	var partialHistory []model.AutomationRun
+	f.request("GET", "/tasks/automations/"+partialPlan.ID+"/history", nil, http.StatusOK, &partialHistory)
+	if len(partialHistory) != 1 || partialHistory[0].Done {
+		t.Fatalf("in-place continuation did not reset done state: %+v", partialHistory)
+	}
+
+	// Pre-dispatch failures (run_id IS NULL) can also be marked done.
+	preDispatchID := app.ID()
+	if _, err := f.a.Store.DB.Exec(`INSERT INTO automation_runs
+(id,automation_id,name,trigger,created_at,status,error,work_item) VALUES(?,?,?,?,?,?,?,0)`,
+		preDispatchID, plan.ID, plan.Name, "schedule", time.Now().UTC().Format(time.RFC3339), "failed", "The selected Chat, Agent, or directory is unavailable"); err != nil {
+		t.Fatal(err)
+	}
+	f.request("PATCH", "/tasks/automation-runs/"+preDispatchID, map[string]bool{"done": true}, http.StatusOK, nil)
+	var finalHistory []model.AutomationRun
+	f.request("GET", path+"/history", nil, http.StatusOK, &finalHistory)
+	if finalHistory[0].ID != preDispatchID || finalHistory[0].Execution != nil || !finalHistory[0].Done {
+		t.Fatalf("pre-dispatch failure did not persist done state: %+v", finalHistory[0])
+	}
+}
+
 func (f *fixture) createAutomation(input model.AutomationInput) model.Automation {
 	f.t.Helper()
 	var plan model.Automation

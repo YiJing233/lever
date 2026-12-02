@@ -1556,7 +1556,7 @@ WHERE id=? AND state='queued' AND error=''`, run.ID, time.Now().UnixMilli(), que
 					return err
 				}
 			} else if sourceRun != nil && run.AutomationID != "" {
-				if _, err := tx.ExecContext(ctx, "UPDATE automation_runs SET run_id=? WHERE run_id=?", run.ID, sourceRun.ID); err != nil {
+				if _, err := tx.ExecContext(ctx, "UPDATE automation_runs SET run_id=?, done=0 WHERE run_id=?", run.ID, sourceRun.ID); err != nil {
 					return err
 				}
 				if err := store.Event(tx, model.Event{Type: "automation-runs"}); err != nil {

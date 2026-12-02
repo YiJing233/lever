@@ -28,6 +28,8 @@ import {
   deliveryModeOf,
   formatCompactTime,
   formatRunDuration,
+  isAutomationRunDismissible,
+  isAutomationRunDone,
   isSilentOutcome,
   notifyPolicyOf,
 } from "./automationsQuery";
@@ -223,8 +225,10 @@ export function AutomationRunCard({
   workItems,
   workflows,
   executions,
+  donePending,
   onSelect,
   onEditRule,
+  onSetDone,
   onOpenChat,
   onDispatchWorkItem,
 }: {
@@ -236,8 +240,10 @@ export function AutomationRunCard({
   workItems: WorkItem[];
   workflows: ReadonlyMap<string, TaskWorkflow>;
   executions: ReadonlyMap<string, TaskExecution>;
+  donePending?: boolean;
   onSelect: () => void;
   onEditRule?: () => void;
+  onSetDone?: (done: boolean) => void;
   onOpenChat: (execution: TaskExecution, title: string) => void;
   onDispatchWorkItem: OpenAutomationDispatch;
 }) {
@@ -245,9 +251,11 @@ export function AutomationRunCard({
   const silent = isSilentOutcome(run, plan);
   const policy = plan ? notifyPolicyOf(plan) : "always";
   const delivery = plan ? deliveryModeOf(plan) : "deliver";
+  const handled = run.status === "failed" && isAutomationRunDone(run, workflows);
+  const dismissible = isAutomationRunDismissible(run, workflows);
   const isSilentBubble =
     policy === "silent" &&
-    (run.status === "failed" ||
+    ((run.status === "failed" && !handled) ||
       run.status === "waiting_user" ||
       pendingRequests.length > 0);
   const duration = formatRunDuration(run.createdAt, run.finishedAt, t);
@@ -346,6 +354,12 @@ export function AutomationRunCard({
         <span className="automation-pill" data-tone="muted">
           {t("automations.delivery." + delivery)}
         </span>
+        {handled && (
+          <span className="automation-pill" data-tone="muted">
+            <Check className="size-3" aria-hidden="true" />
+            {t("automations.handled")}
+          </span>
+        )}
         {isSilentBubble && (
           <span className="automation-pill" data-tone="danger">
             <BellOff className="size-3" aria-hidden="true" />
@@ -431,6 +445,17 @@ export function AutomationRunCard({
           {onEditRule && (
             <Button size="xs" variant="ghost" onClick={onEditRule}>
               {t("automations.editRule")}
+            </Button>
+          )}
+          {dismissible && onSetDone && (
+            <Button
+              size="xs"
+              variant="outline"
+              disabled={donePending}
+              onClick={() => onSetDone(true)}
+            >
+              <Check data-icon="inline-start" />
+              {t("automations.markHandled")}
             </Button>
           )}
           <Button size="xs" variant="outline" onClick={onSelect}>
