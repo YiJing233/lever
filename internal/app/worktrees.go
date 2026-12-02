@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"lever/internal/model"
+	"lever/internal/provider"
 	"lever/internal/store"
 	"lever/internal/workspace"
 )
@@ -288,7 +289,7 @@ func (a *App) deleteWorktreeForOwner(ctx context.Context, owner worktreeOwner, i
 			a.removingCheckout = ""
 			a.mu.Unlock()
 		}()
-		a.closeIdleClaudeSessions()
+		a.evictClaudeSessions(provider.EvictFilter{PathPrefix: checkout.Path})
 		if err := workspace.RemoveCheckout(ctx, checkout); err != nil {
 			return conflict(err.Error())
 		}

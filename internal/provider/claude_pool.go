@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -22,12 +23,44 @@ import (
 	"github.com/google/uuid"
 	"lever/internal/device"
 	"lever/internal/model"
+	"lever/internal/workspace"
 )
 
 var (
 	claudeIdleTimeout = 30 * time.Minute
 	claudeMaxIdle     = 8
 )
+
+func effectiveClaudeMaxIdle() int {
+	if raw := os.Getenv("LEVER_CLAUDE_MAX_IDLE"); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			return n
+		}
+	}
+	return claudeMaxIdle
+}
+
+func effectiveClaudeIdleTimeout() time.Duration {
+	if raw := os.Getenv("LEVER_CLAUDE_IDLE_TIMEOUT"); raw != "" {
+		if d, err := time.ParseDuration(raw); err == nil && d > 0 {
+			return d
+		}
+	}
+	return claudeIdleTimeout
+}
+
+// EvictFilter selects idle resident Claude processes to close. At least one
+// criterion must be set; an empty filter matches nothing.
+type EvictFilter struct {
+	All        bool   `json:"all,omitempty"`
+	ProviderID string `json:"providerId,omitempty"`
+	SessionID  string `json:"sessionId,omitempty"`
+	PathPrefix string `json:"pathPrefix,omitempty"`
+}
+
+func (f EvictFilter) empty() bool {
+	return !f.All && f.ProviderID == "" && f.SessionID == "" && f.PathPrefix == ""
+}
 
 type claudePoolKey struct {
 	stateDir  string
@@ -43,7 +76,12 @@ var defaultClaudePool = &claudePool{entries: map[claudePoolKey]*claudeResident{}
 
 // CloseClaudeSessions closes all idle resident Claude processes owned by stateDir.
 func CloseClaudeSessions(stateDir string) {
-	defaultClaudePool.closeStateDir(stateDir)
+	defaultClaudePool.evict(stateDir, EvictFilter{All: true})
+}
+
+// EvictClaudeSessions closes idle resident Claude processes matching filter.
+func EvictClaudeSessions(stateDir string, filter EvictFilter) int {
+	return defaultClaudePool.evict(stateDir, filter)
 }
 
 // HasResidentClaude reports whether an idle resident Claude process is currently
@@ -71,6 +109,8 @@ func (p *claudePool) park(stateDir, sessionID string, r *claudeResident) {
 		}
 		return
 	}
+	maxIdle := effectiveClaudeMaxIdle()
+	idleTimeout := effectiveClaudeIdleTimeout()
 	key := claudePoolKey{stateDir: stateDir, sessionID: sessionID}
 	var evicted []*claudeResident
 	p.mu.Lock()
@@ -78,22 +118,27 @@ func (p *claudePool) park(stateDir, sessionID string, r *claudeResident) {
 		delete(p.entries, key)
 		evicted = append(evicted, prev)
 	}
-	for claudeMaxIdle > 0 && len(p.entries) >= claudeMaxIdle {
+	for maxIdle > 0 {
+		count := 0
 		var oldestKey claudePoolKey
 		var oldest *claudeResident
 		for k, candidate := range p.entries {
+			if k.stateDir != stateDir {
+				continue
+			}
+			count++
 			if oldest == nil || candidate.parkedAt.Before(oldest.parkedAt) {
 				oldestKey, oldest = k, candidate
 			}
 		}
-		if oldest == nil {
+		if count < maxIdle || oldest == nil {
 			break
 		}
 		delete(p.entries, oldestKey)
 		evicted = append(evicted, oldest)
 	}
 	r.parkedAt = time.Now()
-	r.startIdleLocked(p, key, claudeIdleTimeout)
+	r.startIdleLocked(p, key, idleTimeout)
 	p.entries[key] = r
 	p.mu.Unlock()
 	for _, old := range evicted {
@@ -120,36 +165,69 @@ func (p *claudePool) has(stateDir, sessionID string) bool {
 }
 
 func (p *claudePool) closeStateDir(stateDir string) {
+	p.evict(stateDir, EvictFilter{All: true})
+}
+
+func (p *claudePool) evict(stateDir string, filter EvictFilter) int {
+	if filter.empty() {
+		return 0
+	}
 	var victims []*claudeResident
 	p.mu.Lock()
 	for key, r := range p.entries {
-		if key.stateDir == stateDir {
-			delete(p.entries, key)
-			victims = append(victims, r)
+		if key.stateDir != stateDir {
+			continue
 		}
+		if filter.SessionID != "" && key.sessionID != filter.SessionID {
+			continue
+		}
+		if !r.matches(filter) {
+			continue
+		}
+		delete(p.entries, key)
+		victims = append(victims, r)
 	}
 	p.mu.Unlock()
 	for _, r := range victims {
 		r.close()
 	}
+	return len(victims)
 }
 
 type claudeResident struct {
-	p           *device.Process
-	nativeID    string
+	p              *device.Process
+	providerID     string
+	cwd            string
+	addDirs        []string
+	nativeID       string
 	fingerprint    string
 	permission     string
+	cacheTTL       time.Duration
 	commands       []model.Reference
 	contextWindows map[string]int64
 	mcpRelay       *claudeMCPRelay
-	reqSeq      atomic.Uint64
-	parkedAt    time.Time
+	reqSeq         atomic.Uint64
+	parkedAt       time.Time
 
 	idleStop     chan struct{}
 	idleDone     chan struct{}
 	idleStopOnce sync.Once
 	idleClean    bool
 	closeOnce    sync.Once
+}
+
+func (r *claudeResident) matches(filter EvictFilter) bool {
+	if filter.ProviderID != "" && r.providerID != filter.ProviderID {
+		return false
+	}
+	if filter.PathPrefix != "" {
+		matched := workspace.Contains(filter.PathPrefix, r.cwd) ||
+			slices.ContainsFunc(r.addDirs, func(dir string) bool { return workspace.Contains(filter.PathPrefix, dir) })
+		if !matched {
+			return false
+		}
+	}
+	return true
 }
 
 func (r *claudeResident) nextRequestID(kind string) string {
@@ -246,8 +324,12 @@ func claudeIdleFrameBenign(raw []byte) bool {
 	case "keep_alive", "rate_limit_event":
 		return true
 	case "system":
-		sub := str(f["subtype"])
-		return sub == "informational" || sub == "status"
+		switch str(f["subtype"]) {
+		case "informational", "status", "files_persisted", "hook_started", "hook_progress", "hook_response":
+			return true
+		default:
+			return false
+		}
 	default:
 		return false
 	}
@@ -286,9 +368,8 @@ func newClaudeMCPRelay(assets, upstreamURL, upstreamToken string) (*claudeMCPRel
 		target: parsed,
 		token:  upstreamToken,
 	}
-	transport := &http.Transport{DisableKeepAlives: true}
 	proxy := &httputil.ReverseProxy{
-		Transport: transport,
+		Transport: &http.Transport{DisableKeepAlives: true},
 		Rewrite: func(r *httputil.ProxyRequest) {
 			relay.mu.RLock()
 			target, token := relay.target, relay.token
@@ -365,7 +446,7 @@ func (r *claudeMCPRelay) close() {
 	}
 }
 
-func claudeLaunchFingerprint(in Input, executablePath, cwd, entrypoint string, addDirs []string, supportsResumeDialog bool) string {
+func claudeLaunchFingerprint(in Input, executablePath, cwd, entrypoint string, addDirs []string) string {
 	disabled := slices.Clone(in.Skills.Disabled)
 	slices.Sort(disabled)
 	var bundledDigest []string
@@ -377,59 +458,49 @@ func claudeLaunchFingerprint(in Input, executablePath, cwd, entrypoint string, a
 		bundledDigest = append(bundledDigest, entry)
 	}
 	payload := struct {
-		Executable           string
-		ProviderID           string
-		ProviderArgs         []string
-		ConfigDir            string
-		ManagedProfile       bool
-		AutoCompactWindow    int
-		IdleCompaction       string
-		Entrypoint           string
-		CWD                  string
-		Model                string
-		Effort               string
-		Fast                 bool
-		Instructions          string
-		Delegations           []model.DelegationRule
-		DelegationEnabled     bool
-		DelegationAllowWait   bool
-		DelegationPolicy      model.DelegationPolicy
-		DelegationWaitMode    model.DelegationWaitMode
-		AllowRemoteDelegation bool
-		SkillsAssets          string
-		SkillsBundled        []string
-		SkillsDisabled       []string
-		SkillsClaudeDirs     []string
-		AddDirs              []string
-		HasMCP               bool
-		SupportsResumeDialog bool
+		Executable          string
+		ProviderID          string
+		ProviderArgs        []string
+		ConfigDir           string
+		ManagedProfile      bool
+		AutoCompactWindow   int
+		IdleCompaction      string
+		Entrypoint          string
+		CWD                 string
+		Model               string
+		Effort              string
+		Fast                bool
+		Instructions        string
+		DelegationEnabled   bool
+		DelegationAllowWait bool
+		SkillsAssets        string
+		SkillsBundled       []string
+		SkillsDisabled      []string
+		SkillsClaudeDirs    []string
+		AddDirs             []string
+		HasMCP              bool
 	}{
-		Executable:           executablePath,
-		ProviderID:           in.Provider.ID,
-		ProviderArgs:         in.Provider.Args,
-		ConfigDir:            ConfigurationDirectory(in.Provider),
-		ManagedProfile:       in.Provider.ManagedProfile,
-		AutoCompactWindow:    in.Provider.AutoCompactWindow,
-		IdleCompaction:       in.Provider.IdleCompaction,
-		Entrypoint:           entrypoint,
-		CWD:                  cwd,
-		Model:                in.Selection.Model,
-		Effort:               in.Selection.Effort,
-		Fast:                 in.Selection.EffectiveSpeed() == model.SpeedFast,
-		Instructions:          in.Profile.Instructions,
-		Delegations:           in.Profile.Delegations,
-		DelegationEnabled:     in.DelegationEnabled,
-		DelegationAllowWait:   in.DelegationAllowWait,
-		DelegationPolicy:      in.Profile.DelegationPolicy,
-		DelegationWaitMode:    in.Profile.DelegationWaitMode,
-		AllowRemoteDelegation: in.Profile.AllowsRemoteDelegation(),
-		SkillsAssets:          in.Skills.Assets,
-		SkillsBundled:        bundledDigest,
-		SkillsDisabled:       disabled,
-		SkillsClaudeDirs:     in.Skills.ClaudeDirectories,
-		AddDirs:              addDirs,
-		HasMCP:               in.MCPURL != "",
-		SupportsResumeDialog: supportsResumeDialog,
+		Executable:          executablePath,
+		ProviderID:          in.Provider.ID,
+		ProviderArgs:        in.Provider.Args,
+		ConfigDir:           ConfigurationDirectory(in.Provider),
+		ManagedProfile:      in.Provider.ManagedProfile,
+		AutoCompactWindow:   in.Provider.AutoCompactWindow,
+		IdleCompaction:      in.Provider.IdleCompaction,
+		Entrypoint:          entrypoint,
+		CWD:                 cwd,
+		Model:               in.Selection.Model,
+		Effort:              in.Selection.Effort,
+		Fast:                in.Selection.EffectiveSpeed() == model.SpeedFast,
+		Instructions:        in.Profile.Instructions,
+		DelegationEnabled:   in.DelegationEnabled,
+		DelegationAllowWait: in.DelegationAllowWait,
+		SkillsAssets:        in.Skills.Assets,
+		SkillsBundled:       bundledDigest,
+		SkillsDisabled:      disabled,
+		SkillsClaudeDirs:    in.Skills.ClaudeDirectories,
+		AddDirs:             addDirs,
+		HasMCP:              in.MCPURL != "",
 	}
 	raw, _ := json.Marshal(payload)
 	sum := sha256.Sum256(raw)

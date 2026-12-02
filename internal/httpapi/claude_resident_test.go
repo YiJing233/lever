@@ -186,3 +186,88 @@ func TestClaudeEntrypointRespectsSettingsOverride(t *testing.T) {
 		t.Fatalf("got entrypoint %q, want %q", got.Entrypoint, "custom-lever")
 	}
 }
+
+func TestClaudePoolEnforcesCapCompactionMCPAndTargetedEviction(t *testing.T) {
+	t.Setenv("LEVER_CLAUDE_MAX_IDLE", "2")
+
+	dir := t.TempDir()
+	hostsDir := filepath.Join(dir, "runtime-hosts")
+	if err := os.MkdirAll(hostsDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(hostsDir, "session-legacy.lock"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	a, err := app.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(hostsDir); !os.IsNotExist(err) {
+		a.Close()
+		t.Fatalf("expected legacy runtime-hosts directory to be removed on Open, got err=%v", err)
+	}
+	a.Close()
+
+	f := newFixture(t)
+
+	type wire struct {
+		Native string
+		PID    int
+	}
+	readWire := func(t *testing.T, run model.Run) wire {
+		t.Helper()
+		var got wire
+		if len(run.Items) != 1 || json.Unmarshal([]byte(strings.TrimPrefix(run.Items[0].Text, "wire:")), &got) != nil {
+			t.Fatalf("unexpected wire receipt: %+v", run.Items)
+		}
+		return got
+	}
+	sendWire := func(chatID, text string) wire {
+		t.Helper()
+		return readWire(t, f.wait(f.send(chatID, "main", "", text).ID, "completed"))
+	}
+
+	// Enable beforeCacheExpires idle compaction on primary Claude provider.
+	primary := model.Provider{
+		Type:           "claude",
+		PluginID:       "lever.claude",
+		ContributionID: "claude",
+		Name:           "Claude Primary",
+		Enabled:        true,
+		IdleCompaction: "beforeCacheExpires",
+	}
+	f.request("POST", "/providers", primary, 200, &primary)
+	agentA := f.agent(primary.ID)
+	chat1 := f.chat(agentA)
+	_ = f.wait(f.send(chat1.ID, "topic", "", "Topic for MCP check").ID, "completed")
+
+	// 1. /compact and loopback MCP relay calls must keep the exact same resident PID.
+	w1 := sendWire(chat1.ID, "[wire] before compact")
+	f.wait(f.send(chat1.ID, "main", "", "/compact").ID, "completed")
+	mcpRun := f.wait(f.send(chat1.ID, "main", "", `[chat-context] [{"name":"find_chat_context","arguments":{}}]`).ID, "completed")
+	if len(mcpRun.Items) == 0 || !strings.HasPrefix(mcpRun.Items[0].Text, "context:") {
+		t.Fatalf("expected MCP call over loopback relay to succeed, got %+v", mcpRun.Items)
+	}
+	w1After := sendWire(chat1.ID, "[wire] after compact and MCP")
+	if w1After.PID != w1.PID || w1After.Native != w1.Native {
+		t.Fatalf("expected /compact + MCP turns to keep resident PID %d, got %+v", w1.PID, w1After)
+	}
+
+	// 2. Global claudeMaxIdle=2 across independent sessions in-process.
+	chat2 := f.chat(agentA)
+	chat3 := f.chat(agentA)
+	w2 := sendWire(chat2.ID, "[wire] session 2")
+	w3 := sendWire(chat3.ID, "[wire] session 3 evicts session 1")
+	if w2.PID == w1.PID || w3.PID == w2.PID {
+		t.Fatalf("distinct sessions must own distinct Claude processes: w1=%d w2=%d w3=%d", w1.PID, w2.PID, w3.PID)
+	}
+	// Session 2 and 3 remain warm; session 1 (oldest) was evicted by the shared pool.
+	w2Reuse := sendWire(chat2.ID, "[wire] session 2 still warm")
+	if w2Reuse.PID != w2.PID {
+		t.Fatalf("expected session 2 to stay warm (PID %d), got %d", w2.PID, w2Reuse.PID)
+	}
+	w1Evicted := sendWire(chat1.ID, "[wire] session 1 restarted after LRU eviction")
+	if w1Evicted.PID == w1.PID || w1Evicted.Native != w1.Native {
+		t.Fatalf("expected session 1 to restart on new PID after global LRU cap, got old=%d new=%+v", w1.PID, w1Evicted)
+	}
+}

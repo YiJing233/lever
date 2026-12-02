@@ -693,6 +693,9 @@ func (e *execution) execute() error {
 			err = e.app.prepareAntigravitySkillReferences(e.ctx, &input)
 		}
 		if err == nil {
+			if input.Provider.Type != "claude" && e.session.ID != "" {
+				e.app.evictClaudeSessions(provider.EvictFilter{SessionID: e.session.ID})
+			}
 			err = e.runEmbedded(input)
 		}
 	}

@@ -968,6 +968,7 @@ func claude() {
 	var resumed, pausable, toolInFlight bool
 	modelName, effort, permission := "", "", ""
 	instructions := ""
+	mcpConfigPath := ""
 	settings := object{}
 	cwd, _ := os.Getwd()
 	dirs := []string{cwd}
@@ -991,6 +992,8 @@ func claude() {
 				dirs = append(dirs, os.Args[i+1])
 			case "--plugin-dir":
 				plugins = append(plugins, os.Args[i+1])
+			case "--mcp-config":
+				mcpConfigPath = os.Args[i+1]
 			}
 		}
 	}
@@ -1161,6 +1164,24 @@ func claude() {
 			}
 			send(object{"type": "system", "subtype": "init", "session_id": native})
 			if fixtureClaudeCommand(native, text) {
+				continue
+			}
+			if cmdText := fixtureCommands(text); strings.HasPrefix(cmdText, "[chat-context]") {
+				var transport mcp.Transport
+				if raw, err := os.ReadFile(mcpConfigPath); err == nil {
+					var cfg object
+					_ = json.Unmarshal(raw, &cfg)
+					lever := obj(obj(cfg["mcpServers"])["lever"])
+					if str(lever["url"]) != "" {
+						transport = fixtureHTTPMCP(str(lever["url"]), str(obj(lever["headers"])["Authorization"]))
+					}
+				}
+				replyText, err := chatContextReceipt(transport, text, strings.TrimSpace(strings.TrimPrefix(cmdText, "[chat-context]")))
+				if err != nil {
+					replyText = "Chat context error: " + err.Error()
+				}
+				send(object{"type": "assistant", "message": object{"id": "msg-mcp", "content": []object{{"type": "text", "text": replyText}}}})
+				send(object{"type": "result", "subtype": "success", "session_id": native, "result": replyText})
 				continue
 			}
 			if strings.Contains(fixtureCommands(text), "[subagents]") {

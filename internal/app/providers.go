@@ -371,6 +371,9 @@ func (a *App) saveProviderLocked(ctx context.Context, input ProviderInput, creat
 		a.cancelProviderSetupLocked(config.ID)
 		a.invalidateProviderCatalogsLocked(config.ID, false)
 		a.invalidateProviderUsageLocked(config.ID, true)
+		if config.Type == "claude" {
+			a.evictClaudeSessions(provider.EvictFilter{ProviderID: config.ID})
+		}
 	}
 	return config, err
 }
@@ -440,7 +443,7 @@ func (a *App) DeleteProvider(ctx context.Context, id string) error {
 		a.invalidateProviderCatalogsLocked(id, false)
 		a.invalidateProviderUsageLocked(id, true)
 		err = provider.SetAntigravityKey(provider.WithStateDir(ctx, a.Store.Dir), id, "")
-		a.stopIdleClaudeSessions()
+		a.evictClaudeSessions(provider.EvictFilter{ProviderID: id})
 	}
 	return err
 }

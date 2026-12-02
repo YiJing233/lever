@@ -1449,6 +1449,7 @@ export interface SessionGoal {
 }
 export interface ContextUsage {
   promptCacheExpiresAt?: number /* int64 */;
+  promptCacheTtlSeconds?: number /* int64 */;
   cacheRunId?: string;
   autoCompactThreshold?: number /* int64 */;
   used: number /* int64 */;

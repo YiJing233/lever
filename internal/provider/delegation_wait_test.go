@@ -42,8 +42,8 @@ func TestDelegationAllowWaitPropagatesToProviders(t *testing.T) {
 		t.Fatalf("auto @agent message missing balanced wait guidance: %q", autoMsg)
 	}
 
-	fpAsync := claudeLaunchFingerprint(base, "/usr/bin/claude", "/tmp", "", nil, false)
-	fpAuto := claudeLaunchFingerprint(autoInput, "/usr/bin/claude", "/tmp", "", nil, false)
+	fpAsync := claudeLaunchFingerprint(base, "/usr/bin/claude", "/tmp", "", nil)
+	fpAuto := claudeLaunchFingerprint(autoInput, "/usr/bin/claude", "/tmp", "", nil)
 	if fpAsync == fpAuto {
 		t.Fatal("claude launch fingerprint must differ when DelegationAllowWait changes")
 	}

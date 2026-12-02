@@ -81,7 +81,7 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 	nativePermission := claudePermission(in.Selection.Permission)
 	cwd := workspace.CWD(in.Session.Scope)
 	entrypoint := claudeProcessEntrypoint(in.Provider)
-	supportsResumeDialog := in.Recovery == nil && command != "compact" && (in.Provider.IdleCompaction == "onReturn" || in.Provider.IdleCompaction == "beforeCacheExpires")
+	allowResumeDialog := in.Recovery == nil && command != "compact" && (in.Provider.IdleCompaction == "onReturn" || in.Provider.IdleCompaction == "beforeCacheExpires")
 	addDirs := []string{in.Assets}
 	for _, root := range in.Session.Scope.Roots {
 		if root.ID != in.Session.Scope.PrimaryRootID {
@@ -94,7 +94,7 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 			addDirs = append(addDirs, filepath.Dir(file.Path))
 		}
 	}
-	fingerprint := claudeLaunchFingerprint(in, path, cwd, entrypoint, addDirs, supportsResumeDialog)
+	fingerprint := claudeLaunchFingerprint(in, path, cwd, entrypoint, addDirs)
 
 	content := []object{}
 	if in.Recovery == nil {
@@ -193,10 +193,20 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 		}
 		r = &claudeResident{
 			p:           p,
+			providerID:  in.Provider.ID,
+			cwd:         cwd,
+			addDirs:     slices.Clone(addDirs),
 			fingerprint: fingerprint,
 			permission:  nativePermission,
 			mcpRelay:    relay,
 		}
+	}
+
+	var cacheTTL time.Duration
+	if r.cacheTTL > 0 {
+		cacheTTL = r.cacheTTL
+	} else if in.Session.Runtime != nil && in.Session.Runtime.Context != nil && in.Session.Runtime.Context.PromptCacheTTLSeconds > 0 {
+		cacheTTL = time.Duration(in.Session.Runtime.Context.PromptCacheTTLSeconds) * time.Second
 	}
 
 	p := r.p
@@ -216,6 +226,7 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 			in.Session.ID != "" && nativeID != "" && r.alive() {
 			approvals.Wait()
 			r.nativeID = nativeID
+			r.cacheTTL = cacheTTL
 			defaultClaudePool.park(stateDir, in.Session.ID, r)
 			return
 		}
@@ -227,7 +238,7 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 		proofCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 		defer cancel()
 		tip, err := claudeCheckpoint(proofCtx, in.Provider, nativeID, in.RunID)
-		if err != nil || (in.Recovery != nil && tip == *in.Recovery.NativeTurnID) {
+		if err != nil || (in.Recovery != nil && in.Recovery.NativeTurnID != nil && tip == *in.Recovery.NativeTurnID) {
 			outcome = context.Canceled
 			return
 		}
@@ -238,9 +249,11 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 
 	var initReqID string
 	if !reused {
-		init := object{"subtype": "initialize", "hooks": object{}, "appendSystemPrompt": profile.Instructions}
-		if supportsResumeDialog {
-			init["supportedDialogKinds"] = []string{"resume_return"}
+		init := object{
+			"subtype":              "initialize",
+			"hooks":                object{},
+			"appendSystemPrompt":   profile.Instructions,
+			"supportedDialogKinds": []string{"resume_return"},
 		}
 		initReqID = r.nextRequestID("init")
 		if err = p.Send(object{"type": "control_request", "request_id": initReqID, "request": init}); err != nil {
@@ -491,7 +504,7 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 				if f["subtype"] == "compact_boundary" {
 					lastModelMessage, streamUsage = nil, nil
 					if post, ok := nonNegativeInt(obj(f["compact_metadata"])["post_tokens"]); ok && post > 0 {
-						if err := setClaudeContext(sink, in, time.Time{}, post, lastContextWindow, nil); err != nil {
+						if err := setClaudeContext(sink, in, time.Time{}, post, lastContextWindow, nil, &cacheTTL); err != nil {
 							return err
 						}
 					} else if err := sink.UpdateRuntime(func(s *model.SessionRuntime) { s.Context = nil }); err != nil {
@@ -524,7 +537,7 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 				// Keep reading control responses while a tool waits for the user.
 				subagentID := subagents.approvalSource(f)
 				approvals.Go(func() {
-					if err := claudeApproval(approvalCtx, p, sink, f, subagentID); err != nil {
+					if err := claudeApproval(approvalCtx, p, sink, f, subagentID, allowResumeDialog); err != nil {
 						select {
 						case approvalErr <- err:
 						case <-approvalCtx.Done():
@@ -548,7 +561,7 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 							if window == 0 {
 								window = lastContextWindow
 							}
-							if err := setClaudeContext(sink, in, streamRequestedAt, used, window, streamUsage); err != nil {
+							if err := setClaudeContext(sink, in, streamRequestedAt, used, window, streamUsage, &cacheTTL); err != nil {
 								return err
 							}
 						}
@@ -561,7 +574,7 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 							if window == 0 {
 								window = lastContextWindow
 							}
-							if err := setClaudeContext(sink, in, streamRequestedAt, used, window, streamUsage); err != nil {
+							if err := setClaudeContext(sink, in, streamRequestedAt, used, window, streamUsage, &cacheTTL); err != nil {
 								return err
 							}
 						}
@@ -642,7 +655,7 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 						if window == 0 {
 							window = lastContextWindow
 						}
-						if err := setClaudeContext(sink, in, lastModelRequestedAt, used, window, obj(m["usage"])); err != nil {
+						if err := setClaudeContext(sink, in, lastModelRequestedAt, used, window, obj(m["usage"]), &cacheTTL); err != nil {
 							return err
 						}
 					}
@@ -796,7 +809,7 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 						} else {
 							lastContextWindow = window
 						}
-						if err := setClaudeContext(sink, in, lastModelRequestedAt, used, window, usage); err != nil {
+						if err := setClaudeContext(sink, in, lastModelRequestedAt, used, window, usage, &cacheTTL); err != nil {
 							return err
 						}
 					}
@@ -808,7 +821,7 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 						} else {
 							lastContextWindow = window
 						}
-						if err := setClaudeContext(sink, in, streamRequestedAt, used, window, streamUsage); err != nil {
+						if err := setClaudeContext(sink, in, streamRequestedAt, used, window, streamUsage, &cacheTTL); err != nil {
 							return err
 						}
 					}
@@ -828,25 +841,29 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 	}
 }
 
-func claudeApproval(ctx context.Context, p *device.Process, sink Sink, frame object, subagentID string) error {
+func claudeApproval(ctx context.Context, p *device.Process, sink Sink, frame object, subagentID string, allowResumeDialog bool) error {
 	r := obj(frame["request"])
 	if str(r["subtype"]) == "request_user_dialog" {
 		response := object{"behavior": "cancelled"}
 		if r["dialog_kind"] == "resume_return" {
-			answer, err := sink.Ask(ctx, model.Request{Kind: "question", Title: "Claude Code", Questions: []model.Question{{
-				ID: "resume", Header: "Claude Code", Text: "Compact this idle conversation before continuing?", AllowCustom: boolPtr(false), Options: []model.QuestionOption{
-					{ID: "continue", Label: "Continue", Recommended: true}, {ID: "compact", Label: "Compact and continue"},
-				},
-			}}})
-			if err != nil {
-				return err
-			}
-			if answer.Allow {
-				result := "continue"
-				if slices.Contains(answer.Answers["resume"], "compact") {
-					result = "compact"
+			if !allowResumeDialog {
+				response = object{"behavior": "completed", "result": "continue"}
+			} else {
+				answer, err := sink.Ask(ctx, model.Request{Kind: "question", Title: "Claude Code", Questions: []model.Question{{
+					ID: "resume", Header: "Claude Code", Text: "Compact this idle conversation before continuing?", AllowCustom: boolPtr(false), Options: []model.QuestionOption{
+						{ID: "continue", Label: "Continue", Recommended: true}, {ID: "compact", Label: "Compact and continue"},
+					},
+				}}})
+				if err != nil {
+					return err
 				}
-				response = object{"behavior": "completed", "result": result}
+				if answer.Allow {
+					result := "continue"
+					if slices.Contains(answer.Answers["resume"], "compact") {
+						result = "compact"
+					}
+					response = object{"behavior": "completed", "result": result}
+				}
 			}
 		}
 		return p.Send(object{"type": "control_response", "response": object{"subtype": "success", "request_id": frame["request_id"], "response": response}})
@@ -1112,7 +1129,7 @@ func claudeResolveContextWindow(modelUsage object, model string, cache map[strin
 	return 0
 }
 
-func setClaudeContext(sink Sink, in Input, requestedAt time.Time, used, window int64, usageMap object) error {
+func setClaudeContext(sink Sink, in Input, requestedAt time.Time, used, window int64, usageMap object, knownTTL *time.Duration) error {
 	if used < 0 || (used == 0 && window <= 0) {
 		return nil
 	}
@@ -1124,12 +1141,19 @@ func setClaudeContext(sink Sink, in Input, requestedAt time.Time, used, window i
 		Window:               window,
 		AutoCompactThreshold: claudeAutoCompactThreshold(in.Provider.AutoCompactWindow, window),
 	}
+	if knownTTL != nil && *knownTTL > 0 {
+		usage.PromptCacheTTLSeconds = int64(*knownTTL / time.Second)
+	}
 	if !requestedAt.IsZero() && usageMap != nil {
 		// Start at submission, so a slow response cannot extend a cache's lifetime.
-		cache := obj(usageMap["cache_creation"])
+		sample := claudeUsageSample(usageMap)
+		cache := obj(sample["cache_creation"])
+		if len(cache) == 0 {
+			cache = obj(usageMap["cache_creation"])
+		}
 		hour, _ := nonNegativeInt(cache["ephemeral_1h_input_tokens"])
 		short, _ := nonNegativeInt(cache["ephemeral_5m_input_tokens"])
-		cacheRead, _ := nonNegativeInt(usageMap["cache_read_input_tokens"])
+		cacheRead, _ := nonNegativeInt(sample["cache_read_input_tokens"])
 		var ttl time.Duration
 		switch {
 		case hour > 0:
@@ -1137,10 +1161,19 @@ func setClaudeContext(sink Sink, in Input, requestedAt time.Time, used, window i
 		case short > 0:
 			ttl = 5 * time.Minute
 		case cacheRead > 0:
-			ttl = 5 * time.Minute
+			if knownTTL != nil && *knownTTL > 0 {
+				ttl = *knownTTL
+			} else {
+				ttl = 5 * time.Minute
+			}
 		}
 		if ttl != 0 {
-			usage.PromptCacheExpiresAt, usage.CacheRunID = requestedAt.Add(ttl).UnixMilli(), in.RunID
+			if knownTTL != nil {
+				*knownTTL = ttl
+			}
+			usage.PromptCacheExpiresAt = requestedAt.Add(ttl).UnixMilli()
+			usage.PromptCacheTTLSeconds = int64(ttl / time.Second)
+			usage.CacheRunID = in.RunID
 		}
 	}
 	return sink.UpdateRuntime(func(s *model.SessionRuntime) { s.Context = usage })

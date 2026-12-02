@@ -441,11 +441,12 @@ type SessionGoal struct {
 }
 
 type ContextUsage struct {
-	PromptCacheExpiresAt int64  `json:"promptCacheExpiresAt,omitempty"`
-	CacheRunID           string `json:"cacheRunId,omitempty"`
-	AutoCompactThreshold int64  `json:"autoCompactThreshold,omitempty"`
-	Used                 int64  `json:"used"`
-	Window               int64  `json:"window"`
+	PromptCacheExpiresAt  int64  `json:"promptCacheExpiresAt,omitempty"`
+	PromptCacheTTLSeconds int64  `json:"promptCacheTtlSeconds,omitempty"`
+	CacheRunID            string `json:"cacheRunId,omitempty"`
+	AutoCompactThreshold  int64  `json:"autoCompactThreshold,omitempty"`
+	Used                  int64  `json:"used"`
+	Window                int64  `json:"window"`
 }
 
 // Runtime state belongs to the bound native session, including each Topic.

@@ -91,12 +91,37 @@ func TestClaudeContextHelpers(t *testing.T) {
 		RunID:    "run-1",
 		Provider: model.Provider{AutoCompactWindow: 150_000},
 	}
-	if err := setClaudeContext(sink, in, time.Now(), 45_000, 200_000, object{"cache_read_input_tokens": float64(40_000)}); err != nil {
+	if err := setClaudeContext(sink, in, time.Now(), 45_000, 200_000, object{"cache_read_input_tokens": float64(40_000)}, nil); err != nil {
 		t.Fatal(err)
 	}
 	got := sink.contextUsage()
-	if got == nil || got.Used != 45_000 || got.Window != 200_000 || got.AutoCompactThreshold != 117_000 || got.PromptCacheExpiresAt == 0 {
+	if got == nil || got.Used != 45_000 || got.Window != 200_000 || got.AutoCompactThreshold != 117_000 || got.PromptCacheExpiresAt == 0 || got.PromptCacheTTLSeconds != 300 {
 		t.Fatalf("unexpected Claude context usage: %+v", got)
+	}
+
+	// 1h prompt cache TTL must survive subsequent pure cache_read steps within
+	// the same turn and across resumed turns instead of downgrading to 5m.
+	var knownTTL time.Duration
+	t0 := time.Now()
+	if err := setClaudeContext(sink, in, t0, 210_000, 1_000_000, object{
+		"cache_creation": object{"ephemeral_1h_input_tokens": float64(200_000)},
+	}, &knownTTL); err != nil {
+		t.Fatal(err)
+	}
+	got = sink.contextUsage()
+	if got == nil || got.PromptCacheTTLSeconds != 3600 || got.PromptCacheExpiresAt != t0.Add(time.Hour).UnixMilli() {
+		t.Fatalf("expected 1h cache TTL on creation, got %+v", got)
+	}
+	t1 := t0.Add(2 * time.Minute)
+	if err := setClaudeContext(sink, in, t1, 215_000, 1_000_000, object{
+		"cache_creation":          object{"ephemeral_1h_input_tokens": float64(0)},
+		"cache_read_input_tokens": float64(210_000),
+	}, &knownTTL); err != nil {
+		t.Fatal(err)
+	}
+	got = sink.contextUsage()
+	if got == nil || got.PromptCacheTTLSeconds != 3600 || got.PromptCacheExpiresAt != t1.Add(time.Hour).UnixMilli() {
+		t.Fatalf("expected 1h cache TTL preserved on pure cache_read hit, got %+v", got)
 	}
 
 	// AutoCompactWindow >= model window does not apply.

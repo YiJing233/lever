@@ -198,12 +198,8 @@ func (a *App) Shutdown() {
 	provider.CloseClaudeSessions(a.Store.Dir)
 }
 
-func (a *App) stopIdleClaudeSessions() {
-	provider.CloseClaudeSessions(a.Store.Dir)
-}
-
-func (a *App) closeIdleClaudeSessions() {
-	a.stopIdleClaudeSessions()
+func (a *App) evictClaudeSessions(filter provider.EvictFilter) {
+	provider.EvictClaudeSessions(a.Store.Dir, filter)
 }
 
 func (a *App) RunningCount() int {
