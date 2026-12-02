@@ -91,7 +91,7 @@ function PreviewFrame({
 }: HtmlPreview & { className: string; loading?: "lazy" }) {
   return (
     <>
-      {src.startsWith("/api/attachments/") && (
+      {src.includes("/attachments/") && (
         <AttachmentImagesNotice src={src} />
       )}
       <HtmlFrame

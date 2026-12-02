@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api } from "@/api/client";
+import { api, isPeerMode } from "@/api/client";
 import type { Conversation } from "@/api/types.gen";
 
 const storageKey = "lever:read-sessions";
@@ -123,6 +123,7 @@ export function useConversationReadState(
     };
   }, []);
   useEffect(() => {
+    if (isPeerMode()) return;
     const reportPresence = (active: boolean, keepalive = false) => {
       void fetch("/api/desktop/presence", {
         method: "POST",

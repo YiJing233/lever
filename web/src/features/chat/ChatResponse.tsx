@@ -1,5 +1,6 @@
 import { useMemo } from "react";
 import { defaultRehypePlugins, type Components } from "streamdown";
+import { apiUrl } from "@/api/client";
 import type { Citation, Item, Root, Session } from "@/api/types.gen";
 import { MessageResponse } from "@/components/ai-elements/message-response";
 import {
@@ -100,7 +101,7 @@ export function ChatResponse({
       citations={citations}
       fallbackItems={fallbackItems}
       running={running}
-      endpoint={`/api/runs/${encodeURIComponent(runId)}/preview`}
+      endpoint={apiUrl(`/runs/${encodeURIComponent(runId)}/preview`)}
       files={files}
     />
   );

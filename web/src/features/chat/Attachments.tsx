@@ -1,6 +1,7 @@
 import { Download, FileText, X } from "lucide-react";
 import { useContext, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
+import { apiBaseUrl } from "@/api/client";
 import type { Attachment as FileAttachment } from "@/api/types.gen";
 import {
   Attachment,
@@ -53,7 +54,7 @@ export function ImageAttachment({
 
 export function Attachments({
   files,
-  apiBase = "/api",
+  apiBase = apiBaseUrl(),
   previewHTML = true,
   onRemove,
   fileLinksOnly,

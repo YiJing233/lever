@@ -13,6 +13,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { RotateCcw } from "lucide-react";
 import { toast } from "sonner";
+import { apiUrl } from "@/api/client";
 import { Button } from "@/components/ui/button";
 import { browserAddress } from "@/features/browser/browserAddress";
 import { isMac } from "@/features/settings/shortcuts";
@@ -198,7 +199,7 @@ export default function TerminalPane({
     function connect() {
       if (disposed) return;
       resize();
-      const url = new URL(`/api${path}`, location.href);
+      const url = new URL(apiUrl(path), location.href);
       url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
       url.searchParams.set("terminalId", terminalId);
       if (!readOnly && !startedRef.current) url.searchParams.set("start", "1");

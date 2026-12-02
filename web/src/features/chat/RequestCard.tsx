@@ -67,6 +67,7 @@ export function RequestCard({
   const approval = request.kind === "approval";
   return (
     <Item
+      id={`hub-record-${request.id}`}
       variant="outline"
       className="request-card bg-(--panel-background)"
       data-kind={request.kind}

@@ -139,7 +139,7 @@ export function parseHtmlPreviewURL(
       url.origin !== origin ||
       url.username ||
       url.password ||
-      !/^\/api\/(?:(?:runs|attachments)\/[^/]+|shared-conversations\/[^/]+\/[^/]+)\/preview$/.test(
+      !/^\/api\/(?:nodes\/[^/]+\/)?(?:(?:runs|attachments)\/[^/]+|shared-conversations\/[^/]+\/[^/]+)\/preview$/.test(
         endpoint,
       )
     )
@@ -149,7 +149,7 @@ export function parseHtmlPreviewURL(
     if (
       (kind !== "html" && kind !== "visualization") ||
       !path ||
-      (endpoint.startsWith("/api/attachments/") &&
+      (/^\/api\/(?:nodes\/[^/]+\/)?attachments\//.test(endpoint) &&
         (kind !== "html" || /[\\/]/.test(path))) ||
       path.length > 4096 ||
       !/\.html?$/i.test(path)

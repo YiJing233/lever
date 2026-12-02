@@ -11,7 +11,7 @@ import {
 import { useInfiniteQuery, useMutation, useQuery } from "@tanstack/react-query";
 import { ArrowLeft, MessageCircle, Minimize2, Monitor } from "lucide-react";
 import { toast } from "sonner";
-import { active, api, queryClient } from "@/api/client";
+import { active, api, isPeerMode, queryClient } from "@/api/client";
 import type {
   Agent,
   Comparison,
@@ -378,6 +378,26 @@ function ChatContent(props: ChatProps) {
     () => groupResolvedQuestionsByRun(view.data?.pages),
     [view.data?.pages],
   );
+  const resolvedApprovalsByRun = useMemo(() => {
+    if (!isPeerMode()) return undefined;
+    const map = new Map<string, Request[]>();
+    const seen = new Set<string>();
+    for (const page of view.data?.pages ?? []) {
+      for (const req of page.requests ?? []) {
+        if (
+          req.kind !== "approval" ||
+          req.status === "pending" ||
+          seen.has(req.id)
+        )
+          continue;
+        seen.add(req.id);
+        const list = map.get(req.runId);
+        if (list) list.push(req);
+        else map.set(req.runId, [req]);
+      }
+    }
+    return map;
+  }, [view.data?.pages]);
   const mainQuestions = useMemo(
     () => selectSessionQuestions(overview?.requests, main?.id, mainRuns),
     [overview?.requests, main?.id, mainRuns],
@@ -799,6 +819,7 @@ function ChatContent(props: ChatProps) {
                     onOpenAgent={onOpenAgent}
                     requests={requestsByRun.get(run.id) ?? emptyRequests}
                     resolvedQuestions={resolvedQuestionsByRun.get(run.id)}
+                    resolvedApprovals={resolvedApprovalsByRun?.get(run.id)}
                     dockedRequestIds={dockedMainQuestionIds}
                     sessionBusy={!!activeRun}
                     canRecover={entry.runId === latestMainRun?.id}

@@ -1,4 +1,5 @@
 import { lazy, Suspense, useState, type CSSProperties } from "react";
+import { apiUrl } from "@/api/client";
 import { StarterAvatarPreset, type Agent, type Avatar } from "@/api/types.gen";
 import { initials } from "@/components/common";
 import leverIcon from "../../../../mobile/icon.png";
@@ -18,7 +19,7 @@ const avatarImageIdPattern = /^[a-f0-9]{64}$/;
 export function avatarImageSrc(avatar?: Avatar) {
   if (!avatar) return undefined;
   if (avatar.kind === "image" && avatarImageIdPattern.test(avatar.value))
-    return `/api/avatars/${avatar.value}`;
+    return apiUrl(`/avatars/${avatar.value}`);
   if (avatar.kind === "preset" && avatar.value === StarterAvatarPreset)
     return leverIcon;
   return undefined;

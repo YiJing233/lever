@@ -18,6 +18,19 @@ import type {
   TaskExecution,
 } from "./types.gen";
 import { applyRunProgress, progressHistory, progressRuns } from "./runProgress.ts";
+import {
+  apiBaseUrl,
+  apiUrl,
+  getPeerNode,
+  isPeerMode,
+  peerApi,
+  peerEventsUrl,
+  setPeerNode,
+  type PeerNodeConfig,
+} from "./peerTransport.ts";
+
+export { apiBaseUrl, apiUrl, getPeerNode, isPeerMode, setPeerNode };
+export type { PeerNodeConfig };
 
 // Native windows can regain focus without changing document visibility.
 // Queries still opt into refresh through refetchOnWindowFocus.
@@ -63,7 +76,7 @@ let requestOnDevice: NodeRequest | undefined;
 export function bindMobileNodeRequests(request: NodeRequest) {
   requestOnDevice = request;
 }
-export async function api<T>(
+async function rawApi<T>(
   path: string,
   body?: unknown,
   method = "POST",
@@ -101,6 +114,19 @@ export async function api<T>(
     throw new APIError(message, response.status, code);
   }
   return response.json();
+}
+
+export async function api<T>(
+  path: string,
+  body?: unknown,
+  method = "POST",
+  signal?: AbortSignal,
+): Promise<T> {
+  const peer = getPeerNode();
+  if (peer) {
+    return peerApi<T>(peer, path, body, method, signal, rawApi, queryClient);
+  }
+  return rawApi<T>(path, body, method, signal);
 }
 
 export async function pair() {
@@ -182,9 +208,7 @@ function sameConversation(a: Conversation, b: Conversation) {
 }
 
 export function connectEvents(after: number, onEvent?: (event: Event) => void) {
-  const stream = new EventSource(
-    `/api/events?scope=local&live=1&toolOutput=lazy&after=${after}`,
-  );
+  const stream = new EventSource(peerEventsUrl(after));
   stream.addEventListener("run-progress", ({ data }) => {
     const event = JSON.parse(data) as Event;
     notifyManager.batch(() => {
@@ -387,7 +411,13 @@ export function connectEvents(after: number, onEvent?: (event: Event) => void) {
       return;
     }
     if (event.type === "run" && event.run) {
-      const run = event.run;
+      const run: Run = {
+        ...event.run,
+        items: Array.isArray(event.run.items) ? event.run.items : [],
+        attachments: Array.isArray(event.run.attachments)
+          ? event.run.attachments
+          : [],
+      };
       if (run.automationId) {
         const runKey = ["run", run.id];
         if (queryClient.getQueryState(runKey)) {
@@ -521,7 +551,12 @@ export function connectEvents(after: number, onEvent?: (event: Event) => void) {
         });
       }
     } else if (event.type === "request" && event.request) {
-      const request = event.request;
+      const request: Request = {
+        ...event.request,
+        questions: Array.isArray(event.request.questions)
+          ? event.request.questions
+          : [],
+      };
       void queryClient.cancelQueries({ queryKey: ["overview"] });
       queryClient.setQueryData<Overview>(
         ["overview"],

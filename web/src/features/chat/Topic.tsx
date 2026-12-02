@@ -26,11 +26,12 @@ import {
   Monitor,
   Pin,
 } from "lucide-react";
-import { active, api, fetchLocalOverview } from "@/api/client";
+import { active, api, fetchLocalOverview, isPeerMode } from "@/api/client";
 import type {
   Agent,
   DelegationTarget,
   Overview,
+  Request,
   Run,
   Session,
   SessionRuns,
@@ -704,6 +705,26 @@ function TopicConversationContent({
     () => groupResolvedQuestionsByRun(query.data?.pages),
     [query.data?.pages],
   );
+  const resolvedApprovalsByRun = useMemo(() => {
+    if (!isPeerMode()) return undefined;
+    const map = new Map<string, Request[]>();
+    const seen = new Set<string>();
+    for (const page of query.data?.pages ?? []) {
+      for (const req of page.requests ?? []) {
+        if (
+          req.kind !== "approval" ||
+          req.status === "pending" ||
+          seen.has(req.id)
+        )
+          continue;
+        seen.add(req.id);
+        const list = map.get(req.runId);
+        if (list) list.push(req);
+        else map.set(req.runId, [req]);
+      }
+    }
+    return map;
+  }, [query.data?.pages]);
   const dockedTopicQuestionIds = useMemo(
     () => new Set(topicQuestions.map((request) => request.id)),
     [topicQuestions],
@@ -1050,6 +1071,7 @@ function TopicConversationContent({
                   onOpenAgent={onOpenAgent}
                   requests={overview.requests}
                   resolvedQuestions={resolvedQuestionsByRun.get(run.id)}
+                  resolvedApprovals={resolvedApprovalsByRun?.get(run.id)}
                   dockedRequestIds={dockedTopicQuestionIds}
                   sessionBusy={!!activeRun}
                   canRecover={run.id === latestRun?.id}

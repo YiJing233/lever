@@ -6,6 +6,7 @@ import {
   type Components,
   type StreamdownProps,
 } from "streamdown";
+import { apiUrl } from "@/api/client";
 import type { Root } from "@/api/types.gen";
 import { CodeSnippet } from "@/components/ai-elements/code-block";
 import { MermaidBlock } from "@/components/ai-elements/mermaid-block";
@@ -185,7 +186,7 @@ function MarkdownDocument({
         const local = resolveMarkdownPath(path, src);
         if (local) {
           const fragment = src.match(/#.*$/)?.[0] ?? "";
-          return `/api${fileURL({ source: fileSource, root, path: local })}&asset=true${fragment}`;
+          return `${apiUrl(fileURL({ source: fileSource, root, path: local }))}&asset=true${fragment}`;
         }
       }
       const target = chatFileTarget(src, origin);
@@ -194,7 +195,7 @@ function MarkdownDocument({
       if (!resolved) return;
       const inside = resolveWorkspaceFile(resolved, undefined, [root]);
       if (inside && inside.path !== ".") {
-        return `/api${fileURL({ source: fileSource, root: inside.root, path: inside.path })}&asset=true${target.fragment}`;
+        return `${apiUrl(fileURL({ source: fileSource, root: inside.root, path: inside.path }))}&asset=true${target.fragment}`;
       }
       if (isHostPath(resolved)) return hostImageURL(resolved, target.fragment);
     };

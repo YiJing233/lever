@@ -28,7 +28,7 @@ import { isMyGo, runtime } from "mygo-runtime";
 import { toast } from "sonner";
 import type { Root, Scope } from "@/api/types.gen";
 import { Dialogs } from "@/api/desktop.gen";
-import { APIError } from "@/api/client";
+import { APIError, apiUrl } from "@/api/client";
 import { cn } from "@/lib/utils";
 import { useCompactPanel } from "@/hooks/useCompactPanel";
 import { Button } from "@/components/ui/button";
@@ -377,7 +377,7 @@ function FilePreview({
   const writable = editable && !fileReadOnly(source);
   const richText = editable && kind !== "text";
   const [revision, setRevision] = useState(0);
-  const resource = `/api${fileURL(target)}`;
+  const resource = apiUrl(fileURL(target));
   const content = useQuery({
     ...fileContentQuery(target),
     enabled: editable && path !== ".",
