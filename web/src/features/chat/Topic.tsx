@@ -95,6 +95,15 @@ import {
   topicHistoryQuery,
   useChatActivity,
 } from "./queries";
+import {
+  ConversationFindBar,
+  useConversationFind,
+} from "./ConversationFindBar";
+import {
+  countLocalRunMatches,
+  countLocalTopicSourceMatches,
+  type FindEntryHit,
+} from "./conversationFindModel";
 
 type TopicProps = {
   session: Session;
@@ -432,6 +441,8 @@ export type TopicConversationProps = {
   onRevealed: () => void;
   visible: boolean;
   enabled: boolean;
+  focusedPane?: boolean;
+  findRequestKey?: number;
   lastReadCursor?: number;
   unreadSequence?: number;
   onRead: (sessionId: string, cursor: number) => void;
@@ -615,6 +626,8 @@ function TopicConversationContent({
   onRevealed,
   visible,
   enabled,
+  focusedPane,
+  findRequestKey = 0,
   lastReadCursor = 0,
   unreadSequence = 0,
   onRead,
@@ -718,10 +731,47 @@ function TopicConversationContent({
       ? latestRun
       : undefined);
   const panel = useRef<HTMLElement>(null);
+  const findScope = useMemo(
+    () => ({ kind: "topic" as const, sessionId: session.id }),
+    [session.id],
+  );
+  const loadedOrder = useMemo(() => rows.map(topicRowKey), [rows]);
+  const computeLocalHits = useCallback(
+    (q: string): FindEntryHit[] => {
+      const out: FindEntryHit[] = [];
+      for (const row of rows) {
+        if ("message" in row) {
+          const count = countLocalTopicSourceMatches(row, q);
+          if (count > 0) {
+            out.push({
+              entryId: row.message.id,
+              anchorId: props.root?.id,
+              count,
+            });
+          }
+        } else {
+          const count = countLocalRunMatches(row, q);
+          if (count > 0) out.push({ entryId: row.id, count });
+        }
+      }
+      return out;
+    },
+    [rows, props.root?.id],
+  );
+  const find = useConversationFind({
+    scope: findScope,
+    active: enabled && visible && !preview.file,
+    focused: focusedPane ?? (enabled && visible),
+    findRequestKey,
+    loadedOrder,
+    computeLocalHits,
+    hasNewer: Boolean(query.hasPreviousPage),
+    onNeedAnchor: setAnchor,
+  });
   useUnreadStart({
     active: enabled,
     ready: !!overview && !!query.data,
-    suppressed: !!revealRun || !!anchor,
+    suppressed: !!revealRun || !!anchor || find.open,
     readCursor: lastReadCursor,
     unreadSequence,
     latestCursor: readCursor,
@@ -910,6 +960,21 @@ function TopicConversationContent({
       <div className="topic-timeline-wrap">
         {cornerAction && !preview.file && (
           <div className="topic-floating-actions">{cornerAction}</div>
+        )}
+        {!preview.file && (
+          <ConversationFindBar
+            open={find.open}
+            query={find.query}
+            current={find.current}
+            total={find.total}
+            searching={find.searching}
+            placeholder={t("conversationFind.placeholderTopic")}
+            inputRef={find.inputRef}
+            onQueryChange={find.onQueryChange}
+            onNext={find.onNext}
+            onPrevious={find.onPrevious}
+            onClose={find.onClose}
+          />
         )}
         {!query.data ? (
           <div className="min-h-0 flex-1">

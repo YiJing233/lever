@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -20,6 +21,7 @@ type MessageSearchFilter struct {
 	Query              string
 	AgentID            string
 	ChatID             string
+	SessionID          string
 	IncludeComparisons bool
 	ExcludeRunID       string
 	Kind               string // "", "main", "topic", "comparison"
@@ -410,6 +412,10 @@ func (s *Store) WalkSearchableMessages(ctx context.Context, filter MessageSearch
 			sqlText.WriteString(" AND m.agent_id=?")
 			args = append(args, filter.AgentID)
 		}
+		if filter.SessionID != "" {
+			sqlText.WriteString(" AND m.session_id=?")
+			args = append(args, filter.SessionID)
+		}
 		if filter.ChatID != "" {
 			if filter.IncludeComparisons {
 				sqlText.WriteString(" AND (m.chat_id=? OR (json_type(s.data,'$.comparison')='object' AND json_extract(s.data,'$.comparison.chatId')=?))")
@@ -465,6 +471,10 @@ WHERE 1=1`)
 			sqlText.WriteString(" AND m.agent_id=?")
 			args = append(args, filter.AgentID)
 		}
+		if filter.SessionID != "" {
+			sqlText.WriteString(" AND m.session_id=?")
+			args = append(args, filter.SessionID)
+		}
 		if filter.ChatID != "" {
 			if len(compSessions) == 0 {
 				sqlText.WriteString(" AND m.chat_id=?")
@@ -517,4 +527,409 @@ WHERE 1=1`)
 		}
 	}
 	return rows.Err()
+}
+
+// SessionFindCandidateSet holds the candidate items for in-session text find.
+type SessionFindCandidateSet struct {
+	Source     *model.TopicSource
+	FirstRunID string
+	Runs       []model.Run
+}
+
+// ChatFindCandidate holds a single Main Chat timeline candidate for in-chat text find.
+type ChatFindCandidate struct {
+	Position    int64
+	Kind        string // "main", "topic", "comparison"
+	Run         *model.Run
+	PreviewRuns []model.Run
+	ReplyCount  int
+	Comparison  *model.Comparison
+	CompRuns    []model.Run
+}
+
+func appendShortTextFilter(b *strings.Builder, args *[]any, query string) {
+	if query == "" || strings.ContainsRune(query, 0) || hasNonASCIICasedRune(query) {
+		return
+	}
+	if strings.ToLower(query) == strings.ToUpper(query) {
+		b.WriteString(" AND instr(m.text, ?) > 0")
+		*args = append(*args, query)
+	} else {
+		b.WriteString(" AND instr(lower(m.text), ?) > 0")
+		*args = append(*args, strings.ToLower(query))
+	}
+}
+
+func scanStringColumn(ctx context.Context, q Queryer, query string, args ...any) ([]string, error) {
+	rows, err := q.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+func loadRunsByID(ctx context.Context, q Queryer, ids []string, extraWhere string) ([]model.Run, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	type positionedRun struct {
+		pos int64
+		run model.Run
+	}
+	var all []positionedRun
+	const chunk = 200
+	for start := 0; start < len(ids); start += chunk {
+		batch := ids[start:min(start+chunk, len(ids))]
+		var b strings.Builder
+		b.WriteString("SELECT position, data FROM runs WHERE id IN (")
+		args := make([]any, 0, len(batch))
+		for i, id := range batch {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			b.WriteByte('?')
+			args = append(args, id)
+		}
+		b.WriteString(") AND position IS NOT NULL")
+		if extraWhere != "" {
+			b.WriteString(" AND ")
+			b.WriteString(extraWhere)
+		}
+		rows, err := q.QueryContext(ctx, b.String(), args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var pos int64
+			var raw string
+			if err := rows.Scan(&pos, &raw); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			var run model.Run
+			if err := json.Unmarshal([]byte(raw), &run); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			all = append(all, positionedRun{pos: pos, run: run})
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		if err := rows.Close(); err != nil {
+			return nil, err
+		}
+	}
+	slices.SortFunc(all, func(a, b positionedRun) int {
+		if d := cmp.Compare(a.pos, b.pos); d != 0 {
+			return d
+		}
+		return cmp.Compare(a.run.ID, b.run.ID)
+	})
+	runs := make([]model.Run, len(all))
+	for i, item := range all {
+		runs[i] = item.run
+	}
+	return runs, nil
+}
+
+// SessionFindCandidates returns chronological candidate runs (plus optional TopicSource)
+// for in-conversation search inside a single session.
+func (s *Store) SessionFindCandidates(ctx context.Context, sessionID, query string) (SessionFindCandidateSet, error) {
+	var out SessionFindCandidateSet
+	tx, err := s.ReadDB().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return out, err
+	}
+	defer tx.Rollback()
+
+	session, err := Get[model.Session](ctx, tx, "SELECT data FROM sessions WHERE id=?", sessionID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return out, nil
+	}
+	if err != nil {
+		return out, err
+	}
+	if session.SourceRunID != "" {
+		source, err := ReadTopicSource(ctx, tx, session)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return out, err
+		}
+		out.Source = source
+		var firstID string
+		if err := tx.QueryRowContext(ctx, `SELECT id FROM runs
+WHERE session_id=? AND position IS NOT NULL AND status NOT IN ('queued','steering','steered','cancelled')
+ORDER BY position ASC LIMIT 1`, sessionID).Scan(&firstID); err == nil {
+			out.FirstRunID = firstID
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return out, err
+		}
+	}
+
+	useFTS := utf8.RuneCountInString(query) >= 3 && !strings.ContainsRune(query, 0)
+	var b strings.Builder
+	var args []any
+	if useFTS {
+		b.WriteString(`SELECT DISTINCT m.run_id
+FROM run_messages_fts f
+JOIN run_messages m ON m.id = f.rowid
+WHERE f.text MATCH ? AND m.session_id=?`)
+		args = append(args, ftsTrigramPhrase(query), sessionID)
+	} else {
+		b.WriteString(`SELECT DISTINCT m.run_id
+FROM run_messages m
+WHERE m.session_id=?`)
+		args = append(args, sessionID)
+		appendShortTextFilter(&b, &args, query)
+	}
+	indexedIDs, err := scanStringColumn(ctx, tx, b.String(), args...)
+	if err != nil {
+		return out, err
+	}
+	liveIDs, err := scanStringColumn(ctx, tx, `SELECT id FROM runs
+WHERE session_id=? AND position IS NOT NULL AND (
+  status IN ('starting','running','waiting_user','paused')
+  OR (status='queued' AND position=(SELECT MIN(position) FROM runs WHERE session_id=? AND status NOT IN ('steering','steered','cancelled')))
+)`, sessionID, sessionID)
+	if err != nil {
+		return out, err
+	}
+	seen := make(map[string]bool, len(indexedIDs)+len(liveIDs))
+	candidateIDs := make([]string, 0, len(indexedIDs)+len(liveIDs))
+	for _, id := range indexedIDs {
+		if !seen[id] {
+			seen[id] = true
+			candidateIDs = append(candidateIDs, id)
+		}
+	}
+	for _, id := range liveIDs {
+		if !seen[id] {
+			seen[id] = true
+			candidateIDs = append(candidateIDs, id)
+		}
+	}
+	runs, err := loadRunsByID(ctx, tx, candidateIDs, "status NOT IN ('steering','steered','cancelled')")
+	if err != nil {
+		return out, err
+	}
+	s.LiveText.overlayRuns(runs)
+	out.Runs = runs
+	return out, nil
+}
+
+// ChatFindCandidates returns chronological candidate timeline entries (main runs,
+// topic cards, and comparisons) for in-conversation search on a Chat's main timeline.
+func (s *Store) ChatFindCandidates(ctx context.Context, chatID, query string) ([]ChatFindCandidate, error) {
+	tx, err := s.ReadDB().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	var exists int
+	if err := tx.QueryRowContext(ctx, "SELECT 1 FROM chats WHERE id=?", chatID).Scan(&exists); errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+
+	useFTS := utf8.RuneCountInString(query) >= 3 && !strings.ContainsRune(query, 0)
+	var candidates []ChatFindCandidate
+
+	// 1. Main timeline runs.
+	var mainSQL strings.Builder
+	var mainArgs []any
+	if useFTS {
+		mainSQL.WriteString(`SELECT DISTINCT m.run_id
+FROM run_messages_fts f
+JOIN run_messages m ON m.id = f.rowid
+JOIN sessions s ON s.id = m.session_id
+WHERE f.text MATCH ? AND m.chat_id=? AND s.kind='main'`)
+		mainArgs = append(mainArgs, ftsTrigramPhrase(query), chatID)
+	} else {
+		mainSQL.WriteString(`SELECT DISTINCT m.run_id
+FROM run_messages m
+JOIN sessions s ON s.id = m.session_id
+WHERE m.chat_id=? AND s.kind='main'`)
+		mainArgs = append(mainArgs, chatID)
+		appendShortTextFilter(&mainSQL, &mainArgs, query)
+	}
+	mainIndexedIDs, err := scanStringColumn(ctx, tx, mainSQL.String(), mainArgs...)
+	if err != nil {
+		return nil, err
+	}
+	mainLiveIDs, err := scanStringColumn(ctx, tx, `SELECT r.id
+FROM runs r JOIN sessions s ON s.id = r.session_id
+WHERE r.chat_id=? AND s.kind='main' AND r.position IS NOT NULL
+  AND r.status IN ('starting','running','waiting_user','paused')`, chatID)
+	if err != nil {
+		return nil, err
+	}
+	seenMain := make(map[string]bool, len(mainIndexedIDs)+len(mainLiveIDs))
+	mainIDs := make([]string, 0, len(mainIndexedIDs)+len(mainLiveIDs))
+	for _, id := range append(mainIndexedIDs, mainLiveIDs...) {
+		if !seenMain[id] {
+			seenMain[id] = true
+			mainIDs = append(mainIDs, id)
+		}
+	}
+	mainRuns, err := loadRunsByID(ctx, tx, mainIDs, "status NOT IN ('queued','steering','steered','cancelled')")
+	if err != nil {
+		return nil, err
+	}
+	s.LiveText.overlayRuns(mainRuns)
+	for i := range mainRuns {
+		run := mainRuns[i]
+		if run.Superseded {
+			continue
+		}
+		candidates = append(candidates, ChatFindCandidate{
+			Position: run.Sequence,
+			Kind:     "main",
+			Run:      &run,
+		})
+	}
+
+	// 2. Topic cards shown on the Main Chat timeline (excluding topics branched
+	// from a main turn via sourceRunId and comparison local sessions).
+	var topicSQL strings.Builder
+	var topicArgs []any
+	const topicTimelineCond = ` AND m.chat_id=? AND s.kind='topic'
+  AND json_extract(s.data,'$.sourceRunId') IS NULL
+  AND COALESCE(json_extract(s.data,'$.comparison.chatId'),'')!=m.chat_id`
+	if useFTS {
+		topicSQL.WriteString(`SELECT DISTINCT m.session_id
+FROM run_messages_fts f
+JOIN run_messages m ON m.id = f.rowid
+JOIN sessions s ON s.id = m.session_id
+WHERE f.text MATCH ?` + topicTimelineCond)
+		topicArgs = append(topicArgs, ftsTrigramPhrase(query), chatID)
+	} else {
+		topicSQL.WriteString(`SELECT DISTINCT m.session_id
+FROM run_messages m
+JOIN sessions s ON s.id = m.session_id
+WHERE 1=1` + topicTimelineCond)
+		topicArgs = append(topicArgs, chatID)
+		appendShortTextFilter(&topicSQL, &topicArgs, query)
+	}
+	topicIndexedIDs, err := scanStringColumn(ctx, tx, topicSQL.String(), topicArgs...)
+	if err != nil {
+		return nil, err
+	}
+	topicLiveIDs, err := scanStringColumn(ctx, tx, `SELECT DISTINCT r.session_id
+FROM runs r JOIN sessions s ON s.id = r.session_id
+WHERE r.chat_id=? AND s.kind='topic' AND r.position IS NOT NULL
+  AND json_extract(s.data,'$.sourceRunId') IS NULL
+  AND COALESCE(json_extract(s.data,'$.comparison.chatId'),'')!=r.chat_id
+  AND (r.status IN ('starting','running','waiting_user','paused')
+    OR (r.status='queued' AND r.position=(SELECT MIN(position) FROM runs WHERE session_id=s.id AND status NOT IN ('steering','steered','cancelled'))))`, chatID)
+	if err != nil {
+		return nil, err
+	}
+	seenTopics := make(map[string]bool, len(topicIndexedIDs)+len(topicLiveIDs))
+	for _, sessionID := range append(topicIndexedIDs, topicLiveIDs...) {
+		if seenTopics[sessionID] {
+			continue
+		}
+		seenTopics[sessionID] = true
+		root, err := Get[model.Run](ctx, tx, `SELECT data FROM runs
+WHERE session_id=? AND position IS NOT NULL AND status NOT IN ('steering','steered','cancelled')
+ORDER BY position ASC LIMIT 1`, sessionID)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		s.LiveText.Overlay(&root)
+		var replyCount int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*)-1 FROM runs
+WHERE session_id=? AND position IS NOT NULL AND status NOT IN ('queued','steering','steered','cancelled')`, sessionID).Scan(&replyCount); err != nil {
+			return nil, err
+		}
+		replyCount = max(0, replyCount)
+		preview, err := List[model.Run](ctx, tx, `SELECT data FROM runs
+WHERE session_id=? AND position IS NOT NULL AND status NOT IN ('queued','steering','steered','cancelled')
+ORDER BY position DESC LIMIT 5`, sessionID)
+		if err != nil {
+			return nil, err
+		}
+		s.LiveText.overlayRuns(preview)
+		candidates = append(candidates, ChatFindCandidate{
+			Position:    root.Sequence,
+			Kind:        "topic",
+			Run:         &root,
+			PreviewRuns: preview,
+			ReplyCount:  replyCount,
+		})
+	}
+
+	// 3. Comparisons on the Main Chat timeline.
+	compRows, err := tx.QueryContext(ctx, "SELECT position, data FROM comparisons WHERE chat_id=? ORDER BY position ASC", chatID)
+	if err != nil {
+		return nil, err
+	}
+	type compEntry struct {
+		pos  int64
+		comp model.Comparison
+	}
+	var comps []compEntry
+	for compRows.Next() {
+		var pos int64
+		var raw string
+		if err := compRows.Scan(&pos, &raw); err != nil {
+			compRows.Close()
+			return nil, err
+		}
+		var comp model.Comparison
+		if err := json.Unmarshal([]byte(raw), &comp); err != nil {
+			compRows.Close()
+			return nil, err
+		}
+		comps = append(comps, compEntry{pos: pos, comp: comp})
+	}
+	if err := compRows.Err(); err != nil {
+		compRows.Close()
+		return nil, err
+	}
+	if err := compRows.Close(); err != nil {
+		return nil, err
+	}
+	for i := range comps {
+		comp := comps[i].comp
+		compRuns := make([]model.Run, 0, len(comp.SessionIDs))
+		for _, sid := range comp.SessionIDs {
+			run, err := Get[model.Run](ctx, tx, `SELECT data FROM runs
+WHERE session_id=? AND json_extract(data,'$.comparisonId')=? ORDER BY sequence DESC LIMIT 1`, sid, comp.ID)
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			s.LiveText.Overlay(&run)
+			compRuns = append(compRuns, run)
+		}
+		candidates = append(candidates, ChatFindCandidate{
+			Position:   comps[i].pos,
+			Kind:       "comparison",
+			Comparison: &comp,
+			CompRuns:   compRuns,
+		})
+	}
+
+	slices.SortFunc(candidates, func(a, b ChatFindCandidate) int {
+		return cmp.Compare(a.Position, b.Position)
+	})
+	return candidates, nil
 }

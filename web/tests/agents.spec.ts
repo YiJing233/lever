@@ -1920,15 +1920,19 @@ test("desktop shortcuts follow the active pane and saved bindings", async ({
   await page.keyboard.press("Meta+Shift+t");
   await expect(file).toBeFocused();
   await chat.click();
-  const chatTitle = (await chat.innerText()).trim();
   await page.keyboard.press("Meta+p");
   await expect(chatResults).toBeChecked();
   await page.keyboard.press("Escape");
   await page.keyboard.press("Meta+f");
-  await expect(
-    search.getByRole("button", { name: "搜索范围", exact: true }),
-  ).toContainText(chatTitle);
+  await expect(search).toHaveCount(0);
+  const inlineFind = page.getByRole("searchbox", {
+    name: "搜索当前对话…",
+    exact: true,
+  });
+  await expect(inlineFind).toBeVisible();
+  await expect(inlineFind).toBeFocused();
   await page.keyboard.press("Escape");
+  await expect(inlineFind).toHaveCount(0);
   await page.keyboard.press("Meta+n");
   await expect(main.getByRole("tab")).toHaveCount(2);
   const first = main.getByRole("tab").first();

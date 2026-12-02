@@ -81,6 +81,17 @@ import {
   ImagePreviewProvider,
   useImagePreview,
 } from "./ImagePreview";
+import {
+  ConversationFindBar,
+  ConversationFindContext,
+  useConversationFind,
+} from "./ConversationFindBar";
+import {
+  countLocalRunMatches,
+  countLocalTopicCardMatches,
+  countTextOccurrences,
+  type FindEntryHit,
+} from "./conversationFindModel";
 
 type ChatProps = {
   positions: MessagePositions;
@@ -93,6 +104,8 @@ type ChatProps = {
   onOpenAgent: (id: string) => void;
   visible: boolean;
   enabled: boolean;
+  focusedPane?: boolean;
+  findRequest?: { scopeId: string; key: number };
   focus: boolean;
   onFocused: () => void;
   lastReadCursor?: number;
@@ -151,6 +164,8 @@ function ChatContent(props: ChatProps) {
     onOpenAgent,
     visible,
     enabled,
+    focusedPane,
+    findRequest,
     focus,
     onFocused,
     lastReadCursor = 0,
@@ -251,7 +266,10 @@ function ChatContent(props: ChatProps) {
     };
   }, [view.data?.pages]);
   const latestPage = view.data?.pages[0];
-  const channel = latestPage?.chat.channel;
+  const lastChatRef = useRef(latestPage?.chat);
+  if (latestPage?.chat) lastChatRef.current = latestPage.chat;
+  const chatMeta = latestPage?.chat ?? lastChatRef.current;
+  const channel = chatMeta?.channel;
   const botChat = channel === "feishu";
   const { data: feishu } = useFeishuChannel(visible && botChat);
   const activeFeishuBot = feishu?.bots?.find((b) => b.chatId === chatId);
@@ -373,11 +391,60 @@ function ChatContent(props: ChatProps) {
           : emptyRequestIds,
     [inlineTopic, mainQuestions],
   );
+  const findScope = useMemo(
+    () => ({ kind: "chat" as const, chatId }),
+    [chatId],
+  );
+  const loadedOrder = useMemo(() => entries.map(timelineKey), [entries]);
+  const computeLocalHits = useCallback(
+    (q: string): FindEntryHit[] => {
+      const out: FindEntryHit[] = [];
+      for (const entry of entries) {
+        if (entry.comparisonId) {
+          const comparison = comparisons.get(entry.comparisonId);
+          if (!comparison) continue;
+          const count = countTextOccurrences(comparison.message.input, q);
+          if (count > 0) out.push({ entryId: comparison.id, count });
+          continue;
+        }
+        const run = liveRuns.get(entry.runId) ?? runs.get(entry.runId);
+        if (!run) continue;
+        if (entry.kind === "topic") {
+          const count = countLocalTopicCardMatches(
+            run,
+            topicPreviews.get(entry.sessionId) ?? [],
+            entry.replyCount,
+            q,
+          );
+          if (count > 0) out.push({ entryId: entry.runId, count });
+        } else {
+          const count = countLocalRunMatches(run, q);
+          if (count > 0) out.push({ entryId: entry.runId, count });
+        }
+      }
+      return out;
+    },
+    [entries, comparisons, liveRuns, runs, topicPreviews],
+  );
+  const chatFindKey =
+    !inlineTopic && findRequest?.scopeId === `chat:${chatId}`
+      ? findRequest.key
+      : 0;
+  const find = useConversationFind({
+    scope: findScope,
+    active: enabled && visible && !inlineTopic && !preview.file,
+    focused: focusedPane ?? (enabled && visible),
+    findRequestKey: chatFindKey,
+    loadedOrder,
+    computeLocalHits,
+    hasNewer: Boolean(view.hasPreviousPage),
+    onNeedAnchor: setAnchor,
+  });
   useFocusComposer(panel, focus && !inlineTopic && !!latestPage, onFocused);
   useUnreadStart({
     active: enabled && !inlineTopic,
     ready: !!overview && !!latestPage,
-    suppressed: externalReveal || !!returnToTopic || !!anchor,
+    suppressed: externalReveal || !!returnToTopic || !!anchor || find.open,
     readCursor: lastReadCursor,
     unreadSequence,
     latestCursor: readCursor,
@@ -406,13 +473,13 @@ function ChatContent(props: ChatProps) {
       setAnchor,
     },
   );
-  if (!overview || !latestPage)
+  if (!overview || !chatMeta)
     return view.error ? (
       <ErrorNotice error={view.error} retry={() => void view.refetch()} />
     ) : (
       <Loading />
     );
-  const { taskId } = latestPage.chat;
+  const { taskId } = chatMeta;
   const source = delegations?.source;
   const sender = overview.agents.find((item) => item.id === source?.agentId);
   const activeRun = overview.runs.find(
@@ -455,7 +522,7 @@ function ChatContent(props: ChatProps) {
       className={inlineTopic ? "chat-panel chat-topic-view" : "chat-panel"}
       ref={panel}
     >
-      {latestPage.chat.localOnly && (
+      {chatMeta.localOnly && (
         <span className="self-start px-3 text-xs text-muted-foreground">
           仅本机可见
         </span>
@@ -465,6 +532,12 @@ function ChatContent(props: ChatProps) {
           <ChatTopicView
             {...props}
             sessionId={inlineTopic}
+            focusedPane={focusedPane}
+            findRequestKey={
+              findRequest?.scopeId === `topic:${inlineTopic}`
+                ? findRequest.key
+                : 0
+            }
             lastReadCursor={expandedTopicReadCursor}
             unreadSequence={expandedTopicUnreadSequence}
             compactReply={writingChat}
@@ -537,11 +610,38 @@ function ChatContent(props: ChatProps) {
                 </Button>
               </div>
             )}
-            <MessageTimeline
-              items={entries}
-              historyAnchor={anchor}
-              itemKey={timelineKey}
-              className="chat-history"
+            <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+              {!preview.file && (
+                <ConversationFindBar
+                  open={find.open}
+                  query={find.query}
+                  current={find.current}
+                  total={find.total}
+                  searching={find.searching}
+                  placeholder={t("conversationFind.placeholderChat")}
+                  inputRef={find.inputRef}
+                  onQueryChange={find.onQueryChange}
+                  onNext={find.onNext}
+                  onPrevious={find.onPrevious}
+                  onClose={find.onClose}
+                />
+              )}
+              {!latestPage ? (
+                view.error ? (
+                  <ErrorNotice
+                    error={view.error}
+                    retry={() => void view.refetch()}
+                  />
+                ) : (
+                  <Loading />
+                )
+              ) : (
+                <ConversationFindContext.Provider value={find.contextValue}>
+                  <MessageTimeline
+                    items={entries}
+                    historyAnchor={anchor}
+                    itemKey={timelineKey}
+                    className="chat-history"
               busy={
                 view.isFetchingNextPage ||
                 (!!activeRun && isWorking(activeRun.status))
@@ -718,7 +818,10 @@ function ChatContent(props: ChatProps) {
                   />
                 );
               }}
-            </MessageTimeline>
+                  </MessageTimeline>
+                </ConversationFindContext.Provider>
+              )}
+            </div>
           </>
         )}
       </div>

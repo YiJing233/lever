@@ -1006,6 +1006,13 @@ type MessageMatch struct {
 	Preview []MessageMatchPart `json:"preview,omitempty"`
 }
 
+type ConversationFindMatch struct {
+	EntryID      string `json:"entryId"`
+	AnchorID     string `json:"anchorId,omitempty"`
+	SubSessionID string `json:"subSessionId,omitempty"`
+	Count        int    `json:"count"`
+}
+
 type MessageMatchPart struct {
 	Text      string   `json:"text"`
 	Tags      []string `json:"tags,omitempty"`

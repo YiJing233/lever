@@ -172,3 +172,319 @@ func markdownSearchPreview(source string, match *regexp.Regexp) []model.MessageM
 	}
 	return parts
 }
+
+var puaMarkerRe = regexp.MustCompile(`\x{e200}[^\x{e201}]*\x{e201}`)
+
+func stripPUAMarkers(text string) string {
+	if !strings.ContainsRune(text, '\uE200') {
+		return text
+	}
+	return puaMarkerRe.ReplaceAllString(text, "")
+}
+
+func isMarkdownBlockTag(tag string) bool {
+	switch tag {
+	case "p", "div", "li", "ul", "ol", "blockquote", "pre",
+		"h1", "h2", "h3", "h4", "h5", "h6",
+		"tr", "td", "th", "br", "hr",
+		"section", "article", "table", "thead", "tbody", "dt", "dd":
+		return true
+	default:
+		return false
+	}
+}
+
+func countVisibleMarkdownMatches(source string, match *regexp.Regexp) int {
+	cleaned := strings.TrimSpace(stripPUAMarkers(source))
+	if cleaned == "" {
+		return 0
+	}
+	var rendered bytes.Buffer
+	if err := searchMarkdown.Convert([]byte(cleaned), &rendered); err != nil {
+		return len(match.FindAllStringIndex(cleaned, -1))
+	}
+	total := 0
+	var buf strings.Builder
+	var space bool
+	preDepth := 0
+	flush := func() {
+		if buf.Len() == 0 {
+			return
+		}
+		segment := buf.String()
+		if preDepth == 0 {
+			segment = strings.TrimSpace(segment)
+		}
+		if segment != "" {
+			total += len(match.FindAllStringIndex(segment, -1))
+		}
+		buf.Reset()
+		space = false
+	}
+	appendCollapsed := func(value string) {
+		for _, char := range value {
+			if unicode.IsSpace(char) {
+				if buf.Len() > 0 && !space {
+					buf.WriteByte(' ')
+					space = true
+				}
+				continue
+			}
+			buf.WriteRune(char)
+			space = false
+		}
+	}
+	tokens := html.NewTokenizer(&rendered)
+	for kind := tokens.Next(); kind != html.ErrorToken; kind = tokens.Next() {
+		switch kind {
+		case html.TextToken:
+			text := string(tokens.Text())
+			if preDepth > 0 {
+				for i, line := range strings.Split(text, "\n") {
+					if i > 0 {
+						flush()
+					}
+					buf.WriteString(line)
+				}
+			} else {
+				appendCollapsed(text)
+			}
+		case html.StartTagToken, html.EndTagToken, html.SelfClosingTagToken:
+			token := tokens.Token()
+			if token.Data == "pre" {
+				flush()
+				if kind == html.StartTagToken {
+					preDepth++
+				} else if kind == html.EndTagToken && preDepth > 0 {
+					preDepth--
+				}
+				continue
+			}
+			if isMarkdownBlockTag(token.Data) {
+				flush()
+				continue
+			}
+			if token.Data == "img" {
+				for _, attr := range token.Attr {
+					if attr.Key == "alt" && attr.Val != "" {
+						appendCollapsed(attr.Val)
+					}
+				}
+			}
+		}
+	}
+	flush()
+	return total
+}
+
+func countRunVisibleMatches(run model.Run, match *regexp.Regexp, includeUser bool) int {
+	run.DeferCompletedSteps()
+	total := 0
+	if includeUser && len(run.DelegationReceipts) == 0 && strings.TrimSpace(run.Input) != "" {
+		total += countVisibleMarkdownMatches(run.Input, match)
+	}
+	for _, item := range run.Items {
+		switch {
+		case item.Kind == "user" && item.Message != nil:
+			total += countVisibleMarkdownMatches(item.Message.Input, match)
+		case item.Kind == "text":
+			total += countVisibleMarkdownMatches(item.Text, match)
+		}
+	}
+	return total
+}
+
+func countTopicSourceMatches(source *model.TopicSource, match *regexp.Regexp) int {
+	if source == nil {
+		return 0
+	}
+	total := 0
+	if strings.TrimSpace(source.Message.Input) != "" {
+		total += countVisibleMarkdownMatches(source.Message.Input, match)
+	}
+	for _, item := range source.Items {
+		switch {
+		case item.Kind == "user" && item.Message != nil:
+			total += countVisibleMarkdownMatches(item.Message.Input, match)
+		case item.Kind == "text":
+			total += countVisibleMarkdownMatches(item.Text, match)
+		}
+	}
+	return total
+}
+
+func countTopicCardVisibleMatches(root model.Run, previewRuns []model.Run, replyCount int, match *regexp.Regexp) int {
+	total := 0
+	if strings.TrimSpace(root.Input) != "" {
+		total += countVisibleMarkdownMatches(root.Input, match)
+	}
+	bySeq := make(map[int64]model.Run, len(previewRuns)+1)
+	if !root.Superseded {
+		bySeq[root.Sequence] = root
+	}
+	for _, run := range previewRuns {
+		bySeq[run.Sequence] = run
+	}
+	runs := make([]model.Run, 0, len(bySeq))
+	for _, run := range bySeq {
+		runs = append(runs, run)
+	}
+	slices.SortFunc(runs, func(a, b model.Run) int {
+		if a.Sequence < b.Sequence {
+			return -1
+		}
+		if a.Sequence > b.Sequence {
+			return 1
+		}
+		return 0
+	})
+	fetchedReplies := 0
+	for _, run := range runs {
+		if run.ID != root.ID && run.Status != "queued" && run.Status != "steering" && run.Status != "steered" && run.Status != "cancelled" {
+			fetchedReplies++
+		}
+	}
+	skipRoot := replyCount > fetchedReplies
+	type previewEntry struct {
+		user bool
+		text string
+	}
+	var items []previewEntry
+	for _, run := range runs {
+		if skipRoot && run.ID == root.ID {
+			continue
+		}
+		run.DeferCompletedSteps()
+		if run.ID != root.ID && strings.TrimSpace(run.Input) != "" {
+			items = append(items, previewEntry{user: true, text: run.Input})
+		}
+		for _, item := range run.Items {
+			if item.Kind == "user" && item.Message != nil && strings.TrimSpace(item.Message.Input) != "" {
+				items = append(items, previewEntry{user: true, text: item.Message.Input})
+			} else if item.Kind == "text" && strings.TrimSpace(item.Text) != "" {
+				if len(items) > 0 && !items[len(items)-1].user {
+					items[len(items)-1].text += "\n" + item.Text
+				} else {
+					items = append(items, previewEntry{user: false, text: item.Text})
+				}
+			}
+		}
+	}
+	const maxPreviewItems = 5
+	if len(items) > maxPreviewItems {
+		items = items[len(items)-maxPreviewItems:]
+	}
+	for _, item := range items {
+		total += countVisibleMarkdownMatches(item.text, match)
+	}
+	return total
+}
+
+// FindConversationMatches returns chronological in-conversation text matches for
+// either a single session (Topic) or a Chat's main timeline.
+func (a *App) FindConversationMatches(ctx context.Context, query, chatID, sessionID string) ([]model.ConversationFindMatch, error) {
+	matches := []model.ConversationFindMatch{}
+	if (chatID == "" && sessionID == "") || (chatID != "" && sessionID != "") {
+		return nil, invalid("Provide either chatId or sessionId")
+	}
+	query = strings.TrimSpace(query)
+	if query == "" {
+		return matches, nil
+	}
+	if !utf8.ValidString(query) || utf8.RuneCountInString(query) > 256 {
+		return nil, invalid("Search query must be valid UTF-8 and at most 256 characters")
+	}
+	match := regexp.MustCompile("(?i)" + regexp.QuoteMeta(query))
+	const maxEntries = 500
+
+	if sessionID != "" {
+		candidates, err := a.Store.SessionFindCandidates(ctx, sessionID, query)
+		if err != nil {
+			return nil, err
+		}
+		if count := countTopicSourceMatches(candidates.Source, match); count > 0 {
+			matches = append(matches, model.ConversationFindMatch{
+				EntryID:  candidates.Source.Message.ID,
+				AnchorID: candidates.FirstRunID,
+				Count:    count,
+			})
+		}
+		for _, run := range candidates.Runs {
+			if len(matches) >= maxEntries {
+				break
+			}
+			if run.Superseded {
+				continue
+			}
+			if count := countRunVisibleMatches(run, match, true); count > 0 {
+				matches = append(matches, model.ConversationFindMatch{
+					EntryID: run.ID,
+					Count:   count,
+				})
+			}
+		}
+		return matches, nil
+	}
+
+	candidates, err := a.Store.ChatFindCandidates(ctx, chatID, query)
+	if err != nil {
+		return nil, err
+	}
+	for _, item := range candidates {
+		if len(matches) >= maxEntries {
+			break
+		}
+		switch item.Kind {
+		case "main":
+			if item.Run == nil {
+				continue
+			}
+			if count := countRunVisibleMatches(*item.Run, match, true); count > 0 {
+				matches = append(matches, model.ConversationFindMatch{
+					EntryID: item.Run.ID,
+					Count:   count,
+				})
+			}
+		case "topic":
+			if item.Run == nil {
+				continue
+			}
+			if count := countTopicCardVisibleMatches(*item.Run, item.PreviewRuns, item.ReplyCount, match); count > 0 {
+				matches = append(matches, model.ConversationFindMatch{
+					EntryID: item.Run.ID,
+					Count:   count,
+				})
+			}
+		case "comparison":
+			if item.Comparison == nil {
+				continue
+			}
+			promptCount := 0
+			if strings.TrimSpace(item.Comparison.Message.Input) != "" {
+				promptCount = countVisibleMarkdownMatches(item.Comparison.Message.Input, match)
+			}
+			total := promptCount
+			firstReplySession := ""
+			for _, run := range item.CompRuns {
+				c := countRunVisibleMatches(run, match, false)
+				if c > 0 {
+					if firstReplySession == "" {
+						firstReplySession = run.SessionID
+					}
+					total += c
+				}
+			}
+			if total > 0 {
+				m := model.ConversationFindMatch{
+					EntryID: item.Comparison.ID,
+					Count:   total,
+				}
+				if promptCount == 0 && firstReplySession != "" {
+					m.SubSessionID = firstReplySession
+				}
+				matches = append(matches, m)
+			}
+		}
+	}
+	return matches, nil
+}

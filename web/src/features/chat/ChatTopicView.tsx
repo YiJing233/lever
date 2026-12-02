@@ -18,7 +18,10 @@ export function ChatTopicView({
         className="chat-topic-detail"
         inert={!!preview.file}
         onFocusCapture={(event) => {
-          if (!event.target.closest(".topic-collapse")) onReplyFocus();
+          if (
+            !event.target.closest(".topic-collapse, .conversation-find-bar")
+          )
+            onReplyFocus();
         }}
       >
         <TopicConversation

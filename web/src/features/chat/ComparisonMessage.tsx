@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowUpRight, Columns2, Columns3, Table2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -27,6 +27,7 @@ import { AnsweredQuestionCard } from "./AnsweredQuestionCard";
 import { isResolvedQuestionRequest } from "./questionState";
 import { type RunResponseProps, useRunResponse } from "./useRunResponse";
 import { UserMessage } from "./UserMessage";
+import { useConversationFindTarget } from "./ConversationFindBar";
 
 const viewKey = "lever:comparison-view";
 
@@ -54,12 +55,23 @@ export function ComparisonMessage({
     return saved === "columns" || saved === "table" ? saved : "tabs";
   });
   const [tab, setTab] = useState<string>();
+  const findTarget = useConversationFindTarget();
   const query = useQuery({
     ...comparisonQuery(comparison.id),
     enabled,
     subscribed: enabled,
   });
   const results = query.data ?? [];
+  useEffect(() => {
+    if (
+      view === "tabs" &&
+      findTarget?.entryId === comparison.id &&
+      findTarget.subSessionId &&
+      results.some((item) => item.session.id === findTarget.subSessionId)
+    ) {
+      setTab(findTarget.subSessionId);
+    }
+  }, [view, findTarget, comparison.id, results]);
   const completed = results.filter(
     ({ run }) => run.status === "completed",
   ).length;

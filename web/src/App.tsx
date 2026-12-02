@@ -1946,12 +1946,42 @@ export default function App() {
 
   const openSettings = () => setPage("settings");
   const toggleAgentSidebar = () => setSidebar((open) => !open);
-  const findChatId =
-    activeTab?.kind === "chat" ? activeTab.id : activeTab?.topic?.chatId;
   const canUseAgentActions = overview.isSuccess && page === "agents";
-  function findInCurrentChat(trigger?: HTMLElement | null) {
-    if (!findChatId) return;
-    showWorkspaceSearch({ scope: `chat:${findChatId}`, trigger });
+  const findTarget = useMemo(() => {
+    if (page !== "agents" || !activeTab) return undefined;
+    if (activeTab.kind === "chat") {
+      return {
+        tabId: activeTab.id,
+        scopeId: activeTab.expandedTopicId
+          ? `topic:${activeTab.expandedTopicId}`
+          : `chat:${activeTab.id}`,
+      };
+    }
+    if (activeTab.kind === "topic" && activeTab.topic) {
+      return {
+        tabId: activeTab.id,
+        scopeId: `topic:${activeTab.topic.sessionId}`,
+      };
+    }
+    if (activeTab.kind === "shared") {
+      return {
+        tabId: activeTab.id,
+        scopeId: `shared:${activeTab.id}`,
+      };
+    }
+    return undefined;
+  }, [page, activeTab]);
+  const [findRequest, setFindRequest] = useState<{
+    tabId: string;
+    scopeId: string;
+    key: number;
+  }>();
+  function findInCurrentConversation() {
+    if (!findTarget) return;
+    setFindRequest((current) => ({
+      ...findTarget,
+      key: (current?.key ?? 0) + 1,
+    }));
     return true;
   }
 
@@ -2004,7 +2034,7 @@ export default function App() {
         if (!agent.archived) openNewWorkspaceChat(agent.id);
         return true;
       case "find":
-        return findInCurrentChat();
+        return findInCurrentConversation();
     }
     const number = isDesktop ? tabNumber(shortcut) : undefined;
     if (!number && command !== "previousTab" && command !== "nextTab") return;
@@ -3003,6 +3033,19 @@ export default function App() {
                                     <SharedChat
                                       conversation={t.shared}
                                       onOpenFile={openSharedHostFile}
+                                      active={readable}
+                                      focusedPane={
+                                        current &&
+                                        page === "agents" &&
+                                        activeTab?.id === t.id
+                                      }
+                                      findRequestKey={
+                                        current &&
+                                        findRequest?.tabId === t.id &&
+                                        findRequest.scopeId === `shared:${t.id}`
+                                          ? findRequest.key
+                                          : 0
+                                      }
                                     />
                                   )
                                 ) : t.kind === "files" &&
@@ -3071,6 +3114,16 @@ export default function App() {
                                         onForward={setForward}
                                         visible={readable}
                                         enabled={active}
+                                        focusedPane={
+                                          current &&
+                                          page === "agents" &&
+                                          activeTab?.id === t.id
+                                        }
+                                        findRequest={
+                                          current && findRequest?.tabId === t.id
+                                            ? findRequest
+                                            : undefined
+                                        }
                                         focus={focusComposer === t.id && active}
                                         onFocused={onComposerFocused}
                                         lastReadCursor={
@@ -3135,6 +3188,19 @@ export default function App() {
                                         agent={agent}
                                         visible={readable}
                                         enabled={active}
+                                        focusedPane={
+                                          current &&
+                                          page === "agents" &&
+                                          activeTab?.id === t.id
+                                        }
+                                        findRequestKey={
+                                          current &&
+                                          findRequest?.tabId === t.id &&
+                                          findRequest.scopeId ===
+                                            `topic:${t.topic.sessionId}`
+                                            ? findRequest.key
+                                            : 0
+                                        }
                                         lastReadCursor={
                                           active
                                             ? (readCursors[t.topic.sessionId] ??
@@ -3643,7 +3709,11 @@ export default function App() {
                   : undefined
               }
               onFind={
-                canUseAgentActions && findChatId ? findInCurrentChat : undefined
+                canUseAgentActions && findTarget
+                  ? () => {
+                      findInCurrentConversation();
+                    }
+                  : undefined
               }
               onToggleSidebar={canUseAgentActions ? toggleAgentSidebar : undefined}
               onOpenSettings={openSettings}

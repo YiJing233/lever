@@ -1951,6 +1951,12 @@ export interface MessageMatch {
   text: string;
   preview?: MessageMatchPart[];
 }
+export interface ConversationFindMatch {
+  entryId: string;
+  anchorId?: string;
+  subSessionId?: string;
+  count: number /* int */;
+}
 export interface MessageMatchPart {
   text: string;
   tags?: string[];

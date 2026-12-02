@@ -1,6 +1,6 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { ArrowUp, LoaderCircle } from "lucide-react";
-import { useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { api, APIError, queryClient } from "@/api/client";
 import type { SharedHistory } from "@/api/types.gen";
@@ -33,20 +33,40 @@ import {
   sharedRuntimeName,
   type SharedConversationRef,
 } from "./sharedConversations";
+import {
+  ConversationFindBar,
+  useConversationFind,
+} from "./ConversationFindBar";
+import {
+  countLocalSharedTurnMatches,
+  type FindEntryHit,
+} from "./conversationFindModel";
 
 export function SharedChat({
   conversation,
   onOpenFile,
+  active = true,
+  focusedPane = active,
+  findRequestKey = 0,
 }: {
   conversation: SharedConversationRef;
   onOpenFile?: (file: ChatFileSelection) => void;
+  active?: boolean;
+  focusedPane?: boolean;
+  findRequestKey?: number;
 }) {
   return (
-    <MessageScrollerProvider key={sharedConversationKey(conversation)}>
+    <MessageScrollerProvider
+      key={sharedConversationKey(conversation)}
+      active={active}
+    >
       <ImagePreviewProvider>
         <SharedChatContent
           conversation={conversation}
           onOpenFile={onOpenFile}
+          active={active}
+          focusedPane={focusedPane}
+          findRequestKey={findRequestKey}
         />
       </ImagePreviewProvider>
     </MessageScrollerProvider>
@@ -60,9 +80,15 @@ const turnKey = (turn: { id: string }) => turn.id;
 function SharedChatContent({
   conversation,
   onOpenFile,
+  active,
+  focusedPane,
+  findRequestKey,
 }: {
   conversation: SharedConversationRef;
   onOpenFile?: (file: ChatFileSelection) => void;
+  active: boolean;
+  focusedPane: boolean;
+  findRequestKey: number;
 }) {
   const { t } = useTranslation();
   const preview = useImagePreview();
@@ -123,6 +149,31 @@ function SharedChatContent({
     () => sharedExchanges(data?.messages ?? [], pageAnchors.current, activity),
     [data?.messages, activity],
   );
+  const findScope = useMemo(
+    () => ({ kind: "shared" as const, id: key }),
+    [key],
+  );
+  const loadedOrder = useMemo(() => turns.map(turnKey), [turns]);
+  const computeLocalHits = useCallback(
+    (q: string): FindEntryHit[] => {
+      const out: FindEntryHit[] = [];
+      for (const turn of turns) {
+        const count = countLocalSharedTurnMatches(turn.prompt, turn.reply, q);
+        if (count > 0) out.push({ entryId: turn.id, count });
+      }
+      return out;
+    },
+    [turns],
+  );
+  const find = useConversationFind({
+    scope: findScope,
+    active: active && !preview.file,
+    focused: focusedPane,
+    findRequestKey,
+    loadedOrder,
+    computeLocalHits,
+    hasNewer: false,
+  });
   const send = useMutation({
     mutationFn: (text: string) => api(path, { text }),
     onSuccess: (_, text) => {
@@ -163,43 +214,60 @@ function SharedChatContent({
 
   return (
     <div className="chat-panel">
-      <MessageTimeline
-        items={turns}
-        itemKey={turnKey}
-        busy={activity?.status === "running"}
-        inert={!!preview.file}
-        overlay={<ImagePreview />}
-        onLoadEarlier={
-          data.more &&
-          limit < historyLimit &&
-          !history.isFetching &&
-          !history.error
-            ? () => {
-                const first = turns[0];
-                if (first && !first.prompt) pageAnchors.current.add(first.id);
-                setLimit(Math.min(limit + pageSize, historyLimit));
-              }
-            : undefined
-        }
-        notice={
-          history.error && (
-            <ErrorNotice
-              error={history.error}
-              retry={() => void history.refetch()}
-            />
-          )
-        }
-      >
-        {(turn, index) => (
-          <SharedTurn
-            turn={turn}
-            path={path}
-            runtime={runtime}
-            activity={index === turns.length - 1 ? activity : undefined}
-            files={files}
+      <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+        {!preview.file && (
+          <ConversationFindBar
+            open={find.open}
+            query={find.query}
+            current={find.current}
+            total={find.total}
+            searching={find.searching}
+            placeholder={t("conversationFind.placeholderChat")}
+            inputRef={find.inputRef}
+            onQueryChange={find.onQueryChange}
+            onNext={find.onNext}
+            onPrevious={find.onPrevious}
+            onClose={find.onClose}
           />
         )}
-      </MessageTimeline>
+        <MessageTimeline
+          items={turns}
+          itemKey={turnKey}
+          busy={activity?.status === "running"}
+          inert={!!preview.file}
+          overlay={<ImagePreview />}
+          onLoadEarlier={
+            data.more &&
+            limit < historyLimit &&
+            !history.isFetching &&
+            !history.error
+              ? () => {
+                  const first = turns[0];
+                  if (first && !first.prompt) pageAnchors.current.add(first.id);
+                  setLimit(Math.min(limit + pageSize, historyLimit));
+                }
+              : undefined
+          }
+          notice={
+            history.error && (
+              <ErrorNotice
+                error={history.error}
+                retry={() => void history.refetch()}
+              />
+            )
+          }
+        >
+          {(turn, index) => (
+            <SharedTurn
+              turn={turn}
+              path={path}
+              runtime={runtime}
+              activity={index === turns.length - 1 ? activity : undefined}
+              files={files}
+            />
+          )}
+        </MessageTimeline>
+      </div>
       <div className="chat-composer-wrap">
         <InputGroup className="composer">
           {(hasLeverReferences || sendError) && (

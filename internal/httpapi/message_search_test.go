@@ -63,3 +63,82 @@ func TestMessageSearchFiltersChatMessageKinds(t *testing.T) {
 		t.Fatalf("expected one shared prompt, got %v", got)
 	}
 }
+
+func TestConversationFindScopesAndCounts(t *testing.T) {
+	f := newFixture(t)
+	agent := f.agent("codex")
+	chat := f.chat(agent)
+
+	// Main runs with repeated keyword in chronological order.
+	main1 := f.wait(f.send(chat.ID, "main", "", "alpha one alpha").ID, "completed")
+	main2 := f.wait(f.send(chat.ID, "main", "", "unrelated main turn").ID, "completed")
+	// Topic started on Main Chat timeline with 7 replies so reply #1 falls outside the 5-item card preview.
+	topicRoot := f.wait(f.send(chat.ID, "topic", "", "topic root alpha").ID, "completed")
+	oldTopicReply := f.wait(f.send(chat.ID, "reply", topicRoot.SessionID, "buried-needle old reply").ID, "completed")
+	for i := 0; i < 6; i++ {
+		f.wait(f.send(chat.ID, "reply", topicRoot.SessionID, "filler reply").ID, "completed")
+	}
+	latestTopicReply := f.wait(f.send(chat.ID, "reply", topicRoot.SessionID, "recent-preview alpha").ID, "completed")
+	main3 := f.wait(f.send(chat.ID, "main", "", "final ALPHA check").ID, "completed")
+
+	// Main Chat find returns main1, topicRoot (card root + recent preview), main3 in chronological order.
+	var chatMatches []model.ConversationFindMatch
+	f.request("GET", "/search/conversation?chatId="+chat.ID+"&query=alpha", nil, 200, &chatMatches)
+	gotIDs := make([]string, len(chatMatches))
+	for i, m := range chatMatches {
+		gotIDs[i] = m.EntryID
+	}
+	wantIDs := []string{main1.ID, topicRoot.ID, main3.ID}
+	if !slices.Equal(gotIDs, wantIDs) {
+		t.Fatalf("chat find IDs = %v, want %v (matches=%+v)", gotIDs, wantIDs, chatMatches)
+	}
+	for _, m := range chatMatches {
+		if m.Count < 1 {
+			t.Fatalf("expected positive count for %+v", m)
+		}
+	}
+
+	// A word buried in an older topic reply (outside the 5-item card preview) must NOT match in Main Chat...
+	var buriedChat []model.ConversationFindMatch
+	f.request("GET", "/search/conversation?chatId="+chat.ID+"&query=buried-needle", nil, 200, &buriedChat)
+	if len(buriedChat) != 0 {
+		t.Fatalf("expected buried topic reply to not match Main Chat card, got %+v", buriedChat)
+	}
+	// ...but MUST match when searching inside that Topic's sessionId!
+	var buriedTopic []model.ConversationFindMatch
+	f.request("GET", "/search/conversation?sessionId="+topicRoot.SessionID+"&query=buried-needle", nil, 200, &buriedTopic)
+	if len(buriedTopic) != 1 || buriedTopic[0].EntryID != oldTopicReply.ID {
+		t.Fatalf("expected buried reply %s in topic find, got %+v", oldTopicReply.ID, buriedTopic)
+	}
+
+	// Topic find must ONLY include runs in that topic, never main1/main3.
+	var topicMatches []model.ConversationFindMatch
+	f.request("GET", "/search/conversation?sessionId="+topicRoot.SessionID+"&query=alpha", nil, 200, &topicMatches)
+	gotTopicIDs := make([]string, len(topicMatches))
+	for i, m := range topicMatches {
+		gotTopicIDs[i] = m.EntryID
+	}
+	wantTopicIDs := []string{topicRoot.ID, latestTopicReply.ID}
+	if !slices.Equal(gotTopicIDs, wantTopicIDs) {
+		t.Fatalf("topic find IDs = %v, want %v", gotTopicIDs, wantTopicIDs)
+	}
+
+	// Topic branched from a main turn includes TopicSource with AnchorID pointing to the first topic run.
+	var branched model.SessionView
+	f.request("POST", "/chats/"+chat.ID+"/topics", map[string]string{"sourceRunId": main2.ID}, 200, &branched)
+	branchReply := f.wait(f.send(chat.ID, "reply", branched.Session.ID, "unrelated follow up").ID, "completed")
+	var sourceMatches []model.ConversationFindMatch
+	f.request("GET", "/search/conversation?sessionId="+branched.Session.ID+"&query=unrelated", nil, 200, &sourceMatches)
+	if len(sourceMatches) != 2 || sourceMatches[0].EntryID != main2.ID || sourceMatches[0].AnchorID != branchReply.ID || sourceMatches[1].EntryID != branchReply.ID {
+		t.Fatalf("expected source + reply matches, got %+v", sourceMatches)
+	}
+
+	// Validation errors and empty query behavior.
+	f.request("GET", "/search/conversation?query=alpha", nil, 400, nil)
+	f.request("GET", "/search/conversation?chatId="+chat.ID+"&sessionId="+topicRoot.SessionID+"&query=alpha", nil, 400, nil)
+	var emptyMatches []model.ConversationFindMatch
+	f.request("GET", "/search/conversation?chatId="+chat.ID+"&query=%20%20", nil, 200, &emptyMatches)
+	if len(emptyMatches) != 0 {
+		t.Fatalf("expected empty query to return 0 matches, got %+v", emptyMatches)
+	}
+}

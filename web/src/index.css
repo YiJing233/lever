@@ -4854,3 +4854,26 @@ button:focus-visible,
   line-height: 1.4;
   color: var(--muted-foreground);
 }
+.conversation-find-input::-webkit-search-cancel-button,
+.conversation-find-input::-webkit-search-decoration,
+.conversation-find-input::-webkit-search-results-button,
+.conversation-find-input::-webkit-search-results-decoration {
+  -webkit-appearance: none;
+  appearance: none;
+}
+::highlight(conversation-find) {
+  background-color: oklch(0.92 0.12 92);
+  color: oklch(0.18 0 0);
+}
+::highlight(conversation-find-current) {
+  background-color: oklch(0.78 0.17 70);
+  color: oklch(0.14 0 0);
+}
+.dark ::highlight(conversation-find) {
+  background-color: oklch(0.46 0.1 88 / 72%);
+  color: oklch(0.97 0 0);
+}
+.dark ::highlight(conversation-find-current) {
+  background-color: oklch(0.76 0.16 70);
+  color: oklch(0.14 0 0);
+}

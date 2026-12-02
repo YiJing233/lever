@@ -281,7 +281,7 @@ export function MessageInput({
           <MessageResponse
             text={source}
             mode="static"
-            className="space-y-2 wrap-anywhere [&_a]:underline [&_a]:underline-offset-3 [&_p]:whitespace-pre-wrap"
+            className="user-message-text space-y-2 wrap-anywhere [&_a]:underline [&_a]:underline-offset-3 [&_p]:whitespace-pre-wrap"
             components={components}
             remarkPlugins={promptRemarkPlugins}
             rehypePlugins={plugins}

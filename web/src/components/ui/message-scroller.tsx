@@ -15,6 +15,8 @@ export type ScrollAlign = "start" | "center";
 type ScrollControls = {
   scrollToEnd: () => void;
   scrollToMessage: (id: string, align?: ScrollAlign) => boolean;
+  getViewport: () => HTMLDivElement | null;
+  scrollRangeIntoView: (range: Range, topInset?: number) => void;
 };
 
 const estimatedHeight = 260;
@@ -290,6 +292,57 @@ export function MessageTimeline<Item>({
       lastTotalSize.current = list.getTotalSize();
       scrollToTarget(index, align);
       return true;
+    },
+    getViewport: () => viewport.current,
+    scrollRangeIntoView: (range, topInset = 64) => {
+      const node = viewport.current;
+      if (!node) return;
+      const rects = range.getClientRects();
+      const rect = rects[0] ?? range.getBoundingClientRect();
+      if (!rect || (!rect.width && !rect.height)) return;
+      const box = node.getBoundingClientRect();
+      const bottomInset = 28;
+      const visibleTop = box.top + topInset;
+      const visibleBottom = box.bottom - bottomInset;
+      if (rect.top < visibleTop || rect.bottom > visibleBottom) {
+        clearPendingReveal();
+        const usableHeight = Math.max(40, visibleBottom - visibleTop);
+        const targetTop = visibleTop + usableHeight * 0.4;
+        const delta = rect.top + rect.height / 2 - targetTop;
+        const nextTop = Math.max(
+          0,
+          Math.min(
+            node.scrollHeight - node.clientHeight,
+            node.scrollTop + delta,
+          ),
+        );
+        node.scrollTop = nextTop;
+        syncScrollPosition(node);
+      }
+      let container: Node | null = range.startContainer;
+      if (container.nodeType === Node.TEXT_NODE)
+        container = container.parentElement;
+      while (container instanceof HTMLElement && container !== node) {
+        if (container.scrollWidth > container.clientWidth + 1) {
+          const style = getComputedStyle(container);
+          if (style.overflowX === "auto" || style.overflowX === "scroll") {
+            const cBox = container.getBoundingClientRect();
+            if (rect.left < cBox.left + 16 || rect.right > cBox.right - 16) {
+              const deltaX =
+                rect.left + rect.width / 2 - (cBox.left + cBox.width / 2);
+              container.scrollLeft = Math.max(
+                0,
+                Math.min(
+                  container.scrollWidth - container.clientWidth,
+                  container.scrollLeft + deltaX,
+                ),
+              );
+            }
+            break;
+          }
+        }
+        container = container.parentElement;
+      }
     },
   }));
 
