@@ -796,7 +796,7 @@ struct InlineHTMLBlockView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            LeverMarkdown(text: markdown, streaming: isStreaming)
+            LeverMarkdown(text: markdown, streaming: isStreaming, isUserBubble: isUserBubble)
                 .font(.system(size: 15))
                 .foregroundStyle(foreground)
                 .textual.structuredTextStyle(LeverStructuredTextStyle(isUserBubble: isUserBubble))

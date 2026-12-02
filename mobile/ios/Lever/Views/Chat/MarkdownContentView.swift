@@ -108,21 +108,72 @@ private final class BoundedLRUCache<Value> {
     }
 }
 
+/// Pre-split synchronous Markdown AST for Frame-0 layout without Textual's multi-frame
+/// `@State` + `.onChange(initial: true)` empty-height waterfall (`StructuredText` -> `WithInlineStyle` -> `TextFragment`).
+indirect enum DirectMarkdownNode: Sendable, Equatable {
+    case paragraph(assistant: AttributedString, user: AttributedString)
+    case heading(level: Int, assistant: AttributedString, user: AttributedString)
+    case codeBlock(language: String, code: String)
+    case blockQuote([DirectMarkdownNode])
+    case unorderedList(depth: Int, items: [[DirectMarkdownNode]])
+    case orderedList(items: [OrderedItem])
+    case thematicBreak
+
+    struct OrderedItem: Sendable, Equatable {
+        let ordinal: Int
+        let blocks: [DirectMarkdownNode]
+    }
+}
+
 /// Textual calls its parser during SwiftUI updates. Give it the result of a
-/// background parse; keep the previous rendering while the next token batch parses.
+/// background parse; when `directBlocks` is available (no GFM tables, math, or inline images),
+/// `LeverMarkdown` renders pure SwiftUI `Text` blocks synchronously on Frame 0.
 struct PreparedMarkdown: MarkupParser, Sendable {
     let source: String
     let value: AttributedString
+    let directBlocks: [DirectMarkdownNode]?
+
+    nonisolated init(source: String, value: AttributedString, directBlocks: [DirectMarkdownNode]? = nil) {
+        self.source = source
+        self.value = value
+        self.directBlocks = directBlocks
+    }
+
     func attributedString(for input: String) throws -> AttributedString { value }
+}
+
+private final class MarkdownHeightCache: @unchecked Sendable {
+    static let shared = MarkdownHeightCache()
+    private let cache = OSAllocatedUnfairLock(initialState: BoundedLRUCache<CGFloat>(countLimit: 512, totalCostLimit: 64 * 1024))
+
+    private func makeKey(text: String, isUserBubble: Bool, widthBucket: Int) -> String {
+        "\(isUserBubble ? 1 : 0)|\(widthBucket)|\(text)"
+    }
+
+    func height(for text: String, isUserBubble: Bool, width: CGFloat) -> CGFloat? {
+        let bucket = Int((width / 4).rounded()) * 4
+        guard bucket > 0 else { return nil }
+        return cache.withLock { $0.get(makeKey(text: text, isUserBubble: isUserBubble, widthBucket: bucket)) }
+    }
+
+    func record(_ height: CGFloat, for text: String, isUserBubble: Bool, width: CGFloat) {
+        let bucket = Int((width / 4).rounded()) * 4
+        guard bucket > 0, height > 4 else { return }
+        cache.withLock { $0.set(makeKey(text: text, isUserBubble: isUserBubble, widthBucket: bucket), value: height, cost: 64) }
+    }
+
+    func clear() {
+        cache.withLock { $0.removeAll() }
+    }
 }
 
 final class CachedMarkdownParser: @unchecked Sendable {
     static let shared = CachedMarkdownParser()
 
     private struct State {
-        var finalCache = BoundedLRUCache<AttributedString>(countLimit: 450, totalCostLimit: 12 * 1024 * 1024)
-        var streamingCache = BoundedLRUCache<PreparedMarkdown>(countLimit: 24, totalCostLimit: 2 * 1024 * 1024)
-        var inFlightFinal: [String: Task<AttributedString, Error>] = [:]
+        var finalCache = BoundedLRUCache<PreparedMarkdown>(countLimit: 900, totalCostLimit: 24 * 1024 * 1024)
+        var streamingCache = BoundedLRUCache<PreparedMarkdown>(countLimit: 32, totalCostLimit: 3 * 1024 * 1024)
+        var inFlightFinal: [String: Task<PreparedMarkdown, Error>] = [:]
         var inFlightStreaming: [String: Task<PreparedMarkdown, Error>] = [:]
     }
 
@@ -139,7 +190,7 @@ final class CachedMarkdownParser: @unchecked Sendable {
         }
     }
 
-    func cached(_ input: String) -> AttributedString? {
+    func cached(_ input: String) -> PreparedMarkdown? {
         state.withLock { $0.finalCache.get(input) }
     }
 
@@ -152,10 +203,11 @@ final class CachedMarkdownParser: @unchecked Sendable {
             st.finalCache.removeAll()
             st.streamingCache.removeAll()
         }
+        MarkdownHeightCache.shared.clear()
     }
 
     func clearAll() {
-        let tasksToCancel: ([Task<AttributedString, Error>], [Task<PreparedMarkdown, Error>]) = state.withLock { st in
+        let tasksToCancel: ([Task<PreparedMarkdown, Error>], [Task<PreparedMarkdown, Error>]) = state.withLock { st in
             let finalTasks = Array(st.inFlightFinal.values)
             let streamTasks = Array(st.inFlightStreaming.values)
             st.inFlightFinal.removeAll()
@@ -166,15 +218,16 @@ final class CachedMarkdownParser: @unchecked Sendable {
         }
         for t in tasksToCancel.0 { t.cancel() }
         for t in tasksToCancel.1 { t.cancel() }
+        MarkdownHeightCache.shared.clear()
     }
 
-    func parse(_ input: String, cacheFinal: Bool, priority: TaskPriority = .userInitiated) async throws -> AttributedString {
+    func prepareFinal(_ input: String, cacheFinal: Bool, priority: TaskPriority = .userInitiated) async throws -> PreparedMarkdown {
         guard cacheFinal else {
-            return try await Self.parseUncached(input)
+            return try await Self.parsePreparedUncached(source: input, rawInput: input)
         }
         enum Lookup {
-            case hit(AttributedString)
-            case task(Task<AttributedString, Error>)
+            case hit(PreparedMarkdown)
+            case task(Task<PreparedMarkdown, Error>)
         }
         let lookup: Lookup = state.withLock { st in
             if let hit = st.finalCache.get(input) {
@@ -183,14 +236,14 @@ final class CachedMarkdownParser: @unchecked Sendable {
             if let existing = st.inFlightFinal[input] {
                 return .task(existing)
             }
-            let created = Task.detached(priority: priority) { [weak self] () throws -> AttributedString in
+            let created = Task.detached(priority: priority) { [weak self] () throws -> PreparedMarkdown in
                 do {
-                    let parsed = try await Self.parseUncached(input)
+                    let prepared = try await Self.parsePreparedUncached(source: input, rawInput: input)
                     self?.state.withLock { st in
-                        st.finalCache.set(input, value: parsed, cost: input.utf8.count)
+                        st.finalCache.set(input, value: prepared, cost: input.utf8.count)
                         st.inFlightFinal.removeValue(forKey: input)
                     }
-                    return parsed
+                    return prepared
                 } catch {
                     self?.state.withLock { st in
                         _ = st.inFlightFinal.removeValue(forKey: input)
@@ -211,8 +264,7 @@ final class CachedMarkdownParser: @unchecked Sendable {
 
     func prepare(_ rawText: String, streaming: Bool, priority: TaskPriority = .userInitiated) async throws -> PreparedMarkdown {
         if !streaming {
-            let parsed = try await parse(rawText, cacheFinal: true, priority: priority)
-            return PreparedMarkdown(source: rawText, value: parsed)
+            return try await prepareFinal(rawText, cacheFinal: true, priority: priority)
         }
         enum Lookup {
             case hit(PreparedMarkdown)
@@ -228,8 +280,7 @@ final class CachedMarkdownParser: @unchecked Sendable {
             let created = Task.detached(priority: priority) { [weak self] () throws -> PreparedMarkdown in
                 do {
                     let source = StreamingMarkdownNormalizer.normalize(rawText)
-                    let parsed = try await Self.parseUncached(source)
-                    let prepared = PreparedMarkdown(source: source, value: parsed)
+                    let prepared = try await Self.parsePreparedUncached(source: source, rawInput: source)
                     self?.state.withLock { st in
                         st.streamingCache.set(rawText, value: prepared, cost: source.utf8.count)
                         st.inFlightStreaming.removeValue(forKey: rawText)
@@ -344,12 +395,19 @@ final class CachedMarkdownParser: @unchecked Sendable {
         }
     }
 
-    private static func parseUncached(_ input: String) async throws -> AttributedString {
+    private static func parsePreparedUncached(source: String, rawInput: String) async throws -> PreparedMarkdown {
         try Task.checkCancellation()
-        let base = try AttributedString(markdown: input, including: \.textual)
-        let parsed = mayContainMath(input) ? try await expandMath(in: base) : base
+        let base = try AttributedString(markdown: rawInput, including: \.textual)
+        let (parsed, hasMath): (AttributedString, Bool)
+        if mayContainMath(rawInput) {
+            (parsed, hasMath) = try await expandMath(in: base)
+        } else {
+            parsed = base
+            hasMath = false
+        }
         try Task.checkCancellation()
-        return parsed
+        let directBlocks = hasMath ? nil : DirectMarkdownBuilder.extract(from: parsed)
+        return PreparedMarkdown(source: source, value: parsed, directBlocks: directBlocks)
     }
 
     private static func mayContainMath(_ input: String) -> Bool {
@@ -359,7 +417,7 @@ final class CachedMarkdownParser: @unchecked Sendable {
 
     // Textual's math attachments are MainActor-isolated. Parse the Markdown off the UI actor,
     // collect all formula strings first, and resolve them in a single MainActor batch.
-    private static func expandMath(in base: AttributedString) async throws -> AttributedString {
+    private static func expandMath(in base: AttributedString) async throws -> (AttributedString, Bool) {
         let math = #/(?s:\$\$.+?\$\$)|\$(?!\$)(?:\\\$|[^$\n])+\$/#
         var uniqueFormulas: [String] = []
         var seenFormulas = Set<String>()
@@ -389,7 +447,7 @@ final class CachedMarkdownParser: @unchecked Sendable {
             matchedRunRanges[runIndex] = ranges
         }
 
-        guard !uniqueFormulas.isEmpty else { return base }
+        guard !uniqueFormulas.isEmpty else { return (base, false) }
 
         let formulasToRender = uniqueFormulas
         let renderedFormulas: [String: AttributedString] = try await MainActor.run {
@@ -428,7 +486,7 @@ final class CachedMarkdownParser: @unchecked Sendable {
                 output.append(AttributedString(String(text[start...]), attributes: run.attributes))
             }
         }
-        return output
+        return (output, true)
     }
 
     private struct CallerGateState<T: Sendable> {
@@ -523,16 +581,396 @@ final class CachedMarkdownParser: @unchecked Sendable {
     }
 }
 
+private enum DirectMarkdownBuilder {
+    private static let headingScales: [CGFloat] = [1.24, 1.14, 1.06, 1.0, 0.95, 0.92]
+
+    static func extract(from attributedString: AttributedString) -> [DirectMarkdownNode]? {
+        guard !attributedString.runs.isEmpty else { return nil }
+        for run in attributedString.runs {
+            if run.imageURL != nil || run.textual.attachment != nil {
+                return nil
+            }
+            if let comps = run.presentationIntent?.components {
+                for comp in comps {
+                    switch comp.kind {
+                    case .table, .tableHeaderRow, .tableRow, .tableCell:
+                        return nil
+                    default:
+                        break
+                    }
+                }
+            }
+        }
+        let fullSlice = attributedString[attributedString.startIndex..<attributedString.endIndex]
+        return extractBlocks(in: fullSlice, parent: nil, listDepth: 0)
+    }
+
+    private static func blockIntent(
+        in presentationIntent: PresentationIntent?,
+        before parent: PresentationIntent.IntentType?
+    ) -> PresentationIntent.IntentType? {
+        guard let components = presentationIntent?.components, !components.isEmpty else {
+            return nil
+        }
+        guard let parent else {
+            return components.last
+        }
+        guard let idx = components.firstIndex(of: parent), idx > components.startIndex else {
+            return nil
+        }
+        return components[components.index(before: idx)]
+    }
+
+    private static func splitBlockRuns(
+        in content: AttributedSubstring,
+        parent: PresentationIntent.IntentType?
+    ) -> [(intent: PresentationIntent.IntentType?, range: Range<AttributedString.Index>)] {
+        let runs = content.runs
+        guard !runs.isEmpty else { return [] }
+        var boundaries: [(index: AttributedString.Runs.Index, intent: PresentationIntent.IntentType?)] = []
+        var lastIntent: PresentationIntent.IntentType?
+        for index in runs.indices {
+            let current = blockIntent(in: runs[index].presentationIntent, before: parent)
+            if boundaries.isEmpty || current != lastIntent {
+                boundaries.append((index, current))
+                lastIntent = current
+            }
+        }
+        var out: [(PresentationIntent.IntentType?, Range<AttributedString.Index>)] = []
+        out.reserveCapacity(boundaries.count)
+        for pos in boundaries.indices {
+            let startRunIdx = boundaries[pos].index
+            let nextRunIdx = (pos + 1 < boundaries.count) ? boundaries[pos + 1].index : runs.endIndex
+            let endRunIdx = runs.index(before: nextRunIdx)
+            out.append((boundaries[pos].intent, runs[startRunIdx].range.lowerBound..<runs[endRunIdx].range.upperBound))
+        }
+        return out
+    }
+
+    private static func extractBlocks(
+        in content: AttributedSubstring,
+        parent: PresentationIntent.IntentType?,
+        listDepth: Int
+    ) -> [DirectMarkdownNode]? {
+        let groups = splitBlockRuns(in: content, parent: parent)
+        var nodes: [DirectMarkdownNode] = []
+        nodes.reserveCapacity(groups.count)
+
+        for (intent, range) in groups {
+            let slice = content[range]
+            switch intent?.kind {
+            case .paragraph, nil:
+                let pair = styleInlinePair(slice, baseSize: 15, baseWeight: .regular)
+                nodes.append(.paragraph(assistant: pair.assistant, user: pair.user))
+
+            case .header(let level):
+                let idx = max(0, min(level - 1, headingScales.count - 1))
+                let size = 15 * headingScales[idx]
+                let pair = styleInlinePair(slice, baseSize: size, baseWeight: .semibold)
+                nodes.append(.heading(level: level, assistant: pair.assistant, user: pair.user))
+
+            case .codeBlock(let languageHint):
+                var code = String(slice.characters)
+                if code.hasSuffix("\n") {
+                    code.removeLast()
+                }
+                let lang = (languageHint ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                nodes.append(.codeBlock(language: lang.isEmpty ? "code" : lang, code: code))
+
+            case .blockQuote:
+                guard let children = extractBlocks(in: slice, parent: intent, listDepth: listDepth) else {
+                    return nil
+                }
+                if !children.isEmpty {
+                    nodes.append(.blockQuote(children))
+                }
+
+            case .unorderedList:
+                let itemGroups = splitBlockRuns(in: slice, parent: intent)
+                var items: [[DirectMarkdownNode]] = []
+                items.reserveCapacity(itemGroups.count)
+                for (itemIntent, itemRange) in itemGroups {
+                    guard let itemBlocks = extractBlocks(in: slice[itemRange], parent: itemIntent, listDepth: listDepth + 1) else {
+                        return nil
+                    }
+                    if !itemBlocks.isEmpty {
+                        items.append(itemBlocks)
+                    }
+                }
+                if !items.isEmpty {
+                    nodes.append(.unorderedList(depth: listDepth, items: items))
+                }
+
+            case .orderedList:
+                let itemGroups = splitBlockRuns(in: slice, parent: intent)
+                var items: [DirectMarkdownNode.OrderedItem] = []
+                items.reserveCapacity(itemGroups.count)
+                for (itemIntent, itemRange) in itemGroups {
+                    let ordinal: Int = {
+                        if case .listItem(let ord) = itemIntent?.kind { return ord }
+                        return items.count + 1
+                    }()
+                    guard let itemBlocks = extractBlocks(in: slice[itemRange], parent: itemIntent, listDepth: listDepth + 1) else {
+                        return nil
+                    }
+                    if !itemBlocks.isEmpty {
+                        items.append(.init(ordinal: ordinal, blocks: itemBlocks))
+                    }
+                }
+                if !items.isEmpty {
+                    nodes.append(.orderedList(items: items))
+                }
+
+            case .thematicBreak:
+                nodes.append(.thematicBreak)
+
+            default:
+                return nil
+            }
+        }
+        return nodes
+    }
+
+    private static func styleInlinePair(
+        _ slice: AttributedSubstring,
+        baseSize: CGFloat,
+        baseWeight: Font.Weight
+    ) -> (assistant: AttributedString, user: AttributedString) {
+        let base = AttributedString(slice)
+        var hasCodeOrLink = false
+        for run in base.runs {
+            if run.link != nil || run.inlinePresentationIntent?.contains(.code) == true {
+                hasCodeOrLink = true
+                break
+            }
+        }
+        let assistant = applyInlineStyle(to: base, baseSize: baseSize, baseWeight: baseWeight, isUserBubble: false)
+        let user = hasCodeOrLink
+            ? applyInlineStyle(to: base, baseSize: baseSize, baseWeight: baseWeight, isUserBubble: true)
+            : assistant
+        return (assistant, user)
+    }
+
+    private static func applyInlineStyle(
+        to input: AttributedString,
+        baseSize: CGFloat,
+        baseWeight: Font.Weight,
+        isUserBubble: Bool
+    ) -> AttributedString {
+        var output = input
+        for run in input.runs {
+            var attrs = AttributeContainer()
+            var size = baseSize
+            var weight = baseWeight
+            var isMonospaced = false
+            var isItalic = false
+
+            if let intent = run.inlinePresentationIntent {
+                if intent.contains(.code) {
+                    size = baseSize * 0.88
+                    isMonospaced = true
+                    attrs.backgroundColor = isUserBubble ? LeverTheme.userBubbleCodeBg : Color.primary.opacity(0.08)
+                }
+                if intent.contains(.stronglyEmphasized) {
+                    weight = .semibold
+                }
+                if intent.contains(.emphasized) {
+                    isItalic = true
+                }
+                if intent.contains(.strikethrough) {
+                    attrs.strikethroughStyle = .single
+                }
+            }
+
+            var font = Font.system(size: size, weight: weight, design: isMonospaced ? .monospaced : .default)
+            if isItalic {
+                font = font.italic()
+            }
+            attrs.font = font
+
+            if run.link != nil {
+                attrs.foregroundColor = isUserBubble ? LeverTheme.userBubbleLink : LeverTheme.syncBlue
+                attrs.underlineStyle = .none
+            }
+
+            output[run.range].presentationIntent = nil
+            output[run.range].inlinePresentationIntent = nil
+            output[run.range].mergeAttributes(attrs, mergePolicy: .keepNew)
+        }
+        return output
+    }
+}
+
+private struct DirectCodeBlockCard: View {
+    let language: String
+    let code: String
+    let isUserBubble: Bool
+    @State private var copied = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text(language)
+                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                    .foregroundStyle(LeverTheme.inkTertiary)
+                Spacer()
+                Button {
+                    UIPasteboard.general.string = code
+                    Haptics.light()
+                    copied = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                        copied = false
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                            .font(.system(size: 10.5, weight: .medium))
+                        Text(copied ? "已复制" : "复制")
+                            .font(.system(size: 11, weight: .medium))
+                    }
+                    .foregroundStyle(copied ? LeverTheme.runningEmerald : LeverTheme.inkSecondary)
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 11)
+            .padding(.vertical, 7)
+            .background(LeverTheme.surfacePill.opacity(0.68))
+
+            Rectangle()
+                .fill(LeverTheme.hairline)
+                .frame(height: 0.5)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                Text(verbatim: code)
+                    .font(.system(size: 12.6, design: .monospaced))
+                    .lineSpacing(12.6 * 0.24)
+                    .foregroundStyle(isUserBubble ? LeverTheme.userBubbleInk : LeverTheme.inkPrimary)
+                    .multilineTextAlignment(.leading)
+                    .padding(11)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .clipped()
+        }
+        .background(isUserBubble ? LeverTheme.surfaceElevated : LeverTheme.surfaceInset)
+        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .strokeBorder(LeverTheme.hairlineStrong, lineWidth: 0.5)
+        )
+    }
+}
+
+private struct DirectMarkdownBlocksView: View {
+    let blocks: [DirectMarkdownNode]
+    let isUserBubble: Bool
+    var compactSpacing: Bool = false
+
+    private static let bullets = ["•", "◦", "▪"]
+    private static let headingScales: [CGFloat] = [1.24, 1.14, 1.06, 1.0, 0.95, 0.92]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(blocks.enumerated()), id: \.offset) { idx, node in
+                let isFirst = (idx == 0)
+                let isLast = (idx == blocks.count - 1)
+                blockView(node, isFirst: isFirst, isLast: isLast)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func blockView(_ node: DirectMarkdownNode, isFirst: Bool, isLast: Bool) -> some View {
+        switch node {
+        case let .paragraph(assistant, user):
+            let bottom: CGFloat = isLast ? 0 : (isUserBubble || compactSpacing ? 6 : 10)
+            Text(isUserBubble ? user : assistant)
+                .lineSpacing(15 * 0.28)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.bottom, bottom)
+
+        case let .heading(level, assistant, user):
+            let scaleIdx = max(0, min(level - 1, Self.headingScales.count - 1))
+            let fontSize = 15 * Self.headingScales[scaleIdx]
+            let top: CGFloat = isFirst ? 0 : (level <= 2 ? 12 : 8)
+            let bottom: CGFloat = isLast ? 0 : 6
+            Text(isUserBubble ? user : assistant)
+                .lineSpacing(fontSize * 0.18)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, top)
+                .padding(.bottom, bottom)
+
+        case let .codeBlock(language, code):
+            DirectCodeBlockCard(language: language, code: code, isUserBubble: isUserBubble)
+                .padding(.top, isFirst ? 0 : 4)
+                .padding(.bottom, isLast ? 0 : 12)
+
+        case let .blockQuote(children):
+            HStack(alignment: .top, spacing: 10) {
+                RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                    .fill(isUserBubble ? LeverTheme.userBubbleInk.opacity(0.45) : LeverTheme.hairlineStrong)
+                    .frame(width: 3)
+                DirectMarkdownBlocksView(blocks: children, isUserBubble: isUserBubble, compactSpacing: true)
+                    .foregroundStyle(isUserBubble ? LeverTheme.userBubbleInk.opacity(0.86) : LeverTheme.inkSecondary)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.top, isFirst ? 0 : 2)
+            .padding(.bottom, isLast ? 0 : 10)
+
+        case let .unorderedList(depth, items):
+            let bullet = Self.bullets[max(0, depth) % Self.bullets.count]
+            VStack(alignment: .leading, spacing: 5) {
+                ForEach(Array(items.enumerated()), id: \.offset) { _, itemBlocks in
+                    HStack(alignment: .top, spacing: 7) {
+                        Text(bullet)
+                            .font(.system(size: 15))
+                            .lineSpacing(15 * 0.28)
+                            .frame(minWidth: 12, alignment: .center)
+                        DirectMarkdownBlocksView(blocks: itemBlocks, isUserBubble: isUserBubble, compactSpacing: true)
+                    }
+                }
+            }
+            .padding(.bottom, isLast ? 0 : (isUserBubble || compactSpacing ? 6 : 10))
+
+        case let .orderedList(items):
+            let maxDigits = max(1, String(items.map(\.ordinal).max() ?? 1).count)
+            let markerWidth = max(18, CGFloat(maxDigits) * 8.8 + 6)
+            VStack(alignment: .leading, spacing: 5) {
+                ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                    HStack(alignment: .top, spacing: 7) {
+                        Text("\(item.ordinal).")
+                            .font(.system(size: 15).monospacedDigit())
+                            .lineSpacing(15 * 0.28)
+                            .frame(width: markerWidth, alignment: .trailing)
+                        DirectMarkdownBlocksView(blocks: item.blocks, isUserBubble: isUserBubble, compactSpacing: true)
+                    }
+                }
+            }
+            .padding(.bottom, isLast ? 0 : (isUserBubble || compactSpacing ? 6 : 10))
+
+        case .thematicBreak:
+            Rectangle()
+                .fill(isUserBubble ? LeverTheme.userBubbleTableDivider : LeverTheme.hairline)
+                .frame(height: 1)
+                .padding(.vertical, isLast ? 4 : 10)
+        }
+    }
+}
+
 struct LeverMarkdown: View {
     let text: String
     let streaming: Bool
+    var isUserBubble: Bool = false
+    var forceStructuredText: Bool = false
     @State private var prepared: PreparedMarkdown?
+    @State private var containerWidth: CGFloat = 0
     @Environment(\.leverMarkdownMedia) private var media
     private struct Input: Hashable { let text: String; let streaming: Bool }
 
-    init(text: String, streaming: Bool) {
+    init(text: String, streaming: Bool, isUserBubble: Bool = false, forceStructuredText: Bool = false) {
         self.text = text
         self.streaming = streaming
+        self.isUserBubble = isUserBubble
+        self.forceStructuredText = forceStructuredText
         if let hit = Self.cachedPrepared(text: text, streaming: streaming) {
             _prepared = State(initialValue: hit)
         }
@@ -542,10 +980,7 @@ struct LeverMarkdown: View {
         if streaming {
             return CachedMarkdownParser.shared.cachedStreaming(for: text)
         }
-        if let hit = CachedMarkdownParser.shared.cached(text) {
-            return PreparedMarkdown(source: text, value: hit)
-        }
-        return nil
+        return CachedMarkdownParser.shared.cached(text)
     }
 
     private var activePrepared: PreparedMarkdown? {
@@ -558,12 +993,33 @@ struct LeverMarkdown: View {
     var body: some View {
         let current = activePrepared
         Group {
-            if let current { StructuredText(current.source, parser: current) }
-            else { Text(verbatim: text) }
+            if let current {
+                if !forceStructuredText, let directBlocks = current.directBlocks, !directBlocks.isEmpty {
+                    DirectMarkdownBlocksView(blocks: directBlocks, isUserBubble: isUserBubble)
+                } else {
+                    let reservedHeight = (!streaming && !forceStructuredText && containerWidth > 0)
+                        ? MarkdownHeightCache.shared.height(for: text, isUserBubble: isUserBubble, width: containerWidth)
+                        : nil
+                    StructuredText(current.source, parser: current)
+                        .textual.imageAttachmentLoader(media)
+                        .textual.emojiAttachmentLoader(MarkdownMediaLoader())
+                        .textual.highlighterTheme(Self.theme)
+                        .frame(minHeight: reservedHeight, alignment: .topLeading)
+                        .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
+                            if abs(containerWidth - size.width) > 1 {
+                                containerWidth = size.width
+                            }
+                            if !streaming && !forceStructuredText && size.width > 10 && size.height > 8 {
+                                MarkdownHeightCache.shared.record(size.height, for: text, isUserBubble: isUserBubble, width: size.width)
+                            }
+                        }
+                }
+            } else {
+                Text(verbatim: text)
+                    .lineSpacing(15 * 0.28)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
-        .textual.imageAttachmentLoader(media)
-        .textual.emojiAttachmentLoader(MarkdownMediaLoader())
-        .textual.highlighterTheme(Self.theme)
         .task(id: Input(text: text, streaming: streaming)) {
             if let hit = Self.cachedPrepared(text: text, streaming: streaming) {
                 if prepared?.source != hit.source {
@@ -1122,7 +1578,7 @@ struct MarkdownContentView: View, Equatable {
             let segments = MarkdownRenderExtractor.segments(fromProcessed: trimmed)
             Group {
                 if segments.count == 1, case .markdown(_, let singleText) = segments[0] {
-                    LeverMarkdown(text: singleText, streaming: isStreaming)
+                    LeverMarkdown(text: singleText, streaming: isStreaming, isUserBubble: isUserBubble)
                         .font(.system(size: 15))
                         .foregroundStyle(foreground)
                         .textual.structuredTextStyle(LeverStructuredTextStyle(isUserBubble: isUserBubble))
@@ -1131,7 +1587,7 @@ struct MarkdownContentView: View, Equatable {
                         ForEach(segments) { segment in
                             switch segment {
                             case .markdown(_, let chunk):
-                                LeverMarkdown(text: chunk, streaming: isStreaming)
+                                LeverMarkdown(text: chunk, streaming: isStreaming, isUserBubble: isUserBubble)
                                     .font(.system(size: 15))
                                     .foregroundStyle(foreground)
                                     .textual.structuredTextStyle(LeverStructuredTextStyle(isUserBubble: isUserBubble))
@@ -1201,7 +1657,7 @@ private struct SelectableMarkdownSheet: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                LeverMarkdown(text: markdown, streaming: streaming)
+                LeverMarkdown(text: markdown, streaming: streaming, forceStructuredText: true)
                     .font(.system(size: 15))
                     .foregroundStyle(LeverTheme.inkPrimary)
                     .textual.structuredTextStyle(LeverStructuredTextStyle(isUserBubble: false))
@@ -1395,20 +1851,88 @@ private struct LeverCodeBlockBody: View {
     }
 }
 
+private struct LeverTableCellMaxWidthKey: EnvironmentKey {
+    static let defaultValue: CGFloat = 234
+}
+
+private extension EnvironmentValues {
+    var leverTableCellMaxWidth: CGFloat {
+        get { self[LeverTableCellMaxWidthKey.self] }
+        set { self[LeverTableCellMaxWidthKey.self] = newValue }
+    }
+}
+
+/// Bounds each table cell's width inside a horizontal scroll container so short columns stay
+/// compact while long prose cells wrap cleanly instead of stretching into a single wide ribbon.
+private struct BoundedTableCellLayout: Layout {
+    let minWidth: CGFloat
+    let maxWidth: CGFloat
+
+    func sizeThatFits(
+        proposal: ProposedViewSize,
+        subviews: Subviews,
+        cache: inout ()
+    ) -> CGSize {
+        guard let subview = subviews.first else { return .zero }
+        let ideal = subview.sizeThatFits(.unspecified)
+        let boundedIdeal = min(max(ideal.width, minWidth), maxWidth)
+
+        let targetWidth: CGFloat
+        if let proposedWidth = proposal.width, proposedWidth.isFinite {
+            if proposedWidth <= 0 {
+                targetWidth = min(ideal.width, minWidth)
+            } else {
+                targetWidth = min(proposedWidth, maxWidth)
+            }
+        } else {
+            targetWidth = boundedIdeal
+        }
+
+        let fitted = subview.sizeThatFits(
+            ProposedViewSize(width: targetWidth, height: proposal.height)
+        )
+        let width: CGFloat
+        if let proposedWidth = proposal.width, proposedWidth.isFinite {
+            width = min(max(fitted.width, min(minWidth, proposedWidth)), maxWidth)
+        } else {
+            width = max(fitted.width, minWidth)
+        }
+        return CGSize(width: width, height: fitted.height)
+    }
+
+    func placeSubviews(
+        in bounds: CGRect,
+        proposal: ProposedViewSize,
+        subviews: Subviews,
+        cache: inout ()
+    ) {
+        guard let subview = subviews.first else { return }
+        subview.place(
+            at: bounds.origin,
+            anchor: .topLeading,
+            proposal: ProposedViewSize(width: bounds.width, height: bounds.height)
+        )
+    }
+}
+
 struct LeverTableCellStyle: StructuredText.TableCellStyle {
     let isUserBubble: Bool
+    @Environment(\.leverTableCellMaxWidth) private var maxCellWidth
 
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.system(size: 12.5, weight: configuration.row == 0 ? .semibold : .regular))
-            .foregroundStyle(
-                isUserBubble
-                    ? LeverTheme.userBubbleInk.opacity(configuration.row == 0 ? 1.0 : 0.90)
-                    : (configuration.row == 0 ? LeverTheme.inkPrimary : LeverTheme.inkSecondary)
-            )
-            .textual.lineSpacing(.fontScaled(0.24))
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
+        BoundedTableCellLayout(minWidth: 44, maxWidth: maxCellWidth) {
+            configuration.label
+                .font(.system(size: 12.5, weight: configuration.row == 0 ? .semibold : .regular))
+                .monospacedDigit()
+                .foregroundStyle(
+                    isUserBubble
+                        ? LeverTheme.userBubbleInk.opacity(configuration.row == 0 ? 1.0 : 0.90)
+                        : (configuration.row == 0 ? LeverTheme.inkPrimary : LeverTheme.inkSecondary)
+                )
+                .textual.lineSpacing(.fontScaled(0.24))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+        }
     }
 }
 
@@ -1418,12 +1942,13 @@ struct LeverTableStyle: StructuredText.TableStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         Overflow { state in
-            // Cap wide tables at 1.45x container width so columns stay comfortably legible
-            // with smooth horizontal scroll while multi-sentence cells still wrap cleanly.
-            let maxWidth = state.containerWidth.map { $0 * 1.45 }
+            // Bound individual cells rather than capping total table width so multi-column
+            // tables stay readable and scroll horizontally instead of crushing columns.
+            let cellMaxWidth = min(max((state.containerWidth ?? 360) * 0.65, 210), 280)
             configuration.label
+                .environment(\.leverTableCellMaxWidth, cellMaxWidth)
                 .fixedSize(horizontal: false, vertical: true)
-                .frame(minWidth: state.containerWidth, maxWidth: maxWidth, alignment: .leading)
+                .frame(minWidth: state.containerWidth, alignment: .leading)
                 .textual.tableBackground { layout in
                     Canvas { context, _ in
                         if layout.numberOfRows > 0 {
