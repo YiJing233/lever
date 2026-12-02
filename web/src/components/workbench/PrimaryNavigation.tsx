@@ -55,10 +55,11 @@ import {
 const STORAGE_KEY = "lever:navigation";
 const NAVIGATION_ITEM_SIZE = 36;
 const NAVIGATION_INSET = 8;
-const ICON_RAIL_WIDTH = NAVIGATION_ITEM_SIZE + 2 * NAVIGATION_INSET;
+export const ICON_RAIL_WIDTH = NAVIGATION_ITEM_SIZE + 2 * NAVIGATION_INSET;
 const MIN_EXPANDED_WIDTH = 112;
 const DEFAULT_EXPANDED_WIDTH = 128;
-const MAX = 288;
+export const NAVIGATION_MAX_WIDTH = 288;
+const MAX = NAVIGATION_MAX_WIDTH;
 const macDesktop =
   isMyGo() && runtime().platform === "darwin" ? runtime() : undefined;
 
@@ -244,6 +245,8 @@ function useNavigationSizing(continuousResize: boolean) {
   };
 }
 
+export type NavigationSizing = ReturnType<typeof useNavigationSizing>;
+
 export type BuiltinPrimaryPage =
   | "agents"
   | "tasks"
@@ -278,10 +281,14 @@ type NavigationProps = {
 export function WorkbenchShell({
   children,
   secondarySidebarWidth,
+  customNavigation,
+  className,
   ...navigationProps
 }: NavigationProps & {
   children: ReactNode;
   secondarySidebarWidth: number | null;
+  customNavigation?: (navigation: NavigationSizing) => ReactNode;
+  className?: string;
 }) {
   const [titleBarInset, setTitleBarInset] = useState(readTitleBarInset);
   useEffect(() => {
@@ -296,7 +303,7 @@ export function WorkbenchShell({
   const navigation = useNavigationSizing(!!macDesktop);
   return (
     <motion.div
-      className="app-shell"
+      className={cn("app-shell", className)}
       data-desktop-fullscreen={fullScreen || undefined}
       style={
         {
@@ -311,13 +318,17 @@ export function WorkbenchShell({
         } as MotionStyle
       }
     >
-      <PrimaryNavigation {...navigationProps} navigation={navigation} />
+      {customNavigation ? (
+        customNavigation(navigation)
+      ) : (
+        <PrimaryNavigation {...navigationProps} navigation={navigation} />
+      )}
       {children}
     </motion.div>
   );
 }
 
-function NavIcon({
+export function NavIcon({
   name,
   size = 19,
 }: {

@@ -43,8 +43,15 @@ import { cn } from "@/lib/utils";
 import { tabIcons } from "./WorkspaceTabs";
 import type { WorkspaceTab } from "./useWorkspaces";
 
-const availableTools = (canOpenDiff: boolean) =>
-  workspaceTools.filter((kind) => canOpenDiff || kind !== "diff");
+const availableTools = (
+  canOpenDiff: boolean,
+  allowedTools?: readonly WorkspaceTool[],
+) =>
+  workspaceTools.filter(
+    (kind) =>
+      (canOpenDiff || kind !== "diff") &&
+      (!allowedTools || allowedTools.includes(kind)),
+  );
 export function toolTab(kind: WorkspaceTool, sessionId?: string): WorkspaceTab {
   const id = sessionId ? `${kind}:${sessionId}` : kind;
   return {
@@ -74,6 +81,7 @@ export function pluginViewTab(item: PluginViewDescriptor): WorkspaceTab {
 type NewTabActions = {
   archived: boolean;
   canOpenDiff: boolean;
+  allowedTools?: readonly WorkspaceTool[];
   pluginViews?: readonly PluginViewDescriptor[];
   onNewChat: () => void;
   onOpen: (tab: WorkspaceTab) => void;
@@ -84,6 +92,7 @@ export function WorkspaceActions({
   selected,
   gitStatus,
   history,
+  extraActions,
   onSearch,
   ...newTabActions
 }: {
@@ -91,6 +100,7 @@ export function WorkspaceActions({
   selected?: WorkspaceTab;
   gitStatus?: ReactNode;
   history?: ReactNode;
+  extraActions?: ReactNode;
   onSearch?: MouseEventHandler<HTMLButtonElement>;
 } & NewTabActions) {
   const { t } = useTranslation();
@@ -110,6 +120,7 @@ export function WorkspaceActions({
         </Button>
       )}
       {history}
+      {extraActions}
       {compact ? (
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
@@ -144,6 +155,7 @@ export function WorkspaceActions({
           <ToolbarTools
             selected={selected}
             gitStatus={gitStatus}
+            allowedTools={newTabActions.allowedTools}
             pluginViews={newTabActions.pluginViews}
             onOpen={onOpen}
           />
@@ -156,11 +168,13 @@ export function WorkspaceActions({
 function ToolbarTools({
   selected,
   gitStatus,
+  allowedTools,
   pluginViews = [],
   onOpen,
 }: {
   selected?: WorkspaceTab;
   gitStatus?: ReactNode;
+  allowedTools?: readonly WorkspaceTool[];
   pluginViews?: readonly PluginViewDescriptor[];
   onOpen: (tab: WorkspaceTab) => void;
 }) {
@@ -169,13 +183,16 @@ function ToolbarTools({
     preferences: { hiddenWorkspaceTools },
     updatePreferences,
   } = usePreferences();
-  const hidden = toolbarTools.filter((kind) =>
+  const supportedToolbarTools = allowedTools
+    ? toolbarTools.filter((kind) => allowedTools.includes(kind))
+    : toolbarTools;
+  const hidden = supportedToolbarTools.filter((kind) =>
     hiddenWorkspaceTools.includes(kind),
   );
   const moreLabel = t("workspace.moreTools");
   return (
     <>
-      {toolbarTools
+      {supportedToolbarTools
         .filter((kind) => !hidden.includes(kind))
         .map((kind) => {
           const Icon = tabIcons[kind];
@@ -262,7 +279,7 @@ function ToolbarTools({
               {t("workspace.toolbarTools")}
             </DropdownMenuSubTrigger>
             <DropdownMenuSubContent className="min-w-36">
-              {toolbarTools.map((kind) => {
+              {supportedToolbarTools.map((kind) => {
                 const Icon = tabIcons[kind];
                 return (
                   <DropdownMenuCheckboxItem
@@ -382,6 +399,7 @@ export function WorkspacePanelControls({
 function NewTabMenuItems({
   archived,
   canOpenDiff,
+  allowedTools,
   pluginViews = [],
   onNewChat,
   onOpen,
@@ -394,7 +412,7 @@ function NewTabMenuItems({
           <MessageCircle />
           {t("workspace.newChat")}
         </DropdownMenuItem>
-        {availableTools(canOpenDiff).map((kind) => {
+        {availableTools(canOpenDiff, allowedTools).map((kind) => {
           const Icon = tabIcons[kind];
           return (
             <DropdownMenuItem key={kind} onSelect={() => onOpen(toolTab(kind))}>

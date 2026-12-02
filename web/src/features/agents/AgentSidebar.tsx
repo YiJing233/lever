@@ -252,7 +252,7 @@ export function AgentSidebar({
   onInteractingChange?: (interacting: boolean) => void;
   markRead: (items: Conversation[]) => void;
   onSearch: MouseEventHandler<HTMLButtonElement>;
-  onCreate: () => void;
+  onCreate?: () => void;
   onChoose: (id: string) => void;
   onPreview: (id: string) => void;
 }) {
@@ -757,14 +757,16 @@ export function AgentSidebar({
     >
       <div className="sidebar-heading">
         <h1>{t("nav.agents")}</h1>
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          aria-label={t("agents.create")}
-          onClick={onCreate}
-        >
-          <Plus size={18} />
-        </Button>
+        {onCreate && (
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            aria-label={t("agents.create")}
+            onClick={onCreate}
+          >
+            <Plus size={18} />
+          </Button>
+        )}
       </div>
       <Button
         variant="outline"

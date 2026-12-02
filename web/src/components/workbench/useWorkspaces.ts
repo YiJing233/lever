@@ -159,12 +159,12 @@ export function workspaceView(workspace: Workspace, compact: boolean) {
   };
 }
 
-function readWorkspaces(): WorkspaceState {
+function readWorkspaces(storageKey = "lever:workspaces"): WorkspaceState {
   try {
     const saved: Record<
       string,
       Omit<Workspace, "tabHistory"> & { tabHistory?: (TabVisit | string)[] }
-    > = JSON.parse(localStorage.getItem("lever:workspaces") ?? "{}");
+    > = JSON.parse(localStorage.getItem(storageKey) ?? "{}");
     let order = 0;
     const workspaces = Object.fromEntries(
       Object.entries(saved).map(([id, workspace]) => {
@@ -202,12 +202,16 @@ function readWorkspaces(): WorkspaceState {
   }
 }
 
-export function useWorkspaces(agentId: string, fallback: Workspace) {
-  const [{ workspaces }, setState] = useState(readWorkspaces);
+export function useWorkspaces(
+  agentId: string,
+  fallback: Workspace,
+  storageKey = "lever:workspaces",
+) {
+  const [{ workspaces }, setState] = useState(() => readWorkspaces(storageKey));
   const workspace = workspaces[agentId] ?? fallback;
   useEffect(() => {
-    localStorage.setItem("lever:workspaces", JSON.stringify(workspaces));
-  }, [workspaces]);
+    localStorage.setItem(storageKey, JSON.stringify(workspaces));
+  }, [storageKey, workspaces]);
 
   function update(
     change: (current: Workspace) => Workspace,

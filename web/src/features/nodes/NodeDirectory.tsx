@@ -15,14 +15,15 @@ import { nodeAgentKey, type NodeOverview } from "./nodes";
 
 const directoryKey = ["remote", "nodes"] as const;
 
-export function useNodeDirectory() {
+export function useNodeDirectory(enabled = true) {
   const client = useQueryClient();
   const directory = useQuery({
     queryKey: directoryKey,
     queryFn: () => api<NodeOverview[]>("/nodes"),
-    refetchInterval: 5000,
+    enabled,
+    refetchInterval: enabled ? 5000 : false,
   });
-  const online = directory.data?.some(({ node }) => node.online) ?? false;
+  const online = enabled && (directory.data?.some(({ node }) => node.online) ?? false);
   useEffect(() => {
     if (!online) return;
     const nodes = client.getQueryData<NodeOverview[]>(directoryKey) ?? [];

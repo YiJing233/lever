@@ -10,6 +10,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { PreferencesProvider } from "@/features/settings/Preferences";
 import "@/i18n";
 import "@/index.css";
+import "@/desktop.css";
 import "@/features/nodes/node-workspace.css";
 import "./hub.css";
 
@@ -22,22 +23,22 @@ const Standalone = lazy(() =>
 if (isMyGo()) bindMobileNodeRequests(mobileTransport.request);
 
 createRoot(document.getElementById("root")!).render(
-  <PreferencesProvider>
-    <TooltipProvider>
-      {location.pathname === "/workspace" ? (
-        <QueryClientProvider client={queryClient}>
+  <QueryClientProvider client={queryClient}>
+    <PreferencesProvider>
+      <TooltipProvider>
+        {location.pathname === "/workspace" ? (
           <Suspense fallback={null}>
             <Standalone />
           </Suspense>
-        </QueryClientProvider>
-      ) : (
-        <HubApp transport={isMyGo() ? mobileTransport : browserTransport} />
-      )}
-      <Toaster
-        position="top-right"
-        offset={{ top: 52, right: 16 }}
-        toastOptions={{ className: "notification-surface" }}
-      />
-    </TooltipProvider>
-  </PreferencesProvider>,
+        ) : (
+          <HubApp transport={isMyGo() ? mobileTransport : browserTransport} />
+        )}
+        <Toaster
+          position="top-right"
+          offset={{ top: 52, right: 16 }}
+          toastOptions={{ className: "notification-surface" }}
+        />
+      </TooltipProvider>
+    </PreferencesProvider>
+  </QueryClientProvider>,
 );

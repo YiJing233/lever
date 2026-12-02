@@ -4,6 +4,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { DesktopTitlebar } from "@/components/workbench/DesktopTitlebar";
 import {
   WorkbenchShell,
+  type NavigationSizing,
   type PrimaryPage,
 } from "@/components/workbench/PrimaryNavigation";
 import {
@@ -81,8 +82,9 @@ import { motion, MotionConfig } from "motion/react";
 import type { JSONContent } from "@tiptap/core";
 import { useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { Plus } from "lucide-react";
+import { ListPlus, Plus } from "lucide-react";
 import leverIcon from "../../cmd/lever-desktop/icon.png";
+import type { NodeDescriptor } from "@/api/hub.gen";
 import type {
   Agent,
   Chat as ChatData,
@@ -169,7 +171,7 @@ import {
   NodeFilter,
   useNodeDirectory,
 } from "@/features/nodes/NodeDirectory";
-import { nodeAgentKey } from "@/features/nodes/nodes";
+import { canUseFiles, nodeAgentKey } from "@/features/nodes/nodes";
 import {
   canManage,
   NodeAgentForm,
@@ -219,7 +221,10 @@ import type { HtmlPreview } from "@/features/chat/chatFileLinks";
 import { SettingsPage } from "@/features/settings/SettingsPage";
 import { useDesktopUpdates } from "@/features/settings/useDesktopUpdates";
 import { PermissionSetupDialog } from "@/features/settings/PermissionSetupDialog";
-import { usePreferences } from "@/features/settings/Preferences";
+import {
+  usePreferences,
+  type WorkspaceTool,
+} from "@/features/settings/Preferences";
 import {
   availableShortcuts,
   binding,
@@ -328,7 +333,35 @@ function MountOnVisit({
   ) : null;
 }
 
-export default function App() {
+export type HubPrimaryPage = "agents" | "tasks" | "devices" | "settings";
+
+export type HubNavigateTarget = {
+  agentId?: string;
+  chatId?: string;
+  topicId?: string;
+  runId?: string;
+  requestId?: string;
+  key: number;
+};
+
+export type HubWorkbenchHost = {
+  page: HubPrimaryPage;
+  onPageChange: (page: HubPrimaryPage) => void;
+  activeNode: NodeDescriptor;
+  deviceSelector?: ReactNode;
+  renderNavigation: (navigation: NavigationSizing) => ReactNode;
+  renderPage: (page: Exclude<HubPrimaryPage, "agents">) => ReactNode;
+  navigateTarget?: HubNavigateTarget;
+  onNavigateHandled?: () => void;
+  onCreateTaskFromChat?: (
+    chatId: string,
+    title: string,
+    topicId?: string,
+  ) => void;
+};
+
+export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
+  const isHub = Boolean(hub);
   useUnsavedFileWarning();
   const { t, i18n } = useTranslation();
   const { preferences, updatePreferences } = usePreferences();
@@ -352,10 +385,10 @@ export default function App() {
     if (pendingRequests) pruneQuestionDrafts(pendingRequests);
   }, [pendingRequests]);
   useEffect(() => {
-    if (overview.isSuccess) return schedulePrimaryPagePrefetch();
-  }, [overview.isSuccess]);
+    if (!isHub && overview.isSuccess) return schedulePrimaryPagePrefetch();
+  }, [isHub, overview.isSuccess]);
   const providers = useProviders();
-  const pluginsQueryResult = useQuery(pluginsQuery);
+  const pluginsQueryResult = useQuery({ ...pluginsQuery, enabled: !isHub });
   const pluginViews = useMemo(
     () => collectEnabledPluginViews(pluginsQueryResult.data),
     [pluginsQueryResult.data],
@@ -389,22 +422,67 @@ export default function App() {
   }, []);
   const availableConnections = providers.data?.filter((p) => p.available);
   const needsConnection = providers.isSuccess && !availableConnections?.length;
-  const nodeDirectory = useNodeDirectory();
+  const nodeDirectory = useNodeDirectory(!isHub);
   const [nodeFilter, setNodeFilter] = useState("all");
   const adminNodes = nodeDirectory.data?.map(({ node }) => node).filter(canManage) ?? [];
+  const agentStorageKey = hub
+    ? `lever:hub:agent:${hub.activeNode.nodeId}`
+    : "lever:agent";
+  const workspaceStorageKey = hub
+    ? `lever:hub:workspaces:${hub.activeNode.nodeId}`
+    : "lever:workspaces";
   const [selected, setSelected] = useState(
-    () => localStorage.getItem("lever:agent") ?? "",
+    () => localStorage.getItem(agentStorageKey) ?? "",
   );
   const [create, setCreate] = useState<{
     nodeId?: string;
     defaultAgent?: Agent;
     source?: Agent;
   }>();
-  const [page, setPage] = useState<PrimaryPage>("agents");
-  const activePrimaryPlugin = useMemo(
-    () => parsePluginPrimaryPage(page),
-    [page],
+  const [localPage, setLocalPage] = useState<PrimaryPage>("agents");
+  const page: PrimaryPage = hub
+    ? hub.page === "agents"
+      ? "agents"
+      : hub.page === "tasks"
+        ? "tasks"
+        : hub.page === "settings"
+          ? "settings"
+          : ("plugin:hub:devices" as PrimaryPage)
+    : localPage;
+  const setPage = useCallback(
+    (next: PrimaryPage) => {
+      if (hub) {
+        if (next === "agents" || next === "tasks" || next === "settings") {
+          hub.onPageChange(next);
+        }
+        return;
+      }
+      setLocalPage(next);
+    },
+    [hub],
   );
+  const activePrimaryPlugin = useMemo(
+    () => (isHub ? null : parsePluginPrimaryPage(page)),
+    [isHub, page],
+  );
+  const hubAllowedTools = useMemo<readonly WorkspaceTool[] | undefined>(() => {
+    if (!hub) return undefined;
+    const node = hub.activeNode;
+    const tools: WorkspaceTool[] = [];
+    if (canUseFiles(node)) {
+      tools.push("files", "diff");
+    }
+    if (
+      node.accessLevel === "admin" &&
+      node.features?.includes("terminal_v1")
+    ) {
+      tools.push("terminal");
+    }
+    if (canManage(node)) {
+      tools.push("profile");
+    }
+    return tools;
+  }, [hub]);
   useEffect(() => {
     if (
       activePrimaryPlugin &&
@@ -447,7 +525,18 @@ export default function App() {
     fileSource?: AgentFileSource;
     returnFocus: HTMLElement | null;
   }>();
-  const [sidebar, setSidebar] = useState(true);
+  const [sidebar, setSidebar] = useState(
+    () => !(isHub && typeof window !== "undefined" && window.innerWidth <= 760),
+  );
+  useEffect(() => {
+    if (!isHub || typeof window === "undefined") return;
+    const mq = window.matchMedia("(max-width: 760px)");
+    const sync = (event: MediaQueryListEvent) => {
+      setSidebar(!event.matches);
+    };
+    mq.addEventListener("change", sync);
+    return () => mq.removeEventListener("change", sync);
+  }, [isHub]);
   const workbench = useRef<HTMLElement>(null);
   const [compactWorkbench, setCompactWorkbench] = useState(false);
   const [composerInsertions, setComposerInsertions] = useState(
@@ -591,23 +680,30 @@ export default function App() {
     });
   }, [overview.isSuccess]);
   useEffect(() => {
-    localStorage.setItem("lever:agent", selected);
-  }, [selected]);
+    localStorage.setItem(agentStorageKey, selected);
+  }, [agentStorageKey, selected]);
   const agents = overview.data?.agents ?? noAgents;
   const projects = overview.data?.projects ?? noProjects;
   const agent = agents.find((a) => a.id === selected);
   const sharedWorkspace = selected === sharedWorkspaceId;
-  const remoteSelection = selected.startsWith("node/") ? selected.split("/") : undefined;
+  const remoteSelection = !isHub && selected.startsWith("node/") ? selected.split("/") : undefined;
   const remoteNode = nodeDirectory.data?.find(({ node }) => node.nodeId === remoteSelection?.[1]);
-  const createTarget = adminNodes.find((node) => node.nodeId === create?.nodeId);
+  const createTarget =
+    hub && create?.nodeId === hub.activeNode.nodeId
+      ? hub.activeNode
+      : adminNodes.find((node) => node.nodeId === create?.nodeId);
   if (
     !agent &&
     !sharedWorkspace &&
     !remoteSelection &&
-    agents.length === 1 &&
-    !agents[0].archived
+    agents.length > 0 &&
+    (isHub || (agents.length === 1 && !agents[0].archived))
   ) {
-    choose(agents[0].id);
+    const preferred =
+      agentOrder.agents.find((item) => !item.archived) ??
+      agents.find((item) => !item.archived) ??
+      agents[0];
+    if (preferred) choose(preferred.id);
   }
   const chats = useMemo(
     () => overview.data?.chats.filter((c) => c.agentId === selected) ?? [],
@@ -651,7 +747,7 @@ export default function App() {
     toggleSidePane,
     toggleSideMaximized,
     resizePanes,
-  } = useWorkspaces(selected, fallback);
+  } = useWorkspaces(selected, fallback, workspaceStorageKey);
   const allChats = overview.data?.chats ?? noChats;
   const tabStrips = useMemo(() => {
     const strips: Record<Pane, WorkspaceTab[]> = { main: [], side: [] };
@@ -1678,6 +1774,45 @@ export default function App() {
       openConversation(chatId, topicId, runId);
     },
   );
+  const handleHubNavigate = useEffectEvent(
+    async (target: HubNavigateTarget) => {
+      if (target.chatId) {
+        const data = queryClient.getQueryData<Overview>(["overview"]);
+        if (!data?.chats.some((chat) => chat.id === target.chatId)) {
+          await overview.refetch();
+        }
+        openConversation(target.chatId, target.topicId, target.runId);
+        if (innerWidth < 760) setSidebar(false);
+      } else if (target.agentId) {
+        switchAgent(target.agentId);
+        setPage("agents");
+      }
+      if (target.requestId) {
+        const recordId = `hub-record-${target.requestId}`;
+        let attempts = 0;
+        const scrollRecord = () => {
+          const el = document.getElementById(recordId);
+          if (el) {
+            el.scrollIntoView({ behavior: "smooth", block: "center" });
+            return;
+          }
+          if (++attempts < 24) {
+            window.setTimeout(scrollRecord, 125);
+          }
+        };
+        window.setTimeout(scrollRecord, 100);
+      }
+      hub?.onNavigateHandled?.();
+    },
+  );
+  const lastHubNavigateKey = useRef<number | undefined>(undefined);
+  useEffect(() => {
+    const target = hub?.navigateTarget;
+    if (!target || !overview.isSuccess) return;
+    if (lastHubNavigateKey.current === target.key) return;
+    lastHubNavigateKey.current = target.key;
+    void handleHubNavigate(target);
+  }, [hub?.navigateTarget, overview.isSuccess]);
   useEffect(() => {
     if (!hasDesktopNotifications || !overview.isSuccess) return;
     const openClick = () => {
@@ -2543,6 +2678,8 @@ export default function App() {
     <ComposerContext.Provider value={composer}>
       <DiffNavigation.Provider value={openTurnChanges}>
         <WorkbenchShell
+          className={isHub ? "hub-workbench-shell" : undefined}
+          customNavigation={hub?.renderNavigation}
           secondarySidebarWidth={preferences.secondarySidebarWidth}
           page={page}
           providers={providers.data ?? []}
@@ -2602,13 +2739,21 @@ export default function App() {
                 label={t(sidebar ? "agents.hideList" : "agents.showList")}
               >
                 <AgentSidebar
-                  showLocal={nodeFilter === "all" || nodeFilter === "local" || !nodeDirectory.data?.length}
-                  deviceFilter={!!nodeDirectory.data?.length && (
-                    <NodeFilter nodes={nodeDirectory.data} value={nodeFilter} onChange={setNodeFilter} />
-                  )}
-                  remoteRows={!!nodeDirectory.data?.length && (
-                    <NodeDirectory nodes={nodeDirectory.data} filter={nodeFilter} selected={selected} onOpen={choose} />
-                  )}
+                  showLocal={isHub || nodeFilter === "all" || nodeFilter === "local" || !nodeDirectory.data?.length}
+                  deviceFilter={
+                    hub
+                      ? hub.deviceSelector
+                      : !!nodeDirectory.data?.length && (
+                          <NodeFilter nodes={nodeDirectory.data} value={nodeFilter} onChange={setNodeFilter} />
+                        )
+                  }
+                  remoteRows={
+                    isHub
+                      ? undefined
+                      : !!nodeDirectory.data?.length && (
+                          <NodeDirectory nodes={nodeDirectory.data} filter={nodeFilter} selected={selected} onOpen={choose} />
+                        )
+                  }
                   overview={overview}
                   activity={agentActivity}
                   ordering={agentOrder}
@@ -2660,10 +2805,18 @@ export default function App() {
                       { mode, fromSidebar: true },
                     )
                   }
-                  onCreate={() =>
-                    needsConnection && !adminNodes.length
-                      ? showProviderSettings()
-                      : setCreate({ defaultAgent: agent, nodeId: needsConnection ? adminNodes[0]?.nodeId : undefined })
+                  onCreate={
+                    hub
+                      ? canManage(hub.activeNode)
+                        ? () => setCreate({ nodeId: hub.activeNode.nodeId })
+                        : undefined
+                      : () =>
+                          needsConnection && !adminNodes.length
+                            ? showProviderSettings()
+                            : setCreate({
+                                defaultAgent: agent,
+                                nodeId: needsConnection ? adminNodes[0]?.nodeId : undefined,
+                              })
                   }
                   onDuplicate={(source) =>
                     setCreate({ defaultAgent: agent, source })
@@ -2793,8 +2946,46 @@ export default function App() {
                                       />
                                     ) : undefined
                                   }
+                                  extraActions={
+                                    hub?.onCreateTaskFromChat &&
+                                    pane === (maximized ? "side" : "main") &&
+                                    (currentTab?.kind === "chat" ||
+                                      currentTab?.kind === "topic") ? (
+                                      <Button
+                                        variant="ghost"
+                                        size="icon-sm"
+                                        aria-label="从对话创建任务"
+                                        title="从对话创建任务"
+                                        onClick={() => {
+                                          const targetChatId =
+                                            currentTab.kind === "topic"
+                                              ? currentTab.topic.chatId
+                                              : currentTab.id;
+                                          const targetTopicId =
+                                            currentTab.kind === "topic"
+                                              ? currentTab.topic.sessionId
+                                              : currentTab.expandedTopicId;
+                                          const chatRecord = allChats.find(
+                                            (c) => c.id === targetChatId,
+                                          );
+                                          const title =
+                                            currentTab.title ||
+                                            chatRecord?.title ||
+                                            agent.name;
+                                          hub.onCreateTaskFromChat?.(
+                                            targetChatId,
+                                            title,
+                                            targetTopicId,
+                                          );
+                                        }}
+                                      >
+                                        <ListPlus aria-hidden="true" />
+                                      </Button>
+                                    ) : undefined
+                                  }
                                   archived={agent.archived}
                                   canOpenDiff={canOpenDiff}
+                                  allowedTools={hubAllowedTools}
                                   pluginViews={pluginViews.workspaceTabs}
                                   onNewChat={() => newChat(agent.id, pane)}
                                   onOpen={(item) =>
@@ -2826,6 +3017,7 @@ export default function App() {
                         onMaximize={toggleSideMaximized}
                         archived={agent.archived}
                         canOpenDiff={canOpenDiff}
+                        allowedTools={hubAllowedTools}
                         pluginViews={pluginViews.workspaceTabs}
                         onNewChat={() => newChat(agent.id, "side")}
                         onOpen={(item) =>
@@ -2845,39 +3037,71 @@ export default function App() {
                     )}
                     <div className="workspace-body">
                       {!agent && !(sharedWorkspace && (mainTab || sideTab)) ? (
-                        <div className="welcome">
-                          <img
-                            className="welcome-mark"
-                            src={leverIcon}
-                            width={88}
-                            height={88}
-                            alt="Lever"
-                          />
-                          <h2>{t("workspace.welcome")} </h2>
-                          <p>{t("workspace.description")}</p>
-                          {providers.isPending ? (
-                            <Skeleton className="h-8 w-24" />
-                          ) : needsConnection ? (
-                            <Button onClick={() => showProviderSettings()}>
-                              {t("connections.connectRuntime")}
-                            </Button>
+                        hub ? (
+                          overview.isPending ? (
+                            <Loading />
                           ) : (
-                            <Button onClick={() => setCreate({})}>
-                              <Plus size={16} />
-                              {t("agents.create")}
-                            </Button>
-                          )}
-                          <div className="welcome-meta">
-                            <span>{t("workspace.local")} </span>
-                            {!!availableConnections?.length && (
-                              <span>
-                                {availableConnections
-                                  .map((p) => p.name)
-                                  .join(" · ")}
-                              </span>
+                            <div className="welcome">
+                              <img
+                                className="welcome-mark"
+                                src={leverIcon}
+                                width={88}
+                                height={88}
+                                alt="Lever"
+                              />
+                              <h2>{hub.activeNode.name}</h2>
+                              <p>
+                                {agents.length === 0
+                                  ? "该设备尚未开放任何智能体，请在设备端「设置 → 远程与设备」中开放。"
+                                  : t("workspace.description")}
+                              </p>
+                              {canManage(hub.activeNode) && (
+                                <Button
+                                  onClick={() =>
+                                    setCreate({ nodeId: hub.activeNode.nodeId })
+                                  }
+                                >
+                                  <Plus size={16} />
+                                  {t("agents.create")}
+                                </Button>
+                              )}
+                            </div>
+                          )
+                        ) : (
+                          <div className="welcome">
+                            <img
+                              className="welcome-mark"
+                              src={leverIcon}
+                              width={88}
+                              height={88}
+                              alt="Lever"
+                            />
+                            <h2>{t("workspace.welcome")} </h2>
+                            <p>{t("workspace.description")}</p>
+                            {providers.isPending ? (
+                              <Skeleton className="h-8 w-24" />
+                            ) : needsConnection ? (
+                              <Button onClick={() => showProviderSettings()}>
+                                {t("connections.connectRuntime")}
+                              </Button>
+                            ) : (
+                              <Button onClick={() => setCreate({})}>
+                                <Plus size={16} />
+                                {t("agents.create")}
+                              </Button>
                             )}
+                            <div className="welcome-meta">
+                              <span>{t("workspace.local")} </span>
+                              {!!availableConnections?.length && (
+                                <span>
+                                  {availableConnections
+                                    .map((p) => p.name)
+                                    .join(" · ")}
+                                </span>
+                              )}
+                            </div>
                           </div>
-                        </div>
+                        )
                       ) : agent && !mainTab && !maximized ? (
                         <WorkspaceStart
                           key={agent.id}
@@ -3539,7 +3763,14 @@ export default function App() {
                   node={createTarget}
                   done={(saved) => {
                     setCreate(undefined);
-                    choose(nodeAgentKey(createTarget.nodeId, saved.id));
+                    if (isHub) {
+                      void queryClient.invalidateQueries({
+                        queryKey: ["overview"],
+                      });
+                      choose(saved.id);
+                    } else {
+                      choose(nodeAgentKey(createTarget.nodeId, saved.id));
+                    }
                   }}
                 />
               ) : (
@@ -3569,118 +3800,124 @@ export default function App() {
               )}
             </DialogContent>
           </Dialog>
-          <PermissionSetupDialog
-            open={Boolean(overview.data?.permissionSettings?.needsSetup)}
-          />
-          {page === "skills" && (
-            <SkillsPage
-              agents={overview.data?.agents ?? noAgents}
-              selectedAgentId={selected}
-              providers={providers.data ?? []}
-              homeDir={overview.data?.homeDir ?? ""}
-              dark={dark}
-            />
+          {hub ? (
+            hub.page !== "agents" ? hub.renderPage(hub.page) : null
+          ) : (
+            <>
+              <PermissionSetupDialog
+                open={Boolean(overview.data?.permissionSettings?.needsSetup)}
+              />
+              {page === "skills" && (
+                <SkillsPage
+                  agents={overview.data?.agents ?? noAgents}
+                  selectedAgentId={selected}
+                  providers={providers.data ?? []}
+                  homeDir={overview.data?.homeDir ?? ""}
+                  dark={dark}
+                />
+              )}
+              {page === "plugins" && (
+                <PluginsPage
+                  key={pluginTarget ?? "all"}
+                  agents={overview.data?.agents ?? noAgents}
+                  initialPlugin={pluginTarget}
+                  onManageConnections={(pluginId) =>
+                    showProviderSettings(undefined, pluginId)
+                  }
+                  onOpenChat={openChat}
+                  onOpenPersonalReceipt={(receipt, title) => {
+                    if (receipt.topic && receipt.sessionId)
+                      openRun(
+                        {
+                          chatId: receipt.chatId,
+                          sessionId: receipt.sessionId,
+                          agentId: receipt.agentId,
+                          topic: true,
+                          runId: receipt.runId ?? "",
+                        },
+                        title,
+                      );
+                    else openChat(receipt.chatId, receipt.agentId, title);
+                  }}
+                  onOpenWorks={() => showTasks()}
+                  onOpenAutomations={showAutomations}
+                  onOpenPrimaryView={(pluginId, viewId) =>
+                    setPage(pluginPrimaryPage(pluginId, viewId))
+                  }
+                  onOpenWorkspaceTab={(pluginId, viewId) =>
+                    openPluginWorkspaceTab(pluginId, viewId)
+                  }
+                  onReloadView={reloadPluginView}
+                />
+              )}
+              {page === "automations" && (
+                <AutomationsPage
+                  agents={overview.data?.agents ?? noAgents}
+                  defaultAgentId={selected}
+                  chats={overview.data?.chats ?? noChats}
+                  requests={overview.data?.requests ?? noRequests}
+                  selectedId={selectedAutomation}
+                  onSelect={setSelectedAutomation}
+                  onOpenChat={openTaskChat}
+                  onOpenRun={chatNavigation.onOpenRun}
+                  onOpenAgent={(id) => {
+                    chatNavigation.onOpenAgent(id);
+                    setPage("agents");
+                  }}
+                  onForward={setForward}
+                  onOpenFile={(file, source) => {
+                    openChatFile(
+                      file,
+                      source,
+                      companionPane(workspaceFor(source.id)?.tabs ?? []),
+                    );
+                    setPage("agents");
+                  }}
+                />
+              )}
+              {tasksOpened && (
+                <TasksPage
+                  visible={page === "tasks"}
+                  agents={overview.data?.agents ?? noAgents}
+                  chats={overview.data?.chats ?? noChats}
+                  requests={overview.data?.requests ?? noRequests}
+                  revealTask={revealTask}
+                  onLocated={onTaskLocated}
+                  onOpenChat={openTaskChat}
+                  onOpenRun={openRun}
+                  onOpenAutomation={showAutomations}
+                />
+              )}
+              <PrimaryPluginViews
+                activeKey={activePrimaryPlugin?.key ?? null}
+                views={pluginViews.byKey}
+                reloadKeys={pluginViewReloadKeys}
+                dark={dark}
+                host={pluginBridgeHost}
+              />
+              <MountOnVisit visible={page === "settings"}>
+                <SettingsPage
+                  visible={page === "settings"}
+                  theme={theme}
+                  onThemeChange={setTheme}
+                  overview={overview}
+                  providerTarget={providerTarget}
+                  updatesTarget={updatesTarget}
+                  usageStatsTarget={usageStatsTarget}
+                  desktopUpdates={desktopUpdates}
+                  onOpenPlugin={showPlugin}
+                  onOpenChat={(chatId, agentId, title) => {
+                    openChat(chatId, agentId, title);
+                    setPage("agents");
+                  }}
+                  onOpenArchivedAgent={(target) => {
+                    openAgentChat(target);
+                    setPage("agents");
+                  }}
+                />
+              </MountOnVisit>
+            </>
           )}
-          {page === "plugins" && (
-            <PluginsPage
-              key={pluginTarget ?? "all"}
-              agents={overview.data?.agents ?? noAgents}
-              initialPlugin={pluginTarget}
-              onManageConnections={(pluginId) =>
-                showProviderSettings(undefined, pluginId)
-              }
-              onOpenChat={openChat}
-              onOpenPersonalReceipt={(receipt, title) => {
-                if (receipt.topic && receipt.sessionId)
-                  openRun(
-                    {
-                      chatId: receipt.chatId,
-                      sessionId: receipt.sessionId,
-                      agentId: receipt.agentId,
-                      topic: true,
-                      runId: receipt.runId ?? "",
-                    },
-                    title,
-                  );
-                else openChat(receipt.chatId, receipt.agentId, title);
-              }}
-              onOpenWorks={() => showTasks()}
-              onOpenAutomations={showAutomations}
-              onOpenPrimaryView={(pluginId, viewId) =>
-                setPage(pluginPrimaryPage(pluginId, viewId))
-              }
-              onOpenWorkspaceTab={(pluginId, viewId) =>
-                openPluginWorkspaceTab(pluginId, viewId)
-              }
-              onReloadView={reloadPluginView}
-            />
-          )}
-          {page === "automations" && (
-            <AutomationsPage
-              agents={overview.data?.agents ?? noAgents}
-              defaultAgentId={selected}
-              chats={overview.data?.chats ?? noChats}
-              requests={overview.data?.requests ?? noRequests}
-              selectedId={selectedAutomation}
-              onSelect={setSelectedAutomation}
-              onOpenChat={openTaskChat}
-              onOpenRun={chatNavigation.onOpenRun}
-              onOpenAgent={(id) => {
-                chatNavigation.onOpenAgent(id);
-                setPage("agents");
-              }}
-              onForward={setForward}
-              onOpenFile={(file, source) => {
-                openChatFile(
-                  file,
-                  source,
-                  companionPane(workspaceFor(source.id)?.tabs ?? []),
-                );
-                setPage("agents");
-              }}
-            />
-          )}
-          {tasksOpened && (
-            <TasksPage
-              visible={page === "tasks"}
-              agents={overview.data?.agents ?? noAgents}
-              chats={overview.data?.chats ?? noChats}
-              requests={overview.data?.requests ?? noRequests}
-              revealTask={revealTask}
-              onLocated={onTaskLocated}
-              onOpenChat={openTaskChat}
-              onOpenRun={openRun}
-              onOpenAutomation={showAutomations}
-            />
-          )}
-          <PrimaryPluginViews
-            activeKey={activePrimaryPlugin?.key ?? null}
-            views={pluginViews.byKey}
-            reloadKeys={pluginViewReloadKeys}
-            dark={dark}
-            host={pluginBridgeHost}
-          />
-          <MountOnVisit visible={page === "settings"}>
-            <SettingsPage
-              visible={page === "settings"}
-              theme={theme}
-              onThemeChange={setTheme}
-              overview={overview}
-              providerTarget={providerTarget}
-              updatesTarget={updatesTarget}
-              usageStatsTarget={usageStatsTarget}
-              desktopUpdates={desktopUpdates}
-              onOpenPlugin={showPlugin}
-              onOpenChat={(chatId, agentId, title) => {
-                openChat(chatId, agentId, title);
-                setPage("agents");
-              }}
-              onOpenArchivedAgent={(target) => {
-                openAgentChat(target);
-                setPage("agents");
-              }}
-            />
-          </MountOnVisit>
         </WorkbenchShell>
       </DiffNavigation.Provider>
     </ComposerContext.Provider>
