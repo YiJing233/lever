@@ -462,24 +462,25 @@ type SessionRuntime struct {
 
 // Provider is a configured runtime. Its ID, rather than its Type, owns native sessions.
 type Provider struct {
-	PluginID          string   `json:"pluginId"`
-	ContributionID    string   `json:"contributionId"`
-	ID                string   `json:"id"`
-	Type              string   `json:"type"`
-	Name              string   `json:"name"`
-	Enabled           bool     `json:"enabled"`
-	Command           string   `json:"command"`
-	Args              []string `json:"args"`
-	ConfigDir         string   `json:"configDir,omitempty"`
-	ShadowHome        string   `json:"shadowHome,omitempty"`
-	AutoCompactWindow int      `json:"autoCompactWindow,omitempty"`
-	IdleCompaction    string   `json:"idleCompaction,omitempty"`
-	NativeTitles      *bool    `json:"nativeTitles,omitempty"`
-	AuthMethod        string   `json:"authMethod,omitempty"`
-	GCPProject        string   `json:"gcpProject,omitempty"`
-	GCPLocation       string   `json:"gcpLocation,omitempty"`
-	ManagedProfile    bool     `json:"managedProfile,omitempty"`
-	HiddenModels      []string `json:"hiddenModels,omitempty"`
+	PluginID          string            `json:"pluginId"`
+	ContributionID    string            `json:"contributionId"`
+	ID                string            `json:"id"`
+	Type              string            `json:"type"`
+	Name              string            `json:"name"`
+	Enabled           bool              `json:"enabled"`
+	Command           string            `json:"command"`
+	Args              []string          `json:"args"`
+	Env               map[string]string `json:"env,omitempty"`
+	ConfigDir         string            `json:"configDir,omitempty"`
+	ShadowHome        string            `json:"shadowHome,omitempty"`
+	AutoCompactWindow int               `json:"autoCompactWindow,omitempty"`
+	IdleCompaction    string            `json:"idleCompaction,omitempty"`
+	NativeTitles      *bool             `json:"nativeTitles,omitempty"`
+	AuthMethod        string            `json:"authMethod,omitempty"`
+	GCPProject        string            `json:"gcpProject,omitempty"`
+	GCPLocation       string            `json:"gcpLocation,omitempty"`
+	ManagedProfile    bool              `json:"managedProfile,omitempty"`
+	HiddenModels      []string          `json:"hiddenModels,omitempty"`
 }
 
 func (p Provider) UsesNativeTitles() bool {

@@ -1,0 +1,159 @@
+package provider
+
+import (
+	"fmt"
+	"maps"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"regexp"
+	"runtime"
+	"slices"
+	"strings"
+
+	"golang.org/x/net/http/httpproxy"
+	"lever/internal/model"
+)
+
+const (
+	MaxEnvVars     = 64
+	MaxEnvNameLen  = 128
+	MaxEnvValueLen = 16384
+)
+
+var envVarNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// ValidateEnv checks user-configured provider execution environment variables.
+func ValidateEnv(config model.Provider) error {
+	if len(config.Env) > MaxEnvVars {
+		return fmt.Errorf("Too many environment variables (maximum %d)", MaxEnvVars)
+	}
+	reserved := configVariable(config.Type)
+	var seenWindows map[string]string
+	if runtime.GOOS == "windows" && len(config.Env) > 1 {
+		seenWindows = make(map[string]string, len(config.Env))
+	}
+	for _, key := range slices.Sorted(maps.Keys(config.Env)) {
+		value := config.Env[key]
+		if len(key) == 0 || len(key) > MaxEnvNameLen || !envVarNamePattern.MatchString(key) {
+			return fmt.Errorf("Invalid environment variable name %q", key)
+		}
+		if reserved != "" && strings.EqualFold(key, reserved) {
+			return fmt.Errorf("Use the configuration directory setting instead of %s", reserved)
+		}
+		if len(value) > MaxEnvValueLen || strings.ContainsAny(value, "\x00\r\n") {
+			return fmt.Errorf("Invalid value for environment variable %s", key)
+		}
+		if seenWindows != nil {
+			upper := strings.ToUpper(key)
+			if prev, exists := seenWindows[upper]; exists {
+				return fmt.Errorf("Duplicate environment variable %s (conflicts with %s)", key, prev)
+			}
+			seenWindows[upper] = key
+		}
+	}
+	return nil
+}
+
+func sameEnvKey(a, b string) bool {
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(a, b)
+	}
+	return a == b
+}
+
+// setEnv replaces matching keys in env (case-insensitively on Windows) and appends extra.
+func setEnv(env []string, extra ...string) []string {
+	if len(extra) == 0 {
+		return env
+	}
+	extraKeys := make([]string, 0, len(extra))
+	for _, entry := range extra {
+		key, _, _ := strings.Cut(entry, "=")
+		extraKeys = append(extraKeys, key)
+	}
+	out := make([]string, 0, len(env)+len(extra))
+	for _, entry := range env {
+		key, _, _ := strings.Cut(entry, "=")
+		if slices.ContainsFunc(extraKeys, func(target string) bool { return sameEnvKey(key, target) }) {
+			continue
+		}
+		out = append(out, entry)
+	}
+	return append(out, extra...)
+}
+
+func envValue(env []string, target string) string {
+	for i := len(env) - 1; i >= 0; i-- {
+		key, value, ok := strings.Cut(env[i], "=")
+		if ok && sameEnvKey(key, target) {
+			return value
+		}
+	}
+	return ""
+}
+
+func applyConfiguredEnv(cmd *exec.Cmd, config model.Provider) {
+	if len(config.Env) == 0 {
+		return
+	}
+	extra := make([]string, 0, len(config.Env))
+	for _, key := range slices.Sorted(maps.Keys(config.Env)) {
+		extra = append(extra, key+"="+config.Env[key])
+	}
+	cmd.Env = setEnv(cmd.Env, extra...)
+}
+
+func configuredProxyEnv(env map[string]string, upper, lower string) (string, bool) {
+	if value, ok := env[upper]; ok {
+		return value, true
+	}
+	if value, ok := env[lower]; ok {
+		return value, true
+	}
+	for _, k := range slices.Sorted(maps.Keys(env)) {
+		if strings.EqualFold(k, upper) {
+			return env[k], true
+		}
+	}
+	return "", false
+}
+
+func effectiveProxyEnv(env map[string]string, upper, lower string) string {
+	if value, ok := configuredProxyEnv(env, upper, lower); ok {
+		return value
+	}
+	if value := os.Getenv(upper); value != "" {
+		return value
+	}
+	return os.Getenv(lower)
+}
+
+func httpClientForEnv(env map[string]string) *http.Client {
+	if len(env) == 0 {
+		return http.DefaultClient
+	}
+	_, hasHTTP := configuredProxyEnv(env, "HTTP_PROXY", "http_proxy")
+	_, hasHTTPS := configuredProxyEnv(env, "HTTPS_PROXY", "https_proxy")
+	_, hasNoProxy := configuredProxyEnv(env, "NO_PROXY", "no_proxy")
+	if !hasHTTP && !hasHTTPS && !hasNoProxy {
+		return http.DefaultClient
+	}
+	cfg := httpproxy.Config{
+		HTTPProxy:  effectiveProxyEnv(env, "HTTP_PROXY", "http_proxy"),
+		HTTPSProxy: effectiveProxyEnv(env, "HTTPS_PROXY", "https_proxy"),
+		NoProxy:    effectiveProxyEnv(env, "NO_PROXY", "no_proxy"),
+	}
+	proxyFunc := cfg.ProxyFunc()
+	var transport *http.Transport
+	if base, ok := http.DefaultTransport.(*http.Transport); ok {
+		transport = base.Clone()
+	} else {
+		transport = &http.Transport{}
+	}
+	transport.Proxy = func(req *http.Request) (*url.URL, error) {
+		return proxyFunc(req.URL)
+	}
+	return &http.Client{Transport: transport}
+}

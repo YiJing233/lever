@@ -443,6 +443,27 @@
 .provider-form .settings-row {
   grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr);
 }
+.provider-form .settings-row.provider-env-field {
+  grid-template-columns: minmax(0, 1fr) auto;
+  row-gap: 12px;
+}
+.provider-env-list {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.provider-env-row {
+  display: grid;
+  grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.35fr) auto;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.provider-env-row-error {
+  grid-column: 1 / -1;
+}
 .provider-form .settings-control {
   max-width: 100%;
 }
@@ -456,8 +477,20 @@
   color: var(--muted-foreground);
 }
 @container field-group (max-width: 440px) {
-  .provider-form .settings-row {
+  .provider-form .settings-row,
+  .provider-form .settings-row.provider-env-field {
     grid-template-columns: minmax(0, 1fr);
+  }
+  .provider-env-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .provider-env-value {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+  .provider-env-remove {
+    grid-column: 2;
+    grid-row: 1;
   }
 }
 

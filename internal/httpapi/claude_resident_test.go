@@ -270,4 +270,30 @@ func TestClaudePoolEnforcesCapCompactionMCPAndTargetedEviction(t *testing.T) {
 	if w1Evicted.PID == w1.PID || w1Evicted.Native != w1.Native {
 		t.Fatalf("expected session 1 to restart on new PID after global LRU cap, got old=%d new=%+v", w1.PID, w1Evicted)
 	}
+	// Pool now holds [chat2, chat1]; refresh chat3 so pool holds [chat1, chat3].
+	w3Warm := sendWire(chat3.ID, "[wire] session 3 warm")
+
+	// 3. Updating another Claude provider's Env evicts only that provider, keeping chat3 warm.
+	secondary := model.Provider{
+		Type:           "claude",
+		PluginID:       "lever.claude",
+		ContributionID: "claude",
+		Name:           "Claude Secondary",
+		Enabled:        true,
+	}
+	f.request("POST", "/providers", secondary, 200, &secondary)
+	chatSecondary := f.chat(f.agent(secondary.ID))
+	wSec1 := sendWire(chatSecondary.ID, "[wire] secondary turn 1")
+	// Pool (cap=2) now holds [chat3, chatSecondary]. Mutate secondary's Env:
+	secondary.Env = map[string]string{"LEVER_TEST_PROXY": "http://127.0.0.1:9999"}
+	f.request("POST", "/providers", secondary, 200, &secondary)
+
+	w3StillWarm := sendWire(chat3.ID, "[wire] primary session 3 unaffected by secondary env edit")
+	if w3StillWarm.PID != w3Warm.PID {
+		t.Fatalf("targeted provider eviction killed unrelated primary resident PID %d -> %d", w3Warm.PID, w3StillWarm.PID)
+	}
+	wSec2 := sendWire(chatSecondary.ID, "[wire] secondary turn 2 after env edit")
+	if wSec2.PID == wSec1.PID {
+		t.Fatalf("expected secondary provider resident PID %d to be evicted after env edit", wSec1.PID)
+	}
 }

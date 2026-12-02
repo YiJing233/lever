@@ -22,14 +22,31 @@ import type {
 } from "@/api/types.gen";
 import { ErrorNotice } from "@/components/common";
 import { Button } from "@/components/ui/button";
-import { FieldError } from "@/components/ui/field";
+import {
+  Field,
+  FieldContent,
+  FieldDescription,
+  FieldError,
+  FieldTitle,
+} from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { providerConfiguration } from "@/features/runtime/connections";
-import { providersQuery } from "@/features/runtime/queries";
+import { connectionsQuery, providersQuery } from "@/features/runtime/queries";
 import { useAutoSave } from "@/hooks/useAutoSave";
 import type { AutoSaveMode } from "@/lib/autoSave";
+import {
+  applyEnvPaste,
+  canonicalEnvSignature,
+  createEmptyEnvRow,
+  MAX_ENV_VARS,
+  parseEnvPaste,
+  parseEnvRows,
+  toEnvRows,
+  type EnvRow,
+  type EnvValidationError,
+} from "./providerEnv";
 import {
   SettingsChoiceRow,
   SettingsGroup,
@@ -55,6 +72,7 @@ type FormProps = {
 
 type MutablePatch = {
   name: string;
+  env?: Record<string, string>;
   autoCompactWindow?: number;
   idleCompaction?: string;
   nativeTitles?: boolean;
@@ -72,6 +90,7 @@ function parseAutoCompact(raw: string): { value?: number; valid: boolean } {
 function mutableSignature(patch: MutablePatch) {
   return JSON.stringify([
     patch.name.trim(),
+    canonicalEnvSignature(patch.env),
     patch.autoCompactWindow ?? 0,
     patch.idleCompaction ?? "",
     patch.nativeTitles !== false,
@@ -142,6 +161,10 @@ function ConnectionForm({
     existing?.command ?? item.command ?? "",
   );
   const [args, setArgs] = useState(existing?.args ?? item.args ?? []);
+  const [envRows, setEnvRows] = useState<EnvRow[]>(() =>
+    toEnvRows(existing?.env),
+  );
+  const envInputRefs = useRef<Map<number, HTMLInputElement>>(new Map());
   const [launch, setLaunch] = useState(() =>
     existingLaunch(existing, antigravity, customExecutable),
   );
@@ -204,6 +227,7 @@ function ConnectionForm({
   const existingMutableSig = existing
     ? mutableSignature({
         name: existing.name,
+        env: existing.env,
         autoCompactWindow: existing.autoCompactWindow,
         idleCompaction: existing.idleCompaction,
         nativeTitles: existing.nativeTitles,
@@ -220,29 +244,41 @@ function ConnectionForm({
         ...patch,
       }),
     onSaved: (saved) => {
+      const prevEnvSig = canonicalEnvSignature(existingRef.current?.env);
+      const nextEnvSig = canonicalEnvSignature(saved.env);
       const sig = mutableSignature({
         name: saved.name,
+        env: saved.env,
         autoCompactWindow: saved.autoCompactWindow,
         idleCompaction: saved.idleCompaction,
         nativeTitles: saved.nativeTitles,
       });
       if (sig !== prevExistingSig.current) pendingOwnEchoes.current.push(sig);
+      const updateRows = (rows: ProviderInfo[] | undefined) =>
+        rows?.map((row) =>
+          row.id === saved.id
+            ? {
+                ...row,
+                name: saved.name,
+                env: saved.env,
+                autoCompactWindow: saved.autoCompactWindow,
+                idleCompaction: saved.idleCompaction,
+                nativeTitles: saved.nativeTitles,
+              }
+            : row,
+        );
       queryClient.setQueryData<ProviderInfo[]>(
         providersQuery.queryKey,
-        (rows) =>
-          rows?.map((row) =>
-            row.id === saved.id
-              ? {
-                  ...row,
-                  name: saved.name,
-                  autoCompactWindow: saved.autoCompactWindow,
-                  idleCompaction: saved.idleCompaction,
-                  nativeTitles: saved.nativeTitles,
-                }
-              : row,
-          ),
+        updateRows,
+      );
+      queryClient.setQueryData<ProviderInfo[]>(
+        connectionsQuery.queryKey,
+        updateRows,
       );
       void queryClient.invalidateQueries({ queryKey: providersQuery.queryKey });
+      if (prevEnvSig !== nextEnvSig) {
+        void queryClient.invalidateQueries({ queryKey: ["models", saved.id] });
+      }
     },
   });
 
@@ -259,6 +295,7 @@ function ConnectionForm({
     autoSave.syncSaved(existingMutableSig);
     if (!copy && !autoSave.saving && !autoSave.pending && !autoSave.error) {
       setName(existing.name);
+      setEnvRows(toEnvRows(existing.env));
       setCompact(existing.autoCompactWindow?.toString() ?? "");
       setIdle(existing.idleCompaction || "default");
       setNativeTitles(existing.nativeTitles !== false);
@@ -278,7 +315,10 @@ function ConnectionForm({
     if (copy) {
       autoSave.cancelPending();
     } else if (prevCopy.current) {
-      scheduleMutable({ name, compact, idle, nativeTitles }, "debounced");
+      scheduleMutable(
+        { name, envRows, compact, idle, nativeTitles },
+        "debounced",
+      );
     }
     prevCopy.current = copy;
   });
@@ -286,12 +326,31 @@ function ConnectionForm({
   const parsedCompact = definition?.autoCompactWindow
     ? parseAutoCompact(compact)
     : { value: undefined, valid: true };
+  const parsedEnv = parseEnvRows(envRows, definition?.configEnv);
   const nameInvalid = !!existing && !copy && !name.trim();
   const compactInvalid = !!existing && !copy && !parsedCompact.valid;
+
+  function formatEnvError(error: EnvValidationError): string {
+    switch (error.kind) {
+      case "nameRequired":
+        return t("providers.envNameRequired");
+      case "invalidName":
+        return t("providers.envInvalidName");
+      case "duplicate":
+        return t("providers.envDuplicate", { name: error.name });
+      case "reserved":
+        return t("providers.envReserved", { variable: error.variable });
+      case "invalidValue":
+        return t("providers.envInvalidValue");
+      case "tooMany":
+        return t("providers.envTooMany", { max: error.max });
+    }
+  }
 
   function scheduleMutable(
     next: {
       name: string;
+      envRows: readonly EnvRow[];
       compact: string;
       idle: string;
       nativeTitles: boolean;
@@ -303,12 +362,19 @@ function ConnectionForm({
     const compactResult = definition?.autoCompactWindow
       ? parseAutoCompact(next.compact)
       : { value: undefined, valid: true };
-    if (!trimmedName || trimmedName.length > 100 || !compactResult.valid) {
+    const envResult = parseEnvRows(next.envRows, definition?.configEnv);
+    if (
+      !trimmedName ||
+      trimmedName.length > 100 ||
+      !compactResult.valid ||
+      !envResult.valid
+    ) {
       autoSave.cancelPending();
       return;
     }
     const patch: MutablePatch = {
       name: trimmedName,
+      env: envResult.env,
       autoCompactWindow: compactResult.value,
       idleCompaction: next.idle === "default" ? undefined : next.idle,
       ...(definition?.nativeTitles
@@ -329,6 +395,7 @@ function ConnectionForm({
     if (!existing) return;
     setCommand(existing.command ?? item.command ?? "");
     setArgs(existing.args ?? item.args ?? []);
+    setEnvRows(toEnvRows(existing.env));
     setLaunch(existingLaunch(existing, antigravity, customExecutable));
     setDirectory(existing.configDir ?? "");
     setShadow(existing.shadowHome ?? "");
@@ -344,6 +411,38 @@ function ConnectionForm({
     autoSave.cancelPending();
   }
 
+  function addEnvRow() {
+    const row = createEmptyEnvRow();
+    setEnvRows((prev) => [...prev, row]);
+    requestAnimationFrame(() => {
+      envInputRefs.current.get(row.id)?.focus();
+    });
+  }
+
+  function updateEnvRow(
+    rowId: number,
+    field: "key" | "value",
+    nextValue: string,
+  ) {
+    const nextRows = envRows.map((row) =>
+      row.id === rowId ? { ...row, [field]: nextValue } : row,
+    );
+    setEnvRows(nextRows);
+    scheduleMutable(
+      { name, envRows: nextRows, compact, idle, nativeTitles },
+      "debounced",
+    );
+  }
+
+  function removeEnvRow(rowId: number) {
+    const nextRows = envRows.filter((row) => row.id !== rowId);
+    setEnvRows(nextRows);
+    scheduleMutable(
+      { name, envRows: nextRows, compact, idle, nativeTitles },
+      "immediate",
+    );
+  }
+
   const save = useMutation({
     mutationFn: () =>
       api<Provider>("/providers", {
@@ -355,6 +454,7 @@ function ConnectionForm({
         enabled: copy || (existing?.enabled ?? true),
         command: executable,
         args,
+        env: parsedEnv.env,
         configDir: configDir || undefined,
         newProfile: newProfile || undefined,
         shadowHome: shadowHome || undefined,
@@ -395,7 +495,7 @@ function ConnectionForm({
           autoSave.flush();
           return;
         }
-        if (name.trim() && !disabled) save.mutate();
+        if (name.trim() && parsedEnv.valid && !disabled) save.mutate();
       }}
     >
       <SettingsGroup title={t("providers.configuration")}>
@@ -414,7 +514,7 @@ function ConnectionForm({
                 const nextName = e.target.value;
                 setName(nextName);
                 scheduleMutable(
-                  { name: nextName, compact, idle, nativeTitles },
+                  { name: nextName, envRows, compact, idle, nativeTitles },
                   "debounced",
                 );
               }}
@@ -561,7 +661,7 @@ function ConnectionForm({
                   const nextCompact = e.target.value;
                   setCompact(nextCompact);
                   scheduleMutable(
-                    { name, compact: nextCompact, idle, nativeTitles },
+                    { name, envRows, compact: nextCompact, idle, nativeTitles },
                     "debounced",
                   );
                 }}
@@ -584,7 +684,7 @@ function ConnectionForm({
             onChange={(nextIdle) => {
               setIdle(nextIdle);
               scheduleMutable(
-                { name, compact, idle: nextIdle, nativeTitles },
+                { name, envRows, compact, idle: nextIdle, nativeTitles },
                 "immediate",
               );
             }}
@@ -608,7 +708,13 @@ function ConnectionForm({
               onCheckedChange={(nextNativeTitles) => {
                 setNativeTitles(nextNativeTitles);
                 scheduleMutable(
-                  { name, compact, idle, nativeTitles: nextNativeTitles },
+                  {
+                    name,
+                    envRows,
+                    compact,
+                    idle,
+                    nativeTitles: nextNativeTitles,
+                  },
                   "immediate",
                 );
               }}
@@ -716,6 +822,129 @@ function ConnectionForm({
             </div>
           </SettingsRow>
         )}
+        <Field
+          className="settings-row provider-env-field"
+          orientation="responsive"
+        >
+          <FieldContent>
+            <FieldTitle id={id + "-env"}>{t("providers.env")}</FieldTitle>
+            <FieldDescription id={id + "-env-description"}>
+              {t("providers.envHint")}
+            </FieldDescription>
+          </FieldContent>
+          <div className="settings-control">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={disabled || envRows.length >= MAX_ENV_VARS}
+              onClick={addEnvRow}
+            >
+              <Plus data-icon="inline-start" />
+              {t("providers.addEnv")}
+            </Button>
+          </div>
+          {(envRows.length > 0 || parsedEnv.listError) && (
+            <div
+              className="provider-env-list"
+              role="group"
+              aria-labelledby={id + "-env"}
+            >
+              {envRows.map((row, index) => {
+                const rowError = parsedEnv.rowErrors[row.id];
+                const errorId = `${id}-env-error-${row.id}`;
+                const keyInvalid =
+                  !!rowError && rowError.kind !== "invalidValue";
+                const valueInvalid = rowError?.kind === "invalidValue";
+                return (
+                  <div key={row.id} className="provider-env-row">
+                    <Input
+                      ref={(el) => {
+                        if (el) envInputRefs.current.set(row.id, el);
+                        else envInputRefs.current.delete(row.id);
+                      }}
+                      className="font-mono text-xs"
+                      aria-label={t("providers.envName", { index: index + 1 })}
+                      aria-invalid={keyInvalid || undefined}
+                      aria-describedby={keyInvalid ? errorId : undefined}
+                      value={row.key}
+                      placeholder="HTTPS_PROXY"
+                      disabled={disabled}
+                      autoComplete="off"
+                      spellCheck={false}
+                      onChange={(event) =>
+                        updateEnvRow(row.id, "key", event.target.value)
+                      }
+                      onPaste={(event) => {
+                        const pasted = parseEnvPaste(
+                          event.clipboardData.getData("text"),
+                        );
+                        if (!pasted) return;
+                        event.preventDefault();
+                        const nextRows = applyEnvPaste(envRows, row.id, pasted);
+                        setEnvRows(nextRows);
+                        scheduleMutable(
+                          {
+                            name,
+                            envRows: nextRows,
+                            compact,
+                            idle,
+                            nativeTitles,
+                          },
+                          "immediate",
+                        );
+                      }}
+                      onBlur={() => autoSave.flush()}
+                      onKeyDown={flushOnEnter}
+                    />
+                    <Input
+                      className="provider-env-value font-mono text-xs"
+                      aria-label={t("providers.envValue", { index: index + 1 })}
+                      aria-invalid={valueInvalid || undefined}
+                      aria-describedby={valueInvalid ? errorId : undefined}
+                      value={row.value}
+                      placeholder={t("providers.envValuePlaceholder")}
+                      disabled={disabled}
+                      autoComplete="off"
+                      spellCheck={false}
+                      onChange={(event) =>
+                        updateEnvRow(row.id, "value", event.target.value)
+                      }
+                      onBlur={() => autoSave.flush()}
+                      onKeyDown={flushOnEnter}
+                    />
+                    <Button
+                      type="button"
+                      size="icon-sm"
+                      variant="ghost"
+                      className="provider-env-remove"
+                      disabled={disabled}
+                      aria-label={t("providers.removeEnv", {
+                        index: index + 1,
+                      })}
+                      onClick={() => removeEnvRow(row.id)}
+                    >
+                      <Trash2 />
+                    </Button>
+                    {rowError && (
+                      <FieldError
+                        id={errorId}
+                        className="provider-env-row-error text-xs"
+                      >
+                        {formatEnvError(rowError)}
+                      </FieldError>
+                    )}
+                  </div>
+                );
+              })}
+              {parsedEnv.listError && (
+                <FieldError className="text-xs">
+                  {formatEnvError(parsedEnv.listError)}
+                </FieldError>
+              )}
+            </div>
+          )}
+        </Field>
       </SettingsGroup>
       {browse.error && <ErrorNotice error={browse.error} />}
       {save.error && <ErrorNotice error={save.error} />}
@@ -743,7 +972,11 @@ function ConnectionForm({
                 {t("common.cancel")}
               </Button>
             )}
-            <Button type="submit" size="sm" disabled={!name.trim() || disabled}>
+            <Button
+              type="submit"
+              size="sm"
+              disabled={!name.trim() || !parsedEnv.valid || disabled}
+            >
               {t(
                 copy
                   ? "providers.saveAsNew"

@@ -129,7 +129,7 @@ func (a *App) SetupProvider(ctx context.Context, id, action string) (model.Provi
 		defer cancel()
 		var err error
 		if action == "install" {
-			err = provider.InstallAntigravity(work)
+			err = provider.InstallAntigravity(work, config)
 		} else {
 			err = provider.SignInAntigravity(work, config, func(link string) {
 				a.mu.Lock()

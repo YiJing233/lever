@@ -54,6 +54,9 @@ func dshFlashPatch(ctx context.Context, path, cwd string, config model.Provider)
 	defer cancel()
 	cmd := device.Command(path, "--profile", "acp", "--dump-config")
 	cmd.Dir = cwd
+	if err := applyProfile(cmd, config); err != nil {
+		return "", err
+	}
 	data, err := device.OutputCommand(probe, cmd)
 	if err != nil {
 		// An older launcher may only implement the ACP protocol.

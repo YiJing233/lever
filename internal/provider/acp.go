@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -130,8 +131,7 @@ func openACPOptions(ctx context.Context, config model.Provider, cwd string, sink
 		contextUsage:  make(map[acp.SessionId]model.ContextUsage),
 		commandUpdate: make(chan struct{}, 1),
 	}
-	cmd := device.Command(path, config.Args...)
-	cmd.Dir = cwd
+	var cmd *exec.Cmd
 	if config.Type == "antigravity" {
 		nativeCLI := IsAntigravityCLI(config, path)
 		c.background = newAntigravityBackground()
@@ -145,6 +145,13 @@ func openACPOptions(ctx context.Context, config model.Provider, cwd string, sink
 		}
 		c.output = &antigravityOutput{onURL: onURL, cancel: cancel, nativeCLI: nativeCLI}
 		cmd.Stderr = c.output
+	} else {
+		cmd = device.Command(path, config.Args...)
+		cmd.Dir = cwd
+		if err := applyProfile(cmd, config); err != nil {
+			cancel()
+			return nil, false, err
+		}
 	}
 	c.process, err = device.StartProtocol(cmd, func(w io.Writer, r io.Reader) <-chan struct{} {
 		if c.output != nil {

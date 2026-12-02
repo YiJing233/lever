@@ -136,6 +136,19 @@ func main() {
 			os.Exit(2)
 		}
 	}
+	if expected := os.Getenv("LEVER_FIXTURE_EXPECT_ENV"); expected != "" {
+		key, want, ok := strings.Cut(expected, "=")
+		if !ok || os.Getenv(key) != want {
+			fmt.Fprintf(os.Stderr, "unexpected env %s=%q\n", key, os.Getenv(key))
+			os.Exit(2)
+		}
+	}
+	if path := os.Getenv("LEVER_FIXTURE_ENV_LOG_FILE"); path != "" {
+		if f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600); err == nil {
+			_, _ = fmt.Fprintf(f, "%s %s\n", name, os.Getenv("LEVER_TEST_PROXY"))
+			_ = f.Close()
+		}
+	}
 	if nativeAGY && slices.Equal(os.Args[1:], []string{"acp", "--login"}) {
 		fmt.Println("Paste the fixture agy login code:")
 		var code string

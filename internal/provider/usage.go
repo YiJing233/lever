@@ -108,7 +108,10 @@ func readAntigravityUsage(ctx context.Context, config model.Provider, home strin
 	// OAuth login page whenever silent auth fails or times out during token refresh.
 	cmd.Stdin = strings.NewReader("")
 	device.Detach(cmd)
-	cmd.Env = append(cmd.Env, "AGY_CLI_DISABLE_AUTO_UPDATE=true")
+	if err := applyProfile(cmd, config); err != nil {
+		return nil, err
+	}
+	cmd.Env = setEnv(cmd.Env, "AGY_CLI_DISABLE_AUTO_UPDATE=true")
 	data, err := device.OutputCommand(usageCtx, cmd)
 	if err != nil {
 		return nil, errors.New("agy could not read subscription usage")

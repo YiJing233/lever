@@ -50,6 +50,7 @@ export const providerConfiguration = (p: ProviderInfo): Provider => ({
   enabled: p.enabled,
   command: p.command,
   args: p.args,
+  env: p.env,
   configDir: p.configDir,
   shadowHome: p.shadowHome,
   autoCompactWindow: p.autoCompactWindow,

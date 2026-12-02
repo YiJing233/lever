@@ -209,6 +209,9 @@ func validateProvider(config model.Provider) error {
 			return invalid("Invalid runtime argument")
 		}
 	}
+	if err := provider.ValidateEnv(config); err != nil {
+		return invalid(err.Error())
+	}
 	if config.ConfigDir != "" && definition[index].ConfigEnv == "" {
 		return invalid("This runtime does not support a custom configuration directory")
 	}
@@ -300,6 +303,9 @@ func (a *App) saveProviderLocked(ctx context.Context, input ProviderInput, creat
 	if config.Args == nil {
 		config.Args = []string{}
 	}
+	if len(config.Env) == 0 {
+		config.Env = nil
+	}
 	if creating {
 		if config.ID == "" {
 			config.ID = ID()
@@ -328,6 +334,7 @@ func (a *App) saveProviderLocked(ctx context.Context, input ProviderInput, creat
 			return config, err
 		}
 	}
+	var envChanged bool
 	err = a.Store.Write(ctx, func(tx *sql.Tx) error {
 		if !creating {
 			old, err := store.Get[model.Provider](ctx, tx, "SELECT data FROM providers WHERE id=?", config.ID)
@@ -340,6 +347,7 @@ func (a *App) saveProviderLocked(ctx context.Context, input ProviderInput, creat
 			}
 			config.HiddenModels = old.HiddenModels
 			config.ManagedProfile = old.ManagedProfile
+			envChanged = !maps.Equal(old.Env, config.Env)
 			if old.Enabled && !config.Enabled {
 				var count int
 				if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM runs WHERE json_extract(data,'$.selection.provider')=? AND status IN ('starting','running','waiting_user','cancelling','unknown','queued','steering')", config.ID).Scan(&count); err != nil {
@@ -353,7 +361,13 @@ func (a *App) saveProviderLocked(ctx context.Context, input ProviderInput, creat
 		if _, err := tx.ExecContext(ctx, "INSERT INTO providers(id,data) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data", config.ID, store.JSON(config)); err != nil {
 			return err
 		}
-		return store.Event(tx, model.Event{Type: "providers"})
+		if err := store.Event(tx, model.Event{Type: "providers"}); err != nil {
+			return err
+		}
+		if envChanged {
+			return store.Event(tx, model.Event{Type: "provider-usage"})
+		}
+		return nil
 	})
 	if err != nil && newProfile {
 		_ = os.Remove(config.ConfigDir) // Only an empty, newly allocated profile can be removed.
@@ -365,6 +379,13 @@ func (a *App) saveProviderLocked(ctx context.Context, input ProviderInput, creat
 		if starterErr := a.initStarterAgentLocked(); starterErr != nil {
 			// The connection is durable. The pending starter is retried on startup.
 			slog.Warn("initialize starter Agent after connecting runtime", "error", starterErr)
+		}
+	}
+	if err == nil && envChanged {
+		a.invalidateProviderCatalogsLocked(config.ID, false)
+		a.invalidateProviderUsageLocked(config.ID, false)
+		if config.Type == "claude" {
+			a.evictClaudeSessions(provider.EvictFilter{ProviderID: config.ID})
 		}
 	}
 	if err == nil && !config.Enabled {

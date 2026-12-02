@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -182,14 +183,15 @@ func antigravityCommand(ctx context.Context, config model.Provider, path, cwd st
 		}
 		cmd := device.Command(path, args...)
 		cmd.Dir = cwd
-		env := []string{}
-		for _, value := range cmd.Env {
-			key, _, _ := strings.Cut(value, "=")
-			if !strings.EqualFold(key, "BROWSER") {
-				env = append(env, value)
-			}
+		if err := applyProfile(cmd, config); err != nil {
+			cleanup()
+			return nil, nil, err
 		}
-		cmd.Env = append(env, "BROWSER="+browser)
+		cmd.Env = slices.DeleteFunc(cmd.Env, func(value string) bool {
+			key, _, _ := strings.Cut(value, "=")
+			return strings.EqualFold(key, "BROWSER")
+		})
+		cmd.Env = append(cmd.Env, "BROWSER="+browser)
 		return cmd, cleanup, nil
 	}
 	dir, err := antigravityDir(ctx)
@@ -238,17 +240,19 @@ func antigravityCommand(ctx context.Context, config model.Provider, path, cwd st
 			env = append(env, value)
 		}
 	}
-	cmd.Env = append(env, "GEMINI_HOME="+profile, "AGY_ACP_FORCE_FILE_STORAGE=1", "PYTHONUNBUFFERED=1", "BROWSER="+browser, "TMPDIR="+temp, "TEMP="+temp, "TMP="+temp)
-	if credential != "" {
-		cmd.Env = append(cmd.Env, credential)
+	cmd.Env = env
+	applyConfiguredEnv(cmd, config)
+	managedEnv := []string{
+		"GEMINI_HOME=" + profile,
+		"AGY_ACP_FORCE_FILE_STORAGE=1",
+		"PYTHONUNBUFFERED=1",
+		"BROWSER=" + browser,
+		"TMPDIR=" + temp,
+		"TEMP=" + temp,
+		"TMP=" + temp,
 	}
-	if runtime.GOOS == "linux" && os.Getenv("SSL_CERT_FILE") == "" && os.Getenv("SSL_CERT_DIR") == "" {
-		for _, path := range []string{os.Getenv("NIX_SSL_CERT_FILE"), "/etc/ssl/certs/ca-bundle.crt", "/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/cert.pem"} {
-			if info, err := os.Stat(path); filepath.IsAbs(path) && err == nil && info.Mode().IsRegular() {
-				cmd.Env = append(cmd.Env, "SSL_CERT_FILE="+path)
-				break
-			}
-		}
+	if credential != "" {
+		managedEnv = append(managedEnv, credential)
 	}
 	if !IsAntigravityCLI(config, path) {
 		_, harnessName := antigravityNames()
@@ -262,7 +266,16 @@ func antigravityCommand(ctx context.Context, config model.Provider, path, cwd st
 			cleanup()
 			return nil, nil, errors.New("Antigravity ACP needs localharness_external from the same release beside its executable")
 		}
-		cmd.Env = append(cmd.Env, "ANTIGRAVITY_HARNESS_PATH="+harness)
+		managedEnv = append(managedEnv, "ANTIGRAVITY_HARNESS_PATH="+harness)
+	}
+	cmd.Env = replaceEnv(cmd.Env, managedEnv)
+	if runtime.GOOS == "linux" && envValue(cmd.Env, "SSL_CERT_FILE") == "" && envValue(cmd.Env, "SSL_CERT_DIR") == "" {
+		for _, path := range []string{os.Getenv("NIX_SSL_CERT_FILE"), "/etc/ssl/certs/ca-bundle.crt", "/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/cert.pem"} {
+			if info, err := os.Stat(path); filepath.IsAbs(path) && err == nil && info.Mode().IsRegular() {
+				cmd.Env = setEnv(cmd.Env, "SSL_CERT_FILE="+path)
+				break
+			}
+		}
 	}
 	return cmd, cleanup, nil
 }

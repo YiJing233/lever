@@ -313,25 +313,26 @@ func applyProfile(cmd *exec.Cmd, config model.Provider) error {
 			return false
 		})
 	}
+	if config.Type == "claude" {
+		applyClaudeEnvironment(cmd, config)
+	}
+	applyConfiguredEnv(cmd, config)
 	dir := config.ConfigDir
 	if config.ShadowHome != "" {
 		shared := baseConfigurationDirectory(config)
 		if err := prepareCodexShadow(shared, config.ShadowHome); err != nil {
 			return err
 		}
-		if os.Getenv("CODEX_SQLITE_HOME") == "" {
-			cmd.Env = append(cmd.Env, "CODEX_SQLITE_HOME="+shared)
+		if envValue(cmd.Env, "CODEX_SQLITE_HOME") == "" {
+			cmd.Env = setEnv(cmd.Env, "CODEX_SQLITE_HOME="+shared)
 		}
 		dir = config.ShadowHome
 	}
 	if name := configVariable(config.Type); name != "" && dir != "" {
-		cmd.Env = append(cmd.Env, name+"="+dir)
+		cmd.Env = setEnv(cmd.Env, name+"="+dir)
 	}
 	if config.AutoCompactWindow != 0 {
-		cmd.Env = append(cmd.Env, "CLAUDE_CODE_AUTO_COMPACT_WINDOW="+strconv.Itoa(config.AutoCompactWindow))
-	}
-	if config.Type == "claude" {
-		applyClaudeEnvironment(cmd, config)
+		cmd.Env = setEnv(cmd.Env, "CLAUDE_CODE_AUTO_COMPACT_WINDOW="+strconv.Itoa(config.AutoCompactWindow))
 	}
 	return nil
 }

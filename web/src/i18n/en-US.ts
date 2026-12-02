@@ -1626,6 +1626,23 @@ export const enUS = {
   "providers.argument": "Argument {{index}}",
   "providers.addArgument": "Add argument",
   "providers.removeArgument": "Remove argument {{index}}",
+  "providers.env": "Environment variables",
+  "providers.envHint":
+    "Passed to the runtime process. Overrides inherited values.",
+  "providers.envName": "Variable name {{index}}",
+  "providers.envValue": "Variable value {{index}}",
+  "providers.envValuePlaceholder": "Value",
+  "providers.addEnv": "Add variable",
+  "providers.removeEnv": "Remove variable {{index}}",
+  "providers.envNameRequired": "Enter a variable name.",
+  "providers.envInvalidName":
+    "Use letters, numbers, and underscores, starting with a letter or underscore.",
+  "providers.envDuplicate": "{{name}} is already defined.",
+  "providers.envReserved":
+    "Use the configuration directory setting instead of {{variable}}.",
+  "providers.envInvalidValue":
+    "Value must be a single line up to 16,384 characters.",
+  "providers.envTooMany": "Up to {{max}} environment variables are supported.",
   "providers.edit": "Edit {{name}}",
   "providers.remove": "Remove {{name}}",
   "providers.enabled": "Enable {{name}}",

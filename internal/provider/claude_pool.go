@@ -461,6 +461,7 @@ func claudeLaunchFingerprint(in Input, executablePath, cwd, entrypoint string, a
 		Executable          string
 		ProviderID          string
 		ProviderArgs        []string
+		ProviderEnv         map[string]string
 		ConfigDir           string
 		ManagedProfile      bool
 		AutoCompactWindow   int
@@ -483,6 +484,7 @@ func claudeLaunchFingerprint(in Input, executablePath, cwd, entrypoint string, a
 		Executable:          executablePath,
 		ProviderID:          in.Provider.ID,
 		ProviderArgs:        in.Provider.Args,
+		ProviderEnv:         in.Provider.Env,
 		ConfigDir:           ConfigurationDirectory(in.Provider),
 		ManagedProfile:      in.Provider.ManagedProfile,
 		AutoCompactWindow:   in.Provider.AutoCompactWindow,

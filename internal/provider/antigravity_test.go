@@ -183,7 +183,7 @@ func TestAntigravityInstallVerifiesAndPublishesBothFiles(t *testing.T) {
 	defer server.Close()
 	release := antigravityRelease{URL: server.URL, SHA256: fmt.Sprintf("%x", sha256.Sum256(archive.Bytes())), ArchiveBytes: int64(archive.Len()), ExecutableBytes: 6, HarnessBytes: 6}
 	ctx := WithStateDir(context.Background(), t.TempDir())
-	if err := installAntigravity(ctx, release); err != nil {
+	if err := installAntigravity(ctx, release, nil); err != nil {
 		t.Fatal(err)
 	}
 	dir, _ := antigravityInstallDir(ctx)
@@ -195,13 +195,13 @@ func TestAntigravityInstallVerifiesAndPublishesBothFiles(t *testing.T) {
 	}
 	bad := release
 	bad.SHA256 = strings.Repeat("0", 64)
-	if err := installAntigravity(ctx, bad); err == nil {
+	if err := installAntigravity(ctx, bad, nil); err == nil {
 		t.Fatal("unverified archive published")
 	}
 	if data, err := os.ReadFile(filepath.Join(dir, name)); err != nil || string(data) != "binary" {
 		t.Fatal("failed installation changed existing files", err)
 	}
-	if err := installAntigravity(ctx, release); err != nil || !antigravityInstalled(dir, release) {
+	if err := installAntigravity(ctx, release, nil); err != nil || !antigravityInstalled(dir, release) {
 		t.Fatal("incomplete installation was not repaired", err)
 	}
 	stages, _ := filepath.Glob(filepath.Join(filepath.Dir(dir), ".install-*"))

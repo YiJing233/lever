@@ -401,3 +401,153 @@ func TestProviderConfigurationDirectoryIsConsistentAndImmutable(t *testing.T) {
 		})
 	}
 }
+
+func TestProviderExecutionEnvironmentReachesAllProvidersAndUpdatesInPlace(t *testing.T) {
+	f := newFixture(t)
+	const (
+		proxyKey = "LEVER_TEST_PROXY"
+		proxyV1  = "http://proxy-v1.example:8118"
+		proxyV2  = "http://proxy-v2.example:8118"
+	)
+
+	// Validation rejects invalid names, newline values, and reserved config-dir vars.
+	invalidCases := []model.Provider{
+		{PluginID: "lever.codex", ContributionID: "codex", Type: "codex", Name: "Bad key", Enabled: true, Env: map[string]string{"1INVALID": "1"}},
+		{PluginID: "lever.codex", ContributionID: "codex", Type: "codex", Name: "Bad value", Enabled: true, Env: map[string]string{"FOO": "a\nb"}},
+		{PluginID: "lever.codex", ContributionID: "codex", Type: "codex", Name: "Reserved codex", Enabled: true, Env: map[string]string{"CODEX_HOME": "/tmp/x"}},
+		{PluginID: "lever.claude", ContributionID: "claude", Type: "claude", Name: "Reserved claude", Enabled: true, Env: map[string]string{"claude_config_dir": "/tmp/x"}},
+		{PluginID: "lever.pi", ContributionID: "pi", Type: "pi", Name: "Reserved pi", Enabled: true, Env: map[string]string{"PI_CODING_AGENT_DIR": "/tmp/x"}},
+	}
+	for _, bad := range invalidCases {
+		f.request("POST", "/providers", bad, 400, nil)
+	}
+
+	// Host carries a stale value; every configured provider must override it.
+	t.Setenv(proxyKey, "http://host-stale.example:9999")
+	t.Setenv("LEVER_FIXTURE_EXPECT_ENV", proxyKey+"="+proxyV1)
+
+	// Load default built-in providers (codex, claude, antigravity, pi, dsh) and add custom ACP + managed Antigravity.
+	var initial []model.ProviderInfo
+	f.request("GET", "/providers", nil, 200, &initial)
+	byID := map[string]model.Provider{}
+	for _, info := range initial {
+		byID[info.ID] = info.Provider
+	}
+
+	customACP := model.Provider{
+		PluginID: "lever.acp", ContributionID: "acp", Type: "acp",
+		Name: "ACP with env", Enabled: true,
+		Command: os.Getenv("LEVER_CODEX_PATH"), Args: []string{"--acp", "env-acp"},
+		Env: map[string]string{proxyKey: proxyV1},
+	}
+	f.request("POST", "/providers", customACP, 200, &customACP)
+
+	managedAGY := f.antigravityProvider("Managed AGY with env")
+	managedAGY.ID, managedAGY.AuthMethod = "", "gemini-api-key"
+	managedAGY.Env = map[string]string{proxyKey: proxyV1}
+	managedInput := struct {
+		model.Provider
+		APIKey string `json:"apiKey"`
+	}{managedAGY, "fixture-gemini-key"}
+	f.request("POST", "/providers", managedInput, 200, &managedAGY)
+
+	// Update existing built-in providers in place (env is mutable, never 409).
+	for _, id := range []string{"codex", "claude", "antigravity", "pi", "dsh"} {
+		cfg, ok := byID[id]
+		if !ok {
+			t.Fatalf("missing built-in provider %s", id)
+		}
+		cfg.Env = map[string]string{proxyKey: proxyV1}
+		f.request("POST", "/providers", cfg, 200, &cfg)
+		byID[id] = cfg
+	}
+
+	// Verify probe, login command, model discovery, usage (where supported), and turns across all providers.
+	allProviders := []model.Provider{
+		byID["codex"],
+		byID["claude"],
+		byID["antigravity"],
+		byID["pi"],
+		byID["dsh"],
+		customACP,
+		managedAGY,
+	}
+	for _, cfg := range allProviders {
+		info := provider.Probe(provider.WithStateDir(t.Context(), f.a.Store.Dir), cfg)
+		if !info.Installed || info.Error != "" {
+			t.Fatalf("%s: probe failed with configured env: %+v", cfg.ID, info)
+		}
+		if info.CanLogin {
+			cmd, err := provider.LoginCommand(provider.WithStateDir(t.Context(), f.a.Store.Dir), cfg)
+			if err != nil {
+				t.Fatalf("%s: LoginCommand failed: %v", cfg.ID, err)
+			}
+			if !slices.Contains(cmd.Env, proxyKey+"="+proxyV1) {
+				t.Fatalf("%s: LoginCommand missing configured env %s", cfg.ID, proxyKey)
+			}
+		}
+		var catalog model.Catalog
+		f.request("GET", "/providers/"+cfg.ID+"/models?cwd="+url.QueryEscape(f.root)+"&refresh=true", nil, 200, &catalog)
+		if len(catalog.Models) == 0 || catalog.Provisional {
+			t.Fatalf("%s: catalog discovery failed with configured env: %+v", cfg.ID, catalog)
+		}
+		if cfg.ID == "codex" || cfg.ID == "claude" || cfg.ID == "antigravity" {
+			var usage model.ProviderUsage
+			f.request("GET", "/providers/"+cfg.ID+"/usage?refresh=true", nil, 200, &usage)
+			if len(usage.Windows) == 0 {
+				t.Fatalf("%s: usage discovery failed with configured env: %+v", cfg.ID, usage)
+			}
+		}
+		var agent model.Agent
+		f.request("POST", "/agents", model.Agent{
+			Name: "Env " + cfg.ID,
+			Profile: model.Profile{
+				Provider: cfg.ID,
+				Scope:    model.Scope{Roots: []model.Root{{ID: "root", Path: f.root}}, PrimaryRootID: "root"},
+			},
+		}, 200, &agent)
+		chat := f.chat(agent)
+		f.wait(f.send(chat.ID, "main", "", "verify execution env").ID, "completed")
+	}
+
+	// Editing env in place on Claude invalidates any parked resident process,
+	// delivers the updated value on the next turn, and preserves the session binding.
+	logFile := filepath.Join(t.TempDir(), "env.log")
+	t.Setenv("LEVER_FIXTURE_ENV_LOG_FILE", logFile)
+	claudeCfg := byID["claude"]
+	claudeChat := f.chat(f.agent(claudeCfg.ID))
+	first := f.wait(f.send(claudeChat.ID, "main", "", "claude env v1").ID, "completed")
+
+	t.Setenv("LEVER_FIXTURE_EXPECT_ENV", proxyKey+"="+proxyV2)
+	claudeCfg.Env = map[string]string{proxyKey: proxyV2}
+	f.request("POST", "/providers", claudeCfg, 200, &claudeCfg)
+
+	second := f.wait(f.send(claudeChat.ID, "main", "", "claude env v2").ID, "completed")
+	if second.SessionID != first.SessionID || second.Handoff {
+		t.Fatalf("updating env broke session binding: first=%+v second=%+v", first, second)
+	}
+	logged, err := os.ReadFile(logFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(logged), proxyV1) || !strings.Contains(string(logged), proxyV2) {
+		t.Fatalf("expected Claude to respawn with updated env; log:\n%s", string(logged))
+	}
+
+	// Configured env survives restart and clears cleanly when removed.
+	restartProviderFixture(t, f)
+	var afterRestart []model.ProviderInfo
+	f.request("GET", "/providers", nil, 200, &afterRestart)
+	idx := slices.IndexFunc(afterRestart, func(p model.ProviderInfo) bool { return p.ID == "claude" })
+	if idx < 0 || afterRestart[idx].Env[proxyKey] != proxyV2 {
+		t.Fatalf("env did not survive restart: %+v", afterRestart)
+	}
+	t.Setenv("LEVER_FIXTURE_EXPECT_ENV", "")
+	cleared := afterRestart[idx].Provider
+	cleared.Env = nil
+	var savedCleared model.Provider
+	f.request("POST", "/providers", cleared, 200, &savedCleared)
+	if len(savedCleared.Env) != 0 {
+		t.Fatalf("expected cleared env, got %+v", savedCleared.Env)
+	}
+}

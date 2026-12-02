@@ -1483,6 +1483,7 @@ export interface Provider {
   enabled: boolean;
   command: string;
   args: string[];
+  env?: { [key: string]: string};
   configDir?: string;
   shadowHome?: string;
   autoCompactWindow?: number /* int */;

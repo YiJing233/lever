@@ -12,6 +12,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+
+	"lever/internal/model"
 )
 
 // Pinned official ACP Registry release. Download verification precedes extraction
@@ -32,12 +34,12 @@ var antigravityReleases = map[string]antigravityRelease{
 	"windows-arm64": {"https://dl.google.com/agy-extensions/releases/windows/agy-acp-server-1.4.5-windows-arm64.zip", "ab0a9aac8349e08ef289be6d16da8f89e3abe60eba5158032ef78c4a1220261c", 102703121, 62293488, 139322008},
 }
 
-func InstallAntigravity(ctx context.Context) error {
+func InstallAntigravity(ctx context.Context, config model.Provider) error {
 	release, ok := antigravityReleases[runtime.GOOS+"-"+runtime.GOARCH]
 	if !ok {
 		return errors.New("No managed Antigravity runtime is available for this platform")
 	}
-	return installAntigravity(ctx, release)
+	return installAntigravity(ctx, release, config.Env)
 }
 
 func antigravityInstalled(dir string, release antigravityRelease) bool {
@@ -51,7 +53,7 @@ func antigravityInstalled(dir string, release antigravityRelease) bool {
 	return true
 }
 
-func installAntigravity(ctx context.Context, release antigravityRelease) error {
+func installAntigravity(ctx context.Context, release antigravityRelease, env map[string]string) error {
 	dir, err := antigravityInstallDir(ctx)
 	if err != nil {
 		return err
@@ -71,7 +73,7 @@ func installAntigravity(ctx context.Context, release antigravityRelease) error {
 	if err != nil {
 		return err
 	}
-	response, err := http.DefaultClient.Do(req)
+	response, err := httpClientForEnv(env).Do(req)
 	if err != nil {
 		return fmt.Errorf("Download Antigravity: %w", err)
 	}
