@@ -1058,12 +1058,14 @@ body:has([data-note-image-resizing]) .task-note-image-toolbar {
   width: 100%;
   border-collapse: collapse;
   table-layout: fixed;
+  font-variant-numeric: tabular-nums;
 }
 .task-note-prose :is(th, td) {
   position: relative;
   padding: 6px 10px;
   vertical-align: top;
   border: 1px solid var(--border);
+  overflow-wrap: break-word;
 }
 .task-note-prose th {
   background: var(--muted);

@@ -2119,33 +2119,120 @@ button:focus-visible,
 }
 .conversation > .run-content .chat-response > .response-table-block {
   align-self: center;
-  width: min-content;
-  min-width: 100%;
-  max-width: calc(100cqw - 2 * var(--conversation-gutter));
+  width: min(
+    max(100%, var(--table-pref-width, 100%)),
+    calc(100cqw - 2 * var(--conversation-gutter))
+  );
 }
-/* Let the browser distribute the available width before falling back to scroll. */
+.response-table-actions {
+  position: absolute;
+  bottom: 100%;
+  right: 0;
+  z-index: 10;
+  display: inline-flex;
+  padding-bottom: 4px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 150ms ease;
+}
+.response-table-block:hover > .response-table-actions,
+.response-table-block:has(:focus-visible) > .response-table-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+@media (pointer: coarse), (hover: none) {
+  .response-table-actions {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .response-table-actions,
+  .response-table-frame::before,
+  .response-table-frame::after {
+    transition: none;
+  }
+}
+.response-table-frame:has(> .response-table-scroll:focus-visible) {
+  border-color: color-mix(in oklch, var(--foreground) 30%, transparent);
+}
+.response-table-frame::before,
+.response-table-frame::after {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  z-index: 2;
+  width: 20px;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 150ms ease;
+}
+.response-table-frame::before {
+  left: 0;
+  background: linear-gradient(
+    to right,
+    color-mix(in oklch, var(--foreground) 9%, transparent),
+    transparent
+  );
+}
+.response-table-frame::after {
+  right: 0;
+  background: linear-gradient(
+    to left,
+    color-mix(in oklch, var(--foreground) 9%, transparent),
+    transparent
+  );
+}
+.dark .response-table-frame::before {
+  background: linear-gradient(
+    to right,
+    color-mix(in oklch, var(--background) 82%, transparent),
+    transparent
+  );
+}
+.dark .response-table-frame::after {
+  background: linear-gradient(
+    to left,
+    color-mix(in oklch, var(--background) 82%, transparent),
+    transparent
+  );
+}
+.response-table-frame[data-scroll-left]::before,
+.response-table-frame[data-scroll-right]::after {
+  opacity: 1;
+}
+/* Keep columns readable and scroll horizontally rather than crushing wide tables. */
 .response-table {
   width: 100%;
+  min-width: max(100%, var(--table-min-width, 0px));
   border-collapse: collapse;
   font-size: var(--chat-font-size, 14px);
-  line-height: 1.6;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.55;
 }
 .response-table :is(th, td) {
   min-width: 6em;
-  max-width: 28rem;
-  padding-inline: 0.75em;
+  padding: 0.55em 0.75em;
   vertical-align: top;
   font-size: inherit;
   line-height: inherit;
   white-space: normal;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
+}
+.response-table[data-sized] :is(th, td) {
+  min-width: 3.5em;
+}
+.response-table th {
+  text-wrap: balance;
 }
 .response-table [data-streamdown="inline-code"] {
-  font-size: inherit;
+  font-size: 0.92em;
+  overflow-wrap: break-word;
 }
 .response-table-preview thead {
   position: sticky;
   top: 0;
+  z-index: 1;
   background: var(--muted);
 }
 .run-work {
@@ -3259,14 +3346,21 @@ button:focus-visible,
   background: var(--background);
 }
 .file-markdown {
+  container-type: inline-size;
   flex: 1;
   min-height: 0;
   overflow: auto;
   padding: 28px clamp(20px, 5%, 64px) 48px;
 }
 .file-markdown > div {
+  display: flex;
+  flex-direction: column;
   max-width: 800px;
   margin-inline: auto;
+}
+.file-markdown > div > .response-table-block {
+  align-self: center;
+  width: min(max(100%, var(--table-pref-width, 100%)), 100cqw);
 }
 .file-markdown a[href] {
   text-decoration: underline;

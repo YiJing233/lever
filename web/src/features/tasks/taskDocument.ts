@@ -13,11 +13,17 @@ import {
 } from "@tiptap/pm/model";
 import { Plugin, PluginKey } from "@tiptap/pm/state";
 import { Mapping, ReplaceStep } from "@tiptap/pm/transform";
-import { DecorationSet } from "@tiptap/pm/view";
-import { TableKit } from "@tiptap/extension-table";
+import { DecorationSet, type EditorView } from "@tiptap/pm/view";
+import { TableKit, TableView } from "@tiptap/extension-table";
 import { MarkdownManager } from "@tiptap/markdown";
 import { ReactNodeViewRenderer } from "@tiptap/react";
 import type { Agent, TaskExecution, TaskWorkflow } from "@/api/types.gen";
+import {
+  computeTableLayout,
+  measurePlainCellText,
+  type TableCellMetric,
+  type TableLayoutMetrics,
+} from "@/components/ai-elements/table-layout";
 import {
   promptStarter,
   textPrompt,
@@ -761,6 +767,139 @@ const NoteCellFill = Extension.create({
   },
 });
 
+const NOTE_CELL_MIN_WIDTH = 72;
+const NOTE_DEFAULT_COLUMN_MIN_WIDTH = 96;
+const NOTE_TABLE_SAMPLE_ROWS = 48;
+
+function tableColumnCount(node: ProseMirrorNode): number {
+  const row = node.firstChild;
+  if (!row) return 0;
+  let count = 0;
+  for (let i = 0; i < row.childCount; i++) {
+    const span = Number(row.child(i).attrs.colspan);
+    count += Number.isFinite(span) && span > 1 ? span : 1;
+  }
+  return count;
+}
+
+function hasManualColumnWidths(node: ProseMirrorNode): boolean {
+  const row = node.firstChild;
+  if (!row) return false;
+  for (let i = 0; i < row.childCount; i++) {
+    const colwidth = row.child(i).attrs.colwidth;
+    if (
+      Array.isArray(colwidth) &&
+      colwidth.some((width) => Number(width) > 0)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function analyzeNoteTable(node: ProseMirrorNode): TableLayoutMetrics | null {
+  const rowLimit = Math.min(node.childCount, NOTE_TABLE_SAMPLE_ROWS);
+  if (rowLimit === 0) return null;
+
+  let headerRow: TableCellMetric[] = [];
+  const bodyRows: TableCellMetric[][] = [];
+
+  for (let r = 0; r < rowLimit; r++) {
+    const row = node.child(r);
+    const metrics: TableCellMetric[] = [];
+    let allHeader = row.childCount > 0;
+
+    for (let c = 0; c < row.childCount; c++) {
+      const cell = row.child(c);
+      const colspan = Number(cell.attrs.colspan);
+      const rowspan = Number(cell.attrs.rowspan);
+      if (colspan > 1 || rowspan > 1) return null;
+      if (cell.type.name !== "tableHeader") allHeader = false;
+      const text = cell.textBetween(0, cell.content.size, "\n", " ");
+      metrics.push(measurePlainCellText(text));
+    }
+
+    if (r === 0 && allHeader) {
+      headerRow = metrics;
+    } else {
+      bodyRows.push(metrics);
+    }
+  }
+
+  return computeTableLayout(headerRow, bodyRows);
+}
+
+class NoteTableView extends TableView {
+  private autoLayout: TableLayoutMetrics | null = null;
+  private lastColumnCount = 0;
+  private hadManualWidths = false;
+  private distributedEvenly = false;
+
+  constructor(
+    node: ProseMirrorNode,
+    cellMinWidth: number,
+    view?: EditorView,
+    HTMLAttributes?: Record<string, unknown>,
+  ) {
+    super(node, cellMinWidth, view, HTMLAttributes);
+    this.syncAdaptiveLayout(node, true);
+  }
+
+  override update(node: ProseMirrorNode): boolean {
+    const updated = super.update(node);
+    if (!updated) return false;
+    this.syncAdaptiveLayout(node, false);
+    return true;
+  }
+
+  private syncAdaptiveLayout(node: ProseMirrorNode, initial: boolean) {
+    const colCount = tableColumnCount(node);
+    const manual = hasManualColumnWidths(node);
+
+    if (manual) {
+      this.autoLayout = null;
+      this.distributedEvenly = false;
+      this.hadManualWidths = true;
+      this.lastColumnCount = colCount;
+      return;
+    }
+
+    // Preserve equal widths after an explicit "Distribute columns evenly" action.
+    if (!initial && this.hadManualWidths) {
+      this.autoLayout = null;
+      this.distributedEvenly = true;
+      this.hadManualWidths = false;
+    }
+
+    const structureChanged = colCount !== this.lastColumnCount;
+    if (initial || (structureChanged && !this.distributedEvenly)) {
+      this.autoLayout = analyzeNoteTable(node);
+      this.distributedEvenly = false;
+    }
+    this.lastColumnCount = colCount;
+
+    if (this.autoLayout && this.autoLayout.columns.length === colCount) {
+      const cols = this.colgroup.children;
+      for (let i = 0; i < cols.length; i++) {
+        const col = cols[i] as HTMLTableColElement;
+        col.style.minWidth = "";
+        col.style.width = `${this.autoLayout.columns[i].weight}%`;
+      }
+      this.table.style.width = "";
+      this.table.style.minWidth = `${this.autoLayout.minWidthEm}em`;
+      return;
+    }
+
+    if (colCount > 0) {
+      const floorPx = colCount * NOTE_DEFAULT_COLUMN_MIN_WIDTH;
+      const currentMin = Number.parseFloat(this.table.style.minWidth) || 0;
+      if (floorPx > currentMin) {
+        this.table.style.minWidth = `${floorPx}px`;
+      }
+    }
+  }
+}
+
 export const taskNoteExtensions = (noteId = "") => [
   noteStarter,
   NoteCodeBlock.configure({ noteId }),
@@ -785,6 +924,8 @@ export const taskNoteExtensions = (noteId = "") => [
       resizable: true,
       renderWrapper: true,
       allowTableNodeSelection: true,
+      cellMinWidth: NOTE_CELL_MIN_WIDTH,
+      View: NoteTableView,
     },
   }),
 ];
