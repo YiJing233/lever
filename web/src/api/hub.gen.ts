@@ -122,6 +122,13 @@ export interface ProviderCapabilities {
   skills?: boolean;
   resume?: boolean;
 }
+export interface PermissionOption {
+  id: string;
+  name?: string;
+  description?: string;
+  mode?: string;
+  nextTurnOnly?: boolean;
+}
 export interface ProviderCatalog {
   id: string;
   name: string;
@@ -130,6 +137,10 @@ export interface ProviderCatalog {
   models?: ModelOption[];
   commands?: SlashCommand[];
   capabilities?: ProviderCapabilities;
+  permissions?: PermissionOption[];
+  legacyPermissions?: PermissionOption[];
+  defaultPermission?: string;
+  policyPermissions?: { [key: string]: string};
 }
 export interface ComposerMeta {
   providers: ProviderCatalog[];
@@ -427,6 +438,7 @@ export interface Intent {
   editRunId?: string;
   referenceSource?: boolean;
   allowApprovals?: boolean;
+  permission?: string;
   text?: string;
   selection?: ModelSelection;
   attachmentIds?: string[];
