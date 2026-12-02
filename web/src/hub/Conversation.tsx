@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowLeft,
+  ArrowUp,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -11,8 +12,9 @@ import {
   History,
   ListPlus,
   Lock,
+  MessageCircle,
   MessageSquarePlus,
-  SendHorizontal,
+  MessagesCircle,
   ShieldAlert,
   Square,
   X,
@@ -26,9 +28,20 @@ import type {
   Record as Shared,
 } from "@/api/hub.gen";
 import { Badge } from "@/components/ui/badge";
+import { Bubble, BubbleContent } from "@/components/ui/bubble";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { Message, MessageContent } from "@/components/ui/message";
 import { Textarea } from "@/components/ui/textarea";
+import { usePreferences } from "@/features/settings/Preferences";
+import { cn } from "@/lib/utils";
 import { label, submit, type Workspace } from "./HubApp";
 import { readLocal, saveLocal } from "./client";
 import { createTaskFromChat } from "./Tasks";
@@ -42,6 +55,7 @@ import {
   type ResolvedQuestionItem,
   type ResolvedQuestionOutcome,
 } from "@/features/chat/questionState";
+import "@/features/nodes/node-workspace.css";
 
 export type Command = Omit<Intent, "id">;
 
@@ -156,7 +170,7 @@ function Card({
     const hiddenCount = Math.max(0, items.length - compactItems.length);
     return (
       <section
-        className="overflow-hidden rounded-xl border border-border/80 bg-card"
+        className="overflow-hidden rounded-xl border border-(--surface-border) bg-(--panel-background)"
         id={"hub-record-" + q.id}
       >
         <button
@@ -168,7 +182,7 @@ function Card({
           <div className="flex min-w-0 items-center justify-between gap-2">
             <div className="flex min-w-0 items-center gap-1.5 text-xs font-medium">
               {outcome === "auto_answered" ? (
-                <Clock className="size-3.5 shrink-0 text-amber-500" />
+                <Clock className="size-3.5 shrink-0 text-[var(--status-attention)]" />
               ) : outcome === "answered" ? (
                 <Check className="size-3.5 shrink-0 text-muted-foreground" />
               ) : (
@@ -238,7 +252,7 @@ function Card({
           )}
         </button>
         {expanded && (
-          <div className="flex flex-col gap-3 border-t border-border/60 px-3 py-2.5 text-xs">
+          <div className="flex flex-col gap-3 border-t border-(--surface-border) px-3 py-2.5 text-xs">
             {items.map((item) => {
               const { question } = item;
               const options = question.options ?? [];
@@ -341,11 +355,13 @@ function Card({
       <div className="flex items-start justify-between gap-2">
         <div className="flex items-center gap-1.5 text-[13px] font-semibold">
           {isPending ? (
-            <ShieldAlert className="size-4 shrink-0 text-amber-500" />
+            <ShieldAlert className="size-4 shrink-0 text-[var(--status-attention)]" />
           ) : (
-            <CheckCircle2 className="size-4 shrink-0 text-emerald-500" />
+            <CheckCircle2 className="size-4 shrink-0 text-[var(--status-positive)]" />
           )}
-          <span>{q.title || (q.type === "question" ? "需要回答" : "请求审批")}</span>
+          <span>
+            {q.title || (q.type === "question" ? "需要回答" : "请求审批")}
+          </span>
         </div>
         <span className="flex shrink-0 items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
           {isPending &&
@@ -404,7 +420,7 @@ function Card({
                 </legend>
                 {v.options?.map((o) => (
                   <label
-                    className="flex cursor-pointer items-start gap-2 rounded-lg border border-border bg-background px-2.5 py-2 text-[13px] hover:bg-control-hover"
+                    className="flex cursor-pointer items-start gap-2 rounded-lg border border-(--surface-border) bg-background px-2.5 py-2 text-[13px] hover:bg-control-hover"
                     key={o.id}
                   >
                     <input
@@ -447,6 +463,7 @@ function Card({
                 {allowCustom && (
                   <Input
                     type={v.secret ? "password" : "text"}
+                    className="bg-background"
                     value={customVal}
                     placeholder={
                       v.placeholder ||
@@ -562,6 +579,7 @@ export function Conversation({
   index: Shared[];
   otherUnreadCount?: number;
 }) {
+  const { preferences } = usePreferences();
   const base =
     "devices/" + device.id + (privateChat ? "/private/" : "/chats/") + chat;
   const cached =
@@ -621,15 +639,6 @@ export function Conversation({
     }
   }, [target, query.dataUpdatedAt, query.isFetching]);
 
-  useEffect(() => {
-    if (!historyOpen) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setHistoryOpen(false);
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [historyOpen]);
-
   const chatRecord =
     records.find((v) => v.kind === "chat") ??
     (chat ? index.find((v) => v.kind === "chat" && v.id === chat) : undefined);
@@ -640,10 +649,11 @@ export function Conversation({
   );
   const agentName = agentRecord?.title || "Agent";
 
-  // All historical chats and their topics belonging to this Agent on this device.
   const agentChats = useMemo(() => {
     const list = index.filter(
-      (v) => v.kind === "chat" && (!resolvedAgentId || v.agentId === resolvedAgentId),
+      (v) =>
+        v.kind === "chat" &&
+        (!resolvedAgentId || v.agentId === resolvedAgentId),
     );
     return [...list].sort((x, y) => {
       const tx = Date.parse(x.updatedAt || x.createdAt || "") || 0;
@@ -773,7 +783,9 @@ export function Conversation({
 
   const enqueue = (cmd: Command) =>
     ws.act(async () => {
-      remember(await submit(ws, { ...cmd, private: privateChat || undefined }));
+      remember(
+        await submit(ws, { ...cmd, private: privateChat || undefined }),
+      );
     });
 
   const routeLabel = privateChat
@@ -824,138 +836,144 @@ export function Conversation({
     });
   }, [agentChats, historySearch, sessionsByChat]);
 
+  const showSecondaryStrip = sessions.length > 1 || !!chatRecord?.taskId;
+
   return (
     <div className="hub-chat-view">
-      {/* Top IM Chat Header */}
-      <header className="hub-chat-header">
-        <div className="flex min-w-0 flex-1 items-center gap-2">
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            className="hub-mobile-only -ml-1.5 h-8 gap-1 px-2"
-            onClick={() => ws.go("agents")}
-            aria-label="返回对话列表"
-          >
-            <ArrowLeft className="size-4" />
-            {otherUnreadCount > 0 && (
-              <span className="rounded-full bg-muted px-1.5 py-0.5 text-[11px] font-medium tabular-nums">
-                {otherUnreadCount > 99 ? "99+" : otherUnreadCount}
-              </span>
-            )}
-          </Button>
-          <button
-            type="button"
-            onClick={() => setHistoryOpen(true)}
-            className="flex min-w-0 flex-1 items-center gap-2.5 rounded-lg px-1.5 py-1 text-left transition-colors outline-none hover:bg-control-hover focus-visible:bg-control-focus"
-          >
-            <HubAgentAvatar
-              id={resolvedAgentId || device.id}
-              name={agentName}
-              avatar={agentRecord?.avatar}
-              size="sm"
-            />
-            <span className="flex min-w-0 flex-1 flex-col">
-              <span className="flex items-center gap-1 text-[15px] leading-tight font-semibold">
-                <span className="truncate">{agentName}</span>
-                <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
-              </span>
-              <span className="truncate text-[11.5px] text-muted-foreground">
-                {chatTitle} · {device.name} · {routeLabel}
-              </span>
+      {/* Desktop-aligned 36px Top Strip */}
+      <header className="node-ws-strip">
+        <div className="tab-leading" aria-hidden="true" />
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          className="hub-mobile-only h-7 gap-1 px-1.5"
+          onClick={() => ws.go("agents")}
+          aria-label="返回对话列表"
+        >
+          <ArrowLeft className="size-4" />
+          {otherUnreadCount > 0 && (
+            <span className="rounded-full bg-muted px-1.5 py-0.5 text-[11px] font-medium tabular-nums">
+              {otherUnreadCount > 99 ? "99+" : otherUnreadCount}
             </span>
-          </button>
-        </div>
-
-        <div className="flex shrink-0 items-center gap-1">
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            onClick={() => setHistoryOpen(true)}
-            aria-label="历史对话与话题"
-            title="历史对话与话题"
-          >
-            <History data-icon="inline-start" />
-            <span className="hidden sm:inline">历史</span>
-            {agentChats.length > 0 && (
-              <span className="text-xs text-muted-foreground tabular-nums">
-                {agentChats.length}
-              </span>
-            )}
-          </Button>
-        </div>
-      </header>
-
-      {/* Topic, History & Task Quick Ribbon */}
-      {(sessions.length > 0 || agentChats.length > 0 || !!chat) && (
-        <div className="hub-topic-ribbon">
-          {sessions.map((s) => (
-            <button
-              type="button"
-              key={s.id}
-              data-active={s.id === current?.id || undefined}
-              className="hub-topic-pill"
-              onClick={() =>
-                ws.go(base + (s.type === "main" ? "" : "/topics/" + s.id))
-              }
-            >
-              {s.type === "topic" && <Hash className="size-3 opacity-70" />}
-              <span className="max-w-36 truncate">
-                {s.type === "main" ? "主会话" : s.title || "Topic"}
-              </span>
-            </button>
-          ))}
-          {agentChats.length > 0 && (
-            <button
-              type="button"
-              className="hub-topic-pill"
-              onClick={() => setHistoryOpen(true)}
-            >
-              <Clock className="size-3 opacity-70" />
-              <span>历史对话 ({agentChats.length})</span>
-            </button>
           )}
+        </Button>
+
+        <div className="node-ws-identity min-w-0 flex-1">
+          <HubAgentAvatar
+            id={resolvedAgentId || device.id}
+            name={agentName}
+            avatar={agentRecord?.avatar}
+            avatarSpec={agentRecord?.avatarSpec}
+            size="sm"
+          />
+          <strong className="truncate text-[13px] font-semibold tracking-[-0.01em] text-foreground">
+            {agentName}
+          </strong>
+          <span className="hidden truncate text-[11.5px] text-muted-foreground sm:inline">
+            · {chatTitle} · {device.name} · {routeLabel}
+          </span>
+        </div>
+
+        <div className="tab-shortcuts ml-auto">
           {chat && resolvedAgentId && agentRecord && (
-            <button
+            <Button
               type="button"
-              className="hub-topic-pill"
+              variant="ghost"
+              size="sm"
+              className="h-7 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
               onClick={() =>
                 ws.go("devices/" + device.id + "/agents/" + resolvedAgentId)
               }
             >
-              <MessageSquarePlus className="size-3 opacity-70" />
-              <span>新对话</span>
-            </button>
+              <MessageSquarePlus className="size-3.5" />
+              <span className="hidden md:inline">新对话</span>
+            </Button>
           )}
-          {chatRecord?.taskId && (
-            <button
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="h-7 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
+            onClick={() => setHistoryOpen(true)}
+            aria-label="历史对话与话题"
+            title="历史对话与话题"
+          >
+            <History className="size-3.5" />
+            <span className="hidden sm:inline">历史</span>
+            {agentChats.length > 0 && (
+              <span className="tabular-nums opacity-75">
+                {agentChats.length}
+              </span>
+            )}
+          </Button>
+          {chat && (
+            <Button
               type="button"
-              className="hub-topic-pill"
+              variant="ghost"
+              size="sm"
+              className="h-7 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                createTaskFromChat(
+                  ws,
+                  privateChat
+                    ? undefined
+                    : { deviceId: device.id, chatId: chat, sessionId: session },
+                  privateChat ? "" : (chatRecord?.title ?? ""),
+                );
+              }}
+            >
+              <ListPlus className="size-3.5" />
+              <span className="hidden lg:inline">从对话创建任务</span>
+              <span className="sr-only lg:hidden">从对话创建任务</span>
+            </Button>
+          )}
+        </div>
+      </header>
+
+      {showSecondaryStrip && (
+        <div className="hub-topic-bar">
+          {sessions.map((s) => {
+            const active = s.id === current?.id;
+            return (
+              <button
+                type="button"
+                key={s.id}
+                data-active={active || undefined}
+                className="node-ws-tab h-6 px-2 text-xs"
+                onClick={() =>
+                  ws.go(base + (s.type === "main" ? "" : "/topics/" + s.id))
+                }
+              >
+                {s.type === "topic" ? (
+                  <Hash className="size-3 opacity-70" />
+                ) : (
+                  <MessageCircle className="size-3 opacity-70" />
+                )}
+                <span className="max-w-36 truncate">
+                  {s.type === "main" ? "主会话" : s.title || "Topic"}
+                </span>
+              </button>
+            );
+          })}
+          {chatRecord?.taskId && (
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
+              className="ml-auto text-xs text-muted-foreground"
               onClick={() => ws.go("tasks/" + chatRecord.taskId)}
             >
               打开关联任务
-            </button>
-          )}
-          {chat && (
-            <button
-              type="button"
-              className="hub-topic-pill ml-auto"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => {
-                createTaskFromChat(ws, privateChat ? undefined : {deviceId:device.id,chatId:chat,sessionId:session},privateChat?"":chatRecord?.title??"");
-              }}
-            >
-              <ListPlus className="size-3 opacity-70" />
-              从对话创建任务
-            </button>
+            </Button>
           )}
         </div>
       )}
 
-      {/* Scrollable Message Thread */}
-      <div className="hub-chat-thread" ref={threadRef}>
-        <div className="mx-auto flex w-full max-w-[780px] flex-col gap-4">
+      {/* Desktop-aligned Scrollable Message Thread */}
+      <div className="chat-scroll hub-chat-thread" ref={threadRef}>
+        <div className="conversation flex flex-col gap-6">
           {query.error && (
             <div
               role="alert"
@@ -973,38 +991,45 @@ export function Conversation({
             !records.some((r) => r.id === target) && (
               <div
                 role="status"
-                className="rounded-xl border border-border bg-muted/50 px-3 py-2 text-center text-xs text-muted-foreground"
+                className="rounded-xl border border-(--surface-border) bg-(--panel-background) px-3 py-2 text-center text-xs text-muted-foreground"
               >
                 这条提醒对应的记录已移除。
               </div>
             )}
 
           {runs.length === 0 && !query.isLoading && (
-            <div className="flex flex-col items-center gap-3 py-14 text-center">
-              <HubAgentAvatar
-                id={resolvedAgentId || device.id}
-                name={agentName}
-                avatar={agentRecord?.avatar}
-                size="lg"
-              />
-              <div className="flex flex-col gap-1">
-                <div className="text-[15px] font-semibold">{agentName}</div>
-                <p className="text-xs text-muted-foreground">
-                  {chat
-                    ? "该会话暂无消息记录，在下方输入指令即可开始。"
-                    : `在 ${device.name} 上开启新对话${agentRecord?.model ? ` · ${agentRecord.model}` : ""}`}
-                </p>
+            <div className="mx-auto my-12 flex w-full max-w-[36rem] flex-col gap-3">
+              <div className="flex items-center gap-3">
+                <HubAgentAvatar
+                  id={resolvedAgentId || device.id}
+                  name={agentName}
+                  avatar={agentRecord?.avatar}
+                  avatarSpec={agentRecord?.avatarSpec}
+                  size="default"
+                />
+                <div className="min-w-0">
+                  <h2 className="truncate text-lg leading-tight font-semibold tracking-tight">
+                    {agentName}
+                  </h2>
+                  <p className="text-xs text-muted-foreground">
+                    {chat
+                      ? "该会话暂无消息记录，在下方输入指令即可开始。"
+                      : `在 ${device.name} 上开启新对话${agentRecord?.model ? ` · ${agentRecord.model}` : ""}`}
+                  </p>
+                </div>
               </div>
               {agentChats.length > 0 && !chat && (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => setHistoryOpen(true)}
-                >
-                  <History data-icon="inline-start" />
-                  查看 {agentChats.length} 个历史对话
-                </Button>
+                <div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setHistoryOpen(true)}
+                  >
+                    <History data-icon="inline-start" />
+                    查看 {agentChats.length} 个历史对话
+                  </Button>
+                </div>
               )}
             </div>
           )}
@@ -1095,64 +1120,74 @@ export function Conversation({
             ].includes(r.status ?? "");
             return (
               <section
-                className="flex flex-col gap-2.5"
+                className="run-content"
                 key={r.id}
                 id={"hub-record-" + r.id}
               >
-                {/* User message bubble */}
+                {/* User Message (Lever Desktop muted neutral bubble) */}
                 {r.text && (
-                  <div className="flex justify-end">
-                    <div className="hub-bubble-user">{r.text}</div>
-                  </div>
+                  <Message align="end" className="user-message">
+                    <MessageContent>
+                      <Bubble align="end" variant="muted">
+                        <BubbleContent className="whitespace-pre-wrap">
+                          {r.text}
+                        </BubbleContent>
+                      </Bubble>
+                    </MessageContent>
+                  </Message>
                 )}
 
-                {/* Agent response bubble */}
+                {/* Agent Response (Lever Desktop borderless prose + author header) */}
                 {(segments.length > 0 ||
                   r.error ||
                   r.files?.length ||
                   requests.length > 0 ||
                   isActive) && (
-                  <div className="flex items-start gap-2.5">
-                    <HubAgentAvatar
-                      id={resolvedAgentId || device.id}
-                      name={agentName}
-                      avatar={agentRecord?.avatar}
-                      size="sm"
-                    />
-                    <div className="flex min-w-0 flex-1 flex-col gap-2">
-                      <div className="flex items-center gap-2 text-[11.5px] text-muted-foreground">
-                        <span className="font-medium text-foreground/80">
-                          {agentName}
-                        </span>
-                        {r.status && (
-                          <Badge
-                            variant={
-                              r.status === "waiting_user" ||
-                              r.status === "running"
-                                ? "secondary"
-                                : "outline"
-                            }
-                            className="h-4 px-1.5 text-[10px]"
-                          >
-                            {label(r.status)}
-                          </Badge>
-                        )}
-                      </div>
+                  <div className="flex min-w-0 flex-col gap-2.5">
+                    <div className="agent-author flex items-center gap-2 text-xs text-muted-foreground">
+                      <HubAgentAvatar
+                        id={resolvedAgentId || device.id}
+                        name={agentName}
+                        avatar={agentRecord?.avatar}
+                        avatarSpec={agentRecord?.avatarSpec}
+                        size="xs"
+                      />
+                      <span className="font-medium text-foreground">
+                        {agentName}
+                      </span>
+                      {r.status && (
+                        <Badge
+                          variant={
+                            r.status === "waiting_user" ||
+                            r.status === "running"
+                              ? "secondary"
+                              : "outline"
+                          }
+                          className="h-4 px-1.5 text-[10px]"
+                        >
+                          {label(r.status)}
+                        </Badge>
+                      )}
+                    </div>
 
+                    <div className="message-body">
                       {unanchoredResolvedQuestions.map(renderRequestCard)}
 
                       {segments.map((seg, segIndex) =>
                         seg.type === "request" ? (
                           renderRequestCard(seg.request)
                         ) : (
-                          <div key={`seg-${segIndex}`} className="hub-bubble-agent">
+                          <div
+                            key={`seg-${segIndex}`}
+                            className="flex flex-col gap-2.5"
+                          >
                             {seg.items.map((v, j) => (
                               <div
                                 key={v.id + ":" + j}
                                 className={
                                   v.kind === "text"
-                                    ? "leading-relaxed whitespace-pre-wrap"
-                                    : "rounded-lg border border-border/80 bg-muted/40 px-2.5 py-2 text-xs"
+                                    ? "leading-[1.8] whitespace-pre-wrap"
+                                    : "rounded-xl border border-(--surface-border) bg-(--panel-background) px-3 py-2 text-xs"
                                 }
                               >
                                 {v.title && (
@@ -1177,14 +1212,12 @@ export function Conversation({
                       )}
 
                       {r.error && (
-                        <div className="hub-bubble-agent">
-                          <p
-                            role="alert"
-                            className="rounded-lg bg-destructive/10 px-2.5 py-2 text-xs text-destructive"
-                          >
-                            {r.error}
-                          </p>
-                        </div>
+                        <p
+                          role="alert"
+                          className="rounded-lg border border-destructive/25 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+                        >
+                          {r.error}
+                        </p>
                       )}
 
                       {!!r.files?.length && (
@@ -1192,14 +1225,14 @@ export function Conversation({
                           {r.files.map((f, i) => (
                             <span
                               key={i}
-                              className="inline-flex items-center gap-1.5 rounded-md border border-border bg-card px-2 py-0.5 font-mono text-[11px]"
+                              className="inline-flex items-center gap-1.5 rounded-md border border-(--surface-border) bg-(--panel-background) px-2 py-0.5 font-mono text-[11px]"
                             >
                               <FileDiff className="size-3 text-muted-foreground" />
                               <span>{f.name}</span>
-                              <span className="text-emerald-600 tabular-nums dark:text-emerald-400">
+                              <span className="text-[var(--diff-added)] tabular-nums">
                                 +{f.additions}
                               </span>
-                              <span className="text-destructive tabular-nums">
+                              <span className="text-[var(--diff-removed)] tabular-nums">
                                 −{f.deletions}
                               </span>
                             </span>
@@ -1208,41 +1241,41 @@ export function Conversation({
                       )}
 
                       {unanchoredTrailingRequests.map(renderRequestCard)}
-
-                      {isActive && (
-                        <div>
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            disabled={
-                              device.revoked ||
-                              (!device.online && ws.transport.kind === "web")
-                            }
-                            onClick={() => {
-                              if (
-                                r.status !== "unknown" ||
-                                confirm("已核实原执行停止？")
-                              )
-                                void enqueue({
-                                  kind:
-                                    r.status === "unknown"
-                                      ? "resolve_unknown"
-                                      : "stop",
-                                  deviceId: device.id,
-                                  chatId: chat,
-                                  runId: r.id,
-                                });
-                            }}
-                          >
-                            <Square data-icon="inline-start" />
-                            {r.status === "unknown"
-                              ? "确认执行已停止"
-                              : "停止执行"}
-                          </Button>
-                        </div>
-                      )}
                     </div>
+
+                    {isActive && (
+                      <div>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={
+                            device.revoked ||
+                            (!device.online && ws.transport.kind === "web")
+                          }
+                          onClick={() => {
+                            if (
+                              r.status !== "unknown" ||
+                              confirm("已核实原执行停止？")
+                            )
+                              void enqueue({
+                                kind:
+                                  r.status === "unknown"
+                                    ? "resolve_unknown"
+                                    : "stop",
+                                deviceId: device.id,
+                                chatId: chat,
+                                runId: r.id,
+                              });
+                          }}
+                        >
+                          <Square data-icon="inline-start" />
+                          {r.status === "unknown"
+                            ? "确认执行已停止"
+                            : "停止执行"}
+                        </Button>
+                      </div>
+                    )}
                   </div>
                 )}
               </section>
@@ -1270,37 +1303,58 @@ export function Conversation({
         </div>
       </div>
 
-      {/* Sticky IM Composer */}
+      {/* Desktop-aligned Composer */}
       <form
-        className="hub-chat-composer"
+        className="hub-composer-dock"
         onSubmit={(e) => {
           e.preventDefault();
           sendDraft();
         }}
       >
-        <div className="mx-auto flex w-full max-w-[780px] flex-col gap-2">
-          {(chat || ((!chat || topic) && !!agentRecord?.groups?.length) || canSteer || known) && (
-            <div className="flex flex-wrap items-center gap-2 text-xs">
+        <div className="hub-composer-box">
+          <Textarea
+            aria-label="消息"
+            placeholder={
+              canSend
+                ? topic
+                  ? `在 ${agentName} 开启新话题…`
+                  : `给 ${agentName} 发消息…`
+                : "当前设备离线或不可发送"
+            }
+            rows={1}
+            className="hub-composer-input"
+            value={draft}
+            onChange={(e) => {
+              setDraft(e.target.value);
+              saveLocal(draftKey, e.target.value);
+            }}
+            onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.key !== "Enter") return;
+              const wantMod = preferences.sendShortcut === "mod-enter";
+              if (wantMod ? e.metaKey || e.ctrlKey : !e.shiftKey && !e.altKey) {
+                e.preventDefault();
+                sendDraft();
+              }
+            }}
+          />
+
+          <div className="hub-composer-bar">
+            <div className="hub-composer-tools">
               {chat && (
-                <label
-                  className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors select-none ${
-                    topic
-                      ? "border-foreground bg-foreground text-background"
-                      : "border-border bg-background text-muted-foreground hover:bg-control-hover hover:text-foreground"
-                  }`}
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={topic ? "secondary" : "ghost"}
+                  aria-pressed={topic}
+                  className="h-7 gap-1 px-2 text-xs font-normal"
+                  onClick={() => {
+                    setTopic((v) => !v);
+                    setGroup("");
+                  }}
                 >
-                  <input
-                    type="checkbox"
-                    className="sr-only"
-                    checked={topic}
-                    onChange={(e) => {
-                      setTopic(e.target.checked);
-                      setGroup("");
-                    }}
-                  />
-                  <Hash className="size-3" />
-                  <span>新建 Topic</span>
-                </label>
+                  <MessagesCircle className="size-3.5" />
+                  新建 Topic
+                </Button>
               )}
               {(!chat || topic) && !!agentRecord?.groups?.length && (
                 <select
@@ -1331,232 +1385,199 @@ export function Conversation({
               {known && (
                 <span
                   role="status"
-                  className="ml-auto text-xs text-muted-foreground"
+                  className="px-1 text-xs text-muted-foreground"
                 >
                   {label(known.receipt.status)} {known.receipt.detail}
                 </span>
               )}
             </div>
-          )}
 
-          <div className="flex items-end gap-2">
-            <Textarea
-              aria-label="消息"
-              placeholder={
-                canSend
-                  ? `发消息给 ${agentName}…`
-                  : "当前设备离线或不可发送"
-              }
-              rows={1}
-              className="max-h-36 min-h-[40px] flex-1 resize-none rounded-xl bg-background py-2.5 text-[14px]"
-              value={draft}
-              onChange={(e) => {
-                setDraft(e.target.value);
-                saveLocal(draftKey, e.target.value);
-              }}
-              onKeyDown={(e) => {
-                if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
-                  e.preventDefault();
-                  sendDraft();
-                }
-              }}
-            />
             <Button
               type="submit"
-              className="h-10 shrink-0 rounded-xl px-4"
+              size="icon-sm"
+              className="hub-composer-send"
+              aria-label="发送"
+              title="发送"
               disabled={!draft.trim() || !canSend}
             >
-              <SendHorizontal data-icon="inline-start" />
-              发送
+              <ArrowUp className="size-4" />
             </Button>
           </div>
         </div>
       </form>
 
-      {/* Slide-up History Chats & Topics Sheet */}
-      {historyOpen && (
-        <div
-          className="hub-sheet-backdrop"
-          role="dialog"
-          aria-modal="true"
-          aria-label="历史对话与话题"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setHistoryOpen(false);
-          }}
-        >
-          <div className="hub-sheet">
-            <div className="flex items-center justify-between gap-3 border-b border-border px-4 py-3">
+      {/* History Chats & Topics Dialog (shadcn Dialog aligned with Desktop) */}
+      <Dialog open={historyOpen} onOpenChange={setHistoryOpen}>
+        <DialogContent className="dialog-surface flex max-h-[82dvh] flex-col sm:max-w-lg">
+          <DialogHeader>
+            <div className="flex items-center justify-between gap-3 pr-6">
               <div className="flex min-w-0 items-center gap-2.5">
                 <HubAgentAvatar
                   id={resolvedAgentId || device.id}
                   name={agentName}
                   avatar={agentRecord?.avatar}
+                  avatarSpec={agentRecord?.avatarSpec}
                   size="sm"
                 />
                 <div className="min-w-0">
-                  <div className="truncate text-[15px] font-semibold">
+                  <DialogTitle className="truncate text-base">
                     {agentName}
-                  </div>
-                  <div className="text-xs text-muted-foreground">
-                    历史 Chat 与话题 · {device.name}
-                  </div>
+                  </DialogTitle>
+                  <DialogDescription className="text-xs">
+                    历史对话与话题 · {device.name}
+                  </DialogDescription>
                 </div>
               </div>
-              <div className="flex items-center gap-1.5">
-                {resolvedAgentId && agentRecord && (
-                  <Button
-                    type="button"
-                    size="sm"
-                    onClick={() => {
-                      setHistoryOpen(false);
-                      ws.go(
-                        "devices/" + device.id + "/agents/" + resolvedAgentId,
-                      );
-                    }}
-                  >
-                    <MessageSquarePlus data-icon="inline-start" />
-                    新对话
-                  </Button>
-                )}
+              {resolvedAgentId && agentRecord && (
                 <Button
                   type="button"
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-label="关闭"
-                  onClick={() => setHistoryOpen(false)}
+                  size="sm"
+                  onClick={() => {
+                    setHistoryOpen(false);
+                    ws.go(
+                      "devices/" + device.id + "/agents/" + resolvedAgentId,
+                    );
+                  }}
                 >
-                  <X />
+                  <MessageSquarePlus data-icon="inline-start" />
+                  新对话
                 </Button>
-              </div>
-            </div>
-
-            {agentChats.length > 4 && (
-              <div className="border-b border-border px-4 py-2.5">
-                <Input
-                  aria-label="筛选历史对话"
-                  placeholder="搜索历史对话或话题…"
-                  value={historySearch}
-                  onChange={(e) => setHistorySearch(e.target.value)}
-                />
-              </div>
-            )}
-
-            <div className="flex-1 overflow-y-auto p-3">
-              {filteredHistoryChats.length === 0 ? (
-                <div className="py-10 text-center text-xs text-muted-foreground">
-                  暂无历史对话记录
-                </div>
-              ) : (
-                <div className="flex flex-col gap-2">
-                  {filteredHistoryChats.map((c) => {
-                    const topics = (sessionsByChat.get(c.id) ?? []).filter(
-                      (s) => s.type === "topic",
-                    );
-                    const isCurrentChat = c.id === chat;
-                    return (
-                      <div
-                        key={c.id}
-                        className={`rounded-xl border transition-colors ${
-                          isCurrentChat
-                            ? "border-foreground/25 bg-muted/50"
-                            : "border-border bg-card"
-                        }`}
-                      >
-                        <button
-                          type="button"
-                          className="flex w-full items-center justify-between gap-2 px-3 py-2.5 text-left outline-none hover:bg-control-hover focus-visible:bg-control-focus"
-                          onClick={() => {
-                            setHistoryOpen(false);
-                            ws.go(
-                              "devices/" +
-                                device.id +
-                                (c.private ? "/private/" : "/chats/") +
-                                c.id,
-                            );
-                          }}
-                        >
-                          <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                            <div className="flex items-center gap-1.5">
-                              <span className="truncate text-[14px] font-medium">
-                                {c.title || "未命名对话"}
-                              </span>
-                              {c.private && (
-                                <Badge variant="outline" className="h-4 px-1.5 text-[10px]">
-                                  <Lock className="size-2.5" />
-                                  仅局域网
-                                </Badge>
-                              )}
-                              {isCurrentChat && !session && (
-                                <Badge variant="secondary" className="h-4 px-1.5 text-[10px]">
-                                  当前
-                                </Badge>
-                              )}
-                            </div>
-                            <span className="text-[11.5px] text-muted-foreground">
-                              主会话
-                              {topics.length > 0
-                                ? ` · ${topics.length} 个话题`
-                                : ""}
-                            </span>
-                          </div>
-                          <span className="shrink-0 text-[11px] text-muted-foreground tabular-nums">
-                            {formatChatTime(c.updatedAt || c.createdAt)}
-                          </span>
-                        </button>
-
-                        {topics.length > 0 && (
-                          <div className="flex flex-wrap gap-1.5 border-t border-border/70 px-3 py-2">
-                            {topics.map((t) => {
-                              const isCurrentTopic =
-                                isCurrentChat && session === t.id;
-                              const isTopicUnread =
-                                (t.unreadSequence ?? 0) >
-                                Math.max(
-                                  t.readSequence ?? 0,
-                                  readLocal(ws.key + device.id + t.id, 0),
-                                );
-                              return (
-                                <button
-                                  type="button"
-                                  key={t.id}
-                                  className={`inline-flex max-w-full items-center gap-1 rounded-md border px-2 py-1 text-xs transition-colors outline-none ${
-                                    isCurrentTopic
-                                      ? "border-foreground/30 bg-foreground text-background"
-                                      : "border-border bg-background text-foreground hover:bg-control-hover"
-                                  }`}
-                                  onClick={() => {
-                                    setHistoryOpen(false);
-                                    ws.go(
-                                      "devices/" +
-                                        device.id +
-                                        (c.private ? "/private/" : "/chats/") +
-                                        c.id +
-                                        "/topics/" +
-                                        t.id,
-                                    );
-                                  }}
-                                >
-                                  <Hash className="size-3 shrink-0 opacity-70" />
-                                  <span className="truncate">
-                                    {t.title || "Topic"}
-                                  </span>
-                                  {isTopicUnread && !isCurrentTopic && (
-                                    <span className="size-1.5 shrink-0 rounded-full bg-red-500" />
-                                  )}
-                                </button>
-                              );
-                            })}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
               )}
             </div>
+          </DialogHeader>
+
+          {agentChats.length > 4 && (
+            <Input
+              aria-label="筛选历史对话"
+              placeholder="搜索历史对话或话题…"
+              value={historySearch}
+              onChange={(e) => setHistorySearch(e.target.value)}
+            />
+          )}
+
+          <div className="-mx-1 flex-1 overflow-y-auto px-1">
+            {filteredHistoryChats.length === 0 ? (
+              <div className="py-10 text-center text-xs text-muted-foreground">
+                暂无历史对话记录
+              </div>
+            ) : (
+              <div className="flex flex-col gap-2">
+                {filteredHistoryChats.map((c) => {
+                  const topics = (sessionsByChat.get(c.id) ?? []).filter(
+                    (s) => s.type === "topic",
+                  );
+                  const isCurrentChat = c.id === chat;
+                  return (
+                    <div
+                      key={c.id}
+                      className={cn(
+                        "rounded-xl border transition-colors",
+                        isCurrentChat
+                          ? "border-foreground/25 bg-(--panel-background)"
+                          : "border-(--surface-border) bg-background",
+                      )}
+                    >
+                      <button
+                        type="button"
+                        className="flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2.5 text-left outline-none hover:bg-control-hover focus-visible:bg-control-focus"
+                        onClick={() => {
+                          setHistoryOpen(false);
+                          ws.go(
+                            "devices/" +
+                              device.id +
+                              (c.private ? "/private/" : "/chats/") +
+                              c.id,
+                          );
+                        }}
+                      >
+                        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                          <div className="flex items-center gap-1.5">
+                            <span className="truncate text-[13.5px] font-medium">
+                              {c.title || "未命名对话"}
+                            </span>
+                            {c.private && (
+                              <Badge
+                                variant="outline"
+                                className="h-4 px-1.5 text-[10px]"
+                              >
+                                <Lock className="size-2.5" />
+                                仅局域网
+                              </Badge>
+                            )}
+                            {isCurrentChat && !session && (
+                              <Badge
+                                variant="secondary"
+                                className="h-4 px-1.5 text-[10px]"
+                              >
+                                当前
+                              </Badge>
+                            )}
+                          </div>
+                          <span className="text-[11.5px] text-muted-foreground">
+                            主会话
+                            {topics.length > 0
+                              ? ` · ${topics.length} 个话题`
+                              : ""}
+                          </span>
+                        </div>
+                        <span className="shrink-0 text-[11px] text-muted-foreground tabular-nums">
+                          {formatChatTime(c.updatedAt || c.createdAt)}
+                        </span>
+                      </button>
+
+                      {topics.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5 border-t border-(--surface-border) px-3 py-2">
+                          {topics.map((t) => {
+                            const isCurrentTopic =
+                              isCurrentChat && session === t.id;
+                            const isTopicUnread =
+                              (t.unreadSequence ?? 0) >
+                              Math.max(
+                                t.readSequence ?? 0,
+                                readLocal(ws.key + device.id + t.id, 0),
+                              );
+                            return (
+                              <button
+                                type="button"
+                                key={t.id}
+                                className={cn(
+                                  "inline-flex max-w-full items-center gap-1 rounded-md border px-2 py-1 text-xs transition-colors outline-none",
+                                  isCurrentTopic
+                                    ? "border-foreground/30 bg-control-selected font-medium text-foreground"
+                                    : "border-(--surface-border) bg-background text-muted-foreground hover:bg-control-hover hover:text-foreground",
+                                )}
+                                onClick={() => {
+                                  setHistoryOpen(false);
+                                  ws.go(
+                                    "devices/" +
+                                      device.id +
+                                      (c.private ? "/private/" : "/chats/") +
+                                      c.id +
+                                      "/topics/" +
+                                      t.id,
+                                  );
+                                }}
+                              >
+                                <Hash className="size-3 shrink-0 opacity-70" />
+                                <span className="truncate">
+                                  {t.title || "Topic"}
+                                </span>
+                                {isTopicUnread && !isCurrentTopic && (
+                                  <span className="agent-unread" />
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
-        </div>
-      )}
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

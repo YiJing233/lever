@@ -1,32 +1,29 @@
-import type { CSSProperties } from "react";
+import { useId } from "react";
 import { Laptop, Server, Smartphone } from "lucide-react";
 import type { AvatarSpec } from "@/api/hub.gen";
-import { StarterAvatarPreset } from "@/api/types.gen";
-import { avatarPalette } from "@/features/agents/avatarPalette";
+import type { Avatar } from "@/api/types.gen";
+import { AgentAvatar } from "@/features/agents/AgentAvatar";
 import leverAppIcon from "../../../mobile/icon.png";
 
-const GRADIENT_KEYS = Object.keys(avatarPalette).filter((k) =>
-  k.startsWith("gradient-"),
-) as (keyof typeof avatarPalette)[];
-
-function hashString(input: string) {
-  let h = 0;
-  for (let i = 0; i < input.length; i++) {
-    h = (h * 31 + input.charCodeAt(i)) >>> 0;
+export function toDesktopAvatar(
+  avatarSpec?: AvatarSpec,
+  avatarText?: string,
+): Avatar | undefined {
+  if (avatarSpec && avatarSpec.kind && avatarSpec.kind !== "image") {
+    return {
+      kind: avatarSpec.kind,
+      value: avatarSpec.value ?? "",
+      color: avatarSpec.color,
+    };
   }
-  return h;
-}
-
-export function agentInitials(name?: string) {
-  const clean = (name ?? "").trim();
-  if (!clean) return "AG";
-  const parts = clean.split(/[\s_-]+/).filter(Boolean);
-  if (parts.length >= 2) {
-    return (
-      Array.from(parts[0])[0] + Array.from(parts[1])[0]
-    ).toUpperCase();
+  const trimmed = avatarText?.trim();
+  if (trimmed) {
+    return {
+      kind: "monogram",
+      value: trimmed,
+    };
   }
-  return Array.from(clean).slice(0, 2).join("").toUpperCase();
+  return undefined;
 }
 
 export function HubAgentAvatar({
@@ -34,44 +31,107 @@ export function HubAgentAvatar({
   name,
   avatar,
   avatarSpec,
-  size = "md",
+  size = "default",
 }: {
   id: string;
   name?: string;
   avatar?: string;
   avatarSpec?: AvatarSpec;
-  size?: "xs" | "sm" | "md" | "lg";
+  size?: "xs" | "sm" | "default";
 }) {
-  const key = GRADIENT_KEYS[hashString(id || name || "lever") % GRADIENT_KEYS.length];
-  const paletteStyle = avatarPalette[key] as CSSProperties;
-  const dims =
-    size === "xs"
-      ? "size-5 rounded-[5px] text-[10px]"
-      : size === "sm"
-        ? "size-7 rounded-[7px] text-[11px]"
-        : size === "lg"
-          ? "size-12 rounded-[11px] text-[17px]"
-          : "size-11 rounded-[10px] text-[15px]";
-  const isLeverPreset =
-    avatarSpec?.kind === "preset" && avatarSpec.value === StarterAvatarPreset;
   return (
-    <span
-      className={`inline-flex shrink-0 items-center justify-center font-semibold tracking-tight text-[#141418] select-none ${dims}`}
-      style={isLeverPreset ? undefined : paletteStyle}
-      aria-hidden="true"
-    >
-      {isLeverPreset ? (
-        <img
-          src={leverAppIcon}
-          alt=""
-          draggable={false}
-          className="size-full rounded-[inherit] object-cover"
-        />
-      ) : (
-        avatar?.trim() || agentInitials(name)
-      )}
-    </span>
+    <AgentAvatar
+      agent={{
+        id: id || name || "lever",
+        name: name || "Agent",
+        avatar: toDesktopAvatar(avatarSpec, avatar),
+      }}
+      size={size}
+    />
   );
+}
+
+export function HubNavIcon({
+  name,
+  size = 19,
+}: {
+  name: "agents" | "tasks" | "devices" | "settings";
+  size?: number;
+}) {
+  const maskId = useId();
+  switch (name) {
+    case "agents":
+      return (
+        <svg
+          width={size}
+          height={size}
+          viewBox="0 0 24 24"
+          aria-hidden="true"
+        >
+          <defs>
+            <mask id={maskId}>
+              <rect width="24" height="24" fill="white" />
+              <path
+                d="M2.696 12.708a1 1 0 0 0-.058-.785 7 7 0 1 1 3.518 3.473 1 1 0 0 0-.744-.061l-2.155.63a1 1 0 0 1-1.236-1.167z"
+                fill="black"
+                stroke="black"
+                strokeWidth="3.2"
+                strokeLinejoin="round"
+              />
+            </mask>
+          </defs>
+          <path
+            d="M21.304 18.708a1 1 0 0 1 .058-.785 7 7 0 1 0-3.518 3.473 1 1 0 0 1 .744-.061l2.155.63a1 1 0 0 0 1.236-1.167z"
+            fill="currentColor"
+            mask={`url(#${maskId})`}
+          />
+          <path
+            d="M2.696 12.708a1 1 0 0 0-.058-.785 7 7 0 1 1 3.518 3.473 1 1 0 0 0-.744-.061l-2.155.63a1 1 0 0 1-1.236-1.167z"
+            fill="currentColor"
+          />
+        </svg>
+      );
+    case "tasks":
+      return (
+        <svg
+          width={size}
+          height={size}
+          viewBox="0 0 24 24"
+          fill="currentColor"
+          fillRule="evenodd"
+          aria-hidden="true"
+        >
+          <path d="M6 2.5h12A3.5 3.5 0 0 1 21.5 6v12a3.5 3.5 0 0 1-3.5 3.5H6A3.5 3.5 0 0 1 2.5 18V6A3.5 3.5 0 0 1 6 2.5Zm1.5 4a1 1 0 0 0-1 1v6a1 1 0 1 0 2 0v-6a1 1 0 0 0-1-1Zm4.5 0a1 1 0 0 0-1 1v3a1 1 0 1 0 2 0v-3a1 1 0 0 0-1-1Zm4.5 0a1 1 0 0 0-1 1v8.5a1 1 0 1 0 2 0V7.5a1 1 0 0 0-1-1Z" />
+        </svg>
+      );
+    case "devices":
+      return (
+        <svg
+          width={size}
+          height={size}
+          viewBox="0 0 24 24"
+          fill="currentColor"
+          aria-hidden="true"
+        >
+          <path d="M4.5 4A2.5 2.5 0 0 0 2 6.5v8A2.5 2.5 0 0 0 4.5 17h6.25a.75.75 0 0 0 .75-.75V9.5A2.5 2.5 0 0 1 14 7h6.5a.5.5 0 0 0 .5-.5A2.5 2.5 0 0 0 18.5 4h-14Z" />
+          <path d="M2.25 18.5a.75.75 0 0 0 0 1.5h8.5a.75.75 0 0 0 0-1.5h-8.5Z" />
+          <rect x="13" y="8.5" width="9" height="12" rx="2.25" />
+        </svg>
+      );
+    case "settings":
+      return (
+        <svg
+          width={size}
+          height={size}
+          viewBox="0 0 24 24"
+          fill="currentColor"
+          fillRule="evenodd"
+          aria-hidden="true"
+        >
+          <path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915ZM12 8.6a3.4 3.4 0 1 0 0 6.8 3.4 3.4 0 0 0 0-6.8Z" />
+        </svg>
+      );
+  }
 }
 
 export function HubDeviceIcon({

@@ -1,5 +1,10 @@
 import { APIError } from "@/api/client";
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import {
   lazy,
   Suspense,
@@ -8,6 +13,8 @@ import {
   useMemo,
   useRef,
   useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
 } from "react";
 import {
   QueryClient,
@@ -17,31 +24,76 @@ import {
 } from "@tanstack/react-query";
 import { call, on } from "mygo-runtime";
 import {
-  Check,
-  ChevronLeft,
-  ChevronRight,
-  CirclePlus,
-  ListTodo,
+  animate,
+  motion,
+  useMotionValue,
+  useReducedMotion,
+  type MotionStyle,
+} from "motion/react";
+import {
+  Bell,
+  ChevronDown,
+  Ellipsis,
+  Hash,
+  Laptop,
+  LayoutGrid,
   Lock,
   MessageCircle,
-  MonitorSmartphone,
+  MessageSquarePlus,
+  Monitor,
   Plus,
   QrCode,
   RefreshCw,
   Search,
-  Settings,
+  Settings2,
+  Shield,
+  Smartphone,
   User,
+  Wifi,
+  WifiOff,
   X,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@/components/ui/collapsible";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import {
+  Empty,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyTitle,
+} from "@/components/ui/empty";
 import { Input } from "@/components/ui/input";
 import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from "@/components/ui/popover";
+  InputGroup,
+  InputGroupAddon,
+  InputGroupButton,
+  InputGroupInput,
+} from "@/components/ui/input-group";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { SecondarySidebar } from "@/components/workbench/SecondarySidebar";
+import { TaskStatusIcon } from "@/features/tasks/TaskStatusIcon";
+import type { TaskStatus } from "@/features/tasks/taskDocument";
+import { usePreferences } from "@/features/settings/Preferences";
 import { useTheme, type Theme } from "@/hooks/useTheme";
+import { cn } from "@/lib/utils";
 import type {
   Device,
   InboxItem,
@@ -49,8 +101,16 @@ import type {
   Record as Shared,
   Task,
 } from "@/api/hub.gen";
-import { NodeAgentForm, NodeTargetSelect, canManage } from "@/features/nodes/NodeAgentForm";
-import { canUsePeerChat, clearNodeState, type NodeOverview } from "@/features/nodes/nodes";
+import {
+  NodeAgentForm,
+  NodeTargetSelect,
+  canManage,
+} from "@/features/nodes/NodeAgentForm";
+import {
+  canUsePeerChat,
+  clearNodeState,
+  type NodeOverview,
+} from "@/features/nodes/nodes";
 import { fetchArchive, savedArchive } from "./archive";
 import {
   clearSaved,
@@ -61,10 +121,15 @@ import {
   type Transport,
 } from "./client";
 import { ScanPairing } from "./ScanPairing";
-import { DevicesPanel, ProfilePanel } from "./Devices";
+import {
+  DevicesPanel,
+  ProfilePanel,
+  type DeviceFilterKind,
+  type HubSettingsSection,
+} from "./Devices";
 import { Conversation, type Command } from "./Conversation";
 import { createTaskFromChat, NewTask, TaskDetail } from "./Tasks";
-import { formatChatTime, HubAgentAvatar, LeverMark } from "./ui";
+import { HubAgentAvatar, HubNavIcon, LeverMark } from "./ui";
 import "./hub.css";
 
 const NodeWorkspace = lazy(() =>
@@ -72,6 +137,192 @@ const NodeWorkspace = lazy(() =>
     default: m.NodeWorkspace,
   })),
 );
+
+const NAV_STORAGE_KEY = "lever:hub:navigation";
+const NAVIGATION_ITEM_SIZE = 36;
+const NAVIGATION_INSET = 8;
+const ICON_RAIL_WIDTH = NAVIGATION_ITEM_SIZE + 2 * NAVIGATION_INSET;
+const MIN_EXPANDED_WIDTH = 112;
+const DEFAULT_EXPANDED_WIDTH = 128;
+const MAX_NAV_WIDTH = 240;
+
+type NavSizing = { expanded: boolean; width: number };
+
+const clampNavWidth = (width: number, minimum: number) =>
+  Math.max(minimum, Math.min(MAX_NAV_WIDTH, Math.round(width)));
+
+function readNavSizing(): NavSizing {
+  try {
+    const value = JSON.parse(localStorage.getItem(NAV_STORAGE_KEY) ?? "null");
+    if (typeof value?.expanded === "boolean" && Number.isFinite(value.width)) {
+      return {
+        expanded: value.expanded,
+        width: clampNavWidth(value.width, MIN_EXPANDED_WIDTH),
+      };
+    }
+  } catch {
+    /* Fall back to defaults */
+  }
+  return { expanded: true, width: DEFAULT_EXPANDED_WIDTH };
+}
+
+function useHubNavigationSizing() {
+  const widthOf = (sizing: NavSizing) =>
+    sizing.expanded
+      ? Math.max(sizing.width, MIN_EXPANDED_WIDTH)
+      : ICON_RAIL_WIDTH;
+  const [saved, setSaved] = useState(readNavSizing);
+  const [preview, setPreview] = useState<NavSizing | null>(null);
+  const width = useMotionValue(widthOf(saved));
+  const reduceMotion = useReducedMotion();
+  const gesture = useRef<{
+    pointer: number;
+    startX: number;
+    startWidth: number;
+    original: NavSizing;
+    next: NavSizing;
+    handle: HTMLDivElement;
+  } | null>(null);
+
+  const settle = (next: NavSizing) => {
+    animate(width, widthOf(next), {
+      duration: reduceMotion ? 0 : 0.22,
+      ease: [0.22, 1, 0.36, 1],
+    });
+  };
+  const commit = (next: NavSizing) => {
+    setSaved(next);
+    settle(next);
+    try {
+      localStorage.setItem(NAV_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      /* ignore */
+    }
+  };
+  const finish = (save: boolean) => {
+    const current = gesture.current;
+    if (!current) return;
+    gesture.current = null;
+    if (current.handle.hasPointerCapture(current.pointer))
+      current.handle.releasePointerCapture(current.pointer);
+    setPreview(null);
+    if (save) commit(current.next);
+    else settle(current.original);
+  };
+
+  useEffect(() => {
+    const cancel = () => finish(false);
+    const escape = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "Escape" && gesture.current) {
+        event.preventDefault();
+        cancel();
+      }
+    };
+    window.addEventListener("blur", cancel);
+    window.addEventListener("keydown", escape);
+    return () => {
+      cancel();
+      window.removeEventListener("blur", cancel);
+      window.removeEventListener("keydown", escape);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [reduceMotion, width]);
+
+  const move = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const current = gesture.current;
+    if (!current || current.pointer !== event.pointerId) return;
+    const requested = current.startWidth + event.clientX - current.startX;
+    const expanded = requested >= MIN_EXPANDED_WIDTH - (current.next.expanded ? 8 : 0);
+    current.next = {
+      expanded,
+      width: expanded
+        ? clampNavWidth(requested, MIN_EXPANDED_WIDTH)
+        : current.original.width,
+    };
+    width.set(Math.max(ICON_RAIL_WIDTH, Math.min(MAX_NAV_WIDTH, requested)));
+    setPreview(current.next);
+  };
+
+  const keyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (gesture.current) return;
+    let next = saved;
+    switch (event.key) {
+      case "Enter":
+      case " ":
+        next = { ...saved, expanded: !saved.expanded };
+        break;
+      case "Home":
+        next = { ...saved, expanded: false };
+        break;
+      case "End":
+        next = { expanded: true, width: MAX_NAV_WIDTH };
+        break;
+      case "ArrowLeft": {
+        if (!saved.expanded) return;
+        const current = widthOf(saved);
+        const requested = current - 8;
+        const expanded = current > MIN_EXPANDED_WIDTH;
+        next = {
+          expanded,
+          width: expanded
+            ? clampNavWidth(requested, MIN_EXPANDED_WIDTH)
+            : saved.width,
+        };
+        break;
+      }
+      case "ArrowRight":
+        next = {
+          expanded: true,
+          width: saved.expanded
+            ? clampNavWidth(widthOf(saved) + 8, MIN_EXPANDED_WIDTH)
+            : saved.width,
+        };
+        break;
+      default:
+        return;
+    }
+    event.preventDefault();
+    commit(next);
+  };
+
+  return {
+    sizing: preview ?? saved,
+    restingWidth: widthOf(preview ?? saved),
+    width,
+    resizing: preview !== null,
+    toggle: () => {
+      if (!gesture.current) commit({ ...saved, expanded: !saved.expanded });
+    },
+    handleProps: {
+      onPointerDown: (event: ReactPointerEvent<HTMLDivElement>) => {
+        if (event.button !== 0 || !event.isPrimary || gesture.current) return;
+        event.preventDefault();
+        width.stop();
+        gesture.current = {
+          pointer: event.pointerId,
+          startX: event.clientX,
+          startWidth: event.currentTarget
+            .closest("nav")!
+            .getBoundingClientRect().width,
+          original: saved,
+          next: saved,
+          handle: event.currentTarget,
+        };
+        event.currentTarget.setPointerCapture(event.pointerId);
+        setPreview(saved);
+      },
+      onPointerMove: move,
+      onPointerUp: (event: ReactPointerEvent<HTMLDivElement>) => {
+        if (gesture.current?.pointer !== event.pointerId) return;
+        move(event);
+        finish(true);
+      },
+      onPointerCancel: () => finish(false),
+      onLostPointerCapture: () => finish(false),
+      onKeyDown: keyDown,
+    },
+  };
+}
 
 export function HubApp({
   transport,
@@ -157,8 +408,7 @@ function Entry({
           available: boolean;
         }>("/api/spaces/" + account.spaces[0].id + "/push")
         .catch(() => null);
-      if (status?.available)
-        void call("Mobile.SetPush", true).catch(() => {});
+      if (status?.available) void call("Mobile.SetPush", true).catch(() => {});
       await qc.invalidateQueries();
     });
   const pairedRef = useRef(false);
@@ -186,7 +436,7 @@ function Entry({
     return (
       <main className="hub-login">
         <div className="flex flex-col items-center gap-3">
-          <LeverMark size={56} />
+          <LeverMark size={52} />
           <span className="text-xs text-muted-foreground">正在连接 Lever…</span>
         </div>
       </main>
@@ -197,7 +447,7 @@ function Entry({
     return (
       <main className="hub-login">
         <form
-          className="hub-login-card"
+          className="hub-login-card dialog-surface"
           onSubmit={(e) => {
             e.preventDefault();
             if (transport.kind === "mobile") {
@@ -215,15 +465,15 @@ function Entry({
           }}
         >
           <div className="flex flex-col items-center gap-2.5 text-center">
-            <LeverMark size={64} />
+            <LeverMark size={56} />
             <div className="flex flex-col gap-0.5">
               <h1 className="text-[22px] font-semibold tracking-tight">
-                {transport.kind === "mobile" ? "Lever" : "登录 Lever"}
+                {transport.kind === "mobile" ? "Lever" : "登录 Lever Hub"}
               </h1>
               <p className="text-xs text-muted-foreground">
                 {transport.kind === "mobile"
                   ? "连接你的工作电脑，随时与 Agent 对话并审批操作"
-                  : "登录你的 Lever Hub 协作空间"}
+                  : "登录你的自托管 Lever Hub 协作空间"}
               </p>
             </div>
           </div>
@@ -275,11 +525,7 @@ function Entry({
             </div>
           )}
 
-          <Button
-            type="submit"
-            className="h-10 w-full rounded-xl"
-            disabled={busy}
-          >
+          <Button type="submit" className="h-9 w-full" disabled={busy}>
             {transport.kind === "mobile"
               ? busy
                 ? "正在配对…"
@@ -332,7 +578,7 @@ function useSavedFilter<T>(key: string, initial: T): [T, (value: T) => void] {
 }
 
 function useSavedScroll(key: string) {
-  const ref = useRef<HTMLElement>(null);
+  const ref = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const node = ref.current;
     if (!node) return;
@@ -362,6 +608,16 @@ function useSavedScroll(key: string) {
   return ref;
 }
 
+interface AgentTreeConversation {
+  key: string;
+  chatId: string;
+  topicId?: string;
+  title: string;
+  isPrivate: boolean;
+  unread: boolean;
+  sortTime: number;
+}
+
 interface AgentRowItem {
   key: string;
   device: Device;
@@ -375,10 +631,10 @@ interface AgentRowItem {
   chatCount: number;
   unreadCount: number;
   sortTime: number;
-  timeText: string;
-  preview: string;
-  isPrivate: boolean;
+  conversations: AgentTreeConversation[];
 }
+
+const DEFAULT_AGENT_CHILDREN_LIMIT = 5;
 
 function Workbench({
   account,
@@ -398,6 +654,9 @@ function Workbench({
   const qc = useQueryClient();
   const compact = useIsCompact();
   const isMobileUI = transport.kind === "mobile" || compact;
+  const navigation = useHubNavigationSizing();
+  const { preferences } = usePreferences();
+
   const prefix = `lever:hub:${account.hub.id}:${account.userId}:${account.deviceId || "browser"}:`;
   const [route, setRoute] = useState(() =>
     transport.kind === "web" && location.pathname.startsWith("/s/")
@@ -409,7 +668,6 @@ function Workbench({
     account.spaces.find((v) => v.id === parts[1]) ?? account.spaces[0];
   const base = "/s/" + space.id;
 
-  // Resolve top-level section while keeping deep conversation URLs (/s/:space/devices/:dev/chats/:chat) intact.
   const isConversationRoute =
     parts[2] === "devices" && parts.length >= 5 && !!parts[3];
   const isDevicesTab = parts[2] === "devices" && !isConversationRoute;
@@ -424,8 +682,29 @@ function Workbench({
 
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [plusMenuOpen, setPlusMenuOpen] = useState(false);
-  const [createNode,setCreateNode]=useState("");
+  const [createNode, setCreateNode] = useState("");
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [pairDialogOpen, setPairDialogOpen] = useState(
+    () => isDevicesTab && parts[3] === "pair",
+  );
+  const [deviceFilterKind, setDeviceFilterKind] =
+    useState<DeviceFilterKind>("all");
+  const [settingsSection, setSettingsSection] =
+    useState<HubSettingsSection>("general");
+  const [showClosedTasks, setShowClosedTasks] = useState(false);
+  const [collapsedAgents, setCollapsedAgents] = useState<
+    Record<string, boolean>
+  >({});
+  const [expandedAllChildren, setExpandedAllChildren] = useState<
+    Record<string, boolean>
+  >({});
+
+  useEffect(() => {
+    if (isDevicesTab && parts[3] === "pair") {
+      setPairDialogOpen(true);
+    }
+  }, [isDevicesTab, parts]);
+
   const path = "/api/spaces/" + space.id;
   const key = prefix + space.id;
 
@@ -630,10 +909,10 @@ function Workbench({
                   })),
                 ];
                 return [d.id, rows] as const;
-              } catch (error) {
+              } catch (err) {
                 const unavailable =
-                  error instanceof APIError &&
-                  [502, 503, 504].includes(error.status);
+                  err instanceof APIError &&
+                  [502, 503, 504].includes(err.status);
                 const epoch = epochFor(d);
                 if (
                   native &&
@@ -700,6 +979,10 @@ function Workbench({
     (section === "tasks" ? tasks.error : null);
   const hubOffline = !error && resourceError?.message === "暂时无法连接 Hub";
   const list = devices.data ?? [];
+  const executorDevices = useMemo(
+    () => list.filter((d) => !d.revoked && d.role !== "controller"),
+    [list],
+  );
   const adminNodes = list.flatMap((d) =>
     d.node &&
     !d.revoked &&
@@ -720,9 +1003,12 @@ function Workbench({
     key + ":device-filter",
     "",
   );
+  const [agentDeviceFilter, setAgentDeviceFilter] = useSavedFilter(
+    key + ":agent-device-filter",
+    "all",
+  );
   const [unread, setUnread] = useSavedFilter(key + ":unread", false);
   const listScroll = useSavedScroll(key + ":" + section + ":scroll");
-  const detailScroll = useSavedScroll(key + ":" + route + ":scroll");
 
   const taskId = section === "tasks" ? parts[3] : undefined;
   const device = isConversationRoute
@@ -735,6 +1021,7 @@ function Workbench({
       : undefined;
   const agent =
     isConversationRoute && parts[4] === "agents" ? parts[5] : undefined;
+  const activeTopic = parts[6] === "topics" ? parts[7] : undefined;
 
   const activeAgentId = useMemo(() => {
     if (!device) return undefined;
@@ -747,7 +1034,7 @@ function Workbench({
     return undefined;
   }, [device, agent, chat, index]);
 
-  // Build unified WeChat/Feishu-style Agent IM list across all paired devices.
+  // Build Desktop-style Agents tree (Agent -> recent active chats & topics).
   const agentRows = useMemo<AgentRowItem[]>(() => {
     const rows: AgentRowItem[] = [];
     for (const d of list.filter((x) => x.role !== "controller")) {
@@ -785,26 +1072,68 @@ function Workbench({
         });
         const latestChat = chats[0];
         let unreadCount = 0;
+        const conversations: AgentTreeConversation[] = [];
+
         for (const c of chats) {
-          for (const s of sessionsByChat.get(c.id) ?? []) {
+          const chatSessions = sessionsByChat.get(c.id) ?? [];
+          const mainSession = chatSessions.find((s) => s.type === "main");
+          const mainSeen = mainSession
+            ? Math.max(
+                mainSession.readSequence ?? 0,
+                readLocal(key + d.id + mainSession.id, 0),
+              )
+            : 0;
+          const mainUnread = mainSession
+            ? (mainSession.unreadSequence ?? 0) > mainSeen
+            : false;
+          if (mainUnread) unreadCount += 1;
+
+          const mainTime = Math.max(
+            Date.parse(c.updatedAt || c.createdAt || "") || 0,
+            Date.parse(mainSession?.messageAt || "") || 0,
+          );
+          conversations.push({
+            key: `chat:${c.id}`,
+            chatId: c.id,
+            title: c.title || "未命名对话",
+            isPrivate: !!c.private,
+            unread: mainUnread,
+            sortTime: mainTime,
+          });
+
+          for (const s of chatSessions) {
+            if (s.type !== "topic") continue;
             const seen = Math.max(
               s.readSequence ?? 0,
               readLocal(key + d.id + s.id, 0),
             );
-            if ((s.unreadSequence ?? 0) > seen) {
-              unreadCount += 1;
-            }
+            const topicUnread = (s.unreadSequence ?? 0) > seen;
+            if (topicUnread) unreadCount += 1;
+            const topicTime =
+              Date.parse(
+                s.messageAt || s.updatedAt || s.createdAt || c.updatedAt || "",
+              ) || 0;
+            conversations.push({
+              key: `topic:${c.id}:${s.id}`,
+              chatId: c.id,
+              topicId: s.id,
+              title: s.title || "话题",
+              isPrivate: !!c.private,
+              unread: topicUnread,
+              sortTime: topicTime,
+            });
           }
         }
-        const sortTime = latestChat
-          ? Date.parse(latestChat.updatedAt || latestChat.createdAt || "") || 0
-          : 0;
+
+        conversations.sort((x, y) => y.sortTime - x.sortTime);
+
+        const sortTime =
+          conversations[0]?.sortTime ||
+          (latestChat
+            ? Date.parse(latestChat.updatedAt || latestChat.createdAt || "") ||
+              0
+            : 0);
         const name = a?.title || latestChat?.title || "本地对话";
-        const preview = latestChat
-          ? latestChat.title || "未命名对话"
-          : [a?.model || a?.provider, "点击开始新对话"]
-              .filter(Boolean)
-              .join(" · ");
         rows.push({
           key: d.id + ":" + aid,
           device: d,
@@ -818,11 +1147,7 @@ function Workbench({
           chatCount: chats.length,
           unreadCount,
           sortTime,
-          timeText: formatChatTime(
-            latestChat?.updatedAt || latestChat?.createdAt,
-          ),
-          preview,
-          isPrivate: !!latestChat?.private,
+          conversations,
         });
       }
     }
@@ -851,33 +1176,61 @@ function Workbench({
 
   const filteredAgentRows = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return agentRows.filter((row) => {
-      if (unread && row.unreadCount === 0) return false;
-      if (!q) return true;
-      if (
+    return agentRows.flatMap((row) => {
+      if (agentDeviceFilter !== "all" && row.device.id !== agentDeviceFilter)
+        return [];
+      if (unread && row.unreadCount === 0) return [];
+      const agentMatches =
+        !q ||
         row.name.toLowerCase().includes(q) ||
-        row.device.name.toLowerCase().includes(q) ||
-        row.preview.toLowerCase().includes(q)
-      ) {
-        return true;
-      }
-      const records = index[row.device.id] ?? [];
-      return records.some(
-        (r) =>
-          r.kind === "chat" &&
-          r.agentId === row.agentId &&
-          (r.title ?? "").toLowerCase().includes(q),
-      );
+        row.device.name.toLowerCase().includes(q);
+      const visibleConversations = row.conversations.filter((conv) => {
+        if (unread && !conv.unread) return false;
+        if (!q || agentMatches) return true;
+        return conv.title.toLowerCase().includes(q);
+      });
+      if (!agentMatches && visibleConversations.length === 0) return [];
+      return [{ ...row, conversations: visibleConversations }];
     });
-  }, [agentRows, search, unread, index]);
+  }, [agentRows, search, unread, agentDeviceFilter]);
 
+  const allTasks = tasks.data ?? [];
   const attentionTasks = useMemo(
     () =>
-      (tasks.data ?? []).filter(
+      allTasks.filter(
         (t) => t.status === "review" || t.status === "attention",
       ).length,
-    [tasks.data],
+    [allTasks],
   );
+  const taskCounts = useMemo(() => {
+    const counts: Record<string, number> = { "": allTasks.length };
+    for (const t of allTasks) {
+      counts[t.status] = (counts[t.status] ?? 0) + 1;
+    }
+    return counts;
+  }, [allTasks]);
+
+  const filteredSidebarTasks = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return allTasks.filter(
+      (t) =>
+        (!filter || t.status === filter) &&
+        (!q ||
+          t.title.toLowerCase().includes(q) ||
+          (t.project ?? "").toLowerCase().includes(q)),
+    );
+  }, [allTasks, filter, search]);
+
+  const deviceCounts = useMemo(() => {
+    const active = list.filter((d) => !d.revoked);
+    return {
+      all: list.length,
+      online: active.filter((d) => d.online).length,
+      offline: active.filter((d) => !d.online).length,
+      executors: active.filter((d) => d.role !== "controller").length,
+      controllers: active.filter((d) => d.role === "controller").length,
+    };
+  }, [list]);
 
   const isDirectMobile = transport.kind === "mobile" && !ws.origin;
   const onlineExecutors = list.filter(
@@ -892,7 +1245,7 @@ function Workbench({
       (index[d.id]?.length ?? 0) === 0,
   );
 
-  const hasSidebar = section === "agents" || section === "tasks";
+  const mobileMaster = section === "agents" || section === "tasks";
   const detail = !!(
     taskId ||
     device ||
@@ -900,37 +1253,6 @@ function Workbench({
     section === "settings"
   );
   const inImmersiveChat = !!(device && (chat || agent));
-  const [collapsed, setCollapsed] = useState(false);
-
-  const navItems: {
-    id: "agents" | "tasks" | "devices" | "settings";
-    label: string;
-    icon: typeof MessageCircle;
-    badge?: number;
-  }[] = [
-    {
-      id: "agents",
-      label: "对话",
-      icon: MessageCircle,
-      badge: totalUnread,
-    },
-    {
-      id: "tasks",
-      label: isMobileUI ? "任务" : "Tasks",
-      icon: ListTodo,
-      badge: attentionTasks,
-    },
-    {
-      id: "devices",
-      label: "设备",
-      icon: MonitorSmartphone,
-    },
-    {
-      id: "settings",
-      label: isMobileUI ? "我" : "设置",
-      icon: isMobileUI ? User : Settings,
-    },
-  ];
 
   const openAgentRow = (row: AgentRowItem) => {
     if (row.latestChat) {
@@ -945,273 +1267,429 @@ function Workbench({
     }
   };
 
+  const openConversationEntry = (
+    deviceId: string,
+    item: AgentTreeConversation,
+  ) => {
+    go(
+      "devices/" +
+        deviceId +
+        (item.isPrivate ? "/private/" : "/chats/") +
+        item.chatId +
+        (item.topicId ? "/topics/" + item.topicId : ""),
+    );
+  };
+
+  const boardColumns: TaskStatus[] = useMemo(() => {
+    const cols: TaskStatus[] = ["todo", "running", "attention", "review", "done"];
+    if (
+      showClosedTasks ||
+      filter === "closed" ||
+      (taskCounts.closed ?? 0) > 0
+    ) {
+      cols.push("closed");
+    }
+    return cols;
+  }, [showClosedTasks, filter, taskCounts.closed]);
+
+  const boardTasks = useMemo(
+    () =>
+      allTasks.filter(
+        (t) =>
+          !deviceFilter ||
+          t.deviceId === deviceFilter ||
+          (!t.deviceId &&
+            (index[deviceFilter] ?? []).some((v) => v.taskId === t.id)),
+      ),
+    [allTasks, deviceFilter, index],
+  );
+
+  const browser = !!account.sessionId;
+  const { sizing, restingWidth, width, resizing, toggle, handleProps } =
+    navigation;
+
   return (
-    <main
-      className="hub-shell"
+    <motion.div
+      className="app-shell hub-app-shell"
       data-section={section}
-      data-has-sidebar={hasSidebar}
+      data-mobile-master={mobileMaster}
       data-detail={detail}
       data-immersive={inImmersiveChat}
-      data-collapsed={collapsed}
       aria-busy={busy}
+      style={
+        {
+          "--navigation-motion-width": width,
+          "--navigation-collapsed-width": ICON_RAIL_WIDTH,
+          "--navigation-item-size": `${NAVIGATION_ITEM_SIZE}px`,
+          "--navigation-inset": `${NAVIGATION_INSET}px`,
+          "--secondary-sidebar-width": preferences.secondarySidebarWidth
+            ? `${preferences.secondarySidebarWidth}px`
+            : undefined,
+        } as MotionStyle
+      }
     >
-      <Dialog open={!!createNode} onOpenChange={open => {if (!open) setCreateNode("")}}>
-        <DialogContent className="max-h-[85dvh] overflow-auto">
-          <DialogHeader><DialogTitle>新建 Agent</DialogTitle></DialogHeader>
-          {createTarget ? <>
-            <NodeTargetSelect nodes={adminNodes} value={createNode} change={setCreateNode}/>
-            <NodeAgentForm key={createNode} node={createTarget} done={agent => {
-              setCreateNode(""); refresh(); go("devices/" + createTarget.nodeId + "/agents/" + agent.id);
-            }}/>
-          </> : <p>设备离线或已关闭管理权限。</p>}
+      {/* Create Agent on Remote Admin Node Dialog */}
+      <Dialog
+        open={!!createNode}
+        onOpenChange={(open) => {
+          if (!open) setCreateNode("");
+        }}
+      >
+        <DialogContent className="dialog-surface max-h-[85dvh] max-w-xl overflow-auto">
+          <DialogHeader>
+            <DialogTitle>新建 Agent</DialogTitle>
+          </DialogHeader>
+          {createTarget ? (
+            <div className="flex flex-col gap-4">
+              <NodeTargetSelect
+                nodes={adminNodes}
+                value={createNode}
+                change={setCreateNode}
+              />
+              <NodeAgentForm
+                key={createNode}
+                node={createTarget}
+                done={(created) => {
+                  setCreateNode("");
+                  refresh();
+                  go("devices/" + createTarget.nodeId + "/agents/" + created.id);
+                }}
+              />
+            </div>
+          ) : (
+            <p className="text-sm text-muted-foreground">
+              设备离线或已关闭管理权限。
+            </p>
+          )}
         </DialogContent>
       </Dialog>
 
-      {/* Primary Navigation: Bottom Tab Bar on Mobile / Left Rail on Desktop */}
-      <nav aria-label="工作区" className="hub-nav">
-        <div className="hub-nav-brand">
-          <LeverMark size={28} />
+      {/* Primary Navigation: Desktop Left Rail on Canvas / Mobile Bottom Tab Bar */}
+      <nav
+        aria-label="工作区"
+        className="primary-navigation"
+        data-expanded={sizing.expanded}
+        data-resizing={resizing}
+      >
+        <div className="hub-primary-brand" aria-hidden="true">
+          <span className="hub-primary-wordmark">Lever</span>
+          <span className="hub-primary-icon">
+            <LeverMark size={26} />
+          </span>
         </div>
-        {navItems.map((item) => {
-          const Icon = item.icon;
-          const active = item.id === section;
-          return (
-            <button
-              type="button"
-              key={item.id}
-              className="hub-nav-btn"
-              data-active={active || undefined}
-              aria-current={active ? "page" : undefined}
-              onClick={() => go(item.id)}
+
+        <button
+          type="button"
+          className={cn("navigation-item", section === "agents" && "active")}
+          aria-label="智能体"
+          title="智能体"
+          aria-current={section === "agents" ? "page" : undefined}
+          onClick={() => go("agents")}
+        >
+          <HubNavIcon name="agents" />
+          <span>智能体</span>
+          {totalUnread > 0 && (
+            <span
+              className="navigation-item-dot"
+              aria-label={`${totalUnread} 条未读`}
+            />
+          )}
+        </button>
+
+        <button
+          type="button"
+          className={cn("navigation-item", section === "tasks" && "active")}
+          aria-label={isMobileUI ? "任务" : "Tasks"}
+          title="任务"
+          aria-current={section === "tasks" ? "page" : undefined}
+          onClick={() => go("tasks")}
+        >
+          <HubNavIcon name="tasks" />
+          <span>任务</span>
+          {attentionTasks > 0 && (
+            <span
+              className="navigation-item-dot"
+              aria-label={`${attentionTasks} 项待处理`}
+            />
+          )}
+        </button>
+
+        <button
+          type="button"
+          className={cn("navigation-item", section === "devices" && "active")}
+          aria-label="设备"
+          title="设备"
+          aria-current={section === "devices" ? "page" : undefined}
+          onClick={() => go("devices")}
+        >
+          <HubNavIcon name="devices" />
+          <span>设备</span>
+        </button>
+
+        <div className="hub-nav-spacer flex-1" />
+
+        {account.spaces.length > 1 && (
+          <div className="hub-space-switcher">
+            <Select
+              value={space.id}
+              onValueChange={(nextSpace) => {
+                const next = "/s/" + nextSpace + "/" + section;
+                setRoute(next);
+                saveLocal(prefix + "route", next);
+                if (transport.kind === "web" && location.pathname !== next)
+                  history.pushState(null, "", next);
+              }}
             >
-              <span className="relative inline-flex items-center justify-center">
-                <Icon
-                  className="size-[20px]"
-                  strokeWidth={active ? 2.2 : 1.75}
-                />
-                {!!item.badge && item.badge > 0 && (
-                  <span className="hub-nav-badge" aria-hidden="true">
-                    {item.badge > 99 ? "99+" : item.badge}
-                  </span>
-                )}
-              </span>
-              <span className="hub-nav-label">{item.label}</span>
-            </button>
-          );
-        })}
+              <SelectTrigger
+                size="sm"
+                aria-label="空间"
+                className="h-8 w-full border-(--surface-border) bg-background/70 text-xs"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {account.spaces.map((s) => (
+                  <SelectItem key={s.id} value={s.id}>
+                    {s.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+        )}
+
+        <button
+          type="button"
+          className={cn("navigation-item", section === "settings" && "active")}
+          aria-label={isMobileUI ? "我" : "设置"}
+          title="设置"
+          aria-current={section === "settings" ? "page" : undefined}
+          onClick={() => go("settings")}
+        >
+          <HubNavIcon name="settings" />
+          <span>{isMobileUI ? "我" : "设置"}</span>
+        </button>
+
+        <div
+          className="navigation-resize"
+          role="separator"
+          tabIndex={0}
+          aria-label="调整导航栏宽度"
+          aria-orientation="vertical"
+          aria-valuemin={ICON_RAIL_WIDTH}
+          aria-valuemax={MAX_NAV_WIDTH}
+          aria-valuenow={resizing ? Math.round(width.get()) : restingWidth}
+          onDoubleClick={toggle}
+          {...handleProps}
+        />
       </nav>
 
-      {/* Secondary Pane: WeChat/Feishu IM Agents List OR Tasks List */}
-      {hasSidebar && (
-        <aside className="hub-aside" ref={listScroll}>
-          <header className="hub-aside-header">
-            {section === "agents" ? (
-              <>
-                <button
-                  type="button"
-                  className="hub-conn-pill hub-mobile-only"
-                  onClick={() => go("devices")}
-                >
-                  <span
-                    className={`size-2 rounded-full ${
-                      hubOffline
-                        ? "bg-muted-foreground/50"
-                        : onlineExecutors > 0
-                          ? "bg-emerald-500"
-                          : "bg-amber-500"
-                    }`}
-                  />
-                  <span>
-                    {hubOffline
-                      ? "离线"
-                      : isDirectMobile
-                        ? onlineExecutors > 0
-                          ? "局域网"
-                          : "未连 Wi-Fi"
-                        : onlineExecutors > 0
-                          ? `${onlineExecutors} 台在线`
-                          : "已连接"}
-                  </span>
-                </button>
-                <h2 className="hub-aside-title">
-                  Lever
-                  {totalUnread > 0 && (
-                    <span className="ml-1 text-xs font-normal text-muted-foreground tabular-nums">
-                      ({totalUnread})
+      {/* Main Inset Rounded Frame (aligned with Desktop .workspace-frame) */}
+      <div
+        className={cn(
+          "workspace-frame",
+          section === "agents" && "agents-frame",
+          section === "tasks" && "hub-tasks-frame",
+          section === "settings" && "settings-page",
+        )}
+      >
+        <SecondarySidebar
+          id={`hub-${section}-sidebar`}
+          open={sidebarOpen}
+          onOpenChange={setSidebarOpen}
+          label={sidebarOpen ? "隐藏侧栏" : "显示侧栏"}
+        >
+          {section === "agents" && (
+            <>
+              <div className="sidebar-heading">
+                <div className="flex min-w-0 items-center gap-2">
+                  <h1>智能体</h1>
+                  <button
+                    type="button"
+                    className="hub-conn-pill hub-mobile-only"
+                    onClick={() => go("devices")}
+                  >
+                    <span
+                      className={cn(
+                        "size-1.5 rounded-full",
+                        hubOffline
+                          ? "bg-muted-foreground/50"
+                          : onlineExecutors > 0
+                            ? "bg-emerald-500"
+                            : "bg-amber-500",
+                      )}
+                    />
+                    <span>
+                      {hubOffline
+                        ? "离线"
+                        : isDirectMobile
+                          ? onlineExecutors > 0
+                            ? "局域网"
+                            : "未连 Wi-Fi"
+                          : onlineExecutors > 0
+                            ? `${onlineExecutors} 在线`
+                            : "已连接"}
                     </span>
-                  )}
-                </h2>
-              </>
-            ) : (
-              <h2 className="hub-aside-title">
-                {isMobileUI ? "任务" : "Tasks"}
-              </h2>
-            )}
-
-            <div className="flex items-center gap-1">
-              {section === "agents" ? (
-                <Popover open={plusMenuOpen} onOpenChange={setPlusMenuOpen}>
-                  <PopoverTrigger asChild>
+                  </button>
+                </div>
+                <div className="flex items-center gap-0.5">
+                  {adminNodes.length > 0 && (
                     <Button
                       type="button"
                       variant="ghost"
                       size="icon-sm"
-                      aria-label="快捷操作"
+                      aria-label="新建 Agent"
+                      title="新建 Agent"
+                      onClick={() => setCreateNode(adminNodes[0].nodeId)}
                     >
-                      <CirclePlus className="size-[18px]" />
+                      <Plus className="size-4" />
                     </Button>
-                  </PopoverTrigger>
-                  <PopoverContent align="end" className="w-44 p-1.5">
-                    {!!adminNodes.length && (
-                      <button
+                  )}
+                  <DropdownMenu modal={false}>
+                    <DropdownMenuTrigger asChild>
+                      <Button
                         type="button"
-                        className="hub-menu-item"
+                        variant="ghost"
+                        size="icon-sm"
+                        aria-label="快捷操作"
+                        title="快捷操作"
+                      >
+                        {adminNodes.length > 0 ? (
+                          <Ellipsis className="size-4" />
+                        ) : (
+                          <Plus className="size-4" />
+                        )}
+                      </Button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end" className="w-44">
+                      {adminNodes.length > 0 && (
+                        <DropdownMenuItem
+                          onClick={() => setCreateNode(adminNodes[0].nodeId)}
+                        >
+                          <Plus className="size-4" />
+                          新建 Agent
+                        </DropdownMenuItem>
+                      )}
+                      <DropdownMenuItem
                         onClick={() => {
-                          setPlusMenuOpen(false);
-                          setCreateNode(adminNodes[0].nodeId);
+                          setPairDialogOpen(true);
+                          go("devices/pair");
                         }}
                       >
-                        <Plus className="size-4 text-muted-foreground" />
-                        <span>新建 Agent</span>
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      className="hub-menu-item"
-                      onClick={() => {
-                        setPlusMenuOpen(false);
-                        go("devices/pair");
-                      }}
-                    >
-                      <QrCode className="size-4 text-muted-foreground" />
-                      <span>配对新设备</span>
-                    </button>
-                    <button
-                      type="button"
-                      className="hub-menu-item"
-                      onClick={() => {
-                        setPlusMenuOpen(false);
-                        go("tasks/new");
-                      }}
-                    >
-                      <Plus className="size-4 text-muted-foreground" />
-                      <span>新建共享任务</span>
-                    </button>
-                    <button
-                      type="button"
-                      className="hub-menu-item"
-                      onClick={() => {
-                        setUnread(!unread);
-                        setPlusMenuOpen(false);
-                      }}
-                    >
-                      <Check
-                        className={`size-4 ${unread ? "text-foreground" : "opacity-0"}`}
-                      />
-                      <span>仅看未读</span>
-                    </button>
-                    <button
-                      type="button"
-                      className="hub-menu-item"
-                      onClick={() => {
-                        refresh();
-                        setPlusMenuOpen(false);
-                      }}
-                    >
-                      <RefreshCw className="size-4 text-muted-foreground" />
-                      <span>刷新同步</span>
-                    </button>
-                  </PopoverContent>
-                </Popover>
-              ) : (
-                <Button type="button" size="sm" onClick={() => go("tasks/new")}>
-                  <Plus data-icon="inline-start" className="size-3.5" />
-                  新建任务
-                </Button>
-              )}
+                        <QrCode className="size-4" />
+                        配对新设备
+                      </DropdownMenuItem>
+                      <DropdownMenuItem onClick={() => go("tasks/new")}>
+                        <Plus className="size-4" />
+                        新建共享任务
+                      </DropdownMenuItem>
+                      <DropdownMenuSeparator />
+                      <DropdownMenuItem onClick={refresh}>
+                        <RefreshCw className="size-4" />
+                        刷新同步
+                      </DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                </div>
+              </div>
 
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-sm"
-                className="hub-desktop-only"
-                onClick={() => setCollapsed(!collapsed)}
-                aria-label={collapsed ? "展开侧栏" : "折叠侧栏"}
-              >
-                {collapsed ? (
-                  <ChevronRight className="size-4" />
-                ) : (
-                  <ChevronLeft className="size-4" />
-                )}
-              </Button>
-            </div>
-          </header>
-
-          {!collapsed && (
-            <>
-              {/* Search Bar */}
-              <div className="px-3 pb-2.5">
-                <div className="hub-search-box">
-                  <Search className="size-4 shrink-0 text-muted-foreground" />
-                  <input
+              <div className="hub-sidebar-search">
+                <InputGroup className="sidebar-search-control">
+                  <InputGroupAddon>
+                    <Search className="size-3.5" aria-hidden="true" />
+                  </InputGroupAddon>
+                  <InputGroupInput
                     type="search"
                     aria-label="搜索"
-                    placeholder={section === "tasks" ? "搜索任务" : "搜索"}
+                    placeholder="搜索智能体或对话"
                     value={search}
                     onChange={(e) => setSearch(e.target.value)}
                   />
                   {search && (
-                    <button
-                      type="button"
-                      aria-label="清空搜索"
-                      className="text-muted-foreground hover:text-foreground"
-                      onClick={() => setSearch("")}
-                    >
-                      <X className="size-3.5" />
-                    </button>
-                  )}
-                </div>
-
-                {section === "agents" && unread && (
-                  <div className="mt-2 flex items-center justify-between text-xs text-muted-foreground">
-                    <span>已筛选：仅未读</span>
-                    <button
-                      type="button"
-                      className="text-foreground underline-offset-2 hover:underline"
-                      onClick={() => setUnread(false)}
-                    >
-                      显示全部
-                    </button>
-                  </div>
-                )}
-
-                {section === "tasks" && (
-                  <div className="mt-2 flex gap-1.5 overflow-x-auto pb-0.5">
-                    {[
-                      ["", "全部"],
-                      ["todo", "待办"],
-                      ["running", "进行中"],
-                      ["attention", "需处理"],
-                      ["review", "待验收"],
-                      ["done", "已完成"],
-                    ].map(([val, text]) => (
-                      <button
-                        type="button"
-                        key={val || "all"}
-                        data-active={filter === val || undefined}
-                        className="hub-filter-chip"
-                        onClick={() => setFilter(val)}
+                    <InputGroupAddon align="inline-end">
+                      <InputGroupButton
+                        size="icon-xs"
+                        aria-label="清空搜索"
+                        onClick={() => setSearch("")}
                       >
-                        {text}
-                      </button>
-                    ))}
-                  </div>
-                )}
+                        <X />
+                      </InputGroupButton>
+                    </InputGroupAddon>
+                  )}
+                </InputGroup>
               </div>
 
-              {/* Error / Offline banner inside mobile list too */}
+              {executorDevices.length > 1 && (
+                <div className="hub-sidebar-filter-select">
+                  <Select
+                    value={agentDeviceFilter}
+                    onValueChange={setAgentDeviceFilter}
+                  >
+                    <SelectTrigger
+                      size="sm"
+                      className="h-8 w-full text-xs"
+                      aria-label="按设备筛选"
+                    >
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="all">
+                        全部设备 ({executorDevices.length})
+                      </SelectItem>
+                      {executorDevices.map((d) => (
+                        <SelectItem key={d.id} value={d.id}>
+                          <span className="inline-flex items-center gap-1.5">
+                            <span
+                              className={cn(
+                                "size-1.5 rounded-full",
+                                d.online
+                                  ? "bg-emerald-500"
+                                  : "bg-muted-foreground/45",
+                              )}
+                            />
+                            <span>{d.name}</span>
+                          </span>
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              )}
+
+              <div className="sidebar-filters">
+                <Tabs
+                  value={unread ? "unread" : "all"}
+                  onValueChange={(v) => setUnread(v === "unread")}
+                >
+                  <TabsList variant="line" aria-label="视图筛选">
+                    <TabsTrigger value="all">全部</TabsTrigger>
+                    <TabsTrigger value="unread">
+                      未读
+                      {totalUnread > 0 && (
+                        <span className="ml-1 text-[11px] tabular-nums opacity-80">
+                          {totalUnread}
+                        </span>
+                      )}
+                    </TabsTrigger>
+                  </TabsList>
+                </Tabs>
+                <div className="sidebar-filter-actions">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-sm"
+                    className="size-7 text-muted-foreground hover:text-foreground"
+                    aria-label="刷新同步"
+                    title="刷新同步"
+                    onClick={refresh}
+                  >
+                    <RefreshCw className="size-3.5" />
+                  </Button>
+                </div>
+              </div>
+
               {(error || resourceError) && isMobileUI && (
-                <div className="mx-3 mb-2 flex items-center justify-between gap-2 rounded-xl border border-border bg-muted/60 px-3 py-2 text-xs">
+                <div className="mx-3 mt-2 flex items-center justify-between gap-2 rounded-lg border border-border bg-muted/60 px-2.5 py-1.5 text-xs">
                   <span
                     className={
                       hubOffline ? "text-muted-foreground" : "text-destructive"
@@ -1232,395 +1710,917 @@ function Workbench({
                 </div>
               )}
 
-              {/* Content List */}
-              <div className="flex-1 overflow-y-auto">
-                {section === "agents" ? (
-                  filteredAgentRows.length === 0 ? (
-                    <div className="flex flex-col items-center gap-3 px-6 py-14 text-center">
-                      <LeverMark size={44} />
-                      <div className="flex flex-col gap-1">
-                        <div className="text-[14px] font-medium">
-                          {list.length === 0
-                            ? "还没有已配对的电脑"
-                            : search || unread
-                              ? "没有匹配的 Agent"
-                              : approvalGatedDevices.length > 0
-                                ? "等待目标电脑允许接入"
-                                : "暂无已开放的 Agent"}
-                        </div>
-                        <p className="text-xs leading-relaxed text-muted-foreground">
-                          {list.length === 0
-                            ? "先在设备页生成配对码，将你的工作电脑接入此空间。"
-                            : search || unread
-                              ? "尝试更换关键词或清除未读筛选。"
-                              : approvalGatedDevices.length > 0
-                                ? transport.kind === "web"
-                                  ? "目标电脑开启了「新设备接入需本机确认」。浏览器无独立设备密钥，请在目标电脑「设置 → 远程与设备」关闭该开关，或使用手机/桌面端接入。"
-                                  : "请在目标电脑 Lever「设置 → 远程与设备」中允许本设备接入。"
-                                : "请在电脑端 Lever「设置 → 远程与设备」开放 Agent。"}
-                        </p>
-                      </div>
-                      {list.length === 0 && (
-                        <Button
-                          type="button"
-                          size="sm"
-                          onClick={() => go("devices/pair")}
-                        >
-                          <QrCode data-icon="inline-start" />
-                          添加第一台设备
-                        </Button>
-                      )}
+              <div className="agent-list" ref={listScroll}>
+                {filteredAgentRows.length === 0 ? (
+                  <div className="flex flex-col items-center gap-3 px-4 py-12 text-center">
+                    <div className="text-[13px] font-medium text-foreground">
+                      {list.length === 0
+                        ? "还没有已配对的电脑"
+                        : search || unread || agentDeviceFilter !== "all"
+                          ? "没有匹配的智能体"
+                          : approvalGatedDevices.length > 0
+                            ? "等待目标电脑允许接入"
+                            : "暂无已开放的智能体"}
                     </div>
-                  ) : (
-                    <div className="hub-im-list">
-                      {filteredAgentRows.map((row) => {
-                        const isSelected =
-                          device?.id === row.device.id &&
-                          activeAgentId === row.agentId;
-                        return (
-                          <button
-                            type="button"
-                            key={row.key}
-                            data-selected={isSelected || undefined}
-                            className="hub-im-row"
-                            onClick={() => openAgentRow(row)}
-                          >
-                            <div className="relative shrink-0">
-                              <HubAgentAvatar
-                                id={row.agentId}
-                                name={row.name}
-                                avatar={row.avatar}
-                                avatarSpec={row.avatarSpec}
-                                size="md"
-                              />
-                              {row.unreadCount > 0 && (
-                                <span className="hub-im-unread">
-                                  {row.unreadCount > 99
-                                    ? "99+"
-                                    : row.unreadCount}
-                                </span>
-                              )}
-                            </div>
-                            <div className="hub-im-body">
-                              <div className="flex items-center justify-between gap-2">
-                                <div className="flex min-w-0 items-center gap-1.5">
-                                  <span className="truncate text-[15px] font-medium text-foreground">
-                                    {row.name}
-                                  </span>
-                                  <span className="hub-device-tag">
+                    <p className="text-xs leading-relaxed text-muted-foreground">
+                      {list.length === 0
+                        ? "在设备页生成配对码，将你的工作电脑接入此空间。"
+                        : search || unread || agentDeviceFilter !== "all"
+                          ? "尝试更换关键词或清除筛选条件。"
+                          : approvalGatedDevices.length > 0
+                            ? transport.kind === "web"
+                              ? "目标电脑开启了「新设备接入需本机确认」。请在目标电脑「设置 → 远程与设备」关闭该开关，或使用手机/桌面端接入。"
+                              : "请在目标电脑 Lever「设置 → 远程与设备」中允许本设备接入。"
+                            : "请在电脑端 Lever「设置 → 远程与设备」开放智能体。"}
+                    </p>
+                    {list.length === 0 && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => {
+                          setPairDialogOpen(true);
+                          go("devices/pair");
+                        }}
+                      >
+                        <QrCode data-icon="inline-start" />
+                        配对第一台设备
+                      </Button>
+                    )}
+                  </div>
+                ) : (
+                  filteredAgentRows.map((row) => {
+                    const isAgentSelected =
+                      device?.id === row.device.id &&
+                      activeAgentId === row.agentId;
+                    const hasChildren = row.conversations.length > 0;
+                    const isOpen =
+                      hasChildren &&
+                      (search.trim().length > 0 || !collapsedAgents[row.key]);
+                    const showAll = !!expandedAllChildren[row.key];
+                    const shownConversations = showAll
+                      ? row.conversations
+                      : row.conversations.slice(
+                          0,
+                          DEFAULT_AGENT_CHILDREN_LIMIT,
+                        );
+                    const hiddenCount = Math.max(
+                      0,
+                      row.conversations.length - shownConversations.length,
+                    );
+                    const hasActiveChild =
+                      isAgentSelected &&
+                      !!chat &&
+                      row.conversations.some(
+                        (c) =>
+                          c.chatId === chat &&
+                          (c.topicId ?? undefined) === activeTopic,
+                      );
+
+                    return (
+                      <Collapsible
+                        key={row.key}
+                        open={isOpen}
+                        onOpenChange={(next) =>
+                          setCollapsedAgents((prev) => ({
+                            ...prev,
+                            [row.key]: !next,
+                          }))
+                        }
+                        className="agent-group"
+                        data-agent-id={row.agentId}
+                        data-layout="single"
+                      >
+                        <div
+                          className={cn(
+                            "agent-contact",
+                            isAgentSelected && !hasActiveChild && "selected",
+                          )}
+                          data-layout="single"
+                          data-has-status={
+                            !isOpen && row.unreadCount > 0 ? "true" : undefined
+                          }
+                          onClick={() => openAgentRow(row)}
+                        >
+                          <HubAgentAvatar
+                            id={row.agentId}
+                            name={row.name}
+                            avatar={row.avatar}
+                            avatarSpec={row.avatarSpec}
+                            size="sm"
+                          />
+                          <div className="agent-contact-content">
+                            <button
+                              type="button"
+                              className="agent-select"
+                              aria-label={row.name}
+                              aria-current={
+                                isAgentSelected && !hasActiveChild
+                                  ? "true"
+                                  : undefined
+                              }
+                            >
+                              <span className="contact-name">
+                                <span className="truncate">{row.name}</span>
+                              </span>
+                            </button>
+
+                            <div className="agent-contact-tail">
+                              {executorDevices.length > 1 &&
+                                agentDeviceFilter === "all" && (
+                                  <span
+                                    className="hub-agent-device-meta"
+                                    title={`${row.device.name} · ${deviceStatus(row.device)}`}
+                                  >
                                     <span
-                                      className={`size-1.5 rounded-full ${
+                                      className={cn(
+                                        "hub-agent-device-dot",
                                         row.device.online && !row.device.revoked
                                           ? "bg-emerald-500"
-                                          : "bg-muted-foreground/45"
-                                      }`}
+                                          : "bg-muted-foreground/45",
+                                      )}
                                     />
-                                    <span className="max-w-20 truncate">
+                                    <span className="truncate">
                                       {row.device.name}
                                     </span>
                                   </span>
-                                </div>
-                                {row.timeText && (
-                                  <span className="shrink-0 text-[11px] text-muted-foreground tabular-nums">
-                                    {row.timeText}
-                                  </span>
                                 )}
-                              </div>
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="truncate text-[13px] text-muted-foreground">
-                                  {row.unreadCount > 0 && (
-                                    <span className="mr-1 font-medium text-destructive">
-                                      [{row.unreadCount}条未读]
-                                    </span>
-                                  )}
-                                  {row.isPrivate && (
-                                    <span className="mr-1 inline-flex items-center gap-0.5 text-foreground/75">
-                                      <Lock className="inline size-3" />
-                                      [仅局域网]
-                                    </span>
-                                  )}
-                                  {row.preview}
-                                </span>
-                                {row.chatCount > 1 && (
-                                  <span className="shrink-0 text-[11px] text-muted-foreground/80 tabular-nums">
-                                    {row.chatCount} 对话
-                                  </span>
-                                )}
-                              </div>
-                            </div>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )
-                ) : (
-                  <div className="flex flex-col gap-1.5 px-3 pb-4">
-                    {(tasks.data ?? [])
-                      .filter(
-                        (t) =>
-                          (!filter || t.status === filter) &&
-                          t.title.toLowerCase().includes(search.toLowerCase()),
-                      )
-                      .map((t) => (
-                        <button
-                          type="button"
-                          key={t.id}
-                          data-selected={taskId === t.id || undefined}
-                          className="hub-task-row"
-                          onClick={() => go("tasks/" + t.id)}
-                        >
-                          <div className="flex items-start justify-between gap-2">
-                            <span className="line-clamp-2 text-[14px] font-medium">
-                              {t.title}
-                            </span>
-                            <Badge
-                              variant={
-                                t.status === "review" ||
-                                t.status === "attention"
-                                  ? "default"
-                                  : "outline"
-                              }
-                              className="shrink-0"
-                            >
-                              {label(t.status)}
-                            </Badge>
-                          </div>
-                          {(t.project || t.deviceId) && (
-                            <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                              {t.project && <span>{t.project}</span>}
-                              {t.deviceId && (
-                                <span className="truncate">
-                                  {list.find((d) => d.id === t.deviceId)?.name}
+
+                              {!isOpen && row.unreadCount > 0 && (
+                                <span className="agent-contact-status">
+                                  <span
+                                    className="agent-unread"
+                                    role="img"
+                                    aria-label={`${row.unreadCount} 条未读`}
+                                  />
                                 </span>
                               )}
+
+                              <div
+                                className="agent-quick-actions"
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="icon-sm"
+                                  aria-label={`与 ${row.name} 新建对话`}
+                                  title="新建对话"
+                                  onClick={() =>
+                                    go(
+                                      "devices/" +
+                                        row.device.id +
+                                        "/agents/" +
+                                        row.agentId,
+                                    )
+                                  }
+                                >
+                                  <MessageSquarePlus />
+                                </Button>
+                              </div>
+
+                              <span
+                                className="agent-activity-toggle-slot"
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                {hasChildren ? (
+                                  <CollapsibleTrigger asChild>
+                                    <Button
+                                      type="button"
+                                      variant="ghost"
+                                      size="icon-xs"
+                                      className="agent-activity-toggle"
+                                      aria-label={`展开或收起 ${row.name} 的对话`}
+                                    >
+                                      <ChevronDown />
+                                    </Button>
+                                  </CollapsibleTrigger>
+                                ) : (
+                                  <span
+                                    className="agent-activity-toggle-empty"
+                                    aria-hidden="true"
+                                  >
+                                    <ChevronDown />
+                                  </span>
+                                )}
+                              </span>
                             </div>
-                          )}
-                        </button>
-                      ))}
-                    {(tasks.data ?? []).length === 0 && (
-                      <div className="py-10 text-center text-xs text-muted-foreground">
-                        暂无共享任务
-                      </div>
-                    )}
-                  </div>
+                          </div>
+                        </div>
+
+                        {hasChildren && (
+                          <CollapsibleContent>
+                            <ul className="agent-activity-list">
+                              {shownConversations.map((conv) => {
+                                const convSelected =
+                                  isAgentSelected &&
+                                  chat === conv.chatId &&
+                                  (conv.topicId ?? undefined) === activeTopic;
+                                return (
+                                  <li
+                                    key={conv.key}
+                                    className="agent-activity-row"
+                                  >
+                                    <button
+                                      type="button"
+                                      className={cn(
+                                        "agent-activity-item",
+                                        convSelected && "selected",
+                                      )}
+                                      aria-current={
+                                        convSelected ? "true" : undefined
+                                      }
+                                      title={conv.title}
+                                      onClick={() =>
+                                        openConversationEntry(
+                                          row.device.id,
+                                          conv,
+                                        )
+                                      }
+                                    >
+                                      {conv.topicId ? (
+                                        <Hash className="size-3 shrink-0 text-muted-foreground" />
+                                      ) : conv.isPrivate ? (
+                                        <Lock className="size-3 shrink-0 text-muted-foreground" />
+                                      ) : (
+                                        <MessageCircle className="size-3 shrink-0 text-muted-foreground" />
+                                      )}
+                                      <span className="truncate">
+                                        {conv.title}
+                                      </span>
+                                      {conv.unread && (
+                                        <span
+                                          className="agent-unread"
+                                          role="img"
+                                          aria-label="未读"
+                                        />
+                                      )}
+                                    </button>
+                                  </li>
+                                );
+                              })}
+                              {hiddenCount > 0 && (
+                                <li>
+                                  <button
+                                    type="button"
+                                    className="hub-agent-more-btn"
+                                    onClick={() =>
+                                      setExpandedAllChildren((prev) => ({
+                                        ...prev,
+                                        [row.key]: true,
+                                      }))
+                                    }
+                                  >
+                                    <Plus className="size-3 shrink-0" />
+                                    <span>其余 {hiddenCount} 条对话</span>
+                                  </button>
+                                </li>
+                              )}
+                              {showAll &&
+                                row.conversations.length >
+                                  DEFAULT_AGENT_CHILDREN_LIMIT && (
+                                  <li>
+                                    <button
+                                      type="button"
+                                      className="hub-agent-more-btn"
+                                      onClick={() =>
+                                        setExpandedAllChildren((prev) => ({
+                                          ...prev,
+                                          [row.key]: false,
+                                        }))
+                                      }
+                                    >
+                                      <span>收起</span>
+                                    </button>
+                                  </li>
+                                )}
+                            </ul>
+                          </CollapsibleContent>
+                        )}
+                      </Collapsible>
+                    );
+                  })
                 )}
               </div>
             </>
           )}
-        </aside>
-      )}
 
-      {/* Main Content Pane */}
-      <article className="hub-main" ref={detailScroll}>
-        {account.spaces.length > 1 && !inImmersiveChat && (
-          <div className="flex items-center justify-end border-b border-border px-4 py-2">
-            <select
-              aria-label="空间"
-              className="hub-mini-select"
-              value={space.id}
-              onChange={(e) => {
-                const next = "/s/" + e.target.value + "/" + section;
-                setRoute(next);
-                saveLocal(prefix + "route", next);
-              }}
-            >
-              {account.spaces.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.name}
-                </option>
-              ))}
-            </select>
-          </div>
-        )}
-
-        {(error || resourceError) && !isMobileUI && (
-          <div
-            className={`mx-4 mt-3 flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs ${
-              hubOffline
-                ? "border-border bg-muted/50 text-muted-foreground"
-                : "border-destructive/30 bg-destructive/10 text-destructive"
-            }`}
-            role={hubOffline ? "status" : "alert"}
-          >
-            <span>
-              {hubOffline ? "Hub 离线" : error || resourceError?.message}
-            </span>
-            <Button type="button" size="xs" variant="ghost" onClick={refresh}>
-              刷新
-            </Button>
-          </div>
-        )}
-
-        {section==="devices" && transport.kind==="mobile" && <PhonePairings devices={list} done={id => {
-          if (id) clearNodeState(id,qc);
-          void qc.invalidateQueries({queryKey:["me"]});
-          refresh();
-        }}/>}
-        {section === "devices" ? (
-          <DevicesPanel
-            ws={ws}
-            devices={list}
-            ownDevice={account.deviceId}
-            spaceName={space.name}
-            initialPairOpen={parts[3] === "pair"}
-          />
-        ) : section === "settings" ? (
-          <ProfilePanel
-            ws={ws}
-            logout={onLogout}
-            browser={!!account.sessionId}
-            ownDevice={account.deviceId}
-            spaceName={space.name}
-            theme={theme}
-            onThemeChange={onThemeChange}
-          />
-        ) : section === "tasks" ? (
-          taskId === "new" ? (
-            <NewTask key={parts[4] ?? "new"} ws={ws} draftId={parts[4]} />
-          ) : taskId ? (
-            <TaskDetail
-              key={taskId}
-              ws={ws}
-              id={taskId}
-              devices={list}
-              index={index}
-            />
-          ) : (
-            <div className="hub-pane-scroll">
-              <div className="mx-auto flex w-full max-w-[960px] flex-col gap-4">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <h1 className="text-[20px] font-semibold tracking-tight">
-                    任务看板
-                  </h1>
-                  <select
-                    aria-label="执行设备"
-                    className="hub-mini-select"
-                    value={deviceFilter}
-                    onChange={(e) => setDeviceFilter(e.target.value)}
-                  >
-                    <option value="">全部设备</option>
-                    {list.map((v) => (
-                      <option key={v.id} value={v.id}>
-                        {v.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div className="hub-board">
-                  {[
-                    "todo",
-                    "running",
-                    "attention",
-                    "review",
-                    "done",
-                    "closed",
-                  ].map((s) => {
-                    const colTasks = (tasks.data ?? []).filter(
-                      (t) =>
-                        t.status === s &&
-                        (!deviceFilter ||
-                          t.deviceId === deviceFilter ||
-                          (!t.deviceId &&
-                            (index[deviceFilter] ?? []).some(
-                              (v) => v.taskId === t.id,
-                            ))),
-                    );
-                    return (
-                      <section
-                        key={s}
-                        className="flex flex-col gap-2 rounded-xl border border-border bg-muted/25 p-2.5"
+          {section === "tasks" && (
+            <>
+              <div className="sidebar-heading">
+                <h1>任务</h1>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label="新建任务"
+                  title="新建任务"
+                  onClick={() => go("tasks/new")}
+                >
+                  <Plus className="size-4" />
+                </Button>
+              </div>
+              <div className="hub-sidebar-search">
+                <InputGroup className="sidebar-search-control">
+                  <InputGroupAddon>
+                    <Search className="size-3.5" aria-hidden="true" />
+                  </InputGroupAddon>
+                  <InputGroupInput
+                    type="search"
+                    aria-label="搜索"
+                    placeholder="搜索任务"
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                  />
+                  {search && (
+                    <InputGroupAddon align="inline-end">
+                      <InputGroupButton
+                        size="icon-xs"
+                        aria-label="清空搜索"
+                        onClick={() => setSearch("")}
                       >
-                        <div className="flex items-center justify-between px-1">
-                          <h3 className="text-xs font-semibold text-muted-foreground">
-                            {label(s)}
-                          </h3>
-                          <span className="text-[11px] text-muted-foreground tabular-nums">
-                            {colTasks.length}
-                          </span>
-                        </div>
-                        {colTasks.map((t) => (
-                          <button
-                            type="button"
-                            key={t.id}
-                            className="rounded-lg border border-border bg-card px-2.5 py-2 text-left text-[13px] font-medium transition-colors outline-none hover:bg-control-hover focus-visible:bg-control-focus"
-                            onClick={() => go("tasks/" + t.id)}
-                          >
-                            <span className="line-clamp-2">{t.title}</span>
-                          </button>
-                        ))}
-                      </section>
+                        <X />
+                      </InputGroupButton>
+                    </InputGroupAddon>
+                  )}
+                </InputGroup>
+              </div>
+
+              <div className="hub-sidebar-nav" ref={listScroll}>
+                <div className="hub-sidebar-nav-group">
+                  <div className="hub-sidebar-nav-label">状态</div>
+                  {(
+                    [
+                      ["", "全部"],
+                      ["todo", "待办"],
+                      ["running", "进行中"],
+                      ["attention", "需处理"],
+                      ["review", "待验收"],
+                      ["done", "已完成"],
+                      ["closed", "已关闭"],
+                    ] as const
+                  ).map(([val, text]) => {
+                    const count = taskCounts[val] ?? 0;
+                    const active = !taskId && filter === val;
+                    return (
+                      <Button
+                        key={val || "all"}
+                        type="button"
+                        variant="ghost"
+                        className="sidebar-nav-item hub-sidebar-nav-row"
+                        aria-current={active ? "page" : undefined}
+                        onClick={() => {
+                          setFilter(val);
+                          if (taskId) go("tasks");
+                        }}
+                      >
+                        {val ? (
+                          <TaskStatusIcon status={val as TaskStatus} />
+                        ) : (
+                          <LayoutGrid className="size-3.5 shrink-0 opacity-75" />
+                        )}
+                        <span className="min-w-0 flex-1 truncate text-left">
+                          {text}
+                        </span>
+                        <span className="text-[11px] tabular-nums opacity-70">
+                          {count}
+                        </span>
+                      </Button>
                     );
                   })}
                 </div>
+
+                <div className="hub-sidebar-nav-group mt-3">
+                  <div className="hub-sidebar-nav-label">
+                    共享任务 ({filteredSidebarTasks.length})
+                  </div>
+                  {filteredSidebarTasks.length === 0 ? (
+                    <p className="px-2 py-6 text-center text-xs text-muted-foreground">
+                      暂无共享任务
+                    </p>
+                  ) : (
+                    filteredSidebarTasks.map((t) => {
+                      const active = taskId === t.id;
+                      const devName = t.deviceId
+                        ? list.find((d) => d.id === t.deviceId)?.name
+                        : undefined;
+                      return (
+                        <Button
+                          key={t.id}
+                          type="button"
+                          variant="ghost"
+                          className="sidebar-nav-item h-auto min-h-8 items-start py-1.5"
+                          aria-current={active ? "page" : undefined}
+                          onClick={() => go("tasks/" + t.id)}
+                        >
+                          <span className="mt-0.5 shrink-0">
+                            <TaskStatusIcon status={t.status as TaskStatus} />
+                          </span>
+                          <span className="flex min-w-0 flex-1 flex-col gap-0.5 text-left">
+                            <span className="truncate text-[12.5px] font-medium text-foreground">
+                              {t.title}
+                            </span>
+                            {(t.project || devName) && (
+                              <span className="truncate text-[11px] font-normal text-muted-foreground">
+                                {[t.project, devName]
+                                  .filter(Boolean)
+                                  .join(" · ")}
+                              </span>
+                            )}
+                          </span>
+                        </Button>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+            </>
+          )}
+
+          {section === "devices" && (
+            <>
+              <div className="sidebar-heading">
+                <h1>设备</h1>
+                {!isDirectMobile && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-sm"
+                    aria-label="配对新设备"
+                    title="配对新设备"
+                    onClick={() => setPairDialogOpen(true)}
+                  >
+                    <Plus className="size-4" />
+                  </Button>
+                )}
+              </div>
+              <div className="hub-sidebar-search">
+                <InputGroup className="sidebar-search-control">
+                  <InputGroupAddon>
+                    <Search className="size-3.5" aria-hidden="true" />
+                  </InputGroupAddon>
+                  <InputGroupInput
+                    type="search"
+                    aria-label="搜索设备"
+                    placeholder="搜索设备"
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                  />
+                  {search && (
+                    <InputGroupAddon align="inline-end">
+                      <InputGroupButton
+                        size="icon-xs"
+                        aria-label="清空搜索"
+                        onClick={() => setSearch("")}
+                      >
+                        <X />
+                      </InputGroupButton>
+                    </InputGroupAddon>
+                  )}
+                </InputGroup>
+              </div>
+              <nav className="hub-sidebar-nav" aria-label="设备筛选">
+                <div className="hub-sidebar-nav-group">
+                  <div className="hub-sidebar-nav-label">视图</div>
+                  {(
+                    [
+                      ["all", "全部设备", Monitor, deviceCounts.all],
+                      ["online", "在线", Wifi, deviceCounts.online],
+                      ["offline", "离线", WifiOff, deviceCounts.offline],
+                      [
+                        "executors",
+                        "工作机 / 执行机",
+                        Laptop,
+                        deviceCounts.executors,
+                      ],
+                      [
+                        "controllers",
+                        "控制端",
+                        Smartphone,
+                        deviceCounts.controllers,
+                      ],
+                    ] as const
+                  ).map(([val, text, Icon, count]) => (
+                    <Button
+                      key={val}
+                      type="button"
+                      variant="ghost"
+                      className="sidebar-nav-item hub-sidebar-nav-row"
+                      aria-current={deviceFilterKind === val ? "page" : undefined}
+                      onClick={() => setDeviceFilterKind(val)}
+                    >
+                      <Icon className="size-3.5 shrink-0 opacity-75" />
+                      <span className="min-w-0 flex-1 truncate text-left">
+                        {text}
+                      </span>
+                      <span className="text-[11px] tabular-nums opacity-70">
+                        {count}
+                      </span>
+                    </Button>
+                  ))}
+                </div>
+              </nav>
+            </>
+          )}
+
+          {section === "settings" && (
+            <>
+              <div className="sidebar-heading">
+                <h1>设置</h1>
+              </div>
+              <nav
+                className="settings-navigation pt-3"
+                aria-label="设置分类"
+              >
+                <section className="settings-navigation-group">
+                  <h2>偏好设置</h2>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    className="sidebar-nav-item"
+                    aria-current={
+                      settingsSection === "general" ? "page" : undefined
+                    }
+                    onClick={() => setSettingsSection("general")}
+                  >
+                    <Settings2 data-icon="inline-start" />
+                    <span className="truncate">外观与对话</span>
+                  </Button>
+                  {transport.kind === "mobile" && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      className="sidebar-nav-item"
+                      aria-current={
+                        settingsSection === "notifications" ? "page" : undefined
+                      }
+                      onClick={() => setSettingsSection("notifications")}
+                    >
+                      <Bell data-icon="inline-start" />
+                      <span className="truncate">推送通知</span>
+                    </Button>
+                  )}
+                </section>
+                <section className="settings-navigation-group">
+                  <h2>空间与安全</h2>
+                  {browser && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      className="sidebar-nav-item"
+                      aria-current={
+                        settingsSection === "sessions" ? "page" : undefined
+                      }
+                      onClick={() => setSettingsSection("sessions")}
+                    >
+                      <Shield data-icon="inline-start" />
+                      <span className="truncate">登录会话</span>
+                    </Button>
+                  )}
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    className="sidebar-nav-item"
+                    aria-current={
+                      settingsSection === "account" ? "page" : undefined
+                    }
+                    onClick={() => setSettingsSection("account")}
+                  >
+                    <User data-icon="inline-start" />
+                    <span className="truncate">空间与账号</span>
+                  </Button>
+                </section>
+              </nav>
+            </>
+          )}
+        </SecondarySidebar>
+
+        {/* Main Content Workbench */}
+        <main className="workbench">
+          {account.spaces.length > 1 && isMobileUI && !inImmersiveChat && (
+            <div className="flex items-center justify-end border-b border-(--surface-border) px-3 py-1.5">
+              <select
+                aria-label="空间"
+                className="hub-mini-select"
+                value={space.id}
+                onChange={(e) => {
+                  const next = "/s/" + e.target.value + "/" + section;
+                  setRoute(next);
+                  saveLocal(prefix + "route", next);
+                }}
+              >
+                {account.spaces.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          {(error || resourceError) && !isMobileUI && (
+            <div
+              className={cn(
+                "mx-4 mt-3 flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs",
+                hubOffline
+                  ? "border-border bg-muted/50 text-muted-foreground"
+                  : "border-destructive/30 bg-destructive/10 text-destructive",
+              )}
+              role={hubOffline ? "status" : "alert"}
+            >
+              <span>
+                {hubOffline ? "Hub 离线" : error || resourceError?.message}
+              </span>
+              <Button type="button" size="xs" variant="ghost" onClick={refresh}>
+                刷新
+              </Button>
+            </div>
+          )}
+
+          {section === "devices" && transport.kind === "mobile" && (
+            <PhonePairings
+              devices={list}
+              done={(id) => {
+                if (id) clearNodeState(id, qc);
+                void qc.invalidateQueries({ queryKey: ["me"] });
+                refresh();
+              }}
+            />
+          )}
+
+          {section === "devices" ? (
+            <DevicesPanel
+              ws={ws}
+              devices={list}
+              ownDevice={account.deviceId}
+              spaceName={space.name}
+              filter={isMobileUI ? "all" : deviceFilterKind}
+              search={isMobileUI ? "" : search}
+              pairOpen={pairDialogOpen}
+              onPairOpenChange={setPairDialogOpen}
+            />
+          ) : section === "settings" ? (
+            <ProfilePanel
+              ws={ws}
+              logout={onLogout}
+              browser={browser}
+              ownDevice={account.deviceId}
+              spaceName={space.name}
+              theme={theme}
+              onThemeChange={onThemeChange}
+              section={isMobileUI ? "all" : settingsSection}
+            />
+          ) : section === "tasks" ? (
+            taskId === "new" ? (
+              <NewTask key={parts[4] ?? "new"} ws={ws} draftId={parts[4]} />
+            ) : taskId ? (
+              <TaskDetail
+                key={taskId}
+                ws={ws}
+                id={taskId}
+                devices={list}
+                index={index}
+              />
+            ) : (
+              <div className="flex min-h-0 flex-1 flex-col">
+                <header className="hub-board-toolbar">
+                  <div className="hub-heading-clearance flex min-w-0 items-center gap-2">
+                    <LayoutGrid className="size-4 shrink-0 text-muted-foreground" />
+                    <h2 className="truncate text-[14px] font-semibold tracking-[-0.015em]">
+                      {filter ? label(filter) : "全部任务"}
+                    </h2>
+                    <span className="text-xs text-muted-foreground tabular-nums">
+                      {boardTasks.filter((t) => !filter || t.status === filter).length} 项
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      aria-label="执行设备"
+                      className="hub-mini-select"
+                      value={deviceFilter}
+                      onChange={(e) => setDeviceFilter(e.target.value)}
+                    >
+                      <option value="">全部设备</option>
+                      {list.map((v) => (
+                        <option key={v.id} value={v.id}>
+                          {v.name}
+                        </option>
+                      ))}
+                    </select>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={showClosedTasks ? "secondary" : "ghost"}
+                      className="h-7 px-2 text-xs text-muted-foreground"
+                      onClick={() => setShowClosedTasks((v) => !v)}
+                    >
+                      {showClosedTasks ? "隐藏已关闭" : "显示已关闭"}
+                    </Button>
+                  </div>
+                </header>
+
+                <div className="hub-board-columns">
+                  {boardColumns
+                    .filter((s) => !filter || filter === s)
+                    .map((s) => {
+                      const colTasks = boardTasks.filter((t) => t.status === s);
+                      return (
+                        <section key={s} className="hub-board-column">
+                          <div className="hub-board-column-title">
+                            <TaskStatusIcon status={s} />
+                            <span>{label(s)}</span>
+                            <span className="text-[11.5px] font-medium text-muted-foreground tabular-nums">
+                              {colTasks.length}
+                            </span>
+                          </div>
+                          <div className="hub-board-column-scroll">
+                            {colTasks.length === 0 ? (
+                              <div className="flex min-h-20 flex-1 items-center justify-center text-xs text-muted-foreground/70">
+                                暂无任务
+                              </div>
+                            ) : (
+                              colTasks.map((t) => {
+                                const assignedDevice = t.deviceId
+                                  ? list.find((d) => d.id === t.deviceId)
+                                  : undefined;
+                                return (
+                                  <button
+                                    type="button"
+                                    key={t.id}
+                                    data-attention={
+                                      t.status === "attention" ||
+                                      t.status === "review"
+                                        ? "true"
+                                        : undefined
+                                    }
+                                    className="hub-board-card"
+                                    onClick={() => go("tasks/" + t.id)}
+                                  >
+                                    <span className="line-clamp-2 text-[13px] leading-snug font-medium text-foreground">
+                                      {t.title}
+                                    </span>
+                                    {(t.project || assignedDevice) && (
+                                      <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+                                        {t.project && (
+                                          <Badge
+                                            variant="outline"
+                                            className="h-4 px-1.5 text-[10.5px] font-normal"
+                                          >
+                                            {t.project}
+                                          </Badge>
+                                        )}
+                                        {assignedDevice && (
+                                          <span className="inline-flex min-w-0 items-center gap-1">
+                                            <span
+                                              className={cn(
+                                                "size-1.5 shrink-0 rounded-full",
+                                                assignedDevice.online &&
+                                                  !assignedDevice.revoked
+                                                  ? "bg-emerald-500"
+                                                  : "bg-muted-foreground/45",
+                                              )}
+                                            />
+                                            <span className="truncate">
+                                              {assignedDevice.name}
+                                            </span>
+                                          </span>
+                                        )}
+                                      </div>
+                                    )}
+                                  </button>
+                                );
+                              })
+                            )}
+                          </div>
+                        </section>
+                      );
+                    })}
+                </div>
+              </div>
+            )
+          ) : (transport.kind === "web" || transport.kind === "mobile") &&
+            device?.node &&
+            canUsePeerChat(device.node) &&
+            (device.online || !!device.node.cacheEpoch) &&
+            activeAgentId ? (
+            <Suspense fallback={null}>
+              <NodeWorkspace
+                key={[device.id, activeAgentId].join("/")}
+                node={{
+                  ...device.node,
+                  online: device.online,
+                  draining: device.draining,
+                }}
+                agentId={activeAgentId}
+                hideTopicsSidebar={sidebarOpen}
+                onBack={() => go("agents")}
+                onAgentCreated={(id) =>
+                  go("devices/" + device.id + "/agents/" + id)
+                }
+                onSelectChat={(chatId, topicId) => {
+                  if (!chatId) {
+                    go("devices/" + device.id + "/agents/" + activeAgentId);
+                  } else {
+                    go(
+                      "devices/" +
+                        device.id +
+                        "/chats/" +
+                        chatId +
+                        (topicId ? "/topics/" + topicId : ""),
+                    );
+                  }
+                }}
+                openWorkspace={
+                  transport.kind === "mobile"
+                    ? () => {
+                        void call(
+                          "Mobile.OpenWorkspace",
+                          device.id,
+                          activeAgentId,
+                          chat ?? "",
+                        ).catch((e) => setError(String(e)));
+                      }
+                    : undefined
+                }
+                onCreateTask={
+                  transport.kind === "mobile" && !origin
+                    ? undefined
+                    : (chatId, title, sessionId) =>
+                        createTaskFromChat(
+                          ws,
+                          { deviceId: device.id, chatId, sessionId },
+                          title,
+                        )
+                }
+                targetRecord={
+                  ["requests", "runs"].includes(parts.at(-2) ?? "")
+                    ? parts.at(-1)
+                    : undefined
+                }
+                initialChat={chat ?? (agent ? "" : undefined)}
+                initialTopic={activeTopic}
+                dark={document.documentElement.classList.contains("dark")}
+              />
+            </Suspense>
+          ) : device && (chat || agent) ? (
+            <Conversation
+              key={[device.id, chat, agent, parts[6], parts[7]].join("/")}
+              ws={ws}
+              device={device}
+              chat={chat}
+              privateChat={privateChat}
+              agent={agent}
+              session={activeTopic}
+              target={
+                ["requests", "runs"].includes(parts.at(-2) ?? "")
+                  ? parts.at(-1)
+                  : undefined
+              }
+              index={index[device.id] ?? []}
+              otherUnreadCount={Math.max(0, totalUnread - currentAgentUnread)}
+            />
+          ) : (
+            <div className="flex h-full flex-col">
+              <div className="node-ws-strip">
+                <div className="tab-leading" aria-hidden="true" />
+                <span className="px-2 text-xs text-muted-foreground">
+                  {space.name}
+                </span>
+              </div>
+              <div className="flex flex-1 items-center justify-center p-6">
+                <Empty>
+                  <EmptyHeader>
+                    <div className="mb-2 flex justify-center">
+                      <LeverMark size={48} />
+                    </div>
+                    <EmptyTitle>Lever Hub</EmptyTitle>
+                    <EmptyDescription>
+                      {agentRows.length
+                        ? "在左侧选择一个智能体或历史对话，继续你的工作。"
+                        : "配对执行设备并在桌面端开放智能体后，即可在这里随时对话与协作。"}
+                    </EmptyDescription>
+                  </EmptyHeader>
+                  {list.length === 0 && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => {
+                        setPairDialogOpen(true);
+                        go("devices/pair");
+                      }}
+                    >
+                      <QrCode data-icon="inline-start" />
+                      配对第一台设备
+                    </Button>
+                  )}
+                </Empty>
               </div>
             </div>
-          )
-        ) : (transport.kind === "web" || transport.kind==="mobile") &&
-          device?.node && canUsePeerChat(device.node) &&
-          (device.online || !!device.node.cacheEpoch) &&
-          activeAgentId ? (
-          <Suspense fallback={null}>
-            <NodeWorkspace
-              key={[device.id, activeAgentId, chat, parts[7]].join("/")}
-              node={{
-                ...device.node,
-                online: device.online,
-                draining: device.draining,
-              }}
-              agentId={activeAgentId}
-              onAgentCreated={id=>go("devices/"+device.id+"/agents/"+id)}
-              openWorkspace={transport.kind==="mobile"?()=>{void call("Mobile.OpenWorkspace",device.id,activeAgentId,chat??"").catch(e=>setError(String(e)))}:undefined}
-              onCreateTask={transport.kind === "mobile" && !origin ? undefined : (chatId, title, sessionId) =>
-                createTaskFromChat(ws, { deviceId: device.id, chatId, sessionId }, title)}
-              targetRecord={["requests","runs"].includes(parts.at(-2)??"")?parts.at(-1):undefined}
-              initialChat={chat}
-              initialTopic={parts[6] === "topics" ? parts[7] : undefined}
-              dark={document.documentElement.classList.contains("dark")}
-            />
-          </Suspense>
-        ) : device && (chat || agent) ? (
-          <Conversation
-            key={[device.id, chat, agent, parts[6], parts[7]].join("/")}
-            ws={ws}
-            device={device}
-            chat={chat}
-            privateChat={privateChat}
-            agent={agent}
-            session={parts[6] === "topics" ? parts[7] : undefined}
-            target={
-              ["requests", "runs"].includes(parts.at(-2) ?? "")
-                ? parts.at(-1)
-                : undefined
-            }
-            index={index[device.id] ?? []}
-            otherUnreadCount={Math.max(0, totalUnread - currentAgentUnread)}
-          />
-        ) : (
-          <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
-            <LeverMark size={52} />
-            <div className="flex flex-col gap-1">
-              <h1 className="text-[18px] font-semibold">Lever</h1>
-              <p className="max-w-xs text-xs leading-relaxed text-muted-foreground">
-                {agentRows.length
-                  ? "在左侧选择一个 Agent 开始对话，或查看历史 Chat 与话题。"
-                  : "配对执行设备并在桌面端开放 Agent 后，即可在这里随时对话。"}
-              </p>
-            </div>
-            {list.length === 0 && (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => go("devices/pair")}
-              >
-                <QrCode data-icon="inline-start" />
-                配对第一台设备
-              </Button>
-            )}
-          </div>
-        )}
-      </article>
-    </main>
+          )}
+        </main>
+      </div>
+    </motion.div>
   );
 }
 
@@ -1704,16 +2704,16 @@ function PhonePairings({
       setConfirm("");
       await peers.refetch();
       done(id);
-    } catch (error) {
-      setError(String(error));
+    } catch (err) {
+      setError(String(err));
     } finally {
       setBusy(false);
     }
   }
   return (
-    <details className="m-3 rounded-md border p-3">
-      <summary>管理直连设备</summary>
-      <div className="mt-2 flex flex-wrap items-center gap-2">
+    <details className="panel-surface m-3 p-3 text-sm">
+      <summary className="cursor-pointer font-medium">管理直连设备</summary>
+      <div className="mt-2.5 flex flex-wrap items-center gap-2">
         <ScanPairing onLink={setLink} />
         <Input
           aria-label="设备配对链接"
@@ -1751,7 +2751,11 @@ function PhonePairings({
           )}
         </div>
       ))}
-      {error && <p role="alert">{error}</p>}
+      {error && (
+        <p role="alert" className="mt-2 text-xs text-destructive">
+          {error}
+        </p>
+      )}
     </details>
   );
 }
