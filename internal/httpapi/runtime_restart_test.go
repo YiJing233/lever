@@ -3,8 +3,6 @@ package httpapi_test
 import (
 	"bufio"
 	"bytes"
-	"context"
-	"fmt"
 	"net/url"
 	"os"
 	"os/exec"
@@ -24,7 +22,7 @@ import (
 // environment that compiled the test, then launch it with the fixture CLIs.
 var buildEnvironment = os.Environ()
 
-func TestProviderSurvivesBackendExit(t *testing.T) {
+func TestBackendCrashRecoveryAndRestartBusyCheck(t *testing.T) {
 	dir, root := t.TempDir(), t.TempDir()
 	if out, err := exec.Command("git", "-C", root, "init", "-q").CombinedOutput(); err != nil {
 		t.Fatalf("init test scope: %v %s", err, out)
@@ -64,7 +62,7 @@ func TestProviderSurvivesBackendExit(t *testing.T) {
 		f.s = &httpapi.Server{URL: u.Scheme + "://" + u.Host, Token: strings.TrimPrefix(u.Fragment, "token=")}
 	}
 	killBackend := func() {
-		if backend.ProcessState == nil {
+		if backend != nil && backend.ProcessState == nil {
 			_ = backend.Process.Kill()
 			_ = backend.Wait()
 		}
@@ -76,123 +74,73 @@ func TestProviderSurvivesBackendExit(t *testing.T) {
 	}
 	f.a = &app.App{Store: &store.Store{DB: db, Dir: dir}}
 	t.Cleanup(func() {
-		_, _ = db.Exec("UPDATE runtime_hosts SET stop=1")
-		_ = os.WriteFile(filepath.Join(root, "continue-provider"), nil, 0600)
 		killBackend()
 		db.Close()
 	})
-	for _, id := range []string{"codex", "claude", "antigravity", "pi", "dsh"} {
+
+	for _, id := range []string{"codex", "claude"} {
 		f.request("POST", "/provider-candidates/lever."+id+"/"+id, nil, 200, nil)
 	}
-	agent := f.agent("codex")
-	chat := f.chat(agent)
-	background := f.send(chat.ID, "main", "", "[restart-checkpoint]")
-	mcpRun := f.send(chat.ID, "topic", "", "[restart-checkpoint] [mcp]")
-	approval := f.send(chat.ID, "topic", "", "[approval]")
-	queued := model.Run{}
-	f.request("POST", "/messages", model.SendInput{CommandID: app.ID(), ChatID: chat.ID, Operation: "reply", SessionID: approval.SessionID, Delivery: "queue", Text: "After approval"}, 200, &queued)
-	f.wait(queued.ID, "queued")
-	steer := f.send(chat.ID, "topic", "", "[hang]")
-	stop := f.send(chat.ID, "topic", "", "[hang]")
-	claude := f.send(f.chat(f.agent("claude")).ID, "main", "", "[claude-approval]")
-	for _, runtime := range []struct{ id, permission, input string }{
-		{"antigravity", "request-review", "[approval]"},
-		{"dsh", "", "[approval]"},
-		{"pi", "", "[pi-question]"},
-	} {
-		profile := agent.Profile
-		profile.Provider, profile.Permission = runtime.id, model.AgentPermissionPolicy(runtime.permission)
-		var saved model.Agent
-		f.request("POST", "/agents", model.Agent{Name: runtime.id, Profile: profile}, 200, &saved)
-		r := f.send(f.chat(saved).ID, "main", "", runtime.input)
-		f.wait(r.ID, "waiting_user")
-	}
+
+	claudeChat := f.chat(f.agent("claude"))
+	approval := f.send(claudeChat.ID, "main", "", "[claude-approval]")
+	var queued model.Run
+	f.request("POST", "/messages", model.SendInput{
+		CommandID: app.ID(), ChatID: claudeChat.ID, Operation: "main",
+		Delivery: "queue", Text: "After resolution",
+	}, 200, &queued)
 	f.wait(approval.ID, "waiting_user")
-	f.wait(claude.ID, "waiting_user")
-	f.waitNative(steer.SessionID)
-	f.waitNative(stop.SessionID)
-	before, err := os.ReadFile(filepath.Join(root, "provider-starts"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var beforeView model.Overview
-	f.request("GET", "/overview", nil, 200, &beforeView)
-	if len(beforeView.Requests) != 5 {
-		t.Fatalf("pending requests before exit: %v", beforeView.Requests)
-	}
-	oldPID := backend.Process.Pid
-	killBackend()
-	// A detached worker from an earlier build can still have this standalone
-	// event in front of its final output when the backend reattaches.
-	if _, err := db.Exec(`INSERT INTO runtime_events(run_id,kind,data) VALUES(?,'steerState','"unavailable"')`, background.ID); err != nil {
-		t.Fatal(err)
-	}
-	if err = os.WriteFile(filepath.Join(root, "continue-provider"), nil, 0600); err != nil {
-		t.Fatal(err)
-	}
-	deadline := time.Now().Add(10 * time.Second)
-	var phase string
-	for time.Now().Before(deadline) {
-		err = db.QueryRow("SELECT phase FROM runtime_hosts WHERE run_id=?", background.ID).Scan(&phase)
-		if err == nil && phase == "completed" {
+	f.wait(queued.ID, "queued")
+
+	codexChat := f.chat(f.agent("codex"))
+	pausable := f.send(codexChat.ID, "main", "", "[pausable] Keep across restart")
+	for deadline := time.Now().Add(8 * time.Second); ; time.Sleep(15 * time.Millisecond) {
+		f.request("GET", "/runs/"+pausable.ID, nil, 200, &pausable)
+		if pausable.CanPause {
 			break
 		}
-		time.Sleep(20 * time.Millisecond)
+		if time.Now().After(deadline) || !model.Active(pausable.Status) {
+			t.Fatalf("run did not become pausable: %s: %s", pausable.Status, pausable.Error)
+		}
 	}
-	after, err := os.ReadFile(filepath.Join(root, "provider-finished"))
-	if err != nil || phase != "completed" || strings.TrimSpace(string(before)) != string(after) {
-		t.Fatalf("offline provider: phase %s, started %s, finished %s, err %v", phase, before, after, err)
+	f.request("POST", "/runs/"+pausable.ID+"/pause", nil, 200, nil)
+	paused := f.wait(pausable.ID, "paused")
+
+	// While approval is waiting_user, desktop updates must treat the backend as busy.
+	if busy, err := store.DesktopRestartBusy(dir); err != nil || !busy {
+		t.Fatalf("expected DesktopRestartBusy=true while run is active, got busy=%v err=%v", busy, err)
 	}
-	if err = os.WriteFile(filepath.Join(root, "later-external-edit"), nil, 0600); err != nil {
-		t.Fatal(err)
-	}
+
+	// Simulate an unexpected backend crash while approval is in flight.
+	oldPID := backend.Process.Pid
+	killBackend()
 	start()
 	if backend.Process.Pid == oldPID {
 		t.Fatal("expected a replacement backend")
 	}
-	finished := f.wait(background.ID, "completed")
-	starts, _ := os.ReadFile(filepath.Join(root, "provider-starts"))
-	if string(starts) != string(before) || len(strings.Fields(string(after))) != 3 || finished.NativeTurnID == nil || *finished.NativeTurnID != strings.Fields(string(after))[2] || !strings.Contains(fmt.Sprint(finished.Items), string(after)) {
-		t.Fatalf("replayed or lost native turn: %s %+v", starts, finished)
-	}
-	if len(finished.Changes) != 1 || !strings.Contains(fmt.Sprint(finished.Changes[0].Files), "provider-finished") || strings.Contains(fmt.Sprint(finished.Changes[0].Files), "later-external-edit") {
-		t.Fatalf("completion captured outside the native turn: %+v", finished.Changes)
-	}
-	mcpResult := f.wait(mcpRun.ID, "completed")
-	var workItems int
-	if err = db.QueryRow("SELECT COUNT(*) FROM work_items WHERE request_scope=? AND request_key='restart-test'", "run:"+mcpRun.ID).Scan(&workItems); err != nil || workItems != 1 {
-		t.Fatalf("MCP across backend replacement: %v, %d, %+v", err, workItems, mcpResult.Items)
-	}
-	f.request("POST", "/runs/"+claude.ID+"/permission", map[string]string{"permission": "accept_edits"}, 200, nil)
-	if r := f.wait(claude.ID, "waiting_user"); r.Selection.Permission != "accept_edits" {
-		t.Fatal("native permission change lost", r.Selection)
-	}
+
+	// Unfinished Claude run transitions to unknown, its pending request expires,
+	// its session queue pauses safely, and the paused Codex run remains paused.
+	f.wait(approval.ID, "unknown")
 	var view model.Overview
 	f.request("GET", "/overview", nil, 200, &view)
-	if len(view.Requests) != len(beforeView.Requests) {
-		t.Fatalf("pending requests after exit: %v", view.Requests)
+	if len(view.Requests) != 0 {
+		t.Fatalf("expected pending requests to expire after backend crash, got %+v", view.Requests)
 	}
-	for _, r := range beforeView.Requests {
-		answer := r.AllowOnce
-		if r.Kind == "question" {
-			answer = &model.Answer{Allow: true, Answers: map[string][]string{"value": {"continue"}}}
-		}
-		if answer == nil {
-			t.Fatalf("expected native one-time approval for %s", r.RunID)
-		}
-		f.request("POST", "/requests/"+r.ID+"/answer", answer, 200, nil)
-		f.request("POST", "/requests/"+r.ID+"/answer", answer, 200, nil)
-		f.wait(r.RunID, "completed")
-	}
+	f.wait(queued.ID, "queued")
+	f.wait(pausable.ID, "paused")
+
+	// Resolve unknown run, resume session queue, and resume paused Codex run.
+	f.request("POST", "/runs/"+approval.ID+"/resolve", map[string]bool{"confirmedStopped": true}, 200, nil)
+	f.wait(approval.ID, "interrupted")
+	f.request("POST", "/sessions/"+approval.SessionID+"/queue/resume", struct{}{}, 200, nil)
 	f.wait(queued.ID, "completed")
-	var message model.Run
-	f.request("POST", "/messages", model.SendInput{ChatID: chat.ID, SessionID: steer.SessionID, Operation: "reply", Delivery: "steer", CommandID: app.ID(), Text: "finish after restart"}, 200, &message)
-	f.wait(message.ID, "steered")
-	f.wait(steer.ID, "completed")
-	f.request("POST", "/runs/"+stop.ID+"/stop", struct{}{}, 200, nil)
-	f.wait(stop.ID, "interrupted")
-	var hosts int
-	if err = db.QueryRowContext(context.Background(), "SELECT count(*) FROM runtime_hosts").Scan(&hosts); err != nil || hosts != 0 {
-		t.Fatalf("remaining run hosts: %d %v", hosts, err)
+
+	f.request("POST", "/runs/"+pausable.ID+"/resume", map[string]string{"nativeTurnId": *paused.NativeTurnID}, 200, nil)
+	f.wait(pausable.ID, "completed")
+
+	// Once all active and queued runs have finished, desktop restart is unblocked.
+	if busy, err := store.DesktopRestartBusy(dir); err != nil || busy {
+		t.Fatalf("expected DesktopRestartBusy=false once all runs complete, got busy=%v err=%v", busy, err)
 	}
 }

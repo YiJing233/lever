@@ -3,7 +3,9 @@
 [CmdletBinding()]
 param(
     [ValidateRange(1, 65535)][int]$Port = 4779,
-    [ValidateNotNullOrEmpty()][string]$DataDir = $(if ($env:LEVER_DATA_DIR) { $env:LEVER_DATA_DIR } else { '.lever' })
+    [ValidateNotNullOrEmpty()][string]$DataDir = $(if ($env:LEVER_DATA_DIR) { $env:LEVER_DATA_DIR } else { '.lever' }),
+    [Alias('f')][switch]$Force,
+    [switch]$Wait
 )
 
 $ErrorActionPreference = 'Stop'
@@ -108,36 +110,104 @@ try {
     & go.exe build -tags dev -o $executable ./cmd/lever-desktop
     if ($LASTEXITCODE -ne 0) { throw "go build exited with code $LASTEXITCODE." }
 
+    $forceRestart = [bool]$Force
     $announced = $false
     $backendLock = Join-Path $dataDir 'lever.lock'
-    while ($holders = Get-FileProcesses $backendLock) {
-        foreach ($holder in $holders) {
-            if (-not $holder.HasExited -and -not (Test-CheckoutDesktop $holder.Path)) {
-                throw "$dataDir is in use by another Lever server (PID $($holder.Id))."
+    $holders = @(Get-FileProcesses $backendLock)
+    foreach ($holder in $holders) {
+        if (-not $holder.HasExited -and -not (Test-CheckoutDesktop $holder.Path)) {
+            throw "$dataDir is in use by another Lever server (PID $($holder.Id))."
+        }
+    }
+    if ($holders.Count -gt 0) {
+        if ($forceRestart) {
+            Write-Host '==> Force restart enabled; active runs will be interrupted.'
+        } else {
+            while ($holders = @(Get-FileProcesses $backendLock)) {
+                foreach ($holder in $holders) {
+                    if (-not $holder.HasExited -and -not (Test-CheckoutDesktop $holder.Path)) {
+                        throw "$dataDir is in use by another Lever server (PID $($holder.Id))."
+                    }
+                }
+                $blockers = @(& $executable --data-dir $dataDir --print-restart-blockers)
+                if ($LASTEXITCODE -ne 0) { throw "Could not check active runs in $dataDir." }
+                if ($blockers.Count -eq 0) { break }
+                $interactive = -not [Console]::IsInputRedirected
+                if (-not $interactive -and -not $Wait) {
+                    $detail = $blockers -join [Environment]::NewLine
+                    throw "Active runs are still using ${dataDir}:`n$detail`nRerun with -Force (-f) to stop the current backend and restart now, or -Wait to wait for them to finish."
+                }
+                if (-not $announced) {
+                    Write-Host "==> Active runs are still using ${dataDir}:"
+                    foreach ($line in $blockers) { Write-Host $line }
+                    if ($interactive) {
+                        Write-Host '==> Waiting for them to finish. Press [f] to force restart now, or Ctrl+C to cancel.'
+                    } else {
+                        Write-Host '==> Waiting for them to finish (Ctrl+C cancels the restart).'
+                    }
+                    $announced = $true
+                }
+                if ($interactive) {
+                    $waitUntil = [DateTime]::UtcNow.AddSeconds(1)
+                    while ([DateTime]::UtcNow -lt $waitUntil) {
+                        if ([Console]::KeyAvailable) {
+                            $key = [Console]::ReadKey($true)
+                            if ($key.KeyChar -eq 'f' -or $key.KeyChar -eq 'F') {
+                                $forceRestart = $true
+                                Write-Host '==> Force restart requested.'
+                                break
+                            }
+                        }
+                        Start-Sleep -Milliseconds 100
+                    }
+                    if ($forceRestart) { break }
+                } else {
+                    Start-Sleep -Seconds 1
+                }
             }
         }
-        $busy = & $executable --data-dir $dataDir --print-restart-busy
-        if ($LASTEXITCODE -ne 0) { throw "Could not check active runs in $dataDir." }
-        if ($busy -eq 'false') { break }
-        if (-not $announced) {
-            Write-Host '==> Waiting for runs without an independent provider worker. The current window stays open for approvals (Ctrl+C cancels the restart).'
-            $announced = $true
-        }
-        Start-Sleep -Seconds 1
     }
 
     Write-Host "==> Closing desktop windows for $dataDir"
-    $checkoutWindows = Get-FileProcesses (Join-Path $dataDir 'desktop.log') |
-        Where-Object { Test-CheckoutDesktop $_.Path }
+    $checkoutWindows = @(Get-FileProcesses (Join-Path $dataDir 'desktop.log') |
+        Where-Object { Test-CheckoutDesktop $_.Path })
+    $quitTimeoutMs = if ($forceRestart) { 10000 } else { 120000 }
     foreach ($window in $checkoutWindows) {
         if (-not $window.HasExited -and -not $window.CloseMainWindow() -and -not $window.HasExited) {
-            throw "Could not close the development window (PID $($window.Id))."
+            if ($forceRestart) {
+                Stop-Process -Id $window.Id -Force -ErrorAction SilentlyContinue
+            } else {
+                throw "Could not close the development window (PID $($window.Id))."
+            }
         }
     }
     $closing = [Diagnostics.Stopwatch]::StartNew()
     foreach ($window in $checkoutWindows) {
-        if (-not $window.WaitForExit([Math]::Max(0, 120000 - $closing.ElapsedMilliseconds))) {
-            throw "Timed out closing the development window (PID $($window.Id))."
+        if (-not $window.WaitForExit([Math]::Max(0, $quitTimeoutMs - $closing.ElapsedMilliseconds))) {
+            if ($forceRestart) {
+                Stop-Process -Id $window.Id -Force -ErrorAction SilentlyContinue
+                $null = $window.WaitForExit(5000)
+            } else {
+                throw "Timed out closing the development window (PID $($window.Id))."
+            }
+        }
+    }
+
+    if ($forceRestart) {
+        $backendHolders = @(Get-FileProcesses $backendLock)
+        foreach ($holder in $backendHolders) {
+            if (-not $holder.HasExited -and -not (Test-CheckoutDesktop $holder.Path)) {
+                throw "$dataDir is in use by another Lever server (PID $($holder.Id))."
+            }
+        }
+        $checkoutBackends = @($backendHolders | Where-Object { -not $_.HasExited -and (Test-CheckoutDesktop $_.Path) })
+        if ($checkoutBackends.Count -gt 0) {
+            $ids = ($checkoutBackends | ForEach-Object Id) -join ' '
+            Write-Host "==> Stopping running backend (PID $ids)"
+            foreach ($backend in $checkoutBackends) {
+                Stop-Process -Id $backend.Id -Force -ErrorAction SilentlyContinue
+                $null = $backend.WaitForExit(5000)
+            }
         }
     }
 

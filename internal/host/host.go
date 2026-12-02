@@ -38,7 +38,7 @@ func Start(dir, address, devOrigin string) (*httpapi.Server, error) {
 }
 
 func start(dir, address, devOrigin string, control *desktopControl) (*httpapi.Server, error) {
-	a, err := app.OpenServer(dir)
+	a, err := app.Open(dir)
 	if err != nil {
 		return nil, err
 	}

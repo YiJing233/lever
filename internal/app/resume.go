@@ -25,6 +25,10 @@ func (a *App) Resume(ctx context.Context, runID, nativeTurnID string) error {
 	if a.closed {
 		return conflict("Backend is shutting down")
 	}
+	return a.resumePausedLocked(ctx, runID, nativeTurnID)
+}
+
+func (a *App) resumePausedLocked(ctx context.Context, runID, nativeTurnID string) error {
 	if nativeTurnID == "" {
 		return invalid("Select the paused turn to continue")
 	}
@@ -72,6 +76,7 @@ func (a *App) Resume(ctx context.Context, runID, nativeTurnID string) error {
 		profile = agent.Profile
 		run.Status, run.Error = "starting", ""
 		run.Continued = true
+		run.ResumeAfterShutdown = false
 		if err := initRunSteerState(tx, &run, session, config); err != nil {
 			return err
 		}

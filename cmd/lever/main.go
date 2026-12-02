@@ -15,13 +15,9 @@ import (
 	"lever/internal/host"
 	"lever/internal/provider"
 	"lever/internal/remoteproto"
-	"lever/internal/runhost"
 )
 
 func main() {
-	if runhost.Main() {
-		return
-	}
 	if provider.AntigravityBrowserHelper() {
 		return
 	}

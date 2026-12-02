@@ -26,12 +26,11 @@ import (
 	"lever/internal/httpapi"
 	"lever/internal/model"
 	"lever/internal/provider"
-	"lever/internal/runhost"
 	"lever/internal/store"
 )
 
 func TestMain(m *testing.M) {
-	if runhost.Main() || provider.MCPStdioHelper() {
+	if provider.MCPStdioHelper() {
 		return
 	}
 	if handled, err := cli.Run(os.Args[1:], os.Getenv("LEVER_DATA_DIR"), os.Stdout, os.Stderr); handled {

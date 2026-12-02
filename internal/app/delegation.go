@@ -1297,13 +1297,13 @@ func (a *App) hasPendingDelegationReceiptsLocked(parentSessionID string) bool {
 		JOIN runs parent ON parent.id=dr.parent_run_id
 		JOIN runs child ON child.id=dr.child_run_id
 		WHERE dr.parent_session_id=? AND dr.auto_wake=1 AND dr.receipt_consumed=0 AND dr.wake_run_id=''
-		  AND parent.status IN ('completed','interrupted')
-		  AND child.status IN ('completed','failed','interrupted','unknown')
+		  AND parent.status IN ('completed','interrupted') AND coalesce(json_extract(parent.data,'$.resumeAfterShutdown'),0)=0
+		  AND child.status IN ('completed','failed','interrupted','unknown') AND coalesce(json_extract(child.data,'$.resumeAfterShutdown'),0)=0
 		UNION ALL
 		SELECT 1 FROM remote_delegation_runs dr
 		JOIN runs parent ON parent.id=dr.parent_run_id
 		WHERE dr.parent_session_id=? AND dr.auto_wake=1 AND dr.receipt_consumed=0 AND dr.wake_run_id=''
-		  AND parent.status IN ('completed','interrupted')
+		  AND parent.status IN ('completed','interrupted') AND coalesce(json_extract(parent.data,'$.resumeAfterShutdown'),0)=0
 		  AND dr.status IN ('completed','failed','interrupted','unknown')
 	)`, parentSessionID, parentSessionID).Scan(&exists); err != nil {
 		return false
@@ -1317,7 +1317,7 @@ func (a *App) hasActiveDelegationsLocked(parentSessionID string) bool {
 		SELECT 1 FROM delegation_runs dr
 		JOIN runs child ON child.id=dr.child_run_id
 		WHERE dr.parent_session_id=? AND dr.auto_wake=1 AND dr.receipt_consumed=0 AND dr.wake_run_id=''
-		  AND child.status IN ('queued','starting','running','waiting_user','cancelling')
+		  AND (child.status IN ('queued','starting','running','waiting_user','cancelling') OR coalesce(json_extract(child.data,'$.resumeAfterShutdown'),0)=1)
 		UNION ALL
 		SELECT 1 FROM remote_delegation_runs
 		WHERE parent_session_id=? AND auto_wake=1 AND receipt_consumed=0 AND wake_run_id=''
@@ -1485,8 +1485,8 @@ JOIN chats c ON c.id=child.chat_id
 LEFT JOIN sessions cs ON cs.id=child.session_id
 LEFT JOIN agents ag ON ag.id=child.agent_id
 WHERE dr.parent_session_id=? AND dr.auto_wake=1 AND dr.receipt_consumed=0 AND dr.wake_run_id=''
-  AND parent.status IN ('completed','interrupted')
-  AND child.status IN ('completed','failed','interrupted','unknown')
+  AND parent.status IN ('completed','interrupted') AND coalesce(json_extract(parent.data,'$.resumeAfterShutdown'),0)=0
+  AND child.status IN ('completed','failed','interrupted','unknown') AND coalesce(json_extract(child.data,'$.resumeAfterShutdown'),0)=0
 ORDER BY dr.created_at`, parentSessionID)
 	if err != nil {
 		return
@@ -1527,7 +1527,7 @@ ORDER BY dr.created_at`, parentSessionID)
 FROM remote_delegation_runs dr
 JOIN runs parent ON parent.id=dr.parent_run_id
 WHERE dr.parent_session_id=? AND dr.auto_wake=1 AND dr.receipt_consumed=0 AND dr.wake_run_id=''
-  AND parent.status IN ('completed','interrupted')
+  AND parent.status IN ('completed','interrupted') AND coalesce(json_extract(parent.data,'$.resumeAfterShutdown'),0)=0
   AND dr.status IN ('completed','failed','interrupted','unknown')
 ORDER BY dr.created_at`, parentSessionID)
 	if err != nil {

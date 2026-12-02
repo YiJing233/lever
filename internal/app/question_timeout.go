@@ -131,7 +131,7 @@ func (a *App) autoAnswerQuestion(ctx context.Context, id string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	ch := e.requests[id]
-	if e.run.Status == "cancelling" || (ch == nil && !e.hosted) {
+	if e.run.Status == "cancelling" || ch == nil {
 		return nil
 	}
 	answer := buildRecommendedQuestionAnswer(request)

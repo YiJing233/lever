@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { isMyGo } from "mygo-runtime";
 import { toast } from "sonner";
+import { api } from "@/api/client";
 import {
   Updates,
   events as desktopEvents,
@@ -13,6 +14,8 @@ export type DesktopUpdatesController = {
   state: UpdateState | null;
   hasActionableUpdate: boolean;
   actionError: Error | null;
+  restartBusyPrompt: boolean;
+  dismissRestartBusyPrompt: () => void;
   clearActionError: () => void;
   check: () => Promise<void>;
   download: () => Promise<void>;
@@ -20,6 +23,7 @@ export type DesktopUpdatesController = {
   skipVersion: (version: string) => Promise<void>;
   setPreferences: (patch: Partial<UpdatePreferences>) => Promise<void>;
   restartToUpdate: () => Promise<void>;
+  pauseAndRestartToUpdate: () => Promise<void>;
 };
 
 export function isDesktopRestartBusyError(error: unknown): boolean {
@@ -37,6 +41,7 @@ export function useDesktopUpdates({
   const { t } = useTranslation();
   const [state, setState] = useState<UpdateState | null>(null);
   const [actionError, setActionError] = useState<Error | null>(null);
+  const [restartBusyPrompt, setRestartBusyPrompt] = useState(false);
   const onOpenRef = useRef(onOpenUpdates);
   onOpenRef.current = onOpenUpdates;
   const viewingRef = useRef(viewingUpdates);
@@ -179,14 +184,34 @@ export function useDesktopUpdates({
       await Updates.restartToUpdate();
     } catch (error) {
       if (isDesktopRestartBusyError(error)) {
-        setActionError(new Error(t("settings.updatesRestartBusy")));
+        setRestartBusyPrompt(true);
         return;
       }
       setActionError(
         error instanceof Error ? error : new Error(String(error)),
       );
     }
-  }, [t]);
+  }, []);
+
+  const pauseAndRestartToUpdate = useCallback(async () => {
+    if (!isMyGo()) return;
+    setActionError(null);
+    let prepared = false;
+    try {
+      await api("/desktop/prepare-restart", {});
+      prepared = true;
+      await Updates.restartToUpdate();
+      setRestartBusyPrompt(false);
+    } catch (error) {
+      if (prepared) {
+        await api("/desktop/cancel-restart", {}).catch(() => {});
+      }
+      setRestartBusyPrompt(false);
+      setActionError(
+        error instanceof Error ? error : new Error(String(error)),
+      );
+    }
+  }, []);
 
   const hasActionableUpdate =
     state?.status === "available" || state?.status === "ready";
@@ -195,6 +220,8 @@ export function useDesktopUpdates({
     state,
     hasActionableUpdate,
     actionError,
+    restartBusyPrompt,
+    dismissRestartBusyPrompt: () => setRestartBusyPrompt(false),
     clearActionError: () => setActionError(null),
     check,
     download,
@@ -202,5 +229,6 @@ export function useDesktopUpdates({
     skipVersion,
     setPreferences,
     restartToUpdate,
+    pauseAndRestartToUpdate,
   };
 }

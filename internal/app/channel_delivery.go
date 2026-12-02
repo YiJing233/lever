@@ -81,7 +81,7 @@ func (a *App) claimChannelDeliveryLocked(ctx context.Context, bindingID string) 
 SELECT d.run_id, d.part, d.message_id FROM channel_deliveries d JOIN runs r ON r.id=d.run_id
 WHERE d.binding_id=? AND d.status='pending' AND (
   (d.part='request' AND r.status='waiting_user') OR
-  (d.part='answer' AND r.status IN ('completed','failed','cancelled','interrupted','unknown'))
+  (d.part='answer' AND r.status IN ('completed','failed','cancelled','interrupted','unknown') AND coalesce(json_extract(r.data,'$.resumeAfterShutdown'),0)=0)
 )
 ORDER BY r.sequence LIMIT 1`, bindingID).Scan(&runID, &d.part, &d.messageID)
 	if errors.Is(err, sql.ErrNoRows) {

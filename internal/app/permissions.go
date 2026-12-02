@@ -40,7 +40,7 @@ func (a *App) SetRunPermission(ctx context.Context, id, permission string) error
 	}
 	e.mu.Lock()
 	set := e.setPermission
-	if !e.acceptsPermissionChanges() || (set == nil && !(e.hosted && e.run.PermissionMutable)) || e.permissionChange != nil {
+	if !e.acceptsPermissionChanges() || set == nil || e.permissionChange != nil {
 		e.mu.Unlock()
 		return conflict("The runtime cannot change permissions at this point in the execution")
 	}
@@ -57,23 +57,6 @@ func (a *App) SetRunPermission(ctx context.Context, id, permission string) error
 	if err := ctx.Err(); err != nil {
 		e.mu.Unlock()
 		return err
-	}
-	if e.hosted {
-		p := e.beginHostPermission(ID())
-		_, err := a.Store.DB.ExecContext(ctx, "INSERT INTO runtime_commands(run_id,id,kind,data) VALUES(?,?,'permission',?)", id, p.id, permission)
-		if err != nil {
-			e.releaseHostPermission(err)
-		}
-		e.mu.Unlock()
-		if err != nil {
-			return err
-		}
-		select {
-		case <-p.done:
-			return p.err
-		case <-ctx.Done():
-			return ctx.Err()
-		}
 	}
 	e.permissionChange = make(chan struct{})
 	e.mu.Unlock()
@@ -99,19 +82,14 @@ func (a *App) SetRunPermission(ctx context.Context, id, permission string) error
 	if !e.acceptsPermissionChanges() {
 		return conflict("The execution ended while permissions were changing")
 	}
-	return e.savePermissionLocked(permission, "")
+	return e.savePermissionLocked(permission)
 }
 
-func (e *execution) savePermissionLocked(permission, command string) error {
-	a, id := e.app, e.run.ID
+func (e *execution) savePermissionLocked(permission string) error {
+	id := e.run.ID
 	next := e.run
 	next.Selection.Permission, next.AllowApprovals = permission, false
-	if err := a.Store.Write(context.Background(), func(tx *sql.Tx) error {
-		if command != "" {
-			if _, err := tx.Exec("DELETE FROM runtime_commands WHERE id=?", command); err != nil {
-				return err
-			}
-		}
+	if err := e.durableWrite(func(tx *sql.Tx) error {
 		if _, err := tx.Exec("UPDATE sessions SET data=json_set(data,'$.selection.permission',?) WHERE id=?", permission, e.session.ID); err != nil {
 			return err
 		}
@@ -127,15 +105,14 @@ func (e *execution) savePermissionLocked(permission, command string) error {
 				}
 			}
 		}
-		return store.SaveRun(tx, next)
+		return store.SaveRunSnapshot(tx, &next)
 	}); err != nil {
-		if !e.hosted {
-			e.cancel()
-		}
+		e.cancel()
 		return err
 	}
 	e.session.Selection.Permission = permission
-	e.run.Selection.Permission, e.run.AllowApprovals = permission, false
+	e.run.Selection.Permission, e.run.AllowApprovals, e.run.Items = permission, false, next.Items
+	e.syncCheckpointsLocked(time.Now())
 	return nil
 }
 
@@ -156,14 +133,14 @@ func (a *App) SetRunApprovals(ctx context.Context, id string, allow bool) error 
 	next := e.run
 	next.AllowApprovals = allow
 	var approved []model.Request
-	if err := a.Store.Write(ctx, func(tx *sql.Tx) error {
+	if err := e.write(ctx, func(tx *sql.Tx) error {
 		if allow {
 			pending, err := store.List[model.Request](ctx, tx, "SELECT data FROM requests WHERE run_id=? AND status='pending'", id)
 			if err != nil {
 				return err
 			}
 			for _, request := range pending {
-				if request.Kind != "approval" || request.AllowOnce == nil || (!e.hosted && e.requests[request.ID] == nil) {
+				if request.Kind != "approval" || request.AllowOnce == nil || e.requests[request.ID] == nil {
 					continue
 				}
 				request.Status, request.Answer = "answered", request.AllowOnce
@@ -173,11 +150,12 @@ func (a *App) SetRunApprovals(ctx context.Context, id string, allow bool) error 
 				approved = append(approved, request)
 			}
 		}
-		return store.SaveRun(tx, next)
+		return store.SaveRunSnapshot(tx, &next)
 	}); err != nil {
 		return err
 	}
-	e.run.AllowApprovals = allow
+	e.run.AllowApprovals, e.run.Items = allow, next.Items
+	e.syncCheckpointsLocked(time.Now())
 	for _, request := range approved {
 		if ch := e.requests[request.ID]; ch != nil {
 			ch <- *request.Answer

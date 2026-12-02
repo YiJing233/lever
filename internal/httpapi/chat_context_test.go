@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -84,8 +85,8 @@ type historyResult struct {
 	Bytes int
 }
 
-func TestChatContextThroughHostedACPStdio(t *testing.T) {
-	f := openFixture(t, app.OpenServer).withLocalProviders()
+func TestChatContextThroughACPStdio(t *testing.T) {
+	f := openFixture(t, app.Open).withLocalProviders()
 	f.startLocalCLI()
 	source := f.chat(f.agent("codex"))
 	mentioned := f.wait(f.send(source.ID, "topic", "", "Reference for the stdio worker").ID, "completed")
@@ -115,13 +116,13 @@ func TestChatContextThroughHostedACPStdio(t *testing.T) {
 	}
 }
 
-func TestPiChatContextThroughHostedLocalCLI(t *testing.T) {
+func TestPiChatContextThroughLocalCLI(t *testing.T) {
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("LEVER_FIXTURE_PI_CLI", exe)
-	f := openFixture(t, app.OpenServer).withLocalProviders()
+	f := openFixture(t, app.Open).withLocalProviders()
 	f.startLocalCLI()
 	chat := f.chat(f.piAgent())
 	previous := f.wait(f.send(chat.ID, "topic", "", "Earlier Pi decision CEIBA-31").ID, "completed")
@@ -161,9 +162,10 @@ func TestPiChatContextThroughHostedLocalCLI(t *testing.T) {
 		f.request("POST", "/runs/"+waiting.ID+"/stop", nil, 200, nil)
 		f.wait(waiting.ID, "interrupted")
 	})
-	var token string
-	if err := f.a.Store.DB.QueryRow("SELECT json_extract(input,'$.ContextToken') FROM runtime_hosts WHERE run_id=?", waiting.ID).Scan(&token); err != nil || token == "" {
-		t.Fatalf("Pi worker did not have an execution capability: %v", err)
+	rawToken, err := os.ReadFile(filepath.Join(f.root, "pi-execution-token"))
+	token := strings.TrimSpace(string(rawToken))
+	if err != nil || token == "" {
+		t.Fatalf("Pi runtime did not receive an execution capability: %v", err)
 	}
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, f.s.URL+"/mcp", nil)
 	if err != nil {

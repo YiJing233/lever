@@ -124,54 +124,32 @@ func TestRetryWithoutOutputReplacesInPlacePreservingSession(t *testing.T) {
 func TestRetryWithPartialOutputContinuesSameRunAcrossProviders(t *testing.T) {
 	type providerCase struct {
 		name  string
-		mode  string
-		open  func(string) (*app.App, error)
 		setup func(*fixture) model.Agent
 		check func(*testing.T, model.Run, string)
 	}
 	cases := []providerCase{
 		{
-			name: "codex/embedded", mode: "embedded", open: app.Open,
+			name:  "codex",
 			setup: func(f *fixture) model.Agent { return f.agent("codex") },
 			check: checkNativeEmptyContinuation,
 		},
 		{
-			name: "codex/worker", mode: "worker", open: app.OpenServer,
-			setup: func(f *fixture) model.Agent { return f.agent("codex") },
-			check: checkNativeEmptyContinuation,
-		},
-		{
-			name: "claude/embedded", mode: "embedded", open: app.Open,
+			name:  "claude",
 			setup: func(f *fixture) model.Agent { return f.agent("claude") },
 			check: checkNativeEmptyContinuation,
 		},
 		{
-			name: "claude/worker", mode: "worker", open: app.OpenServer,
-			setup: func(f *fixture) model.Agent { return f.agent("claude") },
-			check: checkNativeEmptyContinuation,
-		},
-		{
-			name: "antigravity/embedded", mode: "embedded", open: app.Open,
+			name:  "antigravity",
 			setup: func(f *fixture) model.Agent { return f.acpAgent(model.Provider{ID: "antigravity", Name: "Antigravity"}) },
 			check: checkACPContinuation,
 		},
 		{
-			name: "antigravity/worker", mode: "worker", open: app.OpenServer,
-			setup: func(f *fixture) model.Agent { return f.acpAgent(model.Provider{ID: "antigravity", Name: "Antigravity"}) },
-			check: checkACPContinuation,
-		},
-		{
-			name: "acp/embedded", mode: "embedded", open: app.Open,
+			name:  "acp",
 			setup: func(f *fixture) model.Agent { return f.acpAgent(f.acpProvider("acp-continue")) },
 			check: checkACPContinuation,
 		},
 		{
-			name: "pi/embedded", mode: "embedded", open: app.Open,
-			setup: func(f *fixture) model.Agent { return f.piAgent() },
-			check: checkPiContinuation,
-		},
-		{
-			name: "pi/worker", mode: "worker", open: app.OpenServer,
+			name:  "pi",
 			setup: func(f *fixture) model.Agent { return f.piAgent() },
 			check: checkPiContinuation,
 		},
@@ -179,7 +157,7 @@ func TestRetryWithPartialOutputContinuesSameRunAcrossProviders(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			f := openFixture(t, tc.open).withLocalProviders()
+			f := openFixture(t, app.Open).withLocalProviders()
 			agent := tc.setup(f)
 			chat := f.chat(agent)
 

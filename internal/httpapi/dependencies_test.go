@@ -258,13 +258,21 @@ func TestRunDependenciesRejectPausedAndTreatMidwayPauseAsBlocked(t *testing.T) {
 	f.wait(follow.ID, "completed")
 }
 
-func TestRunDependenciesSurviveServerRestartWithLiveHost(t *testing.T) {
-	f := openFixture(t, app.OpenServer).withLocalProviders()
+func TestRunDependenciesSurviveServerRestartWithPausedUpstream(t *testing.T) {
+	f := openFixture(t, app.Open).withLocalProviders()
 	agent := f.agent("codex")
 	chat := f.chat(agent)
 
-	taskA := f.send(chat.ID, "topic", "", "Task A [approval]")
-	f.wait(taskA.ID, "waiting_user")
+	taskA := f.send(chat.ID, "topic", "", "[pausable] Task A")
+	for deadline := time.Now().Add(8 * time.Second); ; time.Sleep(15 * time.Millisecond) {
+		f.request("GET", "/runs/"+taskA.ID, nil, 200, &taskA)
+		if taskA.CanPause {
+			break
+		}
+		if time.Now().After(deadline) || !model.Active(taskA.Status) {
+			t.Fatalf("run did not become pausable: %s: %s", taskA.Status, taskA.Error)
+		}
+	}
 
 	var follow model.Run
 	f.request("POST", "/messages", model.SendInput{
@@ -278,12 +286,14 @@ func TestRunDependenciesSurviveServerRestartWithLiveHost(t *testing.T) {
 		t.Fatalf("expected queued, got %s", follow.Status)
 	}
 
-	// Simulate backend restart while Task A is hosted in its independent worker.
+	f.request("POST", "/runs/"+taskA.ID+"/pause", map[string]bool{}, 200, nil)
+	paused := f.wait(taskA.ID, "paused")
+
 	dir, root := f.a.Store.Dir, f.root
 	_ = f.s.Close(context.Background())
 	_ = f.a.Close()
 
-	a2, err := app.OpenServer(dir)
+	a2, err := app.Open(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -296,7 +306,7 @@ func TestRunDependenciesSurviveServerRestartWithLiveHost(t *testing.T) {
 	t.Cleanup(func() { _ = s2.Close(context.Background()) })
 	reopened := &fixture{t: t, a: a2, s: s2, root: root}
 
-	reopened.answerRunApproval(taskA.ID, true)
+	reopened.request("POST", "/runs/"+taskA.ID+"/resume", map[string]string{"nativeTurnId": *paused.NativeTurnID}, 200, nil)
 	reopened.wait(taskA.ID, "completed")
 	reopened.wait(follow.ID, "completed")
 }

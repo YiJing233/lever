@@ -28,7 +28,6 @@ import (
 	larkbot "lever/internal/plugin/builtin/lark-bot"
 	"lever/internal/provider"
 	p "lever/internal/remoteproto"
-	"lever/internal/runhost"
 	"lever/internal/store"
 	"lever/internal/terminal"
 	"lever/internal/workspace"
@@ -57,8 +56,6 @@ type App struct {
 	mu                       sync.Mutex
 	active                   map[string]*execution
 	restarts                 []store.RestartRun
-	independentProviders     bool
-	hostLease                *runhost.BackendLease
 	closed                   bool
 	wg                       sync.WaitGroup
 	worktreeMu               sync.Mutex
@@ -103,19 +100,17 @@ type App struct {
 	screenLocked             bool
 }
 
-// Open embeds provider execution in the caller. The standalone hosts use
-// OpenServer so their provider processes can outlive the server executable.
-func Open(dir string) (*App, error)       { return open(dir, false) }
-func OpenServer(dir string) (*App, error) { return open(dir, true) }
-func open(dir string, independent bool) (*App, error) {
+// Open opens the application state directory and manages provider executions in-process.
+func Open(dir string) (*App, error) {
 	s, err := store.Open(dir)
 	if err != nil {
 		return nil, err
 	}
+	_ = os.RemoveAll(filepath.Join(dir, "runtime-hosts"))
 	ctx, cancel := context.WithCancel(context.Background())
 	ctx = provider.WithStateDir(ctx, dir)
 	a := &App{
-		Store: s, ctx: ctx, cancel: cancel, independentProviders: independent, active: map[string]*execution{},
+		Store: s, ctx: ctx, cancel: cancel, active: map[string]*execution{},
 		localStats:   localstats.NewService(s.DB, dir),
 		taskAdapters: builtin.TaskSourceAdapters(), taskSyncWake: make(chan struct{}, 1), taskQueueWake: make(chan struct{}, 1), taskReminderWake: make(chan struct{}, 1),
 		eventAdapters: builtin.EventSourceAdapters(), personal: make(map[string]*personalWorker), pluginPreviews: make(map[string]*packagePreview), viewActionSem: make(map[string]chan struct{}),
@@ -161,19 +156,6 @@ func open(dir string, independent bool) (*App, error) {
 		s.Close()
 		return nil, err
 	}
-	if independent {
-		lease, err := runhost.AcquireBackendLock(dir)
-		if err != nil {
-			cancel()
-			s.Close()
-			return nil, err
-		}
-		a.hostLease = lease
-	}
-	if err = a.restoreRunHosts(); err != nil {
-		a.Close()
-		return nil, err
-	}
 	a.advanceReadyDependentRuns()
 	a.wg.Add(4)
 	go a.runTaskSourceSync()
@@ -209,34 +191,19 @@ func (a *App) Shutdown() {
 		}
 		delete(a.questionTimers, id)
 	}
-	lease := a.hostLease
-	a.hostLease = nil
 	a.mu.Unlock()
 	a.Terminals.Close()
 	a.wg.Wait()
 	a.localStats.Close()
-	if a.independentProviders {
-		lease.Release()
-		runhost.StopIdleSessions(a.Store.Dir)
-		runhost.WaitIdleSessions(a.Store.Dir, a.Store.DB, 2*time.Second)
-	} else {
-		provider.CloseClaudeSessions(a.Store.Dir)
-	}
+	provider.CloseClaudeSessions(a.Store.Dir)
 }
 
 func (a *App) stopIdleClaudeSessions() {
-	if a.independentProviders {
-		runhost.StopIdleSessions(a.Store.Dir)
-	} else {
-		provider.CloseClaudeSessions(a.Store.Dir)
-	}
+	provider.CloseClaudeSessions(a.Store.Dir)
 }
 
 func (a *App) closeIdleClaudeSessions() {
 	a.stopIdleClaudeSessions()
-	if a.independentProviders {
-		runhost.WaitIdleSessions(a.Store.Dir, a.Store.DB, 2*time.Second)
-	}
 }
 
 func (a *App) RunningCount() int {
@@ -256,21 +223,10 @@ func (a *App) BeginIdleShutdown() bool {
 	return true
 }
 
-// BeginDesktopRestart closes admission only after every active provider has
-// durable ownership. Ordinary window closes still keep the backend available.
+// BeginDesktopRestart closes admission only when no executions are active in
+// this backend. Ordinary window closes still keep the backend available.
 func (a *App) BeginDesktopRestart() bool {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	for _, e := range a.active {
-		e.mu.Lock()
-		hosted := e.hosted
-		e.mu.Unlock()
-		if !hosted {
-			return false
-		}
-	}
-	a.closed = true
-	return true
+	return a.BeginIdleShutdown()
 }
 
 func (a *App) Overview(ctx context.Context) (model.Overview, error) {
@@ -1744,14 +1700,51 @@ func (a *App) newExecution(run model.Run, session model.Session, profile model.P
 	if session.ParentRunID != "" || session.DelegatedFrom != nil {
 		maxDepth = min(session.DelegationMaxDepth, model.MaxDelegationHops)
 	}
-	execution := &execution{app: a, ctx: runCtx, cancel: cancel, runtimeCtx: runtimeCtx, interrupt: interrupt, run: run, session: session, profile: profile, profileUpdatedAt: profileUpdatedAt, delegationPolicy: profile.EffectiveDelegationPolicy(defaults), delegationMaxDepth: maxDepth, delegationWaitMode: profile.EffectiveDelegationWaitMode(defaults), provider: config, recovery: recovery, requests: map[string]chan model.Answer{}, token: ID() + ID(), done: make(chan struct{}), steers: make(chan struct{}, 1)}
+	execution := &execution{app: a, ctx: runCtx, cancel: cancel, runtimeCtx: runtimeCtx, interrupt: interrupt, run: run, session: session, profile: profile, profileUpdatedAt: profileUpdatedAt, delegationPolicy: profile.EffectiveDelegationPolicy(defaults), delegationMaxDepth: maxDepth, delegationWaitMode: profile.EffectiveDelegationWaitMode(defaults), provider: config, recovery: recovery, requests: map[string]chan model.Answer{}, token: ID() + ID(), done: make(chan struct{}), persisted: make(chan struct{}), steers: make(chan struct{}, 1)}
 	if config.Type == "pi" {
 		execution.contextToken = ID() + ID()
 	}
 	return execution
 }
-func (a *App) trackLocked(e *execution, run func() error) {
+
+func (a *App) completeExecutionLocked(e *execution, completeNote bool) {
 	id, sessionID := e.run.ID, e.session.ID
+	if a.active[id] != e {
+		return
+	}
+	e.mu.Lock()
+	run := e.run
+	e.mu.Unlock()
+	a.Store.LiveText.Forget(id)
+	delete(a.active, id)
+	if e.persisted != nil {
+		close(e.persisted)
+	}
+	// Notes live on disk. Only write after the successful terminal state commits,
+	// while App.mu still prevents a new turn from taking over this task.
+	if completeNote && run.Task != nil {
+		if err := a.completeNoteTask(context.Background(), *run.Task); err != nil {
+			slog.Warn("leave delivered note task for review", "task", run.Task.ID, "error", err)
+		}
+	}
+	a.wakeTaskQueue()
+	if err := a.advanceQueueLocked(sessionID); err != nil {
+		slog.Error("advance message queue", "session", sessionID, "error", err)
+	}
+	a.advanceDependentRunsLocked(id)
+	if e.session.ParentRunID != "" {
+		a.onDelegatedChildFinishedLocked(run)
+	}
+	if run.Status == "completed" {
+		a.scheduleDelegationReceiptsLocked(sessionID, false)
+	}
+}
+
+func (a *App) trackLocked(e *execution, run func() error) {
+	id := e.run.ID
+	if e.persisted == nil {
+		e.persisted = make(chan struct{})
+	}
 	a.active[id] = e
 	a.wg.Add(1)
 	go func() {
@@ -1759,24 +1752,39 @@ func (a *App) trackLocked(e *execution, run func() error) {
 		defer close(e.done)
 		err := run()
 		a.mu.Lock()
-		defer a.mu.Unlock()
-		if !errors.Is(err, errHostDetached) && !(a.closed && e.hosted) {
-			e.finish(err)
-		}
-		e.cancel()
-		a.Store.LiveText.Forget(id)
-		delete(a.active, id)
-		a.wakeTaskQueue()
-		if err := a.advanceQueueLocked(sessionID); err != nil {
-			slog.Error("advance message queue", "session", sessionID, "error", err)
-		}
-		a.advanceDependentRunsLocked(id)
-		if !errors.Is(err, errHostDetached) && !(a.closed && e.hosted) {
-			if e.session.ParentRunID != "" {
-				a.onDelegatedChildFinishedLocked(e.run)
+		e.finalizeOutcome(err)
+		for {
+			if a.active[id] != e {
+				a.mu.Unlock()
+				return
 			}
-			if e.run.Status == "completed" {
-				a.scheduleDelegationReceiptsLocked(sessionID, false)
+			ctx, cancel := context.WithTimeout(context.Background(), finishWriteTimeout)
+			completeNote, saveErr := e.persistOutcome(ctx)
+			cancel()
+			if saveErr == nil {
+				a.completeExecutionLocked(e, completeNote)
+				a.mu.Unlock()
+				return
+			}
+			slog.Error("persist runtime outcome", "run", id, "error", saveErr)
+			if a.ctx.Err() != nil || !isTransientStoreError(saveErr) {
+				delete(a.active, id)
+				a.mu.Unlock()
+				return
+			}
+			a.mu.Unlock()
+			select {
+			case <-e.persisted:
+				return
+			case <-a.ctx.Done():
+				a.mu.Lock()
+				if a.active[id] == e {
+					delete(a.active, id)
+				}
+				a.mu.Unlock()
+				return
+			case <-time.After(finishRetryInterval):
+				a.mu.Lock()
 			}
 		}
 	}()
@@ -1797,24 +1805,17 @@ func (a *App) Pause(ctx context.Context, runID string) error {
 func (a *App) stopLocked(ctx context.Context, runID string, pause bool) error {
 	e := a.active[runID]
 	if e == nil {
-		run, err := store.Get[model.Run](ctx, a.Store.DB, "SELECT data FROM runs WHERE id=?", runID)
+		return a.stopInactiveLocked(ctx, runID, pause)
+	}
+	if e.isFinished() {
+		if pause {
+			return conflict("This reply is no longer running")
+		}
+		completeNote, err := e.persistOutcome(ctx)
 		if err != nil {
 			return err
 		}
-		if run.Status == "unknown" {
-			return conflict("Execution status is unknown; confirm the external runtime has stopped first")
-		}
-		if !pause && run.Status == "paused" {
-			return a.Store.Write(ctx, func(tx *sql.Tx) error {
-				if err := pauseQueue(tx, run.SessionID); err != nil {
-					return err
-				}
-				return finishPausedRun(tx, run)
-			})
-		}
-		if pause && run.Status != "paused" {
-			return conflict("This reply is no longer running")
-		}
+		a.completeExecutionLocked(e, completeNote)
 		return nil
 	}
 	if err := e.stop(ctx, pause); err != nil {
@@ -1822,6 +1823,75 @@ func (a *App) stopLocked(ctx context.Context, runID string, pause bool) error {
 	}
 	// Stopping a parent conversation turn must not kill independent background
 	// delegated tasks; users can stop individual or all delegations explicitly.
+	return nil
+}
+
+func (a *App) stopInactiveLocked(ctx context.Context, runID string, pause bool) error {
+	run, err := store.Get[model.Run](ctx, a.Store.DB, "SELECT data FROM runs WHERE id=?", runID)
+	if err != nil {
+		return err
+	}
+	if run.Status == "unknown" {
+		return conflict("Execution status is unknown; confirm the external runtime has stopped first")
+	}
+	if !pause && run.Status == "paused" {
+		return a.Store.Write(ctx, func(tx *sql.Tx) error {
+			if err := pauseQueue(tx, run.SessionID); err != nil {
+				return err
+			}
+			return finishPausedRun(tx, run)
+		})
+	}
+	if pause && run.Status != "paused" {
+		return conflict("This reply is no longer running")
+	}
+	if !pause && model.Active(run.Status) {
+		return a.reconcileOrphanedRunLocked(ctx, runID)
+	}
+	return nil
+}
+
+func (a *App) reconcileOrphanedRunLocked(ctx context.Context, runID string) error {
+	var run model.Run
+	var session model.Session
+	reconciled := false
+	err := writeWithRetry(ctx, a.Store, func(tx *sql.Tx) error {
+		var err error
+		run, err = store.Get[model.Run](ctx, tx, "SELECT data FROM runs WHERE id=?", runID)
+		if err != nil {
+			return err
+		}
+		if !model.Active(run.Status) || run.Status == "unknown" {
+			return nil
+		}
+		run.Status = "interrupted"
+		run.ResumeAfterShutdown = false
+		if run.FinishedAt == "" {
+			run.FinishedAt = now()
+		}
+		if run.Error == "" {
+			run.Error = "The execution was no longer running in this backend and was stopped."
+		}
+		finalizeRunItems(&run)
+		if _, err := persistTerminalRun(ctx, tx, &run, true); err != nil {
+			return err
+		}
+		session, err = store.Get[model.Session](ctx, tx, "SELECT data FROM sessions WHERE id=?", run.SessionID)
+		if err != nil {
+			return err
+		}
+		reconciled = true
+		return nil
+	})
+	if err != nil || !reconciled {
+		return err
+	}
+	a.Store.LiveText.Forget(run.ID)
+	a.wakeTaskQueue()
+	a.advanceDependentRunsLocked(run.ID)
+	if session.ParentRunID != "" {
+		a.onDelegatedChildFinishedLocked(run)
+	}
 	return nil
 }
 
@@ -1876,7 +1946,7 @@ func (a *App) answer(ctx context.Context, id string, answer model.Answer, origin
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	ch := e.requests[id]
-	if e.run.Status == "cancelling" || (ch == nil && !e.hosted) || request.Status != "pending" {
+	if e.run.Status == "cancelling" || ch == nil || request.Status != "pending" {
 		return conflict("Request is no longer pending")
 	}
 	if request.Kind == "question" && answer.Allow {

@@ -122,11 +122,6 @@ func runExecutionContext[Out any](ctx context.Context, owner *execution, lookup 
 	if len(body) > contextPageBytes || owner.historyBytes+len(body) > contextRunBytes {
 		return zero, "", invalid("Chat context byte limit reached for this execution")
 	}
-	if owner.hosted {
-		if _, err := owner.app.Store.DB.ExecContext(ctx, "UPDATE runtime_hosts SET history_bytes=? WHERE run_id=?", owner.historyBytes+len(body), owner.run.ID); err != nil {
-			return zero, "", err
-		}
-	}
 	owner.historyBytes += len(body)
 	return out, body, nil
 }

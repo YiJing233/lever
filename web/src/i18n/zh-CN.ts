@@ -2398,7 +2398,12 @@ export const zhCN: Record<keyof typeof enUS, string> = {
   "settings.updatesSkip": "跳过此版本",
   "settings.updatesRestart": "重启并更新",
   "settings.updatesRestartBusy":
-    "有任务正在初始化，请稍候几秒后再点击重启更新。",
+    "仍有正在运行的任务，请等待其完成、暂停或停止后再重启更新。",
+  "settings.updatesRestartBusyTitle": "暂停运行中的任务并更新？",
+  "settings.updatesRestartBusyDescription":
+    "当前仍有正在运行的任务。继续后将自动暂停这些任务并重启应用，更新完成后自动恢复执行。",
+  "settings.updatesPauseAndRestart": "暂停并重启更新",
+  "settings.updatesSuspending": "正在暂停任务…",
   "settings.updatesReleaseNotes": "{{version}} 更新说明",
   "settings.updatesPreferences": "更新偏好",
   "settings.updatesAutoCheck": "自动检查更新",

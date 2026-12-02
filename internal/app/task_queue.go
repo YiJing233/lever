@@ -505,7 +505,7 @@ func (a *App) consumeTask(agentID string) (bool, error) {
 	var lastStart int64
 	err = a.Store.DB.QueryRowContext(ctx, `
 SELECT (SELECT COUNT(*) FROM runs r
-  WHERE r.agent_id=? AND r.status IN ('starting','running','waiting_user','cancelling','unknown','queued')
+  WHERE r.agent_id=? AND (r.status IN ('starting','running','waiting_user','cancelling','unknown','queued') OR coalesce(json_extract(r.data,'$.resumeAfterShutdown'),0)=1)
   AND EXISTS(SELECT 1 FROM task_queue q WHERE q.run_id=r.id)),
   (SELECT COALESCE(MAX(started_at),0) FROM task_queue WHERE agent_id=? AND state='started')`,
 		agentID, agentID).Scan(&active, &lastStart)

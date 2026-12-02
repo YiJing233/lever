@@ -2498,7 +2498,12 @@ export const enUS = {
   "settings.updatesSkip": "Skip version",
   "settings.updatesRestart": "Restart to update",
   "settings.updatesRestartBusy":
-    "A run is still starting up. Wait a moment and try restarting again.",
+    "Active runs are still in progress. Wait for them to finish, pause, or stop before restarting to update.",
+  "settings.updatesRestartBusyTitle": "Pause active tasks and update?",
+  "settings.updatesRestartBusyDescription":
+    "Active tasks are still in progress. Continuing will pause them, restart Lever to apply the update, and automatically resume execution afterward.",
+  "settings.updatesPauseAndRestart": "Pause and restart",
+  "settings.updatesSuspending": "Pausing tasks…",
   "settings.updatesReleaseNotes": "Release notes for {{version}}",
   "settings.updatesPreferences": "Update preferences",
   "settings.updatesAutoCheck": "Automatically check for updates",

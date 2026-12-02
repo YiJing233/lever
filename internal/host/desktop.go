@@ -102,7 +102,7 @@ func (c *desktopControl) attach(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/desktop/restart" {
 		defer c.mu.Unlock()
 		if c.resident || c.clients != 0 || !c.server.App.BeginDesktopRestart() {
-			http.Error(w, "Desktop is still attached or a run is preparing", http.StatusConflict)
+			http.Error(w, "Desktop is still attached or a run is active", http.StatusConflict)
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)

@@ -135,6 +135,9 @@ func piFixture() {
 				continue
 			}
 			if strings.Contains(input, "[pi-question]") {
+				if tok := os.Getenv("LEVER_EXECUTION_TOKEN"); tok != "" {
+					_ = os.WriteFile("pi-execution-token", []byte(tok), 0600)
+				}
 				send(object{"type": "extension_ui_request", "id": "checkpoint-question", "method": "input", "title": "Continue this turn?"})
 				continue
 			}

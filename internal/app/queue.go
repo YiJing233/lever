@@ -6,6 +6,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"time"
 
 	"lever/internal/model"
 	"lever/internal/provider"
@@ -79,7 +80,7 @@ func (a *App) advanceQueueLocked(sessionID string) error {
 			return nil
 		}
 		var active int
-		if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM runs WHERE session_id=? AND status IN ('starting','running','waiting_user','cancelling','unknown')", sessionID).Scan(&active); err != nil {
+		if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM runs WHERE session_id=? AND (status IN ('starting','running','waiting_user','cancelling','unknown') OR coalesce(json_extract(data,'$.resumeAfterShutdown'),0)=1)", sessionID).Scan(&active); err != nil {
 			return err
 		}
 		if active > 0 {
@@ -323,17 +324,22 @@ func (e *execution) SetSteerState(state provider.SteerState) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	unsupported := e.run.SteerPending && state == provider.SteerUnavailable
-	e.run.CanSteer, e.run.SteerPending = state == provider.SteerReady, state == provider.SteerPending
-	err := e.app.Store.Write(e.ctx, func(tx *sql.Tx) error {
+	next := e.run
+	next.CanSteer, next.SteerPending = state == provider.SteerReady, state == provider.SteerPending
+	err := e.write(e.ctx, func(tx *sql.Tx) error {
 		if unsupported {
 			if _, err := releaseDeferredSteers(e.ctx, tx, e.run.ID); err != nil {
 				return err
 			}
 		}
-		return store.SaveRun(tx, e.run)
+		return store.SaveRunSnapshot(tx, &next)
 	})
-	if err == nil && e.run.CanSteer {
-		e.wakeSteer()
+	if err == nil {
+		e.run.CanSteer, e.run.SteerPending, e.run.Items = next.CanSteer, next.SteerPending, next.Items
+		e.syncCheckpointsLocked(time.Now())
+		if e.run.CanSteer {
+			e.wakeSteer()
+		}
 	}
 	return err
 }
@@ -367,7 +373,7 @@ func (e *execution) NextSteer() (*provider.Input, error) {
 	}
 	var run model.Run
 	next := e.run
-	err := e.app.Store.Write(e.ctx, func(tx *sql.Tx) error {
+	err := e.write(e.ctx, func(tx *sql.Tx) error {
 		var err error
 		run, err = store.Get[model.Run](e.ctx, tx, "SELECT data FROM runs WHERE status='queued' AND json_extract(data,'$.steerRunId')=? ORDER BY sequence LIMIT 1", e.run.ID)
 		if err != nil {
@@ -381,18 +387,7 @@ func (e *execution) NextSteer() (*provider.Input, error) {
 		next.Items = append(slices.Clone(e.run.Items), model.Item{ID: run.ID, Kind: "user", Status: "running", Message: run.UserMessage()})
 		// The prior delivery signal predates these new instructions.
 		next.TaskCompletionRequested = false
-		if e.hosted {
-			input := e.providerInput(run)
-			input.Selection = e.run.Selection
-			input.ChannelPrompt, input.TaskPrompt = "", ""
-			if err := stageSessionAttachments(input.Assets, input.Attachments); err != nil {
-				return err
-			}
-			if _, err := tx.Exec("INSERT INTO runtime_commands(run_id,id,kind,data) VALUES(?,?,'steer',?)", e.run.ID, run.ID, store.JSON(input)); err != nil {
-				return err
-			}
-		}
-		return store.SaveRun(tx, next)
+		return store.SaveRunSnapshot(tx, &next)
 	})
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -401,6 +396,7 @@ func (e *execution) NextSteer() (*provider.Input, error) {
 		return nil, err
 	}
 	e.run.Items, e.run.TaskCompletionRequested = next.Items, next.TaskCompletionRequested
+	e.syncCheckpointsLocked(time.Now())
 	input := e.providerInput(run)
 	input.Selection = e.run.Selection
 	input.ChannelPrompt, input.TaskPrompt = "", ""
@@ -415,7 +411,7 @@ func (e *execution) Steered(id string, deliveryErr error) error {
 	defer e.mu.Unlock()
 	next := e.run
 	next.Items = slices.Clone(e.run.Items)
-	err := e.app.Store.Write(context.Background(), func(tx *sql.Tx) error {
+	err := e.durableWrite(func(tx *sql.Tx) error {
 		run, err := store.Get[model.Run](context.Background(), tx, "SELECT data FROM runs WHERE id=?", id)
 		if err != nil {
 			return err
@@ -450,10 +446,11 @@ func (e *execution) Steered(id string, deliveryErr error) error {
 		if err := store.SaveRun(tx, run); err != nil {
 			return err
 		}
-		return store.SaveRun(tx, next)
+		return store.SaveRunSnapshot(tx, &next)
 	})
 	if err == nil {
 		e.run.Items = next.Items
+		e.syncCheckpointsLocked(time.Now())
 	}
 	return err
 }

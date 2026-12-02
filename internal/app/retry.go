@@ -60,7 +60,7 @@ func (a *App) Retry(ctx context.Context, runID, commandID string) (model.Run, er
 		return model.Run{}, err
 	}
 	if !run.Superseded && canContinueInterruptedRun(run, session) {
-		return a.continueInterruptedLocked(ctx, runID, commandID)
+		return a.continueInterruptedLocked(ctx, runID, commandID, false)
 	}
 	// Use the stored input so the retry is independent of the current draft.
 	input := model.SendInput{CommandID: commandID, ChatID: run.ChatID, Text: run.Input, Selection: &run.Selection, References: run.References, Quote: run.Quote}
@@ -70,7 +70,7 @@ func (a *App) Retry(ctx context.Context, runID, commandID string) (model.Run, er
 	return a.sendLocked(ctx, input, sendOrigin{retry: &run})
 }
 
-func (a *App) continueInterruptedLocked(ctx context.Context, runID, commandID string) (model.Run, error) {
+func (a *App) continueInterruptedLocked(ctx context.Context, runID, commandID string, autoRestart bool) (model.Run, error) {
 	var run model.Run
 	var session model.Session
 	var profile model.Profile
@@ -98,8 +98,10 @@ func (a *App) continueInterruptedLocked(ctx context.Context, runID, commandID st
 		if run.Status != "failed" && run.Status != "interrupted" {
 			return conflict("Only failed or stopped executions can be retried")
 		}
-		if err := requireLocalTurn(ctx, tx, run.ID, "Channel messages cannot be edited or rerun in Lever"); err != nil {
-			return err
+		if !autoRestart {
+			if err := requireLocalTurn(ctx, tx, run.ID, "Channel messages cannot be edited or rerun in Lever"); err != nil {
+				return err
+			}
 		}
 		if a.hasActiveSessionLocked(run.SessionID) {
 			return conflict("This conversation already has an active or unresolved execution")
@@ -146,6 +148,9 @@ func (a *App) continueInterruptedLocked(ctx context.Context, runID, commandID st
 		} else if !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
+		if err := store.HydrateRunToolOutputs(ctx, tx, &run); err != nil {
+			return err
+		}
 		profile = agent.Profile
 		run.Status, run.Error, run.FinishedAt = "starting", "", ""
 		run.Continued = true
@@ -154,7 +159,9 @@ func (a *App) continueInterruptedLocked(ctx context.Context, runID, commandID st
 		if err := initRunSteerState(tx, &run, session, config); err != nil {
 			return err
 		}
-		session.QueuePaused = true
+		if !autoRestart {
+			session.QueuePaused = true
+		}
 		if _, err := tx.ExecContext(ctx, "UPDATE sessions SET data=? WHERE id=?", store.JSON(session), session.ID); err != nil {
 			return err
 		}

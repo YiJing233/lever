@@ -82,7 +82,7 @@ func TestLivePiSteerAndLeverTools(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(configDir, "models.json"), data, 0600); err != nil {
 		t.Fatal(err)
 	}
-	f := openFixture(t, app.OpenServer).withLocalProviders()
+	f := openFixture(t, app.Open).withLocalProviders()
 	f.startLocalCLI()
 	p := model.Provider{PluginID: "lever.pi", ContributionID: "pi", Type: "pi", Name: "Pi loopback", Command: binary, Args: []string{"--offline"}, Enabled: true, ConfigDir: configDir}
 	f.request("POST", "/providers", p, 200, &p)
@@ -113,7 +113,7 @@ func TestLivePiSteerAndLeverTools(t *testing.T) {
 	f.request("POST", "/messages", model.SendInput{ChatID: chat.ID, Operation: "main", CommandID: app.ID(), Delivery: "steer", Text: "ORCHID-427"}, 200, &steer)
 	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
 		var taken bool
-		if err := f.a.Store.DB.QueryRow("SELECT EXISTS(SELECT 1 FROM runtime_commands WHERE run_id=? AND kind='steer' AND taken=1)", first.ID).Scan(&taken); err != nil {
+		if err := f.a.Store.DB.QueryRow("SELECT status IN ('steering','steered') FROM runs WHERE id=?", steer.ID).Scan(&taken); err != nil {
 			t.Fatal(err)
 		}
 		if taken {
@@ -155,7 +155,7 @@ func TestLivePiApprovalAndServiceTier(t *testing.T) {
 		{"full_access", "write", false, true, false},
 	} {
 		t.Run(tc.permission+"_"+tc.tool, func(t *testing.T) {
-			f := openFixture(t, app.OpenServer).withLocalProviders()
+			f := openFixture(t, app.Open).withLocalProviders()
 			f.startLocalCLI()
 			args := `{"path":"effect.txt","content":"written"}`
 			if tc.tool == "bash" {

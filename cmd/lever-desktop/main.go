@@ -11,14 +11,15 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"syscall"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"lever/internal/cli"
 	"lever/internal/host"
 	"lever/internal/provider"
-	"lever/internal/runhost"
 	"lever/internal/store"
 )
 
@@ -26,9 +27,6 @@ import (
 var appIcon []byte
 
 func main() {
-	if runhost.Main() {
-		return
-	}
 	if provider.AntigravityBrowserHelper() {
 		return
 	}
@@ -43,6 +41,7 @@ func main() {
 		dir = flag.String("data-dir", host.DefaultDir(), "Local data directory")
 		printDir := flag.Bool("print-data-dir", false, "Print the effective data directory and exit")
 		printRestartBusy := flag.Bool("print-restart-busy", false, "Print whether active runs need the current desktop backend")
+		printRestartBlockers := flag.Bool("print-restart-blockers", false, "Print active runs blocking a desktop restart")
 		address = flag.String("listen", "127.0.0.1:4778", "Stable loopback origin for desktop preferences")
 		devOrigin = flag.String("dev-origin", "", "Vite development origin for frontend hot updates")
 		flag.BoolVar(&freshBackend, "fresh-backend", false, "Start the backend from this executable when restarting the desktop")
@@ -60,6 +59,17 @@ func main() {
 				os.Exit(1)
 			}
 			fmt.Println(busy)
+			return
+		}
+		if *printRestartBlockers {
+			blockers, err := store.DesktopRestartBlockers(*dir)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+			for _, b := range blockers {
+				fmt.Println(formatRestartBlocker(b, time.Now()))
+			}
 			return
 		}
 		if *serve {
@@ -249,4 +259,27 @@ func (browser *Browser) attach(window *mygo.Window, origin, start string) error 
 	page.OnDidNavigate(func(string) { browser.reset() })
 	window.OnClosed(browser.reset)
 	return page.LoadURL(start)
+}
+
+func formatRestartBlocker(b store.DesktopRestartBlocker, now time.Time) string {
+	label := strings.TrimSpace(b.AgentName)
+	if label == "" {
+		label = b.RunID
+	}
+	var parts []string
+	parts = append(parts, fmt.Sprintf("  - [%s] %s", b.Status, label))
+	if b.StartedAt != "" {
+		if ts, err := time.Parse(time.RFC3339Nano, b.StartedAt); err == nil {
+			elapsed := max(now.Sub(ts).Truncate(time.Second), 0)
+			parts = append(parts, fmt.Sprintf("(%s)", elapsed))
+		}
+	}
+	if summary := strings.Join(strings.Fields(b.Input), " "); summary != "" {
+		runes := []rune(summary)
+		if len(runes) > 60 {
+			summary = string(runes[:60]) + "…"
+		}
+		parts = append(parts, summary)
+	}
+	return strings.Join(parts, " ")
 }

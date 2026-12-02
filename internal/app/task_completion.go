@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -66,10 +67,11 @@ func (e *execution) addTaskCompletionTool(server *mcp.Server) {
 		if !e.run.TaskCompletionRequested {
 			run := e.run
 			run.TaskCompletionRequested = true
-			if err := e.app.Store.Write(ctx, func(tx *sql.Tx) error { return store.SaveRun(tx, run) }); err != nil {
+			if err := e.write(ctx, func(tx *sql.Tx) error { return store.SaveRunSnapshot(tx, &run) }); err != nil {
 				return nil, nil, err
 			}
-			e.run.TaskCompletionRequested = true
+			e.run.TaskCompletionRequested, e.run.Items = true, run.Items
+			e.syncCheckpointsLocked(time.Now())
 		}
 		return nil, map[string]bool{"requested": true}, nil
 	})

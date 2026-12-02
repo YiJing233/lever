@@ -174,18 +174,14 @@ func TestCodexRolloutFallbackAndShadowIsolation(t *testing.T) {
 func TestLiveTurnStreamUpdatesUsageCache(t *testing.T) {
 	for _, tc := range []struct {
 		kind        string
-		mode        string
-		open        func(string) (*app.App, error)
 		wantUpdated float64
 		wantSecond  string
 	}{
-		{kind: "codex", mode: "embedded", open: app.Open, wantUpdated: 64, wantSecond: "secondary"},
-		{kind: "codex", mode: "worker", open: app.OpenServer, wantUpdated: 64, wantSecond: "secondary"},
-		{kind: "claude", mode: "embedded", open: app.Open, wantUpdated: 42, wantSecond: "seven_day"},
-		{kind: "claude", mode: "worker", open: app.OpenServer, wantUpdated: 42, wantSecond: "seven_day"},
+		{kind: "codex", wantUpdated: 64, wantSecond: "secondary"},
+		{kind: "claude", wantUpdated: 42, wantSecond: "seven_day"},
 	} {
-		t.Run(tc.kind+"/"+tc.mode, func(t *testing.T) {
-			f := openFixture(t, tc.open).withLocalProviders()
+		t.Run(tc.kind, func(t *testing.T) {
+			f := openFixture(t, app.Open).withLocalProviders()
 			t.Setenv("CODEX_HOME", t.TempDir())
 			t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
 			countFile := filepath.Join(t.TempDir(), "probes.log")

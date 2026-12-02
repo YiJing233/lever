@@ -36,7 +36,7 @@ func (f *fixture) waitNative(sessionID string) model.Session {
 func TestNegotiatedSteer(t *testing.T) {
 	for _, kind := range []string{"antigravity", "pi", "acp"} {
 		t.Run(kind, func(t *testing.T) {
-			f := openFixture(t, app.OpenServer).withLocalProviders()
+			f := openFixture(t, app.Open).withLocalProviders()
 			var agent model.Agent
 			switch kind {
 			case "pi":
@@ -92,7 +92,7 @@ func TestNegotiatedSteer(t *testing.T) {
 func TestDeferredSteerIsBoundToOneRun(t *testing.T) {
 	for _, kind := range []string{"antigravity", "pi"} {
 		t.Run(kind, func(t *testing.T) {
-			f := openFixture(t, app.OpenServer).withLocalProviders()
+			f := openFixture(t, app.Open).withLocalProviders()
 			var agent model.Agent
 			if kind == "pi" {
 				agent = f.piAgent()
@@ -112,9 +112,9 @@ func TestDeferredSteerIsBoundToOneRun(t *testing.T) {
 			if deferred.Status != "queued" || deferred.SteerRunID != first.ID {
 				t.Fatal(deferred)
 			}
-			var taken bool
-			if err := f.a.Store.DB.QueryRow(`SELECT EXISTS(SELECT 1 FROM runtime_commands WHERE kind='steer' AND run_id=?)`, first.ID).Scan(&taken); err != nil || taken {
-				t.Fatal("delivery before native readiness", taken, err)
+			var status string
+			if err := f.a.Store.DB.QueryRow(`SELECT status FROM runs WHERE id=?`, deferred.ID).Scan(&status); err != nil || status != "queued" {
+				t.Fatal("delivery before native readiness", status, err)
 			}
 			if err := os.WriteFile(filepath.Join(f.root, "allow-steer"), nil, 0600); err != nil {
 				t.Fatal(err)
@@ -158,7 +158,7 @@ func TestClaudeSteerPreservesInFlightTool(t *testing.T) {
 }
 
 func TestDeferredSteerFallsBackAfterChangedHandshake(t *testing.T) {
-	f := openFixture(t, app.OpenServer).withLocalProviders()
+	f := openFixture(t, app.Open).withLocalProviders()
 	config := f.acpProvider("changed-handshake", "--hold-initialize")
 	chat := f.chat(f.acpAgent(config))
 	gate := filepath.Join(f.root, "allow-steer")

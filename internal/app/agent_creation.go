@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"strings"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -98,12 +99,12 @@ func (a *App) createAgentFromRun(ctx context.Context, owner *execution, input ag
 		}
 		created = model.CreatedAgent{AgentID: saved.ID, Name: saved.Name, RequestKey: input.RequestKey, InputHash: digest}
 		next.CreatedAgents = append(next.CreatedAgents, created)
-		return store.SaveRun(tx, next)
+		return store.SaveRunSnapshot(tx, &next)
 	})
 	if err != nil {
 		return model.CreatedAgent{}, err
 	}
-	owner.run.CreatedAgents = next.CreatedAgents
-	owner.dirty = false
+	owner.run.CreatedAgents, owner.run.Items = next.CreatedAgents, next.Items
+	owner.syncCheckpointsLocked(time.Now())
 	return created, nil
 }

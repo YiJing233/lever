@@ -38,10 +38,14 @@ const StarterAgentPending = "starter_agent_pending"
 // so a fresh installation can prompt the user to choose Auto or YOLO defaults.
 const PermissionSetupPending = "permission_setup_pending"
 
+// DesktopRestartSuspended marks that active executions were cleanly suspended
+// for a desktop restart so queued turns do not block relaunch or auto-pause.
+const DesktopRestartSuspended = "desktop_restart_suspended"
+
 var ErrInUse = errors.New("data directory is already in use")
 
 // OpenConnection opens the WAL database without taking the backend's instance
-// lock or running migrations. A provider worker only accesses its own mailbox.
+// lock or running migrations.
 func OpenConnection(dir string) (*sql.DB, error) {
 	return openConnection(dir, false)
 }
@@ -55,10 +59,10 @@ func openConnection(dir string, readOnly bool) (*sql.DB, error) {
 	if !strings.HasPrefix(path, "/") {
 		path = "/" + path
 	}
-	query := "_txlock=immediate&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)"
+	query := "_txlock=immediate&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=temp_store(MEMORY)"
 	maxOpen := 1
 	if readOnly {
-		query = "mode=ro&_pragma=busy_timeout(5000)&_pragma=query_only(1)"
+		query = "mode=ro&_pragma=busy_timeout(5000)&_pragma=query_only(1)&_pragma=temp_store(MEMORY)"
 		maxOpen = 4
 	}
 	uri := url.URL{Scheme: "file", Path: path, RawQuery: query}
@@ -167,22 +171,9 @@ WHERE kind='topic' AND json_type(data,'$.taskId')='text';
 CREATE UNIQUE INDEX IF NOT EXISTS one_topic_per_source ON sessions(json_extract(data,'$.sourceRunId'))
 WHERE kind='topic' AND json_extract(data,'$.sourceRunId') IS NOT NULL;
 CREATE TABLE IF NOT EXISTS runs(sequence INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, session_id TEXT NOT NULL REFERENCES sessions(id), chat_id TEXT NOT NULL REFERENCES chats(id), agent_id TEXT NOT NULL REFERENCES agents(id), command_id TEXT NOT NULL UNIQUE, input_hash TEXT NOT NULL, status TEXT NOT NULL, data TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS runtime_hosts(
- run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE, input TEXT NOT NULL,
- phase TEXT NOT NULL DEFAULT 'ready', stop INTEGER NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '', finished_at TEXT NOT NULL DEFAULT '',
- history_bytes INTEGER NOT NULL DEFAULT 0
-);
-CREATE TABLE IF NOT EXISTS runtime_events(
- seq INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL REFERENCES runtime_hosts(run_id) ON DELETE CASCADE,
- kind TEXT NOT NULL, data TEXT NOT NULL, item_id TEXT, UNIQUE(run_id,item_id)
-);
-CREATE INDEX IF NOT EXISTS runtime_event_order ON runtime_events(run_id,seq);
-CREATE TABLE IF NOT EXISTS runtime_commands(
- seq INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL REFERENCES runtime_hosts(run_id) ON DELETE CASCADE,
- id TEXT NOT NULL UNIQUE, kind TEXT NOT NULL, data TEXT NOT NULL, taken INTEGER NOT NULL DEFAULT 0,
- result TEXT
-);
-CREATE INDEX IF NOT EXISTS runtime_command_order ON runtime_commands(run_id,kind,seq);
+DROP TABLE IF EXISTS runtime_events;
+DROP TABLE IF EXISTS runtime_commands;
+DROP TABLE IF EXISTS runtime_hosts;
 CREATE TABLE IF NOT EXISTS run_turn_diffs(run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE, patch TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS run_tool_outputs(
   run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
@@ -844,30 +835,67 @@ type RestartRun struct {
 	Continue bool   `json:"continue"`
 }
 
-// DesktopRestartBusy reports whether runs still depend on the current backend.
-// Older backends keep all provider executions in-process.
-func DesktopRestartBusy(dir string) (bool, error) {
+type DesktopRestartBlocker struct {
+	RunID     string `json:"runId"`
+	AgentName string `json:"agentName,omitempty"`
+	Status    string `json:"status"`
+	StartedAt string `json:"startedAt,omitempty"`
+	Input     string `json:"input,omitempty"`
+}
+
+// DesktopRestartBlockers lists active or ready queued runs that still depend
+// on the current backend process.
+func DesktopRestartBlockers(dir string) ([]DesktopRestartBlocker, error) {
+	if _, err := os.Stat(filepath.Join(dir, "lever.db")); errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
 	db, err := openConnection(dir, true)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	defer db.Close()
-	var hasHosts bool
-	if err := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='runtime_hosts')`).Scan(&hasHosts); err != nil {
-		return false, err
+	var hasRuns bool
+	if err := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='runs')`).Scan(&hasRuns); err != nil || !hasRuns {
+		return nil, err
 	}
-	owned := `SELECT NULL WHERE 0`
-	if hasHosts {
-		owned = `SELECT run_id FROM runtime_hosts`
+	var suspended bool
+	_ = db.QueryRow(`SELECT EXISTS(SELECT 1 FROM settings WHERE key=? AND value='1')`, DesktopRestartSuspended).Scan(&suspended)
+	query := `SELECT r.id, COALESCE(json_extract(a.data,'$.name'), r.agent_id), r.status,
+		COALESCE(json_extract(r.data,'$.startedAt'), json_extract(r.data,'$.createdAt'), ''),
+		COALESCE(json_extract(r.data,'$.input'), '')
+		FROM runs r
+		LEFT JOIN agents a ON a.id=r.agent_id
+		JOIN sessions s ON s.id=r.session_id
+		WHERE r.status IN ('starting','running','waiting_user','cancelling','steering')`
+	if !suspended {
+		query += `
+		   OR (r.status='queued'
+		       AND json_extract(s.data,'$.queuePaused') IS NOT 1
+		       AND NOT EXISTS (SELECT 1 FROM runs prev WHERE prev.session_id=r.session_id AND prev.sequence<r.sequence AND prev.status IN ('paused','unknown'))
+		       AND NOT EXISTS (SELECT 1 FROM run_dependencies rd JOIN runs dep ON dep.id=rd.after_run_id WHERE rd.run_id=r.id AND dep.status<>'completed'))`
 	}
-	var busy bool
-	err = db.QueryRow(`WITH owned(run_id) AS (` + owned + `)
-		SELECT EXISTS(SELECT 1 FROM runs r JOIN sessions s ON s.id=r.session_id
-			WHERE (r.status IN ('starting','running','waiting_user','cancelling') AND r.id NOT IN (SELECT run_id FROM owned))
-			   OR (r.status='steering' AND json_extract(r.data,'$.steerRunId') NOT IN (SELECT run_id FROM owned))
-			   OR (r.status='queued' AND json_extract(s.data,'$.queuePaused') IS NOT 1
-			       AND NOT EXISTS (SELECT 1 FROM runs active JOIN owned ON owned.run_id=active.id WHERE active.session_id=r.session_id)))`).Scan(&busy)
-	return busy, err
+	query += ` ORDER BY r.sequence`
+	rows, err := db.Query(query)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var blockers []DesktopRestartBlocker
+	for rows.Next() {
+		var b DesktopRestartBlocker
+		if err := rows.Scan(&b.RunID, &b.AgentName, &b.Status, &b.StartedAt, &b.Input); err != nil {
+			return nil, err
+		}
+		blockers = append(blockers, b)
+	}
+	return blockers, rows.Err()
+}
+
+// DesktopRestartBusy reports whether active or ready queued runs still depend
+// on the current backend process.
+func DesktopRestartBusy(dir string) (bool, error) {
+	blockers, err := DesktopRestartBlockers(dir)
+	return len(blockers) > 0, err
 }
 
 const restartUnconfirmed = "The backend stopped before the runtime confirmed a result. Verify that the previous execution has stopped before continuing."
@@ -875,6 +903,15 @@ const restartUnconfirmed = "The backend stopped before the runtime confirmed a r
 func (s *Store) Recover(ctx context.Context) ([]RestartRun, error) {
 	var restarts []RestartRun
 	err := s.Write(ctx, func(tx *sql.Tx) error {
+		var suspended bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM settings WHERE key=? AND value='1')`, DesktopRestartSuspended).Scan(&suspended); err != nil {
+			return err
+		}
+		if suspended {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM settings WHERE key=?`, DesktopRestartSuspended); err != nil {
+				return err
+			}
+		}
 		// Read stop and approval evidence before expiring requests or pausing queues.
 		var err error
 		restarts, err = List[RestartRun](ctx, tx, `SELECT json_object('id',r.id,'continue',json(CASE
@@ -886,9 +923,9 @@ func (s *Store) Recover(ctx context.Context) ([]RestartRun, error) {
 			THEN 'true' ELSE 'false' END))
 			FROM runs r JOIN sessions s ON s.id=r.session_id
 			JOIN providers p ON p.id=json_extract(r.data,'$.selection.provider')
-			WHERE r.id NOT IN (SELECT run_id FROM runtime_hosts) AND json_extract(p.data,'$.type')='codex' AND COALESCE(json_extract(s.data,'$.nativeId'),'')<>''
+			WHERE json_extract(p.data,'$.type')='codex' AND COALESCE(json_extract(s.data,'$.nativeId'),'')<>''
 			AND (r.status IN ('starting','running','waiting_user','cancelling') OR
-				(r.status IN ('interrupted','unknown') AND json_extract(r.data,'$.resumeAfterShutdown')=1) OR
+				((r.status='unknown' OR (r.status='interrupted' AND json_extract(r.data,'$.nativeTurnId') IS NOT NULL)) AND json_extract(r.data,'$.resumeAfterShutdown')=1) OR
 				(r.status='unknown' AND json_extract(r.data,'$.error')=?))
 			AND NOT EXISTS (SELECT 1 FROM runs next WHERE next.session_id=r.session_id AND next.sequence>r.sequence
 				AND next.status NOT IN ('queued','steering','steered','cancelled'))`, restartUnconfirmed)
@@ -904,25 +941,33 @@ func (s *Store) Recover(ctx context.Context) ([]RestartRun, error) {
 		if _, err := tx.Exec("UPDATE personal_channel_turns SET reaction_status='unknown' WHERE reaction_status='pending'"); err != nil {
 			return err
 		}
-		// A live worker retains its session queue. Other unfinished queues need an
-		// explicit resume, except a queued run waiting only on live upstream hosts.
-		if _, err := tx.Exec(`UPDATE sessions SET data=json_set(data,'$.queuePaused',json('true'))
+		// Unfinished queues need an explicit resume after an unexpected stop, except
+		// when runs were intentionally suspended for desktop restart or a session only
+		// has queued work behind a paused/suspended run or paused/queued dependencies.
+		if suspended {
+			if _, err := tx.Exec(`UPDATE sessions SET data=json_set(data,'$.queuePaused',json('true'))
+WHERE id IN (SELECT session_id FROM runs WHERE status IN ('steering','starting','running','waiting_user','cancelling'))`); err != nil {
+				return err
+			}
+		} else {
+			if _, err := tx.Exec(`UPDATE sessions SET data=json_set(data,'$.queuePaused',json('true'))
 WHERE id IN (SELECT session_id FROM runs WHERE status IN ('queued','steering','starting','running','waiting_user','cancelling'))
-AND id NOT IN (SELECT r.session_id FROM runs r JOIN runtime_hosts h ON r.id=h.run_id)
 AND NOT (
-  NOT EXISTS (SELECT 1 FROM runs r WHERE r.session_id=sessions.id AND r.status IN ('steering','starting','running','waiting_user','cancelling'))
-  AND EXISTS (
-    SELECT 1 FROM runs q
-    WHERE q.id=(SELECT id FROM runs WHERE session_id=sessions.id AND status='queued' ORDER BY sequence LIMIT 1)
-    AND EXISTS (SELECT 1 FROM run_dependencies rd WHERE rd.run_id=q.id)
-    AND EXISTS (SELECT 1 FROM run_dependencies rd JOIN runs dep ON dep.id=rd.after_run_id WHERE rd.run_id=q.id AND (dep.id IN (SELECT run_id FROM runtime_hosts) OR dep.status='queued'))
-    AND NOT EXISTS (SELECT 1 FROM run_dependencies rd JOIN runs dep ON dep.id=rd.after_run_id WHERE rd.run_id=q.id AND dep.status NOT IN ('completed','queued') AND dep.id NOT IN (SELECT run_id FROM runtime_hosts))
+  NOT EXISTS (SELECT 1 FROM runs r WHERE r.session_id=sessions.id AND r.status IN ('steering','starting','running','waiting_user','cancelling','unknown'))
+  AND (
+    EXISTS (SELECT 1 FROM runs p WHERE p.session_id=sessions.id AND (p.status='paused' OR coalesce(json_extract(p.data,'$.resumeAfterShutdown'),0)=1))
+    OR EXISTS (
+      SELECT 1 FROM runs q
+      WHERE q.id=(SELECT id FROM runs WHERE session_id=sessions.id AND status='queued' ORDER BY sequence LIMIT 1)
+      AND EXISTS (SELECT 1 FROM run_dependencies rd JOIN runs dep ON dep.id=rd.after_run_id WHERE rd.run_id=q.id AND (dep.status IN ('paused','queued') OR coalesce(json_extract(dep.data,'$.resumeAfterShutdown'),0)=1))
+      AND NOT EXISTS (SELECT 1 FROM run_dependencies rd JOIN runs dep ON dep.id=rd.after_run_id WHERE rd.run_id=q.id AND dep.status NOT IN ('completed','paused','queued') AND coalesce(json_extract(dep.data,'$.resumeAfterShutdown'),0)=0)
+    )
   )
 )`); err != nil {
-			return err
+				return err
+			}
 		}
-		steers, err := List[model.Run](ctx, tx, `SELECT data FROM runs WHERE (status='steering' OR (status='queued' AND json_extract(data,'$.steerRunId') IS NOT NULL))
-			AND coalesce(json_extract(data,'$.steerRunId'),'') NOT IN (SELECT run_id FROM runtime_hosts)`)
+		steers, err := List[model.Run](ctx, tx, `SELECT data FROM runs WHERE status='steering' OR (status='queued' AND json_extract(data,'$.steerRunId') IS NOT NULL)`)
 		if err != nil {
 			return err
 		}
@@ -937,7 +982,7 @@ AND NOT (
 				return err
 			}
 		}
-		runs, err := List[model.Run](ctx, tx, "SELECT data FROM runs WHERE status IN ('starting','running','waiting_user','cancelling') AND id NOT IN (SELECT run_id FROM runtime_hosts)")
+		runs, err := List[model.Run](ctx, tx, "SELECT data FROM runs WHERE status IN ('starting','running','waiting_user','cancelling')")
 		if err != nil {
 			return err
 		}
@@ -954,7 +999,7 @@ AND NOT (
 				return err
 			}
 		}
-		requests, err := List[model.Request](ctx, tx, "SELECT data FROM requests WHERE status='pending' AND run_id NOT IN (SELECT run_id FROM runtime_hosts)")
+		requests, err := List[model.Request](ctx, tx, "SELECT data FROM requests WHERE status='pending'")
 		if err != nil {
 			return err
 		}

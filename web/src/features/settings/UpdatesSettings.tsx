@@ -5,6 +5,14 @@ import { MessageResponse } from "@/components/ai-elements/message-response";
 import { ErrorNotice, Loading } from "@/components/common";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Switch } from "@/components/ui/switch";
 import { SettingsGroup, SettingsRow } from "./SettingsControls";
 import type { DesktopUpdatesController } from "./useDesktopUpdates";
@@ -45,6 +53,7 @@ export function UpdatesSettings({
 }) {
   const { t, i18n } = useTranslation();
   const [restarting, setRestarting] = useState(false);
+  const [suspending, setSuspending] = useState(false);
   const { state, actionError } = controller;
 
   if (!state) {
@@ -132,6 +141,15 @@ export function UpdatesSettings({
       await controller.restartToUpdate();
     } finally {
       setRestarting(false);
+    }
+  }
+
+  async function handlePauseAndRestart() {
+    setSuspending(true);
+    try {
+      await controller.pauseAndRestartToUpdate();
+    } finally {
+      setSuspending(false);
     }
   }
 
@@ -350,6 +368,51 @@ export function UpdatesSettings({
           />
         </SettingsRow>
       </SettingsGroup>
+
+      <Dialog
+        open={controller.restartBusyPrompt}
+        onOpenChange={(open) => {
+          if (!open && !suspending) controller.dismissRestartBusyPrompt();
+        }}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>{t("settings.updatesRestartBusyTitle")}</DialogTitle>
+            <DialogDescription>
+              {t("settings.updatesRestartBusyDescription")}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={suspending}
+              onClick={() => controller.dismissRestartBusyPrompt()}
+            >
+              {t("common.cancel")}
+            </Button>
+            <Button
+              variant="default"
+              size="sm"
+              disabled={suspending}
+              onClick={() => void handlePauseAndRestart()}
+            >
+              {suspending ? (
+                <RefreshCw
+                  data-icon="inline-start"
+                  className="animate-spin"
+                  aria-hidden="true"
+                />
+              ) : (
+                <RotateCw data-icon="inline-start" />
+              )}
+              {suspending
+                ? t("settings.updatesSuspending")
+                : t("settings.updatesPauseAndRestart")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </>
   );
 }

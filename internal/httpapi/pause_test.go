@@ -15,17 +15,10 @@ import (
 )
 
 func TestPauseReplyResumesSameRun(t *testing.T) {
-	for _, tc := range []struct {
-		runtime, mode string
-		open          func(string) (*app.App, error)
-	}{
-		{"codex", "embedded", app.Open}, {"codex", "worker", app.OpenServer},
-		{"claude", "embedded", app.Open}, {"claude", "worker", app.OpenServer},
-	} {
-		t.Run(tc.runtime+"/"+tc.mode, func(t *testing.T) {
-			open := tc.open
-			f := openFixture(t, open).withLocalProviders()
-			chat := f.chat(f.agent(tc.runtime))
+	for _, runtime := range []string{"codex", "claude"} {
+		t.Run(runtime, func(t *testing.T) {
+			f := openFixture(t, app.Open).withLocalProviders()
+			chat := f.chat(f.agent(runtime))
 			first := f.send(chat.ID, "main", "", "[pausable] original prompt")
 			bound := waitPausable(f, first.ID)
 			f.request("POST", "/runs/"+first.ID+"/pause", nil, 200, nil)
@@ -38,7 +31,7 @@ func TestPauseReplyResumesSameRun(t *testing.T) {
 			if err := f.a.Close(); err != nil {
 				t.Fatal(err)
 			}
-			reopened, err := open(f.a.Store.Dir)
+			reopened, err := app.Open(f.a.Store.Dir)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -72,7 +65,7 @@ func TestPauseReplyResumesSameRun(t *testing.T) {
 func TestPausingReplyLetsIndependentAfterMessagesRun(t *testing.T) {
 	for _, runtime := range []string{"codex", "claude"} {
 		t.Run(runtime, func(t *testing.T) {
-			f := openFixture(t, app.OpenServer).withLocalProviders()
+			f := openFixture(t, app.Open).withLocalProviders()
 			chat := f.chat(f.agent(runtime))
 			first := waitPausable(f, f.send(chat.ID, "main", "", "[pausable] first reply").ID)
 			prerequisite := f.send(chat.ID, "topic", "", "Independent prerequisite")

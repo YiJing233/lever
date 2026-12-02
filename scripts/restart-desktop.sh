@@ -20,6 +20,33 @@ for tool in go node pnpm shlock osascript lsof ps; do
     fi
 done
 
+FORCE_RESTART=false
+WAIT_NON_INTERACTIVE=false
+PASS_ARGS=()
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -f|--force)
+            FORCE_RESTART=true
+            shift
+            ;;
+        --wait)
+            WAIT_NON_INTERACTIVE=true
+            shift
+            ;;
+        --)
+            shift
+            while [ $# -gt 0 ]; do
+                PASS_ARGS+=("$1")
+                shift
+            done
+            ;;
+        *)
+            PASS_ARGS+=("$1")
+            shift
+            ;;
+    esac
+done
+
 cd "${ROOT_DIR}"
 BUNDLE_DIR="${ROOT_DIR}/desktop/dist/darwin-${DESKTOP_ARCH}"
 DEV_PATH="${ROOT_DIR}/bin/desktop/Lever"
@@ -29,7 +56,17 @@ if ! shlock -f "${LOCK_PATH}" -p "$$"; then
     echo "Error: another desktop restart is in progress or the build directory is not writable." >&2
     exit 1
 fi
-trap 'rm -f "${LOCK_PATH}"' EXIT
+SAVED_STTY=""
+if [ -t 0 ]; then
+    SAVED_STTY="$(stty -g 2>/dev/null || true)"
+fi
+cleanup() {
+    if [ -n "${SAVED_STTY}" ]; then
+        stty "${SAVED_STTY}" 2>/dev/null || true
+    fi
+    rm -f "${LOCK_PATH}"
+}
+trap cleanup EXIT
 
 checkout_desktop() {
     local executable cwd
@@ -44,42 +81,132 @@ checkout_desktop() {
     esac
 }
 
-echo "==> Installing frontend dependencies and building the Go desktop and backend"
-pnpm --dir web install --frozen-lockfile
-go build -tags dev -o "${DEV_PATH}" ./cmd/lever-desktop
-DATA_DIR="$("${DEV_PATH}" --print-data-dir "$@")"
-[ -n "${DATA_DIR}" ] || exit 0  # --help already printed usage.
-
-# Keep legacy in-process executions accessible until they finish. Newer
-# backends confirm the handoff under their admission lock before shutting down.
-announced=false
-while holders="$(lsof -w -t -- "${DATA_DIR}/lever.lock" 2>/dev/null)"; do
+verify_lock_holders() {
+    local holders pid
+    holders="$(lsof -w -t -- "${DATA_DIR}/lever.lock" 2>/dev/null || true)"
     for pid in ${holders}; do
         if ! checkout_desktop "${pid}" && kill -0 "${pid}" 2>/dev/null; then
             echo "Error: ${DATA_DIR} is in use by another Lever server (PID ${pid})." >&2
             exit 1
         fi
     done
-    busy="$("${DEV_PATH}" --data-dir "${DATA_DIR}" --print-restart-busy)"
-    [ "${busy}" = true ] || break
-    if [ "${announced}" = false ]; then
-        echo "==> Waiting for runs without an independent provider worker. The current window stays open for approvals (Ctrl+C cancels the restart)."
-        announced=true
+    [ -n "${holders}" ]
+}
+
+stop_checkout_pids() {
+    local label="$1"
+    shift
+    [ $# -gt 0 ] || return 0
+    local pids=("$@")
+    local alive=() pid
+    for pid in "${pids[@]}"; do
+        if kill -0 "${pid}" 2>/dev/null; then
+            alive+=("${pid}")
+        fi
+    done
+    [ ${#alive[@]} -gt 0 ] || return 0
+
+    echo "==> Stopping ${label} (PID ${alive[*]})"
+    for pid in "${alive[@]}"; do
+        kill -TERM "${pid}" 2>/dev/null || true
+    done
+    local attempt remaining
+    for ((attempt = 0; attempt < 50; attempt++)); do
+        remaining=()
+        for pid in "${alive[@]}"; do
+            if kill -0 "${pid}" 2>/dev/null; then
+                remaining+=("${pid}")
+            fi
+        done
+        if [ ${#remaining[@]} -eq 0 ]; then
+            return 0
+        fi
+        sleep 0.2
+    done
+
+    echo "==> ${label} did not exit after 10s; sending SIGKILL (PID ${remaining[*]})"
+    for pid in "${remaining[@]}"; do
+        kill -KILL "${pid}" 2>/dev/null || true
+    done
+    for ((attempt = 0; attempt < 25; attempt++)); do
+        local still=()
+        for pid in "${remaining[@]}"; do
+            if kill -0 "${pid}" 2>/dev/null; then
+                still+=("${pid}")
+            fi
+        done
+        if [ ${#still[@]} -eq 0 ]; then
+            return 0
+        fi
+        sleep 0.2
+    done
+}
+
+echo "==> Installing frontend dependencies and building the Go desktop and backend"
+pnpm --dir web install --frozen-lockfile
+go build -tags dev -o "${DEV_PATH}" ./cmd/lever-desktop
+DATA_DIR="$("${DEV_PATH}" --print-data-dir ${PASS_ARGS[@]+"${PASS_ARGS[@]}"})"
+[ -n "${DATA_DIR}" ] || exit 0  # --help already printed usage.
+
+# Verify lock ownership before waiting or forcing a restart.
+if verify_lock_holders; then
+    if [ "${FORCE_RESTART}" = false ]; then
+        announced=false
+        while verify_lock_holders; do
+            blockers="$("${DEV_PATH}" --data-dir "${DATA_DIR}" --print-restart-blockers)"
+            [ -n "${blockers}" ] || break
+            if [ ! -t 0 ] && [ "${WAIT_NON_INTERACTIVE}" = false ]; then
+                echo "Error: active runs are still using ${DATA_DIR}:" >&2
+                printf '%s\n' "${blockers}" >&2
+                echo "Rerun with --force (-f) to stop the current backend and restart now, or --wait to wait for them to finish." >&2
+                exit 1
+            fi
+            if [ "${announced}" = false ]; then
+                echo "==> Active runs are still using ${DATA_DIR}:"
+                printf '%s\n' "${blockers}"
+                if [ -t 0 ]; then
+                    echo "==> Waiting for them to finish. Press [f] to force restart now, or Ctrl+C to cancel."
+                else
+                    echo "==> Waiting for them to finish (Ctrl+C cancels the restart)."
+                fi
+                announced=true
+            fi
+            if [ -t 0 ]; then
+                key=""
+                if read -r -s -n 1 -t 1 key; then
+                    case "${key}" in
+                        f|F)
+                            FORCE_RESTART=true
+                            echo "==> Force restart requested."
+                            break
+                            ;;
+                    esac
+                fi
+            else
+                sleep 1
+            fi
+        done
+    else
+        echo "==> Force restart enabled; active runs will be interrupted."
     fi
-    sleep 1
-done
+fi
 
 echo "==> Closing desktop windows for ${DATA_DIR}"
 # Each window holds desktop.log open in its own data directory. The backend
 # holds lever.lock independently and shuts down after the last window detaches.
 WINDOW_PIDS=()
 while IFS= read -r pid; do
-    if checkout_desktop "${pid}"; then
+    if [ -n "${pid}" ] && checkout_desktop "${pid}"; then
         WINDOW_PIDS+=("${pid}")
     fi
 done < <(lsof -w -t -- "${DATA_DIR}/desktop.log" 2>/dev/null || true)
-osascript -l JavaScript - ${WINDOW_PIDS[@]+"${WINDOW_PIDS[@]}"} <<'JXA'
+QUIT_TIMEOUT_MS=120000
+if [ "${FORCE_RESTART}" = true ]; then
+    QUIT_TIMEOUT_MS=10000
+fi
+if ! QUIT_TIMEOUT_MS="${QUIT_TIMEOUT_MS}" osascript -l JavaScript - ${WINDOW_PIDS[@]+"${WINDOW_PIDS[@]}"} <<'JXA'
 ObjC.import('AppKit')
+ObjC.import('Foundation')
 
 function run(pids) {
     const apps = pids.map(pid => $.NSRunningApplication.runningApplicationWithProcessIdentifier(Number(pid)))
@@ -90,7 +217,8 @@ function run(pids) {
         }
     }
 
-    const deadline = Date.now() + 120000
+    const timeoutMs = Number(ObjC.unwrap($.NSProcessInfo.processInfo.environment.objectForKey('QUIT_TIMEOUT_MS')) || 120000)
+    const deadline = Date.now() + timeoutMs
     while (apps.some(app => !app.isTerminated)) {
         if (Date.now() >= deadline) {
             throw new Error('Timed out waiting for Lever to quit. Quit Lever and rerun this script.')
@@ -99,8 +227,29 @@ function run(pids) {
     }
 }
 JXA
+then
+    if [ "${FORCE_RESTART}" = true ]; then
+        stop_checkout_pids "desktop window" ${WINDOW_PIDS[@]+"${WINDOW_PIDS[@]}"}
+    else
+        exit 1
+    fi
+fi
 
+if [ "${FORCE_RESTART}" = true ]; then
+    verify_lock_holders || true
+    BACKEND_PIDS=()
+    while IFS= read -r pid; do
+        if [ -n "${pid}" ] && checkout_desktop "${pid}"; then
+            BACKEND_PIDS+=("${pid}")
+        fi
+    done < <(lsof -w -t -- "${DATA_DIR}/lever.lock" 2>/dev/null || true)
+    stop_checkout_pids "running backend" ${BACKEND_PIDS[@]+"${BACKEND_PIDS[@]}"}
+fi
+
+if [ -n "${SAVED_STTY}" ]; then
+    stty "${SAVED_STTY}" 2>/dev/null || true
+fi
 rm -f "${LOCK_PATH}"
 trap - EXIT
 echo "==> Starting the newly built Go backend and desktop with Vite hot updates"
-exec node "${ROOT_DIR}/web/scripts/dev-desktop.mjs" --prebuilt --reload-on-sighup --fresh-backend "$@"
+exec node "${ROOT_DIR}/web/scripts/dev-desktop.mjs" --prebuilt --reload-on-sighup --fresh-backend ${PASS_ARGS[@]+"${PASS_ARGS[@]}"}

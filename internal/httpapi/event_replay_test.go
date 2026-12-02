@@ -185,8 +185,8 @@ func TestBackgroundReplayNeverLoadsTranscripts(t *testing.T) {
 	}
 }
 
-func TestHostedLiveTextSurvivesWriterContention(t *testing.T) {
-	f := openFixture(t, app.OpenServer).withLocalProviders()
+func TestLiveTextSurvivesWriterContention(t *testing.T) {
+	f := openFixture(t, app.Open).withLocalProviders()
 	f.startLocalCLI()
 	chat := f.chat(f.agent("codex"))
 	ctx, cancel := context.WithTimeout(t.Context(), 18*time.Second)

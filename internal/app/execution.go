@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -12,6 +14,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -19,15 +22,33 @@ import (
 	"lever/internal/provider"
 	"lever/internal/store"
 	"lever/internal/workspace"
+	"modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
 )
 
+const (
+	checkpointInterval    = 2 * time.Second
+	executionPollInterval = 50 * time.Millisecond
+)
+
+var (
+	durableWriteTimeout = 30 * time.Second
+	finishWriteTimeout  = 5 * time.Second
+	finishRetryInterval = time.Second
+)
+
+type itemCheckpoint struct {
+	model.Item
+	seq int64
+}
+
 type execution struct {
-	app               *App
-	ctx               context.Context
-	cancel            context.CancelFunc
-	runtimeCtx        context.Context
-	interrupt         context.CancelCauseFunc
-	mu                sync.Mutex
+	app                *App
+	ctx                context.Context
+	cancel             context.CancelFunc
+	runtimeCtx         context.Context
+	interrupt          context.CancelCauseFunc
+	mu                 sync.Mutex
 	run                model.Run
 	session            model.Session
 	profile            model.Profile
@@ -36,21 +57,99 @@ type execution struct {
 	delegationMaxDepth int
 	delegationWaitMode model.DelegationWaitMode
 	provider           model.Provider
-	recovery          *provider.Recovery
-	hosted            bool
-	pendingPermission *hostPermission
-	skills            provider.SkillPlan
-	requests          map[string]chan model.Answer
-	setPermission     func(context.Context, string) error
-	permissionChange  chan struct{}
-	token             string
-	contextToken      string
-	done              chan struct{}
-	steers            chan struct{}
-	dirty             bool
-	delegationMu      sync.Mutex
-	historyMu         sync.Mutex
-	historyBytes      int
+	recovery           *provider.Recovery
+	skills             provider.SkillPlan
+	requests           map[string]chan model.Answer
+	setPermission      func(context.Context, string) error
+	permissionChange   chan struct{}
+	token              string
+	contextToken       string
+	done               chan struct{}
+	persisted          chan struct{}
+	steers             chan struct{}
+	finished           bool
+	suspendForRestart  bool
+	dirty              bool
+	itemsChanged       bool
+	checkpointAt       time.Time
+	checkpointSeq      int64
+	checkpoints        map[string]itemCheckpoint
+	delegationMu       sync.Mutex
+	historyMu          sync.Mutex
+	historyBytes       int
+}
+
+func isTransientStoreError(err error) bool {
+	if errors.Is(err, driver.ErrBadConn) {
+		return true
+	}
+	var failure *sqlite.Error
+	if !errors.As(err, &failure) {
+		return false
+	}
+	switch failure.Code() & 0xff {
+	case sqlite3.SQLITE_BUSY,
+		sqlite3.SQLITE_LOCKED,
+		sqlite3.SQLITE_IOERR,
+		sqlite3.SQLITE_CANTOPEN,
+		sqlite3.SQLITE_PROTOCOL,
+		sqlite3.SQLITE_FULL,
+		sqlite3.SQLITE_READONLY:
+		return true
+	default:
+		return false
+	}
+}
+
+func writeWithRetry(ctx context.Context, s *store.Store, fn func(*sql.Tx) error) error {
+	for {
+		err := s.Write(ctx, fn)
+		if !isTransientStoreError(err) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("%w: %w", ctx.Err(), err)
+		case <-time.After(executionPollInterval):
+		}
+	}
+}
+
+func (e *execution) write(ctx context.Context, fn func(*sql.Tx) error) error {
+	return writeWithRetry(ctx, e.app.Store, fn)
+}
+
+func (e *execution) durableWrite(fn func(*sql.Tx) error) error {
+	ctx, cancel := context.WithTimeout(context.Background(), durableWriteTimeout)
+	defer cancel()
+	return e.write(ctx, fn)
+}
+
+func (e *execution) syncCheckpointsLocked(now time.Time) {
+	if e.checkpoints == nil {
+		e.checkpoints = make(map[string]itemCheckpoint, len(e.run.Items))
+	}
+	e.checkpointSeq++
+	seq := e.checkpointSeq
+	seen := make(map[string]struct{}, len(e.run.Items))
+	for _, item := range e.run.Items {
+		seen[item.ID] = struct{}{}
+		itemSeq := int64(0)
+		if item.StreamsText() {
+			itemSeq = seq
+		}
+		e.checkpoints[item.ID] = itemCheckpoint{Item: item, seq: itemSeq}
+		e.app.Store.LiveText.Checkpoint(e.run.ID, item, itemSeq)
+	}
+	for id := range e.checkpoints {
+		if _, ok := seen[id]; !ok {
+			delete(e.checkpoints, id)
+			e.app.Store.LiveText.Checkpoint(e.run.ID, model.Item{ID: id}, 0)
+		}
+	}
+	e.checkpointAt = now
+	e.dirty = false
+	e.itemsChanged = false
 }
 
 func (e *execution) providerInput(run model.Run) provider.Input {
@@ -76,7 +175,7 @@ func (e *execution) Bind(id string) error {
 		return errors.New("runtime attempted to replace a bound session")
 	}
 	e.session.NativeID = id
-	return e.app.Store.Write(e.ctx, func(tx *sql.Tx) error {
+	return e.write(e.ctx, func(tx *sql.Tx) error {
 		_, err := tx.Exec("UPDATE sessions SET data=json_set(data,'$.nativeId',?) WHERE id=?", id, e.session.ID)
 		return err
 	})
@@ -113,19 +212,19 @@ func (e *execution) BindTurn(id string) error {
 	if id != "" && run.Status == "starting" {
 		run.Status = "running"
 	}
-	if err := e.app.Store.Write(e.ctx, func(tx *sql.Tx) error {
+	if err := e.write(e.ctx, func(tx *sql.Tx) error {
 		if multipleTurns {
 			if _, err := tx.Exec("DELETE FROM run_turn_diffs WHERE run_id=?", run.ID); err != nil {
 				return err
 			}
 		}
-		return store.SaveRun(tx, run)
+		return store.SaveRunSnapshot(tx, &run)
 	}); err != nil {
 		return err
 	}
 	e.run.NativeTurnID, e.run.Status, e.run.TurnDiff = run.NativeTurnID, run.Status, run.TurnDiff
-	e.run.CanPause = run.CanPause
-	e.dirty = false
+	e.run.CanPause, e.run.Items = run.CanPause, run.Items
+	e.syncCheckpointsLocked(time.Now())
 	return nil
 }
 
@@ -144,14 +243,9 @@ func (e *execution) stop(ctx context.Context, pause bool) error {
 	run := e.run
 	run.Status = "cancelling"
 	run.PauseRequested = pause
-	if err := e.app.Store.Write(ctx, func(tx *sql.Tx) error {
+	if err := e.write(ctx, func(tx *sql.Tx) error {
 		if pause {
 			if err := requireLocalTurn(ctx, tx, run.ID, "Channel messages cannot be paused in Lever"); err != nil {
-				return err
-			}
-		}
-		if e.hosted {
-			if _, err := tx.Exec("UPDATE runtime_hosts SET stop=1 WHERE run_id=?", run.ID); err != nil {
 				return err
 			}
 		}
@@ -160,17 +254,56 @@ func (e *execution) stop(ctx context.Context, pause bool) error {
 				return err
 			}
 		}
-		return store.SaveRun(tx, run)
+		return store.SaveRunSnapshot(tx, &run)
 	}); err != nil {
 		return err
 	}
-	e.run.Status, e.run.PauseRequested = run.Status, pause
-	if !e.hosted {
-		if pause {
-			e.interrupt(provider.ErrPauseRequested)
-		} else {
-			e.cancel()
-		}
+	e.run.Status, e.run.PauseRequested, e.run.Items = run.Status, pause, run.Items
+	e.syncCheckpointsLocked(time.Now())
+	if pause {
+		e.interrupt(provider.ErrPauseRequested)
+	} else {
+		e.cancel()
+	}
+	return nil
+}
+
+func (e *execution) canSuspendLocked() error {
+	if e.recovery != nil && !e.recovery.ResumeFailed && e.run.Status == "starting" {
+		return conflict("Checking whether the previous execution has stopped")
+	}
+	return nil
+}
+
+func (e *execution) suspend(ctx context.Context) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.finished || e.suspendForRestart {
+		return nil
+	}
+	if err := e.canSuspendLocked(); err != nil {
+		return err
+	}
+	e.suspendForRestart = true
+	if e.run.Status == "cancelling" {
+		return nil
+	}
+	pause := e.run.CanPause
+	run := e.run
+	run.Status = "cancelling"
+	run.PauseRequested = pause
+	if err := e.write(ctx, func(tx *sql.Tx) error {
+		return store.SaveRunSnapshot(tx, &run)
+	}); err != nil {
+		e.suspendForRestart = false
+		return err
+	}
+	e.run.Status, e.run.PauseRequested, e.run.Items = run.Status, pause, run.Items
+	e.syncCheckpointsLocked(time.Now())
+	if pause {
+		e.interrupt(provider.ErrPauseRequested)
+	} else {
+		e.cancel()
 	}
 	return nil
 }
@@ -186,7 +319,7 @@ func (e *execution) Item(item model.Item) error {
 }
 
 func (e *execution) itemLocked(item model.Item) {
-	e.dirty = true
+	e.itemsChanged = true
 	for i := range e.run.Items {
 		if e.run.Items[i].ID == item.ID {
 			e.run.Items[i] = item
@@ -208,9 +341,7 @@ func (e *execution) UpdateRuntime(update func(*model.SessionRuntime)) error {
 		return nil
 	}
 	// A native pause acknowledgement may arrive after Stop cancels the turn.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(e.ctx), 2*time.Second)
-	defer cancel()
-	err := e.app.Store.Write(ctx, func(tx *sql.Tx) error {
+	err := e.durableWrite(func(tx *sql.Tx) error {
 		if _, err := tx.Exec("UPDATE sessions SET data=json_set(data,'$.runtime',json(?)) WHERE id=?", store.JSON(state), e.session.ID); err != nil {
 			return err
 		}
@@ -254,25 +385,29 @@ func (e *execution) TurnDiff(patch string) error {
 	if run.TurnDiff == nil {
 		return nil
 	}
-	err := e.app.Store.Write(e.ctx, func(tx *sql.Tx) error {
+	var updated bool
+	err := e.write(e.ctx, func(tx *sql.Tx) error {
 		row, err := tx.Exec(`INSERT INTO run_turn_diffs(run_id,patch) VALUES(?,?)
 			ON CONFLICT(run_id) DO UPDATE SET patch=excluded.patch WHERE patch<>excluded.patch`, run.ID, patch)
 		if err != nil {
 			return err
 		}
-		if changed, err := row.RowsAffected(); err != nil || changed == 0 {
+		changed, err := row.RowsAffected()
+		if err != nil || changed == 0 {
 			return err
 		}
+		updated = true
 		result, parseErr := workspace.CodexTurnDiff(patch, "")
 		summary := &model.TurnPatch{Root: run.TurnDiff.Root, Reported: true, Files: result.Files}
 		if parseErr != nil {
 			summary.Error = parseErr.Error()
 		}
 		run.TurnDiff = summary
-		return store.SaveRun(tx, run)
+		return store.SaveRunSnapshot(tx, &run)
 	})
-	if err == nil {
-		e.run.TurnDiff = run.TurnDiff
+	if err == nil && updated {
+		e.run.TurnDiff, e.run.Items = run.TurnDiff, run.Items
+		e.syncCheckpointsLocked(time.Now())
 	}
 	return err
 }
@@ -280,30 +415,82 @@ func (e *execution) TurnDiff(patch string) error {
 func (e *execution) flush() error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.flushLocked(nil)
+	return e.commitItemsLocked(time.Now(), true)
 }
 
-func (e *execution) flushLocked(ack func(*sql.Tx) error) error {
-	if !e.dirty && ack == nil {
+func (e *execution) commitItemsLocked(now time.Time, durable bool) error {
+	if !e.dirty && !e.itemsChanged {
 		return nil
 	}
 	snapshot := e.run
-	err := e.app.Store.Write(context.Background(), func(tx *sql.Tx) error {
-		if e.dirty {
-			if err := store.SaveRunSnapshot(tx, &snapshot); err != nil {
-				return err
-			}
-		}
-		if ack != nil {
-			return ack(tx)
-		}
-		return nil
-	})
+	save := func(tx *sql.Tx) error {
+		return store.SaveRunSnapshot(tx, &snapshot)
+	}
+	var err error
+	if durable {
+		err = e.durableWrite(save)
+	} else {
+		err = e.app.Store.Write(context.Background(), save)
+	}
 	if err == nil {
 		e.run.Items = snapshot.Items
-		e.dirty = false
+		e.syncCheckpointsLocked(now)
 	}
 	return err
+}
+
+func (e *execution) pollItems(now time.Time) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if !e.dirty && !e.itemsChanged {
+		return nil
+	}
+	if e.dirty || (!e.checkpointAt.IsZero() && now.Sub(e.checkpointAt) >= checkpointInterval) {
+		return e.commitItemsLocked(now, false)
+	}
+	type progressUpdate struct {
+		id     string
+		seq    int64
+		append string
+	}
+	var updates []progressUpdate
+	needCheckpoint := len(e.run.Items) != len(e.checkpoints)
+	if !needCheckpoint {
+		for _, item := range e.run.Items {
+			base, ok := e.checkpoints[item.ID]
+			if !ok {
+				needCheckpoint = true
+				break
+			}
+			if reflect.DeepEqual(base.Item, item) {
+				continue
+			}
+			if !item.StreamsText() || base.seq == 0 {
+				needCheckpoint = true
+				break
+			}
+			suffix, extends := strings.CutPrefix(item.Text, base.Text)
+			check := base.Item
+			check.Text = item.Text
+			if !extends || !reflect.DeepEqual(check, item) {
+				needCheckpoint = true
+				break
+			}
+			if suffix != "" {
+				updates = append(updates, progressUpdate{id: item.ID, seq: base.seq, append: suffix})
+			}
+		}
+	}
+	if needCheckpoint {
+		return e.commitItemsLocked(now, false)
+	}
+	if e.ctx.Err() == nil && e.run.Status == "running" {
+		for _, u := range updates {
+			e.app.Store.LiveText.Publish(e.run, u.id, u.seq, u.append)
+		}
+	}
+	e.itemsChanged = false
+	return nil
 }
 
 func appendTimelineQuestionItem(items []model.Item, r model.Request) []model.Item {
@@ -339,7 +526,7 @@ func (e *execution) Ask(ctx context.Context, r model.Request) (model.Answer, err
 	}
 	if e.run.AllowApprovals && r.Kind == "approval" && r.AllowOnce != nil {
 		r.Status, r.Answer = "answered", r.AllowOnce
-		err := e.app.Store.Write(ctx, func(tx *sql.Tx) error { return store.SaveRequest(tx, r) })
+		err := e.write(ctx, func(tx *sql.Tx) error { return store.SaveRequest(tx, r) })
 		e.mu.Unlock()
 		return *r.Answer, err
 	}
@@ -349,7 +536,7 @@ func (e *execution) Ask(ctx context.Context, r model.Request) (model.Answer, err
 	next.Items = appendTimelineQuestionItem(e.run.Items, r)
 	var deadline time.Time
 	var hasDeadline bool
-	err := e.app.Store.Write(ctx, func(tx *sql.Tx) error {
+	err := e.write(ctx, func(tx *sql.Tx) error {
 		var err error
 		deadline, hasDeadline, err = prepareQuestionDeadline(ctx, tx, &r)
 		if err != nil {
@@ -365,7 +552,7 @@ func (e *execution) Ask(ctx context.Context, r model.Request) (model.Answer, err
 	} else {
 		e.run.Status = next.Status
 		e.run.Items = next.Items
-		e.dirty = false
+		e.syncCheckpointsLocked(time.Now())
 	}
 	e.mu.Unlock()
 	if err != nil {
@@ -393,7 +580,7 @@ func (e *execution) Ask(ctx context.Context, r model.Request) (model.Answer, err
 		defer e.mu.Unlock()
 		if e.ctx.Err() == nil && e.requests[r.ID] != nil {
 			r.Status = "expired"
-			err = e.app.Store.Write(e.ctx, func(tx *sql.Tx) error { return store.SaveRequest(tx, r) })
+			err = e.write(e.ctx, func(tx *sql.Tx) error { return store.SaveRequest(tx, r) })
 			if err != nil {
 				return model.Answer{}, err
 			}
@@ -425,7 +612,7 @@ func (e *execution) resolvePendingPermission() error {
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	err = e.app.Store.Write(e.ctx, func(tx *sql.Tx) error {
+	err = e.write(e.ctx, func(tx *sql.Tx) error {
 		data := store.JSON(selection)
 		if _, err := tx.Exec("UPDATE runs SET data=json_set(data,'$.selection',json(?)) WHERE id=?", data, e.run.ID); err != nil {
 			return err
@@ -445,11 +632,7 @@ func (e *execution) execute() error {
 	}
 	assets := filepath.Join(e.app.Store.Dir, "sessions", e.session.ID)
 	plan, cleanup, err := e.app.prepareSkillPlan(e.ctx, e.session.Scope, e.profile, e.provider, assets)
-	defer func() {
-		if !e.hosted {
-			cleanup()
-		}
-	}()
+	defer cleanup()
 	task := e.run.Task
 	if task != nil && task.Record == "" {
 		task = e.app.followupTask(e.ctx, task.ID)
@@ -472,7 +655,7 @@ func (e *execution) execute() error {
 	if err != nil && e.recovery != nil && !e.recovery.ResumeFailed {
 		err = errors.Join(provider.ErrUnconfirmed, err)
 	}
-	if (e.recovery == nil || e.recovery.ResumeFailed) && !e.app.independentProviders {
+	if e.recovery == nil || e.recovery.ResumeFailed {
 		e.run.Status = "running"
 	}
 	e.dirty = true
@@ -510,11 +693,7 @@ func (e *execution) execute() error {
 			err = e.app.prepareAntigravitySkillReferences(e.ctx, &input)
 		}
 		if err == nil {
-			if e.app.independentProviders {
-				err = e.startHost(input)
-			} else {
-				err = e.runEmbedded(input)
-			}
+			err = e.runEmbedded(input)
 		}
 	}
 	e.mu.Lock()
@@ -524,12 +703,7 @@ func (e *execution) execute() error {
 	if permissionChange != nil {
 		<-permissionChange
 	}
-	if e.hosted && e.app.ctx.Err() != nil {
-		return errHostDetached
-	}
-	if !e.hosted {
-		e.captureChanges(true)
-	}
+	e.captureChanges(true)
 	return err
 }
 
@@ -538,14 +712,14 @@ func (e *execution) runEmbedded(input provider.Input) error {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		ticker := time.NewTicker(200 * time.Millisecond)
+		ticker := time.NewTicker(executionPollInterval)
 		defer ticker.Stop()
 		for {
 			select {
 			case <-stop:
 				return
-			case <-ticker.C:
-				if err := e.flush(); err != nil {
+			case now := <-ticker.C:
+				if err := e.pollItems(now); err != nil && !isTransientStoreError(err) {
 					e.cancel()
 					return
 				}
@@ -558,20 +732,88 @@ func (e *execution) runEmbedded(input provider.Input) error {
 	return err
 }
 
-// The caller holds App.mu so the final status and release of the session have
-// the same boundary for operations that admit new executions.
-func (e *execution) finish(err error) {
+func (e *execution) isFinished() bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	return e.finished
+}
+
+func finalizeRunItems(run *model.Run) {
+	run.CanPause, run.PauseRequested = false, false
+	run.PermissionMutable, run.CanSteer, run.SteerPending = false, false, false
+	for i := range run.Items {
+		if run.Items[i].Status == "running" {
+			if run.Items[i].Kind == "subagent" {
+				run.Items[i].Status = "unknown"
+			} else {
+				run.Items[i].Status = run.Status
+			}
+		}
+	}
+}
+
+func persistTerminalRun(ctx context.Context, tx *sql.Tx, run *model.Run, pauseSessionQueue bool) (bool, error) {
+	released, err := releaseDeferredSteers(ctx, tx, run.ID)
+	if err != nil {
+		return false, err
+	}
+	pending, err := store.List[model.Run](ctx, tx, "SELECT data FROM runs WHERE status='steering' AND json_extract(data,'$.steerRunId')=?", run.ID)
+	if err != nil {
+		return false, err
+	}
+	for _, message := range pending {
+		message.Status, message.FinishedAt = "steered", now()
+		message.Error = "Delivery was not confirmed before the execution stopped; this input will not be replayed."
+		if err := store.SaveRun(tx, message); err != nil {
+			return false, err
+		}
+		for i := range run.Items {
+			if run.Items[i].ID == message.ID {
+				run.Items[i].Status = "unknown"
+			}
+		}
+	}
+	if pauseSessionQueue {
+		if err := pauseQueue(tx, run.SessionID); err != nil {
+			return false, err
+		}
+	}
+	requests, err := store.List[model.Request](ctx, tx, "SELECT data FROM requests WHERE run_id=? AND status='pending'", run.ID)
+	if err != nil {
+		return false, err
+	}
+	for _, r := range requests {
+		r.Status = "expired"
+		if err = store.SaveRequest(tx, r); err != nil {
+			return false, err
+		}
+	}
+	if err := store.SaveRun(tx, *run); err != nil {
+		return false, err
+	}
+	return len(requests) > 0 || len(pending) > 0 || released, nil
+}
+
+// The caller holds App.mu so reading App.closed and freezing the final status
+// stay aligned with operations that admit or stop executions.
+func (e *execution) finalizeOutcome(err error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.finished = true
 	pauseRequested := e.run.PauseRequested
 	e.run.CanPause, e.run.PauseRequested = false, false
 	e.run.ResumeAfterShutdown = false
 	switch {
 	case e.recovery != nil && !e.recovery.ResumeFailed && e.run.Status == "starting" && e.ctx.Err() != nil:
 		e.run.Status = "unknown"
-		e.run.ResumeAfterShutdown = e.app.closed && e.recovery.Continue
+		e.run.ResumeAfterShutdown = (e.app.closed || e.suspendForRestart) && e.recovery.Continue
 	case errors.Is(err, provider.ErrPaused):
 		e.run.Status, e.run.FinishedAt = "paused", ""
+		e.run.ResumeAfterShutdown = e.suspendForRestart
+		err = nil
+	case e.suspendForRestart && (e.ctx.Err() != nil || errors.Is(err, context.Canceled) || (pauseRequested && errors.Is(err, provider.ErrUnconfirmed))):
+		e.run.Status = "interrupted"
+		e.run.ResumeAfterShutdown = true
 		err = nil
 	case pauseRequested && errors.Is(err, provider.ErrUnconfirmed):
 		e.run.Status = "unknown"
@@ -591,72 +833,38 @@ func (e *execution) finish(err error) {
 	if e.run.Status != "paused" && e.run.FinishedAt == "" {
 		e.run.FinishedAt = now()
 	}
-	e.run.PermissionMutable, e.run.CanSteer, e.run.SteerPending = false, false, false
-	for i := range e.run.Items {
-		if e.run.Items[i].Status == "running" {
-			if e.run.Items[i].Kind == "subagent" {
-				e.run.Items[i].Status = "unknown"
-			} else {
-				e.run.Items[i].Status = e.run.Status
-			}
-		}
-	}
+	finalizeRunItems(&e.run)
+	e.cancel()
+	e.app.Store.LiveText.Forget(e.run.ID)
+}
+
+// The caller holds App.mu so the final status and release of the session have
+// the same boundary for operations that admit new executions.
+func (e *execution) persistOutcome(ctx context.Context) (bool, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
 	// The provider has closed its owned process tree before any terminal state is
 	// committed, so accepting another turn cannot overlap a stopping runtime.
-	ctx := context.Background()
+	var saved model.Run
 	var completeNote bool
-	if saveErr := e.app.Store.Write(ctx, func(tx *sql.Tx) error {
-		if e.hosted {
-			if _, err := tx.Exec("DELETE FROM runtime_hosts WHERE run_id=?", e.run.ID); err != nil {
-				return err
-			}
-		}
-		released, err := releaseDeferredSteers(ctx, tx, e.run.ID)
+	err := e.write(ctx, func(tx *sql.Tx) error {
+		run := e.run
+		run.Items = slices.Clone(e.run.Items)
+		completeNote = false
+		pauseSessionQueue := run.Status != "completed" && run.Status != "paused" && !e.suspendForRestart
+		hadInterruptions, err := persistTerminalRun(ctx, tx, &run, pauseSessionQueue)
 		if err != nil {
 			return err
 		}
-		pending, err := store.List[model.Run](ctx, tx, "SELECT data FROM runs WHERE status='steering' AND json_extract(data,'$.steerRunId')=?", e.run.ID)
-		if err != nil {
-			return err
-		}
-		for _, message := range pending {
-			message.Status, message.FinishedAt = "steered", now()
-			message.Error = "Delivery was not confirmed before the execution stopped; this input will not be replayed."
-			if err := store.SaveRun(tx, message); err != nil {
-				return err
-			}
-			for i := range e.run.Items {
-				if e.run.Items[i].ID == message.ID {
-					e.run.Items[i].Status = "unknown"
-				}
-			}
-		}
-		if e.run.Status != "completed" && e.run.Status != "paused" {
-			if _, err := tx.Exec("UPDATE sessions SET data=json_set(data,'$.queuePaused',json('true')) WHERE id=?", e.run.SessionID); err != nil {
-				return err
-			}
-		}
-		requests, err := store.List[model.Request](context.Background(), tx, "SELECT data FROM requests WHERE run_id=? AND status='pending'", e.run.ID)
-		if err != nil {
-			return err
-		}
-		for _, r := range requests {
-			r.Status = "expired"
-			if err = store.SaveRequest(tx, r); err != nil {
-				return err
-			}
-		}
-		if err := store.SaveRun(tx, e.run); err != nil {
-			return err
-		}
-		task := e.run.Task
-		delivered := e.run.TaskCompletionRequested && e.run.Status == "completed" && len(requests) == 0 && len(pending) == 0 && !released
-		if !delivered || task == nil || e.run.Selection.Permission == "read_only" {
+		saved = run
+		task := run.Task
+		delivered := run.TaskCompletionRequested && run.Status == "completed" && !hadInterruptions
+		if !delivered || task == nil || run.Selection.Permission == "read_only" {
 			return nil
 		}
 		var ownsAssignment bool
 		if err := tx.QueryRowContext(ctx, `SELECT NOT EXISTS(SELECT 1 FROM task_triage WHERE task_id=? AND (closed=1 OR disposition!='')) AND
-(?='automation' OR EXISTS(SELECT 1 FROM (`+taskSessions+`) WHERE task_id=? AND session_id=?))`, task.ID, task.Record, task.ID, e.run.SessionID).Scan(&ownsAssignment); err != nil {
+(?='automation' OR EXISTS(SELECT 1 FROM (`+taskSessions+`) WHERE task_id=? AND session_id=?))`, task.ID, task.Record, task.ID, run.SessionID).Scan(&ownsAssignment); err != nil {
 			return err
 		}
 		if !ownsAssignment {
@@ -664,7 +872,7 @@ func (e *execution) finish(err error) {
 		}
 		switch task.Record {
 		case model.TaskRecordAutomation:
-			err = setAutomationRunDone(ctx, tx, task.ID, e.run.ID, true)
+			err = setAutomationRunDone(ctx, tx, task.ID, run.ID, true)
 		case model.TaskRecordWorkItem:
 			err = setWorkItemDone(ctx, tx, task.ID, true)
 		case model.TaskRecordNote:
@@ -676,20 +884,13 @@ func (e *execution) finish(err error) {
 			return nil // The task moved on. Keep the run's actual outcome.
 		}
 		return err
-	}); saveErr != nil {
-		slog.Error("persist runtime outcome", "run", e.run.ID, "error", saveErr)
-		return
+	})
+	if err != nil {
+		return false, err
 	}
-	if e.hosted {
-		e.cleanHostFiles()
-	}
-	// Notes live on disk. Only write after the successful terminal state commits,
-	// while App.mu still prevents a new turn from taking over this task.
-	if completeNote {
-		if err := e.app.completeNoteTask(ctx, *e.run.Task); err != nil {
-			slog.Warn("leave delivered note task for review", "task", e.run.Task.ID, "error", err)
-		}
-	}
+	e.run = saved
+	e.app.Store.LiveText.Forget(e.run.ID)
+	return completeNote, nil
 }
 
 // Capture only at execution boundaries, never when a message is queued. A

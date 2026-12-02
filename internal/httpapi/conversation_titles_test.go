@@ -176,8 +176,7 @@ func TestAntigravityNativeConversationTitles(t *testing.T) {
 		name string
 		open func(string) (*app.App, error)
 	}{
-		{"embedded", app.Open},
-		{"worker", app.OpenServer},
+		{"inprocess", app.Open},
 	} {
 		t.Run(mode.name, func(t *testing.T) {
 			f := openFixture(t, mode.open).withLocalProviders()
@@ -277,8 +276,7 @@ func TestAntigravityNativeConversationTitlesToggle(t *testing.T) {
 		name string
 		open func(string) (*app.App, error)
 	}{
-		{"embedded", app.Open},
-		{"worker", app.OpenServer},
+		{"inprocess", app.Open},
 	} {
 		t.Run(mode.name, func(t *testing.T) {
 			f := openFixture(t, mode.open).withLocalProviders()
