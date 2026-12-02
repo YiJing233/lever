@@ -2,6 +2,7 @@ import {
   lazy,
   Suspense,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -13,6 +14,27 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
+import {
+  ArrowLeft,
+  ArrowUp,
+  Check,
+  ChevronDown,
+  FileDiff,
+  Folders,
+  GitCompare,
+  Hash,
+  History,
+  ListPlus,
+  MessageCircle,
+  MessagesCircle,
+  Paperclip,
+  Plus,
+  Search,
+  TerminalSquare,
+  User,
+  WifiOff,
+  X,
+} from "lucide-react";
 import type { ComposerMeta, NodeDescriptor, Receipt } from "@/api/hub.gen";
 import type {
   ChatView,
@@ -26,7 +48,25 @@ import type {
 import { APIError, updateHistoryRun } from "@/api/client";
 import { progressHistory } from "@/api/runProgress";
 import { ErrorNotice, Loading } from "@/components/common";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  Empty,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+} from "@/components/ui/empty";
+import {
+  InputGroup,
+  InputGroupAddon,
+  InputGroupInput,
+} from "@/components/ui/input-group";
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/ui/popover";
 import {
   Select,
   SelectContent,
@@ -35,11 +75,14 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
-import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { AgentAvatar } from "@/features/agents/AgentAvatar";
 import { responseParts } from "@/features/chat/runActivityLogic";
 import { RunActivity } from "@/features/chat/RunActivity";
 import { RunWorkDetails } from "@/features/chat/RunWork";
-import { initialHistoryPageSize, historyPageSize } from "@/features/chat/queries";
+import {
+  initialHistoryPageSize,
+  historyPageSize,
+} from "@/features/chat/queries";
 import { useTranslation } from "react-i18next";
 import { ChatMarkdown } from "@/features/chat/ChatResponse";
 import {
@@ -49,14 +92,25 @@ import {
 import { UserMessage } from "@/features/chat/UserMessage";
 import { AnsweredQuestionCard } from "@/features/chat/AnsweredQuestionCard";
 import { RequestCard } from "@/features/chat/RequestCard";
+import { usePreferences } from "@/features/settings/Preferences";
+import { cn } from "@/lib/utils";
 import { canUseFiles, nodeApi, nodePath, type NodeOverview } from "./nodes";
-
 import { canManage, NodeAgentForm } from "./NodeAgentForm";
+import "./node-workspace.css";
+
 const TerminalPane = lazy(() => import("@/features/terminal/TerminalPane"));
 const Diff = lazy(() => import("@/features/diff/Diff"));
 const Files = lazy(() =>
   import("@/features/files/Files").then((m) => ({ default: m.Files })),
 );
+
+function safeNodeAvatar<T extends { id: string; name: string; avatar?: { kind: string; value: string; color?: string } }>(
+  agent: T,
+) {
+  return agent.avatar?.kind === "image"
+    ? { ...agent, avatar: undefined }
+    : agent;
+}
 
 export function NodeWorkspace({
   node,
@@ -64,6 +118,9 @@ export function NodeWorkspace({
   openWorkspace,
   onAgentCreated,
   onCreateTask,
+  onSelectChat,
+  onBack,
+  hideTopicsSidebar = false,
   targetRecord,
   initialChat,
   initialTopic,
@@ -75,6 +132,9 @@ export function NodeWorkspace({
   openWorkspace?: () => void;
   onAgentCreated?: (id: string) => void;
   onCreateTask?: (chat: string, title: string, topic?: string) => void;
+  onSelectChat?: (chatId: string, topicId?: string) => void;
+  onBack?: () => void;
+  hideTopicsSidebar?: boolean;
   targetRecord?: string;
   initialChat?: string;
   initialTopic?: string;
@@ -84,7 +144,15 @@ export function NodeWorkspace({
   const id = node.nodeId;
   const [chat, setChat] = useState(initialChat);
   const [topic, setTopic] = useState(initialTopic ?? "");
+  useEffect(() => {
+    setChat(initialChat);
+  }, [initialChat]);
+  useEffect(() => {
+    setTopic(initialTopic ?? "");
+  }, [initialTopic]);
   const [tab, setTab] = useState("chat");
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyQuery, setHistoryQuery] = useState("");
   const [terminalID, setTerminalID] = useState(() => crypto.randomUUID());
   const terminalAvailable =
     node.online &&
@@ -104,14 +172,35 @@ export function NodeWorkspace({
   });
   const view = overview.data ?? index;
   const agent = view?.agents?.find((a) => a.id === agentId);
-  const chats = view?.chats?.filter((c) => c.agentId === agentId) ?? [];
-  const selected = chat ?? chats[0]?.id ?? "";
+  const chats = useMemo(() => {
+    const raw = view?.chats?.filter((c) => c.agentId === agentId) ?? [];
+    return [...raw].sort(
+      (a, b) =>
+        (Date.parse(b.updatedAt || b.createdAt || "") || 0) -
+        (Date.parse(a.updatedAt || a.createdAt || "") || 0),
+    );
+  }, [view?.chats, agentId]);
+  const selected = chat === undefined ? (chats[0]?.id ?? "") : chat;
+  const currentChat = chats.find((c) => c.id === selected);
   const conversations =
     view?.conversations?.filter((c) => c.chatId === selected) ?? [];
   const topics = conversations.filter((c) => c.kind === "topic");
   const current = conversations.find((c) =>
     topic ? c.id === topic : c.kind === "main",
   );
+  const filteredChats = useMemo(() => {
+    const q = historyQuery.trim().toLowerCase();
+    if (!q) return chats;
+    return chats.filter((c) => (c.title || "").toLowerCase().includes(q));
+  }, [chats, historyQuery]);
+
+  const chooseChat = (nextChat: string, nextTopic = "") => {
+    setChat(nextChat);
+    setTopic(nextTopic);
+    setTab("chat");
+    onSelectChat?.(nextChat, nextTopic || undefined);
+  };
+
   useEffect(() => {
     if (openWorkspace || !node.online || !view || !selected) return;
     const source = new EventSource(
@@ -167,94 +256,390 @@ export function NodeWorkspace({
     // The replay cursor seeds this subscription. Reconnecting on each new
     // overview would interrupt a healthy stream.
   }, [id, selected, node.online, !!view, qc, !!openWorkspace]);
+
   if (
     overview.isError &&
     ((overview.error instanceof APIError &&
       [401, 403, 404].includes(overview.error.status)) ||
       !agent)
   )
-    return <ErrorNotice error={overview.error} />;
-  if (creating && canManage(node) && onAgentCreated)
     return (
-      <div className="flex h-full flex-col">
-        <Button
-          variant="ghost"
-          className="self-start"
-          onClick={() => setCreating(false)}
-        >
-          取消
-        </Button>
-        <NodeAgentForm
-          node={node}
-          done={(a) => {
-            setCreating(false);
-            onAgentCreated(a.id);
-          }}
-        />
+      <div className="p-6">
+        <ErrorNotice error={overview.error} />
       </div>
     );
+
+  if (creating && canManage(node) && onAgentCreated)
+    return (
+      <div className="flex h-full min-h-0 flex-col">
+        <div className="node-ws-strip">
+          <div className="tab-leading" aria-hidden="true" />
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="h-7 px-2 text-xs"
+            onClick={() => setCreating(false)}
+          >
+            <ArrowLeft className="size-3.5" />
+            返回
+          </Button>
+          <span className="text-xs font-semibold text-foreground">
+            在 {node.name} 上新建 Agent
+          </span>
+        </div>
+        <div className="settings-scroll">
+          <div className="settings-content">
+            <NodeAgentForm
+              node={node}
+              done={(a) => {
+                setCreating(false);
+                onAgentCreated(a.id);
+              }}
+            />
+          </div>
+        </div>
+      </div>
+    );
+
   if (!agent && view)
     return (
-      <p className="p-4 text-muted-foreground">
-        此设备尚未开放这个 Agent。
-        {onAgentCreated && canManage(node) && (
-          <Button size="sm" variant="ghost" onClick={() => setCreating(true)}>
-            新建 Agent
-          </Button>
-        )}
-      </p>
+      <div className="flex h-full items-center justify-center p-6">
+        <Empty>
+          <EmptyHeader>
+            <EmptyTitle>此设备尚未开放这个 Agent</EmptyTitle>
+            <EmptyDescription>
+              请在设备「设置 → 远程与设备」中检查 Agent 开放范围。
+            </EmptyDescription>
+          </EmptyHeader>
+          {onAgentCreated && canManage(node) && (
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => setCreating(true)}
+            >
+              <Plus data-icon="inline-start" />
+              新建 Agent
+            </Button>
+          )}
+        </Empty>
+      </div>
     );
+
   if (!agent)
     return node.online ? (
-      <Loading />
+      <div className="flex h-full items-center justify-center">
+        <Loading />
+      </div>
     ) : (
-      <p className="p-4 text-muted-foreground">设备离线</p>
+      <div className="flex h-full items-center justify-center p-6">
+        <Empty>
+          <EmptyHeader>
+            <EmptyMedia variant="icon">
+              <WifiOff />
+            </EmptyMedia>
+            <EmptyTitle>设备离线</EmptyTitle>
+            <EmptyDescription>
+              {node.name} 当前未连接到 Hub，上线后将自动恢复访问。
+            </EmptyDescription>
+          </EmptyHeader>
+        </Empty>
+      </div>
     );
+
+  const displayAgent = safeNodeAvatar(agent);
+  const canDiff =
+    node.features.includes("git_v1") ||
+    node.features.includes("chat_controls_v1");
+  const canFiles = node.features.includes("peer_v1");
+  const canProfile = canManage(node);
+
   return (
     <section className="flex h-full min-h-0 w-full flex-col">
-      <header className="flex flex-wrap items-center gap-3 border-b px-4 py-2">
-        <strong className="truncate">{agent.name}</strong>
-        <span className="text-xs text-muted-foreground">
-          {node.name}
-          {node.online ? "" : " · 离线"}
-        </span>
-        {onAgentCreated && canManage(node) && (
-          <Button size="sm" variant="ghost" onClick={() => setCreating(true)}>
-            新建 Agent
+      {/* Unified Desktop-aligned 36px Tab Strip */}
+      <header className="node-ws-strip">
+        <div className="tab-leading" aria-hidden="true" />
+        {onBack && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            className="hub-mobile-only size-7 shrink-0"
+            aria-label="返回列表"
+            onClick={onBack}
+          >
+            <ArrowLeft className="size-4" />
           </Button>
         )}
-        <ToggleGroup
-          type="single"
-          value={tab}
-          onValueChange={(v) => v && setTab(v)}
-          className="ml-auto"
-          size="sm"
-        >
-          <ToggleGroupItem value="chat">对话</ToggleGroupItem>
+        <div className="node-ws-identity">
+          <AgentAvatar agent={displayAgent} size="sm" />
+          <strong className="truncate text-[13px] font-semibold tracking-[-0.01em] text-foreground">
+            {agent.name}
+          </strong>
+          <span className="hidden items-center gap-1 text-[11.5px] text-muted-foreground sm:inline-flex">
+            <span
+              className={cn(
+                "size-1.5 shrink-0 rounded-full",
+                node.online ? "bg-emerald-500" : "bg-muted-foreground/45",
+              )}
+            />
+            <span className="max-w-28 truncate">{node.name}</span>
+            {!node.online && <span>· 离线</span>}
+          </span>
+        </div>
+
+        <span className="tab-action-divider" aria-hidden="true" />
+
+        <div className="node-ws-tabs" role="tablist" aria-label="工作区视图">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === "chat"}
+            data-active={tab === "chat" || undefined}
+            className="node-ws-tab"
+            onClick={() => setTab("chat")}
+          >
+            <MessageCircle aria-hidden="true" />
+            <span>对话</span>
+          </button>
+          {canDiff && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "diff"}
+              data-active={tab === "diff" || undefined}
+              disabled={!node.online}
+              className="node-ws-tab"
+              onClick={() => setTab("diff")}
+            >
+              <GitCompare aria-hidden="true" />
+              <span>变更</span>
+            </button>
+          )}
+          {canFiles && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "files"}
+              data-active={tab === "files" || undefined}
+              className="node-ws-tab"
+              onClick={() => {
+                if (openWorkspace) openWorkspace();
+                else setTab("files");
+              }}
+            >
+              <Folders aria-hidden="true" />
+              <span>文件</span>
+            </button>
+          )}
+          {!openWorkspace && terminalAvailable && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "terminal"}
+              data-active={tab === "terminal" || undefined}
+              className="node-ws-tab"
+              onClick={() => setTab("terminal")}
+            >
+              <TerminalSquare aria-hidden="true" />
+              <span>终端</span>
+            </button>
+          )}
+          {canProfile && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "profile"}
+              data-active={tab === "profile" || undefined}
+              className="node-ws-tab"
+              onClick={() => setTab("profile")}
+            >
+              <User aria-hidden="true" />
+              <span>配置</span>
+            </button>
+          )}
+        </div>
+
+        <div className="tab-shortcuts ml-auto">
+          {tab === "chat" && (
+            <>
+              <Popover
+                open={historyOpen}
+                onOpenChange={(next) => {
+                  setHistoryOpen(next);
+                  if (!next) setHistoryQuery("");
+                }}
+              >
+                <PopoverTrigger asChild>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className="h-7 max-w-44 gap-1.5 px-2 text-xs font-normal text-muted-foreground hover:text-foreground"
+                    aria-label="选择对话"
+                    title={currentChat?.title || "新对话"}
+                  >
+                    <History className="size-3.5 shrink-0" />
+                    <span className="hidden truncate sm:inline">
+                      {selected ? currentChat?.title || "未命名对话" : "新对话"}
+                    </span>
+                    <ChevronDown className="size-3 shrink-0 opacity-70" />
+                  </Button>
+                </PopoverTrigger>
+                <PopoverContent
+                  align="end"
+                  className="floating-surface w-72 p-2"
+                >
+                  <div className="mb-1.5 flex items-center justify-between gap-2 px-1">
+                    <span className="text-xs font-semibold text-foreground">
+                      对话历史
+                    </span>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="ghost"
+                      onClick={() => {
+                        chooseChat("", "");
+                        setHistoryOpen(false);
+                      }}
+                    >
+                      <Plus className="size-3.5" />
+                      新对话
+                    </Button>
+                  </div>
+                  {chats.length > 5 && (
+                    <div className="mb-1.5">
+                      <InputGroup className="h-7 text-xs">
+                        <InputGroupAddon>
+                          <Search className="size-3.5" />
+                        </InputGroupAddon>
+                        <InputGroupInput
+                          placeholder="搜索对话…"
+                          value={historyQuery}
+                          onChange={(e) => setHistoryQuery(e.target.value)}
+                        />
+                      </InputGroup>
+                    </div>
+                  )}
+                  <div className="flex max-h-64 flex-col gap-0.5 overflow-y-auto">
+                    {filteredChats.length === 0 ? (
+                      <p className="py-6 text-center text-xs text-muted-foreground">
+                        暂无历史对话
+                      </p>
+                    ) : (
+                      filteredChats.map((c) => {
+                        const isSelected = c.id === selected && !topic;
+                        const chatTopics = (view?.conversations ?? []).filter(
+                          (cv) => cv.chatId === c.id && cv.kind === "topic",
+                        );
+                        return (
+                          <div key={c.id} className="flex flex-col gap-0.5">
+                            <button
+                              type="button"
+                              className={cn(
+                                "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors hover:bg-control-hover focus-visible:bg-control-focus",
+                                isSelected &&
+                                  "bg-control-selected font-medium text-foreground",
+                              )}
+                              onClick={() => {
+                                chooseChat(c.id, "");
+                                setHistoryOpen(false);
+                              }}
+                            >
+                              <MessageCircle className="size-3.5 shrink-0 text-muted-foreground" />
+                              <span className="min-w-0 flex-1 truncate">
+                                {c.title || "未命名对话"}
+                              </span>
+                              {isSelected && (
+                                <Check className="size-3.5 shrink-0 text-foreground" />
+                              )}
+                            </button>
+                            {chatTopics.map((tp) => {
+                              const tpSelected =
+                                c.id === selected && topic === tp.id;
+                              return (
+                                <button
+                                  key={tp.id}
+                                  type="button"
+                                  className={cn(
+                                    "flex w-full items-center gap-1.5 rounded-md py-1 pr-2 pl-6 text-left text-[11.5px] text-muted-foreground transition-colors hover:bg-control-hover hover:text-foreground focus-visible:bg-control-focus",
+                                    tpSelected &&
+                                      "bg-control-selected font-medium text-foreground",
+                                  )}
+                                  onClick={() => {
+                                    chooseChat(c.id, tp.id);
+                                    setHistoryOpen(false);
+                                  }}
+                                >
+                                  <Hash className="size-3 shrink-0 opacity-70" />
+                                  <span className="min-w-0 flex-1 truncate">
+                                    {tp.title || "话题"}
+                                  </span>
+                                  {tpSelected && (
+                                    <Check className="size-3 shrink-0 text-foreground" />
+                                  )}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                </PopoverContent>
+              </Popover>
+
+              {selected && onCreateTask && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className="h-7 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() =>
+                    onCreateTask(
+                      selected,
+                      currentChat?.title ?? "",
+                      topic || undefined,
+                    )
+                  }
+                >
+                  <ListPlus className="size-3.5 shrink-0" />
+                  <span className="hidden lg:inline">从对话创建任务</span>
+                  <span className="sr-only lg:hidden">从对话创建任务</span>
+                </Button>
+              )}
+            </>
+          )}
+
           {openWorkspace && (
-            <Button size="sm" variant="ghost" onClick={openWorkspace}>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              className="h-7 px-2 text-xs"
+              onClick={openWorkspace}
+            >
               打开工作区
             </Button>
           )}
-          {!openWorkspace && terminalAvailable && (
-            <ToggleGroupItem value="terminal">终端</ToggleGroupItem>
+
+          {onAgentCreated && canManage(node) && (
+            <Button
+              type="button"
+              size="icon-sm"
+              variant="ghost"
+              className="size-7 text-muted-foreground hover:text-foreground"
+              aria-label="新建 Agent"
+              title="新建 Agent"
+              onClick={() => setCreating(true)}
+            >
+              <Plus className="size-4" />
+            </Button>
           )}
-          {canManage(node) && (
-            <ToggleGroupItem value="profile">配置</ToggleGroupItem>
-          )}
-          {(node.features.includes("git_v1") ||
-            node.features.includes("chat_controls_v1")) && (
-            <ToggleGroupItem value="diff" disabled={!node.online}>
-              变更
-            </ToggleGroupItem>
-          )}
-          {node.features.includes("peer_v1") && (
-            <ToggleGroupItem value="files" onClick={openWorkspace}>
-              文件
-            </ToggleGroupItem>
-          )}
-        </ToggleGroup>
+        </div>
       </header>
+
       {tab === "terminal" && terminalAvailable ? (
         <Suspense fallback={<Loading />}>
           <TerminalPane
@@ -272,8 +657,19 @@ export function NodeWorkspace({
             dark={dark}
           />
         </Suspense>
-      ) : tab === "profile" && canManage(node) ? (
-        <NodeAgentForm node={node} agent={agent} done={() => setTab("chat")} />
+      ) : tab === "profile" && canProfile ? (
+        <div className="settings-scroll">
+          <div className="settings-content">
+            <section className="settings-category">
+              <h2>Agent 配置</h2>
+              <NodeAgentForm
+                node={node}
+                agent={agent}
+                done={() => setTab("chat")}
+              />
+            </section>
+          </div>
+        </div>
       ) : tab === "diff" &&
         node.online &&
         node.features.includes("chat_controls_v1") &&
@@ -307,92 +703,85 @@ export function NodeWorkspace({
           />
         </Suspense>
       ) : tab !== "chat" ? (
-        <p role="status" className="p-4 text-sm text-muted-foreground">
-          {!node.online
-            ? "目标设备离线"
-            : tab === "files" && !node.features.includes("fs_v1")
-              ? "请升级目标设备的 Lever 以使用文件工作区。"
-              : "目标设备尚未开放此权限，可在其「远程与设备」设置中调整。"}
-        </p>
+        <div className="flex flex-1 items-center justify-center p-6">
+          <Empty role="status">
+            <EmptyHeader>
+              <EmptyTitle>
+                {!node.online
+                  ? "目标设备离线"
+                  : tab === "files" && !node.features.includes("fs_v1")
+                    ? "需要升级目标设备"
+                    : "未开放此工作区权限"}
+              </EmptyTitle>
+              <EmptyDescription>
+                {!node.online
+                  ? "目标设备离线，上线后可继续访问。"
+                  : tab === "files" && !node.features.includes("fs_v1")
+                    ? "请升级目标设备的 Lever 以使用文件工作区。"
+                    : "目标设备尚未开放此权限，可在其「远程与设备」设置中调整。"}
+              </EmptyDescription>
+            </EmptyHeader>
+          </Empty>
+        </div>
       ) : (
         <>
-          <div className="flex flex-wrap items-center gap-2 px-4 py-2">
-            <Select
-              value={selected || "new"}
-              onValueChange={(v) => {
-                setChat(v === "new" ? "" : v);
-                setTopic("");
-              }}
+          {/* Compact topic selector strip on narrow screens when topics exist */}
+          {selected && topics.length > 0 && (
+            <div
+              className="hub-topic-bar"
+              data-mobile-only="true"
+              role="navigation"
+              aria-label="话题"
             >
-              <SelectTrigger size="sm" aria-label="选择对话">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="new">新对话</SelectItem>
-                {chats.map((c) => (
-                  <SelectItem value={c.id} key={c.id}>
-                    {c.title}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            {selected && onCreateTask && (
-              <Button
-                size="sm"
-                variant="ghost"
-                className="ml-auto"
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() =>
-                  onCreateTask(
-                    selected,
-                    chats.find((c) => c.id === selected)?.title ?? "",
-                    topic || undefined,
-                  )
-                }
-              >
-                从对话创建任务
-              </Button>
-            )}
-            {selected && topics.length > 0 && (
-              <Select
-                value={topic || "main"}
-                onValueChange={(v) => setTopic(v === "main" ? "" : v)}
-              >
-                <SelectTrigger
-                  size="sm"
-                  className="md:hidden"
-                  aria-label="选择话题"
-                >
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="main">主对话</SelectItem>
-                  {topics.map((c) => (
-                    <SelectItem key={c.id} value={c.id}>
-                      {c.title}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            )}
-          </div>
-          <div className="flex min-h-0 flex-1">
-            {topics.length > 0 && (
-              <nav
-                aria-label="话题"
-                className="hidden w-44 shrink-0 flex-col gap-1 overflow-y-auto border-r p-2 md:flex"
-              >
-                {[{ id: "", title: "主对话" }, ...topics].map((item) => (
-                  <Button
-                    key={item.id}
-                    size="sm"
-                    variant={topic === item.id ? "secondary" : "ghost"}
-                    aria-current={topic === item.id ? "page" : undefined}
-                    className="justify-start"
-                    onClick={() => setTopic(item.id)}
+              {[{ id: "", title: "主对话" }, ...topics].map((item) => {
+                const active = topic === item.id;
+                return (
+                  <button
+                    key={item.id || "main"}
+                    type="button"
+                    className={cn(
+                      "node-ws-tab h-6 px-2 text-xs",
+                      active && "bg-control-selected text-foreground",
+                    )}
+                    data-active={active || undefined}
+                    onClick={() => chooseChat(selected, item.id)}
                   >
+                    {item.id ? (
+                      <Hash className="size-3 opacity-70" />
+                    ) : (
+                      <MessageCircle className="size-3 opacity-70" />
+                    )}
+                    <span className="max-w-32 truncate">{item.title}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          <div className="flex min-h-0 flex-1">
+            {topics.length > 0 && !hideTopicsSidebar && (
+              <nav aria-label="话题" className="node-ws-topics">
+                <div className="node-ws-topics-heading">
+                  话题 ({topics.length})
+                </div>
+                {[{ id: "", title: "主对话" }, ...topics].map((item) => (
+                  <button
+                    key={item.id || "main"}
+                    type="button"
+                    className={cn(
+                      "agent-activity-item",
+                      topic === item.id && "selected",
+                    )}
+                    aria-current={topic === item.id ? "page" : undefined}
+                    onClick={() => chooseChat(selected, item.id)}
+                  >
+                    {item.id ? (
+                      <Hash className="size-3.5 shrink-0 text-muted-foreground" />
+                    ) : (
+                      <MessageCircle className="size-3.5 shrink-0 text-muted-foreground" />
+                    )}
                     <span className="truncate">{item.title}</span>
-                  </Button>
+                  </button>
                 ))}
               </nav>
             )}
@@ -402,13 +791,20 @@ export function NodeWorkspace({
                   key={[id, agentId, selected, topic].join("/")}
                   targetRecord={targetRecord}
                   node={node}
-                  agent={agentId}
+                  agent={agent}
                   chat={selected}
                   topic={topic}
                   onSent={(chatID, topicID) => {
-                    setChat(chatID);
-                    if (topicID) setTopic(topicID);
+                    chooseChat(chatID, topicID ?? "");
                   }}
+                  onOpenTool={(nextTab) => {
+                    if (nextTab === "files" && openWorkspace) openWorkspace();
+                    else setTab(nextTab);
+                  }}
+                  canOpenFiles={canFiles && node.online && canUseFiles(node)}
+                  canOpenDiff={canDiff && node.online}
+                  canOpenTerminal={!openWorkspace && terminalAvailable}
+                  canOpenProfile={canProfile}
                   binaryWorkspace={openWorkspace}
                   sessionId={current?.id}
                   unread={current?.unreadSequence}
@@ -431,6 +827,11 @@ function NodeChat({
   chat,
   topic,
   onSent,
+  onOpenTool,
+  canOpenFiles,
+  canOpenDiff,
+  canOpenTerminal,
+  canOpenProfile,
   binaryWorkspace,
   sessionId,
   unread = 0,
@@ -438,23 +839,31 @@ function NodeChat({
 }: {
   targetRecord?: string;
   node: NodeDescriptor;
-  agent: string;
+  agent: NodeOverview["agents"][number];
   chat: string;
   topic: string;
   onSent: (id: string, topic?: string) => void;
+  onOpenTool: (tab: string) => void;
+  canOpenFiles: boolean;
+  canOpenDiff: boolean;
+  canOpenTerminal: boolean;
+  canOpenProfile: boolean;
   binaryWorkspace?: () => void;
   sessionId?: string;
   unread?: number;
   read?: number;
 }) {
   const id = node.nodeId;
+  const agentId = agent.id;
+  const displayAgent = safeNodeAvatar(agent);
+  const { preferences } = usePreferences();
   const qc = useQueryClient();
   const apiBase = `/api${nodePath(id, "")}`;
   const showAttachments =
     !!canUseFiles(node) && node.online && !binaryWorkspace;
   const previewFiles =
     showAttachments && node.features.includes("workspace_assets_v1");
-  const draftKey = `lever:node:${id}:${agent}:${chat}:${topic}:draft`;
+  const draftKey = `lever:node:${id}:${agentId}:${chat}:${topic}:draft`;
   const [text, setText] = useState(
     () => sessionStorage.getItem(draftKey) ?? "",
   );
@@ -464,9 +873,9 @@ function NodeChat({
   const [newTopic, setNewTopic] = useState(false);
   const [modelChoice, setModelChoice] = useState("");
   const composer = useQuery({
-    queryKey: ["node", id, "composer", agent],
+    queryKey: ["node", id, "composer", agentId],
     enabled: node.online && node.features.includes("chat_controls_v1"),
-    queryFn: () => nodeApi<ComposerMeta>(id, `/agents/${agent}/composer`),
+    queryFn: () => nodeApi<ComposerMeta>(id, `/agents/${agentId}/composer`),
   });
   const models = (composer.data?.providers ?? []).flatMap((p) =>
     (p.models ?? []).map((m) => ({
@@ -499,7 +908,7 @@ function NodeChat({
       body.append("file", file);
       const attachment = await nodeApi<Attachment>(
         id,
-        chat ? `/chats/${chat}/attachments` : `/agents/${agent}/attachments`,
+        chat ? `/chats/${chat}/attachments` : `/agents/${agentId}/attachments`,
         body,
       );
       rememberAttachments([...attachments, attachment]);
@@ -593,7 +1002,7 @@ function NodeChat({
           sent(
             await nodeApi<Receipt>(id, "/messages", {
               commandId,
-              agentId: agent,
+              agentId,
               chatId: chat,
               sessionId: newTopic ? undefined : topic,
               operation: newTopic ? "topic" : topic ? "reply" : "main",
@@ -612,6 +1021,16 @@ function NodeChat({
       }
     },
   });
+  const canSubmit =
+    !send.isPending &&
+    node.online &&
+    !node.draining &&
+    !upload.isPending &&
+    (!!pending || !!text.trim() || attachments.length > 0);
+  const triggerSend = () => {
+    if (canSubmit) send.mutate();
+  };
+
   const accessWithdrawn =
     pages.error instanceof APIError &&
     [401, 403, 404].includes(pages.error.status);
@@ -636,7 +1055,12 @@ function NodeChat({
       focusedRecord.current = targetRecord;
     }
   }, [targetRecord, pages.dataUpdatedAt, pages.isSuccess]);
-  if (accessWithdrawn) return <ErrorNotice error={pages.error!} />;
+  if (accessWithdrawn)
+    return (
+      <div className="p-6">
+        <ErrorNotice error={pages.error!} />
+      </div>
+    );
   const history = (pages.data?.pages ?? []).slice().reverse();
   const runs = history.flatMap((p) => p.runs);
   const runIds = new Set(runs.map((run) => run.id));
@@ -666,7 +1090,7 @@ function NodeChat({
         <p
           key={request.id}
           id={"hub-record-" + request.id}
-          className="text-sm text-muted-foreground"
+          className="text-xs text-muted-foreground"
         >
           {request.title} ·{" "}
           {request.answer
@@ -703,50 +1127,168 @@ function NodeChat({
         />
       </div>
     );
+
   return (
     <>
-      <div className="min-h-0 flex-1 overflow-auto px-4 py-2">
-        <div className="mx-auto flex max-w-(--chat-content-width) flex-col gap-4">
+      <div className="chat-scroll px-(--conversation-gutter) py-5">
+        <div className="conversation flex flex-col gap-6">
           {pages.hasNextPage && (
-            <Button
-              variant="ghost"
-              disabled={pages.isFetchingNextPage}
-              onClick={() => void pages.fetchNextPage()}
-            >
-              加载更早对话
-            </Button>
+            <div className="flex justify-center">
+              <Button
+                variant="ghost"
+                size="sm"
+                className="text-xs text-muted-foreground"
+                disabled={pages.isFetchingNextPage}
+                onClick={() => void pages.fetchNextPage()}
+              >
+                加载更早对话
+              </Button>
+            </div>
           )}
           {pages.isError && <ErrorNotice error={pages.error} />}
           {pages.isLoading && <Loading />}
-          {runs.map((run) => (
-            <article
-              id={"hub-record-" + run.id}
-              key={run.id}
-              className="flex min-w-0 flex-col gap-2"
-            >
-              <UserMessage
-                message={run}
-                apiBase={apiBase}
-                showAttachments={showAttachments}
-                previewFiles={previewFiles}
-              />
-              <NodeRunResponse
-                nodeId={id}
-                online={node.online}
-                run={run}
-                requests={requestsByRun.get(run.id) ?? []}
-                renderRequest={renderNodeRequest}
-                apiBase={apiBase}
-                showAttachments={showAttachments}
-                previewFiles={previewFiles}
-              />
-              {run.status === "unverifiable" && (
-                <p role="status">连接中断，运行结果待确认</p>
+          {!pages.isLoading && runs.length === 0 && (
+            <div className="mx-auto my-12 flex w-full max-w-[36rem] flex-col gap-4">
+              <header className="flex items-center gap-3">
+                <AgentAvatar agent={displayAgent} />
+                <div className="min-w-0">
+                  <h2 className="truncate text-lg leading-tight font-semibold tracking-tight">
+                    {agent.name}
+                  </h2>
+                  <p className="text-xs text-muted-foreground">
+                    {[
+                      node.name,
+                      agent.profile.model || agent.profile.provider,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  </p>
+                </div>
+              </header>
+              {agent.profile.description && (
+                <p className="text-sm leading-relaxed text-muted-foreground">
+                  {agent.profile.description}
+                </p>
               )}
-              {run.error && <p role="alert">{run.error}</p>}
-              <RunActions node={node} run={run} />
-            </article>
-          ))}
+              <div className="flex flex-wrap gap-2">
+                {canOpenFiles && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => onOpenTool("files")}
+                  >
+                    <Folders data-icon="inline-start" />
+                    文件
+                  </Button>
+                )}
+                {canOpenDiff && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => onOpenTool("diff")}
+                  >
+                    <GitCompare data-icon="inline-start" />
+                    变更
+                  </Button>
+                )}
+                {canOpenTerminal && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => onOpenTool("terminal")}
+                  >
+                    <TerminalSquare data-icon="inline-start" />
+                    终端
+                  </Button>
+                )}
+                {canOpenProfile && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => onOpenTool("profile")}
+                  >
+                    <User data-icon="inline-start" />
+                    配置
+                  </Button>
+                )}
+              </div>
+            </div>
+          )}
+          {runs.map((run) => {
+            const runRequests = requestsByRun.get(run.id) ?? [];
+            const hasAssistant =
+              (run.items?.length ?? 0) > 0 ||
+              (run.stepCount ?? 0) > 0 ||
+              runRequests.length > 0 ||
+              !!run.error ||
+              ["starting", "running", "waiting_user", "unverifiable", "unknown"].includes(
+                run.status,
+              );
+            return (
+              <article
+                id={"hub-record-" + run.id}
+                key={run.id}
+                className="run-content"
+              >
+                <UserMessage
+                  message={run}
+                  apiBase={apiBase}
+                  showAttachments={showAttachments}
+                  previewFiles={previewFiles}
+                />
+                {hasAssistant && (
+                  <div className="flex min-w-0 flex-col gap-2.5">
+                    <div className="agent-author flex items-center gap-2 text-xs text-muted-foreground">
+                      <AgentAvatar agent={displayAgent} size="xs" />
+                      <span className="font-medium text-foreground">
+                        {agent.name}
+                      </span>
+                      {run.status === "running" && (
+                        <Badge variant="secondary" className="h-4 px-1.5 text-[10px]">
+                          运行中
+                        </Badge>
+                      )}
+                      {run.status === "waiting_user" && (
+                        <Badge variant="outline" className="h-4 px-1.5 text-[10px] text-[var(--status-attention)]">
+                          等待处理
+                        </Badge>
+                      )}
+                    </div>
+                    <div className="message-body">
+                      <NodeRunResponse
+                        nodeId={id}
+                        online={node.online}
+                        run={run}
+                        requests={runRequests}
+                        renderRequest={renderNodeRequest}
+                        apiBase={apiBase}
+                        showAttachments={showAttachments}
+                        previewFiles={previewFiles}
+                      />
+                    </div>
+                    {run.status === "unverifiable" && (
+                      <p role="status" className="text-xs text-muted-foreground">
+                        连接中断，运行结果待确认
+                      </p>
+                    )}
+                    {run.error && (
+                      <p
+                        role="alert"
+                        className="rounded-lg border border-destructive/25 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+                      >
+                        {run.error}
+                      </p>
+                    )}
+                    <RunActions node={node} run={run} />
+                  </div>
+                )}
+              </article>
+            );
+          })}
           {history[history.length - 1]?.queue && (
             <NodeAction
               node={node}
@@ -762,128 +1304,179 @@ function NodeChat({
             .map(renderNodeRequest)}
         </div>
       </div>
+
+      {/* Desktop-aligned Composer */}
       <form
-        className="mx-auto flex w-full max-w-(--chat-content-width) items-end gap-2 p-3"
+        className="hub-composer-dock"
         onSubmit={(e) => {
           e.preventDefault();
-          if (
-            !send.isPending &&
-            node.online &&
-            (pending || text.trim() || attachments.length)
-          )
-            send.mutate();
+          triggerSend();
         }}
       >
-        <div className="min-w-0 flex-1">
-          <div className="mb-1 flex flex-wrap items-center gap-2">
-            {chat && !topic && (
-              <Button
-                type="button"
-                variant={newTopic ? "secondary" : "ghost"}
-                aria-pressed={newTopic}
-                size="sm"
-                disabled={!!pending}
-                onClick={() => setNewTopic((v) => !v)}
-              >
-                发起话题
-              </Button>
-            )}
-            {!!models.length && (
-              <Select
-                value={modelChoice || "default"}
-                disabled={!!pending || !node.online}
-                onValueChange={(v) => setModelChoice(v === "default" ? "" : v)}
-              >
-                <SelectTrigger size="sm" aria-label="运行模型">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="default">沿用当前模型</SelectItem>
-                  {models.map((m) => (
-                    <SelectItem key={m.value} value={m.value}>
-                      {m.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            )}
-            {binaryWorkspace && canUseFiles(node) && (
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                onClick={binaryWorkspace}
-              >
-                附件与文件
-              </Button>
-            )}
-          </div>
-          {canUseFiles(node) && !binaryWorkspace && (
-            <div className="flex flex-wrap items-center gap-2 text-sm">
-              <label className="cursor-pointer text-muted-foreground">
-                添加附件
-                <input
-                  aria-label="添加附件"
-                  type="file"
-                  className="sr-only"
-                  disabled={
-                    !node.online ||
-                    !!pending ||
-                    upload.isPending ||
-                    attachments.length >= 8
-                  }
-                  onChange={(e) => {
-                    const file = e.target.files?.[0];
-                    e.target.value = "";
-                    if (file) upload.mutate(file);
-                  }}
-                />
-              </label>
-              {attachments.map((f) => (
-                <Button
-                  type="button"
-                  key={f.id}
-                  size="sm"
-                  variant="ghost"
-                  disabled={!!pending || upload.isPending}
-                  onClick={() =>
-                    rememberAttachments(
-                      attachments.filter((a) => a.id !== f.id),
-                    )
-                  }
-                >
-                  {f.name} ×
-                </Button>
-              ))}
-            </div>
-          )}
+        <div className="mx-auto flex w-full max-w-(--chat-content-width,850px) flex-col gap-1.5">
           {upload.error && <ErrorNotice error={upload.error} />}
           {send.isError && <ErrorNotice error={send.error} />}
           {!node.online && (
-            <p role="status" className="text-sm text-muted-foreground">
+            <p role="status" className="px-1 text-xs text-muted-foreground">
               设备离线。草稿已保留，上线后可加载更早历史。
             </p>
           )}
-          <Textarea
-            value={text}
-            aria-label="消息"
-            placeholder="发送消息"
-            readOnly={!!pending}
-            onChange={(e) => change(e.target.value)}
-          />
+          <div className="hub-composer-box">
+            {attachments.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 px-3 pt-2.5">
+                {attachments.map((f) => (
+                  <span
+                    key={f.id}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-(--surface-border) bg-(--panel-background) px-2 py-0.5 text-xs text-foreground"
+                  >
+                    <Paperclip className="size-3 text-muted-foreground" />
+                    <span className="max-w-44 truncate">{f.name}</span>
+                    <button
+                      type="button"
+                      aria-label={`移除 ${f.name}`}
+                      disabled={!!pending || upload.isPending}
+                      className="text-muted-foreground hover:text-foreground"
+                      onClick={() =>
+                        rememberAttachments(
+                          attachments.filter((a) => a.id !== f.id),
+                        )
+                      }
+                    >
+                      <X className="size-3" />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
+            <Textarea
+              value={text}
+              aria-label="消息"
+              rows={1}
+              className="hub-composer-input"
+              placeholder={
+                node.online
+                  ? newTopic
+                    ? `在 ${agent.name} 开启新话题…`
+                    : `给 ${agent.name} 发消息…`
+                  : "设备离线，草稿将自动保留…"
+              }
+              readOnly={!!pending}
+              onChange={(e) => change(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.key !== "Enter") return;
+                const wantMod = preferences.sendShortcut === "mod-enter";
+                if (wantMod ? e.metaKey || e.ctrlKey : !e.shiftKey && !e.altKey) {
+                  e.preventDefault();
+                  triggerSend();
+                }
+              }}
+            />
+            <div className="hub-composer-bar">
+              <div className="hub-composer-tools">
+                {canUseFiles(node) && !binaryWorkspace && (
+                  <label
+                    className={cn(
+                      "inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-control-hover hover:text-foreground",
+                      (!node.online ||
+                        !!pending ||
+                        upload.isPending ||
+                        attachments.length >= 8) &&
+                        "pointer-events-none opacity-45",
+                    )}
+                    title="添加附件"
+                  >
+                    <Paperclip className="size-3.5" />
+                    <span className="hidden sm:inline">添加附件</span>
+                    <input
+                      aria-label="添加附件"
+                      type="file"
+                      className="sr-only"
+                      disabled={
+                        !node.online ||
+                        !!pending ||
+                        upload.isPending ||
+                        attachments.length >= 8
+                      }
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = "";
+                        if (file) upload.mutate(file);
+                      }}
+                    />
+                  </label>
+                )}
+                {chat && !topic && (
+                  <Button
+                    type="button"
+                    variant={newTopic ? "secondary" : "ghost"}
+                    aria-pressed={newTopic}
+                    size="sm"
+                    className="h-7 gap-1 px-2 text-xs font-normal"
+                    disabled={!!pending}
+                    onClick={() => setNewTopic((v) => !v)}
+                  >
+                    <MessagesCircle className="size-3.5" />
+                    发起话题
+                  </Button>
+                )}
+                {binaryWorkspace && canUseFiles(node) && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className="h-7 gap-1 px-2 text-xs font-normal text-muted-foreground"
+                    onClick={binaryWorkspace}
+                  >
+                    <Paperclip className="size-3.5" />
+                    附件与文件
+                  </Button>
+                )}
+                {!!models.length && (
+                  <Select
+                    value={modelChoice || "default"}
+                    disabled={!!pending || !node.online}
+                    onValueChange={(v) =>
+                      setModelChoice(v === "default" ? "" : v)
+                    }
+                  >
+                    <SelectTrigger
+                      size="sm"
+                      aria-label="运行模型"
+                      className="node-ws-model-trigger"
+                    >
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="default">沿用当前模型</SelectItem>
+                      {models.map((m) => (
+                        <SelectItem key={m.value} value={m.value}>
+                          {m.name}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                )}
+              </div>
+
+              {pending ? (
+                <Button type="submit" size="sm" disabled={!canSubmit}>
+                  {unconfirmed ? "重新提交" : "查询发送结果"}
+                </Button>
+              ) : (
+                <Button
+                  type="submit"
+                  size="icon-sm"
+                  className="hub-composer-send"
+                  aria-label="发送"
+                  title="发送"
+                  disabled={!canSubmit}
+                >
+                  <ArrowUp className="size-4" />
+                </Button>
+              )}
+            </div>
+          </div>
         </div>
-        <Button
-          type="submit"
-          disabled={
-            !node.online ||
-            send.isPending ||
-            (!text.trim() && attachments.length === 0) ||
-            upload.isPending ||
-            node.draining
-          }
-        >
-          {pending ? (unconfirmed ? "重新提交" : "查询发送结果") : "发送"}
-        </Button>
       </form>
     </>
   );
@@ -1140,25 +1733,55 @@ function NodeChanges({
         `/agents/${agentId}/changes?sessionId=${encodeURIComponent(sessionId ?? "")}`,
       ),
   });
-  if (review.error) return <ErrorNotice error={review.error} />;
+  if (review.error)
+    return (
+      <div className="p-6">
+        <ErrorNotice error={review.error} />
+      </div>
+    );
   if (!review.data) return <Loading />;
   const files = (review.data.changes ?? []).flatMap((c) =>
     (c.files ?? []).map((f) => ({ ...f, root: c.root.id })),
   );
   return (
-    <div className="overflow-auto p-4">
-      <p className="mb-2 text-sm text-muted-foreground">
-        当前显示变更摘要。完整 Diff 需要目标设备开放工作区权限。
-      </p>
-      {files.map((f) => (
-        <div className="flex gap-3 text-sm" key={f.root + "/" + f.path}>
-          <span>{f.path}</span>
-          <span>
-            +{f.additions} −{f.deletions}
-          </span>
-        </div>
-      ))}
-      {!files.length && <p>本轮没有文件变更。</p>}
+    <div className="settings-scroll">
+      <div className="settings-content">
+        <section className="settings-section">
+          <h3>本轮文件变更摘要</h3>
+          <p className="settings-note">
+            当前显示变更摘要。完整 Diff 需要目标设备开放工作区权限。
+          </p>
+          {files.length === 0 ? (
+            <Empty className="panel-surface py-10">
+              <EmptyHeader>
+                <EmptyTitle>本轮没有文件变更</EmptyTitle>
+              </EmptyHeader>
+            </Empty>
+          ) : (
+            <div className="panel-surface divide-y divide-(--surface-border) overflow-hidden">
+              {files.map((f) => (
+                <div
+                  className="flex items-center justify-between gap-3 px-4 py-2.5 text-[13px]"
+                  key={f.root + "/" + f.path}
+                >
+                  <span className="flex min-w-0 items-center gap-2 font-mono text-xs">
+                    <FileDiff className="size-3.5 shrink-0 text-muted-foreground" />
+                    <span className="truncate">{f.path}</span>
+                  </span>
+                  <span className="flex shrink-0 items-center gap-2 font-mono text-xs tabular-nums">
+                    <span className="text-[var(--diff-added)]">
+                      +{f.additions}
+                    </span>
+                    <span className="text-[var(--diff-removed)]">
+                      −{f.deletions}
+                    </span>
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      </div>
     </div>
   );
 }

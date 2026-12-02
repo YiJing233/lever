@@ -22,6 +22,7 @@ export const canManage = (node: NodeDescriptor) =>
   !node.draining &&
   node.accessLevel === "admin" &&
   node.features?.includes("agent_manage_v1");
+
 function ChoiceField({
   label,
   value,
@@ -34,11 +35,11 @@ function ChoiceField({
   change: (id: string) => void;
 }) {
   return (
-    <label className="flex flex-col gap-1 text-sm">
-      {label}
+    <label className="flex flex-col gap-1.5 text-[13px] font-medium">
+      <span>{label}</span>
       <Select value={value} onValueChange={change}>
-        <SelectTrigger aria-label={label} className="w-full">
-          <SelectValue />
+        <SelectTrigger aria-label={label} className="w-full bg-background">
+          <SelectValue placeholder={`选择${label}`} />
         </SelectTrigger>
         <SelectContent>
           {items.map((x) => (
@@ -51,6 +52,7 @@ function ChoiceField({
     </label>
   );
 }
+
 export function NodeTargetSelect({
   nodes,
   value,
@@ -173,97 +175,111 @@ export function NodeAgentForm({
     skills.error;
   return (
     <form
-      className="mx-auto flex w-full max-w-lg flex-col gap-3 overflow-auto p-4"
+      className="flex w-full flex-col gap-4"
       onSubmit={(e) => {
         e.preventDefault();
         if (!save.isPending) save.mutate(false);
       }}
     >
-      <label className="flex flex-col gap-1 text-sm">
-        名称
-        <Input
-          value={name}
-          required
-          maxLength={100}
-          onChange={(e) => setName(e.target.value)}
-        />
-      </label>
-      <ChoiceField
-        label="运行时"
-        value={provider}
-        items={(providers.data ?? []).filter(
-          (p) => p.available || p.id === provider,
-        )}
-        change={(p) => {
-          setProvider(p);
-          setModel("");
-        }}
-      />
-      {!!models.data?.length && (
-        <ChoiceField
-          label="模型"
-          value={model}
-          items={models.data}
-          change={setModel}
-        />
-      )}
-      <ChoiceField
-        label="项目或允许目录"
-        value={project}
-        items={choices}
-        change={setProject}
-      />
-      {project.startsWith("root/") && (
-        <label className="flex flex-col gap-1 text-sm">
-          子目录
+      <div className="panel-surface flex flex-col gap-4 p-5">
+        <label className="flex flex-col gap-1.5 text-[13px] font-medium">
+          <span>名称</span>
           <Input
-            placeholder="."
-            value={directory}
-            onChange={(e) => setDirectory(e.target.value)}
+            value={name}
+            required
+            maxLength={100}
+            className="bg-background"
+            onChange={(e) => setName(e.target.value)}
           />
         </label>
-      )}
-      {!agent && projects.isSuccess && roots.isSuccess && !choices.length && (
-        <p className="text-sm text-muted-foreground">
-          请先在目标设备创建项目，或在「远程与设备」添加允许目录。
-        </p>
-      )}
-      <label className="flex flex-col gap-1 text-sm">
-        简介
-        <Input
-          value={description}
-          onChange={(e) => setDescription(e.target.value)}
+        <div className="grid gap-4 sm:grid-cols-2">
+          <ChoiceField
+            label="运行时"
+            value={provider}
+            items={(providers.data ?? []).filter(
+              (p) => p.available || p.id === provider,
+            )}
+            change={(p) => {
+              setProvider(p);
+              setModel("");
+            }}
+          />
+          {!!models.data?.length && (
+            <ChoiceField
+              label="模型"
+              value={model}
+              items={models.data}
+              change={setModel}
+            />
+          )}
+        </div>
+        <ChoiceField
+          label="项目或允许目录"
+          value={project}
+          items={choices}
+          change={setProject}
         />
-      </label>
-      <label className="flex flex-col gap-1 text-sm">
-        指令
-        <Textarea
-          value={instructions}
-          onChange={(e) => setInstructions(e.target.value)}
-        />
-      </label>
-      {!!skills.data?.length && (
-        <fieldset className="grid gap-1">
-          <legend className="mb-1 text-sm">技能</legend>
-          {skills.data.map((skill) => (
-            <label key={skill.id} className="flex items-center gap-2 text-sm">
-              <Checkbox
-                checked={selectedSkills.includes(skill.id)}
-                onCheckedChange={(checked) =>
-                  setSkillIDs(
-                    checked === true
-                      ? [...selectedSkills, skill.id]
-                      : selectedSkills.filter((id) => id !== skill.id),
-                  )
-                }
-              />
-              {skill.name}
-            </label>
-          ))}
-        </fieldset>
-      )}
+        {project.startsWith("root/") && (
+          <label className="flex flex-col gap-1.5 text-[13px] font-medium">
+            <span>子目录</span>
+            <Input
+              placeholder="."
+              className="bg-background"
+              value={directory}
+              onChange={(e) => setDirectory(e.target.value)}
+            />
+          </label>
+        )}
+        {!agent && projects.isSuccess && roots.isSuccess && !choices.length && (
+          <p className="text-xs text-muted-foreground">
+            请先在目标设备创建项目，或在「远程与设备」添加允许目录。
+          </p>
+        )}
+        <label className="flex flex-col gap-1.5 text-[13px] font-medium">
+          <span>简介</span>
+          <Input
+            className="bg-background"
+            value={description}
+            onChange={(e) => setDescription(e.target.value)}
+          />
+        </label>
+        <label className="flex flex-col gap-1.5 text-[13px] font-medium">
+          <span>指令</span>
+          <Textarea
+            rows={4}
+            className="bg-background"
+            value={instructions}
+            onChange={(e) => setInstructions(e.target.value)}
+          />
+        </label>
+        {!!skills.data?.length && (
+          <fieldset className="flex flex-col gap-2">
+            <legend className="mb-1 text-[13px] font-medium">技能</legend>
+            <div className="grid gap-2 sm:grid-cols-2">
+              {skills.data.map((skill) => (
+                <label
+                  key={skill.id}
+                  className="flex cursor-pointer items-center gap-2 rounded-lg border border-(--surface-border) bg-background px-3 py-2 text-[13px]"
+                >
+                  <Checkbox
+                    checked={selectedSkills.includes(skill.id)}
+                    onCheckedChange={(checked) =>
+                      setSkillIDs(
+                        checked === true
+                          ? [...selectedSkills, skill.id]
+                          : selectedSkills.filter((sid) => sid !== skill.id),
+                      )
+                    }
+                  />
+                  <span className="truncate">{skill.name}</span>
+                </label>
+              ))}
+            </div>
+          </fieldset>
+        )}
+      </div>
       {error && <ErrorNotice error={error} />}
-      <div className="flex gap-2">
+      <div className="flex items-center gap-2">
         <Button
           disabled={
             save.isPending ||
