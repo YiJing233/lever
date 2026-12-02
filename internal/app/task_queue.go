@@ -189,8 +189,13 @@ WHERE id=? AND task_id=? AND state IN ('queued','withdrawn')`, input.QueueID, id
 					}
 				case "delete":
 					disposition = "deleted"
-					if input.Record == model.TaskRecordWorkItem {
+					switch input.Record {
+					case model.TaskRecordWorkItem:
 						if err := store.Event(tx, model.Event{Type: "work-items"}); err != nil {
+							return err
+						}
+					case model.TaskRecordExternal:
+						if err := store.Event(tx, model.Event{Type: "external-tasks"}); err != nil {
 							return err
 						}
 					}

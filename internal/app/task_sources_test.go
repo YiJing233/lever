@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"reflect"
 	"slices"
 	"testing"
@@ -175,5 +176,262 @@ VALUES('source','lever.lark-todos','lark-todos','account','Tasks')`); err != nil
 	save([]string{"old", "local", "daily"}, "")
 	if got := read(); !reflect.DeepEqual(got, all) {
 		t.Fatalf("restoring groups changed local IDs or completion: %+v", got)
+	}
+}
+
+type fakeTaskSourceAdapter struct {
+	pull func(context.Context, plugin.TaskSourceTarget, string, []plugin.TaskSourceRef) (plugin.TaskSourceBatch, error)
+}
+
+func (f fakeTaskSourceAdapter) Resolve(context.Context, string) (plugin.TaskSourceTarget, error) {
+	return plugin.TaskSourceTarget{ID: "target", Name: "Tasks"}, nil
+}
+
+func (f fakeTaskSourceAdapter) Pull(ctx context.Context, target plugin.TaskSourceTarget, cursor string, open []plugin.TaskSourceRef) (plugin.TaskSourceBatch, error) {
+	return f.pull(ctx, target, cursor, open)
+}
+
+func TestTaskSourceSyncFreezesFinalizedItemsAndResumesOnReactivation(t *testing.T) {
+	db, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := t.Context()
+	var nextBatch plugin.TaskSourceBatch
+	var pulledOpen []string
+	adapter := fakeTaskSourceAdapter{
+		pull: func(_ context.Context, _ plugin.TaskSourceTarget, _ string, open []plugin.TaskSourceRef) (plugin.TaskSourceBatch, error) {
+			pulledOpen = make([]string, 0, len(open))
+			for _, ref := range open {
+				pulledOpen = append(pulledOpen, ref.ExternalID)
+			}
+			slices.Sort(pulledOpen)
+			return nextBatch, nil
+		},
+	}
+	a := &App{
+		ctx:   ctx,
+		Store: db,
+		taskAdapters: map[[2]string]plugin.TaskSourceAdapter{
+			{"lever.lark-todos", "lark-todos"}: adapter,
+		},
+	}
+	if err := a.initPlugins(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.DB.Exec(`INSERT INTO task_sources(id,plugin_id,contribution_id,target_id,name)
+VALUES('source','lever.lark-todos','lark-todos','account','Tasks')`); err != nil {
+		t.Fatal(err)
+	}
+	syncNow := func(batch plugin.TaskSourceBatch) {
+		t.Helper()
+		nextBatch = batch
+		if _, err := db.DB.Exec(`UPDATE task_sources SET next_sync_at=0 WHERE id='source'`); err != nil {
+			t.Fatal(err)
+		}
+		if err := a.syncTaskSource(taskSubscription{TaskSource: model.TaskSource{ID: "source"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	item := func(extID, state, title string, meta ...string) plugin.TaskSourceItem {
+		return plugin.TaskSourceItem{
+			TaskSourceRef: plugin.TaskSourceRef{ExternalID: extID, Reference: "#" + extID},
+			Kind:          "todo",
+			State:         state,
+			Title:         title,
+			Meta:          meta,
+		}
+	}
+	extEventsSince := func(seq int64) int {
+		t.Helper()
+		var count int
+		if err := db.DB.QueryRow(`SELECT COUNT(*) FROM events WHERE sequence>? AND json_extract(data,'$.type')='external-tasks'`, seq).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		return count
+	}
+	lastEventSeq := func() int64 {
+		t.Helper()
+		var seq int64
+		if err := db.DB.QueryRow(`SELECT COALESCE(MAX(sequence),0) FROM events`).Scan(&seq); err != nil {
+			t.Fatal(err)
+		}
+		return seq
+	}
+
+	keys := []string{"active", "done", "archived", "deleted", "done-archived"}
+	initial := make([]plugin.TaskSourceItem, 0, len(keys))
+	for _, k := range keys {
+		initial = append(initial, item(k, "open", k))
+	}
+	syncNow(plugin.TaskSourceBatch{Items: initial, VisibleIDs: keys})
+
+	rows, err := a.ExternalTasks(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byTitle := map[string]model.ExternalTask{}
+	for _, row := range rows {
+		byTitle[row.Title] = row
+	}
+	if len(byTitle) != len(keys) {
+		t.Fatalf("unexpected initial tasks: %+v", rows)
+	}
+
+	loc := model.TaskLocation{Record: model.TaskRecordExternal}
+	if err := a.SetExternalTaskDone(ctx, byTitle["done"].ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.UpdateTaskWorkflow(ctx, byTitle["archived"].ID, model.TaskWorkflowUpdate{TaskLocation: loc, Action: "close"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.UpdateTaskWorkflow(ctx, byTitle["deleted"].ID, model.TaskWorkflowUpdate{TaskLocation: loc, Action: "delete"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.SetExternalTaskDone(ctx, byTitle["done-archived"].ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.UpdateTaskWorkflow(ctx, byTitle["done-archived"].ID, model.TaskWorkflowUpdate{TaskLocation: loc, Action: "close"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Deleted external tasks leave list queries and @-mention suggestions while remaining readable by ID.
+	visible, err := a.ExternalTasks(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(visible) != 4 || slices.ContainsFunc(visible, func(task model.ExternalTask) bool { return task.ID == byTitle["deleted"].ID }) {
+		t.Fatalf("deleted external task leaked into ExternalTasks: %+v", visible)
+	}
+	refs, err := a.BoardReferences(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.ContainsFunc(refs, func(ref model.Reference) bool { return ref.ID == byTitle["deleted"].ID }) {
+		t.Fatalf("deleted external task leaked into BoardReferences: %+v", refs)
+	}
+
+	// Sync must omit finalized items from open tracking and skip updating their data/in_scope.
+	seq := lastEventSeq()
+	syncNow(plugin.TaskSourceBatch{
+		Items: []plugin.TaskSourceItem{
+			item("active", "open", "active"),
+			item("done", "completed", "done changed", "updated"),
+			item("archived", "closed", "archived changed", "updated"),
+			item("deleted", "closed", "deleted changed", "updated"),
+			item("done-archived", "completed", "done-archived changed"),
+		},
+		VisibleIDs: []string{"active"},
+	})
+	if !slices.Equal(pulledOpen, []string{"active"}) {
+		t.Fatalf("finalized items were still passed in open refs: %v", pulledOpen)
+	}
+	if got := extEventsSince(seq); got != 0 {
+		t.Fatalf("frozen items emitted %d external-tasks events", got)
+	}
+	for _, k := range []string{"done", "archived", "deleted", "done-archived"} {
+		got, err := a.ExternalTask(ctx, byTitle[k].ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Title != k || got.State != "open" || len(got.Meta) != 0 {
+			t.Fatalf("finalized item %q was mutated by sync: %+v", k, got)
+		}
+		var inScope int
+		if err := db.DB.QueryRow(`SELECT in_scope FROM external_tasks WHERE id=?`, got.ID).Scan(&inScope); err != nil || inScope != 1 {
+			t.Fatalf("finalized item %q changed in_scope=%d, err=%v", k, inScope, err)
+		}
+	}
+	var totalRows int
+	if err := db.DB.QueryRow(`SELECT COUNT(*) FROM external_tasks WHERE source_id='source'`).Scan(&totalRows); err != nil || totalRows != len(keys) {
+		t.Fatalf("sync inserted duplicate rows for finalized items: count=%d err=%v", totalRows, err)
+	}
+
+	// Unavailable updates are also ignored for finalized items.
+	seq = lastEventSeq()
+	syncNow(plugin.TaskSourceBatch{
+		Items: []plugin.TaskSourceItem{
+			item("done", "unavailable", ""),
+			item("archived", "unavailable", ""),
+			item("deleted", "unavailable", ""),
+		},
+		VisibleIDs: []string{"active"},
+	})
+	if got := extEventsSince(seq); got != 0 {
+		t.Fatalf("unavailable updates for frozen items emitted %d external-tasks events", got)
+	}
+	for _, k := range []string{"done", "archived", "deleted"} {
+		got, err := a.ExternalTask(ctx, byTitle[k].ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.State != "open" {
+			t.Fatalf("finalized item %q became %q", k, got.State)
+		}
+	}
+
+	// Unarchiving a completed item keeps it frozen while done=1 still holds.
+	if err := a.UpdateTaskWorkflow(ctx, byTitle["done-archived"].ID, model.TaskWorkflowUpdate{TaskLocation: loc, Action: "reopen"}); err != nil {
+		t.Fatal(err)
+	}
+	seq = lastEventSeq()
+	syncNow(plugin.TaskSourceBatch{
+		Items:      []plugin.TaskSourceItem{item("done-archived", "completed", "still frozen")},
+		VisibleIDs: []string{"active"},
+	})
+	if !slices.Equal(pulledOpen, []string{"active"}) || extEventsSince(seq) != 0 {
+		t.Fatalf("completed item resumed syncing before uncompleting: open=%v events=%d", pulledOpen, extEventsSince(seq))
+	}
+	if got, err := a.ExternalTask(ctx, byTitle["done-archived"].ID); err != nil || got.Title != "done-archived" || got.State != "open" {
+		t.Fatalf("completed item changed after unarchive alone: %+v, %v", got, err)
+	}
+
+	// Reactivating archived/completed items resumes open tracking and updates on the next sync.
+	if err := a.UpdateTaskWorkflow(ctx, byTitle["archived"].ID, model.TaskWorkflowUpdate{TaskLocation: loc, Action: "reopen"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.SetExternalTaskDone(ctx, byTitle["done"].ID, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.UpdateTaskWorkflow(ctx, byTitle["done-archived"].ID, model.TaskWorkflowUpdate{TaskLocation: loc, Action: "todo"}); err != nil {
+		t.Fatal(err)
+	}
+	seq = lastEventSeq()
+	syncNow(plugin.TaskSourceBatch{
+		Items: []plugin.TaskSourceItem{
+			item("active", "open", "active"),
+			item("archived", "closed", "archived synced"),
+			item("done", "unavailable", ""),
+			item("done-archived", "open", "done-archived synced"),
+			item("deleted", "closed", "deleted must stay frozen"),
+		},
+		VisibleIDs: []string{"active", "done-archived"},
+	})
+	wantOpen := []string{"active", "archived", "done", "done-archived"}
+	if !slices.Equal(pulledOpen, wantOpen) {
+		t.Fatalf("reactivated items did not rejoin open refs: got %v, want %v", pulledOpen, wantOpen)
+	}
+	if got := extEventsSince(seq); got != 1 {
+		t.Fatalf("expected external-tasks event after reactivated sync, got %d", got)
+	}
+	if got, err := a.ExternalTask(ctx, byTitle["archived"].ID); err != nil || got.Title != "archived synced" || got.State != "closed" {
+		t.Fatalf("reopened archived item did not sync: %+v, %v", got, err)
+	}
+	if got, err := a.ExternalTask(ctx, byTitle["done"].ID); err != nil || got.State != "unavailable" {
+		t.Fatalf("reopened done item did not receive unavailable update: %+v, %v", got, err)
+	}
+	if got, err := a.ExternalTask(ctx, byTitle["done-archived"].ID); err != nil || got.Title != "done-archived synced" || got.State != "open" {
+		t.Fatalf("returned-to-todo item did not sync: %+v, %v", got, err)
+	}
+	if got, err := a.ExternalTask(ctx, byTitle["deleted"].ID); err != nil || got.Title != "deleted" || got.State != "open" {
+		t.Fatalf("deleted item was mutated on later sync: %+v, %v", got, err)
+	}
+	visible, err = a.ExternalTasks(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.ContainsFunc(visible, func(task model.ExternalTask) bool { return task.ID == byTitle["deleted"].ID }) {
+		t.Fatalf("deleted item resurrected in ExternalTasks: %+v", visible)
 	}
 }

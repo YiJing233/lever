@@ -54,6 +54,12 @@ FROM task_sources s JOIN plugins p ON p.id=s.plugin_id`
 
 const taskPluginEnabled = "json_extract(p.data,'$.enabled')=1 AND json_extract(p.data,'$.installed')=1"
 
+// Finalized external items (completed, archived, or deleted in Works) stop
+// auto-syncing while keeping their cached row so sync never resurrects them.
+const externalTaskSyncActive = `external_tasks.done=0 AND NOT EXISTS(
+  SELECT 1 FROM task_triage t WHERE t.task_id=external_tasks.id AND (t.closed=1 OR t.disposition='deleted')
+)`
+
 func (a *App) taskSourceCacheDir(pluginID string) string {
 	return filepath.Join(a.Store.Dir, "task-sources", pluginID)
 }
@@ -741,7 +747,7 @@ func (a *App) syncTaskSource(source taskSubscription) error {
 	open, err := store.List[plugin.TaskSourceRef](deadline, a.Store.DB, `
 SELECT json_object('externalId',external_id,'reference',json_extract(data,'$.reference'))
 FROM external_tasks WHERE source_id=? AND json_extract(data,'$.state')='open'
-AND (?='both' OR json_extract(data,'$.kind')=?)`, source.ID, source.SyncKind, source.SyncKind)
+AND (?='both' OR json_extract(data,'$.kind')=?) AND `+externalTaskSyncActive, source.ID, source.SyncKind, source.SyncKind)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil
@@ -795,12 +801,12 @@ func (a *App) saveTaskSync(ctx context.Context, id string, batch plugin.TaskSour
 			if item.State == "unavailable" {
 				result, err = tx.ExecContext(ctx, `
 UPDATE external_tasks SET data=json_set(data,'$.state','unavailable')
-WHERE source_id=? AND external_id=? AND json_extract(data,'$.state')<>'unavailable'`, id, item.ExternalID)
+WHERE source_id=? AND external_id=? AND json_extract(data,'$.state')<>'unavailable' AND `+externalTaskSyncActive, id, item.ExternalID)
 			} else {
 				result, err = tx.ExecContext(ctx, `
 INSERT INTO external_tasks(id,source_id,external_id,data) VALUES(?,?,?,?)
 ON CONFLICT(source_id,external_id) DO UPDATE SET data=excluded.data
-WHERE external_tasks.data<>excluded.data`, ID(), id, item.ExternalID, store.JSON(item))
+WHERE external_tasks.data<>excluded.data AND `+externalTaskSyncActive, ID(), id, item.ExternalID, store.JSON(item))
 			}
 			if err != nil {
 				return err
@@ -815,7 +821,7 @@ WHERE external_tasks.data<>excluded.data`, ID(), id, item.ExternalID, store.JSON
 			result, err := tx.ExecContext(ctx, `
 WITH visible(id) AS (SELECT value FROM json_each(?))
 UPDATE external_tasks SET in_scope = (external_id IN visible)
-WHERE source_id=? AND in_scope <> (external_id IN visible)`, store.JSON(batch.VisibleIDs), id)
+WHERE source_id=? AND in_scope <> (external_id IN visible) AND `+externalTaskSyncActive, store.JSON(batch.VisibleIDs), id)
 			if err != nil {
 				return err
 			}

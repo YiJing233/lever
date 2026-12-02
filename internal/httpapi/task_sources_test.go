@@ -167,6 +167,9 @@ func TestGitHubTaskSourceKeepsCursorAndChatAcrossFailedPages(t *testing.T) {
 	f.boardAction(pr.ID, location, "delete", 200)
 	f.request("POST", syncPath, nil, 200, nil)
 	awaitSource("")
+	if tasks = readTasks(); slices.ContainsFunc(tasks, func(task model.ExternalTask) bool { return task.ID == pr.ID }) {
+		t.Fatalf("deleted external task remained in list after sync: %+v", tasks)
+	}
 	f.request("GET", "/tasks/locate/"+pr.ID, nil, 404, nil)
 	f.request("PUT", "/tasks/external/"+pr.ID, map[string]bool{"done": true}, 404, nil)
 	var originalPR model.ExternalTask
