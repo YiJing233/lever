@@ -42,7 +42,7 @@ extension LeverStore {
         feedProjectionRebuildTask?.cancel()
         let revision = workspaceRevision
         feedProjectionRebuildTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(80))
+            try? await Task.sleep(for: .milliseconds(340))
             guard !Task.isCancelled, let self, revision == self.workspaceRevision else { return }
             self.feedProjectionRebuildTask = nil
             self.rebuildFeedProjection()
@@ -1273,6 +1273,12 @@ extension LeverStore {
             return found
         }
         return nil
+    }
+
+    func hasOtherUnreadTopics(deviceId: String, agentId: String, excludingTopicId: String) -> Bool {
+        let rowId = "\(deviceId):\(agentId)"
+        guard let row = cachedFeedRows.first(where: { $0.id == rowId }) else { return false }
+        return row.activeTopics.contains { $0.id != excludingTopicId && $0.isUnread }
     }
 
     func chatsForAgent(deviceId: String, agentId: String) -> [ArchiveRecord] {

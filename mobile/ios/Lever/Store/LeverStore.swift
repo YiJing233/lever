@@ -16,6 +16,15 @@ struct PendingWorksTaskRoute: Equatable {
     let taskId: String
 }
 
+/// In-memory per-conversation reading position cache:
+/// - `isAtBottom == true` opens directly at the bottom of the conversation.
+/// - `isAtBottom == false` restores directly to the visually topmost visible row (`anchorViewID`)
+///   when re-entering a read conversation.
+struct SavedTimelineScrollState: Equatable {
+    var isAtBottom: Bool
+    var anchorViewID: String?
+}
+
 enum SendTargetMode: Equatable {
     case main
     case newTopic
@@ -135,6 +144,7 @@ final class LeverStore {
     @ObservationIgnored var pendingSends: [PendingSend] = []
     @ObservationIgnored var stableViewIDByCanonicalID: [String: String] = [:]
     @ObservationIgnored var stableViewIDOrder: [String] = []
+    @ObservationIgnored var savedScrollStateByKey: [String: SavedTimelineScrollState] = [:]
 
     // Bidirectional read-state, cleared-state, and Composer metadata (providers, favorites, skills)
     var hubReadCursors: [String: [String: Int64]] = [:]
@@ -302,11 +312,16 @@ final class LeverStore {
     @ObservationIgnored private var sceneLifecycleTask: Task<Void, Never>?
     @ObservationIgnored private var networkChangeTask: Task<Void, Never>?
     @ObservationIgnored var loadedTailKeys = Set<String>()
+    @ObservationIgnored var hydratedMainChatKeys = Set<String>()
+    @ObservationIgnored var hydratedTopicKeys = Set<String>()
     @ObservationIgnored var prefetchedTopicSignatureByKey: [String: String] = [:]
+    @ObservationIgnored var prefetchedChatSignatureByKey: [String: String] = [:]
     @ObservationIgnored var chatTopicPrefetchTask: Task<Void, Never>?
     @ObservationIgnored var chatTopicPrefetchTargetChatKey: String?
-    @ObservationIgnored var hotTopicPrefetchTask: Task<Void, Never>?
+    @ObservationIgnored var feedPreloadTask: Task<Void, Never>?
+    @ObservationIgnored var feedDiskHydrationTask: Task<Void, Never>?
     @ObservationIgnored var drawerPrewarmTask: Task<Void, Never>?
+    @ObservationIgnored var inFlightChatRefreshTasks: [String: (id: UUID, task: Task<Bool, Never>, isBackground: Bool)] = [:]
     @ObservationIgnored var inFlightTopicRefreshTasks: [String: (id: UUID, task: Task<Bool, Never>, isBackground: Bool)] = [:]
     @ObservationIgnored var inFlightTopicDiskHydrationTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored var inFlightChatHydrationTasks: [String: Task<Void, Never>] = [:]
@@ -462,6 +477,7 @@ final class LeverStore {
             await restoreCachedWorkspace()
             await refreshDirectPeerEndpoints()
             isBootstrapping = false
+            scheduleFeedDiskHydration()
             activities.startBackgroundObservers()
             await refreshNotificationDiagnostics()
             await syncPushStateOnForeground(reconcileLiveActivity: false)
@@ -476,6 +492,7 @@ final class LeverStore {
             await restoreCachedWorkspace()
             await refreshDirectPeerEndpoints()
             isBootstrapping = false
+            scheduleFeedDiskHydration()
             activities.startBackgroundObservers()
             await refreshNotificationDiagnostics()
             await syncPushStateOnForeground(reconcileLiveActivity: false)
@@ -996,16 +1013,24 @@ final class LeverStore {
         pendingSends.removeAll()
         stableViewIDByCanonicalID.removeAll()
         stableViewIDOrder.removeAll()
+        savedScrollStateByKey.removeAll()
         pendingSendVersion &+= 1
         loadedTailKeys.removeAll()
+        hydratedMainChatKeys.removeAll()
+        hydratedTopicKeys.removeAll()
         prefetchedTopicSignatureByKey.removeAll()
+        prefetchedChatSignatureByKey.removeAll()
         chatTopicPrefetchTask?.cancel()
         chatTopicPrefetchTask = nil
         chatTopicPrefetchTargetChatKey = nil
-        hotTopicPrefetchTask?.cancel()
-        hotTopicPrefetchTask = nil
+        feedPreloadTask?.cancel()
+        feedPreloadTask = nil
+        feedDiskHydrationTask?.cancel()
+        feedDiskHydrationTask = nil
         drawerPrewarmTask?.cancel()
         drawerPrewarmTask = nil
+        for entry in inFlightChatRefreshTasks.values { entry.task.cancel() }
+        inFlightChatRefreshTasks.removeAll()
         for entry in inFlightTopicRefreshTasks.values { entry.task.cancel() }
         inFlightTopicRefreshTasks.removeAll()
         for task in inFlightTopicDiskHydrationTasks.values { task.cancel() }
@@ -1201,5 +1226,19 @@ final class LeverStore {
 
     func urlEncode(_ value: String) -> String {
         value.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? value
+    }
+
+    func savedScrollState(forKey key: String) -> SavedTimelineScrollState? {
+        guard !key.isEmpty else { return nil }
+        return savedScrollStateByKey[key]
+    }
+
+    func saveScrollState(_ state: SavedTimelineScrollState, forKey key: String) {
+        guard !key.isEmpty else { return }
+        if state.isAtBottom {
+            savedScrollStateByKey[key] = SavedTimelineScrollState(isAtBottom: true, anchorViewID: nil)
+        } else if let anchor = state.anchorViewID, !anchor.isEmpty {
+            savedScrollStateByKey[key] = SavedTimelineScrollState(isAtBottom: false, anchorViewID: anchor)
+        }
     }
 }

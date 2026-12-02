@@ -53,6 +53,7 @@ struct ChatDetailView: View {
             let initialMain = snap.mainSession ?? store.mergedIndex(for: route.deviceId).first {
                 $0.kind == "session" && $0.chatId == cid && $0.type == "main"
             }
+            var armedInitialUnread = false
             if let main = initialMain {
                 let preRead = store.effectiveReadCursor(deviceId: route.deviceId, session: main)
                 let unreadSeq = main.unreadSequence ?? 0
@@ -61,6 +62,7 @@ struct ChatDetailView: View {
                     readCursor: preRead
                 ))
                 if unreadSeq > preRead {
+                    armedInitialUnread = true
                     var pending = PendingUnreadStart(
                         sessionId: main.id,
                         readCursor: preRead,
@@ -73,12 +75,13 @@ struct ChatDetailView: View {
                     let match = pickFirstUnreadRun(runs: cachedMainRuns, readCursor: preRead)
                     if match.matched, let target = match.run {
                         let entryID = "run:\(target.id)"
+                        let targetViewID = store.stableViewID(for: entryID)
                         pending.alignedRunId = target.id
-                        _unreadAnchorID = State(initialValue: entryID)
+                        _unreadAnchorID = State(initialValue: targetViewID)
                         _unreadAnchorRequest = State(initialValue: 1)
                         if let idx = snap.entries.firstIndex(where: { $0.id == entryID }) {
-                            let needed = snap.entries.count - idx
-                            if needed > 24 {
+                            let needed = min(snap.entries.count, snap.entries.count - idx + 2)
+                            if needed > Self.initialVisibleEntryLimit {
                                 _visibleEntryLimit = State(initialValue: needed)
                             }
                         }
@@ -88,17 +91,34 @@ struct ChatDetailView: View {
             } else {
                 _openUnreadBaseline = State(initialValue: OpenUnreadBaseline(sessionId: nil, readCursor: 0))
             }
+            if !armedInitialUnread {
+                let initialScrollKey = store.chatKey(deviceId: route.deviceId, chatId: cid, isPrivate: route.isPrivate)
+                if let saved = store.savedScrollState(forKey: initialScrollKey),
+                   !saved.isAtBottom,
+                   let savedID = saved.anchorViewID,
+                   let idx = snap.entries.firstIndex(where: { store.stableViewID(for: $0.id) == savedID }) {
+                    _unreadAnchorID = State(initialValue: savedID)
+                    _unreadAnchorRequest = State(initialValue: 1)
+                    let needed = min(snap.entries.count, snap.entries.count - idx + 4)
+                    if needed > Self.initialVisibleEntryLimit {
+                        _visibleEntryLimit = State(initialValue: needed)
+                    }
+                }
+            }
         } else {
             _awaitingFreshUnreadFetch = State(initialValue: false)
         }
     }
 
+    private static let initialVisibleEntryLimit = 30
+
     // Progressive history loading
-    @State private var visibleEntryLimit: Int = 24
+    @State private var visibleEntryLimit: Int = ChatDetailView.initialVisibleEntryLimit
 
     // Isolated drawer controller (progress lives strictly on backdrop/slide modifiers for 120fps)
     @State private var drawerController = RightEdgeDrawerController()
     @State private var pendingSwitchTask: Task<Void, Never>? = nil
+    @State private var deferredMarkReadTask: Task<Void, Never>? = nil
 
     // Desktop-aligned Composer state (Default: Topic mode!)
     @State private var composerText = ""
@@ -143,7 +163,6 @@ struct ChatDetailView: View {
     @State private var pendingUnread: PendingUnreadStart?
     @State private var unreadAnchorID: String?
     @State private var unreadAnchorRequest = 0
-    @State private var unreadAnchorMeasurement: TimelineAnchorMeasurement?
     @State private var awaitingFreshUnreadFetch = false
     @State private var wasCoveredOrHidden = false
     @State private var inputFocused = false
@@ -166,7 +185,10 @@ struct ChatDetailView: View {
     }
 
     private var activeChatTaskKey: String {
-        "\(currentChatId ?? "new")|\(currentIsPrivate ? "1" : "0")"
+        if let cid = currentChatId {
+            return store.chatKey(deviceId: route.deviceId, chatId: cid, isPrivate: currentIsPrivate)
+        }
+        return "\(route.deviceId)|new|\(route.agentId)"
     }
 
     private var agentRecord: ArchiveRecord? {
@@ -238,6 +260,21 @@ struct ChatDetailView: View {
         return store.isLoadingChat(deviceId: route.deviceId, chatId: cid, isPrivate: currentIsPrivate)
     }
 
+    private var hasMainTailInMemory: Bool {
+        guard let cid = currentChatId else { return true }
+        return store.hasChatTailInMemory(deviceId: route.deviceId, chatId: cid, isPrivate: currentIsPrivate)
+    }
+
+    private var shouldShowPartialSkeleton: Bool {
+        guard currentChatId != nil, !hasMainTailInMemory, !initialLoadFinished else { return false }
+        if mainRuns.isEmpty {
+            let expectedMainReplies = snapshot.mainSession?.replyCount ?? 0
+            if expectedMainReplies > 0 { return true }
+            if allTimelineEntries.isEmpty { return true }
+        }
+        return false
+    }
+
     private var currentChatLoadError: String? {
         guard let cid = currentChatId else { return nil }
         return store.chatLoadError(deviceId: route.deviceId, chatId: cid, isPrivate: currentIsPrivate)
@@ -282,7 +319,8 @@ struct ChatDetailView: View {
     }
 
     private var displayedEntryViewIDs: [String] {
-        displayEntries.map(\.id)
+        if shouldShowPartialSkeleton { return [] }
+        return displayEntries.map(\.id)
     }
 
     private var remainingOlderCount: Int {
@@ -562,25 +600,57 @@ struct ChatDetailView: View {
 
     var body: some View {
         ZStack(alignment: .trailing) {
-            ScrollView {
+            TimelineScaffold(
+                conversationKey: activeChatTaskKey,
+                orderedViewIDs: displayedEntryViewIDs,
+                latestToken: latestEntryToken,
+                followRequest: followRequest,
+                animatedFollowRequest: animatedFollowRequest,
+                animateNewArrivals: arrivalState.baselineEstablished,
+                isInitialLoadComplete: initialLoadFinished,
+                prependRequest: prependRequest,
+                expectingPrepend: isLoadingOlder,
+                holdBottomFollow: pendingUnread != nil,
+                anchorTargetID: unreadAnchorID,
+                anchorRequest: unreadAnchorRequest,
+                tapDismissKeyboardEnabled: inputFocused && isComposerEmpty,
+                onTapDismissKeyboard: {
+                    guard inputFocused, isComposerEmpty else { return }
+                    dismissComposerKeyboard()
+                },
+                onUserScrollInteraction: {
+                    pendingUnread = nil
+                    openUnreadBaseline = nil
+                },
+                onAnchorFinished: { finishedID in
+                    if pendingUnread == nil && unreadAnchorID == finishedID {
+                        unreadAnchorID = nil
+                    }
+                },
+                onSaveScrollState: { key, state in
+                    store.saveScrollState(state, forKey: key)
+                }
+            ) {
                 let items = displayEntries
-                    let viewIDs = items.map(\.id)
-                    VStack(alignment: .leading, spacing: 14) {
-                        if items.isEmpty {
-                            if let cid = currentChatId {
-                                if isLoadingCurrentChat || !initialLoadFinished {
-                                    ConversationLoadingSkeleton(message: "正在从电脑同步消息…")
-                                } else if let loadErr = currentChatLoadError {
-                                    errorChatPlaceholder(loadErr, chatId: cid)
-                                } else {
-                                    emptyChatPlaceholder
-                                }
+                let viewIDs = items.map(\.id)
+                Group {
+                    if items.isEmpty || shouldShowPartialSkeleton {
+                        if let cid = currentChatId {
+                            if isLoadingCurrentChat || !initialLoadFinished {
+                                ConversationLoadingSkeleton(message: "正在从电脑同步消息…")
+                            } else if let loadErr = currentChatLoadError {
+                                errorChatPlaceholder(loadErr, chatId: cid)
                             } else {
                                 emptyChatPlaceholder
                             }
                         } else {
+                            emptyChatPlaceholder
+                        }
+                    } else {
+                        LazyVStack(alignment: .leading, spacing: 14) {
                             if let cid = currentChatId, remainingOlderCount > 0 || hasMoreRemoteMain {
                                 loadOlderButton(chatId: cid)
+                                    .id("chat-load-older")
                             }
 
                             let childRequestsByRun = localChildRequestsByRun
@@ -707,11 +777,6 @@ struct ChatDetailView: View {
                                         anchor: .bottomTrailing,
                                         highlightCornerRadius: nil
                                     )
-                                    .timelineScrollTarget(
-                                        id: entry.id,
-                                        activeTargetID: unreadAnchorID,
-                                        onMeasure: { unreadAnchorMeasurement = $0 }
-                                    )
                                     .id(item.id)
 
                                 case .topicCard(let topic):
@@ -729,7 +794,7 @@ struct ChatDetailView: View {
                                             guard !isPendingTopic else { return }
                                             Haptics.light()
                                             dismissKeyboardOnNavigation()
-                                            persistCurrentDraft(immediate: true)
+                                            persistCurrentDraft(immediate: false)
                                             onOpenTopic(TopicRoute(
                                                 deviceId: route.deviceId,
                                                 agentId: route.agentId,
@@ -758,7 +823,7 @@ struct ChatDetailView: View {
                                         if !isPendingTopic {
                                             Button {
                                                 dismissKeyboardOnNavigation()
-                                                persistCurrentDraft(immediate: true)
+                                                persistCurrentDraft(immediate: false)
                                                 onOpenTopic(TopicRoute(
                                                     deviceId: route.deviceId,
                                                     agentId: route.agentId,
@@ -827,7 +892,7 @@ struct ChatDetailView: View {
                                         isBusy: isSending,
                                         onOpenTopic: { topicRoute in
                                             dismissKeyboardOnNavigation()
-                                            persistCurrentDraft(immediate: true)
+                                            persistCurrentDraft(immediate: false)
                                             onOpenTopic(topicRoute)
                                         },
                                         onAnswer: { targetChatId, req, ans, allowRun in
@@ -849,52 +914,13 @@ struct ChatDetailView: View {
                                 }
                             }
                         }
-                        Color.clear.frame(height: 6).id("bottom-anchor")
-                    }
-                .padding(.horizontal, 15)
-                .padding(.top, 12)
-                .padding(.bottom, 16)
-                .timelineScrollContentSpace()
-            }
-            .scrollDismissesKeyboard(.interactively)
-            .background(LeverTheme.canvas)
-            .contentShape(Rectangle())
-            .simultaneousGesture(
-                TapGesture().onEnded {
-                    guard inputFocused, isComposerEmpty else { return }
-                    dismissComposerKeyboard()
-                },
-                isEnabled: inputFocused && isComposerEmpty
-            )
-            .modifier(TimelineScrollAnchor(
-                conversationKey: activeChatTaskKey,
-                firstID: displayedEntryViewIDs.first,
-                lastID: displayedEntryViewIDs.last,
-                latestToken: latestEntryToken,
-                followRequest: followRequest,
-                animatedFollowRequest: animatedFollowRequest,
-                animateNewArrivals: arrivalState.baselineEstablished,
-                prependRequest: prependRequest,
-                expectingPrepend: isLoadingOlder,
-                holdBottomFollow: pendingUnread != nil,
-                anchorTargetID: unreadAnchorID,
-                anchorRequest: unreadAnchorRequest,
-                anchorMeasurement: unreadAnchorMeasurement,
-                onUserScrollInteraction: {
-                    pendingUnread = nil
-                    openUnreadBaseline = nil
-                },
-                onAnchorFinished: { finishedID in
-                    if pendingUnread == nil && unreadAnchorID == finishedID {
-                        unreadAnchorID = nil
-                        unreadAnchorMeasurement = nil
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .scrollTargetLayout()
                     }
                 }
-            ))
-            .floatingTopBar {
+            } topBar: {
                 chatNavigationBar
-            }
-            .floatingBottomBar {
+            } bottomBar: {
                 VStack(spacing: 6) {
                     if let loadErr = currentChatLoadError, !visibleEntries.isEmpty, let cid = currentChatId {
                         syncRetryBanner(loadErr, chatId: cid)
@@ -994,7 +1020,6 @@ struct ChatDetailView: View {
                 .animation(.easeOut(duration: 0.2), value: inlineError != nil)
                 .animation(.easeOut(duration: 0.2), value: currentChatLoadError != nil)
             }
-            .background(LeverTheme.canvas)
 
             // Isolated Right-Edge Interactive Drawer (owns dragOffset so timeline performs 0 re-evals at 120fps)
             RightEdgeDrawerOverlay(
@@ -1025,7 +1050,8 @@ struct ChatDetailView: View {
                         topicId: item.id
                     )
                     pendingSwitchTask?.cancel()
-                    drawerController.close(fast: true) {
+                    drawerController.close(fast: true)
+                    DispatchQueue.main.async {
                         store.recordLastExitedChat(deviceId: route.deviceId, agentId: route.agentId, chatId: item.chatId)
                         onOpenTopic(targetTopic)
                     }
@@ -1097,7 +1123,7 @@ struct ChatDetailView: View {
                 store.scheduleChatTopicPrefetch(forChatKey: key)
             }
             handleReturningToChatIfNeeded()
-            markMainSessionRead()
+            scheduleDeferredMarkMainSessionRead()
         }
         .task(id: activeChatTaskKey) {
             let cid = currentChatId
@@ -1108,14 +1134,11 @@ struct ChatDetailView: View {
                 chatId: cid
             )
             if let cid {
-                if !drawerController.isPresented {
-                    markMainSessionRead()
-                }
                 await store.loadChat(deviceId: route.deviceId, chatId: cid, isPrivate: isPrivate)
                 if !Task.isCancelled, currentChatId == cid, currentIsPrivate == isPrivate {
                     initialLoadFinished = true
                     finishFreshUnreadFetch(forChatId: cid)
-                    if !drawerController.isPresented {
+                    if !drawerController.isPresented && deferredMarkReadTask == nil {
                         markMainSessionRead()
                     }
                 }
@@ -1126,6 +1149,11 @@ struct ChatDetailView: View {
             _ = await metaTask
         }
         .onDisappear {
+            if let pendingRead = deferredMarkReadTask {
+                pendingRead.cancel()
+                deferredMarkReadTask = nil
+                markMainSessionRead()
+            }
             isVisible = false
             pendingSwitchTask?.cancel()
             pendingSwitchTask = nil
@@ -1505,7 +1533,7 @@ struct ChatDetailView: View {
         VStack(spacing: 2) {
             ConversationTopBar(
                 title: currentChatTitle,
-                isSyncing: currentChatId != nil && (isLoadingCurrentChat || !initialLoadFinished),
+                isSyncing: currentChatId != nil && (isLoadingCurrentChat || (!initialLoadFinished && !hasMainTailInMemory)),
                 device: store.devices.first { $0.id == route.deviceId },
                 agentId: route.agentId,
                 agentName: agentName,
@@ -1552,8 +1580,8 @@ struct ChatDetailView: View {
                 Haptics.light()
                 prependRequest &+= 1
                 let prevRemaining = remainingOlderCount
-                visibleEntryLimit += 24
-                if prevRemaining <= 24 && hasMoreRemoteMain {
+                visibleEntryLimit += 16
+                if prevRemaining <= 16 && hasMoreRemoteMain {
                     Task {
                         await store.loadOlderChatRuns(deviceId: route.deviceId, chatId: chatId, isPrivate: currentIsPrivate)
                     }
@@ -2005,6 +2033,11 @@ struct ChatDetailView: View {
     }
 
     private func applyInPlaceChatSwitch(chatId: String, isPrivate: Bool) {
+        if let pendingRead = deferredMarkReadTask {
+            pendingRead.cancel()
+            deferredMarkReadTask = nil
+            markMainSessionRead()
+        }
         var tx = Transaction()
         tx.disablesAnimations = true
         withTransaction(tx) {
@@ -2016,7 +2049,7 @@ struct ChatDetailView: View {
             selectedEffort = nil
             selectedSpeed = nil
             selectedPermission = nil
-            visibleEntryLimit = 24
+            visibleEntryLimit = Self.initialVisibleEntryLimit
             initialLoadFinished = false
             arrivalState.reset()
             currentChatId = chatId
@@ -2036,6 +2069,11 @@ struct ChatDetailView: View {
     }
 
     private func applyInPlaceNewChatSwitch() {
+        if let pendingRead = deferredMarkReadTask {
+            pendingRead.cancel()
+            deferredMarkReadTask = nil
+            markMainSessionRead()
+        }
         var tx = Transaction()
         tx.disablesAnimations = true
         withTransaction(tx) {
@@ -2047,7 +2085,7 @@ struct ChatDetailView: View {
             selectedEffort = nil
             selectedSpeed = nil
             selectedPermission = nil
-            visibleEntryLimit = 24
+            visibleEntryLimit = Self.initialVisibleEntryLimit
             initialLoadFinished = true
             arrivalState.reset()
             arrivalState.baselineEstablished = true
@@ -2119,7 +2157,7 @@ struct ChatDetailView: View {
     private func ensureMainRunVisible(runId: String) {
         let entryID = "run:\(runId)"
         if let idx = snapshot.entries.firstIndex(where: { $0.id == entryID }) {
-            let needed = snapshot.entries.count - idx
+            let needed = min(snapshot.entries.count, snapshot.entries.count - idx + 2)
             if visibleEntryLimit < needed {
                 visibleEntryLimit = needed
             }
@@ -2127,11 +2165,8 @@ struct ChatDetailView: View {
     }
 
     private func requestUnreadAnchor(runId: String) {
-        let entryID = "run:\(runId)"
-        if unreadAnchorID != entryID {
-            unreadAnchorMeasurement = nil
-        }
-        unreadAnchorID = entryID
+        let targetViewID = store.stableViewID(for: "run:\(runId)")
+        unreadAnchorID = targetViewID
         unreadAnchorRequest &+= 1
     }
 
@@ -2139,27 +2174,43 @@ struct ChatDetailView: View {
         pendingUnread = nil
         openUnreadBaseline = nil
         unreadAnchorID = nil
-        unreadAnchorMeasurement = nil
     }
 
     @discardableResult
     private func prepareUnreadStart(forChatId chatId: String, isPrivate: Bool) -> Bool {
         unreadAnchorID = nil
-        unreadAnchorMeasurement = nil
         pendingUnread = nil
         awaitingFreshUnreadFetch = true
         let snap = store.timelineSnapshot(deviceId: route.deviceId, chatId: chatId, isPrivate: isPrivate)
         let mainSess = snap.mainSession ?? store.mergedIndex(for: route.deviceId).first {
             $0.kind == "session" && $0.chatId == chatId && $0.type == "main"
         }
+        func restoreSavedPositionIfAvailable() -> Bool {
+            let scrollKey = store.chatKey(deviceId: route.deviceId, chatId: chatId, isPrivate: isPrivate)
+            if let saved = store.savedScrollState(forKey: scrollKey),
+               !saved.isAtBottom,
+               let savedID = saved.anchorViewID,
+               let idx = snap.entries.firstIndex(where: { store.stableViewID(for: $0.id) == savedID }) {
+                let needed = min(snap.entries.count, snap.entries.count - idx + 4)
+                if visibleEntryLimit < needed {
+                    visibleEntryLimit = needed
+                }
+                unreadAnchorID = savedID
+                unreadAnchorRequest &+= 1
+                return true
+            }
+            return false
+        }
         guard let main = mainSess else {
             openUnreadBaseline = OpenUnreadBaseline(sessionId: nil, readCursor: 0)
-            return false
+            return restoreSavedPositionIfAvailable()
         }
         let preRead = store.effectiveReadCursor(deviceId: route.deviceId, session: main)
         let unreadSeq = main.unreadSequence ?? 0
         openUnreadBaseline = OpenUnreadBaseline(sessionId: main.id, readCursor: preRead)
-        guard unreadSeq > preRead else { return false }
+        guard unreadSeq > preRead else {
+            return restoreSavedPositionIfAvailable()
+        }
         var pending = PendingUnreadStart(
             sessionId: main.id,
             readCursor: preRead,
@@ -2296,8 +2347,8 @@ struct ChatDetailView: View {
 
         case .alignAndFinish(let runId):
             ensureMainRunVisible(runId: runId)
-            let entryID = "run:\(runId)"
-            if pending.alignedRunId != runId || unreadAnchorID != entryID {
+            let targetViewID = store.stableViewID(for: "run:\(runId)")
+            if pending.alignedRunId != runId || unreadAnchorID != targetViewID {
                 requestUnreadAnchor(runId: runId)
             }
             pendingUnread = nil
@@ -2308,6 +2359,17 @@ struct ChatDetailView: View {
             if neverAligned {
                 followRequest &+= 1
             }
+        }
+    }
+
+    private func scheduleDeferredMarkMainSessionRead() {
+        deferredMarkReadTask?.cancel()
+        let targetChatId = currentChatId
+        deferredMarkReadTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(320))
+            guard !Task.isCancelled, currentChatId == targetChatId else { return }
+            deferredMarkReadTask = nil
+            markMainSessionRead()
         }
     }
 

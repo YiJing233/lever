@@ -1,127 +1,127 @@
 import SwiftUI
 
-enum TimelineScrollSpace {
-    static let name = "lever.timeline.scroll.content"
-}
-
-struct TimelineAnchorMeasurement: Equatable {
-    let id: String
-    let minY: CGFloat
-}
-
-extension View {
-    /// Marks the scroll content container (including its top/bottom padding) so target rows
-    /// can measure their exact content-space `minY` without firing callbacks during 120Hz scroll frames.
-    func timelineScrollContentSpace() -> some View {
-        coordinateSpace(name: TimelineScrollSpace.name)
-    }
-
-    /// Observes content-space `minY` only for the active anchor target row, placed inside `.background`
-    /// so the row's structural identity and internal `@State` are never reset when targeting changes.
-    func timelineScrollTarget(
-        id: String,
-        activeTargetID: String?,
-        onMeasure: @escaping (TimelineAnchorMeasurement) -> Void
-    ) -> some View {
-        let isTarget = (activeTargetID == id)
-        return background {
-            if isTarget {
-                Color.clear
-                    .onGeometryChange(for: CGFloat.self) { proxy in
-                        proxy.frame(in: .named(TimelineScrollSpace.name)).minY
-                    } action: { minY in
-                        onMeasure(TimelineAnchorMeasurement(id: id, minY: minY))
-                    }
-            }
-        }
-    }
-}
-
-/// Keeps a chat or topic timeline anchored at the bottom until the user scrolls away,
-/// lands unread openings cleanly at the start of the first unread turn,
-/// preserves reading position when older turns prepend at the top, and avoids fighting
-/// user gestures or re-evaluating views during 120Hz scroll frames.
-struct TimelineScrollAnchor: ViewModifier {
-    var conversationKey: String = ""
-    let firstID: String?
-    var lastID: String? = nil
+/// Native upright conversation timeline container with:
+/// - iOS 26+ Liquid Glass `.floatingTopBar` / `.floatingBottomBar` (`safeAreaBar` + `.soft` scroll edge blur)
+/// - Native `.scrollDismissesKeyboard(.interactively)` and rock-solid keyboard safe-area layout
+/// - Frame-0 bottom opening via `.defaultScrollAnchor(.bottom, for: .initialOffset)` with top alignment for short chats
+/// - Smooth critically-damped bottom following, prepend reading-position preservation,
+///   per-conversation scroll restoration, and clean unread-start landing.
+struct TimelineScaffold<ScrollContent: View, TopBar: View, BottomBar: View>: View {
+    var conversationKey: String
+    var orderedViewIDs: [String]
     var latestToken: String? = nil
-    let followRequest: Int
+    var followRequest: Int
     var animatedFollowRequest: Int = 0
     var animateNewArrivals: Bool = false
+    var isInitialLoadComplete: Bool = true
     var prependRequest: Int = 0
     var expectingPrepend: Bool = false
     var holdBottomFollow: Bool = false
     var anchorTargetID: String? = nil
     var anchorRequest: Int = 0
-    var anchorMeasurement: TimelineAnchorMeasurement? = nil
+    var tapDismissKeyboardEnabled: Bool = false
+    var onTapDismissKeyboard: (() -> Void)? = nil
     var onUserScrollInteraction: (() -> Void)? = nil
     var onAnchorFinished: ((String) -> Void)? = nil
-
-    private let anchorTopInset: CGFloat = 12
-    private let anchorSettleDuration: Duration = .milliseconds(550)
-    private let anchorMaxSettleDuration: Duration = .milliseconds(2000)
+    var onSaveScrollState: ((String, SavedTimelineScrollState) -> Void)? = nil
+    @ViewBuilder var scrollContent: () -> ScrollContent
+    @ViewBuilder var topBar: () -> TopBar
+    @ViewBuilder var bottomBar: () -> BottomBar
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    @State private var initialBottomAnchor: UnitPoint?
     @State private var position: ScrollPosition
     @State private var following: Bool
+    @State private var initialContentVisible: Bool
+    @State private var showDelayedHoldingSkeleton = false
     @State private var farFromBottom = false
     @State private var unseen = false
     @State private var tracker = ScrollTracker()
 
     init(
-        conversationKey: String = "",
-        firstID: String?,
-        lastID: String? = nil,
+        conversationKey: String,
+        orderedViewIDs: [String],
         latestToken: String? = nil,
         followRequest: Int,
         animatedFollowRequest: Int = 0,
         animateNewArrivals: Bool = false,
+        isInitialLoadComplete: Bool = true,
         prependRequest: Int = 0,
         expectingPrepend: Bool = false,
         holdBottomFollow: Bool = false,
         anchorTargetID: String? = nil,
         anchorRequest: Int = 0,
-        anchorMeasurement: TimelineAnchorMeasurement? = nil,
+        tapDismissKeyboardEnabled: Bool = false,
+        onTapDismissKeyboard: (() -> Void)? = nil,
         onUserScrollInteraction: (() -> Void)? = nil,
-        onAnchorFinished: ((String) -> Void)? = nil
+        onAnchorFinished: ((String) -> Void)? = nil,
+        onSaveScrollState: ((String, SavedTimelineScrollState) -> Void)? = nil,
+        @ViewBuilder scrollContent: @escaping () -> ScrollContent,
+        @ViewBuilder topBar: @escaping () -> TopBar,
+        @ViewBuilder bottomBar: @escaping () -> BottomBar
     ) {
         self.conversationKey = conversationKey
-        self.firstID = firstID
-        self.lastID = lastID
+        self.orderedViewIDs = orderedViewIDs
         self.latestToken = latestToken
         self.followRequest = followRequest
         self.animatedFollowRequest = animatedFollowRequest
         self.animateNewArrivals = animateNewArrivals
+        self.isInitialLoadComplete = isInitialLoadComplete
         self.prependRequest = prependRequest
         self.expectingPrepend = expectingPrepend
         self.holdBottomFollow = holdBottomFollow
         self.anchorTargetID = anchorTargetID
         self.anchorRequest = anchorRequest
-        self.anchorMeasurement = anchorMeasurement
+        self.tapDismissKeyboardEnabled = tapDismissKeyboardEnabled
+        self.onTapDismissKeyboard = onTapDismissKeyboard
         self.onUserScrollInteraction = onUserScrollInteraction
         self.onAnchorFinished = onAnchorFinished
-        let deferBottom = holdBottomFollow || anchorTargetID != nil
-        _position = State(initialValue: deferBottom ? ScrollPosition() : ScrollPosition(edge: .bottom))
-        _following = State(initialValue: !deferBottom)
+        self.onSaveScrollState = onSaveScrollState
+        self.scrollContent = scrollContent
+        self.topBar = topBar
+        self.bottomBar = bottomBar
+
+        if let targetID = anchorTargetID {
+            _initialBottomAnchor = State(initialValue: nil)
+            _position = State(initialValue: ScrollPosition(id: targetID, anchor: .top))
+            _following = State(initialValue: false)
+            _initialContentVisible = State(initialValue: true)
+        } else if holdBottomFollow {
+            _initialBottomAnchor = State(initialValue: nil)
+            _position = State(initialValue: ScrollPosition())
+            _following = State(initialValue: false)
+            _initialContentVisible = State(initialValue: orderedViewIDs.isEmpty)
+        } else {
+            _initialBottomAnchor = State(initialValue: .bottom)
+            _position = State(initialValue: ScrollPosition(edge: .bottom))
+            _following = State(initialValue: true)
+            _initialContentVisible = State(initialValue: true)
+        }
     }
 
     private struct Metrics: Equatable {
+        let conversationKey: String
+        let firstID: String?
+        let lastID: String?
         let scrollY: CGFloat
         let contentHeight: CGFloat
         let viewportHeight: CGFloat
 
-        init(_ geometry: ScrollGeometry) {
+        init(conversationKey: String, firstID: String?, lastID: String?, geometry: ScrollGeometry) {
+            self.conversationKey = conversationKey
+            self.firstID = firstID
+            self.lastID = lastID
             scrollY = geometry.contentOffset.y + geometry.contentInsets.top
             contentHeight = geometry.contentSize.height
-            // In SwiftUI ScrollGeometry, containerSize already represents the inset-adjusted
+            // In SwiftUI ScrollGeometry, containerSize already reflects the inset-adjusted
             // visible viewport (visibleRect.height - contentInsets.top - contentInsets.bottom).
             viewportHeight = max(0, geometry.containerSize.height)
         }
 
         var maxScrollY: CGFloat { max(0, contentHeight - viewportHeight) }
         var distanceFromBottom: CGFloat { max(0, maxScrollY - scrollY) }
-        var isNearBottom: Bool { distanceFromBottom <= 32 }
+        var isNearBottom: Bool { distanceFromBottom <= 36 }
         var isFarFromBottom: Bool { distanceFromBottom > 240 }
     }
 
@@ -130,7 +130,9 @@ struct TimelineScrollAnchor: ViewModifier {
         var scrolling = false
         var programmaticAnimating = false
         var followTask: Task<Void, Never>?
-        var anchorSettleTask: Task<Void, Never>?
+        var anchorVerifyTask: Task<Void, Never>?
+        var revealFailsafeTask: Task<Void, Never>?
+        var holdingSkeletonTask: Task<Void, Never>?
         var lastMetrics: Metrics?
         var lastFirstID: String?
         var lastLastID: String?
@@ -145,9 +147,19 @@ struct TimelineScrollAnchor: ViewModifier {
         var suppressFollowUntil: ContinuousClock.Instant?
         var animatedScrollTargetY: CGFloat?
         var activeAnchorID: String?
-        var anchorApplied = false
-        var anchorDeadline: ContinuousClock.Instant?
-        var anchorHardDeadline: ContinuousClock.Instant?
+        var anchorAppliedOnInit = false
+        var cachedKey: String = ""
+        var cachedOrderedIDs: [String] = []
+        var mostlyVisibleIDs: [String] = []
+        var anyVisibleIDs: [String] = []
+    }
+
+    private func setWithoutAnimation(_ update: () -> Void) {
+        var tx = Transaction()
+        tx.disablesAnimations = true
+        withTransaction(tx) {
+            update()
+        }
     }
 
     private func canCompensatePrepend() -> Bool {
@@ -165,10 +177,13 @@ struct TimelineScrollAnchor: ViewModifier {
         return false
     }
 
-    private func isAlreadyAnimatingTo(maxScrollY: CGFloat) -> Bool {
-        let inFlight = tracker.programmaticAnimating
+    private func isAnimationInFlight() -> Bool {
+        tracker.programmaticAnimating
             || (tracker.suppressFollowUntil.map { ContinuousClock.now < $0 } ?? false)
-        guard inFlight, let targetY = tracker.animatedScrollTargetY else { return false }
+    }
+
+    private func isAlreadyAnimatingTo(maxScrollY: CGFloat) -> Bool {
+        guard isAnimationInFlight(), let targetY = tracker.animatedScrollTargetY else { return false }
         return abs(targetY - maxScrollY) <= 1.5
     }
 
@@ -183,276 +198,198 @@ struct TimelineScrollAnchor: ViewModifier {
               metrics.distanceFromBottom <= 2 else {
             return
         }
-        position.scrollTo(y: metrics.maxScrollY)
+        setWithoutAnimation {
+            position.scrollTo(y: metrics.maxScrollY)
+        }
     }
 
-    func body(content: Content) -> some View {
-        content
-            .scrollPosition($position)
-            .onScrollPhaseChange { _, phase, context in
-                let isActivePhase = phase == .interacting || phase == .decelerating || phase == .tracking
-                let wasScrolling = tracker.scrolling
-                let wasProgrammaticAnimating = tracker.programmaticAnimating
-                tracker.scrolling = isActivePhase
-                tracker.programmaticAnimating = (phase == .animating)
-                let m = Metrics(context.geometry)
-                tracker.lastMetrics = m
-
-                if isActivePhase {
-                    cancelAnchor(notifyFinished: true)
-                    tracker.prependBottomDistance = nil
-                    tracker.prependDeadline = nil
-                    tracker.preferAnimatedFollowUntil = nil
-                    tracker.suppressFollowUntil = nil
-                    tracker.animatedScrollTargetY = nil
-                    tracker.followTask?.cancel()
-                    tracker.followTask = nil
-                    if !m.isNearBottom && following {
-                        following = false
-                    }
-                    onUserScrollInteraction?()
-                } else if wasScrolling {
-                    let atBottom = m.distanceFromBottom <= 24
-                    if following != atBottom { following = atBottom }
-                    if atBottom && unseen { unseen = false }
-                } else if wasProgrammaticAnimating && phase == .idle {
-                    tracker.suppressFollowUntil = nil
-                    tracker.animatedScrollTargetY = nil
-                    if following && m.maxScrollY > 0.5 && m.distanceFromBottom > 2 {
-                        follow(animated: animateNewArrivals)
-                    }
-                }
-                if farFromBottom != m.isFarFromBottom { farFromBottom = m.isFarFromBottom }
+    var body: some View {
+        ScrollView {
+            scrollContent()
+                .padding(.horizontal, 15)
+                .padding(.top, 12)
+                .padding(.bottom, 16)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .defaultScrollAnchor(.top, for: .alignment)
+        .defaultScrollAnchor(initialBottomAnchor, for: .initialOffset)
+        .scrollDismissesKeyboard(.interactively)
+        .scrollPosition($position)
+        .opacity(initialContentVisible ? 1 : 0)
+        .background(LeverTheme.canvas)
+        .contentShape(Rectangle())
+        .simultaneousGesture(
+            TapGesture().onEnded {
+                guard tapDismissKeyboardEnabled else { return }
+                onTapDismissKeyboard?()
+            },
+            isEnabled: tapDismissKeyboardEnabled
+        )
+        .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.35) { ids in
+            tracker.mostlyVisibleIDs = ids
+        }
+        .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.01) { ids in
+            tracker.anyVisibleIDs = ids
+        }
+        .onScrollPhaseChange { _, phase, context in
+            handleScrollPhaseChange(phase: phase, geometry: context.geometry)
+        }
+        .onScrollGeometryChange(for: Metrics.self) { geometry in
+            Metrics(
+                conversationKey: conversationKey,
+                firstID: orderedViewIDs.first,
+                lastID: orderedViewIDs.last,
+                geometry: geometry
+            )
+        } action: { _, new in
+            handleScrollGeometryChange(new)
+        }
+        .overlay(alignment: .top) {
+            if showDelayedHoldingSkeleton && !initialContentVisible {
+                ConversationLoadingSkeleton(message: "正在定位未读消息…")
+                    .padding(.horizontal, 15)
+                    .padding(.top, 12)
+                    .allowsHitTesting(false)
             }
-            .onScrollGeometryChange(for: Metrics.self, of: Metrics.init) { _, new in
-                let prev = tracker.lastMetrics
-                tracker.lastMetrics = new
-                if farFromBottom != new.isFarFromBottom { farFromBottom = new.isFarFromBottom }
-
-                if tracker.scrolling {
-                    if let prev, new.scrollY < prev.scrollY - 2 {
-                        if following { following = false }
-                    } else if new.distanceFromBottom <= 24 {
-                        if !following { following = true }
-                        if unseen { unseen = false }
-                    } else if !new.isNearBottom {
-                        if following { following = false }
-                    }
-                    return
-                }
-
-                if let prevReq = tracker.lastFollowRequest, prevReq != followRequest {
-                    tracker.lastFollowRequest = followRequest
-                    tracker.lastFirstID = firstID
-                    tracker.lastLastID = lastID
-                    goToBottom(animated: false)
-                    return
-                } else if tracker.lastFollowRequest == nil {
-                    tracker.lastFollowRequest = followRequest
-                }
-
-                if let prevAnimReq = tracker.lastAnimatedFollowRequest, prevAnimReq != animatedFollowRequest {
-                    tracker.lastAnimatedFollowRequest = animatedFollowRequest
-                    tracker.lastFirstID = firstID
-                    tracker.lastLastID = lastID
+        }
+        .overlay(alignment: .bottomTrailing) {
+            if initialContentVisible && !following && farFromBottom {
+                Button {
+                    Haptics.light()
+                    onUserScrollInteraction?()
                     goToBottom(animated: true)
-                    return
-                } else if tracker.lastAnimatedFollowRequest == nil {
-                    tracker.lastAnimatedFollowRequest = animatedFollowRequest
-                }
-
-                syncAnchorRequestIfNeeded()
-
-                if applyAnchorIfReady(metrics: new) {
-                    tracker.lastFirstID = firstID
-                    tracker.lastLastID = lastID
-                    return
-                }
-
-                if holdBottomFollow {
-                    tracker.lastFirstID = firstID
-                    tracker.lastLastID = lastID
-                    return
-                }
-
-                if expectingPrepend {
-                    tracker.allowPrependUntil = ContinuousClock.now.advanced(by: .milliseconds(1500))
-                }
-                if let prevPrepend = tracker.lastPrependRequest, prevPrepend != prependRequest {
-                    tracker.lastPrependRequest = prependRequest
-                    tracker.allowPrependUntil = ContinuousClock.now.advanced(by: .milliseconds(1500))
-                } else if tracker.lastPrependRequest == nil {
-                    tracker.lastPrependRequest = prependRequest
-                }
-
-                // Detect prepended older items on the exact layout pass before onChange(of: firstID) fires,
-                // strictly gated to explicit load-older actions so background refreshes or tail-window slides
-                // never trigger spurious scrollTo(y:) jumps.
-                if let prevFirst = tracker.lastFirstID, let curFirst = firstID, prevFirst != curFirst {
-                    tracker.lastFirstID = curFirst
-                    if !following, let prev, canCompensatePrepend(), new.contentHeight > prev.contentHeight + 1 {
-                        tracker.prependBottomDistance = prev.contentHeight - prev.scrollY
-                        tracker.prependDeadline = ContinuousClock.now.advanced(by: .milliseconds(700))
-                    }
-                } else if tracker.lastFirstID == nil, let curFirst = firstID {
-                    tracker.lastFirstID = curFirst
-                }
-
-                var tailItemAppended = false
-                if let prevLast = tracker.lastLastID, let curLast = lastID, prevLast != curLast {
-                    tracker.lastLastID = curLast
-                    if animateNewArrivals {
-                        tailItemAppended = true
-                    }
-                } else if tracker.lastLastID == nil, let curLast = lastID {
-                    tracker.lastLastID = curLast
-                }
-
-                if let targetBottomDist = tracker.prependBottomDistance {
-                    let expired = tracker.prependDeadline.map { ContinuousClock.now >= $0 } ?? true
-                    if expired {
-                        tracker.prependBottomDistance = nil
-                        tracker.prependDeadline = nil
-                    } else {
-                        let targetY = max(0, new.contentHeight - targetBottomDist)
-                        if abs(new.scrollY - targetY) > 1 {
-                            position.scrollTo(y: targetY)
-                            return
-                        }
-                    }
-                }
-
-                if following && new.maxScrollY > 0.5 {
-                    if new.distanceFromBottom > 2 {
-                        if !isAlreadyAnimatingTo(maxScrollY: new.maxScrollY) {
-                            if isPreferAnimatedFollowActive() || tailItemAppended {
-                                tracker.followTask?.cancel()
-                                tracker.followTask = nil
-                                performScrollToBottom(animated: true, spring: true, metrics: new)
-                            } else {
-                                follow(animated: animateNewArrivals)
+                } label: {
+                    scrollToBottomGlyph
+                        .overlay(alignment: .topTrailing) {
+                            if unseen {
+                                Circle()
+                                    .fill(LeverTheme.runningEmerald)
+                                    .frame(width: 7, height: 7)
                             }
                         }
-                    } else {
-                        detachBottomEdgeIfSettled(metrics: new)
-                    }
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel(unseen ? "回到底部，有新消息" : "回到底部")
+                .padding(12)
+                .transition(.scale(scale: 0.84).combined(with: .opacity))
             }
-            .onChange(of: conversationKey) { _, _ in
-                resetForConversationSwitch()
+        }
+        .animation(
+            reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.26, dampingFraction: 0.88),
+            value: initialContentVisible && !following && farFromBottom
+        )
+        .floatingTopBar {
+            topBar()
+        }
+        .floatingBottomBar {
+            bottomBar()
+        }
+        .background(LeverTheme.canvas)
+        .onAppear {
+            tracker.cachedKey = conversationKey
+            tracker.cachedOrderedIDs = orderedViewIDs
+            tracker.lastFirstID = orderedViewIDs.first
+            tracker.lastLastID = orderedViewIDs.last
+            tracker.lastFollowRequest = followRequest
+            tracker.lastAnimatedFollowRequest = animatedFollowRequest
+            tracker.lastPrependRequest = prependRequest
+            tracker.lastAnchorRequest = anchorRequest
+            if let initialTarget = anchorTargetID {
+                tracker.activeAnchorID = initialTarget
+                tracker.anchorAppliedOnInit = true
+                scheduleAnchorVerification(targetID: initialTarget, wasAppliedOnInit: true)
+            } else if !initialContentVisible {
+                armRevealFailsafe(.milliseconds(2500), scheduleHoldingSkeleton: holdBottomFollow)
             }
-            .onChange(of: firstID) { old, new in
-                if old == nil && new != nil && following && !holdBottomFollow && tracker.activeAnchorID == nil {
-                    tracker.lastFirstID = new
-                    tracker.lastLastID = lastID
-                    if isPreferAnimatedFollowActive() {
-                        performScrollToBottom(animated: true, spring: true, metrics: tracker.lastMetrics)
-                    } else {
-                        follow(immediate: true, animated: false)
-                    }
-                } else if new == nil {
-                    tracker.lastFirstID = nil
-                    tracker.lastLastID = nil
-                }
-            }
-            .onChange(of: prependRequest) { _, new in
-                tracker.lastPrependRequest = new
+        }
+        .onDisappear {
+            persistCurrentScrollState(forKey: conversationKey, orderedIDs: orderedViewIDs)
+            cancelTasks()
+        }
+        .onChange(of: conversationKey) { oldKey, _ in
+            resetForConversationSwitch(previousKey: oldKey)
+        }
+        .onChange(of: orderedViewIDs) { oldIDs, newIDs in
+            handleOrderedIDsChanged(oldIDs: oldIDs, newIDs: newIDs)
+        }
+        .onChange(of: prependRequest) { _, new in
+            tracker.lastPrependRequest = new
+            tracker.allowPrependUntil = ContinuousClock.now.advanced(by: .milliseconds(1500))
+        }
+        .onChange(of: expectingPrepend) { old, active in
+            if active || old {
                 tracker.allowPrependUntil = ContinuousClock.now.advanced(by: .milliseconds(1500))
             }
-            .onChange(of: expectingPrepend) { old, active in
-                if active || old {
-                    tracker.allowPrependUntil = ContinuousClock.now.advanced(by: .milliseconds(1500))
-                }
+        }
+        .onChange(of: latestToken) { old, new in
+            guard old != nil, old != new else { return }
+            if holdBottomFollow || tracker.activeAnchorID != nil {
+                return
             }
-            .onChange(of: latestToken) { old, new in
-                guard old != nil, old != new else { return }
-                if holdBottomFollow || tracker.activeAnchorID != nil {
-                    return
+            if following && !tracker.scrolling {
+                if let m = tracker.lastMetrics,
+                   m.conversationKey == conversationKey,
+                   m.maxScrollY > 0.5,
+                   m.distanceFromBottom > 1.5,
+                   !isAlreadyAnimatingTo(maxScrollY: m.maxScrollY) {
+                    follow(animated: animateNewArrivals)
                 }
-                if following && !tracker.scrolling {
-                    if let m = tracker.lastMetrics, m.maxScrollY > 0.5, m.distanceFromBottom > 1.5 {
-                        if !isAlreadyAnimatingTo(maxScrollY: m.maxScrollY) {
-                            follow(animated: animateNewArrivals)
-                        }
+            } else if !following {
+                // Bottom growth from live streaming shouldn't trigger top-prepend compensation.
+                if let targetBottomDist = tracker.prependBottomDistance,
+                   let m = tracker.lastMetrics,
+                   m.conversationKey == conversationKey {
+                    let expectedH = targetBottomDist + m.scrollY
+                    if m.contentHeight > expectedH {
+                        tracker.prependBottomDistance = m.contentHeight - m.scrollY
                     }
-                } else if !following {
-                    // Bottom growth from live streaming shouldn't trigger top-prepend compensation.
-                    if let targetBottomDist = tracker.prependBottomDistance, let m = tracker.lastMetrics {
-                        let expectedH = targetBottomDist + m.scrollY
-                        if m.contentHeight > expectedH {
-                            tracker.prependBottomDistance = m.contentHeight - m.scrollY
-                        }
-                    }
-                    if !unseen { unseen = true }
                 }
+                if !unseen { unseen = true }
             }
-            .onChange(of: followRequest) { _, new in
-                tracker.lastFollowRequest = new
-                tracker.lastFirstID = firstID
-                tracker.lastLastID = lastID
-                goToBottom(animated: false)
+        }
+        .onChange(of: followRequest) { _, new in
+            tracker.lastFollowRequest = new
+            tracker.lastFirstID = orderedViewIDs.first
+            tracker.lastLastID = orderedViewIDs.last
+            goToBottom(animated: false)
+        }
+        .onChange(of: animatedFollowRequest) { _, new in
+            tracker.lastAnimatedFollowRequest = new
+            tracker.lastFirstID = orderedViewIDs.first
+            tracker.lastLastID = orderedViewIDs.last
+            goToBottom(animated: true)
+        }
+        .onChange(of: anchorRequest) { _, _ in
+            syncAnchorRequestIfNeeded()
+        }
+        .onChange(of: anchorTargetID) { _, newTarget in
+            if newTarget == nil && tracker.activeAnchorID != nil {
+                cancelAnchor(notifyFinished: false)
+            } else if let newTarget, newTarget != tracker.activeAnchorID {
+                armAnchor(targetID: newTarget, applyImmediately: true)
             }
-            .onChange(of: animatedFollowRequest) { _, new in
-                tracker.lastAnimatedFollowRequest = new
-                tracker.lastFirstID = firstID
-                tracker.lastLastID = lastID
-                goToBottom(animated: true)
-            }
-            .onChange(of: anchorTargetID) { _, newTarget in
-                if newTarget == nil && tracker.activeAnchorID != nil {
-                    cancelAnchor(notifyFinished: false)
-                }
-            }
-            .onChange(of: anchorRequest) { _, _ in
-                syncAnchorRequestIfNeeded()
-                applyAnchorIfReady()
-            }
-            .onChange(of: anchorMeasurement) { _, _ in
-                syncAnchorRequestIfNeeded()
-                applyAnchorIfReady()
-            }
-            .onChange(of: holdBottomFollow) { _, holding in
-                if holding {
-                    tracker.followTask?.cancel()
-                    tracker.followTask = nil
-                    tracker.prependBottomDistance = nil
-                    tracker.prependDeadline = nil
-                    tracker.allowPrependUntil = nil
-                    tracker.preferAnimatedFollowUntil = nil
-                    tracker.suppressFollowUntil = nil
-                    tracker.animatedScrollTargetY = nil
-                    if following { following = false }
-                    if unseen { unseen = false }
-                } else {
-                    syncAnchorRequestIfNeeded()
-                    applyAnchorIfReady()
-                }
-            }
-            .overlay(alignment: .bottomTrailing) {
-                if !following && farFromBottom {
-                    Button {
-                        Haptics.light()
-                        onUserScrollInteraction?()
-                        goToBottom(animated: true)
-                    } label: {
-                        scrollToBottomGlyph
-                            .overlay(alignment: .topTrailing) {
-                                if unseen { Circle().fill(LeverTheme.runningEmerald).frame(width: 7, height: 7) }
-                            }
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(unseen ? "回到底部，有新消息" : "回到底部")
-                    .padding(12)
-                    .transition(.scale(scale: 0.84).combined(with: .opacity))
-                }
-            }
-            .animation(reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.26, dampingFraction: 0.84), value: !following && farFromBottom)
-            .onDisappear {
+        }
+        .onChange(of: holdBottomFollow) { _, holding in
+            if holding {
                 tracker.followTask?.cancel()
                 tracker.followTask = nil
-                tracker.anchorSettleTask?.cancel()
-                tracker.anchorSettleTask = nil
+                tracker.prependBottomDistance = nil
+                tracker.prependDeadline = nil
+                tracker.allowPrependUntil = nil
+                tracker.preferAnimatedFollowUntil = nil
+                tracker.suppressFollowUntil = nil
+                tracker.animatedScrollTargetY = nil
+                if following { following = false }
+                if unseen { unseen = false }
+            } else {
+                syncAnchorRequestIfNeeded()
+                if let activeID = tracker.activeAnchorID {
+                    scheduleAnchorVerification(targetID: activeID, wasAppliedOnInit: tracker.anchorAppliedOnInit)
+                } else {
+                    revealContentIfHidden()
+                }
             }
+        }
     }
 
     @ViewBuilder
@@ -471,49 +408,257 @@ struct TimelineScrollAnchor: ViewModifier {
         }
     }
 
-    private func resetForConversationSwitch() {
-        tracker.followTask?.cancel()
-        tracker.followTask = nil
-        tracker.anchorSettleTask?.cancel()
-        tracker.anchorSettleTask = nil
-        tracker.scrolling = false
-        tracker.programmaticAnimating = false
-        tracker.lastFirstID = firstID
-        tracker.lastLastID = lastID
-        tracker.lastFollowRequest = followRequest
-        tracker.lastAnimatedFollowRequest = animatedFollowRequest
-        tracker.lastPrependRequest = prependRequest
-        tracker.lastAnchorRequest = anchorRequest
-        tracker.allowPrependUntil = nil
-        tracker.prependBottomDistance = nil
-        tracker.prependDeadline = nil
-        tracker.preferAnimatedFollowUntil = nil
-        tracker.suppressFollowUntil = nil
-        tracker.animatedScrollTargetY = nil
-        tracker.activeAnchorID = nil
-        tracker.anchorApplied = false
-        tracker.anchorDeadline = nil
-        tracker.anchorHardDeadline = nil
+    // MARK: - Scroll Event Handling
 
-        if farFromBottom { farFromBottom = false }
-        if unseen { unseen = false }
+    private func handleScrollPhaseChange(phase: ScrollPhase, geometry: ScrollGeometry) {
+        let isActivePhase = phase == .interacting || phase == .decelerating || phase == .tracking
+        let wasScrolling = tracker.scrolling
+        let wasProgrammaticAnimating = tracker.programmaticAnimating
+        tracker.scrolling = isActivePhase
+        tracker.programmaticAnimating = (phase == .animating)
 
-        let deferBottom = holdBottomFollow || anchorTargetID != nil
-        following = !deferBottom
-        var tx = Transaction()
-        tx.disablesAnimations = true
-        withTransaction(tx) {
-            if deferBottom {
-                position = ScrollPosition()
-            } else {
-                position = ScrollPosition(edge: .bottom)
+        let m = Metrics(
+            conversationKey: conversationKey,
+            firstID: orderedViewIDs.first,
+            lastID: orderedViewIDs.last,
+            geometry: geometry
+        )
+        tracker.lastMetrics = m
+
+        if isActivePhase {
+            revealContentIfHidden()
+            cancelAnchor(notifyFinished: true)
+            tracker.prependBottomDistance = nil
+            tracker.prependDeadline = nil
+            tracker.preferAnimatedFollowUntil = nil
+            tracker.suppressFollowUntil = nil
+            tracker.animatedScrollTargetY = nil
+            tracker.followTask?.cancel()
+            tracker.followTask = nil
+            if !m.isNearBottom && following {
+                following = false
             }
+            onUserScrollInteraction?()
+        } else if wasScrolling {
+            let atBottom = m.distanceFromBottom <= 28
+            if following != atBottom { following = atBottom }
+            if atBottom && unseen { unseen = false }
+            persistCurrentScrollState(forKey: conversationKey, orderedIDs: orderedViewIDs)
+        } else if wasProgrammaticAnimating && phase == .idle {
+            tracker.suppressFollowUntil = nil
+            tracker.animatedScrollTargetY = nil
+            if following && m.maxScrollY > 0.5 && m.distanceFromBottom > 2 {
+                follow(animated: animateNewArrivals)
+            }
+            persistCurrentScrollState(forKey: conversationKey, orderedIDs: orderedViewIDs)
         }
-        if let target = anchorTargetID {
-            armAnchor(targetID: target)
-            applyAnchorIfReady()
+
+        if farFromBottom != m.isFarFromBottom {
+            farFromBottom = m.isFarFromBottom
         }
     }
+
+    private func handleScrollGeometryChange(_ new: Metrics) {
+        guard new.conversationKey == conversationKey else { return }
+        let prev = tracker.lastMetrics
+        tracker.lastMetrics = new
+
+        if farFromBottom != new.isFarFromBottom {
+            farFromBottom = new.isFarFromBottom
+        }
+
+        if tracker.scrolling {
+            if let prev, new.scrollY < prev.scrollY - 2 {
+                if following { following = false }
+            } else if new.distanceFromBottom <= 28 {
+                if !following { following = true }
+                if unseen { unseen = false }
+            } else if !new.isNearBottom {
+                if following { following = false }
+            }
+            return
+        }
+
+        if let prevReq = tracker.lastFollowRequest, prevReq != followRequest {
+            tracker.lastFollowRequest = followRequest
+            tracker.lastFirstID = orderedViewIDs.first
+            tracker.lastLastID = orderedViewIDs.last
+            goToBottom(animated: false)
+            return
+        } else if tracker.lastFollowRequest == nil {
+            tracker.lastFollowRequest = followRequest
+        }
+
+        if let prevAnimReq = tracker.lastAnimatedFollowRequest, prevAnimReq != animatedFollowRequest {
+            tracker.lastAnimatedFollowRequest = animatedFollowRequest
+            tracker.lastFirstID = orderedViewIDs.first
+            tracker.lastLastID = orderedViewIDs.last
+            goToBottom(animated: true)
+            return
+        } else if tracker.lastAnimatedFollowRequest == nil {
+            tracker.lastAnimatedFollowRequest = animatedFollowRequest
+        }
+
+        syncAnchorRequestIfNeeded()
+
+        if holdBottomFollow || tracker.activeAnchorID != nil {
+            tracker.lastFirstID = orderedViewIDs.first
+            tracker.lastLastID = orderedViewIDs.last
+            return
+        }
+
+        if expectingPrepend {
+            tracker.allowPrependUntil = ContinuousClock.now.advanced(by: .milliseconds(1500))
+        }
+        if let prevPrepend = tracker.lastPrependRequest, prevPrepend != prependRequest {
+            tracker.lastPrependRequest = prependRequest
+            tracker.allowPrependUntil = ContinuousClock.now.advanced(by: .milliseconds(1500))
+        } else if tracker.lastPrependRequest == nil {
+            tracker.lastPrependRequest = prependRequest
+        }
+
+        // Preserve reading position when older turns prepend at the top.
+        if let prevFirst = tracker.lastFirstID, let curFirst = orderedViewIDs.first, prevFirst != curFirst {
+            tracker.lastFirstID = curFirst
+            if !following,
+               let prev,
+               prev.conversationKey == new.conversationKey,
+               canCompensatePrepend(),
+               new.contentHeight > prev.contentHeight + 1 {
+                tracker.prependBottomDistance = prev.contentHeight - prev.scrollY
+                tracker.prependDeadline = ContinuousClock.now.advanced(by: .milliseconds(700))
+            }
+        } else if tracker.lastFirstID == nil, let curFirst = orderedViewIDs.first {
+            tracker.lastFirstID = curFirst
+        }
+
+        var tailItemAppended = false
+        if let prevLast = tracker.lastLastID, let curLast = orderedViewIDs.last, prevLast != curLast {
+            tracker.lastLastID = curLast
+            if animateNewArrivals {
+                tailItemAppended = true
+            }
+        } else if tracker.lastLastID == nil, let curLast = orderedViewIDs.last {
+            tracker.lastLastID = curLast
+        }
+
+        if let targetBottomDist = tracker.prependBottomDistance {
+            let expired = tracker.prependDeadline.map { ContinuousClock.now >= $0 } ?? true
+            if expired {
+                tracker.prependBottomDistance = nil
+                tracker.prependDeadline = nil
+            } else {
+                let targetY = max(0, new.contentHeight - targetBottomDist)
+                if abs(new.scrollY - targetY) > 1 {
+                    setWithoutAnimation {
+                        position.scrollTo(y: targetY)
+                    }
+                    return
+                }
+            }
+        }
+
+        if following && new.maxScrollY > 0.5 {
+            if new.distanceFromBottom > 1.5 {
+                if !isAlreadyAnimatingTo(maxScrollY: new.maxScrollY) {
+                    let viewportChanged = prev.map {
+                        $0.conversationKey == new.conversationKey && abs(new.viewportHeight - $0.viewportHeight) > 0.5
+                    } ?? false
+                    let contentChanged = prev.map {
+                        $0.conversationKey == new.conversationKey && abs(new.contentHeight - $0.contentHeight) > 1.0
+                    } ?? true
+
+                    if tailItemAppended || isPreferAnimatedFollowActive() {
+                        tracker.followTask?.cancel()
+                        tracker.followTask = nil
+                        // If a critically-damped follow is already in flight and the bottom target shifted
+                        // slightly (e.g. composer shrank after clearing text or server refined pending height),
+                        // smoothly retarget without restarting a heavy spring.
+                        let quickRetarget = isAnimationInFlight()
+                        performScrollToBottom(
+                            animated: true,
+                            duration: quickRetarget ? 0.14 : 0.28,
+                            useCriticallyDampedSpring: !quickRetarget,
+                            metrics: new
+                        )
+                    } else if viewportChanged && !contentChanged {
+                        // Keyboard show/hide or composer multiline growth/shrink: keep the newest message
+                        // pinned cleanly above the composer without 60ms lag or spring bounce.
+                        tracker.followTask?.cancel()
+                        tracker.followTask = nil
+                        let viewportDelta = prev.map { abs(new.viewportHeight - $0.viewportHeight) } ?? 0
+                        if viewportDelta > 60 {
+                            performScrollToBottom(
+                                animated: true,
+                                duration: 0.24,
+                                useCriticallyDampedSpring: false,
+                                metrics: new
+                            )
+                        } else {
+                            performScrollToBottom(
+                                animated: false,
+                                duration: 0,
+                                useCriticallyDampedSpring: false,
+                                metrics: new
+                            )
+                        }
+                    } else if !animateNewArrivals {
+                        tracker.followTask?.cancel()
+                        tracker.followTask = nil
+                        performScrollToBottom(
+                            animated: false,
+                            duration: 0,
+                            useCriticallyDampedSpring: false,
+                            metrics: new
+                        )
+                    } else {
+                        follow(animated: true)
+                    }
+                }
+            } else {
+                detachBottomEdgeIfSettled(metrics: new)
+            }
+        }
+    }
+
+    private func handleOrderedIDsChanged(oldIDs: [String], newIDs: [String]) {
+        guard conversationKey == tracker.cachedKey else { return }
+        tracker.cachedOrderedIDs = newIDs
+        if oldIDs.isEmpty && !newIDs.isEmpty {
+            tracker.lastFirstID = newIDs.first
+            tracker.lastLastID = newIDs.last
+            if let target = anchorTargetID ?? tracker.activeAnchorID {
+                armAnchor(targetID: target, applyImmediately: true)
+            } else if holdBottomFollow {
+                hideContentForInitialLanding(failsafe: .milliseconds(2500), scheduleHoldingSkeleton: true)
+            } else if following {
+                revealContentIfHidden()
+                if isPreferAnimatedFollowActive() {
+                    performScrollToBottom(
+                        animated: true,
+                        duration: 0.28,
+                        useCriticallyDampedSpring: true,
+                        metrics: tracker.lastMetrics
+                    )
+                } else {
+                    setWithoutAnimation {
+                        position.scrollTo(edge: .bottom)
+                    }
+                }
+            }
+        } else if newIDs.isEmpty {
+            tracker.lastFirstID = nil
+            tracker.lastLastID = nil
+            revealContentIfHidden()
+        } else if !following,
+                  oldIDs.last != newIDs.last,
+                  !holdBottomFollow,
+                  tracker.activeAnchorID == nil {
+            if !unseen { unseen = true }
+        }
+    }
+
+    // MARK: - Anchor, Bottom Navigation & State Persistence
 
     private func syncAnchorRequestIfNeeded() {
         if let prev = tracker.lastAnchorRequest {
@@ -521,112 +666,74 @@ struct TimelineScrollAnchor: ViewModifier {
         }
         tracker.lastAnchorRequest = anchorRequest
         if let target = anchorTargetID {
-            armAnchor(targetID: target)
+            armAnchor(targetID: target, applyImmediately: true)
         } else {
             cancelAnchor(notifyFinished: false)
         }
     }
 
-    private func armAnchor(targetID: String) {
+    private func armAnchor(targetID: String, applyImmediately: Bool) {
         tracker.followTask?.cancel()
         tracker.followTask = nil
         tracker.prependBottomDistance = nil
         tracker.prependDeadline = nil
         tracker.allowPrependUntil = nil
-        tracker.anchorSettleTask?.cancel()
-        tracker.anchorSettleTask = nil
+        tracker.anchorVerifyTask?.cancel()
+        tracker.anchorVerifyTask = nil
         tracker.activeAnchorID = targetID
-        tracker.anchorApplied = false
-        tracker.anchorDeadline = nil
-        tracker.anchorHardDeadline = nil
+        tracker.anchorAppliedOnInit = !applyImmediately
         if following { following = false }
         if unseen { unseen = false }
-        if !holdBottomFollow {
-            // Bounded safety deadline in case the target row disappears before measuring.
-            let now = ContinuousClock.now
-            tracker.anchorHardDeadline = now.advanced(by: anchorMaxSettleDuration)
-            tracker.anchorDeadline = now.advanced(by: .milliseconds(1500))
-            scheduleAnchorSettle()
+        if applyImmediately {
+            setWithoutAnimation {
+                position.scrollTo(id: targetID, anchor: .top)
+            }
+        }
+        if !initialContentVisible {
+            armRevealFailsafe(.milliseconds(180), scheduleHoldingSkeleton: false)
+        }
+        scheduleAnchorVerification(targetID: targetID, wasAppliedOnInit: !applyImmediately)
+    }
+
+    private func scheduleAnchorVerification(targetID: String, wasAppliedOnInit: Bool) {
+        tracker.anchorVerifyTask?.cancel()
+        tracker.anchorVerifyTask = Task { @MainActor in
+            // Allow one layout pass so LazyVStack materializes target neighborhood.
+            do { try await Task.sleep(for: .milliseconds(28)) } catch { return }
+            guard !Task.isCancelled, !tracker.scrolling, tracker.activeAnchorID == targetID else { return }
+
+            if orderedViewIDs.contains(targetID) && !tracker.anyVisibleIDs.contains(targetID) {
+                setWithoutAnimation {
+                    position.scrollTo(id: targetID, anchor: .top)
+                }
+                do { try await Task.sleep(for: .milliseconds(28)) } catch { return }
+                guard !Task.isCancelled, !tracker.scrolling, tracker.activeAnchorID == targetID else { return }
+            }
+
+            if !wasAppliedOnInit || !initialContentVisible {
+                revealContentIfHidden()
+            }
+
+            guard !holdBottomFollow else { return }
+            do { try await Task.sleep(for: .milliseconds(160)) } catch { return }
+            guard !Task.isCancelled, !tracker.scrolling, tracker.activeAnchorID == targetID, !holdBottomFollow else { return }
+            finishAnchor()
         }
     }
 
-    @discardableResult
-    private func applyAnchorIfReady(metrics overrideMetrics: Metrics? = nil) -> Bool {
-        guard !tracker.scrolling, let targetID = tracker.activeAnchorID else { return false }
-        let now = ContinuousClock.now
-        if !holdBottomFollow,
-           let deadline = tracker.anchorDeadline,
-           now >= deadline {
-            finishAnchor(metrics: overrideMetrics ?? tracker.lastMetrics)
-            return false
-        }
-        guard let m = overrideMetrics ?? tracker.lastMetrics,
-              m.viewportHeight > 0.5,
-              let meas = anchorMeasurement,
-              meas.id == targetID else {
-            if !holdBottomFollow && tracker.anchorDeadline == nil {
-                tracker.anchorHardDeadline = now.advanced(by: anchorMaxSettleDuration)
-                tracker.anchorDeadline = now.advanced(by: .milliseconds(1500))
-                scheduleAnchorSettle()
-            }
-            return true
-        }
-        let desiredY = max(0, min(m.maxScrollY, meas.minY - anchorTopInset))
-        let needsScroll = !tracker.anchorApplied || abs(m.scrollY - desiredY) > 1
-        if needsScroll {
-            position.scrollTo(y: desiredY)
-        }
-        if !tracker.anchorApplied {
-            tracker.anchorApplied = true
-            if !holdBottomFollow {
-                let hard = tracker.anchorHardDeadline ?? now.advanced(by: anchorMaxSettleDuration)
-                tracker.anchorHardDeadline = hard
-                tracker.anchorDeadline = min(hard, now.advanced(by: anchorSettleDuration))
-                scheduleAnchorSettle()
-            }
-        } else if !holdBottomFollow {
-            if tracker.anchorDeadline == nil {
-                let hard = tracker.anchorHardDeadline ?? now.advanced(by: anchorMaxSettleDuration)
-                tracker.anchorHardDeadline = hard
-                tracker.anchorDeadline = min(hard, now.advanced(by: anchorSettleDuration))
-                scheduleAnchorSettle()
-            } else if needsScroll, let hard = tracker.anchorHardDeadline {
-                tracker.anchorDeadline = min(hard, now.advanced(by: anchorSettleDuration))
-            }
-        }
-        return true
-    }
-
-    private func scheduleAnchorSettle() {
-        tracker.anchorSettleTask?.cancel()
-        tracker.anchorSettleTask = Task { @MainActor in
-            while !Task.isCancelled {
-                guard let deadline = tracker.anchorDeadline else { return }
-                let now = ContinuousClock.now
-                if now >= deadline { break }
-                do { try await Task.sleep(for: now.duration(to: deadline)) } catch { return }
-            }
-            guard !Task.isCancelled else { return }
-            tracker.anchorSettleTask = nil
-            if !holdBottomFollow {
-                finishAnchor(metrics: tracker.lastMetrics)
-            }
-        }
-    }
-
-    private func finishAnchor(metrics: Metrics?) {
+    private func finishAnchor() {
         let finishedID = tracker.activeAnchorID
-        tracker.anchorSettleTask?.cancel()
-        tracker.anchorSettleTask = nil
+        tracker.anchorVerifyTask?.cancel()
+        tracker.anchorVerifyTask = nil
         tracker.activeAnchorID = nil
-        tracker.anchorApplied = false
-        tracker.anchorDeadline = nil
-        tracker.anchorHardDeadline = nil
-        if let m = metrics {
-            let atBottom = m.distanceFromBottom <= 24
+        tracker.anchorAppliedOnInit = false
+        revealContentIfHidden()
+        if let m = tracker.lastMetrics, m.conversationKey == conversationKey {
+            let atBottom = m.distanceFromBottom <= 28
             if following != atBottom { following = atBottom }
             if farFromBottom != m.isFarFromBottom { farFromBottom = m.isFarFromBottom }
         }
+        persistCurrentScrollState(forKey: conversationKey, orderedIDs: orderedViewIDs)
         if let finishedID {
             onAnchorFinished?(finishedID)
         }
@@ -634,12 +741,10 @@ struct TimelineScrollAnchor: ViewModifier {
 
     private func cancelAnchor(notifyFinished: Bool) {
         let previousID = tracker.activeAnchorID
-        tracker.anchorSettleTask?.cancel()
-        tracker.anchorSettleTask = nil
+        tracker.anchorVerifyTask?.cancel()
+        tracker.anchorVerifyTask = nil
         tracker.activeAnchorID = nil
-        tracker.anchorApplied = false
-        tracker.anchorDeadline = nil
-        tracker.anchorHardDeadline = nil
+        tracker.anchorAppliedOnInit = false
         if notifyFinished, let previousID {
             onAnchorFinished?(previousID)
         }
@@ -647,15 +752,19 @@ struct TimelineScrollAnchor: ViewModifier {
 
     private func performScrollToBottom(
         animated: Bool,
-        spring: Bool,
+        duration: Double,
+        useCriticallyDampedSpring: Bool,
         metrics: Metrics?,
         pinEdge: Bool = false
     ) {
         if animated && !reduceMotion {
             tracker.animatedScrollTargetY = metrics?.maxScrollY
-            let holdMs = spring ? 400 : 190
+            let holdMs = Int((duration * 1000).rounded()) + 40
             tracker.suppressFollowUntil = ContinuousClock.now.advanced(by: .milliseconds(holdMs))
-            withAnimation(spring ? .spring(duration: 0.36, bounce: 0.08) : .easeOut(duration: 0.16)) {
+            let animation: Animation = useCriticallyDampedSpring
+                ? .spring(duration: duration, bounce: 0.0)
+                : .easeOut(duration: duration)
+            withAnimation(animation) {
                 if let metrics {
                     position.scrollTo(y: metrics.maxScrollY)
                 } else {
@@ -665,10 +774,12 @@ struct TimelineScrollAnchor: ViewModifier {
         } else {
             tracker.suppressFollowUntil = nil
             tracker.animatedScrollTargetY = nil
-            if !pinEdge, let metrics, metrics.maxScrollY > 0.5 {
-                position.scrollTo(y: metrics.maxScrollY)
-            } else {
-                position.scrollTo(edge: .bottom)
+            setWithoutAnimation {
+                if !pinEdge, let metrics, metrics.maxScrollY > 0.5 {
+                    position.scrollTo(y: metrics.maxScrollY)
+                } else {
+                    position.scrollTo(edge: .bottom)
+                }
             }
         }
     }
@@ -682,40 +793,191 @@ struct TimelineScrollAnchor: ViewModifier {
         tracker.followTask = nil
         following = true
         unseen = false
+        revealContentIfHidden()
+        let currentMetrics = (tracker.lastMetrics?.conversationKey == conversationKey) ? tracker.lastMetrics : nil
         if animated {
-            tracker.preferAnimatedFollowUntil = ContinuousClock.now.advanced(by: .milliseconds(550))
-            if let m = tracker.lastMetrics, m.maxScrollY > 0.5, m.distanceFromBottom > 1.5 {
-                performScrollToBottom(animated: true, spring: true, metrics: m)
+            tracker.preferAnimatedFollowUntil = ContinuousClock.now.advanced(by: .milliseconds(500))
+            if let m = currentMetrics, m.maxScrollY > 0.5, m.distanceFromBottom > 1.5 {
+                performScrollToBottom(
+                    animated: true,
+                    duration: 0.28,
+                    useCriticallyDampedSpring: true,
+                    metrics: m
+                )
             }
         } else {
             tracker.preferAnimatedFollowUntil = nil
-            if tracker.lastMetrics.map({ $0.maxScrollY > 0.5 }) ?? true {
-                performScrollToBottom(animated: false, spring: false, metrics: nil, pinEdge: true)
+            if currentMetrics.map({ $0.maxScrollY > 0.5 }) ?? true {
+                performScrollToBottom(
+                    animated: false,
+                    duration: 0,
+                    useCriticallyDampedSpring: false,
+                    metrics: nil,
+                    pinEdge: true
+                )
+            }
+        }
+        onSaveScrollState?(conversationKey, SavedTimelineScrollState(isAtBottom: true, anchorViewID: nil))
+    }
+
+    private func follow(animated: Bool) {
+        guard tracker.followTask == nil else { return }
+        tracker.followTask = Task { @MainActor in
+            do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
+            tracker.followTask = nil
+            if following && !tracker.scrolling,
+               let m = tracker.lastMetrics,
+               m.conversationKey == conversationKey,
+               m.maxScrollY > 0.5,
+               m.distanceFromBottom > 1.5 {
+                let useSpring = isPreferAnimatedFollowActive()
+                performScrollToBottom(
+                    animated: animated || useSpring,
+                    duration: useSpring ? 0.26 : 0.14,
+                    useCriticallyDampedSpring: useSpring,
+                    metrics: m
+                )
             }
         }
     }
 
-    private func follow(immediate: Bool = false, animated: Bool = false) {
-        if immediate {
-            tracker.followTask?.cancel()
-            tracker.followTask = nil
-            if following && !tracker.scrolling,
-               tracker.lastMetrics.map({ $0.maxScrollY > 0.5 && $0.distanceFromBottom > 1.5 }) ?? true {
-                performScrollToBottom(animated: animated, spring: animated, metrics: tracker.lastMetrics)
-            }
+    private func persistCurrentScrollState(forKey key: String, orderedIDs: [String]) {
+        guard !key.isEmpty, let onSaveScrollState else { return }
+        // Don't overwrite saved state while still waiting on an uncertain unread fetch.
+        if holdBottomFollow && tracker.activeAnchorID == nil { return }
+        if let activeID = tracker.activeAnchorID {
+            onSaveScrollState(key, SavedTimelineScrollState(isAtBottom: false, anchorViewID: activeID))
             return
         }
-        guard tracker.followTask == nil else { return }
-        tracker.followTask = Task { @MainActor in
-            do { try await Task.sleep(for: .milliseconds(60)) } catch { return }
-            tracker.followTask = nil
-            if following && !tracker.scrolling,
-               let m = tracker.lastMetrics,
-               m.maxScrollY > 0.5,
-               m.distanceFromBottom > 1.5 {
-                let useSpring = isPreferAnimatedFollowActive()
-                performScrollToBottom(animated: animated || useSpring, spring: useSpring, metrics: m)
+        let dist = (tracker.lastMetrics?.conversationKey == key) ? (tracker.lastMetrics?.distanceFromBottom ?? 0) : 0
+        if following || dist <= 40 || orderedIDs.isEmpty {
+            onSaveScrollState(key, SavedTimelineScrollState(isAtBottom: true, anchorViewID: nil))
+            return
+        }
+        let mostlySet = Set(tracker.mostlyVisibleIDs)
+        if let topMostly = orderedIDs.first(where: { mostlySet.contains($0) }) {
+            onSaveScrollState(key, SavedTimelineScrollState(isAtBottom: false, anchorViewID: topMostly))
+            return
+        }
+        let anySet = Set(tracker.anyVisibleIDs)
+        if let topAny = orderedIDs.first(where: { anySet.contains($0) }) {
+            onSaveScrollState(key, SavedTimelineScrollState(isAtBottom: false, anchorViewID: topAny))
+        }
+    }
+
+    private func resetForConversationSwitch(previousKey: String) {
+        let outgoingIDs = (tracker.cachedKey == previousKey) ? tracker.cachedOrderedIDs : []
+        persistCurrentScrollState(forKey: previousKey, orderedIDs: outgoingIDs)
+        cancelTasks()
+        tracker.cachedKey = conversationKey
+        tracker.cachedOrderedIDs = orderedViewIDs
+        tracker.scrolling = false
+        tracker.programmaticAnimating = false
+        tracker.lastMetrics = nil
+        tracker.lastFirstID = orderedViewIDs.first
+        tracker.lastLastID = orderedViewIDs.last
+        tracker.lastFollowRequest = followRequest
+        tracker.lastAnimatedFollowRequest = animatedFollowRequest
+        tracker.lastPrependRequest = prependRequest
+        tracker.lastAnchorRequest = anchorRequest
+        tracker.allowPrependUntil = nil
+        tracker.prependBottomDistance = nil
+        tracker.prependDeadline = nil
+        tracker.preferAnimatedFollowUntil = nil
+        tracker.suppressFollowUntil = nil
+        tracker.animatedScrollTargetY = nil
+        tracker.activeAnchorID = nil
+        tracker.anchorAppliedOnInit = false
+        tracker.mostlyVisibleIDs = []
+        tracker.anyVisibleIDs = []
+
+        if farFromBottom { farFromBottom = false }
+        if unseen { unseen = false }
+
+        if let targetID = anchorTargetID {
+            following = false
+            revealContentIfHidden()
+            setWithoutAnimation {
+                position = ScrollPosition(id: targetID, anchor: .top)
+            }
+            tracker.activeAnchorID = targetID
+            tracker.anchorAppliedOnInit = true
+            scheduleAnchorVerification(targetID: targetID, wasAppliedOnInit: true)
+        } else if holdBottomFollow {
+            following = false
+            setWithoutAnimation {
+                position = ScrollPosition()
+            }
+            if orderedViewIDs.isEmpty {
+                revealContentIfHidden()
+            } else {
+                hideContentForInitialLanding(failsafe: .milliseconds(2500), scheduleHoldingSkeleton: true)
+            }
+        } else {
+            following = true
+            revealContentIfHidden()
+            setWithoutAnimation {
+                position = ScrollPosition(edge: .bottom)
             }
         }
+    }
+
+    private func revealContentIfHidden() {
+        tracker.revealFailsafeTask?.cancel()
+        tracker.revealFailsafeTask = nil
+        tracker.holdingSkeletonTask?.cancel()
+        tracker.holdingSkeletonTask = nil
+        if showDelayedHoldingSkeleton || !initialContentVisible {
+            setWithoutAnimation {
+                if showDelayedHoldingSkeleton { showDelayedHoldingSkeleton = false }
+                if !initialContentVisible { initialContentVisible = true }
+            }
+        }
+    }
+
+    private func armRevealFailsafe(_ duration: Duration, scheduleHoldingSkeleton: Bool) {
+        tracker.revealFailsafeTask?.cancel()
+        tracker.holdingSkeletonTask?.cancel()
+        if scheduleHoldingSkeleton {
+            tracker.holdingSkeletonTask = Task { @MainActor in
+                do { try await Task.sleep(for: .milliseconds(80)) } catch { return }
+                guard !Task.isCancelled else { return }
+                tracker.holdingSkeletonTask = nil
+                if !initialContentVisible && holdBottomFollow && anchorTargetID == nil && tracker.activeAnchorID == nil && !orderedViewIDs.isEmpty {
+                    showDelayedHoldingSkeleton = true
+                }
+            }
+        }
+        tracker.revealFailsafeTask = Task { @MainActor in
+            do { try await Task.sleep(for: duration) } catch { return }
+            guard !Task.isCancelled else { return }
+            tracker.revealFailsafeTask = nil
+            revealContentIfHidden()
+        }
+    }
+
+    private func hideContentForInitialLanding(failsafe: Duration, scheduleHoldingSkeleton: Bool) {
+        if initialContentVisible {
+            setWithoutAnimation {
+                initialContentVisible = false
+            }
+        }
+        if !scheduleHoldingSkeleton && showDelayedHoldingSkeleton {
+            setWithoutAnimation {
+                showDelayedHoldingSkeleton = false
+            }
+        }
+        armRevealFailsafe(failsafe, scheduleHoldingSkeleton: scheduleHoldingSkeleton)
+    }
+
+    private func cancelTasks() {
+        tracker.followTask?.cancel()
+        tracker.followTask = nil
+        tracker.anchorVerifyTask?.cancel()
+        tracker.anchorVerifyTask = nil
+        tracker.revealFailsafeTask?.cancel()
+        tracker.revealFailsafeTask = nil
+        tracker.holdingSkeletonTask?.cancel()
+        tracker.holdingSkeletonTask = nil
     }
 }

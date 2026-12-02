@@ -342,6 +342,13 @@ private struct RootContainerView: View {
                             worksSearchPresentation: worksSearchPresentation,
                             automationsSearchPresentation: automationsSearchPresentation,
                             onOpenChat: { chatRoute in
+                                if let cid = chatRoute.chatId, !cid.isEmpty {
+                                    store.prepareChatForOpen(
+                                        deviceId: chatRoute.deviceId,
+                                        chatId: cid,
+                                        isPrivate: chatRoute.isPrivate
+                                    )
+                                }
                                 navPath = [.chat(chatRoute)]
                             },
                             onOpenTopic: { topicRoute in
@@ -373,6 +380,13 @@ private struct RootContainerView: View {
                             store: store,
                             presentation: searchPresentation,
                             onOpenChat: { chatRoute in
+                                if let cid = chatRoute.chatId, !cid.isEmpty {
+                                    store.prepareChatForOpen(
+                                        deviceId: chatRoute.deviceId,
+                                        chatId: cid,
+                                        isPrivate: chatRoute.isPrivate
+                                    )
+                                }
                                 navPath = [.chat(chatRoute)]
                             },
                             onOpenTopic: { topicRoute in
@@ -463,6 +477,13 @@ private struct RootContainerView: View {
                                     }
                                 },
                                 onSelectChat: { chatRoute in
+                                    if let cid = chatRoute.chatId, !cid.isEmpty {
+                                        store.prepareChatForOpen(
+                                            deviceId: chatRoute.deviceId,
+                                            chatId: cid,
+                                            isPrivate: chatRoute.isPrivate
+                                        )
+                                    }
                                     if navPath.count == 2, case .chat = navPath[0], liveChatRoute == chatRoute {
                                         navPath.removeLast()
                                     } else {
@@ -547,7 +568,11 @@ private struct RootContainerView: View {
                 liveChatRoute = nil
             }
             switch path.last {
-            case nil, .note, .automationPlan, .automationRun:
+            case nil:
+                if store.activeTopicId != nil { store.activeTopicId = nil }
+                if store.activeChatKey != nil { store.activeChatKey = nil }
+                store.scheduleFeedPreloadIfNeeded()
+            case .note, .automationPlan, .automationRun:
                 if store.activeTopicId != nil { store.activeTopicId = nil }
                 if store.activeChatKey != nil { store.activeChatKey = nil }
             case .chat:
@@ -581,6 +606,13 @@ private struct RootContainerView: View {
                     topicId: tid
                 ))]
             } else {
+                if let cid = route.chatId, !cid.isEmpty {
+                    store.prepareChatForOpen(
+                        deviceId: route.deviceId,
+                        chatId: cid,
+                        isPrivate: route.isPrivate
+                    )
+                }
                 navPath = [.chat(route)]
             }
             store.pendingNavigationRoute = nil

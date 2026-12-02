@@ -2195,8 +2195,8 @@ struct TimelineItemEntranceModifier: ViewModifier {
                 }
             }
             .opacity(revealed ? 1 : 0)
-            .offset(y: (revealed || reduceMotion) ? 0 : 20)
-            .scaleEffect((revealed || reduceMotion) ? 1 : 0.96, anchor: anchor)
+            .offset(y: (revealed || reduceMotion) ? 0 : 12)
+            .scaleEffect((revealed || reduceMotion) ? 1 : 0.98, anchor: anchor)
             .onAppear {
                 guard !revealed else { return }
                 if reduceMotion {
@@ -2204,7 +2204,7 @@ struct TimelineItemEntranceModifier: ViewModifier {
                         revealed = true
                     }
                 } else {
-                    withAnimation(.spring(response: 0.38, dampingFraction: 0.84)) {
+                    withAnimation(.spring(response: 0.30, dampingFraction: 0.96)) {
                         revealed = true
                     }
                 }

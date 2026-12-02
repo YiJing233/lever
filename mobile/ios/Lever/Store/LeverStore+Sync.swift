@@ -164,8 +164,8 @@ extension LeverStore {
                     await refreshChatByKey(key, spacePath: sPath, showLoading: false)
                     scheduleChatTopicPrefetch(forChatKey: key, spacePath: sPath)
                 }
-            } else if projectionsDirty || prefetchedTopicSignatureByKey.isEmpty {
-                scheduleHotTopicPrefetch(spacePath: sPath)
+            } else {
+                scheduleFeedPreload(spacePath: sPath)
             }
 
             openPendingActivity()
@@ -273,7 +273,13 @@ extension LeverStore {
             chatNextBeforeByKey.removeValue(forKey: key)
             loadedTailKeys.remove(key)
             loadedTailKeys = loadedTailKeys.filter { !$0.hasPrefix(topicPrefix) }
+            hydratedMainChatKeys.remove(key)
+            hydratedTopicKeys = hydratedTopicKeys.filter { !$0.hasPrefix(topicPrefix) }
+            prefetchedChatSignatureByKey.removeValue(forKey: key)
             prefetchedTopicSignatureByKey = prefetchedTopicSignatureByKey.filter { !$0.key.hasPrefix(topicPrefix) }
+            if let chatEntry = inFlightChatRefreshTasks.removeValue(forKey: key) {
+                chatEntry.task.cancel()
+            }
             for (tKey, entry) in inFlightTopicRefreshTasks where tKey.hasPrefix(topicPrefix) {
                 entry.task.cancel()
                 inFlightTopicRefreshTasks.removeValue(forKey: tKey)
@@ -292,6 +298,8 @@ extension LeverStore {
             }
             hasMoreTopicByKey = hasMoreTopicByKey.filter { !$0.key.hasPrefix(topicPrefix) }
             topicNextBeforeByKey = topicNextBeforeByKey.filter { !$0.key.hasPrefix(topicPrefix) }
+            savedScrollStateByKey.removeValue(forKey: key)
+            savedScrollStateByKey = savedScrollStateByKey.filter { !$0.key.hasPrefix(topicPrefix) }
             db.deleteScope("chat:\(key)")
             db.deleteKV("chat_cursor:\(key)")
             invalidateChatCache(forKey: key)
@@ -459,6 +467,10 @@ extension LeverStore {
         "\(chatKey)|\(topicId)"
     }
 
+    func topicKey(deviceId: String, chatId: String, isPrivate: Bool, topicId: String) -> String {
+        topicPageKey(chatKey: chatKey(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate), topicId: topicId)
+    }
+
     func parseChatKey(_ key: String) -> (deviceId: String, chatId: String, isPrivate: Bool)? {
         let parts = key.split(separator: "|", maxSplits: 2).map(String.init)
         guard parts.count == 3 else { return nil }
@@ -514,6 +526,26 @@ extension LeverStore {
         return floor
     }
 
+    func hasChatTailInMemory(deviceId: String, chatId: String, isPrivate: Bool) -> Bool {
+        let key = chatKey(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate)
+        return hydratedMainChatKeys.contains(key) || loadedTailKeys.contains(key)
+    }
+
+    func hasTopicTailInMemory(deviceId: String, chatId: String, isPrivate: Bool, topicId: String) -> Bool {
+        let key = chatKey(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate)
+        let tKey = topicPageKey(chatKey: key, topicId: topicId)
+        return hydratedTopicKeys.contains(tKey) || loadedTailKeys.contains(tKey)
+    }
+
+    func hasLoadedChatTail(deviceId: String, chatId: String, isPrivate: Bool) -> Bool {
+        loadedTailKeys.contains(chatKey(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate))
+    }
+
+    func hasLoadedTopicTail(deviceId: String, chatId: String, isPrivate: Bool, topicId: String) -> Bool {
+        let key = chatKey(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate)
+        return loadedTailKeys.contains(topicPageKey(chatKey: key, topicId: topicId))
+    }
+
     private func invalidateDrawerCache(forDevice deviceId: String) {
         let prefix = "\(deviceId):"
         for key in Array(drawerDataCache.keys) where key.hasPrefix(prefix) {
@@ -567,19 +599,38 @@ extension LeverStore {
         }
     }
 
+    private func registerInFlightChatTask(
+        forKey key: String,
+        isBackground: Bool,
+        priority: TaskPriority,
+        operation: @escaping @MainActor () async -> Bool
+    ) -> Task<Bool, Never> {
+        let taskId = UUID()
+        let task = Task<Bool, Never>(priority: priority) { [weak self] in
+            defer {
+                if let self, self.inFlightChatRefreshTasks[key]?.id == taskId {
+                    self.inFlightChatRefreshTasks.removeValue(forKey: key)
+                }
+            }
+            return await operation()
+        }
+        inFlightChatRefreshTasks[key] = (id: taskId, task: task, isBackground: isBackground)
+        return task
+    }
+
     private func hydrateChatTailFromDisk(
         chatKey key: String,
         revision: Int,
         isBackground: Bool
     ) async {
-        guard chatRecordsByKey[key] == nil else { return }
+        guard !hydratedMainChatKeys.contains(key) && !loadedTailKeys.contains(key) else { return }
         if let existingTask = inFlightChatHydrationTasks[key] {
             await existingTask.value
             return
         }
         let task = Task<Void, Never>(priority: isBackground ? .utility : .userInitiated) { [weak self] in
             defer {
-                if let self, !Task.isCancelled {
+                if let self, self.workspaceRevision == revision {
                     self.inFlightChatHydrationTasks.removeValue(forKey: key)
                 }
             }
@@ -587,19 +638,31 @@ extension LeverStore {
             let scope = "chat:\(key)"
             let cachedRecords = await self.db.loadChatTailRecordsAsync(scope: scope, topicId: nil, runLimit: self.pageSize * 2)
             guard !Task.isCancelled, revision == self.workspaceRevision else { return }
-            if self.chatRecordsByKey[key] == nil && !cachedRecords.isEmpty {
-                let mainSessId = cachedRecords.first(where: { $0.kind == "session" && $0.type == "main" })?.id
+            if !cachedRecords.isEmpty {
+                let mainSess = cachedRecords.first(where: { $0.kind == "session" && $0.type == "main" })
+                let mainSessId = mainSess?.id
                 await self.prewarmMarkdownNow(
                     from: cachedRecords,
                     focusSessionId: mainSessId,
+                    maxPriorityRuns: 12,
                     maxConcurrent: isBackground ? 2 : 4,
                     priority: isBackground ? .utility : .userInitiated,
-                    timeout: isBackground ? .milliseconds(350) : .milliseconds(160)
+                    timeout: isBackground ? .milliseconds(300) : .milliseconds(100)
                 )
                 guard !Task.isCancelled, revision == self.workspaceRevision else { return }
-                if self.chatRecordsByKey[key] == nil {
-                    self.chatRecordsByKey[key] = self.sortRecords(cachedRecords)
+                let diff = self.mergeRecordsDiff(existing: self.chatRecordsByKey[key] ?? [], incoming: cachedRecords)
+                if !diff.changed.isEmpty {
+                    self.chatRecordsByKey[key] = diff.merged
                     self.invalidateChatCache(forKey: key)
+                }
+                let hasMainRuns: Bool = {
+                    if let mainSessId {
+                        return cachedRecords.contains { $0.kind == "run" && $0.sessionId == mainSessId && $0.superseded != true }
+                    }
+                    return cachedRecords.contains { $0.kind == "run" && $0.superseded != true }
+                }()
+                if hasMainRuns || (mainSess != nil && (mainSess?.replyCount ?? 0) == 0) {
+                    self.hydratedMainChatKeys.insert(key)
                 }
             }
         }
@@ -607,38 +670,42 @@ extension LeverStore {
         await task.value
     }
 
-    /// Kicks off high-priority local SQLite hydration & Markdown pre-warming immediately when the user
-    /// selects a Chat in the right drawer so the switch lands with formatted Markdown on Frame 0.
+    /// Kicks off high-priority local SQLite hydration, Markdown pre-warming & coalesced network refresh
+    /// immediately when the user selects a Chat so it lands ready on Frame 0.
     func prepareChatForOpen(deviceId: String, chatId: String, isPrivate: Bool) {
         guard isPaired, !deviceId.isEmpty, !chatId.isEmpty else { return }
         let key = chatKey(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate)
-        cancelBackgroundTopicPrefetches()
+        cancelBackgroundTopicPrefetches(exceptChatKey: key)
 
-        if let existing = chatRecordsByKey[key] {
+        if let existing = chatRecordsByKey[key], !existing.isEmpty {
             let mainSessId = existing.first(where: { $0.kind == "session" && $0.type == "main" })?.id
-            let ordered = orderedRunsForPrewarm(from: existing, focusSessionId: mainSessId)
-            let batches = MarkdownRenderExtractor.prewarmBatches(from: ordered)
-            if !batches.final.isEmpty || !batches.streaming.isEmpty {
-                Task(priority: .userInitiated) {
-                    await CachedMarkdownParser.shared.prewarmNow(
-                        final: batches.final,
-                        streaming: batches.streaming,
-                        maxConcurrent: 4,
-                        priority: .userInitiated,
-                        timeout: nil
-                    )
+            prewarmMarkdownUrgent(from: existing, focusSessionId: mainSessId, maxRuns: 12)
+        }
+
+        if inFlightChatRefreshTasks[key] != nil {
+            return
+        }
+        guard let sPath = spacePath else {
+            if !hydratedMainChatKeys.contains(key) && !loadedTailKeys.contains(key) && inFlightChatHydrationTasks[key] == nil {
+                let revision = workspaceRevision
+                Task(priority: .userInitiated) { [weak self] in
+                    await self?.hydrateChatTailFromDisk(chatKey: key, revision: revision, isBackground: false)
                 }
             }
             return
         }
-
-        guard inFlightChatHydrationTasks[key] == nil else { return }
         let revision = workspaceRevision
-        let task = Task<Void, Never>(priority: .userInitiated) { [weak self] in
-            guard let self else { return }
+        _ = registerInFlightChatTask(forKey: key, isBackground: false, priority: .userInitiated) { [weak self] in
+            guard let self else { return false }
             await self.hydrateChatTailFromDisk(chatKey: key, revision: revision, isBackground: false)
+            guard !Task.isCancelled, revision == self.workspaceRevision else { return false }
+            return await self.performChatRefresh(
+                key,
+                spacePath: sPath,
+                showLoading: false,
+                isBackground: false
+            )
         }
-        _ = task
     }
 
     func awaitChatReadyForSwitch(
@@ -649,7 +716,7 @@ extension LeverStore {
     ) async {
         guard isPaired, !deviceId.isEmpty, !chatId.isEmpty else { return }
         let key = chatKey(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate)
-        if chatRecordsByKey[key] == nil {
+        if !hydratedMainChatKeys.contains(key) && !loadedTailKeys.contains(key) {
             if let existing = inFlightChatHydrationTasks[key] {
                 await awaitTaskBounded(existing, timeout: timeout)
             } else {
@@ -664,7 +731,7 @@ extension LeverStore {
         }
         if let existing = chatRecordsByKey[key] {
             let mainSessId = existing.first(where: { $0.kind == "session" && $0.type == "main" })?.id
-            await prewarmMarkdownNow(from: existing, focusSessionId: mainSessId, timeout: timeout)
+            await prewarmMarkdownNow(from: existing, focusSessionId: mainSessId, maxPriorityRuns: 12, timeout: timeout)
         }
     }
 
@@ -673,10 +740,27 @@ extension LeverStore {
         let key = chatKey(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate)
         activeChatKey = key
         chatLoadErrorByKey.removeValue(forKey: key)
+        cancelBackgroundTopicPrefetches(exceptChatKey: key)
+
+        if let existing = inFlightChatRefreshTasks[key] {
+            let hasTail = hydratedMainChatKeys.contains(key) || loadedTailKeys.contains(key)
+            let insertedLoading = !hasTail && loadingChatKeys.insert(key).inserted
+            let succeeded = await existing.task.value
+            if insertedLoading {
+                loadingChatKeys.remove(key)
+            }
+            guard !Task.isCancelled, revision == workspaceRevision else { return }
+            if succeeded {
+                if activeChatKey == key, activeTopicId == nil, let sPath = spacePath {
+                    scheduleChatTopicPrefetch(forChatKey: key, spacePath: sPath)
+                }
+                return
+            }
+        }
 
         // Read the indexed tail before requesting the next Owner page, and pre-parse
         // Markdown off-main-thread before publishing so the first rendered frame never flashes raw text.
-        if chatRecordsByKey[key] == nil {
+        if !hydratedMainChatKeys.contains(key) && !loadedTailKeys.contains(key) {
             await hydrateChatTailFromDisk(chatKey: key, revision: revision, isBackground: false)
             guard !Task.isCancelled, revision == workspaceRevision else { return }
         } else if let existing = chatRecordsByKey[key] {
@@ -685,7 +769,8 @@ extension LeverStore {
         }
 
         guard let sPath = spacePath else { return }
-        await refreshChatByKey(key, spacePath: sPath, showLoading: true)
+        let hasTail = hydratedMainChatKeys.contains(key) || loadedTailKeys.contains(key)
+        await refreshChatByKey(key, spacePath: sPath, showLoading: !hasTail, recordError: true)
         if revision == workspaceRevision, activeChatKey == key, activeTopicId == nil {
             scheduleChatTopicPrefetch(forChatKey: key, spacePath: sPath)
         }
@@ -707,7 +792,7 @@ extension LeverStore {
         prewarmMarkdownBackground(from: records, focusSessionId: activeTopicId)
     }
 
-    private func orderedRunsForPrewarm(from records: [ArchiveRecord], focusSessionId: String? = nil) -> [ArchiveRecord] {
+    private nonisolated static func orderedRunsForPrewarm(from records: [ArchiveRecord], focusSessionId: String? = nil) -> [ArchiveRecord] {
         let runs = records.filter { $0.kind == "run" && $0.superseded != true }
         return runs.sorted { lhs, rhs in
             if let focusSessionId {
@@ -722,45 +807,144 @@ extension LeverStore {
         }
     }
 
+    private func prewarmMarkdownUrgent(
+        from records: [ArchiveRecord],
+        focusSessionId: String? = nil,
+        maxRuns: Int = 12
+    ) {
+        guard !records.isEmpty else { return }
+        Task.detached(priority: .userInitiated) {
+            let ordered = Self.orderedRunsForPrewarm(from: records, focusSessionId: focusSessionId)
+            guard !ordered.isEmpty else { return }
+            let prioritySlice = Array(ordered.prefix(maxRuns))
+            let batches = MarkdownRenderExtractor.prewarmBatches(from: prioritySlice)
+            if !batches.final.isEmpty || !batches.streaming.isEmpty {
+                await CachedMarkdownParser.shared.prewarmNow(
+                    final: batches.final,
+                    streaming: batches.streaming,
+                    maxConcurrent: 4,
+                    priority: .userInitiated,
+                    timeout: nil
+                )
+            }
+            if ordered.count > maxRuns {
+                let rest = Array(ordered.dropFirst(maxRuns))
+                let restBatches = MarkdownRenderExtractor.prewarmBatches(from: rest)
+                if !restBatches.final.isEmpty || !restBatches.streaming.isEmpty {
+                    CachedMarkdownParser.shared.prewarmBackground(
+                        final: restBatches.final,
+                        streaming: restBatches.streaming,
+                        maxConcurrent: 2
+                    )
+                }
+            }
+        }
+    }
+
     private func prewarmMarkdownNow(
         from records: [ArchiveRecord],
         focusSessionId: String? = nil,
+        maxPriorityRuns: Int = 12,
         maxConcurrent: Int = 4,
         priority: TaskPriority = .userInitiated,
-        timeout: Duration? = .milliseconds(250)
+        timeout: Duration? = .milliseconds(160)
     ) async {
-        let ordered = orderedRunsForPrewarm(from: records, focusSessionId: focusSessionId)
-        guard !ordered.isEmpty else { return }
-        let batches = MarkdownRenderExtractor.prewarmBatches(from: ordered)
-        guard !batches.final.isEmpty || !batches.streaming.isEmpty else { return }
-        await CachedMarkdownParser.shared.prewarmNow(
-            final: batches.final,
-            streaming: batches.streaming,
-            maxConcurrent: maxConcurrent,
-            priority: priority,
-            timeout: timeout
-        )
+        guard !records.isEmpty else { return }
+        let extracted = await Task.detached(priority: priority) { () -> (priority: (final: [String], streaming: [String]), rest: [ArchiveRecord]) in
+            let ordered = Self.orderedRunsForPrewarm(from: records, focusSessionId: focusSessionId)
+            guard !ordered.isEmpty else { return (([], []), []) }
+            let head = Array(ordered.prefix(maxPriorityRuns))
+            let tail = ordered.count > maxPriorityRuns ? Array(ordered.dropFirst(maxPriorityRuns)) : []
+            return (MarkdownRenderExtractor.prewarmBatches(from: head), tail)
+        }.value
+        let batches = extracted.priority
+        if !batches.final.isEmpty || !batches.streaming.isEmpty {
+            await CachedMarkdownParser.shared.prewarmNow(
+                final: batches.final,
+                streaming: batches.streaming,
+                maxConcurrent: maxConcurrent,
+                priority: priority,
+                timeout: timeout
+            )
+        }
+        if !extracted.rest.isEmpty {
+            let rest = extracted.rest
+            Task.detached(priority: .utility) {
+                let restBatches = MarkdownRenderExtractor.prewarmBatches(from: rest)
+                if !restBatches.final.isEmpty || !restBatches.streaming.isEmpty {
+                    CachedMarkdownParser.shared.prewarmBackground(
+                        final: restBatches.final,
+                        streaming: restBatches.streaming,
+                        maxConcurrent: 2
+                    )
+                }
+            }
+        }
     }
 
     private func prewarmMarkdownBackground(
         from records: [ArchiveRecord],
         focusSessionId: String? = nil
     ) {
-        let ordered = orderedRunsForPrewarm(from: records, focusSessionId: focusSessionId)
-        guard !ordered.isEmpty else { return }
-        let batches = MarkdownRenderExtractor.prewarmBatches(from: ordered)
-        guard !batches.final.isEmpty || !batches.streaming.isEmpty else { return }
-        CachedMarkdownParser.shared.prewarmBackground(
-            final: batches.final,
-            streaming: batches.streaming,
-            maxConcurrent: 2
-        )
+        guard !records.isEmpty else { return }
+        Task.detached(priority: .utility) {
+            let ordered = Self.orderedRunsForPrewarm(from: records, focusSessionId: focusSessionId)
+            guard !ordered.isEmpty else { return }
+            let batches = MarkdownRenderExtractor.prewarmBatches(from: ordered)
+            guard !batches.final.isEmpty || !batches.streaming.isEmpty else { return }
+            CachedMarkdownParser.shared.prewarmBackground(
+                final: batches.final,
+                streaming: batches.streaming,
+                maxConcurrent: 2
+            )
+        }
     }
 
-    func refreshChatByKey(_ key: String, spacePath overridePath: String? = nil, showLoading: Bool = false) async {
-        guard let sPath = overridePath ?? spacePath,
-              let parsed = parseChatKey(key) else { return }
+    func refreshChatByKey(
+        _ key: String,
+        spacePath overridePath: String? = nil,
+        showLoading: Bool = false,
+        recordError: Bool? = nil
+    ) async {
+        guard let sPath = overridePath ?? spacePath else { return }
+        let shouldRecordError = recordError ?? showLoading
+
+        if let existing = inFlightChatRefreshTasks[key] {
+            let insertedLoading = showLoading && loadingChatKeys.insert(key).inserted
+            let succeeded = await existing.task.value
+            if insertedLoading {
+                loadingChatKeys.remove(key)
+            }
+            if succeeded || Task.isCancelled { return }
+        }
+
+        let task = registerInFlightChatTask(
+            forKey: key,
+            isBackground: false,
+            priority: showLoading ? .userInitiated : .medium
+        ) { [weak self] in
+            guard let self else { return false }
+            return await self.performChatRefresh(
+                key,
+                spacePath: sPath,
+                showLoading: showLoading,
+                isBackground: false,
+                recordError: shouldRecordError
+            )
+        }
+        _ = await task.value
+    }
+
+    private func performChatRefresh(
+        _ key: String,
+        spacePath sPath: String,
+        showLoading: Bool,
+        isBackground: Bool,
+        recordError: Bool? = nil
+    ) async -> Bool {
+        guard let parsed = parseChatKey(key) else { return false }
         let revision = workspaceRevision
+        let shouldRecordError = recordError ?? !isBackground
 
         if showLoading {
             loadingChatKeys.insert(key)
@@ -786,18 +970,25 @@ extension LeverStore {
 
         do {
             let page = try await ownerHistory(device: parsed.deviceId, space: sPath, chat: parsed.chatId, after: afterSeq, legacy: path)
-            guard revision == workspaceRevision else { return }
+            guard !Task.isCancelled, revision == workspaceRevision else { return false }
             let incoming = page.records
             let mainSessId = incoming.first(where: { $0.kind == "session" && $0.type == "main" })?.id
                 ?? (chatRecordsByKey[key] ?? []).first(where: { $0.kind == "session" && $0.type == "main" })?.id
-            await prewarmMarkdownNow(from: incoming, focusSessionId: mainSessId, timeout: .milliseconds(220))
-            guard revision == workspaceRevision else { return }
+            await prewarmMarkdownNow(
+                from: incoming,
+                focusSessionId: mainSessId,
+                maxPriorityRuns: 12,
+                maxConcurrent: isBackground ? 2 : 4,
+                priority: isBackground ? .utility : .userInitiated,
+                timeout: isBackground ? .milliseconds(400) : .milliseconds(160)
+            )
+            guard !Task.isCancelled, revision == workspaceRevision else { return false }
             var chatChanged = false
-            let merged = mergeRecords(existing: chatRecordsByKey[key] ?? [], incoming: incoming)
-            if chatRecordsByKey[key] != merged {
-                chatRecordsByKey[key] = merged
+            let diff = mergeRecordsDiff(existing: chatRecordsByKey[key] ?? [], incoming: incoming)
+            if !diff.changed.isEmpty {
+                chatRecordsByKey[key] = diff.merged
                 chatChanged = true
-                db.upsertRecords(scope: "chat:\(key)", records: incoming)
+                db.upsertRecords(scope: "chat:\(key)", records: diff.changed)
             }
             if hasNativeOwner(parsed.deviceId) {
                 let sortedQueued = page.queuedRuns.sorted { ($0.sequence ?? 0) < ($1.sequence ?? 0) }
@@ -834,6 +1025,7 @@ extension LeverStore {
             }
             let wasInitialTail = !loadedTailKeys.contains(key)
             loadedTailKeys.insert(key)
+            hydratedMainChatKeys.insert(key)
 
             let deltaHasGap = !wasInitialTail
                 && afterSeq > 0
@@ -854,7 +1046,7 @@ extension LeverStore {
                     }
                 } else {
                     let mainSessId = incoming.first(where: { $0.kind == "session" && $0.type == "main" })?.id
-                        ?? merged.first(where: { $0.kind == "session" && $0.type == "main" })?.id
+                        ?? diff.merged.first(where: { $0.kind == "session" && $0.type == "main" })?.id
                     if let mainSessId {
                         let mainRuns = incoming.filter { $0.kind == "run" && $0.sessionId == mainSessId && $0.superseded != true }
                         let minSeq = mainRuns.compactMap(\.sequence).min() ?? 0
@@ -871,10 +1063,12 @@ extension LeverStore {
                     }
                 }
             }
+            return true
         } catch {
-            if showLoading {
+            if shouldRecordError && !(error is CancellationError) {
                 chatLoadErrorByKey[key] = error.localizedDescription
             }
+            return false
         }
     }
 
@@ -906,12 +1100,12 @@ extension LeverStore {
             let olderMainRuns = incoming.filter {
                 $0.kind == "run" && $0.sessionId == mainId && $0.superseded != true && ($0.sequence ?? Int64.max) < oldestSeq
             }
-            let merged = mergeRecords(existing: chatRecordsByKey[key] ?? [], incoming: incoming)
+            let diff = mergeRecordsDiff(existing: chatRecordsByKey[key] ?? [], incoming: incoming)
             var changed = false
-            if chatRecordsByKey[key] != merged {
-                chatRecordsByKey[key] = merged
+            if !diff.changed.isEmpty {
+                chatRecordsByKey[key] = diff.merged
                 changed = true
-                db.upsertRecords(scope: "chat:\(key)", records: incoming)
+                db.upsertRecords(scope: "chat:\(key)", records: diff.changed)
             }
             if !page.comparisons.isEmpty {
                 let mergedComps = mergeComparisons(existing: comparisonsByChatKey[key] ?? [], incoming: page.comparisons)
@@ -948,14 +1142,23 @@ extension LeverStore {
         }
     }
 
-    private func cancelBackgroundTopicPrefetches(except keepTopicKey: String? = nil) {
+    private func cancelBackgroundTopicPrefetches(exceptChatKey keepChatKey: String? = nil, exceptTopicKey keepTopicKey: String? = nil) {
         chatTopicPrefetchTask?.cancel()
         chatTopicPrefetchTask = nil
         chatTopicPrefetchTargetChatKey = nil
-        hotTopicPrefetchTask?.cancel()
-        hotTopicPrefetchTask = nil
+        feedPreloadTask?.cancel()
+        feedPreloadTask = nil
+        feedDiskHydrationTask?.cancel()
+        feedDiskHydrationTask = nil
         drawerPrewarmTask?.cancel()
         drawerPrewarmTask = nil
+        for (cKey, entry) in inFlightChatRefreshTasks where entry.isBackground && cKey != keepChatKey {
+            entry.task.cancel()
+            inFlightChatRefreshTasks.removeValue(forKey: cKey)
+        }
+        if let keepChatKey, let existing = inFlightChatRefreshTasks[keepChatKey], existing.isBackground {
+            inFlightChatRefreshTasks[keepChatKey] = (id: existing.id, task: existing.task, isBackground: false)
+        }
         for (tKey, entry) in inFlightTopicRefreshTasks where entry.isBackground && tKey != keepTopicKey {
             entry.task.cancel()
             inFlightTopicRefreshTasks.removeValue(forKey: tKey)
@@ -991,14 +1194,14 @@ extension LeverStore {
         revision: Int,
         isBackground: Bool
     ) async {
-        guard !loadedTailKeys.contains(tKey) else { return }
+        guard !hydratedTopicKeys.contains(tKey) && !loadedTailKeys.contains(tKey) else { return }
         if let existingTask = inFlightTopicDiskHydrationTasks[tKey] {
             await existingTask.value
             return
         }
         let task = Task<Void, Never>(priority: isBackground ? .utility : .userInitiated) { [weak self] in
             defer {
-                if let self, !Task.isCancelled {
+                if let self, self.workspaceRevision == revision {
                     self.inFlightTopicDiskHydrationTasks.removeValue(forKey: tKey)
                 }
             }
@@ -1006,19 +1209,25 @@ extension LeverStore {
             let scope = "chat:\(key)"
             let cachedRecords = await self.db.loadChatTailRecordsAsync(scope: scope, topicId: topicId, runLimit: self.pageSize * 2)
             guard !Task.isCancelled, revision == self.workspaceRevision, !cachedRecords.isEmpty else { return }
-            let focusRuns = cachedRecords.filter { $0.kind == "run" && $0.sessionId == topicId }
-            await self.prewarmMarkdownNow(
-                from: focusRuns.isEmpty ? cachedRecords : focusRuns,
-                focusSessionId: topicId,
-                maxConcurrent: isBackground ? 2 : 4,
-                priority: isBackground ? .utility : .userInitiated,
-                timeout: isBackground ? .milliseconds(450) : .milliseconds(200)
-            )
-            guard !Task.isCancelled, revision == self.workspaceRevision else { return }
-            let merged = self.mergeRecords(existing: self.chatRecordsByKey[key] ?? [], incoming: cachedRecords)
-            if self.chatRecordsByKey[key] != merged {
-                self.chatRecordsByKey[key] = merged
+            let focusRuns = cachedRecords.filter { $0.kind == "run" && $0.sessionId == topicId && $0.superseded != true }
+            if !focusRuns.isEmpty {
+                await self.prewarmMarkdownNow(
+                    from: focusRuns,
+                    focusSessionId: topicId,
+                    maxPriorityRuns: 12,
+                    maxConcurrent: isBackground ? 2 : 4,
+                    priority: isBackground ? .utility : .userInitiated,
+                    timeout: isBackground ? .milliseconds(300) : .milliseconds(100)
+                )
+                guard !Task.isCancelled, revision == self.workspaceRevision else { return }
+            }
+            let diff = self.mergeRecordsDiff(existing: self.chatRecordsByKey[key] ?? [], incoming: cachedRecords)
+            if !diff.changed.isEmpty {
+                self.chatRecordsByKey[key] = diff.merged
                 self.invalidateChatCache(forKey: key)
+            }
+            if !focusRuns.isEmpty {
+                self.hydratedTopicKeys.insert(tKey)
             }
         }
         inFlightTopicDiskHydrationTasks[tKey] = task
@@ -1036,30 +1245,31 @@ extension LeverStore {
         let key = chatKey(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate)
         let tKey = topicPageKey(chatKey: key, topicId: topicId)
 
-        if let diskTask = inFlightTopicDiskHydrationTasks[tKey] {
-            await awaitTaskBounded(diskTask, timeout: timeout)
+        if !hydratedTopicKeys.contains(tKey) && !loadedTailKeys.contains(tKey) {
+            if let diskTask = inFlightTopicDiskHydrationTasks[tKey] {
+                await awaitTaskBounded(diskTask, timeout: timeout)
+            } else {
+                let revision = workspaceRevision
+                let task = Task<Void, Never>(priority: .userInitiated) { [weak self] in
+                    guard let self else { return }
+                    await self.hydrateTopicTailFromDisk(
+                        chatKey: key,
+                        topicKey: tKey,
+                        topicId: topicId,
+                        revision: revision,
+                        isBackground: false
+                    )
+                }
+                await awaitTaskBounded(task, timeout: timeout)
+            }
             return
         }
         let existingTopicRuns = (chatRecordsByKey[key] ?? []).filter {
             $0.kind == "run" && $0.sessionId == topicId && $0.superseded != true
         }
         if !existingTopicRuns.isEmpty {
-            await prewarmMarkdownNow(from: existingTopicRuns, focusSessionId: topicId, timeout: timeout)
-            return
+            await prewarmMarkdownNow(from: existingTopicRuns, focusSessionId: topicId, maxPriorityRuns: 12, timeout: timeout)
         }
-        guard !loadedTailKeys.contains(tKey) else { return }
-        let revision = workspaceRevision
-        let task = Task<Void, Never>(priority: .userInitiated) { [weak self] in
-            guard let self else { return }
-            await self.hydrateTopicTailFromDisk(
-                chatKey: key,
-                topicKey: tKey,
-                topicId: topicId,
-                revision: revision,
-                isBackground: false
-            )
-        }
-        await awaitTaskBounded(task, timeout: timeout)
     }
 
     /// Quietly warms local SQLite records and Markdown cache for the top active items visible
@@ -1071,8 +1281,8 @@ extension LeverStore {
     ) {
         guard isPaired, !deviceId.isEmpty else { return }
         drawerPrewarmTask?.cancel()
-        let topTopics = Array(topics.prefix(5))
-        let topChats = Array(chats.prefix(3))
+        let topTopics = Array(topics.prefix(8))
+        let topChats = Array(chats.prefix(5))
         guard !topTopics.isEmpty || !topChats.isEmpty else { return }
         let revision = workspaceRevision
         drawerPrewarmTask = Task(priority: .utility) { [weak self] in
@@ -1082,19 +1292,14 @@ extension LeverStore {
                 }
             }
             // Let the drawer open spring finish smoothly before touching SQLite or Markdown prewarm.
-            try? await Task.sleep(for: .milliseconds(240))
+            try? await Task.sleep(for: .milliseconds(220))
             guard !Task.isCancelled, let self, revision == self.workspaceRevision else { return }
 
             for topic in topTopics {
                 guard !Task.isCancelled, revision == self.workspaceRevision else { return }
                 let key = self.chatKey(deviceId: deviceId, chatId: topic.chatId, isPrivate: topic.isPrivate)
                 let tKey = self.topicPageKey(chatKey: key, topicId: topic.id)
-                let existingRuns = (self.chatRecordsByKey[key] ?? []).filter {
-                    $0.kind == "run" && $0.sessionId == topic.id && $0.superseded != true
-                }
-                if !existingRuns.isEmpty {
-                    self.prewarmMarkdownBackground(from: existingRuns, focusSessionId: topic.id)
-                } else if !self.loadedTailKeys.contains(tKey) {
+                if !self.hydratedTopicKeys.contains(tKey) && !self.loadedTailKeys.contains(tKey) {
                     await self.hydrateTopicTailFromDisk(
                         chatKey: key,
                         topicKey: tKey,
@@ -1102,6 +1307,13 @@ extension LeverStore {
                         revision: revision,
                         isBackground: true
                     )
+                } else {
+                    let existingRuns = (self.chatRecordsByKey[key] ?? []).filter {
+                        $0.kind == "run" && $0.sessionId == topic.id && $0.superseded != true
+                    }
+                    if !existingRuns.isEmpty {
+                        self.prewarmMarkdownBackground(from: existingRuns, focusSessionId: topic.id)
+                    }
                 }
                 await Task.yield()
             }
@@ -1109,11 +1321,11 @@ extension LeverStore {
             for chat in topChats {
                 guard !Task.isCancelled, revision == self.workspaceRevision else { return }
                 let key = self.chatKey(deviceId: deviceId, chatId: chat.id, isPrivate: chat.isPrivate)
-                if let existing = self.chatRecordsByKey[key] {
+                if !self.hydratedMainChatKeys.contains(key) && !self.loadedTailKeys.contains(key) {
+                    await self.hydrateChatTailFromDisk(chatKey: key, revision: revision, isBackground: true)
+                } else if let existing = self.chatRecordsByKey[key] {
                     let mainSessId = existing.first(where: { $0.kind == "session" && $0.type == "main" })?.id
                     self.prewarmMarkdownBackground(from: existing, focusSessionId: mainSessId)
-                } else {
-                    await self.hydrateChatTailFromDisk(chatKey: key, revision: revision, isBackground: true)
                 }
                 await Task.yield()
             }
@@ -1127,31 +1339,36 @@ extension LeverStore {
         let key = chatKey(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate)
         let tKey = topicPageKey(chatKey: key, topicId: topicId)
 
-        cancelBackgroundTopicPrefetches(except: tKey)
+        cancelBackgroundTopicPrefetches(exceptTopicKey: tKey)
 
-        // Immediately warm any runs already in memory at high priority (0ms skip if cached).
+        // Immediately warm priority runs already in memory off-main-thread (0ms skip if cached).
         if let existing = chatRecordsByKey[key] {
             let topicRuns = existing.filter { $0.kind == "run" && $0.sessionId == topicId && $0.superseded != true }
             if !topicRuns.isEmpty {
-                let ordered = orderedRunsForPrewarm(from: topicRuns, focusSessionId: topicId)
-                let batches = MarkdownRenderExtractor.prewarmBatches(from: ordered)
-                if !batches.final.isEmpty || !batches.streaming.isEmpty {
-                    Task(priority: .userInitiated) {
-                        await CachedMarkdownParser.shared.prewarmNow(
-                            final: batches.final,
-                            streaming: batches.streaming,
-                            maxConcurrent: 4,
-                            priority: .userInitiated,
-                            timeout: nil
-                        )
-                    }
-                }
+                prewarmMarkdownUrgent(from: topicRuns, focusSessionId: topicId, maxRuns: 12)
             }
         }
 
         // Start a coalesced SQLite + network load immediately if not already in flight,
         // so TopicDetailView.task joins an already-running fetch instead of starting cold.
-        guard inFlightTopicRefreshTasks[tKey] == nil, let sPath = spacePath else { return }
+        if inFlightTopicRefreshTasks[tKey] != nil {
+            return
+        }
+        guard let sPath = spacePath else {
+            if !hydratedTopicKeys.contains(tKey) && !loadedTailKeys.contains(tKey) && inFlightTopicDiskHydrationTasks[tKey] == nil {
+                let revision = workspaceRevision
+                Task(priority: .userInitiated) { [weak self] in
+                    await self?.hydrateTopicTailFromDisk(
+                        chatKey: key,
+                        topicKey: tKey,
+                        topicId: topicId,
+                        revision: revision,
+                        isBackground: false
+                    )
+                }
+            }
+            return
+        }
         let revision = workspaceRevision
         _ = registerInFlightTopicTask(forKey: tKey, isBackground: false, priority: .userInitiated) { [weak self] in
             guard let self else { return false }
@@ -1182,27 +1399,24 @@ extension LeverStore {
         activeChatKey = key
         activeTopicId = topicId
         chatLoadErrorByKey.removeValue(forKey: tKey)
-        cancelBackgroundTopicPrefetches(except: tKey)
+        cancelBackgroundTopicPrefetches(exceptTopicKey: tKey)
 
         // Join an already-running prepare/prefetch task for this exact topic instead of firing a duplicate fetch.
         if let existing = inFlightTopicRefreshTasks[tKey] {
-            let insertedLoading = loadingTopicKeys.insert(tKey).inserted
+            let hasTail = hydratedTopicKeys.contains(tKey) || loadedTailKeys.contains(tKey)
+            let insertedLoading = !hasTail && loadingTopicKeys.insert(tKey).inserted
             let succeeded = await existing.task.value
             if insertedLoading {
                 loadingTopicKeys.remove(tKey)
             }
             guard !Task.isCancelled, revision == workspaceRevision else { return }
             if succeeded {
-                if let records = chatRecordsByKey[key] {
-                    let topicRuns = records.filter { $0.kind == "run" && $0.sessionId == topicId && $0.superseded != true }
-                    await prewarmMarkdownNow(from: topicRuns, focusSessionId: topicId, timeout: .milliseconds(160))
-                }
                 return
             }
         }
 
         // Hydrate focused topic tail from SQLite WAL (with Markdown pre-parsed before publishing)
-        if !loadedTailKeys.contains(tKey) {
+        if !hydratedTopicKeys.contains(tKey) && !loadedTailKeys.contains(tKey) {
             await hydrateTopicTailFromDisk(
                 chatKey: key,
                 topicKey: tKey,
@@ -1210,21 +1424,22 @@ extension LeverStore {
                 revision: revision,
                 isBackground: false
             )
-            guard revision == workspaceRevision else { return }
+            guard !Task.isCancelled, revision == workspaceRevision else { return }
         } else if let existing = chatRecordsByKey[key] {
             let topicRuns = existing.filter { $0.kind == "run" && $0.sessionId == topicId && $0.superseded != true }
-            await prewarmMarkdownNow(from: topicRuns, focusSessionId: topicId, timeout: .milliseconds(160))
-            guard revision == workspaceRevision else { return }
+            prewarmMarkdownBackground(from: topicRuns, focusSessionId: topicId)
         }
 
         guard let sPath = spacePath else { return }
+        let hasTail = hydratedTopicKeys.contains(tKey) || loadedTailKeys.contains(tKey)
         await refreshTopic(
             deviceId: deviceId,
             chatId: chatId,
             isPrivate: isPrivate,
             topicId: topicId,
             spacePath: sPath,
-            showLoading: true
+            showLoading: !hasTail,
+            recordError: true
         )
     }
 
@@ -1234,11 +1449,13 @@ extension LeverStore {
         isPrivate: Bool,
         topicId: String,
         spacePath overridePath: String? = nil,
-        showLoading: Bool = false
+        showLoading: Bool = false,
+        recordError: Bool? = nil
     ) async {
         guard let sPath = overridePath ?? spacePath else { return }
         let key = chatKey(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate)
         let tKey = topicPageKey(chatKey: key, topicId: topicId)
+        let shouldRecordError = recordError ?? showLoading
 
         if let existing = inFlightTopicRefreshTasks[tKey] {
             if showLoading {
@@ -1267,7 +1484,8 @@ extension LeverStore {
                 topicId: topicId,
                 spacePath: sPath,
                 showLoading: showLoading,
-                isBackground: false
+                isBackground: false,
+                recordError: shouldRecordError
             )
         }
         _ = await task.value
@@ -1280,11 +1498,13 @@ extension LeverStore {
         topicId: String,
         spacePath sPath: String,
         showLoading: Bool,
-        isBackground: Bool
+        isBackground: Bool,
+        recordError: Bool? = nil
     ) async -> Bool {
         let revision = workspaceRevision
         let key = chatKey(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate)
         let tKey = topicPageKey(chatKey: key, topicId: topicId)
+        let shouldRecordError = recordError ?? !isBackground
 
         if showLoading {
             loadingTopicKeys.insert(tKey)
@@ -1314,17 +1534,18 @@ extension LeverStore {
             await prewarmMarkdownNow(
                 from: incoming,
                 focusSessionId: topicId,
+                maxPriorityRuns: 12,
                 maxConcurrent: isBackground ? 2 : 4,
                 priority: isBackground ? .utility : .userInitiated,
-                timeout: isBackground ? .milliseconds(550) : .milliseconds(250)
+                timeout: isBackground ? .milliseconds(400) : .milliseconds(160)
             )
             guard !Task.isCancelled, revision == workspaceRevision else { return false }
             var topicChanged = false
-            let merged = mergeRecords(existing: chatRecordsByKey[key] ?? [], incoming: incoming)
-            if chatRecordsByKey[key] != merged {
-                chatRecordsByKey[key] = merged
+            let diff = mergeRecordsDiff(existing: chatRecordsByKey[key] ?? [], incoming: incoming)
+            if !diff.changed.isEmpty {
+                chatRecordsByKey[key] = diff.merged
                 topicChanged = true
-                db.upsertRecords(scope: "chat:\(key)", records: incoming)
+                db.upsertRecords(scope: "chat:\(key)", records: diff.changed)
             }
             if hasNativeOwner(deviceId) {
                 let sortedQueued = page.queuedRuns.sorted { ($0.sequence ?? 0) < ($1.sequence ?? 0) }
@@ -1349,6 +1570,7 @@ extension LeverStore {
             }
             let wasInitialTail = !loadedTailKeys.contains(tKey)
             loadedTailKeys.insert(tKey)
+            hydratedTopicKeys.insert(tKey)
 
             let topicRuns = incoming.filter { $0.kind == "run" && $0.sessionId == topicId && $0.superseded != true }
             let deltaHasGap = !wasInitialTail
@@ -1371,7 +1593,7 @@ extension LeverStore {
             }
             return true
         } catch {
-            if showLoading && !(error is CancellationError) {
+            if shouldRecordError && !(error is CancellationError) {
                 chatLoadErrorByKey[tKey] = error.localizedDescription
             }
             return false
@@ -1436,12 +1658,29 @@ extension LeverStore {
         }
     }
 
+    private enum FeedDiskHydrationTarget: Sendable {
+        case topic(chatKey: String, topicKey: String, topicId: String)
+        case chat(chatKey: String)
+    }
+
+    private enum FeedPreloadTarget: Sendable {
+        case topic(deviceId: String, chatId: String, isPrivate: Bool, topicId: String, cKey: String, tKey: String, sig: String)
+        case chat(cKey: String, sig: String)
+    }
+
     private func topicPrefetchSignature(id: String, status: String, unreadSequence: Int64, replyCount: Int, updatedStamp: String) -> String {
         // Avoid spamming prefetches while a topic is actively streaming; re-prefetch once settled or updated.
         if status == "running" {
             return "running:\(id)"
         }
         return "settled:\(unreadSequence):\(replyCount):\(updatedStamp)"
+    }
+
+    private func chatPrefetchSignature(row: AgentFeedRow, chat: ArchiveRecord) -> String {
+        if row.isRunning {
+            return "running:\(chat.id)"
+        }
+        return "settled:\(chat.id):\(Int(row.sortTimestamp)):\(row.pendingApprovalCount):\(chat.updatedAt ?? ""):\(row.preview)"
     }
 
     /// Quietly prefetches and pre-renders Markdown for the top recent/active/unread topics
@@ -1476,7 +1715,7 @@ extension LeverStore {
             }
 
         var candidates: [(topicId: String, tKey: String, sig: String)] = []
-        for topic in prioritizedTopics.prefix(6) {
+        for topic in prioritizedTopics.prefix(12) {
             let tKey = topicPageKey(chatKey: key, topicId: topic.id)
             let sig = topicPrefetchSignature(
                 id: topic.id,
@@ -1503,55 +1742,214 @@ extension LeverStore {
                     self.chatTopicPrefetchTargetChatKey = nil
                 }
             }
-            for item in candidates {
-                guard !Task.isCancelled,
-                      let self,
-                      self.isPaired,
-                      revision == self.workspaceRevision,
-                      self.activeChatKey == key,
-                      self.activeTopicId == nil else { break }
-                if self.prefetchedTopicSignatureByKey[item.tKey] == item.sig { continue }
-                if self.inFlightTopicRefreshTasks[item.tKey] != nil { continue }
-
-                let task = self.registerInFlightTopicTask(
-                    forKey: item.tKey,
-                    isBackground: true,
-                    priority: .utility
-                ) { [weak self] in
-                    guard let self else { return false }
-                    await self.hydrateTopicTailFromDisk(
-                        chatKey: key,
-                        topicKey: item.tKey,
-                        topicId: item.topicId,
-                        revision: revision,
-                        isBackground: true
-                    )
-                    guard !Task.isCancelled, revision == self.workspaceRevision else { return false }
-                    return await self.performTopicRefresh(
-                        deviceId: parsed.deviceId,
-                        chatId: parsed.chatId,
-                        isPrivate: parsed.isPrivate,
-                        topicId: item.topicId,
-                        spacePath: sPath,
-                        showLoading: false,
-                        isBackground: true
-                    )
+            guard let self else { return }
+            let maxConcurrency = 2
+            await withTaskGroup(of: Void.self) { group in
+                var nextIndex = 0
+                func enqueueNext() {
+                    guard nextIndex < candidates.count else { return }
+                    let item = candidates[nextIndex]
+                    nextIndex += 1
+                    group.addTask { @MainActor [weak self] in
+                        guard !Task.isCancelled,
+                              let self,
+                              self.isPaired,
+                              revision == self.workspaceRevision,
+                              self.activeChatKey == key,
+                              self.activeTopicId == nil else { return }
+                        if self.prefetchedTopicSignatureByKey[item.tKey] == item.sig { return }
+                        if self.inFlightTopicRefreshTasks[item.tKey] != nil { return }
+                        let task = self.registerInFlightTopicTask(
+                            forKey: item.tKey,
+                            isBackground: true,
+                            priority: .utility
+                        ) { [weak self] in
+                            guard let self else { return false }
+                            await self.hydrateTopicTailFromDisk(
+                                chatKey: key,
+                                topicKey: item.tKey,
+                                topicId: item.topicId,
+                                revision: revision,
+                                isBackground: true
+                            )
+                            guard !Task.isCancelled, revision == self.workspaceRevision else { return false }
+                            return await self.performTopicRefresh(
+                                deviceId: parsed.deviceId,
+                                chatId: parsed.chatId,
+                                isPrivate: parsed.isPrivate,
+                                topicId: item.topicId,
+                                spacePath: sPath,
+                                showLoading: false,
+                                isBackground: true
+                            )
+                        }
+                        let ok = await task.value
+                        if ok && revision == self.workspaceRevision {
+                            self.prefetchedTopicSignatureByKey[item.tKey] = item.sig
+                        }
+                    }
                 }
-                let ok = await task.value
-                if ok && revision == self.workspaceRevision {
-                    self.prefetchedTopicSignatureByKey[item.tKey] = item.sig
+                for _ in 0..<min(maxConcurrency, candidates.count) {
+                    enqueueNext()
                 }
-                try? await Task.sleep(for: .milliseconds(80))
+                while await group.next() != nil {
+                    guard !Task.isCancelled,
+                          self.isPaired,
+                          revision == self.workspaceRevision,
+                          self.activeChatKey == key,
+                          self.activeTopicId == nil else {
+                        group.cancelAll()
+                        break
+                    }
+                    enqueueNext()
+                }
             }
         }
     }
 
-    /// Quietly prefetches the top 4 unread/most-recent topics' latest tail page while on Home Feed
-    /// so tapping into hot topics opens instantaneously (0ms wait) with pre-parsed Markdown.
-    private func scheduleHotTopicPrefetch(spacePath: String) {
-        var candidates: [(deviceId: String, chatId: String, isPrivate: Bool, topicId: String, cKey: String, tKey: String, sig: String)] = []
+    /// Hydrates cached SQLite tails & pre-parses Markdown for top visible chats and sub-topics
+    /// immediately on the Messages screen (local disk only, zero network) so first-tap open is instant.
+    func scheduleFeedDiskHydration() {
+        guard isPaired, activeChatKey == nil, !cachedFeedRows.isEmpty else { return }
+        var urgentTargets: [FeedDiskHydrationTarget] = []
+        var normalTargets: [FeedDiskHydrationTarget] = []
+        var seenTopics: Set<String> = []
+        var seenChats: Set<String> = []
+        var topicCount = 0
+        var chatCount = 0
+        let maxTopics = 20
+        let maxChats = 12
+
+        // Pass 1: high-priority unread / approval / running topics and chats first.
         for row in cachedFeedRows {
-            for cue in row.activeTopics {
+            for cue in row.activeTopics where topicCount < maxTopics {
+                let isUrgent = cue.status == "approval" || cue.isUnread || cue.status == "running"
+                guard isUrgent else { continue }
+                let cKey = chatKey(deviceId: row.device.id, chatId: cue.chatId, isPrivate: cue.isPrivate)
+                let tKey = topicPageKey(chatKey: cKey, topicId: cue.id)
+                guard !hydratedTopicKeys.contains(tKey), !loadedTailKeys.contains(tKey), seenTopics.insert(tKey).inserted else { continue }
+                urgentTargets.append(.topic(chatKey: cKey, topicKey: tKey, topicId: cue.id))
+                topicCount += 1
+            }
+            if chatCount < maxChats,
+               let chat = row.latestChat,
+               (row.pendingApprovalCount > 0 || row.unreadSessionCount > 0 || row.isRunning) {
+                let cKey = chatKey(deviceId: row.device.id, chatId: chat.id, isPrivate: chat.isPrivate)
+                if !hydratedMainChatKeys.contains(cKey), !loadedTailKeys.contains(cKey), seenChats.insert(cKey).inserted {
+                    urgentTargets.append(.chat(chatKey: cKey))
+                    chatCount += 1
+                }
+            }
+        }
+
+        // Pass 2: remaining visible active topics & chats in Feed visual order.
+        for row in cachedFeedRows {
+            if chatCount < maxChats, let chat = row.latestChat {
+                let cKey = chatKey(deviceId: row.device.id, chatId: chat.id, isPrivate: chat.isPrivate)
+                if !hydratedMainChatKeys.contains(cKey), !loadedTailKeys.contains(cKey), seenChats.insert(cKey).inserted {
+                    normalTargets.append(.chat(chatKey: cKey))
+                    chatCount += 1
+                }
+            }
+            for cue in row.activeTopics where topicCount < maxTopics {
+                let cKey = chatKey(deviceId: row.device.id, chatId: cue.chatId, isPrivate: cue.isPrivate)
+                let tKey = topicPageKey(chatKey: cKey, topicId: cue.id)
+                guard !hydratedTopicKeys.contains(tKey), !loadedTailKeys.contains(tKey), seenTopics.insert(tKey).inserted else { continue }
+                normalTargets.append(.topic(chatKey: cKey, topicKey: tKey, topicId: cue.id))
+                topicCount += 1
+            }
+            if topicCount >= maxTopics && chatCount >= maxChats { break }
+        }
+
+        let targets = urgentTargets + normalTargets
+        guard !targets.isEmpty else { return }
+
+        feedDiskHydrationTask?.cancel()
+        let revision = workspaceRevision
+        feedDiskHydrationTask = Task(priority: .utility) { [weak self] in
+            defer {
+                if let self, self.workspaceRevision == revision {
+                    self.feedDiskHydrationTask = nil
+                }
+            }
+            guard let self else { return }
+            let maxConcurrency = 2
+            await withTaskGroup(of: Void.self) { group in
+                var nextIndex = 0
+                func enqueueNext() {
+                    guard nextIndex < targets.count else { return }
+                    let target = targets[nextIndex]
+                    nextIndex += 1
+                    group.addTask { @MainActor [weak self] in
+                        guard !Task.isCancelled,
+                              let self,
+                              self.isPaired,
+                              revision == self.workspaceRevision,
+                              self.activeChatKey == nil else { return }
+                        switch target {
+                        case let .topic(cKey, tKey, topicId):
+                            await self.hydrateTopicTailFromDisk(
+                                chatKey: cKey,
+                                topicKey: tKey,
+                                topicId: topicId,
+                                revision: revision,
+                                isBackground: true
+                            )
+                        case let .chat(cKey):
+                            await self.hydrateChatTailFromDisk(
+                                chatKey: cKey,
+                                revision: revision,
+                                isBackground: true
+                            )
+                        }
+                    }
+                }
+                for _ in 0..<min(maxConcurrency, targets.count) {
+                    enqueueNext()
+                }
+                while await group.next() != nil {
+                    guard !Task.isCancelled,
+                          self.isPaired,
+                          revision == self.workspaceRevision,
+                          self.activeChatKey == nil else {
+                        group.cancelAll()
+                        break
+                    }
+                    enqueueNext()
+                }
+            }
+        }
+    }
+
+    func scheduleFeedPreloadIfNeeded() {
+        guard isPaired, activeChatKey == nil else { return }
+        scheduleFeedDiskHydration()
+        if let sPath = spacePath {
+            scheduleFeedPreload(spacePath: sPath)
+        }
+    }
+
+    /// Quietly prefetches the tail pages and pre-parses Markdown for visible chats & active sub-topics
+    /// directly on the Messages page so opening any chat or sub-topic lands directly at the target
+    /// scroll position with zero waiting and zero repositioning.
+    func scheduleFeedPreload(spacePath: String) {
+        guard isPaired, activeChatKey == nil, !cachedFeedRows.isEmpty else { return }
+        if feedPreloadTask != nil { return }
+
+        var urgentTargets: [FeedPreloadTarget] = []
+        var normalTargets: [FeedPreloadTarget] = []
+        var seenTopics: Set<String> = []
+        var seenChats: Set<String> = []
+        var topicCount = 0
+        var chatCount = 0
+        let maxTopics = 16
+        let maxChats = 10
+
+        // Pass 1: unread / approval / running sub-topics and chats first.
+        for row in cachedFeedRows {
+            for cue in row.activeTopics where topicCount < maxTopics {
+                let isUrgent = cue.status == "approval" || cue.isUnread || cue.status == "running"
+                guard isUrgent else { continue }
                 let cKey = chatKey(deviceId: row.device.id, chatId: cue.chatId, isPrivate: cue.isPrivate)
                 let tKey = topicPageKey(chatKey: cKey, topicId: cue.id)
                 let sig = topicPrefetchSignature(
@@ -1561,58 +1959,174 @@ extension LeverStore {
                     replyCount: cue.replyCount,
                     updatedStamp: "\(cue.pendingCount):\(cue.preview)"
                 )
+                guard seenTopics.insert(tKey).inserted else { continue }
+                topicCount += 1
                 guard prefetchedTopicSignatureByKey[tKey] != sig else { continue }
-                candidates.append((row.device.id, cue.chatId, cue.isPrivate, cue.id, cKey, tKey, sig))
-                if candidates.count >= 4 { break }
+                urgentTargets.append(.topic(
+                    deviceId: row.device.id,
+                    chatId: cue.chatId,
+                    isPrivate: cue.isPrivate,
+                    topicId: cue.id,
+                    cKey: cKey,
+                    tKey: tKey,
+                    sig: sig
+                ))
             }
-            if candidates.count >= 4 { break }
+            if chatCount < maxChats,
+               let chat = row.latestChat,
+               (row.pendingApprovalCount > 0 || row.unreadSessionCount > 0 || row.isRunning) {
+                let cKey = chatKey(deviceId: row.device.id, chatId: chat.id, isPrivate: chat.isPrivate)
+                let sig = chatPrefetchSignature(row: row, chat: chat)
+                if seenChats.insert(cKey).inserted {
+                    chatCount += 1
+                    if prefetchedChatSignatureByKey[cKey] != sig {
+                        urgentTargets.append(.chat(cKey: cKey, sig: sig))
+                    }
+                }
+            }
         }
-        guard !candidates.isEmpty else { return }
 
-        hotTopicPrefetchTask?.cancel()
-        let revision = workspaceRevision
-        hotTopicPrefetchTask = Task(priority: .utility) { [weak self] in
-            defer {
-                if let self { self.hotTopicPrefetchTask = nil }
+        // Pass 2: remaining visible active topics & chats in Feed visual order.
+        for row in cachedFeedRows {
+            if chatCount < maxChats, let chat = row.latestChat {
+                let cKey = chatKey(deviceId: row.device.id, chatId: chat.id, isPrivate: chat.isPrivate)
+                let sig = chatPrefetchSignature(row: row, chat: chat)
+                if seenChats.insert(cKey).inserted {
+                    chatCount += 1
+                    if prefetchedChatSignatureByKey[cKey] != sig {
+                        normalTargets.append(.chat(cKey: cKey, sig: sig))
+                    }
+                }
             }
-            for item in candidates {
-                guard !Task.isCancelled,
-                      let self,
-                      self.isPaired,
-                      revision == self.workspaceRevision,
-                      self.activeChatKey == nil else { break }
-                if self.prefetchedTopicSignatureByKey[item.tKey] == item.sig { continue }
-                if self.inFlightTopicRefreshTasks[item.tKey] != nil { continue }
+            for cue in row.activeTopics where topicCount < maxTopics {
+                let cKey = chatKey(deviceId: row.device.id, chatId: cue.chatId, isPrivate: cue.isPrivate)
+                let tKey = topicPageKey(chatKey: cKey, topicId: cue.id)
+                let sig = topicPrefetchSignature(
+                    id: cue.id,
+                    status: cue.status,
+                    unreadSequence: cue.unreadSequence,
+                    replyCount: cue.replyCount,
+                    updatedStamp: "\(cue.pendingCount):\(cue.preview)"
+                )
+                guard seenTopics.insert(tKey).inserted else { continue }
+                topicCount += 1
+                guard prefetchedTopicSignatureByKey[tKey] != sig else { continue }
+                normalTargets.append(.topic(
+                    deviceId: row.device.id,
+                    chatId: cue.chatId,
+                    isPrivate: cue.isPrivate,
+                    topicId: cue.id,
+                    cKey: cKey,
+                    tKey: tKey,
+                    sig: sig
+                ))
+            }
+            if topicCount >= maxTopics && chatCount >= maxChats { break }
+        }
 
-                let task = self.registerInFlightTopicTask(
-                    forKey: item.tKey,
-                    isBackground: true,
-                    priority: .utility
-                ) { [weak self] in
-                    guard let self else { return false }
-                    await self.hydrateTopicTailFromDisk(
-                        chatKey: item.cKey,
-                        topicKey: item.tKey,
-                        topicId: item.topicId,
-                        revision: revision,
-                        isBackground: true
-                    )
-                    guard !Task.isCancelled, revision == self.workspaceRevision else { return false }
-                    return await self.performTopicRefresh(
-                        deviceId: item.deviceId,
-                        chatId: item.chatId,
-                        isPrivate: item.isPrivate,
-                        topicId: item.topicId,
-                        spacePath: spacePath,
-                        showLoading: false,
-                        isBackground: true
-                    )
+        let targets = urgentTargets + normalTargets
+        guard !targets.isEmpty else { return }
+
+        let revision = workspaceRevision
+        feedPreloadTask = Task(priority: .utility) { [weak self] in
+            defer {
+                if let self, self.workspaceRevision == revision {
+                    self.feedPreloadTask = nil
                 }
-                let ok = await task.value
-                if ok && revision == self.workspaceRevision {
-                    self.prefetchedTopicSignatureByKey[item.tKey] = item.sig
+            }
+            guard let self else { return }
+            let maxConcurrency = 3
+            await withTaskGroup(of: Void.self) { group in
+                var nextIndex = 0
+                func enqueueNext() {
+                    guard nextIndex < targets.count else { return }
+                    let target = targets[nextIndex]
+                    nextIndex += 1
+                    group.addTask { @MainActor [weak self] in
+                        await self?.runFeedPreloadTarget(target, spacePath: spacePath, revision: revision)
+                    }
                 }
-                try? await Task.sleep(for: .milliseconds(80))
+                for _ in 0..<min(maxConcurrency, targets.count) {
+                    enqueueNext()
+                }
+                while await group.next() != nil {
+                    guard !Task.isCancelled,
+                          self.isPaired,
+                          revision == self.workspaceRevision,
+                          self.activeChatKey == nil else {
+                        group.cancelAll()
+                        break
+                    }
+                    enqueueNext()
+                }
+            }
+        }
+    }
+
+    private func runFeedPreloadTarget(_ target: FeedPreloadTarget, spacePath: String, revision: Int) async {
+        guard !Task.isCancelled,
+              isPaired,
+              revision == workspaceRevision,
+              activeChatKey == nil else { return }
+
+        switch target {
+        case let .topic(deviceId, chatId, isPrivate, topicId, cKey, tKey, sig):
+            if prefetchedTopicSignatureByKey[tKey] == sig { return }
+            if inFlightTopicRefreshTasks[tKey] != nil { return }
+            let task = registerInFlightTopicTask(
+                forKey: tKey,
+                isBackground: true,
+                priority: .utility
+            ) { [weak self] in
+                guard let self else { return false }
+                await self.hydrateTopicTailFromDisk(
+                    chatKey: cKey,
+                    topicKey: tKey,
+                    topicId: topicId,
+                    revision: revision,
+                    isBackground: true
+                )
+                guard !Task.isCancelled, revision == self.workspaceRevision else { return false }
+                return await self.performTopicRefresh(
+                    deviceId: deviceId,
+                    chatId: chatId,
+                    isPrivate: isPrivate,
+                    topicId: topicId,
+                    spacePath: spacePath,
+                    showLoading: false,
+                    isBackground: true
+                )
+            }
+            let ok = await task.value
+            if ok && revision == workspaceRevision {
+                prefetchedTopicSignatureByKey[tKey] = sig
+            }
+
+        case let .chat(cKey, sig):
+            if prefetchedChatSignatureByKey[cKey] == sig { return }
+            if inFlightChatRefreshTasks[cKey] != nil { return }
+            let task = registerInFlightChatTask(
+                forKey: cKey,
+                isBackground: true,
+                priority: .utility
+            ) { [weak self] in
+                guard let self else { return false }
+                await self.hydrateChatTailFromDisk(
+                    chatKey: cKey,
+                    revision: revision,
+                    isBackground: true
+                )
+                guard !Task.isCancelled, revision == self.workspaceRevision else { return false }
+                return await self.performChatRefresh(
+                    cKey,
+                    spacePath: spacePath,
+                    showLoading: false,
+                    isBackground: true
+                )
+            }
+            let ok = await task.value
+            if ok && revision == workspaceRevision {
+                prefetchedChatSignatureByKey[cKey] = sig
             }
         }
     }
@@ -1647,12 +2161,12 @@ extension LeverStore {
             let olderTopicRuns = incoming.filter {
                 $0.kind == "run" && $0.sessionId == topicId && $0.superseded != true && ($0.sequence ?? Int64.max) < oldestSeq
             }
-            let merged = mergeRecords(existing: chatRecordsByKey[key] ?? [], incoming: incoming)
+            let diff = mergeRecordsDiff(existing: chatRecordsByKey[key] ?? [], incoming: incoming)
             var changed = false
-            if chatRecordsByKey[key] != merged {
-                chatRecordsByKey[key] = merged
+            if !diff.changed.isEmpty {
+                chatRecordsByKey[key] = diff.merged
                 changed = true
-                db.upsertRecords(scope: "chat:\(key)", records: incoming)
+                db.upsertRecords(scope: "chat:\(key)", records: diff.changed)
             }
             if !page.comparisons.isEmpty {
                 let mergedComps = mergeComparisons(existing: comparisonsByChatKey[key] ?? [], incoming: page.comparisons)
@@ -1689,14 +2203,27 @@ extension LeverStore {
     }
 
     private func mergeRecords(existing: [ArchiveRecord], incoming: [ArchiveRecord]) -> [ArchiveRecord] {
+        mergeRecordsDiff(existing: existing, incoming: incoming).merged
+    }
+
+    private func mergeRecordsDiff(existing: [ArchiveRecord], incoming: [ArchiveRecord]) -> (merged: [ArchiveRecord], changed: [ArchiveRecord]) {
+        guard !incoming.isEmpty else { return (existing, []) }
         var map: [String: ArchiveRecord] = Dictionary(minimumCapacity: existing.count + incoming.count)
         for r in existing {
             map["\(r.kind):\(r.id)"] = r
         }
+        var changed: [ArchiveRecord] = []
         for r in incoming {
-            map["\(r.kind):\(r.id)"] = r
+            let k = "\(r.kind):\(r.id)"
+            if map[k] != r {
+                map[k] = r
+                changed.append(r)
+            }
         }
-        return sortRecords(Array(map.values))
+        if changed.isEmpty {
+            return (existing, [])
+        }
+        return (sortRecords(Array(map.values)), changed)
     }
 
     private func applyArchivePage(existing: [ArchiveRecord], page: ArchivePage) -> [ArchiveRecord] {
