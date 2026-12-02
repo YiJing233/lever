@@ -6690,7 +6690,8 @@ test("topic previews stay recent while its tab loads full history and preserves 
       )
       .toBe(`${run.id}:completed`);
   }
-  await expect(topic.locator(".topic-preview")).toHaveCount(3);
+  await expect(topic.locator(".topic-preview")).toHaveCount(5);
+  await expect(topic.locator(".topic-preview-earlier")).toBeVisible();
   await expect(topic.locator(".topic-previews")).toContainText("第 41 次补充");
   await expect(topic.locator(".topic-previews")).not.toContainText(
     "第 1 次补充",
@@ -6749,7 +6750,7 @@ test("topic previews stay recent while its tab loads full history and preserves 
   await expect(
     sidebar.getByRole("button", { name: "加载较早回复" }),
   ).toHaveCount(0);
-  await expect(topic.locator(".topic-preview")).toHaveCount(3);
+  await expect(topic.locator(".topic-preview")).toHaveCount(5);
   await expect(topic.locator(".topic-previews")).toContainText("第 41 次补充");
   await page.setViewportSize({ width: 560, height: 900 });
   await page

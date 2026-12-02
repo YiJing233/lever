@@ -14,6 +14,7 @@ import type {
   SessionView,
 } from "@/api/types.gen";
 import type { WorkspaceTab } from "@/components/workbench/useWorkspaces";
+import { TOPIC_PREVIEW_RUN_LIMIT } from "./topicPreview";
 
 export const initialHistoryPageSize = 12;
 export const historyPageSize = 40;
@@ -149,7 +150,7 @@ export function topicPreviewQuery(sessionId: string) {
     queryKey: ["session", sessionId, "preview"],
     queryFn: ({ signal }) =>
       api<SessionRuns>(
-        `/sessions/${sessionId}/runs?before=0&limit=3&toolOutput=lazy&steps=lazy`,
+        `/sessions/${sessionId}/runs?before=0&limit=${TOPIC_PREVIEW_RUN_LIMIT}&toolOutput=lazy&steps=lazy`,
         undefined,
         "GET",
         signal,

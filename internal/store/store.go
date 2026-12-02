@@ -1394,7 +1394,7 @@ LEFT JOIN channel_deliveries d ON d.run_id=r.id AND d.part='answer'
 			preview, err := List[model.Run](ctx, tx, `SELECT `+RunWithWaitingOn+` FROM runs r
 LEFT JOIN channel_deliveries d ON d.run_id=r.id AND d.part='answer'
 WHERE r.session_id=? AND r.position<? AND r.status NOT IN ('queued','steering','steered','cancelled')
-ORDER BY r.position DESC LIMIT 3`, item.SessionID, int64(1)<<62)
+ORDER BY r.position DESC LIMIT 5`, item.SessionID, int64(1)<<62)
 			if err != nil {
 				return v, err
 			}

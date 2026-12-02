@@ -17,13 +17,14 @@ import { AnimatePresence, motion } from "motion/react";
 import { useTranslation } from "react-i18next";
 import {
   ArrowLeft,
+  ChevronRight,
   CornerUpLeft,
+  EllipsisVertical,
   Maximize2,
   MessageCircle,
   Minimize2,
   Monitor,
   Pin,
-  UserRound,
 } from "lucide-react";
 import { active, api, fetchLocalOverview } from "@/api/client";
 import type {
@@ -83,6 +84,7 @@ import {
 } from "./ActiveDelegationsBar";
 import { useFocusComposer } from "./useFocusComposer";
 import { TopicSourceContent } from "./TopicSourceContent";
+import { buildTopicPreview } from "./topicPreview";
 import { WaitingDependencies } from "./WaitingDependencies";
 import { formatChannelOrigin } from "./conversationTitle";
 import {
@@ -126,6 +128,17 @@ function mergeTopicRuns(
       runs.set(run.sequence, run);
   }
   return [...runs.values()].sort((a, b) => a.sequence - b.sequence);
+}
+
+function TopicUserAvatar() {
+  return (
+    <span className="topic-avatar" aria-hidden="true">
+      <svg viewBox="0 0 20 20" fill="currentColor">
+        <circle cx="10" cy="7.4" r="3.2" />
+        <path d="M3.6 20v-1.4c0-3.42 2.86-6.2 6.4-6.2s6.4 2.78 6.4 6.2V20Z" />
+      </svg>
+    </span>
+  );
 }
 
 export function topicTitle(session: Session, root?: Run) {
@@ -187,47 +200,16 @@ export function Topic({
   );
   const intent = conversationIntent(session.chatId, session.id);
   const latest = runs.at(-1) ?? root;
-  const preview = runs
-    .flatMap((run) => {
-      const output: { id: string; user: boolean; text: string }[] = [];
-      for (const item of run.items) {
-        if (item.kind === "user" && item.message) {
-          output.push({
-            id: `${run.id}:${item.id}`,
-            user: true,
-            text:
-              item.message.input ||
-              item.message.quote?.text ||
-              item.message.attachments.map((file) => file.name).join(", "),
-          });
-        } else if (item.kind === "text" && item.text.trim()) {
-          const previous = output.at(-1);
-          if (previous && !previous.user) previous.text += " " + item.text;
-          else
-            output.push({
-              id: `${run.id}:${item.id}`,
-              user: false,
-              text: item.text,
-            });
-        }
-      }
-      return [
-        ...(run.id === root.id
-          ? []
-          : [
-              {
-                id: `${run.id}-input`,
-                user: true,
-                text:
-                  run.input ||
-                  run.quote?.text ||
-                  run.attachments.map((file) => file.name).join(", "),
-              },
-            ]),
-        ...output,
-      ];
-    })
-    .slice(-3);
+  const preview = useMemo(
+    () =>
+      buildTopicPreview({
+        root,
+        runs,
+        replyCount: props.replyCount,
+        previewLoaded: !query.isPending,
+      }),
+    [root, runs, props.replyCount, query.isPending],
+  );
   const title = topicTitle(session, root) || t("chat.topic");
   const channelSource = formatChannelOrigin(session.channel, t);
   const channelDelivery =
@@ -292,7 +274,7 @@ export function Topic({
         }
       >
         <Separator />
-        {preview.length > 0 && (
+        {preview.items.length > 0 && (
           <button
             className="topic-open"
             aria-label={t("chat.openTopic", { title })}
@@ -305,27 +287,44 @@ export function Topic({
             onClick={onOpen}
             {...intent}
           >
-            <ItemGroup className="topic-previews gap-1">
-              {preview.map((message) => (
+            {preview.hasEarlier && (
+              <span className="topic-preview-earlier">
+                <span className="topic-preview-earlier-rail" aria-hidden="true">
+                  <EllipsisVertical size={13} />
+                </span>
+                <span className="topic-preview-earlier-label">
+                  {preview.hiddenCount !== undefined
+                    ? t("chat.viewEarlierRepliesCount", {
+                        count: preview.hiddenCount,
+                      })
+                    : t("chat.viewEarlierReplies")}
+                  <ChevronRight size={12} aria-hidden="true" />
+                </span>
+              </span>
+            )}
+            <ItemGroup className="topic-previews">
+              {preview.items.map((message) => (
                 <Item
                   size="xs"
-                  className="topic-preview flex-nowrap p-0"
+                  className="topic-preview flex-nowrap items-start border-0 p-0"
                   key={message.id}
                 >
-                  <ItemMedia>
+                  <ItemMedia className="topic-preview-media">
                     {message.user ? (
-                      <span className="topic-avatar" aria-hidden="true">
-                        <UserRound size={12} />
-                      </span>
+                      <TopicUserAvatar />
                     ) : (
                       <AgentAvatar agent={agent} size="sm" />
                     )}
                   </ItemMedia>
-                  <ItemContent className="min-w-0 flex-row items-baseline group-data-[size=xs]/item:gap-2">
-                    {!message.user && (
-                      <span className="topic-preview-author">{agent.name}</span>
-                    )}
-                    <span className="topic-preview-text">{message.text}</span>
+                  <ItemContent className="min-w-0">
+                    <span className="topic-preview-body">
+                      {!message.user && (
+                        <span className="topic-preview-author">
+                          {agent.name}
+                        </span>
+                      )}
+                      <span className="topic-preview-text">{message.text}</span>
+                    </span>
                   </ItemContent>
                 </Item>
               ))}
