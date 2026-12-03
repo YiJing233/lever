@@ -18,13 +18,14 @@ import type {
   TaskExecution,
 } from "./types.gen";
 import { applyRunProgress, progressHistory, progressRuns } from "./runProgress.ts";
+import { subscribeChannel } from "./realtime.ts";
 import {
   apiBaseUrl,
   apiUrl,
   getPeerNode,
   isPeerMode,
   peerApi,
-  peerEventsUrl,
+  peerRealtimeConfig,
   setPeerNode,
   type PeerNodeConfig,
 } from "./peerTransport.ts";
@@ -207,10 +208,10 @@ function sameConversation(a: Conversation, b: Conversation) {
   );
 }
 
-export function connectEvents(after: number, onEvent?: (event: Event) => void) {
-  const stream = new EventSource(peerEventsUrl(after));
-  stream.addEventListener("run-progress", ({ data }) => {
-    const event = JSON.parse(data) as Event;
+export function connectEvents(_after: number, onEvent?: (event: Event) => void) {
+  const rt = peerRealtimeConfig();
+
+  const applyProgress = (event: Event) => {
     notifyManager.batch(() => {
       queryClient.setQueryData<Overview>(["overview"], (old) => {
         const runs = old && progressRuns(old.runs, event);
@@ -235,7 +236,8 @@ export function connectEvents(after: number, onEvent?: (event: Event) => void) {
           predicate: (query) => query.queryKey.length === 2,
         },
         (old) => {
-          const index = old?.findIndex((item) => item.run.id === event.runId) ?? -1;
+          const index =
+            old?.findIndex((item) => item.run.id === event.runId) ?? -1;
           if (!old || index < 0) return;
           const run = applyRunProgress(old[index].run, event);
           if (run === old[index].run) return;
@@ -245,13 +247,29 @@ export function connectEvents(after: number, onEvent?: (event: Event) => void) {
         },
       );
     });
-  });
-  stream.addEventListener("reset", () => {
-    void queryClient.invalidateQueries();
-  });
-  stream.onmessage = ({ data }) =>
+  };
+
+  // Deduplicate persisted events received on both overview and active chat channels.
+  const seenSeq = new Map<string, number>();
+  const handleEvent = (event: Event) => {
+    if (!event || typeof event !== "object") return;
+    if (event.type === "run-progress") {
+      applyProgress(event);
+      return;
+    }
+    if (event.sequence > 0 && !event.run && !event.request) {
+      const prev = seenSeq.get(event.chatId || "") ?? 0;
+      if (event.sequence <= prev) return;
+    }
+    if (event.sequence > 0 && (event.run || event.request)) {
+      const key = event.chatId || "";
+      seenSeq.set(key, Math.max(seenSeq.get(key) ?? 0, event.sequence));
+    }
     notifyManager.batch(() => {
-      const event = JSON.parse(data) as Event;
+      if (event.type === "reset") {
+        void queryClient.invalidateQueries();
+        return;
+      }
       onEvent?.(event);
     if (
       ["work-items", "external-tasks", "automation-runs"].includes(event.type)
@@ -310,6 +328,39 @@ export function connectEvents(after: number, onEvent?: (event: Event) => void) {
           { updatedAt: state.dataUpdatedAt },
         );
       }
+      return;
+    }
+    if (event.type === "conversation-cleared") {
+      const state = queryClient.getQueryState<Overview>(["overview"]);
+      const clearedSeq = event.clearedSequence ?? 0;
+      const conversation = event.sessionId
+        ? state?.data?.conversations.find(
+            (item) =>
+              item.id === event.sessionId &&
+              (!event.nodeId || event.nodeId === item.nodeId),
+          )
+        : undefined;
+      if (
+        conversation &&
+        state?.fetchStatus === "idle" &&
+        !state.isInvalidated &&
+        (conversation.clearedSequence ?? 0) !== clearedSeq
+      ) {
+        queryClient.setQueryData<Overview>(
+          ["overview"],
+          (old) =>
+            old && {
+              ...old,
+              conversations: old.conversations.map((item) =>
+                item === conversation
+                  ? { ...item, clearedSequence: clearedSeq }
+                  : item,
+              ),
+            },
+          { updatedAt: state.dataUpdatedAt },
+        );
+      }
+      void queryClient.invalidateQueries({ queryKey: ["overview"] });
       return;
     }
     if (event.type === "channel-delivery") {
@@ -661,5 +712,89 @@ export function connectEvents(after: number, onEvent?: (event: Event) => void) {
       });
     }
     });
-  return () => stream.close();
+  };
+
+  const invalidateAll = () => {
+    void queryClient.invalidateQueries();
+  };
+
+  let overviewInitialSubDone = false;
+  const unsubOverview = subscribeChannel<Event>(rt.wsPath, rt.overviewChannel, {
+    onMessage: handleEvent,
+    onGap: invalidateAll,
+    onSubscribed: ({ wasRecovering }) => {
+      if (wasRecovering || overviewInitialSubDone) return;
+      overviewInitialSubDone = true;
+      // If overview finished fetching before the WS subscription became active,
+      // run one background revalidation to close any initial bootstrap gap.
+      const state = queryClient.getQueryState(["overview"]);
+      if (state && state.dataUpdatedAt > 0) {
+        void queryClient.invalidateQueries({ queryKey: ["overview"] });
+      }
+    },
+  });
+  const unsubWorks = subscribeChannel<Event>(rt.wsPath, rt.worksChannel, {
+    onMessage: handleEvent,
+    onGap: invalidateAll,
+  });
+
+  // Automatically subscribe/unsubscribe active ["chat", chatId] channels over
+  // the exact same multiplexed Centrifuge WebSocket.
+  const chatSubs = new Map<string, () => void>();
+  const syncActiveChats = () => {
+    const activeChatIds = new Set<string>();
+    for (const q of queryClient.getQueryCache().getAll()) {
+      if (
+        q.getObserversCount() > 0 &&
+        q.queryKey[0] === "chat" &&
+        typeof q.queryKey[1] === "string" &&
+        q.queryKey[1]
+      ) {
+        activeChatIds.add(q.queryKey[1]);
+      }
+    }
+    for (const [chatId, stop] of chatSubs) {
+      if (!activeChatIds.has(chatId)) {
+        stop();
+        chatSubs.delete(chatId);
+      }
+    }
+    for (const chatId of activeChatIds) {
+      if (chatSubs.has(chatId)) continue;
+      let chatInitialSubDone = false;
+      const stopChat = subscribeChannel<Event>(rt.wsPath, rt.chatChannel(chatId), {
+        onMessage: handleEvent,
+        onGap: () => {
+          void queryClient.invalidateQueries({ queryKey: ["chat", chatId] });
+          void queryClient.invalidateQueries({ queryKey: ["overview"] });
+        },
+        onSubscribed: ({ wasRecovering }) => {
+          if (wasRecovering || chatInitialSubDone) return;
+          chatInitialSubDone = true;
+          const state = queryClient.getQueryState(["chat", chatId]);
+          if (state && state.dataUpdatedAt > 0) {
+            void queryClient.invalidateQueries({ queryKey: ["chat", chatId] });
+          }
+        },
+      });
+      const stopLive = subscribeChannel<Event>(rt.wsPath, rt.liveChannel(chatId), {
+        onMessage: handleEvent,
+      });
+      chatSubs.set(chatId, () => {
+        stopChat();
+        stopLive();
+      });
+    }
+  };
+
+  syncActiveChats();
+  const unsubCache = queryClient.getQueryCache().subscribe(syncActiveChats);
+
+  return () => {
+    unsubCache();
+    for (const stop of chatSubs.values()) stop();
+    chatSubs.clear();
+    unsubOverview();
+    unsubWorks();
+  };
 }

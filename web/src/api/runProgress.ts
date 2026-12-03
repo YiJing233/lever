@@ -1,6 +1,10 @@
 import type { InfiniteData } from "@tanstack/react-query";
 import type { Event, Run } from "./types.gen";
 
+// Track the highest applied latest-wins revision per (runId:itemId) so
+// out-of-order frames never regress visible streaming text.
+const latestProgressRev = new Map<string, number>();
+
 export function applyRunProgress(run: Run, event: Event): Run {
   const patch = event.progress;
   if (!patch || run.id !== event.runId || run.status !== "running") return run;
@@ -8,13 +12,38 @@ export function applyRunProgress(run: Run, event: Event): Run {
   const item = run.items?.[index];
   if (!item || item.kind !== patch.kind || item.status !== "running")
     return run;
-  const text = patch.base + patch.append;
-  if (
-    !item.text.startsWith(patch.base) ||
-    !text.startsWith(item.text) ||
-    text === item.text
-  )
-    return run;
+
+  const key = `${run.id}:${patch.id}`;
+  const rev = patch.rev ?? 0;
+  const prevRev = latestProgressRev.get(key) ?? 0;
+  if (rev > 0 && rev < prevRev) return run;
+
+  let text: string;
+  if (typeof patch.text === "string" && patch.text.length > 0) {
+    // Latest-wins direct replacement: resilient to dropped intermediate frames.
+    text = patch.text;
+    if (text === item.text || (rev === 0 && text.length < item.text.length)) {
+      return run;
+    }
+  } else {
+    const base = patch.base ?? "";
+    const append = patch.append ?? "";
+    text = base + append;
+    if (
+      !item.text.startsWith(base) ||
+      !text.startsWith(item.text) ||
+      text === item.text
+    ) {
+      return run;
+    }
+  }
+
+  if (rev > 0) {
+    if (latestProgressRev.size > 512) {
+      latestProgressRev.clear();
+    }
+    latestProgressRev.set(key, rev);
+  }
   const items = run.items!.slice();
   items[index] = { ...item, text };
   return { ...run, items };

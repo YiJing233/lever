@@ -3,6 +3,7 @@ import {
   queryClient,
   setPeerNode,
 } from "@/api/client";
+import { subscribeChannel } from "@/api/realtime";
 import {
   useCallback,
   useEffect,
@@ -70,7 +71,6 @@ import { useTheme, type Theme } from "@/hooks/useTheme";
 import { cn } from "@/lib/utils";
 import type {
   Device,
-  InboxItem,
   NodeDescriptor,
   PushNotice,
   Record as Shared,
@@ -81,7 +81,6 @@ import {
   clearNodeState,
   type NodeOverview,
 } from "@/features/nodes/nodes";
-import { fetchArchive, savedArchive } from "./archive";
 import {
   clearSaved,
   pairPhone,
@@ -97,7 +96,6 @@ import {
   type DeviceFilterKind,
   type HubSettingsSection,
 } from "./Devices";
-import { Conversation, type Command } from "./Conversation";
 import { createTaskFromChat, NewTask, TaskDetail } from "./Tasks";
 import { HubNavIcon, LeverMark } from "./ui";
 import "./hub.css";
@@ -486,6 +484,10 @@ function Workbench({
         { queryKey: [key] },
         { cancelRefetch: false },
       );
+      void queryClient.invalidateQueries(
+        { queryKey: ["overview"] },
+        { cancelRefetch: false },
+      );
     };
     const wake = () => {
       if (document.visibilityState !== "hidden") sync();
@@ -544,10 +546,14 @@ function Workbench({
       void openNotice().catch(() => {});
       document.addEventListener("visibilitychange", watch);
     }
-    const stream =
-      transport.kind === "web" ? new EventSource(path + "/events") : undefined;
-    if (stream) stream.onmessage = sync;
-    const timer = setInterval(wake, stream ? 60000 : 4000);
+    const closeStream =
+      transport.kind === "web"
+        ? subscribeChannel(path + "/realtime", "space:" + space.id, {
+            onMessage: sync,
+            onGap: sync,
+          })
+        : undefined;
+    const timer = setInterval(wake, closeStream ? 60000 : 4000);
     return () => {
       alive = false;
       off?.();
@@ -556,7 +562,7 @@ function Workbench({
         void call("Mobile.Watch", false).catch(() => {});
       }
       window.removeEventListener("online", wake);
-      stream?.close();
+      closeStream?.();
       clearInterval(timer);
       window.removeEventListener("focus", wake);
       document.removeEventListener("visibilitychange", wake);
@@ -694,37 +700,7 @@ function Workbench({
                 return [d.id, [] as Shared[]] as const;
               }
             }
-            const epoch = epochFor(d);
-            if (epoch) epochs.set(d.id, epoch);
-            const previous =
-              savedArchive(key, d.id)?.records ??
-              readLocal<Shared[]>(key + ":index:" + d.id, []).filter(
-                (v) => !v.private,
-              );
-            const shared = fetchArchive(
-              qc,
-              transport,
-              key,
-              path,
-              d.id,
-              "",
-              signal,
-            ).then((v) => v.records);
-            const privateRows =
-              native && !d.revoked
-                ? transport
-                    .request<Shared[]>(path + "/private-archive/" + d.id)
-                    .catch(() => [])
-                : Promise.resolve([]);
-            const records = [
-              ...(await shared.catch((e) => {
-                if (!native) throw e;
-                if (!epoch) return [];
-                return previous.filter((v) => !v.private);
-              })),
-              ...(await privateRows),
-            ];
-            return [d.id, records] as const;
+            return [d.id, [] as Shared[]] as const;
           }),
       );
       const result = Object.fromEntries(entries);
@@ -781,18 +757,7 @@ function Workbench({
     : undefined;
   const routeRecordId = routeRecordKind ? parts.at(-1) : undefined;
 
-  const isLegacyConversationRoute = Boolean(
-    routeDevice &&
-      (routeChat || routeAgent) &&
-      !(
-        routeDevice.node &&
-        canUsePeerChat(routeDevice.node) &&
-        (routeDevice.online || !!routeDevice.node.cacheEpoch)
-      ),
-  );
-
   const activePeerDevice = useMemo(() => {
-    if (isLegacyConversationRoute) return undefined;
     if (routeDevice && peerDevices.some((d) => d.id === routeDevice.id)) {
       return routeDevice;
     }
@@ -801,7 +766,7 @@ function Workbench({
       if (saved) return saved;
     }
     return peerDevices.find((d) => d.online) ?? peerDevices[0];
-  }, [isLegacyConversationRoute, routeDevice, peerDevices, savedDeviceId]);
+  }, [routeDevice, peerDevices, savedDeviceId]);
 
   const activeNodeDescriptor = useMemo<NodeDescriptor | undefined>(() => {
     if (!activePeerDevice?.node) return undefined;
@@ -842,9 +807,18 @@ function Workbench({
     };
   }, []);
 
+  const prevPeerOnlineRef = useRef<boolean | undefined>(undefined);
+  useEffect(() => {
+    const online = activeNodeDescriptor?.online;
+    if (prevPeerOnlineRef.current === false && online === true) {
+      void queryClient.invalidateQueries();
+    }
+    prevPeerOnlineRef.current = online;
+  }, [activeNodeDescriptor?.nodeId, activeNodeDescriptor?.online]);
+
   // Translate Hub conversation URLs into Desktop App navigation targets.
   const routeNavSig =
-    isConversationRoute && !isLegacyConversationRoute && routeDevice
+    isConversationRoute && routeDevice
       ? `${routeDevice.id}|${routeAgent ?? ""}|${routeChat ?? ""}|${routeTopic ?? ""}|${routeRecordKind ?? ""}|${routeRecordId ?? ""}`
       : "";
   const lastNavSigRef = useRef("");
@@ -1754,25 +1728,6 @@ function Workbench({
     >
       {section !== "agents" ? (
         renderHubPage(section)
-      ) : isLegacyConversationRoute && routeDevice ? (
-        <div className="workspace-frame agents-frame">
-          <main className="workbench">
-            <Conversation
-              key={[routeDevice.id, routeChat, routeAgent, parts[6], parts[7]].join(
-                "/",
-              )}
-              ws={ws}
-              device={routeDevice}
-              chat={routeChat}
-              privateChat={privateChat}
-              agent={routeAgent}
-              session={routeTopic}
-              target={routeRecordId}
-              index={index[routeDevice.id] ?? []}
-              otherUnreadCount={0}
-            />
-          </main>
-        </div>
       ) : (
         <div className="workspace-frame agents-frame">
           <main className="workbench">
@@ -1847,25 +1802,6 @@ export function deviceStatus(d: Device) {
       : d.online
         ? "在线"
         : "离线";
-}
-
-export async function submit(ws: Workspace, cmd: Command) {
-  const k =
-    ws.key + ":command:" + cmd.deviceId + ":" + (cmd.chatId || cmd.agentId);
-  const hash = JSON.stringify(cmd);
-  const prev = readLocal(k, { hash: "", id: "" });
-  const id = hash === prev.hash ? prev.id : crypto.randomUUID();
-  saveLocal(k, { hash, id });
-  const result = await ws.transport.request<InboxItem>(
-    ws.path + "/commands",
-    "POST",
-    {
-      ...cmd,
-      id,
-    },
-  );
-  localStorage.removeItem(k);
-  return result;
 }
 
 function PhonePairings({

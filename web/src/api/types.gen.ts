@@ -1151,8 +1151,15 @@ export interface TaskReminderNotice {
 export interface TextProgress {
   id: string;
   kind: string;
-  base: string;
-  append: string;
+  rev?: number /* int64 */;
+  text?: string;
+  base?: string;
+  append?: string;
+}
+
+export interface SyncCursor {
+  epoch: string;
+  sequence: number /* int64 */;
 }
 
 //////////
@@ -1918,6 +1925,7 @@ export interface ChatView {
   requests: Request[];
   comparisons?: Comparison[];
   cursor: number /* int64 */;
+  syncCursor?: SyncCursor;
   hasMore: boolean;
   nextAfter?: number /* int64 */;
 }
@@ -1967,6 +1975,7 @@ export interface SessionRuns {
   runs: Run[];
   requests?: Request[];
   cursor: number /* int64 */;
+  syncCursor?: SyncCursor;
   nextBefore?: number /* int64 */;
   nextAfter?: number /* int64 */;
 }
@@ -2099,6 +2108,7 @@ export interface ProviderContribution {
 }
 export interface Overview {
   cursor: number /* int64 */;
+  syncCursor?: SyncCursor;
   agents: Agent[];
   projects: Project[];
   chats: Chat[];
@@ -2118,7 +2128,9 @@ export interface Overview {
 export interface Event {
   progress?: TextProgress;
   readSequence?: number /* int64 */;
+  clearedSequence?: number /* int64 */;
   nodeId?: string; // Assigned by the multi-device HTTP gateway.
+  epoch?: string;
   sessionId?: string;
   runId?: string;
   requestId?: string;

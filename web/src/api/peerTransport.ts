@@ -113,11 +113,40 @@ export function apiUrl(path: string): string {
   return `${apiBaseUrl()}${path}`;
 }
 
-export function peerEventsUrl(after: number): string {
+export function peerEventsUrl(after: number | string): string {
+  const cursor = encodeURIComponent(String(after));
   if (!activePeer) {
-    return `/api/events?scope=local&live=1&toolOutput=lazy&after=${after}`;
+    return `/api/events?scope=local&live=1&toolOutput=lazy&after=${cursor}`;
   }
-  return `${apiBaseUrl()}/events?live=1&toolOutput=lazy&after=${after}`;
+  return `${apiBaseUrl()}/events?live=1&toolOutput=lazy&after=${cursor}`;
+}
+
+export interface PeerRealtimeConfig {
+  wsPath: string;
+  overviewChannel: string;
+  worksChannel: string;
+  chatChannel: (chatId: string) => string;
+  liveChannel: (chatId: string) => string;
+}
+
+export function peerRealtimeConfig(): PeerRealtimeConfig {
+  if (!activePeer) {
+    return {
+      wsPath: "/api/realtime",
+      overviewChannel: "local:overview",
+      worksChannel: "local:works",
+      chatChannel: (chatId) => `local:chat:${chatId}`,
+      liveChannel: (chatId) => `local:live:${chatId}`,
+    };
+  }
+  const nodeId = activePeer.nodeId;
+  return {
+    wsPath: `/api/spaces/${encodeURIComponent(activePeer.spaceId)}/realtime`,
+    overviewChannel: `node:${nodeId}:overview`,
+    worksChannel: `node:${nodeId}:works`,
+    chatChannel: (chatId) => `node:${nodeId}:chat:${chatId}`,
+    liveChannel: (chatId) => `node:${nodeId}:live:${chatId}`,
+  };
 }
 
 function nodeSubPath(nodeId: string, path: string): string {
@@ -732,12 +761,32 @@ export async function peerApi<T>(
       body && typeof body === "object" && "items" in body
         ? (body as { items: unknown[] }).items
         : [];
-    if (peer.spaceId && items.length) {
-      void rawRequest(
-        `/spaces/${encodeURIComponent(peer.spaceId)}/cleared`,
-        { deviceId: peer.nodeId, items },
-        "POST",
-      ).catch(() => undefined);
+    if (!items.length) return true as T;
+    const tasks: Promise<unknown>[] = [];
+    if (peer.node.online) {
+      tasks.push(
+        rawRequest(
+          nodeSubPath(peer.nodeId, "/cleared"),
+          { items },
+          "POST",
+          signal,
+        ),
+      );
+    }
+    if (peer.spaceId) {
+      tasks.push(
+        rawRequest(
+          `/spaces/${encodeURIComponent(peer.spaceId)}/cleared`,
+          { deviceId: peer.nodeId, items },
+          "POST",
+          signal,
+        ),
+      );
+    }
+    if (!tasks.length) return true as T;
+    const results = await Promise.allSettled(tasks);
+    if (results.every((r) => r.status === "rejected")) {
+      throw (results[0] as PromiseRejectedResult).reason;
     }
     return true as T;
   }

@@ -1,0 +1,170 @@
+import { Centrifuge, State, type Subscription } from "centrifuge";
+
+export interface ChannelHandlers<T = unknown> {
+  onMessage: (data: T) => void;
+  onGap?: () => void;
+  onSubscribed?: (info: { wasRecovering: boolean; recovered: boolean }) => void;
+}
+
+interface PoolEntry {
+  client: Centrifuge;
+  subs: Map<
+    string,
+    {
+      sub: Subscription;
+      listeners: Set<ChannelHandlers<unknown>>;
+    }
+  >;
+  refCount: number;
+  cleanupWindow: () => void;
+}
+
+const pool = new Map<string, PoolEntry>();
+
+export function toWebSocketUrl(httpPath: string): string {
+  const url = new URL(httpPath, window.location.href);
+  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+  return url.toString();
+}
+
+function acquirePool(wsPath: string): PoolEntry {
+  const wsUrl = toWebSocketUrl(wsPath);
+  const existing = pool.get(wsUrl);
+  if (existing) {
+    existing.refCount++;
+    return existing;
+  }
+
+  const client = new Centrifuge(wsUrl, {
+    minReconnectDelay: 500,
+    maxReconnectDelay: 15_000,
+  });
+
+  const entry: PoolEntry = {
+    client,
+    subs: new Map(),
+    refCount: 1,
+    cleanupWindow: () => {},
+  };
+
+  const wake = () => {
+    if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+      return;
+    }
+    if (client.state === State.Disconnected) {
+      client.connect();
+    }
+  };
+
+  if (typeof window !== "undefined") {
+    window.addEventListener("online", wake);
+    document.addEventListener("visibilitychange", wake);
+    entry.cleanupWindow = () => {
+      window.removeEventListener("online", wake);
+      document.removeEventListener("visibilitychange", wake);
+    };
+  }
+
+  pool.set(wsUrl, entry);
+  client.connect();
+  return entry;
+}
+
+function releasePool(wsPath: string, entry: PoolEntry) {
+  entry.refCount--;
+  if (entry.refCount > 0) return;
+  const wsUrl = toWebSocketUrl(wsPath);
+  if (pool.get(wsUrl) === entry) {
+    pool.delete(wsUrl);
+  }
+  entry.cleanupWindow();
+  for (const { sub } of entry.subs.values()) {
+    sub.unsubscribe();
+    entry.client.removeSubscription(sub);
+  }
+  entry.subs.clear();
+  entry.client.disconnect();
+}
+
+/**
+ * Subscribes to a Centrifuge channel over a shared, ref-counted WebSocket
+ * connection for `wsPath`. Persisted channels automatically enable `(offset,
+ * epoch)` recovery; ephemeral `:live:` channels skip history.
+ *
+ * When a reconnect cannot recover missed publications (`wasRecovering &&
+ * !recovered`), `onGap` is invoked so callers deterministically re-snapshot.
+ */
+export type SubscribeOverride = (
+  wsPath: string,
+  channel: string,
+  handlers: ChannelHandlers<unknown>,
+) => () => void;
+
+let subscribeOverride: SubscribeOverride | null = null;
+
+export function setRealtimeSubscribeOverride(fn: SubscribeOverride | null) {
+  subscribeOverride = fn;
+}
+
+export function subscribeChannel<T = unknown>(
+  wsPath: string,
+  channel: string,
+  handlers: ChannelHandlers<T>,
+): () => void {
+  if (subscribeOverride) {
+    return subscribeOverride(wsPath, channel, handlers as ChannelHandlers<unknown>);
+  }
+  const entry = acquirePool(wsPath);
+  let subEntry = entry.subs.get(channel);
+  const typedHandlers = handlers as ChannelHandlers<unknown>;
+
+  if (!subEntry) {
+    const ephemeral = channel.includes(":live:");
+    const sub = entry.client.newSubscription(channel, {
+      recoverable: !ephemeral,
+      positioned: !ephemeral,
+    });
+    subEntry = {
+      sub,
+      listeners: new Set(),
+    };
+    const current = subEntry;
+    sub.on("publication", (ctx) => {
+      for (const listener of current.listeners) {
+        listener.onMessage(ctx.data);
+      }
+    });
+    sub.on("subscribed", (ctx) => {
+      const info = {
+        wasRecovering: Boolean(ctx.wasRecovering),
+        recovered: Boolean(ctx.recovered),
+      };
+      for (const listener of current.listeners) {
+        listener.onSubscribed?.(info);
+        if (info.wasRecovering && !info.recovered) {
+          listener.onGap?.();
+        }
+      }
+    });
+    entry.subs.set(channel, subEntry);
+    sub.subscribe();
+  }
+
+  subEntry.listeners.add(typedHandlers);
+
+  let disposed = false;
+  return () => {
+    if (disposed) return;
+    disposed = true;
+    const current = entry.subs.get(channel);
+    if (current) {
+      current.listeners.delete(typedHandlers);
+      if (current.listeners.size === 0) {
+        entry.subs.delete(channel);
+        current.sub.unsubscribe();
+        entry.client.removeSubscription(current.sub);
+      }
+    }
+    releasePool(wsPath, entry);
+  };
+}

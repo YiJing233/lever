@@ -667,18 +667,20 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
       name ?? "",
     ).catch((error: unknown) => console.warn("Agent notification", error));
   });
+  // Subscribe BEFORE or alongside initial overview fetch so events emitted
+  // during bootstrap are never missed in the snapshot-to-subscribe gap.
   useEffect(() => {
-    if (!overview.data) return;
+    if (hub && !hub.activeNode.online) return;
     const observeAgent = hasDesktopNotifications
       ? observeAgentNotifications((notice) => notifyAgentActivity(notice))
       : undefined;
-    return connectEvents(overview.data.cursor, (event) => {
+    return connectEvents(overview.data?.cursor ?? 0, (event) => {
       observeAgent?.(event);
       if (event.type === "task-reminder" && event.taskReminder) {
         notifyTaskReminder(event.taskReminder);
       }
     });
-  }, [overview.isSuccess]);
+  }, [hub?.activeNode.nodeId, hub?.activeNode.online]);
   useEffect(() => {
     localStorage.setItem(agentStorageKey, selected);
   }, [agentStorageKey, selected]);

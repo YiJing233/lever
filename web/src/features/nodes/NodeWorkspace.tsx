@@ -46,6 +46,7 @@ import type {
   TurnReview,
 } from "@/api/types.gen";
 import { APIError, updateHistoryRun } from "@/api/client";
+import { subscribeChannel } from "@/api/realtime";
 import { progressHistory } from "@/api/runProgress";
 import { ErrorNotice, Loading } from "@/components/common";
 import { Badge } from "@/components/ui/badge";
@@ -202,17 +203,7 @@ export function NodeWorkspace({
   };
 
   useEffect(() => {
-    if (openWorkspace || !node.online || !view || !selected) return;
-    const source = new EventSource(
-      `/api${nodePath(id, "/events")}?chat=${encodeURIComponent(selected)}&after=${view.cursor}&live=1&toolOutput=lazy`,
-    );
-    source.addEventListener("run-progress", ({ data }) => {
-      const event = JSON.parse(data) as LeverEvent;
-      qc.setQueriesData<InfiniteData<HistoryPage>>(
-        { queryKey: ["node", id, "chat", selected] },
-        (history) => progressHistory(history, event),
-      );
-    });
+    if (openWorkspace || !node.online || !selected) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const refresh = () => {
       if (timer) return;
@@ -222,40 +213,65 @@ export function NodeWorkspace({
         void qc.invalidateQueries({ queryKey: ["node", id, "overview"] });
       }, 180);
     };
-    source.onmessage = (e) => {
-      const event = JSON.parse(e.data) as LeverEvent;
-      if (event.run && event.chatId === selected) {
-        const run = event.run;
-        let matched = false;
-        qc.setQueriesData<InfiniteData<HistoryPage>>(
-          { queryKey: ["node", id, "chat", selected] },
-          (data) => {
-            const next = updateHistoryRun(data, run);
-            if (next) matched = true;
-            return next;
-          },
-        );
-        if (matched && run.status === "running" && !event.request) return;
-        void qc.invalidateQueries({ queryKey: ["node", id, "run", run.id] });
-        void qc.invalidateQueries({
-          queryKey: [
-            "activity-detail",
-            nodePath(id, `/runs/${encodeURIComponent(run.id)}`),
-          ],
-        });
-      }
-      if (event.type === "conversation-read")
-        void qc.invalidateQueries({ queryKey: ["node", id, "overview"] });
-      else refresh();
-    };
-    source.addEventListener("reset", refresh);
+    const stopChat = subscribeChannel<LeverEvent>(
+      "/api/realtime",
+      `node:${id}:chat:${selected}`,
+      {
+        onGap: refresh,
+        onMessage: (event) => {
+          if (!event || typeof event !== "object") return;
+          if (event.type === "reset") {
+            refresh();
+            return;
+          }
+          if (event.run && event.chatId === selected) {
+            const run = event.run;
+            let matched = false;
+            qc.setQueriesData<InfiniteData<HistoryPage>>(
+              { queryKey: ["node", id, "chat", selected] },
+              (data) => {
+                const next = updateHistoryRun(data, run);
+                if (next) matched = true;
+                return next;
+              },
+            );
+            if (matched && run.status === "running" && !event.request) return;
+            void qc.invalidateQueries({ queryKey: ["node", id, "run", run.id] });
+            void qc.invalidateQueries({
+              queryKey: [
+                "activity-detail",
+                nodePath(id, `/runs/${encodeURIComponent(run.id)}`),
+              ],
+            });
+          }
+          if (
+            event.type === "conversation-read" ||
+            event.type === "conversation-cleared"
+          )
+            void qc.invalidateQueries({ queryKey: ["node", id, "overview"] });
+          else refresh();
+        },
+      },
+    );
+    const stopLive = subscribeChannel<LeverEvent>(
+      "/api/realtime",
+      `node:${id}:live:${selected}`,
+      {
+        onMessage: (event) => {
+          if (!event || typeof event !== "object") return;
+          qc.setQueriesData<InfiniteData<HistoryPage>>(
+            { queryKey: ["node", id, "chat", selected] },
+            (history) => progressHistory(history, event),
+          );
+        },
+      },
+    );
     return () => {
-      source.close();
+      stopChat();
+      stopLive();
       clearTimeout(timer);
     };
-    // The replay cursor seeds this subscription. Reconnecting on each new
-    // overview would interrupt a healthy stream.
-  }, [id, selected, node.online, !!view, qc, !!openWorkspace]);
+  }, [id, selected, node.online, qc, openWorkspace]);
 
   if (
     overview.isError &&

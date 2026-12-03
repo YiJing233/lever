@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useRef, useState } from "react";
-import { api } from "@/api/client";
+import { api, isPeerMode, queryClient } from "@/api/client";
 import type { Conversation, SharedConversation } from "@/api/types.gen";
 import { sharedConversationKey } from "@/features/chat/sharedConversations";
 import { loadSessionCursors } from "./useConversationReadState";
@@ -9,14 +9,24 @@ type RecentState = {
   pins: PinEntry[];
   cleared: Record<string, number>;
   touched: Record<string, number>;
+  clearedMigrated?: boolean;
+};
+type PendingClearedEntry = {
+  sequence: number;
+  baseServer: number;
+  inFlight: boolean;
+  settledAt: number;
+  failed: boolean;
 };
 const storageKey = "lever:recent-conversations";
 const legacyClearedKey = "lever:dismissed-agent-activity";
 const maxTouchedEntries = 500;
+const pendingSettledGraceMs = 2500;
 export const pinId = (pin: PinEntry) =>
   typeof pin === "string" ? pin : sharedConversationKey(pin);
 
 function readRecentState(): RecentState {
+  const hadLegacyCleared = localStorage.getItem(legacyClearedKey) !== null;
   const cleared = loadSessionCursors(legacyClearedKey);
   const touched: Record<string, number> = {};
   try {
@@ -32,9 +42,14 @@ function readRecentState(): RecentState {
         touched[id] = ts;
       }
     }
-    return { pins: saved?.pins ?? [], cleared, touched };
+    return {
+      pins: saved?.pins ?? [],
+      cleared,
+      touched,
+      clearedMigrated: Boolean(saved?.clearedMigrated) && !hadLegacyCleared,
+    };
   } catch {
-    return { pins: [], cleared, touched };
+    return { pins: [], cleared, touched, clearedMigrated: false };
   }
 }
 
@@ -42,7 +57,7 @@ export function useRecentState() {
   const [state, setState] = useState(readRecentState);
   const unsaved = useRef<RecentState>(undefined);
   const serverClearedRef = useRef<Record<string, number>>({});
-  const pushedClearedRef = useRef<Record<string, number>>({});
+  const pendingClearedRef = useRef<Record<string, PendingClearedEntry>>({});
   const serverPinnedRef = useRef<Record<string, number>>({});
   const pushedPinnedRef = useRef<Record<string, number>>({});
   const lastPinAtRef = useRef(0);
@@ -74,9 +89,40 @@ export function useRecentState() {
     (items: { sessionId: string; sequence: number }[]) => {
       if (!items.length) return;
       for (const item of items) {
-        pushedClearedRef.current[item.sessionId] = item.sequence;
+        const existing = pendingClearedRef.current[item.sessionId];
+        pendingClearedRef.current[item.sessionId] = {
+          sequence: item.sequence,
+          baseServer:
+            existing?.baseServer ??
+            (serverClearedRef.current[item.sessionId] ?? 0),
+          inFlight: true,
+          settledAt: 0,
+          failed: false,
+        };
       }
-      void api("/sessions/cleared", { items }).catch(() => undefined);
+      void api("/sessions/cleared", { items })
+        .then(() => {
+          const settledAt = Date.now();
+          for (const item of items) {
+            const cur = pendingClearedRef.current[item.sessionId];
+            if (cur && cur.sequence === item.sequence) {
+              cur.inFlight = false;
+              cur.settledAt = settledAt;
+              cur.failed = false;
+            }
+          }
+          void queryClient.invalidateQueries({ queryKey: ["overview"] });
+        })
+        .catch(() => {
+          for (const item of items) {
+            const cur = pendingClearedRef.current[item.sessionId];
+            if (cur && cur.sequence === item.sequence) {
+              cur.inFlight = false;
+              cur.settledAt = 0;
+              cur.failed = true;
+            }
+          }
+        });
     },
     [],
   );
@@ -93,10 +139,12 @@ export function useRecentState() {
   const syncServerCleared = useCallback(
     (conversations: Conversation[] | undefined) => {
       if (!conversations) return;
+      const peerMode = isPeerMode();
       const toPush: { sessionId: string; sequence: number }[] = [];
       updateState((current) => {
         let cleared = current.cleared;
         let touched = current.touched;
+        let clearedMigrated = current.clearedMigrated;
         const now = Date.now();
         const activeIds =
           Object.keys(touched).length > maxTouchedEntries
@@ -108,23 +156,134 @@ export function useRecentState() {
           serverClearedRef.current[item.id] = serverSeq;
           const hasLocal = Object.hasOwn(cleared, item.id);
           const localSeq = hasLocal ? cleared[item.id] : -1;
-          if (serverSeq > 0 && serverSeq > localSeq) {
-            if (cleared === current.cleared) cleared = { ...current.cleared };
-            cleared[item.id] = serverSeq;
-            pushedClearedRef.current[item.id] = serverSeq;
-          } else if (serverSeq === 0 && prevServer > 0 && hasLocal) {
-            // Restored from another device (e.g. mobile drawer); reset auto-clear clock.
+          const pending = pendingClearedRef.current[item.id];
+
+          if (pending) {
+            if (pending.sequence > 0) {
+              if (serverSeq >= pending.sequence) {
+                delete pendingClearedRef.current[item.id];
+                if (localSeq !== serverSeq) {
+                  if (cleared === current.cleared)
+                    cleared = { ...current.cleared };
+                  cleared[item.id] = serverSeq;
+                }
+              } else if (pending.failed) {
+                if (pending.sequence >= item.unreadSequence) {
+                  toPush.push({
+                    sessionId: item.id,
+                    sequence: pending.sequence,
+                  });
+                } else {
+                  delete pendingClearedRef.current[item.id];
+                  if (serverSeq > 0) {
+                    if (localSeq !== serverSeq) {
+                      if (cleared === current.cleared)
+                        cleared = { ...current.cleared };
+                      cleared[item.id] = serverSeq;
+                    }
+                  } else if (hasLocal) {
+                    if (cleared === current.cleared)
+                      cleared = { ...current.cleared };
+                    delete cleared[item.id];
+                  }
+                }
+              } else if (
+                !pending.inFlight &&
+                pending.settledAt > 0 &&
+                now - pending.settledAt >= pendingSettledGraceMs
+              ) {
+                // Server kept a lower cleared cursor (e.g. running/pinned session).
+                delete pendingClearedRef.current[item.id];
+                if (serverSeq > 0) {
+                  if (localSeq !== serverSeq) {
+                    if (cleared === current.cleared)
+                      cleared = { ...current.cleared };
+                    cleared[item.id] = serverSeq;
+                  }
+                } else if (hasLocal) {
+                  if (cleared === current.cleared)
+                    cleared = { ...current.cleared };
+                  delete cleared[item.id];
+                }
+              } else if (localSeq !== pending.sequence) {
+                if (cleared === current.cleared)
+                  cleared = { ...current.cleared };
+                cleared[item.id] = pending.sequence;
+              }
+            } else {
+              // Pending local restore (sequence === 0).
+              if (serverSeq === 0) {
+                delete pendingClearedRef.current[item.id];
+                if (hasLocal) {
+                  if (cleared === current.cleared)
+                    cleared = { ...current.cleared };
+                  delete cleared[item.id];
+                }
+              } else if (serverSeq > pending.baseServer) {
+                // Cleared again on another device after our restore.
+                delete pendingClearedRef.current[item.id];
+                if (localSeq !== serverSeq) {
+                  if (cleared === current.cleared)
+                    cleared = { ...current.cleared };
+                  cleared[item.id] = serverSeq;
+                }
+              } else if (pending.failed) {
+                toPush.push({ sessionId: item.id, sequence: 0 });
+              } else if (
+                !pending.inFlight &&
+                pending.settledAt > 0 &&
+                now - pending.settledAt >= pendingSettledGraceMs
+              ) {
+                delete pendingClearedRef.current[item.id];
+                if (localSeq !== serverSeq) {
+                  if (cleared === current.cleared)
+                    cleared = { ...current.cleared };
+                  cleared[item.id] = serverSeq;
+                }
+              } else if (hasLocal) {
+                if (cleared === current.cleared)
+                  cleared = { ...current.cleared };
+                delete cleared[item.id];
+              }
+            }
+            continue;
+          }
+
+          // One-time migration for legacy localStorage-only cleared cursors in local mode.
+          if (
+            !peerMode &&
+            !current.clearedMigrated &&
+            hasLocal &&
+            localSeq > serverSeq &&
+            localSeq > 0 &&
+            localSeq >= item.unreadSequence
+          ) {
+            toPush.push({ sessionId: item.id, sequence: localSeq });
+            continue;
+          }
+
+          // Server clearedSequence is authoritative for all non-pending sessions.
+          if (serverSeq > 0) {
+            if (localSeq !== serverSeq) {
+              if (cleared === current.cleared) cleared = { ...current.cleared };
+              cleared[item.id] = serverSeq;
+            }
+          } else if (hasLocal) {
+            // Restored from another device (even while Desktop was closed); reset auto-clear clock.
             if (cleared === current.cleared) cleared = { ...current.cleared };
             delete cleared[item.id];
-            delete pushedClearedRef.current[item.id];
-            if (touched === current.touched) touched = { ...current.touched };
-            touched[item.id] = Math.max(touched[item.id] ?? 0, now);
-          } else if (hasLocal && serverSeq === 0) {
-            const target = Math.max(localSeq, item.unreadSequence, 1);
-            if ((pushedClearedRef.current[item.id] ?? -1) < target) {
-              toPush.push({ sessionId: item.id, sequence: target });
+            if (prevServer > 0) {
+              if (touched === current.touched) touched = { ...current.touched };
+              touched[item.id] = Math.max(touched[item.id] ?? 0, now);
             }
           }
+        }
+        if (
+          !peerMode &&
+          !clearedMigrated &&
+          (conversations.length > 0 || Object.keys(current.cleared).length === 0)
+        ) {
+          clearedMigrated = true;
         }
         if (activeIds) {
           for (const id of Object.keys(touched)) {
@@ -134,9 +293,13 @@ export function useRecentState() {
             }
           }
         }
-        if (cleared === current.cleared && touched === current.touched)
+        if (
+          cleared === current.cleared &&
+          touched === current.touched &&
+          clearedMigrated === current.clearedMigrated
+        )
           return current;
-        return { ...current, cleared, touched };
+        return { ...current, cleared, touched, clearedMigrated };
       });
       if (toPush.length) pushClearedMarks(toPush);
     },

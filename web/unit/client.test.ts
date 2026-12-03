@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { connectEvents, queryClient } from "../src/api/client.ts";
+import { peerApi, type PeerNodeConfig } from "../src/api/peerTransport.ts";
+import {
+  setRealtimeSubscribeOverride,
+  type ChannelHandlers,
+} from "../src/api/realtime.ts";
 import { observeAgentNotifications } from "../src/features/agents/desktopNotifications.ts";
 import type {
   Event,
@@ -10,30 +15,33 @@ import type {
 } from "../src/api/types.gen.ts";
 
 function mockRunStream(onEvent?: (event: Event) => void) {
-  const originalEventSource = globalThis.EventSource;
-  let receive: ((message: { data: string }) => void) | undefined;
-  const listeners = new Map<string, NonNullable<typeof receive>>();
-  class Stream {
-    set onmessage(callback: typeof receive) {
-      receive = callback;
+  const subs = new Map<string, Set<ChannelHandlers<unknown>>>();
+  setRealtimeSubscribeOverride((_wsPath, channel, handlers) => {
+    let set = subs.get(channel);
+    if (!set) {
+      set = new Set();
+      subs.set(channel, set);
     }
-    addEventListener(name: string, callback: NonNullable<typeof receive>) {
-      listeners.set(name, callback);
-    }
-    close() {}
-  }
-  globalThis.EventSource = Stream as unknown as typeof EventSource;
+    set.add(handlers);
+    return () => {
+      set?.delete(handlers);
+    };
+  });
   const close = connectEvents(1, onEvent);
   return {
-    send(event: Event, name?: string) {
-      const handler = name ? listeners.get(name) : receive;
-      assert.ok(handler);
-      handler({ data: JSON.stringify(event) });
+    send(event: Event, _name?: string) {
+      const target =
+        subs.get("local:overview") ??
+        subs.values().next().value;
+      assert.ok(target && target.size > 0);
+      for (const h of target) {
+        h.onMessage(event);
+      }
     },
     close() {
       close();
       queryClient.clear();
-      globalThis.EventSource = originalEventSource;
+      setRealtimeSubscribeOverride(null);
     },
   };
 }
@@ -321,4 +329,126 @@ test("provider-usage events invalidate usage queries independently of providers 
   } finally {
     stream.close();
   }
+});
+
+test("conversation-cleared events patch overview clearedSequence in place for both clear and restore", () => {
+  const stream = mockRunStream();
+  const conversation = {
+    nodeId: "local",
+    id: run.sessionId,
+    chatId: run.chatId,
+    agentId: run.agentId,
+    kind: "topic",
+    title: "",
+    messageAt: "",
+    unreadSequence: 7,
+    readSequence: 7,
+    clearedSequence: 0,
+  };
+  const key = ["overview"];
+  const historyKey = ["chat", run.chatId];
+  queryClient.setQueryData(
+    key,
+    { conversations: [conversation] },
+    { updatedAt: 10 },
+  );
+  queryClient.setQueryData(historyKey, { pages: [], pageParams: [] });
+  try {
+    stream.send({
+      type: "conversation-cleared",
+      sessionId: run.sessionId,
+      chatId: run.chatId,
+      nodeId: "local",
+      sequence: 11,
+      clearedSequence: 7,
+    });
+    assert.equal(
+      queryClient.getQueryData<Overview>(key)?.conversations[0].clearedSequence,
+      7,
+    );
+    assert.equal(queryClient.getQueryState(key)?.isInvalidated, true);
+    assert.equal(queryClient.getQueryState(historyKey)?.isInvalidated, false);
+
+    // Reset invalidated flag and test restore (clearedSequence = 0).
+    queryClient.setQueryData(
+      key,
+      { conversations: [{ ...conversation, clearedSequence: 7 }] },
+      { updatedAt: 20 },
+    );
+    stream.send({
+      type: "conversation-cleared",
+      sessionId: run.sessionId,
+      chatId: run.chatId,
+      nodeId: "local",
+      sequence: 12,
+      clearedSequence: 0,
+    });
+    assert.equal(
+      queryClient.getQueryData<Overview>(key)?.conversations[0].clearedSequence,
+      0,
+    );
+  } finally {
+    stream.close();
+  }
+});
+
+test("peerApi POST /sessions/cleared syncs to both node and hub when online and hub only when offline", async () => {
+  const calls: { path: string; body: unknown; method: string }[] = [];
+  const rawRequest = async <T,>(
+    path: string,
+    body?: unknown,
+    method = "GET",
+  ): Promise<T> => {
+    calls.push({ path, body, method });
+    return true as T;
+  };
+  const onlinePeer: PeerNodeConfig = {
+    nodeId: "node-1",
+    spaceId: "space-1",
+    node: {
+      nodeId: "node-1",
+      name: "Mac",
+      platform: "darwin",
+      online: true,
+      accessLevel: "workspace",
+      features: ["peer_v1"],
+      protocolVersion: 1,
+      minCompatibleProtocol: 1,
+    },
+  };
+  const items = [{ sessionId: "sess-1", sequence: 42 }];
+  await peerApi(
+    onlinePeer,
+    "/sessions/cleared",
+    { items },
+    "POST",
+    undefined,
+    rawRequest,
+    queryClient,
+  );
+  assert.deepEqual(
+    calls.map((c) => c.path),
+    ["/nodes/node-1/cleared", "/spaces/space-1/cleared"],
+  );
+  assert.deepEqual(calls[0].body, { items });
+  assert.deepEqual(calls[1].body, { deviceId: "node-1", items });
+
+  calls.length = 0;
+  const offlinePeer: PeerNodeConfig = {
+    ...onlinePeer,
+    node: { ...onlinePeer.node, online: false },
+  };
+  await peerApi(
+    offlinePeer,
+    "/sessions/cleared",
+    { items },
+    "POST",
+    undefined,
+    rawRequest,
+    queryClient,
+  );
+  assert.deepEqual(
+    calls.map((c) => c.path),
+    ["/spaces/space-1/cleared"],
+  );
 });

@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/api/client";
+import { subscribeChannel } from "@/api/realtime";
 import type { Event as LeverEvent } from "@/api/types.gen";
 import { Button } from "@/components/ui/button";
 import {
@@ -23,38 +24,64 @@ export function useNodeDirectory(enabled = true) {
     enabled,
     refetchInterval: enabled ? 5000 : false,
   });
-  const online = enabled && (directory.data?.some(({ node }) => node.online) ?? false);
+  const onlineNodeKey = enabled
+    ? (directory.data ?? [])
+        .filter(({ node }) => node.online)
+        .map(({ node }) => node.nodeId)
+        .sort()
+        .join(",")
+    : "";
   useEffect(() => {
-    if (!online) return;
-    const nodes = client.getQueryData<NodeOverview[]>(directoryKey) ?? [];
-    const cursors = Object.fromEntries(
-      nodes.map((v) => [v.node.nodeId, v.cursor]),
-    );
-    const cursor = btoa(JSON.stringify(cursors))
-      .replace(/\+/g, "-")
-      .replace(/\//g, "_")
-      .replace(/=+$/, "");
-    const stream = new EventSource(
-      `/api/events?scope=remote&mode=signal&after=v1.${cursor}`,
-    );
-    stream.onmessage = ({ data }) => {
-      const e = JSON.parse(data) as LeverEvent;
-      if (e.type !== "conversation-read" || !e.readSequence) return;
-      const read = e.readSequence;
-      client.setQueryData<NodeOverview[]>(directoryKey, (entries) =>
-        entries?.map((v) => {
-          if (v.node.nodeId !== e.nodeId) return v;
-          const conversations = (v.conversations ?? []).map((c) =>
-            c.id === e.sessionId
-              ? { ...c, readSequence: Math.max(c.readSequence ?? 0, read) }
-              : c,
-          );
-          return { ...v, conversations };
-        }),
-      );
+    if (!onlineNodeKey) return;
+    const nodeIds = onlineNodeKey.split(",").filter(Boolean);
+    let refreshTimer: ReturnType<typeof setTimeout> | undefined;
+    const scheduleDirectoryRefresh = () => {
+      if (refreshTimer) return;
+      refreshTimer = setTimeout(() => {
+        refreshTimer = undefined;
+        void client.invalidateQueries({ queryKey: directoryKey });
+      }, 250);
     };
-    return () => stream.close();
-  }, [online, client]);
+    const handleEvent = (e: LeverEvent) => {
+      if (!e || typeof e !== "object") return;
+      if (e.type === "conversation-read" && e.readSequence) {
+        const read = e.readSequence;
+        client.setQueryData<NodeOverview[]>(directoryKey, (entries) =>
+          entries?.map((v) => {
+            if (v.node.nodeId !== e.nodeId) return v;
+            const conversations = (v.conversations ?? []).map((c) =>
+              c.id === e.sessionId
+                ? { ...c, readSequence: Math.max(c.readSequence ?? 0, read) }
+                : c,
+            );
+            return { ...v, conversations };
+          }),
+        );
+        return;
+      }
+      if (
+        e.type === "reset" ||
+        e.type === "run" ||
+        e.type === "request" ||
+        e.type === "chats" ||
+        e.type === "agents" ||
+        e.type === "topic-created" ||
+        e.type === "conversation-title"
+      ) {
+        scheduleDirectoryRefresh();
+      }
+    };
+    const unsubs = nodeIds.map((nodeId) =>
+      subscribeChannel<LeverEvent>("/api/realtime", `node:${nodeId}:overview`, {
+        onMessage: handleEvent,
+        onGap: scheduleDirectoryRefresh,
+      }),
+    );
+    return () => {
+      for (const stop of unsubs) stop();
+      if (refreshTimer) clearTimeout(refreshTimer);
+    };
+  }, [onlineNodeKey, client]);
   return directory;
 }
 

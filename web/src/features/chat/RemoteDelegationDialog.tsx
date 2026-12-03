@@ -4,8 +4,7 @@ import { FileDiff, LoaderCircle, Monitor, Square } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { active, api, queryClient } from "@/api/client";
-import type { Answer, Request } from "@/api/types.gen";
-import type { Record as SharedRecord } from "@/api/hub.gen";
+import type { Answer, ChatView } from "@/api/types.gen";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -31,45 +30,6 @@ export interface RemoteDelegationTarget {
   status: string;
 }
 
-function recordToRequest(rec: SharedRecord): Request {
-  return {
-    id: rec.id,
-    runId: rec.runId ?? "",
-    chatId: rec.chatId ?? "",
-    sessionId: rec.sessionId ?? "",
-    kind: rec.type ?? "approval",
-    title: rec.title ?? "",
-    detail: rec.text ?? "",
-    status: rec.status ?? "pending",
-    answeredByUserId: rec.answeredByUserId,
-    questions: (rec.questions ?? []).map((q) => ({
-      id: q.id,
-      text: q.text,
-      multiple: !!q.multiple,
-      options: (q.options ?? []).map((o) => ({ id: o.id, label: o.name })),
-    })),
-    options: rec.options?.map((o) => ({
-      id: o.id,
-      name: o.name,
-      allow: !!o.allow,
-    })),
-    allowOnce: rec.allowOnce
-      ? {
-          allow: rec.allowOnce.allow,
-          optionId: rec.allowOnce.optionId,
-          answers: rec.allowOnce.answers ?? {},
-        }
-      : undefined,
-    answer: rec.answer
-      ? {
-          allow: rec.answer.allow,
-          optionId: rec.answer.optionId,
-          answers: rec.answer.answers ?? {},
-        }
-      : undefined,
-  };
-}
-
 export function RemoteDelegationDialog({
   target,
   onOpenChange,
@@ -81,27 +41,32 @@ export function RemoteDelegationDialog({
   const canPoll = Boolean(
     target && target.hubId && target.spaceId && target.deviceId && target.chatId,
   );
-  const archive = useQuery({
+  const chatView = useQuery({
     queryKey: [
-      "remote-delegation-archive",
+      "remote-delegation-chat",
       target?.hubId,
       target?.spaceId,
       target?.deviceId,
       target?.chatId,
+      target?.sessionId,
     ],
     enabled: canPoll,
-    queryFn: ({ signal }) =>
-      api<SharedRecord[]>(
+    queryFn: ({ signal }) => {
+      const path = target!.sessionId
+        ? `/api/spaces/${encodeURIComponent(target!.spaceId)}/nodes/${encodeURIComponent(target!.deviceId)}/sessions/${encodeURIComponent(target!.sessionId)}/runs?limit=50&steps=lazy`
+        : `/api/spaces/${encodeURIComponent(target!.spaceId)}/nodes/${encodeURIComponent(target!.deviceId)}/chats/${encodeURIComponent(target!.chatId)}?limit=50&steps=lazy`;
+      return api<Pick<ChatView, "runs" | "requests">>(
         "/remote",
         {
           action: "control",
           scope: { hubId: target!.hubId, spaceId: target!.spaceId },
           method: "GET",
-          path: `/api/spaces/${encodeURIComponent(target!.spaceId)}/archive/${encodeURIComponent(target!.deviceId)}?chat=${encodeURIComponent(target!.chatId)}`,
+          path,
         },
         "POST",
         signal,
-      ),
+      );
+    },
     refetchInterval: target && active(target.status) ? 2000 : false,
   });
 
@@ -110,7 +75,7 @@ export function RemoteDelegationDialog({
       api(`/delegations/remote/${target!.remoteRowId}/stop`, {}),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ["delegations"] });
-      void archive.refetch();
+      void chatView.refetch();
     },
     onError: (err) =>
       toast.error(err instanceof Error ? err.message : String(err)),
@@ -118,31 +83,27 @@ export function RemoteDelegationDialog({
 
   const runs = useMemo(
     () =>
-      (archive.data ?? [])
+      (chatView.data?.runs ?? [])
         .filter(
-          (rec) =>
-            rec.kind === "run" &&
-            !rec.superseded &&
+          (run) =>
+            !run.superseded &&
             (!target?.sessionId ||
-              !rec.sessionId ||
-              rec.sessionId === target.sessionId),
+              !run.sessionId ||
+              run.sessionId === target.sessionId),
         )
         .sort((a, b) => (a.sequence ?? 0) - (b.sequence ?? 0)),
-    [archive.data, target?.sessionId],
+    [chatView.data?.runs, target?.sessionId],
   );
   const pendingRequests = useMemo(
     () =>
-      (archive.data ?? [])
-        .filter(
-          (rec) =>
-            rec.kind === "request" &&
-            rec.status === "pending" &&
-            (!target?.sessionId ||
-              !rec.sessionId ||
-              rec.sessionId === target.sessionId),
-        )
-        .map(recordToRequest),
-    [archive.data, target?.sessionId],
+      (chatView.data?.requests ?? []).filter(
+        (req) =>
+          req.status === "pending" &&
+          (!target?.sessionId ||
+            !req.sessionId ||
+            req.sessionId === target.sessionId),
+      ),
+    [chatView.data?.requests, target?.sessionId],
   );
   const latestStatus = runs.at(-1)?.status || target?.status || "";
   const isRunning = active(latestStatus);
@@ -201,15 +162,15 @@ export function RemoteDelegationDialog({
               <LoaderCircle className="size-4 animate-spin" />
               {t("chat.remoteDelegationWaitingAccept")}
             </div>
-          ) : archive.isLoading ? (
+          ) : chatView.isLoading ? (
             <div className="flex items-center gap-2 py-8 text-sm text-muted-foreground">
               <LoaderCircle className="size-4 animate-spin" />
               {t("chat.remoteDelegationLoading")}
             </div>
-          ) : archive.error ? (
+          ) : chatView.error ? (
             <ErrorNotice
-              error={archive.error}
-              retry={() => void archive.refetch()}
+              error={chatView.error}
+              retry={() => void chatView.refetch()}
             />
           ) : runs.length === 0 ? (
             <p className="py-6 text-sm text-muted-foreground">
@@ -221,9 +182,9 @@ export function RemoteDelegationDialog({
                 key={run.id}
                 className="flex flex-col gap-2.5 rounded-lg border border-border bg-(--panel-background) p-3.5"
               >
-                {run.text && (
+                {run.input && (
                   <div className="rounded-md bg-muted/60 px-3 py-2 text-xs whitespace-pre-wrap text-foreground">
-                    {run.text}
+                    {run.input}
                   </div>
                 )}
                 <div className="flex flex-col gap-2">
@@ -258,15 +219,15 @@ export function RemoteDelegationDialog({
                     return null;
                   })}
                 </div>
-                {run.files && run.files.length > 0 && (
+                {run.turnDiff && run.turnDiff.files.length > 0 && (
                   <div className="flex flex-wrap items-center gap-1.5 border-t border-border/60 pt-2 text-xs text-muted-foreground">
                     <FileDiff className="size-3.5 shrink-0" aria-hidden />
-                    {run.files.map((file) => (
+                    {run.turnDiff.files.map((file) => (
                       <span
-                        key={file.name}
+                        key={file.path}
                         className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px]"
                       >
-                        {file.name} (+{file.additions}/-{file.deletions})
+                        {file.path} (+{file.additions}/-{file.deletions})
                       </span>
                     ))}
                   </div>
@@ -297,7 +258,7 @@ export function RemoteDelegationDialog({
                         ? { requestId: request.id, allowRun: true }
                         : { requestId: request.id, answer: value },
                     );
-                    void archive.refetch();
+                    void chatView.refetch();
                   }}
                 />
               ))}
