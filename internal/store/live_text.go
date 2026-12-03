@@ -3,25 +3,55 @@ package store
 import (
 	"strings"
 	"sync"
+	"time"
 
 	"lever/internal/model"
 )
+
+const liveTextCoalesceWindow = 60 * time.Millisecond
 
 type LiveText struct {
 	mu       sync.Mutex
 	byRun    map[string]map[string]liveItem
 	watchers map[chan model.Event]string
+	hooks    map[*func(model.Event)]struct{}
 }
 
 type liveItem struct {
-	seq  int64
-	text model.TextProgress
+	seq       int64
+	text      model.TextProgress
+	lastEmit  time.Time
+	pending   bool
+	runChat   string
+	runSess   string
+	runID     string
+	flushTick *time.Timer
+}
+
+// RegisterHook registers a callback invoked whenever a coalesced latest-wins
+// TextProgress event is published (e.g. by the embedded Centrifuge broker).
+func (live *LiveText) RegisterHook(fn func(model.Event)) func() {
+	live.mu.Lock()
+	defer live.mu.Unlock()
+	if live.hooks == nil {
+		live.hooks = make(map[*func(model.Event)]struct{})
+	}
+	p := &fn
+	live.hooks[p] = struct{}{}
+	return func() {
+		live.mu.Lock()
+		delete(live.hooks, p)
+		live.mu.Unlock()
+	}
 }
 
 func (live *LiveText) Checkpoint(runID string, item model.Item, seq int64) {
 	live.mu.Lock()
 	defer live.mu.Unlock()
 	if !item.StreamsText() || seq == 0 {
+		if prev, ok := live.byRun[runID][item.ID]; ok && prev.flushTick != nil {
+			prev.flushTick.Stop()
+		}
 		delete(live.byRun[runID], item.ID)
 		return
 	}
@@ -31,32 +61,125 @@ func (live *LiveText) Checkpoint(runID string, item model.Item, seq int64) {
 	if live.byRun[runID] == nil {
 		live.byRun[runID] = make(map[string]liveItem)
 	}
-	live.byRun[runID][item.ID] = liveItem{seq: seq, text: model.TextProgress{ID: item.ID, Kind: item.Kind, Base: item.Text}}
+	var prevRev int64
+	if prev, ok := live.byRun[runID][item.ID]; ok {
+		prevRev = prev.text.Rev
+		if prev.flushTick != nil {
+			prev.flushTick.Stop()
+		}
+	}
+	live.byRun[runID][item.ID] = liveItem{
+		seq:   seq,
+		runID: runID,
+		text:  model.TextProgress{ID: item.ID, Kind: item.Kind, Rev: prevRev, Base: item.Text, Text: item.Text},
+	}
 }
 
 func (live *LiveText) Publish(run model.Run, id string, seq int64, suffix string) {
 	live.mu.Lock()
-	defer live.mu.Unlock()
 	item, ok := live.byRun[run.ID][id]
 	if !ok || item.seq != seq || len(suffix) <= len(item.text.Append) || !strings.HasPrefix(suffix, item.text.Append) {
+		live.mu.Unlock()
 		return
 	}
+	item.text.Rev++
 	item.text.Append = suffix
+	item.text.Text = item.text.Base + suffix
+	item.runChat = run.ChatID
+	item.runSess = run.SessionID
+	item.runID = run.ID
+
+	now := time.Now()
+	if item.lastEmit.IsZero() || now.Sub(item.lastEmit) >= liveTextCoalesceWindow {
+		item.lastEmit = now
+		item.pending = false
+		if item.flushTick != nil {
+			item.flushTick.Stop()
+			item.flushTick = nil
+		}
+		live.byRun[run.ID][id] = item
+		ev, hooks := live.prepareEmitLocked(item)
+		live.mu.Unlock()
+		for _, fn := range hooks {
+			fn(ev)
+		}
+		return
+	}
+
+	// Within the 60ms coalescing window: mark pending and schedule a single
+	// trailing flush carrying the latest-wins snapshot.
+	item.pending = true
+	if item.flushTick == nil {
+		delay := liveTextCoalesceWindow - now.Sub(item.lastEmit)
+		if delay < time.Millisecond {
+			delay = time.Millisecond
+		}
+		runID := run.ID
+		item.flushTick = time.AfterFunc(delay, func() {
+			live.flushCoalesced(runID, id)
+		})
+	}
 	live.byRun[run.ID][id] = item
-	event := model.Event{Type: "run-progress", ChatID: run.ChatID, SessionID: run.SessionID, RunID: run.ID, Progress: &item.text}
+	live.mu.Unlock()
+}
+
+func (live *LiveText) flushCoalesced(runID, id string) {
+	live.mu.Lock()
+	item, ok := live.byRun[runID][id]
+	if !ok || !item.pending {
+		if ok {
+			item.flushTick = nil
+			live.byRun[runID][id] = item
+		}
+		live.mu.Unlock()
+		return
+	}
+	item.lastEmit = time.Now()
+	item.pending = false
+	item.flushTick = nil
+	live.byRun[runID][id] = item
+	ev, hooks := live.prepareEmitLocked(item)
+	live.mu.Unlock()
+	for _, fn := range hooks {
+		fn(ev)
+	}
+}
+
+func (live *LiveText) prepareEmitLocked(item liveItem) (model.Event, []func(model.Event)) {
+	tp := item.text
+	event := model.Event{
+		Type:      "run-progress",
+		ChatID:    item.runChat,
+		SessionID: item.runSess,
+		RunID:     item.runID,
+		Progress:  &tp,
+	}
 	for ch, chat := range live.watchers {
-		if chat == "" || chat == run.ChatID {
+		if chat == "" || chat == item.runChat {
 			select {
 			case ch <- event:
 			default:
 			}
 		}
 	}
+	var hooks []func(model.Event)
+	if len(live.hooks) > 0 {
+		hooks = make([]func(model.Event), 0, len(live.hooks))
+		for p := range live.hooks {
+			hooks = append(hooks, *p)
+		}
+	}
+	return event, hooks
 }
 
 func (live *LiveText) Forget(runID string) {
 	live.mu.Lock()
 	defer live.mu.Unlock()
+	for _, item := range live.byRun[runID] {
+		if item.flushTick != nil {
+			item.flushTick.Stop()
+		}
+	}
 	delete(live.byRun, runID)
 }
 
@@ -67,7 +190,8 @@ func (live *LiveText) Latest(event *model.Event) bool {
 	if !ok || item.text.Append == "" {
 		return false
 	}
-	event.Progress = &item.text
+	tp := item.text
+	event.Progress = &tp
 	return true
 }
 
@@ -83,7 +207,7 @@ func (live *LiveText) Overlay(run *model.Run) {
 	}
 	for index, item := range run.Items {
 		if p, ok := items[item.ID]; ok && p.text.Extends(item) {
-			run.Items[index].Text = p.text.Base + p.text.Append
+			run.Items[index].Text = p.text.FullText()
 		}
 	}
 }

@@ -959,6 +959,11 @@ type TimelineEntry struct {
 	SourceTopicID string `json:"sourceTopicId,omitempty"`
 }
 
+type SyncCursor struct {
+	Epoch    string `json:"epoch"`
+	Sequence int64  `json:"sequence"`
+}
+
 type ChatView struct {
 	Chat          Chat               `json:"chat"`
 	Sessions      []Session          `json:"sessions"`
@@ -968,6 +973,7 @@ type ChatView struct {
 	Requests      []Request          `json:"requests"`
 	Comparisons   []Comparison       `json:"comparisons,omitempty"`
 	Cursor        int64              `json:"cursor"`
+	SyncCursor    *SyncCursor        `json:"syncCursor,omitempty"`
 	HasMore       bool               `json:"hasMore"`
 	NextAfter     int64              `json:"nextAfter,omitempty"`
 }
@@ -1020,11 +1026,12 @@ type MessageMatchPart struct {
 }
 
 type SessionRuns struct {
-	Runs       []Run     `json:"runs"`
-	Requests   []Request `json:"requests,omitempty"`
-	Cursor     int64     `json:"cursor"`
-	NextBefore int64     `json:"nextBefore,omitempty"`
-	NextAfter  int64     `json:"nextAfter,omitempty"`
+	Runs       []Run       `json:"runs"`
+	Requests   []Request   `json:"requests,omitempty"`
+	Cursor     int64       `json:"cursor"`
+	SyncCursor *SyncCursor `json:"syncCursor,omitempty"`
+	NextBefore int64       `json:"nextBefore,omitempty"`
+	NextAfter  int64       `json:"nextAfter,omitempty"`
 }
 
 type ProviderInfo struct {
@@ -1169,6 +1176,7 @@ type ProviderContribution struct {
 
 type Overview struct {
 	Cursor             int64              `json:"cursor"`
+	SyncCursor         *SyncCursor        `json:"syncCursor,omitempty"`
 	Agents             []Agent            `json:"agents"`
 	Projects           []Project          `json:"projects"`
 	Chats              []Chat             `json:"chats"`
@@ -1187,9 +1195,11 @@ type Overview struct {
 }
 
 type Event struct {
-	Progress     *TextProgress `json:"progress,omitempty"`
-	ReadSequence int64         `json:"readSequence,omitempty"`
-	NodeID       string        `json:"nodeId,omitempty"` // Assigned by the multi-device HTTP gateway.
+	Progress        *TextProgress `json:"progress,omitempty"`
+	ReadSequence    int64         `json:"readSequence,omitempty"`
+	ClearedSequence int64         `json:"clearedSequence,omitempty"`
+	NodeID          string        `json:"nodeId,omitempty"` // Assigned by the multi-device HTTP gateway.
+	Epoch           string        `json:"epoch,omitempty"`  // Durable SQLite db_epoch for monotonic reset detection.
 
 	SessionID    string              `json:"sessionId,omitempty"`
 	RunID        string              `json:"runId,omitempty"`

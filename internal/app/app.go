@@ -292,9 +292,12 @@ ORDER BY r.sequence`)
 	if err != nil {
 		return o, err
 	}
-	if err := tx.QueryRowContext(ctx, "SELECT COALESCE(MAX(sequence),0) FROM events").Scan(&o.Cursor); err != nil {
+	cursor, err := a.Store.CurrentCursorTx(ctx, tx)
+	if err != nil {
 		return o, err
 	}
+	o.Cursor = cursor.Sequence
+	o.SyncCursor = &cursor
 	return o, tx.Commit()
 }
 
@@ -630,22 +633,34 @@ func (a *App) MarkSessionsCleared(ctx context.Context, items []model.ClearMark) 
 		return invalid("Too many cleared cursors in one request")
 	}
 	return a.Store.Write(ctx, func(tx *sql.Tx) error {
-		changed := false
 		for _, item := range items {
 			if item.SessionID == "" {
 				continue
 			}
-			var res sql.Result
-			var err error
 			if item.Sequence <= 0 {
-				res, err = tx.Exec(`UPDATE sessions
+				var chatID string
+				err := tx.QueryRow(`UPDATE sessions
 SET activity=json_remove(activity,'$.clearedSequence')
-WHERE id=?1 AND activity IS NOT NULL AND json_extract(activity,'$.clearedSequence') IS NOT NULL`,
-					item.SessionID)
-			} else {
-				// Running, waiting-for-approval, queued sessions, and pinned topics cannot be cleared.
-				var blocked bool
-				if err := tx.QueryRow(`SELECT EXISTS(
+WHERE id=?1 AND activity IS NOT NULL AND json_extract(activity,'$.clearedSequence') IS NOT NULL
+RETURNING chat_id`, item.SessionID).Scan(&chatID)
+				if errors.Is(err, sql.ErrNoRows) {
+					continue
+				}
+				if err != nil {
+					return err
+				}
+				if err = store.Event(tx, model.Event{
+					Type:      "conversation-cleared",
+					ChatID:    chatID,
+					SessionID: item.SessionID,
+				}); err != nil {
+					return err
+				}
+				continue
+			}
+			// Running, waiting-for-approval, queued sessions, and pinned topics cannot be cleared.
+			var blocked bool
+			if err := tx.QueryRow(`SELECT EXISTS(
   SELECT 1 FROM runs r
   WHERE r.session_id=?1
     AND coalesce(json_extract(r.data,'$.superseded'),0)=0
@@ -657,55 +672,66 @@ WHERE id=?1 AND activity IS NOT NULL AND json_extract(activity,'$.clearedSequenc
   SELECT 1 FROM sessions s
   WHERE s.id=?1 AND s.kind='topic' AND coalesce(json_extract(s.activity,'$.pinnedAt'),0) > 0
 )`, item.SessionID).Scan(&blocked); err != nil {
-					return err
-				}
-				if blocked {
-					continue
-				}
-				res, err = tx.Exec(`UPDATE sessions
-SET activity=json_set(activity,'$.clearedSequence',max(?1,COALESCE(json_extract(activity,'$.unreadSequence'),0),1))
-WHERE id=?2 AND activity IS NOT NULL
-  AND COALESCE(json_extract(activity,'$.clearedSequence'),0) < max(?1,COALESCE(json_extract(activity,'$.unreadSequence'),0),1)`,
-					item.Sequence, item.SessionID)
-				if err != nil {
-					return err
-				}
-				if n, _ := res.RowsAffected(); n > 0 {
-					changed = true
-				}
-				// Clearing a paused session stops any paused run so it becomes stopped & cleared
-				// rather than remaining paused and uncleared.
-				pausedRuns, perr := store.List[model.Run](ctx, tx, "SELECT data FROM runs WHERE session_id=? AND status='paused'", item.SessionID)
-				if perr != nil {
-					return perr
-				}
-				for _, pr := range pausedRuns {
-					if err := finishPausedRun(tx, pr); err != nil {
-						return err
-					}
-					changed = true
-				}
-				// Clear stale queuePaused flag if no queued runs remain on this cleared session.
-				if qres, qerr := tx.Exec(`UPDATE sessions SET data=json_set(data,'$.queuePaused',json('false'))
-WHERE id=?1 AND json_extract(data,'$.queuePaused')=1
-  AND NOT EXISTS(SELECT 1 FROM runs WHERE session_id=?1 AND status='queued')`, item.SessionID); qerr == nil {
-					if n, _ := qres.RowsAffected(); n > 0 {
-						changed = true
-					}
-				}
-				continue
-			}
-			if err != nil {
 				return err
 			}
-			if n, _ := res.RowsAffected(); n > 0 {
-				changed = true
+			if blocked {
+				continue
+			}
+			var chatID string
+			var clearedSeq int64
+			sessionChanged := false
+			err := tx.QueryRow(`UPDATE sessions
+SET activity=json_set(activity,'$.clearedSequence',max(?1,COALESCE(json_extract(activity,'$.unreadSequence'),0),1))
+WHERE id=?2 AND activity IS NOT NULL
+  AND COALESCE(json_extract(activity,'$.clearedSequence'),0) < max(?1,COALESCE(json_extract(activity,'$.unreadSequence'),0),1)
+RETURNING chat_id, COALESCE(json_extract(activity,'$.clearedSequence'),0)`,
+				item.Sequence, item.SessionID).Scan(&chatID, &clearedSeq)
+			if err == nil {
+				sessionChanged = true
+			} else if !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+			// Clearing a paused session stops any paused run so it becomes stopped & cleared
+			// rather than remaining paused and uncleared.
+			pausedRuns, perr := store.List[model.Run](ctx, tx, "SELECT data FROM runs WHERE session_id=? AND status='paused'", item.SessionID)
+			if perr != nil {
+				return perr
+			}
+			for _, pr := range pausedRuns {
+				if err := finishPausedRun(tx, pr); err != nil {
+					return err
+				}
+				sessionChanged = true
+			}
+			// Clear stale queuePaused flag if no queued runs remain on this cleared session.
+			if qres, qerr := tx.Exec(`UPDATE sessions SET data=json_set(data,'$.queuePaused',json('false'))
+WHERE id=?1 AND json_extract(data,'$.queuePaused')=1
+  AND NOT EXISTS(SELECT 1 FROM runs WHERE session_id=?1 AND status='queued')`, item.SessionID); qerr == nil {
+				if n, _ := qres.RowsAffected(); n > 0 {
+					sessionChanged = true
+				}
+			}
+			if !sessionChanged {
+				continue
+			}
+			if chatID == "" {
+				if err := tx.QueryRow("SELECT chat_id, COALESCE(json_extract(activity,'$.clearedSequence'),0) FROM sessions WHERE id=?", item.SessionID).Scan(&chatID, &clearedSeq); err != nil {
+					if errors.Is(err, sql.ErrNoRows) {
+						continue
+					}
+					return err
+				}
+			}
+			if err = store.Event(tx, model.Event{
+				Type:            "conversation-cleared",
+				ChatID:          chatID,
+				SessionID:       item.SessionID,
+				ClearedSequence: clearedSeq,
+			}); err != nil {
+				return err
 			}
 		}
-		if !changed {
-			return nil
-		}
-		return store.Event(tx, model.Event{Type: "conversation-cleared"})
+		return nil
 	})
 }
 

@@ -14,19 +14,22 @@ import (
 	"sync"
 
 	"github.com/gofrs/flock"
+	"github.com/google/uuid"
 	"lever/internal/model"
 	_ "modernc.org/sqlite"
 )
 
 type Store struct {
-	LiveText LiveText
-	DeviceID string
-	DB       *sql.DB
-	readDB   *sql.DB
-	Dir      string
-	lock     *flock.Flock
-	mu       sync.Mutex
-	watchers map[chan struct{}]struct{}
+	LiveText  LiveText
+	DeviceID  string
+	EpochID   string
+	DB        *sql.DB
+	readDB    *sql.DB
+	Dir       string
+	lock      *flock.Flock
+	publishMu sync.Mutex
+	mu        sync.Mutex
+	watchers  map[chan struct{}]struct{}
 }
 
 const taskSourceSyncKindColumn = "sync_kind TEXT NOT NULL DEFAULT 'both' CHECK(sync_kind IN ('issue','pr','both'))"
@@ -430,6 +433,9 @@ CREATE INDEX IF NOT EXISTS comparison_runs ON runs(session_id, sequence) WHERE j
 		err = s.initMessageSearch()
 	}
 	if err == nil {
+		err = s.initEpoch()
+	}
+	if err == nil {
 		s.readDB, err = openConnection(dir, true)
 	}
 	if err != nil {
@@ -483,6 +489,37 @@ func (s *Store) ReadDB() *sql.DB {
 		return s.readDB
 	}
 	return s.DB
+}
+
+func (s *Store) initEpoch() error {
+	var ep string
+	err := s.DB.QueryRow("SELECT value FROM settings WHERE key='db_epoch'").Scan(&ep)
+	if errors.Is(err, sql.ErrNoRows) || ep == "" {
+		ep = uuid.NewString()
+		if _, err := s.DB.Exec("INSERT OR REPLACE INTO settings(key,value) VALUES('db_epoch',?)", ep); err != nil {
+			return err
+		}
+	} else if err != nil {
+		return err
+	}
+	s.EpochID = ep
+	return nil
+}
+
+// Epoch returns the durable database epoch UUID. It changes whenever a database
+// is freshly initialized or restored from another host/backup.
+func (s *Store) Epoch() string {
+	return s.EpochID
+}
+
+// CurrentCursorTx reads the authoritative (epoch, sequence) cursor inside the
+// caller's read transaction so snapshots and event watermarks are atomic.
+func (s *Store) CurrentCursorTx(ctx context.Context, q Queryer) (model.SyncCursor, error) {
+	var seq int64
+	if err := q.QueryRowContext(ctx, "SELECT COALESCE(MAX(sequence),0) FROM events").Scan(&seq); err != nil {
+		return model.SyncCursor{}, err
+	}
+	return model.SyncCursor{Epoch: s.EpochID, Sequence: seq}, nil
 }
 
 func (s *Store) Close() error {
@@ -540,6 +577,8 @@ func List[T any](ctx context.Context, q Queryer, query string, args ...any) ([]T
 }
 
 func (s *Store) Write(ctx context.Context, fn func(*sql.Tx) error) error {
+	s.publishMu.Lock()
+	defer s.publishMu.Unlock()
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -745,7 +784,17 @@ type ReplayPage struct {
 	Reset  bool
 }
 
+func (s *Store) LatestEventSequence(ctx context.Context) (int64, error) {
+	var last int64
+	err := s.ReadDB().QueryRowContext(ctx, "SELECT coalesce(max(sequence),0) FROM events").Scan(&last)
+	return last, err
+}
+
 func (s *Store) ReplayPage(ctx context.Context, after int64) (ReplayPage, error) {
+	return s.ReplayPageWithEpoch(ctx, "", after)
+}
+
+func (s *Store) ReplayPageWithEpoch(ctx context.Context, epoch string, after int64) (ReplayPage, error) {
 	const pageSize = 100
 	page := ReplayPage{Cursor: after}
 	tx, err := s.ReadDB().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
@@ -757,7 +806,7 @@ func (s *Store) ReplayPage(ctx context.Context, after int64) (ReplayPage, error)
 	if err := tx.QueryRowContext(ctx, "SELECT coalesce((SELECT min(sequence) FROM events),0), coalesce((SELECT max(sequence) FROM events),0)").Scan(&first, &last); err != nil {
 		return page, err
 	}
-	if after < first-1 || after > last {
+	if (epoch != "" && s.EpochID != "" && epoch != s.EpochID) || after < first-1 || after > last {
 		page.Reset, page.Cursor = true, last
 		return page, nil
 	}
@@ -779,6 +828,7 @@ func (s *Store) ReplayPage(ctx context.Context, after int64) (ReplayPage, error)
 			return page, err
 		}
 		e.Sequence = seq
+		e.Epoch = s.EpochID
 		page.Cursor = seq
 		if n := len(page.Events); n > 0 && e.Type == "run" && e.RunID != "" {
 			prev := &page.Events[n-1]
@@ -1154,9 +1204,12 @@ LEFT JOIN channel_deliveries d ON d.run_id=r.id AND d.part='answer'`+sessionHist
 	if err != nil {
 		return v, err
 	}
-	if err := tx.QueryRowContext(ctx, "SELECT COALESCE(MAX(sequence),0) FROM events").Scan(&v.Cursor); err != nil {
+	cursor, err := s.CurrentCursorTx(ctx, tx)
+	if err != nil {
 		return v, err
 	}
+	v.Cursor = cursor.Sequence
+	v.SyncCursor = &cursor
 	return v, tx.Commit()
 }
 
@@ -1432,8 +1485,11 @@ ORDER BY r.position DESC LIMIT 5`, item.SessionID, int64(1)<<62)
 	if err != nil {
 		return v, err
 	}
-	if err := tx.QueryRowContext(ctx, "SELECT COALESCE(MAX(sequence),0) FROM events").Scan(&v.Cursor); err != nil {
+	cursor, err := s.CurrentCursorTx(ctx, tx)
+	if err != nil {
 		return v, err
 	}
+	v.Cursor = cursor.Sequence
+	v.SyncCursor = &cursor
 	return v, tx.Commit()
 }
