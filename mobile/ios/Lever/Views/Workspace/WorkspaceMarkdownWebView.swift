@@ -577,6 +577,7 @@ private struct WorkspaceMarkdownWebView: UIViewRepresentable {
         let web = WKWebView(frame: .zero, configuration: config)
         web.navigationDelegate = context.coordinator
         web.isOpaque = false
+        web.alpha = 0
         web.scrollView.contentInsetAdjustmentBehavior = .automatic
         web.scrollView.alwaysBounceVertical = true
         applyTheme(to: web, isDark: isDark)
@@ -666,6 +667,33 @@ private struct WorkspaceMarkdownWebView: UIViewRepresentable {
             for t in mermaidTasks.values { t.cancel() }
             mermaidTasks.removeAll()
             renderedMermaids.removeAll()
+        }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            revealIfNeeded(webView)
+        }
+
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            revealIfNeeded(webView)
+        }
+
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            revealIfNeeded(webView)
+        }
+
+        private func revealIfNeeded(_ webView: WKWebView) {
+            guard webView.alpha < 1 else { return }
+            UIView.animate(withDuration: 0.12) {
+                webView.alpha = 1
+            }
+        }
+
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            cancelMermaidTasks()
+            webView.loadHTMLString(
+                WorkspaceMarkdownWebView.wrapDocument(bodyHTML: lastBodyHTML, isDark: lastIsDark),
+                baseURL: WorkspaceMarkdownWebView.baseDocumentURL
+            )
         }
 
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
