@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gorilla/websocket"
+	"github.com/coder/websocket"
 	larkws "github.com/larksuite/oapi-sdk-go/v3/ws"
 	"lever/internal/app"
 	"lever/internal/model"
@@ -41,10 +41,19 @@ func TestFeishuChannelPrivateChatDelivery(t *testing.T) {
 	if !channel.Enabled || channel.Configured {
 		t.Fatal(channel)
 	}
-	f.request("PUT", "/channels/feishu/bot", map[string]string{"appId": appID, "appSecret": secret}, 200, &channel)
+	f.request("POST", "/channels/feishu/bots", model.FeishuBotCreateInput{
+		AppID:     appID,
+		AppSecret: secret,
+		Settings: &model.FeishuBotSettings{
+			DMMode:     "continuous",
+			ReplyStyle: "text",
+			DMAccess:   "admin",
+		},
+	}, 200, &channel)
+	botID := channel.Bots[0].ID
 	socket := feishu.nextSocket()
 	feishu.waitChannel(f, func(c model.ChannelView) bool { return c.Connection == "online" })
-	f.request("POST", "/channels/feishu/pair", nil, 200, &channel)
+	f.request("POST", "/channels/feishu/bots/"+botID+"/pair", nil, 200, &channel)
 	command := "/pair " + channel.PairCode
 	feishu.event(socket, appID, "pair-group", "oc_group", "ou_owner", "group", "user", command)
 	f.request("GET", "/channels/feishu", nil, 200, &channel)
@@ -53,8 +62,8 @@ func TestFeishuChannelPrivateChatDelivery(t *testing.T) {
 	}
 	feishu.event(socket, appID, "pair-dm", "oc_owner", "ou_owner", "p2p", "user", command)
 	channel = feishu.waitChannel(f, func(c model.ChannelView) bool { return c.PairCandidate == "ou_owner" })
-	f.request("POST", "/channels/feishu/binding", map[string]string{"agentId": agent.ID, "candidate": "ou_other"}, 409, nil)
-	f.request("POST", "/channels/feishu/binding", map[string]string{"agentId": agent.ID, "candidate": channel.PairCandidate, "name": "Owner"}, 200, nil)
+	f.request("POST", "/channels/feishu/bots/"+botID+"/binding", map[string]string{"agentId": agent.ID, "candidate": "ou_other"}, 409, nil)
+	f.request("POST", "/channels/feishu/bots/"+botID+"/binding", map[string]string{"agentId": agent.ID, "candidate": channel.PairCandidate, "name": "Owner"}, 200, nil)
 	channel = feishu.waitChannel(f, func(c model.ChannelView) bool { return c.ChatID != "" })
 	chatID := channel.ChatID
 	if chatID == "" || channel.OwnerName != "Owner" || channel.PairCandidate != "" {
@@ -66,7 +75,7 @@ func TestFeishuChannelPrivateChatDelivery(t *testing.T) {
 		t.Fatal("channel view exposed secret or routing data")
 	}
 	f.request("POST", "/messages", model.SendInput{ChatID: chatID, CommandID: app.ID(), Operation: "main", Text: "desktop input"}, 409, nil)
-	f.request("POST", "/channels/feishu/test", nil, 200, nil)
+	f.request("POST", "/channels/feishu/bots/"+botID+"/test", nil, 200, nil)
 	if test := feishu.nextPost(); test.parent != "oc_owner" {
 		t.Fatal("test message was not sent to the paired chat", test)
 	}
@@ -114,13 +123,15 @@ func TestFeishuChannelPrivateChatDelivery(t *testing.T) {
 	run = feishu.waitReply(f, chatID, "unconfirmed delivery", "unknown")
 	f.request("POST", "/runs/"+run.ID+"/channel-reply/retry", nil, 409, nil)
 
-	f.request("PUT", "/channels/feishu/pause", map[string]bool{"paused": true}, 200, nil)
+	f.request("PUT", "/channels/feishu/bots/"+botID+"/enabled", map[string]bool{"enabled": false}, 200, &channel)
 	feishu.event(socket, appID, "paused", "oc_owner", "ou_owner", "p2p", "user", "paused input")
-	f.request("PUT", "/channels/feishu/agent", map[string]string{"agentId": nextAgent.ID}, 200, &channel)
+	nextSettings := channel.Bots[0].Settings
+	nextSettings.AgentID = nextAgent.ID
+	f.request("PUT", "/channels/feishu/bots/"+botID+"/settings", nextSettings, 200, &channel)
 	if channel.ChatID == chatID || !channel.Paused {
 		t.Fatal("changing Agent failed to isolate the Chat", channel)
 	}
-	f.request("PUT", "/channels/feishu/pause", map[string]bool{"paused": false}, 200, nil)
+	f.request("PUT", "/channels/feishu/bots/"+botID+"/enabled", map[string]bool{"enabled": true}, 200, nil)
 	feishu.event(socket, appID, "followup", "oc_owner", "ou_owner", "p2p", "user", "channel follow-up")
 	feishu.event(socket, appID, "new-chat", "oc_owner", "ou_owner", "p2p", "user", "new Agent chat")
 	if post := feishu.nextPost(); post.parent != "new-chat" {
@@ -133,7 +144,7 @@ func TestFeishuChannelPrivateChatDelivery(t *testing.T) {
 		t.Fatal("duplicate, paused, or unauthorized input was accepted", old.Runs)
 	}
 
-	if err := socket.Close(); err != nil {
+	if err := socket.CloseNow(); err != nil {
 		t.Fatal(err)
 	}
 	socket = feishu.nextSocket()
@@ -152,7 +163,7 @@ func TestFeishuChannelPrivateChatDelivery(t *testing.T) {
 	}
 	feishu.waitReply(f, currentChat, "same chat after restart", "sent")
 
-	f.request("DELETE", "/channels/feishu/binding", nil, 200, nil)
+	f.request("DELETE", "/channels/feishu/bots/"+botID+"/binding", nil, 200, nil)
 	channel = feishu.waitChannel(f, func(c model.ChannelView) bool { return c.ChatID == "" })
 	if channel.ChatID != "" || channel.OwnerName != "" {
 		t.Fatal("binding still active", channel)
@@ -194,7 +205,7 @@ func TestFeishuRegistrationCreatesAgentAtPairing(t *testing.T) {
 			return c.Registration != nil && c.Registration.Phase == phase
 		})
 	}
-	f.request("POST", basePath+"/registration", nil, 200, nil)
+	f.request("POST", basePath+"/bots/registration", nil, 200, nil)
 	channel := waitPhase("waiting")
 	link, err := url.Parse(channel.Registration.URL)
 	if err != nil {
@@ -207,24 +218,28 @@ func TestFeishuRegistrationCreatesAgentAtPairing(t *testing.T) {
 	if options.Get("addons") == "" {
 		t.Fatal("setup link omitted the bot's permissions and events")
 	}
-	f.request("POST", basePath+"/registration", nil, 200, nil)
+	f.request("POST", basePath+"/bots/registration", nil, 200, nil)
 	if starts.Load() != 1 {
 		t.Fatal("a second registration started")
 	}
-	f.request("DELETE", basePath+"/registration", nil, 200, nil)
+	f.request("DELETE", basePath+"/bots/registration", nil, 200, nil)
 	channel = waitPhase("cancelled")
 	if channel.Configured || channel.Registration.URL != "" {
 		t.Fatal("cancelled registration still active", channel)
 	}
-	f.request("POST", basePath+"/registration", nil, 200, nil)
+	f.request("POST", basePath+"/bots/registration", nil, 200, nil)
 	waitPhase("waiting")
 	close(approved)
 	socket := feishu.nextSocket()
 	channel = feishu.waitChannel(f, func(c model.ChannelView) bool { return c.Connection == "online" })
-	if !channel.Configured || channel.AppID != appID || channel.Brand != "lark" || channel.BotName != "Fixture Bot" || channel.PairCode == "" || channel.Registration != nil {
+	if !channel.Configured || channel.AppID != appID || channel.Brand != "lark" || channel.BotName != "Fixture Bot" || channel.Registration != nil {
 		t.Fatal("registered bot not ready for pairing", channel)
 	}
-	f.request("POST", basePath+"/registration", nil, 409, nil)
+	botID := channel.Bots[0].ID
+	f.request("POST", basePath+"/bots/"+botID+"/pair", nil, 200, &channel)
+	if channel.PairCode == "" {
+		t.Fatal("expected pair code for registered bot", channel)
+	}
 	var raw json.RawMessage
 	f.request("GET", basePath, nil, 200, &raw)
 	if bytes.Contains(raw, []byte(secret)) {
@@ -237,7 +252,7 @@ func TestFeishuRegistrationCreatesAgentAtPairing(t *testing.T) {
 	if _, err := f.a.Store.DB.Exec(`CREATE TRIGGER reject_channel_chat BEFORE INSERT ON chats BEGIN SELECT RAISE(ABORT, 'fixture write failure'); END`); err != nil {
 		t.Fatal(err)
 	}
-	f.request("POST", basePath+"/binding", input, 500, nil)
+	f.request("POST", basePath+"/bots/"+botID+"/binding", input, 500, nil)
 	var overview model.Overview
 	f.request("GET", "/overview", nil, 200, &overview)
 	if len(overview.Agents) != 0 || len(overview.Chats) != 0 {
@@ -246,8 +261,8 @@ func TestFeishuRegistrationCreatesAgentAtPairing(t *testing.T) {
 	if _, err := f.a.Store.DB.Exec("DROP TRIGGER reject_channel_chat"); err != nil {
 		t.Fatal(err)
 	}
-	f.request("POST", basePath+"/binding", input, 200, &channel)
-	f.request("POST", basePath+"/binding", input, 409, nil)
+	f.request("POST", basePath+"/bots/"+botID+"/binding", input, 200, &channel)
+	f.request("POST", basePath+"/bots/"+botID+"/binding", input, 409, nil)
 	f.request("GET", "/overview", nil, 200, &overview)
 	if len(overview.Agents) != 1 || len(overview.Chats) != 1 || channel.ChatID != overview.Chats[0].ID {
 		t.Fatal("pairing did not create one Agent and Chat", channel)
@@ -273,6 +288,7 @@ type feishuFixture struct {
 	posts            chan feishuPost
 	reactions        chan feishuReactionCall
 	denyContactScope atomic.Bool
+	historyDelay     atomic.Int64
 }
 
 // Route the Feishu and Lark origins to a local test platform. The SDK
@@ -301,10 +317,12 @@ func newFeishuFixture(t *testing.T, register http.HandlerFunc) *feishuFixture {
 	f := &feishuFixture{
 		t:         t,
 		sockets:   make(chan *websocket.Conn, 4),
-		posts:     make(chan feishuPost, 16),
-		reactions: make(chan feishuReactionCall, 32),
+		posts:     make(chan feishuPost, 64),
+		reactions: make(chan feishuReactionCall, 64),
 	}
 	var rejected sync.Map
+	var transient503 atomic.Int32
+	var transientExhaust atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		write := func(body string) { _, _ = fmt.Fprint(w, body) }
 		switch r.URL.Path {
@@ -321,9 +339,9 @@ func newFeishuFixture(t *testing.T, register http.HandlerFunc) *feishuFixture {
 		case "/callback/ws/endpoint":
 			write(fmt.Sprintf(`{"code":0,"data":{"URL":"ws://%s/events?device_id=test&service_id=17","ClientConfig":{"PingInterval":30,"ReconnectCount":3,"ReconnectNonce":0,"ReconnectInterval":1}}}`, r.Host))
 		case "/events":
-			upgrader := websocket.Upgrader{}
-			conn, err := upgrader.Upgrade(w, r, nil)
+			conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
 			if err == nil {
+				conn.SetReadLimit(4 << 20)
 				f.sockets <- conn
 			}
 		case "/open-apis/im/v1/chats":
@@ -437,6 +455,9 @@ func newFeishuFixture(t *testing.T, register http.HandlerFunc) *feishuFixture {
 				return
 			}
 			if r.Method == http.MethodGet {
+				if delay := time.Duration(f.historyDelay.Load()); delay > 0 {
+					time.Sleep(delay)
+				}
 				write(`{"code":0,"data":{"items":[]}}`)
 				return
 			}
@@ -486,6 +507,18 @@ func newFeishuFixture(t *testing.T, register http.HandlerFunc) *feishuFixture {
 					write(`{"code":230027,"msg":"permission denied"}`)
 					return
 				}
+			case "transient-503":
+				if transient503.Add(1) <= 2 {
+					w.WriteHeader(http.StatusServiceUnavailable)
+					write(`{"code":99999,"msg":"service unavailable"}`)
+					return
+				}
+			case "transient-exhaust":
+				if transientExhaust.Add(1) <= 4 {
+					w.WriteHeader(http.StatusServiceUnavailable)
+					write(`{"code":99999,"msg":"service unavailable"}`)
+					return
+				}
 			case "ambiguous":
 				w.WriteHeader(http.StatusBadRequest)
 				write(`{"code":230049,"msg":"The message is being sent."}`)
@@ -513,7 +546,7 @@ func (f *feishuFixture) nextSocket() *websocket.Conn {
 	f.t.Helper()
 	select {
 	case conn := <-f.sockets:
-		f.t.Cleanup(func() { _ = conn.Close() })
+		f.t.Cleanup(func() { _ = conn.CloseNow() })
 		return conn
 	case <-time.After(5 * time.Second):
 		f.t.Fatal("Feishu WebSocket not connected")
@@ -536,12 +569,13 @@ func (f *feishuFixture) event(conn *websocket.Conn, appID, id, chat, user, kind,
 		{Key: "type", Value: "event"}, {Key: "message_id", Value: id}, {Key: "sum", Value: "1"}, {Key: "seq", Value: "0"},
 	}}
 	raw, _ := frame.Marshal()
-	if err := conn.WriteMessage(websocket.BinaryMessage, raw); err != nil {
+	ctx, cancel := context.WithTimeout(f.t.Context(), 3*time.Second)
+	defer cancel()
+	if err := conn.Write(ctx, websocket.MessageBinary, raw); err != nil {
 		f.t.Fatal(err)
 	}
-	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
 	for {
-		_, raw, err := conn.ReadMessage()
+		_, raw, err := conn.Read(ctx)
 		if err != nil {
 			f.t.Fatal(err)
 		}
@@ -631,12 +665,13 @@ func (f *feishuFixture) groupEvent(conn *websocket.Conn, appID, id, chat, user, 
 		{Key: "type", Value: "event"}, {Key: "message_id", Value: id}, {Key: "sum", Value: "1"}, {Key: "seq", Value: "0"},
 	}}
 	raw, _ := frame.Marshal()
-	if err := conn.WriteMessage(websocket.BinaryMessage, raw); err != nil {
+	ctx, cancel := context.WithTimeout(f.t.Context(), 3*time.Second)
+	defer cancel()
+	if err := conn.Write(ctx, websocket.MessageBinary, raw); err != nil {
 		f.t.Fatal(err)
 	}
-	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
 	for {
-		_, raw, err := conn.ReadMessage()
+		_, raw, err := conn.Read(ctx)
 		if err != nil {
 			f.t.Fatal(err)
 		}
@@ -900,7 +935,7 @@ func TestFeishuMultiBotRegistrationWithDirectSettings(t *testing.T) {
 	}
 
 	// Cancel and immediately restart must not get stuck in cancelling state.
-	f.request("DELETE", "/channels/feishu/registration", nil, 200, &view)
+	f.request("DELETE", "/channels/feishu/bots/registration", nil, 200, &view)
 	f.request("POST", "/channels/feishu/bots/registration", model.FeishuRegistrationInput{
 		DisplayName: "我的群聊助手",
 		AgentID:     agentB.ID,
@@ -1235,5 +1270,471 @@ func TestFeishuDirectMessageBindAndContactSearch(t *testing.T) {
 	f.request("GET", "/channels/feishu/bots/"+botID+"/contacts?refresh=1&q="+url.QueryEscape("小周"), nil, 200, &searchRes)
 	if len(searchRes.MissingScopes) == 0 || len(searchRes.Contacts) != 1 || searchRes.Contacts[0].OpenID != "ou_chat_member" {
 		t.Fatalf("expected missingScopes + chat member fallback, got %+v", searchRes)
+	}
+}
+
+func TestFeishuQueueContinuesAfterStopResetAndMultiApproval(t *testing.T) {
+	const appID, secret = "cli_queue_reset", "secret-queue-reset"
+	feishu := newFeishuFixture(t, nil)
+	f := newFixture(t)
+	agent := f.agent("codex")
+
+	var view model.ChannelView
+	f.request("POST", "/channels/feishu/bots", model.FeishuBotCreateInput{
+		AppID:     appID,
+		AppSecret: secret,
+		AgentID:   agent.ID,
+		Settings: &model.FeishuBotSettings{
+			DMAccess:   "admin",
+			DMMode:     "continuous",
+			ReplyStyle: "text",
+		},
+	}, 200, &view)
+	sock := feishu.nextSocket()
+	feishu.waitChannel(f, func(c model.ChannelView) bool { return len(c.Bots) == 1 && c.Bots[0].Connection == "online" })
+
+	// 1. Auto-bind on DM #1 ([approval]) and queue DM #2 behind it.
+	feishu.event(sock, appID, "q-1", "oc_dm_q", "ou_admin_q", "p2p", "user", "[approval]")
+	waitNotice := feishu.nextPost()
+	if waitNotice.parent != "q-1" || !strings.Contains(waitNotice.text, "Open Lever") {
+		t.Fatalf("expected approval notice for q-1, got %+v", waitNotice)
+	}
+	feishu.event(sock, appID, "q-2", "oc_dm_q", "ou_admin_q", "p2p", "user", "queued after stop")
+	var overview model.Overview
+	f.request("GET", "/overview", nil, 200, &overview)
+	if len(overview.Runs) != 2 || overview.Runs[1].Status != "queued" {
+		t.Fatalf("expected q-2 queued behind q-1, got %+v", overview.Runs)
+	}
+
+	// Stop run #1 (interrupted). Previously this paused the channel session queue forever.
+	f.request("POST", "/runs/"+overview.Runs[0].ID+"/stop", nil, 200, nil)
+	got1, got2 := false, false
+	for !got1 || !got2 {
+		post := feishu.nextPost()
+		switch post.parent {
+		case "q-1":
+			got1 = true
+		case "q-2":
+			if !strings.Contains(post.text, "queued after stop") {
+				t.Fatalf("unexpected q-2 reply: %+v", post)
+			}
+			got2 = true
+		}
+	}
+
+	// Confirm q-1 and q-2 shared the same initial continuous DM session.
+	var sess1, sess2 string
+	if err := f.a.Store.DB.QueryRow(`SELECT r.session_id FROM runs r JOIN channel_deliveries d ON d.run_id=r.id WHERE d.message_id='q-1' AND d.part='answer'`).Scan(&sess1); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.a.Store.DB.QueryRow(`SELECT r.session_id FROM runs r JOIN channel_deliveries d ON d.run_id=r.id WHERE d.message_id='q-2' AND d.part='answer'`).Scan(&sess2); err != nil {
+		t.Fatal(err)
+	}
+	if sess1 == "" || sess1 != sess2 {
+		t.Fatalf("expected q-1 and q-2 in same continuous DM session: %q vs %q", sess1, sess2)
+	}
+
+	// 2. Admin /reset in continuous DM MUST actually start a new session on next message.
+	feishu.event(sock, appID, "reset-1", "oc_dm_q", "ou_admin_q", "p2p", "user", "/reset")
+	resetAck := feishu.nextPost()
+	if resetAck.parent != "reset-1" || !strings.Contains(resetAck.text, "已重置") {
+		t.Fatalf("expected /reset notice, got %+v", resetAck)
+	}
+	feishu.event(sock, appID, "q-3", "oc_dm_q", "ou_admin_q", "p2p", "user", "after reset first")
+	if post := feishu.nextPost(); post.parent != "q-3" || !strings.Contains(post.text, "after reset first") {
+		t.Fatalf("unexpected q-3 reply: %+v", post)
+	}
+	feishu.event(sock, appID, "q-4", "oc_dm_q", "ou_admin_q", "p2p", "user", "after reset second")
+	if post := feishu.nextPost(); post.parent != "q-4" || !strings.Contains(post.text, "after reset second") {
+		t.Fatalf("unexpected q-4 reply: %+v", post)
+	}
+
+	var sess3, sess4 string
+	if err := f.a.Store.DB.QueryRow(`SELECT r.session_id FROM runs r JOIN channel_deliveries d ON d.run_id=r.id WHERE d.message_id='q-3' AND d.part='answer'`).Scan(&sess3); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.a.Store.DB.QueryRow(`SELECT r.session_id FROM runs r JOIN channel_deliveries d ON d.run_id=r.id WHERE d.message_id='q-4' AND d.part='answer'`).Scan(&sess4); err != nil {
+		t.Fatal(err)
+	}
+	if sess3 == "" || sess3 == sess1 {
+		t.Fatalf("/reset did not open a fresh session for paired continuous DM: old=%q new=%q", sess1, sess3)
+	}
+	if sess4 != sess3 {
+		t.Fatalf("follow-up after /reset did not continue new topic session: %q vs %q", sess3, sess4)
+	}
+
+	// 3. Multiple approvals in a single turn ([approval-chain]) notify Feishu on BOTH requests with distinct UUIDs.
+	feishu.event(sock, appID, "chain-1", "oc_dm_q", "ou_admin_q", "p2p", "user", "[approval-chain]")
+	req1Notice := feishu.nextPost()
+	if req1Notice.parent != "chain-1" || !strings.Contains(req1Notice.text, "Open Lever") {
+		t.Fatalf("expected 1st approval notice, got %+v", req1Notice)
+	}
+	f.request("GET", "/overview", nil, 200, &overview)
+	if len(overview.Requests) != 1 {
+		t.Fatalf("expected 1st pending request, got %+v", overview.Requests)
+	}
+	f.request("POST", "/requests/"+overview.Requests[0].ID+"/answer", model.Answer{Allow: true}, 200, nil)
+
+	req2Notice := feishu.nextPost()
+	if req2Notice.parent != "chain-1" || !strings.Contains(req2Notice.text, "Open Lever") || req2Notice.uuid == req1Notice.uuid {
+		t.Fatalf("expected distinct 2nd approval notice, got req1=%+v req2=%+v", req1Notice, req2Notice)
+	}
+	f.request("GET", "/overview", nil, 200, &overview)
+	if len(overview.Requests) != 1 {
+		t.Fatalf("expected 2nd pending request, got %+v", overview.Requests)
+	}
+	f.request("POST", "/requests/"+overview.Requests[0].ID+"/answer", model.Answer{Allow: true}, 200, nil)
+
+	chainAnswer := feishu.nextPost()
+	if chainAnswer.parent != "chain-1" || chainAnswer.uuid == req2Notice.uuid {
+		t.Fatalf("expected final answer after approval chain, got %+v", chainAnswer)
+	}
+}
+
+func TestFeishuGroupDeliverySurvivesDMAutoBindAndUnbind(t *testing.T) {
+	const appID, secret = "cli_stable_binding", "secret-stable-binding"
+	feishu := newFeishuFixture(t, nil)
+	f := newFixture(t)
+	agent := f.agent("codex")
+
+	// Bot starts with NO DM binding (Binding.ID == "") and group chat enabled.
+	var view model.ChannelView
+	f.request("POST", "/channels/feishu/bots", model.FeishuBotCreateInput{
+		AppID:     appID,
+		AppSecret: secret,
+		AgentID:   agent.ID,
+		Settings: &model.FeishuBotSettings{
+			DMAccess:         "admin",
+			DMMode:           "continuous",
+			GroupEnabled:     true,
+			GroupAccess:      "any",
+			GroupMention:     "at_only",
+			GroupReplyTarget: "quote",
+			ReplyStyle:       "text",
+		},
+	}, 200, &view)
+	botID := view.Bots[0].ID
+	sock := feishu.nextSocket()
+	feishu.waitChannel(f, func(c model.ChannelView) bool { return len(c.Bots) == 1 && c.Bots[0].Connection == "online" })
+
+	// Start an in-flight group turn before DM auto-bind.
+	feishu.groupEvent(sock, appID, "grp-inflight", "oc_team_grp", "ou_member", "", "@_user_1 [approval]", []map[string]any{
+		{"key": "@_user_1", "name": "Fixture Bot", "id": map[string]string{"open_id": "ou_bot"}},
+	})
+	grpReq := feishu.nextPost()
+	if grpReq.parent != "grp-inflight" || !strings.Contains(grpReq.text, "Open Lever") {
+		t.Fatalf("expected group approval notice, got %+v", grpReq)
+	}
+	var overview model.Overview
+	f.request("GET", "/overview", nil, 200, &overview)
+	if len(overview.Requests) != 1 {
+		t.Fatalf("expected pending group approval, got %+v", overview.Requests)
+	}
+	reqID := overview.Requests[0].ID
+
+	// While group turn is in flight, admin sends first DM -> triggers auto-bind (Binding.ID becomes non-empty).
+	feishu.event(sock, appID, "dm-autobind", "oc_admin_dm", "ou_first", "p2p", "user", "hello admin dm")
+	dmReply := feishu.nextPost()
+	if dmReply.parent != "dm-autobind" {
+		t.Fatalf("expected DM reply after auto-bind, got %+v", dmReply)
+	}
+	view = feishu.waitChannel(f, func(c model.ChannelView) bool { return len(c.Bots) == 1 && c.Bots[0].Paired })
+
+	// Approve the in-flight group turn -> reply MUST still be delivered (previously orphaned by deliveryBindingID switch).
+	f.request("POST", "/requests/"+reqID+"/answer", model.Answer{Allow: true}, 200, nil)
+	grpAnswer := feishu.nextPost()
+	if grpAnswer.parent != "grp-inflight" {
+		t.Fatalf("expected in-flight group reply delivered after DM auto-bind, got %+v", grpAnswer)
+	}
+
+	// Trigger a permanent-failure group delivery, then unbind DM -> manual retry MUST still return 200 and deliver!
+	feishu.groupEvent(sock, appID, "reject-once", "oc_team_grp", "ou_member", "", "@_user_1 group retry test", []map[string]any{
+		{"key": "@_user_1", "name": "Fixture Bot", "id": map[string]string{"open_id": "ou_bot"}},
+	})
+	rejected := feishu.nextPost()
+	if rejected.parent != "reject-once" {
+		t.Fatalf("expected rejected group post, got %+v", rejected)
+	}
+	var failedRunID string
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		var status string
+		err := f.a.Store.DB.QueryRow(`SELECT run_id, status FROM channel_deliveries WHERE message_id='reject-once' AND part='answer'`).Scan(&failedRunID, &status)
+		if err == nil && status == "failed" {
+			break
+		}
+		failedRunID = ""
+	}
+	if failedRunID == "" {
+		t.Fatal("group delivery did not reach failed status")
+	}
+
+	f.request("DELETE", "/channels/feishu/bots/"+botID+"/binding", nil, 200, nil)
+	f.request("POST", "/runs/"+failedRunID+"/channel-reply/retry", nil, 200, nil)
+	retried := feishu.nextPost()
+	if retried != rejected {
+		t.Fatalf("group retry after DM unbind changed payload/uuid: %+v vs %+v", rejected, retried)
+	}
+}
+
+func TestFeishuTransientDeliveryAutoRetryAndManualRetry(t *testing.T) {
+	restore := app.SetChannelRetryDelays([]time.Duration{20 * time.Millisecond, 40 * time.Millisecond, 60 * time.Millisecond})
+	defer restore()
+
+	const appID, secret = "cli_auto_retry", "secret-auto-retry"
+	feishu := newFeishuFixture(t, nil)
+	f := newFixture(t)
+	agent := f.agent("codex")
+
+	var view model.ChannelView
+	f.request("POST", "/channels/feishu/bots", model.FeishuBotCreateInput{
+		AppID:     appID,
+		AppSecret: secret,
+		AgentID:   agent.ID,
+		Settings: &model.FeishuBotSettings{
+			DMAccess:   "admin",
+			DMMode:     "continuous",
+			ReplyStyle: "text",
+		},
+	}, 200, &view)
+	sock := feishu.nextSocket()
+	feishu.waitChannel(f, func(c model.ChannelView) bool { return len(c.Bots) == 1 && c.Bots[0].Connection == "online" })
+
+	// 1. Transient 503 x2 -> succeeds automatically on attempt #3 with identical DeliveryID.
+	feishu.event(sock, appID, "transient-503", "oc_retry_dm", "ou_retry", "p2p", "user", "auto heal me")
+	p1 := feishu.nextPost()
+	p2 := feishu.nextPost()
+	p3 := feishu.nextPost()
+	if p1.parent != "transient-503" || p1.uuid != p2.uuid || p2.uuid != p3.uuid {
+		t.Fatalf("expected 3 attempts with identical idempotency uuid, got %+v %+v %+v", p1, p2, p3)
+	}
+	view = feishu.waitChannel(f, func(c model.ChannelView) bool { return c.ChatID != "" })
+	feishu.waitReply(f, view.ChatID, "auto heal me", "sent")
+
+	// 2. Transient 503 x4 -> exhausts 3 auto retries -> transitions to failed -> manual retry resets attempts and succeeds.
+	feishu.event(sock, appID, "transient-exhaust", "oc_retry_dm", "ou_retry", "p2p", "user", "exhaust retries")
+	for i := 0; i < 4; i++ {
+		if post := feishu.nextPost(); post.parent != "transient-exhaust" {
+			t.Fatalf("unexpected post on attempt %d: %+v", i+1, post)
+		}
+	}
+	failedRun := feishu.waitReply(f, view.ChatID, "exhaust retries", "failed")
+	f.request("POST", "/runs/"+failedRun.ID+"/channel-reply/retry", nil, 200, nil)
+	if post := feishu.nextPost(); post.parent != "transient-exhaust" {
+		t.Fatalf("unexpected manual retry post: %+v", post)
+	}
+	feishu.waitReply(f, view.ChatID, "exhaust retries", "sent")
+}
+
+func TestFeishuConcurrentResetHydrationAndHistoryRace(t *testing.T) {
+	const appID, secret = "cli_race_safe", "secret-race-safe"
+	feishu := newFeishuFixture(t, nil)
+	feishu.historyDelay.Store(int64(120 * time.Millisecond))
+	f := newFixture(t)
+	agent := f.agent("codex")
+
+	var view model.ChannelView
+	f.request("POST", "/channels/feishu/bots", model.FeishuBotCreateInput{
+		AppID:     appID,
+		AppSecret: secret,
+		AgentID:   agent.ID,
+		Settings: &model.FeishuBotSettings{
+			DMAccess:         "admin",
+			DMMode:           "continuous",
+			GroupEnabled:     true,
+			GroupAccess:      "any",
+			GroupMention:     "at_only",
+			GroupReplyTarget: "topic",
+			ReplyStyle:       "text",
+			Admins:           []string{"ou_first"},
+			Advanced: model.FeishuBotAdvanced{
+				HistoryLimit: 10,
+			},
+		},
+	}, 200, &view)
+	sock := feishu.nextSocket()
+	feishu.waitChannel(f, func(c model.ChannelView) bool { return len(c.Bots) == 1 && c.Bots[0].Connection == "online" })
+
+	// 1. Burst two rapid messages in the same new group thread while FetchHistory is slow (120ms):
+	// atomic channel_routes resolution must keep both messages in the SAME Topic session.
+	mention := []map[string]any{{"key": "@_user_1", "name": "Fixture Bot", "id": map[string]string{"open_id": "ou_bot"}}}
+	feishu.groupEvent(sock, appID, "burst-1", "oc_burst_grp", "ou_first", "root-burst", "@_user_1 burst one", mention)
+	feishu.groupEvent(sock, appID, "burst-2", "oc_burst_grp", "ou_first", "root-burst", "@_user_1 burst two", mention)
+	seen := map[string]bool{}
+	for len(seen) < 2 {
+		post := feishu.nextPost()
+		if post.parent == "burst-1" || post.parent == "burst-2" {
+			seen[post.parent] = true
+		}
+	}
+	var s1, s2 string
+	if err := f.a.Store.DB.QueryRow(`SELECT r.session_id FROM runs r JOIN channel_deliveries d ON d.run_id=r.id WHERE d.message_id='burst-1' AND d.part='answer'`).Scan(&s1); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.a.Store.DB.QueryRow(`SELECT r.session_id FROM runs r JOIN channel_deliveries d ON d.run_id=r.id WHERE d.message_id='burst-2' AND d.part='answer'`).Scan(&s2); err != nil {
+		t.Fatal(err)
+	}
+	if s1 == "" || s1 != s2 {
+		t.Fatalf("FetchHistory race split same thread across duplicate topics: %q vs %q", s1, s2)
+	}
+
+	// 2. Hammer concurrent /reset, incoming DMs, and owner hydration under -race (previously fatal map crash).
+	feishu.historyDelay.Store(0)
+	for i := 0; i < 6; i++ {
+		feishu.event(sock, appID, fmt.Sprintf("race-dm-%d", i), "oc_race_dm", "ou_first", "p2p", "user", fmt.Sprintf("dm %d", i))
+		feishu.event(sock, appID, fmt.Sprintf("race-rst-%d", i), "oc_race_dm", "ou_first", "p2p", "user", "/reset")
+	}
+	for i := 0; i < 12; i++ {
+		_ = feishu.nextPost()
+	}
+}
+
+func TestFeishuV020MigrationFromLegacyMapsAndBindingID(t *testing.T) {
+	const appID, secret = "cli_v020_mig", "secret-v020-mig"
+	feishu := newFeishuFixture(t, nil)
+	f := newFixture(t)
+	agent := f.agent("codex")
+
+	// Create a bot normally first to provision credentials file, then overwrite DB rows with v0.2.0 schema layout.
+	var view model.ChannelView
+	f.request("POST", "/channels/feishu/bots", model.FeishuBotCreateInput{
+		AppID:     appID,
+		AppSecret: secret,
+		AgentID:   agent.ID,
+		Settings: &model.FeishuBotSettings{
+			DMAccess:         "admin",
+			DMMode:           "continuous",
+			GroupEnabled:     true,
+			GroupAccess:      "any",
+			GroupMention:     "thread_free",
+			GroupReplyTarget: "topic",
+			ReplyStyle:       "text",
+		},
+	}, 200, &view)
+	botID := view.Bots[0].ID
+	_ = feishu.nextSocket()
+	feishu.waitChannel(f, func(c model.ChannelView) bool { return len(c.Bots) == 1 && c.Bots[0].Connection == "online" })
+
+	// Seed legacy Chat, main session (stuck with queuePaused=true), group topic session,
+	// legacy Binding.ID delivery row, and v0.2.0 JSON with chatMap/threadMap.
+	var rawConn string
+	if err := f.a.Store.DB.QueryRow("SELECT data FROM channel_connections WHERE kind='feishu'").Scan(&rawConn); err != nil {
+		t.Fatal(err)
+	}
+	var connDoc struct {
+		Bots []map[string]any `json:"Bots"`
+	}
+	if err := json.Unmarshal([]byte(rawConn), &connDoc); err != nil {
+		t.Fatal(err)
+	}
+
+	legacyChatID := app.ID()
+	legacyMainSessID := app.ID()
+	legacyTopicSessID := app.ID()
+	legacyRunID := app.ID()
+	legacyBindingID := "legacy-binding-uuid"
+	ts := time.Now().UTC().Format(time.RFC3339Nano)
+
+	legacyChat := model.Chat{ID: legacyChatID, AgentID: agent.ID, Title: "Feishu · Owner", Source: "channel", Channel: "feishu", CreatedAt: ts, UpdatedAt: ts}
+	legacyMain := model.Session{ID: legacyMainSessID, ChatID: legacyChatID, AgentID: agent.ID, Kind: "main", Selection: model.Selection{Provider: agent.Profile.Provider}, QueuePaused: true, CreatedAt: ts}
+	legacyTopic := model.Session{ID: legacyTopicSessID, ChatID: legacyChatID, AgentID: agent.ID, Kind: "topic", Title: "Legacy Thread", Selection: model.Selection{Provider: agent.Profile.Provider}, CreatedAt: ts}
+	legacyRun := model.Run{ID: legacyRunID, SessionID: legacyMainSessID, ChatID: legacyChatID, AgentID: agent.ID, Input: "old failed", Status: "completed", Items: []model.Item{{ID: "t1", Kind: "text", Text: "migrated reply"}}, CreatedAt: ts}
+
+	chatJSON, _ := json.Marshal(legacyChat)
+	mainJSON, _ := json.Marshal(legacyMain)
+	topicJSON, _ := json.Marshal(legacyTopic)
+	runJSON, _ := json.Marshal(legacyRun)
+
+	connDoc.Bots[0]["binding"] = map[string]any{
+		"ID":            legacyBindingID,
+		"Name":          "LegacyOwner",
+		"UserID":        "ou_legacy",
+		"ChatID":        "oc_legacy_dm",
+		"Tenant":        "tenant",
+		"AgentID":       agent.ID,
+		"LeverChatID":   legacyChatID,
+		"LastMessageAt": ts,
+	}
+	connDoc.Bots[0]["chatMap"] = map[string]string{"bot:" + botID: legacyChatID}
+	connDoc.Bots[0]["threadMap"] = map[string]string{"oc_legacy_grp:root_legacy": legacyTopicSessID}
+	updatedConn, _ := json.Marshal(connDoc)
+
+	if _, err := f.a.Store.DB.Exec("INSERT INTO chats(id,agent_id,data) VALUES(?,?,?)", legacyChatID, agent.ID, string(chatJSON)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.a.Store.DB.Exec("INSERT INTO sessions(id,chat_id,kind,data) VALUES(?,?,?,?)", legacyMainSessID, legacyChatID, "main", string(mainJSON)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.a.Store.DB.Exec("INSERT INTO sessions(id,chat_id,kind,data) VALUES(?,?,?,?)", legacyTopicSessID, legacyChatID, "topic", string(topicJSON)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.a.Store.DB.Exec("INSERT INTO runs(id,session_id,chat_id,agent_id,status,command_id,input_hash,data) VALUES(?,?,?,?,?,?,?,?)",
+		legacyRunID, legacyMainSessID, legacyChatID, agent.ID, "completed", "legacy-cmd", "legacy-hash", string(runJSON)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.a.Store.DB.Exec("INSERT INTO channel_deliveries(run_id,binding_id,message_id,part,status) VALUES(?,?,?,?,?)",
+		legacyRunID, legacyBindingID, "legacy-msg-failed", "answer", "failed"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.a.Store.DB.Exec("UPDATE channel_connections SET data=? WHERE kind='feishu'", string(updatedConn)); err != nil {
+		t.Fatal(err)
+	}
+
+	// Restart triggers idempotent v0.2.0 migration.
+	restartProviderFixture(t, f)
+	sock := feishu.nextSocket()
+	feishu.waitChannel(f, func(c model.ChannelView) bool { return len(c.Bots) == 1 && c.Bots[0].Connection == "online" })
+
+	// Verify legacy JSON fields stripped, channel_routes populated, delivery binding_id migrated, and queuePaused cleared.
+	var migratedConn string
+	if err := f.a.Store.DB.QueryRow("SELECT data FROM channel_connections WHERE kind='feishu'").Scan(&migratedConn); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(migratedConn, `"chatMap"`) || strings.Contains(migratedConn, `"threadMap"`) {
+		t.Fatalf("legacy chatMap/threadMap were not stripped on migration: %s", migratedConn)
+	}
+	var migratedBinding string
+	if err := f.a.Store.DB.QueryRow("SELECT binding_id FROM channel_deliveries WHERE run_id=? AND part='answer'", legacyRunID).Scan(&migratedBinding); err != nil {
+		t.Fatal(err)
+	}
+	if migratedBinding != botID {
+		t.Fatalf("expected channel_deliveries.binding_id migrated to %q, got %q", botID, migratedBinding)
+	}
+	var paused int
+	if err := f.a.Store.DB.QueryRow("SELECT coalesce(json_extract(data,'$.queuePaused'),0) FROM sessions WHERE id=?", legacyMainSessID).Scan(&paused); err != nil {
+		t.Fatal(err)
+	}
+	if paused != 0 {
+		t.Fatal("migrated channel session still had queuePaused=true")
+	}
+
+	// Manual retry of the pre-migration failed delivery now succeeds via migrated bot.ID!
+	f.request("POST", "/runs/"+legacyRunID+"/channel-reply/retry", nil, 200, nil)
+	if post := feishu.nextPost(); post.parent != "legacy-msg-failed" || !strings.Contains(post.text, "migrated reply") {
+		t.Fatalf("migrated failed delivery did not retry cleanly: %+v", post)
+	}
+
+	// New DM continues legacy main session, and thread_free group message (no @mention) continues legacy topic!
+	feishu.event(sock, appID, "post-mig-dm", "oc_legacy_dm", "ou_legacy", "p2p", "user", "continue legacy dm")
+	if post := feishu.nextPost(); post.parent != "post-mig-dm" {
+		t.Fatalf("unexpected post-migration DM reply: %+v", post)
+	}
+	var dmSess string
+	if err := f.a.Store.DB.QueryRow(`SELECT r.session_id FROM runs r JOIN channel_deliveries d ON d.run_id=r.id WHERE d.message_id='post-mig-dm' AND d.part='answer'`).Scan(&dmSess); err != nil {
+		t.Fatal(err)
+	}
+	if dmSess != legacyMainSessID {
+		t.Fatalf("post-migration DM did not continue legacy main session: got %q want %q", dmSess, legacyMainSessID)
+	}
+
+	feishu.groupEvent(sock, appID, "post-mig-grp", "oc_legacy_grp", "ou_legacy", "root_legacy", "thread free followup", nil)
+	if post := feishu.nextPost(); post.parent != "post-mig-grp" {
+		t.Fatalf("expected thread_free migrated group thread reply, got %+v", post)
+	}
+	var grpSess string
+	if err := f.a.Store.DB.QueryRow(`SELECT r.session_id FROM runs r JOIN channel_deliveries d ON d.run_id=r.id WHERE d.message_id='post-mig-grp' AND d.part='answer'`).Scan(&grpSess); err != nil {
+		t.Fatal(err)
+	}
+	if grpSess != legacyTopicSessID {
+		t.Fatalf("post-migration group thread did not continue legacy topic: got %q want %q", grpSess, legacyTopicSessID)
 	}
 }

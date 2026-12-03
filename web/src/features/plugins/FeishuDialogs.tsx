@@ -215,7 +215,7 @@ export function FeishuAddBotDialog({
 
   const cancelQr = useMutation({
     mutationFn: () =>
-      api<ChannelView>(`${feishuPath}/registration`, {}, "DELETE"),
+      api<ChannelView>(`${feishuPath}/bots/registration`, {}, "DELETE"),
     onSuccess: (next) => syncChannelCache(next),
   });
 

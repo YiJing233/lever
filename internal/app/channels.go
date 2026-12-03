@@ -3,14 +3,12 @@ package app
 import (
 	"context"
 	"crypto/rand"
-	"crypto/subtle"
 	"database/sql"
 	"errors"
 	"log/slog"
 	"math/big"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -47,6 +45,12 @@ type channelRuntime struct {
 	state    string
 }
 
+type storedFeishuBotConfig struct {
+	feishuBotConfig
+	LegacyChatMap   map[string]string `json:"chatMap,omitempty"`
+	LegacyThreadMap map[string]string `json:"threadMap,omitempty"`
+}
+
 type feishuStoreConfig struct {
 	// Legacy single-bot fields; migrated into Bots[0] on load.
 	AppID    string         `json:"AppID,omitempty"`
@@ -56,9 +60,16 @@ type feishuStoreConfig struct {
 	Binding  channelBinding `json:"Binding,omitempty"`
 
 	// Multi-bot format.
+	Bots []storedFeishuBotConfig `json:"Bots,omitempty"`
+}
+
+type feishuSaveConfig struct {
 	Bots []feishuBotConfig `json:"Bots,omitempty"`
 }
 
+// feishuBotConfig holds only low-frequency static bot settings and DM binding
+// metadata (no mutable routing maps). All chat/session routing lives in the
+// channel_routes SQLite table.
 type feishuBotConfig struct {
 	ID            string                  `json:"id"`
 	AppID         string                  `json:"appId"`
@@ -70,8 +81,6 @@ type feishuBotConfig struct {
 	Binding       channelBinding          `json:"binding"`
 	Settings      model.FeishuBotSettings `json:"settings"`
 	MissingScopes []string                `json:"missingScopes,omitempty"`
-	ChatMap       map[string]string       `json:"chatMap,omitempty"`   // scopeKey -> leverChatID
-	ThreadMap     map[string]string       `json:"threadMap,omitempty"` // threadKey -> leverSessionID
 }
 
 func (b feishuBotConfig) brand() string {
@@ -79,13 +88,6 @@ func (b feishuBotConfig) brand() string {
 		return larkbot.Feishu
 	}
 	return b.Brand
-}
-
-func (b feishuBotConfig) deliveryBindingID() string {
-	if b.Binding.ID != "" {
-		return b.Binding.ID
-	}
-	return b.ID
 }
 
 func (b feishuBotConfig) effectiveAgentID() string {
@@ -123,33 +125,16 @@ type channelInput struct {
 	BindingID, MessageID, Text string
 }
 
-type feishuTurn struct {
-	botID        string
-	bindingID    string
-	agentID      string
-	chatID       string
-	chatTitle    string
-	sessionID    string
-	sessionTitle string
-	operation    string
-	prompt       string
-	context      string
-	origin       *model.ChannelOrigin
-	scopeKey     string
-	threadKey    string
-	meta         feishuDeliveryMeta
-}
-
 type feishuDeliveryMeta struct {
 	BotID         string `json:"botId"`
 	RemoteChatID  string `json:"remoteChatId,omitempty"`
 	RemoteUserID  string `json:"remoteUserId,omitempty"`
 	ChatType      string `json:"chatType,omitempty"`
-	ReplyStyle    string `json:"replyStyle,omitempty"`    // "card" | "text"
-	ReplyTarget   string `json:"replyTarget,omitempty"`   // "topic" | "main" | "quote" | "dm_first"
-	ReplyMention  string `json:"replyMention,omitempty"`  // "none" | "requester" | "members"
+	ReplyStyle    string `json:"replyStyle,omitempty"`   // "card" | "text"
+	ReplyTarget   string `json:"replyTarget,omitempty"`  // "topic" | "main" | "quote" | "dm_first"
+	ReplyMention  string `json:"replyMention,omitempty"` // "none" | "requester" | "members"
 	HideLocal     bool   `json:"hideLocal,omitempty"`
-	ApprovalMode  string `json:"approvalMode,omitempty"`  // "lever" | "feishu_card"
+	ApprovalMode  string `json:"approvalMode,omitempty"` // "lever" | "feishu_card"
 	ReactionAck   bool   `json:"reactionAck,omitempty"`
 	ReactionEmoji string `json:"reactionEmoji,omitempty"`
 	ReactionDone  string `json:"reactionDone,omitempty"`
@@ -397,46 +382,211 @@ func cleanStringList(items []string) []string {
 	return out
 }
 
+// loadFeishuBots loads static bot configs and performs idempotent one-time
+// v0.2.0 migration: moves legacy ChatMap/ThreadMap into channel_routes,
+// normalizes channel_deliveries.binding_id to stable bot.ID, and clears stale
+// queuePaused flags on headless channel sessions.
 func (a *App) loadFeishuBots(ctx context.Context) ([]feishuBotConfig, error) {
-	stored, err := store.Get[feishuStoreConfig](ctx, a.Store.DB, "SELECT data FROM channel_connections WHERE kind=?", larkbot.ChannelID)
+	var hasPausedChannel bool
+	_ = a.Store.ReadDB().QueryRowContext(ctx, `SELECT EXISTS(
+SELECT 1 FROM sessions s JOIN chats c ON c.id=s.chat_id
+WHERE json_extract(s.data,'$.queuePaused')=1 AND coalesce(json_extract(c.data,'$.source'),'')='channel')`).Scan(&hasPausedChannel)
+
+	stored, err := store.Get[feishuStoreConfig](ctx, a.Store.ReadDB(), "SELECT data FROM channel_connections WHERE kind=?", larkbot.ChannelID)
 	if errors.Is(err, sql.ErrNoRows) {
+		if hasPausedChannel {
+			if err := a.unstickPausedChannelSessions(ctx); err != nil {
+				return nil, err
+			}
+		}
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
+
+	needsConfigRewrite := false
+	var rawBots []storedFeishuBotConfig
 	if len(stored.Bots) == 0 && stored.SecretID != "" {
 		botID := stored.Binding.ID
 		if botID == "" {
 			botID = "feishu-primary"
 		}
-		migrated := feishuBotConfig{
-			ID:       botID,
-			AppID:    stored.AppID,
-			BotName:  stored.BotName,
-			SecretID: stored.SecretID,
-			Brand:    stored.Brand,
-			Enabled:  !stored.Binding.Paused,
-			Binding:  stored.Binding,
-			Settings: legacyFeishuSettings(stored.Binding.AgentID, stored.BotName),
-		}
-		return []feishuBotConfig{migrated}, nil
+		rawBots = []storedFeishuBotConfig{{
+			feishuBotConfig: feishuBotConfig{
+				ID:       botID,
+				AppID:    stored.AppID,
+				BotName:  stored.BotName,
+				SecretID: stored.SecretID,
+				Brand:    stored.Brand,
+				Enabled:  !stored.Binding.Paused,
+				Binding:  stored.Binding,
+				Settings: legacyFeishuSettings(stored.Binding.AgentID, stored.BotName),
+			},
+		}}
+		needsConfigRewrite = true
+	} else {
+		rawBots = stored.Bots
 	}
-	for i := range stored.Bots {
-		if stored.Bots[i].ID == "" {
-			stored.Bots[i].ID = ID()
+
+	bots := make([]feishuBotConfig, len(rawBots))
+	needsMigration := needsConfigRewrite || hasPausedChannel
+	for i := range rawBots {
+		b := rawBots[i].feishuBotConfig
+		if b.ID == "" {
+			b.ID = ID()
+			needsConfigRewrite = true
+			needsMigration = true
 		}
-		normalizeFeishuSettings(&stored.Bots[i].Settings)
-		if stored.Bots[i].Settings.AgentID == "" && stored.Bots[i].Binding.AgentID != "" {
-			stored.Bots[i].Settings.AgentID = stored.Bots[i].Binding.AgentID
+		normalizeFeishuSettings(&b.Settings)
+		if b.Settings.AgentID == "" && b.Binding.AgentID != "" {
+			b.Settings.AgentID = b.Binding.AgentID
+		}
+		bots[i] = b
+		if len(rawBots[i].LegacyChatMap) > 0 || len(rawBots[i].LegacyThreadMap) > 0 {
+			needsConfigRewrite = true
+			needsMigration = true
+		}
+		if b.Binding.ID != "" && b.Binding.ID != b.ID {
+			var legacyDelivery bool
+			_ = a.Store.ReadDB().QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM channel_deliveries WHERE binding_id=?)", b.Binding.ID).Scan(&legacyDelivery)
+			if legacyDelivery {
+				needsMigration = true
+			}
+		}
+		if b.Binding.LeverChatID != "" {
+			scopeKey := feishuChatScopeKey(b.ID, b.Settings, b.Binding.ChatID)
+			if lookupFeishuChatRoute(ctx, a.Store.ReadDB(), b.ID, scopeKey, "") == "" {
+				var chatExists bool
+				_ = a.Store.ReadDB().QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM chats WHERE id=?)", b.Binding.LeverChatID).Scan(&chatExists)
+				if chatExists {
+					needsMigration = true
+				}
+			}
+			if b.Binding.ChatID != "" && !hasFeishuSessionRoute(ctx, a.Store.ReadDB(), b.ID, b.Binding.ChatID+":dm") {
+				var hasMain bool
+				_ = a.Store.ReadDB().QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sessions WHERE chat_id=? AND kind='main')", b.Binding.LeverChatID).Scan(&hasMain)
+				if hasMain {
+					needsMigration = true
+				}
+			}
 		}
 	}
-	return stored.Bots, nil
+
+	if !needsMigration {
+		return bots, nil
+	}
+
+	if err := a.Store.Write(ctx, func(tx *sql.Tx) error {
+		ts := now()
+		for i := range rawBots {
+			b := bots[i]
+			for scopeKey, chatID := range rawBots[i].LegacyChatMap {
+				if scopeKey == "" || chatID == "" {
+					continue
+				}
+				var exists bool
+				if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM chats WHERE id=?)", chatID).Scan(&exists); err != nil {
+					return err
+				}
+				if exists {
+					if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO channel_routes(channel,bot_id,route_kind,route_key,chat_id,session_id,updated_at)
+VALUES(?,?,?,?,?,?,?)`, larkbot.ChannelID, b.ID, "chat", scopeKey, chatID, "", ts); err != nil {
+						return err
+					}
+				}
+			}
+			for threadKey, sessionID := range rawBots[i].LegacyThreadMap {
+				if threadKey == "" || sessionID == "" {
+					continue
+				}
+				var chatID string
+				err := tx.QueryRowContext(ctx, "SELECT chat_id FROM sessions WHERE id=?", sessionID).Scan(&chatID)
+				if errors.Is(err, sql.ErrNoRows) {
+					continue
+				}
+				if err != nil {
+					return err
+				}
+				if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO channel_routes(channel,bot_id,route_kind,route_key,chat_id,session_id,updated_at)
+VALUES(?,?,?,?,?,?,?)`, larkbot.ChannelID, b.ID, "session", threadKey, chatID, sessionID, ts); err != nil {
+					return err
+				}
+			}
+			if b.Binding.LeverChatID != "" {
+				var exists bool
+				if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM chats WHERE id=?)", b.Binding.LeverChatID).Scan(&exists); err != nil {
+					return err
+				}
+				if exists {
+					scopeKey := feishuChatScopeKey(b.ID, b.Settings, b.Binding.ChatID)
+					if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO channel_routes(channel,bot_id,route_kind,route_key,chat_id,session_id,updated_at)
+VALUES(?,?,?,?,?,?,?)`, larkbot.ChannelID, b.ID, "chat", scopeKey, b.Binding.LeverChatID, "", ts); err != nil {
+						return err
+					}
+					if b.Binding.ChatID != "" {
+						var mainSessID string
+						err := tx.QueryRowContext(ctx, "SELECT id FROM sessions WHERE chat_id=? AND kind='main' LIMIT 1", b.Binding.LeverChatID).Scan(&mainSessID)
+						if err == nil && mainSessID != "" {
+							updatedAt := b.Binding.LastMessageAt
+							if updatedAt == "" {
+								updatedAt = ts
+							}
+							if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO channel_routes(channel,bot_id,route_kind,route_key,chat_id,session_id,updated_at)
+VALUES(?,?,?,?,?,?,?)`, larkbot.ChannelID, b.ID, "session", b.Binding.ChatID+":dm", b.Binding.LeverChatID, mainSessID, updatedAt); err != nil {
+								return err
+							}
+						} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
+							return err
+						}
+					}
+				}
+			}
+			if b.Binding.ID != "" && b.Binding.ID != b.ID {
+				if _, err := tx.ExecContext(ctx, "UPDATE channel_deliveries SET binding_id=? WHERE binding_id=?", b.ID, b.Binding.ID); err != nil {
+					return err
+				}
+			}
+		}
+		if hasPausedChannel {
+			if _, err := tx.ExecContext(ctx, `UPDATE sessions SET data=json_set(data,'$.queuePaused',json('false'))
+WHERE json_extract(data,'$.queuePaused')=1
+  AND chat_id IN (SELECT id FROM chats WHERE coalesce(json_extract(data,'$.source'),'')='channel')`); err != nil {
+				return err
+			}
+		}
+		if needsConfigRewrite {
+			if err := saveFeishuBots(ctx, tx, bots); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return bots, nil
+}
+
+func (a *App) unstickPausedChannelSessions(ctx context.Context) error {
+	return a.Store.Write(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE sessions SET data=json_set(data,'$.queuePaused',json('false'))
+WHERE json_extract(data,'$.queuePaused')=1
+  AND chat_id IN (SELECT id FROM chats WHERE coalesce(json_extract(data,'$.source'),'')='channel')`)
+		return err
+	})
 }
 
 func saveFeishuBots(ctx context.Context, tx *sql.Tx, bots []feishuBotConfig) error {
-	payload := feishuStoreConfig{Bots: bots}
+	payload := feishuSaveConfig{Bots: bots}
 	_, err := tx.ExecContext(ctx, "INSERT INTO channel_connections(kind,data) VALUES(?,?) ON CONFLICT(kind) DO UPDATE SET data=excluded.data", larkbot.ChannelID, store.JSON(payload))
+	return err
+}
+
+func deleteFeishuBotRoutes(ctx context.Context, tx *sql.Tx, botID string) error {
+	if botID == "" {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, "DELETE FROM channel_routes WHERE channel=? AND bot_id=?", larkbot.ChannelID, botID)
 	return err
 }
 
@@ -635,22 +785,12 @@ func (a *App) botViewLocked(cfg feishuBotConfig) model.FeishuBotView {
 		conn = rt.state
 	}
 	chatID := cfg.Binding.LeverChatID
-	if chatID == "" && len(cfg.ChatMap) > 0 {
-		if id := cfg.ChatMap["bot:"+cfg.ID]; id != "" {
-			chatID = id
-		} else {
-			keys := make([]string, 0, len(cfg.ChatMap))
-			for k := range cfg.ChatMap {
-				keys = append(keys, k)
-			}
-			slices.Sort(keys)
-			for _, k := range keys {
-				if cfg.ChatMap[k] != "" {
-					chatID = cfg.ChatMap[k]
-					break
-				}
-			}
-		}
+	if chatID == "" {
+		chatID = lookupFeishuPrimaryChatID(a.ctx, a.Store.ReadDB(), cfg.ID)
+	}
+	lastMessageAt := lookupFeishuLastMessageAt(a.ctx, a.Store.ReadDB(), cfg.ID)
+	if lastMessageAt == "" {
+		lastMessageAt = cfg.Binding.LastMessageAt
 	}
 	ownerName := cfg.Binding.Name
 	if (ownerName == "" || ownerName == "DM") && cfg.Binding.UserID != "" {
@@ -668,7 +808,7 @@ func (a *App) botViewLocked(cfg feishuBotConfig) model.FeishuBotView {
 		OwnerName:       ownerName,
 		ChatID:          chatID,
 		Paired:          cfg.Binding.ID != "",
-		LastMessageAt:   cfg.Binding.LastMessageAt,
+		LastMessageAt:   lastMessageAt,
 		MissingScopes:   append([]string(nil), cfg.MissingScopes...),
 		PendingRequests: a.pendingRequestsForBotLocked(cfg.ID),
 		KnownUsers:      a.knownUsersForBotLocked(cfg, settings),
@@ -777,73 +917,18 @@ func (a *App) CreateFeishuBot(ctx context.Context, input model.FeishuBotCreateIn
 	return a.feishuViewLocked(), nil
 }
 
-// ConfigureFeishu preserves the legacy single-bot PUT /channels/feishu/bot contract.
-func (a *App) ConfigureFeishu(ctx context.Context, appID, secret, brand string) (model.ChannelView, error) {
-	appID, secret = strings.TrimSpace(appID), strings.TrimSpace(secret)
-	if appID == "" || secret == "" || len(appID) > 128 || len(secret) > 512 {
-		return model.ChannelView{}, invalid("Enter a valid App ID and App Secret")
-	}
-	if brand == "" {
-		brand = larkbot.Feishu
-	}
-	if brand != larkbot.Feishu && brand != larkbot.Lark {
-		return model.ChannelView{}, invalid("Choose Feishu or Lark")
-	}
-	botClient := larkbot.New(appID, secret, brand)
-	verifyCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
-	defer cancel()
-	name, openID, err := botClient.VerifyInfo(verifyCtx)
-	if err != nil {
-		return model.ChannelView{}, invalid(err.Error())
-	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	f := &a.feishu
-	if a.closed || !f.enabled {
-		return model.ChannelView{}, conflict("Enable the Feishu plugin first")
-	}
-	if f.registration != nil && f.registration.cancel != nil {
-		return model.ChannelView{}, conflict("Bot registration is in progress")
-	}
-	if len(f.bots) == 0 {
-		cfg := feishuBotConfig{
-			ID:        ID(),
-			AppID:     appID,
-			BotName:   name,
-			BotOpenID: openID,
-			Brand:     brand,
-			Enabled:   true,
-			Settings:  legacyFeishuSettings("", name),
-		}
-		if err := a.upsertFeishuBotCredentialsLocked(ctx, -1, cfg, secret); err != nil {
-			return model.ChannelView{}, err
-		}
-	} else {
-		updated := f.bots[0]
-		updated.AppID = appID
-		updated.Brand = brand
-		updated.BotName = name
-		updated.BotOpenID = openID
-		if err := a.upsertFeishuBotCredentialsLocked(ctx, 0, updated, secret); err != nil {
-			return model.ChannelView{}, err
-		}
-	}
-	f.registration = nil
-	return a.feishuViewLocked(), nil
-}
-
 func (a *App) upsertFeishuBotCredentialsLocked(ctx context.Context, idx int, next feishuBotConfig, secret string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	var previous feishuBotConfig
 	hasPrev := idx >= 0 && idx < len(a.feishu.bots)
+	identityChanged := false
 	if hasPrev {
 		previous = a.feishu.bots[idx]
 		if next.AppID != previous.AppID || next.brand() != previous.brand() {
 			next.Binding = channelBinding{}
-			next.ChatMap = nil
-			next.ThreadMap = nil
+			identityChanged = true
 		}
 	}
 	newSecretID := previous.SecretID
@@ -864,8 +949,11 @@ func (a *App) upsertFeishuBotCredentialsLocked(ctx context.Context, idx int, nex
 		if err := saveFeishuBots(ctx, tx, bots); err != nil {
 			return err
 		}
-		if hasPrev && previous.Binding.ID != next.Binding.ID {
-			return cancelChannelDeliveries(ctx, tx, previous.Binding.ID)
+		if identityChanged {
+			if err := deleteFeishuBotRoutes(ctx, tx, next.ID); err != nil {
+				return err
+			}
+			return cancelChannelDeliveries(ctx, tx, next.ID)
 		}
 		return nil
 	})
@@ -879,7 +967,7 @@ func (a *App) upsertFeishuBotCredentialsLocked(ctx context.Context, idx int, nex
 		a.removeSecretFile(previous.SecretID)
 	}
 	a.feishu.bots = bots
-	if hasPrev && (next.AppID != previous.AppID || next.brand() != previous.brand()) {
+	if identityChanged {
 		a.clearFeishuBotCachesLocked(next.ID)
 	}
 	if a.feishu.pairs != nil {
@@ -1002,8 +1090,9 @@ func (a *App) UpdateFeishuBotSettings(ctx context.Context, botID string, setting
 	bots := append([]feishuBotConfig(nil), a.feishu.bots...)
 	err := a.Store.Write(ctx, func(tx *sql.Tx) error {
 		if agentChanged {
-			updated.ChatMap = nil
-			updated.ThreadMap = nil
+			if err := deleteFeishuBotRoutes(ctx, tx, updated.ID); err != nil {
+				return err
+			}
 			if updated.Binding.ID != "" {
 				if err := writeFeishuBotTarget(ctx, tx, &updated, settings.AgentID); err != nil {
 					return err
@@ -1059,13 +1148,10 @@ func (a *App) DeleteFeishuBot(ctx context.Context, botID string) (model.ChannelV
 		if err := saveFeishuBots(ctx, tx, bots); err != nil {
 			return err
 		}
-		if err := cancelChannelDeliveries(ctx, tx, removed.deliveryBindingID()); err != nil {
+		if err := deleteFeishuBotRoutes(ctx, tx, removed.ID); err != nil {
 			return err
 		}
-		if removed.Binding.ID != "" && removed.Binding.ID != removed.ID {
-			return cancelChannelDeliveries(ctx, tx, removed.ID)
-		}
-		return nil
+		return cancelChannelDeliveries(ctx, tx, removed.ID)
 	})
 	if err != nil {
 		return model.ChannelView{}, err
@@ -1154,27 +1240,6 @@ func (a *App) CheckFeishuBotScopes(ctx context.Context, botID string) (model.Cha
 	return a.feishuViewLocked(), nil
 }
 
-// =========================================================================
-// Pairing & Legacy Single-Bot Wrappers (100% compatible with existing API)
-// =========================================================================
-
-func (a *App) primaryBotIDLocked() (string, error) {
-	if len(a.feishu.bots) == 0 {
-		return "", conflict("Configure Lark Bot first")
-	}
-	return a.feishu.bots[0].ID, nil
-}
-
-func (a *App) PairFeishu() (model.ChannelView, error) {
-	a.mu.Lock()
-	id, err := a.primaryBotIDLocked()
-	a.mu.Unlock()
-	if err != nil {
-		return model.ChannelView{}, err
-	}
-	return a.PairFeishuBot(id)
-}
-
 func (a *App) PairFeishuBot(botID string) (model.ChannelView, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -1211,16 +1276,6 @@ func newChannelPair() (channelPair, error) {
 		code: n.Add(n, big.NewInt(100_000_000)).String(), expires: time.Now().Add(5 * time.Minute),
 		rejected: make(map[string]bool, 5),
 	}, nil
-}
-
-func (a *App) ConfirmFeishuPair(ctx context.Context, input model.ChannelPairInput) (model.ChannelView, error) {
-	a.mu.Lock()
-	id, err := a.primaryBotIDLocked()
-	a.mu.Unlock()
-	if err != nil {
-		return model.ChannelView{}, err
-	}
-	return a.ConfirmFeishuBotPair(ctx, id, input)
 }
 
 func (a *App) ConfirmFeishuBotPair(ctx context.Context, botID string, input model.ChannelPairInput) (model.ChannelView, error) {
@@ -1293,40 +1348,6 @@ func (a *App) ConfirmFeishuBotPair(ctx context.Context, botID string, input mode
 	return a.feishuViewLocked(), nil
 }
 
-func (a *App) SetFeishuAgent(ctx context.Context, agentID string) (model.ChannelView, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if len(a.feishu.bots) == 0 || a.closed || !a.feishu.enabled || a.feishu.bots[0].Binding.ID == "" {
-		return model.ChannelView{}, conflict("Bind a Feishu private chat first")
-	}
-	updated := a.feishu.bots[0]
-	if agentID != updated.Binding.AgentID {
-		bots := append([]feishuBotConfig(nil), a.feishu.bots...)
-		err := a.Store.Write(ctx, func(tx *sql.Tx) error {
-			agent, err := store.Get[model.Agent](ctx, tx, "SELECT data FROM agents WHERE id=?", agentID)
-			if errors.Is(err, sql.ErrNoRows) || err == nil && agent.Archived {
-				return invalid("Choose an active Agent")
-			}
-			if err != nil {
-				return err
-			}
-			updated.Settings.AgentID = agentID
-			updated.ChatMap = nil
-			updated.ThreadMap = nil
-			if err := writeFeishuBotTarget(ctx, tx, &updated, agentID); err != nil {
-				return err
-			}
-			bots[0] = updated
-			return saveFeishuBots(ctx, tx, bots)
-		})
-		if err != nil {
-			return model.ChannelView{}, err
-		}
-		a.feishu.bots = bots
-	}
-	return a.feishuViewLocked(), nil
-}
-
 func (a *App) ensureActiveAgent(ctx context.Context, agentID string) error {
 	agent, err := store.Get[model.Agent](ctx, a.Store.DB, "SELECT data FROM agents WHERE id=?", agentID)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && agent.Archived) {
@@ -1351,44 +1372,17 @@ func writeFeishuBotTarget(ctx context.Context, tx *sql.Tx, bot *feishuBotConfig,
 	if label == "" {
 		label = bot.displayTitle()
 	}
-	chat := model.Chat{ID: ID(), AgentID: agentID, Title: platform + " · " + label, Source: "channel", Channel: larkbot.ChannelID, CreatedAt: now(), UpdatedAt: now()}
+	createdAt := now()
+	chat := model.Chat{ID: ID(), AgentID: agentID, Title: platform + " · " + label, Source: "channel", Channel: larkbot.ChannelID, CreatedAt: createdAt, UpdatedAt: createdAt}
 	bot.Binding.AgentID, bot.Binding.LeverChatID = agentID, chat.ID
 	if _, err := tx.ExecContext(ctx, "INSERT INTO chats(id,agent_id,data) VALUES(?,?,?)", chat.ID, agentID, store.JSON(chat)); err != nil {
 		return err
 	}
+	scopeKey := feishuChatScopeKey(bot.ID, bot.Settings, bot.Binding.ChatID)
+	if err := upsertFeishuRoute(ctx, tx, bot.ID, "chat", scopeKey, chat.ID, "", createdAt); err != nil {
+		return err
+	}
 	return store.Event(tx, model.Event{Type: "chats", ChatID: chat.ID})
-}
-
-func (a *App) PauseFeishu(ctx context.Context, paused bool) (model.ChannelView, error) {
-	a.mu.Lock()
-	if len(a.feishu.bots) == 0 || a.feishu.bots[0].Binding.ID == "" {
-		a.mu.Unlock()
-		return model.ChannelView{}, conflict("Bind a Feishu private chat first")
-	}
-	id := a.feishu.bots[0].ID
-	a.mu.Unlock()
-	return a.SetFeishuBotEnabled(ctx, id, !paused)
-}
-
-func (a *App) ReconnectFeishu() (model.ChannelView, error) {
-	a.mu.Lock()
-	id, err := a.primaryBotIDLocked()
-	a.mu.Unlock()
-	if err != nil {
-		return model.ChannelView{}, err
-	}
-	return a.ReconnectFeishuBot(id)
-}
-
-func (a *App) UnbindFeishu(ctx context.Context) (model.ChannelView, error) {
-	a.mu.Lock()
-	if len(a.feishu.bots) == 0 || a.feishu.bots[0].Binding.ID == "" {
-		a.mu.Unlock()
-		return model.ChannelView{}, conflict("Bind a Feishu private chat first")
-	}
-	id := a.feishu.bots[0].ID
-	a.mu.Unlock()
-	return a.UnbindFeishuBotDM(ctx, id)
 }
 
 func (a *App) UnbindFeishuBotDM(ctx context.Context, botID string) (model.ChannelView, error) {
@@ -1399,8 +1393,8 @@ func (a *App) UnbindFeishuBotDM(ctx context.Context, botID string) (model.Channe
 	if idx < 0 || a.closed || !f.enabled || existing.Binding.ID == "" {
 		return model.ChannelView{}, conflict("Bind a Feishu private chat first")
 	}
+	oldBinding := existing.Binding
 	updated := *existing
-	bindingID := updated.Binding.ID
 	updated.Binding = channelBinding{}
 	bots := append([]feishuBotConfig(nil), f.bots...)
 	bots[idx] = updated
@@ -1408,14 +1402,38 @@ func (a *App) UnbindFeishuBotDM(ctx context.Context, botID string) (model.Channe
 		if err := saveFeishuBots(ctx, tx, bots); err != nil {
 			return err
 		}
-		return cancelChannelDeliveries(ctx, tx, bindingID)
+		// Remove only DM session routes and orphaned DM chat routes so active
+		// group conversations and in-flight group deliveries continue unaffected.
+		if oldBinding.ChatID != "" {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM channel_routes
+WHERE channel=? AND bot_id=? AND route_kind='session' AND (route_key=? OR route_key LIKE ?)`,
+				larkbot.ChannelID, botID, oldBinding.ChatID+":dm", oldBinding.ChatID+":%"); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE channel_deliveries SET status='cancelled'
+WHERE binding_id=? AND status IN ('pending','failed')
+  AND run_id IN (SELECT run_id FROM feishu_delivery_meta WHERE json_extract(data,'$.remoteChatId')=?)`,
+				botID, oldBinding.ChatID); err != nil {
+				return err
+			}
+		}
+		if oldBinding.LeverChatID != "" {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM channel_routes
+WHERE channel=? AND bot_id=? AND route_kind='chat' AND chat_id=?
+  AND NOT EXISTS (
+    SELECT 1 FROM channel_routes s
+    WHERE s.channel=? AND s.bot_id=? AND s.route_kind='session' AND s.chat_id=channel_routes.chat_id
+  )`, larkbot.ChannelID, botID, oldBinding.LeverChatID, larkbot.ChannelID, botID); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 	if err != nil {
 		return model.ChannelView{}, err
 	}
 	f.bots = bots
 	delete(f.pairs, botID)
-	a.startFeishuBotRuntimeLocked(updated)
 	return a.feishuViewLocked(), nil
 }
 
@@ -1425,17 +1443,6 @@ func cancelChannelDeliveries(ctx context.Context, tx *sql.Tx, bindingID string) 
 	}
 	_, err := tx.ExecContext(ctx, "UPDATE channel_deliveries SET status='cancelled' WHERE binding_id=? AND status IN ('pending','failed')", bindingID)
 	return err
-}
-
-func (a *App) TestFeishu(ctx context.Context) error {
-	a.mu.Lock()
-	if len(a.feishu.bots) == 0 {
-		a.mu.Unlock()
-		return conflict("Bind a Feishu private chat first")
-	}
-	id := a.feishu.bots[0].ID
-	a.mu.Unlock()
-	return a.TestFeishuBot(ctx, id)
 }
 
 func (a *App) TestFeishuBot(ctx context.Context, botID string) error {
@@ -1486,741 +1493,4 @@ func (a *App) TestFeishuBot(ctx context.Context, botID string) error {
 		})
 	}
 	return rt.bot.Send(callCtx, targetChat, ID(), text)
-}
-
-// =========================================================================
-// Inbound Message Routing & Policy Engine
-// =========================================================================
-
-func (a *App) receiveChannelMessage(ctx context.Context, r *channelRuntime, m plugin.ChannelMessage) error {
-	a.mu.Lock()
-	f := &a.feishu
-	if a.closed || f.runtimes[r.botID] != r || ctx.Err() != nil {
-		a.mu.Unlock()
-		return ctx.Err()
-	}
-	idx, existing := a.findFeishuBotLocked(r.botID)
-	if idx < 0 {
-		a.mu.Unlock()
-		return nil
-	}
-	cfg := *existing
-	b := cfg.Binding
-	s := cfg.Settings
-	normalizeFeishuSettings(&s)
-
-	// 1. Handle legacy /pair command strictly on p2p + user messages when not yet paired.
-	if b.ID == "" && strings.HasPrefix(m.Text, "/pair ") {
-		if m.ChatType == "p2p" && m.SenderType == "user" {
-			if f.pairs == nil {
-				f.pairs = make(map[string]channelPair)
-			}
-			p := f.pairs[cfg.ID]
-			if code, ok := strings.CutPrefix(m.Text, "/pair "); ok && p.code != "" && len(p.rejected) < 5 && p.candidate.UserID == "" && time.Now().Before(p.expires) {
-				if subtle.ConstantTimeCompare([]byte(p.code), []byte(strings.TrimSpace(code))) == 1 {
-					p.candidate = m
-				} else {
-					p.rejected[m.ID] = true
-				}
-				f.pairs[cfg.ID] = p
-			}
-		}
-		a.mu.Unlock()
-		return nil
-	}
-
-	// 2. Bot must be enabled and not a redundant /pair command.
-	if !cfg.Enabled || b.Paused || strings.HasPrefix(m.Text, "/pair ") {
-		slog.Info("ignored Feishu message", "bot", cfg.ID, "chatType", m.ChatType, "reason", "paused_or_pair")
-		a.mu.Unlock()
-		return nil
-	}
-
-	// 3. Sender validation (blocklist & bot-to-bot trust).
-	if m.SenderType != "user" {
-		if !s.Advanced.TrustSameOwnerBots || !a.isSameOwnerBotLocked(cfg.ID, m.UserID) {
-			a.mu.Unlock()
-			return nil
-		}
-	}
-	if slices.Contains(s.Advanced.BlockedUsers, m.UserID) {
-		slog.Info("ignored Feishu message", "bot", cfg.ID, "chatType", m.ChatType, "reason", "blocked_user")
-		a.mu.Unlock()
-		return nil
-	}
-
-	// Remember observed users & mention display names for contact search and chips.
-	if m.SenderType == "user" && m.UserID != "" {
-		a.rememberFeishuUserLocked(cfg.ID, model.FeishuContact{
-			OpenID: m.UserID,
-			Source: "recent",
-		})
-		a.scheduleFeishuUserHydrationLocked(r, []string{m.UserID}, false)
-	}
-	for _, mention := range m.Mentions {
-		if mention.OpenID != "" && mention.OpenID != cfg.BotOpenID && mention.Name != "" {
-			a.rememberFeishuUserLocked(cfg.ID, model.FeishuContact{
-				OpenID: mention.OpenID,
-				Name:   strings.TrimSpace(mention.Name),
-				Source: "recent",
-			})
-		}
-	}
-
-	isGroup := m.ChatType == "group"
-	mentioned := isGroup && isFeishuBotMentioned(cfg, m)
-	agentID := cfg.effectiveAgentID()
-	hasActivePair := false
-	if p, ok := f.pairs[cfg.ID]; ok && p.code != "" && time.Now().Before(p.expires) {
-		hasActivePair = true
-	}
-
-	// 3b. Direct message auto-binding: when no admin/owner is bound yet under default
-	// admin-only DM policy (and no explicit legacy /pair code session is active), the
-	// first human DM directly binds the sender as admin & owner without manual /pair.
-	justAutoBound := false
-	if !isGroup && m.SenderType == "user" && !hasActivePair && cfg.Binding.ID == "" && len(s.Admins) == 0 && s.DMAccess == "admin" {
-		updated := cfg
-		updated.Settings.Admins = append(updated.Settings.Admins, m.UserID)
-		normalizeFeishuSettings(&updated.Settings)
-		ownerName := a.cachedFeishuUserNameLocked(cfg.ID, m.UserID)
-		if ownerName == "" {
-			ownerName = "DM"
-		}
-		updated.Binding = channelBinding{
-			ID:     ID(),
-			Name:   ownerName,
-			UserID: m.UserID,
-			ChatID: m.ChatID,
-			Tenant: m.Tenant,
-			Paused: !updated.Enabled,
-		}
-		bots := append([]feishuBotConfig(nil), f.bots...)
-		err := a.Store.Write(ctx, func(tx *sql.Tx) error {
-			if agentID != "" {
-				if err := writeFeishuBotTarget(ctx, tx, &updated, agentID); err != nil {
-					return err
-				}
-			}
-			bots[idx] = updated
-			return saveFeishuBots(ctx, tx, bots)
-		})
-		if err != nil {
-			slog.Warn("could not auto-bind Feishu DM admin", "bot", cfg.ID, "error", err)
-			a.mu.Unlock()
-			return nil
-		}
-		f.bots = bots
-		cfg = updated
-		b = updated.Binding
-		s = updated.Settings
-		justAutoBound = true
-		a.pruneFeishuAccessRequestsLocked(cfg.ID, m.UserID)
-		a.scheduleFeishuUserHydrationLocked(r, []string{m.UserID}, true)
-		slog.Info("auto-bound Feishu bot admin from direct DM", "bot", cfg.ID, "user", m.UserID)
-	}
-	deliveryBindingID := cfg.deliveryBindingID()
-
-	// 4. Bot must be bound to an Agent.
-	if agentID == "" {
-		a.mu.Unlock()
-		slog.Warn("rejected Feishu message: no agent bound", "bot", cfg.ID, "chatType", m.ChatType)
-		if m.SenderType == "user" && (!isGroup || mentioned) {
-			if justAutoBound {
-				a.replyFeishuNotice(r, deliveryBindingID, m.ID, "no-agent",
-					"已自动将你绑定为管理员，但此机器人尚未绑定接收消息的 Agent，请在 Lever 中选择对应 Agent 后即可开始对话。\nYou have been bound as admin automatically, but no Agent is selected yet. Choose an Agent in Lever to start chatting.")
-			} else {
-				a.replyFeishuNotice(r, deliveryBindingID, m.ID, "no-agent",
-					"此机器人尚未绑定接收消息的 Agent，请在 Lever 中选择对应 Agent 后重试。\nNo Agent is bound to this bot yet. Select a target Agent in Lever and try again.")
-			}
-		}
-		return nil
-	}
-
-	// 5. Determine DM vs Group admission, override, trigger, and effective settings.
-	var override *model.FeishuChatOverride
-	if !isGroup {
-		if !canAccessFeishuDM(cfg, s, m) {
-			if m.SenderType == "user" {
-				a.recordFeishuAccessRequestLocked(cfg.ID, m)
-				a.scheduleFeishuUserHydrationLocked(r, []string{m.UserID}, false)
-			}
-			noAdminConfigured := cfg.Binding.ID == "" && len(s.Admins) == 0 && (s.DMAccess == "admin" || (s.DMAccess == "whitelist" && len(s.DMWhitelist) == 0))
-			a.mu.Unlock()
-			slog.Info("rejected Feishu DM: unauthorized sender", "bot", cfg.ID, "dmAccess", s.DMAccess, "hasAdmins", len(s.Admins) > 0, "paired", cfg.Binding.ID != "")
-			if m.SenderType == "user" {
-				if noAdminConfigured {
-					a.replyFeishuNotice(r, deliveryBindingID, m.ID, "dm-denied",
-						"暂无私聊权限：白名单为空，请在 Lever 中搜索联系人授权或调整「私聊调用权限」（你的 Open ID: "+m.UserID+"）。\nNo DM access: allowlist is empty. Authorize a contact or update DM access in Lever (your Open ID: "+m.UserID+").")
-				} else {
-					a.replyFeishuNotice(r, deliveryBindingID, m.ID, "dm-denied",
-						"你暂无使用此机器人的私聊权限，已向管理员提交访问提示，请在 Lever 中一键通过授权（你的 Open ID: "+m.UserID+"）。\nYou don't have permission to DM this bot. Ask an admin to approve your request in Lever (your Open ID: "+m.UserID+").")
-				}
-			}
-			return nil
-		}
-		// Automatically capture the primary admin's DM binding on their first DM
-		// (e.g. after QR registration or direct contact authorization) so "Open chat"
-		// and "Test" work without a separate /pair step.
-		if m.SenderType == "user" && cfg.Binding.ID == "" && isFeishuAdmin(cfg, s, m.UserID) {
-			updated := cfg
-			ownerName := a.cachedFeishuUserNameLocked(cfg.ID, m.UserID)
-			if ownerName == "" {
-				ownerName = "DM"
-			}
-			updated.Binding = channelBinding{
-				ID:     ID(),
-				Name:   ownerName,
-				UserID: m.UserID,
-				ChatID: m.ChatID,
-				Tenant: m.Tenant,
-				Paused: !updated.Enabled,
-			}
-			bots := append([]feishuBotConfig(nil), f.bots...)
-			err := a.Store.Write(ctx, func(tx *sql.Tx) error {
-				if existingChat := updated.ChatMap["bot:"+updated.ID]; existingChat != "" {
-					updated.Binding.AgentID = agentID
-					updated.Binding.LeverChatID = existingChat
-				} else if err := writeFeishuBotTarget(ctx, tx, &updated, agentID); err != nil {
-					return err
-				}
-				bots[idx] = updated
-				return saveFeishuBots(ctx, tx, bots)
-			})
-			if err == nil {
-				f.bots = bots
-				cfg = updated
-				b = updated.Binding
-				deliveryBindingID = updated.deliveryBindingID()
-				a.scheduleFeishuUserHydrationLocked(r, []string{m.UserID}, true)
-			}
-		}
-	} else {
-		if !s.GroupEnabled {
-			a.mu.Unlock()
-			if mentioned && m.SenderType == "user" {
-				slog.Info("rejected Feishu group mention: group disabled", "bot", cfg.ID, "chat", m.ChatID)
-				a.replyFeishuNotice(r, deliveryBindingID, m.ID, "group-disabled",
-					"此机器人暂未开启群聊功能，请在 Lever 中开启「允许在群聊中使用」。\nGroup chat is disabled for this bot. Enable \"Allow in group chats\" in Lever.")
-			}
-			return nil
-		}
-		for i := range s.ChatOverrides {
-			if s.ChatOverrides[i].ChatID == m.ChatID {
-				o := s.ChatOverrides[i]
-				override = &o
-				break
-			}
-		}
-		if override != nil && !override.Enabled {
-			a.mu.Unlock()
-			if mentioned && m.SenderType == "user" {
-				slog.Info("rejected Feishu group mention: group rule disabled", "bot", cfg.ID, "chat", m.ChatID)
-				a.replyFeishuNotice(r, deliveryBindingID, m.ID, "group-paused",
-					"当前群聊的机器人规则已暂停，请在 Lever 中重新启用该群规则。\nThis bot is paused for this group. Re-enable its group rule in Lever.")
-			}
-			return nil
-		}
-		if s.GroupAccess == "whitelist" && override == nil {
-			a.mu.Unlock()
-			if mentioned && m.SenderType == "user" {
-				slog.Info("rejected Feishu group mention: group not allowlisted", "bot", cfg.ID, "chat", m.ChatID)
-				a.replyFeishuNotice(r, deliveryBindingID, m.ID, "group-denied",
-					"当前群聊未在白名单中，暂无使用权限。请在 Lever 中添加该群规则（群 ID: "+m.ChatID+"），或将群聊准入设为「拉入任意群可用」。\nThis group is not allowlisted. Add a group rule in Lever (Chat ID: "+m.ChatID+") or allow any joined group.")
-			}
-			return nil
-		}
-		mentionMode := s.GroupMention
-		if override != nil && override.GroupMention != "" {
-			mentionMode = override.GroupMention
-		}
-		if !matchesGroupMention(cfg, mentionMode, m) {
-			a.mu.Unlock()
-			return nil
-		}
-	}
-
-	// 6. Clean @ mention tokens from message text.
-	cleanText := stripFeishuMentions(m.Text, m.Mentions)
-	if cleanText == "" {
-		a.mu.Unlock()
-		return nil
-	}
-
-	// 7. Admin /reset command clears active thread/chat session routing.
-	if cleanText == "/reset" && isFeishuAdmin(cfg, s, m.UserID) {
-		var botsToSave []feishuBotConfig
-		if cfg.ThreadMap != nil {
-			delete(cfg.ThreadMap, threadMapKey(m))
-			if !isGroup {
-				delete(cfg.ThreadMap, m.ChatID+":dm")
-			} else {
-				delete(cfg.ThreadMap, m.ChatID+":main")
-			}
-			a.feishu.bots[idx] = cfg
-			botsToSave = append([]feishuBotConfig(nil), a.feishu.bots...)
-		}
-		a.mu.Unlock()
-		if botsToSave != nil {
-			a.wg.Add(1)
-			go func() {
-				defer a.wg.Done()
-				wctx, cancel := context.WithTimeout(a.ctx, 5*time.Second)
-				defer cancel()
-				if err := a.Store.Write(wctx, func(tx *sql.Tx) error { return saveFeishuBots(wctx, tx, botsToSave) }); err != nil {
-					slog.Warn("could not persist Feishu /reset state", "bot", cfg.ID, "error", err)
-				}
-			}()
-		}
-		a.replyFeishuNotice(r, deliveryBindingID, m.ID, "reset", "已重置当前会话上下文。")
-		return nil
-	}
-
-	// 8. Resolve effective model selection, prompt, reply style/target, Lever chat & session.
-	var sel *model.Selection
-	if s.Selection != nil {
-		cp := *s.Selection
-		sel = &cp
-	}
-	if override != nil && override.Selection != nil {
-		cp := *override.Selection
-		sel = &cp
-	}
-
-	replyStyle := s.ReplyStyle
-	if override != nil && override.ReplyStyle != "" {
-		replyStyle = override.ReplyStyle
-	}
-	replyTarget := "quote"
-	if !isGroup {
-		if s.DMMode == "topic" {
-			replyTarget = "topic"
-		}
-	} else {
-		replyTarget = s.GroupReplyTarget
-		if override != nil && override.GroupReplyTarget != "" {
-			replyTarget = override.GroupReplyTarget
-		}
-	}
-
-	prompt := composeFeishuPrompt(s, override)
-	scopeKey, existingChatID, chatTitle, threadKey, existingSessionID, op, sessionTitle := resolveFeishuRouting(cfg, s, override, m, isGroup)
-
-	// Optional reaction ack (async, non-blocking).
-	reactionEmoji := s.Reaction
-	reactionDone := s.ReactionDone
-	historyLimit := 0
-	if isGroup && s.Advanced.HistoryLimit > 0 && existingSessionID == "" {
-		historyLimit = s.Advanced.HistoryLimit
-	}
-	senderTag := isGroup && s.Advanced.SenderTag
-	chatLabel := m.ChatID
-	if override != nil && override.ChatName != "" {
-		chatLabel = override.ChatName
-	}
-
-	// Fetch group history outside lock if needed (fast bounded timeout).
-	var historyContext string
-	if historyLimit > 0 && r.bot != nil {
-		botClient := r.bot
-		a.mu.Unlock()
-		hctx, hcancel := context.WithTimeout(ctx, 1500*time.Millisecond)
-		hist, err := botClient.FetchHistory(hctx, m.ChatID, historyLimit)
-		hcancel()
-		if err == nil {
-			historyContext = hist
-		}
-		a.mu.Lock()
-		if a.closed || a.feishu.runtimes[r.botID] != r || ctx.Err() != nil {
-			a.mu.Unlock()
-			return ctx.Err()
-		}
-		idx, existing = a.findFeishuBotLocked(r.botID)
-		if idx < 0 {
-			a.mu.Unlock()
-			return nil
-		}
-	}
-	defer a.mu.Unlock()
-
-	var contextParts []string
-	if senderTag {
-		if name := a.cachedFeishuUserNameLocked(cfg.ID, m.UserID); name != "" {
-			contextParts = append(contextParts, "[发言人: "+name+" ("+m.UserID+")]")
-		} else {
-			contextParts = append(contextParts, "[发言人 OpenID: "+m.UserID+"]")
-		}
-	}
-	if historyContext != "" {
-		contextParts = append(contextParts, historyContext)
-	}
-
-	turn := feishuTurn{
-		botID:        cfg.ID,
-		bindingID:    deliveryBindingID,
-		agentID:      agentID,
-		chatID:       existingChatID,
-		chatTitle:    chatTitle,
-		sessionID:    existingSessionID,
-		sessionTitle: sessionTitle,
-		operation:    op,
-		prompt:       prompt,
-		context:      strings.Join(contextParts, "\n"),
-		origin: &model.ChannelOrigin{
-			Channel:  larkbot.ChannelID,
-			ChatID:   m.ChatID,
-			ChatName: chatLabel,
-			Kind:     m.ChatType,
-		},
-		scopeKey:  scopeKey,
-		threadKey: threadKey,
-		meta: feishuDeliveryMeta{
-			BotID:         cfg.ID,
-			RemoteChatID:  m.ChatID,
-			RemoteUserID:  m.UserID,
-			ChatType:      m.ChatType,
-			ReplyStyle:    replyStyle,
-			ReplyTarget:   replyTarget,
-			ReplyMention:  s.ReplyMention,
-			HideLocal:     s.Advanced.HideLocalAddresses,
-			ApprovalMode:  s.Advanced.ApprovalMode,
-			ReactionAck:   reactionEmoji != "",
-			ReactionEmoji: reactionEmoji,
-			ReactionDone:  reactionDone,
-		},
-	}
-
-	origin := channelInput{deliveryBindingID, m.ID, cleanText}
-	input := model.SendInput{
-		CommandID: cfg.brand() + ":" + hash([3]string{cfg.AppID, m.Tenant, m.ID}),
-		Operation: op,
-		Text:      cleanText,
-		Delivery:  "queue",
-		Selection: sel,
-	}
-	if existingChatID != "" {
-		input.ChatID = existingChatID
-		if op == "reply" {
-			input.SessionID = existingSessionID
-		}
-	} else {
-		input.AgentID = agentID
-	}
-
-	run, err := a.sendLocked(ctx, input, sendOrigin{channel: &origin, feishu: &turn})
-	if err == nil {
-		// Persist runtime chat/thread mappings and LastMessageAt in memory.
-		updated := a.feishu.bots[idx]
-		previous, _ := time.Parse(time.RFC3339Nano, updated.Binding.LastMessageAt)
-		received, _ := time.Parse(time.RFC3339Nano, run.CreatedAt)
-		if received.After(previous) {
-			updated.Binding.LastMessageAt = run.CreatedAt
-		}
-		if scopeKey != "" && run.ChatID != "" {
-			if updated.ChatMap == nil {
-				updated.ChatMap = make(map[string]string)
-			}
-			updated.ChatMap[scopeKey] = run.ChatID
-		}
-		if threadKey != "" && run.SessionID != "" {
-			if updated.ThreadMap == nil {
-				updated.ThreadMap = make(map[string]string)
-			}
-			updated.ThreadMap[threadKey] = run.SessionID
-		}
-		a.feishu.bots[idx] = updated
-
-		if reactionEmoji != "" && r.bot != nil {
-			runID := run.ID
-			msgID := m.ID
-			emoji := reactionEmoji
-			botClient := r.bot
-			a.wg.Add(1)
-			go func() {
-				defer a.wg.Done()
-				rctx, cancel := context.WithTimeout(r.ctx, 6*time.Second)
-				defer cancel()
-				reactionID, rerr := botClient.AddReaction(rctx, msgID, emoji)
-				if rerr != nil {
-					slog.Warn("add Feishu ack reaction failed", "bot", cfg.ID, "emoji", emoji, "error", rerr)
-					return
-				}
-				if reactionID != "" {
-					_ = a.Store.Write(a.ctx, func(tx *sql.Tx) error {
-						_, err := tx.ExecContext(a.ctx, "UPDATE feishu_delivery_meta SET data=json_set(data,'$.reactionId',?) WHERE run_id=?", reactionID, runID)
-						return err
-					})
-				}
-			}()
-		}
-		return nil
-	}
-
-	var userError *Error
-	if errors.As(err, &userError) {
-		if errors.Is(err, errCommandConflict) {
-			return nil
-		}
-		slog.Warn("Feishu message rejected by Lever", "bot", cfg.ID, "error", err)
-		a.replyFeishuNotice(r, deliveryBindingID, m.ID, hash(origin)[:16],
-			"请在 Lever 检查 Agent 或恢复对话后重试。\nCheck the Agent or resume the conversation in Lever.")
-		return nil
-	}
-	slog.Error("accept Feishu channel message", "bot", cfg.ID, "error", err)
-	return err
-}
-
-func (a *App) replyFeishuNotice(r *channelRuntime, bindingID, messageID, key, text string) {
-	if r == nil || r.bot == nil || messageID == "" || text == "" {
-		return
-	}
-	a.wg.Add(1)
-	go func() {
-		defer a.wg.Done()
-		rctx, cancel := context.WithTimeout(r.ctx, 10*time.Second)
-		defer cancel()
-		a.mu.Lock()
-		_, cur := a.findFeishuBotLocked(r.botID)
-		current := a.feishu.runtimes[r.botID] == r && cur != nil && cur.deliveryBindingID() == bindingID
-		a.mu.Unlock()
-		if !current {
-			return
-		}
-		if err := r.bot.Reply(rctx, messageID, hash(messageID+"-"+key)[:40], text); err != nil {
-			slog.Warn("send Feishu notice reply failed", "bot", r.botID, "kind", key, "error", err)
-		}
-	}()
-}
-
-func isFeishuBotMentioned(cfg feishuBotConfig, m plugin.ChannelMessage) bool {
-	for _, mention := range m.Mentions {
-		if cfg.BotOpenID != "" && mention.OpenID == cfg.BotOpenID {
-			return true
-		}
-		if cfg.BotName != "" && strings.EqualFold(mention.Name, cfg.BotName) {
-			return true
-		}
-	}
-	return false
-}
-
-func (a *App) isSameOwnerBotLocked(selfBotID, senderOpenID string) bool {
-	for _, b := range a.feishu.bots {
-		if b.ID != selfBotID && b.BotOpenID != "" && b.BotOpenID == senderOpenID {
-			return true
-		}
-	}
-	return false
-}
-
-func isFeishuAdmin(cfg feishuBotConfig, s model.FeishuBotSettings, userID string) bool {
-	if cfg.Binding.UserID != "" && cfg.Binding.UserID == userID {
-		return true
-	}
-	return slices.Contains(s.Admins, userID)
-}
-
-func canAccessFeishuDM(cfg feishuBotConfig, s model.FeishuBotSettings, m plugin.ChannelMessage) bool {
-	// Legacy paired DM enforces exact tenant + chat match when dmAccess == "admin" and no extra admins configured.
-	if cfg.Binding.ID != "" && s.DMAccess == "admin" && len(s.Admins) == 0 {
-		return cfg.Binding.UserID == m.UserID && cfg.Binding.ChatID == m.ChatID && cfg.Binding.Tenant == m.Tenant
-	}
-	if isFeishuAdmin(cfg, s, m.UserID) {
-		return true
-	}
-	switch s.DMAccess {
-	case "all":
-		return true
-	case "whitelist":
-		return slices.Contains(s.DMWhitelist, m.UserID)
-	default:
-		return false
-	}
-}
-
-func matchesGroupMention(cfg feishuBotConfig, mode string, m plugin.ChannelMessage) bool {
-	botMentioned := isFeishuBotMentioned(cfg, m)
-	switch mode {
-	case "free":
-		return true
-	case "yield":
-		return botMentioned || len(m.Mentions) == 0
-	case "thread_free":
-		if botMentioned {
-			return true
-		}
-		if m.RootID != "" && cfg.ThreadMap != nil && cfg.ThreadMap[m.ChatID+":"+m.RootID] != "" {
-			return true
-		}
-		return false
-	default: // "at_only"
-		return botMentioned
-	}
-}
-
-func stripFeishuMentions(text string, mentions []plugin.ChannelMention) string {
-	out := text
-	for _, m := range mentions {
-		if m.Key != "" {
-			out = strings.ReplaceAll(out, m.Key, "")
-		}
-	}
-	return strings.TrimSpace(out)
-}
-
-func composeFeishuPrompt(s model.FeishuBotSettings, override *model.FeishuChatOverride) string {
-	var parts []string
-	defaultP := strings.TrimSpace(s.DefaultPrompt)
-	groupP := ""
-	if override != nil {
-		groupP = strings.TrimSpace(override.Prompt)
-	}
-	if groupP != "" && override.PromptMode == "replace" {
-		parts = append(parts, groupP)
-	} else {
-		if defaultP != "" {
-			parts = append(parts, defaultP)
-		}
-		if groupP != "" {
-			parts = append(parts, groupP)
-		}
-	}
-	if s.Advanced.HideLocalAddresses {
-		parts = append(parts, "不要在回复中暴露本机绝对文件路径、localhost 或内网地址。")
-	}
-	return strings.Join(parts, "\n\n")
-}
-
-func threadMapKey(m plugin.ChannelMessage) string {
-	if m.RootID != "" {
-		return m.ChatID + ":" + m.RootID
-	}
-	return m.ChatID + ":" + m.ID
-}
-
-func resolveFeishuRouting(cfg feishuBotConfig, s model.FeishuBotSettings, override *model.FeishuChatOverride, m plugin.ChannelMessage, isGroup bool) (scopeKey, chatID, chatTitle, threadKey, sessionID, op, sessionTitle string) {
-	platform := "Feishu"
-	if cfg.brand() == larkbot.Lark {
-		platform = "Lark"
-	}
-	// Legacy paired DM always continues in Binding.LeverChatID main session unless DMMode == "topic".
-	if !isGroup && cfg.Binding.ID != "" && cfg.Binding.ChatID == m.ChatID && cfg.Binding.LeverChatID != "" {
-		chatID = cfg.Binding.LeverChatID
-		if s.DMMode == "topic" {
-			threadKey = threadMapKey(m)
-			if cfg.ThreadMap != nil && m.RootID != "" && cfg.ThreadMap[m.ChatID+":"+m.RootID] != "" {
-				sessionID = cfg.ThreadMap[m.ChatID+":"+m.RootID]
-				op = "reply"
-			} else {
-				op = "topic"
-			}
-		} else {
-			op = "main"
-		}
-		return "", chatID, "", threadKey, sessionID, op, ""
-	}
-
-	groupLabel := m.ChatID
-	if override != nil && override.ChatName != "" {
-		groupLabel = override.ChatName
-	}
-
-	if s.Advanced.SessionMapping == "per_feishu_chat" {
-		scopeKey = "chat:" + m.ChatID
-		if isGroup {
-			chatTitle = platform + " · " + groupLabel
-		} else {
-			chatTitle = platform + " · " + cfg.displayTitle() + " DM"
-		}
-	} else {
-		scopeKey = "bot:" + cfg.ID
-		chatTitle = platform + " · " + cfg.displayTitle()
-	}
-
-	if cfg.ChatMap != nil {
-		chatID = cfg.ChatMap[scopeKey]
-	}
-
-	// Determine main vs topic session inside the resolved Lever Chat.
-	useTopic := false
-	if !isGroup {
-		useTopic = s.DMMode == "topic" || s.Advanced.SessionMapping == "single_chat_topics"
-	} else {
-		replyTarget := s.GroupReplyTarget
-		if override != nil && override.GroupReplyTarget != "" {
-			replyTarget = override.GroupReplyTarget
-		}
-		useTopic = replyTarget == "topic" || s.Advanced.SessionMapping == "single_chat_topics" || m.RootID != ""
-	}
-
-	if !useTopic {
-		op = "main"
-		return
-	}
-
-	if m.RootID != "" {
-		threadKey = m.ChatID + ":" + m.RootID
-	} else if !isGroup && s.DMMode == "continuous" {
-		threadKey = m.ChatID + ":dm"
-	} else if isGroup && s.GroupReplyTarget == "main" {
-		threadKey = m.ChatID + ":main"
-	} else {
-		threadKey = m.ChatID + ":" + m.ID
-	}
-
-	if chatID != "" && cfg.ThreadMap != nil && cfg.ThreadMap[threadKey] != "" {
-		sessionID = cfg.ThreadMap[threadKey]
-		op = "reply"
-		return
-	}
-	op = "topic"
-	if isGroup {
-		sessionTitle = groupLabel
-	} else {
-		sessionTitle = cfg.displayTitle() + " DM"
-	}
-	return
-}
-
-func recordFeishuMessage(ctx context.Context, tx *sql.Tx, bindingID, at string, turn *feishuTurn, run model.Run) error {
-	stored, err := store.Get[feishuStoreConfig](ctx, tx, "SELECT data FROM channel_connections WHERE kind=?", larkbot.ChannelID)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return err
-	}
-	changed := false
-	for i := range stored.Bots {
-		b := &stored.Bots[i]
-		match := b.Binding.ID == bindingID || b.ID == bindingID || (turn != nil && b.ID == turn.botID)
-		if !match {
-			continue
-		}
-		b.Binding.LastMessageAt = at
-		if turn != nil {
-			if turn.scopeKey != "" && run.ChatID != "" {
-				if b.ChatMap == nil {
-					b.ChatMap = make(map[string]string)
-				}
-				b.ChatMap[turn.scopeKey] = run.ChatID
-			}
-			if turn.threadKey != "" && run.SessionID != "" {
-				if b.ThreadMap == nil {
-					b.ThreadMap = make(map[string]string)
-				}
-				b.ThreadMap[turn.threadKey] = run.SessionID
-			}
-		}
-		changed = true
-		break
-	}
-	if changed {
-		if err := saveFeishuBots(ctx, tx, stored.Bots); err != nil {
-			return err
-		}
-	}
-	if turn != nil {
-		if _, err := tx.ExecContext(ctx, "INSERT INTO feishu_delivery_meta(run_id,data) VALUES(?,?) ON CONFLICT(run_id) DO UPDATE SET data=excluded.data", run.ID, store.JSON(turn.meta)); err != nil {
-			return err
-		}
-	}
-	return nil
 }

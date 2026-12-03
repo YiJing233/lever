@@ -252,11 +252,24 @@ CREATE TABLE IF NOT EXISTS automation_event_sources(
 CREATE TABLE IF NOT EXISTS channel_connections(
   kind TEXT PRIMARY KEY, data TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS channel_routes(
+  channel TEXT NOT NULL,
+  bot_id TEXT NOT NULL,
+  route_kind TEXT NOT NULL CHECK(route_kind IN ('chat','session')),
+  route_key TEXT NOT NULL,
+  chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+  session_id TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY(channel, bot_id, route_kind, route_key)
+);
+CREATE INDEX IF NOT EXISTS channel_routes_session ON channel_routes(session_id) WHERE session_id<>'';
 CREATE TABLE IF NOT EXISTS channel_deliveries(
   run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
   binding_id TEXT NOT NULL, message_id TEXT NOT NULL,
   part TEXT NOT NULL CHECK(part IN ('answer','request')),
   status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','sending','sent','failed','unknown','cancelled')),
+  attempts INTEGER NOT NULL DEFAULT 0,
+  next_retry_at INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY(run_id, part)
 );
 CREATE INDEX IF NOT EXISTS pending_channel_deliveries ON channel_deliveries(binding_id, part) WHERE status='pending';
@@ -447,6 +460,8 @@ func addStoreColumns(db *sql.DB) error {
 		{"personal_channel_turns", "reaction", "TEXT NOT NULL DEFAULT ''"},
 		{"personal_channel_turns", "reaction_status", "TEXT NOT NULL DEFAULT ''"},
 		{"personal_channel_turns", "chat_name", "TEXT NOT NULL DEFAULT ''"},
+		{"channel_deliveries", "attempts", "INTEGER NOT NULL DEFAULT 0"},
+		{"channel_deliveries", "next_retry_at", "INTEGER NOT NULL DEFAULT 0"},
 	} {
 		var exists bool
 		if err := db.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info(?) WHERE name=?)", column.table, column.name).Scan(&exists); err != nil {
@@ -946,12 +961,14 @@ func (s *Store) Recover(ctx context.Context) ([]RestartRun, error) {
 		// has queued work behind a paused/suspended run or paused/queued dependencies.
 		if suspended {
 			if _, err := tx.Exec(`UPDATE sessions SET data=json_set(data,'$.queuePaused',json('true'))
-WHERE id IN (SELECT session_id FROM runs WHERE status IN ('steering','starting','running','waiting_user','cancelling'))`); err != nil {
+WHERE id IN (SELECT session_id FROM runs WHERE status IN ('steering','starting','running','waiting_user','cancelling'))
+AND NOT EXISTS (SELECT 1 FROM chats c WHERE c.id=sessions.chat_id AND coalesce(json_extract(c.data,'$.source'),'')='channel')`); err != nil {
 				return err
 			}
 		} else {
 			if _, err := tx.Exec(`UPDATE sessions SET data=json_set(data,'$.queuePaused',json('true'))
 WHERE id IN (SELECT session_id FROM runs WHERE status IN ('queued','steering','starting','running','waiting_user','cancelling'))
+AND NOT EXISTS (SELECT 1 FROM chats c WHERE c.id=sessions.chat_id AND coalesce(json_extract(c.data,'$.source'),'')='channel')
 AND NOT (
   NOT EXISTS (SELECT 1 FROM runs r WHERE r.session_id=sessions.id AND r.status IN ('steering','starting','running','waiting_user','cancelling','unknown'))
   AND (

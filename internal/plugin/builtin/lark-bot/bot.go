@@ -38,7 +38,10 @@ const (
 	feishuThreadUnsupportedCode = 230071
 	feishuScopeMissingCode      = 99991672
 	feishuCrossAppOpenIDCode    = 99992361
+	feishuRateLimitCode         = 99991400
 )
+
+var errRetryable = errors.New("retryable Feishu delivery error")
 
 var wsQueryParamRe = regexp.MustCompile(`\?[^\s"'<>]+`)
 
@@ -247,6 +250,10 @@ func (b *Bot) Send(ctx context.Context, chatID, deliveryID, text string) error {
 func (b *Bot) Deliver(ctx context.Context, opts plugin.ChannelSendOptions) error {
 	token, err := b.accessToken(ctx)
 	if err != nil {
+		var fe *feishuError
+		if !errors.As(err, &fe) || isRetryableFeishuError(fe) {
+			return fmt.Errorf("%w: %v", errRetryable, err)
+		}
 		return err
 	}
 	path := ""
@@ -838,6 +845,23 @@ func IsCrossAppOpenIDError(err error) bool {
 	return errors.As(err, &fe) && fe.code == feishuCrossAppOpenIDCode
 }
 
+// IsRetryableError reports whether err is a transient Feishu failure that is
+// safe to retry automatically using the same idempotency uuid.
+func IsRetryableError(err error) bool {
+	if errors.Is(err, errRetryable) {
+		return true
+	}
+	var fe *feishuError
+	return errors.As(err, &fe) && isRetryableFeishuError(fe)
+}
+
+func isRetryableFeishuError(fe *feishuError) bool {
+	return fe.status == http.StatusTooManyRequests ||
+		fe.status == http.StatusRequestTimeout ||
+		fe.status >= http.StatusInternalServerError ||
+		fe.code == feishuRateLimitCode
+}
+
 // CheckScopes probes lightweight read endpoints to report missing scopes.
 func (b *Bot) CheckScopes(ctx context.Context, probeChatID string, needsGroupMsg bool) []string {
 	var missing []string
@@ -929,10 +953,10 @@ func (b *Bot) request(ctx context.Context, method, path, token string, body any,
 	}
 	defer res.Body.Close()
 	if res.StatusCode >= 500 {
-		return errors.New("Feishu API is temporarily unavailable")
+		return &feishuError{status: res.StatusCode, msg: "Feishu API is temporarily unavailable"}
 	}
 	if res.StatusCode == http.StatusRequestTimeout {
-		return errors.New("Feishu API request timed out")
+		return &feishuError{status: res.StatusCode, msg: "Feishu API request timed out"}
 	}
 	raw, err = io.ReadAll(io.LimitReader(res.Body, 1<<20))
 	if err != nil {

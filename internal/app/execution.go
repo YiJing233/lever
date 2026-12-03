@@ -545,6 +545,10 @@ func (e *execution) Ask(ctx context.Context, r model.Request) (model.Answer, err
 		if err := store.SaveRequest(tx, r); err != nil {
 			return err
 		}
+		if _, err := tx.ExecContext(ctx, `UPDATE channel_deliveries SET status='pending', attempts=0, next_retry_at=0
+WHERE run_id=? AND part='request' AND status NOT IN ('sending','cancelled')`, e.run.ID); err != nil {
+			return err
+		}
 		return store.SaveRunSnapshot(tx, &next)
 	})
 	if err != nil {

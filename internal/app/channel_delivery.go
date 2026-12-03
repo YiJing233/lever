@@ -7,10 +7,12 @@ import (
 	"log/slog"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"lever/internal/model"
 	"lever/internal/plugin"
+	larkbot "lever/internal/plugin/builtin/lark-bot"
 	"lever/internal/store"
 )
 
@@ -18,13 +20,41 @@ type channelDelivery struct {
 	run       model.Run
 	part      string
 	messageID string
+	requestID string
+	attempts  int
 }
 
 var (
 	localHomePathRe = regexp.MustCompile(`(/(?:Users|home)/[^/\s"'` + "`" + `<>]+|[A-Za-z]:\\Users\\[^\\\s"'` + "`" + `<>]+)`)
 	localAddrRe     = regexp.MustCompile(`https?://(?:localhost|127\.0\.0\.1|0\.0\.0\.0|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})(?::\d+)?`)
 	feishuAtTagRe   = regexp.MustCompile(`<at\b[^>]*>.*?</at>`)
+
+	channelRetryMu     sync.RWMutex
+	channelRetryDelays = []time.Duration{3 * time.Second, 15 * time.Second, 60 * time.Second}
 )
+
+// SetChannelRetryDelays overrides automatic channel delivery retry backoff
+// delays (intended for tests) and returns a restore function.
+func SetChannelRetryDelays(delays []time.Duration) func() {
+	channelRetryMu.Lock()
+	prev := append([]time.Duration(nil), channelRetryDelays...)
+	channelRetryDelays = append([]time.Duration(nil), delays...)
+	channelRetryMu.Unlock()
+	return func() {
+		channelRetryMu.Lock()
+		channelRetryDelays = prev
+		channelRetryMu.Unlock()
+	}
+}
+
+func channelRetryDelay(attempt int) (time.Duration, bool) {
+	channelRetryMu.RLock()
+	defer channelRetryMu.RUnlock()
+	if attempt < 0 || attempt >= len(channelRetryDelays) {
+		return 0, false
+	}
+	return channelRetryDelays[attempt], true
+}
 
 func requireLocalTurn(ctx context.Context, tx *sql.Tx, runID, reason string) error {
 	var fromChannel bool
@@ -51,15 +81,31 @@ func (a *App) runChannelDeliveries(runtime *channelRuntime) {
 		_, cfg := a.findFeishuBotLocked(runtime.botID)
 		bindingID := ""
 		if cfg != nil {
-			bindingID = cfg.deliveryBindingID()
+			bindingID = cfg.ID
 		}
 		delivery, err := a.claimChannelDeliveryLocked(runtime.ctx, bindingID)
+		retryWait := time.Duration(0)
+		if err == nil && delivery.run.ID == "" && bindingID != "" {
+			retryWait = a.nextChannelDeliveryDelay(runtime.ctx, bindingID)
+		}
 		a.mu.Unlock()
 		if err != nil && runtime.ctx.Err() == nil {
 			slog.Error("claim channel reply", "bot", runtime.botID, "error", err)
 		}
 		if delivery.run.ID != "" {
 			a.deliverChannelReply(runtime, delivery)
+			continue
+		}
+		if retryWait > 0 && retryWait < 5*time.Second {
+			timer := time.NewTimer(retryWait)
+			select {
+			case <-runtime.ctx.Done():
+				timer.Stop()
+				return
+			case <-changed:
+				timer.Stop()
+			case <-timer.C:
+			}
 			continue
 		}
 		select {
@@ -71,19 +117,39 @@ func (a *App) runChannelDeliveries(runtime *channelRuntime) {
 	}
 }
 
+func (a *App) nextChannelDeliveryDelay(ctx context.Context, bindingID string) time.Duration {
+	var nextAt sql.NullInt64
+	nowMs := time.Now().UnixMilli()
+	err := a.Store.ReadDB().QueryRowContext(ctx, `
+SELECT MIN(d.next_retry_at) FROM channel_deliveries d JOIN runs r ON r.id=d.run_id
+WHERE d.binding_id=? AND d.status='pending' AND d.next_retry_at>? AND (
+  (d.part='request' AND r.status='waiting_user') OR
+  (d.part='answer' AND r.status IN ('completed','failed','cancelled','interrupted','unknown') AND coalesce(json_extract(r.data,'$.resumeAfterShutdown'),0)=0)
+)`, bindingID, nowMs).Scan(&nextAt)
+	if err != nil || !nextAt.Valid {
+		return 0
+	}
+	wait := time.Duration(nextAt.Int64-nowMs) * time.Millisecond
+	if wait < time.Millisecond {
+		return time.Millisecond
+	}
+	return wait
+}
+
 func (a *App) claimChannelDeliveryLocked(ctx context.Context, bindingID string) (channelDelivery, error) {
 	var d channelDelivery
 	if bindingID == "" {
 		return d, nil
 	}
 	var runID string
-	err := a.Store.DB.QueryRowContext(ctx, `
-SELECT d.run_id, d.part, d.message_id FROM channel_deliveries d JOIN runs r ON r.id=d.run_id
-WHERE d.binding_id=? AND d.status='pending' AND (
+	nowMs := time.Now().UnixMilli()
+	err := a.Store.ReadDB().QueryRowContext(ctx, `
+SELECT d.run_id, d.part, d.message_id, d.attempts FROM channel_deliveries d JOIN runs r ON r.id=d.run_id
+WHERE d.binding_id=? AND d.status='pending' AND d.next_retry_at<=? AND (
   (d.part='request' AND r.status='waiting_user') OR
   (d.part='answer' AND r.status IN ('completed','failed','cancelled','interrupted','unknown') AND coalesce(json_extract(r.data,'$.resumeAfterShutdown'),0)=0)
 )
-ORDER BY r.sequence LIMIT 1`, bindingID).Scan(&runID, &d.part, &d.messageID)
+ORDER BY r.sequence LIMIT 1`, bindingID, nowMs).Scan(&runID, &d.part, &d.messageID, &d.attempts)
 	if errors.Is(err, sql.ErrNoRows) {
 		return d, nil
 	}
@@ -96,8 +162,11 @@ ORDER BY r.sequence LIMIT 1`, bindingID).Scan(&runID, &d.part, &d.messageID)
 			return err
 		}
 		// Request resolution can race with the initial query.
-		if d.part == "request" && run.Status != "waiting_user" {
-			return nil
+		if d.part == "request" {
+			if run.Status != "waiting_user" {
+				return nil
+			}
+			_ = tx.QueryRowContext(ctx, "SELECT id FROM requests WHERE run_id=? AND status='pending' ORDER BY rowid DESC LIMIT 1", runID).Scan(&d.requestID)
 		}
 		if err := setChannelDelivery(ctx, tx, run, d.part, "sending"); err != nil {
 			return err
@@ -114,7 +183,7 @@ ORDER BY r.sequence LIMIT 1`, bindingID).Scan(&runID, &d.part, &d.messageID)
 func (a *App) deliverChannelReply(runtime *channelRuntime, d channelDelivery) {
 	var meta feishuDeliveryMeta
 	hasMeta := false
-	if loaded, err := store.Get[feishuDeliveryMeta](runtime.ctx, a.Store.DB, "SELECT data FROM feishu_delivery_meta WHERE run_id=?", d.run.ID); err == nil {
+	if loaded, err := store.Get[feishuDeliveryMeta](runtime.ctx, a.Store.ReadDB(), "SELECT data FROM feishu_delivery_meta WHERE run_id=?", d.run.ID); err == nil {
 		meta = loaded
 		hasMeta = true
 	}
@@ -127,9 +196,14 @@ func (a *App) deliverChannelReply(runtime *channelRuntime, d channelDelivery) {
 		replyText = applyReplyMentionPolicy(replyText, meta)
 	}
 
+	deliveryID := d.run.ID + "-" + d.part
+	if d.part == "request" && d.requestID != "" {
+		deliveryID = d.requestID + "-request"
+	}
+
 	opts := plugin.ChannelSendOptions{
 		MessageID:  d.messageID,
-		DeliveryID: d.run.ID + "-" + d.part,
+		DeliveryID: deliveryID,
 		Text:       replyText,
 		Card:       meta.ReplyStyle == "card",
 	}
@@ -157,7 +231,7 @@ func (a *App) deliverChannelReply(runtime *channelRuntime, d channelDelivery) {
 	err := runtime.bot.Deliver(ctx, opts)
 	cancel()
 	if err != nil {
-		slog.Warn("deliver Feishu channel reply failed", "bot", runtime.botID, "run", d.run.ID, "part", d.part, "error", err)
+		slog.Warn("deliver Feishu channel reply failed", "bot", runtime.botID, "run", d.run.ID, "part", d.part, "attempt", d.attempts+1, "error", err)
 	}
 
 	// Swap or keep reaction ack best-effort when answer delivery finishes.
@@ -181,10 +255,18 @@ func (a *App) deliverChannelReply(runtime *channelRuntime, d channelDelivery) {
 	}
 
 	status := "sent"
+	nextAttempts := d.attempts
+	nextRetryAt := int64(0)
 	if errors.Is(err, plugin.ChannelDeliveryUnknown) {
 		status = "unknown"
 	} else if err != nil {
-		status = "failed"
+		if delay, ok := channelRetryDelay(d.attempts); ok && larkbot.IsRetryableError(err) {
+			status = "pending"
+			nextAttempts = d.attempts + 1
+			nextRetryAt = time.Now().Add(delay).UnixMilli()
+		} else {
+			status = "failed"
+		}
 	}
 	ctx, cancel = context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -192,20 +274,21 @@ func (a *App) deliverChannelReply(runtime *channelRuntime, d channelDelivery) {
 	defer a.mu.Unlock()
 	bindingID := ""
 	if _, cfg := a.findFeishuBotLocked(runtime.botID); cfg != nil {
-		bindingID = cfg.deliveryBindingID()
+		bindingID = cfg.ID
 	}
 	saveErr := a.Store.Write(ctx, func(tx *sql.Tx) error {
-		if err != nil && status == "failed" {
+		if err != nil && (status == "failed" || status == "pending") {
 			var stillBound bool
-			if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM channel_deliveries WHERE run_id=? AND part=? AND binding_id=?)",
+			if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM channel_deliveries WHERE run_id=? AND part=? AND binding_id=? AND status='sending')",
 				d.run.ID, d.part, bindingID).Scan(&stillBound); err != nil {
 				return err
 			}
 			if !stillBound {
 				status = "cancelled"
+				nextRetryAt = 0
 			}
 		}
-		return setChannelDelivery(ctx, tx, d.run, d.part, status)
+		return setChannelDeliveryRetry(ctx, tx, d.run, d.part, status, nextAttempts, nextRetryAt)
 	})
 	if saveErr != nil {
 		slog.Error("save channel reply receipt", "run", d.run.ID, "error", saveErr)
@@ -281,6 +364,17 @@ func setChannelDelivery(ctx context.Context, tx *sql.Tx, run model.Run, part, st
 	return store.Event(tx, model.Event{Type: "channel-delivery", ChatID: run.ChatID, SessionID: run.SessionID})
 }
 
+func setChannelDeliveryRetry(ctx context.Context, tx *sql.Tx, run model.Run, part, status string, attempts int, nextRetryAt int64) error {
+	if _, err := tx.ExecContext(ctx, "UPDATE channel_deliveries SET status=?, attempts=?, next_retry_at=? WHERE run_id=? AND part=?",
+		status, attempts, nextRetryAt, run.ID, part); err != nil {
+		return err
+	}
+	if part != "answer" {
+		return nil
+	}
+	return store.Event(tx, model.Event{Type: "channel-delivery", ChatID: run.ChatID, SessionID: run.SessionID})
+}
+
 func (a *App) RetryChannelReply(ctx context.Context, runID string) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -288,7 +382,7 @@ func (a *App) RetryChannelReply(ctx context.Context, runID string) error {
 		return conflict("The channel is no longer active")
 	}
 	var channel string
-	if err := a.Store.DB.QueryRowContext(ctx, "SELECT COALESCE(json_extract(c.data,'$.channel'),'') FROM chats c JOIN runs r ON r.chat_id=c.id WHERE r.id=?", runID).Scan(&channel); err != nil {
+	if err := a.Store.ReadDB().QueryRowContext(ctx, "SELECT COALESCE(json_extract(c.data,'$.channel'),'') FROM chats c JOIN runs r ON r.chat_id=c.id WHERE r.id=?", runID).Scan(&channel); err != nil {
 		return err
 	}
 	var binding string
@@ -303,12 +397,12 @@ func (a *App) RetryChannelReply(ctx context.Context, runID string) error {
 			return conflict("The channel is no longer active")
 		}
 		var deliveryBinding string
-		if err := a.Store.DB.QueryRowContext(ctx, "SELECT binding_id FROM channel_deliveries WHERE run_id=? AND part='answer'", runID).Scan(&deliveryBinding); err != nil {
+		if err := a.Store.ReadDB().QueryRowContext(ctx, "SELECT binding_id FROM channel_deliveries WHERE run_id=? AND part='answer'", runID).Scan(&deliveryBinding); err != nil {
 			return conflict("This channel reply is no longer retryable")
 		}
 		matched := false
 		for _, bot := range a.feishu.bots {
-			if bot.deliveryBindingID() == deliveryBinding {
+			if bot.ID == deliveryBinding {
 				matched = true
 				break
 			}
@@ -323,7 +417,7 @@ func (a *App) RetryChannelReply(ctx context.Context, runID string) error {
 		if err != nil {
 			return err
 		}
-		result, err := tx.ExecContext(ctx, "UPDATE channel_deliveries SET status='pending' WHERE run_id=? AND binding_id=? AND part='answer' AND status='failed'", runID, binding)
+		result, err := tx.ExecContext(ctx, "UPDATE channel_deliveries SET status='pending', attempts=0, next_retry_at=0 WHERE run_id=? AND binding_id=? AND part='answer' AND status='failed'", runID, binding)
 		if err != nil {
 			return err
 		}

@@ -325,7 +325,6 @@ func (a *App) scheduleFeishuUserHydrationLocked(r *channelRuntime, openIDs []str
 				return
 			}
 			a.rememberFeishuUserLocked(botID, contact)
-			var botsToSave []feishuBotConfig
 			if contact.Name != "" {
 				if idx, existing := a.findFeishuBotLocked(botID); idx >= 0 &&
 					existing.Binding.ID != "" &&
@@ -333,17 +332,19 @@ func (a *App) scheduleFeishuUserHydrationLocked(r *channelRuntime, openIDs []str
 					(existing.Binding.Name == "" || existing.Binding.Name == "DM") {
 					updated := *existing
 					updated.Binding.Name = contact.Name
-					botsToSave = append([]feishuBotConfig(nil), a.feishu.bots...)
-					botsToSave[idx] = updated
-					a.feishu.bots = botsToSave
+					bots := append([]feishuBotConfig(nil), a.feishu.bots...)
+					bots[idx] = updated
+					wctx, wcancel := context.WithTimeout(a.ctx, 5*time.Second)
+					err := a.Store.Write(wctx, func(tx *sql.Tx) error { return saveFeishuBots(wctx, tx, bots) })
+					wcancel()
+					if err == nil {
+						a.feishu.bots = bots
+					} else {
+						slog.Warn("could not persist hydrated Feishu owner name", "bot", botID, "error", err)
+					}
 				}
 			}
 			a.mu.Unlock()
-			if botsToSave != nil {
-				wctx, wcancel := context.WithTimeout(a.ctx, 5*time.Second)
-				_ = a.Store.Write(wctx, func(tx *sql.Tx) error { return saveFeishuBots(wctx, tx, botsToSave) })
-				wcancel()
-			}
 		}
 	}()
 }

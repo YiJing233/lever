@@ -915,6 +915,7 @@ LEFT JOIN channel_deliveries d ON d.run_id=r.id AND d.part='answer' WHERE r.comm
 		}
 		var destination taskDestination
 		var personalDest personalDestination
+		var feishuDest feishuDestination
 		var delegationDest delegationDestination
 		newChat := input.AgentID != ""
 		remoteNewDelegation := origin.remoteDelegation != nil && newChat
@@ -923,6 +924,12 @@ LEFT JOIN channel_deliveries d ON d.run_id=r.id AND d.part='answer' WHERE r.comm
 			chat = personalDest.chat
 			input.Operation = personalDest.operation
 			input.SessionID = personalDest.sessionID
+			newChat = chat.ID == ""
+		} else if origin.feishu != nil {
+			feishuDest, err = origin.feishu.resolve(ctx, tx)
+			chat = feishuDest.chat
+			input.Operation = feishuDest.operation
+			input.SessionID = feishuDest.sessionID
 			newChat = chat.ID == ""
 		} else if task != nil {
 			settings, settingsErr := taskDispatchSettings(ctx, tx)
@@ -951,16 +958,7 @@ LEFT JOIN channel_deliveries d ON d.run_id=r.id AND d.part='answer' WHERE r.comm
 			newChat = chat.ID == ""
 		} else if !newChat {
 			chat, err = store.Get[model.Chat](ctx, tx, "SELECT data FROM chats WHERE id=?", input.ChatID)
-			if errors.Is(err, sql.ErrNoRows) && origin.feishu != nil {
-				err = nil
-				newChat = true
-				input.AgentID = origin.feishu.agentID
-				input.ChatID = ""
-				if input.Operation == "reply" {
-					input.Operation = "topic"
-					input.SessionID = ""
-				}
-			} else if err == nil && origin.remoteDelegation != nil && input.SessionID != "" {
+			if err == nil && origin.remoteDelegation != nil && input.SessionID != "" {
 				var kind string
 				if kindErr := tx.QueryRowContext(ctx, "SELECT kind FROM sessions WHERE id=? AND chat_id=?", input.SessionID, chat.ID).Scan(&kind); kindErr == nil && kind == "topic" {
 					input.Operation = "reply"
@@ -975,7 +973,7 @@ LEFT JOIN channel_deliveries d ON d.run_id=r.id AND d.part='answer' WHERE r.comm
 			if turn := origin.personal; turn != nil {
 				chat.Source, chat.Channel, chat.Title = "channel", turn.install, personalDest.title
 			} else if turn := origin.feishu; turn != nil {
-				title := turn.chatTitle
+				title := feishuDest.chatTitle
 				if title == "" {
 					title = "Feishu"
 				}
@@ -1219,8 +1217,8 @@ LEFT JOIN channel_deliveries d ON d.run_id=r.id AND d.part='answer' WHERE r.comm
 				}
 			} else if origin.feishu != nil {
 				session.Channel = origin.feishu.origin
-				if kind == "topic" && origin.feishu.sessionTitle != "" {
-					session.Title = origin.feishu.sessionTitle
+				if kind == "topic" && feishuDest.sessionTitle != "" {
+					session.Title = feishuDest.sessionTitle
 				}
 			} else if task != nil && kind == "topic" {
 				session.Title, session.TaskID = task.Title, task.TaskID
@@ -1401,6 +1399,13 @@ ORDER BY position DESC LIMIT 1`, sourceSession.ID).Scan(&upToRunID, &upTo)
 			return err
 		}
 		startAfterPause := false
+		if session.QueuePaused && origin.channel != nil {
+			// Headless external IM channels have no desktop "Resume queue" button.
+			if _, err := tx.Exec("UPDATE sessions SET data=json_set(data,'$.queuePaused',json('false')) WHERE id=?", session.ID); err != nil {
+				return err
+			}
+			session.QueuePaused = false
+		}
 		if session.QueuePaused && origin.retry == nil && replaced.ID == "" && current == nil && input.EditRunID == "" {
 			var paused, queued bool
 			if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM runs WHERE session_id=? AND status='paused'),
@@ -1575,8 +1580,8 @@ WHERE id=? AND state='queued' AND error=''`, run.ID, time.Now().UnixMilli(), que
 				}
 				if origin.personal != nil {
 					err = origin.personal.record(ctx, tx, run.ID)
-				} else {
-					err = recordFeishuMessage(ctx, tx, origin.channel.BindingID, run.CreatedAt, origin.feishu, run)
+				} else if origin.feishu != nil {
+					err = origin.feishu.record(ctx, tx, run)
 				}
 				if err != nil {
 					return err
@@ -1584,8 +1589,14 @@ WHERE id=? AND state='queued' AND error=''`, run.ID, time.Now().UnixMilli(), que
 			}
 			if origin.delegationWake != nil && origin.delegationWake.channel != nil {
 				ch := origin.delegationWake.channel
-				if _, err = tx.ExecContext(ctx, "INSERT INTO channel_deliveries(run_id,binding_id,message_id,part) VALUES(?,?,?,'answer')", run.ID, ch.bindingID, ch.messageID); err != nil {
-					return err
+				parts := []string{"answer"}
+				if ch.feishuMeta != nil {
+					parts = append(parts, "request")
+				}
+				for _, part := range parts {
+					if _, err = tx.ExecContext(ctx, "INSERT INTO channel_deliveries(run_id,binding_id,message_id,part) VALUES(?,?,?,?)", run.ID, ch.bindingID, ch.messageID, part); err != nil {
+						return err
+					}
 				}
 				if ch.feishuMeta != nil {
 					if _, err = tx.ExecContext(ctx, "INSERT INTO feishu_delivery_meta(run_id,data) VALUES(?,?) ON CONFLICT(run_id) DO UPDATE SET data=excluded.data", run.ID, store.JSON(ch.feishuMeta)); err != nil {

@@ -14,21 +14,7 @@ import (
 type feishuRegistration struct {
 	state      model.ChannelRegistration
 	cancel     context.CancelFunc
-	multiBot   bool
 	draftInput model.FeishuRegistrationInput
-}
-
-func (a *App) RegisterFeishu() (model.ChannelView, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	f := &a.feishu
-	if a.closed || !f.enabled {
-		return model.ChannelView{}, conflict("Enable Lark Bot first")
-	}
-	if len(f.bots) > 0 {
-		return model.ChannelView{}, conflict("A Lark Bot is already configured")
-	}
-	return a.startFeishuRegistrationLocked(false, model.FeishuRegistrationInput{})
 }
 
 func (a *App) validateFeishuRegistrationDraft(ctx context.Context, input model.FeishuRegistrationInput) error {
@@ -54,7 +40,7 @@ func (a *App) RegisterFeishuBot(ctx context.Context, input model.FeishuRegistrat
 	if err := a.validateFeishuRegistrationDraft(ctx, input); err != nil {
 		return model.ChannelView{}, err
 	}
-	return a.startFeishuRegistrationLocked(true, input)
+	return a.startFeishuRegistrationLocked(input)
 }
 
 func (a *App) UpdateFeishuRegistrationDraft(ctx context.Context, input model.FeishuRegistrationInput) (model.ChannelView, error) {
@@ -67,31 +53,23 @@ func (a *App) UpdateFeishuRegistrationDraft(ctx context.Context, input model.Fei
 	if err := a.validateFeishuRegistrationDraft(ctx, input); err != nil {
 		return model.ChannelView{}, err
 	}
-	if current := f.registration; current != nil && current.cancel != nil && current.multiBot {
+	if current := f.registration; current != nil && current.cancel != nil {
 		current.draftInput = input
 	}
 	return a.feishuViewLocked(), nil
 }
 
-func (a *App) startFeishuRegistrationLocked(multiBot bool, input model.FeishuRegistrationInput) (model.ChannelView, error) {
+func (a *App) startFeishuRegistrationLocked(input model.FeishuRegistrationInput) (model.ChannelView, error) {
 	f := &a.feishu
-	if current := f.registration; current != nil {
-		if current.cancel != nil {
-			if multiBot && current.multiBot {
-				current.draftInput = input
-			}
-			return a.feishuViewLocked(), nil
-		}
-		if !multiBot && current.state.AppID != "" {
-			return model.ChannelView{}, conflict("Connect the authorized bot using its credentials")
-		}
+	if current := f.registration; current != nil && current.cancel != nil {
+		current.draftInput = input
+		return a.feishuViewLocked(), nil
 	}
 
 	ctx, cancel := context.WithTimeout(a.ctx, 11*time.Minute)
 	job := &feishuRegistration{
 		state:      model.ChannelRegistration{Phase: "starting", Brand: input.Brand},
 		cancel:     cancel,
-		multiBot:   multiBot,
 		draftInput: input,
 	}
 	f.registration = job
@@ -158,16 +136,13 @@ func (a *App) registerFeishu(ctx context.Context, job *feishuRegistration) {
 		if existingIdx >= 0 {
 			cfg = f.bots[existingIdx]
 		} else {
-			settings := legacyFeishuSettings("", "")
-			if job.multiBot {
-				settings = resolveFeishuCreateSettings(
-					job.draftInput.Settings,
-					job.draftInput.Preset,
-					job.draftInput.DisplayName,
-					job.draftInput.AgentID,
-					"",
-				)
-			}
+			settings := resolveFeishuCreateSettings(
+				job.draftInput.Settings,
+				job.draftInput.Preset,
+				job.draftInput.DisplayName,
+				job.draftInput.AgentID,
+				"",
+			)
 			cfg = feishuBotConfig{
 				ID:       ID(),
 				AppID:    result.AppID,
@@ -188,13 +163,5 @@ func (a *App) registerFeishu(ctx context.Context, job *feishuRegistration) {
 			return
 		}
 		f.registration = nil
-		if !job.multiBot && result.OpenID == "" {
-			if f.pairs == nil {
-				f.pairs = make(map[string]channelPair)
-			}
-			if pair, perr := newChannelPair(); perr == nil {
-				f.pairs[cfg.ID] = pair
-			}
-		}
 	}
 }
