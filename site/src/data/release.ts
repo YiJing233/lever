@@ -36,7 +36,7 @@ function readLocalVersion(): string {
   } catch {
     // Fallback if built outside monorepo layout
   }
-  return "0.2.0";
+  return "0.3.0";
 }
 
 function resolveVersion(): { version: string; tag: string; isPrerelease: boolean } {

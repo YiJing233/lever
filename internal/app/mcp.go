@@ -36,7 +36,7 @@ func (a *App) MCP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Invalid or expired execution capability", http.StatusUnauthorized)
 		return
 	}
-	server := mcp.NewServer(&mcp.Implementation{Name: "lever", Version: "0.2.0"}, nil)
+	server := mcp.NewServer(&mcp.Implementation{Name: "lever", Version: "0.3.0"}, nil)
 	// Keep the MCP tool surface session-stable across turns so prompt caches
 	// stay intact and resident runtimes never observe drifted tool lists.
 	// Per-turn permission, reference, and task checks are enforced at call time.

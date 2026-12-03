@@ -188,7 +188,7 @@ func openACPOptions(ctx context.Context, config model.Provider, cwd string, sink
 	defer stop()
 	initRequest := acp.InitializeRequest{
 		ProtocolVersion: acp.ProtocolVersionNumber,
-		ClientInfo:      &acp.Implementation{Name: "lever", Version: "0.2.0"},
+		ClientInfo:      &acp.Implementation{Name: "lever", Version: "0.3.0"},
 	}
 	if sink != nil {
 		initRequest.ClientCapabilities = acp.ClientCapabilities{

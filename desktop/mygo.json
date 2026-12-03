@@ -2,7 +2,7 @@
   "name": "Lever",
   "slug": "lever",
   "identifier": "app.lever.desktop",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "icon": "../cmd/lever-desktop/icon.png",
   "main": "../cmd/lever-desktop",
   "bindings": "../web/src/api/desktop.gen.ts",

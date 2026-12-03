@@ -1,5 +1,5 @@
 .PHONY: web hub-web hub hub-image hub-deploy mobile-ios-core mobile-ios mobile-ios-install mobile-ios-simulator mobile-android build desktop package dev privacy install-hooks test generate
-VERSION ?= 0.2.0
+VERSION ?= 0.3.0
 TARGETS ?= darwin/arm64
 PACKAGE_FLAGS ?= -skip-dmg -skip-notarize -skip-installer
 MYGO_VERSION := $(shell go list -m -f '{{.Version}}' github.com/egoist/mygo)
