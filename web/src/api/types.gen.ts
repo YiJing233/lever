@@ -723,6 +723,7 @@ export interface TaskNoteSummary {
   title: string;
   project?: string;
   version?: string;
+  updatedAt?: number;
   state: TaskNoteState;
   directory?: string;
   conflict?: string;

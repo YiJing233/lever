@@ -138,8 +138,12 @@ func (a *App) readNotes(ctx context.Context) (noteCatalog, error) {
 			catalog.conflicts[note.ID] = conflict(fmt.Sprintf("Resolve the duplicate note files %q and %q in the Notes folder, then retry.", previous.Path, rel))
 		} else {
 			catalog.notes[note.ID] = note
+			var updatedAt int64
+			if parsed.info != nil {
+				updatedAt = parsed.info.ModTime().UnixMilli()
+			}
 			catalog.summaries = append(catalog.summaries, model.TaskNoteSummary{
-				ID: note.ID, Title: note.Title, Project: note.Project, Version: note.Version, State: note.State, Directory: root, Markdown: markdownPath(rel), Links: parsed.links,
+				ID: note.ID, Title: note.Title, Project: note.Project, Version: note.Version, UpdatedAt: updatedAt, State: note.State, Directory: root, Markdown: markdownPath(rel), Links: parsed.links,
 			})
 			catalog.noteTasks[note.ID] = parsed.tasks
 		}

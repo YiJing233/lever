@@ -37,6 +37,7 @@ type TaskNoteSummary struct {
 	Title     string        `json:"title"`
 	Project   string        `json:"project,omitempty"`
 	Version   string        `json:"version,omitempty"`
+	UpdatedAt int64         `json:"updatedAt,omitempty"`
 	State     TaskNoteState `json:"state"`
 	Directory string        `json:"directory,omitempty"`
 	Conflict  string        `json:"conflict,omitempty"`

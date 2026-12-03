@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"fmt"
+	"sort"
 
 	"lever/internal/model"
 	"lever/internal/store"
@@ -15,6 +17,20 @@ func (a *App) WorksSnapshot(ctx context.Context) (model.WorksSnapshot, error) {
 	a.notesMu.Unlock()
 	if err != nil {
 		out.NotesError = err.Error()
+	} else if catalog.unavailable != nil {
+		out.NotesError = catalog.unavailable.Error()
+	} else if len(catalog.broken) > 0 {
+		paths := make([]string, 0, len(catalog.broken))
+		for p := range catalog.broken {
+			paths = append(paths, p)
+		}
+		sort.Strings(paths)
+		first := catalog.broken[paths[0]].Error()
+		if len(paths) == 1 {
+			out.NotesError = first
+		} else {
+			out.NotesError = fmt.Sprintf("%s（另有 %d 篇笔记读取失败）", first, len(paths)-1)
+		}
 	}
 	out.Notes = catalog.summaries
 	out.NoteTasks = []model.NoteTask{}
