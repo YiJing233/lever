@@ -11,6 +11,7 @@ export {
   agentMentionContent,
   changesNoteHeadings,
   changesNoteStructure,
+  conversationLinkContent,
   mergeTaskDocuments,
   noteCellFills,
   noteTaskIndex,

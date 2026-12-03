@@ -889,6 +889,28 @@ function NoteEditor({
         return;
       }
 
+      const conversationLink = target.closest<HTMLElement>(
+        "[data-conversation-link]",
+      );
+      if (conversationLink) {
+        const sessionId = conversationLink.dataset.conversationLink;
+        if (sessionId) {
+          event.preventDefault();
+          event.stopPropagation();
+          flushEditorContent(editor);
+          post({
+            type: "openConversation",
+            sessionId,
+            chatId: conversationLink.dataset.conversationChat || undefined,
+            kind:
+              conversationLink.dataset.conversationKind === "chat"
+                ? "chat"
+                : "topic",
+          });
+        }
+        return;
+      }
+
       const assetAnchor = target.closest<HTMLAnchorElement>(
         "figure[data-note-asset] a[href]",
       );

@@ -7,7 +7,15 @@ import {
   useState,
   type PointerEvent,
 } from "react";
-import { FileText, Image, Paperclip, Plus } from "lucide-react";
+import {
+  FileText,
+  Image,
+  MessageCircle,
+  MessagesCircle,
+  Paperclip,
+  Plus,
+} from "lucide-react";
+import { useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
 import { EditorContent, useEditor, type Editor } from "@tiptap/react";
@@ -19,7 +27,13 @@ import {
   Slice,
   type Node as ProseMirrorNode,
 } from "@tiptap/pm/model";
-import type { Agent, TaskNote, TaskNoteSummary } from "@/api/types.gen";
+import { fetchLocalOverview } from "@/api/client";
+import type {
+  Agent,
+  Overview,
+  TaskNote,
+  TaskNoteSummary,
+} from "@/api/types.gen";
 import { Button } from "@/components/ui/button";
 import {
   Popover,
@@ -27,8 +41,25 @@ import {
   PopoverContent,
 } from "@/components/ui/popover";
 import { AgentAvatar } from "@/features/agents/AgentAvatar";
+import {
+  rankMentionGroups,
+  searchComposerOptions,
+} from "@/features/chat/composerSearch";
+import { displayChatTitle } from "@/features/chat/conversationTitle";
 import { textPrompt } from "@/features/chat/prompt";
 import { NoteAgentsContext } from "./AgentMentionView";
+import {
+  NoteConversationsContext,
+  type ConversationLinkAttrs,
+  type NoteConversationStatus,
+} from "./ConversationLinkView";
+import {
+  compareMentionConversations,
+  conversationActivityMs,
+  isConversationCleared,
+  isConversationPinned,
+  readLocalRecentSnapshot,
+} from "./noteConversationLink";
 import {
   NoteBlockMenu,
   noteBlockItems,
@@ -49,6 +80,7 @@ import { tableAtSelection, type NoteTableTarget } from "./NoteTableMenu";
 import { NoteInlineToolbar } from "./NoteInlineToolbar";
 import {
   agentMentionContent,
+  conversationLinkContent,
   parseTaskMarkdown,
   taskDocumentChange,
   taskNoteExtensions,
@@ -108,6 +140,17 @@ const blockSyntax: Record<string, string> = {
   horizontalRule: "---",
 };
 type InsertKind = NoteBlockType | "image" | "file";
+type MentionGroupKey = "agents" | "conversations" | "notes";
+
+const selectNoteOverview = ({
+  agents,
+  chats,
+  conversations,
+  runs,
+  requests,
+}: Overview) => ({ agents, chats, conversations, runs, requests });
+
+const runningStatuses = new Set(["starting", "running", "cancelling"]);
 
 type SuggestionQuery = {
   from: number;
@@ -188,18 +231,27 @@ function slashAtCaret(editor: Editor): SuggestionQuery | undefined {
 
 export function TaskNoteEditor({
   note,
+  visible = true,
   agents,
   library,
+  canOpenOtherPane,
   onOpenNote,
+  onOpenConversation,
   onEditor,
   onStateChange,
   onFindText,
   assetInput,
 }: {
   note: TaskNote;
+  visible?: boolean;
   agents: Agent[];
   library: TaskNoteSummary[];
+  canOpenOtherPane?: boolean;
   onOpenNote: (id: string) => void;
+  onOpenConversation: (
+    target: ConversationLinkAttrs,
+    mode?: "keep" | "other",
+  ) => void;
   onEditor: (editor: Editor | null) => void;
   onStateChange: (state: NoteSelection) => void;
   onFindText: (text: string, replace?: boolean) => void;
@@ -238,9 +290,67 @@ export function TaskNoteEditor({
     undefined,
   );
   const extensions = useMemo(() => taskNoteExtensions(note.id), [note.id]);
-  const noteAgents = useMemo(
-    () => new Map(agents.map((agent) => [agent.id, agent])),
-    [agents],
+  const overview = useQuery({
+    queryKey: ["overview"],
+    queryFn: fetchLocalOverview,
+    select: selectNoteOverview,
+    subscribed: visible,
+  });
+  const overviewData = overview.data;
+  const noteAgents = useMemo(() => {
+    const map = new Map(agents.map((agent) => [agent.id, agent]));
+    for (const agent of overviewData?.agents ?? []) {
+      if (!map.has(agent.id)) map.set(agent.id, agent);
+    }
+    return map;
+  }, [agents, overviewData?.agents]);
+  const chatMap = useMemo(
+    () => new Map((overviewData?.chats ?? []).map((chat) => [chat.id, chat])),
+    [overviewData?.chats],
+  );
+  const conversationMap = useMemo(
+    () =>
+      new Map(
+        (overviewData?.conversations ?? []).map((session) => [
+          session.id,
+          session,
+        ]),
+      ),
+    [overviewData?.conversations],
+  );
+  const conversationStatuses = useMemo(() => {
+    const map = new Map<string, NoteConversationStatus>();
+    for (const request of overviewData?.requests ?? []) {
+      map.set(request.sessionId, "attention");
+    }
+    for (const run of overviewData?.runs ?? []) {
+      if (run.status === "waiting_user" || run.status === "unknown") {
+        map.set(run.sessionId, "attention");
+      } else if (runningStatuses.has(run.status) && !map.has(run.sessionId)) {
+        map.set(run.sessionId, "running");
+      }
+    }
+    return map;
+  }, [overviewData?.requests, overviewData?.runs]);
+  const noteConversations = useMemo(
+    () => ({
+      loaded: Boolean(overviewData),
+      conversations: conversationMap,
+      chats: chatMap,
+      agents: noteAgents,
+      statuses: conversationStatuses,
+      canSplit: canOpenOtherPane,
+      onOpen: onOpenConversation,
+    }),
+    [
+      overviewData,
+      conversationMap,
+      chatMap,
+      noteAgents,
+      conversationStatuses,
+      canOpenOtherPane,
+      onOpenConversation,
+    ],
   );
   const root = useRef<HTMLDivElement>(null);
   const menu = useRef<HTMLDivElement>(null);
@@ -299,34 +409,139 @@ export function TaskNoteEditor({
         )
         .sort((a, b) => (query ? a.rank - b.rank : 0));
     }
-    return mention
-      ? [
-          ...agents
-            .filter(
-              (agent) =>
-                !agent.archived &&
-                agent.name.toLocaleLowerCase().includes(query),
-            )
-            .slice(0, 30)
-            .map((agent) => ({ id: agent.id, label: agent.name, agent })),
-          ...library
-            .filter(
-              (n) =>
-                n.id !== note.id &&
-                n.state !== "deleted" &&
-                !n.conflict &&
-                n.title.toLocaleLowerCase().includes(query),
-            )
-            .slice(0, 20)
-            .map((n) => ({
-              id: n.id,
-              label: n.title,
-              linkedNote: n,
-              icon: FileText,
-            })),
+    if (!mention) return [];
+    const agentOptions = searchComposerOptions(
+      agents
+        .filter((agent) => !agent.archived)
+        .map((agent) => ({
+          id: "agent:" + agent.id,
+          name: agent.name,
+          description: agent.profile.description || "",
+          label: agent.name,
+          agent,
+          mentionGroup: "agents" as MentionGroupKey,
+        })),
+      query,
+    ).slice(0, query ? 20 : 10);
+
+    const localRecent = readLocalRecentSnapshot();
+    const sortedConversations = [...(overviewData?.conversations ?? [])]
+      .filter((session) => chatMap.has(session.chatId))
+      .map((session) => {
+        const isTopic = session.kind === "topic";
+        const chat = chatMap.get(session.chatId);
+        const agent = noteAgents.get(session.agentId);
+        const chatTitle = chat ? displayChatTitle(chat, t) : "";
+        const label =
+          (isTopic ? session.title : chatTitle) ||
+          t(isTopic ? "chat.topic" : "workspace.newChat");
+        const pinned = isConversationPinned(session, localRecent);
+        const cleared = isConversationCleared(session, {
+          local: localRecent,
+          active: conversationStatuses.has(session.id),
+        });
+        const description = [
+          t(isTopic ? "chat.topic" : "workspace.chat"),
+          isTopic && chatTitle,
+          agent?.name,
+          cleared && t("tasks.conversationCleared"),
         ]
-      : [];
-  }, [slash, mention, query, agents, library, note.id, t]);
+          .filter(Boolean)
+          .join(" · ");
+        return {
+          id: "conv:" + session.id,
+          name: label,
+          description,
+          label,
+          subtitle: description,
+          icon: isTopic ? MessagesCircle : MessageCircle,
+          conversation: {
+            id: session.id,
+            chatId: session.chatId,
+            kind: isTopic ? ("topic" as const) : ("chat" as const),
+            label,
+            agentId: session.agentId,
+          },
+          mentionGroup: "conversations" as MentionGroupKey,
+          pinned,
+          pinnedOrder:
+            localRecent.pinOrder.get(session.id) ?? Number.MAX_SAFE_INTEGER,
+          pinnedAt: session.pinnedAt ?? 0,
+          cleared,
+          backgroundOnly: Boolean(session.backgroundOnly),
+          archivedAgent: Boolean(agent?.archived),
+          lastActivityMs: conversationActivityMs(
+            session,
+            isTopic ? undefined : chat?.updatedAt,
+          ),
+        };
+      })
+      .sort(compareMentionConversations);
+
+    const conversationOptions = query
+      ? searchComposerOptions(sortedConversations, query).slice(0, 30)
+      : [
+          ...sortedConversations
+            .filter(
+              (item) =>
+                !item.archivedAgent && !item.cleared && !item.backgroundOnly,
+            )
+            .slice(0, 50),
+          ...sortedConversations
+            .filter(
+              (item) =>
+                !item.archivedAgent && (item.cleared || item.backgroundOnly),
+            )
+            .slice(0, 10),
+        ];
+
+    const noteOptions = searchComposerOptions(
+      library
+        .filter(
+          (n) =>
+            n.id !== note.id && n.state !== "deleted" && !n.conflict,
+        )
+        .map((n) => ({
+          id: "note:" + n.id,
+          name: n.title,
+          description: n.project || "",
+          label: n.title,
+          subtitle: n.project || undefined,
+          linkedNote: n,
+          icon: FileText,
+          mentionGroup: "notes" as MentionGroupKey,
+        })),
+      query,
+    ).slice(0, query ? 15 : 8);
+
+    type MentionOption =
+      | (typeof agentOptions)[number]
+      | (typeof conversationOptions)[number]
+      | (typeof noteOptions)[number];
+    const mentionGroups: { key: MentionGroupKey; options: MentionOption[] }[] =
+      [
+        { key: "agents", options: agentOptions },
+        { key: "conversations", options: conversationOptions },
+        { key: "notes", options: noteOptions },
+      ];
+    const ranked = rankMentionGroups(
+      mentionGroups.filter((group) => group.options.length > 0),
+      query,
+    );
+    return ranked.flatMap((group) => group.options);
+  }, [
+    slash,
+    mention,
+    query,
+    agents,
+    overviewData?.conversations,
+    chatMap,
+    noteAgents,
+    conversationStatuses,
+    library,
+    note.id,
+    t,
+  ]);
 
   const selected = matches[activeIndex] ?? matches[0];
 
@@ -360,28 +575,6 @@ export function TaskNoteEditor({
     const current = suggestionRef.current;
     dismissed.current =
       current?.kind === "slash" && current.manual ? undefined : current?.from;
-    showSuggestion();
-  }
-
-  function chooseAgent(agent: Agent) {
-    if (!editor || !mention || composing.current || editor.view.composing)
-      return;
-    const query = mentionAtCaret(editor);
-    if (
-      !query ||
-      query.from !== mention.from ||
-      query.to !== mention.to ||
-      query.text !== mention.text
-    )
-      return;
-    editor
-      .chain()
-      .focus()
-      .insertContentAt(
-        { from: query.from, to: query.to },
-        agentMentionContent(agent),
-      )
-      .run();
     showSuggestion();
   }
 
@@ -433,24 +626,38 @@ export function TaskNoteEditor({
     editor.view.focus();
   }
 
+  function insertMentionContent(content: JSONContent[]) {
+    if (!editor || !mention || composing.current || editor.view.composing)
+      return;
+    const current = mentionAtCaret(editor);
+    if (
+      !current ||
+      current.from !== mention.from ||
+      current.to !== mention.to ||
+      current.text !== mention.text
+    )
+      return;
+    editor
+      .chain()
+      .focus()
+      .insertContentAt({ from: current.from, to: current.to }, content)
+      .run();
+    showSuggestion();
+  }
+
   function choose(item: NonNullable<typeof selected>) {
-    if ("agent" in item) chooseAgent(item.agent);
-    else if (
-      "linkedNote" in item &&
-      editor &&
-      mention &&
-      !editor.view.composing
-    ) {
-      editor
-        .chain()
-        .focus()
-        .insertContentAt({ from: mention.from, to: mention.to }, [
-          { type: "noteLink", attrs: { id: item.id, label: item.label } },
-          { type: "text", text: " " },
-        ])
-        .run();
-      showSuggestion();
-    } else if ("type" in item) chooseBlock(item.type);
+    if ("agent" in item) insertMentionContent(agentMentionContent(item.agent));
+    else if ("conversation" in item)
+      insertMentionContent(conversationLinkContent(item.conversation));
+    else if ("linkedNote" in item)
+      insertMentionContent([
+        {
+          type: "noteLink",
+          attrs: { id: item.linkedNote.id, label: item.label },
+        },
+        { type: "text", text: " " },
+      ]);
+    else if ("type" in item) chooseBlock(item.type);
   }
 
   function tableTarget(
@@ -1066,7 +1273,9 @@ export function TaskNoteEditor({
           }}
         />
         <NoteAgentsContext value={noteAgents}>
-          <EditorContent editor={editor} />
+          <NoteConversationsContext value={noteConversations}>
+            <EditorContent editor={editor} />
+          </NoteConversationsContext>
         </NoteAgentsContext>
         {emptyBlock && (!suggestion || slash?.manual) && (
           <Button
@@ -1145,11 +1354,13 @@ export function TaskNoteEditor({
         align="start"
         sideOffset={4}
         className={
-          slash ? "task-mention-menu task-insert-menu" : "task-mention-menu"
+          slash
+            ? "task-mention-menu task-insert-menu"
+            : "task-mention-menu task-mention-menu-wide"
         }
         role="listbox"
         id={id}
-        aria-label={t(slash ? "tasks.addBlock" : "tasks.selectAgent")}
+        aria-label={t(slash ? "tasks.addBlock" : "tasks.mentionMenu")}
         onInteractOutside={(event) => {
           const target = event.target;
           if (
@@ -1166,72 +1377,103 @@ export function TaskNoteEditor({
         {pickingSize && slash ? (
           <NoteTableSize onChoose={(size) => chooseBlock("table", size)} />
         ) : matches.length ? (
-          (slash && !query
-            ? (["basic", "common"] as const)
-            : (["flat"] as const)
-          ).map((group) => {
-            const items =
-              group === "flat"
-                ? matches
-                : matches.filter(
-                    (item) => "group" in item && item.group === group,
-                  );
-            return (
-              items.length > 0 && (
-                <div
-                  key={group}
-                  role={group === "flat" ? undefined : "group"}
-                  aria-label={
-                    group === "flat"
-                      ? undefined
-                      : t("tasks.insertGroup." + group)
-                  }
-                  className={group === "basic" ? "task-insert-grid" : undefined}
-                >
-                  {group !== "flat" && (
-                    <div className="task-insert-group-label">
-                      {t("tasks.insertGroup." + group)}
-                    </div>
-                  )}
-                  {items.map((item) => (
-                    <Button
-                      key={item.id}
-                      id={id + "-" + item.id}
-                      type="button"
-                      variant="ghost"
-                      role="option"
-                      tabIndex={-1}
-                      aria-label={item.label}
-                      aria-selected={selected?.id === item.id}
-                      title={
-                        item.label +
-                        ("hint" in item && item.hint ? " · " + item.hint : "")
-                      }
-                      onMouseDown={(event) => event.preventDefault()}
-                      onMouseEnter={() =>
-                        setActiveIndex(
-                          matches.findIndex((entry) => entry.id === item.id),
-                        )
-                      }
-                      onClick={() => choose(item)}
-                    >
-                      {"agent" in item ? (
-                        <AgentAvatar agent={item.agent} size="sm" />
-                      ) : (
-                        <item.icon aria-hidden="true" />
-                      )}
-                      {group !== "basic" && (
-                        <span className="truncate">{item.label}</span>
-                      )}
-                    </Button>
-                  ))}
-                </div>
+          (slash
+            ? query
+              ? [{ key: "flat", label: undefined, grid: false, items: matches }]
+              : (["basic", "common"] as const)
+                  .map((group) => ({
+                    key: group,
+                    label: t("tasks.insertGroup." + group),
+                    grid: group === "basic",
+                    items: matches.filter(
+                      (item) => "group" in item && item.group === group,
+                    ),
+                  }))
+                  .filter((group) => group.items.length > 0)
+            : Array.from(
+                matches.reduce((groups, item) => {
+                  const key =
+                    "mentionGroup" in item ? item.mentionGroup : "agents";
+                  const existing = groups.get(key);
+                  if (existing) existing.push(item);
+                  else groups.set(key, [item]);
+                  return groups;
+                }, new Map<MentionGroupKey, (typeof matches)[number][]>()),
+                ([key, items]) => ({
+                  key,
+                  label: t("tasks.mentionGroup." + key),
+                  grid: false,
+                  items,
+                }),
               )
-            );
-          })
+          ).map((group) => (
+            <div
+              key={group.key}
+              role={group.label ? "group" : undefined}
+              aria-label={group.label}
+              className={group.grid ? "task-insert-grid" : undefined}
+            >
+              {group.label && (
+                <div className="task-insert-group-label">{group.label}</div>
+              )}
+              {group.items.map((item) => {
+                const subtitle =
+                  "subtitle" in item ? item.subtitle : undefined;
+                return (
+                  <Button
+                    key={item.id}
+                    id={id + "-" + item.id}
+                    type="button"
+                    variant="ghost"
+                    role="option"
+                    tabIndex={-1}
+                    aria-label={item.label}
+                    aria-selected={selected?.id === item.id}
+                    className={
+                      subtitle ? "task-mention-option-rich" : undefined
+                    }
+                    title={
+                      subtitle
+                        ? `${item.label}\n${subtitle}`
+                        : item.label +
+                          ("hint" in item && item.hint
+                            ? " · " + item.hint
+                            : "")
+                    }
+                    onMouseDown={(event) => event.preventDefault()}
+                    onMouseEnter={() =>
+                      setActiveIndex(
+                        matches.findIndex((entry) => entry.id === item.id),
+                      )
+                    }
+                    onClick={() => choose(item)}
+                  >
+                    {"agent" in item ? (
+                      <AgentAvatar agent={item.agent} size="sm" />
+                    ) : (
+                      <item.icon aria-hidden="true" />
+                    )}
+                    {!group.grid &&
+                      (subtitle ? (
+                        <span className="task-mention-option-text">
+                          <span className="task-mention-option-title">
+                            {item.label}
+                          </span>
+                          <span className="task-mention-option-meta">
+                            {subtitle}
+                          </span>
+                        </span>
+                      ) : (
+                        <span className="truncate">{item.label}</span>
+                      ))}
+                  </Button>
+                );
+              })}
+            </div>
+          ))
         ) : (
           <p className="px-2 py-1.5 text-xs text-muted-foreground">
-            {t(slash ? "tasks.noBlocks" : "tasks.noAgents")}
+            {t(slash ? "tasks.noBlocks" : "tasks.noMentions")}
           </p>
         )}
       </PopoverContent>

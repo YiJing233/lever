@@ -267,7 +267,11 @@ export function NoteInlineToolbar({
     const { doc, selection } = editor.state;
     const text = doc
       .textBetween(selection.from, selection.to, " ", (node) =>
-        node.type.name === "agentMention" ? `@${node.attrs.label}` : "",
+        node.type.name === "agentMention" ||
+        node.type.name === "conversationLink" ||
+        node.type.name === "noteLink"
+          ? `@${node.attrs.label}`
+          : "",
       )
       .trim();
     if (!text) return focusEditor();

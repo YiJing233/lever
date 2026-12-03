@@ -56,6 +56,7 @@ import { TaskInbox } from "./TaskInbox";
 import { TaskLabelDialog } from "./TaskLabelDialog";
 import { TaskNoteList } from "./TaskNoteList";
 import type { TaskReveal } from "./TaskNoteView";
+import type { ConversationLinkAttrs } from "./ConversationLinkView";
 import { TaskNotePane } from "./TaskNotePane";
 import {
   buildAgentQueueMetrics,
@@ -122,6 +123,7 @@ export default function TasksPage({
   revealTask,
   onLocated,
   onOpenChat,
+  onOpenConversation,
   onOpenAutomation,
   onOpenRun,
 }: {
@@ -132,6 +134,10 @@ export default function TasksPage({
   revealTask?: TaskDestination;
   onLocated: () => void;
   onOpenChat: (execution: TaskExecution, title: string) => void;
+  onOpenConversation: (
+    target: ConversationLinkAttrs,
+    mode?: "keep" | "other",
+  ) => void;
   onOpenAutomation: (id: string) => void;
   onOpenRun: OpenRun;
 }) {
@@ -872,6 +878,7 @@ export default function TasksPage({
         ) : (
           <TaskNotePane
             onOpenNote={openNote}
+            onOpenConversation={onOpenConversation}
             id={id}
             notes={notes}
             visible={visible}

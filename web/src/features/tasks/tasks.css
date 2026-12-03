@@ -1143,6 +1143,58 @@ button.task-agent-mention:is(:active, [aria-expanded="true"]) {
   color: var(--muted-foreground);
   font-size: 0.88em;
 }
+.task-conversation-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: auto;
+  max-width: min(100%, 36ch);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 1px 7px 1px 5px;
+  background: var(--muted);
+  color: var(--foreground);
+  font-size: 0.86em;
+  font-weight: 500;
+  line-height: 1.45;
+  vertical-align: baseline;
+  cursor: pointer;
+}
+.task-conversation-link:hover {
+  background: var(--control-hover);
+}
+.task-conversation-link:focus-visible {
+  background: var(--control-focus);
+}
+.task-conversation-link:active {
+  background: var(--control-selected);
+}
+.task-conversation-link[data-unavailable="true"] {
+  background: transparent;
+  border-style: dashed;
+  color: var(--muted-foreground);
+}
+.task-conversation-link-icon {
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
+  color: var(--muted-foreground);
+}
+.task-conversation-link-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.task-conversation-link-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  flex-shrink: 0;
+  background: var(--status-positive);
+}
+.task-conversation-link-dot[data-status="attention"] {
+  background: var(--status-attention);
+}
 .task-mention-anchor {
   position: absolute;
   width: 1px;
@@ -1152,14 +1204,67 @@ button.task-agent-mention:is(:active, [aria-expanded="true"]) {
 .task-mention-menu {
   width: min(260px, calc(100vw - 24px));
   max-height: min(270px, var(--radix-popover-content-available-height));
+  overflow-x: hidden;
   overflow-y: auto;
   padding: 4px;
+}
+.task-mention-menu-wide {
+  width: min(340px, calc(100vw - 24px));
+  max-height: min(320px, var(--radix-popover-content-available-height));
+}
+.task-mention-menu [role="group"] {
+  min-width: 0;
+  max-width: 100%;
 }
 .task-mention-menu [role="option"] {
   display: flex;
   width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
   justify-content: flex-start;
   gap: 8px;
+}
+.task-mention-menu [role="option"] > .truncate {
+  min-width: 0;
+  flex: 1;
+  text-align: left;
+}
+.task-mention-menu .task-mention-option-rich {
+  height: auto;
+  align-items: flex-start;
+  padding-block: 6px;
+}
+.task-mention-menu .task-mention-option-rich > svg {
+  margin-top: 2px;
+  flex-shrink: 0;
+  color: var(--muted-foreground);
+}
+.task-mention-option-text {
+  display: flex;
+  min-width: 0;
+  max-width: 100%;
+  flex: 1;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  overflow: hidden;
+  text-align: left;
+  line-height: 1.3;
+}
+.task-mention-option-title,
+.task-mention-option-meta {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.task-mention-option-meta {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--muted-foreground);
 }
 .task-mention-menu [aria-selected="true"] {
   background: var(--control-selected);
@@ -4218,7 +4323,8 @@ button.task-agent-mention:is(:active, [aria-expanded="true"]) {
       grid-auto-flow: column;
       gap: 1em;
     }
-    [data-note-link] {
+    [data-note-link],
+    [data-conversation-link] {
       font: inherit;
       color: inherit;
       background: none;

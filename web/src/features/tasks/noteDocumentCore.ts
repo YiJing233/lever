@@ -34,6 +34,10 @@ import { promptStarter, textPrompt } from "@/features/chat/prompt";
 import { configureAutoLinkMarkdown } from "@/features/chat/promptLinks";
 import { AgentMentionView } from "./AgentMentionView";
 import {
+  ConversationLinkView,
+  type ConversationLinkAttrs,
+} from "./ConversationLinkView";
+import {
   emptyTaskAttrs,
   hasTaskCheckbox,
   noteTableDepth,
@@ -88,6 +92,38 @@ export function agentMentionContent(
     { type: "agentMention", attrs: { agentId: agent.id, label: agent.name } },
     { type: "text", text: " " },
   ];
+}
+
+export function conversationLinkContent(
+  target: ConversationLinkAttrs,
+): JSONContent[] {
+  return [
+    {
+      type: "conversationLink",
+      attrs: {
+        id: target.id,
+        chatId: target.chatId,
+        kind: target.kind,
+        label: target.label,
+        agentId: target.agentId,
+      },
+    },
+    { type: "text", text: " " },
+  ];
+}
+
+function paragraphTitle(node: ProseMirrorNode) {
+  return node
+    .textBetween(0, node.content.size, " ", (child) => {
+      if (child.type.name === "hardBreak") return " ";
+      if (child.type.name === "conversationLink") {
+        const label = String(child.attrs.label ?? "").trim();
+        return label ? `@${label}` : "";
+      }
+      return "";
+    })
+    .replace(/\s+/g, " ")
+    .trim();
 }
 
 export type TaskBlock = {
@@ -196,12 +232,7 @@ export function taskBlocks(
       id,
       checkbox: hasTaskCheckbox(node),
       done: node.attrs.done,
-      title: node
-        .textBetween(0, node.content.size, " ", (child) =>
-          child.type.name === "hardBreak" ? " " : "",
-        )
-        .replace(/\s+/g, " ")
-        .trim(),
+      title: paragraphTitle(node),
       headingAgentId: headings.at(-1)?.owner,
       agentId: mention?.agentId ?? headings.at(-1)?.owner,
       mention,
@@ -342,12 +373,7 @@ const indexedTasks = new Plugin<TaskIndex>({
           title:
             paragraph === block.paragraph
               ? block.title
-              : paragraph
-                  .textBetween(0, paragraph.content.size, " ", (child) =>
-                    child.type.name === "hardBreak" ? " " : "",
-                  )
-                  .replace(/\s+/g, " ")
-                  .trim(),
+              : paragraphTitle(paragraph),
         };
       });
       return {
@@ -419,6 +445,76 @@ export const AgentMention = Node.create({
       stopEvent: ({ event }) =>
         event.target instanceof Element &&
         !!event.target.closest("button.task-agent-mention"),
+    });
+  },
+});
+
+export const ConversationLink = Node.create({
+  name: "conversationLink",
+  group: "inline",
+  inline: true,
+  atom: true,
+  addAttributes() {
+    return {
+      id: { default: "", rendered: false },
+      chatId: { default: "", rendered: false },
+      kind: { default: "topic", rendered: false },
+      label: { default: "", rendered: false },
+      agentId: { default: "", rendered: false },
+    };
+  },
+  parseHTML() {
+    return [
+      {
+        tag: "button[data-conversation-link], span[data-conversation-link]",
+        getAttrs: (element) => {
+          const id = element.getAttribute("data-conversation-link") ?? "";
+          const label =
+            element.getAttribute("data-conversation-label") ??
+            element.textContent?.replace(/^@/, "") ??
+            "";
+          if (!taskIdPattern.test(id) || !label) return false;
+          const chatId = element.getAttribute("data-conversation-chat") ?? "";
+          const agentId = element.getAttribute("data-conversation-agent") ?? "";
+          const kind =
+            element.getAttribute("data-conversation-kind") === "chat"
+              ? "chat"
+              : "topic";
+          return {
+            id,
+            chatId: taskIdPattern.test(chatId) ? chatId : "",
+            kind,
+            label,
+            agentId: taskIdPattern.test(agentId) ? agentId : "",
+          };
+        },
+      },
+    ];
+  },
+  renderHTML({ node }) {
+    const attrs: Record<string, string> = {
+      type: "button",
+      "data-conversation-link": node.attrs.id,
+      "data-conversation-kind": node.attrs.kind === "chat" ? "chat" : "topic",
+      "data-conversation-label": node.attrs.label,
+      contenteditable: "false",
+    };
+    if (node.attrs.chatId) attrs["data-conversation-chat"] = node.attrs.chatId;
+    if (node.attrs.agentId)
+      attrs["data-conversation-agent"] = node.attrs.agentId;
+    return ["button", attrs, "@" + node.attrs.label];
+  },
+  renderText({ node }) {
+    return "@" + node.attrs.label;
+  },
+  renderMarkdown(node) {
+    return `[@${String(node.attrs?.label ?? "").replace(/[\\[\]]/g, "\\$&")}](lever-session:${node.attrs?.id})`;
+  },
+  addNodeView() {
+    return ReactNodeViewRenderer(ConversationLinkView, {
+      stopEvent: ({ event }) =>
+        event.target instanceof Element &&
+        !!event.target.closest("button.task-conversation-link"),
     });
   },
 });
@@ -914,6 +1010,7 @@ export function noteBaseExtensions(noteId = ""): Extensions {
   return [
     noteStarter,
     AgentMention,
+    ConversationLink,
     NoteLink,
     MarkdownImage,
     TaskMarkers.configure({ noteId }),
@@ -995,6 +1092,22 @@ export function createNoteMarkdownHelpers(extensions: Extensions) {
         return {
           type: "noteLink",
           attrs: { id: link.slice(11), label: node.text?.replace(/^@/, "") },
+        };
+      if (
+        node.type === "text" &&
+        typeof link === "string" &&
+        link.startsWith("lever-session:") &&
+        taskIdPattern.test(link.slice(14))
+      )
+        return {
+          type: "conversationLink",
+          attrs: {
+            id: link.slice(14),
+            chatId: "",
+            kind: "topic",
+            label: node.text?.replace(/^@/, "") || "",
+            agentId: "",
+          },
         };
       if (!node.content) return node;
       const content = node.content.map(restore);

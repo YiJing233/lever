@@ -150,6 +150,7 @@ import {
 } from "@/features/chat/questionDraft";
 import { TopicConversation } from "@/features/chat/Topic";
 import { prefetchConversation, sessionQuery } from "@/features/chat/queries";
+import type { ConversationLinkAttrs } from "@/features/tasks/ConversationLinkView";
 import type { TaskDestination } from "@/features/tasks/TasksPage";
 import { ForwardMessageDialog } from "@/features/chat/ForwardMessageDialog";
 import { Profile } from "@/features/agents/Profile";
@@ -1419,6 +1420,27 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
   function openTaskChat(execution: TaskExecution, title: string) {
     if (execution.topic || execution.automationId) openRun(execution, title);
     else openChat(execution.chatId, execution.agentId, title);
+  }
+  function openLinkedConversation(
+    target: ConversationLinkAttrs,
+    mode?: OpenConversationMode,
+  ) {
+    const data = queryClient.getQueryData<Overview>(["overview"]);
+    const session = data?.conversations.find((item) => item.id === target.id);
+    const chatId = session?.chatId || target.chatId;
+    const chat = chatId
+      ? data?.chats.find((item) => item.id === chatId)
+      : undefined;
+    if (!session || !chat) {
+      toast.info(t("composer.sourceUnavailable"));
+      return;
+    }
+    openConversation(
+      chat.id,
+      session.kind === "topic" ? session.id : undefined,
+      undefined,
+      { mode },
+    );
   }
   const showPlugin = useCallback((id?: string) => {
     prefetchPrimaryPage("plugins");
@@ -3251,7 +3273,9 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
                                     visible={active}
                                     agents={overview.data?.agents ?? noAgents}
                                     chats={overview.data?.chats ?? noChats}
+                                    canOpenOtherPane={!compactWorkbench}
                                     onOpenChat={openTaskChat}
+                                    onOpenConversation={openLinkedConversation}
                                     onOpenRun={chatNavigation.onOpenRun}
                                   />
                                 ) : t.kind === "shared" ? (
@@ -3886,6 +3910,7 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
                   revealTask={revealTask}
                   onLocated={onTaskLocated}
                   onOpenChat={openTaskChat}
+                  onOpenConversation={openLinkedConversation}
                   onOpenRun={openRun}
                   onOpenAutomation={showAutomations}
                 />

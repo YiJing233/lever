@@ -27,7 +27,13 @@ import "./tasks.css";
 export default function WorkspaceNotes(
   props: Pick<
     ComponentProps<typeof TaskNotePane>,
-    "visible" | "agents" | "chats" | "onOpenChat" | "onOpenRun"
+    | "visible"
+    | "agents"
+    | "chats"
+    | "canOpenOtherPane"
+    | "onOpenChat"
+    | "onOpenConversation"
+    | "onOpenRun"
   >,
 ) {
   const { t } = useTranslation();

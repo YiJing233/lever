@@ -59,6 +59,7 @@ import { NoteHandoverSettings } from "./NoteHandoverSettings";
 import { TaskLabelDialog } from "./TaskLabelDialog";
 import { noteBlockItems } from "./NoteBlockMenu";
 import { TaskNoteAgentPicker } from "./TaskNoteAgentPicker";
+import type { ConversationLinkAttrs } from "./ConversationLinkView";
 import { TaskNoteEditor, type NoteSelection } from "./TaskNoteEditor";
 import { useTaskWorkflowUpdate } from "./taskWorkflow";
 import {
@@ -107,6 +108,8 @@ export function TaskNoteView({
   reveal,
   onRevealed,
   onOpenNote,
+  onOpenConversation,
+  canOpenOtherPane,
   library,
   onOpenChat,
   onOpenRun,
@@ -124,6 +127,11 @@ export function TaskNoteView({
   reveal?: TaskReveal;
   onRevealed?: () => void;
   onOpenNote: (id: string) => void;
+  onOpenConversation: (
+    target: ConversationLinkAttrs,
+    mode?: "keep" | "other",
+  ) => void;
+  canOpenOtherPane?: boolean;
   library: TaskNoteSummary[];
   onOpenChat: (execution: TaskExecution, title: string) => void;
   onOpenRun: OpenRun;
@@ -734,9 +742,12 @@ export function TaskNoteView({
             )}
             <TaskNoteEditor
               note={note}
+              visible={visible}
               agents={agents}
               library={library}
+              canOpenOtherPane={canOpenOtherPane}
               onOpenNote={onOpenNote}
+              onOpenConversation={onOpenConversation}
               onEditor={setEditor}
               onStateChange={refreshSelection}
               onFindText={(text, replace = false) =>
