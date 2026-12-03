@@ -33,6 +33,7 @@ enum JSONValue: Codable, Sendable, Hashable {
         return nil
     }
     var string: String? { if case .string(let s) = self { return s }; return nil }
+    var bool: Bool? { if case .bool(let b) = self { return b }; return nil }
     var array: [JSONValue]? { if case .array(let a) = self { return a }; return nil }
 
     /// The text of a document, for search and previews.
@@ -51,6 +52,7 @@ struct TaskNoteSummary: Codable, Sendable, Hashable, Identifiable {
     var title: String
     var project: String? = nil
     var version: String? = nil
+    var updatedAt: Int64? = nil
     var state: String
     var markdown: Bool? = nil
     var links: [String]? = nil
@@ -212,7 +214,7 @@ struct NoteHandover: Codable, Sendable, Hashable {
     var oneClick: Bool? = nil
 }
 
-struct WorksSnapshot: Codable, Sendable {
+struct WorksSnapshot: Codable, Sendable, Equatable {
     var notes: [TaskNoteSummary]
     var noteTasks: [NoteTask]
     var workItems: [WorkItem]
@@ -292,6 +294,7 @@ struct AutomationRunSummary: Codable, Sendable, Hashable {
     var targetId: String? = nil
     var agentId: String? = nil
     var status: String
+    var done: Bool? = nil
     var createdAt: String
 }
 
@@ -360,6 +363,7 @@ struct AutomationRun: Codable, Sendable, Hashable, Identifiable {
     var eventCount: Int? = nil
     var eventPayload: String? = nil
     var status: String
+    var done: Bool? = nil
     var error: String? = nil
     var summary: String? = nil
     var pullRequests: [AutomationPullRequest]? = nil
@@ -393,7 +397,7 @@ struct AutomationEventType: Codable, Sendable, Hashable {
     let contribution: EventSourceContribution
 }
 
-struct AutomationSnapshot: Codable, Sendable {
+struct AutomationSnapshot: Codable, Sendable, Equatable {
     var automations: [Automation]
     var runs: [AutomationRun]
     var eventTypes: [AutomationEventType]
@@ -411,6 +415,8 @@ struct WorkChange: Codable, Sendable, Identifiable {
     var assets: [String] = []
     /// The note whose local draft this change saves.
     var noteId: String? = nil
+    /// Local draft edit generation when this change was queued.
+    var sentGeneration: Int? = nil
     /// Set once the Hub holds the change for an offline device.
     var mailboxed = false
 }

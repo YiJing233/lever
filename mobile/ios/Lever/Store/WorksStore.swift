@@ -11,6 +11,57 @@ struct NoteDraft: Codable, Sendable {
     var content: JSONValue
     var assets: [String] = []
     var conflict = false
+    var editGeneration: Int = 0
+    var updatedAt: Int64 = 0
+
+    init(
+        base: TaskNote,
+        title: String,
+        project: String? = nil,
+        content: JSONValue,
+        assets: [String] = [],
+        conflict: Bool = false,
+        editGeneration: Int = 0,
+        updatedAt: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
+    ) {
+        self.base = base
+        self.title = title
+        self.project = project
+        self.content = content
+        self.assets = assets
+        self.conflict = conflict
+        self.editGeneration = editGeneration
+        self.updatedAt = updatedAt
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case base, title, project, content, assets, conflict, editGeneration, updatedAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        base = try c.decode(TaskNote.self, forKey: .base)
+        title = try c.decode(String.self, forKey: .title)
+        project = try c.decodeIfPresent(String.self, forKey: .project)
+        content = try c.decode(JSONValue.self, forKey: .content)
+        assets = try c.decodeIfPresent([String].self, forKey: .assets) ?? []
+        conflict = try c.decodeIfPresent(Bool.self, forKey: .conflict) ?? false
+        editGeneration = try c.decodeIfPresent(Int.self, forKey: .editGeneration) ?? 0
+        updatedAt = try c.decodeIfPresent(Int64.self, forKey: .updatedAt) ?? 0
+    }
+}
+
+struct NoteSaveAck: Equatable, Sendable {
+    let seq: Int
+    let key: String
+    let version: String
+    let editGen: Int
+    let saved: TaskNote
+}
+
+private struct CachedDeviceAccess: Codable, Sendable {
+    let level: String
+    let readOnlyFs: Bool
 }
 
 /// Shared cached formatters and ISO timestamp cache for Works & Automations (main-thread).
@@ -322,6 +373,14 @@ struct BoardTask: Identifiable, Hashable {
     }
 }
 
+enum AutomationRunControlAction: Sendable {
+    case pause
+    case resume
+    case stop
+    case cancelQueued
+    case retry
+}
+
 /// Works and Automations of every paired device. Changes that can wait are
 /// kept on the phone and sent directly, or left at the Hub while their device
 /// is offline; actions that start Agent turns need the device online.
@@ -332,21 +391,35 @@ final class WorksStore {
     @ObservationIgnored private let db = AppDatabase.shared
     private var bridge: LeverBridge { store.bridge }
     @ObservationIgnored private var flushing = false
+    @ObservationIgnored private var inFlightChangeID: String?
     @ObservationIgnored private var eventTask: Task<Void, Never>?
     @ObservationIgnored private var eventDebounceTask: Task<Void, Never>?
     @ObservationIgnored private var warmNotesTask: Task<Void, Never>?
+    @ObservationIgnored private var unknownDeviceRetryTask: Task<Void, Never>?
+    @ObservationIgnored private var unknownDeviceRetryCount = 0
     @ObservationIgnored private var pendingRefreshAfterInFlight = false
     @ObservationIgnored private var consecutiveRefreshFailures: [String: Int] = [:]
     @ObservationIgnored private var draftTasks: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var draftDirtySince: [String: Date] = [:]
+    @ObservationIgnored private var nextEditGeneration: Int = 1
+    @ObservationIgnored private var saveAckSeq: Int = 0
+    @ObservationIgnored private var lastLocalSavedVersions: [String: (version: String, editGen: Int)] = [:]
+    @ObservationIgnored private var serverWorks: [String: WorksSnapshot] = [:]
+    @ObservationIgnored private var serverAutomations: [String: AutomationSnapshot] = [:]
+    @ObservationIgnored private var hasLiveWorks: Set<String> = []
+    @ObservationIgnored private var cachedAccess: [String: CachedDeviceAccess] = [:]
+    @ObservationIgnored private var indexedNoteMeta: [String: (version: String, plainText: String, updatedAt: Int64)] = [:]
+    @ObservationIgnored private var inFlightRunRequestKeys: Set<String> = []
 
     // Projection caches (invalidated automatically when underlying state mutates)
     @ObservationIgnored private var worksRevision: Int = 0
     @ObservationIgnored private var automationsRevision: Int = 0
     @ObservationIgnored private var notesRevision: Int = 0
+    @ObservationIgnored private var runRequestsRevision: Int = 0
     @ObservationIgnored private var boardTasksCache: [String: (rev: Int, tasks: [BoardTask])] = [:]
     @ObservationIgnored private var noteTaskStatsCache: [String: (rev: Int, map: [String: NoteTaskStats])] = [:]
     @ObservationIgnored private var sortedRunsCache: (rev: Int, hostCount: Int, runs: [(device: String, run: AutomationRun)])?
-    @ObservationIgnored private var pendingRequestCache: (dataVersion: Int, map: [String: ArchiveRecord])?
+    @ObservationIgnored private var pendingRequestCache: (dataVersion: Int, reqRev: Int, map: [String: ArchiveRecord])?
     @ObservationIgnored private var noteTextCache: [String: (rev: Int, plainText: String)] = [:]
 
     var works: [String: WorksSnapshot] = [:] {
@@ -354,6 +427,9 @@ final class WorksStore {
     }
     var automations: [String: AutomationSnapshot] = [:] {
         didSet { automationsRevision &+= 1 }
+    }
+    var runRequestsByKey: [String: [ArchiveRecord]] = [:] {
+        didSet { runRequestsRevision &+= 1 }
     }
     var planHistory: [String: [AutomationRun]] = [:]
     var notes: [String: TaskNote] = [:] {
@@ -363,6 +439,7 @@ final class WorksStore {
     var drafts: [String: NoteDraft] = [:] {
         didSet { notesRevision &+= 1 }
     }
+    var lastSaveAck: NoteSaveAck?
     var changes: [WorkChange] = []
     var unreachable: Set<String> = []
     var notice: String?
@@ -370,19 +447,42 @@ final class WorksStore {
 
     init(store: LeverStore) { self.store = store }
 
-    static func key(_ device: String, _ id: String) -> String { "\(device)|\(id)" }
+    nonisolated static func key(_ device: String, _ id: String) -> String { "\(device)|\(id)" }
 
     // MARK: Devices
 
-    var devices: [DeviceInfo] { store.hostDevices.filter { $0.node?.features.contains("works_v1") == true } }
+    var devices: [DeviceInfo] {
+        store.hostDevices.filter { dev in
+            if let features = dev.node?.features {
+                return features.contains("works_v1")
+            }
+            return works[dev.id] != nil
+        }
+    }
 
     func device(_ id: String) -> DeviceInfo? { store.hostDevices.first { $0.id == id } }
 
-    func level(_ device: String) -> String { self.device(device)?.node?.accessLevel ?? "none" }
+    func level(_ device: String) -> String {
+        if let live = self.device(device)?.node?.accessLevel {
+            return live
+        }
+        return cachedAccess[device]?.level ?? "none"
+    }
     func canEditWorks(_ device: String) -> Bool { ["workspace", "admin"].contains(level(device)) }
-    func canEditNotes(_ device: String) -> Bool { canEditWorks(device) && self.device(device)?.node?.readOnlyFs != true }
+    func canEditNotes(_ device: String) -> Bool {
+        guard canEditWorks(device) else { return false }
+        if let node = self.device(device)?.node {
+            return node.readOnlyFs != true
+        }
+        return cachedAccess[device]?.readOnlyFs != true
+    }
     func isAdmin(_ device: String) -> Bool { level(device) == "admin" }
     func isOnline(_ device: String) -> Bool { self.device(device)?.online == true && !unreachable.contains(device) }
+
+    func isLocalSavedVersion(_ device: String, _ noteId: String, version: String) -> Bool {
+        guard !version.isEmpty else { return false }
+        return lastLocalSavedVersions[Self.key(device, noteId)]?.version == version
+    }
 
     func agents(on device: String) -> [(id: String, name: String)] {
         store.mergedIndex(for: device).filter { $0.kind == "agent" }.map { ($0.id, $0.title ?? "Agent") }
@@ -413,32 +513,306 @@ final class WorksStore {
     func start() async {
         changes = await db.loadKVAsync("works-outbox", as: [WorkChange].self) ?? []
         drafts = await db.loadKVAsync("note-drafts", as: [String: NoteDraft].self) ?? [:]
+        cachedAccess = await db.loadKVAsync("works-access", as: [String: CachedDeviceAccess].self) ?? [:]
+        let maxDraftGen = drafts.values.map(\.editGeneration).max() ?? 0
+        nextEditGeneration = max(nextEditGeneration, maxDraftGen + 1)
+
+        let hostIds = store.hostDevices.map(\.id)
+        syncCachedDeviceAccess()
+        let indexRows = await db.loadNoteIndexRows(devices: hostIds)
+        for row in indexRows {
+            let key = Self.key(row.deviceId, row.noteId)
+            indexedNoteMeta[key] = (row.version, row.plainText, row.updatedAt)
+        }
+        if !indexRows.isEmpty {
+            notesRevision &+= 1
+        }
         for device in store.hostDevices {
             if let cached = await db.loadKVAsync("works:\(device.id)", as: WorksSnapshot.self) {
-                works[device.id] = cached
-                for summary in cached.notes where summary.state != "deleted" {
-                    let key = Self.key(device.id, summary.id)
-                    if let stored = await db.loadKVAsync("note:\(key)", as: TaskNote.self) {
-                        notes[key] = stored
-                    }
-                }
+                commitWorks(cached, for: device.id, persist: false)
             }
-            if let cached = await db.loadKVAsync("automations:\(device.id)", as: AutomationSnapshot.self) { automations[device.id] = cached }
+            if let cached = await db.loadKVAsync("automations:\(device.id)", as: AutomationSnapshot.self) {
+                commitAutomations(cached, for: device.id, persist: false)
+            }
         }
         guard eventTask == nil else { return }
         eventTask = Task { [weak self] in
             guard let self else { return }
-            for await event in self.bridge.events() where event.kind == "refresh" {
-                self.scheduleCoalescedRefresh()
+            let decoder = JSONDecoder()
+            for await event in self.bridge.events() {
+                if Task.isCancelled { break }
+                if event.kind == "refresh" {
+                    self.scheduleCoalescedRefresh()
+                } else if event.kind == "node_event",
+                          let data = event.payload.data(using: .utf8),
+                          let signal = try? decoder.decode(PeerSignalEvent.self, from: data),
+                          Self.isWorksRelevantEventType(signal.type) {
+                    if signal.type == "task-note", let noteId = signal.taskNoteId, !noteId.isEmpty {
+                        await self.handleTaskNoteSignal(nodeId: signal.nodeId, noteId: noteId)
+                    } else if signal.type == "note-handover", let noteId = signal.taskNoteId, !noteId.isEmpty {
+                        if let devId = self.resolveSignalDevice(signal.nodeId) {
+                            _ = await self.loadNoteHandover(devId, noteId)
+                        }
+                    } else {
+                        self.scheduleCoalescedRefresh()
+                    }
+                }
             }
         }
         await refresh()
     }
 
-    private func scheduleCoalescedRefresh() {
+    private func syncCachedDeviceAccess() {
+        var changed = false
+        for dev in store.hostDevices {
+            guard let node = dev.node else { continue }
+            let next = CachedDeviceAccess(level: node.accessLevel, readOnlyFs: node.readOnlyFs == true)
+            if cachedAccess[dev.id]?.level != next.level || cachedAccess[dev.id]?.readOnlyFs != next.readOnlyFs {
+                cachedAccess[dev.id] = next
+                changed = true
+            }
+        }
+        if changed {
+            db.saveKV(cachedAccess, forKey: "works-access")
+        }
+    }
+
+    private func resolveSignalDevice(_ nodeId: String?) -> String? {
+        if let nodeId, !nodeId.isEmpty {
+            return nodeId
+        }
+        let eligible = devices
+        return eligible.count == 1 ? eligible[0].id : nil
+    }
+
+    private func handleTaskNoteSignal(nodeId: String?, noteId: String) async {
+        guard let deviceId = resolveSignalDevice(nodeId) else {
+            scheduleCoalescedRefresh(delayMs: 500)
+            return
+        }
+        guard let fresh: TaskNote = try? await bridge.request("GET", path: "/api/nodes/\(deviceId)/tasks/notes/\(noteId)") else {
+            // Note might have been deleted, archived, or conflicted; fall back to coalesced snapshot refresh.
+            scheduleCoalescedRefresh(delayMs: 500)
+            return
+        }
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        // Skip full snapshot storm when this SSE event is our own save echo.
+        if isLocalSavedVersion(deviceId, noteId, version: fresh.version) {
+            updateSummaryFromNote(deviceId, fresh, updatedAt: nowMs)
+            return
+        }
+        cacheNote(deviceId, fresh, updatedAt: nowMs)
+        updateSummaryFromNote(deviceId, fresh, updatedAt: nowMs)
+        // Refresh noteTasks/executions lazily without interrupting active editing.
+        scheduleCoalescedRefresh(delayMs: 900)
+    }
+
+    private func updateSummaryFromNote(_ device: String, _ note: TaskNote, updatedAt: Int64) {
+        guard var raw = serverWorks[device] ?? works[device] else { return }
+        if let idx = raw.notes.firstIndex(where: { $0.id == note.id }) {
+            raw.notes[idx].title = note.title
+            raw.notes[idx].project = note.project
+            raw.notes[idx].version = note.version
+            raw.notes[idx].state = note.state ?? raw.notes[idx].state
+            if updatedAt > (raw.notes[idx].updatedAt ?? 0) {
+                raw.notes[idx].updatedAt = updatedAt
+            }
+        } else {
+            raw.notes.insert(
+                TaskNoteSummary(
+                    id: note.id,
+                    title: note.title,
+                    project: note.project,
+                    version: note.version,
+                    updatedAt: updatedAt,
+                    state: note.state ?? "active",
+                    markdown: note.isMarkdown ? true : nil,
+                    directory: note.directory
+                ),
+                at: 0
+            )
+        }
+        commitWorks(raw, for: device, persist: true)
+    }
+
+    private func applyOptimisticOverlay(_ raw: WorksSnapshot, for device: String) -> WorksSnapshot {
+        var out = raw
+        // 1. Keep pending offline note creations visible even before Owner acknowledges them.
+        for change in changes where change.deviceId == device && change.method == "POST" && change.path == "/tasks/notes" {
+            guard let noteId = change.noteId ?? change.body?["id"]?.string else { continue }
+            if !out.notes.contains(where: { $0.id == noteId }) {
+                let key = Self.key(device, noteId)
+                let title = drafts[key]?.title ?? notes[key]?.title ?? change.body?["title"]?.string ?? "未命名笔记"
+                let project = drafts[key]?.project ?? notes[key]?.project ?? change.body?["project"]?.string
+                let updatedAt = drafts[key]?.updatedAt ?? indexedNoteMeta[key]?.updatedAt ?? Int64(Date().timeIntervalSince1970 * 1000)
+                out.notes.insert(
+                    TaskNoteSummary(
+                        id: noteId,
+                        title: title,
+                        project: project?.isEmpty == true ? nil : project,
+                        updatedAt: updatedAt,
+                        state: "active"
+                    ),
+                    at: 0
+                )
+            }
+        }
+        // 2. Preserve pending offline archive/delete/restore state transitions.
+        for change in changes where change.deviceId == device && change.method == "PATCH" && change.path.hasPrefix("/tasks/notes/") {
+            let noteId = String(change.path.dropFirst("/tasks/notes/".count))
+            guard !noteId.contains("/"), let pendingState = change.body?["state"]?.string else { continue }
+            if let idx = out.notes.firstIndex(where: { $0.id == noteId }) {
+                out.notes[idx].state = pendingState
+            }
+        }
+        // 3. Preserve pending offline automation-run done transitions on executions.
+        let pendingRunDone = pendingAutomationRunDoneOverrides(for: device)
+        if !pendingRunDone.isEmpty {
+            for idx in out.executions.indices {
+                if let done = pendingRunDone[out.executions[idx].taskId] {
+                    out.executions[idx].done = done
+                }
+            }
+        }
+        // 4. Overlay active local drafts (title, project, recency).
+        for idx in out.notes.indices {
+            let key = Self.key(device, out.notes[idx].id)
+            if let draft = drafts[key] {
+                let trimmed = draft.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                out.notes[idx].title = trimmed.isEmpty ? "未命名笔记" : draft.title
+                let proj = draft.project?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                out.notes[idx].project = proj.isEmpty ? nil : proj
+                if draft.updatedAt > (out.notes[idx].updatedAt ?? 0) {
+                    out.notes[idx].updatedAt = draft.updatedAt
+                }
+            } else if out.notes[idx].updatedAt == nil, let cachedTs = indexedNoteMeta[key]?.updatedAt, cachedTs > 0 {
+                out.notes[idx].updatedAt = cachedTs
+            }
+        }
+        return out
+    }
+
+    private func commitWorks(_ raw: WorksSnapshot, for device: String, persist: Bool = true) {
+        serverWorks[device] = raw
+        let projected = applyOptimisticOverlay(raw, for: device)
+        if works[device] != projected {
+            works[device] = projected
+        }
+        if persist {
+            db.saveKV(raw, forKey: "works:\(device)")
+        }
+    }
+
+    private func reprojectWorks(for device: String) {
+        guard let raw = serverWorks[device] ?? works[device] else { return }
+        let projected = applyOptimisticOverlay(raw, for: device)
+        if works[device] != projected {
+            works[device] = projected
+        }
+    }
+
+    private func pendingAutomationRunDoneOverrides(for device: String) -> [String: Bool] {
+        var overrides: [String: Bool] = [:]
+        for change in changes where change.deviceId == device && change.method == "PATCH" && change.path.hasPrefix("/tasks/automation-runs/") {
+            let runId = String(change.path.dropFirst("/tasks/automation-runs/".count))
+            guard !runId.isEmpty, !runId.contains("/"), let done = change.body?["done"]?.bool else { continue }
+            overrides[runId] = done
+        }
+        return overrides
+    }
+
+    private func applyAutomationsOptimisticOverlay(_ raw: AutomationSnapshot, for device: String) -> AutomationSnapshot {
+        let overrides = pendingAutomationRunDoneOverrides(for: device)
+        guard !overrides.isEmpty else { return raw }
+        var out = raw
+        var execRunDoneByRunID: [String: Bool] = [:]
+        for idx in out.runs.indices {
+            guard let done = overrides[out.runs[idx].id] else { continue }
+            out.runs[idx].done = done
+            if out.runs[idx].execution != nil {
+                out.runs[idx].execution?.done = done
+                if let execRunId = out.runs[idx].execution?.runId, !execRunId.isEmpty {
+                    execRunDoneByRunID[execRunId] = done
+                }
+            }
+        }
+        if !execRunDoneByRunID.isEmpty {
+            for pIdx in out.automations.indices {
+                guard var recent = out.automations[pIdx].recentRuns else { continue }
+                var changed = false
+                for rIdx in recent.indices {
+                    if let rid = recent[rIdx].runId, let done = execRunDoneByRunID[rid], recent[rIdx].done != done {
+                        recent[rIdx].done = done
+                        changed = true
+                    }
+                }
+                if changed {
+                    out.automations[pIdx].recentRuns = recent
+                }
+            }
+        }
+        return out
+    }
+
+    private func commitAutomations(_ raw: AutomationSnapshot, for device: String, persist: Bool = true) {
+        serverAutomations[device] = raw
+        let projected = applyAutomationsOptimisticOverlay(raw, for: device)
+        if automations[device] != projected {
+            automations[device] = projected
+        }
+        if persist {
+            db.saveKV(raw, forKey: "automations:\(device)")
+        }
+    }
+
+    private func reprojectAutomations(for device: String) {
+        guard let raw = serverAutomations[device] ?? automations[device] else { return }
+        let projected = applyAutomationsOptimisticOverlay(raw, for: device)
+        if automations[device] != projected {
+            automations[device] = projected
+        }
+    }
+
+    private func mutateAutomations(_ device: String, _ body: (inout AutomationSnapshot) -> Void) {
+        if var raw = serverAutomations[device] {
+            body(&raw)
+            commitAutomations(raw, for: device, persist: true)
+        } else if var current = automations[device] {
+            body(&current)
+            automations[device] = current
+            db.saveKV(current, forKey: "automations:\(device)")
+        }
+    }
+
+    private static let worksEventTypes: Set<String> = [
+        "reset",
+        "task-note",
+        "note-handover",
+        "work-items",
+        "external-tasks",
+        "task-workflow",
+        "task-views",
+        "task-deadlines",
+        "task-reminder-settings",
+        "task-dispatch-settings",
+        "task-sources",
+        "task-notes-directory",
+        "automations",
+        "automation-runs",
+        "request",
+        "agents",
+        "chats",
+    ]
+
+    private static func isWorksRelevantEventType(_ type: String?) -> Bool {
+        guard let type, !type.isEmpty else { return true }
+        return worksEventTypes.contains(type)
+    }
+
+    private func scheduleCoalescedRefresh(delayMs: Int = 280) {
         eventDebounceTask?.cancel()
         eventDebounceTask = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(220))
+            try? await Task.sleep(for: .milliseconds(delayMs))
             guard !Task.isCancelled, let self else { return }
             await self.refresh()
         }
@@ -457,18 +831,37 @@ final class WorksStore {
                 scheduleCoalescedRefresh()
             }
         }
+        syncCachedDeviceAccess()
         if forceReconnect && (store.hostDevices.contains(where: { !$0.online }) || !unreachable.isEmpty) {
             await store.refreshAll(silent: true, forceReconnect: true)
+            syncCachedDeviceAccess()
         }
         await flush()
+        var sawUnknownDevice = false
         for device in devices where canEditWorks(device.id) || level(device.id) == "chat" {
             do {
-                let snapshot: WorksSnapshot = try await bridge.request("GET", path: "/api/nodes/\(device.id)/tasks/snapshot")
-                works[device.id] = snapshot
-                db.saveKV(snapshot, forKey: "works:\(device.id)")
-                let plans: AutomationSnapshot = try await bridge.request("GET", path: "/api/nodes/\(device.id)/tasks/automation-snapshot")
-                automations[device.id] = plans
-                db.saveKV(plans, forKey: "automations:\(device.id)")
+                let (snapshot, fromCache) = try await bridge.requestWithSource(
+                    "GET",
+                    path: "/api/nodes/\(device.id)/tasks/snapshot",
+                    as: WorksSnapshot.self
+                )
+                if !fromCache || !hasLiveWorks.contains(device.id) {
+                    if !fromCache {
+                        hasLiveWorks.insert(device.id)
+                    }
+                    commitWorks(snapshot, for: device.id, persist: true)
+                }
+                let (plans, plansFromCache) = try await bridge.requestWithSource(
+                    "GET",
+                    path: "/api/nodes/\(device.id)/tasks/automation-snapshot",
+                    as: AutomationSnapshot.self
+                )
+                if !plansFromCache || automations[device.id] == nil {
+                    commitAutomations(plans, for: device.id, persist: true)
+                }
+                Task { [weak self] in
+                    await self?.syncWaitingAutomationRequests(for: device.id)
+                }
                 consecutiveRefreshFailures[device.id] = 0
                 if unreachable.contains(device.id) {
                     unreachable.remove(device.id)
@@ -477,7 +870,8 @@ final class WorksStore {
                 return
             } catch {
                 if case LeverCoreError.http(404, let msg) = error, msg.localizedCaseInsensitiveContains("unknown device") {
-                    // MobileDirectory has not hydrated this cached device yet; wait for refreshAll().
+                    // MobileDirectory has not hydrated this cached device yet; schedule bounded retry.
+                    sawUnknownDevice = true
                     continue
                 }
                 guard isOffline(error) else { continue }
@@ -492,22 +886,58 @@ final class WorksStore {
                 }
             }
         }
+        if sawUnknownDevice && unknownDeviceRetryCount < 3 {
+            unknownDeviceRetryCount += 1
+            unknownDeviceRetryTask?.cancel()
+            unknownDeviceRetryTask = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(1500))
+                guard !Task.isCancelled, let self else { return }
+                await self.refresh()
+            }
+        } else if !sawUnknownDevice {
+            unknownDeviceRetryCount = 0
+        }
         await scheduleReminders()
         warmNotesTask?.cancel()
-        warmNotesTask = Task { [weak self] in
+        warmNotesTask = Task(priority: .utility) { [weak self] in
             await self?.warmNotes()
         }
     }
 
     private func warmNotes() async {
         for device in devices where (canEditWorks(device.id) || level(device.id) == "chat") && isOnline(device.id) {
-            for summary in (works[device.id]?.notes ?? []).filter({ $0.state == "active" && $0.conflict == nil }).prefix(40) {
+            let candidates = (works[device.id]?.notes ?? [])
+                .filter { $0.state == "active" && $0.conflict == nil }
+                .sorted { ($0.updatedAt ?? 0) > ($1.updatedAt ?? 0) }
+            var batchUpdated = 0
+            for summary in candidates {
                 guard !Task.isCancelled, isOnline(device.id) else { break }
                 let key = Self.key(device.id, summary.id)
                 if drafts[key] != nil { continue }
-                if let cached = notes[key], cached.version == summary.version { continue }
-                let loaded = await reloadNote(device.id, summary.id)
-                if loaded == nil && !isOnline(device.id) { break }
+                let knownVersion = notes[key]?.version ?? indexedNoteMeta[key]?.version
+                if let knownVersion, !knownVersion.isEmpty, knownVersion == summary.version { continue }
+                guard let fresh: TaskNote = try? await bridge.request("GET", path: "/api/nodes/\(device.id)/tasks/notes/\(summary.id)") else {
+                    if !isOnline(device.id) { break }
+                    continue
+                }
+                let plain = fresh.content.plainText
+                let ts = summary.updatedAt ?? indexedNoteMeta[key]?.updatedAt ?? Int64(Date().timeIntervalSince1970 * 1000)
+                indexedNoteMeta[key] = (fresh.version, plain, ts)
+                db.saveNoteDoc(device: device.id, note: fresh, plainText: plain, updatedAt: ts)
+                // Only update in-memory full TaskNote if already loaded (e.g. open in editor);
+                // otherwise keep memory light and expose previews via indexedNoteMeta + GRDB FTS5.
+                if notes[key] != nil {
+                    notes[key] = fresh
+                }
+                batchUpdated += 1
+                if batchUpdated >= 8 {
+                    batchUpdated = 0
+                    notesRevision &+= 1
+                    try? await Task.sleep(for: .milliseconds(40))
+                }
+            }
+            if batchUpdated > 0 {
+                notesRevision &+= 1
             }
         }
     }
@@ -670,13 +1100,34 @@ final class WorksStore {
     // MARK: Changes
 
     /// Applies a change that can wait for an offline device.
-    func queue(_ device: String, _ method: String, _ path: String, body: JSONValue?, assets: [String] = [], noteId: String? = nil) {
-        if let noteId, let index = changes.lastIndex(where: { $0.deviceId == device && $0.noteId == noteId && !$0.mailboxed }) {
-            // A newer edit of the same note replaces the unsent one; it keeps its base.
+    func queue(_ device: String, _ method: String, _ path: String, body: JSONValue?, assets: [String] = [], noteId: String? = nil, sentGeneration: Int? = nil) {
+        if let noteId,
+           let index = changes.lastIndex(where: {
+               $0.deviceId == device && $0.noteId == noteId && !$0.mailboxed && $0.id != inFlightChangeID
+           }) {
+            // Coalesce queued (not yet in-flight) edits of the same note; keep original method/path/base.
             changes[index].body = body
             changes[index].assets = Array(Set(changes[index].assets + assets))
+            if let sentGeneration {
+                changes[index].sentGeneration = sentGeneration
+            }
+        } else if method == "PATCH", path.hasPrefix("/tasks/automation-runs/"),
+                  let index = changes.lastIndex(where: {
+                      $0.deviceId == device && $0.method == method && $0.path == path && !$0.mailboxed && $0.id != inFlightChangeID
+                  }) {
+            // Coalesce rapid mark-handled / undo toggles for the same automation run before dispatch.
+            changes[index].body = body
         } else {
-            changes.append(WorkChange(id: UUID().uuidString.lowercased(), deviceId: device, method: method, path: path, body: body, assets: assets, noteId: noteId))
+            changes.append(WorkChange(
+                id: UUID().uuidString.lowercased(),
+                deviceId: device,
+                method: method,
+                path: path,
+                body: body,
+                assets: assets,
+                noteId: noteId,
+                sentGeneration: sentGeneration
+            ))
         }
         db.saveKV(changes, forKey: "works-outbox")
         Task { await flush() }
@@ -690,37 +1141,82 @@ final class WorksStore {
     }
 
     func perform(_ device: String, _ method: String, _ path: String, body: Encodable? = nil) async throws {
-        _ = try await perform(device, method, path, body: body, as: JSONValue.self)
+        try await bridge.requestVoid(method, path: "/api/nodes/\(device)\(path)", body: body)
+        Task { await refresh() }
     }
 
     /// Gateway errors and failed connections mean the change should wait.
     private func isOffline(_ error: Error) -> Bool {
-        if error is CancellationError { return false }
+        if error is CancellationError || error is DecodingError { return false }
+        if case LeverCoreError.invalidResponse = error { return false }
         if case LeverCoreError.http(let status, _) = error { return [502, 503, 504].contains(status) }
         return true
+    }
+
+    private func preparedNoteChange(_ change: WorkChange) -> WorkChange {
+        guard change.method == "PUT", let noteId = change.noteId else { return change }
+        let key = Self.key(change.deviceId, noteId)
+        guard let draft = drafts[key], !draft.conflict else { return change }
+        guard let body = encodeDraftBody(draft) else { return change }
+        var updated = change
+        updated.body = body
+        updated.assets = Array(Set(change.assets + draft.assets))
+        updated.sentGeneration = draft.editGeneration
+        return updated
     }
 
     func flush() async {
         guard !flushing else { return }
         flushing = true
-        defer { flushing = false }
         var blocked = Set<String>()
-        for change in changes where !change.mailboxed && !blocked.contains(change.deviceId) {
+        defer {
+            inFlightChangeID = nil
+            flushing = false
+            // If new changes arrived while flushing for unblocked devices, drain them immediately.
+            let hasMore = changes.contains { !$0.mailboxed && !blocked.contains($0.deviceId) }
+            if hasMore {
+                Task { await self.flush() }
+            }
+        }
+        let snapshot = changes
+        for rawChange in snapshot where !rawChange.mailboxed && !blocked.contains(rawChange.deviceId) {
+            // Re-read latest queued copy in case it was coalesced before we started sending it.
+            guard let live = changes.first(where: { $0.id == rawChange.id && !$0.mailboxed }) else { continue }
+            let change = preparedNoteChange(live)
+            inFlightChangeID = change.id
             do {
                 try await uploadAssets(change, mailbox: false)
                 let result: JSONValue = try await bridge.request(change.method, path: "/api/nodes/\(change.deviceId)\(change.path)", body: change.body)
+                inFlightChangeID = nil
+                consecutiveRefreshFailures[change.deviceId] = 0
+                if unreachable.contains(change.deviceId) {
+                    unreachable.remove(change.deviceId)
+                }
                 finish(change, result: result)
             } catch {
+                inFlightChangeID = nil
                 if isOffline(error) {
                     blocked.insert(change.deviceId)
-                    unreachable.insert(change.deviceId)
+                    let count = (consecutiveRefreshFailures[change.deviceId] ?? 0) + 1
+                    consecutiveRefreshFailures[change.deviceId] = count
+                    if self.device(change.deviceId)?.online != true || count >= 2 {
+                        if !unreachable.contains(change.deviceId) {
+                            unreachable.insert(change.deviceId)
+                        }
+                    }
                     await leaveAtHub(change)
                 } else if case LeverCoreError.http(409, _) = error, let noteId = change.noteId {
                     markConflict(change.deviceId, noteId)
                     remove(change)
                 } else {
-                    notice = error.localizedDescription
+                    let message = error.localizedDescription
+                    notice = message
                     remove(change)
+                    if change.path.hasPrefix("/tasks/automation-runs/") {
+                        reprojectAutomations(for: change.deviceId)
+                        reprojectWorks(for: change.deviceId)
+                        store.showBanner("操作失败：\(message)")
+                    }
                 }
             }
         }
@@ -735,7 +1231,24 @@ final class WorksStore {
     private func finish(_ change: WorkChange, result: JSONValue?) {
         remove(change)
         if let noteId = change.noteId, let result, let saved = try? JSONDecoder().decode(TaskNote.self, from: JSONEncoder().encode(result)) {
-            noteSaved(change.deviceId, noteId, saved, sent: change.body)
+            noteSaved(change.deviceId, noteId, saved, sent: change.body, sentGen: change.sentGeneration)
+            return
+        }
+        if change.method == "PATCH", change.path.hasPrefix("/tasks/automation-runs/") {
+            let runId = String(change.path.dropFirst("/tasks/automation-runs/".count))
+            if !runId.isEmpty, !runId.contains("/"), let done = change.body?["done"]?.bool {
+                applyAutomationRunDoneOnServerSnapshot(device: change.deviceId, runId: runId, done: done)
+            }
+            return
+        }
+        if change.method == "PATCH", change.path.hasPrefix("/tasks/notes/") {
+            let noteId = String(change.path.dropFirst("/tasks/notes/".count))
+            if !noteId.contains("/"), let state = change.body?["state"]?.string, var raw = serverWorks[change.deviceId] ?? works[change.deviceId] {
+                if let idx = raw.notes.firstIndex(where: { $0.id == noteId }) {
+                    raw.notes[idx].state = state
+                    commitWorks(raw, for: change.deviceId, persist: true)
+                }
+            }
         }
     }
 
@@ -823,9 +1336,16 @@ final class WorksStore {
     func note(_ device: String, _ id: String) async -> TaskNote? {
         let key = Self.key(device, id)
         if let cached = notes[key] { return cached }
-        let stored = await db.loadKVAsync("note:\(key)", as: TaskNote.self)
-        notes[key] = stored
-        return stored
+        if let stored = await db.loadNoteDoc(device: device, noteId: id) {
+            notes[key] = stored
+            return stored
+        }
+        if let legacy = await db.loadKVAsync("note:\(key)", as: TaskNote.self) {
+            cacheNote(device, legacy)
+            db.deleteKV("note:\(key)")
+            return legacy
+        }
+        return nil
     }
 
     @discardableResult
@@ -835,35 +1355,81 @@ final class WorksStore {
         return fresh
     }
 
-    private func cacheNote(_ device: String, _ note: TaskNote) {
+    private func cacheNote(_ device: String, _ note: TaskNote, updatedAt: Int64 = 0) {
         let key = Self.key(device, note.id)
-        notes[key] = note
-        db.saveKV(note, forKey: "note:\(key)")
+        let plain = note.content.plainText
+        let existingTs = works[device]?.notes.first(where: { $0.id == note.id })?.updatedAt ?? indexedNoteMeta[key]?.updatedAt ?? 0
+        let ts = updatedAt > 0 ? updatedAt : existingTs
+        indexedNoteMeta[key] = (note.version, plain, ts)
+        if notes[key] != note {
+            notes[key] = note
+        }
+        db.saveNoteDoc(device: device, note: note, plainText: plain, updatedAt: ts)
     }
 
-    /// Records an edit and saves it shortly after typing pauses.
-    func editNote(_ device: String, base: TaskNote, title: String, project: String? = nil, content: JSONValue, assets: [String] = []) {
+    private func encodeDraftBody(_ draft: NoteDraft) -> JSONValue? {
+        var note = draft.base
+        let trimmedTitle = draft.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        note.title = trimmedTitle.isEmpty ? "未命名笔记" : String(trimmedTitle.prefix(100))
+        note.project = draft.project?.trimmingCharacters(in: .whitespacesAndNewlines)
+        note.content = draft.content
+        note.base = TaskNoteBase(title: draft.base.title, project: draft.base.project, content: draft.base.content)
+        return try? JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(note))
+    }
+
+    /// Records an edit and saves after 650ms idle, bounded by a 2s max delay during continuous typing.
+    func editNote(_ device: String, base: TaskNote, title: String, project: String? = nil, content: JSONValue, assets: [String] = [], editGen: Int? = nil) {
         let key = Self.key(device, base.id)
         let resolvedProject = project ?? drafts[key]?.project ?? base.project ?? ""
         if drafts[key] == nil && title == base.title && resolvedProject == (base.project ?? "") && content == base.content && assets.isEmpty { return }
-        var draft = drafts[key] ?? NoteDraft(base: base, title: title, project: resolvedProject, content: content)
+        let gen = max(nextEditGeneration, editGen ?? 0)
+        nextEditGeneration = gen + 1
+        let now = Date()
+        let nowMs = Int64(now.timeIntervalSince1970 * 1000)
+        var draft = drafts[key] ?? NoteDraft(base: base, title: title, project: resolvedProject, content: content, editGeneration: gen, updatedAt: nowMs)
         draft.title = title
         draft.project = resolvedProject
         draft.content = content
         draft.assets = Array(Set(draft.assets + assets))
+        draft.editGeneration = gen
+        draft.updatedAt = nowMs
         drafts[key] = draft
         db.saveKV(drafts, forKey: "note-drafts")
-        if let idx = works[device]?.notes.firstIndex(where: { $0.id == base.id }) {
-            works[device]?.notes[idx].title = title
-            works[device]?.notes[idx].project = resolvedProject.isEmpty ? nil : resolvedProject
-        }
+        reprojectWorks(for: device)
         guard !draft.conflict else { return }
+        let dirtySince = draftDirtySince[key] ?? now
+        draftDirtySince[key] = dirtySince
+        let maxRemaining = max(0.05, 2.0 - now.timeIntervalSince(dirtySince))
+        let delayMs = Int(min(0.65, maxRemaining) * 1000)
         draftTasks[key]?.cancel()
         draftTasks[key] = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(700))
+            try? await Task.sleep(for: .milliseconds(delayMs))
             guard !Task.isCancelled else { return }
             self?.saveDraft(device, base.id)
         }
+    }
+
+    /// Accepts a client-side 3-way merged document rebased onto a newer remote version.
+    func rebaseNoteDraft(_ device: String, _ id: String, newBase: TaskNote, title: String, project: String, content: JSONValue, editGen: Int) {
+        let key = Self.key(device, id)
+        let gen = max(nextEditGeneration, editGen)
+        nextEditGeneration = gen + 1
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        let existingAssets = drafts[key]?.assets ?? []
+        let draft = NoteDraft(
+            base: newBase,
+            title: title,
+            project: project,
+            content: content,
+            assets: existingAssets,
+            conflict: false,
+            editGeneration: gen,
+            updatedAt: nowMs
+        )
+        drafts[key] = draft
+        db.saveKV(drafts, forKey: "note-drafts")
+        reprojectWorks(for: device)
+        saveDraft(device, id)
     }
 
     func flushNoteDraftImmediately(_ device: String, _ id: String) {
@@ -884,44 +1450,69 @@ final class WorksStore {
     private func saveDraft(_ device: String, _ id: String) {
         let key = Self.key(device, id)
         draftTasks.removeValue(forKey: key)
+        draftDirtySince.removeValue(forKey: key)
         guard let draft = drafts[key] else { return }
-        var note = draft.base
-        let trimmedTitle = draft.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        note.title = trimmedTitle.isEmpty ? "未命名笔记" : String(trimmedTitle.prefix(100))
-        note.project = draft.project?.trimmingCharacters(in: .whitespacesAndNewlines)
-        note.content = draft.content
-        note.base = TaskNoteBase(title: draft.base.title, project: draft.base.project, content: draft.base.content)
-        guard let body = try? JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(note)) else { return }
-        queue(device, "PUT", "/tasks/notes/\(id)", body: body, assets: draft.assets, noteId: id)
+        guard let body = encodeDraftBody(draft) else { return }
+        queue(device, "PUT", "/tasks/notes/\(id)", body: body, assets: draft.assets, noteId: id, sentGeneration: draft.editGeneration)
     }
 
-    private func noteSaved(_ device: String, _ id: String, _ saved: TaskNote, sent: JSONValue?) {
-        cacheNote(device, saved)
-        if let idx = works[device]?.notes.firstIndex(where: { $0.id == id }) {
-            works[device]?.notes[idx].title = saved.title
-            works[device]?.notes[idx].project = saved.project
-            works[device]?.notes[idx].version = saved.version
-        }
+    private func noteSaved(_ device: String, _ id: String, _ saved: TaskNote, sent: JSONValue?, sentGen: Int?) {
         let key = Self.key(device, id)
-        guard var draft = drafts[key] else { return }
-        if sent?["content"] == draft.content && sent?["title"]?.string == draft.title && (sent?["project"]?.string ?? "") == (draft.project ?? "") {
-            drafts[key] = nil
-        } else {
-            // Edits made while saving continue from the saved version.
-            draft.base = saved
-            drafts[key] = draft
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        let ackGen = sentGen ?? drafts[key]?.editGeneration ?? 0
+        // Record our own saved version BEFORE mutating `notes[key]` / `drafts[key]` so
+        // NoteEditorView and SSE handlers recognize this as a self-save ACK, not a remote change.
+        lastLocalSavedVersions[key] = (saved.version, ackGen)
+        cacheNote(device, saved, updatedAt: nowMs)
+        updateSummaryFromNote(device, saved, updatedAt: nowMs)
+        if var draft = drafts[key] {
+            let genMatched: Bool
+            if let sentGen {
+                genMatched = draft.editGeneration <= sentGen
+            } else {
+                let normalizedTitle: String = {
+                    let t = draft.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                    return t.isEmpty ? "未命名笔记" : String(t.prefix(100))
+                }()
+                let normalizedProject = draft.project?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                genMatched = sent?["content"] == draft.content
+                    && sent?["title"]?.string == normalizedTitle
+                    && (sent?["project"]?.string ?? "") == normalizedProject
+            }
+            if genMatched {
+                drafts[key] = nil
+                draftDirtySince.removeValue(forKey: key)
+            } else {
+                // Edits made while saving continue from the newly saved version.
+                draft.base = saved
+                drafts[key] = draft
+            }
+            db.saveKV(drafts, forKey: "note-drafts")
+            reprojectWorks(for: device)
         }
-        db.saveKV(drafts, forKey: "note-drafts")
+        saveAckSeq &+= 1
+        lastSaveAck = NoteSaveAck(seq: saveAckSeq, key: key, version: saved.version, editGen: ackGen, saved: saved)
+    }
+
+    func markNoteConflict(_ device: String, _ id: String) {
+        markConflict(device, id)
     }
 
     private func markConflict(_ device: String, _ id: String) {
-        drafts[Self.key(device, id)]?.conflict = true
-        db.saveKV(drafts, forKey: "note-drafts")
+        let key = Self.key(device, id)
+        if drafts[key] != nil {
+            drafts[key]?.conflict = true
+            db.saveKV(drafts, forKey: "note-drafts")
+        }
     }
 
     func discardDraft(_ device: String, _ id: String) {
-        drafts[Self.key(device, id)] = nil
+        let key = Self.key(device, id)
+        draftTasks.removeValue(forKey: key)?.cancel()
+        draftDirtySince.removeValue(forKey: key)
+        drafts[key] = nil
         db.saveKV(drafts, forKey: "note-drafts")
+        reprojectWorks(for: device)
         Task { await reloadNote(device, id) }
     }
 
@@ -932,6 +1523,7 @@ final class WorksStore {
         draft.base = latest
         draft.conflict = false
         drafts[key] = draft
+        db.saveKV(drafts, forKey: "note-drafts")
         saveDraft(device, id)
     }
 
@@ -970,25 +1562,24 @@ final class WorksStore {
         let safeTitle = title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "未命名笔记" : String(title.trimmingCharacters(in: .whitespacesAndNewlines).prefix(100))
         let safeProject = project.trimmingCharacters(in: .whitespacesAndNewlines)
         let content: JSONValue = .object(["type": .string("doc"), "content": .array([.object(["type": .string("paragraph")])])])
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
         let note = TaskNote(id: id, title: safeTitle, project: safeProject.isEmpty ? nil : safeProject, state: "active", version: "", path: "", content: content)
         var payload: [String: JSONValue] = ["id": .string(id), "title": .string(safeTitle), "content": content]
         if !safeProject.isEmpty { payload["project"] = .string(safeProject) }
         queue(device, "POST", "/tasks/notes", body: .object(payload), noteId: id)
-        cacheNote(device, note)
-        works[device]?.notes.insert(TaskNoteSummary(id: id, title: safeTitle, project: safeProject.isEmpty ? nil : safeProject, state: "active"), at: 0)
+        cacheNote(device, note, updatedAt: nowMs)
+        reprojectWorks(for: device)
         return note
     }
 
     func setNoteState(_ device: String, _ id: String, state: String) {
         queue(device, "PATCH", "/tasks/notes/\(id)", body: .object(["state": .string(state)]))
-        if let idx = works[device]?.notes.firstIndex(where: { $0.id == id }) {
-            works[device]?.notes[idx].state = state
-        }
         let key = Self.key(device, id)
         if var cached = notes[key] {
             cached.state = state
             cacheNote(device, cached)
         }
+        reprojectWorks(for: device)
     }
 
     func cachedNotePlainText(_ device: String, _ id: String) -> String {
@@ -996,9 +1587,28 @@ final class WorksStore {
         if let hit = noteTextCache[key], hit.rev == notesRevision {
             return hit.plainText
         }
-        let text = (drafts[key]?.content ?? notes[key]?.content)?.plainText ?? ""
+        let text = drafts[key]?.content.plainText
+            ?? notes[key]?.content.plainText
+            ?? indexedNoteMeta[key]?.plainText
+            ?? ""
         noteTextCache[key] = (notesRevision, text)
         return text
+    }
+
+    func noteUpdatedAt(_ device: String, _ summary: TaskNoteSummary) -> Int64 {
+        let key = Self.key(device, summary.id)
+        return max(
+            drafts[key]?.updatedAt ?? 0,
+            summary.updatedAt ?? 0,
+            indexedNoteMeta[key]?.updatedAt ?? 0
+        )
+    }
+
+    func searchNoteKeys(term: String, devices: [String]) async -> Set<String> {
+        let trimmed = term.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        let rows = await db.searchNotes(trimmed, devices: devices)
+        return Set(rows.map { Self.key($0.deviceId, $0.noteId) })
     }
 
     func noteFirstPreviewLine(_ device: String, _ id: String, excludingTitle shownTitle: String) -> String? {
@@ -1134,6 +1744,9 @@ final class WorksStore {
             }
         default:
             queue(task.deviceId, "PATCH", "/tasks/automation-runs/\(task.taskId)", body: body)
+            reprojectAutomations(for: task.deviceId)
+            reprojectWorks(for: task.deviceId)
+            applyAutomationRunDoneToPlanHistory(device: task.deviceId, runId: task.taskId, automationId: task.automationId, done: done)
         }
     }
 
@@ -1287,8 +1900,10 @@ final class WorksStore {
 
     func setPlanEnabled(_ device: String, _ plan: Automation, _ enabled: Bool) async throws {
         try await perform(device, "PATCH", "/tasks/automations/\(plan.id)", body: JSONValue.object(["enabled": .bool(enabled)]))
-        if let index = automations[device]?.automations.firstIndex(where: { $0.id == plan.id }) {
-            automations[device]?.automations[index].enabled = enabled
+        mutateAutomations(device) { snap in
+            if let index = snap.automations.firstIndex(where: { $0.id == plan.id }) {
+                snap.automations[index].enabled = enabled
+            }
         }
     }
 
@@ -1301,28 +1916,229 @@ final class WorksStore {
     @discardableResult
     func savePlan(_ device: String, id: String?, _ input: AutomationInput) async throws -> Automation {
         let saved: Automation = try await perform(device, id == nil ? "POST" : "PUT", "/tasks/automations" + (id.map { "/\($0)" } ?? ""), body: input, as: Automation.self)
-        if let index = automations[device]?.automations.firstIndex(where: { $0.id == saved.id }) {
-            automations[device]?.automations[index] = saved
-        } else {
-            automations[device]?.automations.insert(saved, at: 0)
+        mutateAutomations(device) { snap in
+            if let index = snap.automations.firstIndex(where: { $0.id == saved.id }) {
+                snap.automations[index] = saved
+            } else {
+                snap.automations.insert(saved, at: 0)
+            }
         }
         return saved
     }
 
     func archivePlan(_ device: String, _ plan: Automation) async throws {
         try await perform(device, "DELETE", "/tasks/automations/\(plan.id)")
-        automations[device]?.automations.removeAll { $0.id == plan.id }
+        mutateAutomations(device) { snap in
+            snap.automations.removeAll { $0.id == plan.id }
+        }
     }
 
     func markRunDone(_ device: String, _ run: AutomationRun) {
-        queue(device, "PATCH", "/tasks/automation-runs/\(run.id)", body: .object(["done": .bool(true)]))
-        if let idx = automations[device]?.runs.firstIndex(where: { $0.id == run.id }) {
-            automations[device]?.runs[idx].execution?.done = true
+        setAutomationRunDone(device, run, done: true)
+    }
+
+    func setAutomationRunDone(_ device: String, _ run: AutomationRun, done: Bool) {
+        queue(device, "PATCH", "/tasks/automation-runs/\(run.id)", body: .object(["done": .bool(done)]))
+        reprojectAutomations(for: device)
+        reprojectWorks(for: device)
+        applyAutomationRunDoneToPlanHistory(device: device, runId: run.id, automationId: run.automationId, done: done)
+    }
+
+    func setAutomationRunsDone(_ entries: [(device: String, run: AutomationRun)], done: Bool) {
+        guard !entries.isEmpty else { return }
+        var touchedDevices = Set<String>()
+        for entry in entries {
+            queue(entry.device, "PATCH", "/tasks/automation-runs/\(entry.run.id)", body: .object(["done": .bool(done)]))
+            touchedDevices.insert(entry.device)
+            applyAutomationRunDoneToPlanHistory(device: entry.device, runId: entry.run.id, automationId: entry.run.automationId, done: done)
         }
-        let hKey = Self.key(device, run.automationId)
-        if let idx = planHistory[hKey]?.firstIndex(where: { $0.id == run.id }) {
-            planHistory[hKey]?[idx].execution?.done = true
+        for device in touchedDevices {
+            reprojectAutomations(for: device)
+            reprojectWorks(for: device)
         }
+    }
+
+    private func applyAutomationRunDoneToPlanHistory(device: String, runId: String, automationId: String?, done: Bool) {
+        if let automationId, !automationId.isEmpty {
+            let hKey = Self.key(device, automationId)
+            if let idx = planHistory[hKey]?.firstIndex(where: { $0.id == runId }) {
+                planHistory[hKey]?[idx].done = done
+                if planHistory[hKey]?[idx].execution != nil {
+                    planHistory[hKey]?[idx].execution?.done = done
+                }
+            }
+            return
+        }
+        let prefix = "\(device)|"
+        for key in planHistory.keys where key.hasPrefix(prefix) {
+            if let idx = planHistory[key]?.firstIndex(where: { $0.id == runId }) {
+                planHistory[key]?[idx].done = done
+                if planHistory[key]?[idx].execution != nil {
+                    planHistory[key]?[idx].execution?.done = done
+                }
+            }
+        }
+    }
+
+    private func applyAutomationRunDoneOnServerSnapshot(device: String, runId: String, done: Bool) {
+        var matchedExecRunId: String?
+        if var rawAuto = serverAutomations[device] ?? automations[device] {
+            var changed = false
+            if let idx = rawAuto.runs.firstIndex(where: { $0.id == runId }) {
+                rawAuto.runs[idx].done = done
+                if rawAuto.runs[idx].execution != nil {
+                    rawAuto.runs[idx].execution?.done = done
+                    matchedExecRunId = rawAuto.runs[idx].execution?.runId
+                }
+                changed = true
+            }
+            if let execRunId = matchedExecRunId, !execRunId.isEmpty {
+                for pIdx in rawAuto.automations.indices {
+                    guard var recent = rawAuto.automations[pIdx].recentRuns else { continue }
+                    var recentChanged = false
+                    for rIdx in recent.indices where recent[rIdx].runId == execRunId {
+                        recent[rIdx].done = done
+                        recentChanged = true
+                    }
+                    if recentChanged {
+                        rawAuto.automations[pIdx].recentRuns = recent
+                        changed = true
+                    }
+                }
+            }
+            if changed {
+                commitAutomations(rawAuto, for: device, persist: true)
+            } else {
+                reprojectAutomations(for: device)
+            }
+        }
+        if var rawWorks = serverWorks[device] ?? works[device],
+           let idx = rawWorks.executions.firstIndex(where: { $0.taskId == runId }) {
+            rawWorks.executions[idx].done = done
+            commitWorks(rawWorks, for: device, persist: true)
+        } else {
+            reprojectWorks(for: device)
+        }
+        let effectivePlanHistoryDone = pendingAutomationRunDoneOverrides(for: device)[runId] ?? done
+        applyAutomationRunDoneToPlanHistory(device: device, runId: runId, automationId: nil, done: effectivePlanHistoryDone)
+    }
+
+    func loadRunRequests(deviceId: String, runId: String, force: Bool = false) async {
+        guard !runId.isEmpty, isOnline(deviceId) else { return }
+        let key = Self.key(deviceId, runId)
+        if !force, runRequestsByKey[key] != nil { return }
+        guard !inFlightRunRequestKeys.contains(key) else { return }
+        inFlightRunRequestKeys.insert(key)
+        defer { inFlightRunRequestKeys.remove(key) }
+        let path = "/api/nodes/\(deviceId)/runs/\(store.urlEncode(runId))?toolOutput=lazy"
+        guard let envelope: PeerHistory.RunEnvelope = try? await bridge.request("GET", path: path) else {
+            return
+        }
+        let pending = (envelope.requests ?? []).map(\.record).filter { $0.status == "pending" }
+        if pending.isEmpty {
+            if runRequestsByKey[key] != nil {
+                runRequestsByKey.removeValue(forKey: key)
+            }
+        } else if runRequestsByKey[key] != pending {
+            runRequestsByKey[key] = pending
+        }
+    }
+
+    func syncWaitingAutomationRequests(for deviceId: String) async {
+        guard isOnline(deviceId), let runs = automations[deviceId]?.runs else { return }
+        let waitingRunIds = Set(
+            runs.compactMap { run -> String? in
+                guard run.status == "waiting_user", let rid = run.execution?.runId, !rid.isEmpty else { return nil }
+                return rid
+            }
+        )
+        let activeRunIds = Set(
+            runs.compactMap { run -> String? in
+                guard ["waiting_user", "running", "starting", "queued", "paused"].contains(run.status),
+                      let rid = run.execution?.runId, !rid.isEmpty else { return nil }
+                return rid
+            }
+        )
+        let prefix = "\(deviceId)|"
+        for key in Array(runRequestsByKey.keys) where key.hasPrefix(prefix) {
+            let rid = String(key.dropFirst(prefix.count))
+            if !activeRunIds.contains(rid) {
+                runRequestsByKey.removeValue(forKey: key)
+            }
+        }
+        for rid in waitingRunIds {
+            await loadRunRequests(deviceId: deviceId, runId: rid, force: true)
+        }
+    }
+
+    func answerAutomationRequest(
+        deviceId: String,
+        run: AutomationRun,
+        request: ArchiveRecord,
+        answer: RequestAnswer?,
+        allowRun: Bool
+    ) async throws {
+        guard let chatId = request.chatId ?? run.execution?.chatId, !chatId.isEmpty else {
+            throw LeverCoreError.message("无法定位该审批所属会话")
+        }
+        try await store.answerRequest(
+            deviceId: deviceId,
+            chatId: chatId,
+            isPrivate: false,
+            request: request,
+            answer: answer,
+            allowRun: allowRun
+        )
+        if let rid = request.runId ?? run.execution?.runId, !rid.isEmpty {
+            let key = Self.key(deviceId, rid)
+            if allowRun {
+                runRequestsByKey.removeValue(forKey: key)
+            } else if var list = runRequestsByKey[key] {
+                list.removeAll { $0.id == request.id }
+                if list.isEmpty {
+                    runRequestsByKey.removeValue(forKey: key)
+                } else {
+                    runRequestsByKey[key] = list
+                }
+            }
+        }
+        scheduleCoalescedRefresh(delayMs: 250)
+    }
+
+    func cancelAutomationRequestTimeout(deviceId: String, run: AutomationRun, requestId: String) async {
+        guard let chatId = run.execution?.chatId, !chatId.isEmpty else { return }
+        try? await store.cancelRequestTimeout(
+            deviceId: deviceId,
+            chatId: chatId,
+            isPrivate: false,
+            requestId: requestId
+        )
+    }
+
+    func controlAutomationRun(deviceId: String, run: AutomationRun, action: AutomationRunControlAction) async throws {
+        guard let ex = run.execution else {
+            throw LeverCoreError.message("该运行尚未创建执行会话")
+        }
+        switch action {
+        case .pause:
+            try await store.pauseRun(deviceId: deviceId, chatId: ex.chatId, isPrivate: false, runId: ex.runId)
+        case .resume:
+            try await store.resumeRun(deviceId: deviceId, chatId: ex.chatId, isPrivate: false, runId: ex.runId)
+        case .stop:
+            try await store.stopRun(deviceId: deviceId, chatId: ex.chatId, isPrivate: false, runId: ex.runId)
+        case .cancelQueued:
+            try await store.queueAction(
+                deviceId: deviceId,
+                chatId: ex.chatId,
+                isPrivate: false,
+                sessionId: ex.sessionId,
+                runId: ex.runId,
+                action: "remove"
+            )
+        case .retry:
+            try await store.retryRun(deviceId: deviceId, chatId: ex.chatId, isPrivate: false, runId: ex.runId)
+        }
+        scheduleCoalescedRefresh(delayMs: 300)
     }
 
     // MARK: - Desktop-Aligned Inbox, Queue Telemetry & Automation Intelligence
@@ -1334,14 +2150,30 @@ final class WorksStore {
     func pendingRequest(deviceId: String, runId: String?) -> ArchiveRecord? {
         guard let runId, !runId.isEmpty else { return nil }
         let version = store.dataVersion
+        let reqRev = runRequestsRevision
         let map: [String: ArchiveRecord]
-        if let hit = pendingRequestCache, hit.dataVersion == version {
+        if let hit = pendingRequestCache, hit.dataVersion == version, hit.reqRev == reqRev {
             map = hit.map
         } else {
+            var resolvedIDs = Set<String>()
+            for (chatKey, records) in store.chatRecordsByKey {
+                guard let pipeIdx = chatKey.firstIndex(of: "|") else { continue }
+                let devId = String(chatKey[..<pipeIdx])
+                for rec in records where rec.kind == "request" && rec.status != "pending" {
+                    resolvedIDs.insert("\(devId)|\(rec.id)")
+                }
+            }
             var built: [String: ArchiveRecord] = [:]
+            for (key, records) in runRequestsByKey {
+                guard let pipeIdx = key.firstIndex(of: "|") else { continue }
+                let devId = String(key[..<pipeIdx])
+                if let pending = records.first(where: { $0.status == "pending" && !resolvedIDs.contains("\(devId)|\($0.id)") }) {
+                    built[key] = pending
+                }
+            }
             for device in store.hostDevices {
                 for rec in store.mergedIndex(for: device.id) where rec.kind == "request" && rec.status == "pending" {
-                    if let rid = rec.runId, !rid.isEmpty {
+                    if let rid = rec.runId, !rid.isEmpty, !resolvedIDs.contains("\(device.id)|\(rec.id)") {
                         built["\(device.id)|\(rid)"] = rec
                     }
                 }
@@ -1355,7 +2187,7 @@ final class WorksStore {
                     }
                 }
             }
-            pendingRequestCache = (version, built)
+            pendingRequestCache = (version, reqRev, built)
             map = built
         }
         return map["\(deviceId)|\(runId)"]
@@ -1612,13 +2444,38 @@ final class WorksStore {
         return false
     }
 
+    func isAutomationRunDone(_ device: String, _ run: AutomationRun) -> Bool {
+        run.done == true
+            || run.execution?.done == true
+            || workflow(device, run.id)?.closed == true
+    }
+
+    func isAutomationRunDismissible(_ device: String, _ run: AutomationRun) -> Bool {
+        run.status == "failed" && !isAutomationRunDone(device, run)
+    }
+
+    func canReopenAutomationRun(_ device: String, _ run: AutomationRun) -> Bool {
+        run.status == "failed"
+            && (run.done == true || run.execution?.done == true)
+            && workflow(device, run.id)?.closed != true
+    }
+
     func runNeedsAttention(_ device: String, _ run: AutomationRun) -> Bool {
-        if run.execution?.done == true { return false }
-        if run.status == "failed" || run.status == "waiting_user" { return true }
+        if run.status == "waiting_user" { return true }
         if let runId = run.execution?.runId, pendingRequest(deviceId: device, runId: runId) != nil {
             return true
         }
+        if run.status == "failed" && !isAutomationRunDone(device, run) {
+            return true
+        }
         return hasPendingRunWorkItems(device, run)
+    }
+
+    func planHasAttentionAlert(_ device: String, _ plan: Automation) -> Bool {
+        plan.error != nil
+            || plan.sourceError != nil
+            || plan.sourceDisabled == true
+            || (plan.enabled && planHasAskPermission(device, plan))
     }
 
     static func isAskPermissionString(_ raw: String?) -> Bool {
@@ -1710,8 +2567,19 @@ final class WorksStore {
     }
 
     func loadPlanHistory(_ device: String, _ planId: String) async {
-        guard let fetched: [AutomationRun] = try? await bridge.request("GET", path: "/api/nodes/\(device)/tasks/automations/\(planId)/history") else {
+        guard var fetched: [AutomationRun] = try? await bridge.request("GET", path: "/api/nodes/\(device)/tasks/automations/\(planId)/history") else {
             return
+        }
+        let overrides = pendingAutomationRunDoneOverrides(for: device)
+        if !overrides.isEmpty {
+            for idx in fetched.indices {
+                if let done = overrides[fetched[idx].id] {
+                    fetched[idx].done = done
+                    if fetched[idx].execution != nil {
+                        fetched[idx].execution?.done = done
+                    }
+                }
+            }
         }
         planHistory[Self.key(device, planId)] = fetched
     }

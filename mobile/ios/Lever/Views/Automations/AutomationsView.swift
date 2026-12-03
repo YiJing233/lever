@@ -41,6 +41,7 @@ struct AutomationsView: View {
     @State private var showAdminGuide = false
     @State private var dispatchingTask: BoardTask?
     @State private var runningPlanIds: Set<String> = []
+    @State private var fixingPlanIds: Set<String> = []
 
     private var devices: [DeviceInfo] { works.devices }
     private var adminOnlineDevices: [DeviceInfo] {
@@ -64,12 +65,7 @@ struct AutomationsView: View {
         let nonSilent = runs.filter { !works.isSilentOutcome($0.run, plan: works.plan($0.device, $0.run.automationId)) }
         let hiddenSilent = max(0, runs.count - nonSilent.count)
         let attnRuns = runs.filter { works.runNeedsAttention($0.device, $0.run) }
-        let attnPlans = plans.filter { entry in
-            entry.plan.error != nil
-                || entry.plan.sourceError != nil
-                || entry.plan.sourceDisabled == true
-                || (entry.plan.enabled && works.planHasAskPermission(entry.device, entry.plan))
-        }
+        let attnPlans = plans.filter { works.planHasAttentionAlert($0.device, $0.plan) }
         let attnCount = attnRuns.count + attnPlans.count
         let activeCount = plans.filter(\.plan.enabled).count
         let tabItems: [SegmentedOptionItem<AutomationWorkbenchTab>] = [
@@ -364,8 +360,10 @@ struct AutomationsView: View {
                                     plan: entry.plan,
                                     showDevice: devices.count > 1 && deviceFilter == nil,
                                     isTriggering: runningPlanIds.contains(entry.plan.id),
+                                    isFixingPermission: fixingPlanIds.contains(entry.plan.id),
                                     onOpen: { onOpenPlan(PlanRoute(deviceId: entry.device, planId: entry.plan.id)) },
-                                    onRunNow: { triggerPlanNow(entry.device, entry.plan) }
+                                    onRunNow: { triggerPlanNow(entry.device, entry.plan) },
+                                    onFixAskPermission: { fixAskPermissionNow(entry.device, entry.plan) }
                                 )
                                 .padding(.horizontal, 16)
                             }
@@ -373,9 +371,26 @@ struct AutomationsView: View {
                     }
 
                     if !attentionRuns.isEmpty {
+                        let dismissibleRuns = attentionRuns.filter {
+                            works.canEditWorks($0.device) && works.isAutomationRunDismissible($0.device, $0.run)
+                        }
                         VStack(alignment: .leading, spacing: 8) {
-                            WorkbenchSectionHeader(title: "运行需处理", count: attentionRuns.count)
-                                .padding(.horizontal, 16)
+                            HStack(alignment: .center, spacing: 8) {
+                                WorkbenchSectionHeader(title: "运行需处理", count: attentionRuns.count)
+                                if dismissibleRuns.count > 1 {
+                                    LiquidGlassCapsuleButton(
+                                        title: dismissibleRuns.count == attentionRuns.count
+                                            ? "全部标为已处理"
+                                            : "失败项标为已处理 (\(dismissibleRuns.count))",
+                                        systemImage: "checkmark",
+                                        size: .xs
+                                    ) {
+                                        markAllHandled(dismissibleRuns)
+                                    }
+                                    .fixedSize()
+                                }
+                            }
+                            .padding(.horizontal, 16)
 
                             ForEach(attentionRuns, id: \.run.id) { entry in
                                 AutomationRunCardView(
@@ -384,6 +399,7 @@ struct AutomationsView: View {
                                     run: entry.run,
                                     plan: works.plan(entry.device, entry.run.automationId),
                                     showDevice: devices.count > 1 && deviceFilter == nil,
+                                    isAttentionFeed: true,
                                     onOpen: { onOpenRun(RunRoute(deviceId: entry.device, runId: entry.run.id)) },
                                     onDispatchWorkItem: { itemTask in dispatchingTask = itemTask }
                                 )
@@ -570,6 +586,37 @@ struct AutomationsView: View {
         }
     }
 
+    private func fixAskPermissionNow(_ deviceId: String, _ plan: Automation) {
+        guard !fixingPlanIds.contains(plan.id) else { return }
+        fixingPlanIds.insert(plan.id)
+        Task {
+            do {
+                _ = try await works.switchPlanToAutoPermission(deviceId, plan)
+                works.store.showBanner("已将「\(plan.name)」切为自动权限")
+            } catch {
+                works.store.showBanner("修改失败：\(error.localizedDescription)")
+            }
+            fixingPlanIds.remove(plan.id)
+        }
+    }
+
+    private func markAllHandled(_ entries: [(device: String, run: AutomationRun)]) {
+        guard !entries.isEmpty else { return }
+        Haptics.success()
+        withAnimation(.spring(response: 0.26, dampingFraction: 0.88)) {
+            works.setAutomationRunsDone(entries, done: true)
+        }
+        works.store.showBanner(
+            "已将 \(entries.count) 条运行标为已处理",
+            actionLabel: "撤销"
+        ) {
+            withAnimation(.spring(response: 0.26, dampingFraction: 0.88)) {
+                works.setAutomationRunsDone(entries, done: false)
+            }
+            works.store.showBanner("已恢复到需处理")
+        }
+    }
+
     private func groupRunsByDay(_ list: [(device: String, run: AutomationRun)]) -> [(dayLabel: String, entries: [(device: String, run: AutomationRun)])] {
         var groups: [(dayLabel: String, entries: [(device: String, run: AutomationRun)])] = []
         var indexByLabel: [String: Int] = [:]
@@ -667,7 +714,7 @@ private struct AutomationsFloatingTabBar: View {
                     unreadCount: { devId in
                         let devRuns = (works.automations[devId]?.runs ?? []).filter { works.runNeedsAttention(devId, $0) }.count
                         let devPlans = (works.automations[devId]?.automations ?? []).filter {
-                            $0.error != nil || $0.sourceError != nil || $0.sourceDisabled == true
+                            works.planHasAttentionAlert(devId, $0)
                         }.count
                         return devRuns + devPlans
                     }
@@ -687,8 +734,10 @@ private struct AutomationPlanCardView: View {
     let plan: Automation
     let showDevice: Bool
     let isTriggering: Bool
+    var isFixingPermission: Bool = false
     let onOpen: () -> Void
     let onRunNow: () -> Void
+    var onFixAskPermission: (() -> Void)? = nil
 
     private var adminOnline: Bool {
         works.isAdmin(deviceId) && works.isOnline(deviceId)
@@ -766,14 +815,24 @@ private struct AutomationPlanCardView: View {
             .buttonStyle(.plain)
 
             if adminOnline {
-                LiquidGlassIconButton(
-                    systemImage: "play.fill",
-                    accessibilityLabel: "立即运行 \(plan.name)",
-                    size: 34,
-                    iconSize: 12,
-                    isLoading: isTriggering,
-                    action: onRunNow
-                )
+                if hasAskWarning, let onFixAskPermission {
+                    LiquidGlassCapsuleButton(
+                        title: "切为自动",
+                        size: .xs,
+                        isLoading: isFixingPermission,
+                        action: onFixAskPermission
+                    )
+                    .fixedSize()
+                } else {
+                    LiquidGlassIconButton(
+                        systemImage: "play.fill",
+                        accessibilityLabel: "立即运行 \(plan.name)",
+                        size: 34,
+                        iconSize: 12,
+                        isLoading: isTriggering,
+                        action: onRunNow
+                    )
+                }
             }
         }
         .padding(.horizontal, 14)
@@ -791,6 +850,11 @@ private struct AutomationPlanCardView: View {
                 Label("查看计划详情", systemImage: "doc.text.magnifyingglass")
             }
             if adminOnline {
+                if hasAskWarning, let onFixAskPermission {
+                    Button(action: onFixAskPermission) {
+                        Label("切为自动权限", systemImage: "bolt.shield")
+                    }
+                }
                 Button(action: onRunNow) {
                     Label("立即运行", systemImage: "play.fill")
                 }
@@ -812,14 +876,34 @@ struct AutomationRunCardView: View {
     let run: AutomationRun
     let plan: Automation?
     let showDevice: Bool
+    var isAttentionFeed: Bool = false
     let onOpen: () -> Void
     var onDispatchWorkItem: ((BoardTask) -> Void)? = nil
+
+    @State private var activeControl: AutomationRunControlAction?
+    @State private var isAnsweringRequest = false
 
     private var agentRec: ArchiveRecord? {
         works.resolveRunAgentRecord(deviceId, run: run, plan: plan)
     }
     private var silent: Bool {
         works.isSilentOutcome(run, plan: plan)
+    }
+    private var handled: Bool {
+        run.status == "failed" && works.isAutomationRunDone(deviceId, run)
+    }
+    private var dismissible: Bool {
+        works.isAutomationRunDismissible(deviceId, run)
+    }
+    private var reopenable: Bool {
+        works.canReopenAutomationRun(deviceId, run)
+    }
+    private var pendingReq: ArchiveRecord? {
+        works.pendingRequest(deviceId: deviceId, runId: run.execution?.runId)
+    }
+    private var isSilentBubble: Bool {
+        guard let plan, works.notifyPolicy(of: plan) == "silent" else { return false }
+        return (run.status == "failed" && !handled) || run.status == "waiting_user" || pendingReq != nil
     }
     private var linkedItems: [WorkItem] {
         (run.workItemIds ?? []).compactMap { works.workItem(deviceId, $0) }
@@ -832,6 +916,23 @@ struct AutomationRunCardView: View {
             return wf?.accepted != true && wf?.closed != true && wf?.queue == nil && ex == nil
         }
     }
+    private var canControlActiveRun: Bool {
+        guard run.execution != nil, works.isOnline(deviceId) else { return false }
+        return ["queued", "starting", "running", "waiting_user", "cancelling", "paused"].contains(run.status)
+    }
+    private var canRetryFailedRun: Bool {
+        run.status == "failed" && run.execution != nil && works.isOnline(deviceId)
+    }
+    private var needsChatFallbackForWaiting: Bool {
+        run.status == "waiting_user" && pendingReq == nil && run.execution != nil
+    }
+    private var hasDirectRunActions: Bool {
+        (dismissible && works.canEditWorks(deviceId))
+            || canRetryFailedRun
+            || canControlActiveRun
+            || needsChatFallbackForWaiting
+    }
+    private var maxInlineWorkItems: Int { isAttentionFeed ? 3 : 2 }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -863,6 +964,21 @@ struct AutomationRunCardView: View {
                             showDot: true,
                             tone: statusInfo.tone
                         )
+                    }
+
+                    if handled || (pendingReq != nil && run.status != "waiting_user") || isSilentBubble {
+                        HStack(spacing: 6) {
+                            if handled {
+                                WorkbenchStatusPill(text: "已处理", systemImage: "checkmark", tone: .neutral)
+                            }
+                            if pendingReq != nil && run.status != "waiting_user" {
+                                WorkbenchStatusPill(text: "需审批", showDot: true, tone: .attention)
+                            }
+                            if isSilentBubble {
+                                WorkbenchStatusPill(text: "静默冒泡", systemImage: "bell.slash", tone: .danger)
+                            }
+                            Spacer(minLength: 0)
+                        }
                     }
 
                     if let rawText = run.error ?? run.summary {
@@ -917,30 +1033,39 @@ struct AutomationRunCardView: View {
             }
             .buttonStyle(.plain)
 
+            if let pendingReq, works.isOnline(deviceId) {
+                inlinePendingRequestBox(pendingReq)
+            }
+
             if !pendingLinkedItems.isEmpty && works.canEditWorks(deviceId) {
-                VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: 9) {
                     Divider().overlay(LeverTheme.hairline)
 
-                    ForEach(pendingLinkedItems.prefix(2)) { item in
-                        HStack(spacing: 8) {
-                            Image(systemName: "sparkles")
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(LeverTheme.approvalAmber)
-                            Text(item.title)
-                                .font(.system(size: 13, weight: .medium))
-                                .foregroundStyle(LeverTheme.inkPrimary)
-                                .lineLimit(1)
-                            Spacer(minLength: 4)
+                    ForEach(pendingLinkedItems.prefix(maxInlineWorkItems)) { item in
+                        VStack(alignment: .leading, spacing: 7) {
+                            HStack(alignment: .top, spacing: 6) {
+                                Image(systemName: "sparkles")
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(LeverTheme.approvalAmber)
+                                    .padding(.top, 2)
+                                Text(item.title)
+                                    .font(.system(size: 13, weight: .medium))
+                                    .foregroundStyle(LeverTheme.inkPrimary)
+                                    .lineLimit(2)
+                                    .multilineTextAlignment(.leading)
+                            }
 
                             LiquidGlassGroup(spacing: 6) {
                                 HStack(spacing: 6) {
-                                    LiquidGlassProminentButton(title: "采纳", size: .xs) {
+                                    LiquidGlassProminentButton(title: "采纳", systemImage: "checkmark", size: .xs) {
                                         let bTask = BoardTask(deviceId: deviceId, taskId: item.id, record: "workItem", title: item.title, status: .unconfirmed)
-                                        works.workflow(bTask, "accept")
+                                        withAnimation(.spring(response: 0.25, dampingFraction: 0.88)) {
+                                            works.workflow(bTask, "accept")
+                                        }
                                         works.store.showBanner("已采纳进看板")
                                     }
                                     if let onDispatchWorkItem, works.isOnline(deviceId) {
-                                        LiquidGlassCapsuleButton(title: "派发", size: .xs) {
+                                        LiquidGlassCapsuleButton(title: "派发", systemImage: "paperplane", size: .xs) {
                                             let bTask = BoardTask(
                                                 deviceId: deviceId,
                                                 taskId: item.id,
@@ -955,8 +1080,65 @@ struct AutomationRunCardView: View {
                                             onDispatchWorkItem(bTask)
                                         }
                                     }
+                                    LiquidGlassCapsuleButton(title: "忽略", size: .xs) {
+                                        let bTask = BoardTask(deviceId: deviceId, taskId: item.id, record: "workItem", title: item.title, status: .unconfirmed)
+                                        withAnimation(.spring(response: 0.25, dampingFraction: 0.88)) {
+                                            works.workflow(bTask, "close")
+                                        }
+                                        works.store.showBanner("已忽略工作项")
+                                    }
+                                    Spacer(minLength: 0)
                                 }
                             }
+                        }
+                    }
+
+                    if pendingLinkedItems.count > maxInlineWorkItems {
+                        Button(action: onOpen) {
+                            Text("还有 \(pendingLinkedItems.count - maxInlineWorkItems) 项待确认，点开查看全部")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(LeverTheme.inkSecondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            if hasDirectRunActions {
+                VStack(alignment: .leading, spacing: 8) {
+                    Divider().overlay(LeverTheme.hairline)
+
+                    LiquidGlassGroup(spacing: 7) {
+                        HStack(spacing: 7) {
+                            if dismissible && works.canEditWorks(deviceId) {
+                                LiquidGlassCapsuleButton(title: "标为已处理", systemImage: "checkmark", size: .xs) {
+                                    setRunDone(true)
+                                }
+                            }
+
+                            if canRetryFailedRun {
+                                LiquidGlassCapsuleButton(
+                                    title: "重试",
+                                    systemImage: "arrow.clockwise",
+                                    size: .xs,
+                                    isLoading: activeControl == .retry
+                                ) {
+                                    performControl(.retry)
+                                }
+                                .disabled(activeControl != nil)
+                            }
+
+                            if canControlActiveRun {
+                                runControlButtons
+                            }
+
+                            if needsChatFallbackForWaiting, let ex = run.execution {
+                                LiquidGlassCapsuleButton(title: "前往处理", systemImage: "arrow.up.right", size: .xs) {
+                                    openExecutionChat(ex)
+                                }
+                            }
+
+                            Spacer(minLength: 0)
                         }
                     }
                 }
@@ -970,6 +1152,299 @@ struct AutomationRunCardView: View {
                     RoundedRectangle(cornerRadius: 15, style: .continuous)
                         .strokeBorder(LeverTheme.hairline, lineWidth: 0.5)
                 )
+        )
+        .contextMenu {
+            Button(action: onOpen) {
+                Label("查看运行详情", systemImage: "doc.text.magnifyingglass")
+            }
+            if works.canEditWorks(deviceId) {
+                if dismissible {
+                    Button {
+                        setRunDone(true)
+                    } label: {
+                        Label("标为已处理", systemImage: "checkmark.circle")
+                    }
+                } else if reopenable {
+                    Button {
+                        setRunDone(false)
+                    } label: {
+                        Label("恢复待处理", systemImage: "arrow.uturn.backward")
+                    }
+                }
+            }
+            if canRetryFailedRun {
+                Button {
+                    performControl(.retry)
+                } label: {
+                    Label("重试运行", systemImage: "arrow.clockwise")
+                }
+            }
+            if let ex = run.execution {
+                Button {
+                    openExecutionChat(ex)
+                } label: {
+                    Label("打开执行对话", systemImage: "bubble.left.and.bubble.right")
+                }
+            }
+        }
+        .task(id: "\(deviceId)|\(run.execution?.runId ?? "")|\(run.status)") {
+            guard run.status == "waiting_user",
+                  pendingReq == nil,
+                  let rid = run.execution?.runId, !rid.isEmpty,
+                  works.isOnline(deviceId) else { return }
+            await works.loadRunRequests(deviceId: deviceId, runId: rid)
+        }
+    }
+
+    @ViewBuilder
+    private func inlinePendingRequestBox(_ req: ArchiveRecord) -> some View {
+        let isQuestion = req.type == "question"
+        let promptTitle: String = {
+            if let title = req.title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
+                return title
+            }
+            if let text = req.text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
+                return text
+            }
+            return isQuestion ? "Agent 正在等待你回答问题" : "Agent 正在等待你确认权限"
+        }()
+        let detailSnippet: String? = {
+            guard let text = req.text?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !text.isEmpty, text != promptTitle else { return nil }
+            return text
+        }()
+
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 6) {
+                Image(systemName: isQuestion ? "questionmark.circle.fill" : "hand.raised.fill")
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(LeverTheme.approvalAmber)
+                    .padding(.top, 1.5)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(promptTitle)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(LeverTheme.inkPrimary)
+                        .lineLimit(2)
+                    if let detailSnippet {
+                        Text(detailSnippet)
+                            .font(.system(size: 11.5, design: .monospaced))
+                            .foregroundStyle(LeverTheme.inkSecondary)
+                            .lineLimit(2)
+                    }
+                }
+            }
+
+            if isQuestion {
+                HStack(spacing: 7) {
+                    LiquidGlassProminentButton(title: "去回答", systemImage: "text.bubble", size: .xs) {
+                        onOpen()
+                    }
+                    if let ex = run.execution {
+                        LiquidGlassCapsuleButton(title: "打开对话", systemImage: "arrow.up.right", size: .xs) {
+                            openExecutionChat(ex)
+                        }
+                    }
+                    Spacer(minLength: 0)
+                }
+            } else if let opts = req.options, !opts.isEmpty {
+                let hasAllowOption = opts.contains { $0.allow == true }
+                VStack(alignment: .leading, spacing: 6) {
+                    LiquidGlassGroup(spacing: 6) {
+                        HStack(spacing: 6) {
+                            ForEach(opts.prefix(3)) { opt in
+                                if opt.allow == true {
+                                    LiquidGlassProminentButton(
+                                        title: opt.name,
+                                        size: .xs,
+                                        isLoading: isAnsweringRequest
+                                    ) {
+                                        submitRequest(req, answer: RequestAnswer(allow: true, optionId: opt.id, answers: nil), allowRun: false)
+                                    }
+                                    .disabled(isAnsweringRequest)
+                                } else {
+                                    LiquidGlassCapsuleButton(
+                                        title: opt.name,
+                                        size: .xs,
+                                        isLoading: isAnsweringRequest
+                                    ) {
+                                        submitRequest(req, answer: RequestAnswer(allow: opt.allow ?? false, optionId: opt.id, answers: nil), allowRun: false)
+                                    }
+                                    .disabled(isAnsweringRequest)
+                                }
+                            }
+                            if hasAllowOption && opts.count <= 2 {
+                                LiquidGlassCapsuleButton(title: "本轮允许", size: .xs) {
+                                    submitRequest(req, answer: nil, allowRun: true)
+                                }
+                                .disabled(isAnsweringRequest)
+                            }
+                            Spacer(minLength: 0)
+                        }
+                    }
+                    if hasAllowOption && opts.count > 2 {
+                        LiquidGlassCapsuleButton(title: "本轮全部允许", size: .xs) {
+                            submitRequest(req, answer: nil, allowRun: true)
+                        }
+                        .disabled(isAnsweringRequest)
+                    }
+                }
+            } else {
+                LiquidGlassGroup(spacing: 6) {
+                    HStack(spacing: 6) {
+                        LiquidGlassProminentButton(
+                            title: "允许一次",
+                            size: .xs,
+                            isLoading: isAnsweringRequest
+                        ) {
+                            submitRequest(req, answer: req.allowOnce ?? RequestAnswer(allow: true, optionId: nil, answers: nil), allowRun: false)
+                        }
+                        .disabled(isAnsweringRequest)
+
+                        LiquidGlassCapsuleButton(title: "本轮允许", size: .xs) {
+                            submitRequest(req, answer: nil, allowRun: true)
+                        }
+                        .disabled(isAnsweringRequest)
+
+                        LiquidGlassCapsuleButton(title: "拒绝", size: .xs) {
+                            submitRequest(req, answer: RequestAnswer(allow: false, optionId: nil, answers: nil), allowRun: false)
+                        }
+                        .disabled(isAnsweringRequest)
+
+                        Spacer(minLength: 0)
+                    }
+                }
+            }
+        }
+        .padding(10)
+        .background(LeverTheme.approvalAmberSoft, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+    }
+
+    @ViewBuilder
+    private var runControlButtons: some View {
+        let busy = activeControl != nil || run.status == "cancelling"
+        if run.status == "queued" {
+            LiquidGlassCapsuleButton(
+                title: "取消排队",
+                systemImage: "xmark",
+                size: .xs,
+                isLoading: activeControl == .cancelQueued
+            ) {
+                performControl(.cancelQueued)
+            }
+            .disabled(busy)
+        } else if run.status == "paused" {
+            LiquidGlassProminentButton(
+                title: "继续",
+                systemImage: "play.fill",
+                size: .xs,
+                isLoading: activeControl == .resume
+            ) {
+                performControl(.resume)
+            }
+            .disabled(busy)
+
+            LiquidGlassCapsuleButton(
+                title: "停止",
+                systemImage: "stop.fill",
+                size: .xs,
+                isLoading: activeControl == .stop
+            ) {
+                performControl(.stop)
+            }
+            .disabled(busy)
+        } else {
+            if run.canPause == true && (run.status == "running" || run.status == "waiting_user") {
+                LiquidGlassCapsuleButton(
+                    title: "暂停",
+                    systemImage: "pause.fill",
+                    size: .xs,
+                    isLoading: activeControl == .pause
+                ) {
+                    performControl(.pause)
+                }
+                .disabled(busy)
+            }
+            LiquidGlassCapsuleButton(
+                title: "停止",
+                systemImage: "stop.fill",
+                size: .xs,
+                isLoading: activeControl == .stop
+            ) {
+                performControl(.stop)
+            }
+            .disabled(busy)
+        }
+    }
+
+    private func setRunDone(_ done: Bool) {
+        if done {
+            Haptics.success()
+        } else {
+            Haptics.light()
+        }
+        withAnimation(.spring(response: 0.26, dampingFraction: 0.88)) {
+            works.setAutomationRunDone(deviceId, run, done: done)
+        }
+        if done {
+            works.store.showBanner("已标为已处理", actionLabel: "撤销") {
+                withAnimation(.spring(response: 0.26, dampingFraction: 0.88)) {
+                    works.setAutomationRunDone(deviceId, run, done: false)
+                }
+                works.store.showBanner("已恢复到需处理")
+            }
+        } else {
+            works.store.showBanner("已恢复到需处理")
+        }
+    }
+
+    private func submitRequest(_ req: ArchiveRecord, answer: RequestAnswer?, allowRun: Bool) {
+        guard !isAnsweringRequest else { return }
+        isAnsweringRequest = true
+        Task {
+            do {
+                try await works.answerAutomationRequest(
+                    deviceId: deviceId,
+                    run: run,
+                    request: req,
+                    answer: answer,
+                    allowRun: allowRun
+                )
+                works.store.showBanner(allowRun ? "本轮已允许自动审批" : (answer?.allow == false ? "已拒绝操作" : "已批准操作"))
+            } catch {
+                works.store.showBanner("审批失败：\(error.localizedDescription)")
+            }
+            isAnsweringRequest = false
+        }
+    }
+
+    private func performControl(_ action: AutomationRunControlAction) {
+        guard activeControl == nil else { return }
+        activeControl = action
+        Task {
+            do {
+                try await works.controlAutomationRun(deviceId: deviceId, run: run, action: action)
+                let label: String = switch action {
+                case .pause: "已请求暂停"
+                case .resume: "已恢复运行"
+                case .stop: "已请求停止"
+                case .cancelQueued: "已取消排队"
+                case .retry: "已重新发起运行"
+                }
+                works.store.showBanner(label)
+            } catch {
+                works.store.showBanner("操作失败：\(error.localizedDescription)")
+            }
+            activeControl = nil
+        }
+    }
+
+    private func openExecutionChat(_ execution: TaskExecution) {
+        works.store.pendingNavigationRoute = ChatRoute(
+            deviceId: deviceId,
+            agentId: execution.agentId,
+            chatId: execution.chatId,
+            isPrivate: false,
+            initialTopicId: execution.topic == true ? execution.sessionId : nil
         )
     }
 }
@@ -1682,6 +2157,9 @@ struct RunDetailView: View {
     @State private var followUpText = ""
     @State private var isSendingFollowUp = false
     @State private var followUpError: String?
+    @State private var isAnsweringRequest = false
+    @State private var isLoadingRequest = false
+    @State private var activeControl: AutomationRunControlAction?
 
     private var run: AutomationRun? {
         if let match = works.automations[deviceId]?.runs.first(where: { $0.id == runId }) {
@@ -1704,15 +2182,43 @@ struct RunDetailView: View {
         guard let run else { return [] }
         return (run.workItemIds ?? []).compactMap { works.workItem(deviceId, $0) }
     }
+    private var pendingReq: ArchiveRecord? {
+        guard let run else { return nil }
+        return works.pendingRequest(deviceId: deviceId, runId: run.execution?.runId)
+    }
 
     var body: some View {
         ScrollView {
             if let run {
+                let trimmedError = run.error?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let trimmedSummary = run.summary?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 VStack(alignment: .leading, spacing: 14) {
                     runHeroCard(run)
 
-                    if let text = run.summary ?? run.error, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        summaryCard(run: run, text: text)
+                    if let pendingReq, works.isOnline(deviceId) {
+                        RequestActionCard(
+                            request: pendingReq,
+                            disabled: isAnsweringRequest,
+                            sourceLabel: "来自自动化运行",
+                            onSubmit: { ans, allowRun in
+                                submitRequest(run: run, req: pendingReq, answer: ans, allowRun: allowRun)
+                            },
+                            onCancelTimeout: {
+                                Task {
+                                    await works.cancelAutomationRequestTimeout(deviceId: deviceId, run: run, requestId: pendingReq.id)
+                                }
+                            }
+                        )
+                    } else if run.status == "waiting_user", let ex = run.execution {
+                        waitingFallbackCard(execution: ex)
+                    }
+
+                    if !trimmedError.isEmpty {
+                        summaryCard(title: "执行异常", text: trimmedError, isError: true)
+                    }
+
+                    if !trimmedSummary.isEmpty && trimmedSummary != trimmedError {
+                        summaryCard(title: "运行报告摘要", text: trimmedSummary, isError: false)
                     }
 
                     if !linkedWorkItems.isEmpty {
@@ -1752,37 +2258,54 @@ struct RunDetailView: View {
             }
         }
         .floatingBottomBar {
-            if let run, (run.execution != nil || (works.canEditWorks(deviceId) && run.execution?.done != true)) {
-                LiquidGlassGroup(spacing: 10) {
-                    HStack(spacing: 10) {
-                        if let execution = run.execution {
-                            LiquidGlassProminentButton(
-                                title: "打开执行对话",
-                                systemImage: "bubble.left.and.bubble.right.fill",
-                                size: .md,
-                                fullWidth: true
-                            ) {
-                                works.store.pendingNavigationRoute = ChatRoute(
-                                    deviceId: deviceId,
-                                    agentId: execution.agentId,
-                                    chatId: execution.chatId,
-                                    isPrivate: false,
-                                    initialTopicId: execution.topic == true ? execution.sessionId : nil
-                                )
+            if let run {
+                let editable = works.canEditWorks(deviceId)
+                let dismissible = editable && works.isAutomationRunDismissible(deviceId, run)
+                let reopenable = editable && works.canReopenAutomationRun(deviceId, run)
+                if run.execution != nil || dismissible || reopenable {
+                    LiquidGlassGroup(spacing: 10) {
+                        HStack(spacing: 10) {
+                            if let execution = run.execution {
+                                LiquidGlassProminentButton(
+                                    title: "打开执行对话",
+                                    systemImage: "bubble.left.and.bubble.right.fill",
+                                    size: .md,
+                                    fullWidth: true
+                                ) {
+                                    openExecutionChat(execution)
+                                }
                             }
-                        }
 
-                        if works.canEditWorks(deviceId), run.execution?.done != true {
-                            LiquidGlassCapsuleButton(title: "标为已处理", systemImage: "checkmark", size: .md) {
-                                works.markRunDone(deviceId, run)
-                                works.store.showBanner("已标为已处理")
-                                dismiss()
+                            if dismissible {
+                                if run.execution == nil {
+                                    LiquidGlassProminentButton(
+                                        title: "标为已处理",
+                                        systemImage: "checkmark",
+                                        size: .md,
+                                        fullWidth: true
+                                    ) {
+                                        setRunDone(run, done: true)
+                                    }
+                                } else {
+                                    LiquidGlassCapsuleButton(title: "标为已处理", systemImage: "checkmark", size: .md) {
+                                        setRunDone(run, done: true)
+                                    }
+                                }
+                            } else if reopenable {
+                                LiquidGlassCapsuleButton(
+                                    title: "恢复待处理",
+                                    systemImage: "arrow.uturn.backward",
+                                    size: .md,
+                                    fullWidth: run.execution == nil
+                                ) {
+                                    setRunDone(run, done: false)
+                                }
                             }
                         }
+                        .padding(.horizontal, 16)
+                        .padding(.top, 8)
+                        .padding(.bottom, 10)
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.top, 8)
-                    .padding(.bottom, 10)
                 }
             }
         }
@@ -1791,6 +2314,15 @@ struct RunDetailView: View {
         .sheet(item: $dispatchingTask) { task in
             DispatchSheet(works: works, task: task)
         }
+        .task(id: "\(deviceId)|\(runId)|\(run?.status ?? "")") {
+            guard let run,
+                  let rid = run.execution?.runId, !rid.isEmpty,
+                  works.isOnline(deviceId),
+                  ["waiting_user", "running", "starting"].contains(run.status) else { return }
+            isLoadingRequest = pendingReq == nil
+            await works.loadRunRequests(deviceId: deviceId, runId: rid, force: true)
+            isLoadingRequest = false
+        }
     }
 
     // MARK: - Cards
@@ -1798,11 +2330,20 @@ struct RunDetailView: View {
     private func runHeroCard(_ run: AutomationRun) -> some View {
         let silent = works.isSilentOutcome(run, plan: plan)
         let statusInfo = runStatusMeta(run.status, silent: silent)
+        let handled = run.status == "failed" && works.isAutomationRunDone(deviceId, run)
+        let canControl = run.execution != nil && works.isOnline(deviceId)
+        let showControls = canControl && (
+            ["queued", "starting", "running", "waiting_user", "cancelling", "paused", "failed", "interrupted"].contains(run.status)
+        )
 
         return WorkbenchCard {
             VStack(alignment: .leading, spacing: 11) {
                 HStack(spacing: 8) {
                     WorkbenchStatusPill(text: statusInfo.label, showDot: true, tone: statusInfo.tone)
+
+                    if handled {
+                        WorkbenchStatusPill(text: "已处理", systemImage: "checkmark", tone: .neutral)
+                    }
 
                     WorkbenchStatusPill(text: runTriggerLabel(run.trigger), tone: .neutral)
 
@@ -1860,20 +2401,194 @@ struct RunDetailView: View {
                         .background(LeverTheme.surfaceInset, in: Capsule())
                     }
                 }
+
+                if showControls {
+                    Divider().overlay(LeverTheme.hairline)
+                    detailRunControls(run)
+                }
             }
         }
     }
 
-    private func summaryCard(run: AutomationRun, text: String) -> some View {
+    @ViewBuilder
+    private func detailRunControls(_ run: AutomationRun) -> some View {
+        let busy = activeControl != nil || run.status == "cancelling"
+        LiquidGlassGroup(spacing: 8) {
+            HStack(spacing: 8) {
+                if run.status == "queued" {
+                    LiquidGlassCapsuleButton(
+                        title: "取消排队",
+                        systemImage: "xmark",
+                        size: .xs,
+                        isLoading: activeControl == .cancelQueued
+                    ) {
+                        performControl(run, action: .cancelQueued)
+                    }
+                    .disabled(busy)
+                } else if run.status == "paused" {
+                    LiquidGlassProminentButton(
+                        title: "继续运行",
+                        systemImage: "play.fill",
+                        size: .xs,
+                        isLoading: activeControl == .resume
+                    ) {
+                        performControl(run, action: .resume)
+                    }
+                    .disabled(busy)
+                    LiquidGlassCapsuleButton(
+                        title: "停止",
+                        systemImage: "stop.fill",
+                        size: .xs,
+                        isLoading: activeControl == .stop
+                    ) {
+                        performControl(run, action: .stop)
+                    }
+                    .disabled(busy)
+                } else if run.status == "failed" || run.status == "interrupted" {
+                    LiquidGlassCapsuleButton(
+                        title: "重试运行",
+                        systemImage: "arrow.clockwise",
+                        size: .xs,
+                        isLoading: activeControl == .retry
+                    ) {
+                        performControl(run, action: .retry)
+                    }
+                    .disabled(busy)
+                } else {
+                    if run.canPause == true && (run.status == "running" || run.status == "waiting_user") {
+                        LiquidGlassCapsuleButton(
+                            title: "暂停",
+                            systemImage: "pause.fill",
+                            size: .xs,
+                            isLoading: activeControl == .pause
+                        ) {
+                            performControl(run, action: .pause)
+                        }
+                        .disabled(busy)
+                    }
+                    LiquidGlassCapsuleButton(
+                        title: "停止运行",
+                        systemImage: "stop.fill",
+                        size: .xs,
+                        isLoading: activeControl == .stop
+                    ) {
+                        performControl(run, action: .stop)
+                    }
+                    .disabled(busy)
+                }
+                Spacer(minLength: 0)
+            }
+        }
+    }
+
+    private func waitingFallbackCard(execution: TaskExecution) -> some View {
+        WorkbenchCard(padding: 12) {
+            HStack(spacing: 10) {
+                if isLoadingRequest {
+                    ProgressView()
+                        .controlSize(.small)
+                } else {
+                    Image(systemName: "hand.raised.fill")
+                        .font(.system(size: 14))
+                        .foregroundStyle(LeverTheme.approvalAmber)
+                }
+                Text(isLoadingRequest ? "正在加载待确认内容…" : "Agent 正在等待确认，请前往对话查看详情。")
+                    .font(.system(size: 13))
+                    .foregroundStyle(LeverTheme.inkPrimary)
+                Spacer(minLength: 4)
+                LiquidGlassCapsuleButton(title: "前往处理", systemImage: "arrow.up.right", size: .xs) {
+                    openExecutionChat(execution)
+                }
+            }
+        }
+    }
+
+    private func summaryCard(title: String, text: String, isError: Bool) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            WorkbenchSectionHeader(title: run.error != nil ? "执行异常" : "运行报告摘要")
+            WorkbenchSectionHeader(title: title)
             WorkbenchCard {
                 MarkdownContentView(
                     text: text,
-                    foreground: LeverTheme.inkPrimary
+                    foreground: isError ? LeverTheme.approvalAmber : LeverTheme.inkPrimary
                 )
             }
         }
+    }
+
+    private func setRunDone(_ run: AutomationRun, done: Bool) {
+        if done {
+            Haptics.success()
+        } else {
+            Haptics.light()
+        }
+        withAnimation(.spring(response: 0.26, dampingFraction: 0.88)) {
+            works.setAutomationRunDone(deviceId, run, done: done)
+        }
+        if done {
+            works.store.showBanner("已标为已处理", actionLabel: "撤销") {
+                withAnimation(.spring(response: 0.26, dampingFraction: 0.88)) {
+                    works.setAutomationRunDone(deviceId, run, done: false)
+                }
+                works.store.showBanner("已恢复到需处理")
+            }
+        } else {
+            works.store.showBanner("已恢复到需处理")
+        }
+    }
+
+    private func submitRequest(run: AutomationRun, req: ArchiveRecord, answer: RequestAnswer?, allowRun: Bool) {
+        guard !isAnsweringRequest else { return }
+        isAnsweringRequest = true
+        Task {
+            do {
+                try await works.answerAutomationRequest(
+                    deviceId: deviceId,
+                    run: run,
+                    request: req,
+                    answer: answer,
+                    allowRun: allowRun
+                )
+                works.store.showBanner(
+                    allowRun
+                        ? "本轮已允许自动审批"
+                        : (req.type == "question" ? (answer?.allow == false ? "已忽略问题" : "已提交回答") : (answer?.allow == false ? "已拒绝操作" : "已批准操作"))
+                )
+            } catch {
+                works.store.showBanner("操作失败：\(error.localizedDescription)")
+            }
+            isAnsweringRequest = false
+        }
+    }
+
+    private func performControl(_ run: AutomationRun, action: AutomationRunControlAction) {
+        guard activeControl == nil else { return }
+        activeControl = action
+        Task {
+            do {
+                try await works.controlAutomationRun(deviceId: deviceId, run: run, action: action)
+                let label: String = switch action {
+                case .pause: "已请求暂停"
+                case .resume: "已恢复运行"
+                case .stop: "已请求停止"
+                case .cancelQueued: "已取消排队"
+                case .retry: "已重新发起运行"
+                }
+                works.store.showBanner(label)
+            } catch {
+                works.store.showBanner("操作失败：\(error.localizedDescription)")
+            }
+            activeControl = nil
+        }
+    }
+
+    private func openExecutionChat(_ execution: TaskExecution) {
+        works.store.pendingNavigationRoute = ChatRoute(
+            deviceId: deviceId,
+            agentId: execution.agentId,
+            chatId: execution.chatId,
+            isPrivate: false,
+            initialTopicId: execution.topic == true ? execution.sessionId : nil
+        )
     }
 
     private func linkedWorkItemsCard(_ items: [WorkItem]) -> some View {

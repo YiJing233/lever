@@ -16,15 +16,23 @@ struct NotesListView: View {
     let open: (NoteRoute) -> Void
     var onCreateNote: (() -> Void)? = nil
 
+    @Environment(\.colorScheme) private var scheme
     @State private var stateFilter = "active"
     @State private var projectFilter: String? = nil
     @State private var localSwipeCoordinator = SwipeRowCoordinator()
+    @State private var ftsMatchedKeys: Set<String> = []
 
     private var swipeCoordinator: SwipeRowCoordinator {
         externalSwipeCoordinator ?? localSwipeCoordinator
     }
 
     private var term: String { search.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+
+    private struct NoteListEntry: Identifiable {
+        let device: String
+        let note: TaskNoteSummary
+        var id: String { WorksStore.key(device, note.id) }
+    }
 
     private var archivedCount: Int {
         devices.reduce(0) { $0 + (works.works[$1]?.notes.filter { $0.state == "archived" }.count ?? 0) }
@@ -47,19 +55,31 @@ struct NotesListView: View {
         }
     }
 
-    private var stateScopedNotes: [(device: String, note: TaskNoteSummary)] {
+    private var stateScopedNotes: [NoteListEntry] {
         devices.flatMap { device in
             (works.works[device]?.notes ?? [])
                 .filter { $0.state == stateFilter }
-                .map { (device, $0) }
+                .map { NoteListEntry(device: device, note: $0) }
         }
-        .filter { works.matchesNoteSearch($0.device, $0.note, term: term) }
+        .filter { entry in
+            term.isEmpty
+                || works.matchesNoteSearch(entry.device, entry.note, term: term)
+                || ftsMatchedKeys.contains(entry.id)
+        }
+        .sorted { lhs, rhs in
+            let lt = works.noteUpdatedAt(lhs.device, lhs.note)
+            let rt = works.noteUpdatedAt(rhs.device, rhs.note)
+            if lt != rt { return lt > rt }
+            let cmp = lhs.note.title.localizedStandardCompare(rhs.note.title)
+            if cmp != .orderedSame { return cmp == .orderedAscending }
+            return lhs.id < rhs.id
+        }
     }
 
     private var availableProjects: [String] {
         var seen = Set<String>()
         for entry in stateScopedNotes {
-            let key = WorksStore.key(entry.device, entry.note.id)
+            let key = entry.id
             if let raw = (works.drafts[key]?.project ?? entry.note.project)?.trimmingCharacters(in: .whitespacesAndNewlines),
                !raw.isEmpty {
                 seen.insert(raw)
@@ -73,10 +93,10 @@ struct NotesListView: View {
         return projectFilter
     }
 
-    private var notes: [(device: String, note: TaskNoteSummary)] {
+    private var notes: [NoteListEntry] {
         guard let proj = activeProjectFilter else { return stateScopedNotes }
         return stateScopedNotes.filter { entry in
-            let key = WorksStore.key(entry.device, entry.note.id)
+            let key = entry.id
             let resolved = (works.drafts[key]?.project ?? entry.note.project)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             return resolved == proj
         }
@@ -149,23 +169,23 @@ struct NotesListView: View {
                         .padding(.top, 48)
                         .padding(.horizontal, 20)
                 } else {
-                    let lastNoteKey = notes.last.map { WorksStore.key($0.device, $0.note.id) }
+                    let lastNoteKey = notes.last?.id
 
                     Rectangle()
                         .fill(LeverTheme.hairline)
                         .frame(height: 0.5)
                         .padding(.top, (hasNonActive || !availableProjects.isEmpty) ? 0 : 4)
 
-                    ForEach(notes, id: \.note.id) { entry in
-                        let rowKey = WorksStore.key(entry.device, entry.note.id)
+                    ForEach(notes) { entry in
+                        let rowKey = entry.id
                         SwipeableAgentRow(
                             rowId: rowKey,
                             coordinator: swipeCoordinator,
                             style: .standard,
                             leadingActions: [],
-                            trailingActions: trailingSwipeActions(for: entry)
+                            trailingActions: trailingSwipeActions(for: (entry.device, entry.note))
                         ) {
-                            noteRow(entry)
+                            noteRow((entry.device, entry.note))
                         }
 
                         if rowKey != lastNoteKey {
@@ -204,6 +224,19 @@ struct NotesListView: View {
         .refreshable {
             swipeCoordinator.closeOpenRow()
             await works.refresh(forceReconnect: true)
+        }
+        .task(id: "\(term)|\(devices.joined(separator: ","))") {
+            guard !term.isEmpty else {
+                if !ftsMatchedKeys.isEmpty { ftsMatchedKeys = [] }
+                return
+            }
+            ftsMatchedKeys = await works.searchNoteKeys(term: term, devices: devices)
+        }
+        .onAppear {
+            NoteWebViewPool.shared.warmIfNeeded(store: works.store, isDark: scheme == .dark)
+        }
+        .onChange(of: scheme) { _, next in
+            NoteWebViewPool.shared.warmIfNeeded(store: works.store, isDark: next == .dark)
         }
     }
 
@@ -527,12 +560,15 @@ struct NoteEditorView: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.scenePhase) private var scenePhase
 
     @State private var note: TaskNote?
     @State private var title = ""
     @State private var project = ""
     @State private var markdown = ""
     @State private var mdEditingSource = false
+    @State private var isApplyingExternalMarkdown = false
+    @State private var hasLoadedIntoWeb = false
     @FocusState private var mdSourceFocused: Bool
 
     @State private var editor = NoteWebController()
@@ -549,14 +585,46 @@ struct NoteEditorView: View {
 
     private var key: String { WorksStore.key(deviceId, noteId) }
     private var draft: NoteDraft? { works.drafts[key] }
+    private var summary: TaskNoteSummary? {
+        works.works[deviceId]?.notes.first(where: { $0.id == noteId })
+    }
+    private var isKnownMarkdown: Bool {
+        note?.isMarkdown ?? (summary?.markdown == true)
+    }
+    private var isWebEditorReady: Bool {
+        !isKnownMarkdown && editor.readyNoteId == noteId
+    }
     private var currentState: String {
-        works.works[deviceId]?.notes.first(where: { $0.id == noteId })?.state ?? note?.state ?? "active"
+        summary?.state ?? note?.state ?? "active"
     }
     private var editable: Bool { works.canEditNotes(deviceId) && currentState != "deleted" }
 
     private var navTitleText: String {
-        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let raw = !title.isEmpty ? title : (draft?.title ?? works.notes[key]?.title ?? summary?.title ?? "")
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? "未命名笔记" : trimmed
+    }
+
+    private var placeholderTitle: String {
+        let raw = !title.isEmpty ? title : (draft?.title ?? works.notes[key]?.title ?? summary?.title ?? "")
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed == "未命名笔记" ? "" : trimmed
+    }
+
+    private var placeholderProject: String {
+        let raw = !project.isEmpty ? project : (draft?.project ?? works.notes[key]?.project ?? summary?.project ?? "")
+        return raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var placeholderBodyLines: [String] {
+        let text = works.cachedNotePlainText(deviceId, noteId)
+        guard !text.isEmpty else { return [] }
+        return text
+            .split(whereSeparator: \.isNewline)
+            .map { String($0).trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+            .prefix(14)
+            .map { $0 }
     }
 
     private var syncSubtitle: String? {
@@ -583,40 +651,47 @@ struct NoteEditorView: View {
         ZStack {
             LeverTheme.surface.ignoresSafeArea()
 
-            if let note {
-                if note.isMarkdown {
+            if isKnownMarkdown {
+                if let note {
                     markdownNoteBody(note: note)
                 } else {
-                    NoteWebView(
-                        controller: editor,
-                        deviceId: deviceId,
-                        works: works,
-                        isDark: scheme == .dark,
-                        onOpenWebURL: { url in
-                            if let web = PresentedWebURL(url: url) {
-                                Haptics.light()
-                                presentedWebURL = web
-                            } else {
-                                UIApplication.shared.open(url)
-                            }
-                        },
-                        onOpenNote: { linkedId in
-                            guard linkedId != noteId else { return }
-                            Haptics.light()
-                            onOpenNote?(NoteRoute(deviceId: deviceId, noteId: linkedId))
-                        },
-                        onOpenAttachment: { assetURL in
-                            Task { await openNoteAttachment(assetURL) }
-                        }
-                    )
-                    .ignoresSafeArea(.container, edges: .bottom)
+                    noteFirstFramePlaceholder
                 }
             } else {
-                ProgressView()
-                    .tint(LeverTheme.inkSecondary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                NoteWebView(
+                    controller: editor,
+                    deviceId: deviceId,
+                    works: works,
+                    isDark: scheme == .dark,
+                    onOpenWebURL: { url in
+                        if let web = PresentedWebURL(url: url) {
+                            Haptics.light()
+                            presentedWebURL = web
+                        } else {
+                            UIApplication.shared.open(url)
+                        }
+                    },
+                    onOpenNote: { linkedId in
+                        guard linkedId != noteId else { return }
+                        Haptics.light()
+                        onOpenNote?(NoteRoute(deviceId: deviceId, noteId: linkedId))
+                    },
+                    onOpenAttachment: { assetURL in
+                        Task { await openNoteAttachment(assetURL) }
+                    }
+                )
+                .ignoresSafeArea(.container, edges: .bottom)
+                .opacity(isWebEditorReady ? 1 : 0)
+                .allowsHitTesting(isWebEditorReady)
+
+                if !isWebEditorReady {
+                    noteFirstFramePlaceholder
+                        .allowsHitTesting(false)
+                        .transition(.opacity)
+                }
             }
         }
+        .animation(.easeOut(duration: 0.12), value: isWebEditorReady)
         .floatingTopBar {
             if !editor.modalOpen {
                 VStack(spacing: 0) {
@@ -730,22 +805,110 @@ struct NoteEditorView: View {
                 handover: nextHandover
             )
         }
+        .onChange(of: works.lastSaveAck) { _, ack in
+            guard let ack, ack.key == key else { return }
+            note = ack.saved
+            if !ack.saved.isMarkdown {
+                editor.ackSave(
+                    version: ack.version,
+                    editGen: ack.editGen,
+                    savedContent: ack.saved.content,
+                    title: ack.saved.title,
+                    project: ack.saved.project
+                )
+            }
+        }
         .onChange(of: works.notes[key]?.version) { _, newVersion in
-            guard draft == nil, let fresh = works.notes[key], newVersion != nil, fresh.version != note?.version else {
+            guard let fresh = works.notes[key], let newVersion, !newVersion.isEmpty else { return }
+            if fresh.version == note?.version { return }
+            if works.isLocalSavedVersion(deviceId, noteId, version: fresh.version) {
+                note = fresh
                 return
             }
-            apply(fresh)
+            applyRemote(fresh)
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .inactive || phase == .background {
+                flushPendingEdits()
+            }
         }
         .onAppear {
             wireEditorCallbacks()
+            if !hasLoadedIntoWeb, let immediate = works.notes[key] ?? works.drafts[key]?.base {
+                apply(immediate)
+            }
         }
         .onDisappear {
             flushPendingEdits()
         }
         .task(id: key) {
+            if note?.id != noteId {
+                hasLoadedIntoWeb = false
+            }
             wireEditorCallbacks()
             await load()
         }
+    }
+
+    // MARK: - First-Frame Placeholder (Eliminates White/Blank Flash Before WebView Paint)
+
+    private var noteFirstFramePlaceholder: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(placeholderTitle.isEmpty ? "未命名笔记" : placeholderTitle)
+                        .font(.system(size: 24, weight: .bold))
+                        .foregroundStyle(placeholderTitle.isEmpty ? LeverTheme.inkTertiary : LeverTheme.inkPrimary)
+                        .lineLimit(3)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                    if editable || !placeholderProject.isEmpty {
+                        HStack(spacing: 3) {
+                            Text("#")
+                                .font(.system(size: 13.5, weight: .semibold))
+                            Text(placeholderProject.isEmpty ? "添加项目标签" : placeholderProject)
+                                .font(.system(size: 13.5, weight: .medium))
+                        }
+                        .foregroundStyle(placeholderProject.isEmpty ? LeverTheme.inkTertiary : LeverTheme.inkSecondary)
+                        .frame(minHeight: 24)
+                    }
+                }
+                .padding(.horizontal, 20)
+                .padding(.top, 10)
+                .padding(.bottom, 14)
+
+                let previewLines = placeholderBodyLines
+                if !previewLines.isEmpty {
+                    VStack(alignment: .leading, spacing: 10) {
+                        ForEach(Array(previewLines.enumerated()), id: \.offset) { _, line in
+                            Text(line)
+                                .font(.system(size: 16))
+                                .foregroundStyle(LeverTheme.inkPrimary)
+                                .lineSpacing(6)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                    .padding(.horizontal, 20)
+                } else {
+                    VStack(alignment: .leading, spacing: 12) {
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .fill(LeverTheme.surfaceInset)
+                            .frame(height: 14)
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .fill(LeverTheme.surfaceInset)
+                            .frame(maxWidth: 260, minHeight: 14, maxHeight: 14)
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .fill(LeverTheme.surfaceInset)
+                            .frame(maxWidth: 200, minHeight: 14, maxHeight: 14)
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.top, 4)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .scrollIndicators(.hidden)
+        .background(LeverTheme.surface)
     }
 
     // MARK: - Navigation Trailing Controls
@@ -802,6 +965,7 @@ struct NoteEditorView: View {
                 .padding(.horizontal, 14)
                 .padding(.top, 6)
                 .onChange(of: markdown) { _, source in
+                    guard !isApplyingExternalMarkdown else { return }
                     let nextContent = TaskNote.markdownContent(source)
                     editor.content = nextContent
                     save(contentOverride: nextContent)
@@ -840,7 +1004,7 @@ struct NoteEditorView: View {
                 switch editor.focusTarget {
                 case .editor:
                     liquidFormatBar
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                        .transition(.opacity)
                 case .meta:
                     HStack {
                         Spacer(minLength: 0)
@@ -855,7 +1019,7 @@ struct NoteEditorView: View {
                     }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 6)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .transition(.opacity)
                 case .none:
                     EmptyView()
                 }
@@ -922,10 +1086,6 @@ struct NoteEditorView: View {
                         .frame(width: 35, height: 34)
                 }
                 .accessibilityLabel("插入图片")
-
-                formatButton("scribble.variable", label: "插入画板", active: editor.block == "noteWhiteboard") {
-                    editor.run(["name": "block", "block": "noteWhiteboard"])
-                }
 
                 formatButton("arrow.uturn.backward", label: "撤销", active: false) {
                     editor.run(["name": "undo"])
@@ -1189,13 +1349,39 @@ struct NoteEditorView: View {
     // MARK: - Data Loading, Sync & Inline Task Actions
 
     private func wireEditorCallbacks() {
-        editor.onChange = { content in
-            save(contentOverride: content)
+        editor.onChange = { content, editGen in
+            save(contentOverride: content, editGen: editGen)
         }
-        editor.onMetaChange = { nextTitle, nextProject in
+        editor.onMetaChange = { nextTitle, nextProject, editGen in
             title = nextTitle
             project = nextProject
-            save()
+            save(editGen: editGen)
+        }
+        editor.onRebased = { _, nextTitle, nextProject, mergedContent, editGen in
+            let safeTitle = nextTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "未命名笔记" : nextTitle
+            title = nextTitle
+            project = nextProject
+            editor.content = mergedContent
+            if let latestBase = works.notes[key] ?? note {
+                note = latestBase
+                works.rebaseNoteDraft(
+                    deviceId,
+                    noteId,
+                    newBase: latestBase,
+                    title: safeTitle,
+                    project: nextProject,
+                    content: mergedContent,
+                    editGen: editGen
+                )
+            }
+        }
+        editor.onRemoteConflict = { _ in
+            works.markNoteConflict(deviceId, noteId)
+        }
+        editor.onProcessTerminated = {
+            if let current = works.notes[key] ?? note {
+                apply(current, force: true)
+            }
         }
         editor.onCopyText = { text in
             UIPasteboard.general.string = text
@@ -1240,13 +1426,20 @@ struct NoteEditorView: View {
         }
     }
 
-    private func load() async {
+    private func load(force: Bool = false) async {
         async let handoverLoad: NoteHandover = works.loadNoteHandover(deviceId, noteId)
         let saved = await works.note(deviceId, noteId)
-        apply(saved)
+        if let saved {
+            apply(saved, force: force)
+        }
         _ = await handoverLoad
-        if draft == nil, let fresh = await works.reloadNote(deviceId, noteId), fresh.version != saved?.version {
-            apply(fresh)
+        if let fresh = await works.reloadNote(deviceId, noteId) {
+            if !hasLoadedIntoWeb || force {
+                apply(fresh, force: force)
+            } else if fresh.version != note?.version,
+                      !works.isLocalSavedVersion(deviceId, noteId, version: fresh.version) {
+                applyRemote(fresh)
+            }
         }
     }
 
@@ -1267,8 +1460,16 @@ struct NoteEditorView: View {
             }
     }
 
-    private func apply(_ saved: TaskNote?) {
+    private func setMarkdownExternal(_ source: String) {
+        guard markdown != source else { return }
+        isApplyingExternalMarkdown = true
+        markdown = source
+        isApplyingExternalMarkdown = false
+    }
+
+    private func apply(_ saved: TaskNote?, force: Bool = false) {
         guard var shown = saved ?? draft?.base else { return }
+        let baseNote = draft?.base ?? shown
         if let draft {
             shown.title = draft.title
             shown.project = draft.project ?? shown.project
@@ -1277,32 +1478,71 @@ struct NoteEditorView: View {
                 assets.append(h)
             }
         }
-        note = shown
+        note = saved ?? shown
         let isFreshBlank = (shown.title == "未命名笔记")
             && shown.content.plainText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && (shown.project?.isEmpty ?? true)
         title = isFreshBlank ? "" : shown.title
         project = shown.project ?? ""
-        markdown = shown.markdownSource
-        editor.load(
-            id: noteId,
-            title: title,
-            project: project,
-            content: shown.content,
-            agents: richAgentPayload(),
-            executions: noteExecutions,
-            workflows: noteWorkflows,
-            handover: works.handovers[key],
-            editable: editable,
-            dark: scheme == .dark
+        setMarkdownExternal(shown.markdownSource)
+        hasLoadedIntoWeb = true
+        if !shown.isMarkdown {
+            editor.load(
+                id: noteId,
+                version: baseNote.version,
+                title: title,
+                project: project,
+                content: shown.content,
+                baseContent: baseNote.content,
+                baseTitle: isFreshBlank ? "" : baseNote.title,
+                baseProject: baseNote.project ?? "",
+                agents: richAgentPayload(),
+                executions: noteExecutions,
+                workflows: noteWorkflows,
+                handover: works.handovers[key],
+                editable: editable,
+                dark: scheme == .dark,
+                force: force
+            )
+        }
+    }
+
+    /// Incrementally patches a genuine remote update into the open editor (with 3-way block merge).
+    private func applyRemote(_ fresh: TaskNote) {
+        let base = draft?.base ?? note
+        if fresh.isMarkdown {
+            guard draft == nil else { return }
+            note = fresh
+            title = fresh.title
+            project = fresh.project ?? ""
+            setMarkdownExternal(fresh.markdownSource)
+            return
+        }
+        if !hasLoadedIntoWeb {
+            apply(fresh)
+            return
+        }
+        if draft == nil {
+            note = fresh
+            title = fresh.title
+            project = fresh.project ?? ""
+        }
+        editor.applyRemote(
+            version: fresh.version,
+            title: fresh.title,
+            project: fresh.project ?? "",
+            content: fresh.content,
+            baseContent: base?.content,
+            baseTitle: base?.title,
+            baseProject: base?.project ?? ""
         )
     }
 
-    private func save(contentOverride: JSONValue? = nil) {
+    private func save(contentOverride: JSONValue? = nil, editGen: Int? = nil) {
         guard editable, let note, let content = contentOverride ?? editor.content else { return }
         let base = draft?.base ?? works.notes[key] ?? note
         let safeTitle = title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "未命名笔记" : title
-        works.editNote(deviceId, base: base, title: safeTitle, project: project, content: content, assets: assets)
+        works.editNote(deviceId, base: base, title: safeTitle, project: project, content: content, assets: assets, editGen: editGen)
     }
 
     private func flushPendingEdits() {
@@ -1487,14 +1727,14 @@ struct NoteEditorView: View {
             LiquidGlassGroup(spacing: 8) {
                 HStack(spacing: 8) {
                     LiquidGlassProminentButton(title: "另存恢复副本", size: .xs) {
-                        Task { await works.keepNoteCopy(deviceId, noteId); await load() }
+                        Task { await works.keepNoteCopy(deviceId, noteId); await load(force: true) }
                     }
                     LiquidGlassCapsuleButton(title: "覆盖为手机版", size: .xs) {
                         Task { await works.overwriteNote(deviceId, noteId) }
                     }
                     LiquidGlassCapsuleButton(title: "放弃修改", size: .xs, role: .destructive) {
                         works.discardDraft(deviceId, noteId)
-                        Task { await load() }
+                        Task { await load(force: true) }
                     }
                 }
             }
@@ -1672,8 +1912,11 @@ struct NoteWebTaskAction {
 @MainActor
 final class NoteWebController {
     @ObservationIgnored weak var webView: WKWebView?
-    @ObservationIgnored var onChange: ((JSONValue) -> Void)?
-    @ObservationIgnored var onMetaChange: ((String, String) -> Void)?
+    @ObservationIgnored var onChange: ((JSONValue, Int) -> Void)?
+    @ObservationIgnored var onMetaChange: ((String, String, Int) -> Void)?
+    @ObservationIgnored var onRebased: ((String, String, String, JSONValue, Int) -> Void)?
+    @ObservationIgnored var onRemoteConflict: ((String) -> Void)?
+    @ObservationIgnored var onProcessTerminated: (() -> Void)?
     @ObservationIgnored var onTaskAction: ((NoteWebTaskAction) -> Void)?
     @ObservationIgnored var onOpenNote: ((String) -> Void)?
     @ObservationIgnored var onCopyText: ((String) -> Void)?
@@ -1684,6 +1927,7 @@ final class NoteWebController {
     @ObservationIgnored private var pendingLoadScript: String?
     @ObservationIgnored private var pendingSyncScript: String?
     @ObservationIgnored private var loaded = false
+    @ObservationIgnored private var lastBottomInset: CGFloat = 0
 
     var content: JSONValue?
     var marks: [String] = []
@@ -1693,31 +1937,45 @@ final class NoteWebController {
     var focusTarget: NoteFocusTarget = .none
     var titleScrolled = false
     var modalOpen = false
+    var readyNoteId: String? = nil
 
     func load(
         id: String,
+        version: String = "",
         title: String,
         project: String,
         content: JSONValue,
+        baseContent: JSONValue? = nil,
+        baseTitle: String? = nil,
+        baseProject: String? = nil,
         agents: [JSONValue],
         executions: [TaskExecution],
         workflows: [TaskWorkflow],
         handover: NoteHandover?,
         editable: Bool,
-        dark: Bool
+        dark: Bool,
+        force: Bool = false
     ) {
         self.content = content
+        if readyNoteId != id || force {
+            readyNoteId = nil
+        }
         var dict: [String: JSONValue] = [
             "id": .string(id),
+            "version": .string(version),
             "title": .string(title),
             "project": .string(project),
             "content": content,
             "agents": .array(agents),
             "editable": .bool(editable),
             "dark": .bool(dark),
+            "force": .bool(force),
             "executions": encodeJSONValue(executions) ?? .array([]),
             "workflows": encodeJSONValue(workflows) ?? .array([]),
         ]
+        if let baseContent { dict["baseContent"] = baseContent }
+        if let baseTitle { dict["baseTitle"] = .string(baseTitle) }
+        if let baseProject { dict["baseProject"] = .string(baseProject) }
         if let handover, let hJSON = encodeJSONValue(handover) {
             dict["handover"] = hJSON
         }
@@ -1727,6 +1985,79 @@ final class NoteWebController {
         } else {
             pendingLoadScript = script
         }
+    }
+
+    func applyRemote(
+        version: String,
+        title: String,
+        project: String,
+        content: JSONValue,
+        baseContent: JSONValue? = nil,
+        baseTitle: String? = nil,
+        baseProject: String? = nil
+    ) {
+        guard loaded else { return }
+        var dict: [String: JSONValue] = [
+            "version": .string(version),
+            "title": .string(title),
+            "project": .string(project),
+            "content": content,
+        ]
+        if let baseContent { dict["baseContent"] = baseContent }
+        if let baseTitle { dict["baseTitle"] = .string(baseTitle) }
+        if let baseProject { dict["baseProject"] = .string(baseProject) }
+        guard let script = buildCall("applyRemote", .object(dict)) else { return }
+        evaluate(script)
+    }
+
+    func ackSave(
+        version: String,
+        editGen: Int,
+        savedContent: JSONValue?,
+        title: String?,
+        project: String?
+    ) {
+        guard loaded else { return }
+        var dict: [String: JSONValue] = [
+            "version": .string(version),
+            "editGen": .int(Int64(editGen)),
+        ]
+        if let savedContent { dict["savedContent"] = savedContent }
+        if let title { dict["title"] = .string(title) }
+        if let project { dict["project"] = .string(project) }
+        guard let script = buildCall("ackSave", .object(dict)) else { return }
+        evaluate(script)
+    }
+
+    func setBottomInset(_ px: CGFloat) {
+        let clamped = max(0, px.rounded())
+        guard abs(clamped - lastBottomInset) >= 1 else { return }
+        lastBottomInset = clamped
+        guard loaded else { return }
+        evaluate("window.leverNote.setBottomInset(\(Int(clamped)))")
+    }
+
+    func markPageLoaded() {
+        guard !loaded else { return }
+        loaded = true
+        if lastBottomInset > 0 {
+            evaluate("window.leverNote.setBottomInset(\(Int(lastBottomInset)))")
+        }
+        if let pendingLoadScript {
+            evaluate(pendingLoadScript)
+            self.pendingLoadScript = nil
+        }
+        if let pendingSyncScript {
+            evaluate(pendingSyncScript)
+            self.pendingSyncScript = nil
+        }
+    }
+
+    func markUnloadedForRecovery() {
+        loaded = false
+        readyNoteId = nil
+        pendingLoadScript = nil
+        pendingSyncScript = nil
     }
 
     func sync(
@@ -1808,25 +2139,36 @@ final class NoteWebController {
         guard let message = body as? [String: Any], let type = message["type"] as? String else { return }
         switch type {
         case "loaded":
-            loaded = true
-            if let pendingLoadScript {
-                evaluate(pendingLoadScript)
-                self.pendingLoadScript = nil
-            }
-            if let pendingSyncScript {
-                evaluate(pendingSyncScript)
-                self.pendingSyncScript = nil
+            markPageLoaded()
+        case "ready":
+            if let id = message["noteId"] as? String, !id.isEmpty {
+                readyNoteId = id
             }
         case "change":
             guard let raw = message["content"],
                   let data = try? JSONSerialization.data(withJSONObject: raw),
                   let value = try? JSONDecoder().decode(JSONValue.self, from: data) else { return }
+            let editGen = (message["editGen"] as? NSNumber)?.intValue ?? 0
             content = value
-            onChange?(value)
+            onChange?(value, editGen)
         case "metaChange":
             let nextTitle = message["title"] as? String ?? ""
             let nextProject = message["project"] as? String ?? ""
-            onMetaChange?(nextTitle, nextProject)
+            let editGen = (message["editGen"] as? NSNumber)?.intValue ?? 0
+            onMetaChange?(nextTitle, nextProject, editGen)
+        case "rebased":
+            guard let raw = message["content"],
+                  let data = try? JSONSerialization.data(withJSONObject: raw),
+                  let value = try? JSONDecoder().decode(JSONValue.self, from: data) else { return }
+            let version = message["version"] as? String ?? ""
+            let nextTitle = message["title"] as? String ?? ""
+            let nextProject = message["project"] as? String ?? ""
+            let editGen = (message["editGen"] as? NSNumber)?.intValue ?? 0
+            content = value
+            onRebased?(version, nextTitle, nextProject, value, editGen)
+        case "remoteConflict":
+            let version = message["version"] as? String ?? ""
+            onRemoteConflict?(version)
         case "state":
             marks = message["marks"] as? [String] ?? []
             block = message["block"] as? String ?? "paragraph"
@@ -1836,7 +2178,7 @@ final class NoteWebController {
             let raw = message["target"] as? String ?? "none"
             let next = NoteFocusTarget(rawValue: raw) ?? .none
             if focusTarget != next {
-                withAnimation(.spring(response: 0.25, dampingFraction: 0.88)) {
+                withAnimation(.easeOut(duration: 0.16)) {
                     focusTarget = next
                 }
             }
@@ -1908,13 +2250,187 @@ final class NoteWebController {
     }
 }
 
-private final class WeakNoteMessageProxy: NSObject, WKScriptMessageHandler {
+fileprivate final class WeakNoteMessageProxy: NSObject, WKScriptMessageHandler {
     weak var target: (any WKScriptMessageHandler)?
     init(_ target: any WKScriptMessageHandler) {
         self.target = target
     }
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         target?.userContentController(userContentController, didReceive: message)
+    }
+}
+
+@MainActor
+fileprivate final class WarmNoteWebEntry {
+    let webView: WKWebView
+    let schemeHandler: NoteSchemeHandler
+    let messageProxy: WeakNoteMessageProxy
+    var isPageLoaded = false
+
+    init(webView: WKWebView, schemeHandler: NoteSchemeHandler, messageProxy: WeakNoteMessageProxy) {
+        self.webView = webView
+        self.schemeHandler = schemeHandler
+        self.messageProxy = messageProxy
+    }
+}
+
+/// Keeps a single pre-warmed WKWebView with `mobile-note.html` + TipTap already booted
+/// so opening a note renders on the first frame without a cold WebContent white screen.
+@MainActor
+fileprivate final class NoteWebViewPool {
+    static let shared = NoteWebViewPool()
+
+    private var idleEntry: WarmNoteWebEntry?
+    private var warmupDelegate: WarmupDelegate?
+    private var memoryObserver: NSObjectProtocol?
+
+    private init() {
+        memoryObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.clearIdle()
+            }
+        }
+    }
+
+    private static let editorURL = URL(string: "lever-note://editor/mobile-note.html")!
+
+    private func makeEntry(deviceId: String, store: LeverStore?, isDark: Bool, target: any WKScriptMessageHandler, delegate: any WKNavigationDelegate) -> WarmNoteWebEntry {
+        let schemeHandler = NoteSchemeHandler(deviceId: deviceId, store: store)
+        let proxy = WeakNoteMessageProxy(target)
+        let config = WKWebViewConfiguration()
+        config.setURLSchemeHandler(schemeHandler, forURLScheme: "lever-note")
+        config.websiteDataStore = .nonPersistent()
+        config.allowsInlineMediaPlayback = true
+        config.userContentController.add(proxy, name: "leverNote")
+
+        let web = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 844), configuration: config)
+        web.isOpaque = false
+        web.navigationDelegate = delegate
+        web.scrollView.contentInsetAdjustmentBehavior = .automatic
+        web.scrollView.alwaysBounceVertical = true
+        web.scrollView.keyboardDismissMode = .interactive
+        NoteWebView.applySurfaceStyle(to: web, isDark: isDark)
+
+        let entry = WarmNoteWebEntry(webView: web, schemeHandler: schemeHandler, messageProxy: proxy)
+        web.load(URLRequest(url: Self.editorURL))
+        return entry
+    }
+
+    func warmIfNeeded(store: LeverStore?, isDark: Bool) {
+        if let entry = idleEntry {
+            NoteWebView.applySurfaceStyle(to: entry.webView, isDark: isDark)
+            if entry.isPageLoaded {
+                entry.webView.evaluateJavaScript("window.leverNote && window.leverNote.setDark && window.leverNote.setDark(\(isDark ? "true" : "false"))", completionHandler: nil)
+            }
+            return
+        }
+        let listener = WarmupDelegate(pool: self, isDark: isDark)
+        let entry = makeEntry(deviceId: "", store: store, isDark: isDark, target: listener, delegate: listener)
+        listener.entry = entry
+        warmupDelegate = listener
+        idleEntry = entry
+    }
+
+    func acquire(deviceId: String, store: LeverStore?, isDark: Bool, coordinator: NoteWebView.Coordinator) -> WarmNoteWebEntry {
+        if let entry = idleEntry {
+            idleEntry = nil
+            warmupDelegate = nil
+            entry.schemeHandler.configure(deviceId: deviceId, store: store)
+            entry.messageProxy.target = coordinator
+            entry.webView.navigationDelegate = coordinator
+            NoteWebView.applySurfaceStyle(to: entry.webView, isDark: isDark)
+            entry.webView.scrollView.isScrollEnabled = true
+            entry.webView.scrollView.setContentOffset(.zero, animated: false)
+            if entry.isPageLoaded {
+                entry.webView.evaluateJavaScript("window.leverNote && window.leverNote.setDark && window.leverNote.setDark(\(isDark ? "true" : "false"))", completionHandler: nil)
+            }
+            return entry
+        }
+        return makeEntry(deviceId: deviceId, store: store, isDark: isDark, target: coordinator, delegate: coordinator)
+    }
+
+    func release(_ entry: WarmNoteWebEntry, isDark: Bool) {
+        entry.webView.scrollView.setContentOffset(.zero, animated: false)
+        entry.webView.scrollView.isScrollEnabled = true
+        if idleEntry == nil && entry.isPageLoaded {
+            entry.webView.evaluateJavaScript(
+                "window.leverNote && window.leverNote.clear && window.leverNote.clear(); window.leverNote && window.leverNote.setDark && window.leverNote.setDark(\(isDark ? "true" : "false"));",
+                completionHandler: nil
+            )
+            let listener = WarmupDelegate(pool: self, isDark: isDark)
+            listener.entry = entry
+            entry.messageProxy.target = listener
+            entry.webView.navigationDelegate = listener
+            warmupDelegate = listener
+            idleEntry = entry
+        } else {
+            teardown(entry)
+        }
+    }
+
+    func discard(_ entry: WarmNoteWebEntry) {
+        if idleEntry === entry {
+            clearIdle()
+        }
+    }
+
+    func clearIdle() {
+        guard let entry = idleEntry else { return }
+        idleEntry = nil
+        warmupDelegate = nil
+        teardown(entry)
+    }
+
+    private func teardown(_ entry: WarmNoteWebEntry) {
+        entry.messageProxy.target = nil
+        entry.webView.configuration.userContentController.removeScriptMessageHandler(forName: "leverNote")
+        entry.webView.navigationDelegate = nil
+    }
+
+    private final class WarmupDelegate: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
+        weak var pool: NoteWebViewPool?
+        weak var entry: WarmNoteWebEntry?
+        let isDark: Bool
+
+        init(pool: NoteWebViewPool, isDark: Bool) {
+            self.pool = pool
+            self.isDark = isDark
+        }
+
+        func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+            guard let dict = message.body as? [String: Any],
+                  (dict["type"] as? String) == "loaded" else { return }
+            MainActor.assumeIsolated {
+                guard let entry else { return }
+                entry.isPageLoaded = true
+                entry.webView.evaluateJavaScript(
+                    "window.leverNote && window.leverNote.setDark && window.leverNote.setDark(\(isDark ? "true" : "false"))",
+                    completionHandler: nil
+                )
+            }
+        }
+
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            MainActor.assumeIsolated {
+                if let entry {
+                    pool?.discard(entry)
+                }
+            }
+        }
+
+        func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
+            guard let url = action.request.url,
+                  url.scheme?.lowercased() == "lever-note",
+                  url.host == "editor" else {
+                decisionHandler(.cancel)
+                return
+            }
+            decisionHandler(.allow)
+        }
     }
 }
 
@@ -1937,45 +2453,45 @@ struct NoteWebView: UIViewRepresentable {
     }
 
     func makeUIView(context: Context) -> WKWebView {
-        let config = WKWebViewConfiguration()
-        config.setURLSchemeHandler(
-            NoteSchemeHandler(deviceId: deviceId, store: works.store),
-            forURLScheme: "lever-note"
+        let entry = NoteWebViewPool.shared.acquire(
+            deviceId: deviceId,
+            store: works.store,
+            isDark: isDark,
+            coordinator: context.coordinator
         )
-        config.websiteDataStore = .nonPersistent()
-        config.allowsInlineMediaPlayback = true
-        config.userContentController.add(WeakNoteMessageProxy(context.coordinator), name: "leverNote")
-
-        let web = WKWebView(frame: .zero, configuration: config)
-        web.isOpaque = false
-        web.navigationDelegate = context.coordinator
-        web.scrollView.contentInsetAdjustmentBehavior = .automatic
-        web.scrollView.alwaysBounceVertical = true
-        web.scrollView.keyboardDismissMode = .interactive
-        applySurfaceStyle(to: web, isDark: isDark)
-
+        context.coordinator.poolEntry = entry
         context.coordinator.lastIsDark = isDark
-        controller.webView = web
-        web.load(URLRequest(url: URL(string: "lever-note://editor/mobile-note.html")!))
-        return web
+        context.coordinator.attachKeyboardObservers(for: entry.webView)
+        controller.webView = entry.webView
+        if entry.isPageLoaded {
+            controller.markPageLoaded()
+        }
+        return entry.webView
     }
 
     func updateUIView(_ web: WKWebView, context: Context) {
         context.coordinator.onOpenWebURL = onOpenWebURL
         context.coordinator.onOpenNote = onOpenNote
         context.coordinator.onOpenAttachment = onOpenAttachment
+        context.coordinator.poolEntry?.schemeHandler.configure(deviceId: deviceId, store: works.store)
         if context.coordinator.lastIsDark != isDark {
             context.coordinator.lastIsDark = isDark
-            applySurfaceStyle(to: web, isDark: isDark)
+            Self.applySurfaceStyle(to: web, isDark: isDark)
         }
     }
 
     static func dismantleUIView(_ web: WKWebView, coordinator: Coordinator) {
-        web.configuration.userContentController.removeScriptMessageHandler(forName: "leverNote")
-        web.navigationDelegate = nil
+        coordinator.detachKeyboardObservers()
+        if let entry = coordinator.poolEntry {
+            coordinator.poolEntry = nil
+            NoteWebViewPool.shared.release(entry, isDark: coordinator.lastIsDark)
+        } else {
+            web.configuration.userContentController.removeScriptMessageHandler(forName: "leverNote")
+            web.navigationDelegate = nil
+        }
     }
 
-    private func applySurfaceStyle(to web: WKWebView, isDark: Bool) {
+    static func applySurfaceStyle(to web: WKWebView, isDark: Bool) {
         web.overrideUserInterfaceStyle = isDark ? .dark : .light
         let bg = isDark
             ? UIColor(red: 0.078, green: 0.078, blue: 0.090, alpha: 1) // #141417
@@ -1990,6 +2506,9 @@ struct NoteWebView: UIViewRepresentable {
         var onOpenNote: ((String) -> Void)?
         var onOpenAttachment: ((URL) -> Void)?
         var lastIsDark: Bool = false
+        fileprivate var poolEntry: WarmNoteWebEntry?
+        private weak var observedWebView: WKWebView?
+        private var keyboardObservers: [NSObjectProtocol] = []
 
         init(
             controller: NoteWebController,
@@ -2003,9 +2522,66 @@ struct NoteWebView: UIViewRepresentable {
             self.onOpenAttachment = onOpenAttachment
         }
 
+        deinit {
+            detachKeyboardObservers()
+        }
+
+        func attachKeyboardObservers(for webView: WKWebView) {
+            detachKeyboardObservers()
+            observedWebView = webView
+            let nc = NotificationCenter.default
+            let changeObs = nc.addObserver(
+                forName: UIResponder.keyboardWillChangeFrameNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] note in
+                guard let self,
+                      let frame = (note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue,
+                      let web = self.observedWebView,
+                      let window = web.window else { return }
+                let local = web.convert(frame, from: window)
+                let overlap = max(0, web.bounds.maxY - local.minY)
+                MainActor.assumeIsolated {
+                    self.controller.setBottomInset(overlap > 0 ? overlap + 56 : 0)
+                }
+            }
+            let hideObs = nc.addObserver(
+                forName: UIResponder.keyboardWillHideNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                guard let self else { return }
+                MainActor.assumeIsolated {
+                    self.controller.setBottomInset(0)
+                }
+            }
+            keyboardObservers = [changeObs, hideObs]
+        }
+
+        func detachKeyboardObservers() {
+            for obs in keyboardObservers {
+                NotificationCenter.default.removeObserver(obs)
+            }
+            keyboardObservers.removeAll()
+        }
+
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
             let body = message.body
-            MainActor.assumeIsolated { controller.receive(body) }
+            MainActor.assumeIsolated {
+                if let dict = body as? [String: Any], (dict["type"] as? String) == "loaded" {
+                    poolEntry?.isPageLoaded = true
+                }
+                controller.receive(body)
+            }
+        }
+
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            MainActor.assumeIsolated {
+                poolEntry?.isPageLoaded = false
+                controller.markUnloadedForRecovery()
+                controller.onProcessTerminated?()
+            }
+            webView.load(URLRequest(url: URL(string: "lever-note://editor/mobile-note.html")!))
         }
 
         func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
@@ -2054,10 +2630,21 @@ struct NoteWebView: UIViewRepresentable {
 /// Serves the bundled editor, Agent avatars, and note attachments.
 /// Attachments come from the phone first so images added offline show before reaching the computer.
 final class NoteSchemeHandler: NSObject, WKURLSchemeHandler {
-    let deviceId: String
-    weak var store: LeverStore?
+    private var _deviceId: String
+    private weak var _store: LeverStore?
     private let lock = NSLock()
     private var stopped = Set<ObjectIdentifier>()
+
+    private var currentContext: (deviceId: String, store: LeverStore?) {
+        lock.withLock { (_deviceId, _store) }
+    }
+
+    func configure(deviceId: String, store: LeverStore?) {
+        lock.withLock {
+            _deviceId = deviceId
+            _store = store
+        }
+    }
 
     private static let mimeTypes: [String: String] = [
         "html": "text/html",
@@ -2079,8 +2666,8 @@ final class NoteSchemeHandler: NSObject, WKURLSchemeHandler {
     ]
 
     init(deviceId: String, store: LeverStore?) {
-        self.deviceId = deviceId
-        self.store = store
+        self._deviceId = deviceId
+        self._store = store
     }
 
     func webView(_ webView: WKWebView, start task: any WKURLSchemeTask) {
@@ -2089,7 +2676,7 @@ final class NoteSchemeHandler: NSObject, WKURLSchemeHandler {
 
         if let hash = path.split(separator: "/").last.map(String.init), path.hasPrefix("/api/tasks/note-assets/") {
             let id = ObjectIdentifier(task)
-            let device = deviceId
+            let device = currentContext.deviceId
             let preferredName = URLComponents(url: url, resolvingAgainstBaseURL: false)?
                 .queryItems?.first(where: { $0.name == "name" })?.value ?? ""
             Task {
@@ -2098,7 +2685,8 @@ final class NoteSchemeHandler: NSObject, WKURLSchemeHandler {
                 if let data = try? Data(contentsOf: local), !data.isEmpty {
                     let mime = WorkspaceAssetCache.sniffDataMIME(data, forPath: preferredName)
                     result = (data, mime)
-                } else if let fetched = try? await LeverBridge.shared.fetchBinaryWithContentType("/api/nodes/\(device)/tasks/note-assets/\(hash)"),
+                } else if !device.isEmpty,
+                          let fetched = try? await LeverBridge.shared.fetchBinaryWithContentType("/api/nodes/\(device)/tasks/note-assets/\(hash)"),
                           !fetched.data.isEmpty {
                     WorkspaceAssetCache.persistNoteAssetToDisk(hash: hash, data: fetched.data)
                     let mime = WorkspaceAssetCache.sniffDataMIME(fetched.data, rawMIME: fetched.contentType, forPath: preferredName)
@@ -2115,11 +2703,11 @@ final class NoteSchemeHandler: NSObject, WKURLSchemeHandler {
 
         if let hash = path.split(separator: "/").last.map(String.init), path.hasPrefix("/api/avatars/") {
             let id = ObjectIdentifier(task)
-            let device = deviceId
+            let (device, store) = currentContext
             Task { @MainActor in
                 var avatarData: Data?
                 var contentType = "image/png"
-                if let store = self.store,
+                if let store, !device.isEmpty,
                    let ref = LeverMedia(space: store.activeSpace?.id, device: device, kind: .avatar, id: hash) {
                     if let cached = store.media.pipeline.cache.cachedData(for: ref.originalRequest) {
                         avatarData = cached
@@ -2127,7 +2715,7 @@ final class NoteSchemeHandler: NSObject, WKURLSchemeHandler {
                         avatarData = fetched.0
                     }
                 }
-                if avatarData == nil,
+                if avatarData == nil, !device.isEmpty,
                    let fetched = try? await LeverBridge.shared.fetchBinaryWithContentType("/api/nodes/\(device)/avatars/\(hash)") {
                     avatarData = fetched.data
                     if !fetched.contentType.isEmpty { contentType = fetched.contentType }

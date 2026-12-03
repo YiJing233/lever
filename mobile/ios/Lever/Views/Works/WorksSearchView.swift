@@ -335,6 +335,7 @@ struct WorksSearchView: View {
     @State private var selectedDeviceId: String?
     @State private var scope: Scope = .all
     @State private var selectedTask: BoardTask?
+    @State private var ftsMatchedNoteKeys: Set<String> = []
     @Namespace private var scopeNamespace
 
     private enum Scope: String, CaseIterable, Identifiable {
@@ -413,14 +414,26 @@ struct WorksSearchView: View {
         return q.isEmpty ? Array(sorted.prefix(24)) : sorted
     }
 
-    private var matchedNotes: [(device: String, note: TaskNoteSummary)] {
+    private var matchedNotes: [(noteKey: String, device: String, note: TaskNoteSummary)] {
         let q = lowerTerm
-        let list: [(device: String, note: TaskNoteSummary)] = scopedDevices.flatMap { dev -> [(device: String, note: TaskNoteSummary)] in
+        let list: [(noteKey: String, device: String, note: TaskNoteSummary)] = scopedDevices.flatMap { dev -> [(noteKey: String, device: String, note: TaskNoteSummary)] in
             (works.works[dev]?.notes ?? [])
                 .filter { q.isEmpty ? $0.state == "active" : $0.state != "deleted" }
-                .map { (device: dev, note: $0) }
+                .map { (noteKey: WorksStore.key(dev, $0.id), device: dev, note: $0) }
         }
-        .filter { works.matchesNoteSearch($0.device, $0.note, term: q) }
+        .filter { entry in
+            q.isEmpty
+                || works.matchesNoteSearch(entry.device, entry.note, term: q)
+                || ftsMatchedNoteKeys.contains(entry.noteKey)
+        }
+        .sorted { lhs, rhs in
+            let lt = works.noteUpdatedAt(lhs.device, lhs.note)
+            let rt = works.noteUpdatedAt(rhs.device, rhs.note)
+            if lt != rt { return lt > rt }
+            let cmp = lhs.note.title.localizedStandardCompare(rhs.note.title)
+            if cmp != .orderedSame { return cmp == .orderedAscending }
+            return lhs.noteKey < rhs.noteKey
+        }
         return q.isEmpty ? Array(list.prefix(30)) : list
     }
 
@@ -431,7 +444,11 @@ struct WorksSearchView: View {
         let nCount = scope == .tasks ? 0 : devices.map(\.id).flatMap { dev in
             (works.works[dev]?.notes ?? [])
                 .filter { q.isEmpty ? $0.state == "active" : $0.state != "deleted" }
-                .filter { works.matchesNoteSearch(dev, $0, term: q) }
+                .filter {
+                    q.isEmpty
+                        || works.matchesNoteSearch(dev, $0, term: q)
+                        || ftsMatchedNoteKeys.contains(WorksStore.key(dev, $0.id))
+                }
         }.count
         return tCount + nCount
     }
@@ -473,8 +490,8 @@ struct WorksSearchView: View {
                     sectionLabel(term.isEmpty ? "工作笔记" : "笔记 (\(notes.count))")
                         .padding(.top, tasks.isEmpty ? 0 : 10)
                     Rectangle().fill(LeverTheme.hairline).frame(height: 0.5)
-                    ForEach(Array(notes.enumerated()), id: \.element.note.id) { idx, entry in
-                        noteResultRow(entry)
+                    ForEach(Array(notes.enumerated()), id: \.element.noteKey) { idx, entry in
+                        noteResultRow((entry.device, entry.note))
                         if idx < notes.count - 1 {
                             Rectangle()
                                 .fill(LeverTheme.hairline)
@@ -494,6 +511,13 @@ struct WorksSearchView: View {
                 presentation.requestResign()
                 onOpenNote(NoteRoute(deviceId: dev, noteId: noteId))
             }
+        }
+        .task(id: "\(lowerTerm)|\(devices.map(\.id).joined(separator: ","))") {
+            guard !lowerTerm.isEmpty else {
+                if !ftsMatchedNoteKeys.isEmpty { ftsMatchedNoteKeys = [] }
+                return
+            }
+            ftsMatchedNoteKeys = await works.searchNoteKeys(term: lowerTerm, devices: devices.map(\.id))
         }
     }
 
@@ -1028,6 +1052,15 @@ struct AutomationsSearchView: View {
                         Text(timeStr)
                             .font(.system(size: 11.5).monospacedDigit())
                             .foregroundStyle(LeverTheme.inkTertiary)
+
+                        let handled = entry.run.status == "failed" && works.isAutomationRunDone(entry.device, entry.run)
+                        if handled {
+                            WorkbenchStatusPill(
+                                text: "已处理",
+                                systemImage: "checkmark",
+                                tone: .neutral
+                            )
+                        }
 
                         WorkbenchStatusPill(
                             text: statusInfo.label,
