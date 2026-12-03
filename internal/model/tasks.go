@@ -31,16 +31,17 @@ type TaskNoteBase struct {
 }
 
 type TaskNoteSummary struct {
-	Markdown  bool          `json:"markdown,omitempty"`
-	Links     []string      `json:"links,omitempty"`
-	ID        string        `json:"id"`
-	Title     string        `json:"title"`
-	Project   string        `json:"project,omitempty"`
-	Version   string        `json:"version,omitempty"`
-	UpdatedAt int64         `json:"updatedAt,omitempty"`
-	State     TaskNoteState `json:"state"`
-	Directory string        `json:"directory,omitempty"`
-	Conflict  string        `json:"conflict,omitempty"`
+	Markdown     bool          `json:"markdown,omitempty"`
+	Links        []string      `json:"links,omitempty"`
+	SessionLinks []string      `json:"sessionLinks,omitempty"`
+	ID           string        `json:"id"`
+	Title        string        `json:"title"`
+	Project      string        `json:"project,omitempty"`
+	Version      string        `json:"version,omitempty"`
+	UpdatedAt    int64         `json:"updatedAt,omitempty"`
+	State        TaskNoteState `json:"state"`
+	Directory    string        `json:"directory,omitempty"`
+	Conflict     string        `json:"conflict,omitempty"`
 }
 
 // NoteTask is a task line written in a note.

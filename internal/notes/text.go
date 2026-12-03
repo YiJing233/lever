@@ -81,10 +81,7 @@ func Tasks(blocks []Node) []Task {
 			}
 			var title strings.Builder
 			for _, inline := range node.Content {
-				title.WriteString(inline.Text)
-				if inline.Type == "hardBreak" {
-					title.WriteByte(' ')
-				}
+				appendInlineTitle(&title, inline)
 			}
 			if task.Title = strings.Join(strings.Fields(title.String()), " "); task.Title != "" {
 				tasks = append(tasks, task)
@@ -177,13 +174,13 @@ func Text(blocks []Node, taskID string) string {
 				var attrs struct{ Title string }
 				_ = json.Unmarshal(node.Attrs, &attrs)
 				out.WriteString("[Whiteboard: " + attrs.Title + "]\n")
-			case "agentMention", "noteAsset", "noteLink":
+			case "agentMention", "noteAsset", "noteLink", "conversationLink":
 				var attrs struct{ Label, Name string }
 				_ = json.Unmarshal(node.Attrs, &attrs)
-				if node.Type == "agentMention" || node.Type == "noteLink" {
-					out.WriteString("@" + attrs.Label)
-				} else {
+				if node.Type == "noteAsset" {
 					out.WriteString("[" + attrs.Name + "]")
+				} else {
+					out.WriteString("@" + attrs.Label)
 				}
 			case "hardBreak":
 				out.WriteByte('\n')
@@ -200,16 +197,32 @@ func Text(blocks []Node, taskID string) string {
 	return strings.TrimRight(out.String(), "\n")
 }
 
-func Links(blocks []Node) []string {
+func appendInlineTitle(out *strings.Builder, inline Node) {
+	out.WriteString(inline.Text)
+	switch inline.Type {
+	case "hardBreak":
+		out.WriteByte(' ')
+	case "conversationLink":
+		var attrs struct{ Label string }
+		if len(inline.Attrs) > 0 && json.Unmarshal(inline.Attrs, &attrs) == nil {
+			if label := strings.TrimSpace(attrs.Label); label != "" {
+				out.WriteByte('@')
+				out.WriteString(label)
+			}
+		}
+	}
+}
+
+func collectNodeIDs(blocks []Node, nodeType string) []string {
 	seen := map[string]bool{}
-	var links []string
+	var ids []string
 	var visit func([]Node)
 	visit = func(nodes []Node) {
 		for _, node := range nodes {
-			if node.Type == "noteLink" {
+			if node.Type == nodeType {
 				var attrs struct{ ID string }
 				if json.Unmarshal(node.Attrs, &attrs) == nil && IDPattern.MatchString(attrs.ID) && !seen[attrs.ID] {
-					links = append(links, attrs.ID)
+					ids = append(ids, attrs.ID)
 					seen[attrs.ID] = true
 				}
 			}
@@ -217,5 +230,14 @@ func Links(blocks []Node) []string {
 		}
 	}
 	visit(blocks)
-	return links
+	return ids
+}
+
+func Links(blocks []Node) []string {
+	return collectNodeIDs(blocks, "noteLink")
+}
+
+// SessionLinks lists unique conversation session IDs referenced via conversationLink nodes.
+func SessionLinks(blocks []Node) []string {
+	return collectNodeIDs(blocks, "conversationLink")
 }

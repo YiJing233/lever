@@ -97,10 +97,7 @@ func Markers(blocks []Node) (map[string]Marker, error) {
 					}
 					var title strings.Builder
 					for _, inline := range node.Content {
-						title.WriteString(inline.Text)
-						if inline.Type == "hardBreak" {
-							title.WriteByte(' ')
-						}
+						appendInlineTitle(&title, inline)
 					}
 					tasks[attrs.TaskID] = Marker{Done: attrs.Done, Title: strings.Join(strings.Fields(title.String()), " ")}
 				} else if attrs.Done {

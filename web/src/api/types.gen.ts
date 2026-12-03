@@ -719,6 +719,7 @@ export interface TaskNoteBase {
 export interface TaskNoteSummary {
   markdown?: boolean;
   links?: string[];
+  sessionLinks?: string[];
   id: string;
   title: string;
   project?: string;

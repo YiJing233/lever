@@ -34,11 +34,12 @@ type noteCatalog struct {
 }
 
 type parsedNote struct {
-	info    fs.FileInfo
-	links   []string
-	note    model.TaskNote
-	markers map[string]notes.Marker
-	tasks   []notes.Task
+	info         fs.FileInfo
+	links        []string
+	sessionLinks []string
+	note         model.TaskNote
+	markers      map[string]notes.Marker
+	tasks        []notes.Task
 }
 
 func (p parsedNote) matches(info fs.FileInfo) bool {
@@ -143,7 +144,7 @@ func (a *App) readNotes(ctx context.Context) (noteCatalog, error) {
 				updatedAt = parsed.info.ModTime().UnixMilli()
 			}
 			catalog.summaries = append(catalog.summaries, model.TaskNoteSummary{
-				ID: note.ID, Title: note.Title, Project: note.Project, Version: note.Version, UpdatedAt: updatedAt, State: note.State, Directory: root, Markdown: markdownPath(rel), Links: parsed.links,
+				ID: note.ID, Title: note.Title, Project: note.Project, Version: note.Version, UpdatedAt: updatedAt, State: note.State, Directory: root, Markdown: markdownPath(rel), Links: parsed.links, SessionLinks: parsed.sessionLinks,
 			})
 			catalog.noteTasks[note.ID] = parsed.tasks
 		}
@@ -207,8 +208,11 @@ func decodeTaskNote(file model.FileContent) (parsedNote, error) {
 	}
 	markers, err := notes.Markers(doc.Blocks)
 	return parsedNote{
-		note:    model.TaskNote{ID: doc.ID, Title: doc.Title, Project: doc.Project, Version: file.Version, Content: body},
-		markers: markers, links: notes.Links(doc.Blocks), tasks: notes.Tasks(doc.Blocks),
+		note:         model.TaskNote{ID: doc.ID, Title: doc.Title, Project: doc.Project, Version: file.Version, Content: body},
+		markers:      markers,
+		links:        notes.Links(doc.Blocks),
+		sessionLinks: notes.SessionLinks(doc.Blocks),
+		tasks:        notes.Tasks(doc.Blocks),
 	}, err
 }
 
