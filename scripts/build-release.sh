@@ -141,7 +141,7 @@ case "$1" in
     container=$(docker run --rm -d -p 127.0.0.1::8090 "$image" --listen :8090)
     trap 'docker stop "$container" >/dev/null' EXIT
     endpoint=$(docker port "$container" 8090/tcp)
-    curl --fail --silent --show-error --retry 5 --retry-connrefused "http://$endpoint/healthz"
+    curl --fail --silent --show-error --retry 10 --retry-delay 1 --retry-all-errors "http://$endpoint/healthz"
     make hub-deploy VERSION="$VERSION"
     mv "output/remote/lever-hub-deploy-$VERSION.tar.gz" "$package_dir/"
     ;;
