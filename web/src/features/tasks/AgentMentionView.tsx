@@ -3,7 +3,7 @@ import { NodeViewWrapper, type NodeViewProps } from "@tiptap/react";
 import type { Agent } from "@/api/types.gen";
 import { Button } from "@/components/ui/button";
 import { AgentAvatar } from "@/features/agents/AgentAvatar";
-import type { TaskStatus } from "./taskDocument";
+import type { TaskStatus } from "./noteDocumentCore";
 
 export const NoteAgentsContext = createContext<ReadonlyMap<
   string,

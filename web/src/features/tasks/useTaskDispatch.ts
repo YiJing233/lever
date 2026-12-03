@@ -47,15 +47,8 @@ export async function resolveTaskSelection(
   return undefined;
 }
 
-export function taskDispatchAgent(
-  agents: Agent[],
-  agentId?: string,
-  settings?: NoteHandover,
-) {
-  const id = agentId ?? settings?.agentId;
-  if (id) return agents.find((agent) => agent.id === id);
-  return agents.length === 1 ? agents[0] : undefined;
-}
+import { taskDispatchAgent } from "./noteDocumentCore";
+export { taskDispatchAgent };
 
 export function noteHandoverQuery(id: string) {
   return {

@@ -1,36 +1,11 @@
 import { Extension } from "@tiptap/core";
 import type { Node as PMNode } from "@tiptap/pm/model";
-import { Plugin, PluginKey, TextSelection } from "@tiptap/pm/state";
+import { Plugin, PluginKey, TextSelection, type Transaction } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
-import { ReplaceStep } from "@tiptap/pm/transform";
-import type { Transaction } from "@tiptap/pm/state";
 import i18n from "@/i18n";
+import { changesNoteStructure, changesNoteHeadings } from "./noteDocumentCore";
 
-export function changesNoteStructure(tr: Transaction) {
-  return tr.steps.some((step, index) => {
-    if (
-      !(step instanceof ReplaceStep) ||
-      step.slice.openStart ||
-      step.slice.openEnd ||
-      (step.slice.size && !step.slice.content.firstChild?.isInline)
-    )
-      return true;
-    const doc = tr.docs[index],
-      from = doc.resolve(step.from);
-    return !from.parent.isTextblock || !from.sameParent(doc.resolve(step.to));
-  });
-}
-
-export function changesNoteHeadings(tr: Transaction) {
-  return (
-    changesNoteStructure(tr) ||
-    tr.steps.some(
-      (step, i) =>
-        step instanceof ReplaceStep &&
-        tr.docs[i].resolve(step.from).parent.type.name === "heading",
-    )
-  );
-}
+export { changesNoteStructure, changesNoteHeadings };
 
 type Folds = { anchors: Set<number>; decorations: DecorationSet };
 const folds = new PluginKey<Folds>("note-folds");

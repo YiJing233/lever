@@ -7,7 +7,7 @@ import {
 import { NodeSelection, type Transaction } from "@tiptap/pm/state";
 import type { EditorView } from "@tiptap/pm/view";
 import { noteImage } from "./noteAsset";
-import { taskBlocks } from "./taskDocument";
+import { taskBlocks } from "./noteDocumentCore";
 import { hasTaskCheckbox } from "./taskEditing";
 
 export function taskAtImagePosition($pos: ResolvedPos) {

@@ -14,7 +14,7 @@ import {
   taskWidgets,
   type TaskBlock,
   type TaskStatus,
-} from "./taskDocument";
+} from "./noteDocumentCore";
 import { noteTableDepth } from "./taskEditing";
 
 export type TaskLine = TaskBlock & {
@@ -72,6 +72,7 @@ export function useTaskControls({
   assignment,
   detail,
   inlineDetail,
+  mobile = false,
   onAction,
   t,
 }: {
@@ -83,6 +84,7 @@ export function useTaskControls({
   assignment?: number;
   detail?: string;
   inlineDetail?: string;
+  mobile?: boolean;
   onAction: (action: Action, pos: number, trigger: HTMLButtonElement) => void;
   t: TFunction;
 }) {
@@ -174,7 +176,7 @@ export function useTaskControls({
       // Task classes and completion already come from the paragraph's attrs.
       // A node decoration for every task makes ProseMirror scan all task ranges
       // for every paragraph, including each IME candidate update.
-      if (expanded || (!id && pos === active))
+      if (expanded || (!mobile && !id && pos === active))
         decorations.push(
           decorateBlock(pos, end, {
             ...(!id && { class: "task-line" }),
@@ -187,10 +189,11 @@ export function useTaskControls({
         name: string,
         key: string,
         configure: (button: HTMLButtonElement) => void,
+        atEnd = false,
       ) {
         return Decoration.widget(
-          pos + 1,
-          (_view, getPos) => {
+          atEnd ? end - 1 : pos + 1,
+          (view, getPos) => {
             const button = document.createElement("button");
             button.type = "button";
             button.className = buttonVariants({
@@ -204,14 +207,19 @@ export function useTaskControls({
             );
             button.addEventListener("click", () => {
               const at = getPos();
-              if (at !== undefined) callback.current(action, at - 1, button);
+              if (at === undefined) return;
+              const paraPos = atEnd
+                ? view.state.doc.resolve(at).before()
+                : at - 1;
+              callback.current(action, paraPos, button);
             });
             configure(button);
             return button;
           },
           {
-            side: action === "check" ? -2 : -1,
+            side: atEnd ? 1 : action === "check" ? -2 : -1,
             stopEvent: () => true,
+            ignoreSelection: mobile,
             key,
           },
         );
@@ -234,6 +242,7 @@ export function useTaskControls({
         );
       }
       if (
+        !mobile &&
         id &&
         line.checkbox &&
         !showStatus &&
@@ -258,7 +267,10 @@ export function useTaskControls({
           }),
         );
       }
-      if ((title || linked) && (line.listItem || line.checkbox || showStatus)) {
+      const showActionWidget = mobile
+        ? (title || linked) && (line.checkbox || showStatus)
+        : (title || linked) && (line.listItem || line.checkbox || showStatus);
+      if (showActionWidget) {
         const disabled = !showStatus && (loadingHandover || line.sending);
         const opensDialog = !showStatus && !line.oneClickAgentId;
         const mention = line.mention;
@@ -309,6 +321,7 @@ export function useTaskControls({
               inTable,
               disabled,
               opensDialog,
+              mobile,
             ]),
             (button) => {
               button.textContent = inTable ? "↗" : actionLabel;
@@ -317,6 +330,7 @@ export function useTaskControls({
               button.disabled = disabled;
               if (opensDialog) button.setAttribute("aria-haspopup", "dialog");
             },
+            mobile,
           ),
         );
       }
@@ -376,6 +390,7 @@ export function useTaskControls({
     agentSlots,
     detail,
     inlineDetail,
+    mobile,
     t,
   ]);
   return { detailSlot, agentSlots };

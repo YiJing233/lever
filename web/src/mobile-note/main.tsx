@@ -1,6 +1,7 @@
-// The iOS app edits notes with the desktop editor schema in a local web view.
+// The iOS app edits notes with the desktop editor schema in a lightweight local web view.
 // The app owns saving, sync, sheets and the floating toolbar; this page renders
-// the scrollable header (title + project) and the TipTap document with inline task controls.
+// the scrollable header (title + project) and the TipTap document with incremental
+// remote patching and client-side 3-way block merge.
 import "@/i18n";
 import i18n from "i18next";
 import {
@@ -14,7 +15,11 @@ import {
 import ReactDOM from "react-dom/client";
 import { useTranslation } from "react-i18next";
 import type { JSONContent } from "@tiptap/core";
-import { Fragment, Slice, type Node as ProseMirrorNode } from "@tiptap/pm/model";
+import {
+  Fragment,
+  Slice,
+  type Node as ProseMirrorNode,
+} from "@tiptap/pm/model";
 import type { EditorProps } from "@tiptap/pm/view";
 import { EditorContent, useEditor, type Editor } from "@tiptap/react";
 import { active } from "@/api/client";
@@ -29,20 +34,21 @@ import { textPrompt } from "@/features/chat/prompt";
 import { NoteAgentsContext } from "@/features/tasks/AgentMentionView";
 import { uploadNoteAsset, type NoteAsset } from "@/features/tasks/noteAsset";
 import {
+  agentMentionContent,
+  mergeTaskDocuments,
+  noteTaskIndex,
+  setTaskMarker,
+  taskDispatchAgent,
+  taskDocumentChange,
+  taskImages,
+  taskStatus,
+} from "@/features/tasks/noteDocumentCore";
+import { mergeNoteText } from "@/features/tasks/noteMerge";
+import {
   appendTaskBlocks,
   imageSlice,
   taskAtImagePosition,
 } from "@/features/tasks/noteImageEditing";
-import {
-  agentMentionContent,
-  noteTaskIndex,
-  parseTaskMarkdown,
-  setTaskMarker,
-  taskImages,
-  taskNoteExtensions,
-  taskPrompt,
-  taskStatus,
-} from "@/features/tasks/taskDocument";
 import {
   emptyTaskAttrs,
   hasTaskCheckbox,
@@ -50,11 +56,17 @@ import {
   noteBlockType,
   type NoteBlockType,
 } from "@/features/tasks/taskEditing";
-import { useTaskControls, type TaskLine } from "@/features/tasks/useTaskControls";
-import { taskDispatchAgent } from "@/features/tasks/useTaskDispatch";
+import {
+  useTaskControls,
+  type TaskLine,
+} from "@/features/tasks/useTaskControls";
+import {
+  mobileParseTaskMarkdown,
+  mobileTaskNoteExtensions,
+  mobileTaskPrompt,
+} from "./mobileNoteExtensions";
 import "@/index.css";
 import "@/features/tasks/tasks.css";
-import "@/features/tasks/noteBoard.css";
 import "./mobile-note.css";
 
 // Match the iOS app's Chinese interface regardless of WKWebView's default locale.
@@ -64,7 +76,10 @@ if (i18n.language !== "zh-CN") {
 
 // Custom WKURLSchemeHandler (`lever-note://`) runs in a non-secure context where
 // WebKit omits `crypto.randomUUID` and `navigator.clipboard`.
-if (typeof crypto !== "undefined" && typeof crypto.randomUUID !== "function") {
+if (
+  typeof crypto !== "undefined" &&
+  typeof crypto.randomUUID !== "function"
+) {
   crypto.randomUUID = () => {
     const bytes = new Uint8Array(16);
     crypto.getRandomValues(bytes);
@@ -97,7 +112,9 @@ function arrayBufferToBase64(buffer: ArrayBuffer): string {
   const parts: string[] = [];
   for (let i = 0; i < bytes.length; i += chunkSize) {
     parts.push(
-      String.fromCharCode(...bytes.subarray(i, Math.min(i + chunkSize, bytes.length))),
+      String.fromCharCode(
+        ...bytes.subarray(i, Math.min(i + chunkSize, bytes.length)),
+      ),
     );
   }
   return btoa(parts.join(""));
@@ -107,7 +124,9 @@ function extractAssetHash(value: string | null | undefined): string | undefined 
   if (!value) return undefined;
   const direct = /^\.assets\/([a-f0-9]{64})$/.exec(value)?.[1];
   if (direct) return direct;
-  const route = /\/api\/tasks\/note-assets\/([a-f0-9]{64})(?:$|\?)/.exec(value)?.[1];
+  const route = /\/api\/tasks\/note-assets\/([a-f0-9]{64})(?:$|\?)/.exec(
+    value,
+  )?.[1];
   return route;
 }
 
@@ -116,8 +135,8 @@ const pendingAssetUploads = new Map<
   { resolve: (asset: NoteAsset) => void; reject: (err: Error) => void }
 >();
 
-// Bridge FormData note-asset uploads (Drawnix whiteboard save, Mermaid-to-board,
-// clipboard image paste) to native WorksStore.storeAsset so they work offline and sync cleanly.
+// Bridge FormData note-asset uploads (clipboard image paste) to native
+// WorksStore.storeAsset so they work offline and sync cleanly.
 if (typeof window !== "undefined" && typeof window.fetch === "function") {
   const nativeFetch = window.fetch.bind(window);
   window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -141,7 +160,8 @@ if (typeof window !== "undefined" && typeof window.fetch === "function") {
       if (/^\/api\/tasks\/(?:notes\/[^/]+\/assets|note-assets)$/.test(pathname)) {
         const entry = init.body.get("file");
         if (entry instanceof Blob && window.webkit?.messageHandlers.leverNote) {
-          const name = entry instanceof File && entry.name ? entry.name : "asset";
+          const name =
+            entry instanceof File && entry.name ? entry.name : "asset";
           const data = arrayBufferToBase64(await entry.arrayBuffer());
           const requestId = crypto.randomUUID();
           const asset = await new Promise<NoteAsset>((resolve, reject) => {
@@ -172,16 +192,39 @@ type MobileAgent = Pick<Agent, "id" | "name"> & {
 
 type Load = {
   id: string;
+  version?: string;
   title?: string;
   project?: string;
   content: JSONContent;
+  baseContent?: JSONContent;
+  baseTitle?: string;
+  baseProject?: string;
   agents: MobileAgent[];
   executions?: TaskExecution[];
   workflows?: TaskWorkflow[];
   handover?: NoteHandover;
   editable: boolean;
   dark: boolean;
+  force?: boolean;
   loadSeq?: number;
+};
+
+type RemoteUpdate = {
+  version?: string;
+  title?: string;
+  project?: string;
+  content: JSONContent;
+  baseContent?: JSONContent;
+  baseTitle?: string;
+  baseProject?: string;
+};
+
+type SaveAck = {
+  version: string;
+  editGen: number;
+  savedContent?: JSONContent;
+  title?: string;
+  project?: string;
 };
 
 type SyncMeta = {
@@ -208,10 +251,15 @@ declare global {
   interface Window {
     leverNote: {
       load(note: Load): void;
+      applyRemote(update: RemoteUpdate): void;
+      ackSave(ack: SaveAck): void;
       sync(meta: SyncMeta): void;
       replace(content: JSONContent): void;
       command(command: Command): void;
       flush(): void;
+      clear(): void;
+      setDark(dark: boolean): void;
+      setBottomInset(px: number): void;
       resolveAsset(requestId: string, asset?: NoteAsset, error?: string): void;
     };
     webkit?: {
@@ -252,25 +300,27 @@ function toggleTaskCheckboxesOff(editor: Editor): boolean {
   return true;
 }
 
-function insertWhiteboardBlock(editor: Editor): void {
-  if (editor.chain().focus().setNoteBlock("noteWhiteboard", true).run()) {
-    return;
+function safeNodeFromJSON(
+  editor: Editor,
+  json: JSONContent | undefined,
+): ProseMirrorNode | null {
+  if (!json) return null;
+  try {
+    return editor.schema.nodeFromJSON(json);
+  } catch {
+    return null;
   }
-  const { $from } = editor.state.selection;
-  const task = taskAtImagePosition($from);
-  if (task) {
-    const tr = editor.state.tr;
-    if (
-      appendTaskBlocks(tr, task.id, [
-        editor.schema.nodes.noteWhiteboard.create(),
-      ])
-    ) {
-      isolateNoteEdit(tr);
-      editor.view.dispatch(tr.scrollIntoView());
-      return;
-    }
-  }
-  editor.chain().focus().insertContent({ type: "noteWhiteboard" }).run();
+}
+
+function applyMinimalStep(editor: Editor, target: ProseMirrorNode): boolean {
+  const step = taskDocumentChange(editor.state.doc, target);
+  if (!step) return false;
+  const tr = editor.state.tr
+    .step(step)
+    .setMeta("addToHistory", false)
+    .setMeta("remoteSync", true);
+  editor.view.dispatch(tr);
+  return true;
 }
 
 function NoteEditor({
@@ -289,14 +339,25 @@ function NoteEditor({
   }>({ pos: undefined });
 
   const titleRef = useRef<HTMLTextAreaElement>(null);
+  const projectRef = useRef<HTMLInputElement>(null);
   const headerAnchorRef = useRef<HTMLDivElement>(null);
   const titleComposing = useRef(false);
   const projectComposing = useRef(false);
   const editorComposing = useRef(false);
+  const compEndTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
+    undefined,
+  );
   const changeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
   );
   const dirtyContent = useRef(false);
+  const editGenRef = useRef(0);
+  const lastSyncedDocRef = useRef<ProseMirrorNode | null>(null);
+  const lastSyncedTitleRef = useRef<string>(note.baseTitle ?? note.title ?? "");
+  const lastSyncedProjectRef = useRef<string>(
+    note.baseProject ?? note.project ?? "",
+  );
+  const pendingRemoteRef = useRef<RemoteUpdate | null>(null);
   const lastStateSig = useRef("");
   const lastFocusTarget = useRef<FocusTarget>("none");
   const focusTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
@@ -306,6 +367,10 @@ function NoteEditor({
   const editorRef = useRef<Editor | null>(null);
   const editableRef = useRef(note.editable);
   editableRef.current = note.editable;
+  const titleStateRef = useRef(title);
+  titleStateRef.current = title;
+  const projectStateRef = useRef(project);
+  projectStateRef.current = project;
 
   useEffect(() => {
     document.body.dataset.noteEditable = String(note.editable);
@@ -315,18 +380,20 @@ function NoteEditor({
   useEffect(() => {
     if (
       note.title !== undefined &&
-      document.activeElement !== titleRef.current
+      document.activeElement !== titleRef.current &&
+      !titleComposing.current
     ) {
       setTitle(note.title);
     }
   }, [note.title]);
 
   useEffect(() => {
-    if (note.project !== undefined) {
-      const activeEl = document.activeElement;
-      if (!activeEl?.classList.contains("mobile-note-project-input")) {
-        setProject(note.project);
-      }
+    if (
+      note.project !== undefined &&
+      document.activeElement !== projectRef.current &&
+      !projectComposing.current
+    ) {
+      setProject(note.project);
     }
   }, [note.project]);
 
@@ -380,7 +447,7 @@ function NoteEditor({
           lastFocusTarget.current = resolved;
           post({ type: "focus", target: resolved });
         }
-      }, 45);
+      }, 60);
       return;
     }
     if (lastFocusTarget.current !== next) {
@@ -389,7 +456,10 @@ function NoteEditor({
     }
   }, []);
 
-  const extensions = useMemo(() => taskNoteExtensions(note.id), [note.id]);
+  const extensions = useMemo(
+    () => mobileTaskNoteExtensions(note.id),
+    [note.id],
+  );
   const agentList = useMemo(
     () =>
       note.agents.map(
@@ -434,9 +504,7 @@ function NoteEditor({
     const rev = noteTaskIndex.getState(ed.state)?.revision;
     const pos =
       $from.parent.type.name === "paragraph" &&
-      (!$from.parent.content.size ||
-        $from.parent.attrs.taskId ||
-        $from.node(-1).type.name === "listItem")
+      (!$from.parent.content.size || $from.parent.attrs.taskId)
         ? $from.before()
         : undefined;
     setSelectionState((cur) =>
@@ -449,7 +517,8 @@ function NoteEditor({
     changeTimer.current = undefined;
     if (!ed || ed.isDestroyed || !dirtyContent.current) return;
     dirtyContent.current = false;
-    post({ type: "change", content: ed.getJSON() });
+    const gen = ++editGenRef.current;
+    post({ type: "change", content: ed.getJSON(), editGen: gen });
   }, []);
 
   const scheduleContentPost = useCallback(
@@ -462,6 +531,127 @@ function NoteEditor({
       }, 120);
     },
     [flushEditorContent],
+  );
+
+  const applyRemoteUpdate = useCallback(
+    (ed: Editor, update: RemoteUpdate) => {
+      if (ed.isDestroyed) return;
+      if (editorComposing.current || ed.view.composing) {
+        pendingRemoteRef.current = update;
+        return;
+      }
+      pendingRemoteRef.current = null;
+
+      const incomingDoc = safeNodeFromJSON(ed, update.content);
+      if (!incomingDoc) return;
+
+      const baseDoc =
+        safeNodeFromJSON(ed, update.baseContent) ?? lastSyncedDocRef.current;
+      const baseTitle = update.baseTitle ?? lastSyncedTitleRef.current;
+      const baseProject = update.baseProject ?? lastSyncedProjectRef.current;
+
+      const incomingTitle = update.title ?? lastSyncedTitleRef.current;
+      const incomingProject = update.project ?? lastSyncedProjectRef.current;
+
+      const hasLocalDocChanges =
+        dirtyContent.current ||
+        (baseDoc !== null && !ed.state.doc.eq(baseDoc));
+      const hasLocalMetaChanges =
+        titleStateRef.current !== baseTitle ||
+        projectStateRef.current !== baseProject;
+
+      // Fast path: incoming doc matches current editor state verbatim.
+      if (ed.state.doc.eq(incomingDoc)) {
+        lastSyncedDocRef.current = incomingDoc;
+        lastSyncedTitleRef.current = incomingTitle;
+        lastSyncedProjectRef.current = incomingProject;
+        if (
+          update.title !== undefined &&
+          !hasLocalMetaChanges &&
+          document.activeElement !== titleRef.current
+        ) {
+          setTitle(update.title);
+        }
+        if (
+          update.project !== undefined &&
+          !hasLocalMetaChanges &&
+          document.activeElement !== projectRef.current
+        ) {
+          setProject(update.project);
+        }
+        return;
+      }
+
+      // Clean remote update with no local uncommitted changes -> minimal ReplaceStep.
+      if (!hasLocalDocChanges) {
+        applyMinimalStep(ed, incomingDoc);
+        lastSyncedDocRef.current = incomingDoc;
+        lastSyncedTitleRef.current = incomingTitle;
+        lastSyncedProjectRef.current = incomingProject;
+        if (
+          update.title !== undefined &&
+          document.activeElement !== titleRef.current
+        ) {
+          setTitle(update.title);
+          onMetaEdited(update.title, update.project ?? projectStateRef.current);
+        }
+        if (
+          update.project !== undefined &&
+          document.activeElement !== projectRef.current
+        ) {
+          setProject(update.project);
+          onMetaEdited(update.title ?? titleStateRef.current, update.project);
+        }
+        emitState(ed);
+        return;
+      }
+
+      // Local uncommitted edits exist -> attempt 3-way block merge!
+      const mergedDoc = baseDoc
+        ? mergeTaskDocuments(baseDoc, ed.state.doc, incomingDoc)
+        : null;
+      const mergedTitle = mergeNoteText(
+        baseTitle,
+        titleStateRef.current,
+        incomingTitle,
+      );
+      const mergedProject = mergeNoteText(
+        baseProject,
+        projectStateRef.current,
+        incomingProject,
+      );
+
+      if (!mergedDoc || mergedTitle === null || mergedProject === null) {
+        // True overlapping conflict — keep local edits intact and notify native layer.
+        post({ type: "remoteConflict", version: update.version ?? "" });
+        return;
+      }
+
+      applyMinimalStep(ed, mergedDoc);
+      lastSyncedDocRef.current = incomingDoc;
+      lastSyncedTitleRef.current = incomingTitle;
+      lastSyncedProjectRef.current = incomingProject;
+      if (mergedTitle !== titleStateRef.current) {
+        setTitle(mergedTitle);
+      }
+      if (mergedProject !== projectStateRef.current) {
+        setProject(mergedProject);
+      }
+      onMetaEdited(mergedTitle, mergedProject);
+      dirtyContent.current = false;
+      clearTimeout(changeTimer.current);
+      const gen = ++editGenRef.current;
+      post({
+        type: "rebased",
+        version: update.version ?? "",
+        title: mergedTitle,
+        project: mergedProject,
+        content: mergedDoc.toJSON(),
+        editGen: gen,
+      });
+      emitState(ed);
+    },
+    [emitState, onMetaEdited],
   );
 
   const insertPastedFiles = useCallback(
@@ -522,7 +712,7 @@ function NoteEditor({
           plain || $context.marks().some((mark) => mark.type.spec.code);
         const content = Fragment.fromJSON(
           view.state.schema,
-          (literal ? textPrompt(text) : parseTaskMarkdown(text)).content,
+          (literal ? textPrompt(text) : mobileParseTaskMarkdown(text)).content,
         );
         return Slice.maxOpen(content);
       },
@@ -565,7 +755,17 @@ function NoteEditor({
     content: note.content,
     editable: note.editable,
     editorProps,
-    onUpdate: ({ editor: ed }) => {
+    onCreate: ({ editor: ed }) => {
+      lastSyncedDocRef.current =
+        safeNodeFromJSON(ed, note.baseContent) ?? ed.state.doc;
+      lastSyncedTitleRef.current = note.baseTitle ?? note.title ?? "";
+      lastSyncedProjectRef.current = note.baseProject ?? note.project ?? "";
+    },
+    onUpdate: ({ editor: ed, transaction }) => {
+      if (transaction.getMeta("remoteSync")) {
+        emitState(ed);
+        return;
+      }
       scheduleContentPost(ed);
       emitState(ed);
     },
@@ -573,7 +773,15 @@ function NoteEditor({
     onTransaction: ({ editor: ed }) => emitState(ed),
     onFocus: () => reportFocus("editor"),
     onBlur: ({ editor: ed }) => {
+      // Safety reset in case iOS WebKit dropped compositionend before blur.
+      if (editorComposing.current) {
+        clearTimeout(compEndTimer.current);
+        editorComposing.current = false;
+      }
       flushEditorContent(ed);
+      if (pendingRemoteRef.current) {
+        applyRemoteUpdate(ed, pendingRemoteRef.current);
+      }
       reportFocus("none");
     },
   });
@@ -586,31 +794,82 @@ function NoteEditor({
     }
   }, [editor, note.editable]);
 
-  // Apply content updates that arrived via `load` for the same note ID before or after mount.
+  // Only perform full reset on explicit force reload (e.g. discardDraft).
+  // Normal remote updates use incremental `applyRemote` so DOM/scroll/IME never flicker.
   useEffect(() => {
     const seq = note.loadSeq ?? 0;
     if (!editor || editor.isDestroyed || appliedLoadSeq.current === seq) return;
     appliedLoadSeq.current = seq;
-    if (dirtyContent.current) return;
+    if (!note.force) return;
+    clearTimeout(changeTimer.current);
+    dirtyContent.current = false;
+    pendingRemoteRef.current = null;
     const { from } = editor.state.selection;
     editor.commands.setContent(note.content, { emitUpdate: false });
     editor.commands.setTextSelection(
       Math.min(from, editor.state.doc.content.size),
     );
+    lastSyncedDocRef.current =
+      safeNodeFromJSON(editor, note.baseContent) ?? editor.state.doc;
+    lastSyncedTitleRef.current = note.baseTitle ?? note.title ?? "";
+    lastSyncedProjectRef.current = note.baseProject ?? note.project ?? "";
+    if (note.title !== undefined) setTitle(note.title);
+    if (note.project !== undefined) setProject(note.project);
     emitState(editor);
-  }, [editor, note.loadSeq, note.content, emitState]);
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        post({ type: "ready", noteId: note.id, loadSeq: seq });
+      });
+    });
+  }, [
+    editor,
+    note.id,
+    note.loadSeq,
+    note.force,
+    note.content,
+    note.baseContent,
+    note.baseTitle,
+    note.baseProject,
+    note.title,
+    note.project,
+    emitState,
+  ]);
 
   useEffect(() => {
     if (!editor) return;
     const dom = editor.view.dom;
+    const finishComposition = () => {
+      clearTimeout(compEndTimer.current);
+      // Defer 1 tick so ProseMirror commits the composed CJK characters first.
+      compEndTimer.current = setTimeout(() => {
+        editorComposing.current = false;
+        if (editor.isDestroyed) return;
+        if (pendingRemoteRef.current) {
+          applyRemoteUpdate(editor, pendingRemoteRef.current);
+        }
+        if (dirtyContent.current) {
+          scheduleContentPost(editor);
+        }
+      }, 0);
+    };
     const onCompStart = () => {
+      clearTimeout(compEndTimer.current);
       editorComposing.current = true;
       clearTimeout(changeTimer.current);
     };
     const onCompEnd = () => {
-      editorComposing.current = false;
-      if (dirtyContent.current) {
-        scheduleContentPost(editor);
+      finishComposition();
+    };
+    // Guard against iOS WebKit dropping compositionend (e.g. tapping suggestion bar
+    // or switching keyboard), which would otherwise freeze saves permanently.
+    const onInput = (event: Event) => {
+      const inputEvent = event as InputEvent;
+      if (
+        editorComposing.current &&
+        !inputEvent.isComposing &&
+        !editor.view.composing
+      ) {
+        finishComposition();
       }
     };
     const onClick = (event: MouseEvent) => {
@@ -634,7 +893,9 @@ function NoteEditor({
         "figure[data-note-asset] a[href]",
       );
       if (assetAnchor) {
-        const figure = assetAnchor.closest<HTMLElement>("figure[data-note-asset]");
+        const figure = assetAnchor.closest<HTMLElement>(
+          "figure[data-note-asset]",
+        );
         const hash =
           extractAssetHash(figure?.dataset.noteAsset) ??
           extractAssetHash(assetAnchor.getAttribute("href"));
@@ -655,7 +916,9 @@ function NoteEditor({
         }
       }
 
-      const boardImg = target.closest<HTMLImageElement>(".note-board-card > img");
+      const boardImg = target.closest<HTMLImageElement>(
+        ".note-board-card > img",
+      );
       if (boardImg) {
         const hash = extractAssetHash(boardImg.getAttribute("src"));
         event.preventDefault();
@@ -697,16 +960,21 @@ function NoteEditor({
     };
     dom.addEventListener("compositionstart", onCompStart);
     dom.addEventListener("compositionend", onCompEnd);
+    dom.addEventListener("input", onInput);
     dom.addEventListener("click", onClick);
     return () => {
+      clearTimeout(compEndTimer.current);
       dom.removeEventListener("compositionstart", onCompStart);
       dom.removeEventListener("compositionend", onCompEnd);
+      dom.removeEventListener("input", onInput);
       dom.removeEventListener("click", onClick);
     };
-  }, [editor, flushEditorContent, scheduleContentPost]);
+  }, [editor, flushEditorContent, scheduleContentPost, applyRemoteUpdate]);
 
   const doc = editor?.state.doc;
-  const indexed = editor ? noteTaskIndex.getState(editor.state)?.blocks : undefined;
+  const indexed = editor
+    ? noteTaskIndex.getState(editor.state)?.blocks
+    : undefined;
   const agentNames = useMemo(
     () => new Map(agentList.map(({ id, name }) => [id, name])),
     [agentList],
@@ -720,10 +988,9 @@ function NoteEditor({
       const status = taskStatus(block, execution, workflow);
       const executionAgentId = execution?.agentId ?? workflow?.queue?.agentId;
       const agentId = executionAgentId ?? block.agentId;
-      const oneClickAgentId =
-        note.handover?.oneClick
-          ? taskDispatchAgent(availableAgents, block.agentId, note.handover)?.id
-          : undefined;
+      const oneClickAgentId = note.handover?.oneClick
+        ? taskDispatchAgent(availableAgents, block.agentId, note.handover)?.id
+        : undefined;
       const linked = !!execution || status === "queued" || status === "closed";
       const busy =
         !note.editable ||
@@ -799,7 +1066,7 @@ function NoteEditor({
         mode: "handover",
         taskId: id,
         title: line.title,
-        prompt: taskPrompt(line),
+        prompt: mobileTaskPrompt(line),
         images: taskImages(line),
         done: line.done,
         agentId: line.agentId ?? null,
@@ -815,20 +1082,53 @@ function NoteEditor({
     lines,
     active: note.editable ? selectionState.pos : undefined,
     loadingHandover: false,
+    mobile: true,
     onAction: (action, pos) => handleTaskAction(action, pos),
     t,
   });
 
   useEffect(() => {
     if (!editor) return;
+    window.leverNote.applyRemote = (update) => {
+      applyRemoteUpdate(editor, update);
+    };
+    window.leverNote.ackSave = (ack) => {
+      if (editor.isDestroyed) return;
+      const savedDoc = safeNodeFromJSON(editor, ack.savedContent);
+      if (ack.editGen >= editGenRef.current && !dirtyContent.current) {
+        // Server may have merged concurrent remote blocks during PUT; patch only the diff.
+        if (savedDoc && !editor.state.doc.eq(savedDoc)) {
+          if (editorComposing.current || editor.view.composing) {
+            pendingRemoteRef.current = {
+              version: ack.version,
+              title: ack.title,
+              project: ack.project,
+              content: ack.savedContent!,
+            };
+            return;
+          }
+          applyMinimalStep(editor, savedDoc);
+          emitState(editor);
+        }
+        lastSyncedDocRef.current = savedDoc ?? editor.state.doc;
+        if (ack.title !== undefined) lastSyncedTitleRef.current = ack.title;
+        if (ack.project !== undefined)
+          lastSyncedProjectRef.current = ack.project;
+        return;
+      }
+      // Newer local edits happened during save RTT. If the server merged remote
+      // blocks into savedDoc, rebase our newer local typing onto savedDoc.
+      if (savedDoc && ack.savedContent) {
+        applyRemoteUpdate(editor, {
+          version: ack.version,
+          title: ack.title,
+          project: ack.project,
+          content: ack.savedContent,
+        });
+      }
+    };
     window.leverNote.replace = (content) => {
-      if (dirtyContent.current) return;
-      const { from } = editor.state.selection;
-      editor.commands.setContent(content, { emitUpdate: false });
-      editor.commands.setTextSelection(
-        Math.min(from, editor.state.doc.content.size),
-      );
-      emitState(editor);
+      applyRemoteUpdate(editor, { content });
     };
     window.leverNote.flush = () => {
       flushEditorContent(editor);
@@ -851,9 +1151,7 @@ function NoteEditor({
         case "block":
           if (command.block === "task" && toggleTaskCheckboxesOff(editor)) {
             editor.commands.focus();
-          } else if (command.block === "noteWhiteboard") {
-            insertWhiteboardBlock(editor);
-          } else {
+          } else if (command.block !== "noteWhiteboard") {
             chain.setNoteBlock(command.block, true).run();
           }
           break;
@@ -875,12 +1173,42 @@ function NoteEditor({
       emitState(editor);
     };
     emitState(editor);
-    post({ type: "ready" });
-  }, [editor, emitState, flushEditorContent, reportFocus]);
+  }, [
+    editor,
+    emitState,
+    flushEditorContent,
+    reportFocus,
+    applyRemoteUpdate,
+  ]);
+
+  // Signal native layer once ProseMirror has actually painted its first frame for this note.
+  useEffect(() => {
+    if (!editor) return;
+    let cancelled = false;
+    let raf2 = 0;
+    const raf1 = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(() => {
+        if (!cancelled) {
+          post({ type: "ready", noteId: note.id });
+        }
+      });
+    });
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(raf1);
+      cancelAnimationFrame(raf2);
+    };
+  }, [editor, note.id]);
 
   const emitMeta = (nextTitle: string, nextProject: string) => {
     onMetaEdited(nextTitle, nextProject);
-    post({ type: "metaChange", title: nextTitle, project: nextProject });
+    const gen = ++editGenRef.current;
+    post({
+      type: "metaChange",
+      title: nextTitle,
+      project: nextProject,
+      editGen: gen,
+    });
   };
 
   const showProjectRow = note.editable || project.trim().length > 0;
@@ -933,6 +1261,7 @@ function NoteEditor({
                 #
               </span>
               <input
+                ref={projectRef}
                 type="text"
                 maxLength={60}
                 className="mobile-note-project-input"
@@ -981,33 +1310,57 @@ function App() {
   const loadSeq = useRef(0);
 
   useEffect(() => {
-    let lastModalOpen = false;
-    const checkModal = () => {
-      const open = Boolean(document.querySelector(".note-board-dialog"));
-      if (open !== lastModalOpen) {
-        lastModalOpen = open;
-        post({ type: "modal", open });
-      }
-    };
-    const observer = new MutationObserver(checkModal);
-    observer.observe(document.body, { childList: true, subtree: true });
-    return () => observer.disconnect();
-  }, []);
-
-  useEffect(() => {
     const applyDark = (dark: boolean) => {
       document.documentElement.classList.toggle("dark", dark);
+      document.documentElement.classList.toggle("light", !dark);
       document.documentElement.style.colorScheme = dark ? "dark" : "light";
+    };
+
+    window.leverNote.setDark = (dark: boolean) => {
+      applyDark(dark);
+    };
+
+    window.leverNote.clear = () => {
+      current.current = undefined;
+      setNote(undefined);
+      window.scrollTo(0, 0);
+    };
+
+    window.leverNote.setBottomInset = (px: number) => {
+      const safe = Number.isFinite(px) && px > 0 ? Math.round(px) : 0;
+      document.documentElement.style.setProperty(
+        "--mobile-keyboard-inset",
+        `${safe}px`,
+      );
     };
 
     window.leverNote.load = (next) => {
       applyDark(next.dark);
       const seq = ++loadSeq.current;
-      if (current.current === next.id) {
+      if (current.current === next.id && !next.force) {
+        // Same note without force reset: apply metadata + incremental remote patch only!
         setNote((prev) =>
-          prev ? { ...prev, ...next, loadSeq: seq } : { ...next, loadSeq: seq },
+          prev
+            ? {
+                ...prev,
+                editable: next.editable,
+                dark: next.dark,
+                agents: next.agents,
+                executions: next.executions,
+                workflows: next.workflows,
+                handover: next.handover,
+              }
+            : { ...next, loadSeq: seq },
         );
-        window.leverNote.replace(next.content);
+        window.leverNote.applyRemote({
+          version: next.version,
+          title: next.title,
+          project: next.project,
+          content: next.content,
+          baseContent: next.baseContent,
+          baseTitle: next.baseTitle,
+          baseProject: next.baseProject,
+        });
         return;
       }
       current.current = next.id;
@@ -1050,23 +1403,30 @@ function App() {
     post({ type: "loaded" });
   }, []);
 
+  const handleMetaEdited = useCallback((title: string, project: string) => {
+    setNote((prev) => (prev ? { ...prev, title, project } : prev));
+  }, []);
+
   return note ? (
     <NoteEditor
       key={note.id}
       note={note}
-      onMetaEdited={(title, project) => {
-        setNote((prev) => (prev ? { ...prev, title, project } : prev));
-      }}
+      onMetaEdited={handleMetaEdited}
     />
   ) : null;
 }
 
 window.leverNote = {
   load() {},
+  applyRemote() {},
+  ackSave() {},
   sync() {},
   replace() {},
   command() {},
   flush() {},
+  clear() {},
+  setDark() {},
+  setBottomInset() {},
   resolveAsset() {},
 };
 ReactDOM.createRoot(document.getElementById("root")!).render(<App />);

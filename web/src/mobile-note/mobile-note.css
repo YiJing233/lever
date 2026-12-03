@@ -13,13 +13,14 @@ body,
 
 html {
   scroll-padding-top: 76px;
-  scroll-padding-bottom: 96px;
+  scroll-padding-bottom: calc(var(--mobile-keyboard-inset, 0px) + 96px);
   background: var(--background);
 }
 
 /* Match iOS LeverTheme.surface (#ffffff light / #141417 dark) pixel-for-pixel */
 :root {
   --background: #ffffff;
+  --mobile-keyboard-inset: 0px;
 }
 
 .dark {
@@ -49,7 +50,7 @@ body {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  padding: 10px 18px 8px;
+  padding: 10px 20px 8px;
 }
 
 .mobile-note-title-input {
@@ -117,9 +118,10 @@ body {
 
 /* Main TipTap body spacing & touch ergonomics */
 .mobile-note-editor {
-  --note-start-gutter: 18px;
-  --note-end-gutter: 18px;
-  padding-block: 6px 36vh;
+  --note-start-gutter: 20px;
+  --note-end-gutter: 20px;
+  padding-block-start: 6px;
+  padding-block-end: max(36vh, calc(var(--mobile-keyboard-inset, 0px) + 96px));
 }
 
 .mobile-note-editor .ProseMirror {
@@ -129,69 +131,85 @@ body {
   line-height: 1.68;
 }
 
-/* Crisp bullet, numbered, and nested lists on iOS */
+/* Crisp bullet, numbered, and deeply nested lists on iOS WebKit.
+   Never apply display:flow-root to li > p (it breaks WebKit ::marker layout). */
 .mobile-note-editor .task-note-prose {
-  --note-list-indent: 26px;
+  --note-list-indent: 28px;
 }
 
-.mobile-note-editor .task-note-prose :is(ul, ol) {
-  margin-block: 6px;
-  padding-inline-start: var(--note-list-indent);
+.mobile-note-editor .task-note-prose p:has(> .task-line-status) {
+  display: block;
 }
 
 .mobile-note-editor .task-note-prose ul {
+  margin-block: 6px;
+  padding-inline-start: var(--note-list-indent);
   list-style-type: disc;
+  list-style-position: outside;
+}
+
+.mobile-note-editor .task-note-prose ol {
+  margin-block: 6px;
+  padding-inline-start: 32px;
+  list-style-type: decimal;
+  list-style-position: outside;
 }
 
 .mobile-note-editor .task-note-prose ul ul {
   list-style-type: circle;
+  margin-block: 3px;
 }
 
 .mobile-note-editor .task-note-prose ul ul ul {
   list-style-type: square;
 }
 
-.mobile-note-editor .task-note-prose ol {
-  list-style-type: decimal;
-}
-
 .mobile-note-editor .task-note-prose ol ol {
   list-style-type: lower-alpha;
+  margin-block: 3px;
+}
+
+.mobile-note-editor .task-note-prose ol ol ol {
+  list-style-type: lower-roman;
 }
 
 .mobile-note-editor .task-note-prose li {
   margin-block: 3px;
 }
 
+.mobile-note-editor .task-note-prose li > p {
+  margin-block: 2px;
+}
+
 .mobile-note-editor .task-note-prose li::marker {
   color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
 }
 
 .mobile-note-editor .task-note-prose li:has(> p[data-task-checkbox="true"]:first-child) {
   list-style-type: none;
 }
 
-/* Keep ordinary bullet/numbered list items clean instead of floating a Handover
-   pill on every unmarked <li>; show the trigger only on marked tasks or the focused line. */
-.mobile-note-editor .task-note-prose p:not(.task-line) > .task-line-status[data-status="todo"],
+/* Prevent negative margin clipping of task checkboxes inside quote/callout/table cells */
+.mobile-note-editor .task-note-prose :is(blockquote, aside[data-note-callout], td, th) ul,
+.mobile-note-editor .task-note-prose :is(blockquote, aside[data-note-callout], td, th) ol {
+  padding-inline-start: 26px;
+}
+
+.mobile-note-editor .task-note-prose :is(blockquote, aside[data-note-callout], td, th) li > p[data-task-checkbox="true"]:first-child {
+  margin-inline-start: -22px;
+  padding-inline-start: 26px;
+}
+
 .mobile-note-editor .ProseMirror[contenteditable="false"] .task-line-status[data-status="todo"] {
   display: none;
 }
 
-.mobile-note-editor .task-note-prose p:not(.task-line) {
-  display: block;
-}
-
-/* Prevent invisible desktop hover fold gutters from intercepting touch taps at line start */
-.mobile-note-editor .note-fold-toggle:not([aria-expanded="false"]) {
-  pointer-events: none;
-}
-
-/* Generous touch target & crisp alignment for task checkboxes on mobile */
+/* Generous touch target & crisp non-clipping alignment for task checkboxes on mobile */
 .mobile-note-editor .task-line-check {
-  width: 32px;
+  width: var(--note-list-indent);
   min-height: 28px;
-  inset-inline-start: -4px;
+  inset-inline-start: 0;
   display: grid;
   place-items: center;
   touch-action: manipulation;
@@ -213,17 +231,24 @@ body {
   font-weight: 700;
 }
 
-/* Compact inline handover / status trigger pill on task lines */
+/* Trailing inline handover / status trigger pill (no float / no BFC breakage) */
 .mobile-note-editor .task-line-status {
-  height: 23px;
+  float: none;
+  display: inline-flex;
+  align-items: center;
+  vertical-align: 1px;
+  height: 22px;
+  max-width: 100%;
   padding-inline: 8px;
-  margin-block-start: 2px;
+  margin-block-start: 0;
+  margin-inline-start: 6px;
   border-radius: 999px;
   background: var(--secondary);
   color: var(--muted-foreground);
   font-size: 11.5px;
   font-weight: 550;
-  line-height: 23px;
+  line-height: 1;
+  white-space: nowrap;
   touch-action: manipulation;
 }
 
@@ -249,64 +274,143 @@ body {
 }
 
 /* Disable content-visibility:auto inside UIScrollView-driven WKWebView so offscreen
-   code blocks, Mermaid diagrams, and Drawnix whiteboards never fail to paint on scroll. */
+   code blocks and whiteboards never fail to paint on scroll. */
 .mobile-note-editor .note-board-card,
 .mobile-note-editor .note-code-block {
   content-visibility: visible;
   contain-intrinsic-size: none;
 }
 
-/* Images, whiteboards & code blocks responsive layout on narrow screens */
+/* Lightweight mobile code block styling */
+.mobile-note-editor .mobile-code-tools {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+  background: color-mix(in srgb, var(--secondary) 65%, transparent);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.mobile-note-editor .mobile-code-tools::-webkit-scrollbar {
+  display: none;
+}
+
+.mobile-note-editor .mobile-code-lang-select {
+  height: 24px;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--background);
+  color: var(--muted-foreground);
+  font-size: 12px;
+  font-family: var(--font-mono);
+  outline: none;
+}
+
+.mobile-note-editor .mobile-code-caption-input {
+  flex: 1;
+  min-width: 84px;
+  max-width: 180px;
+  height: 24px;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--background);
+  color: var(--foreground);
+  font-size: 12px;
+  outline: none;
+}
+
+.mobile-note-editor .mobile-code-spacer {
+  flex: 1;
+}
+
+.mobile-note-editor .mobile-code-tool-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted-foreground);
+  touch-action: manipulation;
+}
+
+.mobile-note-editor .mobile-code-tool-btn[aria-pressed="true"] {
+  background: var(--secondary);
+  color: var(--foreground);
+}
+
+/* Images & lossless read-only whiteboard cards on mobile */
 .mobile-note-editor .task-note-prose img {
   max-width: 100%;
   height: auto;
   border-radius: 6px;
 }
 
-.mobile-note-editor .note-board-card {
+.mobile-note-editor .mobile-board-card {
+  border: 1px solid var(--border);
   border-radius: 10px;
+  overflow: hidden;
   background: var(--card);
 }
 
-.mobile-note-editor .note-board-card > img {
+.mobile-note-editor .mobile-board-card > img {
+  display: block;
+  width: 100%;
+  height: auto;
   cursor: zoom-in;
 }
 
-.mobile-note-editor .note-code-tools {
-  flex-wrap: nowrap;
+.mobile-note-editor .mobile-board-placeholder {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 24px 16px;
+  color: var(--muted-foreground);
+  font-size: 13px;
+}
+
+.mobile-note-editor .mobile-board-caption {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--border);
+  color: var(--muted-foreground);
+  font-size: 12.5px;
+}
+
+.mobile-note-editor .mobile-board-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--foreground);
+  font-weight: 500;
+}
+
+.mobile-note-editor .mobile-board-hint {
+  font-size: 11px;
+  color: var(--muted-foreground);
+  flex-shrink: 0;
+}
+
+/* Tables scroll horizontally cleanly on narrow iPhone viewports */
+.mobile-note-editor .tableWrapper {
   overflow-x: auto;
-  scrollbar-width: none;
-}
-
-.mobile-note-editor .note-code-tools::-webkit-scrollbar {
-  display: none;
-}
-
-/* Hide edit-only triggers when the note is opened read-only */
-body[data-note-editable="false"] .mobile-note-editor .note-board-caption button,
-body[data-note-editable="false"] .mobile-note-editor .note-code-tools button:has(svg.lucide-presentation),
-body[data-note-editable="false"] .mobile-note-editor .note-code-tools button:has(svg.lucide-captions) {
-  display: none;
-}
-
-/* Full-screen safe-area layout for Drawnix whiteboard modal on iPhone / iPad */
-.note-board-dialog[data-slot] {
-  width: 100vw;
-  max-width: 100vw;
-  height: 100dvh;
-  max-height: 100dvh;
-  border: 0;
-  border-radius: 0;
-  padding-top: env(safe-area-inset-top, 0px);
-  padding-bottom: env(safe-area-inset-bottom, 0px);
+  -webkit-overflow-scrolling: touch;
 }
 
 /* Stack desktop multi-column blocks cleanly on narrow phone viewports */
 @media (max-width: 560px) {
-  .mobile-note-editor .note-code-tools [data-slot="toggle-group-item"]:nth-child(3) {
-    display: none;
-  }
-
   .mobile-note-editor .note-columns-content > [data-node-view-content-react] {
     grid-template-columns: minmax(0, 1fr);
     gap: 10px;
@@ -325,8 +429,8 @@ body[data-note-editable="false"] .mobile-note-editor .note-code-tools button:has
 /* Enforce zero focus ring on buttons per Lever UI rules */
 .mobile-note-shell button:focus,
 .mobile-note-shell button:focus-visible,
-.note-board-dialog button:focus,
-.note-board-dialog button:focus-visible {
+.mobile-note-shell select:focus,
+.mobile-note-shell select:focus-visible {
   outline: none !important;
   box-shadow: none !important;
 }
