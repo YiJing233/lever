@@ -82,6 +82,10 @@ import {
   useImagePreview,
 } from "./ImagePreview";
 import {
+  ConversationNoteLinks,
+  useLinkedNotes,
+} from "@/features/tasks/ConversationNoteLinks";
+import {
   ConversationFindBar,
   ConversationFindContext,
   useConversationFind,
@@ -305,6 +309,7 @@ function ChatContent(props: ChatProps) {
     onError: (error) => toast.error(error.message),
   });
   const main = latestPage?.sessions.find((session) => session.kind === "main");
+  const linkedNotes = useLinkedNotes(main?.id, enabled);
   const readCursor = view.hasPreviousPage ? undefined : latestPage?.cursor;
   useEffect(() => {
     if (
@@ -628,6 +633,11 @@ function ChatContent(props: ChatProps) {
                 >
                   {t("channels.settings")}
                 </Button>
+              </div>
+            )}
+            {linkedNotes.length > 0 && (
+              <div className="topic-toolbar">
+                <ConversationNoteLinks notes={linkedNotes} />
               </div>
             )}
             <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">

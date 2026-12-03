@@ -5,6 +5,12 @@ import { api, APIError, queryClient } from "@/api/client";
 import type { TaskNote, TaskNoteState, TaskNoteSummary } from "@/api/types.gen";
 import i18n from "@/i18n";
 import { taskNotePath, taskNoteQuery, taskNotesQuery } from "./noteQueries";
+import type { ConversationLinkAttrs } from "./ConversationLinkView";
+import {
+  appendConversationBlock,
+  conversationLinkParagraph,
+  withSessionLink,
+} from "./noteConversationLink";
 import { mergeTaskDocuments, taskBlocks, taskNoteSchema } from "./taskDocument";
 
 const maxVersionRetries = 2;
@@ -118,7 +124,7 @@ async function cacheChangedNote(note: TaskNote) {
     taskNotesQuery.queryKey,
     (notes) =>
       notes?.map((item) =>
-        item.id === id ? { id, title, state, directory } : item,
+        item.id === id ? { ...item, id, title, state, directory } : item,
       ),
   );
   void queryClient.invalidateQueries({ queryKey: taskNotesQuery.queryKey });
@@ -150,6 +156,99 @@ export async function setTaskNoteState(
   );
   await cacheChangedNote(saved);
   void queryClient.invalidateQueries({ queryKey: ["task-executions"] });
+}
+
+export async function appendConversationToNote(
+  noteId: string,
+  target: ConversationLinkAttrs,
+  options: { remark?: string; asTask?: boolean } = {},
+): Promise<TaskNote> {
+  await flushNoteEdits(noteId);
+  const path = taskNotePath(noteId);
+  const taskId = options.asTask ? crypto.randomUUID() : undefined;
+  let retries = 0;
+  while (true) {
+    const latest = await api<TaskNote>(path);
+    const nextContent = appendConversationBlock(latest.content, target, {
+      remark: options.remark,
+      taskId,
+    });
+    try {
+      const saved = await api<TaskNote>(
+        path,
+        {
+          ...latest,
+          content: nextContent,
+          base: {
+            title: latest.title,
+            project: latest.project,
+            content: latest.content,
+          },
+        },
+        "PUT",
+      );
+      await cacheTaskNote(saved);
+      queryClient.setQueryData<TaskNoteSummary[]>(
+        taskNotesQuery.queryKey,
+        (notes) =>
+          notes?.map((item) =>
+            item.id === saved.id
+              ? withSessionLink(
+                  {
+                    ...item,
+                    title: saved.title,
+                    project: saved.project,
+                    version: saved.version,
+                    state: saved.state,
+                    directory: saved.directory,
+                    updatedAt: Date.now(),
+                  },
+                  target.id,
+                )
+              : item,
+          ),
+      );
+      void queryClient.invalidateQueries({ queryKey: taskNotesQuery.queryKey });
+      return saved;
+    } catch (error) {
+      if (
+        !(error instanceof APIError) ||
+        error.code !== "task_note_version" ||
+        retries >= maxVersionRetries
+      )
+        throw error;
+      retries++;
+    }
+  }
+}
+
+export async function createNoteWithConversation(
+  title: string,
+  target: ConversationLinkAttrs,
+  options: { remark?: string; asTask?: boolean } = {},
+): Promise<TaskNote> {
+  const taskId = options.asTask ? crypto.randomUUID() : undefined;
+  const created = await createTaskNote({
+    id: crypto.randomUUID(),
+    title: title.trim(),
+    content: {
+      type: "doc",
+      content: [
+        conversationLinkParagraph(target, { remark: options.remark, taskId }),
+      ],
+    },
+  });
+  queryClient.setQueryData<TaskNoteSummary[]>(
+    taskNotesQuery.queryKey,
+    (notes) =>
+      notes?.map((item) =>
+        item.id === created.id
+          ? withSessionLink({ ...item, updatedAt: Date.now() }, target.id)
+          : item,
+      ),
+  );
+  void queryClient.invalidateQueries({ queryKey: taskNotesQuery.queryKey });
+  return created;
 }
 
 // Acknowledgements carry the exact immutable document sent to the server.

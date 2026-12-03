@@ -50,6 +50,10 @@ import {
 } from "@/components/ui/message-scroller";
 import { AgentAvatar } from "@/features/agents/AgentAvatar";
 import { useGitRoots } from "@/features/diff/useGitRoots";
+import {
+  ConversationNoteLinks,
+  useLinkedNotes,
+} from "@/features/tasks/ConversationNoteLinks";
 import { usePrefersReducedMotion } from "@/hooks/usePrefersReducedMotion";
 import { cn } from "@/lib/utils";
 import { Composer } from "./Composer";
@@ -645,6 +649,7 @@ function TopicConversationContent({
   const { session, agent } = props;
   const handoffFrom = session.handoffFrom;
   const { data: overview } = useChatActivity(session.chatId, enabled);
+  const linkedNotes = useLinkedNotes(session.id, enabled);
   const { data: handoffSourceTitle } = useQuery({
     queryKey: ["overview"],
     queryFn: fetchLocalOverview,
@@ -927,7 +932,10 @@ function TopicConversationContent({
           )}
         </div>
       )}
-      {(handoffFrom || session.workingCopyId || session.comparison) && (
+      {(handoffFrom ||
+        session.workingCopyId ||
+        session.comparison ||
+        linkedNotes.length > 0) && (
         <div className="topic-toolbar">
           {handoffFrom && (
             <Button
@@ -954,6 +962,7 @@ function TopicConversationContent({
               </span>
             </Button>
           )}
+          <ConversationNoteLinks notes={linkedNotes} />
           {(session.workingCopyId || session.comparison) && (
             <div className="flex min-w-0 flex-wrap items-center gap-1">
               <span

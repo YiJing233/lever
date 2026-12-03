@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   canPauseReply,
@@ -16,11 +16,16 @@ import {
   RenameConversationDialog,
   type RenameTarget,
 } from "@/features/chat/RenameConversationDialog";
+import type { AddToNoteTarget } from "@/features/tasks/AddToNoteDialog";
 import { toolTab } from "@/components/workbench/WorkspaceActions";
 import type { WorkspaceTab } from "@/components/workbench/useWorkspaces";
 import type { WorkbenchOverview } from "@/components/workbench/workbenchOverview";
 import { displayChatTitle } from "@/features/chat/conversationTitle";
 import { pinId, type useRecentState } from "./useRecentState";
+
+const AddToNoteDialog = lazy(
+  () => import("@/features/tasks/AddToNoteDialog"),
+);
 
 export type OpenConversationMode = "keep" | "other";
 export type SidebarNavigation = {
@@ -91,12 +96,22 @@ export function AgentSidebarMenus({
 }) {
   const { t } = useTranslation();
   const [renaming, setRenaming] = useState<RenameTarget>();
+  const [addingToNote, setAddingToNote] = useState<AddToNoteTarget>();
   if (renaming)
     return (
       <RenameConversationDialog
         target={renaming}
         onClose={() => setRenaming(undefined)}
       />
+    );
+  if (addingToNote)
+    return (
+      <Suspense fallback={null}>
+        <AddToNoteDialog
+          target={addingToNote}
+          onClose={() => setAddingToNote(undefined)}
+        />
+      </Suspense>
     );
   if (!menu || !overview) return null;
   const { target, anchor } = menu;
@@ -291,6 +306,25 @@ export function AgentSidebarMenus({
           }),
       },
       pin(conversation.id, topic ? t("chat.pinTopic") : undefined),
+      {
+        id: "add-to-note",
+        label: t("tasks.addToNote") + "…",
+        run: () =>
+          setAddingToNote({
+            conversation: {
+              id: conversation.id,
+              chatId: conversation.chatId,
+              kind: topic ? "topic" : "chat",
+              label,
+              agentId: conversation.agentId,
+            },
+            canClear: Boolean(target.clearable),
+            onClear: target.clearable
+              ? () => clear([conversation])
+              : undefined,
+            trigger: anchor.trigger,
+          }),
+      },
       conversation.unreadSequence > (readCursors[conversation.id] ?? 0) && {
         id: "mark-read",
         label: t("agents.markRead"),

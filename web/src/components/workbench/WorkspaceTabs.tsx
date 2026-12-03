@@ -1,6 +1,8 @@
 import {
   createContext,
+  lazy,
   memo,
+  Suspense,
   useCallback,
   useMemo,
   useContext,
@@ -42,9 +44,11 @@ import {
   X,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import type { Agent } from "@/api/types.gen";
+import { queryClient } from "@/api/client";
+import type { Agent, Overview } from "@/api/types.gen";
 import { AgentAvatar } from "@/features/agents/AgentAvatar";
 import { PluginViewIcon } from "@/features/plugins/views/PluginViewIcon";
+import type { AddToNoteTarget } from "@/features/tasks/AddToNoteDialog";
 import {
   ActionContextMenu,
   rowMenuHandlers,
@@ -57,6 +61,10 @@ import {
 } from "@/features/chat/RenameConversationDialog";
 import { cn } from "@/lib/utils";
 import { paneOf, type Pane, type WorkspaceTab } from "./useWorkspaces";
+
+const AddToNoteDialog = lazy(
+  () => import("@/features/tasks/AddToNoteDialog"),
+);
 
 export const tabIcons = {
   chat: MessageCircle,
@@ -345,6 +353,7 @@ const SortableTab = memo(function SortableTab({
   const { t } = useTranslation();
   const [menu, setMenu] = useState<MenuAnchor>();
   const [renaming, setRenaming] = useState<RenameTarget>();
+  const [addingToNote, setAddingToNote] = useState<AddToNoteTarget>();
   const canRename = tab.kind === "chat" || tab.kind === "topic";
   const menuActions: (MenuAction | null)[] = [];
   if (menu) {
@@ -354,7 +363,7 @@ const SortableTab = memo(function SortableTab({
         label: t("workspace.keepTabOpen"),
         run: () => onKeep(tab.id),
       });
-    if (canRename)
+    if (canRename) {
       menuActions.push({
         id: "rename",
         label: t("agents.renameConversation") + "…",
@@ -366,6 +375,33 @@ const SortableTab = memo(function SortableTab({
             trigger: menu.trigger,
           }),
       });
+      const overview = queryClient.getQueryData<Overview>(["overview"]);
+      const session =
+        tab.kind === "topic"
+          ? overview?.conversations.find(
+              (item) => item.id === tab.topic?.sessionId,
+            )
+          : overview?.conversations.find(
+              (item) => item.chatId === tab.id && item.kind === "main",
+            );
+      if (session) {
+        menuActions.push({
+          id: "add-to-note",
+          label: t("tasks.addToNote") + "…",
+          run: () =>
+            setAddingToNote({
+              conversation: {
+                id: session.id,
+                chatId: session.chatId,
+                kind: session.kind === "topic" ? "topic" : "chat",
+                label: tab.title,
+                agentId: session.agentId,
+              },
+              trigger: menu.trigger,
+            }),
+        });
+      }
+    }
     const destination = paneOf(tab) === "main" ? "side" : "main";
     menuActions.push(
       {
@@ -519,6 +555,14 @@ const SortableTab = memo(function SortableTab({
             target={renaming}
             onClose={() => setRenaming(undefined)}
           />
+        )}
+        {addingToNote && (
+          <Suspense fallback={null}>
+            <AddToNoteDialog
+              target={addingToNote}
+              onClose={() => setAddingToNote(undefined)}
+            />
+          </Suspense>
         )}
         <button
           className="tab-close"
