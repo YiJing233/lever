@@ -8,7 +8,8 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/gorilla/websocket"
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
 )
 
 type SocketOptions struct {
@@ -32,18 +33,24 @@ func (m *Manager) ServeSocket(w http.ResponseWriter, r *http.Request, key Key, c
 		http.Error(w, "Invalid terminal size", http.StatusBadRequest)
 		return
 	}
-	upgrader := websocket.Upgrader{
-		ReadBufferSize: 4096, WriteBufferSize: OutputFrameBytes,
-		CheckOrigin: options.CheckOrigin,
+	if options.CheckOrigin != nil && !options.CheckOrigin(r) {
+		http.Error(w, "Origin not allowed", http.StatusForbidden)
+		return
 	}
-	conn, err := upgrader.Upgrade(w, r, nil)
+	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
+		InsecureSkipVerify: true, // Origin already validated by options.CheckOrigin above.
+	})
 	if err != nil {
 		return
 	}
-	defer conn.Close()
-	_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	defer conn.CloseNow()
+	writeJSON := func(parent context.Context, v any, timeout time.Duration) error {
+		wctx, cancel := context.WithTimeout(parent, timeout)
+		defer cancel()
+		return wsjson.Write(wctx, conn, v)
+	}
 	if scopeErr != nil {
-		_ = conn.WriteJSON(map[string]any{"type": "error", "message": scopeErr.Error()})
+		_ = writeJSON(r.Context(), map[string]any{"type": "error", "message": scopeErr.Error()}, 5*time.Second)
 		return
 	}
 	session, viewer, started, err := m.Attach(key, cwd, cols, rows, options.Shell && query.Get("start") == "1", release)
@@ -52,11 +59,11 @@ func (m *Manager) ServeSocket(w http.ResponseWriter, r *http.Request, key Key, c
 		if errors.Is(err, ErrBusy) {
 			kind = "busy"
 		}
-		_ = conn.WriteJSON(map[string]any{"type": kind, "message": err.Error()})
+		_ = writeJSON(r.Context(), map[string]any{"type": kind, "message": err.Error()}, 5*time.Second)
 		return
 	}
 	if session == nil {
-		_ = conn.WriteJSON(map[string]string{"type": "ended"})
+		_ = writeJSON(r.Context(), map[string]string{"type": "ended"}, 5*time.Second)
 		return
 	}
 	if started {
@@ -76,10 +83,6 @@ func (m *Manager) ServeSocket(w http.ResponseWriter, r *http.Request, key Key, c
 // rendered output frame returns a credit to the current connection only.
 func serveTerminal(parent context.Context, conn *websocket.Conn, session *Session, viewer *Viewer, outputOnly bool, allowed func(context.Context) bool) {
 	conn.SetReadLimit(64 << 10)
-	_ = conn.SetReadDeadline(time.Now().Add(15 * time.Second))
-	conn.SetPongHandler(func(string) error {
-		return conn.SetReadDeadline(time.Now().Add(15 * time.Second))
-	})
 	ctx, cancel := context.WithCancel(parent)
 	finished := make(chan struct{})
 	ready := make(chan struct{})
@@ -87,19 +90,28 @@ func serveTerminal(parent context.Context, conn *websocket.Conn, session *Sessio
 	for range cap(credits) {
 		credits <- struct{}{}
 	}
+	writeJSON := func(v any) error {
+		wctx, wcancel := context.WithTimeout(ctx, 10*time.Second)
+		defer wcancel()
+		return wsjson.Write(wctx, conn, v)
+	}
+	writeBinary := func(data []byte) error {
+		wctx, wcancel := context.WithTimeout(ctx, 10*time.Second)
+		defer wcancel()
+		return conn.Write(wctx, websocket.MessageBinary, data)
+	}
 	go func() {
 		defer close(finished)
 		defer func() {
 			select {
 			case <-session.Closing:
-				_ = conn.WriteControl(websocket.CloseMessage,
-					websocket.FormatCloseMessage(websocket.CloseNormalClosure, "terminal ended"), time.Now().Add(time.Second))
+				_ = conn.Close(websocket.StatusNormalClosure, "terminal ended")
 			default:
+				_ = conn.CloseNow()
 			}
-			_ = conn.Close()
 		}()
 		size := viewer.Size
-		if err := conn.WriteJSON(map[string]any{"type": "replay", "cols": size.Cols, "rows": size.Rows, "trimmed": viewer.Trimmed}); err != nil {
+		if err := writeJSON(map[string]any{"type": "replay", "cols": size.Cols, "rows": size.Rows, "trimmed": viewer.Trimmed}); err != nil {
 			return
 		}
 		for {
@@ -111,11 +123,10 @@ func serveTerminal(parent context.Context, conn *websocket.Conn, session *Sessio
 			case <-credits:
 			}
 			frame, replayed := session.Next(ctx, viewer)
-			_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
 			if replayed {
 				returnCredit(credits)
 				close(ready)
-				if err := conn.WriteJSON(map[string]any{"type": "ready", "cwd": session.Directory()}); err != nil {
+				if err := writeJSON(map[string]any{"type": "ready", "cwd": session.Directory()}); err != nil {
 					return
 				}
 				continue
@@ -125,19 +136,19 @@ func serveTerminal(parent context.Context, conn *websocket.Conn, session *Sessio
 					select {
 					case <-session.Closing:
 					default:
-						_ = conn.WriteJSON(map[string]any{"type": "exit", "code": session.ExitCode()})
+						_ = writeJSON(map[string]any{"type": "exit", "code": session.ExitCode()})
 					}
 				}
 				return
 			}
 			if frame.Size != size {
 				size = frame.Size
-				if err := conn.WriteJSON(map[string]any{"type": "size", "cols": size.Cols, "rows": size.Rows}); err != nil {
+				if err := writeJSON(map[string]any{"type": "size", "cols": size.Cols, "rows": size.Rows}); err != nil {
 					return
 				}
 			}
 			if len(frame.Data) > 0 {
-				if err := conn.WriteMessage(websocket.BinaryMessage, frame.Data); err != nil {
+				if err := writeBinary(frame.Data); err != nil {
 					return
 				}
 			} else {
@@ -154,11 +165,16 @@ func serveTerminal(parent context.Context, conn *websocket.Conn, session *Sessio
 				return
 			case <-ticker.C:
 				if allowed != nil && !allowed(ctx) {
-					_ = conn.Close()
+					cancel()
+					_ = conn.CloseNow()
 					return
 				}
-				if err := conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(5*time.Second)); err != nil {
-					_ = conn.Close()
+				pctx, pcancel := context.WithTimeout(ctx, 10*time.Second)
+				err := conn.Ping(pctx)
+				pcancel()
+				if err != nil {
+					cancel()
+					_ = conn.CloseNow()
 					return
 				}
 			}
@@ -166,11 +182,11 @@ func serveTerminal(parent context.Context, conn *websocket.Conn, session *Sessio
 	}()
 	defer func() {
 		cancel()
-		_ = conn.Close()
+		_ = conn.CloseNow()
 		<-finished
 	}()
 	for {
-		kind, data, err := conn.ReadMessage()
+		kind, data, err := conn.Read(ctx)
 		if err != nil {
 			return
 		}
@@ -180,7 +196,7 @@ func serveTerminal(parent context.Context, conn *websocket.Conn, session *Sessio
 			writable = true
 		default:
 		}
-		if kind == websocket.BinaryMessage {
+		if kind == websocket.MessageBinary {
 			if outputOnly || !writable || !session.Input(viewer, data) {
 				return
 			}

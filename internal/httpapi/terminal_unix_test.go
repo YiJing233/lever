@@ -3,6 +3,7 @@
 package httpapi_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -14,7 +15,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gorilla/websocket"
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
 
 	"lever/internal/app"
 	"lever/internal/model"
@@ -31,14 +33,15 @@ func terminalSocket(t *testing.T, f *fixture, agent string) *websocket.Conn {
 
 func terminalReady(t *testing.T, conn *websocket.Conn) {
 	t.Helper()
-	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
 	for {
-		kind, data, err := conn.ReadMessage()
+		kind, data, err := conn.Read(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if kind == websocket.BinaryMessage {
-			_ = conn.WriteJSON(map[string]string{"type": "ack"})
+		if kind == websocket.MessageBinary {
+			_ = wsjson.Write(ctx, conn, map[string]string{"type": "ack"})
 			continue
 		}
 		if strings.Contains(string(data), `"type":"ready"`) {
@@ -55,11 +58,12 @@ func terminalConnect(t *testing.T, f *fixture, agent, id string, start bool) *we
 		url += "&start=1"
 	}
 	header := http.Header{"Cookie": {"lever_session=" + f.s.Token}, "Origin": {f.s.URL}}
-	conn, _, err := websocket.DefaultDialer.Dial(url, header)
+	conn, _, err := websocket.Dial(t.Context(), url, &websocket.DialOptions{HTTPHeader: header})
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { conn.Close() })
+	conn.SetReadLimit(4 << 20)
+	t.Cleanup(func() { _ = conn.CloseNow() })
 	return conn
 }
 
@@ -70,16 +74,17 @@ func terminalUntil(t *testing.T, conn *websocket.Conn, marker string) string {
 
 func readTerminalOutput(t *testing.T, conn *websocket.Conn, marker string, waitForReady bool) string {
 	t.Helper()
-	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
 	var output strings.Builder
 	for {
-		kind, data, err := conn.ReadMessage()
+		kind, data, err := conn.Read(ctx)
 		if err != nil {
 			t.Fatalf("terminal stopped before %q: %v; output: %q", marker, err, output.String())
 		}
-		if kind == websocket.BinaryMessage {
+		if kind == websocket.MessageBinary {
 			output.Write(data)
-			if err := conn.WriteJSON(map[string]string{"type": "ack"}); err != nil {
+			if err := wsjson.Write(ctx, conn, map[string]string{"type": "ack"}); err != nil {
 				t.Fatal(err)
 			}
 		} else {
@@ -99,7 +104,7 @@ func readTerminalOutput(t *testing.T, conn *websocket.Conn, marker string, waitF
 
 func terminalInput(t *testing.T, conn *websocket.Conn, input string) {
 	t.Helper()
-	if err := conn.WriteMessage(websocket.BinaryMessage, []byte(input)); err != nil {
+	if err := conn.Write(t.Context(), websocket.MessageBinary, []byte(input)); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -113,22 +118,24 @@ func TestProviderLoginTerminalUsesConfiguredAccount(t *testing.T) {
 	path := "/providers/" + config.ID + "/terminal/" + app.ID()
 	url := "ws" + strings.TrimPrefix(f.s.URL, "http") + "/api" + path + "?cols=90&rows=30&start=1"
 	header := http.Header{"Cookie": {"lever_session=" + f.s.Token}, "Origin": {f.s.URL}}
-	conn, _, err := websocket.DefaultDialer.Dial(url, header)
+	conn, _, err := websocket.Dial(t.Context(), url, &websocket.DialOptions{HTTPHeader: header})
 	if err != nil {
 		t.Fatal(err)
 	}
-	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
-	_, frame, err := conn.ReadMessage()
-	_ = conn.Close()
+	rctx, rcancel := context.WithTimeout(t.Context(), 5*time.Second)
+	_, frame, err := conn.Read(rctx)
+	rcancel()
+	_ = conn.CloseNow()
 	if err != nil || !strings.Contains(string(frame), `"type":"ended"`) {
 		t.Fatalf("attaching to a login terminal must not launch a shell: %s (%v)", frame, err)
 	}
 	f.request("POST", path, nil, 200, nil)
-	conn, _, err = websocket.DefaultDialer.Dial(url, header)
+	conn, _, err = websocket.Dial(t.Context(), url, &websocket.DialOptions{HTTPHeader: header})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Close()
+	conn.SetReadLimit(4 << 20)
+	defer conn.CloseNow()
 	terminalUntil(t, conn, "fixture native login")
 	f.request("DELETE", path, nil, 200, nil)
 }
@@ -145,7 +152,7 @@ func TestTerminalInteractionAndExit(t *testing.T) {
 	if !strings.Contains(output, f.root) || !strings.Contains(output, "30 90") {
 		t.Fatalf("incorrect working directory or PTY size: %q", output)
 	}
-	if err := conn.WriteJSON(map[string]any{"type": "resize", "cols": 103, "rows": 37}); err != nil {
+	if err := wsjson.Write(t.Context(), conn, map[string]any{"type": "resize", "cols": 103, "rows": 37}); err != nil {
 		t.Fatal(err)
 	}
 	terminalInput(t, conn, "stty size; printf 'RESIZED\\n'\r")
@@ -161,15 +168,16 @@ func TestTerminalInteractionAndExit(t *testing.T) {
 	// nonzero exit: final output must arrive before the exit control frame.
 	terminalInput(t, conn, "i=0; while [ $i -lt 20000 ]; do printf '中文✓'; i=$((i+1)); done; printf '\\nFINAL_OUTPUT\\n'; exit 7\r")
 	var all strings.Builder
-	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
 	for {
-		kind, data, err := conn.ReadMessage()
+		kind, data, err := conn.Read(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if kind == websocket.BinaryMessage {
+		if kind == websocket.MessageBinary {
 			all.Write(data)
-			_ = conn.WriteJSON(map[string]string{"type": "ack"})
+			_ = wsjson.Write(ctx, conn, map[string]string{"type": "ack"})
 			continue
 		}
 		var message struct {
@@ -219,13 +227,15 @@ func TestTerminalCloseAndShutdownReleaseJobs(t *testing.T) {
 					t.Fatal("terminal shutdown hung")
 				}
 			} else if mode == "exit" {
+				ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+				defer cancel()
 				for {
-					kind, data, err := conn.ReadMessage()
+					kind, data, err := conn.Read(ctx)
 					if err != nil {
 						t.Fatalf("shell exit left the terminal open: %v", err)
 					}
-					if kind == websocket.BinaryMessage {
-						_ = conn.WriteJSON(map[string]string{"type": "ack"})
+					if kind == websocket.MessageBinary {
+						_ = wsjson.Write(ctx, conn, map[string]string{"type": "ack"})
 						continue
 					}
 					var message struct {
@@ -239,7 +249,7 @@ func TestTerminalCloseAndShutdownReleaseJobs(t *testing.T) {
 				}
 			} else {
 				if mode == "background" {
-					_ = conn.Close() // explicit close can terminate a detached shell as well
+					_ = conn.CloseNow() // explicit close can terminate a detached shell as well
 				}
 				f.request("DELETE", "/agents/"+agent+"/terminal", map[string][]string{"ids": {id}}, 200, nil)
 			}
@@ -272,11 +282,12 @@ func TestTerminalReconnectRetainsShell(t *testing.T) {
 	if match == "" {
 		t.Fatal("could not read shell PID")
 	}
-	_ = conn.Close()
+	_ = conn.CloseNow()
 	// A second Agent cannot attach even if it supplies the same terminal ID.
 	foreign := terminalConnect(t, f, f.agent("codex").ID, id, false)
-	_ = foreign.SetReadDeadline(time.Now().Add(5 * time.Second))
-	_, frame, err := foreign.ReadMessage()
+	fctx, fcancel := context.WithTimeout(t.Context(), 5*time.Second)
+	_, frame, err := foreign.Read(fctx)
+	fcancel()
 	if err != nil || !strings.Contains(string(frame), `"type":"ended"`) {
 		t.Fatalf("other Agent attached to the terminal: %s (%v)", frame, err)
 	}
@@ -293,8 +304,9 @@ func TestTerminalReconnectRetainsShell(t *testing.T) {
 	f.request("DELETE", "/agents/"+agent+"/terminal", map[string][]string{"ids": {id}}, 200, nil)
 	for _, start := range []bool{false, true} {
 		closed := terminalConnect(t, f, agent, id, start)
-		_ = closed.SetReadDeadline(time.Now().Add(5 * time.Second))
-		_, data, err := closed.ReadMessage()
+		cctx, ccancel := context.WithTimeout(t.Context(), 5*time.Second)
+		_, data, err := closed.Read(cctx)
+		ccancel()
 		if err != nil || !strings.Contains(string(data), `"type":"ended"`) {
 			t.Fatalf("closed session was reopened: %s (%v)", data, err)
 		}
@@ -316,10 +328,10 @@ func TestTerminalAuthenticationAndScope(t *testing.T) {
 		{"invalid size", agent.ID, "cols=99999&rows=24", f.s.URL, f.s.Token, 400},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			conn, response, err := websocket.DefaultDialer.Dial(base+test.agent+"/terminal?terminalId=test&"+test.query,
-				http.Header{"Origin": {test.origin}, "Cookie": {"lever_session=" + test.token}})
+			conn, response, err := websocket.Dial(t.Context(), base+test.agent+"/terminal?terminalId=test&"+test.query,
+				&websocket.DialOptions{HTTPHeader: http.Header{"Origin": {test.origin}, "Cookie": {"lever_session=" + test.token}}})
 			if conn != nil {
-				conn.Close()
+				_ = conn.CloseNow()
 			}
 			if response != nil {
 				defer response.Body.Close()

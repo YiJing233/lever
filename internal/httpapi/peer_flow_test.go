@@ -19,7 +19,8 @@ import (
 	"testing/fstest"
 	"time"
 
-	"github.com/gorilla/websocket"
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
 
 	"lever/internal/eventstream"
 	"lever/internal/hub"
@@ -42,9 +43,14 @@ func checkRemoteTerminal(t *testing.T, owner *fixture, scope model.SharedScope, 
 		}
 	}
 	grant(p.AccessAdmin)
-	dialer := websocket.Dialer{Jar: jar, HandshakeTimeout: 4 * time.Second}
+	dialOpts := &websocket.DialOptions{
+		HTTPClient: &http.Client{Jar: jar},
+		HTTPHeader: headers,
+	}
 	target := "ws" + strings.TrimPrefix(base, "http") + "?cols=80&rows=24&start=1&terminalId=" + p.NewID()
-	conn, reply, err := dialer.Dial(target, headers)
+	dctx1, dcancel1 := context.WithTimeout(t.Context(), 4*time.Second)
+	conn, reply, err := websocket.Dial(dctx1, target, dialOpts)
+	dcancel1()
 	if err != nil {
 		if reply != nil {
 			defer reply.Body.Close()
@@ -52,47 +58,56 @@ func checkRemoteTerminal(t *testing.T, owner *fixture, scope model.SharedScope, 
 		}
 		t.Fatal(err)
 	}
-	defer conn.Close()
-	_ = conn.SetReadDeadline(time.Now().Add(8 * time.Second))
+	conn.SetReadLimit(4 << 20)
+	defer conn.CloseNow()
+	rctx, rcancel := context.WithTimeout(t.Context(), 8*time.Second)
 	for {
-		kind, raw, err := conn.ReadMessage()
+		kind, raw, err := conn.Read(rctx)
 		if err != nil {
+			rcancel()
 			t.Fatal(err)
 		}
-		if kind == websocket.BinaryMessage {
-			_ = conn.WriteJSON(map[string]string{"type": "ack"})
+		if kind == websocket.MessageBinary {
+			_ = wsjson.Write(rctx, conn, map[string]string{"type": "ack"})
 			continue
 		}
 		var frame struct{ Type, Cwd string }
 		if err = json.Unmarshal(raw, &frame); err != nil {
+			rcancel()
 			t.Fatal(err)
 		}
 		if frame.Type == "error" {
+			rcancel()
 			t.Fatalf("terminal refused: %s", raw)
 		}
 		if frame.Type == "ready" {
 			canonical, _ := filepath.EvalSymlinks(owner.root)
 			if frame.Cwd != canonical {
+				rcancel()
 				t.Fatalf("terminal cwd %q want %q", frame.Cwd, owner.root)
 			}
 			break
 		}
 	}
+	rcancel()
 	grant(p.AccessWorkspace)
-	_ = conn.SetReadDeadline(time.Now().Add(7 * time.Second))
+	wctx, wcancel := context.WithTimeout(t.Context(), 7*time.Second)
 	for {
-		_, _, err = conn.ReadMessage()
+		_, _, err = conn.Read(wctx)
 		if err != nil {
-			var timeout interface{ Timeout() bool }
-			if errors.As(err, &timeout) && timeout.Timeout() {
+			if errors.Is(err, context.DeadlineExceeded) {
+				wcancel()
 				t.Fatal("live terminal survived permission downgrade")
 			}
 			break
 		}
 	}
-	other, res, err := dialer.Dial(target, headers)
+	wcancel()
+	dctx2, dcancel2 := context.WithTimeout(t.Context(), 4*time.Second)
+	other, res, err := websocket.Dial(dctx2, target, dialOpts)
+	dcancel2()
 	if other != nil {
-		other.Close()
+		_ = other.CloseNow()
 	}
 	if err == nil || res == nil || res.StatusCode != 403 {
 		t.Fatalf("downgraded terminal handshake: %v %v", res, err)
@@ -1087,12 +1102,13 @@ func TestMobileTerminalSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dialer := websocket.Dialer{HandshakeTimeout: 4 * time.Second}
 	rejected := func(header http.Header) {
 		t.Helper()
-		conn, resp, err := dialer.DialContext(t.Context(), target, header)
+		ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+		defer cancel()
+		conn, resp, err := websocket.Dial(ctx, target, &websocket.DialOptions{HTTPHeader: header})
 		if conn != nil {
-			conn.Close()
+			_ = conn.CloseNow()
 		}
 		if err == nil || resp == nil || resp.StatusCode != 403 {
 			t.Fatalf("unexpected handshake %v", err)
@@ -1100,75 +1116,87 @@ func TestMobileTerminalSession(t *testing.T) {
 		resp.Body.Close()
 	}
 	rejected(http.Header{"Origin": {"http://localhost"}})
-	conn, _, err := dialer.DialContext(t.Context(), target, nil)
+	dctx, dcancel := context.WithTimeout(t.Context(), 4*time.Second)
+	conn, _, err := websocket.Dial(dctx, target, nil)
+	dcancel()
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Close()
-	conn.SetReadDeadline(time.Now().Add(6 * time.Second))
+	conn.SetReadLimit(4 << 20)
+	defer conn.CloseNow()
+	rctx, rcancel := context.WithTimeout(t.Context(), 6*time.Second)
 	for {
-		kind, data, err := conn.ReadMessage()
+		kind, data, err := conn.Read(rctx)
 		if err != nil {
+			rcancel()
 			t.Fatal(err)
 		}
-		if kind == websocket.BinaryMessage {
-			if err = conn.WriteJSON(map[string]string{"type": "ack"}); err != nil {
+		if kind == websocket.MessageBinary {
+			if err = wsjson.Write(rctx, conn, map[string]string{"type": "ack"}); err != nil {
+				rcancel()
 				t.Fatal(err)
 			}
 			continue
 		}
 		var control struct{ Type, Cwd string }
 		if err = json.Unmarshal(data, &control); err != nil {
+			rcancel()
 			t.Fatal(err)
 		}
 		if control.Type == "error" {
+			rcancel()
 			t.Fatalf("terminal not ready: %s", data)
 		}
 		if control.Type == "ready" {
 			root, _ := filepath.EvalSymlinks(f.root)
 			if control.Cwd != root {
+				rcancel()
 				t.Fatal("terminal opened outside the intended agent")
 			}
 			break
 		}
 	}
+	rcancel()
 	rejected(nil)
 	// A burst larger than the eight-frame window must drain through ACKs.
-	if err = conn.WriteMessage(websocket.BinaryMessage, []byte("seq 1 50000; printf '\\nLEVER%s\\n' COMPLETE\r")); err != nil {
+	if err = conn.Write(t.Context(), websocket.MessageBinary, []byte("seq 1 50000; printf '\\nLEVER%s\\n' COMPLETE\r")); err != nil {
 		t.Fatal(err)
 	}
-	conn.SetReadDeadline(time.Now().Add(12 * time.Second))
+	bctx, bcancel := context.WithTimeout(t.Context(), 12*time.Second)
 	var transcript bytes.Buffer
 	frames := 0
 	for {
-		kind, data, err := conn.ReadMessage()
+		kind, data, err := conn.Read(bctx)
 		if err != nil {
+			bcancel()
 			t.Fatal(err)
 		}
-		if kind != websocket.BinaryMessage {
+		if kind != websocket.MessageBinary {
 			continue
 		}
 		start := max(0, transcript.Len()-24)
 		transcript.Write(data)
 		frames++
-		if err = conn.WriteJSON(map[string]string{"type": "ack"}); err != nil {
+		if err = wsjson.Write(bctx, conn, map[string]string{"type": "ack"}); err != nil {
+			bcancel()
 			t.Fatal(err)
 		}
 		if bytes.Contains(transcript.Bytes()[start:], []byte("LEVERCOMPLETE")) {
 			break
 		}
 	}
+	bcancel()
 	if frames <= 8 || transcript.Len() < 250000 {
 		t.Fatalf("incomplete PTY output: %d frames, %d bytes", frames, transcript.Len())
 	}
 	u, _ := url.Parse(target)
 	gateway.CloseHost(u.Host)
-	conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	cctx, ccancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer ccancel()
 	for {
-		_, _, err = conn.ReadMessage()
+		_, _, err = conn.Read(cctx)
 		if err != nil {
-			var timeout interface{ Timeout() bool }
-			if errors.As(err, &timeout) && timeout.Timeout() {
+			if errors.Is(err, context.DeadlineExceeded) {
 				t.Fatal("closing native proxy left socket open")
 			}
 			break

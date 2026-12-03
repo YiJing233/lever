@@ -3,6 +3,7 @@
 package httpapi_test
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"os"
@@ -10,8 +11,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
-	"github.com/gorilla/websocket"
+	"github.com/coder/websocket"
 
 	"lever/internal/app"
 	"lever/internal/model"
@@ -83,11 +85,12 @@ func TestWorktreeSetupGuardsCheckoutAndFirstSend(t *testing.T) {
 	f.request("POST", setup+app.ID(), input, 409, nil)
 
 	socketURL := "ws" + strings.TrimPrefix(f.s.URL, "http") + "/api" + attempt + "?cols=90&rows=30"
-	conn, _, err := websocket.DefaultDialer.Dial(socketURL, http.Header{"Authorization": {"Bearer " + f.s.Token}})
+	conn, _, err := websocket.Dial(t.Context(), socketURL, &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer " + f.s.Token}}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Close()
+	conn.SetReadLimit(4 << 20)
+	defer conn.CloseNow()
 	terminalUntil(t, conn, "SETUP_WAITING")
 	chat := f.chat(agent)
 	message := model.SendInput{CommandID: app.ID(), ChatID: chat.ID, Operation: "topic", Text: "[worktree-setup]", WorkingCopyID: copy.ID}
@@ -97,7 +100,9 @@ func TestWorktreeSetupGuardsCheckoutAndFirstSend(t *testing.T) {
 		t.Fatal(err)
 	}
 	terminalUntil(t, conn, "SETUP_FINISHED")
-	_, frame, err := conn.ReadMessage()
+	rctx, rcancel := context.WithTimeout(t.Context(), 5*time.Second)
+	_, frame, err := conn.Read(rctx)
+	rcancel()
 	var result struct {
 		Type string
 		Code int
