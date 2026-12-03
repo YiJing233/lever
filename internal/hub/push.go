@@ -415,7 +415,7 @@ func (h *Hub) enrichPushNotice(ctx context.Context, notice *p.PushNotice, source
 	var agentID, agentName, sessionTitle string
 	if sourcePage != "" {
 		var overviewRaw []byte
-		err := h.db.QueryRowContext(ctx, `SELECT hp.data FROM node_hot_pages hp JOIN devices host ON (host.space_id,host.id)=(hp.space_id,hp.device_id)
+		err := h.rdb().QueryRowContext(ctx, `SELECT hp.data FROM node_hot_pages hp JOIN devices host ON (host.space_id,host.id)=(hp.space_id,hp.device_id)
 			WHERE hp.space_id=? AND hp.device_id=? AND hp.path='overview' AND hp.epoch=json_extract(nullif(host.node,''),'$.cacheEpoch') AND host.revoked=0`,
 			notice.SpaceID, notice.DeviceID).Scan(&overviewRaw)
 		if err == nil && len(overviewRaw) > 0 {
@@ -455,28 +455,6 @@ func (h *Hub) enrichPushNotice(ctx context.Context, notice *p.PushNotice, source
 				}
 			}
 		}
-	} else {
-		var chatTitle string
-		_ = h.db.QueryRowContext(ctx, `SELECT coalesce(json_extract(data,'$.agentId'),''),coalesce(json_extract(data,'$.title'),'')
-			FROM archive WHERE space_id=? AND device_id=? AND kind='chat' AND id=?`,
-			notice.SpaceID, notice.DeviceID, r.ChatID).Scan(&agentID, &chatTitle)
-		if r.SessionID != "" {
-			var sessTitle string
-			_ = h.db.QueryRowContext(ctx, `SELECT coalesce(json_extract(data,'$.title'),'')
-				FROM archive WHERE space_id=? AND device_id=? AND kind='session' AND id=?`,
-				notice.SpaceID, notice.DeviceID, r.SessionID).Scan(&sessTitle)
-			if sessTitle != "" {
-				sessionTitle = sessTitle
-			}
-		}
-		if sessionTitle == "" {
-			sessionTitle = chatTitle
-		}
-		if agentID != "" {
-			_ = h.db.QueryRowContext(ctx, `SELECT coalesce(json_extract(data,'$.title'),'')
-				FROM archive WHERE space_id=? AND device_id=? AND kind='agent' AND id=?`,
-				notice.SpaceID, notice.DeviceID, agentID).Scan(&agentName)
-		}
 	}
 	notice.AgentID = agentID
 	notice.AgentName = clipRunes(agentName, 32)
@@ -502,14 +480,13 @@ func (h *Hub) deliverNext(ctx context.Context) (bool, error) {
 	nowUnix := time.Now().Unix()
 	err := h.db.QueryRowContext(ctx, `SELECT q.id,q.attempts,q.status,q.expires,p.platform,p.token,p.seal_key,
 		p.silence_when_desktop_active,p.notify_requests,p.notify_results,p.notify_failures,
-		host.desktop_active_until,host.name,q.recipient,q.space_id,q.host,q.source_page,q.kind,q.object,a.data,(host.revoked=0 AND dest.revoked=0)
+		host.desktop_active_until,host.name,q.recipient,q.space_id,q.host,q.source_page,q.kind,q.object,(host.revoked=0 AND dest.revoked=0)
 		FROM push_outbox q JOIN push_devices p ON p.space_id=q.space_id AND p.device_id=q.recipient
 		JOIN devices host ON host.space_id=q.space_id AND host.id=q.host JOIN devices dest ON dest.space_id=q.space_id AND dest.id=q.recipient
-		LEFT JOIN archive a ON (a.space_id,a.device_id,a.kind,a.id)=(q.space_id,q.host,q.kind,q.object)
 		WHERE q.due<=? ORDER BY q.due,q.id LIMIT 1`, nowUnix).Scan(
 		&d.id, &d.attempts, &d.status, &expires, &d.platform, &d.token, &sealKey,
 		&silenceWhenDesktopActive, &notifyRequests, &notifyResults, &notifyFailures,
-		&desktopActiveUntil, &hostName, &d.recipient, &d.notice.SpaceID, &d.notice.DeviceID, &sourcePage, &kind, &object, &raw, &active)
+		&desktopActiveUntil, &hostName, &d.recipient, &d.notice.SpaceID, &d.notice.DeviceID, &sourcePage, &kind, &object, &active)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -522,7 +499,7 @@ func (h *Hub) deliverNext(ctx context.Context) (bool, error) {
 		if kind == "request" {
 			field = "$.requests"
 		}
-		err = h.db.QueryRowContext(ctx, `SELECT item.value FROM node_hot_pages hp JOIN devices host ON (host.space_id,host.id)=(hp.space_id,hp.device_id),json_each(hp.data,?) item
+		err = h.rdb().QueryRowContext(ctx, `SELECT item.value FROM node_hot_pages hp JOIN devices host ON (host.space_id,host.id)=(hp.space_id,hp.device_id),json_each(hp.data,?) item
 			WHERE hp.space_id=? AND hp.device_id=? AND hp.path=? AND hp.epoch=json_extract(nullif(host.node,''),'$.cacheEpoch') AND host.revoked=0 AND json_extract(item.value,'$.id')=?`, field, d.notice.SpaceID, d.notice.DeviceID, sourcePage, object).Scan(&raw)
 		if errors.Is(err, sql.ErrNoRows) {
 			raw = sql.NullString{}
@@ -552,15 +529,8 @@ func (h *Hub) deliverNext(ctx context.Context) (bool, error) {
 			d.notice.RunID = r.ID
 		}
 		h.enrichPushNotice(ctx, &d.notice, sourcePage, r, hostName)
-		if d.notice.SessionID != "" {
-			var main bool
-			err = h.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM archive WHERE space_id=? AND device_id=? AND kind='session' AND id=? AND json_extract(data,'$.type')='main')`, d.notice.SpaceID, d.notice.DeviceID, d.notice.SessionID).Scan(&main)
-			if err != nil {
-				return false, err
-			}
-			if main || strings.HasPrefix(sourcePage, "chats/") {
-				d.notice.SessionID = ""
-			}
+		if d.notice.SessionID != "" && strings.HasPrefix(sourcePage, "chats/") {
+			d.notice.SessionID = ""
 		}
 		envelope, err := p.SealPush(d.notice, sealKey)
 		if err != nil {

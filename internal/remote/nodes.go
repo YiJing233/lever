@@ -20,6 +20,7 @@ import (
 
 	"lever/internal/model"
 	"lever/internal/multinode"
+	"lever/internal/realtime"
 	p "lever/internal/remoteproto"
 	"lever/internal/store"
 )
@@ -282,6 +283,9 @@ func (h *Host) followNode(ctx context.Context, n *connectedNode) {
 	var revision int64
 	var epoch, previousRoute string
 	var previousLevel p.AccessLevel
+	var watchCursorMu sync.Mutex
+	var watchCursor int64
+	var watchEpoch string
 	for ctx.Err() == nil {
 		n.router.Probe(ctx)
 		status := n.router.Status()
@@ -295,6 +299,9 @@ func (h *Host) followNode(ctx context.Context, n *connectedNode) {
 			n.view = NodeOverview{}
 			h.nodesMu.Unlock()
 			revision, epoch, previousRoute = 0, "", ""
+			watchCursorMu.Lock()
+			watchCursor, watchEpoch = 0, ""
+			watchCursorMu.Unlock()
 		}
 		wantRoute := status.Route
 		if n.consumers.Load() > 0 {
@@ -310,20 +317,67 @@ func (h *Host) followNode(ctx context.Context, n *connectedNode) {
 				n.stopWatch = stop
 				n.watchMu.Unlock()
 				watchDone = make(chan struct{})
-				h.nodesMu.RLock()
-				cursor := n.view.Cursor
-				h.nodesMu.RUnlock()
-				go func(done chan struct{}, after int64) {
+				watchCursorMu.Lock()
+				cursor, cursorEpoch := watchCursor, watchEpoch
+				watchCursorMu.Unlock()
+				if cursor == 0 {
+					h.nodesMu.RLock()
+					cursor = n.view.Cursor
+					if n.view.SyncCursor != nil {
+						cursorEpoch = n.view.SyncCursor.Epoch
+						if n.view.SyncCursor.Sequence > cursor {
+							cursor = n.view.SyncCursor.Sequence
+						}
+					}
+					h.nodesMu.RUnlock()
+				}
+				nodeID := status.NodeID
+				go func(done chan struct{}, after int64, ep string) {
 					defer close(done)
-					resp, err := n.router.Open(child, "GET", "/events?mode=signal&toolOutput=lazy&after="+strconv.FormatInt(after, 10), nil, nil)
+					q := "live=1&toolOutput=lazy&after=" + strconv.FormatInt(after, 10)
+					if ep != "" {
+						q += "&epoch=" + ep
+					}
+					resp, err := n.router.Open(child, "GET", "/events?"+q, nil, nil)
 					if err != nil {
 						return
 					}
 					defer resp.Body.Close()
 					if resp.StatusCode == 200 {
-						_ = eventstream.Consume(child, resp.Body, func(ev eventstream.Record) error { h.App.RemoteNodeChanged(); return child.Err() })
+						_ = eventstream.Consume(child, resp.Body, func(rec eventstream.Record) error {
+							h.App.RemoteNodeChanged()
+							if rec.Type == "reset" {
+								watchCursorMu.Lock()
+								watchCursor, watchEpoch = 0, ""
+								watchCursorMu.Unlock()
+							}
+							if broker := h.getLocalRealtimeBroker(); broker != nil && nodeID != "" {
+								if rec.Type == "reset" {
+									realtime.RouteRemoteEvent(broker, nodeID, model.Event{Type: "reset", NodeID: nodeID})
+								} else if len(rec.Data) > 0 {
+									var ev model.Event
+									if json.Unmarshal(rec.Data, &ev) == nil {
+										if rec.Type == "run-progress" && ev.Type == "" {
+											ev.Type = "run-progress"
+										}
+										if ev.Sequence > 0 {
+											watchCursorMu.Lock()
+											if ev.Epoch != "" && ev.Epoch != watchEpoch {
+												watchEpoch = ev.Epoch
+												watchCursor = ev.Sequence
+											} else if ev.Sequence > watchCursor {
+												watchCursor = ev.Sequence
+											}
+											watchCursorMu.Unlock()
+										}
+										realtime.RouteRemoteEvent(broker, nodeID, ev)
+									}
+								}
+							}
+							return child.Err()
+						})
 					}
-				}(watchDone, cursor)
+				}(watchDone, cursor, cursorEpoch)
 			}
 		}
 		if !status.Denied && (status.Route != "" || status.CacheEpoch != "") && (revision == 0 || revision != status.CacheRevision || epoch != status.CacheEpoch || previousRoute != status.Route || previousLevel != status.AccessLevel) {
@@ -439,7 +493,11 @@ func (h *Host) EventSources(ctx context.Context, options eventstream.Options) ma
 					node.wakeWatch()
 				}
 			}()
-			resp, err := node.router.Open(ctx, "GET", "/events?after="+strconv.FormatInt(after, 10)+options.PeerQuery(), nil, nil)
+			afterParam := strconv.FormatInt(after, 10)
+			if after < 0 {
+				afterParam = "latest"
+			}
+			resp, err := node.router.Open(ctx, "GET", "/events?after="+afterParam+options.PeerQuery(), nil, nil)
 			if err != nil {
 				return err
 			}

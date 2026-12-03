@@ -75,7 +75,7 @@ func (n *Node) Probe(ctx context.Context) {
 	if st == nil {
 		st = t.Hub
 	}
-	if st != nil {
+	if st != nil && (t.Hub == nil || n.lan.LANAvailable()) {
 		probe, cancel := context.WithTimeout(ctx, 3500*time.Millisecond)
 		direct, directErr = n.lan.HostInfo(probe, *st, t.Info.ID)
 		cancel()

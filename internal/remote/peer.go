@@ -163,6 +163,8 @@ func (h *Host) peerRoutes() http.Handler {
 	handle("PUT /peer/v1/settings/permissions", p.AccessAdmin, "", (*peerRequest).savePermissionSettings)
 	handle("GET /peer/v1/cache/index", p.AccessChat, "", (*peerRequest).cacheIndex)
 	handle("GET /peer/v1/health", p.AccessChat, "", func(*peerRequest, http.ResponseWriter, *http.Request) (any, error) { return true, nil })
+	handle("GET /peer/v1/realtime", p.AccessChat, "", (*peerRequest).serveRealtime)
+	handle("/peer/v1/rpc/", p.AccessChat, "", (*peerRequest).serveSyncRPC)
 	handle("GET /peer/v1/push", p.AccessChat, "", (*peerRequest).getPush)
 	handle("PUT /peer/v1/push", p.AccessChat, "", (*peerRequest).putPush)
 	handle("PATCH /peer/v1/push", p.AccessChat, "", (*peerRequest).patchPush)
@@ -199,7 +201,9 @@ func (h *Host) peerRoutes() http.Handler {
 	handle("POST /peer/v1/requests/{id}/cancel-timeout", p.AccessChat, "request", (*peerRequest).cancelRequestTimeout)
 	handle("POST /peer/v1/sessions/{id}/queue/resume", p.AccessChat, "session", (*peerRequest).resumeQueue)
 	handle("POST /peer/v1/read", p.AccessChat, "", (*peerRequest).read)
+	handle("POST /peer/v1/cleared", p.AccessChat, "", (*peerRequest).cleared)
 	handle("POST /peer/v1/pinned", p.AccessChat, "", (*peerRequest).pinned)
+	handle("PUT /peer/v1/starred-models", p.AccessChat, "", (*peerRequest).saveStarredModels)
 	handle("GET /peer/v1/avatars/{id}", p.AccessChat, "", (*peerRequest).openAvatar)
 	handle("POST /peer/v1/avatars", p.AccessAdmin, "", (*peerRequest).uploadAvatar)
 	handle("POST /peer/v1/chats/{id}/attachments", p.AccessWorkspace, "chat", (*peerRequest).upload)
@@ -379,7 +383,9 @@ func (q *peerRequest) overview(_ http.ResponseWriter, r *http.Request) (any, err
 		}
 		out.Runs = runs
 	}
-	err = tx.QueryRow("SELECT coalesce(max(sequence),0) FROM events").Scan(&out.Cursor)
+	cursor, err := st.CurrentCursorTx(ctx, tx)
+	out.Cursor = cursor.Sequence
+	out.SyncCursor = &cursor
 	out.TagResources()
 	return out, err
 }
@@ -464,7 +470,7 @@ func filterRunsAfter(runs []model.Run, afterSeq int64) []model.Run {
 	}
 	out := make([]model.Run, 0, len(runs))
 	for _, r := range runs {
-		if r.Sequence > afterSeq || r.Status == "starting" || r.Status == "running" || r.Status == "waiting_user" || r.Status == "cancelling" || r.Status == "unknown" || r.Status == "queued" {
+		if r.Sequence > afterSeq || r.Status == "starting" || r.Status == "running" || r.Status == "waiting_user" || r.Status == "cancelling" || r.Status == "unknown" || r.Status == "queued" || r.Status == "paused" {
 			out = append(out, r)
 		}
 	}
@@ -508,6 +514,14 @@ func (q *peerRequest) chat(_ http.ResponseWriter, r *http.Request) (any, error) 
 	if e != nil {
 		return nil, e
 	}
+	windowRunIDs := make([]string, 0, len(page.Runs))
+	var windowMinSeq int64
+	for _, run := range page.Runs {
+		windowRunIDs = append(windowRunIDs, run.ID)
+		if run.Sequence > 0 && (windowMinSeq == 0 || run.Sequence < windowMinSeq) {
+			windowMinSeq = run.Sequence
+		}
+	}
 	page.Runs = filterRunsAfter(page.Runs, afterSeq)
 	for i := range page.Runs {
 		peerRun(&page.Runs[i], allowWorkspace)
@@ -539,9 +553,11 @@ func (q *peerRequest) chat(_ http.ResponseWriter, r *http.Request) (any, error) 
 	}
 	return struct {
 		model.ChatView
-		QueuedRuns  []model.Run            `json:"queuedRuns,omitempty"`
-		Delegations *model.ChatDelegations `json:"delegations,omitempty"`
-	}{page, queued, delegations}, nil
+		QueuedRuns        []model.Run            `json:"queuedRuns,omitempty"`
+		Delegations       *model.ChatDelegations `json:"delegations,omitempty"`
+		WindowRunIDs      []string               `json:"windowRunIds,omitempty"`
+		WindowMinSequence int64                  `json:"windowMinSequence,omitempty"`
+	}{page, queued, delegations, windowRunIDs, windowMinSeq}, nil
 }
 func (q *peerRequest) pageRequests(ctx context.Context, chat, session string, runs []model.Run) ([]model.Request, error) {
 	ids := make([]string, 0, len(runs))
@@ -571,6 +587,14 @@ func (q *peerRequest) runs(_ http.ResponseWriter, r *http.Request) (any, error) 
 	page, e := q.host.App.Store.SessionRunPageWithOptions(r.Context(), sessionID, b, l, store.PageOptions{LazyToolOutputs: steps == "lazy" || r.URL.Query().Get("toolOutput") == "lazy"})
 	if e != nil {
 		return nil, e
+	}
+	windowRunIDs := make([]string, 0, len(page.Runs))
+	var windowMinSeq int64
+	for _, run := range page.Runs {
+		windowRunIDs = append(windowRunIDs, run.ID)
+		if run.Sequence > 0 && (windowMinSeq == 0 || run.Sequence < windowMinSeq) {
+			windowMinSeq = run.Sequence
+		}
 	}
 	page.Runs = filterRunsAfter(page.Runs, afterSeq)
 	for i := range page.Runs {
@@ -605,10 +629,12 @@ func (q *peerRequest) runs(_ http.ResponseWriter, r *http.Request) (any, error) 
 	page.Requests = requests
 	return struct {
 		model.SessionRuns
-		Session     *model.Session         `json:"session,omitempty"`
-		QueuedRuns  []model.Run            `json:"queuedRuns,omitempty"`
-		Delegations *model.ChatDelegations `json:"delegations,omitempty"`
-	}{page, sess, queued, delegations}, err
+		Session           *model.Session         `json:"session,omitempty"`
+		QueuedRuns        []model.Run            `json:"queuedRuns,omitempty"`
+		Delegations       *model.ChatDelegations `json:"delegations,omitempty"`
+		WindowRunIDs      []string               `json:"windowRunIds,omitempty"`
+		WindowMinSequence int64                  `json:"windowMinSequence,omitempty"`
+	}{page, sess, queued, delegations, windowRunIDs, windowMinSeq}, err
 }
 func peerBody(w http.ResponseWriter, r *http.Request, v any) error {
 	limit := int64(p.MaxFrame)
@@ -893,6 +919,32 @@ func (q *peerRequest) read(w http.ResponseWriter, r *http.Request) (any, error) 
 		}
 	}
 	return true, q.host.App.MarkSessionsRead(r.Context(), in.Items)
+}
+
+func (q *peerRequest) cleared(w http.ResponseWriter, r *http.Request) (any, error) {
+	var in struct {
+		Items []model.ClearMark `json:"items"`
+	}
+	if e := peerBody(w, r, &in); e != nil {
+		return nil, e
+	}
+	if len(in.Items) > 500 {
+		return nil, &app.Error{Status: 400, Message: "too many cleared cursors"}
+	}
+	for _, mark := range in.Items {
+		if _, e := q.target(r.Context(), "session", mark.SessionID); e != nil {
+			return nil, e
+		}
+	}
+	return true, q.host.App.MarkSessionsCleared(r.Context(), in.Items)
+}
+
+func (q *peerRequest) saveStarredModels(w http.ResponseWriter, r *http.Request) (any, error) {
+	var in map[string][]string
+	if e := peerBody(w, r, &in); e != nil {
+		return nil, e
+	}
+	return q.host.saveStarredModels(r.Context(), in)
 }
 
 func (q *peerRequest) pinned(w http.ResponseWriter, r *http.Request) (any, error) {

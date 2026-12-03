@@ -8,7 +8,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"io"
 	"math/rand/v2"
 	"net/http"
 	"net/url"
@@ -19,13 +18,13 @@ import (
 	"sync"
 	"time"
 
-	"github.com/gorilla/websocket"
 	"lever/internal/app"
 	"lever/internal/bonjour"
 	"lever/internal/device"
 	"lever/internal/lanclient"
 	"lever/internal/model"
 	"lever/internal/pushclient"
+	"lever/internal/realtime"
 	p "lever/internal/remoteproto"
 	"lever/internal/store"
 )
@@ -37,6 +36,11 @@ type Host struct {
 	nodesChanged              chan struct{}
 	peerOnce                  sync.Once
 	peerMux                   http.Handler
+	rtOnce                    sync.Once
+	rt                        *realtime.Broker
+	rtCancel                  context.CancelFunc
+	localBrokerMu             sync.RWMutex
+	localBroker               *realtime.Broker
 	works                     http.Handler
 	lanClient                 lanclient.Client
 	lanMu                     sync.Mutex
@@ -147,7 +151,35 @@ func Start(a *app.App, works http.Handler) *Host {
 	go h.runDirectPush()
 	return h
 }
-func (h *Host) Close() { h.cancel(); h.wg.Wait() }
+// SetLocalRealtimeBroker attaches Desktop's embedded Centrifuge broker so
+// remote connected nodes automatically fan out their events onto
+// node:<id>:overview, node:<id>:chat:<chatId>, node:<id>:live:<chatId>, and
+// node:<id>:works over Desktop's single /api/realtime WebSocket.
+func (h *Host) SetLocalRealtimeBroker(b *realtime.Broker) {
+	h.localBrokerMu.Lock()
+	h.localBroker = b
+	h.localBrokerMu.Unlock()
+}
+
+func (h *Host) getLocalRealtimeBroker() *realtime.Broker {
+	h.localBrokerMu.RLock()
+	b := h.localBroker
+	h.localBrokerMu.RUnlock()
+	return b
+}
+
+func (h *Host) Close() {
+	if h.rtCancel != nil {
+		h.rtCancel()
+	}
+	if h.rt != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_ = h.rt.Close(ctx)
+		cancel()
+	}
+	h.cancel()
+	h.wg.Wait()
+}
 func (h *Host) reload() {
 	select {
 	case h.nodesChanged <- struct{}{}:
@@ -362,63 +394,37 @@ func (h *Host) run(ctx context.Context, c *connection) {
 func (h *Host) sync(ctx context.Context, c *connection) error {
 	st := c.state
 	m := st.Membership
-	syncPath := st.SpacePath() + "/connect"
-	if slices.Contains(m.Features, p.FeatureTunnel) {
-		syncPath = "/ws/sync"
-	}
-	dialer := websocket.Dialer{HandshakeTimeout: 10 * time.Second, Proxy: http.ProxyFromEnvironment, TLSClientConfig: st.TLSConfig()}
-	dial := func(path string) (*websocket.Conn, *http.Response, error) {
-		req, err := st.Request(ctx, "GET", path, nil)
-		if err != nil {
-			return nil, nil, err
+	quicPort := 0
+	if strings.HasPrefix(st.Origin, "https://") {
+		probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		var me struct {
+			QUICPort int `json:"quicPort"`
 		}
-		u := *req.URL
-		if u.Scheme == "https" {
-			u.Scheme = "wss"
-		} else {
-			u.Scheme = "ws"
+		if st.Do(probeCtx, http.MethodGet, "/api/me", nil, &me) == nil {
+			quicPort = me.QUICPort
 		}
-		return dialer.DialContext(ctx, u.String(), req.Header)
+		cancel()
 	}
-	ws, resp, err := dial(syncPath)
-	if err != nil && syncPath == "/ws/sync" && resp != nil && (resp.StatusCode == 404 || resp.StatusCode == 426) {
-		resp.Body.Close()
-		ws, resp, err = dial(st.SpacePath() + "/connect")
-	}
-
-	if resp != nil {
-		var body string
-		if resp.StatusCode == 401 {
-			b, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-			body = string(b)
-		}
-		if resp.StatusCode == 401 && (resp.Header.Get(p.HeaderRevoked) == "1" || !strings.Contains(body, "clock skew")) {
-			_ = h.App.Store.Write(ctx, func(tx *sql.Tx) error {
-				_, err := tx.Exec("DELETE FROM remote_memberships WHERE hub=? AND space=? AND json_extract(credential,'$.token')=?", m.Hub.ID, m.SpaceID, m.Token)
-				return err
-			})
-			h.reload()
-		} else if resp.StatusCode == 401 || resp.StatusCode == 403 {
-			_, _ = h.App.Store.DB.ExecContext(ctx, "UPDATE remote_memberships SET policy=-1 WHERE hub=? AND space=? AND json_extract(credential,'$.token')=?", m.Hub.ID, m.SpaceID, m.Token)
-		}
-		resp.Body.Close()
-	}
+	session, ctrl, err := h.dialHubTunnel(ctx, st, quicPort)
 	if err != nil {
 		return err
 	}
-	defer ws.Close()
-	stop := context.AfterFunc(ctx, func() { ws.Close() })
-	defer stop()
-	ws.SetReadLimit(p.MaxFrame)
-	ws.SetReadDeadline(time.Now().Add(90 * time.Second))
-	ws.SetPingHandler(func(data string) error {
-		ws.SetReadDeadline(time.Now().Add(90 * time.Second))
-		return ws.WriteControl(websocket.PongMessage, []byte(data), time.Now().Add(5*time.Second))
+	defer func() {
+		_ = ctrl.Close()
+		_ = session.Close()
+	}()
+	stop := context.AfterFunc(ctx, func() {
+		_ = ctrl.Close()
+		_ = session.Close()
 	})
+	defer stop()
+
+	_ = ctrl.SetReadDeadline(time.Now().Add(15 * time.Second))
 	var hello p.Frame
-	if err = ws.ReadJSON(&hello); err != nil {
+	if err = ctrl.ReadFrame(&hello); err != nil {
 		return err
 	}
+	_ = ctrl.SetReadDeadline(time.Time{})
 	if hello.Type != "hello" || hello.Protocol != p.Version || hello.SpaceID != m.SpaceID || hello.DeviceID != m.DeviceID {
 		return errors.New("Hub protocol or identity mismatch")
 	}
@@ -429,6 +435,7 @@ func (h *Host) sync(ctx context.Context, c *connection) error {
 	c.online = true
 	c.detail = ""
 	h.mu.Unlock()
+
 	ch := make(chan p.Frame, 8)
 	readctx, done := context.WithCancel(ctx)
 	defer done()
@@ -436,7 +443,7 @@ func (h *Host) sync(ctx context.Context, c *connection) error {
 		defer close(ch)
 		for {
 			var f p.Frame
-			if ws.ReadJSON(&f) != nil {
+			if ctrl.ReadFrame(&f) != nil {
 				return
 			}
 			select {
@@ -446,13 +453,15 @@ func (h *Host) sync(ctx context.Context, c *connection) error {
 			}
 		}
 	}()
+
 	mailbox := make(chan struct{}, 1)
 	if m.Role.Executes() {
 		var reports sync.WaitGroup
-		if slices.Contains(hello.Features, p.FeatureTunnel) && hello.TunnelID != "" {
-			reports.Add(1)
-			go func() { defer reports.Done(); h.maintainTunnel(readctx, st, hello.TunnelID) }()
-		}
+		reports.Add(1)
+		go func() {
+			defer reports.Done()
+			h.serveTunnelPeer(readctx, st, session)
+		}()
 		reports.Add(1)
 		go func() {
 			defer reports.Done()
@@ -471,7 +480,11 @@ func (h *Host) sync(ctx context.Context, c *connection) error {
 			reports.Add(1)
 			go func() { defer reports.Done(); h.serveMailbox(readctx, st, mailbox) }()
 		}
-		defer func() { done(); reports.Wait() }()
+		defer func() {
+			done()
+			_ = session.Close()
+			reports.Wait()
+		}()
 	}
 
 	tick := time.NewTicker(650 * time.Millisecond)
@@ -479,32 +492,16 @@ func (h *Host) sync(ctx context.Context, c *connection) error {
 	send := func(f p.Frame) error {
 		f.SpaceID = m.SpaceID
 		f.DeviceID = m.DeviceID
-		ws.SetWriteDeadline(time.Now().Add(10 * time.Second))
-		return ws.WriteJSON(f)
+		return ctrl.WriteFrame(f)
 	}
-	base := hello.Version
-	var localEpoch string
-	var localAck, localVersion int64
-	if err = h.App.Store.DB.QueryRowContext(ctx, "SELECT epoch,acked,version FROM remote_memberships WHERE hub=? AND space=?", m.Hub.ID, m.SpaceID).Scan(&localEpoch, &localAck, &localVersion); err != nil {
-		return err
-	}
-	if base > localVersion {
-		// The Hub has seen writes absent from this restored Host. Give its
-		// replacement snapshot a fresh lineage before advertising new changes.
-		localEpoch = p.NewID()
-		if _, err = h.App.Store.DB.ExecContext(ctx, "UPDATE remote_memberships SET epoch=?,acked=0 WHERE hub=? AND space=? AND version<?", localEpoch, m.Hub.ID, m.SpaceID, base); err != nil {
-			return err
-		}
-	}
-	full := hello.Epoch != localEpoch || base != localAck || base == 0
-	dirty := true
-	pending := int64(-1)
-	var epoch string
 	lastPresenceSent := false
 	lastPresenceAt := time.Time{}
 	lastDescriptor := ""
 	var checkedDescriptorAt time.Time
 	supportsLiveRuns := slices.Contains(hello.Features, p.FeatureLiveRuns)
+	supportsClearSync := slices.Contains(hello.Features, p.FeatureClearSync)
+	clearSyncReady := false
+	var lastClearEventSeq int64
 	var lastLiveRunsRev int64 = -1
 	lastLiveRunsDigest := ""
 	lastLiveRunsEmpty := true
@@ -513,7 +510,7 @@ func (h *Host) sync(ctx context.Context, c *connection) error {
 		if !m.Role.Executes() {
 			return nil
 		}
-		if slices.Contains(hello.Features, p.FeatureTunnel) && (force || time.Since(checkedDescriptorAt) >= 2*time.Second) {
+		if force || time.Since(checkedDescriptorAt) >= 2*time.Second {
 			checkedDescriptorAt = time.Now()
 			node, err := h.descriptor(ctx, m)
 			if err != nil {
@@ -544,6 +541,18 @@ func (h *Host) sync(ctx context.Context, c *connection) error {
 				}
 			}
 		}
+		if supportsClearSync && clearSyncReady {
+			marks, nextSeq, err := h.scopeClearedEventsSince(ctx, m.Hub.ID, m.SpaceID, lastClearEventSeq)
+			if err != nil {
+				return err
+			}
+			lastClearEventSeq = nextSeq
+			if len(marks) > 0 {
+				if err = send(p.Frame{Type: "cleared_state", ClearMarks: marks}); err != nil {
+					return err
+				}
+			}
+		}
 		active := h.App.DesktopActive()
 		if !force && active == lastPresenceSent && (!active || time.Since(lastPresenceAt) < 20*time.Second) {
 			return nil
@@ -559,35 +568,12 @@ func (h *Host) sync(ctx context.Context, c *connection) error {
 		if err = sendPresence(false); err != nil {
 			return err
 		}
-		if dirty && pending < 0 && m.Role.Executes() {
-			b, err := projectBatch(ctx, h.App.Store, m, base, full, localEpoch)
-			if err != nil {
-				return err
-			}
-			dirty = false
-			full = false
-			if b.full || b.version != base {
-				if err = send(p.Frame{Type: "start", Base: base, Epoch: b.epoch, Version: b.version, Full: b.full}); err != nil {
-					return err
-				}
-				for _, change := range b.changes {
-					if err = send(p.Frame{Type: "chunk", Changes: []p.Change{change}}); err != nil {
-						return err
-					}
-				}
-				if err = send(p.Frame{Type: "commit"}); err != nil {
-					return err
-				}
-				pending = b.version
-				epoch = b.epoch
-			}
-		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
+		case <-session.CloseChan():
+			return errors.New("Hub tunnel closed")
 		case <-tick.C:
-			// SQLite triggers also see writes made by an independent run host.
-			dirty = true
 		case f, ok := <-ch:
 			if !ok {
 				return errors.New("Hub disconnected")
@@ -596,6 +582,10 @@ func (h *Host) sync(ctx context.Context, c *connection) error {
 				return errors.New("unexpected scope")
 			}
 			switch f.Type {
+			case "ping":
+				if err = send(p.Frame{Type: "pong"}); err != nil {
+					return err
+				}
 			case "mailbox":
 				select {
 				case mailbox <- struct{}{}:
@@ -614,33 +604,11 @@ func (h *Host) sync(ctx context.Context, c *connection) error {
 				case h.nodesChanged <- struct{}{}:
 				default:
 				}
-			case "ack":
-				if f.Version != pending || f.Epoch != epoch {
-					return errors.New("unexpected sync acknowledgement")
-				}
-				if err = h.App.Store.Write(ctx, func(tx *sql.Tx) error {
-					if _, err := tx.Exec("UPDATE remote_memberships SET acked=? WHERE hub=? AND space=? AND epoch=?", f.Version, m.Hub.ID, m.SpaceID, epoch); err != nil {
-						return err
-					}
-					floor := max(int64(0), f.Version-p.ArchiveWindow)
-					if _, err := tx.Exec("INSERT INTO remote_replay_bounds VALUES(?,?,?) ON CONFLICT(hub,space) DO UPDATE SET floor=max(floor,excluded.floor)", m.Hub.ID, m.SpaceID, floor); err != nil {
-						return err
-					}
-					_, err := tx.Exec("DELETE FROM shared_sync_log WHERE hub=? AND space=? AND version<=?", m.Hub.ID, m.SpaceID, floor)
-					return err
-				}); err != nil {
-					return err
-				}
-				localEpoch = epoch
-				base = pending
-				pending = -1
 			case "query_command", "cancel_dispatch":
 				if !m.Role.Executes() || len(f.Digest) != 64 || len(f.RPCID) != 36 {
 					return errors.New("invalid receipt query")
 				}
 				var rec p.Receipt
-				// Share the local review lock so a cancelled and an accepted
-				// outcome cannot both win the same command ID.
 				h.configMu.Lock()
 				err = h.App.Store.Write(ctx, func(tx *sql.Tx) error {
 					if f.Type == "cancel_dispatch" {
@@ -679,6 +647,25 @@ func (h *Host) sync(ctx context.Context, c *connection) error {
 			case "mark_cleared":
 				if m.Role.Executes() && len(f.ClearMarks) > 0 && len(f.ClearMarks) <= 500 {
 					_ = h.markScopeSessionsCleared(ctx, m.Hub.ID, m.SpaceID, "", f.ClearMarks)
+					if supportsClearSync {
+						if actual, err := h.scopeSessionClearedMarks(ctx, m.Hub.ID, m.SpaceID, f.ClearMarks); err == nil && len(actual) > 0 {
+							if err = send(p.Frame{Type: "cleared_state", Base: f.Version, ClearMarks: actual}); err != nil {
+								return err
+							}
+						}
+					}
+				}
+			case "cleared_sync_done":
+				if m.Role.Executes() && supportsClearSync {
+					marks, seq, err := h.scopeClearedSnapshot(ctx, m.Hub.ID, m.SpaceID)
+					if err != nil {
+						return err
+					}
+					if err = send(p.Frame{Type: "cleared_state", Full: true, Base: f.Version, ClearMarks: marks}); err != nil {
+						return err
+					}
+					lastClearEventSeq = seq
+					clearSyncReady = true
 				}
 			}
 		}

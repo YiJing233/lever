@@ -3,14 +3,15 @@ package hub
 import (
 	"crypto/ed25519"
 	"crypto/rand"
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"lever/internal/model"
 	"lever/internal/pushclient"
 	p "lever/internal/remoteproto"
 )
@@ -65,20 +66,32 @@ func TestDesktopActiveSilencesPushAndClearedSync(t *testing.T) {
 
 	a := principal{device: host.Membership.DeviceID, user: user, space: space, token: p.Digest([]byte(host.Membership.Token))}
 	epoch := p.NewID()
-	commit := func(base, version int64, full bool, changes ...p.Change) {
+	if _, err := h.db.Exec("UPDATE devices SET node=json_object('cacheEpoch',?) WHERE space_id=? AND id=?", epoch, space, a.device); err != nil {
+		t.Fatal(err)
+	}
+	chatID := p.NewID()
+	topicID := p.NewID()
+	overviewRaw, _ := json.Marshal(model.Overview{
+		Chats:         []model.Chat{{ID: chatID, Title: "c1"}},
+		Conversations: []model.Conversation{{ID: topicID, ChatID: chatID, Kind: "topic"}},
+	})
+	if _, err := h.db.Exec("INSERT OR REPLACE INTO node_hot_pages(space_id,device_id,path,epoch,revision,data) VALUES(?,?,?,?,1,?)",
+		space, a.device, "overview", epoch, string(overviewRaw)); err != nil {
+		t.Fatal(err)
+	}
+	queueRun := func(runID string) {
 		t.Helper()
-		file, err := os.CreateTemp(t.TempDir(), "batch")
-		if err != nil {
-			t.Fatal(err)
-		}
-		b := batchFile{start: p.Frame{Epoch: epoch, Base: base, Version: version, Full: full}, file: file}
-		defer b.close()
-		for _, c := range changes {
-			if err := json.NewEncoder(file).Encode(c); err != nil {
-				t.Fatal(err)
+		source := "chats/" + chatID
+		chatRaw, _ := json.Marshal(model.ChatView{
+			Runs: []model.Run{{ID: runID, ChatID: chatID, SessionID: topicID, Status: "completed"}},
+		})
+		if err := write(h.db, func(tx *sql.Tx) error {
+			if _, err := tx.Exec("INSERT OR REPLACE INTO node_hot_pages(space_id,device_id,path,epoch,revision,data) VALUES(?,?,?,?,1,?)",
+				space, a.device, source, epoch, string(chatRaw)); err != nil {
+				return err
 			}
-		}
-		if err := h.commitBatch(a, 1, &b); err != nil {
+			return h.queuePagePush(tx, a, p.Record{Kind: "run", ID: runID, ChatID: chatID, SessionID: topicID, Status: "completed"}, source)
+		}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -87,16 +100,7 @@ func TestDesktopActiveSilencesPushAndClearedSync(t *testing.T) {
 	if _, err := h.db.Exec("UPDATE devices SET desktop_active_until=? WHERE space_id=? AND id=?", time.Now().Add(time.Minute).Unix(), space, host.Membership.DeviceID); err != nil {
 		t.Fatal(err)
 	}
-	chatID := p.NewID()
-	topicID := p.NewID()
-	commit(0, 2, true,
-		p.Change{Record: p.Record{Kind: "chat", ID: chatID, Title: "c1"}},
-		p.Change{Record: p.Record{Kind: "session", Type: "topic", ID: topicID, ChatID: chatID}},
-	)
-	run1 := p.NewID()
-	commit(2, 3, false,
-		p.Change{Record: p.Record{Kind: "run", ID: run1, ChatID: chatID, SessionID: topicID, Status: "completed"}},
-	)
+	queueRun(p.NewID())
 	if more, err := h.deliverNext(t.Context()); err != nil || !more {
 		t.Fatalf("deliverNext silenced: more=%v err=%v", more, err)
 	}
@@ -108,10 +112,7 @@ func TestDesktopActiveSilencesPushAndClearedSync(t *testing.T) {
 	if _, err := h.db.Exec("UPDATE devices SET desktop_active_until=0 WHERE space_id=? AND id=?", space, host.Membership.DeviceID); err != nil {
 		t.Fatal(err)
 	}
-	run2 := p.NewID()
-	commit(3, 4, false,
-		p.Change{Record: p.Record{Kind: "run", ID: run2, ChatID: chatID, SessionID: topicID, Status: "completed"}},
-	)
+	queueRun(p.NewID())
 	if more, err := h.deliverNext(t.Context()); err != nil || !more {
 		t.Fatalf("deliverNext locked: more=%v err=%v", more, err)
 	}
@@ -130,10 +131,7 @@ func TestDesktopActiveSilencesPushAndClearedSync(t *testing.T) {
 	if _, err := h.db.Exec("UPDATE devices SET desktop_active_until=? WHERE space_id=? AND id=?", time.Now().Add(time.Minute).Unix(), space, host.Membership.DeviceID); err != nil {
 		t.Fatal(err)
 	}
-	run3 := p.NewID()
-	commit(4, 5, false,
-		p.Change{Record: p.Record{Kind: "run", ID: run3, ChatID: chatID, SessionID: topicID, Status: "completed"}},
-	)
+	queueRun(p.NewID())
 	if more, err := h.deliverNext(t.Context()); err != nil || !more {
 		t.Fatalf("deliverNext unsilenced: more=%v err=%v", more, err)
 	}
@@ -244,35 +242,39 @@ func TestPushEventFiltersEnrichedSealAndTestEndpoint(t *testing.T) {
 
 	a := principal{device: host.Membership.DeviceID, user: user, space: space, token: p.Digest([]byte(host.Membership.Token))}
 	epoch := p.NewID()
-	commit := func(base, version int64, full bool, changes ...p.Change) {
-		t.Helper()
-		file, err := os.CreateTemp(t.TempDir(), "batch")
-		if err != nil {
-			t.Fatal(err)
-		}
-		b := batchFile{start: p.Frame{Epoch: epoch, Base: base, Version: version, Full: full}, file: file}
-		defer b.close()
-		for _, c := range changes {
-			if err := json.NewEncoder(file).Encode(c); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if err := h.commitBatch(a, 1, &b); err != nil {
-			t.Fatal(err)
-		}
+	if _, err := h.db.Exec("UPDATE devices SET node=json_object('cacheEpoch',?) WHERE space_id=? AND id=?", epoch, space, a.device); err != nil {
+		t.Fatal(err)
 	}
 
 	agentID, chatID, topicID := p.NewID(), p.NewID(), p.NewID()
-	commit(0, 1, true,
-		p.Change{Record: p.Record{Kind: "agent", ID: agentID, Title: "Claude Architect"}},
-		p.Change{Record: p.Record{Kind: "chat", ID: chatID, AgentID: agentID, Title: "主对话"}},
-		p.Change{Record: p.Record{Kind: "session", Type: "topic", ID: topicID, ChatID: chatID, AgentID: agentID, Title: "优化通知体验"}},
-	)
+	overviewRaw, _ := json.Marshal(model.Overview{
+		Agents:        []model.Agent{{ID: agentID, Name: "Claude Architect"}},
+		Chats:         []model.Chat{{ID: chatID, AgentID: agentID, Title: "主对话"}},
+		Conversations: []model.Conversation{{ID: topicID, ChatID: chatID, AgentID: agentID, Kind: "topic", Title: "优化通知体验"}},
+	})
+	if _, err := h.db.Exec("INSERT OR REPLACE INTO node_hot_pages(space_id,device_id,path,epoch,revision,data) VALUES(?,?,?,?,1,?)",
+		space, a.device, "overview", epoch, string(overviewRaw)); err != nil {
+		t.Fatal(err)
+	}
+	source := "chats/" + chatID
+	reqID, failRunID := p.NewID(), p.NewID()
+	chatRaw, _ := json.Marshal(model.ChatView{
+		Runs:     []model.Run{{ID: failRunID, ChatID: chatID, SessionID: topicID, Status: "failed"}},
+		Requests: []model.Request{{ID: reqID, ChatID: chatID, SessionID: topicID, Status: "pending", Detail: "rm -rf /secret"}},
+	})
 	// Pending request & failure should be filtered out by user preference.
-	commit(1, 2, false,
-		p.Change{Record: p.Record{Kind: "request", ID: p.NewID(), ChatID: chatID, SessionID: topicID, Status: "pending", Text: "rm -rf /secret"}},
-		p.Change{Record: p.Record{Kind: "run", ID: p.NewID(), ChatID: chatID, SessionID: topicID, Status: "failed"}},
-	)
+	if err := write(h.db, func(tx *sql.Tx) error {
+		if _, err := tx.Exec("INSERT OR REPLACE INTO node_hot_pages(space_id,device_id,path,epoch,revision,data) VALUES(?,?,?,?,1,?)",
+			space, a.device, source, epoch, string(chatRaw)); err != nil {
+			return err
+		}
+		if err := h.queuePagePush(tx, a, p.Record{Kind: "request", ID: reqID, ChatID: chatID, SessionID: topicID, Status: "pending"}, source); err != nil {
+			return err
+		}
+		return h.queuePagePush(tx, a, p.Record{Kind: "run", ID: failRunID, ChatID: chatID, SessionID: topicID, Status: "failed"}, source)
+	}); err != nil {
+		t.Fatal(err)
+	}
 	for {
 		more, err := h.deliverNext(t.Context())
 		if err != nil {
@@ -287,9 +289,19 @@ func TestPushEventFiltersEnrichedSealAndTestEndpoint(t *testing.T) {
 	}
 
 	// Completed run should deliver with enriched sealed metadata and generic plaintext.
-	commit(2, 3, false,
-		p.Change{Record: p.Record{Kind: "run", ID: p.NewID(), ChatID: chatID, SessionID: topicID, Status: "completed"}},
-	)
+	doneRunID := p.NewID()
+	doneChatRaw, _ := json.Marshal(model.ChatView{
+		Runs: []model.Run{{ID: doneRunID, ChatID: chatID, SessionID: topicID, Status: "completed"}},
+	})
+	if err := write(h.db, func(tx *sql.Tx) error {
+		if _, err := tx.Exec("INSERT OR REPLACE INTO node_hot_pages(space_id,device_id,path,epoch,revision,data) VALUES(?,?,?,?,2,?)",
+			space, a.device, source, epoch, string(doneChatRaw)); err != nil {
+			return err
+		}
+		return h.queuePagePush(tx, a, p.Record{Kind: "run", ID: doneRunID, ChatID: chatID, SessionID: topicID, Status: "completed"}, source)
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if more, err := h.deliverNext(t.Context()); err != nil || !more {
 		t.Fatalf("deliverNext result: more=%v err=%v", more, err)
 	}

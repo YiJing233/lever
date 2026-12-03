@@ -2,21 +2,25 @@ package hub
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
+	"net"
 	"net/http"
+	"net/url"
+	"strings"
 	"time"
 
 	"github.com/coder/websocket"
-	"github.com/hashicorp/yamux"
+	"github.com/quic-go/quic-go"
 	p "lever/internal/remoteproto"
+	"lever/internal/tunnelmux"
 )
 
+// tunnel handles the unified SMUX-over-WebSocket Host tunnel (/ws/tunnel).
+// Stream #1 carries lightweight JSON control frames (node, live_runs, presence,
+// read/clear push); all subsequent streams carry HTTP /peer/v1/* traffic.
 func (h *Hub) tunnel(w http.ResponseWriter, r *http.Request, a principal) error {
-	k := deviceKey{a.space, a.device}
-	h.mu.Lock()
-	l := h.links[k]
-	h.mu.Unlock()
-	if l == nil || r.URL.Query().Get("link") != l.tunnelID || r.Header.Get("Origin") != "" {
+	if a.device == "" || r.Header.Get("Origin") != "" {
 		return denied
 	}
 	ws, err := websocket.Accept(w, r, nil)
@@ -25,44 +29,108 @@ func (h *Hub) tunnel(w http.ResponseWriter, r *http.Request, a principal) error 
 	}
 	defer ws.CloseNow()
 	conn := websocket.NetConn(r.Context(), ws, websocket.MessageBinary)
-	cfg := yamux.DefaultConfig()
-	cfg.StreamOpenTimeout = 5 * time.Second
-	session, err := yamux.Client(conn, cfg)
+	session, err := tunnelmux.NewSMUXClient(conn)
 	if err != nil {
 		return nil
 	}
 	defer session.Close()
-	h.mu.Lock()
-	if h.links[k] != l {
-		h.mu.Unlock()
+	ctrlStream, err := session.OpenStream(r.Context())
+	if err != nil {
 		return nil
 	}
-	old := l.tunnel
-	l.tunnel = session
-	h.mu.Unlock()
-	if old != nil {
-		old.Close()
-	}
-	h.notify(a.space)
-	cacheCtx, stopCache := context.WithCancel(r.Context())
-	cacheDone := make(chan struct{})
-	go func() { defer close(cacheDone); h.warmNode(cacheCtx, k, a.user, l, session) }()
-	defer func() { stopCache(); <-cacheDone }()
-	defer func() {
-		h.mu.Lock()
-		if l.tunnel == session {
-			l.tunnel = nil
-		}
-		h.mu.Unlock()
-		h.notify(a.space)
-	}()
-	select {
-	case <-session.CloseChan():
-	case <-l.ended:
-	case <-r.Context().Done():
-	}
+	ctrl := tunnelmux.NewControlConn(ctrlStream)
+	h.serveLink(r.Context(), a, session, ctrl)
 	return nil
 }
+
+type quicAuthHandshake struct {
+	Path    string      `json:"path"`
+	Headers http.Header `json:"headers"`
+}
+
+type quicAuthReply struct {
+	OK    bool   `json:"ok"`
+	Error string `json:"error,omitempty"`
+}
+
+// ServeQUIC accepts UDP QUIC reverse tunnels (connection-migrating primary
+// transport for Hosts when UDP is reachable; Hosts fall back to /ws/tunnel).
+func (h *Hub) ServeQUIC(ctx context.Context, addr string, tlsCfg *tls.Config) error {
+	ln, err := tunnelmux.ListenQUIC(addr, tlsCfg)
+	if err != nil {
+		return err
+	}
+	defer ln.Close()
+	if udpAddr, ok := ln.Addr().(*net.UDPAddr); ok && udpAddr.Port > 0 {
+		h.SetQUICPort(udpAddr.Port)
+		defer h.SetQUICPort(0)
+	}
+	go func() {
+		<-ctx.Done()
+		_ = ln.Close()
+	}()
+	for {
+		conn, err := ln.Accept(ctx)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+			return err
+		}
+		go h.handleQUICConn(ctx, conn)
+	}
+}
+
+func (h *Hub) handleQUICConn(parent context.Context, conn *quic.Conn) {
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
+	session := tunnelmux.NewQUICSession(conn)
+	defer session.Close()
+
+	authCtx, authCancel := context.WithTimeout(ctx, 10*time.Second)
+	st, err := conn.AcceptStream(authCtx)
+	authCancel()
+	if err != nil {
+		return
+	}
+	ctrl := tunnelmux.NewControlConn(&quicAuthConn{Stream: st, local: conn.LocalAddr(), remote: conn.RemoteAddr()})
+	_ = ctrl.SetReadDeadline(time.Now().Add(10 * time.Second))
+	var hs quicAuthHandshake
+	if err := ctrl.ReadFrame(&hs); err != nil {
+		return
+	}
+	_ = ctrl.SetReadDeadline(time.Time{})
+
+	req := &http.Request{
+		Method:     http.MethodGet,
+		URL:        &url.URL{Path: "/ws/tunnel"},
+		Header:     hs.Headers,
+		RemoteAddr: conn.RemoteAddr().String(),
+	}
+	if hs.Path != "" {
+		if parsed, err := url.ParseRequestURI(hs.Path); err == nil {
+			req.URL = parsed
+		}
+	}
+	a, err := h.authenticate(req.WithContext(ctx))
+	if err != nil || a.device == "" {
+		_ = ctrl.WriteFrame(quicAuthReply{OK: false, Error: "unauthorized"})
+		return
+	}
+	if err := ctrl.WriteFrame(quicAuthReply{OK: true}); err != nil {
+		return
+	}
+	h.serveLink(ctx, a, session, ctrl)
+}
+
+type quicAuthConn struct {
+	*quic.Stream
+	local  net.Addr
+	remote net.Addr
+}
+
+func (c *quicAuthConn) LocalAddr() net.Addr  { return c.local }
+func (c *quicAuthConn) RemoteAddr() net.Addr { return c.remote }
 
 func (h *Hub) peer(w http.ResponseWriter, r *http.Request, a principal) error {
 	id := r.PathValue("node")
@@ -74,7 +142,7 @@ func (h *Hub) peer(w http.ResponseWriter, r *http.Request, a principal) error {
 	var draining bool
 	// Browser sessions may belong to multiple spaces. Resolve only a personal
 	// executor owned by this account, and bind device credentials to their space.
-	err := h.db.QueryRowContext(r.Context(), `SELECT d.space_id,d.node,d.draining FROM devices d JOIN spaces s ON s.id=d.space_id
+	err := h.rdb().QueryRowContext(r.Context(), `SELECT d.space_id,d.node,d.draining FROM devices d JOIN spaces s ON s.id=d.space_id
 		JOIN memberships m ON m.space_id=s.id AND m.user_id=d.user_id
 		WHERE d.id=? AND d.user_id=? AND s.kind='personal' AND d.revoked=0 AND d.role IN ('workstation','executor')
 		AND (?='' OR d.space_id=?)`, id, a.user, space, space).Scan(&space, &raw, &draining)
@@ -83,9 +151,9 @@ func (h *Hub) peer(w http.ResponseWriter, r *http.Request, a principal) error {
 	}
 	k := deviceKey{space, id}
 	h.mu.Lock()
-	var tunnel *yamux.Session
+	var session tunnelmux.Session
 	if l := h.links[k]; l != nil {
-		tunnel = l.tunnel
+		session = l.session
 	}
 	h.mu.Unlock()
 	var n p.NodeDescriptor
@@ -93,13 +161,18 @@ func (h *Hub) peer(w http.ResponseWriter, r *http.Request, a principal) error {
 		return problem{426, "target device needs a Lever upgrade"}
 	}
 	route := r.PathValue("route")
-	if tunnel == nil {
-		if r.Method == "GET" && n.Supports(p.FeatureHotCache) && n.CacheEpoch != "" {
-			return h.cachedNode(w, r, k, n)
+	if session == nil {
+		if n.Supports(p.FeatureHotCache) && n.CacheEpoch != "" {
+			if r.Method == http.MethodGet {
+				return h.cachedNode(w, r, k, n, a.user)
+			}
+			if r.Method == http.MethodPost && strings.HasPrefix(route, "rpc/") {
+				return h.cachedNodeRPC(w, r, k, n, a.user, route)
+			}
 		}
 		return problem{503, "target device is offline"}
 	}
-	transport := ownerTransport(tunnel)
+	transport := ownerTransport(session)
 	defer transport.CloseIdleConnections()
 	// Cut long-lived responses when their source session or device is revoked.
 	ctx, cancel := context.WithCancel(r.Context())
@@ -117,22 +190,32 @@ func (h *Hub) peer(w http.ResponseWriter, r *http.Request, a principal) error {
 	})
 	return nil
 }
+
 func (h *Hub) watchPeerIdentity(ctx context.Context, cancel context.CancelFunc, a principal) {
-	ticker := time.NewTicker(2 * time.Second)
+	ticker := time.NewTicker(30 * time.Second)
 	defer ticker.Stop()
+	check := func() bool {
+		var one int
+		var err error
+		if a.session != "" {
+			err = h.rdb().QueryRowContext(ctx, "SELECT 1 FROM sessions WHERE id=? AND expires>?", a.session, time.Now().Unix()).Scan(&one)
+		} else {
+			err = h.rdb().QueryRowContext(ctx, "SELECT 1 FROM devices WHERE token=? AND revoked=0", a.token).Scan(&one)
+		}
+		return err == nil
+	}
 	for {
+		authWake := h.watchAuth()
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
-			var one int
-			var err error
-			if a.session != "" {
-				err = h.db.QueryRowContext(ctx, "SELECT 1 FROM sessions WHERE id=? AND expires>?", a.session, time.Now().Unix()).Scan(&one)
-			} else {
-				err = h.db.QueryRowContext(ctx, "SELECT 1 FROM devices WHERE token=? AND revoked=0", a.token).Scan(&one)
+		case <-authWake:
+			if !check() {
+				cancel()
+				return
 			}
-			if err != nil {
+		case <-ticker.C:
+			if !check() {
 				cancel()
 				return
 			}

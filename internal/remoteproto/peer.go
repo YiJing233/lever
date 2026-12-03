@@ -85,6 +85,7 @@ type NodeOverview struct {
 	Chats              []model.Chat              `json:"chats"`
 	Conversations      []model.Conversation      `json:"conversations"`
 	Cursor             int64                     `json:"cursor"`
+	SyncCursor         *model.SyncCursor         `json:"syncCursor,omitempty"`
 }
 type CacheIndex struct {
 	NodeOverview

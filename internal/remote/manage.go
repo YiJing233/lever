@@ -162,6 +162,7 @@ func (h *Host) Manage(ctx context.Context, in Management) (any, error) {
 			delete(h.nodes, in.ID)
 		}
 		h.nodesMu.Unlock()
+		h.disconnectPeerRealtime(h.App.Store.DeviceID, h.App.Store.DeviceID, in.ID)
 		h.reload()
 		return true, nil
 	case "status":
@@ -522,7 +523,7 @@ func Control(ctx context.Context, st p.ClientState, method, path string, body js
 			return nil, errors.New("outside paired space")
 		}
 		switch strings.SplitN(suffix, "/", 2)[0] {
-		case "devices", "tasks", "tickets", "commands", "archive":
+		case "devices", "tasks", "tickets", "nodes":
 		default:
 			return nil, errors.New("unknown control resource")
 		}

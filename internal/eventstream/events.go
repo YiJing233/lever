@@ -27,17 +27,22 @@ func StreamOptions(query url.Values) Options {
 }
 
 func (o Options) PeerQuery() string {
+	var q string
 	if o.Signal {
-		return "&mode=signal&toolOutput=lazy"
+		q = "&mode=signal&toolOutput=lazy"
+	} else {
+		if o.Live {
+			q += "&live=1"
+		}
+		if o.Lazy {
+			q += "&toolOutput=lazy"
+		}
 	}
-	if o.Lazy {
-		return "&toolOutput=lazy"
-	}
-	return ""
+	return q
 }
 
 func signal(e model.Event) model.Event {
-	return model.Event{Type: e.Type, Sequence: e.Sequence, ChatID: e.ChatID, SessionID: e.SessionID, RunID: e.RunID, RequestID: e.RequestID, ReadSequence: e.ReadSequence, NodeID: e.NodeID}
+	return model.Event{Type: e.Type, Sequence: e.Sequence, Epoch: e.Epoch, ChatID: e.ChatID, SessionID: e.SessionID, RunID: e.RunID, RequestID: e.RequestID, ReadSequence: e.ReadSequence, NodeID: e.NodeID, TaskNoteID: e.TaskNoteID}
 }
 
 func Serve(w http.ResponseWriter, r *http.Request, st *store.Store, authorize func() bool, view View) {
@@ -47,10 +52,15 @@ func Serve(w http.ResponseWriter, r *http.Request, st *store.Store, authorize fu
 		return
 	}
 	query := r.URL.Query()
-	cursor, _ := strconv.ParseInt(query.Get("after"), 10, 64)
+	var cursor int64
 	if h := r.Header.Get("Last-Event-ID"); h != "" {
 		cursor, _ = strconv.ParseInt(h, 10, 64)
+	} else if afterRaw := query.Get("after"); afterRaw == "latest" {
+		cursor, _ = st.LatestEventSequence(r.Context())
+	} else {
+		cursor, _ = strconv.ParseInt(afterRaw, 10, 64)
 	}
+	rc := http.NewResponseController(w)
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("X-Accel-Buffering", "no")
@@ -63,7 +73,9 @@ func Serve(w http.ResponseWriter, r *http.Request, st *store.Store, authorize fu
 		live, stop = st.LiveText.Subscribe(query.Get("chat"))
 		defer stop()
 	}
-	_ = fromStore(r.Context(), st, cursor, options, authorize, view, live, func(rec Record) error {
+	epoch := query.Get("epoch")
+	_ = fromStore(r.Context(), st, epoch, cursor, options, authorize, view, live, func(rec Record) error {
+		_ = rc.SetWriteDeadline(time.Now().Add(15 * time.Second))
 		var err error
 		switch rec.Type {
 		case "heartbeat":
@@ -75,14 +87,24 @@ func Serve(w http.ResponseWriter, r *http.Request, st *store.Store, authorize fu
 		default:
 			_, err = fmt.Fprintf(w, "id: %d\ndata: %s\n\n", rec.ID, rec.Data)
 		}
-		f.Flush()
+		if err == nil {
+			f.Flush()
+		}
+		_ = rc.SetWriteDeadline(time.Time{})
 		return err
 	})
 }
 
 func Local(st *store.Store, options Options, view View) Source {
 	return func(ctx context.Context, cursor int64, emit func(Record) error) error {
-		return fromStore(ctx, st, cursor, options, nil, view, nil, func(rec Record) error {
+		if cursor < 0 {
+			var err error
+			cursor, err = st.LatestEventSequence(ctx)
+			if err != nil {
+				return err
+			}
+		}
+		return fromStore(ctx, st, "", cursor, options, nil, view, nil, func(rec Record) error {
 			if rec.Type == "heartbeat" {
 				return nil
 			}
@@ -91,7 +113,7 @@ func Local(st *store.Store, options Options, view View) Source {
 	}
 }
 
-func fromStore(ctx context.Context, st *store.Store, cursor int64, options Options, authorize func() bool, view View, live <-chan model.Event, emit func(Record) error) error {
+func fromStore(ctx context.Context, st *store.Store, epoch string, cursor int64, options Options, authorize func() bool, view View, live <-chan model.Event, emit func(Record) error) error {
 	ch, unsubscribe := st.Subscribe()
 	defer unsubscribe()
 	ticker := time.NewTicker(15 * time.Second)
@@ -106,12 +128,13 @@ func fromStore(ctx context.Context, st *store.Store, cursor int64, options Optio
 		if authorize != nil && !authorize() {
 			return nil
 		}
-		page, err := st.ReplayPage(ctx, cursor)
+		page, err := st.ReplayPageWithEpoch(ctx, epoch, cursor)
 		if err != nil {
 			return err
 		}
 		cursor = page.Cursor
 		if page.Reset {
+			epoch = st.Epoch()
 			if err := emit(Record{ID: cursor, Type: "reset", Data: []byte("{}")}); err != nil {
 				return err
 			}

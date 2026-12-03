@@ -41,7 +41,6 @@ static void lever_call_free(lever_free_fn fn, char* ptr) {
 import "C"
 
 import (
-	"bufio"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -80,14 +79,22 @@ type pushPreference struct {
 }
 
 type core struct {
-	mu        sync.Mutex
-	accountMu sync.Mutex
-	pushMu    sync.Mutex
-	directory multinode.MobileDirectory
-	workspace multinode.MobileWorkspace
-	terminal  multinode.MobileTerminal
-	lan       lanclient.Client
-	stopWatch context.CancelFunc
+	mu             sync.Mutex
+	accountMu      sync.Mutex
+	pushMu         sync.Mutex
+	reqMu          sync.Mutex
+	reqCancels     map[uint64]context.CancelFunc
+	directory      multinode.MobileDirectory
+	workspace      multinode.MobileWorkspace
+	terminal       multinode.MobileTerminal
+	lan            lanclient.Client
+	stopWatch      context.CancelFunc
+	watchGen       uint64
+	hubRealtime    *mobileRealtime
+	directRTs      map[string]*directPeerRealtime
+	chatWatchMu    sync.Mutex
+	chatWatchKey   string
+	lastHubDevices []p.Device
 
 	cbMu     sync.RWMutex
 	getFn    C.lever_secret_get_fn
@@ -101,12 +108,44 @@ type core struct {
 var instance = newCore()
 
 func newCore() *core {
-	c := &core{memStore: map[string]string{}}
+	c := &core{memStore: map[string]string{}, reqCancels: map[uint64]context.CancelFunc{}}
 	c.lan.LoadGrant = c.loadGrant
 	c.lan.SaveGrant = c.saveGrant
 	c.lan.OnAddressResolved = c.rememberDirectAddr
 	c.directory.OnRevoked = c.handleDirectRevoked
 	return c
+}
+
+func (c *core) beginRequestContext(reqID uint64, timeout time.Duration) (context.Context, func()) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	if reqID == 0 {
+		return ctx, cancel
+	}
+	c.reqMu.Lock()
+	if prev := c.reqCancels[reqID]; prev != nil {
+		prev()
+	}
+	c.reqCancels[reqID] = cancel
+	c.reqMu.Unlock()
+	return ctx, func() {
+		c.reqMu.Lock()
+		delete(c.reqCancels, reqID)
+		c.reqMu.Unlock()
+		cancel()
+	}
+}
+
+func (c *core) cancelRequest(reqID uint64) {
+	if reqID == 0 {
+		return
+	}
+	c.reqMu.Lock()
+	cancel := c.reqCancels[reqID]
+	delete(c.reqCancels, reqID)
+	c.reqMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
 }
 
 func (c *core) secretGet(key string) ([]byte, error) {
@@ -357,30 +396,55 @@ func (c *core) rememberDirectAddr(st p.ClientState, host, addr string) {
 	_ = c.secretSet(accountKey, raw)
 }
 
+func (c *core) closeRealtimeLocked() {
+	if c.hubRealtime != nil {
+		c.hubRealtime.Close()
+		c.hubRealtime = nil
+	}
+	for id, dr := range c.directRTs {
+		dr.Close()
+		delete(c.directRTs, id)
+	}
+}
+
 func (c *core) restartWatchIfActive() {
 	c.mu.Lock()
 	active := c.stopWatch != nil
+	gen := c.watchGen
 	if active {
 		c.stopWatch()
 		c.stopWatch = nil
+		c.closeRealtimeLocked()
 	}
 	c.mu.Unlock()
 	if active {
-		_ = c.watch(true)
+		_ = c.watch(true, gen)
+	}
+}
+
+func (c *core) closeIdleHubConnections() {
+	if accounts, err := c.accounts(); err == nil && !accounts.IsDirect() && accounts.Origin != "" {
+		accounts.ClientState.CloseIdleConnections()
 	}
 }
 
 func (c *core) networkChanged() {
 	c.lan.NetworkChanged()
+	c.closeIdleHubConnections()
 	c.restartWatchIfActive()
+	c.restartChatWatchIfActive()
 	c.emit("refresh", "")
 }
 
-func (c *core) prepareReconnect() {
+func (c *core) prepareReconnect(forceRestart bool) {
 	c.lan.ResetIdle()
-	if c.directory.HasOfflineDirect() {
-		c.lan.NetworkChanged()
+	c.closeIdleHubConnections()
+	if forceRestart || c.directory.HasOfflineNode() {
+		if c.directory.HasOfflineNode() {
+			c.lan.NetworkChanged()
+		}
 		c.restartWatchIfActive()
+		c.restartChatWatchIfActive()
 	}
 }
 
@@ -410,7 +474,10 @@ func (c *core) forget(st p.ClientState) (bool, error) {
 		c.stopWatch()
 		c.stopWatch = nil
 	}
+	c.closeRealtimeLocked()
+	c.lastHubDevices = nil
 	c.mu.Unlock()
+	c.stopChatWatchStream()
 	if remaining {
 		raw, err := json.Marshal(a)
 		if err != nil {
@@ -472,7 +539,10 @@ func (c *core) pair(link, deviceName string) error {
 		c.stopWatch()
 		c.stopWatch = nil
 	}
+	c.closeRealtimeLocked()
+	c.lastHubDevices = nil
 	c.mu.Unlock()
+	c.stopChatWatchStream()
 	return nil
 }
 
@@ -573,13 +643,30 @@ func (c *core) requestDirect(ctx context.Context, st p.ClientState, method, path
 	if method == "GET" && path == spacePath+"/push" {
 		return json.RawMessage(`{"available":false,"enabled":false,"silenceWhenDesktopActive":true,"notifyRequests":true,"notifyResults":true,"notifyFailures":true,"liveActivityMode":"always","liveActivitySilence":false}`), nil
 	}
-	if strings.HasPrefix(path, spacePath+"/archive/") {
+	if strings.HasPrefix(path, spacePath+"/nodes/") {
 		return nil, errors.New("当前不在同一局域网，暂时无法连接电脑")
 	}
 	return nil, errors.New("该功能需要连接 Lever Hub（当前为局域网直连模式）")
 }
 
-func (c *core) request(method, path, body string) (json.RawMessage, error) {
+func requestTimeout(method, path string) time.Duration {
+	if method == http.MethodPost || method == http.MethodPut {
+		clean := path
+		if idx := strings.IndexByte(clean, '?'); idx >= 0 {
+			clean = clean[:idx]
+		}
+		if strings.HasSuffix(clean, "/attachments") ||
+			strings.HasSuffix(clean, "/file") ||
+			strings.HasSuffix(clean, "/avatars") ||
+			strings.HasSuffix(clean, "/tasks/note-assets") ||
+			(strings.Contains(clean, "/outbox/") && strings.Contains(clean, "/assets/")) {
+			return 60 * time.Second
+		}
+	}
+	return 30 * time.Second
+}
+
+func (c *core) request(reqID uint64, method, path, body string) (json.RawMessage, string, error) {
 	if method == "POST" && path == "/native/markdown/render" {
 		var args struct {
 			Markdown string `json:"markdown"`
@@ -587,112 +674,119 @@ func (c *core) request(method, path, body string) (json.RawMessage, error) {
 			RootPath string `json:"rootPath"`
 		}
 		if err := json.Unmarshal([]byte(body), &args); err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		rendered := markdownpreview.Render(args.Markdown, markdownpreview.Options{
 			DocumentPath: args.DocPath,
 			RootPath:     args.RootPath,
 		})
-		return json.Marshal(map[string]string{"html": rendered})
+		raw, err := json.Marshal(map[string]string{"html": rendered})
+		return raw, "", err
 	}
 	accounts, err := c.accounts()
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
+	ctx, finish := c.beginRequestContext(reqID, requestTimeout(method, path))
+	defer finish()
 	if method == "GET" && path == "/native/direct-peers" {
-		return json.Marshal(c.listDirectPeers(accounts))
+		raw, err := json.Marshal(c.listDirectPeers(accounts))
+		return raw, "", err
 	}
 	if method == "POST" && path == "/native/direct-peers/reconnect-link" {
 		var args struct {
 			Link string `json:"link"`
 		}
 		if err := json.Unmarshal([]byte(body), &args); err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		res, err := c.reconnectDirectLink(ctx, args.Link)
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
-		return json.Marshal(res)
+		raw, err := json.Marshal(res)
+		return raw, "", err
 	}
 	if method == "POST" && strings.HasPrefix(path, "/native/direct-peers/") && strings.HasSuffix(path, "/reconnect") {
 		id := strings.TrimSuffix(strings.TrimPrefix(path, "/native/direct-peers/"), "/reconnect")
 		if id == "" || strings.Contains(id, "/") {
-			return nil, errors.New("missing node id")
+			return nil, "", errors.New("missing node id")
 		}
 		var args struct {
 			Address string `json:"address"`
 		}
 		if err := json.Unmarshal([]byte(body), &args); err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		res, err := c.reconnectDirectPeer(ctx, id, args.Address)
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
-		return json.Marshal(res)
+		raw, err := json.Marshal(res)
+		return raw, "", err
 	}
 	if method == "DELETE" && strings.HasPrefix(path, "/native/direct-peers/") {
 		id := strings.TrimPrefix(path, "/native/direct-peers/")
 		if id == "" {
-			return nil, errors.New("missing node id")
+			return nil, "", errors.New("missing node id")
 		}
-		return json.RawMessage("true"), c.unpair(id)
+		return json.RawMessage("true"), "", c.unpair(id)
 	}
 	if method == "POST" && (path == "/native/workspace/close" || path == "/native/terminal/close") {
 		if path == "/native/workspace/close" && (body == "" || body == "{}" || body == "null") {
 			c.workspace.Close()
-			return json.RawMessage("true"), nil
+			return json.RawMessage("true"), "", nil
 		}
 		var args struct{ Host string }
 		if err := json.Unmarshal([]byte(body), &args); err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		if path == "/native/terminal/close" {
 			c.terminal.CloseHost(args.Host)
 		} else {
 			c.workspace.CloseHost(args.Host)
 		}
-		return json.RawMessage("true"), nil
+		return json.RawMessage("true"), "", nil
 	}
 	if path == "/native/terminal" && method == "POST" {
 		var args multinode.TerminalRequest
 		if err := json.Unmarshal([]byte(body), &args); err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		location, err := c.terminal.Open(&c.directory, args)
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
-		return json.Marshal(location)
+		raw, err := json.Marshal(location)
+		return raw, "", err
 	}
 	if path == "/native/workspace" && method == "POST" {
 		var args struct{ Node, Agent, Chat string }
 		if err := json.Unmarshal([]byte(body), &args); err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		location, err := c.workspace.Open(&c.directory, hubassets.Assets(), args.Node, args.Agent, args.Chat)
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
-		return json.Marshal(location)
+		raw, err := json.Marshal(location)
+		return raw, "", err
 	}
 	if raw, ok, e := c.handlePushRequest(ctx, accounts, method, path, body); ok {
-		return raw, e
+		return raw, "", e
 	}
-	if raw, ok, e := c.directory.Request(ctx, accounts.SpacePath(), method, path, body); ok {
-		return raw, e
+	if raw, source, ok, e := c.directory.Request(ctx, accounts.SpacePath(), method, path, body); ok {
+		return raw, source, e
 	}
 	st, path, _ := accounts.Resolve(method, path, body)
 	if method == "GET" && path == accounts.SpacePath()+"/devices" && accounts.IsDirect() {
 		base := []p.Device{{Identity: p.Identity{ID: accounts.Membership.DeviceID}, Name: "Lever", Role: p.Controller, Online: true}}
 		raw, err := json.Marshal(c.directory.Refresh(ctx, accounts, &c.lan, base))
-		return raw, err
+		return raw, "", err
 	}
 	if st.IsDirect() {
-		return c.requestDirect(ctx, st, method, path, body)
+		raw, err := c.requestDirect(ctx, st, method, path, body)
+		return raw, "", err
 	}
 	if method == "GET" && path == "/api/me" {
 		var quick context.CancelFunc
@@ -700,7 +794,7 @@ func (c *core) request(method, path, body string) (json.RawMessage, error) {
 		defer quick()
 	}
 	if out, ok, err := c.lan.Local(ctx, st, method, path, []byte(body)); ok {
-		return out, err
+		return out, "", err
 	}
 	target := path
 	directory := method == "GET" && path == st.SpacePath()+"/devices"
@@ -709,10 +803,14 @@ func (c *core) request(method, path, body string) (json.RawMessage, error) {
 	}
 	req, err := st.Request(ctx, method, target, []byte(body))
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	var out json.RawMessage
-	err = p.Exchange(st.HTTPClient(), req, &out)
+	httpClient := st.HTTPClient()
+	if requestTimeout(method, path) > 30*time.Second {
+		httpClient = st.StreamingClient()
+	}
+	err = p.Exchange(httpClient, req, &out)
 	if err != nil {
 		var response *p.HTTPError
 		if errors.As(err, &response) {
@@ -729,11 +827,24 @@ func (c *core) request(method, path, body string) (json.RawMessage, error) {
 					c.emit("unpaired", "")
 				}
 			}
-			return nil, err
+			return nil, "", err
 		}
-		if directory && len(accounts.Peers) > 0 {
-			raw, err := json.Marshal(c.directory.Refresh(ctx, accounts, &c.lan, nil))
-			return raw, err
+		if directory {
+			c.mu.Lock()
+			cachedHub := append([]p.Device(nil), c.lastHubDevices...)
+			c.mu.Unlock()
+			for i := range cachedHub {
+				cachedHub[i].Online = false
+				if cachedHub[i].Node != nil {
+					nodeCopy := *cachedHub[i].Node
+					nodeCopy.Online = false
+					cachedHub[i].Node = &nodeCopy
+				}
+			}
+			if len(accounts.Peers) > 0 || len(cachedHub) > 0 {
+				raw, err := json.Marshal(c.directory.Refresh(ctx, accounts, &c.lan, cachedHub))
+				return raw, "cache", err
+			}
 		}
 		if method == "GET" && path == "/api/me" {
 			mb := st.Membership
@@ -744,13 +855,13 @@ func (c *core) request(method, path, body string) (json.RawMessage, error) {
 				"deviceId": mb.DeviceID,
 				"origin":   st.Origin,
 			})
-			return raw, nil
+			return raw, "cache", nil
 		}
 		var network *url.Error
 		if errors.As(err, &network) {
-			return nil, errors.New("暂时无法连接 Hub")
+			return nil, "", errors.New("暂时无法连接 Hub")
 		}
-		return nil, err
+		return nil, "", err
 	}
 	if path == "/api/me" {
 		var v map[string]any
@@ -765,7 +876,7 @@ func (c *core) request(method, path, body string) (json.RawMessage, error) {
 			LANProof string `json:"lanProof"`
 		}
 		if err := json.Unmarshal(out, &entries); err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		devices := make([]p.Device, 0, len(entries))
 		for _, d := range entries {
@@ -777,12 +888,25 @@ func (c *core) request(method, path, body string) (json.RawMessage, error) {
 			}
 			devices = append(devices, d.Device)
 		}
+		c.mu.Lock()
+		c.lastHubDevices = append([]p.Device(nil), devices...)
+		rt := c.hubRealtime
+		c.mu.Unlock()
+		if rt != nil {
+			var ids []string
+			for _, d := range devices {
+				if !d.Revoked && d.Role != p.Controller {
+					ids = append(ids, d.ID)
+				}
+			}
+			rt.SyncNodes(ids)
+		}
 		out, _ = json.Marshal(c.directory.Refresh(ctx, accounts, &c.lan, devices))
 	}
-	return out, nil
+	return out, "", nil
 }
 
-func (c *core) watch(active bool) error {
+func (c *core) watch(active bool, gen uint64) error {
 	var slots multinode.Accounts
 	if active {
 		var err error
@@ -792,56 +916,146 @@ func (c *core) watch(active bool) error {
 		}
 	}
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	if gen > 0 && gen < c.watchGen {
+		c.mu.Unlock()
+		return nil
+	}
+	if gen > c.watchGen {
+		c.watchGen = gen
+	}
 	if !active {
 		c.terminal.Close()
 		if c.stopWatch != nil {
 			c.stopWatch()
 			c.stopWatch = nil
 		}
+		c.closeRealtimeLocked()
+		c.mu.Unlock()
+		c.stopChatWatchStream()
 		return nil
 	}
 	if c.stopWatch != nil {
+		c.mu.Unlock()
 		return nil
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	c.stopWatch = cancel
-	go slots.WatchNodes(ctx, &c.lan, func() { c.emit("refresh", "") }, c.handleDirectRevoked)
+	var rt *mobileRealtime
+	var initialNodes []string
 	if !slots.IsDirect() {
-		go c.watchEvents(ctx, slots.ClientState)
+		rt = newMobileRealtime(c, slots.ClientState)
+		c.hubRealtime = rt
+		for _, d := range c.lastHubDevices {
+			if !d.Revoked && d.Role != p.Controller {
+				initialNodes = append(initialNodes, d.ID)
+			}
+		}
+	}
+	directPeers := slots.DirectPeers()
+	var createdDirect []*directPeerRealtime
+	if len(directPeers) > 0 {
+		if c.directRTs == nil {
+			c.directRTs = make(map[string]*directPeerRealtime, len(directPeers))
+		}
+		for _, peer := range directPeers {
+			hostID := peer.Membership.Hub.ID
+			if hostID == "" {
+				continue
+			}
+			dr := newDirectPeerRealtime(c, peer)
+			c.directRTs[hostID] = dr
+			createdDirect = append(createdDirect, dr)
+		}
+	}
+	c.mu.Unlock()
+
+	if rt != nil {
+		rt.Start(ctx, initialNodes)
+	}
+	for _, dr := range createdDirect {
+		dr.Start(ctx)
+	}
+	// Re-attach any active chat watch onto the freshly started Centrifuge clients.
+	c.chatWatchMu.Lock()
+	activeKey := c.chatWatchKey
+	c.chatWatchMu.Unlock()
+	if nodeID, chatID, ok := strings.Cut(activeKey, "\x00"); ok && nodeID != "" && chatID != "" {
+		c.watchChat(nodeID, chatID, "", false)
 	}
 	return nil
 }
 
-func (c *core) watchEvents(ctx context.Context, st p.ClientState) {
-	client := st.StreamingClient()
-	for ctx.Err() == nil {
-		req, err := st.Request(ctx, "GET", st.SpacePath()+"/events", nil)
-		if err != nil {
-			return
+func (c *core) stopChatWatchStream() {
+	c.mu.Lock()
+	rt := c.hubRealtime
+	directs := make([]*directPeerRealtime, 0, len(c.directRTs))
+	for _, dr := range c.directRTs {
+		directs = append(directs, dr)
+	}
+	c.mu.Unlock()
+	if rt != nil {
+		rt.WatchChat("", "")
+	}
+	for _, dr := range directs {
+		dr.WatchChat("")
+	}
+	c.chatWatchMu.Lock()
+	c.chatWatchKey = ""
+	c.chatWatchMu.Unlock()
+}
+
+func (c *core) restartChatWatchIfActive() {
+	c.chatWatchMu.Lock()
+	key := c.chatWatchKey
+	c.chatWatchMu.Unlock()
+	if key == "" {
+		return
+	}
+	nodeID, chatID, ok := strings.Cut(key, "\x00")
+	if !ok || nodeID == "" || chatID == "" {
+		return
+	}
+	c.watchChat(nodeID, chatID, "latest", true)
+}
+
+func (c *core) watchChat(nodeID, chatID, _ string, forceRestart bool) {
+	nodeID = strings.TrimSpace(nodeID)
+	chatID = strings.TrimSpace(chatID)
+	if nodeID == "" || chatID == "" {
+		c.stopChatWatchStream()
+		return
+	}
+	key := nodeID + "\x00" + chatID
+	c.chatWatchMu.Lock()
+	c.chatWatchKey = key
+	c.chatWatchMu.Unlock()
+
+	c.mu.Lock()
+	rt := c.hubRealtime
+	targetDirect := c.directRTs[nodeID]
+	otherDirects := make([]*directPeerRealtime, 0, len(c.directRTs))
+	for id, dr := range c.directRTs {
+		if id != nodeID {
+			otherDirects = append(otherDirects, dr)
 		}
-		resp, err := client.Do(req)
-		if err == nil {
-			if resp.StatusCode == http.StatusUnauthorized {
-				resp.Body.Close()
-				_, _ = c.request("GET", "/api/me", "")
-				return
-			}
-			if resp.StatusCode == http.StatusOK {
-				scanner := bufio.NewScanner(resp.Body)
-				for scanner.Scan() {
-					if scanner.Text() == "data: refresh" {
-						c.emit("refresh", "")
-					}
-				}
-			}
-			resp.Body.Close()
+	}
+	c.mu.Unlock()
+
+	for _, dr := range otherDirects {
+		dr.WatchChat("")
+	}
+	if targetDirect != nil {
+		if rt != nil {
+			rt.WatchChat("", "")
 		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(3 * time.Second):
+		targetDirect.WatchChat(chatID)
+		if forceRestart {
+			targetDirect.Reconnect()
 		}
+		return
+	}
+	if rt != nil {
+		rt.WatchChat(nodeID, chatID)
 	}
 }
 
@@ -1273,11 +1487,15 @@ func okJSON(data any) *C.char {
 	return C.CString(string(b))
 }
 
-func okRawJSON(raw json.RawMessage) *C.char {
+func okRawJSON(raw json.RawMessage, source string) *C.char {
 	if len(raw) == 0 {
 		raw = json.RawMessage("null")
 	}
-	b, err := json.Marshal(map[string]any{"ok": true, "data": raw})
+	env := map[string]any{"ok": true, "data": raw}
+	if source != "" {
+		env["source"] = source
+	}
+	b, err := json.Marshal(env)
 	if err != nil {
 		return errJSON(err)
 	}
@@ -1316,12 +1534,12 @@ func LeverCore_Init(
 }
 
 //export LeverCore_FetchBinary
-func LeverCore_FetchBinary(path *C.char) *C.lever_binary_result {
+func LeverCore_FetchBinary(reqID C.uint64_t, path *C.char) *C.lever_binary_result {
 	res := (*C.lever_binary_result)(C.calloc(1, C.size_t(C.sizeof_lever_binary_result)))
 	if res == nil {
 		return nil
 	}
-	b, mime, err := instance.media(C.GoString(path))
+	b, mime, err := instance.media(uint64(reqID), C.GoString(path))
 	if err != nil {
 		res.error = C.CString(err.Error())
 		var he *p.HTTPError
@@ -1361,7 +1579,7 @@ func isNoteAssetHash(s string) bool {
 	return true
 }
 
-func (c *core) media(path string) ([]byte, string, error) {
+func (c *core) media(reqID uint64, path string) ([]byte, string, error) {
 	accounts, err := c.accounts()
 	if err != nil {
 		return nil, "", err
@@ -1380,8 +1598,8 @@ func (c *core) media(path string) ([]byte, string, error) {
 				return nil, "", errors.New("无效的工作区文件路径")
 			}
 			cleanQuery := url.Values{"root": {root}, "path": {filePath}, "raw": {"true"}}.Encode()
-			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-			defer cancel()
+			ctx, finish := c.beginRequestContext(reqID, 45*time.Second)
+			defer finish()
 			return c.directory.Binary(ctx, parts[0], "/agents/"+parts[2]+"/file?"+cleanQuery)
 		}
 		if len(parts) == 4 && parts[0] != "" && parts[1] == "runs" && parts[2] != "" && parts[3] == "preview" {
@@ -1391,24 +1609,24 @@ func (c *core) media(path string) ([]byte, string, error) {
 				return nil, "", errors.New("无效的预览路径")
 			}
 			cleanQuery := url.Values{"kind": {kind}, "path": {filePath}}.Encode()
-			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-			defer cancel()
+			ctx, finish := c.beginRequestContext(reqID, 45*time.Second)
+			defer finish()
 			return c.directory.Binary(ctx, parts[0], "/runs/"+parts[2]+"/preview?"+cleanQuery)
 		}
 		if len(parts) == 4 && parts[0] != "" && parts[1] == "tasks" && parts[2] == "note-assets" && isNoteAssetHash(parts[3]) {
-			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-			defer cancel()
+			ctx, finish := c.beginRequestContext(reqID, 45*time.Second)
+			defer finish()
 			return c.directory.Binary(ctx, parts[0], "/tasks/note-assets/"+parts[3])
 		}
 		if len(parts) == 3 && parts[0] != "" && parts[1] == "avatars" && parts[2] != "" {
-			pctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			pctx, finish := c.beginRequestContext(reqID, 10*time.Second)
 			data, mime, bErr := c.directory.Binary(pctx, parts[0], "/avatars/"+parts[2])
-			cancel()
+			finish()
 			if bErr == nil && len(data) > 0 {
 				return data, mime, nil
 			}
 			if !accounts.IsDirect() {
-				raw, reqErr := c.request("GET", accounts.SpacePath()+"/avatars/"+parts[0]+"/"+parts[2], "")
+				raw, _, reqErr := c.request(reqID, "GET", accounts.SpacePath()+"/avatars/"+parts[0]+"/"+parts[2], "")
 				if reqErr == nil {
 					var image struct {
 						Data      []byte
@@ -1431,18 +1649,18 @@ func (c *core) media(path string) ([]byte, string, error) {
 		return nil, "", errors.New("无效的媒体路径")
 	}
 	if len(parts) == 4 && parts[0] == "nodes" && parts[2] == "attachments" && parts[3] != "" {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		defer cancel()
+		ctx, finish := c.beginRequestContext(reqID, 45*time.Second)
+		defer finish()
 		return c.directory.Attachment(ctx, parts[1], parts[3])
 	}
 	if len(parts) == 3 && parts[0] == "avatars" && parts[1] != "" && parts[2] != "" {
-		pctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		pctx, finish := c.beginRequestContext(reqID, 10*time.Second)
 		data, mime, bErr := c.directory.Binary(pctx, parts[1], "/avatars/"+parts[2])
-		cancel()
+		finish()
 		if bErr == nil && len(data) > 0 {
 			return data, mime, nil
 		}
-		raw, err := c.request("GET", path, "")
+		raw, _, err := c.request(reqID, "GET", path, "")
 		if err != nil {
 			return nil, "", err
 		}
@@ -1515,20 +1733,35 @@ func LeverCore_Unpair() *C.char {
 }
 
 //export LeverCore_Request
-func LeverCore_Request(method *C.char, path *C.char, body *C.char) *C.char {
-	raw, err := instance.request(C.GoString(method), C.GoString(path), C.GoString(body))
+func LeverCore_Request(reqID C.uint64_t, method *C.char, path *C.char, body *C.char) *C.char {
+	raw, source, err := instance.request(uint64(reqID), C.GoString(method), C.GoString(path), C.GoString(body))
 	if err != nil {
 		return errJSON(err)
 	}
-	return okRawJSON(raw)
+	return okRawJSON(raw, source)
+}
+
+//export LeverCore_CancelRequest
+func LeverCore_CancelRequest(reqID C.uint64_t) {
+	instance.cancelRequest(uint64(reqID))
 }
 
 //export LeverCore_Watch
-func LeverCore_Watch(active C.int) *C.char {
-	if err := instance.watch(active != 0); err != nil {
+func LeverCore_Watch(active C.int, gen C.uint64_t) *C.char {
+	if err := instance.watch(active != 0, uint64(gen)); err != nil {
 		return errJSON(err)
 	}
 	return okJSON(true)
+}
+
+//export LeverCore_WatchChat
+func LeverCore_WatchChat(nodeID *C.char, chatID *C.char, after *C.char) {
+	instance.watchChat(C.GoString(nodeID), C.GoString(chatID), C.GoString(after), false)
+}
+
+//export LeverCore_SetLANAvailable
+func LeverCore_SetLANAvailable(available C.int) {
+	instance.lan.SetLANAvailable(available != 0)
 }
 
 //export LeverCore_NetworkChanged
@@ -1537,8 +1770,8 @@ func LeverCore_NetworkChanged() {
 }
 
 //export LeverCore_PrepareReconnect
-func LeverCore_PrepareReconnect() {
-	instance.prepareReconnect()
+func LeverCore_PrepareReconnect(forceRestart C.int) {
+	instance.prepareReconnect(forceRestart != 0)
 }
 
 //export LeverCore_RegisterPushToken

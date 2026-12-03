@@ -100,7 +100,7 @@ func TestNativeDirectPeerReconnectEndpoints(t *testing.T) {
 	}
 
 	// GET /native/direct-peers lists remembered addresses.
-	listRaw, err := c.request("GET", "/native/direct-peers", "")
+	listRaw, _, err := c.request(0, "GET", "/native/direct-peers", "")
 	if err != nil {
 		t.Fatalf("GET /native/direct-peers failed: %v", err)
 	}
@@ -114,12 +114,12 @@ func TestNativeDirectPeerReconnectEndpoints(t *testing.T) {
 
 	// Wrong-device address link must fail with mismatch message.
 	wrongLink := p.DirectAddrLink(liveAddr, p.NewID(), "Other Mac")
-	if _, err := c.request("POST", "/native/direct-peers/"+hostID+"/reconnect", `{"address":`+mustJSON(wrongLink)+`}`); err == nil || !strings.Contains(err.Error(), "不一致") {
+	if _, _, err := c.request(0, "POST", "/native/direct-peers/"+hostID+"/reconnect", `{"address":`+mustJSON(wrongLink)+`}`); err == nil || !strings.Contains(err.Error(), "不一致") {
 		t.Fatalf("expected mismatch error for foreign device QR, got %v", err)
 	}
 
 	// Reconnecting by direct IP:Port updates LANAddr while preserving oldAddr in LRU history.
-	recRaw, err := c.request("POST", "/native/direct-peers/"+hostID+"/reconnect", `{"address":`+mustJSON(liveAddr)+`}`)
+	recRaw, _, err := c.request(0, "POST", "/native/direct-peers/"+hostID+"/reconnect", `{"address":`+mustJSON(liveAddr)+`}`)
 	if err != nil {
 		t.Fatalf("POST reconnect failed: %v", err)
 	}
@@ -141,7 +141,7 @@ func TestNativeDirectPeerReconnectEndpoints(t *testing.T) {
 
 	// Reconnecting via leverdevice://addr link also works cleanly.
 	addrLink := p.DirectAddrLink(liveAddr, hostID, "MacBook Pro")
-	if _, err := c.request("POST", "/native/direct-peers/reconnect-link", `{"link":`+mustJSON(addrLink)+`}`); err != nil {
+	if _, _, err := c.request(0, "POST", "/native/direct-peers/reconnect-link", `{"link":`+mustJSON(addrLink)+`}`); err != nil {
 		t.Fatalf("POST reconnect-link failed: %v", err)
 	}
 }

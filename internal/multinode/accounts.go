@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -334,9 +335,9 @@ func (a Accounts) Devices(ctx context.Context, lan *lanclient.Client, base []p.D
 
 // WatchNodes keeps native views current on both personal transports. Each
 // stream has an independent cursor and stops when the account changes.
-func (a Accounts) WatchNodes(ctx context.Context, lan *lanclient.Client, changed func(), onRevoked func(p.ClientState)) {
+func (a Accounts) WatchNodes(ctx context.Context, lan *lanclient.Client, onSignal func(data string), onReconnect func(), onRevoked func(p.ClientState)) {
 	var wg sync.WaitGroup
-	watch := func(open func(string) (*http.Response, error)) {
+	watch := func(defaultNodeID string, open func(string) (*http.Response, error)) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -352,9 +353,11 @@ func (a Accounts) WatchNodes(ctx context.Context, lan *lanclient.Client, changed
 						delay = time.Second
 						if wasDisconnected {
 							wasDisconnected = false
-							changed()
+							if onReconnect != nil {
+								onReconnect()
+							}
 						}
-						readEventIDs(response.Body, &cursor, changed)
+						readSignalEvents(response.Body, &cursor, defaultNodeID, onSignal)
 					}
 					response.Body.Close()
 				}
@@ -367,22 +370,31 @@ func (a Accounts) WatchNodes(ctx context.Context, lan *lanclient.Client, changed
 			}
 		}()
 	}
-	if !a.IsDirect() && slices.Contains(a.Membership.Features, p.FeatureTunnel) {
+	if !a.IsDirect() && a.Origin != "" {
 		client := a.ClientState.StreamingClient()
-		watch(func(cursor string) (*http.Response, error) {
-			req, err := a.Request(ctx, http.MethodGet, a.SpacePath()+"/node-events?scope=all&mode=signal&toolOutput=lazy", nil)
+		watch("", func(cursor string) (*http.Response, error) {
+			path := a.SpacePath() + "/node-events?scope=all&mode=signal&toolOutput=lazy"
+			if cursor == "" {
+				path += "&after=latest"
+			}
+			req, err := a.Request(ctx, http.MethodGet, path, nil)
 			if err != nil {
 				return nil, err
 			}
 			if cursor != "" {
 				req.Header.Set("Last-Event-ID", cursor)
 			}
-			return client.Do(req)
+			resp, err := client.Do(req)
+			if err == nil && resp.StatusCode == http.StatusNotFound {
+				resp.Body.Close()
+				return nil, context.Canceled
+			}
+			return resp, err
 		})
 	}
 	for _, peer := range a.direct() {
 		st := peer
-		watch(func(cursor string) (*http.Response, error) {
+		watch(st.Membership.Hub.ID, func(cursor string) (*http.Response, error) {
 			probe, cancel := context.WithTimeout(ctx, 3500*time.Millisecond)
 			info, err := lan.HostInfo(probe, st, st.Membership.Hub.ID)
 			cancel()
@@ -399,7 +411,11 @@ func (a Accounts) WatchNodes(ctx context.Context, lan *lanclient.Client, changed
 			if info.Node == nil || !info.Node.Supports(p.FeaturePeer) {
 				return nil, errors.New("peer events unavailable")
 			}
-			resp, err := lan.OpenPeer(ctx, st, info.ID, http.MethodGet, "/peer/v1/events?scope=all&mode=signal&toolOutput=lazy&after="+url.QueryEscape(cursor), nil, nil)
+			after := cursor
+			if after == "" {
+				after = "latest"
+			}
+			resp, err := lan.OpenPeer(ctx, st, info.ID, http.MethodGet, "/peer/v1/events?scope=all&mode=signal&toolOutput=lazy&after="+url.QueryEscape(after), nil, nil)
 			if err == nil && resp.Header.Get(p.HeaderRevoked) == "1" {
 				resp.Body.Close()
 				if onRevoked != nil {
@@ -417,25 +433,71 @@ func (a Accounts) WatchNodes(ctx context.Context, lan *lanclient.Client, changed
 // heartbeat intervals so half-open TCP streams recover after silent Wi-Fi drops.
 const sseIdleTimeout = 40 * time.Second
 
-// The native projections only need the cursor. Skip large transcript frames
-// without retaining them in a second buffer.
-func readEventIDs(body io.ReadCloser, cursor *string, changed func()) {
+func stampSignalNodeID(payload, nodeID string) string {
+	if nodeID == "" {
+		return payload
+	}
+	trimmed := strings.TrimSpace(payload)
+	if !strings.HasPrefix(trimmed, "{") || strings.Contains(trimmed, `"nodeId"`) {
+		return payload
+	}
+	if trimmed == "{}" {
+		return `{"nodeId":` + strconv.Quote(nodeID) + `}`
+	}
+	return `{"nodeId":` + strconv.Quote(nodeID) + `,` + trimmed[1:]
+}
+
+// readSignalEvents reads lightweight mode=signal frames and forwards their JSON
+// payload alongside cursor tracking while capping payload size against abuse.
+func readSignalEvents(body io.ReadCloser, cursor *string, defaultNodeID string, onSignal func(data string)) {
 	watchdog := time.AfterFunc(sseIdleTimeout, func() { _ = body.Close() })
 	defer watchdog.Stop()
 	reader := bufio.NewReader(body)
 	var id string
+	var eventType string
+	var dataBuf bytes.Buffer
+	const maxSignalBytes = 16 << 10
 	for {
 		line, prefix, err := reader.ReadLine()
 		if err != nil {
 			return
 		}
 		watchdog.Reset(sseIdleTimeout)
-		if !prefix && len(line) == 0 && id != "" {
-			*cursor = id
+		if !prefix && len(line) == 0 {
+			if id != "" {
+				*cursor = id
+			}
+			if id != "" || dataBuf.Len() > 0 {
+				payload := dataBuf.String()
+				if eventType == "reset" && (payload == "" || payload == "{}") {
+					payload = `{"type":"reset"}`
+				}
+				payload = stampSignalNodeID(payload, defaultNodeID)
+				if onSignal != nil {
+					onSignal(payload)
+				}
+			}
 			id = ""
-			changed()
-		} else if bytes.HasPrefix(line, []byte("id: ")) {
-			id = string(line[4:])
+			eventType = ""
+			dataBuf.Reset()
+			continue
+		}
+		switch {
+		case bytes.HasPrefix(line, []byte("id:")):
+			id = strings.TrimSpace(string(line[3:]))
+		case bytes.HasPrefix(line, []byte("event:")):
+			eventType = strings.TrimSpace(string(line[6:]))
+		case bytes.HasPrefix(line, []byte("data:")):
+			chunk := bytes.TrimPrefix(line[5:], []byte(" "))
+			if dataBuf.Len() > 0 && dataBuf.Len() < maxSignalBytes {
+				dataBuf.WriteByte('\n')
+			}
+			if remain := maxSignalBytes - dataBuf.Len(); remain > 0 {
+				if len(chunk) > remain {
+					chunk = chunk[:remain]
+				}
+				dataBuf.Write(chunk)
+			}
 		}
 		for prefix {
 			_, prefix, err = reader.ReadLine()

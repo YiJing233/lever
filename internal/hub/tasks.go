@@ -12,15 +12,12 @@ import (
 )
 
 func (h *Hub) taskRoutes(m *http.ServeMux) {
-	m.HandleFunc("POST /api/spaces/{space}/lan-receipts", h.handler("executor", h.reportLAN))
 	m.HandleFunc("GET /api/spaces/{space}/tasks", h.handler("controller", h.tasks))
 	m.HandleFunc("POST /api/spaces/{space}/tasks", h.handler("controller", h.createTask))
 	m.HandleFunc("GET /api/spaces/{space}/tasks/{task}", h.handler("controller", h.task))
 	m.HandleFunc("PATCH /api/spaces/{space}/tasks/{task}", h.handler("controller", h.updateTask))
 	m.HandleFunc("POST /api/spaces/{space}/tasks/{task}/dispatch", h.handler("controller", h.dispatch))
 	m.HandleFunc("POST /api/spaces/{space}/tasks/{task}/accept", h.handler("controller", h.acceptTask))
-	m.HandleFunc("POST /api/spaces/{space}/commands", h.handler("controller", h.submit))
-	m.HandleFunc("GET /api/spaces/{space}/commands/{device}/{id}", h.handler("controller", h.lookup))
 	m.HandleFunc("GET /api/spaces/{space}/inbox", h.handler("executor", h.inbox))
 	m.HandleFunc("GET /api/spaces/{space}/inbox/{id}", h.handler("executor", h.inboxItem))
 	m.HandleFunc("POST /api/spaces/{space}/inbox/{id}", h.handler("executor", h.receive))
@@ -128,13 +125,12 @@ func (h *Hub) createTask(w http.ResponseWriter, r *http.Request, a principal) er
 	}
 	// The authoritative Owner supplies unshared personal chat IDs. An offline
 	// Owner may still have an access-scoped index in the hot cache.
-	var native, linked bool
+	var linked bool
 	var viewErr error
 	if src := in.Source; src != nil {
 		var view *p.NodeOverview
 		view, viewErr = h.taskOwnerView(r.Context(), a, space, src.DeviceID, "chat", src.ChatID)
 		if view != nil {
-			native = true
 			for _, c := range view.Chats {
 				if c.ID == src.ChatID {
 					linked = true
@@ -162,17 +158,8 @@ func (h *Hub) createTask(w http.ResponseWriter, r *http.Request, a principal) er
 			if viewErr != nil {
 				return viewErr
 			}
-			if native && !linked {
+			if src := in.Source; src != nil && !linked {
 				return invalid("select a visible conversation in this space")
-			}
-			if src := in.Source; src != nil && !native {
-				var visible bool
-				if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM archive WHERE space_id=? AND device_id=? AND kind='chat' AND id=?) AND (?='' OR EXISTS(SELECT 1 FROM archive WHERE space_id=? AND device_id=? AND kind='session' AND id=? AND json_extract(data,'$.chatId')=?))`, space, src.DeviceID, src.ChatID, src.SessionID, space, src.DeviceID, src.SessionID, src.ChatID).Scan(&visible); err != nil {
-					return err
-				}
-				if !visible {
-					return invalid("select a shared conversation in this space")
-				}
 			}
 			return nil
 		}
@@ -265,36 +252,15 @@ func (h *Hub) target(tx *sql.Tx, space, device, agent, group string, view *p.Nod
 	if !active || !h.online(deviceKey{space, device}) {
 		return conflict("target is offline, paused or revoked")
 	}
-	if view != nil {
-		visible := false
-		for _, a := range view.Agents {
-			if a.ID == agent {
-				visible = true
-				break
-			}
-		}
-		if !visible {
-			return denied
-		}
-		if group == "" {
+	if view == nil {
+		return denied
+	}
+	for _, a := range view.Agents {
+		if a.ID == agent {
 			return nil
 		}
-		// A named worktree is still validated by the legacy directory and by
-		// the Owner when it accepts the command.
 	}
-	rec, err := get[p.Record](tx, "SELECT data FROM archive WHERE space_id=? AND device_id=? AND kind='agent' AND id=?", space, device, agent)
-	if err != nil {
-		return err
-	}
-	if group != "" {
-		for _, v := range rec.Groups {
-			if v.ID == group && v.State != "unavailable" {
-				return nil
-			}
-		}
-		return invalid("directory group unavailable")
-	}
-	return nil
+	return denied
 }
 func (h *Hub) dispatch(w http.ResponseWriter, r *http.Request, a principal) error {
 	var in dispatchInput
@@ -410,7 +376,7 @@ func (h *Hub) offer(space, host, controller, id string, delegation bool) {
 	h.mu.Lock()
 	l := h.links[deviceKey{space, host}]
 	h.mu.Unlock()
-	if l != nil && l.conn != nil {
+	if l != nil && l.ctrl != nil {
 		_ = l.send(p.Frame{Type: "offer_command", SpaceID: space, DeviceID: host, ControllerID: controller, Delegation: delegation, RPCID: id})
 	}
 }
@@ -434,112 +400,6 @@ func insertIntent(tx *sql.Tx, space string, i p.Intent) (p.InboxItem, error) {
 	}
 	err = json.Unmarshal([]byte(raw), &item)
 	return item, err
-}
-func (h *Hub) submit(w http.ResponseWriter, r *http.Request, a principal) error {
-	var i p.Intent
-	if err := read(r, &i); err != nil {
-		return err
-	}
-	if i.Private || !validID(i.ID) || i.TaskID != "" || len(i.Text) > 256<<10 {
-		return invalid("invalid command")
-	}
-	i.ActorUserID = a.user
-	i.OriginDeviceID = a.device
-	if i.Delegation != nil {
-		if i.Kind != "send" || a.device == "" || i.Delegation.DeviceID != a.device || i.Delegation.AgentID == "" || i.Delegation.RunID == "" || i.Delegation.DelegationID == "" {
-			return invalid("invalid delegation origin")
-		}
-	}
-	space := r.PathValue("space")
-	var item p.InboxItem
-	isDelegation := i.Delegation != nil
-	var view *p.NodeOverview
-	var viewErr error
-	if i.Kind == "send" && i.ChatID == "" {
-		view, viewErr = h.taskOwnerView(r.Context(), a, space, i.DeviceID, "agent", i.AgentID)
-	}
-	err := write(h.db, func(tx *sql.Tx) error {
-		if old, err := get[p.InboxItem](tx, "SELECT data FROM receipts WHERE space_id=? AND device_id=? AND id=?", space, i.DeviceID, i.ID); err == nil {
-			if encoded(old.Intent) != encoded(i) {
-				return conflict("command ID is bound to different input")
-			}
-			item = old
-			return nil
-		} else if !errors.Is(err, sql.ErrNoRows) {
-			return err
-		}
-		if !h.online(deviceKey{space, i.DeviceID}) {
-			return conflict("device offline")
-		}
-		if i.Kind == "send" && i.ChatID == "" {
-			if viewErr != nil {
-				return viewErr
-			}
-			if err := h.target(tx, space, i.DeviceID, i.AgentID, i.WorkingCopyID, view); err != nil {
-				return err
-			}
-			if i.Delegation != nil {
-				rec, err := get[p.Record](tx, "SELECT data FROM archive WHERE space_id=? AND device_id=? AND kind='agent' AND id=?", space, i.DeviceID, i.AgentID)
-				if err != nil {
-					return err
-				}
-				if rec.AcceptDelegations != nil && !*rec.AcceptDelegations {
-					return denied
-				}
-			}
-		} else {
-			chat, err := get[p.Record](tx, "SELECT data FROM archive WHERE space_id=? AND device_id=? AND kind='chat' AND id=?", space, i.DeviceID, i.ChatID)
-			if err != nil {
-				return err
-			}
-			if i.AgentID != "" && i.AgentID != chat.AgentID {
-				return denied
-			}
-			if chat.Type == "delegation" {
-				isDelegation = true
-			}
-		}
-		switch i.Kind {
-		case "send":
-			if strings.TrimSpace(i.Text) == "" || (i.Operation != "main" && i.Operation != "topic" && i.Operation != "reply") {
-				return invalid("invalid message")
-			}
-		case "answer":
-			if i.Answer == nil || i.RequestID == "" {
-				return invalid("answer required")
-			}
-		case "cancel_request_timeout":
-			if i.RequestID == "" {
-				return invalid("request required")
-			}
-		case "stop", "resolve_unknown", "allow_run":
-			if i.RunID == "" {
-				return invalid("run required")
-			}
-		case "resume_queue":
-			if i.SessionID == "" {
-				return invalid("session required")
-			}
-		default:
-			return invalid("unknown command")
-		}
-		var err error
-		item, err = insertIntent(tx, space, i)
-		return err
-	})
-	if err != nil {
-		return err
-	}
-	h.notify(space)
-	h.offer(space, i.DeviceID, a.device, i.ID, isDelegation)
-	return send(w, item)
-}
-func (h *Hub) lookup(w http.ResponseWriter, r *http.Request, _ principal) error {
-	v, err := get[p.InboxItem](h.db, "SELECT data FROM receipts WHERE space_id=? AND device_id=? AND id=?", r.PathValue("space"), r.PathValue("device"), r.PathValue("id"))
-	if err != nil {
-		return err
-	}
-	return send(w, v)
 }
 func (h *Hub) inbox(w http.ResponseWriter, r *http.Request, a principal) error {
 	v, err := list[p.InboxItem](h.db, "SELECT data FROM receipts WHERE space_id=? AND device_id=? AND json_extract(data,'$.receipt.status') IN ('pending','reviewing') ORDER BY rowid LIMIT 250", a.space, a.device)
@@ -622,30 +482,49 @@ func (h *Hub) recordReceipt(a principal, rec p.Receipt, digest string) error {
 			if _, err = tx.Exec("UPDATE dispatches SET data=? WHERE space_id=? AND id=?", encoded(d), a.space, d.ID); err != nil {
 				return err
 			}
-			return syncDispatches(tx, a.space, a.device)
+			return syncDispatchesFromRecords(tx, a.space, a.device, nil)
 		}
 		return nil
 	})
 }
-func syncDispatches(tx *sql.Tx, space, device string) error {
-	// Follow late progress on a superseded execution by its pinned Run ID.
-	// Subsequent turns in its Chat cannot replace the historical result.
-	if _, err := tx.Exec(`UPDATE dispatches AS d SET data=json_set(d.data,'$.status',json_extract(a.data,'$.status')) FROM archive AS a WHERE d.space_id=? AND d.device_id=? AND json_extract(d.data,'$.superseded')=1 AND a.space_id=d.space_id AND a.device_id=d.device_id AND a.kind='run' AND a.id=json_extract(d.data,'$.runId') AND json_extract(d.data,'$.status')<>json_extract(a.data,'$.status')`, space, device); err != nil {
-		return err
+func syncDispatchesFromRecords(tx *sql.Tx, space, device string, runs []p.Record) error {
+	byID := map[string]p.Record{}
+	latestBySession := map[string]p.Record{}
+	for _, r := range runs {
+		if r.Kind != "run" || r.ID == "" {
+			continue
+		}
+		byID[r.ID] = r
+		if !r.Superseded && r.SessionID != "" {
+			if prev, ok := latestBySession[r.SessionID]; !ok || r.Sequence >= prev.Sequence {
+				latestBySession[r.SessionID] = r
+			}
+		}
+	}
+	if len(byID) > 0 {
+		superseded, err := list[p.Dispatch](tx, `SELECT data FROM dispatches WHERE space_id=? AND device_id=? AND json_extract(data,'$.superseded')=1`, space, device)
+		if err != nil {
+			return err
+		}
+		for _, d := range superseded {
+			if r, ok := byID[d.RunID]; ok && d.Status != r.Status {
+				d.Status = r.Status
+				if _, err = tx.Exec("UPDATE dispatches SET data=? WHERE space_id=? AND id=?", encoded(d), space, d.ID); err != nil {
+					return err
+				}
+			}
+		}
 	}
 	ds, err := list[p.Dispatch](tx, `SELECT d.data FROM dispatches d JOIN tasks t ON t.space_id=d.space_id AND t.id=d.task_id WHERE d.space_id=? AND d.device_id=? AND json_extract(t.data,'$.dispatchId')=d.id AND json_extract(t.data,'$.status') NOT IN ('done','closed')`, space, device)
 	if err != nil {
 		return err
 	}
 	for _, d := range ds {
-		r, err := get[p.Record](tx, `SELECT data FROM archive WHERE space_id=? AND device_id=? AND kind='run' AND json_extract(data,'$.sessionId')=? AND coalesce(json_extract(data,'$.superseded'),0)=0 ORDER BY json_extract(data,'$.sequence') DESC LIMIT 1`, space, device, d.SessionID)
-		if err == nil {
+		if r, ok := latestBySession[d.SessionID]; ok {
 			d.RunID = r.ID
 			d.Status = r.Status
-		} else if errors.Is(err, sql.ErrNoRows) && d.SessionID != "" && d.Status != "accepted" {
-			d.Status = "unknown"
-		} else if !errors.Is(err, sql.ErrNoRows) {
-			return err
+		} else if r, ok := byID[d.RunID]; ok {
+			d.Status = r.Status
 		}
 		if _, err = tx.Exec("UPDATE dispatches SET data=? WHERE space_id=? AND id=?", encoded(d), space, d.ID); err != nil {
 			return err

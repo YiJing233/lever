@@ -178,6 +178,12 @@ func (s ClientState) StreamingClient() *http.Client {
 	}
 }
 
+func (s ClientState) CloseIdleConnections() {
+	if tr, ok := s.Transport().(*http.Transport); ok {
+		tr.CloseIdleConnections()
+	}
+}
+
 func (s ClientState) SpacePath() string { return "/api/spaces/" + url.PathEscape(s.Membership.SpaceID) }
 func (s ClientState) Request(ctx context.Context, method, path string, body []byte) (*http.Request, error) {
 	if len(s.Key) != ed25519.PrivateKeySize {
@@ -187,7 +193,7 @@ func (s ClientState) Request(ctx context.Context, method, path string, body []by
 	if err != nil {
 		return nil, err
 	}
-	syncPath := u.Path == "/ws/sync" || u.Path == "/ws/tunnel"
+	syncPath := u.Path == "/ws/tunnel"
 	if u.IsAbs() || u.Host != "" || strings.Contains(u.Path, "..") || (!syncPath && u.Path != "/api/me" && !strings.HasPrefix(u.Path, s.SpacePath()+"/")) {
 		return nil, errors.New("request outside paired space")
 	}

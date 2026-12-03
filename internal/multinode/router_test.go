@@ -1,13 +1,18 @@
 package multinode
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
+	"io"
 	"math/big"
+	"mime"
+	"mime/multipart"
 	"net"
 	"net/http"
 	"testing"
@@ -151,5 +156,61 @@ func TestMobileDirectoryRefreshRecoversFromStaleSavedAddr(t *testing.T) {
 	}
 	if dir.HasOfflineDirect() {
 		t.Fatal("expected HasOfflineDirect() == false when peer is online")
+	}
+	if dir.HasOfflineNode() {
+		t.Fatal("expected HasOfflineNode() == false when peer is online")
+	}
+}
+
+func TestHasOfflineNodeAndEncodePeerAttachmentUpload(t *testing.T) {
+	var dir MobileDirectory
+	hubNode := New(Target{
+		Info: p.Device{
+			Identity: p.Identity{ID: "hub-node"},
+			Role:     p.Workstation,
+			Online:   false,
+		},
+		Hub: &p.ClientState{Origin: "https://hub.example"},
+	}, &lanclient.Client{})
+	dir.nodes = map[string]*Node{"hub-node": hubNode}
+
+	if dir.HasOfflineDirect() {
+		t.Fatal("Hub-only node must not report HasOfflineDirect() == true")
+	}
+	if !dir.HasOfflineNode() {
+		t.Fatal("offline Hub node must report HasOfflineNode() == true")
+	}
+
+	if !isPeerAttachmentUploadRoute(http.MethodPost, "chats/c1/attachments") ||
+		!isPeerAttachmentUploadRoute(http.MethodPost, "agents/a1/attachments") ||
+		isPeerAttachmentUploadRoute(http.MethodGet, "chats/c1/attachments") ||
+		isPeerAttachmentUploadRoute(http.MethodPost, "chats/c1/messages") {
+		t.Fatal("unexpected isPeerAttachmentUploadRoute match result")
+	}
+
+	rawImg := []byte("hello-image-bytes")
+	body, _ := json.Marshal(map[string]string{
+		"name": `..\..\weird/dir/photo.jpg`,
+		"data": base64.StdEncoding.EncodeToString(rawImg),
+	})
+	mp, headers, err := encodePeerAttachmentUpload(string(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mediaType, params, err := mime.ParseMediaType(headers.Get("Content-Type"))
+	if err != nil || mediaType != "multipart/form-data" {
+		t.Fatalf("unexpected content-type: %q (%v)", headers.Get("Content-Type"), err)
+	}
+	mr := multipart.NewReader(bytes.NewReader(mp), params["boundary"])
+	part, err := mr.NextPart()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := io.ReadAll(part)
+	if part.FormName() != "file" || part.FileName() != "photo.jpg" || !bytes.Equal(got, rawImg) {
+		t.Fatalf("unexpected multipart upload: form=%q file=%q data=%q", part.FormName(), part.FileName(), got)
+	}
+	if _, _, err := encodePeerAttachmentUpload(`{"name":"a.png","data":"***not-base64***"}`); err == nil {
+		t.Fatal("expected error for invalid base64 payload")
 	}
 }

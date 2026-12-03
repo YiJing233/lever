@@ -72,7 +72,7 @@ func (m *Mobile) Watch(active bool) error {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	m.stopWatch = cancel
-	go slots.WatchNodes(ctx, &m.lan, func() { m.signal("refresh") }, m.handleDirectRevoked)
+	go slots.WatchNodes(ctx, &m.lan, func(string) { m.signal("refresh") }, func() { m.signal("refresh") }, m.handleDirectRevoked)
 	if !slots.IsDirect() {
 		go m.watch(ctx, slots.ClientState)
 		go m.restorePush(ctx, slots.ClientState)
@@ -96,12 +96,15 @@ func (m *Mobile) watch(ctx context.Context, st p.ClientState) {
 				return
 			}
 			if resp.StatusCode == http.StatusOK {
+				watchdog := time.AfterFunc(40*time.Second, func() { _ = resp.Body.Close() })
 				scanner := bufio.NewScanner(resp.Body)
 				for scanner.Scan() {
+					watchdog.Reset(40 * time.Second)
 					if scanner.Text() == "data: refresh" {
 						m.signal("refresh")
 					}
 				}
+				watchdog.Stop()
 			}
 			resp.Body.Close()
 		}

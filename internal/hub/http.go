@@ -130,6 +130,8 @@ func (h *Hub) Handler(assets fs.FS) http.Handler {
 	m.HandleFunc("GET /api/nodes", h.handler("controller", h.aggregate))
 	m.HandleFunc("GET /api/overview", h.handler("controller", h.aggregate))
 	m.HandleFunc("GET /api/events", h.handler("controller", h.nodeEvents))
+	m.HandleFunc("GET /api/realtime", h.handler("public", h.serveRealtime))
+	m.HandleFunc("GET /api/spaces/{space}/realtime", h.handler("public", h.serveRealtime))
 	m.HandleFunc("GET /api/spaces/{space}/node-events", h.handler("controller", h.nodeEvents))
 	m.HandleFunc("GET /api/spaces/{space}/events", h.handler("controller", h.events))
 	m.HandleFunc("GET /api/spaces/{space}/push", h.handler("controller", h.pushDevice))
@@ -141,18 +143,15 @@ func (h *Hub) Handler(assets fs.FS) http.Handler {
 	m.HandleFunc("PUT /api/spaces/{space}/push", h.handler("controller", h.pushDevice))
 	m.HandleFunc("PATCH /api/spaces/{space}/push", h.handler("controller", h.pushDevice))
 	m.HandleFunc("DELETE /api/spaces/{space}/push", h.handler("controller", h.pushDevice))
-	m.HandleFunc("GET /api/spaces/{space}/archive/{device}", h.handler("controller", h.archive))
 	m.HandleFunc("GET /api/spaces/{space}/read", h.handler("controller", h.readCursors))
 	m.HandleFunc("POST /api/spaces/{space}/read", h.handler("controller", h.markRead))
 	m.HandleFunc("GET /api/spaces/{space}/cleared", h.handler("controller", h.clearedCursors))
 	m.HandleFunc("POST /api/spaces/{space}/cleared", h.handler("controller", h.markCleared))
-	m.HandleFunc("GET /ws/sync", h.handler("any", h.connect))
-	m.HandleFunc("GET /ws/tunnel", h.handler("executor", h.tunnel))
+	m.HandleFunc("GET /ws/tunnel", h.handler("any", h.tunnel))
 	for _, method := range []string{"GET", "POST", "PUT", "PATCH", "DELETE"} {
 		m.HandleFunc(method+" /api/spaces/{space}/nodes/{node}/{route...}", h.handler("controller", h.peer))
 		m.HandleFunc(method+" /api/nodes/{node}/{route...}", h.handler("controller", h.peer))
 	}
-	m.HandleFunc("GET /api/spaces/{space}/connect", h.handler("any", h.connect))
 	m.HandleFunc("GET /api/spaces/{space}/devices/{id}/lan", h.handler("controller", h.grant))
 	m.HandleFunc("GET /api/spaces/{space}/controllers/{id}", h.handler("executor", h.personalController))
 	h.taskRoutes(m)
@@ -436,6 +435,9 @@ func (h *Hub) me(w http.ResponseWriter, r *http.Request, a principal) error {
 	if pin := h.TLSPin(); pin != "" {
 		out["tlsPin"] = pin
 	}
+	if qp := h.QUICPort(); qp > 0 {
+		out["quicPort"] = qp
+	}
 	return send(w, out)
 }
 func (h *Hub) logout(w http.ResponseWriter, r *http.Request, a principal) error {
@@ -444,6 +446,7 @@ func (h *Hub) logout(w http.ResponseWriter, r *http.Request, a principal) error 
 		return err
 	}
 	http.SetCookie(w, &http.Cookie{Name: "lever_hub", Value: "", Path: "/", MaxAge: -1, HttpOnly: true, SameSite: http.SameSiteLaxMode})
+	h.notifyAuth()
 	h.notifyUser(a.user)
 	return send(w, true)
 }
@@ -485,6 +488,7 @@ func (h *Hub) revokeSession(w http.ResponseWriter, r *http.Request, a principal)
 	if err != nil {
 		return err
 	}
+	h.notifyAuth()
 	h.notifyUser(a.user)
 	return send(w, true)
 }
@@ -564,6 +568,7 @@ WHERE devices.pub=excluded.pub AND devices.user_id=excluded.user_id`, m.SpaceID,
 		return err
 	}
 	h.disconnect(deviceKey{m.SpaceID, in.ID})
+	h.notifyAuth()
 	h.notify(m.SpaceID)
 	return send(w, m)
 }
@@ -576,7 +581,7 @@ func (h *Hub) devices(w http.ResponseWriter, r *http.Request, a principal) error
 			return err
 		}
 	}
-	rows, err := h.db.Query("SELECT id,pub,name,platform,role,draining,revoked,seen,version,desktop_active_until,node FROM devices WHERE space_id=? ORDER BY name,id", space)
+	rows, err := h.rdb().QueryContext(r.Context(), "SELECT id,pub,name,platform,role,draining,revoked,seen,version,desktop_active_until,node FROM devices WHERE space_id=? ORDER BY name,id", space)
 	if err != nil {
 		return err
 	}
@@ -594,15 +599,19 @@ func (h *Hub) devices(w http.ResponseWriter, r *http.Request, a principal) error
 		if err := rows.Scan(&d.ID, &d.PublicKey, &d.Name, &d.Platform, &d.Role, &d.Draining, &d.Revoked, &d.LastSeen, &d.Version, &desktopActiveUntil, &nodeRaw); err != nil {
 			return err
 		}
-		d.Online = !d.Revoked && (h.online(deviceKey{space, d.ID}) || d.Role == p.Controller && time.Since(time.Unix(d.LastSeen, 0)) < 75*time.Second)
+		var parsedNode *p.NodeDescriptor
 		if nodeRaw != "" {
 			var n p.NodeDescriptor
 			if json.Unmarshal([]byte(nodeRaw), &n) == nil {
-				n.Name = d.Name
-				n.Online = d.Online
-				n.Draining = d.Draining
-				d.Node = &n
+				parsedNode = &n
 			}
+		}
+		d.Online = !d.Revoked && (h.online(deviceKey{space, d.ID}) || d.Role == p.Controller && time.Since(time.Unix(d.LastSeen, 0)) < 75*time.Second)
+		if parsedNode != nil {
+			parsedNode.Name = d.Name
+			parsedNode.Online = d.Online
+			parsedNode.Draining = d.Draining
+			d.Node = parsedNode
 		}
 		d.DesktopActive = d.Online && desktopActiveUntil > nowUnix
 		item := entry{Device: d}
@@ -655,6 +664,7 @@ func (h *Hub) revoke(w http.ResponseWriter, r *http.Request, a principal) error 
 		return sql.ErrNoRows
 	}
 	h.disconnect(deviceKey{space, id})
+	h.notifyAuth()
 	h.notify(space)
 	return send(w, true)
 }
@@ -662,23 +672,46 @@ func (h *Hub) events(w http.ResponseWriter, r *http.Request, a principal) error 
 	space := r.PathValue("space")
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("X-Accel-Buffering", "no")
+	rc := http.NewResponseController(w)
+	writeLine := func(line string) bool {
+		_ = rc.SetWriteDeadline(time.Now().Add(15 * time.Second))
+		_, err := fmt.Fprint(w, line)
+		if err == nil {
+			err = rc.Flush()
+		}
+		_ = rc.SetWriteDeadline(time.Time{})
+		return err == nil
+	}
+	checkAllowed := func() bool {
+		var allowed bool
+		err := h.rdb().QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM memberships WHERE user_id=? AND space_id=?) AND
+(EXISTS(SELECT 1 FROM sessions WHERE id=? AND expires>?) OR EXISTS(SELECT 1 FROM devices WHERE space_id=? AND token=? AND revoked=0 AND role IN ('workstation','controller')))`, a.user, space, a.session, time.Now().Unix(), space, a.token).Scan(&allowed)
+		return err == nil && allowed
+	}
+	if !checkAllowed() {
+		return nil
+	}
+	if !writeLine("data: refresh\n\n") {
+		return nil
+	}
+	heartbeat := time.NewTicker(25 * time.Second)
+	defer heartbeat.Stop()
 	for {
 		wake := h.watch(space)
-		var allowed bool
-		err := h.db.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM memberships WHERE user_id=? AND space_id=?) AND
-(EXISTS(SELECT 1 FROM sessions WHERE id=? AND expires>?) OR EXISTS(SELECT 1 FROM devices WHERE space_id=? AND token=? AND revoked=0 AND role IN ('workstation','controller')))`, a.user, space, a.session, time.Now().Unix(), space, a.token).Scan(&allowed)
-		if err != nil || !allowed {
-			return nil
-		}
-		if _, err = fmt.Fprint(w, "data: refresh\n\n"); err != nil {
-			return nil
-		}
-		if http.NewResponseController(w).Flush() != nil {
-			return nil
-		}
+		authWake := h.watchAuth()
 		select {
 		case <-wake:
-		case <-time.After(25 * time.Second):
+			if !checkAllowed() || !writeLine("data: refresh\n\n") {
+				return nil
+			}
+		case <-authWake:
+			if !checkAllowed() {
+				return nil
+			}
+		case <-heartbeat.C:
+			if !checkAllowed() || !writeLine(": heartbeat\n\n") {
+				return nil
+			}
 		case <-r.Context().Done():
 			return nil
 		}

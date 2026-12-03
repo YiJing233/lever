@@ -6,22 +6,23 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"net"
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
-	"github.com/hashicorp/yamux"
 	"lever/internal/model"
 	p "lever/internal/remoteproto"
+	"lever/internal/syncrpc"
+	"lever/internal/tunnelmux"
 )
 
 // Checkpoint notifications carry only a revision. Read the native pages on
 // separate tunnel streams so even a long completed reply cannot block presence.
-func (h *Hub) warmNode(ctx context.Context, k deviceKey, user string, l *link, tunnel *yamux.Session) {
-	transport := &http.Transport{DisableKeepAlives: true, DialContext: func(context.Context, string, string) (net.Conn, error) { return tunnel.Open() }}
+func (h *Hub) warmNode(ctx context.Context, k deviceKey, user string, l *link, tunnel tunnelmux.Session) {
+	transport := &http.Transport{DisableKeepAlives: true, DialContext: tunnelmux.SessionDialer(tunnel)}
 	defer transport.CloseIdleConnections()
 	client := &http.Client{Transport: transport, Timeout: 40 * time.Second, CheckRedirect: p.Client.CheckRedirect}
 	for ctx.Err() == nil {
@@ -127,6 +128,11 @@ func (h *Hub) refreshHot(ctx context.Context, k deviceKey, user string, generati
 					return err
 				}
 			}
+			if len(progress) > 0 {
+				if err = syncDispatchesFromRecords(tx, k.space, k.device, progress); err != nil {
+					return err
+				}
+			}
 			for _, r := range notices {
 				if err = h.queuePagePush(tx, principal{space: k.space, device: k.device, user: user}, r, path); err != nil {
 					return err
@@ -135,12 +141,11 @@ func (h *Hub) refreshHot(ctx context.Context, k deviceKey, user string, generati
 			return nil
 		})
 	}
-	// Do not replay old results on first pairing. Explicitly shared legacy
-	// chats already use their archive outbox. For an ordinary personal chat
-	// the durable native page supplies delivery-time visibility and status.
+	// Do not replay old results on first pairing. The durable native hot page
+	// supplies delivery-time visibility and status for all visible chats.
 	publicChats := map[string]bool{}
 	for _, c := range index.Chats {
-		publicChats[c.ID] = c.SharedScope == nil
+		publicChats[c.ID] = true
 	}
 	conversations := map[string]model.Conversation{}
 	for _, c := range index.Conversations {
@@ -345,13 +350,58 @@ func worksCachePath(path string) bool {
 	return path == "tasks/snapshot" || path == "tasks/automation-snapshot" || isNote && note != "" && !strings.Contains(note, "/")
 }
 
-func (h *Hub) cachedNode(w http.ResponseWriter, r *http.Request, k deviceKey, n p.NodeDescriptor) error {
+func (h *Hub) overlayOverviewCursors(ctx context.Context, k deviceKey, user string, ov *p.NodeOverview) {
+	if user == "" || len(ov.Conversations) == 0 {
+		return
+	}
+	readMap := map[string]int64{}
+	if rows, err := h.rdb().QueryContext(ctx, "SELECT session_id,sequence FROM read_cursors WHERE space_id=? AND user_id=? AND device_id=?", k.space, user, k.device); err == nil {
+		for rows.Next() {
+			var sess string
+			var seq int64
+			if rows.Scan(&sess, &seq) == nil && sess != "" && seq > 0 {
+				readMap[sess] = seq
+			}
+		}
+		rows.Close()
+	}
+	type clearEntry struct {
+		seq     int64
+		pending int64
+	}
+	clearMap := map[string]clearEntry{}
+	if rows, err := h.rdb().QueryContext(ctx, "SELECT session_id,sequence,pending FROM cleared_cursors WHERE space_id=? AND user_id=? AND device_id=?", k.space, user, k.device); err == nil {
+		for rows.Next() {
+			var sess string
+			var entry clearEntry
+			if rows.Scan(&sess, &entry.seq, &entry.pending) == nil && sess != "" {
+				clearMap[sess] = entry
+			}
+		}
+		rows.Close()
+	}
+	for i := range ov.Conversations {
+		c := &ov.Conversations[i]
+		if rseq := readMap[c.ID]; rseq > c.ReadSequence {
+			c.ReadSequence = rseq
+		}
+		if entry, ok := clearMap[c.ID]; ok {
+			if entry.seq <= 0 && entry.pending > 0 {
+				c.ClearedSequence = 0
+			} else if entry.seq > c.ClearedSequence {
+				c.ClearedSequence = entry.seq
+			}
+		}
+	}
+}
+
+func (h *Hub) cachedNode(w http.ResponseWriter, r *http.Request, k deviceKey, n p.NodeDescriptor, user string) error {
 	path := r.PathValue("route")
 	if path != "overview" && !strings.HasPrefix(path, "chats/") && !(strings.HasPrefix(path, "sessions/") && strings.HasSuffix(path, "/runs")) && !worksCachePath(path) {
 		return problem{503, "target device is offline"}
 	}
 	var data []byte
-	err := h.db.QueryRowContext(r.Context(), "SELECT data FROM node_hot_pages WHERE space_id=? AND device_id=? AND path=? AND epoch=?", k.space, k.device, path, n.CacheEpoch).Scan(&data)
+	err := h.rdb().QueryRowContext(r.Context(), "SELECT data FROM node_hot_pages WHERE space_id=? AND device_id=? AND path=? AND epoch=?", k.space, k.device, path, n.CacheEpoch).Scan(&data)
 	if errors.Is(err, sql.ErrNoRows) {
 		return problem{503, "设备离线，此会话没有可用缓存"}
 	}
@@ -368,9 +418,150 @@ func (h *Hub) cachedNode(w http.ResponseWriter, r *http.Request, k deviceKey, n 
 		}
 		return err
 	}
+	if path == "overview" {
+		var ov p.NodeOverview
+		if json.Unmarshal(data, &ov) == nil {
+			h.overlayOverviewCursors(r.Context(), k, user, &ov)
+			if patched, merr := json.Marshal(ov); merr == nil {
+				data = patched
+			}
+		}
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Lever-Source", "cache")
 	_, err = w.Write(data)
 	return err
+}
+
+func (h *Hub) cachedNodeRPC(w http.ResponseWriter, r *http.Request, k deviceKey, n p.NodeDescriptor, user, route string) error {
+	clone := r.Clone(r.Context())
+	clone.URL.Path = "/" + strings.TrimPrefix(route, "rpc/")
+	clone.URL.RawPath = ""
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Lever-Source", "cache")
+	syncrpc.NewHandler("", &cachedSyncHandler{hub: h, k: k, n: n, user: user}).ServeHTTP(w, clone)
+	return nil
+}
+
+type cachedSyncHandler struct {
+	hub  *Hub
+	k    deviceKey
+	n    p.NodeDescriptor
+	user string
+}
+
+func (c *cachedSyncHandler) loadPage(ctx context.Context, path string, query url.Values) ([]byte, error) {
+	var data []byte
+	err := c.hub.rdb().QueryRowContext(ctx, "SELECT data FROM node_hot_pages WHERE space_id=? AND device_id=? AND path=? AND epoch=?", c.k.space, c.k.device, path, c.n.CacheEpoch).Scan(&data)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, &p.HTTPError{Status: http.StatusServiceUnavailable, Message: "设备离线，此会话没有可用缓存"}
+	}
+	if err != nil {
+		return nil, err
+	}
+	return p.SliceCachedPage(data, path, query)
+}
+
+func (c *cachedSyncHandler) GetOverview(ctx context.Context, _ *syncrpc.GetOverviewRequest) (*syncrpc.GetOverviewResponse, error) {
+	data, err := c.loadPage(ctx, "overview", nil)
+	if err != nil {
+		return nil, err
+	}
+	var ov p.NodeOverview
+	if err := json.Unmarshal(data, &ov); err != nil {
+		return nil, err
+	}
+	c.hub.overlayOverviewCursors(ctx, c.k, c.user, &ov)
+	cursor := model.SyncCursor{Epoch: c.n.CacheEpoch, Sequence: ov.Cursor}
+	if ov.SyncCursor != nil {
+		cursor = *ov.SyncCursor
+	}
+	return &syncrpc.GetOverviewResponse{
+		Overview:   ov,
+		SyncCursor: cursor,
+		FromCache:  true,
+	}, nil
+}
+
+func (c *cachedSyncHandler) GetChatPage(ctx context.Context, req *syncrpc.GetChatPageRequest) (*syncrpc.GetChatPageResponse, error) {
+	q := url.Values{}
+	if req.Before > 0 {
+		q.Set("before", strconv.FormatInt(req.Before, 10))
+	}
+	if req.After > 0 {
+		q.Set("after", strconv.FormatInt(req.After, 10))
+	}
+	if req.Limit > 0 {
+		q.Set("limit", strconv.Itoa(req.Limit))
+	}
+	data, err := c.loadPage(ctx, "chats/"+url.PathEscape(req.ChatID), q)
+	if err != nil {
+		return nil, err
+	}
+	var view model.ChatView
+	if err := json.Unmarshal(data, &view); err != nil {
+		return nil, err
+	}
+	ids, minSeq := syncrpc.ComputeWindowBounds(view.Runs)
+	cursor := model.SyncCursor{Epoch: c.n.CacheEpoch, Sequence: view.Cursor}
+	if view.SyncCursor != nil {
+		cursor = *view.SyncCursor
+	}
+	return &syncrpc.GetChatPageResponse{
+		View:              view,
+		SyncCursor:        cursor,
+		WindowRunIDs:      ids,
+		WindowMinSequence: minSeq,
+		FromCache:         true,
+	}, nil
+}
+
+func (c *cachedSyncHandler) GetTopicRuns(ctx context.Context, req *syncrpc.GetTopicRunsRequest) (*syncrpc.GetTopicRunsResponse, error) {
+	q := url.Values{}
+	if req.Before > 0 {
+		q.Set("before", strconv.FormatInt(req.Before, 10))
+	}
+	if req.After > 0 {
+		q.Set("after", strconv.FormatInt(req.After, 10))
+	}
+	if req.Limit > 0 {
+		q.Set("limit", strconv.Itoa(req.Limit))
+	}
+	data, err := c.loadPage(ctx, "sessions/"+url.PathEscape(req.SessionID)+"/runs", q)
+	if err != nil {
+		return nil, err
+	}
+	var page model.SessionRuns
+	if err := json.Unmarshal(data, &page); err != nil {
+		return nil, err
+	}
+	ids, minSeq := syncrpc.ComputeWindowBounds(page.Runs)
+	cursor := model.SyncCursor{Epoch: c.n.CacheEpoch, Sequence: page.Cursor}
+	if page.SyncCursor != nil {
+		cursor = *page.SyncCursor
+	}
+	return &syncrpc.GetTopicRunsResponse{
+		Page:              page,
+		SyncCursor:        cursor,
+		WindowRunIDs:      ids,
+		WindowMinSequence: minSeq,
+		FromCache:         true,
+	}, nil
+}
+
+func (c *cachedSyncHandler) SendMessage(context.Context, *syncrpc.SendMessageRequest) (*syncrpc.SendMessageResponse, error) {
+	return nil, &p.HTTPError{Status: http.StatusServiceUnavailable, Message: "target device is offline"}
+}
+
+func (c *cachedSyncHandler) LookupCommand(context.Context, *syncrpc.LookupCommandRequest) (*syncrpc.LookupCommandResponse, error) {
+	return nil, &p.HTTPError{Status: http.StatusServiceUnavailable, Message: "target device is offline"}
+}
+
+func (c *cachedSyncHandler) MarkRead(context.Context, *syncrpc.MarkReadRequest) (*syncrpc.MarkReadResponse, error) {
+	return nil, &p.HTTPError{Status: http.StatusServiceUnavailable, Message: "target device is offline"}
+}
+
+func (c *cachedSyncHandler) MarkCleared(context.Context, *syncrpc.MarkClearedRequest) (*syncrpc.MarkClearedResponse, error) {
+	return nil, &p.HTTPError{Status: http.StatusServiceUnavailable, Message: "target device is offline"}
 }

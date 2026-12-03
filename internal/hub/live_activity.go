@@ -274,7 +274,7 @@ func runLivePhase(r p.Record) (string, int) {
 }
 
 // replaceHostLiveRuns performs authoritative full-set reconciliation for a
-// Host's active and recently finished runs received over /ws/sync.
+// Host's active and recently finished runs received over the unified tunnel control stream.
 func replaceHostLiveRuns(tx *sql.Tx, space, host, user string, items []p.LiveRunItem) error {
 	now := time.Now().Unix()
 	activeSet := make(map[string]p.LiveRunItem)

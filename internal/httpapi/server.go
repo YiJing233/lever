@@ -26,15 +26,18 @@ import (
 	"lever/internal/model"
 	"lever/internal/plugin"
 	"lever/internal/provider"
+	"lever/internal/realtime"
 	"lever/internal/remote"
 	"lever/internal/store"
 	"lever/internal/workspace"
 )
 
 type Server struct {
-	OnStop     context.CancelFunc
-	Remote     *remote.Host
-	Works      http.Handler // Works and Automations routes shared with paired devices.
+	OnStop         context.CancelFunc
+	Remote         *remote.Host
+	Realtime       *realtime.Broker
+	realtimeCancel context.CancelFunc
+	Works          http.Handler // Works and Automations routes shared with paired devices.
 	App        *app.App
 	HTTP       *http.Server
 	URL, Token string
@@ -101,6 +104,15 @@ func New(a *app.App, address, devOrigin string, assets fs.FS) (*Server, error) {
 	a.SetRemoteCollaborator(s.Remote)
 	s.URL, s.listener = "http://"+l.Addr().String(), l
 	a.URL = s.URL
+	if broker, rtErr := realtime.New(realtime.Config{
+		CheckOrigin: func(r *http.Request) bool { return s.allowsOrigin(r.Header.Get("Origin")) },
+	}); rtErr == nil {
+		rtCtx, rtCancel := context.WithCancel(a.Context())
+		s.Realtime = broker
+		s.realtimeCancel = rtCancel
+		s.Remote.SetLocalRealtimeBroker(broker)
+		go realtime.BridgeStore(rtCtx, a.Store, broker, realtime.BridgeOptions{})
+	}
 	a.StartChannels()
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/pair", func(w http.ResponseWriter, r *http.Request) {
@@ -201,6 +213,12 @@ func (s *Server) Serve() error {
 	return s.HTTP.Serve(s.listener)
 }
 func (s *Server) Close(ctx context.Context) error {
+	if s.realtimeCancel != nil {
+		s.realtimeCancel()
+	}
+	if s.Realtime != nil {
+		_ = s.Realtime.Close(ctx)
+	}
 	if s.Remote != nil {
 		s.Remote.Close()
 	}
@@ -1141,6 +1159,13 @@ func (s *Server) routes(mux *http.ServeMux) {
 		respond(w, v, err)
 	})
 	mux.HandleFunc("GET /api/events", s.events)
+	mux.HandleFunc("GET /api/realtime", func(w http.ResponseWriter, r *http.Request) {
+		if s.Realtime == nil {
+			http.Error(w, "realtime unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		s.Realtime.ServeClient(w, r, "local")
+	})
 }
 
 func (s *Server) events(w http.ResponseWriter, r *http.Request) {
@@ -1158,7 +1183,7 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 		eventstream.Serve(w, r, s.App.Store, nil, view)
 		return
 	}
-	eventstream.Merge(w, r, id, func(ctx context.Context) map[string]eventstream.Source {
+	eventstream.Merge(w, r, id, nil, func(ctx context.Context) map[string]eventstream.Source {
 		sources := s.Remote.EventSources(ctx, options)
 		if r.URL.Query().Get("scope") != "remote" {
 			sources[id] = eventstream.Local(s.App.Store, options, view)

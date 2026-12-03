@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gorilla/websocket"
+	"github.com/coder/websocket"
 	"lever/internal/multinode"
 	p "lever/internal/remoteproto"
 )
@@ -136,18 +136,20 @@ func TestSelfSignedHubTLSPinningEndToEnd(t *testing.T) {
 		t.Fatalf("self-signed Hub must not set HSTS, got %q", hsts)
 	}
 
-	// 5. WebSocket /ws/sync dial succeeds using st.TLSConfig().
-	wsReq, err := st.Request(ctx, http.MethodGet, "/ws/sync", nil)
+	// 5. WebSocket /ws/tunnel dial succeeds using st.TLSConfig().
+	wsReq, err := st.Request(ctx, http.MethodGet, "/ws/tunnel", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	wsURL := "wss" + strings.TrimPrefix(wsReq.URL.String(), "https")
-	dialer := websocket.Dialer{HandshakeTimeout: 5 * time.Second, TLSClientConfig: st.TLSConfig()}
-	ws, _, err := dialer.DialContext(ctx, wsURL, wsReq.Header)
+	ws, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+		HTTPClient: st.HTTPClient(),
+		HTTPHeader: wsReq.Header,
+	})
 	if err != nil {
-		t.Fatalf("WebSocket /ws/sync with pinned TLS: %v", err)
+		t.Fatalf("WebSocket /ws/tunnel with pinned TLS: %v", err)
 	}
-	ws.Close()
+	_ = ws.Close(websocket.StatusNormalClosure, "")
 
 	// 6. Mobile Accounts.Pair end-to-end with HubPairLinkURL (including &tls=...).
 	mobileCode, _, mobilePin, err := IssueTicket(restoredDir, "admin", p.Controller)

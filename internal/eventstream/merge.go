@@ -72,13 +72,15 @@ func mergeCursors(raw, local string) map[string]int64 {
 
 // Each Owner's cursor advances independently. A reconnection never reuses
 // another Owner's sequence, even when the two databases have identical IDs.
-func Merge(w http.ResponseWriter, r *http.Request, local string, sources func(context.Context) map[string]Source) {
+// Pass wake to react immediately when nodes connect or disconnect.
+func Merge(w http.ResponseWriter, r *http.Request, local string, wake func() <-chan struct{}, sources func(context.Context) map[string]Source) {
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	raw := r.Header.Get("Last-Event-ID")
 	if raw == "" {
 		raw = r.URL.Query().Get("after")
 	}
+	startAtLatest := raw == "latest"
 	cursors := mergeCursors(raw, local)
 	signals := StreamOptions(r.URL.Query()).Signal
 	w.Header().Set("Content-Type", "text/event-stream")
@@ -92,7 +94,8 @@ func Merge(w http.ResponseWriter, r *http.Request, local string, sources func(co
 		node string
 		rec  Record
 	}
-	items := make(chan incoming)
+	const maxQueued = 256
+	items := make(chan incoming, maxQueued)
 	running := map[string]context.CancelFunc{}
 	refresh := func() {
 		all := sources(ctx)
@@ -108,42 +111,70 @@ func Merge(w http.ResponseWriter, r *http.Request, local string, sources func(co
 			}
 			child, stop := context.WithCancel(ctx)
 			running[id] = stop
-			go func(after int64) {
+			initial, known := cursors[id]
+			if !known && startAtLatest {
+				initial = -1
+			}
+			go func(id string, src Source, after int64) {
+				backoff := time.Second
 				for child.Err() == nil {
-					err := src(child, after, func(rec Record) error {
+					started := time.Now()
+					_ = src(child, after, func(rec Record) error {
+						if rec.ID > 0 {
+							after = rec.ID
+						}
 						select {
 						case <-child.Done():
 							return child.Err()
 						case items <- incoming{id, rec}:
-							after = rec.ID
 							return nil
+						case <-time.After(10 * time.Second):
+							// Downstream reader is stalled; tear down this client stream cleanly.
+							cancel()
+							return context.Canceled
 						}
 					})
 					if child.Err() != nil {
 						return
 					}
-					if err == nil {
-						return
+					if time.Since(started) > 15*time.Second {
+						backoff = time.Second
 					}
 					select {
 					case <-child.Done():
 						return
-					case <-time.After(3 * time.Second):
+					case <-time.After(backoff):
 					}
+					backoff = min(backoff*2, 5*time.Second)
 				}
-			}(cursors[id])
+			}(id, src, initial)
 		}
 	}
 	refresh()
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
+	writeSSE := func(fn func() error) bool {
+		_ = flush.SetWriteDeadline(time.Now().Add(15 * time.Second))
+		err := fn()
+		if err == nil {
+			err = flush.Flush()
+		}
+		_ = flush.SetWriteDeadline(time.Time{})
+		return err == nil
+	}
 	for {
+		var woke <-chan struct{}
+		if wake != nil {
+			woke = wake()
+		}
 		select {
 		case <-ctx.Done():
 			return
+		case <-woke:
+			refresh()
 		case <-ticker.C:
 			refresh()
-			if _, err := io.WriteString(w, ": heartbeat\n\n"); err != nil {
+			if !writeSSE(func() error { _, err := io.WriteString(w, ": heartbeat\n\n"); return err }) {
 				return
 			}
 		case item := <-items:
@@ -155,21 +186,40 @@ func Merge(w http.ResponseWriter, r *http.Request, local string, sources func(co
 				continue
 			}
 			ev.NodeID = item.node
+			if item.rec.Type == "run-progress" {
+				if signals {
+					continue
+				}
+				data, _ := json.Marshal(ev)
+				if !writeSSE(func() error { _, err := fmt.Fprintf(w, "event: run-progress\ndata: %s\n\n", data); return err }) {
+					return
+				}
+				continue
+			}
 			if signals {
 				ev = signal(ev)
 			}
 			if item.rec.Type == "reset" {
 				ev.Type = "reset"
 			}
-			cursors[item.node] = item.rec.ID
+			if item.rec.ID > 0 {
+				cursors[item.node] = item.rec.ID
+			}
 			cursor, _ := json.Marshal(cursors)
 			data, _ := json.Marshal(ev)
-			if _, err := fmt.Fprintf(w, "id: v1.%s\ndata: %s\n\n", base64.RawURLEncoding.EncodeToString(cursor), data); err != nil {
+			if item.rec.Type == "reset" {
+				if !writeSSE(func() error {
+					_, err := fmt.Fprintf(w, "id: v1.%s\nevent: reset\ndata: %s\n\n", base64.RawURLEncoding.EncodeToString(cursor), data)
+					return err
+				}) {
+					return
+				}
+			} else if !writeSSE(func() error {
+				_, err := fmt.Fprintf(w, "id: v1.%s\ndata: %s\n\n", base64.RawURLEncoding.EncodeToString(cursor), data)
+				return err
+			}) {
 				return
 			}
-		}
-		if flush.Flush() != nil {
-			return
 		}
 	}
 }

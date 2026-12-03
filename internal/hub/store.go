@@ -16,17 +16,21 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gofrs/flock"
 	"golang.org/x/crypto/argon2"
+	"lever/internal/model"
 	"lever/internal/pushclient"
+	"lever/internal/realtime"
 	p "lever/internal/remoteproto"
 	_ "modernc.org/sqlite"
 )
 
 type Hub struct {
 	db               *sql.DB
+	readDB           *sql.DB
 	dir              string
 	lock             *flock.Flock
 	identity         p.Identity
@@ -34,15 +38,21 @@ type Hub struct {
 	startedAt        int64
 	mu               sync.Mutex
 	links            map[deviceKey]*link
+	nodeCursors      map[deviceKey]model.SyncCursor
 	disconnectTimers map[deviceKey]*time.Timer
 	wakes            map[string]chan struct{}
+	authWake         chan struct{}
+	nodesWake        chan struct{}
 	limits           map[string]attempts
 	noncesMu         sync.Mutex
 	nonces           map[string]int64
 	trustedProxies   []netip.Prefix
 	tlsPin           string
+	quicPort         int
 	hashSlots        chan struct{}
 	push             *pushclient.Providers
+	realtime         *realtime.Broker
+	clearPendingSeq  atomic.Int64
 }
 type deviceKey struct{ space, device string }
 type attempts struct {
@@ -51,6 +61,10 @@ type attempts struct {
 }
 
 func database(dir string) (*sql.DB, error) {
+	return openDatabase(dir, false)
+}
+
+func openDatabase(dir string, readOnly bool) (*sql.DB, error) {
 	path, err := filepath.Abs(filepath.Join(dir, "hub.db"))
 	if err != nil {
 		return nil, err
@@ -59,12 +73,25 @@ func database(dir string) (*sql.DB, error) {
 	if !strings.HasPrefix(path, "/") {
 		path = "/" + path
 	}
-	u := url.URL{Scheme: "file", Path: path, RawQuery: "_txlock=immediate&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)"}
+	rawQuery := "_txlock=immediate&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=temp_store(MEMORY)"
+	maxOpen := 1
+	if readOnly {
+		rawQuery = "mode=ro&_pragma=busy_timeout(5000)&_pragma=query_only(1)&_pragma=temp_store(MEMORY)"
+		maxOpen = 4
+	}
+	u := url.URL{Scheme: "file", Path: path, RawQuery: rawQuery}
 	db, err := sql.Open("sqlite", u.String())
 	if err == nil {
-		db.SetMaxOpenConns(1)
+		db.SetMaxOpenConns(maxOpen)
 	}
 	return db, err
+}
+
+func (h *Hub) rdb() *sql.DB {
+	if h.readDB != nil {
+		return h.readDB
+	}
+	return h.db
 }
 func directoryLock(dir string) (*flock.Flock, error) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
@@ -94,10 +121,17 @@ func Open(dir string) (*Hub, error) {
 		l.Unlock()
 		return nil, err
 	}
-	h := &Hub{db: db, dir: dir, lock: l, startedAt: time.Now().Unix(), links: make(map[deviceKey]*link), disconnectTimers: make(map[deviceKey]*time.Timer), wakes: make(map[string]chan struct{}), limits: make(map[string]attempts), nonces: make(map[string]int64), hashSlots: make(chan struct{}, 4)}
+	h := &Hub{db: db, dir: dir, lock: l, startedAt: time.Now().Unix(), links: make(map[deviceKey]*link), nodeCursors: make(map[deviceKey]model.SyncCursor), disconnectTimers: make(map[deviceKey]*time.Timer), wakes: make(map[string]chan struct{}), limits: make(map[string]attempts), nonces: make(map[string]int64), hashSlots: make(chan struct{}, 4)}
 	if err = h.init(); err != nil {
 		h.Close()
 		return nil, err
+	}
+	if err = h.initRealtime(); err != nil {
+		h.Close()
+		return nil, err
+	}
+	if rdb, err := openDatabase(dir, true); err == nil {
+		h.readDB = rdb
 	}
 	return h, nil
 }
@@ -179,6 +213,14 @@ func (h *Hub) init() error {
 		if err := ensureColumn(tx, "live_activities", "alert_pending", "INTEGER NOT NULL DEFAULT 0"); err != nil {
 			return err
 		}
+		if err := ensureColumn(tx, "cleared_cursors", "pending", "INTEGER NOT NULL DEFAULT 1"); err != nil {
+			return err
+		}
+		var maxClearPending int64
+		if err := tx.QueryRow("SELECT COALESCE(MAX(pending), 0) FROM cleared_cursors").Scan(&maxClearPending); err != nil {
+			return err
+		}
+		h.clearPendingSeq.Store(maxClearPending)
 		var legacyLAFK bool
 		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='live_activities' AND instr(sql,'push_devices')>0)").Scan(&legacyLAFK); err != nil {
 			return err
@@ -204,6 +246,10 @@ CREATE INDEX IF NOT EXISTS live_activity_run ON live_activities(space,host,sessi
 		if _, err := tx.Exec(`INSERT OR IGNORE INTO live_activity_devices(space_id,device_id,platform,start_token,mode,silence,last_start_sent,start_retry_after)
 			SELECT space_id,device_id,platform,live_start_token,live_activity_mode,live_activity_silence,last_start_sent,0
 			FROM push_devices WHERE platform='ios'`); err != nil {
+			return err
+		}
+		// Purge legacy V0 archive tables now that peer_v1 + node_hot_pages is the sole sync model.
+		if _, err := tx.Exec(`DROP TABLE IF EXISTS archive_updates; DROP TABLE IF EXISTS archive_streams; DROP TABLE IF EXISTS archive;`); err != nil {
 			return err
 		}
 		return nil
@@ -277,6 +323,18 @@ func (h *Hub) TLSPin() string {
 	return h.tlsPin
 }
 
+func (h *Hub) SetQUICPort(port int) {
+	h.mu.Lock()
+	h.quicPort = port
+	h.mu.Unlock()
+}
+
+func (h *Hub) QUICPort() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.quicPort
+}
+
 func parseIdentity(raw []byte) (diskIdentity, error) {
 	var id diskIdentity
 	if err := json.Unmarshal(raw, &id); err != nil || id.ID == "" || len(id.Key) != ed25519.PrivateKeySize {
@@ -287,14 +345,24 @@ func parseIdentity(raw []byte) (diskIdentity, error) {
 func (h *Hub) Close() error {
 	h.mu.Lock()
 	for _, l := range h.links {
-		l.conn.Close()
+		l.close()
 	}
 	for k, t := range h.disconnectTimers {
 		t.Stop()
 		delete(h.disconnectTimers, k)
 	}
 	h.mu.Unlock()
-	return errors.Join(h.db.Close(), h.lock.Unlock())
+	var rtErr error
+	if h.realtime != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		rtErr = h.realtime.Close(ctx)
+		cancel()
+	}
+	var readErr error
+	if h.readDB != nil {
+		readErr = h.readDB.Close()
+	}
+	return errors.Join(rtErr, readErr, h.db.Close(), h.lock.Unlock())
 }
 func write(db *sql.DB, fn func(*sql.Tx) error) error {
 	tx, err := db.BeginTx(context.Background(), nil)
@@ -406,10 +474,43 @@ func (h *Hub) watch(space string) <-chan struct{} {
 }
 func (h *Hub) notify(space string) {
 	h.mu.Lock()
-	defer h.mu.Unlock()
 	if ch := h.wakes[space]; ch != nil {
 		close(ch)
 		delete(h.wakes, space)
+	}
+	h.mu.Unlock()
+	h.publishSpaceEvent(realtime.SpaceEvent{Type: "refresh", SpaceID: space})
+}
+func (h *Hub) watchAuth() <-chan struct{} {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.authWake == nil {
+		h.authWake = make(chan struct{})
+	}
+	return h.authWake
+}
+func (h *Hub) notifyAuth() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.authWake != nil {
+		close(h.authWake)
+		h.authWake = nil
+	}
+}
+func (h *Hub) watchNodes() <-chan struct{} {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.nodesWake == nil {
+		h.nodesWake = make(chan struct{})
+	}
+	return h.nodesWake
+}
+func (h *Hub) notifyNodes() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.nodesWake != nil {
+		close(h.nodesWake)
+		h.nodesWake = nil
 	}
 }
 
@@ -451,10 +552,6 @@ CREATE TRIGGER IF NOT EXISTS device_policy AFTER UPDATE OF revoked,role,token ON
 CREATE TABLE IF NOT EXISTS nonces(token TEXT NOT NULL,nonce TEXT NOT NULL,expires INTEGER NOT NULL,PRIMARY KEY(token,nonce));
 CREATE INDEX IF NOT EXISTS nonce_expiry ON nonces(expires);
 CREATE TABLE IF NOT EXISTS node_hot_pages(space_id TEXT NOT NULL,device_id TEXT NOT NULL,path TEXT NOT NULL,epoch TEXT NOT NULL,revision INTEGER NOT NULL,data BLOB NOT NULL,PRIMARY KEY(space_id,device_id,path),FOREIGN KEY(space_id,device_id) REFERENCES devices ON DELETE CASCADE);
-CREATE TABLE IF NOT EXISTS archive(space_id TEXT NOT NULL,device_id TEXT NOT NULL,kind TEXT NOT NULL,id TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(space_id,device_id,kind,id),FOREIGN KEY(space_id,device_id) REFERENCES devices);
-CREATE TABLE IF NOT EXISTS archive_streams(space_id TEXT NOT NULL,device_id TEXT NOT NULL,stream TEXT NOT NULL,floor INTEGER NOT NULL,PRIMARY KEY(space_id,device_id),FOREIGN KEY(space_id,device_id) REFERENCES devices);
-CREATE TABLE IF NOT EXISTS archive_updates(space_id TEXT NOT NULL,device_id TEXT NOT NULL,view TEXT NOT NULL,kind TEXT NOT NULL,id TEXT NOT NULL,version INTEGER NOT NULL,PRIMARY KEY(space_id,device_id,view,kind,id),FOREIGN KEY(space_id,device_id) REFERENCES devices);
-CREATE INDEX IF NOT EXISTS archive_updates_version ON archive_updates(space_id,device_id,view,version);
 CREATE TABLE IF NOT EXISTS push_devices(space_id TEXT NOT NULL,device_id TEXT NOT NULL,platform TEXT NOT NULL,token TEXT NOT NULL,seal_key BLOB NOT NULL,PRIMARY KEY(space_id,device_id),UNIQUE(platform,token),FOREIGN KEY(space_id,device_id) REFERENCES devices);
 CREATE TABLE IF NOT EXISTS live_activity_devices(space_id TEXT NOT NULL,device_id TEXT NOT NULL,platform TEXT NOT NULL DEFAULT 'ios',start_token TEXT NOT NULL DEFAULT '',mode TEXT NOT NULL DEFAULT 'always',silence INTEGER NOT NULL DEFAULT 0,last_start_sent INTEGER NOT NULL DEFAULT 0,start_retry_after INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(space_id,device_id),FOREIGN KEY(space_id,device_id) REFERENCES devices(space_id,id) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS live_activities(space TEXT NOT NULL,recipient TEXT NOT NULL,activity TEXT NOT NULL,host TEXT NOT NULL,
@@ -474,7 +571,7 @@ CREATE TABLE IF NOT EXISTS dispatches(space_id TEXT NOT NULL, id TEXT NOT NULL,t
 CREATE INDEX IF NOT EXISTS task_dispatches ON dispatches(space_id,task_id);
 CREATE TABLE IF NOT EXISTS receipts(space_id TEXT NOT NULL,device_id TEXT NOT NULL,id TEXT NOT NULL,digest TEXT NOT NULL, data TEXT NOT NULL,PRIMARY KEY(space_id,device_id,id),FOREIGN KEY(space_id,device_id) REFERENCES devices);
 CREATE TABLE IF NOT EXISTS read_cursors(space_id TEXT NOT NULL,user_id TEXT NOT NULL,device_id TEXT NOT NULL,session_id TEXT NOT NULL,sequence INTEGER NOT NULL,PRIMARY KEY(space_id,user_id,device_id,session_id),FOREIGN KEY(space_id,device_id) REFERENCES devices);
-CREATE TABLE IF NOT EXISTS cleared_cursors(space_id TEXT NOT NULL,user_id TEXT NOT NULL,device_id TEXT NOT NULL,session_id TEXT NOT NULL,sequence INTEGER NOT NULL,PRIMARY KEY(space_id,user_id,device_id,session_id),FOREIGN KEY(space_id,device_id) REFERENCES devices);
+CREATE TABLE IF NOT EXISTS cleared_cursors(space_id TEXT NOT NULL,user_id TEXT NOT NULL,device_id TEXT NOT NULL,session_id TEXT NOT NULL,sequence INTEGER NOT NULL,pending INTEGER NOT NULL DEFAULT 1,PRIMARY KEY(space_id,user_id,device_id,session_id),FOREIGN KEY(space_id,device_id) REFERENCES devices);
 CREATE TABLE IF NOT EXISTS mailbox(seq INTEGER PRIMARY KEY AUTOINCREMENT,space_id TEXT NOT NULL,node_id TEXT NOT NULL,id TEXT NOT NULL,user_id TEXT NOT NULL,origin TEXT NOT NULL,data TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'queued',result TEXT NOT NULL DEFAULT '',created INTEGER NOT NULL,expires INTEGER NOT NULL,UNIQUE(space_id,node_id,id),FOREIGN KEY(space_id,node_id) REFERENCES devices ON DELETE CASCADE);
 CREATE INDEX IF NOT EXISTS mailbox_queue ON mailbox(space_id,node_id,status,seq);
 CREATE TABLE IF NOT EXISTS mailbox_assets(space_id TEXT NOT NULL,node_id TEXT NOT NULL,hash TEXT NOT NULL,name TEXT NOT NULL,size INTEGER NOT NULL,used INTEGER NOT NULL DEFAULT 0,expires INTEGER NOT NULL,PRIMARY KEY(space_id,node_id,hash),FOREIGN KEY(space_id,node_id) REFERENCES devices ON DELETE CASCADE);

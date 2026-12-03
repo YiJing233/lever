@@ -5,29 +5,28 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"net"
 	"net/http"
 	"strconv"
 	"sync"
 	"time"
 
-	"github.com/hashicorp/yamux"
 	"lever/internal/eventstream"
 	"lever/internal/model"
 	p "lever/internal/remoteproto"
+	"lever/internal/tunnelmux"
 )
 
 type ownerNode struct {
 	key    deviceKey
 	node   p.NodeDescriptor
-	tunnel *yamux.Session
+	tunnel tunnelmux.Session
 }
 
 func (h *Hub) visibleOwners(ctx context.Context, a principal, space string) ([]ownerNode, error) {
 	if space == "" {
 		space = a.space
 	}
-	rows, err := h.db.QueryContext(ctx, `SELECT d.space_id,d.id,d.node,d.name,d.draining FROM devices d JOIN spaces s ON d.space_id=s.id JOIN memberships m ON (m.space_id,m.user_id)=(d.space_id,d.user_id) WHERE d.user_id=? AND s.kind='personal' AND d.revoked=0 AND d.role IN ('executor','workstation') AND (?='' OR d.space_id=?) ORDER BY d.name,d.id`, a.user, space, space)
+	rows, err := h.rdb().QueryContext(ctx, `SELECT d.space_id,d.id,d.node,d.name,d.draining FROM devices d JOIN spaces s ON d.space_id=s.id JOIN memberships m ON (m.space_id,m.user_id)=(d.space_id,d.user_id) WHERE d.user_id=? AND s.kind='personal' AND d.revoked=0 AND d.role IN ('executor','workstation') AND (?='' OR d.space_id=?) ORDER BY d.name,d.id`, a.user, space, space)
 	if err != nil {
 		return nil, err
 	}
@@ -45,7 +44,7 @@ func (h *Hub) visibleOwners(ctx context.Context, a principal, space string) ([]o
 		}
 		h.mu.Lock()
 		if l := h.links[owner.key]; l != nil {
-			owner.tunnel = l.tunnel
+			owner.tunnel = l.session
 		}
 		h.mu.Unlock()
 		owner.node.Name = name
@@ -56,8 +55,8 @@ func (h *Hub) visibleOwners(ctx context.Context, a principal, space string) ([]o
 	return out, rows.Err()
 }
 
-func ownerTransport(tunnel *yamux.Session) *http.Transport {
-	return &http.Transport{DisableKeepAlives: true, ResponseHeaderTimeout: 30 * time.Second, DialContext: func(context.Context, string, string) (net.Conn, error) { return tunnel.Open() }}
+func ownerTransport(tunnel tunnelmux.Session) *http.Transport {
+	return &http.Transport{DisableKeepAlives: true, ResponseHeaderTimeout: 30 * time.Second, DialContext: tunnelmux.SessionDialer(tunnel)}
 }
 func ownerRequest(ctx context.Context, a principal, route string) (*http.Request, error) {
 	req, err := http.NewRequestWithContext(ctx, "GET", "http://owner/peer/v1/"+route, nil)
@@ -80,7 +79,7 @@ func (h *Hub) ownerView(ctx context.Context, a principal, owner ownerNode) (p.No
 		err = p.Exchange(&client, req, &view)
 	} else if owner.node.CacheEpoch != "" {
 		var raw []byte
-		err = h.db.QueryRowContext(ctx, "SELECT data FROM node_hot_pages WHERE space_id=? AND device_id=? AND epoch=? AND path='overview'", owner.key.space, owner.key.device, owner.node.CacheEpoch).Scan(&raw)
+		err = h.rdb().QueryRowContext(ctx, "SELECT data FROM node_hot_pages WHERE space_id=? AND device_id=? AND epoch=? AND path='overview'", owner.key.space, owner.key.device, owner.node.CacheEpoch).Scan(&raw)
 		if err == nil {
 			err = json.Unmarshal(raw, &view)
 		} else if errors.Is(err, sql.ErrNoRows) {
@@ -95,11 +94,6 @@ func (h *Hub) ownerView(ctx context.Context, a principal, owner ownerNode) (p.No
 // has no permission to read the native overview. The task transaction checks
 // those records again before storing a dispatch or source link.
 func (h *Hub) taskOwnerView(ctx context.Context, a principal, space, device, kind, id string) (*p.NodeOverview, error) {
-	var shared bool
-	err := h.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM archive WHERE space_id=? AND device_id=? AND kind=? AND id=?)", space, device, kind, id).Scan(&shared)
-	if err != nil || shared {
-		return nil, err
-	}
 	owners, err := h.visibleOwners(ctx, a, space)
 	if err != nil {
 		return nil, err
@@ -166,15 +160,29 @@ func (h *Hub) nodeEvents(w http.ResponseWriter, r *http.Request, a principal) er
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	go h.watchPeerIdentity(ctx, cancel, a)
-	eventstream.Merge(w, r.WithContext(ctx), "", func(ctx context.Context) map[string]eventstream.Source {
+	eventstream.Merge(w, r.WithContext(ctx), "", h.watchNodes, func(ctx context.Context) map[string]eventstream.Source {
 		out := map[string]eventstream.Source{}
 		owners, _ := h.visibleOwners(ctx, a, r.PathValue("space"))
 		for _, owner := range owners {
 			if owner.tunnel == nil {
 				continue
 			}
-			out[owner.key.device] = func(ctx context.Context, after int64, emit func(eventstream.Record) error) error {
-				route := "events?after=" + strconv.FormatInt(after, 10) + eventstream.StreamOptions(r.URL.Query()).PeerQuery()
+			key := owner.key
+			out[key.device] = func(ctx context.Context, after int64, emit func(eventstream.Record) error) error {
+				h.mu.Lock()
+				var tunnel tunnelmux.Session
+				if l := h.links[key]; l != nil {
+					tunnel = l.session
+				}
+				h.mu.Unlock()
+				if tunnel == nil {
+					return errors.New("owner tunnel offline")
+				}
+				afterParam := strconv.FormatInt(after, 10)
+				if after < 0 {
+					afterParam = "latest"
+				}
+				route := "events?after=" + afterParam + eventstream.StreamOptions(r.URL.Query()).PeerQuery()
 				if r.URL.Query().Get("scope") == "all" {
 					route += "&scope=all"
 				}
@@ -182,7 +190,9 @@ func (h *Hub) nodeEvents(w http.ResponseWriter, r *http.Request, a principal) er
 				if err != nil {
 					return err
 				}
-				response, err := ownerTransport(owner.tunnel).RoundTrip(req)
+				transport := ownerTransport(tunnel)
+				defer transport.CloseIdleConnections()
+				response, err := transport.RoundTrip(req)
 				if err != nil {
 					return err
 				}

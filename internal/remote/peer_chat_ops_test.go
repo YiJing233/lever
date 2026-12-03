@@ -1,11 +1,16 @@
 package remote
 
 import (
+	"bufio"
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -336,3 +341,200 @@ func TestPeerQueueAfterAndComparisons(t *testing.T) {
 		t.Fatalf("expected comparison in chat page, got %+v", chatResp.Comparisons)
 	}
 }
+
+func TestPeerClearedStarredAndPersonalScopeMarks(t *testing.T) {
+	h, actor, rootDir := setupPeerTestHost(t, p.AccessChat)
+	a := h.App
+
+	err := a.Store.Write(t.Context(), func(tx *sql.Tx) error {
+		scope := model.Scope{PrimaryRootID: "root-1", Roots: []model.Root{{ID: "root-1", Path: rootDir}}}
+		sel := model.Selection{Provider: "codex", Model: "gpt-5.4", Permission: "ask"}
+		chat := model.Chat{ID: "chat-clear", AgentID: "agent-a", Title: "Personal Chat", Source: "user"}
+		sess := model.Session{ID: "sess-clear", ChatID: "chat-clear", AgentID: "agent-a", Kind: "topic", Title: "Done Topic", Scope: scope, Selection: sel}
+		act := model.Conversation{ID: sess.ID, ChatID: sess.ChatID, AgentID: sess.AgentID, Kind: sess.Kind, Title: sess.Title, UnreadSequence: 10}
+		if _, err := tx.Exec("INSERT INTO chats(id,agent_id,data) VALUES(?,?,?)", chat.ID, chat.AgentID, store.JSON(chat)); err != nil {
+			return err
+		}
+		if _, err := tx.Exec("INSERT INTO sessions(id,chat_id,kind,data,activity) VALUES(?,?,?,?,?)", sess.ID, sess.ChatID, sess.Kind, store.JSON(sess), store.JSON(act)); err != nil {
+			return err
+		}
+		hiddenChat := model.Chat{ID: "chat-hidden", AgentID: "agent-hidden", Title: "Hidden Chat", Source: "user"}
+		hiddenSess := model.Session{ID: "sess-hidden", ChatID: "chat-hidden", AgentID: "agent-hidden", Kind: "topic", Title: "Hidden", Scope: scope, Selection: sel}
+		hiddenAct := model.Conversation{ID: hiddenSess.ID, ChatID: hiddenSess.ChatID, AgentID: hiddenSess.AgentID, Kind: hiddenSess.Kind, Title: hiddenSess.Title, UnreadSequence: 10}
+		if _, err := tx.Exec("INSERT INTO chats(id,agent_id,data) VALUES(?,?,?)", hiddenChat.ID, hiddenChat.AgentID, store.JSON(hiddenChat)); err != nil {
+			return err
+		}
+		_, err := tx.Exec("INSERT INTO sessions(id,chat_id,kind,data,activity) VALUES(?,?,?,?,?)", hiddenSess.ID, hiddenSess.ChatID, hiddenSess.Kind, store.JSON(hiddenSess), store.JSON(hiddenAct))
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. POST /peer/v1/cleared updates and restores personal peer sessions and rejects hidden sessions.
+	callPeer(t, h, actor, http.MethodPost, "/peer/v1/cleared", map[string]any{
+		"items": []model.ClearMark{{SessionID: "sess-clear", Sequence: 10}},
+	}, http.StatusOK)
+	var clearedSeq int64
+	if err := a.Store.DB.QueryRow("SELECT coalesce(json_extract(activity,'$.clearedSequence'),0) FROM sessions WHERE id='sess-clear'").Scan(&clearedSeq); err != nil || clearedSeq != 10 {
+		t.Fatalf("expected clearedSequence=10 after peer clear, got %d (%v)", clearedSeq, err)
+	}
+	callPeer(t, h, actor, http.MethodPost, "/peer/v1/cleared", map[string]any{
+		"items": []model.ClearMark{{SessionID: "sess-clear", Sequence: 0}},
+	}, http.StatusOK)
+	if err := a.Store.DB.QueryRow("SELECT coalesce(json_extract(activity,'$.clearedSequence'),0) FROM sessions WHERE id='sess-clear'").Scan(&clearedSeq); err != nil || clearedSeq != 0 {
+		t.Fatalf("expected clearedSequence=0 after peer restore, got %d (%v)", clearedSeq, err)
+	}
+	callPeer(t, h, actor, http.MethodPost, "/peer/v1/cleared", map[string]any{
+		"items": []model.ClearMark{{SessionID: "sess-hidden", Sequence: 10}},
+	}, http.StatusNotFound)
+
+	// 2. PUT /peer/v1/starred-models persists starred models over Peer API.
+	raw := callPeer(t, h, actor, http.MethodPut, "/peer/v1/starred-models", map[string][]string{
+		"codex": {"gpt-5.4", "gpt-5.4", "o3"},
+	}, http.StatusOK)
+	var saved map[string][]string
+	if err := json.Unmarshal(raw, &saved); err != nil {
+		t.Fatal(err)
+	}
+	if len(saved["codex"]) != 2 || saved["codex"][0] != "gpt-5.4" || saved["codex"][1] != "o3" {
+		t.Fatalf("unexpected starred models response: %+v", saved)
+	}
+
+	// 3. Hub WS frame fallback (controllerID == "") marks personal peer_chats read/cleared when confirm=0,
+	// and blocks when confirm=1.
+	if err := h.markScopeSessionsRead(t.Context(), actor.scope.HubID, actor.scope.SpaceID, "", []p.ReadMark{
+		{SessionID: "sess-clear", Sequence: 10},
+		{SessionID: "sess-hidden", Sequence: 10},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.markScopeSessionsCleared(t.Context(), actor.scope.HubID, actor.scope.SpaceID, "", []p.ClearMark{
+		{SessionID: "sess-clear", Sequence: 10},
+		{SessionID: "sess-hidden", Sequence: 10},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var readSeq, hiddenCleared int64
+	if err := a.Store.DB.QueryRow("SELECT coalesce(json_extract(activity,'$.readSequence'),0), coalesce(json_extract(activity,'$.clearedSequence'),0) FROM sessions WHERE id='sess-clear'").Scan(&readSeq, &clearedSeq); err != nil || readSeq != 10 || clearedSeq != 10 {
+		t.Fatalf("expected personal peer session read=10 cleared=10, got read=%d cleared=%d (%v)", readSeq, clearedSeq, err)
+	}
+	if err := a.Store.DB.QueryRow("SELECT coalesce(json_extract(activity,'$.clearedSequence'),0) FROM sessions WHERE id='sess-hidden'").Scan(&hiddenCleared); err != nil || hiddenCleared != 0 {
+		t.Fatalf("hidden session must not be cleared, got %d (%v)", hiddenCleared, err)
+	}
+
+	if _, err := a.Store.DB.Exec("UPDATE remote_access SET confirm=1 WHERE hub=? AND space=?", actor.scope.HubID, actor.scope.SpaceID); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.markScopeSessionsCleared(t.Context(), actor.scope.HubID, actor.scope.SpaceID, "", []p.ClearMark{
+		{SessionID: "sess-clear", Sequence: 0},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Store.DB.QueryRow("SELECT coalesce(json_extract(activity,'$.clearedSequence'),0) FROM sessions WHERE id='sess-clear'").Scan(&clearedSeq); err != nil || clearedSeq != 10 {
+		t.Fatalf("untrusted controllerID=='' must not mutate confirm=1 space, got cleared=%d (%v)", clearedSeq, err)
+	}
+
+	// 4. Hub-issued LAN grant path (controllerID != "" on Hub membership origin != "") marks
+	// personal peer_chats read/cleared and rejects hidden sessions.
+	if _, err := a.Store.DB.Exec("UPDATE remote_access SET confirm=0 WHERE hub=? AND space=?", actor.scope.HubID, actor.scope.SpaceID); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.markScopeSessionsCleared(t.Context(), actor.scope.HubID, actor.scope.SpaceID, actor.device, []p.ClearMark{
+		{SessionID: "sess-clear", Sequence: 0},
+		{SessionID: "sess-hidden", Sequence: 10},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Store.DB.QueryRow("SELECT coalesce(json_extract(activity,'$.clearedSequence'),0) FROM sessions WHERE id='sess-clear'").Scan(&clearedSeq); err != nil || clearedSeq != 0 {
+		t.Fatalf("expected Hub-LAN controller restore to set clearedSequence=0, got %d (%v)", clearedSeq, err)
+	}
+	if err := h.markScopeSessionsCleared(t.Context(), actor.scope.HubID, actor.scope.SpaceID, actor.device, []p.ClearMark{
+		{SessionID: "sess-clear", Sequence: 12},
+		{SessionID: "sess-hidden", Sequence: 12},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Store.DB.QueryRow("SELECT coalesce(json_extract(activity,'$.clearedSequence'),0) FROM sessions WHERE id='sess-clear'").Scan(&clearedSeq); err != nil || clearedSeq != 12 {
+		t.Fatalf("expected Hub-LAN controller clear to set clearedSequence=12, got %d (%v)", clearedSeq, err)
+	}
+	if err := a.Store.DB.QueryRow("SELECT coalesce(json_extract(activity,'$.clearedSequence'),0) FROM sessions WHERE id='sess-hidden'").Scan(&hiddenCleared); err != nil || hiddenCleared != 0 {
+		t.Fatalf("hidden session must not be cleared via Hub-LAN controller, got %d (%v)", hiddenCleared, err)
+	}
+
+	// 5. MarkSessionsCleared emits scoped conversation-cleared events with chatId, sessionId, and clearedSequence
+	// so /peer/v1/events streams them to connected peers without leaking hidden chats.
+	beforeEvents, err := a.Store.LatestEventSequence(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.MarkSessionsCleared(t.Context(), []model.ClearMark{
+		{SessionID: "sess-clear", Sequence: 0},
+		{SessionID: "sess-hidden", Sequence: 10},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.MarkSessionsCleared(t.Context(), []model.ClearMark{
+		{SessionID: "sess-clear", Sequence: 15},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	evCtx, evCancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer evCancel()
+	evReq := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/peer/v1/events?after=%d", beforeEvents), nil).WithContext(evCtx)
+	pr, pw := io.Pipe()
+	go func() {
+		defer pw.Close()
+		w := &pipeResponseWriter{header: http.Header{}, w: pw}
+		h.servePeer(w, evReq, actor)
+	}()
+	var streamed []model.Event
+	scanner := bufio.NewScanner(pr)
+	for scanner.Scan() {
+		line := scanner.Text()
+		data, ok := strings.CutPrefix(line, "data:")
+		if !ok {
+			continue
+		}
+		var ev model.Event
+		if json.Unmarshal([]byte(strings.TrimSpace(data)), &ev) == nil && ev.Type == "conversation-cleared" {
+			streamed = append(streamed, ev)
+			if len(streamed) == 2 {
+				evCancel()
+				break
+			}
+		}
+	}
+	_ = pr.Close()
+	if len(streamed) != 2 {
+		t.Fatalf("expected 2 visible conversation-cleared events over /peer/v1/events, got %+v", streamed)
+	}
+	if streamed[0].ChatID != "chat-clear" || streamed[0].SessionID != "sess-clear" || streamed[0].ClearedSequence != 0 {
+		t.Fatalf("unexpected restore event: %+v", streamed[0])
+	}
+	if streamed[1].ChatID != "chat-clear" || streamed[1].SessionID != "sess-clear" || streamed[1].ClearedSequence != 15 {
+		t.Fatalf("unexpected clear event: %+v", streamed[1])
+	}
+
+	// 6. filterRunsAfter retains paused runs even when sequence <= afterSeq.
+	runs := []model.Run{
+		{ID: "r1", Sequence: 1, Status: "completed"},
+		{ID: "r2", Sequence: 2, Status: "paused"},
+		{ID: "r3", Sequence: 3, Status: "completed"},
+	}
+	filtered := filterRunsAfter(runs, 3)
+	if len(filtered) != 1 || filtered[0].ID != "r2" {
+		t.Fatalf("expected paused run r2 retained by filterRunsAfter, got %+v", filtered)
+	}
+}
+
+type pipeResponseWriter struct {
+	header http.Header
+	w      io.Writer
+	status int
+}
+
+func (p *pipeResponseWriter) Header() http.Header         { return p.header }
+func (p *pipeResponseWriter) WriteHeader(code int)        { p.status = code }
+func (p *pipeResponseWriter) Write(b []byte) (int, error) { return p.w.Write(b) }
+func (p *pipeResponseWriter) Flush()                      {}

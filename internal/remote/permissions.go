@@ -111,6 +111,9 @@ func (h *Host) manageController(ctx context.Context, st p.ClientState, in Manage
 			}
 			return nil
 		})
+		if err == nil {
+			h.disconnectPeerRealtime(m.Hub.ID, m.SpaceID, in.ControllerID)
+		}
 		if err == nil && st.Origin == "" {
 			h.nodesMu.Lock()
 			if n := h.nodes[in.ControllerID]; n != nil {

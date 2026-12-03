@@ -1,0 +1,223 @@
+package tunnelmux
+
+import (
+	"context"
+	"crypto/tls"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"sync"
+	"time"
+
+	"github.com/quic-go/quic-go"
+	"github.com/xtaci/smux"
+)
+
+const (
+	// ALPN identifies the Lever QUIC reverse tunnel protocol.
+	ALPN = "lever-tunnel/1"
+
+	maxControlFrame = 4 << 20
+)
+
+// Session is a multiplexed bidirectional stream transport shared by both
+// SMUX-over-WebSocket (HTTPS/443 fallback) and QUIC (UDP connection-migrating
+// primary transport). It implements net.Listener so net/http.Server can serve
+// peer API requests directly over accepted streams.
+type Session interface {
+	net.Listener
+	OpenStream(ctx context.Context) (net.Conn, error)
+	CloseChan() <-chan struct{}
+	Transport() string
+}
+
+// SessionDialer returns an http.Transport DialContext backed by s.
+func SessionDialer(s Session) func(context.Context, string, string) (net.Conn, error) {
+	return func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return s.OpenStream(ctx)
+	}
+}
+
+// --- SMUX (over coder/websocket.NetConn) ---
+
+func smuxConfig() *smux.Config {
+	cfg := smux.DefaultConfig()
+	cfg.Version = 2
+	cfg.KeepAliveInterval = 15 * time.Second
+	cfg.KeepAliveTimeout = 45 * time.Second
+	cfg.MaxReceiveBuffer = 8 << 20
+	cfg.MaxStreamBuffer = 2 << 20
+	return cfg
+}
+
+type smuxSession struct {
+	s *smux.Session
+}
+
+// NewSMUXClient creates the dialing-side (Hub) multiplexer over conn.
+func NewSMUXClient(conn net.Conn) (Session, error) {
+	s, err := smux.Client(conn, smuxConfig())
+	if err != nil {
+		return nil, err
+	}
+	return &smuxSession{s: s}, nil
+}
+
+// NewSMUXServer creates the serving-side (Host) multiplexer over conn.
+func NewSMUXServer(conn net.Conn) (Session, error) {
+	s, err := smux.Server(conn, smuxConfig())
+	if err != nil {
+		return nil, err
+	}
+	return &smuxSession{s: s}, nil
+}
+
+func (m *smuxSession) Accept() (net.Conn, error) { return m.s.AcceptStream() }
+func (m *smuxSession) Close() error              { return m.s.Close() }
+func (m *smuxSession) Addr() net.Addr            { return m.s.LocalAddr() }
+func (m *smuxSession) CloseChan() <-chan struct{} { return m.s.CloseChan() }
+func (m *smuxSession) Transport() string         { return "smux" }
+
+func (m *smuxSession) OpenStream(ctx context.Context) (net.Conn, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	stream, err := m.s.OpenStream()
+	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		_ = stream.Close()
+		return nil, err
+	}
+	return stream, nil
+}
+
+// --- QUIC (github.com/quic-go/quic-go) ---
+
+func quicConfig() *quic.Config {
+	return &quic.Config{
+		KeepAlivePeriod:            15 * time.Second,
+		MaxIdleTimeout:             45 * time.Second,
+		MaxIncomingStreams:         512,
+		InitialStreamReceiveWindow: 1 << 20,
+		MaxStreamReceiveWindow:     4 << 20,
+		MaxConnectionReceiveWindow: 16 << 20,
+	}
+}
+
+// ListenQUIC starts a QUIC listener for Lever reverse tunnels.
+func ListenQUIC(addr string, tlsCfg *tls.Config) (*quic.Listener, error) {
+	cfg := tlsCfg.Clone()
+	cfg.NextProtos = []string{ALPN}
+	return quic.ListenAddr(addr, cfg, quicConfig())
+}
+
+// DialQUIC dials a Lever Hub QUIC listener.
+func DialQUIC(ctx context.Context, addr string, tlsCfg *tls.Config) (*quic.Conn, error) {
+	cfg := tlsCfg.Clone()
+	cfg.NextProtos = []string{ALPN}
+	return quic.DialAddr(ctx, addr, cfg, quicConfig())
+}
+
+type quicSession struct {
+	conn *quic.Conn
+}
+
+// NewQUICSession adapts a quic-go connection into a Session.
+func NewQUICSession(conn *quic.Conn) Session {
+	return &quicSession{conn: conn}
+}
+
+func (q *quicSession) Accept() (net.Conn, error) {
+	st, err := q.conn.AcceptStream(q.conn.Context())
+	if err != nil {
+		return nil, err
+	}
+	return &quicStreamConn{Stream: st, local: q.conn.LocalAddr(), remote: q.conn.RemoteAddr()}, nil
+}
+
+func (q *quicSession) OpenStream(ctx context.Context) (net.Conn, error) {
+	st, err := q.conn.OpenStreamSync(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &quicStreamConn{Stream: st, local: q.conn.LocalAddr(), remote: q.conn.RemoteAddr()}, nil
+}
+
+func (q *quicSession) Close() error {
+	return q.conn.CloseWithError(0, "closed")
+}
+
+func (q *quicSession) Addr() net.Addr             { return q.conn.LocalAddr() }
+func (q *quicSession) CloseChan() <-chan struct{} { return q.conn.Context().Done() }
+func (q *quicSession) Transport() string          { return "quic" }
+
+type quicStreamConn struct {
+	*quic.Stream
+	local  net.Addr
+	remote net.Addr
+}
+
+func (c *quicStreamConn) LocalAddr() net.Addr  { return c.local }
+func (c *quicStreamConn) RemoteAddr() net.Addr { return c.remote }
+
+// --- Control Stream (Length-Prefixed JSON over Stream #1) ---
+
+// ControlConn frames JSON control messages over a dedicated stream inside the
+// unified tunnel, replacing the separate /ws/sync connection.
+type ControlConn struct {
+	conn net.Conn
+	wmu  sync.Mutex
+}
+
+func NewControlConn(conn net.Conn) *ControlConn {
+	return &ControlConn{conn: conn}
+}
+
+func (c *ControlConn) WriteFrame(v any) error {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	if len(raw) > maxControlFrame {
+		return fmt.Errorf("control frame exceeds %d bytes", maxControlFrame)
+	}
+	var hdr [4]byte
+	binary.BigEndian.PutUint32(hdr[:], uint32(len(raw)))
+	c.wmu.Lock()
+	defer c.wmu.Unlock()
+	_ = c.conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+	if _, err := c.conn.Write(hdr[:]); err != nil {
+		return err
+	}
+	_, err = c.conn.Write(raw)
+	return err
+}
+
+func (c *ControlConn) ReadFrame(dst any) error {
+	var hdr [4]byte
+	if _, err := io.ReadFull(c.conn, hdr[:]); err != nil {
+		return err
+	}
+	n := binary.BigEndian.Uint32(hdr[:])
+	if n == 0 || n > maxControlFrame {
+		return errors.New("invalid control frame size")
+	}
+	buf := make([]byte, n)
+	if _, err := io.ReadFull(c.conn, buf); err != nil {
+		return err
+	}
+	return json.Unmarshal(buf, dst)
+}
+
+func (c *ControlConn) SetReadDeadline(t time.Time) error {
+	return c.conn.SetReadDeadline(t)
+}
+
+func (c *ControlConn) Close() error {
+	return c.conn.Close()
+}

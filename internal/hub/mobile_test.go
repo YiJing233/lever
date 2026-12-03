@@ -6,13 +6,9 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
-	"os"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -69,56 +65,66 @@ func TestMobileArchiveAndPush(t *testing.T) {
 	}
 	a := principal{device: host.Membership.DeviceID, user: user, space: space, token: p.Digest([]byte(host.Membership.Token))}
 	epoch := p.NewID()
-	commit := func(base, version int64, full bool, changes ...p.Change) {
+	if _, err := h.db.Exec("UPDATE devices SET node=json_object('cacheEpoch',?) WHERE space_id=? AND id=?", epoch, space, a.device); err != nil {
+		t.Fatal(err)
+	}
+	chatID := p.NewID()
+	topicID := p.NewID()
+	runID := p.NewID()
+	reqID := p.NewID()
+	source := "chats/" + chatID
+	saveHot := func(chat model.ChatView, notice *p.Record) {
 		t.Helper()
-		file, err := os.CreateTemp(t.TempDir(), "batch")
+		raw, err := json.Marshal(chat)
 		if err != nil {
 			t.Fatal(err)
 		}
-		b := batchFile{start: p.Frame{Epoch: epoch, Base: base, Version: version, Full: full}, file: file}
-		defer b.close()
-		for _, c := range changes {
-			if err := json.NewEncoder(file).Encode(c); err != nil {
-				t.Fatal(err)
+		if err := write(h.db, func(tx *sql.Tx) error {
+			if _, err := tx.Exec("INSERT OR REPLACE INTO node_hot_pages(space_id,device_id,path,epoch,revision,data) VALUES(?,?,?,?,1,?)",
+				space, a.device, source, epoch, string(raw)); err != nil {
+				return err
 			}
-		}
-		if err := h.commitBatch(a, 1, &b); err != nil {
+			if notice != nil {
+				return h.queuePagePush(tx, a, *notice, source)
+			}
+			return nil
+		}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	readPage := func(chat string, cur p.ArchiveCursor) p.ArchivePage {
-		t.Helper()
-		q := url.Values{"sync": {"1"}, "chat": {chat}, "epoch": {cur.Epoch}, "stream": {cur.Stream}, "version": {strconv.FormatInt(cur.Version, 10)}}
-		var result p.ArchivePage
-		if err := phone.Do(t.Context(), "GET", phone.SpacePath()+"/archive/"+a.device+"?"+q.Encode(), nil, &result); err != nil {
-			t.Fatal(err)
-		}
-		return result
-	}
-	chat := p.Change{Record: p.Record{Kind: "chat", ID: p.NewID(), Title: "private fixture title"}}
-	topic := p.Change{Record: p.Record{Kind: "session", Type: "topic", ID: p.NewID(), ChatID: chat.ID}}
-	run := p.Change{Record: p.Record{Kind: "run", ID: p.NewID(), ChatID: chat.ID, SessionID: topic.ID, Status: "running"}}
-	request := p.Change{Record: p.Record{Kind: "request", ID: p.NewID(), ChatID: chat.ID, SessionID: topic.ID, RunID: run.ID, Status: "pending", Text: "secret command and local path"}}
-	commit(0, 4, true, chat, topic, run)
-	t.Run("live activity token progress and privacy", func(t *testing.T) {
-		testLiveActivityDelivery(t, h, device(p.Controller, "ios"), a, run.Record)
+	overviewRaw, _ := json.Marshal(model.Overview{
+		Chats:         []model.Chat{{ID: chatID, Title: "private fixture title"}},
+		Conversations: []model.Conversation{{ID: topicID, ChatID: chatID, Kind: "topic"}},
 	})
-	first := readPage(chat.ID, p.ArchiveCursor{})
-	if !first.Full || len(first.Changes) != 3 {
-		t.Fatal(first)
+	if _, err := h.db.Exec("INSERT OR REPLACE INTO node_hot_pages(space_id,device_id,path,epoch,revision,data) VALUES(?,?,?,?,1,?)",
+		space, a.device, "overview", epoch, string(overviewRaw)); err != nil {
+		t.Fatal(err)
 	}
-	commit(4, 5, false, request)
-	delta := readPage(chat.ID, first.Cursor)
-	if delta.Full || len(delta.Changes) != 1 || delta.Changes[0].ID != request.ID {
-		t.Fatal(delta)
+	run := model.Run{ID: runID, ChatID: chatID, SessionID: topicID, Status: "running"}
+	request := model.Request{ID: reqID, ChatID: chatID, SessionID: topicID, RunID: runID, Status: "pending", Detail: "secret command and local path"}
+	saveHot(model.ChatView{Runs: []model.Run{run}}, nil)
+	if err := write(h.db, func(tx *sql.Tx) error {
+		if err := recordLiveRun(tx, space, a.device, p.Record{Kind: "run", ID: runID, ChatID: chatID, SessionID: topicID, Status: "running"}); err != nil {
+			return err
+		}
+		return syncUserLiveActivities(tx, space, user)
+	}); err != nil {
+		t.Fatal(err)
 	}
-	if empty := readPage(p.NewID(), first.Cursor); empty.Full || len(empty.Changes) != 0 {
-		t.Fatal("escaped chat view", empty)
-	}
-	lag := url.Values{"sync": {"1"}, "epoch": {epoch}, "stream": {"lan"}, "version": {"6"}}
-	var httpErr *p.HTTPError
-	if err := phone.Do(t.Context(), "GET", phone.SpacePath()+"/archive/"+a.device+"?"+lag.Encode(), nil, nil); !errors.As(err, &httpErr) || httpErr.Status != 409 {
-		t.Fatal("lagging Hub replaced a newer LAN cursor", err)
+	t.Run("live activity token progress and privacy", func(t *testing.T) {
+		testLiveActivityDelivery(t, h, device(p.Controller, "ios"), a, p.Record{Kind: "run", ID: runID, ChatID: chatID, SessionID: topicID, Status: "running"})
+	})
+	topicSource := "sessions/" + topicID + "/runs"
+	reqRec := p.Record{Kind: "request", ID: reqID, ChatID: chatID, SessionID: topicID, RunID: runID, Status: "pending"}
+	topicPageRaw, _ := json.Marshal(model.ChatView{Runs: []model.Run{run}, Requests: []model.Request{request}})
+	if err := write(h.db, func(tx *sql.Tx) error {
+		if _, err := tx.Exec("INSERT OR REPLACE INTO node_hot_pages(space_id,device_id,path,epoch,revision,data) VALUES(?,?,?,?,1,?)",
+			space, a.device, topicSource, epoch, string(topicPageRaw)); err != nil {
+			return err
+		}
+		return h.queuePagePush(tx, a, reqRec, topicSource)
+	}); err != nil {
+		t.Fatal(err)
 	}
 	next := func(want bool) {
 		t.Helper()
@@ -146,10 +152,10 @@ func TestMobileArchiveAndPush(t *testing.T) {
 		t.Fatal(err)
 	}
 	n, err := p.OpenPush(msg.Message.Data.Lever, sub.Key)
-	if err != nil || n.ChatID != chat.ID || n.SessionID != topic.ID || n.RequestID != request.ID || n.RunID != run.ID || n.HubID != h.identity.ID || n.SpaceID != space || msg.Message.Token != sub.Token || msg.Message.Notification["body"] == "" {
+	if err != nil || n.ChatID != chatID || n.SessionID != topicID || n.RequestID != reqID || n.RunID != runID || n.HubID != h.identity.ID || n.SpaceID != space || msg.Message.Token != sub.Token || msg.Message.Notification["body"] == "" {
 		t.Fatal(n, err)
 	}
-	for _, s := range []string{request.ID, request.Text, chat.Title, chat.ID} {
+	for _, s := range []string{reqID, request.Detail, "private fixture title", chatID} {
 		if bytes.Contains(posted, []byte(s)) {
 			t.Fatal("private routing or content in push")
 		}
@@ -159,7 +165,7 @@ func TestMobileArchiveAndPush(t *testing.T) {
 	}
 	t.Run("native hot page and revoked visibility", func(t *testing.T) {
 		native := model.Run{ID: p.NewID(), ChatID: p.NewID(), SessionID: p.NewID(), Status: "completed"}
-		source := "chats/" + native.ChatID
+		nativeSource := "chats/" + native.ChatID
 		data, err := json.Marshal(model.ChatView{Runs: []model.Run{native}})
 		if err != nil {
 			t.Fatal(err)
@@ -167,13 +173,13 @@ func TestMobileArchiveAndPush(t *testing.T) {
 		if _, err = h.db.Exec("UPDATE devices SET node=json_object('cacheEpoch',?) WHERE space_id=? AND id=?", epoch, space, a.device); err != nil {
 			t.Fatal(err)
 		}
-		if _, err = h.db.Exec("INSERT INTO node_hot_pages(space_id,device_id,path,epoch,revision,data) VALUES(?,?,?,?,1,?)", space, a.device, source, epoch, string(data)); err != nil {
+		if _, err = h.db.Exec("INSERT INTO node_hot_pages(space_id,device_id,path,epoch,revision,data) VALUES(?,?,?,?,1,?)", space, a.device, nativeSource, epoch, string(data)); err != nil {
 			t.Fatal(err)
 		}
 		enqueue := func() {
 			t.Helper()
 			if err := write(h.db, func(tx *sql.Tx) error {
-				return h.queuePagePush(tx, a, p.Record{Kind: "run", ID: native.ID, ChatID: native.ChatID, Status: native.Status}, source)
+				return h.queuePagePush(tx, a, p.Record{Kind: "run", ID: native.ID, ChatID: native.ChatID, Status: native.Status}, nativeSource)
 			}); err != nil {
 				t.Fatal(err)
 			}
@@ -201,25 +207,15 @@ func TestMobileArchiveAndPush(t *testing.T) {
 		if len(posted) != 0 {
 			t.Fatal("delivered after Owner revoked access")
 		}
+		// Restore cacheEpoch for subsequent sub-checks.
+		if _, err = h.db.Exec("UPDATE devices SET node=json_object('cacheEpoch',?) WHERE space_id=? AND id=?", epoch, space, a.device); err != nil {
+			t.Fatal(err)
+		}
 	})
-	commit(0, 5, true, chat, topic, run, request)
-	next(false)
-	if page := readPage(chat.ID, delta.Cursor); !page.Full {
-		t.Fatal("replayed cursor across snapshot replacement")
-	}
-	cursor := readPage(chat.ID, p.ArchiveCursor{}).Cursor
+	// Answered request should not be delivered.
+	saveHot(model.ChatView{Runs: []model.Run{run}, Requests: []model.Request{request}}, &reqRec)
 	request.Status = "answered"
-	commit(5, 6, false, request)
-	gone := request
-	gone.Deleted = true
-	commit(6, 7, false, gone)
-	if page := readPage(chat.ID, cursor); page.Full || len(page.Changes) != 1 || !page.Changes[0].Deleted || page.Changes[0].ID != request.ID {
-		t.Fatal(page)
-	}
-	request.Status = "pending"
-	commit(7, 8, false, request)
-	request.Status = "answered"
-	commit(8, 9, false, request)
+	saveHot(model.ChatView{Runs: []model.Run{run}, Requests: []model.Request{request}}, nil)
 	posted = nil
 	next(true)
 	next(false)
@@ -227,17 +223,14 @@ func TestMobileArchiveAndPush(t *testing.T) {
 		t.Fatal("answered card was delivered")
 	}
 	run.Status = "completed"
-	commit(9, 10, false, run)
+	doneRec := p.Record{Kind: "run", ID: runID, ChatID: chatID, SessionID: topicID, Status: "completed"}
+	saveHot(model.ChatView{Runs: []model.Run{run}}, &doneRec)
 	status = 404
 	next(true)
 	next(false)
 	var settings p.PushSettings
 	if err := phone.Do(t.Context(), "GET", pushPath, nil, &settings); err != nil || settings.Enabled {
 		t.Fatal(settings, err)
-	}
-	commit(10, 10+p.ArchiveWindow+1, false, run)
-	if page := readPage(chat.ID, cursor); !page.Full || len(page.Changes) != 4 {
-		t.Fatal("expired cursor did not receive the current snapshot", page)
 	}
 	if err := phone.Do(t.Context(), "PUT", pushPath, sub, nil); err != nil {
 		t.Fatal(err)
@@ -310,23 +303,6 @@ func TestHubReadCursorsSyncAndMerge(t *testing.T) {
 		return p.ClientState{Membership: m, Key: priv, Origin: api.URL}
 	}
 	phone, host := makeDevice(p.Controller, "ios"), makeDevice(p.Workstation, "darwin")
-	a := principal{device: host.Membership.DeviceID, user: user, space: space, token: p.Digest([]byte(host.Membership.Token))}
-
-	file, err := os.CreateTemp(t.TempDir(), "batch")
-	if err != nil {
-		t.Fatal(err)
-	}
-	b := batchFile{start: p.Frame{Epoch: p.NewID(), Base: 0, Version: 1, Full: true}, file: file}
-	defer b.close()
-	for _, rec := range []p.Record{
-		{Kind: "chat", ID: "c1", AgentID: "a1", Title: "Chat"},
-		{Kind: "session", ID: "s1", ChatID: "c1", AgentID: "a1", Type: "topic", Title: "T1", UnreadSequence: 80, ReadSequence: 20},
-	} {
-		_ = json.NewEncoder(file).Encode(p.Change{Record: rec})
-	}
-	if err := h.commitBatch(a, 1, &b); err != nil {
-		t.Fatal(err)
-	}
 
 	// Phone marks s1 read up to 80, then sends a stale 30 (must remain monotonic 80).
 	if err := phone.Do(t.Context(), "POST", phone.SpacePath()+"/read", p.ReadSync{
@@ -348,24 +324,6 @@ func TestHubReadCursorsSyncAndMerge(t *testing.T) {
 	}
 	if cursors[host.Membership.DeviceID]["s1"] != 80 {
 		t.Fatalf("expected Hub read cursor 80, got %+v", cursors)
-	}
-
-	// Archive page must merge Hub read_cursors into session.readSequence.
-	var page p.ArchivePage
-	if err := phone.Do(t.Context(), "GET", phone.SpacePath()+"/archive/"+host.Membership.DeviceID+"?sync=1", nil, &page); err != nil {
-		t.Fatal(err)
-	}
-	found := false
-	for _, ch := range page.Changes {
-		if ch.Kind == "session" && ch.ID == "s1" {
-			found = true
-			if ch.ReadSequence != 80 {
-				t.Fatalf("expected merged readSequence 80 on archive page, got %+v", ch.Record)
-			}
-		}
-	}
-	if !found {
-		t.Fatal("session s1 missing from archive page")
 	}
 }
 

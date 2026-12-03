@@ -16,9 +16,11 @@ import (
 	"testing"
 	"time"
 
+	cgo "github.com/centrifugal/centrifuge-go"
 	"lever/internal/app"
 	"lever/internal/lanclient"
 	"lever/internal/model"
+	"lever/internal/realtime"
 	p "lever/internal/remoteproto"
 	"lever/internal/store"
 )
@@ -33,12 +35,15 @@ func TestLANPrivateSelectionAndSharedReceipt(t *testing.T) {
 	ctx := t.Context()
 	hp, hk, _ := ed25519.GenerateKey(rand.Reader)
 	cp, ck, _ := ed25519.GenerateKey(rand.Reader)
-	m := p.Membership{Hub: p.Identity{ID: p.NewID(), PublicKey: hp}, DeviceID: s.DeviceID, SpaceID: p.NewID(), UserID: p.NewID(), Role: p.Workstation, Token: p.Token()}
+	m := p.Membership{Hub: p.Identity{ID: p.NewID(), PublicKey: hp}, DeviceID: s.DeviceID, SpaceID: p.NewID(), SpaceKind: "personal", UserID: p.NewID(), Role: p.Workstation, Token: p.Token()}
 	g := p.Grant{HubID: m.Hub.ID, SpaceID: m.SpaceID, Controller: p.Identity{ID: p.NewID(), PublicKey: cp}, Host: p.Identity{ID: s.DeviceID, PublicKey: hp}, UserID: m.UserID, Policy: 7, Expires: time.Now().Add(4 * time.Minute).Unix()}
 	scope := model.SharedScope{HubID: m.Hub.ID, SpaceID: m.SpaceID}
 	privateID, sharedID := p.NewID(), p.NewID()
 	err = s.Write(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.Exec("INSERT INTO remote_memberships(hub,space,origin,credential,epoch,policy,lan) VALUES(?,?,?,?,?,7,1)", m.Hub.ID, m.SpaceID, "http://127.0.0.1", store.JSON(m), p.NewID()); err != nil {
+		if _, err := tx.Exec("INSERT INTO remote_memberships(hub,space,origin,credential,epoch,policy,lan,expose_all) VALUES(?,?,?,?,?,7,1,1)", m.Hub.ID, m.SpaceID, "http://127.0.0.1", store.JSON(m), p.NewID()); err != nil {
+			return err
+		}
+		if _, err := tx.Exec("INSERT INTO remote_access(hub,space,level,read_only,confirm) VALUES(?,?,'chat',0,0)", m.Hub.ID, m.SpaceID); err != nil {
 			return err
 		}
 		if _, err := tx.Exec("INSERT INTO agents(id,data) VALUES('test-agent',?)", store.JSON(model.Agent{ID: "test-agent", Name: "A"})); err != nil {
@@ -68,11 +73,11 @@ func TestLANPrivateSelectionAndSharedReceipt(t *testing.T) {
 		}
 		return w.Body.Bytes()
 	}
-	if b := call("GET", "/private", nil, 200); !bytes.Contains(b, []byte(privateID)) || bytes.Contains(b, []byte(sharedID)) {
-		t.Fatal("private index scope")
+	if b := call("GET", "/peer/v1/overview", nil, 200); !bytes.Contains(b, []byte(sharedID)) {
+		t.Fatalf("peer overview missing shared chat: %s", b)
 	}
-	if b := call("GET", "/archive", nil, 200); bytes.Contains(b, []byte(privateID)) || !bytes.Contains(b, []byte(sharedID)) {
-		t.Fatal("shared index scope")
+	if _, err = s.DB.Exec("UPDATE remote_access SET confirm=1 WHERE hub=? AND space=?", m.Hub.ID, m.SpaceID); err != nil {
+		t.Fatal(err)
 	}
 	submit := func(private bool, chat string) p.LANCommand {
 		cmd := p.LANCommand{HubID: g.HubID, SpaceID: g.SpaceID, Intent: p.Intent{Private: private, ID: p.NewID(), Kind: "send", DeviceID: s.DeviceID, ActorUserID: m.UserID, OriginDeviceID: g.Controller.ID, ChatID: chat, Operation: "main", Text: "draft"}}
@@ -123,47 +128,21 @@ func TestLANPrivateSelectionAndSharedReceipt(t *testing.T) {
 	if _, err = s.DB.Exec("UPDATE remote_memberships SET policy=8"); err != nil {
 		t.Fatal(err)
 	}
-	call("GET", "/private", nil, 403)
+	call("GET", "/peer/v1/overview", nil, 403)
 	if _, _, err = h.reviewLAN(ctx, Management{Scope: scope, ID: priv.Intent.ID, Action: "accept"}); err == nil {
 		t.Fatal("revoked local authorization accepted")
 	}
 	g.Policy = 8
 	g.Expires = time.Now().Add(-24 * time.Hour).Unix()
 	token = p.IssueGrant(g, hk)
-	call("GET", "/archive", nil, 403)
+	call("GET", "/peer/v1/overview", nil, 403)
 	if _, err = s.DB.Exec("INSERT INTO remote_trusted_controllers VALUES(?,?,?,?,?)", m.Hub.ID, m.SpaceID, g.Controller.ID, []byte(cp), "phone"); err != nil {
 		t.Fatal(err)
 	}
-	var first p.ArchivePage
-	if err = json.Unmarshal(call("GET", "/archive?sync=1", nil, 200), &first); err != nil || !first.Full || first.Cursor.Stream != "lan" {
-		t.Fatal(first, err)
-	}
-	path := "/archive?sync=1&stream=lan&epoch=" + first.Cursor.Epoch + "&version=" + strconv.FormatInt(first.Cursor.Version, 10)
-	var next p.ArchivePage
-	if err = json.Unmarshal(call("GET", path, nil, 200), &next); err != nil || next.Full || len(next.Changes) != 0 {
-		t.Fatal(next, err)
-	}
-	topic := model.Session{ID: p.NewID(), ChatID: sharedID, Kind: "topic"}
-	if _, err = s.DB.Exec("INSERT INTO sessions(id,chat_id,kind,data) VALUES(?,?,?,?)", topic.ID, sharedID, topic.Kind, store.JSON(topic)); err != nil {
+	if _, err = s.DB.Exec("UPDATE remote_access SET confirm=0 WHERE hub=? AND space=?", m.Hub.ID, m.SpaceID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = s.DB.Exec("DELETE FROM sessions WHERE id=?", topic.ID); err != nil {
-		t.Fatal(err)
-	}
-	if err = json.Unmarshal(call("GET", path+"&chat="+p.NewID(), nil, 200), &next); err != nil || next.Full || len(next.Changes) != 0 {
-		t.Fatal("a different chat received this topic deletion", next, err)
-	}
-	if err = json.Unmarshal(call("GET", path+"&chat="+sharedID, nil, 200), &next); err != nil || next.Full || len(next.Changes) != 1 || !next.Changes[0].Deleted || next.Changes[0].ID != topic.ID {
-		t.Fatal("missing topic deletion", next, err)
-	}
-	path = "/archive?sync=1&stream=lan&epoch=" + next.Cursor.Epoch + "&version=" + strconv.FormatInt(next.Cursor.Version, 10)
-	if _, err = s.DB.Exec("DELETE FROM chats WHERE id=?", sharedID); err != nil {
-		t.Fatal(err)
-	}
-	if err = json.Unmarshal(call("GET", path, nil, 200), &next); err != nil || next.Full || len(next.Changes) != 1 || !next.Changes[0].Deleted || next.Changes[0].ID != sharedID {
-		t.Fatal(next, err)
-	}
-	r := httptest.NewRequest("GET", "/archive", nil)
+	r := httptest.NewRequest("GET", "/peer/v1/overview", nil)
 	p.Sign(r, token, ck, nil)
 	for _, want := range []int{200, 403} {
 		w := httptest.NewRecorder()
@@ -175,7 +154,7 @@ func TestLANPrivateSelectionAndSharedReceipt(t *testing.T) {
 	if _, err = s.DB.Exec("DELETE FROM remote_trusted_controllers"); err != nil {
 		t.Fatal(err)
 	}
-	call("GET", "/archive", nil, 403)
+	call("GET", "/peer/v1/overview", nil, 403)
 }
 
 func TestDirectLANPairingWithoutHub(t *testing.T) {
@@ -241,7 +220,7 @@ func TestDirectLANPairingWithoutHub(t *testing.T) {
 		t.Fatalf("expected a LAN pairing error for the reused ticket, got %v", err)
 	}
 
-	// 4. Read host info, shared archive (exposed agents), and local desktop private chats directly over LAN.
+	// 4. Read host info and peer_v1 overview (auto-exposed agents and local desktop chats) directly over LAN.
 	grants := map[string]string{
 		st.Membership.Hub.ID + "/" + st.Membership.SpaceID + "/" + st.Membership.DeviceID + "/" + s.DeviceID: receipt.Grant,
 	}
@@ -252,13 +231,14 @@ func TestDirectLANPairingWithoutHub(t *testing.T) {
 	if err != nil || !hostDev.Online || hostDev.ID != s.DeviceID {
 		t.Fatalf("HostInfo failed: %+v err=%v", hostDev, err)
 	}
-	archRaw, ok, err := client.Local(ctx, st, "GET", st.SpacePath()+"/archive/"+s.DeviceID, nil)
-	if err != nil || !ok || !bytes.Contains(archRaw, []byte("agent-local")) {
-		t.Fatalf("direct archive missing auto-exposed agent: ok=%v err=%v body=%s", ok, err, archRaw)
+	resp, err := client.OpenPeer(ctx, st, s.DeviceID, "GET", "/peer/v1/overview", nil, nil)
+	if err != nil {
+		t.Fatalf("direct peer overview failed: err=%v", err)
 	}
-	privRaw, ok, err := client.Local(ctx, st, "GET", st.SpacePath()+"/private-archive/"+s.DeviceID, nil)
-	if err != nil || !ok || !bytes.Contains(privRaw, []byte("chat-local")) {
-		t.Fatalf("direct private archive missing local desktop chat: ok=%v err=%v body=%s", ok, err, privRaw)
+	overRaw, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || !bytes.Contains(overRaw, []byte("agent-local")) || !bytes.Contains(overRaw, []byte("chat-local")) {
+		t.Fatalf("direct peer overview missing auto-exposed agent/chat: status=%d body=%s", resp.StatusCode, overRaw)
 	}
 
 	// A fresh ticket for the same phone must respect permissions edited after pairing.
@@ -371,27 +351,27 @@ func TestDirectLANReadStateBidirectionalSync(t *testing.T) {
 	}
 	client := &lanclient.Client{LoadGrant: func(key string) string { return grants[key] }}
 
-	// 1. Mobile fetches private archive: main session must already be read (42==42), topic must carry enriched fields.
-	privRaw, ok, err := client.Local(ctx, st, "GET", st.SpacePath()+"/private-archive/"+s.DeviceID, nil)
-	if err != nil || !ok {
-		t.Fatalf("private archive failed: ok=%v err=%v", ok, err)
+	// 1. Mobile fetches peer_v1 overview?progress=1: main session must already be read (42==42), topic must carry enriched active progress.
+	overResp, err := client.OpenPeer(ctx, st, s.DeviceID, "GET", "/peer/v1/overview?progress=1", nil, nil)
+	if err != nil || overResp.StatusCode != 200 {
+		t.Fatalf("peer overview failed: err=%v resp=%v", err, overResp)
 	}
-	var records []p.Record
-	if err := json.Unmarshal(privRaw, &records); err != nil {
+	overRaw, _ := io.ReadAll(overResp.Body)
+	overResp.Body.Close()
+	var over p.NodeOverview
+	if err := json.Unmarshal(overRaw, &over); err != nil {
 		t.Fatal(err)
 	}
-	byID := map[string]p.Record{}
-	for _, r := range records {
-		if r.Kind == "session" {
-			byID[r.ID] = r
-		}
+	byID := map[string]model.Conversation{}
+	for _, c := range over.Conversations {
+		byID[c.ID] = c
 	}
 	if byID["sess-main"].ReadSequence != 42 || byID["sess-main"].Preview != "桌面已读的回复" {
 		t.Fatalf("desktop read state did not propagate to mobile: %+v", byID["sess-main"])
 	}
 	topicRec := byID["sess-topic"]
-	if topicRec.ReadSequence != 0 || topicRec.PendingCount != 1 || topicRec.ActiveStatus != "waiting_user" || topicRec.ReplyCount != 1 {
-		t.Fatalf("unexpected enriched topic projection: %+v", topicRec)
+	if topicRec.ReadSequence != 0 || over.ActiveRuns == nil || len(*over.ActiveRuns) != 1 || (*over.ActiveRuns)[0].PendingCount != 1 || (*over.ActiveRuns)[0].Status != "waiting_user" {
+		t.Fatalf("unexpected enriched topic projection: topic=%+v activeRuns=%+v", topicRec, over.ActiveRuns)
 	}
 
 	// 2. Mobile marks topic read (sending oversized cursor) -> Host clamps to unreadSequence (55) and syncs back to desktop.
@@ -520,5 +500,171 @@ func TestLANListenerUsesPreferredOrPersistedPort(t *testing.T) {
 	}
 	if len(descOff.LANAddrs) != 0 {
 		t.Fatalf("descriptor.LANAddrs should be empty when lan=0, got %v", descOff.LANAddrs)
+	}
+}
+
+func TestDirectLANCentrifugeRealtimeTokenAuth(t *testing.T) {
+	s, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	h := &Host{
+		App:           &app.App{Store: s},
+		ctx:           t.Context(),
+		configChanged: make(chan struct{}, 1),
+		lanTickets:    map[string]int64{},
+		listenAddr:    "127.0.0.1:0",
+	}
+	defer func() {
+		_, _ = h.syncLAN(false)
+		if h.rtCancel != nil {
+			h.rtCancel()
+		}
+		if h.rt != nil {
+			_ = h.rt.Close(t.Context())
+		}
+	}()
+	ctx := t.Context()
+
+	if err := s.Write(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.Exec("INSERT INTO agents(id,data) VALUES('agent-lan',?)", store.JSON(model.Agent{ID: "agent-lan", Name: "LAN Coder"})); err != nil {
+			return err
+		}
+		chat := model.Chat{ID: "chat-lan", AgentID: "agent-lan", Title: "Direct LAN Chat"}
+		_, err := tx.Exec("INSERT INTO chats(id,agent_id,data) VALUES(?,?,?)", chat.ID, chat.AgentID, store.JSON(chat))
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	ticket, err := h.IssueLANTicket(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	params, isDirect, err := p.ParseDirectPairLink(ticket.Link)
+	if err != nil || !isDirect {
+		t.Fatalf("ParseDirectPairLink: isDirect=%v err=%v", isDirect, err)
+	}
+	phonePub, phoneKey, _ := ed25519.GenerateKey(rand.Reader)
+	phone := p.PairInput{
+		Identity: p.Identity{ID: p.NewID(), PublicKey: phonePub},
+		Name:     "iPhone Test",
+		Platform: "ios",
+		Role:     p.Controller,
+	}
+	st, receipt, err := p.PairDirect(ctx, params, phone, phoneKey)
+	if err != nil {
+		t.Fatalf("PairDirect: %v", err)
+	}
+	st.DirectGrant = receipt.Grant
+
+	lan := &lanclient.Client{}
+	target, err := lan.DirectRealtimeTarget(ctx, st, s.DeviceID)
+	if err != nil {
+		t.Fatalf("DirectRealtimeTarget: %v", err)
+	}
+
+	// 1. Connect real centrifuge-go client with per-connect Ed25519 LANToken.
+	var firstToken string
+	client := cgo.NewJsonClient(target.URL, cgo.Config{
+		TLSConfig:         target.TLSConfig,
+		NetDialContext:    target.DialContext,
+		MinReconnectDelay: 50 * time.Millisecond,
+		MaxReconnectDelay: 200 * time.Millisecond,
+		GetToken: func(_ cgo.ConnectionTokenEvent) (string, error) {
+			tok, err := realtime.SignLANToken(target.Grant, st.Key)
+			if err == nil && firstToken == "" {
+				firstToken = tok
+			}
+			return tok, err
+		},
+	})
+	defer client.Close()
+
+	disconnected := make(chan cgo.DisconnectedEvent, 4)
+	client.OnDisconnected(func(e cgo.DisconnectedEvent) {
+		select {
+		case disconnected <- e:
+		default:
+		}
+	})
+	if err := client.Connect(); err != nil {
+		t.Fatal(err)
+	}
+
+	chatSub, err := client.NewSubscription(realtime.NodeChatChannel(s.DeviceID, "chat-lan"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	subReady := make(chan struct{}, 1)
+	chatPubs := make(chan model.Event, 8)
+	chatSub.OnSubscribed(func(_ cgo.SubscribedEvent) {
+		select {
+		case subReady <- struct{}{}:
+		default:
+		}
+	})
+	chatSub.OnPublication(func(e cgo.PublicationEvent) {
+		var ev model.Event
+		if json.Unmarshal(e.Data, &ev) == nil {
+			chatPubs <- ev
+		}
+	})
+	if err := chatSub.Subscribe(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-subReady:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for LAN centrifuge chat subscription")
+	}
+
+	// 2. Verify SQLite committed event streams through Host Centrifuge to LAN client.
+	if err := s.Write(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.Exec("INSERT INTO sessions(id,chat_id,kind,data) VALUES('sess-lan','chat-lan','main',?)", store.JSON(model.Session{ID: "sess-lan", ChatID: "chat-lan", AgentID: "agent-lan", Kind: "main"})); err != nil {
+			return err
+		}
+		run := model.Run{ID: "run-lan-1", AgentID: "agent-lan", ChatID: "chat-lan", SessionID: "sess-lan", Status: "running"}
+		if err := store.InsertRun(tx, &run, "cmd-lan-1", "hash-lan-1"); err != nil {
+			return err
+		}
+		return store.Event(tx, model.Event{Type: "run", ChatID: "chat-lan", RunID: "run-lan-1"})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case ev := <-chatPubs:
+		if ev.Type != "run" || ev.RunID != "run-lan-1" || ev.NodeID != s.DeviceID {
+			t.Fatalf("unexpected LAN chat event: %+v", ev)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for LAN chat publication")
+	}
+
+	// 3. Replaying the exact same single-use LANToken nonce must be rejected.
+	if firstToken == "" {
+		t.Fatal("expected firstToken to be recorded")
+	}
+	if _, err := h.authenticateLANRealtimeToken(ctx, firstToken); err == nil {
+		t.Fatal("expected replayed LANToken nonce to be rejected")
+	}
+
+	// 4. Untrusting the controller disconnects the active Centrifuge client and blocks new tokens.
+	if _, err := s.DB.Exec("DELETE FROM remote_trusted_controllers WHERE hub=? AND space=? AND controller=?", s.DeviceID, s.DeviceID, st.Membership.DeviceID); err != nil {
+		t.Fatal(err)
+	}
+	h.disconnectPeerRealtime(s.DeviceID, s.DeviceID, st.Membership.DeviceID)
+	select {
+	case <-disconnected:
+	case <-time.After(3 * time.Second):
+		t.Fatal("expected active LAN realtime client to disconnect on untrust")
+	}
+	freshToken, err := realtime.SignLANToken(target.Grant, st.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.authenticateLANRealtimeToken(ctx, freshToken); err == nil {
+		t.Fatal("expected revoked controller LANToken to be rejected")
 	}
 }

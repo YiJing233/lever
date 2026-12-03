@@ -1,0 +1,147 @@
+package tunnelmux
+
+import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"io"
+	"math/big"
+	"net"
+	"testing"
+	"time"
+)
+
+func testTLSConfig(t *testing.T) *tls.Config {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		DNSNames:     []string{"localhost"},
+		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &tls.Config{
+		Certificates:       []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}},
+		InsecureSkipVerify: true,
+	}
+}
+
+func TestSMUXControlAndStreams(t *testing.T) {
+	c1, c2 := net.Pipe()
+	defer c1.Close()
+	defer c2.Close()
+	client, err := NewSMUXClient(c1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	server, err := NewSMUXServer(c2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+
+	errCh := make(chan error, 1)
+	go func() {
+		st, err := server.Accept()
+		if err != nil {
+			errCh <- err
+			return
+		}
+		defer st.Close()
+		ctrl := NewControlConn(st)
+		var msg map[string]string
+		if err := ctrl.ReadFrame(&msg); err != nil {
+			errCh <- err
+			return
+		}
+		errCh <- ctrl.WriteFrame(map[string]string{"echo": msg["hello"]})
+	}()
+
+	st, err := client.OpenStream(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ctrl := NewControlConn(st)
+	if err := ctrl.WriteFrame(map[string]string{"hello": "smux"}); err != nil {
+		t.Fatal(err)
+	}
+	var reply map[string]string
+	if err := ctrl.ReadFrame(&reply); err != nil {
+		t.Fatal(err)
+	}
+	if reply["echo"] != "smux" {
+		t.Fatalf("unexpected reply: %v", reply)
+	}
+	if err := <-errCh; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestQUICSessionStreams(t *testing.T) {
+	tlsCfg := testTLSConfig(t)
+	ln, err := ListenQUIC("127.0.0.1:0", tlsCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
+	done := make(chan error, 1)
+	go func() {
+		conn, err := ln.Accept(t.Context())
+		if err != nil {
+			done <- err
+			return
+		}
+		sess := NewQUICSession(conn)
+		defer sess.Close()
+		st, err := sess.Accept()
+		if err != nil {
+			done <- err
+			return
+		}
+		defer st.Close()
+		buf, err := io.ReadAll(st)
+		if err != nil {
+			done <- err
+			return
+		}
+		if string(buf) != "ping-quic" {
+			done <- io.ErrUnexpectedEOF
+			return
+		}
+		done <- nil
+	}()
+
+	conn, err := DialQUIC(t.Context(), ln.Addr().String(), tlsCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess := NewQUICSession(conn)
+	defer sess.Close()
+	if sess.Transport() != "quic" {
+		t.Fatalf("expected quic transport, got %s", sess.Transport())
+	}
+	st, err := sess.OpenStream(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Write([]byte("ping-quic")); err != nil {
+		t.Fatal(err)
+	}
+	_ = st.Close()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}

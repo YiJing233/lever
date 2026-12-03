@@ -52,3 +52,44 @@ func TestPeerHistoryExpandsStepsAndOpaqueToolIDs(t *testing.T) {
 	}
 	callPeer(t, host, actor, http.MethodGet, path+"/details?item=answer", nil, 404)
 }
+
+func TestPeerHistoryWindowRunIDsPrunesSupersededRuns(t *testing.T) {
+	host, actor, _ := setupPeerTestHost(t, p.AccessChat)
+	chat := model.Chat{ID: "prune-chat", AgentID: "agent-a"}
+	session := model.Session{ID: "prune-main", ChatID: chat.ID, AgentID: chat.AgentID, Kind: "main"}
+	r1 := model.Run{ID: "run-keep", AgentID: chat.AgentID, ChatID: chat.ID, SessionID: session.ID, Status: "completed"}
+	r2 := model.Run{ID: "run-superseded", AgentID: chat.AgentID, ChatID: chat.ID, SessionID: session.ID, Status: "completed", Superseded: true}
+	if err := host.App.Store.Write(t.Context(), func(tx *sql.Tx) error {
+		if _, err := tx.Exec("INSERT INTO chats(id,agent_id,data) VALUES(?,?,?)", chat.ID, chat.AgentID, store.JSON(chat)); err != nil {
+			return err
+		}
+		if _, err := tx.Exec("INSERT INTO sessions(id,chat_id,kind,data) VALUES(?,?,?,?)", session.ID, chat.ID, session.Kind, store.JSON(session)); err != nil {
+			return err
+		}
+		if err := store.InsertRun(tx, &r1, r1.ID, r1.ID); err != nil {
+			return err
+		}
+		return store.InsertRun(tx, &r2, r2.ID, r2.ID)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/chats/" + chat.ID, "/sessions/" + session.ID + "/runs"} {
+		// Even when `after` filters out unchanged runs, windowRunIds must still report the live
+		// window so clients can deterministically prune superseded/cancelled ghost runs.
+		body := callPeer(t, host, actor, http.MethodGet, "/peer/v1"+path+"?limit=15&after=999999", nil, 200)
+		var out struct {
+			Runs              []model.Run `json:"runs"`
+			WindowRunIDs      []string    `json:"windowRunIds"`
+			WindowMinSequence int64       `json:"windowMinSequence"`
+		}
+		if err := json.Unmarshal(body, &out); err != nil {
+			t.Fatal(err)
+		}
+		if len(out.Runs) != 0 {
+			t.Fatalf("%s expected delta-filtered runs to be empty, got %d", path, len(out.Runs))
+		}
+		if !slices.Equal(out.WindowRunIDs, []string{"run-keep"}) || out.WindowMinSequence <= 0 {
+			t.Fatalf("%s expected windowRunIds=[run-keep] with positive windowMinSequence, got ids=%v minSeq=%d", path, out.WindowRunIDs, out.WindowMinSequence)
+		}
+	}
+}

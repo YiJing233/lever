@@ -3,10 +3,13 @@ package multinode
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
+	"mime/multipart"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -143,6 +146,21 @@ func (d *MobileDirectory) HasOfflineDirect() bool {
 	}
 	return false
 }
+
+// HasOfflineNode reports whether any tracked node (LAN or Hub) currently lacks
+// an active route, so foreground resume or manual refresh can reset idle
+// connections and restart SSE watchers.
+func (d *MobileDirectory) HasOfflineNode() bool {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	for _, n := range d.nodes {
+		st := n.Status()
+		if !st.Online || st.Route == "" {
+			return true
+		}
+	}
+	return false
+}
 func (d *MobileDirectory) node(id string) *Node {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
@@ -179,27 +197,109 @@ func (d *MobileDirectory) Binary(ctx context.Context, id, route string) ([]byte,
 	return data, resp.Header.Get("Content-Type"), err
 }
 
-func (d *MobileDirectory) Request(ctx context.Context, space, method, path, body string) (json.RawMessage, bool, error) {
+func peerRequestTimeout(method, route string) time.Duration {
+	if method == http.MethodPost || method == http.MethodPut {
+		clean := route
+		if idx := strings.IndexByte(clean, '?'); idx >= 0 {
+			clean = clean[:idx]
+		}
+		if strings.HasSuffix(clean, "/attachments") ||
+			strings.HasSuffix(clean, "/file") ||
+			strings.HasSuffix(clean, "/avatars") ||
+			strings.HasSuffix(clean, "/tasks/note-assets") {
+			return 60 * time.Second
+		}
+	}
+	return 25 * time.Second
+}
+
+func isPeerAttachmentUploadRoute(method, route string) bool {
+	if method != http.MethodPost {
+		return false
+	}
+	clean := route
+	if idx := strings.IndexByte(clean, '?'); idx >= 0 {
+		clean = clean[:idx]
+	}
+	parts := strings.Split(strings.TrimPrefix(clean, "/"), "/")
+	return len(parts) == 3 && (parts[0] == "chats" || parts[0] == "agents") && parts[1] != "" && parts[2] == "attachments"
+}
+
+func encodePeerAttachmentUpload(rawBody string) ([]byte, http.Header, error) {
+	var in struct {
+		Name string `json:"name"`
+		Data string `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(rawBody), &in); err != nil {
+		return nil, nil, &p.HTTPError{Status: http.StatusBadRequest, Message: "invalid attachment payload"}
+	}
+	raw, err := base64.StdEncoding.DecodeString(in.Data)
+	if err != nil {
+		return nil, nil, &p.HTTPError{Status: http.StatusBadRequest, Message: "invalid attachment data"}
+	}
+	if len(raw) > model.MaxAttachmentBytes {
+		return nil, nil, &p.HTTPError{Status: http.StatusRequestEntityTooLarge, Message: "文件超过大小限制"}
+	}
+	name := strings.ReplaceAll(strings.TrimSpace(in.Name), "\\", "/")
+	name = strings.NewReplacer("\r", "", "\n", "").Replace(filepath.Base(name))
+	if name == "" || name == "." || name == "/" {
+		name = "attachment"
+	}
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	part, err := mw.CreateFormFile("file", name)
+	if err != nil {
+		return nil, nil, err
+	}
+	if _, err := part.Write(raw); err != nil {
+		return nil, nil, err
+	}
+	if err := mw.Close(); err != nil {
+		return nil, nil, err
+	}
+	headers := make(http.Header, 1)
+	headers.Set("Content-Type", mw.FormDataContentType())
+	return buf.Bytes(), headers, nil
+}
+
+func (d *MobileDirectory) OpenStream(ctx context.Context, id, route string, headers http.Header) (*http.Response, error) {
+	n := d.node(id)
+	if n == nil {
+		return nil, &p.HTTPError{Status: 404, Message: "unknown device"}
+	}
+	return n.Open(ctx, http.MethodGet, route, nil, headers)
+}
+
+func (d *MobileDirectory) Request(ctx context.Context, space, method, path, body string) (json.RawMessage, string, bool, error) {
 	suffix, ok := strings.CutPrefix(path, space+"/nodes/")
 	if !ok {
 		suffix, ok = strings.CutPrefix(path, "/api/nodes/")
 	}
 	if !ok {
-		return nil, false, nil
+		return nil, "", false, nil
 	}
 	id, route, ok := strings.Cut(suffix, "/")
 	if !ok || route == "" {
-		return nil, true, errors.New("invalid node resource")
+		return nil, "", true, errors.New("invalid node resource")
 	}
 	n := d.node(id)
 	if n == nil {
-		return nil, true, &p.HTTPError{Status: 404, Message: "unknown device"}
+		return nil, "", true, &p.HTTPError{Status: 404, Message: "unknown device"}
 	}
-	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	payload := []byte(body)
+	var headers http.Header
+	if isPeerAttachmentUploadRoute(method, route) {
+		var err error
+		payload, headers, err = encodePeerAttachmentUpload(body)
+		if err != nil {
+			return nil, "", true, err
+		}
+	}
+	ctx, cancel := context.WithTimeout(ctx, peerRequestTimeout(method, route))
 	defer cancel()
-	resp, err := n.Open(ctx, method, "/"+route, []byte(body), nil)
+	resp, err := n.Open(ctx, method, "/"+route, payload, headers)
 	if err != nil {
-		return nil, true, err
+		return nil, "", true, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -210,9 +310,10 @@ func (d *MobileDirectory) Request(ctx context.Context, space, method, path, body
 				d.OnRevoked(peer)
 			}
 		}
-		return nil, true, &p.HTTPError{Status: resp.StatusCode, Message: strings.TrimSpace(string(b)), Revoked: revoked}
+		return nil, "", true, &p.HTTPError{Status: resp.StatusCode, Message: strings.TrimSpace(string(b)), Revoked: revoked}
 	}
+	source := resp.Header.Get("X-Lever-Source")
 	var raw json.RawMessage
 	err = json.NewDecoder(resp.Body).Decode(&raw)
-	return raw, true, err
+	return raw, source, true, err
 }

@@ -170,7 +170,7 @@ func (m *Mobile) requestDirect(ctx context.Context, st p.ClientState, method, pa
 	if method == "GET" && path == spacePath+"/push" {
 		return `{"available":false,"enabled":false}`, nil
 	}
-	if strings.HasPrefix(path, spacePath+"/archive/") {
+	if strings.HasPrefix(path, spacePath+"/nodes/") {
 		return "", errors.New("当前不在同一局域网，暂时无法连接电脑")
 	}
 	return "", errors.New("该功能需要连接 Lever Hub（当前为局域网直连模式）")
@@ -182,7 +182,7 @@ func (m *Mobile) Request(method, path, body string) (string, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	if raw, ok, e := m.directory.Request(ctx, accounts.SpacePath(), method, path, body); ok {
+	if raw, _, ok, e := m.directory.Request(ctx, accounts.SpacePath(), method, path, body); ok {
 		return string(raw), e
 	}
 	st, path, _ := accounts.Resolve(method, path, body)

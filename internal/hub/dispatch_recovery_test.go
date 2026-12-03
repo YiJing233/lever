@@ -5,9 +5,11 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"net/http/httptest"
 	"testing"
 
+	"lever/internal/model"
 	p "lever/internal/remoteproto"
 )
 
@@ -32,10 +34,28 @@ func TestOfflineReassignmentAndAcceptance(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err = h.db.Exec("INSERT INTO archive VALUES(?,?,?,?,?)", space, b, "agent", agent, encoded(p.Record{ID: agent, Kind: "agent"})); err != nil {
+	nodeDesc := p.NodeDescriptor{
+		NodeID:                b,
+		Online:                true,
+		ProtocolVersion:       p.Version,
+		MinCompatibleProtocol: p.Version,
+		Features:              []string{p.FeaturePeer},
+		AccessLevel:           p.AccessChat,
+		CacheEpoch:            "ep-b",
+	}
+	if _, err = h.db.Exec("UPDATE devices SET node=? WHERE space_id=? AND id=?", encoded(nodeDesc), space, b); err != nil {
 		t.Fatal(err)
 	}
-	h.links[deviceKey{space, b}] = &link{}
+	sessClient, closeB := mountTunnelOwner(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/peer/v1/overview" {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(model.Overview{Agents: []model.Agent{{ID: agent}}})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer closeB()
+	h.links[deviceKey{space, b}] = &link{session: sessClient}
 	defer delete(h.links, deviceKey{space, b})
 	seed := func(status string) (p.Task, p.Dispatch, p.Intent) {
 		t.Helper()
@@ -93,10 +113,7 @@ func TestOfflineReassignmentAndAcceptance(t *testing.T) {
 	}
 	err = write(h.db, func(tx *sql.Tx) error {
 		r := p.Record{ID: late.RunID, Kind: "run", SessionID: late.SessionID, Status: "completed"}
-		if _, err := tx.Exec("INSERT INTO archive VALUES(?,?,?,?,?)", space, a, r.Kind, r.ID, encoded(r)); err != nil {
-			return err
-		}
-		return syncDispatches(tx, space, a)
+		return syncDispatchesFromRecords(tx, space, a, []p.Record{r})
 	})
 	if err != nil {
 		t.Fatal(err)

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"slices"
@@ -46,6 +47,7 @@ type Client struct {
 	SaveGrant         func(key, token string)
 	OnAddressResolved func(st p.ClientState, host, addr string)
 	mu                sync.Mutex
+	lanDisabled       bool
 	routes            map[string]route
 	hints             map[string][]string
 	misses            map[string]time.Time
@@ -170,6 +172,24 @@ func (c *Client) ResetIdle() {
 	for _, tr := range transports {
 		tr.CloseIdleConnections()
 	}
+}
+
+func (c *Client) SetLANAvailable(available bool) {
+	c.mu.Lock()
+	wasDisabled := c.lanDisabled
+	c.lanDisabled = !available
+	if available && wasDisabled {
+		clear(c.misses)
+		clear(c.staleSaved)
+	}
+	c.mu.Unlock()
+}
+
+func (c *Client) LANAvailable() bool {
+	c.mu.Lock()
+	disabled := c.lanDisabled
+	c.mu.Unlock()
+	return !disabled
 }
 
 func (c *Client) ClearDiscoveryBackoff() {
@@ -615,7 +635,7 @@ func (c *Client) readRoute(ctx context.Context, st p.ClientState, host string, r
 				if c.misses == nil {
 					c.misses = map[string]time.Time{}
 				}
-				c.misses[key] = time.Now().Add(15 * time.Second)
+				c.misses[key] = time.Now().Add(60 * time.Second)
 				c.mu.Unlock()
 			}
 			if len(hintAddrs) > 0 {
@@ -713,6 +733,32 @@ func (c *Client) HostInfo(ctx context.Context, st p.ClientState, host string) (p
 	var d p.Device
 	err := c.exchange(ctx, st, host, http.MethodGet, "/host", nil, &d)
 	return d, err
+}
+
+// RealtimeTarget holds the resolved LAN Centrifuge WebSocket endpoint and
+// TLS/dial configuration pinned to the Host's Ed25519 leaf identity.
+type RealtimeTarget struct {
+	URL         string
+	TLSConfig   *tls.Config
+	DialContext func(ctx context.Context, network, addr string) (net.Conn, error)
+	Grant       string
+}
+
+// DirectRealtimeTarget resolves the verified LAN address and Ed25519-pinned
+// TLS configuration for connecting a Centrifuge WebSocket client to host's
+// `/peer/v1/realtime` endpoint.
+func (c *Client) DirectRealtimeTarget(ctx context.Context, st p.ClientState, host string) (RealtimeTarget, error) {
+	r, _, err := c.readRoute(ctx, st, host, false, false, "", 0)
+	if err != nil {
+		return RealtimeTarget{}, err
+	}
+	dialer := p.LANDialer(lanDialTimeout, r.ifaceIndex)
+	return RealtimeTarget{
+		URL:         "wss://" + r.address + "/peer/v1/realtime",
+		TLSConfig:   tlsConfig(r.grant.Grant.Host.PublicKey),
+		DialContext: dialer.DialContext,
+		Grant:       r.token,
+	}, nil
 }
 
 func (c *Client) UnpairDirect(ctx context.Context, st p.ClientState, host string) error {
@@ -818,95 +864,34 @@ func signedLANRequest(ctx context.Context, st p.ClientState, r route, pooled *ht
 	return &client, req, nil
 }
 
-// TryArchive falls back at the caller using the identical shared resource ID.
-func (c *Client) TryArchive(ctx context.Context, st p.ClientState, method, path string) (json.RawMessage, bool) {
-	if method != "GET" || !st.Membership.Role.Controls() {
-		return nil, false
-	}
-	u, err := url.ParseRequestURI(path)
-	if err != nil {
-		return nil, false
-	}
-	host, ok := strings.CutPrefix(u.Path, st.SpacePath()+"/archive/")
-	if !ok || host == "" || strings.Contains(host, "/") {
-		return nil, false
-	}
-	key := routeKey(st, host)
-	c.mu.Lock()
-	wait := c.misses[key]
-	c.mu.Unlock()
-	if time.Now().Before(wait) {
-		return nil, false
-	}
-	var out json.RawMessage
-	if err = c.exchange(ctx, st, host, "GET", "/archive?"+u.Query().Encode(), nil, &out); err != nil {
-		c.mu.Lock()
-		if c.misses == nil {
-			c.misses = map[string]time.Time{}
-		}
-		c.misses[key] = time.Now().Add(12 * time.Second)
-
-		c.mu.Unlock()
-		return nil, false
-	}
-	return out, true
-}
-
-// A negative acknowledgement is authoritative. A lost connection can retry a
-// shared command at its Hub with the same ID. Private traffic stays on LAN.
-func (c *Client) TryCommand(ctx context.Context, st p.ClientState, input []byte) (json.RawMessage, bool, error) {
-	var i p.Intent
-	if err := p.Decode(input, &i); err != nil {
-		return nil, true, err
-	}
-	i.ActorUserID = st.Membership.UserID
-	i.OriginDeviceID = st.Membership.DeviceID
-	cmd := p.LANCommand{HubID: st.Membership.Hub.ID, SpaceID: st.Membership.SpaceID, Intent: i}
-	cmd.Sign(st.Key)
-	body, _ := json.Marshal(cmd)
-	var out json.RawMessage
-	err := c.exchange(ctx, st, i.DeviceID, "POST", "/commands", body, &out)
-	var failure *p.HTTPError
-	return out, err == nil || i.Private || errors.As(err, &failure) && failure.Status >= 400 && failure.Status < 500, err
-}
-
 // Local handles native-only resources before the caller considers Hub transport.
 func (c *Client) Local(ctx context.Context, st p.ClientState, method, path string, body []byte) (json.RawMessage, bool, error) {
 	if !st.Membership.Role.Controls() {
 		return nil, false, nil
 	}
-	if method == http.MethodPost && path == st.SpacePath()+"/commands" {
-		return c.TryCommand(ctx, st, body)
-	}
-	if method == http.MethodPost && path == st.SpacePath()+"/read" {
+	if st.IsDirect() && method == http.MethodPost && path == st.SpacePath()+"/read" {
 		var in p.ReadSync
 		if err := p.Decode(body, &in); err != nil {
 			return nil, true, err
 		}
 		if in.DeviceID == "" {
-			return nil, st.IsDirect(), errors.New("missing deviceId")
+			return nil, true, errors.New("missing deviceId")
 		}
 		var out json.RawMessage
 		err := c.exchange(ctx, st, in.DeviceID, http.MethodPost, "/read", body, &out)
-		if err == nil {
-			return out, true, nil
-		}
-		return nil, st.IsDirect(), err
+		return out, true, err
 	}
-	if method == http.MethodPost && path == st.SpacePath()+"/cleared" {
+	if st.IsDirect() && method == http.MethodPost && path == st.SpacePath()+"/cleared" {
 		var in p.ClearSync
 		if err := p.Decode(body, &in); err != nil {
 			return nil, true, err
 		}
 		if in.DeviceID == "" {
-			return nil, st.IsDirect(), errors.New("missing deviceId")
+			return nil, true, errors.New("missing deviceId")
 		}
 		var out json.RawMessage
 		err := c.exchange(ctx, st, in.DeviceID, http.MethodPost, "/cleared", body, &out)
-		if err == nil {
-			return out, true, nil
-		}
-		return nil, st.IsDirect(), err
+		return out, true, err
 	}
 	u, err := url.ParseRequestURI(path)
 	if err != nil {
@@ -915,11 +900,6 @@ func (c *Client) Local(ctx context.Context, st p.ClientState, method, path strin
 	if method == http.MethodGet {
 		suffix := strings.TrimPrefix(u.Path, st.SpacePath()+"/")
 		parts := strings.Split(suffix, "/")
-		if len(parts) == 3 && (parts[0] == "private-commands" || parts[0] == "commands") && parts[1] != "" && len(parts[2]) == 36 {
-			var out json.RawMessage
-			err := c.exchange(ctx, st, parts[1], "GET", "/commands/"+url.PathEscape(parts[2]), nil, &out)
-			return out, err == nil || parts[0] == "private-commands", err
-		}
 		if len(parts) == 3 && parts[0] == "avatars" && parts[1] != "" && len(parts[2]) == 64 {
 			var out json.RawMessage
 			err := c.exchange(ctx, st, parts[1], "GET", "/avatars/"+url.PathEscape(parts[2]), nil, &out)
@@ -960,20 +940,5 @@ func (c *Client) Local(ctx context.Context, st p.ClientState, method, path strin
 			return out, true, err
 		}
 	}
-	if host, ok := strings.CutPrefix(u.Path, st.SpacePath()+"/private-archive/"); ok {
-		if method != http.MethodGet || host == "" || strings.Contains(host, "/") {
-			return nil, true, errors.New("invalid private archive request")
-		}
-		q := url.Values{}
-		for _, key := range []string{"chat", "session", "before", "limit"} {
-			if val := u.Query().Get(key); val != "" {
-				q.Set(key, val)
-			}
-		}
-		var out json.RawMessage
-		err := c.exchange(ctx, st, host, "GET", "/private?"+q.Encode(), nil, &out)
-		return out, true, err
-	}
-	out, handled := c.TryArchive(ctx, st, method, path)
-	return out, handled, nil
+	return nil, false, nil
 }

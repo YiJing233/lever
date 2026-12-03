@@ -2,7 +2,6 @@ package remote
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/url"
 	"slices"
@@ -34,10 +33,7 @@ func (h *Host) ListRemoteTargets(ctx context.Context, scope *model.SharedScope) 
 			continue
 		}
 		for _, d := range devices {
-			if d.ID == h.App.Store.DeviceID || d.Revoked || !d.Role.Executes() {
-				continue
-			}
-			if handled[d.ID] {
+			if d.ID == h.App.Store.DeviceID || d.Revoked || !d.Role.Executes() || handled[d.ID] {
 				continue
 			}
 			if d.Node != nil && d.Node.Supports(p.FeatureDelegationTargets) && d.Online {
@@ -46,63 +42,6 @@ func (h *Host) ListRemoteTargets(ctx context.Context, scope *model.SharedScope) 
 					identifyTargets(rows, b.SharedScope, d.ID, d.Name, d.Online, d.Draining)
 					out = append(out, rows...)
 				}
-				continue
-			}
-			var records []p.Record
-			if err := st.Do(ctx, "GET", st.SpacePath()+"/archive/"+url.PathEscape(d.ID), nil, &records); err != nil {
-				continue
-			}
-			// Track which pre-created working copies and agent default checkouts currently have active runs.
-			sessionByID := make(map[string]p.Record)
-			for _, rec := range records {
-				if rec.Kind == "session" {
-					sessionByID[rec.ID] = rec
-				}
-			}
-			busyGroups := map[string]bool{}
-			busyAgentDefault := map[string]bool{}
-			for _, rec := range records {
-				if rec.Kind == "run" && model.Active(rec.Status) {
-					if sess, ok := sessionByID[rec.SessionID]; ok {
-						if sess.WorkingCopyID != "" {
-							busyGroups[sess.WorkingCopyID] = true
-						} else if sess.AgentID != "" {
-							busyAgentDefault[sess.AgentID] = true
-						}
-					} else if rec.AgentID != "" {
-						busyAgentDefault[rec.AgentID] = true
-					}
-				}
-			}
-			for _, rec := range records {
-				if rec.Kind != "agent" {
-					continue
-				}
-				if rec.AcceptDelegations != nil && !*rec.AcceptDelegations {
-					continue
-				}
-				wcs := make([]model.RemoteWorkingCopy, 0, len(rec.Groups))
-				for _, g := range rec.Groups {
-					wcs = append(wcs, model.RemoteWorkingCopy{ID: g.ID, Name: g.Name, State: g.State, Busy: busyGroups[g.ID]})
-				}
-				out = append(out, model.RemoteAgentTarget{
-					HubID:          b.HubID,
-					SpaceID:        b.SpaceID,
-					SpaceKind:      b.SpaceKind,
-					DeviceID:       d.ID,
-					DeviceName:     d.Name,
-					Online:         d.Online,
-					Draining:       d.Draining,
-					AgentID:        rec.ID,
-					Name:           rec.Title,
-					Avatar:         rec.Avatar,
-					Description:    rec.Description,
-					Provider:       rec.Provider,
-					Model:          rec.Model,
-					PermissionMode: rec.Permission,
-					DefaultBusy:    busyAgentDefault[rec.ID],
-					WorkingCopies:  wcs,
-				})
 			}
 		}
 	}
@@ -120,65 +59,53 @@ func (h *Host) ListRemoteTargets(ctx context.Context, scope *model.SharedScope) 
 
 func (h *Host) SubmitRemoteIntent(ctx context.Context, scope model.SharedScope, intent p.Intent) (p.InboxItem, error) {
 	var item p.InboxItem
-	if node, ok := h.delegationNode(&scope, intent.DeviceID); ok {
-		err := peerJSON(ctx, node, "POST", "/delegations", intent, &item.Receipt)
-		return item, err
+	node, ok := h.delegationNode(&scope, intent.DeviceID)
+	if !ok {
+		return item, errors.New("target device is offline or does not support peer delegations")
 	}
-
-	st, err := stateFor(ctx, h.App.Store, scope)
-	if err != nil {
-		return item, err
-	}
-	if !st.Membership.Role.Controls() {
-		return item, errors.New("controller role required for remote delegation")
-	}
-	body, err := json.Marshal(intent)
-	if err != nil {
-		return item, err
-	}
-	path := st.SpacePath() + "/commands"
-	if raw, ok, err := h.lanClient.Local(ctx, st, "POST", path, body); ok {
-		if err == nil && json.Unmarshal(raw, &item) == nil {
-			return item, nil
-		}
-	}
-	err = st.Do(ctx, "POST", path, intent, &item)
+	err := peerJSON(ctx, node, "POST", "/delegations", intent, &item.Receipt)
 	return item, err
 }
 
 func (h *Host) LookupRemoteCommand(ctx context.Context, scope model.SharedScope, deviceID, commandID string) (p.InboxItem, error) {
 	var item p.InboxItem
-	if node, ok := h.delegationNode(&scope, deviceID); ok {
-		err := peerJSON(ctx, node, "GET", "/commands/"+url.PathEscape(commandID), nil, &item.Receipt)
-		return item, err
+	node, ok := h.delegationNode(&scope, deviceID)
+	if !ok {
+		return item, errors.New("target device is offline or does not support peer commands")
 	}
-
-	st, err := stateFor(ctx, h.App.Store, scope)
-	if err != nil {
-		return item, err
-	}
-	path := st.SpacePath() + "/commands/" + url.PathEscape(deviceID) + "/" + url.PathEscape(commandID)
-	if raw, ok, err := h.lanClient.Local(ctx, st, "GET", path, nil); ok {
-		if err == nil && json.Unmarshal(raw, &item) == nil {
-			return item, nil
-		}
-	}
-	err = st.Do(ctx, "GET", path, nil, &item)
+	err := peerJSON(ctx, node, "GET", "/commands/"+url.PathEscape(commandID), nil, &item.Receipt)
 	return item, err
 }
 
 func (h *Host) ReadRemoteChat(ctx context.Context, scope model.SharedScope, deviceID, chatID string) ([]p.Record, error) {
-	var records []p.Record
-	st, err := stateFor(ctx, h.App.Store, scope)
-	if err != nil {
+	node, ok := h.delegationNode(&scope, deviceID)
+	if !ok {
+		return nil, errors.New("target device is offline")
+	}
+	var view model.ChatView
+	if err := peerJSON(ctx, node, "GET", "/chats/"+url.PathEscape(chatID)+"?limit=50&steps=lazy", nil, &view); err != nil {
 		return nil, err
 	}
-	path := st.SpacePath() + "/archive/" + url.PathEscape(deviceID) + "?chat=" + url.QueryEscape(chatID)
-	if raw, ok, err := h.lanClient.Local(ctx, st, "GET", path, nil); ok {
-		if err == nil && json.Unmarshal(raw, &records) == nil {
-			return records, nil
-		}
+	out := make([]p.Record, 0, len(view.Runs)+len(view.Requests)+1)
+	if view.Chat.ID != "" {
+		out = append(out, p.Record{Kind: "chat", ID: view.Chat.ID, AgentID: view.Chat.AgentID, Title: view.Chat.Title})
 	}
-	err = st.Do(ctx, "GET", path, nil, &records)
-	return records, err
+	for _, r := range view.Runs {
+		items := make([]p.Item, 0, len(r.Items))
+		for _, it := range r.Items {
+			items = append(items, p.Item{ID: it.ID, Kind: it.Kind, Title: it.Title, Text: it.Text})
+		}
+		out = append(out, p.Record{
+			Kind: "run", ID: r.ID, AgentID: r.AgentID, ChatID: r.ChatID, SessionID: r.SessionID,
+			Status: r.Status, Text: r.Input, Error: r.Error, Sequence: r.Sequence, Superseded: r.Superseded,
+			Items: items, CreatedAt: r.CreatedAt, FinishedAt: r.FinishedAt,
+		})
+	}
+	for _, req := range view.Requests {
+		out = append(out, p.Record{
+			Kind: "request", ID: req.ID, ChatID: req.ChatID, SessionID: req.SessionID, RunID: req.RunID,
+			Title: req.Title, Status: req.Status, Type: req.Kind, Text: req.Detail,
+		})
+	}
+	return out, nil
 }

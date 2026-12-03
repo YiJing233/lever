@@ -189,12 +189,17 @@ func run(args []string) error {
 		case *domain != "":
 			manager := autocert.Manager{Prompt: autocert.AcceptTOS, HostPolicy: autocert.HostWhitelist(*domain), Cache: autocert.DirCache(filepath.Join(*dir, "tls"))}
 			server.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: manager.GetCertificate, NextProtos: []string{"h2", "http/1.1", acme.ALPNProto}}
+			go func() { _ = h.ServeQUIC(ctx, *listen, &tls.Config{MinVersion: tls.VersionTLS13, GetCertificate: manager.GetCertificate}) }()
 			ended <- server.ListenAndServeTLS("", "")
 		case *tlsCert != "":
 			server.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, NextProtos: []string{"h2", "http/1.1"}}
+			if cert, err := tls.LoadX509KeyPair(*tlsCert, *tlsKey); err == nil {
+				go func() { _ = h.ServeQUIC(ctx, *listen, &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{cert}}) }()
+			}
 			ended <- server.ListenAndServeTLS(*tlsCert, *tlsKey)
 		case *tlsSelfSigned:
 			server.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: selfSignedGetCert, NextProtos: []string{"h2", "http/1.1"}}
+			go func() { _ = h.ServeQUIC(ctx, *listen, &tls.Config{MinVersion: tls.VersionTLS13, GetCertificate: selfSignedGetCert}) }()
 			ended <- server.ListenAndServeTLS("", "")
 		default:
 			ended <- server.ListenAndServe()

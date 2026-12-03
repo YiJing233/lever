@@ -578,7 +578,7 @@ func TestPhonePairsTwoWorkstations(t *testing.T) {
 			t.Fatal("offline", d.ID)
 		}
 		body, _ := json.Marshal(map[string]string{"commandId": p.NewID(), "chatId": hosts[d.ID].ID, "operation": "main", "text": fmt.Sprintf("from phone to %s", d.ID)})
-		raw, ok, err := directory.Request(t.Context(), slots.SpacePath(), "POST", "/api/nodes/"+d.ID+"/messages", string(body))
+		raw, _, ok, err := directory.Request(t.Context(), slots.SpacePath(), "POST", "/api/nodes/"+d.ID+"/messages", string(body))
 		var receipt p.Receipt
 		if err != nil || !ok || json.Unmarshal(raw, &receipt) != nil || receipt.ChatID != hosts[d.ID].ID {
 			t.Fatal(receipt, err)
@@ -649,9 +649,14 @@ func TestManualAddressPairVerifiesKeyTagAndUnifiesPolicy(t *testing.T) {
 	if err != nil || !host.Online || host.Node == nil || host.Node.AccessLevel != p.AccessChat || !host.Node.ReadOnlyFS {
 		t.Fatalf("expected pre-configured AccessChat + ReadOnlyFS policy after pair: %+v, %v", host.Node, err)
 	}
-	archive, ok := lan.TryArchive(ctx, phone.ClientState, http.MethodGet, phone.SpacePath()+"/archive/"+hostID)
-	if !ok || !bytes.Contains(archive, []byte(agent.ID)) {
-		t.Fatal("paired phone could not read the exposed agent over LAN")
+	ovResp, err := lan.OpenPeer(ctx, phone.ClientState, hostID, http.MethodGet, "/peer/v1/overview", nil, nil)
+	if err != nil {
+		t.Fatalf("paired phone could not read peer overview over LAN: %v", err)
+	}
+	ovRaw, _ := io.ReadAll(ovResp.Body)
+	ovResp.Body.Close()
+	if ovResp.StatusCode != 200 || !bytes.Contains(ovRaw, []byte(agent.ID)) {
+		t.Fatalf("paired phone could not read the exposed agent over LAN: %d %s", ovResp.StatusCode, ovRaw)
 	}
 	bindings, err := f.s.Remote.Bindings(ctx)
 	if err != nil || len(bindings) != 1 || bindings[0].RequireApproval {
@@ -715,7 +720,7 @@ func TestDirectLANBidirectionalDisconnect(t *testing.T) {
 		watchRevoked := make(chan p.ClientState, 1)
 		go func() {
 			defer close(watchDone)
-			phone.WatchNodes(watchCtx, &lan, func() {}, func(st p.ClientState) {
+			phone.WatchNodes(watchCtx, &lan, func(string) {}, nil, func(st p.ClientState) {
 				select {
 				case watchRevoked <- st:
 				default:

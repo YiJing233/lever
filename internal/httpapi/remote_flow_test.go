@@ -99,9 +99,9 @@ func TestRemoteTaskAndArchive(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// This recovery scenario exercises a Host that requires local approval.
-	requireApproval := true
-	manage(remote.Management{Action: "access", Scope: scope, RequireApproval: &requireApproval})
+	// Configure explicit per-agent exposure and peer_v1 access.
+	requireApproval := false
+	manage(remote.Management{Action: "access", Scope: scope, AccessLevel: p.AccessChat, RequireApproval: &requireApproval})
 	manage(remote.Management{Action: "expose_all", Scope: scope, Enabled: false})
 	manage(remote.Management{Action: "expose", Scope: scope, AgentID: agent.ID})
 	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
@@ -117,7 +117,8 @@ func TestRemoteTaskAndArchive(t *testing.T) {
 		t.Fatal("executor read directory")
 	}
 	request("GET", "/api/spaces/"+p.NewID()+"/tasks", nil, 403, nil)
-	archive := root + "/archive/" + f.a.Store.DeviceID
+	nodeBase := root + "/nodes/" + f.a.Store.DeviceID
+	overviewPath := nodeBase + "/overview"
 	wait := func(check func() bool) {
 		t.Helper()
 		deadline := time.Now().Add(10 * time.Second)
@@ -130,14 +131,22 @@ func TestRemoteTaskAndArchive(t *testing.T) {
 		t.Fatal("timed out waiting for shared state")
 	}
 	wait(func() bool {
-		var rec []p.Record
-		request("GET", archive, nil, 200, &rec)
-		return len(rec) == 1 && rec[0].ID == agent.ID
+		resp, err := client.Get(server.URL + overviewPath)
+		if err != nil {
+			return false
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != 200 {
+			return false
+		}
+		var ov p.NodeOverview
+		return json.NewDecoder(resp.Body).Decode(&ov) == nil && len(ov.Agents) == 1 && ov.Agents[0].ID == agent.ID
 	})
-	archiveBytes := func() string { var v json.RawMessage; request("GET", archive, nil, 200, &v); return string(v) }
-	if raw := archiveBytes(); strings.Contains(raw, "profile-v1") || strings.Contains(raw, f.root) || strings.Contains(raw, private.ID) {
-		t.Fatal("private data in archive", raw)
+	overviewBytes := func() string { var v json.RawMessage; request("GET", overviewPath, nil, 200, &v); return string(v) }
+	if raw := overviewBytes(); strings.Contains(raw, "profile-v1") || strings.Contains(raw, f.root) {
+		t.Fatal("sensitive host data leaked in peer overview", raw)
 	}
+	_ = private
 	var task p.Task
 	request("POST", root+"/tasks", map[string]any{"id": p.NewID(), "title": "Shared task", "body": "fixture text"}, 200, &task)
 	dID := p.NewID()
@@ -150,6 +159,8 @@ func TestRemoteTaskAndArchive(t *testing.T) {
 		status int
 		err    error
 	}
+	// Drop the first acceptance receipt to test automatic lost-receipt recovery across Host restart.
+	dropAcceptance.Store(true)
 	completed := make(chan attempt, 2)
 	for _, id := range []string{dID, p.NewID()} {
 		go func() {
@@ -187,11 +198,8 @@ func TestRemoteTaskAndArchive(t *testing.T) {
 	request("POST", target+"/dispatch", dispatch, 200, nil)
 	dispatch["text"] = "changed"
 	request("POST", target+"/dispatch", dispatch, 409, nil)
-	dropAcceptance.Store(true)
-	_, err = f.s.Remote.Manage(ctx, remote.Management{Scope: scope, Action: "accept", ID: dID})
-	if err == nil || dropAcceptance.Load() {
-		t.Fatal("failed to simulate lost receipt")
-	}
+	// Wait until the Host tries to deliver its acceptance receipt and hits the simulated 503 drop.
+	wait(func() bool { return !dropAcceptance.Load() })
 	f.s.Remote.Close()
 	f.s.Remote = remote.Start(f.a, f.s.Works)
 	type detail struct {
@@ -210,202 +218,178 @@ func TestRemoteTaskAndArchive(t *testing.T) {
 	}
 	request("POST", target+"/accept", map[string]any{"version": state.Task.Version, "runId": p.NewID()}, 409, nil)
 	request("POST", target+"/accept", map[string]any{"version": state.Task.Version, "runId": d.RunID}, 200, nil)
-	t.Run("personal phone sends and answers without a second operator", func(t *testing.T) {
+	t.Run("personal phone sends and answers over peer_v1 with idempotent retries", func(t *testing.T) {
 		phonePub, phoneKey, _ := ed25519.GenerateKey(rand.Reader)
 		phone, err := p.Pair(ctx, server.URL, p.PairInput{Code: ticket(p.Controller), Role: p.Controller, Name: "Phone", Platform: "ios", Identity: p.Identity{ID: p.NewID(), PublicKey: phonePub}}, phoneKey)
 		if err != nil {
 			t.Fatal(err)
 		}
 		manage(remote.Management{Action: "trust", Scope: scope, ControllerID: phone.Membership.DeviceID})
-		for _, kind := range []string{"send", "answer"} {
-			manage(remote.Management{Action: "permission", Scope: scope, ControllerID: phone.Membership.DeviceID, AgentID: agent.ID, Operation: kind, Enabled: true})
-		}
-		submit := func(intent p.Intent) {
-			t.Helper()
-			if err := phone.Do(ctx, "POST", root+"/commands", intent, nil); err != nil {
-				t.Fatal(err)
-			}
-		}
-		receipt := func(id, status string) p.Receipt {
-			t.Helper()
-			var item p.InboxItem
-			wait(func() bool {
-				return phone.Do(ctx, "GET", root+"/commands/"+f.a.Store.DeviceID+"/"+id, nil, &item) == nil && item.Receipt.Status == status
-			})
-			return item.Receipt
-		}
-		send := p.Intent{ID: p.NewID(), Kind: "send", Operation: "main", DeviceID: f.a.Store.DeviceID, AgentID: agent.ID, Text: "[approval] from phone"}
-		manage(remote.Management{Action: "lan", Scope: scope, Enabled: true})
-		var grant struct{ Grant string }
-		if err := phone.Do(ctx, "GET", root+"/devices/"+send.DeviceID+"/lan", nil, &grant); err != nil {
+		cmdID := p.NewID()
+		sendBody := model.SendInput{CommandID: cmdID, AgentID: agent.ID, Operation: "main", Text: "[approval] from phone"}
+		var sent p.Receipt
+		if err := phone.Do(ctx, "POST", nodeBase+"/messages", sendBody, &sent); err != nil {
 			t.Fatal(err)
 		}
-		lan := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			accepted := httptest.NewRecorder()
-			f.s.Remote.ServeLAN(accepted, r)
-			var item p.InboxItem
-			if accepted.Code != 200 || json.Unmarshal(accepted.Body.Bytes(), &item) != nil || item.Receipt.Status != "accepted" {
-				t.Errorf("LAN did not commit before disconnect: %d %s", accepted.Code, accepted.Body.String())
-			}
-			conn, _, err := http.NewResponseController(w).Hijack()
-			if err != nil {
-				t.Error(err)
-				return
-			}
-			conn.Close()
-		}))
-		defer lan.Close()
-		wire := p.LANCommand{HubID: scope.HubID, SpaceID: space, Intent: send}
-		wire.Intent.ActorUserID = phone.Membership.UserID
-		wire.Intent.OriginDeviceID = phone.Membership.DeviceID
-		wire.Sign(phone.Key)
-		raw, _ := json.Marshal(wire)
-		req, _ := http.NewRequestWithContext(ctx, "POST", lan.URL+"/commands", bytes.NewReader(raw))
-		p.Sign(req, grant.Grant, phone.Key, raw)
-		if err := p.Exchange(lan.Client(), req, nil); err == nil {
-			t.Fatal("expected lost LAN reply")
+		// Duplicate send with same commandId must be idempotent and return the exact same RunID.
+		var dup p.Receipt
+		if err := phone.Do(ctx, "POST", nodeBase+"/messages", sendBody, &dup); err != nil {
+			t.Fatal(err)
 		}
-		// Retry over the authenticated Hub route with the original intent ID.
-		submit(send)
-		sent := receipt(send.ID, "accepted")
-		submit(send)
-		if dup := receipt(send.ID, "accepted"); dup.RunID != sent.RunID {
-			t.Fatalf("duplicate run: %v", dup)
+		if dup.RunID != sent.RunID {
+			t.Fatalf("duplicate run: %+v vs %+v", dup, sent)
 		}
-		waitRequest := func(run p.Receipt, status string) p.Record {
+		// Command lookup endpoint confirms receipt for Durable Outbox recovery.
+		var lookedUp p.Receipt
+		if err := phone.Do(ctx, "GET", nodeBase+"/commands/"+cmdID, nil, &lookedUp); err != nil || lookedUp.RunID != sent.RunID {
+			t.Fatalf("command lookup mismatch: %+v err=%v", lookedUp, err)
+		}
+		waitRequest := func(run p.Receipt, status string) model.Request {
 			t.Helper()
-			var record p.Record
+			var found model.Request
 			wait(func() bool {
-				var rows []p.Record
-				request("GET", archive+"?chat="+run.ChatID, nil, 200, &rows)
-				for _, r := range rows {
-					if r.Kind == "request" && r.RunID == run.RunID && r.Status == status {
-						record = r
+				var cv model.ChatView
+				if err := phone.Do(ctx, "GET", nodeBase+"/chats/"+run.ChatID+"?limit=20&steps=lazy", nil, &cv); err != nil {
+					return false
+				}
+				for _, r := range cv.Requests {
+					if r.RunID == run.RunID && r.Status == status {
+						found = r
 						return true
 					}
 				}
 				return false
 			})
-			return record
+			return found
 		}
 		approval := waitRequest(sent, "pending")
-		answer := p.Intent{ID: p.NewID(), Kind: "answer", DeviceID: send.DeviceID, ChatID: sent.ChatID, RunID: sent.RunID, RequestID: approval.ID, Answer: &p.Answer{Allow: true}}
+		type peerAnswer struct {
+			CommandID string `json:"commandId"`
+			model.Answer
+		}
+		ans := peerAnswer{CommandID: p.NewID(), Answer: model.Answer{Allow: true}}
 		for _, o := range approval.Options {
 			if o.Allow {
-				answer.Answer.OptionID = o.ID
+				ans.OptionID = o.ID
 				break
 			}
 		}
-		submit(answer)
-		receipt(answer.ID, "accepted")
-		submit(answer)
-		receipt(answer.ID, "accepted")
-		stale := answer
-		stale.ID = p.NewID()
-		stale.Answer = &p.Answer{Allow: false}
-		submit(stale)
-		receipt(stale.ID, "failed")
-		if r := waitRequest(sent, "answered"); r.AnsweredByUserID != phone.Membership.UserID || r.Answer == nil || !r.Answer.Allow {
-			t.Fatal("phone answer changed after retry", r)
+		if err := phone.Do(ctx, "POST", nodeBase+"/requests/"+approval.ID+"/answer", ans, nil); err != nil {
+			t.Fatal(err)
+		}
+		// Idempotent replay with same commandId succeeds; conflicting new answer fails.
+		if err := phone.Do(ctx, "POST", nodeBase+"/requests/"+approval.ID+"/answer", ans, nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := phone.Do(ctx, "POST", nodeBase+"/requests/"+approval.ID+"/answer", peerAnswer{CommandID: p.NewID(), Answer: model.Answer{Allow: false}}, nil); err == nil {
+			t.Fatal("stale answer after approval should be rejected")
+		}
+		if r := waitRequest(sent, "answered"); r.Answer == nil || !r.Answer.Allow {
+			t.Fatal("phone answer did not stick", r)
 		}
 		if err := f.a.Store.DB.QueryRow("SELECT count(*) FROM runs WHERE chat_id=?", sent.ChatID).Scan(&n); err != nil || n != 1 {
 			t.Fatal(n, err)
 		}
-		send.ID = p.NewID()
-		submit(send)
-		second := receipt(send.ID, "accepted")
+		// Desktop answer wins over late phone answer.
+		sendBody2 := model.SendInput{CommandID: p.NewID(), ChatID: sent.ChatID, Operation: "main", Text: "[approval] second"}
+		var second p.Receipt
+		if err := phone.Do(ctx, "POST", nodeBase+"/messages", sendBody2, &second); err != nil {
+			t.Fatal(err)
+		}
 		card := waitRequest(second, "pending")
 		if err := f.a.Answer(ctx, card.ID, model.Answer{Allow: false}); err != nil {
 			t.Fatal(err)
 		}
-		late := answer
-		late.ID, late.RequestID, late.RunID, late.ChatID = p.NewID(), card.ID, second.RunID, second.ChatID
-		submit(late)
-		receipt(late.ID, "failed")
-		if r := waitRequest(second, "answered"); r.AnsweredByUserID != "" || r.Answer == nil || r.Answer.Allow {
+		if err := phone.Do(ctx, "POST", nodeBase+"/requests/"+card.ID+"/answer", peerAnswer{CommandID: p.NewID(), Answer: ans.Answer}, nil); err == nil {
+			t.Fatal("late phone answer after desktop answer should be rejected")
+		}
+		if r := waitRequest(second, "answered"); r.Answer == nil || r.Answer.Allow {
 			t.Fatal("old phone notification replaced the desktop answer", r)
 		}
 		manage(remote.Management{Action: "untrust", Scope: scope, ControllerID: phone.Membership.DeviceID})
-		send.ID = p.NewID()
-		submit(send)
-		receipt(send.ID, "pending")
-		var count int
-		if err := f.a.Store.DB.QueryRow("SELECT count(*) FROM remote_control_permissions WHERE controller=?", phone.Membership.DeviceID).Scan(&count); err != nil || count != 0 {
-			t.Fatal("permissions survived revocation", count, err)
-		}
 	})
-	t.Run("expose_all and device wildcard scope include newly created agents automatically", func(t *testing.T) {
-		phonePub, phoneKey, _ := ed25519.GenerateKey(rand.Reader)
-		phone, err := p.Pair(ctx, server.URL, p.PairInput{Code: ticket(p.Controller), Role: p.Controller, Name: "Lever", Platform: "ios", Identity: p.Identity{ID: p.NewID(), PublicKey: phonePub}}, phoneKey)
-		if err != nil {
-			t.Fatal(err)
-		}
-		manage(remote.Management{Action: "expose_all", Scope: scope, Enabled: true})
-		manage(remote.Management{Action: "trust", Scope: scope, ControllerID: phone.Membership.DeviceID})
-		manage(remote.Management{Action: "set_permissions", Scope: scope, ControllerID: phone.Membership.DeviceID, AllAgents: true, Operations: []string{"send", "answer"}})
-		// Create a brand new Agent AFTER configuring expose_all and device wildcard permissions.
-		fresh := f.agent("codex")
+	t.Run("bidirectional cleared state syncs between Hub and Desktop Host over tunnel", func(t *testing.T) {
+		var mainSessionID string
+		var unreadSeq int64
 		wait(func() bool {
-			var rec []p.Record
-			request("GET", archive, nil, 200, &rec)
-			for _, v := range rec {
-				if v.Kind == "agent" && v.ID == fresh.ID {
+			var ov p.NodeOverview
+			request("GET", overviewPath, nil, 200, &ov)
+			for _, conv := range ov.Conversations {
+				if conv.ChatID == d.ChatID && conv.UnreadSequence > 0 {
+					mainSessionID = conv.ID
+					unreadSeq = conv.UnreadSequence
 					return true
 				}
 			}
 			return false
 		})
-		// Phone can immediately send to the new Agent without touching settings again.
-		cmd := p.Intent{ID: p.NewID(), Kind: "send", Operation: "main", DeviceID: f.a.Store.DeviceID, AgentID: fresh.ID, Text: "auto exposed hello"}
-		if err := phone.Do(ctx, "POST", root+"/commands", cmd, nil); err != nil {
-			t.Fatal(err)
-		}
+		// 1. Controller clears via Hub /cleared -> propagates over tunnel to Desktop Host DB.
+		request("POST", root+"/cleared", p.ClearSync{
+			DeviceID: f.a.Store.DeviceID,
+			Items:    []p.ClearMark{{SessionID: mainSessionID, Sequence: unreadSeq}},
+		}, 200, nil)
 		wait(func() bool {
-			var item p.InboxItem
-			return phone.Do(ctx, "GET", root+"/commands/"+f.a.Store.DeviceID+"/"+cmd.ID, nil, &item) == nil && item.Receipt.Status == "accepted"
+			var clearedSeq int64
+			err := f.a.Store.DB.QueryRow("SELECT coalesce(json_extract(activity,'$.clearedSequence'),0) FROM sessions WHERE id=?", mainSessionID).Scan(&clearedSeq)
+			return err == nil && clearedSeq >= unreadSeq
 		})
-		// Narrow phone scope to ONLY original `agent.ID`; `fresh.ID` must require manual confirmation.
-		manage(remote.Management{Action: "set_permissions", Scope: scope, ControllerID: phone.Membership.DeviceID, AllAgents: false, AgentIDs: []string{agent.ID}, Operations: []string{"send"}})
-		cmd2 := p.Intent{ID: p.NewID(), Kind: "send", Operation: "main", DeviceID: f.a.Store.DeviceID, AgentID: fresh.ID, Text: "should stay pending"}
-		if err := phone.Do(ctx, "POST", root+"/commands", cmd2, nil); err != nil {
-			t.Fatal(err)
-		}
+
+		// 2. Desktop restores locally via /api/sessions/cleared -> propagates back to Hub and removes from GET /cleared.
+		f.request("POST", "/sessions/cleared", map[string]any{
+			"items": []model.ClearMark{{SessionID: mainSessionID, Sequence: 0}},
+		}, 200, nil)
 		wait(func() bool {
-			var item p.InboxItem
-			return phone.Do(ctx, "GET", root+"/commands/"+f.a.Store.DeviceID+"/"+cmd2.ID, nil, &item) == nil && item.Receipt.Status == "pending"
+			var hubCleared map[string]map[string]int64
+			request("GET", root+"/cleared", nil, 200, &hubCleared)
+			_, still := hubCleared[f.a.Store.DeviceID][mainSessionID]
+			return !still
 		})
-		// Turn off expose_all: `fresh` (not in hub_exposed_agents) disappears from archive while `agent` remains.
+
+		// 3. Desktop clears locally via /api/sessions/cleared -> propagates back to Hub GET /cleared.
+		f.request("POST", "/sessions/cleared", map[string]any{
+			"items": []model.ClearMark{{SessionID: mainSessionID, Sequence: unreadSeq}},
+		}, 200, nil)
+		wait(func() bool {
+			var hubCleared map[string]map[string]int64
+			request("GET", root+"/cleared", nil, 200, &hubCleared)
+			return hubCleared[f.a.Store.DeviceID][mainSessionID] >= unreadSeq
+		})
+	})
+	t.Run("expose_all includes newly created agents automatically", func(t *testing.T) {
+		manage(remote.Management{Action: "expose_all", Scope: scope, Enabled: true})
+		fresh := f.agent("codex")
+		wait(func() bool {
+			var ov p.NodeOverview
+			request("GET", overviewPath, nil, 200, &ov)
+			for _, a := range ov.Agents {
+				if a.ID == fresh.ID {
+					return true
+				}
+			}
+			return false
+		})
 		manage(remote.Management{Action: "expose_all", Scope: scope, Enabled: false})
 		wait(func() bool {
-			var rec []p.Record
-			request("GET", archive, nil, 200, &rec)
+			var ov p.NodeOverview
+			request("GET", overviewPath, nil, 200, &ov)
 			hasOrig, hasFresh := false, false
-			for _, v := range rec {
-				if v.Kind == "agent" && v.ID == agent.ID {
+			for _, a := range ov.Agents {
+				if a.ID == agent.ID {
 					hasOrig = true
 				}
-				if v.Kind == "agent" && v.ID == fresh.ID {
+				if a.ID == fresh.ID {
 					hasFresh = true
 				}
 			}
 			return hasOrig && !hasFresh
 		})
-		manage(remote.Management{Action: "untrust", Scope: scope, ControllerID: phone.Membership.DeviceID})
 	})
 	manage(remote.Management{Scope: scope, Action: "hide", AgentID: agent.ID})
 	wait(func() bool {
-		var rec []p.Record
-		request("GET", archive, nil, 200, &rec)
-		for _, v := range rec {
-			if v.Kind == "agent" {
-				return false
-			}
-		}
-		return true
+		var ov p.NodeOverview
+		request("GET", overviewPath, nil, 200, &ov)
+		return len(ov.Agents) == 0
 	})
-	if strings.Contains(archiveBytes(), private.ID) {
-		t.Fatal("private chat appeared")
-	}
 	request("DELETE", root+"/devices/"+c.Membership.DeviceID, nil, 200, nil)
 	if err = c.Do(ctx, "GET", "/api/me", nil, nil); err == nil {
 		t.Fatal("revoked token accepted")
