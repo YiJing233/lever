@@ -937,7 +937,7 @@ struct DelegationPeekSheetView: View {
                     runId: rid,
                     allowApprovals: true
                 )
-                _ = try? await store.submit(allowIntent, space: sPath)
+                _ = try? await store.enqueueDurableCommand(allowIntent, space: sPath)
             }
             let ansIntent = CommandIntent(
                 id: UUID().uuidString.lowercased(),
@@ -946,7 +946,7 @@ struct DelegationPeekSheetView: View {
                 requestId: req.id,
                 answer: finalAns
             )
-            _ = try? await store.submit(ansIntent, space: sPath)
+            _ = try? await store.enqueueDurableCommand(ansIntent, space: sPath)
         }
         await reload(showSpinner: false)
     }

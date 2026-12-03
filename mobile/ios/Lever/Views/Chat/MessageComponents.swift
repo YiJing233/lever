@@ -211,6 +211,10 @@ struct RunTurnView: View, Equatable {
         !isSessionCleared && run.status == "paused"
     }
 
+    private var isUnverifiable: Bool {
+        effectiveStatus == "unverifiable"
+    }
+
     private var diffSummary: (files: Int, additions: Int, deletions: Int)? {
         run.resolvedDiff
     }
@@ -226,6 +230,7 @@ struct RunTurnView: View, Equatable {
         let isSendingPending: Bool
         let isActive: Bool
         let isPaused: Bool
+        let isUnverifiable: Bool
         let hasError: Bool
         let hasDiff: Bool
         let requestCount: Int
@@ -239,6 +244,7 @@ struct RunTurnView: View, Equatable {
             isSendingPending: isSendingPending,
             isActive: isActive,
             isPaused: isPaused,
+            isUnverifiable: isUnverifiable,
             hasError: !(run.error ?? "").isEmpty,
             hasDiff: diffSummary != nil,
             requestCount: requests.count
@@ -312,7 +318,7 @@ struct RunTurnView: View, Equatable {
                 )
             }
 
-            if !contentItems.isEmpty || !unanchoredResolvedQuestions.isEmpty || displayedStepCount > 0 || runTiming != nil || isActive || isSendingPending || isPaused || diffSummary != nil || !(run.error ?? "").isEmpty {
+            if !contentItems.isEmpty || !unanchoredResolvedQuestions.isEmpty || displayedStepCount > 0 || runTiming != nil || isActive || isSendingPending || isPaused || isUnverifiable || diffSummary != nil || !(run.error ?? "").isEmpty {
                 HStack(alignment: .top, spacing: 9) {
                     AgentAvatarView(
                         name: agentName,
@@ -562,7 +568,7 @@ struct RunTurnView: View, Equatable {
                                 .transition(.opacity.combined(with: .offset(y: 4)))
                         }
 
-                        if diffSummary != nil || (!isActive && !isSendingPending && run.status != "queued" && device?.node?.features.contains("git_v1") == true) {
+                        if diffSummary != nil || (!isActive && !isSendingPending && !isUnverifiable && run.status != "queued" && device?.node?.features.contains("git_v1") == true) {
                             Button { showChanges = true } label: {
                                 if let diff = diffSummary {
                                     DiffSummaryBadge(files: diff.files, additions: diff.additions, deletions: diff.deletions)
@@ -692,6 +698,17 @@ struct RunTurnView: View, Equatable {
                                 }
                                 Spacer()
                             }
+                            .padding(.top, 2)
+                            .transition(.opacity)
+                        } else if isUnverifiable {
+                            HStack(spacing: 6) {
+                                Image(systemName: "wifi.exclamationmark")
+                                    .font(.system(size: 12, weight: .medium))
+                                Text("连接中断，运行结果待确认")
+                                    .font(.system(size: 12, weight: .medium))
+                                Spacer()
+                            }
+                            .foregroundStyle(LeverTheme.approvalAmber)
                             .padding(.top, 2)
                             .transition(.opacity)
                         } else if (effectiveStatus == "failed" || effectiveStatus == "interrupted"),

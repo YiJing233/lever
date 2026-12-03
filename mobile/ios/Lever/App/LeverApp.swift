@@ -212,9 +212,10 @@ struct LeverApp: App {
                     .filter { $0.type == .wifi || $0.type == .wiredEthernet }
                     .map(\.name)
             )
+            LeverBridge.shared.setLANAvailable(!lanNames.isEmpty)
             let ipv4s = NetworkFingerprintTracker.physicalIPv4Fingerprint(allowedNames: lanNames)
             let signature = "\(path.status)|\(ifaces)|\(ipv4s)|\(path.isExpensive)|\(path.isConstrained)"
-            guard tracker.recordPathUpdate(signature: signature, ipv4s: ipv4s) else { return }
+            guard tracker.recordPathUpdate(signature: signature, ipv4s: ipv4s, lanNames: lanNames) else { return }
             let isSatisfied = path.status == .satisfied
             Task { @MainActor in
                 store.handleNetworkChanged(isSatisfied: isSatisfied)
@@ -229,18 +230,21 @@ private final class NetworkFingerprintTracker: @unchecked Sendable {
     private let lock = NSLock()
     private var lastSignature: String?
     private var lastIPv4s: String?
+    private var lastLANNames: Set<String>?
 
-    func recordPathUpdate(signature: String, ipv4s: String) -> Bool {
+    func recordPathUpdate(signature: String, ipv4s: String, lanNames: Set<String>) -> Bool {
         lock.lock()
         defer { lock.unlock() }
         let previous = lastSignature
         lastSignature = signature
         lastIPv4s = ipv4s
+        lastLANNames = lanNames
         return previous != nil && previous != signature
     }
 
     func consumeForegroundIPv4Change() -> Bool {
-        let current = Self.physicalIPv4Fingerprint(allowedNames: nil)
+        let allowed = lock.withLock { lastLANNames }
+        let current = Self.physicalIPv4Fingerprint(allowedNames: allowed)
         lock.lock()
         defer { lock.unlock() }
         guard let previous = lastIPv4s else {
@@ -813,6 +817,8 @@ private struct RootToastOverlay: View {
             return max(chatBottomBarHeight, 0) + 12
         case .topic:
             return max(topicBottomBarHeight, 0) + 12
+        case .automationPlan, .automationRun:
+            return 72
         default:
             return 16
         }
@@ -821,25 +827,32 @@ private struct RootToastOverlay: View {
     var body: some View {
         Group {
             if let banner = store.lastSyncBanner {
-                LeverFloatingToast(message: banner)
-                    .padding(.bottom, bottomPadding)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                let hasAction = store.lastSyncBannerActionLabel != nil
+                LeverFloatingToast(
+                    message: banner,
+                    actionLabel: store.lastSyncBannerActionLabel,
+                    onAction: hasAction ? { store.triggerBannerAction() } : nil
+                )
+                .padding(.bottom, bottomPadding)
+                .allowsHitTesting(hasAction)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
-        .allowsHitTesting(false)
         .animation(.spring(response: 0.3, dampingFraction: 0.86), value: store.lastSyncBanner != nil)
     }
 }
 
 struct LeverFloatingToast: View {
     let message: String
+    var actionLabel: String? = nil
+    var onAction: (() -> Void)? = nil
 
     private var isWarningOrInfo: Bool {
         message.contains("暂不支持") || message.contains("暂无") || message.contains("失败")
     }
 
     var body: some View {
-        HStack(spacing: 7) {
+        HStack(spacing: 8) {
             Image(systemName: isWarningOrInfo ? "info.circle.fill" : "checkmark.circle.fill")
                 .font(.system(size: 13.5, weight: .semibold))
                 .foregroundStyle(isWarningOrInfo ? LeverTheme.inkSecondary : LeverTheme.runningEmerald)
@@ -848,9 +861,29 @@ struct LeverFloatingToast: View {
                 .foregroundStyle(LeverTheme.inkPrimary)
                 .lineLimit(2)
                 .multilineTextAlignment(.leading)
+
+            if let actionLabel, let onAction {
+                Button {
+                    Haptics.light()
+                    onAction()
+                } label: {
+                    Text(actionLabel)
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(LeverTheme.inkPrimary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(LeverTheme.surfaceInset, in: Capsule())
+                        .overlay(
+                            Capsule()
+                                .strokeBorder(LeverTheme.hairlineStrong, lineWidth: 0.5)
+                        )
+                }
+                .buttonStyle(.plain)
+            }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 9)
+        .padding(.leading, 14)
+        .padding(.trailing, actionLabel != nil ? 8 : 14)
+        .padding(.vertical, actionLabel != nil ? 7 : 9)
         .modifier(ToastCapsuleSurfaceModifier())
         .padding(.horizontal, 20)
     }

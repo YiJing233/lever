@@ -410,7 +410,7 @@ struct RunItem: Codable, Sendable, Equatable, Identifiable {
     let id: String
     let kind: String
     let title: String?
-    let text: String?
+    var text: String?
     let truncated: Bool?
     var status: String? = nil
     var message: RunItemMessage? = nil
@@ -2160,6 +2160,7 @@ func runStatusLabel(_ status: String?) -> String {
     case "failed": return "执行失败"
     case "interrupted", "cancelled": return "已停止"
     case "unknown": return "需确认"
+    case "unverifiable": return "结果待确认"
     case "pending": return "等待确认"
     case "answered": return "已处理"
     default: return status ?? ""
@@ -2346,6 +2347,8 @@ struct PeerIndex: Decodable {
     let conversations: [Session]?
     let activeRuns: [ArchiveRecord]?
     let runs: [PeerHistory.Run]?
+    let cursor: Int64?
+    let syncCursor: SyncCursor?
     var records: [ArchiveRecord] {
         let visibility = delegationSettings?.effectiveVisibility ?? "silent"
         let showRunningDelegations = visibility == "running" || visibility == "always"
@@ -2503,6 +2506,10 @@ struct PeerHistory: Decodable {
     let delegations: ChatDelegationsSpec?
     let hasMore: Bool?
     let nextBefore: Int64?
+    let cursor: Int64?
+    let syncCursor: SyncCursor?
+    let windowRunIds: [String]?
+    let windowMinSequence: Int64?
     var records: [ArchiveRecord] {
         let turns = (runs ?? []).map(\.record)
         let prompts = (requests ?? []).map(\.record)
@@ -2526,6 +2533,70 @@ struct PeerComparisonResponse: Decodable {
     }
     let results: [Item]
     let requests: [PeerHistory.Request]?
+}
+
+struct SyncCursor: Codable, Sendable, Equatable {
+    let epoch: String
+    let sequence: Int64
+}
+
+struct PeerSignalEvent: Decodable, Sendable {
+    let type: String?
+    let epoch: String?
+    let nodeId: String?
+    let chatId: String?
+    let sessionId: String?
+    let runId: String?
+    let requestId: String?
+    let taskNoteId: String?
+    let readSequence: Int64?
+    let clearedSequence: Int64?
+    let sequence: Int64?
+}
+
+struct PeerTextProgress: Decodable, Sendable {
+    let id: String
+    let kind: String
+    let rev: Int64?
+    let text: String?
+    let base: String?
+    let append: String?
+}
+
+struct PeerLiveProgressEvent: Decodable, Sendable {
+    let type: String?
+    let epoch: String?
+    let chatId: String?
+    let sessionId: String?
+    let runId: String?
+    let progress: PeerTextProgress?
+}
+
+struct PeerLiveProgressEnvelope: Decodable, Sendable {
+    let nodeId: String
+    let chatId: String
+    let event: PeerLiveProgressEvent
+}
+
+struct PeerChatStreamEvent: Decodable {
+    let type: String?
+    let epoch: String?
+    let chatId: String?
+    let sessionId: String?
+    let runId: String?
+    let requestId: String?
+    let readSequence: Int64?
+    let clearedSequence: Int64?
+    let sequence: Int64?
+    let run: PeerHistory.Run?
+    let request: PeerHistory.Request?
+    let conversation: PeerIndex.Session?
+}
+
+struct PeerChatStreamEnvelope: Decodable {
+    let nodeId: String
+    let chatId: String
+    let event: PeerChatStreamEvent
 }
 
 struct PeerCommandBody: Encodable {

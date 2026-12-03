@@ -19,10 +19,12 @@ struct PendingWorksTaskRoute: Equatable {
 /// In-memory per-conversation reading position cache:
 /// - `isAtBottom == true` opens directly at the bottom of the conversation.
 /// - `isAtBottom == false` restores directly to the visually topmost visible row (`anchorViewID`)
+///   plus its exact sub-row pixel offset from the top of the readable viewport (`anchorOffsetFromTop`)
 ///   when re-entering a read conversation.
 struct SavedTimelineScrollState: Equatable {
     var isAtBottom: Bool
     var anchorViewID: String?
+    var anchorOffsetFromTop: CGFloat = 0
 }
 
 enum SendTargetMode: Equatable {
@@ -94,13 +96,14 @@ final class LeverStore {
     var tasks: [SharedTask] = []
     var pushSettings: PushSettings = PushSettings(available: false, enabled: false, silenceWhenDesktopActive: true)
 
-    // Synced archive storage
-    var indexByDevice: [String: [ArchiveRecord]] = [:]
-    var privateIndexByDevice: [String: [ArchiveRecord]] = [:]
-    var indexCursors: [String: ArchiveCursor] = [:]
+    // Synced peer_v1 storage (views subscribe via `dataVersion` in `mergedIndex(for:)`)
+    @ObservationIgnored var indexByDevice: [String: [ArchiveRecord]] = [:]
+    var syncCursorByDevice: [String: SyncCursor] = [:]
+    var latestProgressRevByKey: [String: Int64] = [:]
+    var outboxPendingCount: Int = 0
+    @ObservationIgnored var outboxDrainTask: Task<Void, Never>?
 
     var chatRecordsByKey: [String: [ArchiveRecord]] = [:]
-    var chatCursorsByKey: [String: ArchiveCursor] = [:]
     var chatRouteStreamByKey: [String: String] = [:]
     var queuedRunsByChatKey: [String: [ArchiveRecord]] = [:]
     var queuedRunsByTopicKey: [String: [ArchiveRecord]] = [:]
@@ -151,7 +154,13 @@ final class LeverStore {
     var localReadCursors: [String: Int64] = [:]
     var hubClearedCursors: [String: [String: Int64]] = [:]
     var localClearedCursors: [String: Int64] = [:] // >0 cleared up to seq; 0 explicitly restored
+    var localClearedRestoreBase: [String: Int64] = [:] // server cleared seq observed when user explicitly restored (local == 0)
     var localTopicPinOverrides: [String: LocalPinOverride] = [:] // "\(deviceId):\(topicId)" -> optimistic / offline pin state
+    @ObservationIgnored var pendingReadSyncByDevice: [String: [String: Int64]] = [:]
+    @ObservationIgnored var pendingClearSyncByDevice: [String: [String: Int64]] = [:]
+    @ObservationIgnored var pendingPinSyncByDevice: [String: [String: Int64]] = [:]
+    @ObservationIgnored var clearReconcileBackoffByKey: [String: Date] = [:]
+    @ObservationIgnored var failedSendCommandIds: [String: String] = [:]
     var pinnedAgentKeys: [String] = []
     var manualAgentOrder: [String] = []
     var providersByDevice: [String: [ProviderCatalog]] = [:]
@@ -248,10 +257,18 @@ final class LeverStore {
     var isPairing = false
     var lastSyncAt: Date?
     var lastSyncBanner: String?
+    var lastSyncBannerActionLabel: String?
+    @ObservationIgnored private var bannerActionHandler: (() -> Void)?
     var errorMessage: String?
     var pendingPairLink: String?
     var pendingNavigationRoute: ChatRoute?
-    var activeChatKey: String?
+    var activeChatKey: String? {
+        didSet {
+            if oldValue != activeChatKey {
+                syncActiveChatWatch()
+            }
+        }
+    }
     var activeTopicId: String?
 
     var silenceWhenDesktopActive: Bool = true {
@@ -311,6 +328,17 @@ final class LeverStore {
     @ObservationIgnored var pendingRefreshForceReconnect = false
     @ObservationIgnored private var sceneLifecycleTask: Task<Void, Never>?
     @ObservationIgnored private var networkChangeTask: Task<Void, Never>?
+    @ObservationIgnored private var pushSyncTask: Task<Void, Never>?
+    @ObservationIgnored var isSceneActive = true
+    @ObservationIgnored private var backgroundedAt: Date?
+    @ObservationIgnored private var pendingNetworkChangeOnForeground = false
+    @ObservationIgnored var coalescedRefreshFirstAt: Date?
+    @ObservationIgnored var chatRefreshGeneration: [String: Int] = [:]
+    @ObservationIgnored var pendingLiveProgressByKey: [String: PeerLiveProgressEnvelope] = [:]
+    @ObservationIgnored var liveProgressFlushTask: Task<Void, Never>?
+    @ObservationIgnored var targetedIndexSyncTaskByDevice: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored var targetedChatRefreshTaskByKey: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored var activeWatchedChatTarget: (deviceId: String, chatId: String)?
     @ObservationIgnored var loadedTailKeys = Set<String>()
     @ObservationIgnored var hydratedMainChatKeys = Set<String>()
     @ObservationIgnored var hydratedTopicKeys = Set<String>()
@@ -338,7 +366,6 @@ final class LeverStore {
     @ObservationIgnored var draftTimelineDirtyChatKeys = Set<String>()
 
     // Internal memoization caches invalidated only on actual data mutation
-    @ObservationIgnored var mergedIndexCache: [String: [ArchiveRecord]] = [:]
     @ObservationIgnored var agentRecordCache: [String: ArchiveRecord] = [:]
     @ObservationIgnored var timelineSnapshotCache: [String: TimelineSnapshot] = [:]
     @ObservationIgnored var drawerDataCache: [String: AgentDrawerData] = [:]
@@ -436,9 +463,6 @@ final class LeverStore {
         if isDirectMode {
             return onlineCount > 0 ? "LAN 直连" : "局域网未连接"
         }
-        if indexCursors.values.contains(where: { $0.stream == "lan" }) {
-            return "LAN 直连"
-        }
         return onlineCount > 0 ? "已同步" : "离线缓存"
     }
 
@@ -479,11 +503,11 @@ final class LeverStore {
             isBootstrapping = false
             scheduleFeedDiskHydration()
             activities.startBackgroundObservers()
-            await refreshNotificationDiagnostics()
-            await syncPushStateOnForeground(reconcileLiveActivity: false)
             await bridge.watch(true)
+            syncActiveChatWatch(forceRestart: true)
             await refreshAll(silent: true)
             startPollingLoop()
+            scheduleForegroundPushSync()
         } else {
             isBootstrapping = false
         }
@@ -494,11 +518,11 @@ final class LeverStore {
             isBootstrapping = false
             scheduleFeedDiskHydration()
             activities.startBackgroundObservers()
-            await refreshNotificationDiagnostics()
-            await syncPushStateOnForeground(reconcileLiveActivity: false)
             await bridge.watch(true)
+            syncActiveChatWatch(forceRestart: true)
             await refreshAll(silent: true)
             startPollingLoop()
+            scheduleForegroundPushSync()
         } else {
             isBootstrapping = false
         }
@@ -519,35 +543,57 @@ final class LeverStore {
         #endif
     }
 
+    private func scheduleForegroundPushSync() {
+        pushSyncTask?.cancel()
+        let revision = workspaceRevision
+        pushSyncTask = Task { [weak self] in
+            guard let self, self.isPaired, self.workspaceRevision == revision else { return }
+            await self.refreshNotificationDiagnostics()
+            guard !Task.isCancelled, self.isPaired, self.workspaceRevision == revision else { return }
+            await self.syncPushStateOnForeground(reconcileLiveActivity: false)
+        }
+    }
+
     func handleScenePhase(_ phase: ScenePhase, networkChanged: Bool = false) {
         switch phase {
         case .active:
+            isSceneActive = true
+            let wasBackgroundedLong = backgroundedAt.map { Date().timeIntervalSince($0) >= 5 } ?? false
+            backgroundedAt = nil
+            let effectiveNetworkChanged = networkChanged || pendingNetworkChangeOnForeground
+            pendingNetworkChangeOnForeground = false
             guard isPaired else { return }
             prewarmActiveConversationMarkdown()
             sceneLifecycleTask?.cancel()
             sceneLifecycleTask = Task {
-                if networkChanged {
+                if effectiveNetworkChanged {
                     await bridge.networkChanged()
                 } else {
-                    await bridge.prepareReconnect()
+                    await bridge.prepareReconnect(forceRestart: wasBackgroundedLong)
                 }
                 guard !Task.isCancelled else { return }
-                await refreshNotificationDiagnostics()
-                await syncPushStateOnForeground(reconcileLiveActivity: false)
                 await bridge.watch(true)
+                syncActiveChatWatch(forceRestart: effectiveNetworkChanged || wasBackgroundedLong)
                 await refreshAll(silent: true)
                 await refreshDirectPeerEndpoints()
                 startPollingLoop()
+                scheduleForegroundPushSync()
             }
         case .inactive:
+            isSceneActive = false
             flushComposerDrafts()
             pollTask?.cancel()
             pollTask = nil
         case .background:
+            isSceneActive = false
+            backgroundedAt = Date()
             flushComposerDrafts()
             pollTask?.cancel()
             pollTask = nil
+            pushSyncTask?.cancel()
+            pushSyncTask = nil
             sceneLifecycleTask?.cancel()
+            activeWatchedChatTarget = nil
             sceneLifecycleTask = Task {
                 await bridge.watch(false)
             }
@@ -675,10 +721,15 @@ final class LeverStore {
     }
 
     func handleNetworkChanged(isSatisfied: Bool = true) {
+        guard isSceneActive else {
+            pendingNetworkChangeOnForeground = true
+            return
+        }
         networkChangeTask?.cancel()
         networkChangeTask = Task {
             await bridge.networkChanged()
-            guard !Task.isCancelled, isPaired, isSatisfied else { return }
+            guard !Task.isCancelled, isPaired, isSatisfied, isSceneActive else { return }
+            syncActiveChatWatch(forceRestart: true)
             await refreshAll(silent: true)
         }
     }
@@ -969,11 +1020,13 @@ final class LeverStore {
         account = nil
         devices = []
         tasks = []
+        outboxDrainTask?.cancel()
+        outboxDrainTask = nil
+        outboxPendingCount = 0
         indexByDevice = [:]
-        privateIndexByDevice = [:]
-        indexCursors = [:]
+        syncCursorByDevice = [:]
+        latestProgressRevByKey = [:]
         chatRecordsByKey = [:]
-        chatCursorsByKey = [:]
         chatRouteStreamByKey = [:]
         queuedRunsByChatKey = [:]
         queuedRunsByTopicKey = [:]
@@ -1001,6 +1054,23 @@ final class LeverStore {
         localReadCursors = [:]
         hubClearedCursors = [:]
         localClearedCursors = [:]
+        localClearedRestoreBase = [:]
+        pendingReadSyncByDevice.removeAll()
+        pendingClearSyncByDevice.removeAll()
+        pendingPinSyncByDevice.removeAll()
+        failedSendCommandIds.removeAll()
+        coalescedRefreshFirstAt = nil
+        chatRefreshGeneration.removeAll()
+        pendingLiveProgressByKey.removeAll()
+        liveProgressFlushTask?.cancel()
+        liveProgressFlushTask = nil
+        for task in targetedIndexSyncTaskByDevice.values { task.cancel() }
+        targetedIndexSyncTaskByDevice.removeAll()
+        for task in targetedChatRefreshTaskByKey.values { task.cancel() }
+        targetedChatRefreshTaskByKey.removeAll()
+        activeWatchedChatTarget = nil
+        pushSyncTask?.cancel()
+        pushSyncTask = nil
         providersByDevice = [:]
         skillsByScopeKey = [:]
         starredModelsByDevice = [:]
@@ -1210,18 +1280,43 @@ final class LeverStore {
     // MARK: - Helpers
 
     func showBanner(_ message: String) {
+        showBanner(message, actionLabel: nil, duration: 2.6, action: nil)
+    }
+
+    func showBanner(
+        _ message: String,
+        actionLabel: String?,
+        duration: Double = 4.2,
+        action: (() -> Void)?
+    ) {
         bannerTask?.cancel()
+        bannerActionHandler = action
         withAnimation(.easeOut(duration: 0.2)) {
             lastSyncBanner = message
+            lastSyncBannerActionLabel = action != nil ? actionLabel : nil
         }
+        let nanos = UInt64(max(1.0, duration) * 1_000_000_000)
         bannerTask = Task {
-            try? await Task.sleep(nanoseconds: 2_600_000_000)
+            try? await Task.sleep(nanoseconds: nanos)
             if !Task.isCancelled {
+                bannerActionHandler = nil
                 withAnimation(.easeOut(duration: 0.2)) {
                     lastSyncBanner = nil
+                    lastSyncBannerActionLabel = nil
                 }
             }
         }
+    }
+
+    func triggerBannerAction() {
+        let handler = bannerActionHandler
+        bannerTask?.cancel()
+        bannerActionHandler = nil
+        withAnimation(.easeOut(duration: 0.18)) {
+            lastSyncBanner = nil
+            lastSyncBannerActionLabel = nil
+        }
+        handler?()
     }
 
     func urlEncode(_ value: String) -> String {
@@ -1236,9 +1331,13 @@ final class LeverStore {
     func saveScrollState(_ state: SavedTimelineScrollState, forKey key: String) {
         guard !key.isEmpty else { return }
         if state.isAtBottom {
-            savedScrollStateByKey[key] = SavedTimelineScrollState(isAtBottom: true, anchorViewID: nil)
+            savedScrollStateByKey[key] = SavedTimelineScrollState(isAtBottom: true, anchorViewID: nil, anchorOffsetFromTop: 0)
         } else if let anchor = state.anchorViewID, !anchor.isEmpty {
-            savedScrollStateByKey[key] = SavedTimelineScrollState(isAtBottom: false, anchorViewID: anchor)
+            savedScrollStateByKey[key] = SavedTimelineScrollState(
+                isAtBottom: false,
+                anchorViewID: anchor,
+                anchorOffsetFromTop: state.anchorOffsetFromTop
+            )
         }
     }
 }

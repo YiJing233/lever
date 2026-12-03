@@ -26,12 +26,129 @@ extension LeverStore {
 
     func effectiveClearedCursor(deviceId: String, session: ArchiveRecord) -> Int64 {
         let key = "\(deviceId):\(session.id)"
+        let server = max(session.clearedSequence ?? 0, hubClearedCursors[deviceId]?[session.id] ?? 0)
         if let local = localClearedCursors[key] {
-            if local == 0 { return 0 }
-            let server = max(session.clearedSequence ?? 0, hubClearedCursors[deviceId]?[session.id] ?? 0)
+            if local == 0 {
+                // Honor desktop clears that happened *after* the local restore action.
+                let restoreBase = localClearedRestoreBase[key] ?? 0
+                if server > restoreBase {
+                    return server
+                }
+                return 0
+            }
             return max(local, server)
         }
-        return max(session.clearedSequence ?? 0, hubClearedCursors[deviceId]?[session.id] ?? 0)
+        return server
+    }
+
+    @discardableResult
+    func reconcileClearedState(deviceId: String, records: [ArchiveRecord], spacePath sPath: String?) -> Bool {
+        let prefix = "\(deviceId):"
+        let localEntries = localClearedCursors.filter { $0.key.hasPrefix(prefix) }
+        guard !localEntries.isEmpty else { return false }
+        var sessionsById: [String: ArchiveRecord] = [:]
+        for r in records where r.kind == "session" {
+            sessionsById[r.id] = r
+        }
+        let overlay = activeSessionOverlay(for: deviceId)
+        let now = Date()
+        var changed = false
+        var resyncClearMarks: [ClearMark] = []
+        var resyncReadMarks: [ReadMark] = []
+
+        for (key, localVal) in localEntries {
+            let sessionId = String(key.dropFirst(prefix.count))
+            if localVal == 0 {
+                // Keep restore override while a restore request is still queued for retry.
+                if pendingClearSyncByDevice[deviceId]?[sessionId] == 0 { continue }
+                let serverClear = sessionsById[sessionId]?.clearedSequence ?? 0
+                let hubClear = hubClearedCursors[deviceId]?[sessionId] ?? 0
+                let server = max(serverClear, hubClear)
+                let base = localClearedRestoreBase[key] ?? 0
+                if sessionsById[sessionId] == nil || server == 0 || server > base {
+                    localClearedCursors.removeValue(forKey: key)
+                    localClearedRestoreBase.removeValue(forKey: key)
+                    clearReconcileBackoffByKey.removeValue(forKey: key)
+                    changed = true
+                } else if (clearReconcileBackoffByKey[key] ?? .distantPast).addingTimeInterval(15) <= now {
+                    // Persisted restore survived an app restart or failed sync; retry syncing to Host/Hub.
+                    clearReconcileBackoffByKey[key] = now
+                    resyncClearMarks.append(ClearMark(sessionId: sessionId, sequence: 0))
+                }
+                continue
+            }
+
+            guard let sess = sessionsById[sessionId] else {
+                localClearedCursors.removeValue(forKey: key)
+                localClearedRestoreBase.removeValue(forKey: key)
+                clearReconcileBackoffByKey.removeValue(forKey: key)
+                pendingClearSyncByDevice[deviceId]?.removeValue(forKey: sessionId)
+                changed = true
+                continue
+            }
+            let serverClear = sess.clearedSequence ?? 0
+            let unreadSeq = sess.unreadSequence ?? 0
+            if serverClear >= localVal {
+                // Host confirmed this clear; drop local override so future Desktop restores take effect immediately.
+                localClearedCursors.removeValue(forKey: key)
+                localClearedRestoreBase.removeValue(forKey: key)
+                clearReconcileBackoffByKey.removeValue(forKey: key)
+                changed = true
+                continue
+            }
+            let activeState = effectiveSessionActiveState(deviceId: deviceId, session: sess, overlay: overlay)
+            if unreadSeq > localVal || isTopicPinned(deviceId: deviceId, session: sess) || activeState.blocked {
+                // Superseded by newer activity or blocked/pinned on Host; drop stale local clear.
+                localClearedCursors.removeValue(forKey: key)
+                localClearedRestoreBase.removeValue(forKey: key)
+                clearReconcileBackoffByKey.removeValue(forKey: key)
+                pendingClearSyncByDevice[deviceId]?.removeValue(forKey: sessionId)
+                changed = true
+                continue
+            }
+            if pendingClearSyncByDevice[deviceId]?[sessionId] == nil,
+               (clearReconcileBackoffByKey[key] ?? .distantPast).addingTimeInterval(15) <= now {
+                clearReconcileBackoffByKey[key] = now
+                let targetSeq = max(localVal, unreadSeq, 1)
+                resyncClearMarks.append(ClearMark(sessionId: sessionId, sequence: targetSeq))
+                if unreadSeq > 0 && unreadSeq > (sess.readSequence ?? 0) {
+                    resyncReadMarks.append(ReadMark(sessionId: sessionId, sequence: unreadSeq))
+                }
+            }
+        }
+
+        if pendingClearSyncByDevice[deviceId]?.isEmpty == true {
+            pendingClearSyncByDevice.removeValue(forKey: deviceId)
+        }
+        if changed {
+            db.saveKV(localClearedCursors, forKey: "cleared_cursors")
+            db.saveKV(localClearedRestoreBase, forKey: "cleared_restore_base")
+        }
+        if !resyncClearMarks.isEmpty, let sPath {
+            let revision = workspaceRevision
+            Task { [weak self] in
+                guard let self, self.workspaceRevision == revision else { return }
+                if !resyncReadMarks.isEmpty {
+                    for start in stride(from: 0, to: resyncReadMarks.count, by: 200) {
+                        let slice = Array(resyncReadMarks[start..<min(start + 200, resyncReadMarks.count)])
+                        await self.syncReadMarks(
+                            deviceId: deviceId,
+                            spacePath: sPath,
+                            payload: ReadSyncRequest(deviceId: deviceId, items: slice)
+                        )
+                    }
+                }
+                for start in stride(from: 0, to: resyncClearMarks.count, by: 200) {
+                    let slice = Array(resyncClearMarks[start..<min(start + 200, resyncClearMarks.count)])
+                    await self.syncClearMarks(
+                        deviceId: deviceId,
+                        spacePath: sPath,
+                        payload: ClearSyncRequest(deviceId: deviceId, items: slice)
+                    )
+                }
+            }
+        }
+        return changed
     }
 
     // MARK: - Bidirectional Topic Pinning
@@ -127,6 +244,7 @@ extension LeverStore {
         }
 
         guard let sPath = spacePath, hasNativeOwner(deviceId) else { return }
+        pendingPinSyncByDevice[deviceId, default: [:]][topicId] = nextPinnedAt
         let previousTask = topicPinSyncTasksByKey[key]
         let payload = PinSyncRequest(
             deviceId: deviceId,
@@ -138,7 +256,17 @@ extension LeverStore {
                 await previousTask.value
             }
             guard !Task.isCancelled, let self, self.workspaceRevision == revision else { return }
-            try? await self.bridge.requestVoid("POST", path: "\(sPath)/nodes/\(deviceId)/pinned", body: payload)
+            do {
+                try await self.bridge.requestVoid("POST", path: "\(sPath)/nodes/\(deviceId)/pinned", body: payload)
+                if self.pendingPinSyncByDevice[deviceId]?[topicId] == nextPinnedAt {
+                    self.pendingPinSyncByDevice[deviceId]?.removeValue(forKey: topicId)
+                    if self.pendingPinSyncByDevice[deviceId]?.isEmpty == true {
+                        self.pendingPinSyncByDevice.removeValue(forKey: deviceId)
+                    }
+                }
+            } catch {
+                // Retained in pendingPinSyncByDevice for retry on next refresh.
+            }
         }
         topicPinSyncTasksByKey[key] = task
         Task { [weak self] in
@@ -188,6 +316,10 @@ extension LeverStore {
             task.cancel()
             topicPinSyncTasksByKey.removeValue(forKey: k)
         }
+        pendingPinSyncByDevice.removeValue(forKey: deviceId)
+        pendingReadSyncByDevice.removeValue(forKey: deviceId)
+        pendingClearSyncByDevice.removeValue(forKey: deviceId)
+        clearReconcileBackoffByKey = clearReconcileBackoffByKey.filter { !$0.key.hasPrefix(prefix) }
     }
 
     func pruneTopicPinState(retainingDeviceIds retained: Set<String>) {
@@ -428,8 +560,10 @@ extension LeverStore {
         for m in normalized {
             let key = "\(deviceId):\(m.sessionId)"
             localClearedCursors[key] = max(localClearedCursors[key] ?? 0, m.sequence)
+            localClearedRestoreBase.removeValue(forKey: key)
         }
         db.saveKV(localClearedCursors, forKey: "cleared_cursors")
+        db.saveKV(localClearedRestoreBase, forKey: "cleared_restore_base")
         invalidateDerivedProjections(deviceId: deviceId)
         guard let sPath = spacePath else { return }
         let clearPayload = ClearSyncRequest(deviceId: deviceId, items: normalized)
@@ -438,7 +572,7 @@ extension LeverStore {
             if let readPayload {
                 await syncReadMarks(deviceId: deviceId, spacePath: sPath, payload: readPayload)
             }
-            try? await bridge.requestVoid("POST", path: "\(sPath)/cleared", body: clearPayload)
+            await syncClearMarks(deviceId: deviceId, spacePath: sPath, payload: clearPayload)
         }
     }
 
@@ -491,17 +625,27 @@ extension LeverStore {
         let ids = sessionIds.filter { !$0.isEmpty }
         guard !ids.isEmpty else { return }
         Haptics.light()
+        let serverBySession = Dictionary(
+            mergedIndex(for: deviceId)
+                .filter { $0.kind == "session" }
+                .map { ($0.id, $0.clearedSequence ?? 0) },
+            uniquingKeysWith: max
+        )
         let marks = ids.map { ClearMark(sessionId: $0, sequence: 0) }
         for id in ids {
-            localClearedCursors["\(deviceId):\(id)"] = 0
+            let key = "\(deviceId):\(id)"
+            let currentServer = max(serverBySession[id] ?? 0, hubClearedCursors[deviceId]?[id] ?? 0)
+            localClearedCursors[key] = 0
+            localClearedRestoreBase[key] = currentServer
         }
         db.saveKV(localClearedCursors, forKey: "cleared_cursors")
+        db.saveKV(localClearedRestoreBase, forKey: "cleared_restore_base")
         invalidateDerivedProjections(deviceId: deviceId)
         if let banner { showBanner(banner) }
         guard let sPath = spacePath else { return }
         let payload = ClearSyncRequest(deviceId: deviceId, items: marks)
         Task {
-            try? await bridge.requestVoid("POST", path: "\(sPath)/cleared", body: payload)
+            await syncClearMarks(deviceId: deviceId, spacePath: sPath, payload: payload)
         }
     }
 
@@ -544,16 +688,157 @@ extension LeverStore {
         }
     }
 
+    private func enqueuePendingReadSync(deviceId: String, items: [ReadMark]) {
+        for item in items where !item.sessionId.isEmpty && item.sequence > 0 {
+            let cur = pendingReadSyncByDevice[deviceId]?[item.sessionId] ?? 0
+            if item.sequence > cur {
+                pendingReadSyncByDevice[deviceId, default: [:]][item.sessionId] = item.sequence
+            }
+        }
+    }
+
+    private func clearPendingReadSync(deviceId: String, items: [ReadMark]) {
+        guard var pending = pendingReadSyncByDevice[deviceId] else { return }
+        for item in items {
+            if let cur = pending[item.sessionId], cur <= item.sequence {
+                pending.removeValue(forKey: item.sessionId)
+            }
+        }
+        if pending.isEmpty {
+            pendingReadSyncByDevice.removeValue(forKey: deviceId)
+        } else {
+            pendingReadSyncByDevice[deviceId] = pending
+        }
+    }
+
+    private func enqueuePendingClearSync(deviceId: String, items: [ClearMark]) {
+        for item in items where !item.sessionId.isEmpty {
+            pendingClearSyncByDevice[deviceId, default: [:]][item.sessionId] = item.sequence
+        }
+    }
+
+    private func clearPendingClearSync(deviceId: String, items: [ClearMark]) {
+        guard var pending = pendingClearSyncByDevice[deviceId] else { return }
+        for item in items {
+            if pending[item.sessionId] == item.sequence {
+                pending.removeValue(forKey: item.sessionId)
+            }
+        }
+        if pending.isEmpty {
+            pendingClearSyncByDevice.removeValue(forKey: deviceId)
+        } else {
+            pendingClearSyncByDevice[deviceId] = pending
+        }
+    }
+
+    func flushPendingStateSync(spacePath sPath: String) async {
+        let readSnapshot = pendingReadSyncByDevice
+        for (deviceId, marksMap) in readSnapshot where !marksMap.isEmpty {
+            let items = marksMap.map { ReadMark(sessionId: $0.key, sequence: $0.value) }
+            await syncReadMarks(deviceId: deviceId, spacePath: sPath, payload: ReadSyncRequest(deviceId: deviceId, items: items))
+        }
+        let clearSnapshot = pendingClearSyncByDevice
+        for (deviceId, marksMap) in clearSnapshot where !marksMap.isEmpty {
+            let items = marksMap.map { ClearMark(sessionId: $0.key, sequence: $0.value) }
+            await syncClearMarks(deviceId: deviceId, spacePath: sPath, payload: ClearSyncRequest(deviceId: deviceId, items: items))
+        }
+        let pinSnapshot = pendingPinSyncByDevice
+        for (deviceId, pinsMap) in pinSnapshot where !pinsMap.isEmpty && hasNativeOwner(deviceId) {
+            let items = pinsMap.map { PinMark(sessionId: $0.key, pinnedAt: $0.value) }
+            do {
+                try await bridge.requestVoid("POST", path: "\(sPath)/nodes/\(deviceId)/pinned", body: PinSyncRequest(deviceId: deviceId, items: items))
+                for item in items {
+                    if pendingPinSyncByDevice[deviceId]?[item.sessionId] == item.pinnedAt {
+                        pendingPinSyncByDevice[deviceId]?.removeValue(forKey: item.sessionId)
+                    }
+                }
+                if pendingPinSyncByDevice[deviceId]?.isEmpty == true {
+                    pendingPinSyncByDevice.removeValue(forKey: deviceId)
+                }
+            } catch {
+                // Keep queued for next refresh.
+            }
+        }
+    }
+
     private func syncReadMarks(deviceId: String, spacePath sPath: String, payload: ReadSyncRequest) async {
+        enqueuePendingReadSync(deviceId: deviceId, items: payload.items)
+        var peerSynced = false
+        var hubSynced = false
         if hasNativeOwner(deviceId) {
             do {
                 try await bridge.requestVoid("POST", path: "\(sPath)/nodes/\(deviceId)/read", body: payload)
-                return
+                peerSynced = true
             } catch {
                 if isDirectMode { return }
             }
         }
-        try? await bridge.requestVoid("POST", path: "\(sPath)/read", body: payload)
+        if !isDirectMode {
+            do {
+                try await bridge.requestVoid("POST", path: "\(sPath)/read", body: payload)
+                hubSynced = true
+            } catch {
+                // Retry on next refresh if both failed.
+            }
+        }
+        let succeeded = hasNativeOwner(deviceId) ? (peerSynced && (isDirectMode || hubSynced)) : hubSynced
+        if succeeded {
+            clearPendingReadSync(deviceId: deviceId, items: payload.items)
+        }
+    }
+
+    private func syncClearMarks(deviceId: String, spacePath sPath: String, payload: ClearSyncRequest) async {
+        enqueuePendingClearSync(deviceId: deviceId, items: payload.items)
+        var peerSynced = false
+        var hubSynced = false
+        if hasNativeOwner(deviceId) {
+            do {
+                try await bridge.requestVoid("POST", path: "\(sPath)/nodes/\(deviceId)/cleared", body: payload)
+                peerSynced = true
+            } catch {
+                if isDirectMode { return }
+            }
+        }
+        let needsHubSync = !isDirectMode && (!peerSynced || payload.items.contains { mark in
+            (mark.sequence == 0 && (hubClearedCursors[deviceId]?[mark.sessionId] ?? 0) > 0) || mark.sequence > 0
+        })
+        if needsHubSync {
+            do {
+                try await bridge.requestVoid("POST", path: "\(sPath)/cleared", body: payload)
+                hubSynced = true
+                var hubMap = hubClearedCursors[deviceId] ?? [:]
+                var hubChanged = false
+                for mark in payload.items where !mark.sessionId.isEmpty {
+                    if mark.sequence <= 0 {
+                        if hubMap.removeValue(forKey: mark.sessionId) != nil {
+                            hubChanged = true
+                        }
+                    } else {
+                        let nextSeq = max(hubMap[mark.sessionId] ?? 0, mark.sequence)
+                        if hubMap[mark.sessionId] != nextSeq {
+                            hubMap[mark.sessionId] = nextSeq
+                            hubChanged = true
+                        }
+                    }
+                }
+                if hubChanged {
+                    if hubMap.isEmpty {
+                        hubClearedCursors.removeValue(forKey: deviceId)
+                    } else {
+                        hubClearedCursors[deviceId] = hubMap
+                    }
+                    db.saveKV(hubClearedCursors, forKey: "hub_cleared_cursors")
+                }
+            } catch {
+                // Retry on next refresh.
+            }
+        } else {
+            hubSynced = true
+        }
+        let succeeded = hasNativeOwner(deviceId) ? (peerSynced && hubSynced) : hubSynced
+        if succeeded {
+            clearPendingClearSync(deviceId: deviceId, items: payload.items)
+        }
     }
 
     func markAgentRead(_ row: AgentFeedRow) {

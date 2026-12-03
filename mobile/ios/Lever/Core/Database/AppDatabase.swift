@@ -46,6 +46,68 @@ final class AppDatabase: Sendable {
                 DELETE FROM kv WHERE key GLOB 'run_steps:*:*';
                 """)
         }
+        migrator.registerMigration("works-notes-v1") { db in
+            try db.execute(sql: """
+                CREATE TABLE IF NOT EXISTS note_docs(
+                    device_id TEXT NOT NULL,
+                    note_id TEXT NOT NULL,
+                    title TEXT NOT NULL DEFAULT '',
+                    project TEXT NOT NULL DEFAULT '',
+                    state TEXT NOT NULL DEFAULT 'active',
+                    version TEXT NOT NULL DEFAULT '',
+                    updated_at INTEGER NOT NULL DEFAULT 0,
+                    plain_text TEXT NOT NULL DEFAULT '',
+                    payload BLOB NOT NULL,
+                    PRIMARY KEY(device_id, note_id)
+                );
+                CREATE INDEX IF NOT EXISTS idx_note_docs_device_state ON note_docs(device_id, state, updated_at DESC);
+                CREATE VIRTUAL TABLE IF NOT EXISTS note_search USING fts5(terms, tokenize='unicode61');
+                CREATE TRIGGER IF NOT EXISTS remove_note_search AFTER DELETE ON note_docs BEGIN
+                    DELETE FROM note_search WHERE rowid = old.rowid;
+                END;
+                """)
+            let rows = try Row.fetchAll(db, sql: "SELECT key, payload, updated_at FROM kv WHERE key LIKE 'note:%'")
+            let decoder = JSONDecoder()
+            for row in rows {
+                let rawKey: String = row["key"]
+                let suffix = String(rawKey.dropFirst(5))
+                guard let pipe = suffix.firstIndex(of: "|") else { continue }
+                let deviceId = String(suffix[..<pipe])
+                let noteId = String(suffix[suffix.index(after: pipe)...])
+                guard !deviceId.isEmpty, !noteId.isEmpty else { continue }
+                let payload: Data = row["payload"]
+                guard let note = try? decoder.decode(TaskNote.self, from: payload) else { continue }
+                let plainText = note.content.plainText
+                let updatedAt: Int64 = (row["updated_at"] as Int64? ?? 0) * 1000
+                try Self.upsertNoteDocRow(
+                    db,
+                    device: deviceId,
+                    note: note,
+                    plainText: plainText,
+                    updatedAt: updatedAt,
+                    payload: payload
+                )
+            }
+            try db.execute(sql: "DELETE FROM kv WHERE key LIKE 'note:%'")
+        }
+        migrator.registerMigration("durable-outbox-v1") { db in
+            try db.execute(sql: """
+                CREATE TABLE IF NOT EXISTS outbox(
+                    id TEXT PRIMARY KEY,
+                    device_id TEXT NOT NULL,
+                    scope_key TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    payload BLOB NOT NULL,
+                    state TEXT NOT NULL DEFAULT 'queued',
+                    enqueue_started INTEGER NOT NULL DEFAULT 0,
+                    attempts INTEGER NOT NULL DEFAULT 0,
+                    error TEXT NOT NULL DEFAULT '',
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_outbox_pending ON outbox(state, created_at ASC);
+                """)
+        }
         try migrator.migrate(pool)
         try LegacyCacheMigrator.migrate(legacy, into: pool)
         return pool
@@ -61,6 +123,111 @@ final class AppDatabase: Sendable {
         writer.async {
             do { try Self.pool.get().write(work) }
             catch { Self.log.error("Cache write failed: \(error.localizedDescription, privacy: .private)") }
+        }
+    }
+
+    private func writeAwait(_ work: @escaping @Sendable (Database) throws -> Void) async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            writer.async {
+                do { try Self.pool.get().write(work) }
+                catch { Self.log.error("Cache write failed: \(error.localizedDescription, privacy: .private)") }
+                continuation.resume()
+            }
+        }
+    }
+
+    // MARK: - Durable Outbox
+
+    struct OutboxRow: Sendable {
+        let id: String
+        let deviceId: String
+        let scopeKey: String
+        let kind: String
+        let payload: Data
+        let state: String
+        let enqueueStarted: Bool
+        let attempts: Int
+        let error: String
+        let createdAt: Double
+        let updatedAt: Double
+    }
+
+    func upsertOutbox(_ row: OutboxRow) async {
+        await writeAwait { db in
+            try db.execute(sql: """
+                INSERT INTO outbox(id, device_id, scope_key, kind, payload, state, enqueue_started, attempts, error, created_at, updated_at)
+                VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    state = excluded.state,
+                    enqueue_started = MAX(outbox.enqueue_started, excluded.enqueue_started),
+                    attempts = excluded.attempts,
+                    error = excluded.error,
+                    updated_at = excluded.updated_at
+                """, arguments: [
+                    row.id,
+                    row.deviceId,
+                    row.scopeKey,
+                    row.kind,
+                    row.payload,
+                    row.state,
+                    row.enqueueStarted ? 1 : 0,
+                    row.attempts,
+                    row.error,
+                    row.createdAt,
+                    row.updatedAt,
+                ])
+        }
+    }
+
+    func markOutboxEnqueueStarted(id: String) async {
+        let now = Date().timeIntervalSince1970
+        await writeAwait { db in
+            try db.execute(
+                sql: "UPDATE outbox SET enqueue_started = 1, state = 'sending', updated_at = ? WHERE id = ?",
+                arguments: [now, id]
+            )
+        }
+    }
+
+    func updateOutboxState(id: String, state: String, attempts: Int, error: String) {
+        let now = Date().timeIntervalSince1970
+        write { db in
+            try db.execute(
+                sql: "UPDATE outbox SET state = ?, attempts = ?, error = ?, updated_at = ? WHERE id = ?",
+                arguments: [state, attempts, error, now, id]
+            )
+        }
+    }
+
+    func deleteOutbox(id: String) {
+        write { db in
+            try db.execute(sql: "DELETE FROM outbox WHERE id = ?", arguments: [id])
+        }
+    }
+
+    func loadPendingOutbox() async -> [OutboxRow] {
+        await read([]) { db in
+            let rows = try Row.fetchAll(db, sql: """
+                SELECT id, device_id, scope_key, kind, payload, state, enqueue_started, attempts, error, created_at, updated_at
+                FROM outbox
+                WHERE state IN ('queued', 'sending')
+                ORDER BY created_at ASC, id ASC
+                """)
+            return rows.map { row in
+                OutboxRow(
+                    id: row["id"],
+                    deviceId: row["device_id"],
+                    scopeKey: row["scope_key"],
+                    kind: row["kind"],
+                    payload: row["payload"],
+                    state: row["state"],
+                    enqueueStarted: (row["enqueue_started"] as Int64? ?? 0) != 0,
+                    attempts: Int(row["attempts"] as Int64? ?? 0),
+                    error: row["error"] ?? "",
+                    createdAt: row["created_at"] ?? 0,
+                    updatedAt: row["updated_at"] ?? 0
+                )
+            }
         }
     }
 
@@ -110,6 +277,130 @@ final class AppDatabase: Sendable {
 
     func deleteKV(_ key: String) {
         write { db in try db.execute(sql: "DELETE FROM kv WHERE key=?", arguments: [key]) }
+    }
+
+    // MARK: - Structured Notes & FTS5 Search
+
+    struct NoteDocIndexRow: Sendable {
+        let deviceId: String
+        let noteId: String
+        let version: String
+        let plainText: String
+        let updatedAt: Int64
+    }
+
+    private static func upsertNoteDocRow(
+        _ db: Database,
+        device: String,
+        note: TaskNote,
+        plainText: String,
+        updatedAt: Int64,
+        payload: Data
+    ) throws {
+        let rowID = try Int64.fetchOne(db, sql: """
+            INSERT INTO note_docs(device_id, note_id, title, project, state, version, updated_at, plain_text, payload)
+            VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(device_id, note_id) DO UPDATE SET
+                title = excluded.title,
+                project = excluded.project,
+                state = excluded.state,
+                version = excluded.version,
+                updated_at = CASE WHEN excluded.updated_at > 0 THEN excluded.updated_at ELSE note_docs.updated_at END,
+                plain_text = excluded.plain_text,
+                payload = excluded.payload
+            RETURNING rowid
+            """, arguments: [
+                device,
+                note.id,
+                note.title,
+                note.project ?? "",
+                note.state ?? "active",
+                note.version,
+                updatedAt,
+                plainText,
+                payload,
+            ])
+        if let rowID {
+            try db.execute(sql: "DELETE FROM note_search WHERE rowid=?", arguments: [rowID])
+            let terms = searchTerms([note.title, note.project ?? "", plainText].joined(separator: " "))
+            if !terms.isEmpty {
+                try db.execute(sql: "INSERT INTO note_search(rowid, terms) VALUES(?, ?)", arguments: [rowID, terms])
+            }
+        }
+    }
+
+    func saveNoteDoc(device: String, note: TaskNote, plainText: String, updatedAt: Int64 = 0) {
+        write { db in
+            let payload = try JSONEncoder().encode(note)
+            try Self.upsertNoteDocRow(db, device: device, note: note, plainText: plainText, updatedAt: updatedAt, payload: payload)
+        }
+    }
+
+    func loadNoteDoc(device: String, noteId: String) async -> TaskNote? {
+        await read(nil) { db in
+            if let data = try Data.fetchOne(db, sql: "SELECT payload FROM note_docs WHERE device_id=? AND note_id=?", arguments: [device, noteId]) {
+                return try JSONDecoder().decode(TaskNote.self, from: data)
+            }
+            return nil
+        }
+    }
+
+    func loadNoteIndexRows(devices: [String]) async -> [NoteDocIndexRow] {
+        guard !devices.isEmpty else { return [] }
+        return await read([]) { db in
+            let placeholders = devices.map { _ in "?" }.joined(separator: ",")
+            let rows = try Row.fetchAll(db, sql: """
+                SELECT device_id, note_id, version, plain_text, updated_at
+                FROM note_docs
+                WHERE device_id IN (\(placeholders))
+                """, arguments: StatementArguments(devices))
+            return rows.map { row in
+                NoteDocIndexRow(
+                    deviceId: row["device_id"],
+                    noteId: row["note_id"],
+                    version: row["version"],
+                    plainText: row["plain_text"],
+                    updatedAt: row["updated_at"]
+                )
+            }
+        }
+    }
+
+    func searchNotes(_ query: String, devices: [String]? = nil) async -> [(deviceId: String, noteId: String)] {
+        let words = query.split(whereSeparator: \.isWhitespace).prefix(12).map {
+            Self.searchTerms(String($0.prefix(100))).replacingOccurrences(of: "\"", with: "\"\"")
+        }
+        guard !words.isEmpty else { return [] }
+        let pattern = words.map { "\"\($0)\"*" }.joined(separator: " AND ")
+        return await read([]) { db in
+            if let devices, !devices.isEmpty {
+                let placeholders = devices.map { _ in "?" }.joined(separator: ",")
+                var args: [DatabaseValueConvertible] = [pattern]
+                args.append(contentsOf: devices)
+                let rows = try Row.fetchAll(db, sql: """
+                    SELECT n.device_id, n.note_id
+                    FROM note_search
+                    JOIN note_docs n ON n.rowid = note_search.rowid
+                    WHERE note_search MATCH ? AND n.device_id IN (\(placeholders))
+                    ORDER BY rank LIMIT 200
+                    """, arguments: StatementArguments(args))
+                return rows.map { ($0["device_id"], $0["note_id"]) }
+            }
+            let rows = try Row.fetchAll(db, sql: """
+                SELECT n.device_id, n.note_id
+                FROM note_search
+                JOIN note_docs n ON n.rowid = note_search.rowid
+                WHERE note_search MATCH ?
+                ORDER BY rank LIMIT 200
+                """, arguments: [pattern])
+            return rows.map { ($0["device_id"], $0["note_id"]) }
+        }
+    }
+
+    func deleteNoteDoc(device: String, noteId: String) {
+        write { db in
+            try db.execute(sql: "DELETE FROM note_docs WHERE device_id=? AND note_id=?", arguments: [device, noteId])
+        }
     }
 
     static func insert(_ db: Database, scope: String, records: [ArchiveRecord]) throws {
@@ -217,9 +508,21 @@ final class AppDatabase: Sendable {
             for device in try String.fetchAll(db, sql: "SELECT DISTINCT device_id FROM run_steps") where !ids.contains(device) {
                 try db.execute(sql: "DELETE FROM run_steps WHERE device_id=?", arguments: [device])
             }
+            for device in try String.fetchAll(db, sql: "SELECT DISTINCT device_id FROM note_docs") where !ids.contains(device) {
+                try db.execute(sql: "DELETE FROM note_docs WHERE device_id=?", arguments: [device])
+            }
+            for device in try String.fetchAll(db, sql: "SELECT DISTINCT device_id FROM outbox") where !ids.contains(device) {
+                try db.execute(sql: "DELETE FROM outbox WHERE device_id=?", arguments: [device])
+            }
             for key in try String.fetchAll(db, sql: "SELECT key FROM kv")
-            where (key.hasPrefix("index_cursor:") || key.hasPrefix("chat_cursor:")) &&
-                !ids.contains(where: { key == "index_cursor:\($0)" || key.hasPrefix("chat_cursor:\($0)|") }) {
+            where ((key.hasPrefix("index_cursor:") || key.hasPrefix("chat_cursor:") || key.hasPrefix("works:") || key.hasPrefix("automations:") || key.hasPrefix("handover:")) &&
+                !ids.contains(where: {
+                    key == "index_cursor:\($0)" ||
+                    key.hasPrefix("chat_cursor:\($0)|") ||
+                    key == "works:\($0)" ||
+                    key == "automations:\($0)" ||
+                    key.hasPrefix("handover:\($0)|")
+                })) {
                 try db.execute(sql: "DELETE FROM kv WHERE key=?", arguments: [key])
             }
         }
@@ -228,7 +531,7 @@ final class AppDatabase: Sendable {
 
     func clearAll() {
         write { db in
-            try db.execute(sql: "DELETE FROM records; DELETE FROM kv; DELETE FROM run_steps")
+            try db.execute(sql: "DELETE FROM records; DELETE FROM kv; DELETE FROM run_steps; DELETE FROM note_docs; DELETE FROM outbox")
             let support = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: false)
             let legacy = support.appendingPathComponent("LeverCache", isDirectory: true)
             if FileManager.default.fileExists(atPath: legacy.path) { try? FileManager.default.removeItem(at: legacy) }

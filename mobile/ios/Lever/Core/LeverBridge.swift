@@ -22,8 +22,30 @@ struct CoreEvent: Sendable {
 private struct Envelope<T: Decodable>: Decodable {
     let ok: Bool
     let data: T?
+    let source: String?
     let error: String?
     let status: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case ok, data, source, error, status
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        ok = try c.decode(Bool.self, forKey: .ok)
+        source = try c.decodeIfPresent(String.self, forKey: .source)
+        error = try c.decodeIfPresent(String.self, forKey: .error)
+        status = try c.decodeIfPresent(Int.self, forKey: .status)
+        if ok, c.contains(.data) {
+            if try c.decodeNil(forKey: .data) {
+                data = JSONValue.null as? T
+            } else {
+                data = try c.decode(T.self, forKey: .data)
+            }
+        } else {
+            data = try c.decodeIfPresent(T.self, forKey: .data)
+        }
+    }
 }
 
 private struct RawEnvelope: Decodable {
@@ -33,13 +55,21 @@ private struct RawEnvelope: Decodable {
 }
 
 /// Async Swift bridge around LeverCore.xcframework (Go transport, signing, LAN/Hub routing).
+///
+/// Blocking Go CGO calls run on a dedicated I/O DispatchQueue instead of Swift's
+/// cooperative thread pool, and support immediate Go context cancellation when
+/// their enclosing Swift Task is cancelled.
 final class LeverBridge: @unchecked Sendable {
     static let shared = LeverBridge()
 
     private let lock = NSLock()
+    private let ioQueue = DispatchQueue(label: "lever.core.io", qos: .userInitiated, attributes: .concurrent)
+    private let lifecycleQueue = DispatchQueue(label: "lever.core.lifecycle", qos: .userInitiated)
     private var continuations: [UUID: AsyncStream<CoreEvent>.Continuation] = [:]
     private var initialized = false
     private var credentialRevision = 0
+    private var nextRequestID: UInt64 = 1
+    private var watchGeneration: UInt64 = 0
 
     func invalidateRequests() { lock.withLock { credentialRevision &+= 1 } }
 
@@ -113,14 +143,14 @@ final class LeverBridge: @unchecked Sendable {
     }
 
     func status() async throws -> CoreStatus {
-        try await runBlocking {
+        try await runBlocking { _ in
             let ptr = LeverCore_Status()
-            return try self.decodeEnvelope(ptr, as: CoreStatus.self)
+            return try self.decodeEnvelope(ptr, as: CoreStatus.self).value
         }
     }
 
     func pair(link: String, deviceName: String) async throws {
-        try await runBlocking {
+        try await runBlocking { _ in
             let ptr = self.withMutableCString(link) { cLink in
                 self.withMutableCString(deviceName) { cName in
                     LeverCore_Pair(cLink, cName)
@@ -131,13 +161,17 @@ final class LeverBridge: @unchecked Sendable {
     }
 
     func unpair() async throws {
-        try await runBlocking {
+        try await runBlocking { _ in
             let ptr = LeverCore_Unpair()
             _ = try self.decodeEnvelope(ptr, as: Bool.self)
         }
     }
 
     func request<T: Decodable>(_ method: String, path: String, body: Encodable? = nil, as type: T.Type = T.self) async throws -> T {
+        try await requestWithSource(method, path: path, body: body, as: type).value
+    }
+
+    func requestWithSource<T: Decodable>(_ method: String, path: String, body: Encodable? = nil, as type: T.Type = T.self) async throws -> (value: T, fromCache: Bool) {
         let bodyString: String
         if let body {
             let data = try JSONEncoder().encode(AnyEncodable(body))
@@ -145,11 +179,11 @@ final class LeverBridge: @unchecked Sendable {
         } else {
             bodyString = ""
         }
-        return try await runBlocking {
+        return try await runBlocking(cancellable: true) { reqID in
             let ptr = self.withMutableCString(method) { cMethod in
                 self.withMutableCString(path) { cPath in
                     self.withMutableCString(bodyString) { cBody in
-                        LeverCore_Request(cMethod, cPath, cBody)
+                        LeverCore_Request(reqID, cMethod, cPath, cBody)
                     }
                 }
             }
@@ -162,8 +196,10 @@ final class LeverBridge: @unchecked Sendable {
     }
 
     func fetchBinaryWithContentType(_ path: String) async throws -> (data: Data, contentType: String) {
-        try await runBlocking {
-            guard let pointer = self.withMutableCString(path, { LeverCore_FetchBinary($0) }) else { throw LeverCoreError.invalidResponse }
+        try await runBlocking(cancellable: true) { reqID in
+            guard let pointer = self.withMutableCString(path, { LeverCore_FetchBinary(reqID, $0) }) else {
+                throw LeverCoreError.invalidResponse
+            }
             let result = pointer.pointee
             defer { LeverCore_FreeBinary(pointer) }
             if let error = result.error { throw LeverCoreError.http(Int(result.status), String(cString: error)) }
@@ -182,11 +218,11 @@ final class LeverBridge: @unchecked Sendable {
         } else {
             bodyString = ""
         }
-        try await runBlocking {
+        try await runBlocking(cancellable: true) { reqID in
             let ptr = self.withMutableCString(method) { cMethod in
                 self.withMutableCString(path) { cPath in
                     self.withMutableCString(bodyString) { cBody in
-                        LeverCore_Request(cMethod, cPath, cBody)
+                        LeverCore_Request(reqID, cMethod, cPath, cBody)
                     }
                 }
             }
@@ -194,27 +230,55 @@ final class LeverBridge: @unchecked Sendable {
         }
     }
 
+    /// Serialized watch toggle with monotonic generation so a delayed background
+    /// `watch(false)` can never tear down a newer foreground `watch(true)`.
     func watch(_ active: Bool) async {
-        _ = try? await runBlocking {
-            let ptr = LeverCore_Watch(active ? 1 : 0)
-            try self.validateEnvelope(ptr)
+        let gen: UInt64 = lock.withLock {
+            watchGeneration &+= 1
+            return watchGeneration
+        }
+        await runLifecycle {
+            let ptr = LeverCore_Watch(active ? 1 : 0, gen)
+            _ = try? self.validateEnvelope(ptr)
+        }
+    }
+
+    func watchChat(nodeId: String, chatId: String, after: String = "latest") async {
+        await runLifecycle {
+            self.withMutableCString(nodeId) { cNode in
+                self.withMutableCString(chatId) { cChat in
+                    self.withMutableCString(after) { cAfter in
+                        LeverCore_WatchChat(cNode, cChat, cAfter)
+                    }
+                }
+            }
+        }
+    }
+
+    func stopWatchChat() async {
+        await watchChat(nodeId: "", chatId: "", after: "")
+    }
+
+    func setLANAvailable(_ available: Bool) {
+        lifecycleQueue.async {
+            LeverCore_SetLANAvailable(available ? 1 : 0)
         }
     }
 
     func networkChanged() async {
-        await Task.detached(priority: .userInitiated) {
+        await runLifecycle {
             LeverCore_NetworkChanged()
-        }.value
+        }
     }
 
-    func prepareReconnect() async {
-        await Task.detached(priority: .userInitiated) {
-            LeverCore_PrepareReconnect()
-        }.value
+    func prepareReconnect(forceRestart: Bool = false) async {
+        await runLifecycle {
+            LeverCore_PrepareReconnect(forceRestart ? 1 : 0)
+        }
     }
 
     func registerPushToken(_ token: String) async throws {
-        try await runBlocking {
+        try await runBlocking { _ in
             let ptr = self.withMutableCString(token) { cToken in
                 LeverCore_RegisterPushToken(cToken)
             }
@@ -223,24 +287,62 @@ final class LeverBridge: @unchecked Sendable {
     }
 
     func disablePush() async throws {
-        try await runBlocking {
+        try await runBlocking { _ in
             let ptr = LeverCore_DisablePush()
             _ = try self.decodeEnvelope(ptr, as: Bool.self)
         }
     }
 
     func openPush(payload: String) async throws -> PushNotice {
-        try await runBlocking {
+        try await runBlocking { _ in
             let ptr = self.withMutableCString(payload) { cPayload in
                 LeverCore_OpenPush(cPayload)
             }
-            return try self.decodeEnvelope(ptr, as: PushNotice.self)
+            return try self.decodeEnvelope(ptr, as: PushNotice.self).value
         }
     }
 
-    private func runBlocking<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
-        let revision = lock.withLock { credentialRevision }
-        let value = try await Task.detached(priority: .userInitiated) { try work() }.value
+    private func runLifecycle(_ work: @escaping @Sendable () -> Void) async {
+        await withCheckedContinuation { continuation in
+            lifecycleQueue.async {
+                work()
+                continuation.resume()
+            }
+        }
+    }
+
+    private func runBlocking<T: Sendable>(
+        cancellable: Bool = false,
+        _ work: @escaping @Sendable (UInt64) throws -> T
+    ) async throws -> T {
+        let (revision, reqID): (Int, UInt64) = lock.withLock {
+            let id: UInt64
+            if cancellable {
+                id = nextRequestID
+                nextRequestID &+= 1
+                if nextRequestID == 0 { nextRequestID = 1 }
+            } else {
+                id = 0
+            }
+            return (credentialRevision, id)
+        }
+        try Task.checkCancellation()
+        let value: T = try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                ioQueue.async {
+                    do {
+                        let result = try work(reqID)
+                        continuation.resume(returning: result)
+                    } catch {
+                        continuation.resume(throwing: error)
+                    }
+                }
+            }
+        } onCancel: {
+            if reqID != 0 {
+                LeverCore_CancelRequest(reqID)
+            }
+        }
         try Task.checkCancellation()
         guard lock.withLock({ revision == credentialRevision }) else { throw CancellationError() }
         return value
@@ -252,7 +354,7 @@ final class LeverBridge: @unchecked Sendable {
         return body(dup)
     }
 
-    private func decodeEnvelope<T: Decodable>(_ ptr: UnsafeMutablePointer<CChar>?, as type: T.Type) throws -> T {
+    private func decodeEnvelope<T: Decodable>(_ ptr: UnsafeMutablePointer<CChar>?, as type: T.Type) throws -> (value: T, fromCache: Bool) {
         guard let ptr else { throw LeverCoreError.invalidResponse }
         defer { LeverCore_Free(ptr) }
         let raw = String(cString: ptr)
@@ -265,7 +367,7 @@ final class LeverBridge: @unchecked Sendable {
         guard let value = env.data else {
             throw LeverCoreError.invalidResponse
         }
-        return value
+        return (value, env.source == "cache")
     }
 
     private func validateEnvelope(_ ptr: UnsafeMutablePointer<CChar>?) throws {

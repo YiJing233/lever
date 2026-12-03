@@ -487,12 +487,33 @@ extension LeverStore {
 
         guard let sPath = spacePath else { return }
         let payload = deviceMap
+        let native = hasNativeOwner(deviceId)
         Task {
-            if let saved: [String: [String]] = try? await bridge.request("PUT", path: "\(sPath)/starred-models/\(deviceId)", body: payload) {
-                if self.starredModelsByDevice[deviceId] != saved {
-                    self.starredModelsByDevice[deviceId] = saved
-                    self.db.saveKV(self.starredModelsByDevice, forKey: "starred_models")
+            let saved: [String: [String]]?
+            if native {
+                if let peerSaved: [String: [String]] = try? await bridge.request(
+                    "PUT",
+                    path: "\(sPath)/nodes/\(deviceId)/starred-models",
+                    body: payload
+                ) {
+                    saved = peerSaved
+                } else {
+                    saved = try? await bridge.request(
+                        "PUT",
+                        path: "\(sPath)/starred-models/\(deviceId)",
+                        body: payload
+                    )
                 }
+            } else {
+                saved = try? await bridge.request(
+                    "PUT",
+                    path: "\(sPath)/starred-models/\(deviceId)",
+                    body: payload
+                )
+            }
+            if let saved, self.starredModelsByDevice[deviceId] != saved {
+                self.starredModelsByDevice[deviceId] = saved
+                self.db.saveKV(self.starredModelsByDevice, forKey: "starred_models")
             }
         }
     }
@@ -558,12 +579,30 @@ extension LeverStore {
         data: Data
     ) async throws -> AttachmentRef {
         guard let sPath = spacePath else { throw LeverCoreError.message("尚未连接工作区") }
+        let cleanChatId = chatId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let cleanAgentId = agentId.trimmingCharacters(in: .whitespacesAndNewlines)
         let req = AttachmentUploadRequest(
-            chatId: chatId,
-            agentId: chatId == nil ? agentId : nil,
+            chatId: cleanChatId.isEmpty ? nil : cleanChatId,
+            agentId: cleanChatId.isEmpty ? cleanAgentId : nil,
             name: fileName,
             data: data.base64EncodedString()
         )
+        if hasNativeOwner(deviceId) {
+            if !cleanChatId.isEmpty {
+                return try await bridge.request(
+                    "POST",
+                    path: "\(sPath)/nodes/\(deviceId)/chats/\(urlEncode(cleanChatId))/attachments",
+                    body: req
+                )
+            }
+            if !cleanAgentId.isEmpty {
+                return try await bridge.request(
+                    "POST",
+                    path: "\(sPath)/nodes/\(deviceId)/agents/\(urlEncode(cleanAgentId))/attachments",
+                    body: req
+                )
+            }
+        }
         return try await bridge.request("POST", path: "\(sPath)/attachments/\(deviceId)", body: req)
     }
 
@@ -730,6 +769,62 @@ extension LeverStore {
         }
     }
 
+    func isDefinitiveRejection(_ error: Error) -> Bool {
+        if case LeverCoreError.http(let code, _) = error {
+            return (400..<500).contains(code) && code != 408 && code != 429
+        }
+        return false
+    }
+
+    private func sendRetryFingerprint(
+        deviceId: String,
+        agentId: String,
+        chatId: String?,
+        mode: SendTargetMode,
+        text: String,
+        attachmentIds: [String]?
+    ) -> String {
+        let modeKey: String
+        switch mode {
+        case .main: modeKey = "main"
+        case .newTopic: modeKey = "topic"
+        case .topicReply(let tid): modeKey = "reply:\(tid)"
+        }
+        let attKey = (attachmentIds ?? []).joined(separator: ",")
+        let cleanText = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return "send|\(deviceId)|\(agentId)|\(chatId ?? "")|\(modeKey)|\(attKey)|\(cleanText)"
+    }
+
+    private func comparisonRetryFingerprint(
+        deviceId: String,
+        agentId: String,
+        chatId: String?,
+        agentIds: [String],
+        text: String,
+        attachmentIds: [String]?
+    ) -> String {
+        let attKey = (attachmentIds ?? []).joined(separator: ",")
+        let cleanText = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return "cmp|\(deviceId)|\(agentId)|\(chatId ?? "")|\(agentIds.joined(separator: ","))|\(attKey)|\(cleanText)"
+    }
+
+    private func rememberFailedCommandId(_ commandId: String, forFingerprint key: String) {
+        failedSendCommandIds[key] = commandId
+        if failedSendCommandIds.count > 40 {
+            let excess = failedSendCommandIds.count - 40
+            for oldKey in failedSendCommandIds.keys.prefix(excess) where oldKey != key {
+                failedSendCommandIds.removeValue(forKey: oldKey)
+            }
+        }
+        db.saveKV(failedSendCommandIds, forKey: "failed_send_command_ids")
+    }
+
+    private func clearFailedCommandId(forFingerprint key: String) {
+        if failedSendCommandIds.removeValue(forKey: key) != nil {
+            db.saveKV(failedSendCommandIds, forKey: "failed_send_command_ids")
+        }
+    }
+
     @discardableResult
     func beginPendingSend(
         deviceId: String,
@@ -742,8 +837,17 @@ extension LeverStore {
         selection: ModelSelection? = nil
     ) -> PendingSend {
         let now = Date()
+        let fingerprint = sendRetryFingerprint(
+            deviceId: deviceId,
+            agentId: agentId,
+            chatId: chatId,
+            mode: mode,
+            text: text,
+            attachmentIds: attachments.map(\.id)
+        )
+        let reusedId = failedSendCommandIds[fingerprint] ?? UUID().uuidString.lowercased()
         let pending = PendingSend(
-            localId: UUID().uuidString.lowercased(),
+            localId: reusedId,
             deviceId: deviceId,
             agentId: agentId,
             chatId: chatId,
@@ -755,6 +859,7 @@ extension LeverStore {
             createdAt: now.timeIntervalSince1970,
             createdAtISO: LeverDate.isoString(from: now)
         )
+        pendingSends.removeAll { $0.localId == reusedId }
         pendingSends.append(pending)
         pendingSendVersion &+= 1
         if let chatId, !chatId.isEmpty {
@@ -806,10 +911,12 @@ extension LeverStore {
         let key = chatKey(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate)
         let detailRecords = chatRecordsByKey[key] ?? []
         let chatQueued = queuedRunsByChatKey[key] ?? []
-        let overviewRuns = overviewRunsByDevice[deviceId] ?? []
         let indexRecords = mergedIndex(for: deviceId)
         let now = Date().timeIntervalSince1970
 
+        // Only retire a PendingSend once the real run exists in the actual timeline data
+        // sources (`detailRecords` or queued runs), never merely in `overviewRuns`, to prevent
+        // the optimistic message from disappearing before the chat detail page arrives.
         func containsRunOrSteer(runId rid: String, sessionId sid: String? = nil) -> Bool {
             if detailRecords.contains(where: { r in
                 guard r.kind == "run", r.superseded != true else { return false }
@@ -828,9 +935,6 @@ extension LeverStore {
                     return true
                 }
             }
-            if overviewRuns.contains(where: { $0.id == rid && (sid == nil || $0.sessionId == sid) }) {
-                return true
-            }
             return false
         }
 
@@ -842,7 +946,7 @@ extension LeverStore {
                 return false
             }
 
-            if let acceptedAt = pending.acceptedAt, now - acceptedAt > 20 {
+            if let acceptedAt = pending.acceptedAt, now - acceptedAt > 60 {
                 removedAny = true
                 return true
             }
@@ -854,14 +958,13 @@ extension LeverStore {
                         || indexRecords.contains { $0.kind == "session" && $0.id == sid }
                     let hasRootRun = detailRecords.contains { $0.kind == "run" && $0.sessionId == sid && $0.superseded != true }
                         || chatQueued.contains { $0.sessionId == sid }
-                        || overviewRuns.contains { $0.sessionId == sid }
                     if hasSession && hasRootRun {
                         registerStableViewID(pending.stableViewID, forCanonicalID: "topic:\(sid)")
                         removedAny = true
                         return true
                     }
                 } else if pending.acceptedAt != nil {
-                    let cutoff = pending.createdAt - 10
+                    let cutoff = pending.createdAt - 120
                     if let matchedRun = detailRecords.first(where: { r in
                         guard r.kind == "run", r.chatId == chatId, r.superseded != true,
                               let sid = r.sessionId, !sid.isEmpty,
@@ -887,7 +990,7 @@ extension LeverStore {
                 } else if pending.acceptedAt != nil {
                     let mainSessId = detailRecords.first(where: { $0.kind == "session" && $0.chatId == chatId && $0.type == "main" })?.id
                         ?? indexRecords.first(where: { $0.kind == "session" && $0.chatId == chatId && $0.type == "main" })?.id
-                    let cutoff = pending.createdAt - 10
+                    let cutoff = pending.createdAt - 120
                     if let mainSessId,
                        let matched = detailRecords.first(where: { r in
                            r.kind == "run"
@@ -910,7 +1013,7 @@ extension LeverStore {
                         return true
                     }
                 } else if pending.acceptedAt != nil {
-                    let cutoff = pending.createdAt - 10
+                    let cutoff = pending.createdAt - 120
                     if let matched = detailRecords.first(where: { r in
                         r.kind == "run"
                             && r.sessionId == tid
@@ -971,7 +1074,15 @@ extension LeverStore {
             sessionId = tid
         }
 
-        let intentId = commandId ?? UUID().uuidString.lowercased()
+        let fingerprint = sendRetryFingerprint(
+            deviceId: deviceId,
+            agentId: agentId,
+            chatId: chatId,
+            mode: mode,
+            text: trimmed,
+            attachmentIds: attachmentIds
+        )
+        let intentId = commandId ?? failedSendCommandIds[fingerprint] ?? UUID().uuidString.lowercased()
         let intent = CommandIntent(
             privateFlag: isPrivate ? true : nil,
             id: intentId,
@@ -998,8 +1109,16 @@ extension LeverStore {
 
         let item: InboxItem
         do {
-            item = try await submit(intent, space: sPath)
+            item = try await enqueueDurableCommand(intent, space: sPath)
+            clearFailedCommandId(forFingerprint: fingerprint)
         } catch {
+            if isDefinitiveRejection(error) {
+                clearFailedCommandId(forFingerprint: fingerprint)
+            } else {
+                // Preserve commandId across transient network/timeout failures so manual retry
+                // hits the host's idempotent command deduplication instead of creating duplicate runs.
+                rememberFailedCommandId(intentId, forFingerprint: fingerprint)
+            }
             failPendingSend(localId: intentId)
             throw error
         }
@@ -1015,9 +1134,7 @@ extension LeverStore {
                 await refreshChatByKey(key)
             }
         }
-        Task { [weak self] in
-            await self?.refreshAll(silent: true)
-        }
+        scheduleTargetedIndexSync(deviceId: deviceId)
         return item.receipt
     }
 
@@ -1049,16 +1166,14 @@ extension LeverStore {
             selection: nil,
             answer: nil
         )
-        let _: InboxItem = try await submit(intent, space: sPath)
+        let _: InboxItem = try await enqueueDurableCommand(intent, space: sPath)
         Haptics.light()
         if let tid = activeTopicId, tid == sessionId {
             await refreshTopic(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate, topicId: tid)
         } else {
             await refreshChatByKey(chatKey(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate))
         }
-        Task { [weak self] in
-            await self?.refreshAll(silent: true)
-        }
+        scheduleTargetedIndexSync(deviceId: deviceId)
     }
 
     func cancelRequestTimeout(
@@ -1085,15 +1200,13 @@ extension LeverStore {
             selection: nil,
             answer: nil
         )
-        let _: InboxItem = try await submit(intent, space: sPath)
+        let _: InboxItem = try await enqueueDurableCommand(intent, space: sPath)
         if let tid = activeTopicId {
             await refreshTopic(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate, topicId: tid)
         } else {
             await refreshChatByKey(chatKey(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate))
         }
-        Task { [weak self] in
-            await self?.refreshAll(silent: true)
-        }
+        scheduleTargetedIndexSync(deviceId: deviceId)
     }
 
     func createComparison(
@@ -1115,8 +1228,17 @@ extension LeverStore {
         guard !trimmed.isEmpty || hasAttachments else { throw LeverCoreError.message("请输入消息内容或添加附件") }
         guard agentIds.count >= 2 else { throw LeverCoreError.message("请至少选择 2 个 Agent 进行对比") }
 
+        let fingerprint = comparisonRetryFingerprint(
+            deviceId: deviceId,
+            agentId: agentId,
+            chatId: chatId,
+            agentIds: agentIds,
+            text: trimmed,
+            attachmentIds: attachmentIds
+        )
+        let cmdId = failedSendCommandIds[fingerprint] ?? UUID().uuidString.lowercased()
         let body = ComparisonCreateBody(
-            commandId: UUID().uuidString.lowercased(),
+            commandId: cmdId,
             chatId: chatId ?? "",
             agentId: (chatId == nil || chatId?.isEmpty == true) ? agentId : nil,
             agentIds: agentIds,
@@ -1126,11 +1248,22 @@ extension LeverStore {
             attachmentIds: (attachmentIds?.isEmpty == false) ? attachmentIds : nil,
             references: (references?.isEmpty == false) ? references : nil
         )
-        let created: ComparisonRecord = try await bridge.request(
-            "POST",
-            path: "\(sPath)/nodes/\(deviceId)/comparisons",
-            body: body
-        )
+        let created: ComparisonRecord
+        do {
+            created = try await bridge.request(
+                "POST",
+                path: "\(sPath)/nodes/\(deviceId)/comparisons",
+                body: body
+            )
+            clearFailedCommandId(forFingerprint: fingerprint)
+        } catch {
+            if isDefinitiveRejection(error) {
+                clearFailedCommandId(forFingerprint: fingerprint)
+            } else {
+                rememberFailedCommandId(cmdId, forFingerprint: fingerprint)
+            }
+            throw error
+        }
         Haptics.success()
         let key = chatKey(deviceId: deviceId, chatId: created.chatId, isPrivate: isPrivate)
         var existing = comparisonsByChatKey[key] ?? []
@@ -1141,9 +1274,7 @@ extension LeverStore {
         }
         await refreshChatByKey(key)
         await loadComparisonResults(deviceId: deviceId, comparisonId: created.id)
-        Task { [weak self] in
-            await self?.refreshAll(silent: true)
-        }
+        scheduleTargetedIndexSync(deviceId: deviceId)
         return created
     }
 
@@ -1321,7 +1452,7 @@ extension LeverStore {
             selection: nil,
             answer: allowRun ? nil : answer
         )
-        let _: InboxItem = try await submit(intent, space: sPath)
+        let _: InboxItem = try await enqueueDurableCommand(intent, space: sPath)
         Haptics.success()
         if let tid = activeTopicId, tid == request.sessionId {
             await refreshTopic(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate, topicId: tid)
@@ -1378,7 +1509,7 @@ extension LeverStore {
             selection: nil,
             answer: nil
         )
-        let _: InboxItem = try await submit(intent, space: sPath)
+        let _: InboxItem = try await enqueueDurableCommand(intent, space: sPath)
         Haptics.success()
         if let sid = sessionId, activeTopicId == sid {
             await refreshTopic(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate, topicId: sid)
@@ -1415,7 +1546,7 @@ extension LeverStore {
             selection: nil,
             answer: nil
         )
-        let _: InboxItem = try await submit(intent, space: sPath)
+        let _: InboxItem = try await enqueueDurableCommand(intent, space: sPath)
         Haptics.success()
         if let sid = sessionId, activeTopicId == sid {
             await refreshTopic(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate, topicId: sid)
@@ -1444,7 +1575,7 @@ extension LeverStore {
             selection: nil,
             answer: nil
         )
-        let _: InboxItem = try await submit(intent, space: sPath)
+        let _: InboxItem = try await enqueueDurableCommand(intent, space: sPath)
         Haptics.medium()
         if let tid = activeTopicId {
             await refreshTopic(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate, topicId: tid)
@@ -1473,7 +1604,7 @@ extension LeverStore {
             selection: nil,
             answer: nil
         )
-        let _: InboxItem = try await submit(intent, space: sPath)
+        let _: InboxItem = try await enqueueDurableCommand(intent, space: sPath)
         Haptics.light()
         if let tid = activeTopicId, tid == sessionId {
             await refreshTopic(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate, topicId: tid)

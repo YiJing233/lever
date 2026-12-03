@@ -105,6 +105,7 @@ D8298818B7734E0834D62B26 = {isa = XCBuildConfiguration; buildSettings = {
 		68C45F4C5423FAD8A7A2F09A /* WorksModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = B96E9442D95B849685FC9674 /* WorksModels.swift */; };
 		52AC664D73672C6564C04A1C /* LeverStore+Agents.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1978E754FE5DE9C8DF2AEE2 /* LeverStore+Agents.swift */; };
 		00BA9626CA4B12F5C5621FC9 /* LeverStore+Composer.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA9118F316BF9DEF18AD69DB /* LeverStore+Composer.swift */; };
+		AC2CF4DEB9D756AE7A0DC77E /* LeverStore+Outbox.swift in Sources */ = {isa = PBXBuildFile; fileRef = 96C1A50B8287C02C7464506C /* LeverStore+Outbox.swift */; };
 		DE07FD5219E00D5080D435C4 /* LeverStore+Projections.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8723CFD441544A20AF0BA5D0 /* LeverStore+Projections.swift */; };
 		B772E8E4FAC1EE9C6493ADFF /* LeverStore+ReadClear.swift in Sources */ = {isa = PBXBuildFile; fileRef = 444202A72A908577259C1450 /* LeverStore+ReadClear.swift */; };
 		46CB6CA741243284CFA27A08 /* LeverStore+Sync.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7E3F2CFA8DD1C4CD47EC99F /* LeverStore+Sync.swift */; };
@@ -190,6 +191,7 @@ D8298818B7734E0834D62B26 = {isa = XCBuildConfiguration; buildSettings = {
 		B96E9442D95B849685FC9674 /* WorksModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "WorksModels.swift"; path = "Lever/Models/WorksModels.swift"; sourceTree = "<group>"; };
 		A1978E754FE5DE9C8DF2AEE2 /* LeverStore+Agents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "LeverStore+Agents.swift"; path = "Lever/Store/LeverStore+Agents.swift"; sourceTree = "<group>"; };
 		AA9118F316BF9DEF18AD69DB /* LeverStore+Composer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "LeverStore+Composer.swift"; path = "Lever/Store/LeverStore+Composer.swift"; sourceTree = "<group>"; };
+		96C1A50B8287C02C7464506C /* LeverStore+Outbox.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "LeverStore+Outbox.swift"; path = "Lever/Store/LeverStore+Outbox.swift"; sourceTree = "<group>"; };
 		8723CFD441544A20AF0BA5D0 /* LeverStore+Projections.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "LeverStore+Projections.swift"; path = "Lever/Store/LeverStore+Projections.swift"; sourceTree = "<group>"; };
 		444202A72A908577259C1450 /* LeverStore+ReadClear.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "LeverStore+ReadClear.swift"; path = "Lever/Store/LeverStore+ReadClear.swift"; sourceTree = "<group>"; };
 		E7E3F2CFA8DD1C4CD47EC99F /* LeverStore+Sync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "LeverStore+Sync.swift"; path = "Lever/Store/LeverStore+Sync.swift"; sourceTree = "<group>"; };
@@ -291,6 +293,7 @@ D8298818B7734E0834D62B26 = {isa = XCBuildConfiguration; buildSettings = {
 				B96E9442D95B849685FC9674 /* WorksModels.swift */,
 				A1978E754FE5DE9C8DF2AEE2 /* LeverStore+Agents.swift */,
 				AA9118F316BF9DEF18AD69DB /* LeverStore+Composer.swift */,
+				96C1A50B8287C02C7464506C /* LeverStore+Outbox.swift */,
 				8723CFD441544A20AF0BA5D0 /* LeverStore+Projections.swift */,
 				444202A72A908577259C1450 /* LeverStore+ReadClear.swift */,
 				E7E3F2CFA8DD1C4CD47EC99F /* LeverStore+Sync.swift */,
@@ -460,6 +463,7 @@ D8298818B7734E0834D62B26 = {isa = XCBuildConfiguration; buildSettings = {
 				68C45F4C5423FAD8A7A2F09A /* WorksModels.swift in Sources */,
 				52AC664D73672C6564C04A1C /* LeverStore+Agents.swift in Sources */,
 				00BA9626CA4B12F5C5621FC9 /* LeverStore+Composer.swift in Sources */,
+				AC2CF4DEB9D756AE7A0DC77E /* LeverStore+Outbox.swift in Sources */,
 				DE07FD5219E00D5080D435C4 /* LeverStore+Projections.swift in Sources */,
 				B772E8E4FAC1EE9C6493ADFF /* LeverStore+ReadClear.swift in Sources */,
 				46CB6CA741243284CFA27A08 /* LeverStore+Sync.swift in Sources */,

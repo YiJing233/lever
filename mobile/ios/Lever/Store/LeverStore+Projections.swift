@@ -6,7 +6,6 @@ extension LeverStore {
     func invalidateAllProjections() {
         feedProjectionRebuildTask?.cancel()
         feedProjectionRebuildTask = nil
-        mergedIndexCache.removeAll(keepingCapacity: true)
         agentRecordCache.removeAll(keepingCapacity: true)
         timelineSnapshotCache.removeAll(keepingCapacity: true)
         drawerDataCache.removeAll(keepingCapacity: true)
@@ -15,8 +14,8 @@ extension LeverStore {
         dataVersion &+= 1
     }
 
-    /// Invalidates projections derived from read/cleared/pin/order state without discarding raw
-    /// merged-index or agent-record caches (or unrelated devices' timeline & drawer snapshots).
+    /// Invalidates projections derived from read/cleared/pin/order state without discarding
+    /// agent-record caches (or unrelated devices' timeline & drawer snapshots).
     func invalidateDerivedProjections(deviceId: String? = nil) {
         feedProjectionRebuildTask?.cancel()
         feedProjectionRebuildTask = nil
@@ -113,29 +112,7 @@ extension LeverStore {
 
     func mergedIndex(for deviceId: String) -> [ArchiveRecord] {
         let _ = dataVersion
-        if let hit = mergedIndexCache[deviceId] {
-            return hit
-        }
-        let priv = privateIndexByDevice[deviceId] ?? []
-        let pub = indexByDevice[deviceId] ?? []
-        let values: [ArchiveRecord]
-        if priv.isEmpty {
-            values = pub
-        } else {
-            var combined: [String: ArchiveRecord] = Dictionary(minimumCapacity: priv.count + pub.count)
-            for r in priv {
-                combined["\(r.kind):\(r.id)"] = r
-            }
-            for r in pub {
-                combined["\(r.kind):\(r.id)"] = r
-            }
-            values = combined.values.sorted { lhs, rhs in
-                if lhs.kind != rhs.kind { return lhs.kind < rhs.kind }
-                return lhs.id < rhs.id
-            }
-        }
-        mergedIndexCache[deviceId] = values
-        return values
+        return indexByDevice[deviceId] ?? []
     }
 
     private func rebuildFeedProjection() {
@@ -1792,26 +1769,35 @@ extension LeverStore {
 
     private func mergeSessionRecord(index base: ArchiveRecord, detail incoming: ArchiveRecord) -> ArchiveRecord {
         var merged = base
-        if let v = incoming.title, !v.isEmpty, (merged.title?.isEmpty ?? true) { merged.title = v }
+        let baseUnread = base.unreadSequence ?? 0
+        let inUnread = incoming.unreadSequence ?? 0
+        let baseMsgTs = LeverDate.timestamp(base.messageAt)
+        let inMsgTs = LeverDate.timestamp(incoming.messageAt)
+        let baseUpdTs = LeverDate.timestamp(base.updatedAt)
+        let inUpdTs = LeverDate.timestamp(incoming.updatedAt)
+        // Detail records may come from an older cached chat open; never let stale
+        // detail metadata overwrite fresher index state (model selection, queuePaused, updatedAt).
+        let detailIsFresh = inUnread >= baseUnread && inMsgTs >= baseMsgTs && inUpdTs >= baseUpdTs
+
+        if let v = incoming.title, !v.isEmpty, (merged.title?.isEmpty ?? true) || detailIsFresh { merged.title = v }
         if let v = incoming.type, !v.isEmpty { merged.type = v }
-        if let v = incoming.provider, !v.isEmpty { merged.provider = v }
-        if let v = incoming.model, !v.isEmpty { merged.model = v }
-        if let v = incoming.effort, !v.isEmpty { merged.effort = v }
-        if let v = incoming.fast { merged.fast = v }
-        if let v = incoming.speed, !v.isEmpty { merged.speed = v }
-        if let v = incoming.permission, !v.isEmpty { merged.permission = v }
-        if let v = incoming.comparison { merged.comparison = v }
-        if let v = incoming.queuePaused { merged.queuePaused = v }
-        if let v = incoming.backgroundOnly { merged.backgroundOnly = v }
-        if let v = incoming.parentRunId, !v.isEmpty { merged.parentRunId = v }
-        if let v = incoming.workingCopyId, !v.isEmpty { merged.workingCopyId = v }
-        if let v = incoming.workingCopyName, !v.isEmpty { merged.workingCopyName = v }
-        if let v = incoming.sourceRunId, !v.isEmpty { merged.sourceRunId = v }
-        if let v = incoming.createdAt, !v.isEmpty { merged.createdAt = v }
-        if let v = incoming.updatedAt, !v.isEmpty { merged.updatedAt = v }
+        if let v = incoming.provider, !v.isEmpty, detailIsFresh || (merged.provider?.isEmpty ?? true) { merged.provider = v }
+        if let v = incoming.model, !v.isEmpty, detailIsFresh || (merged.model?.isEmpty ?? true) { merged.model = v }
+        if let v = incoming.effort, !v.isEmpty, detailIsFresh || (merged.effort?.isEmpty ?? true) { merged.effort = v }
+        if let v = incoming.fast, detailIsFresh || merged.fast == nil { merged.fast = v }
+        if let v = incoming.speed, !v.isEmpty, detailIsFresh || (merged.speed?.isEmpty ?? true) { merged.speed = v }
+        if let v = incoming.permission, !v.isEmpty, detailIsFresh || (merged.permission?.isEmpty ?? true) { merged.permission = v }
+        if let v = incoming.comparison, detailIsFresh || merged.comparison == nil { merged.comparison = v }
+        if let v = incoming.queuePaused, detailIsFresh || merged.queuePaused == nil { merged.queuePaused = v }
+        if let v = incoming.backgroundOnly, detailIsFresh || merged.backgroundOnly == nil { merged.backgroundOnly = v }
+        if let v = incoming.parentRunId, !v.isEmpty, (merged.parentRunId?.isEmpty ?? true) { merged.parentRunId = v }
+        if let v = incoming.workingCopyId, !v.isEmpty, detailIsFresh || (merged.workingCopyId?.isEmpty ?? true) { merged.workingCopyId = v }
+        if let v = incoming.workingCopyName, !v.isEmpty, detailIsFresh || (merged.workingCopyName?.isEmpty ?? true) { merged.workingCopyName = v }
+        if let v = incoming.sourceRunId, !v.isEmpty, (merged.sourceRunId?.isEmpty ?? true) { merged.sourceRunId = v }
+        if let v = incoming.createdAt, !v.isEmpty, (merged.createdAt?.isEmpty ?? true) { merged.createdAt = v }
+        if let v = incoming.updatedAt, !v.isEmpty, inUpdTs > baseUpdTs || (merged.updatedAt?.isEmpty ?? true) { merged.updatedAt = v }
         if let v = incoming.preview, !v.isEmpty, (merged.preview?.isEmpty ?? true) { merged.preview = v }
-        if let v = incoming.messageAt, !v.isEmpty,
-           LeverDate.timestamp(v) > LeverDate.timestamp(merged.messageAt) {
+        if let v = incoming.messageAt, !v.isEmpty, inMsgTs > baseMsgTs {
             merged.messageAt = v
         }
         if let v = incoming.finishedAt, !v.isEmpty,
@@ -1821,6 +1807,7 @@ extension LeverStore {
         if let v = incoming.replyCount { merged.replyCount = max(merged.replyCount ?? 0, v) }
         if let v = incoming.unreadSequence { merged.unreadSequence = max(merged.unreadSequence ?? 0, v) }
         if let v = incoming.readSequence { merged.readSequence = max(merged.readSequence ?? 0, v) }
+        if let v = incoming.clearedSequence { merged.clearedSequence = max(merged.clearedSequence ?? 0, v) }
         if merged.pinnedAt == nil, let v = incoming.pinnedAt { merged.pinnedAt = v }
         return merged
     }
