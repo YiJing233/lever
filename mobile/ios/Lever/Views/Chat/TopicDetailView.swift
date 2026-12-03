@@ -44,13 +44,15 @@ struct TopicDetailView: View {
     @State private var inlineError: String?
     @State private var followRequest = 0
     @State private var animatedFollowRequest = 0
-    @State private var prependRequest = 0
     @State private var initialLoadFinished = false
     @State private var arrivalState = TimelineArrivalState()
     @State private var openUnreadBaseline: OpenUnreadBaseline?
     @State private var pendingUnread: PendingUnreadStart?
     @State private var unreadAnchorID: String?
+    @State private var unreadAnchorOffsetFromTop: CGFloat = 0
     @State private var unreadAnchorRequest = 0
+    @State private var lastContiguousRunCount = 0
+    @State private var lastContiguousTailID: String? = nil
     @State private var awaitingFreshUnreadFetch = true
 
     // Attachments, `@` Mentions, `/` Skills, `/after` & Queue Editing
@@ -162,6 +164,7 @@ struct TopicDetailView: View {
                let savedID = saved.anchorViewID,
                let idx = cachedRuns.firstIndex(where: { store.stableViewID(for: "run:\($0.id)") == savedID }) {
                 _unreadAnchorID = State(initialValue: savedID)
+                _unreadAnchorOffsetFromTop = State(initialValue: saved.anchorOffsetFromTop)
                 _unreadAnchorRequest = State(initialValue: 1)
                 let needed = min(cachedRuns.count, cachedRuns.count - idx + 4)
                 if needed > Self.initialVisibleRunLimit {
@@ -309,9 +312,23 @@ struct TopicDetailView: View {
         return "\(currentChatId)|\(currentTopicId)|\(runs.count)|\(runs.first?.id ?? "")|\(runs.last?.id ?? "")|\(maxUnread)|\(hasFullTopicTail)|\(awaitingFreshUnreadFetch)|\(hasMoreRemote)|\(isLoadingOlder)|\(topicLoadError ?? "")"
     }
 
-    private struct DisplayRun: Identifiable {
+    private struct DisplayRun: Identifiable, Equatable {
         let id: String
         let run: ArchiveRecord
+        let requests: [ArchiveRecord]
+        let agentName: String
+        let agentAvatar: String?
+        let agentAvatarSpec: AvatarSpec?
+        let agentRoots: [WorkspaceRoot]
+        let primaryRootId: String?
+        let isBusy: Bool
+        let isSessionCleared: Bool
+        let canRetry: Bool
+        let lazySteps: [RunItem]?
+        let isLoadingSteps: Bool
+        let delegatedRuns: [DelegatedRunSpec]
+        let localChildRequests: [String: [ArchiveRecord]]
+        let shouldAnimate: Bool
     }
 
     private var visibleRuns: [ArchiveRecord] {
@@ -321,14 +338,59 @@ struct TopicDetailView: View {
     }
 
     private var displayRuns: [DisplayRun] {
-        visibleRuns.map { run in
-            DisplayRun(id: store.stableViewID(for: "run:\(run.id)"), run: run)
+        guard let topic, !shouldShowPartialSkeleton else { return [] }
+        let runs = visibleRuns
+        guard !runs.isEmpty else { return [] }
+        let viewIDs = runs.map { store.stableViewID(for: "run:\($0.id)") }
+        let lastRunId = contiguousRuns.last?.id
+        let childRequestsByRun = localChildRequestsByRun
+        let outgoingDelegations = chatDelegations?.outgoing
+        let curAgentName = agentName
+        let curAvatar = agentRecord?.avatar
+        let curAvatarSpec = agentRecord?.avatarSpec
+        let curRoots = agentRecord?.workspaceRoots ?? []
+        let curPrimaryRootId = agentRecord?.primaryRootId
+
+        return runs.enumerated().map { idx, run in
+            let viewID = viewIDs[idx]
+            let shouldAnimate = arrivalState.shouldAnimateEntrance(
+                for: viewID,
+                at: idx,
+                in: viewIDs,
+                isVisible: isVisible,
+                isLoadingOlder: isLoadingOlder
+            )
+            let delegations = outgoingDelegations?[run.id] ?? []
+            var relevantChildReqs: [String: [ArchiveRecord]] = [:]
+            for d in delegations {
+                if !d.runId.isEmpty, let reqs = childRequestsByRun[d.runId], !reqs.isEmpty {
+                    relevantChildReqs[d.runId] = reqs
+                }
+            }
+            return DisplayRun(
+                id: viewID,
+                run: run,
+                requests: topic.requestsByRun[run.id] ?? [],
+                agentName: curAgentName,
+                agentAvatar: curAvatar,
+                agentAvatarSpec: curAvatarSpec,
+                agentRoots: curRoots,
+                primaryRootId: curPrimaryRootId,
+                isBusy: isSending,
+                isSessionCleared: topic.isCleared,
+                canRetry: run.id == lastRunId,
+                lazySteps: store.runSteps(deviceId: route.deviceId, runId: run.id),
+                isLoadingSteps: store.isLoadingRunSteps(deviceId: route.deviceId, runId: run.id),
+                delegatedRuns: delegations,
+                localChildRequests: relevantChildReqs,
+                shouldAnimate: shouldAnimate
+            )
         }
     }
 
     private var displayedRunViewIDs: [String] {
-        if shouldShowPartialSkeleton { return [] }
-        return displayRuns.map(\.id)
+        if topic == nil || shouldShowPartialSkeleton { return [] }
+        return visibleRuns.map { store.stableViewID(for: "run:\($0.id)") }
     }
 
     private var remainingOlderCount: Int {
@@ -516,48 +578,21 @@ struct TopicDetailView: View {
         return true
     }
 
-    private var topicTimelineContent: some View {
-        Group {
-            if let topic {
-                if visibleRuns.isEmpty || shouldShowPartialSkeleton {
-                    emptyTimeline(for: topic)
-                } else {
-                    LazyVStack(alignment: .leading, spacing: 14) {
-                        if remainingOlderCount > 0 || hasMoreRemote {
-                            earlierHistoryButton
-                                .id("topic-earlier-history")
-                        }
-
-                        let items = displayRuns
-                        let viewIDs = items.map(\.id)
-                        let lastRunId = contiguousRuns.last?.id
-                        let childRequestsByRun = localChildRequestsByRun
-                        let outgoingDelegations = chatDelegations?.outgoing
-                        ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
-                            let shouldAnimate = arrivalState.shouldAnimateEntrance(
-                                for: item.id,
-                                at: idx,
-                                in: viewIDs,
-                                isVisible: isVisible,
-                                isLoadingOlder: isLoadingOlder
-                            )
-                            topicRunRow(
-                                item: item,
-                                topic: topic,
-                                canRetry: item.run.id == lastRunId,
-                                shouldAnimate: shouldAnimate,
-                                delegatedRuns: outgoingDelegations?[item.run.id] ?? [],
-                                childRequestsByRun: childRequestsByRun
-                            )
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .scrollTargetLayout()
-                }
-            } else {
-                ConversationLoadingSkeleton(message: "正在从电脑同步话题消息…")
-            }
+    @ViewBuilder
+    private var topicEmptyContent: some View {
+        if let topic {
+            emptyTimeline(for: topic)
+        } else {
+            ConversationLoadingSkeleton(message: "正在从电脑同步话题消息…")
         }
+    }
+
+    private var earlierHistoryIdleLabel: String {
+        if isLoadingOlder { return "正在加载更早的消息…" }
+        if remainingOlderCount > 0 {
+            return "加载更早的 \(remainingOlderCount) 轮消息"
+        }
+        return "加载更早的云端历史消息"
     }
 
     @ViewBuilder
@@ -616,40 +651,13 @@ struct TopicDetailView: View {
         }
     }
 
-    private var earlierHistoryButton: some View {
-        HStack {
-            Spacer()
-            Button(action: loadEarlierTopicHistory) {
-                HStack(spacing: 6) {
-                    if isLoadingOlder {
-                        ProgressView()
-                            .scaleEffect(0.68)
-                            .tint(LeverTheme.inkSecondary)
-                    } else {
-                        Image(systemName: "arrow.up")
-                            .font(.system(size: 11, weight: .semibold))
-                    }
-                    Text(
-                        isLoadingOlder
-                            ? "正在加载更早的消息…"
-                            : (remainingOlderCount > 0 ? "加载更早的 \(remainingOlderCount) 轮消息" : "加载更早的云端历史消息")
-                    )
-                    .font(.system(size: 12, weight: .medium))
-                }
-                .foregroundStyle(LeverTheme.inkSecondary)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 7)
-                .background(LeverTheme.surfaceInset)
-                .clipShape(Capsule())
-            }
-            .buttonStyle(.plain)
-            .disabled(isLoadingOlder)
-            Spacer()
-        }
-    }
-
     private var topicBottomBar: some View {
         VStack(spacing: 6) {
+            if let loadErr = topicLoadError, !visibleRuns.isEmpty {
+                topicSyncRetryBanner(loadErr)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+
             if let err = inlineError, !err.isEmpty {
                 HStack(spacing: 8) {
                     Image(systemName: "exclamationmark.triangle.fill")
@@ -720,18 +728,26 @@ struct TopicDetailView: View {
     }
 
     private var topicScrollView: some View {
-        TimelineScaffold(
+        let items = displayRuns
+        let canLoadOlder = remainingOlderCount > 0 || hasMoreRemote
+        return TimelineScaffold(
             conversationKey: activeTopicTaskKey,
-            orderedViewIDs: displayedRunViewIDs,
+            items: items,
             latestToken: latestRunToken,
             followRequest: followRequest,
             animatedFollowRequest: animatedFollowRequest,
             animateNewArrivals: arrivalState.baselineEstablished,
             isInitialLoadComplete: initialLoadFinished,
-            prependRequest: prependRequest,
-            expectingPrepend: isLoadingOlder,
+            hasMoreOlder: canLoadOlder,
+            isLoadingOlder: isLoadingOlder,
+            olderLoadError: canLoadOlder ? topicLoadError : nil,
+            olderIdleLabel: earlierHistoryIdleLabel,
+            onLoadOlder: {
+                loadEarlierTopicHistory()
+            },
             holdBottomFollow: pendingUnread != nil,
             anchorTargetID: unreadAnchorID,
+            anchorOffsetFromTop: unreadAnchorOffsetFromTop,
             anchorRequest: unreadAnchorRequest,
             tapDismissKeyboardEnabled: inputFocused && isComposerEmpty,
             onTapDismissKeyboard: {
@@ -745,13 +761,16 @@ struct TopicDetailView: View {
             onAnchorFinished: { finishedID in
                 if pendingUnread == nil && unreadAnchorID == finishedID {
                     unreadAnchorID = nil
+                    unreadAnchorOffsetFromTop = 0
                 }
             },
             onSaveScrollState: { key, state in
                 store.saveScrollState(state, forKey: key)
             }
-        ) {
-            topicTimelineContent
+        ) { _, item in
+            topicRunRow(item: item)
+        } emptyContent: {
+            topicEmptyContent
         } topBar: {
             topicHeader
         } bottomBar: {
@@ -903,6 +922,7 @@ struct TopicDetailView: View {
         }
         .onChange(of: displayedRunViewIDs) { _, _ in
             reconcileArrivalState()
+            preserveVisibleRunWindowOnTailAppend()
         }
         .onChange(of: initialLoadFinished) { _, _ in
             reconcileArrivalState()
@@ -1190,34 +1210,27 @@ struct TopicDetailView: View {
     // MARK: - Subviews
 
     @ViewBuilder
-    private func topicRunRow(
-        item: DisplayRun,
-        topic: TopicSummary,
-        canRetry: Bool,
-        shouldAnimate: Bool,
-        delegatedRuns: [DelegatedRunSpec],
-        childRequestsByRun: [String: [ArchiveRecord]]
-    ) -> some View {
+    private func topicRunRow(item: DisplayRun) -> some View {
         let run = item.run
         let targetChatId = currentChatId
         let targetIsPrivate = currentIsPrivate
         RunTurnView(
             run: run,
-            requests: topic.requestsByRun[run.id] ?? [],
-            agentName: agentName,
-            agentAvatar: agentRecord?.avatar,
-            agentAvatarSpec: agentRecord?.avatarSpec,
+            requests: item.requests,
+            agentName: item.agentName,
+            agentAvatar: item.agentAvatar,
+            agentAvatarSpec: item.agentAvatarSpec,
             deviceId: route.deviceId,
             store: store,
             agentId: route.agentId,
-            agentRoots: agentRecord?.workspaceRoots ?? [],
-            primaryRootId: agentRecord?.primaryRootId,
+            agentRoots: item.agentRoots,
+            primaryRootId: item.primaryRootId,
             agentSeed: agentSeed,
-            isBusy: isSending,
-            isSessionCleared: topic.isCleared,
-            canRetry: canRetry,
-            lazySteps: store.runSteps(deviceId: route.deviceId, runId: run.id),
-            isLoadingSteps: store.isLoadingRunSteps(deviceId: route.deviceId, runId: run.id),
+            isBusy: item.isBusy,
+            isSessionCleared: item.isSessionCleared,
+            canRetry: item.canRetry,
+            lazySteps: item.lazySteps,
+            isLoadingSteps: item.isLoadingSteps,
             onLoadSteps: { runId in
                 let expected = run.stepCount ?? 0
                 Task {
@@ -1248,8 +1261,8 @@ struct TopicDetailView: View {
             onOpenRunDependency: { dep in
                 openRunDependency(dep)
             },
-            delegatedRuns: delegatedRuns,
-            localChildRequestsByRun: childRequestsByRun,
+            delegatedRuns: item.delegatedRuns,
+            localChildRequestsByRun: item.localChildRequests,
             onPeekDelegation: { peek in
                 activePeekItem = peek
             },
@@ -1293,11 +1306,10 @@ struct TopicDetailView: View {
         )
         .equatable()
         .timelineItemEntrance(
-            animate: shouldAnimate,
+            animate: item.shouldAnimate,
             anchor: .bottomTrailing,
             highlightCornerRadius: nil
         )
-        .id(item.id)
     }
 
     @ViewBuilder
@@ -1468,6 +1480,7 @@ struct TopicDetailView: View {
     @discardableResult
     private func prepareUnreadStart(chatId: String, isPrivate: Bool, topicId: String) -> Bool {
         unreadAnchorID = nil
+        unreadAnchorOffsetFromTop = 0
         pendingUnread = nil
         awaitingFreshUnreadFetch = true
         let snap = store.timelineSnapshot(deviceId: route.deviceId, chatId: chatId, isPrivate: isPrivate)
@@ -1505,6 +1518,7 @@ struct TopicDetailView: View {
                     visibleRunLimit = needed
                 }
                 unreadAnchorID = savedID
+                unreadAnchorOffsetFromTop = saved.anchorOffsetFromTop
                 unreadAnchorRequest &+= 1
                 return true
             }
@@ -1550,6 +1564,8 @@ struct TopicDetailView: View {
             selectedSpeed = nil
             selectedPermission = nil
             visibleRunLimit = Self.initialVisibleRunLimit
+            lastContiguousRunCount = 0
+            lastContiguousTailID = nil
             initialLoadFinished = false
             arrivalState.reset()
             currentChatId = chatId
@@ -1806,6 +1822,27 @@ struct TopicDetailView: View {
 
     // MARK: - Unread Start Alignment
 
+    private func topicSyncRetryBanner(_ error: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "arrow.triangle.2.circlepath.circle")
+                .font(.system(size: 13))
+            Text("同步未完成：\(error)")
+                .font(.system(size: 12))
+                .lineLimit(1)
+            Spacer()
+            Button("重试") {
+                retryTopicLoad()
+            }
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(LeverTheme.inkPrimary)
+        }
+        .foregroundStyle(LeverTheme.inkSecondary)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .composerGlassSurface(cornerRadius: 14)
+        .padding(.horizontal, 12)
+    }
+
     private func retryTopicLoad() {
         Haptics.light()
         initialLoadFinished = false
@@ -1824,12 +1861,43 @@ struct TopicDetailView: View {
         }
     }
 
+    private func preserveVisibleRunWindowOnTailAppend() {
+        let runs = contiguousRuns
+        let curCount = runs.count
+        let curTailID = runs.last?.id
+        if lastContiguousRunCount > 0,
+           curCount > lastContiguousRunCount,
+           curTailID != lastContiguousTailID,
+           curCount > visibleRunLimit {
+            visibleRunLimit += (curCount - lastContiguousRunCount)
+        }
+        lastContiguousRunCount = curCount
+        lastContiguousTailID = curTailID
+    }
+
     private func loadEarlierTopicHistory() {
-        Haptics.light()
-        prependRequest &+= 1
-        let prevRemaining = remainingOlderCount
-        visibleRunLimit += 15
-        if prevRemaining <= 15 && hasMoreRemote {
+        let remaining = remainingOlderCount
+        if remaining > 0 {
+            let step = min(remaining, 24)
+            visibleRunLimit += step
+            // Quietly pre-buffer the next remote page once local buffer runs low without
+            // growing visibleRunLimit past the just-revealed batch.
+            if (remaining - step) <= 12 && hasMoreRemote && !isLoadingOlder {
+                let targetChatId = currentChatId
+                let targetIsPrivate = currentIsPrivate
+                let targetTopicId = currentTopicId
+                Task {
+                    await store.loadOlderTopicRuns(
+                        deviceId: route.deviceId,
+                        chatId: targetChatId,
+                        isPrivate: targetIsPrivate,
+                        topicId: targetTopicId
+                    )
+                }
+            }
+        } else if hasMoreRemote && !isLoadingOlder {
+            // Reserve room so the newly fetched page prepends cleanly in one atomic batch.
+            visibleRunLimit = max(visibleRunLimit, contiguousRuns.count + 24)
             let targetChatId = currentChatId
             let targetIsPrivate = currentIsPrivate
             let targetTopicId = currentTopicId
@@ -1856,6 +1924,7 @@ struct TopicDetailView: View {
     private func requestUnreadAnchor(runId: String) {
         let targetViewID = store.stableViewID(for: "run:\(runId)")
         unreadAnchorID = targetViewID
+        unreadAnchorOffsetFromTop = 0
         unreadAnchorRequest &+= 1
     }
 
@@ -1863,6 +1932,7 @@ struct TopicDetailView: View {
         pendingUnread = nil
         openUnreadBaseline = nil
         unreadAnchorID = nil
+        unreadAnchorOffsetFromTop = 0
     }
 
     private func finishFreshUnreadFetch() {

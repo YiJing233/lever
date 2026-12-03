@@ -98,6 +98,7 @@ struct ChatDetailView: View {
                    let savedID = saved.anchorViewID,
                    let idx = snap.entries.firstIndex(where: { store.stableViewID(for: $0.id) == savedID }) {
                     _unreadAnchorID = State(initialValue: savedID)
+                    _unreadAnchorOffsetFromTop = State(initialValue: saved.anchorOffsetFromTop)
                     _unreadAnchorRequest = State(initialValue: 1)
                     let needed = min(snap.entries.count, snap.entries.count - idx + 4)
                     if needed > Self.initialVisibleEntryLimit {
@@ -156,13 +157,15 @@ struct ChatDetailView: View {
     @State private var inlineError: String?
     @State private var followRequest = 0
     @State private var animatedFollowRequest = 0
-    @State private var prependRequest = 0
     @State private var initialLoadFinished = false
     @State private var arrivalState = TimelineArrivalState()
     @State private var openUnreadBaseline: OpenUnreadBaseline?
     @State private var pendingUnread: PendingUnreadStart?
     @State private var unreadAnchorID: String?
+    @State private var unreadAnchorOffsetFromTop: CGFloat = 0
     @State private var unreadAnchorRequest = 0
+    @State private var lastAllEntriesCount = 0
+    @State private var lastAllEntriesTailID: String? = nil
     @State private var awaitingFreshUnreadFetch = false
     @State private var wasCoveredOrHidden = false
     @State private var inputFocused = false
@@ -290,14 +293,39 @@ struct ChatDetailView: View {
         return store.isLoadingOlderChat(deviceId: route.deviceId, chatId: cid, isPrivate: currentIsPrivate)
     }
 
-    private struct DisplayEntry: Identifiable {
+    private struct DisplayEntry: Identifiable, Equatable {
         let id: String
         let entry: TimelineEntry
+        let agentName: String
+        let agentAvatar: String?
+        let agentAvatarSpec: AvatarSpec?
+        let agentRoots: [WorkspaceRoot]
+        let primaryRootId: String?
+        let isBusy: Bool
+        let isSessionCleared: Bool
+        let canRetry: Bool
+        let lazySteps: [RunItem]?
+        let isLoadingSteps: Bool
+        let delegatedRuns: [DelegatedRunSpec]
+        let localChildRequests: [String: [ArchiveRecord]]
+        let comparisonResults: [ComparisonResultItem]
+        let isLoadingComparison: Bool
+        let comparisonError: String?
+        let shouldAnimate: Bool
+        let shouldHighlight: Bool
     }
 
     private var allTimelineEntries: [TimelineEntry] {
-        if currentChatId != nil {
-            return snapshot.entries
+        if let cid = currentChatId {
+            let entries = snapshot.entries
+            if let floor = store.chatContiguousMinSequence(deviceId: route.deviceId, chatId: cid, isPrivate: currentIsPrivate) {
+                let filtered = entries.filter { entry in
+                    guard let seq = entry.sortSequence, seq > 0 else { return true }
+                    return seq >= floor
+                }
+                if !filtered.isEmpty { return filtered }
+            }
+            return entries
         }
         return store.newChatPendingEntries(
             deviceId: route.deviceId,
@@ -313,14 +341,113 @@ struct ChatDetailView: View {
     }
 
     private var displayEntries: [DisplayEntry] {
-        visibleEntries.map { entry in
-            DisplayEntry(id: store.stableViewID(for: entry.id), entry: entry)
+        if shouldShowPartialSkeleton { return [] }
+        let entries = visibleEntries
+        guard !entries.isEmpty else { return [] }
+        let viewIDs = entries.map { store.stableViewID(for: $0.id) }
+        let childRequestsByRun = localChildRequestsByRun
+        let lastMainRunId = mainRuns.last?.id
+        let mainCleared = snapshot.mainSession.map {
+            store.isSessionCleared(deviceId: route.deviceId, session: $0)
+        } ?? false
+        let outgoingDelegations = snapshot.delegations?.outgoing
+        let curAgentName = agentName
+        let curAvatar = agentRecord?.avatar
+        let curAvatarSpec = agentRecord?.avatarSpec
+        let curRoots = agentRecord?.workspaceRoots ?? []
+        let curPrimaryRootId = agentRecord?.primaryRootId
+
+        return entries.enumerated().map { idx, entry in
+            let viewID = viewIDs[idx]
+            let shouldAnimate = arrivalState.shouldAnimateEntrance(
+                for: viewID,
+                at: idx,
+                in: viewIDs,
+                isVisible: isVisible,
+                isLoadingOlder: isLoadingOlder
+            )
+            let shouldHighlight = arrivalState.shouldHighlightArrival(for: viewID)
+            switch entry {
+            case .mainRun(let run, _):
+                let delegations = outgoingDelegations?[run.id] ?? []
+                var relevantChildReqs: [String: [ArchiveRecord]] = [:]
+                for d in delegations {
+                    if !d.runId.isEmpty, let reqs = childRequestsByRun[d.runId], !reqs.isEmpty {
+                        relevantChildReqs[d.runId] = reqs
+                    }
+                }
+                return DisplayEntry(
+                    id: viewID,
+                    entry: entry,
+                    agentName: curAgentName,
+                    agentAvatar: curAvatar,
+                    agentAvatarSpec: curAvatarSpec,
+                    agentRoots: curRoots,
+                    primaryRootId: curPrimaryRootId,
+                    isBusy: isSending,
+                    isSessionCleared: mainCleared,
+                    canRetry: run.id == lastMainRunId,
+                    lazySteps: store.runSteps(deviceId: route.deviceId, runId: run.id),
+                    isLoadingSteps: store.isLoadingRunSteps(deviceId: route.deviceId, runId: run.id),
+                    delegatedRuns: delegations,
+                    localChildRequests: relevantChildReqs,
+                    comparisonResults: [],
+                    isLoadingComparison: false,
+                    comparisonError: nil,
+                    shouldAnimate: shouldAnimate,
+                    shouldHighlight: shouldHighlight
+                )
+            case .topicCard:
+                return DisplayEntry(
+                    id: viewID,
+                    entry: entry,
+                    agentName: curAgentName,
+                    agentAvatar: curAvatar,
+                    agentAvatarSpec: curAvatarSpec,
+                    agentRoots: [],
+                    primaryRootId: nil,
+                    isBusy: false,
+                    isSessionCleared: false,
+                    canRetry: false,
+                    lazySteps: nil,
+                    isLoadingSteps: false,
+                    delegatedRuns: [],
+                    localChildRequests: [:],
+                    comparisonResults: [],
+                    isLoadingComparison: false,
+                    comparisonError: nil,
+                    shouldAnimate: shouldAnimate,
+                    shouldHighlight: shouldHighlight
+                )
+            case .comparisonCard(let comparison):
+                return DisplayEntry(
+                    id: viewID,
+                    entry: entry,
+                    agentName: curAgentName,
+                    agentAvatar: curAvatar,
+                    agentAvatarSpec: curAvatarSpec,
+                    agentRoots: [],
+                    primaryRootId: nil,
+                    isBusy: isSending,
+                    isSessionCleared: false,
+                    canRetry: false,
+                    lazySteps: nil,
+                    isLoadingSteps: false,
+                    delegatedRuns: [],
+                    localChildRequests: [:],
+                    comparisonResults: store.comparisonResults(deviceId: route.deviceId, comparisonId: comparison.id),
+                    isLoadingComparison: store.isLoadingComparison(deviceId: route.deviceId, comparisonId: comparison.id),
+                    comparisonError: store.comparisonError(deviceId: route.deviceId, comparisonId: comparison.id),
+                    shouldAnimate: shouldAnimate,
+                    shouldHighlight: shouldHighlight
+                )
+            }
         }
     }
 
     private var displayedEntryViewIDs: [String] {
         if shouldShowPartialSkeleton { return [] }
-        return displayEntries.map(\.id)
+        return visibleEntries.map { store.stableViewID(for: $0.id) }
     }
 
     private var remainingOlderCount: Int {
@@ -599,19 +726,27 @@ struct ChatDetailView: View {
     }
 
     var body: some View {
+        let items = displayEntries
+        let canLoadOlder = currentChatId != nil && (remainingOlderCount > 0 || hasMoreRemoteMain)
         ZStack(alignment: .trailing) {
             TimelineScaffold(
                 conversationKey: activeChatTaskKey,
-                orderedViewIDs: displayedEntryViewIDs,
+                items: items,
                 latestToken: latestEntryToken,
                 followRequest: followRequest,
                 animatedFollowRequest: animatedFollowRequest,
                 animateNewArrivals: arrivalState.baselineEstablished,
                 isInitialLoadComplete: initialLoadFinished,
-                prependRequest: prependRequest,
-                expectingPrepend: isLoadingOlder,
+                hasMoreOlder: canLoadOlder,
+                isLoadingOlder: isLoadingOlder,
+                olderLoadError: canLoadOlder ? currentChatLoadError : nil,
+                olderIdleLabel: loadOlderLabel,
+                onLoadOlder: {
+                    loadOlderChatHistory()
+                },
                 holdBottomFollow: pendingUnread != nil,
                 anchorTargetID: unreadAnchorID,
+                anchorOffsetFromTop: unreadAnchorOffsetFromTop,
                 anchorRequest: unreadAnchorRequest,
                 tapDismissKeyboardEnabled: inputFocused && isComposerEmpty,
                 onTapDismissKeyboard: {
@@ -625,298 +760,25 @@ struct ChatDetailView: View {
                 onAnchorFinished: { finishedID in
                     if pendingUnread == nil && unreadAnchorID == finishedID {
                         unreadAnchorID = nil
+                        unreadAnchorOffsetFromTop = 0
                     }
                 },
                 onSaveScrollState: { key, state in
                     store.saveScrollState(state, forKey: key)
                 }
-            ) {
-                let items = displayEntries
-                let viewIDs = items.map(\.id)
-                Group {
-                    if items.isEmpty || shouldShowPartialSkeleton {
-                        if let cid = currentChatId {
-                            if isLoadingCurrentChat || !initialLoadFinished {
-                                ConversationLoadingSkeleton(message: "正在从电脑同步消息…")
-                            } else if let loadErr = currentChatLoadError {
-                                errorChatPlaceholder(loadErr, chatId: cid)
-                            } else {
-                                emptyChatPlaceholder
-                            }
-                        } else {
-                            emptyChatPlaceholder
-                        }
+            ) { _, item in
+                chatTimelineRow(for: item)
+            } emptyContent: {
+                if let cid = currentChatId {
+                    if isLoadingCurrentChat || !initialLoadFinished {
+                        ConversationLoadingSkeleton(message: "正在从电脑同步消息…")
+                    } else if let loadErr = currentChatLoadError {
+                        errorChatPlaceholder(loadErr, chatId: cid)
                     } else {
-                        LazyVStack(alignment: .leading, spacing: 14) {
-                            if let cid = currentChatId, remainingOlderCount > 0 || hasMoreRemoteMain {
-                                loadOlderButton(chatId: cid)
-                                    .id("chat-load-older")
-                            }
-
-                            let childRequestsByRun = localChildRequestsByRun
-                            let lastMainRunId = mainRuns.last?.id
-                            let mainCleared = snapshot.mainSession.map {
-                                store.isSessionCleared(deviceId: route.deviceId, session: $0)
-                            } ?? false
-                            let outgoingDelegations = snapshot.delegations?.outgoing
-
-                            ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
-                                let entry = item.entry
-                                let shouldAnimate = arrivalState.shouldAnimateEntrance(
-                                    for: item.id,
-                                    at: idx,
-                                    in: viewIDs,
-                                    isVisible: isVisible,
-                                    isLoadingOlder: isLoadingOlder
-                                )
-                                let shouldHighlight = arrivalState.shouldHighlightArrival(for: item.id)
-
-                                switch entry {
-                                case .mainRun(let run, let requests):
-                                    RunTurnView(
-                                        run: run,
-                                        requests: requests,
-                                        agentName: agentName,
-                                        agentAvatar: agentRecord?.avatar,
-                                        agentAvatarSpec: agentRecord?.avatarSpec,
-                                        deviceId: route.deviceId,
-                                        store: store,
-                                        agentId: route.agentId,
-                                        agentRoots: agentRecord?.workspaceRoots ?? [],
-                                        primaryRootId: agentRecord?.primaryRootId,
-                                        agentSeed: agentSeed,
-                                        isBusy: isSending,
-                                        isSessionCleared: mainCleared,
-                                        canRetry: run.id == lastMainRunId,
-                                        lazySteps: store.runSteps(deviceId: route.deviceId, runId: run.id),
-                                        isLoadingSteps: store.isLoadingRunSteps(deviceId: route.deviceId, runId: run.id),
-                                        onLoadSteps: { runId in
-                                            let expected = run.stepCount ?? 0
-                                            Task {
-                                                await store.loadRunSteps(deviceId: route.deviceId, runId: runId, expectedCount: expected)
-                                            }
-                                        },
-                                        onAnswer: { req, ans, allowRun in
-                                            guard let cid = currentChatId else { return }
-                                            handleAnswer(chatId: cid, request: req, answer: ans, allowRun: allowRun)
-                                        },
-                                        onCancelTimeout: { reqId in
-                                            guard let cid = currentChatId else { return }
-                                            handleCancelTimeout(chatId: cid, requestId: reqId)
-                                        },
-                                        onStop: { runId in
-                                            guard let cid = currentChatId else { return }
-                                            handleStop(chatId: cid, runId: runId)
-                                        },
-                                        onPause: { runId in
-                                            guard let cid = currentChatId else { return }
-                                            handleRunAction(chatId: cid, runId: runId, kind: "pause")
-                                        },
-                                        onResume: { runId in
-                                            guard let cid = currentChatId else { return }
-                                            handleRunAction(chatId: cid, runId: runId, kind: "resume")
-                                        },
-                                        onRetry: { runId in
-                                            guard let cid = currentChatId else { return }
-                                            handleRunAction(chatId: cid, runId: runId, kind: "retry")
-                                        },
-                                        onResolveUnknown: { runId in
-                                            guard let cid = currentChatId else { return }
-                                            handleRunAction(chatId: cid, runId: runId, kind: "resolve_unknown")
-                                        },
-                                        onOpenRunDependency: { dep in
-                                            openRunDependency(dep)
-                                        },
-                                        delegatedRuns: outgoingDelegations?[run.id] ?? [],
-                                        localChildRequestsByRun: childRequestsByRun,
-                                        onPeekDelegation: { peek in
-                                            activePeekItem = peek
-                                        },
-                                        onStopDelegation: { dRun in
-                                            guard let cid = currentChatId else { return }
-                                            Task {
-                                                await store.stopDelegationRun(
-                                                    deviceId: route.deviceId,
-                                                    chatId: cid,
-                                                    isPrivate: currentIsPrivate,
-                                                    run: dRun
-                                                )
-                                            }
-                                        },
-                                        onAnswerRemoteDelegation: { dRun, req, ans, allowRun in
-                                            guard let cid = currentChatId, let rowId = dRun.remoteRowId else { return }
-                                            let finalAns = ans ?? RequestAnswer(allow: true, optionId: nil, answers: nil)
-                                            Task {
-                                                await store.answerRemoteDelegationRequest(
-                                                    parentDeviceId: route.deviceId,
-                                                    chatId: cid,
-                                                    isPrivate: currentIsPrivate,
-                                                    remoteRowId: rowId,
-                                                    requestId: req.id,
-                                                    answer: finalAns,
-                                                    allowRun: allowRun
-                                                )
-                                            }
-                                        },
-                                        onOpenCreatedAgent: { ref in
-                                            store.pendingNavigationRoute = ChatRoute(
-                                                deviceId: route.deviceId,
-                                                agentId: ref.agentId,
-                                                chatId: nil,
-                                                isPrivate: false,
-                                                initialTopicId: nil
-                                            )
-                                        },
-                                        onInspectCreatedAgent: { ref in
-                                            inspectingAgentRef = ref
-                                        }
-                                    )
-                                    .equatable()
-                                    .timelineItemEntrance(
-                                        animate: shouldAnimate,
-                                        anchor: .bottomTrailing,
-                                        highlightCornerRadius: nil
-                                    )
-                                    .id(item.id)
-
-                                case .topicCard(let topic):
-                                    let topicChatId = !topic.chatId.isEmpty ? topic.chatId : (currentChatId ?? "")
-                                    let isPendingTopic = topic.status == "sending" || topicChatId.isEmpty
-                                    InlineTopicCardView(
-                                        topic: topic,
-                                        agentName: agentName,
-                                        agentAvatar: agentRecord?.avatar,
-                                        agentAvatarSpec: agentRecord?.avatarSpec,
-                                        deviceId: route.deviceId,
-                                        store: store,
-                                        agentSeed: agentSeed,
-                                        onOpen: {
-                                            guard !isPendingTopic else { return }
-                                            Haptics.light()
-                                            dismissKeyboardOnNavigation()
-                                            persistCurrentDraft(immediate: false)
-                                            onOpenTopic(TopicRoute(
-                                                deviceId: route.deviceId,
-                                                agentId: route.agentId,
-                                                chatId: topicChatId,
-                                                isPrivate: currentIsPrivate,
-                                                topicId: topic.id
-                                            ))
-                                        },
-                                        onTogglePin: isPendingTopic ? nil : {
-                                            withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
-                                                store.toggleTopicPin(
-                                                    deviceId: route.deviceId,
-                                                    topicId: topic.id,
-                                                    title: topic.title
-                                                )
-                                            }
-                                        }
-                                    )
-                                    .equatable()
-                                    .timelineItemEntrance(
-                                        animate: shouldAnimate,
-                                        anchor: .bottom,
-                                        highlightCornerRadius: shouldHighlight ? 15 : nil
-                                    )
-                                    .contextMenu {
-                                        if !isPendingTopic {
-                                            Button {
-                                                dismissKeyboardOnNavigation()
-                                                persistCurrentDraft(immediate: false)
-                                                onOpenTopic(TopicRoute(
-                                                    deviceId: route.deviceId,
-                                                    agentId: route.agentId,
-                                                    chatId: topicChatId,
-                                                    isPrivate: currentIsPrivate,
-                                                    topicId: topic.id
-                                                ))
-                                            } label: {
-                                                Label("打开话题", systemImage: "arrow.up.right.square")
-                                            }
-                                            Button {
-                                                withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
-                                                    store.toggleTopicPin(
-                                                        deviceId: route.deviceId,
-                                                        topicId: topic.id,
-                                                        title: topic.title
-                                                    )
-                                                }
-                                            } label: {
-                                                Label(
-                                                    topic.isPinned ? "取消置顶" : "置顶话题",
-                                                    systemImage: topic.isPinned ? "pin.slash" : "pin"
-                                                )
-                                            }
-                                            if let dk = topic.draftKey {
-                                                Button(role: .destructive) {
-                                                    let cKey = store.chatKey(deviceId: route.deviceId, chatId: topicChatId, isPrivate: currentIsPrivate)
-                                                    store.discardComposerDraft(forKey: dk, topicChatKey: cKey)
-                                                } label: {
-                                                    Label("放弃草稿", systemImage: "trash")
-                                                }
-                                            }
-                                            if topic.isCleared {
-                                                Button {
-                                                    store.restoreSessions(
-                                                        deviceId: route.deviceId,
-                                                        sessionIds: [topic.id],
-                                                        banner: "已恢复话题「\(topic.title)」"
-                                                    )
-                                                } label: {
-                                                    Label("恢复话题", systemImage: "arrow.uturn.backward")
-                                                }
-                                            } else if topic.canClear {
-                                                Button {
-                                                    withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
-                                                        store.clearSingleTopic(
-                                                            deviceId: route.deviceId,
-                                                            topicId: topic.id,
-                                                            unreadSequence: topic.unreadSequence
-                                                        )
-                                                    }
-                                                } label: {
-                                                    Label("清理话题", systemImage: "archivebox")
-                                                }
-                                            }
-                                        }
-                                    }
-                                    .id(item.id)
-
-                                case .comparisonCard(let comparison):
-                                    ComparisonCardView(
-                                        comparison: comparison,
-                                        deviceId: route.deviceId,
-                                        isPrivate: currentIsPrivate,
-                                        store: store,
-                                        isBusy: isSending,
-                                        onOpenTopic: { topicRoute in
-                                            dismissKeyboardOnNavigation()
-                                            persistCurrentDraft(immediate: false)
-                                            onOpenTopic(topicRoute)
-                                        },
-                                        onAnswer: { targetChatId, req, ans, allowRun in
-                                            handleAnswer(chatId: targetChatId, request: req, answer: ans, allowRun: allowRun)
-                                        },
-                                        onCancelTimeout: { targetChatId, reqId in
-                                            handleCancelTimeout(chatId: targetChatId, requestId: reqId)
-                                        },
-                                        onRunAction: { targetChatId, rid, kind in
-                                            handleRunAction(chatId: targetChatId, runId: rid, kind: kind)
-                                        }
-                                    )
-                                    .timelineItemEntrance(
-                                        animate: shouldAnimate,
-                                        anchor: .bottom,
-                                        highlightCornerRadius: shouldHighlight ? 15 : nil
-                                    )
-                                    .id(item.id)
-                                }
-                            }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .scrollTargetLayout()
+                        emptyChatPlaceholder
                     }
+                } else {
+                    emptyChatPlaceholder
                 }
             } topBar: {
                 chatNavigationBar
@@ -1180,6 +1042,7 @@ struct ChatDetailView: View {
         }
         .onChange(of: displayedEntryViewIDs) { _, _ in
             reconcileArrivalState()
+            preserveVisibleWindowOnTailAppend()
         }
         .onChange(of: initialLoadFinished) { _, _ in
             reconcileArrivalState()
@@ -1571,53 +1434,292 @@ struct ChatDetailView: View {
         }
     }
 
-    // MARK: - Progressive Load Older Button
+    // MARK: - Timeline Row Builder & Seamless Progressive Pagination
 
-    private func loadOlderButton(chatId: String) -> some View {
-        HStack {
-            Spacer()
-            Button {
-                Haptics.light()
-                prependRequest &+= 1
-                let prevRemaining = remainingOlderCount
-                visibleEntryLimit += 16
-                if prevRemaining <= 16 && hasMoreRemoteMain {
+    @ViewBuilder
+    private func chatTimelineRow(for item: DisplayEntry) -> some View {
+        switch item.entry {
+        case .mainRun(let run, let requests):
+            RunTurnView(
+                run: run,
+                requests: requests,
+                agentName: item.agentName,
+                agentAvatar: item.agentAvatar,
+                agentAvatarSpec: item.agentAvatarSpec,
+                deviceId: route.deviceId,
+                store: store,
+                agentId: route.agentId,
+                agentRoots: item.agentRoots,
+                primaryRootId: item.primaryRootId,
+                agentSeed: agentSeed,
+                isBusy: item.isBusy,
+                isSessionCleared: item.isSessionCleared,
+                canRetry: item.canRetry,
+                lazySteps: item.lazySteps,
+                isLoadingSteps: item.isLoadingSteps,
+                onLoadSteps: { runId in
+                    let expected = run.stepCount ?? 0
                     Task {
-                        await store.loadOlderChatRuns(deviceId: route.deviceId, chatId: chatId, isPrivate: currentIsPrivate)
+                        await store.loadRunSteps(deviceId: route.deviceId, runId: runId, expectedCount: expected)
+                    }
+                },
+                onAnswer: { req, ans, allowRun in
+                    guard let cid = currentChatId else { return }
+                    handleAnswer(chatId: cid, request: req, answer: ans, allowRun: allowRun)
+                },
+                onCancelTimeout: { reqId in
+                    guard let cid = currentChatId else { return }
+                    handleCancelTimeout(chatId: cid, requestId: reqId)
+                },
+                onStop: { runId in
+                    guard let cid = currentChatId else { return }
+                    handleStop(chatId: cid, runId: runId)
+                },
+                onPause: { runId in
+                    guard let cid = currentChatId else { return }
+                    handleRunAction(chatId: cid, runId: runId, kind: "pause")
+                },
+                onResume: { runId in
+                    guard let cid = currentChatId else { return }
+                    handleRunAction(chatId: cid, runId: runId, kind: "resume")
+                },
+                onRetry: { runId in
+                    guard let cid = currentChatId else { return }
+                    handleRunAction(chatId: cid, runId: runId, kind: "retry")
+                },
+                onResolveUnknown: { runId in
+                    guard let cid = currentChatId else { return }
+                    handleRunAction(chatId: cid, runId: runId, kind: "resolve_unknown")
+                },
+                onOpenRunDependency: { dep in
+                    openRunDependency(dep)
+                },
+                delegatedRuns: item.delegatedRuns,
+                localChildRequestsByRun: item.localChildRequests,
+                onPeekDelegation: { peek in
+                    activePeekItem = peek
+                },
+                onStopDelegation: { dRun in
+                    guard let cid = currentChatId else { return }
+                    Task {
+                        await store.stopDelegationRun(
+                            deviceId: route.deviceId,
+                            chatId: cid,
+                            isPrivate: currentIsPrivate,
+                            run: dRun
+                        )
+                    }
+                },
+                onAnswerRemoteDelegation: { dRun, req, ans, allowRun in
+                    guard let cid = currentChatId, let rowId = dRun.remoteRowId else { return }
+                    let finalAns = ans ?? RequestAnswer(allow: true, optionId: nil, answers: nil)
+                    Task {
+                        await store.answerRemoteDelegationRequest(
+                            parentDeviceId: route.deviceId,
+                            chatId: cid,
+                            isPrivate: currentIsPrivate,
+                            remoteRowId: rowId,
+                            requestId: req.id,
+                            answer: finalAns,
+                            allowRun: allowRun
+                        )
+                    }
+                },
+                onOpenCreatedAgent: { ref in
+                    store.pendingNavigationRoute = ChatRoute(
+                        deviceId: route.deviceId,
+                        agentId: ref.agentId,
+                        chatId: nil,
+                        isPrivate: false,
+                        initialTopicId: nil
+                    )
+                },
+                onInspectCreatedAgent: { ref in
+                    inspectingAgentRef = ref
+                }
+            )
+            .equatable()
+            .timelineItemEntrance(
+                animate: item.shouldAnimate,
+                anchor: .bottomTrailing,
+                highlightCornerRadius: nil
+            )
+
+        case .topicCard(let topic):
+            let topicChatId = !topic.chatId.isEmpty ? topic.chatId : (currentChatId ?? "")
+            let isPendingTopic = topic.status == "sending" || topicChatId.isEmpty
+            InlineTopicCardView(
+                topic: topic,
+                agentName: item.agentName,
+                agentAvatar: item.agentAvatar,
+                agentAvatarSpec: item.agentAvatarSpec,
+                deviceId: route.deviceId,
+                store: store,
+                agentSeed: agentSeed,
+                onOpen: {
+                    guard !isPendingTopic else { return }
+                    Haptics.light()
+                    dismissKeyboardOnNavigation()
+                    persistCurrentDraft(immediate: false)
+                    onOpenTopic(TopicRoute(
+                        deviceId: route.deviceId,
+                        agentId: route.agentId,
+                        chatId: topicChatId,
+                        isPrivate: currentIsPrivate,
+                        topicId: topic.id
+                    ))
+                },
+                onTogglePin: isPendingTopic ? nil : {
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                        store.toggleTopicPin(
+                            deviceId: route.deviceId,
+                            topicId: topic.id,
+                            title: topic.title
+                        )
                     }
                 }
-            } label: {
-                HStack(spacing: 6) {
-                    if isLoadingOlder {
-                        ProgressView()
-                            .scaleEffect(0.68)
-                            .tint(LeverTheme.inkSecondary)
-                    } else {
-                        Image(systemName: "arrow.up")
-                            .font(.system(size: 11, weight: .semibold))
+            )
+            .equatable()
+            .timelineItemEntrance(
+                animate: item.shouldAnimate,
+                anchor: .bottom,
+                highlightCornerRadius: item.shouldHighlight ? 15 : nil
+            )
+            .contextMenu {
+                if !isPendingTopic {
+                    Button {
+                        dismissKeyboardOnNavigation()
+                        persistCurrentDraft(immediate: false)
+                        onOpenTopic(TopicRoute(
+                            deviceId: route.deviceId,
+                            agentId: route.agentId,
+                            chatId: topicChatId,
+                            isPrivate: currentIsPrivate,
+                            topicId: topic.id
+                        ))
+                    } label: {
+                        Label("打开话题", systemImage: "arrow.up.right.square")
                     }
-                    Text(loadOlderLabel)
-                        .font(.system(size: 12, weight: .medium))
+                    Button {
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                            store.toggleTopicPin(
+                                deviceId: route.deviceId,
+                                topicId: topic.id,
+                                title: topic.title
+                            )
+                        }
+                    } label: {
+                        Label(
+                            topic.isPinned ? "取消置顶" : "置顶话题",
+                            systemImage: topic.isPinned ? "pin.slash" : "pin"
+                        )
+                    }
+                    if let dk = topic.draftKey {
+                        Button(role: .destructive) {
+                            let cKey = store.chatKey(deviceId: route.deviceId, chatId: topicChatId, isPrivate: currentIsPrivate)
+                            store.discardComposerDraft(forKey: dk, topicChatKey: cKey)
+                        } label: {
+                            Label("放弃草稿", systemImage: "trash")
+                        }
+                    }
+                    if topic.isCleared {
+                        Button {
+                            store.restoreSessions(
+                                deviceId: route.deviceId,
+                                sessionIds: [topic.id],
+                                banner: "已恢复话题「\(topic.title)」"
+                            )
+                        } label: {
+                            Label("恢复话题", systemImage: "arrow.uturn.backward")
+                        }
+                    } else if topic.canClear {
+                        Button {
+                            withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                                store.clearSingleTopic(
+                                    deviceId: route.deviceId,
+                                    topicId: topic.id,
+                                    unreadSequence: topic.unreadSequence
+                                )
+                            }
+                        } label: {
+                            Label("清理话题", systemImage: "archivebox")
+                        }
+                    }
                 }
-                .foregroundStyle(LeverTheme.inkSecondary)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 7)
-                .background(LeverTheme.surfaceInset)
-                .clipShape(Capsule())
             }
-            .buttonStyle(.plain)
-            .disabled(isLoadingOlder)
-            Spacer()
+
+        case .comparisonCard(let comparison):
+            ComparisonCardView(
+                comparison: comparison,
+                deviceId: route.deviceId,
+                isPrivate: currentIsPrivate,
+                store: store,
+                isBusy: item.isBusy,
+                onOpenTopic: { topicRoute in
+                    dismissKeyboardOnNavigation()
+                    persistCurrentDraft(immediate: false)
+                    onOpenTopic(topicRoute)
+                },
+                onAnswer: { targetChatId, req, ans, allowRun in
+                    handleAnswer(chatId: targetChatId, request: req, answer: ans, allowRun: allowRun)
+                },
+                onCancelTimeout: { targetChatId, reqId in
+                    handleCancelTimeout(chatId: targetChatId, requestId: reqId)
+                },
+                onRunAction: { targetChatId, rid, kind in
+                    handleRunAction(chatId: targetChatId, runId: rid, kind: kind)
+                }
+            )
+            .timelineItemEntrance(
+                animate: item.shouldAnimate,
+                anchor: .bottom,
+                highlightCornerRadius: item.shouldHighlight ? 15 : nil
+            )
         }
-        .padding(.top, 2)
+    }
+
+    private func preserveVisibleWindowOnTailAppend() {
+        let all = allTimelineEntries
+        let curCount = all.count
+        let curTailID = all.last?.id
+        if lastAllEntriesCount > 0,
+           curCount > lastAllEntriesCount,
+           curTailID != lastAllEntriesTailID,
+           curCount > visibleEntryLimit {
+            visibleEntryLimit += (curCount - lastAllEntriesCount)
+        }
+        lastAllEntriesCount = curCount
+        lastAllEntriesTailID = curTailID
+    }
+
+    private func loadOlderChatHistory() {
+        guard let cid = currentChatId else { return }
+        let remaining = remainingOlderCount
+        if remaining > 0 {
+            let step = min(remaining, 24)
+            visibleEntryLimit += step
+            // Quietly pre-buffer the next remote page once local buffer runs low without
+            // growing visibleEntryLimit past the just-revealed batch (avoids a surprise second prepend).
+            if (remaining - step) <= 12 && hasMoreRemoteMain && !isLoadingOlder {
+                let targetIsPrivate = currentIsPrivate
+                Task {
+                    await store.loadOlderChatRuns(deviceId: route.deviceId, chatId: cid, isPrivate: targetIsPrivate)
+                }
+            }
+        } else if hasMoreRemoteMain && !isLoadingOlder {
+            // Reserve room so the newly fetched page prepends cleanly in one atomic batch.
+            visibleEntryLimit = max(visibleEntryLimit, allTimelineEntries.count + 24)
+            let targetIsPrivate = currentIsPrivate
+            Task {
+                await store.loadOlderChatRuns(deviceId: route.deviceId, chatId: cid, isPrivate: targetIsPrivate)
+            }
+        }
     }
 
     private var loadOlderLabel: String {
         if isLoadingOlder { return "正在加载更早的消息…" }
         if remainingOlderCount > 0 {
-            return hasMoreRemoteMain
-                ? "加载更早的历史消息（本地还有 \(remainingOlderCount) 条）"
-                : "加载更早的历史消息（还有 \(remainingOlderCount) 条）"
+            return "加载更早的历史消息（本地还有 \(remainingOlderCount) 条）"
         }
         return "加载更早的云端历史消息"
     }
@@ -2050,6 +2152,8 @@ struct ChatDetailView: View {
             selectedSpeed = nil
             selectedPermission = nil
             visibleEntryLimit = Self.initialVisibleEntryLimit
+            lastAllEntriesCount = 0
+            lastAllEntriesTailID = nil
             initialLoadFinished = false
             arrivalState.reset()
             currentChatId = chatId
@@ -2086,6 +2190,8 @@ struct ChatDetailView: View {
             selectedSpeed = nil
             selectedPermission = nil
             visibleEntryLimit = Self.initialVisibleEntryLimit
+            lastAllEntriesCount = 0
+            lastAllEntriesTailID = nil
             initialLoadFinished = true
             arrivalState.reset()
             arrivalState.baselineEstablished = true
@@ -2167,6 +2273,7 @@ struct ChatDetailView: View {
     private func requestUnreadAnchor(runId: String) {
         let targetViewID = store.stableViewID(for: "run:\(runId)")
         unreadAnchorID = targetViewID
+        unreadAnchorOffsetFromTop = 0
         unreadAnchorRequest &+= 1
     }
 
@@ -2174,11 +2281,13 @@ struct ChatDetailView: View {
         pendingUnread = nil
         openUnreadBaseline = nil
         unreadAnchorID = nil
+        unreadAnchorOffsetFromTop = 0
     }
 
     @discardableResult
     private func prepareUnreadStart(forChatId chatId: String, isPrivate: Bool) -> Bool {
         unreadAnchorID = nil
+        unreadAnchorOffsetFromTop = 0
         pendingUnread = nil
         awaitingFreshUnreadFetch = true
         let snap = store.timelineSnapshot(deviceId: route.deviceId, chatId: chatId, isPrivate: isPrivate)
@@ -2196,6 +2305,7 @@ struct ChatDetailView: View {
                     visibleEntryLimit = needed
                 }
                 unreadAnchorID = savedID
+                unreadAnchorOffsetFromTop = saved.anchorOffsetFromTop
                 unreadAnchorRequest &+= 1
                 return true
             }
