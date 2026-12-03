@@ -3,10 +3,9 @@
 ## 实现原则
 
 - 优先考虑更简洁、更优雅、更长期的改动方式，避免为了快速实现埋下长期隐患。
-- 避免过度设计，追求简洁内聚、长期可维护；优先复用现有组件和 package。
+- 避免过度设计，追求简洁内聚、长期可维护；优先复用现有组件和 package，业内常见的有通用成熟解决思路的设计多参考其他成熟项目或引入成熟package。
 - Simple and correct beats complex and complete.
 - Incompleteness is acceptable; incorrect core models and broken invariants are not.
-- Complexity must be justified by the problem itself.
 - Abstract only after the need is demonstrated.
 
 ## 跨 Provider 兼容性
