@@ -73,16 +73,40 @@ func (h *Host) delegationNode(scope *model.SharedScope, id string) (*multinode.N
 	return n.router, ok
 }
 
-// ReadRemoteRun returns handled=false for a pre-peer device, whose existing
-// archive protocol remains usable during a rolling upgrade.
+func (h *Host) peerDelegationCall(ctx context.Context, scope model.SharedScope, deviceID, requiredFeature, method, path string, in, out any) (bool, error) {
+	if node, ok := h.delegationNode(&scope, deviceID); ok {
+		if requiredFeature != "" && !node.Status().Supports(requiredFeature) {
+			return false, nil
+		}
+		return true, peerJSON(ctx, node, method, path, in, out)
+	}
+	// Respect advertised peer capabilities once the node has been probed online.
+	h.nodesMu.RLock()
+	n := h.nodes[deviceID]
+	h.nodesMu.RUnlock()
+	if n != nil {
+		status := n.router.Status()
+		if status.NodeID != "" && status.Online && (!status.Supports(p.FeatureDelegate) || (requiredFeature != "" && !status.Supports(requiredFeature))) {
+			return false, nil
+		}
+	}
+	// Wake directory polling and fall back to Hub's peer proxy when the node
+	// directory or initial LAN probe has not caught up yet.
+	select {
+	case h.nodesChanged <- struct{}{}:
+	default:
+	}
+	st, err := stateFor(ctx, h.App.Store, scope)
+	if err != nil || st.IsDirect() || !st.Membership.Role.Controls() {
+		return false, nil
+	}
+	return true, st.Do(ctx, method, st.SpacePath()+"/nodes/"+url.PathEscape(deviceID)+path, in, out)
+}
+
 func (h *Host) ReadRemoteRun(ctx context.Context, scope model.SharedScope, nodeID, id string) (p.PeerRun, bool, error) {
 	var out p.PeerRun
-	node, ok := h.delegationNode(&scope, nodeID)
-	if !ok {
-		return out, false, nil
-	}
-	err := peerJSON(ctx, node, "GET", "/runs/"+url.PathEscape(id), nil, &out)
-	return out, true, err
+	ok, err := h.peerDelegationCall(ctx, scope, nodeID, "", http.MethodGet, "/runs/"+url.PathEscape(id), nil, &out)
+	return out, ok, err
 }
 func peerJSON(ctx context.Context, node *multinode.Node, method, path string, in, out any) error {
 	var body []byte
@@ -274,16 +298,12 @@ func (q *peerRequest) sessionContext(_ http.ResponseWriter, r *http.Request) (an
 }
 func (h *Host) ReadPeerContext(ctx context.Context, scope model.SharedScope, nodeID, session string, anchor *app.ContextAnchor, direction string) (app.ReadContextResult, bool, error) {
 	var out app.ReadContextResult
-	n, ok := h.delegationNode(&scope, nodeID)
-	if !ok || !n.Status().Supports(p.FeatureChatControls) {
-		return out, false, nil
-	}
 	params := url.Values{"direction": {direction}}
 	if anchor != nil {
 		params.Set("anchor", store.JSON(anchor))
 	}
-	err := peerJSON(ctx, n, "GET", "/sessions/"+url.PathEscape(session)+"/context?"+params.Encode(), nil, &out)
-	return out, true, err
+	ok, err := h.peerDelegationCall(ctx, scope, nodeID, p.FeatureChatControls, http.MethodGet, "/sessions/"+url.PathEscape(session)+"/context?"+params.Encode(), nil, &out)
+	return out, ok, err
 }
 
 func (q *peerRequest) scopedChatDelegations(ctx context.Context, chatID string) (model.ChatDelegations, error) {

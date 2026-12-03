@@ -3,6 +3,7 @@ package remote
 import (
 	"context"
 	"errors"
+	"net/http"
 	"net/url"
 	"slices"
 	"strings"
@@ -37,6 +38,10 @@ func (h *Host) ListRemoteTargets(ctx context.Context, scope *model.SharedScope) 
 				continue
 			}
 			if d.Node != nil && d.Node.Supports(p.FeatureDelegationTargets) && d.Online {
+				select {
+				case h.nodesChanged <- struct{}{}:
+				default:
+				}
 				var rows []model.RemoteAgentTarget
 				if st.Do(ctx, "GET", st.SpacePath()+"/nodes/"+url.PathEscape(d.ID)+"/delegation-targets", nil, &rows) == nil {
 					identifyTargets(rows, b.SharedScope, d.ID, d.Name, d.Online, d.Draining)
@@ -59,31 +64,29 @@ func (h *Host) ListRemoteTargets(ctx context.Context, scope *model.SharedScope) 
 
 func (h *Host) SubmitRemoteIntent(ctx context.Context, scope model.SharedScope, intent p.Intent) (p.InboxItem, error) {
 	var item p.InboxItem
-	node, ok := h.delegationNode(&scope, intent.DeviceID)
+	ok, err := h.peerDelegationCall(ctx, scope, intent.DeviceID, "", http.MethodPost, "/delegations", intent, &item.Receipt)
 	if !ok {
 		return item, errors.New("target device is offline or does not support peer delegations")
 	}
-	err := peerJSON(ctx, node, "POST", "/delegations", intent, &item.Receipt)
 	return item, err
 }
 
 func (h *Host) LookupRemoteCommand(ctx context.Context, scope model.SharedScope, deviceID, commandID string) (p.InboxItem, error) {
 	var item p.InboxItem
-	node, ok := h.delegationNode(&scope, deviceID)
+	ok, err := h.peerDelegationCall(ctx, scope, deviceID, "", http.MethodGet, "/commands/"+url.PathEscape(commandID), nil, &item.Receipt)
 	if !ok {
 		return item, errors.New("target device is offline or does not support peer commands")
 	}
-	err := peerJSON(ctx, node, "GET", "/commands/"+url.PathEscape(commandID), nil, &item.Receipt)
 	return item, err
 }
 
 func (h *Host) ReadRemoteChat(ctx context.Context, scope model.SharedScope, deviceID, chatID string) ([]p.Record, error) {
-	node, ok := h.delegationNode(&scope, deviceID)
+	var view model.ChatView
+	ok, err := h.peerDelegationCall(ctx, scope, deviceID, "", http.MethodGet, "/chats/"+url.PathEscape(chatID)+"?limit=50&steps=lazy", nil, &view)
 	if !ok {
 		return nil, errors.New("target device is offline")
 	}
-	var view model.ChatView
-	if err := peerJSON(ctx, node, "GET", "/chats/"+url.PathEscape(chatID)+"?limit=50&steps=lazy", nil, &view); err != nil {
+	if err != nil {
 		return nil, err
 	}
 	out := make([]p.Record, 0, len(view.Runs)+len(view.Requests)+1)

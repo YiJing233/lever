@@ -107,6 +107,11 @@ func TestCrossDeviceDelegationEndToEnd(t *testing.T) {
 	var privateB model.Agent
 	hostB.request("POST", "/agents", model.Agent{Name: "Private B", Profile: privateProfile}, 200, &privateB)
 
+	if _, err := hostA.s.Remote.Manage(t.Context(), remote.Management{
+		Action: "expose_all", Scope: scopeA, Enabled: false,
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := hostB.s.Remote.Manage(t.Context(), remote.Management{
 		Action: "expose_all", Scope: scopeB, Enabled: true,
 	}); err != nil {
@@ -204,12 +209,12 @@ func TestCrossDeviceDelegationEndToEnd(t *testing.T) {
 		t.Fatalf("expected auto-accepted remote delegation with remote chatId/runId, got %+v", dRemote)
 	}
 
-	// Verify Host A's private chat was NOT synced to Hub archive.
-	var archiveA []p.Record
-	hubReq("GET", spaceRoot+"/archive/"+hostA.a.Store.DeviceID, nil, 200, &archiveA)
-	for _, rec := range archiveA {
-		if rec.Kind == "chat" && rec.ID == chatA.ID {
-			t.Fatalf("private parent chatA leaked to Hub archive: %+v", rec)
+	// Verify Host A's private chat was NOT exposed via Hub peer overview.
+	var overviewA p.NodeOverview
+	hubReq("GET", spaceRoot+"/nodes/"+hostA.a.Store.DeviceID+"/overview", nil, 200, &overviewA)
+	for _, chat := range overviewA.Chats {
+		if chat.ID == chatA.ID {
+			t.Fatalf("private parent chatA leaked to Hub peer overview: %+v", chat)
 		}
 	}
 
