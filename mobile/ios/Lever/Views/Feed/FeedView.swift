@@ -7,6 +7,7 @@ enum NavDestination: Hashable {
     case note(NoteRoute)
     case automationPlan(PlanRoute)
     case automationRun(RunRoute)
+    case settings(SettingsDestination)
 }
 
 /// Scheme A Home: WeChat-calm monochrome Agent feed with:

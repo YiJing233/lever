@@ -2060,6 +2060,7 @@ struct AgentProfileSheetView: View {
 // MARK: - Archived Agents Management View (Linked From Settings)
 
 struct ArchivedAgentsView: View {
+    @Environment(\.dismiss) private var dismiss
     let store: LeverStore
 
     @State private var archivedByDevice: [String: [ArchiveRecord]] = [:]
@@ -2167,8 +2168,13 @@ struct ArchivedAgentsView: View {
             }
         }
         .background(LeverTheme.canvas.ignoresSafeArea())
-        .navigationTitle("已归档 Agent")
-        .navigationBarTitleDisplayMode(.inline)
+        .floatingTopBar {
+            LiquidGlassNavHeader(title: "已归档 Agent", onBack: { dismiss() }) {
+                EmptyView()
+            }
+        }
+        .background(InteractivePopEnabler())
+        .toolbar(.hidden, for: .navigationBar)
         .task {
             await reloadAll()
         }

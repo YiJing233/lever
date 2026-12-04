@@ -400,6 +400,9 @@ private struct RootContainerView: View {
                             onOpenRun: { runRoute in
                                 navPath = [.automationRun(runRoute)]
                             },
+                            onOpenSettings: { settingsDest in
+                                navPath = [.settings(settingsDest)]
+                            },
                             onTabBottomSafeAreaChange: { inset in
                                 if abs(tabBottomSafeArea - inset) > 0.5 {
                                     tabBottomSafeArea = inset
@@ -559,6 +562,19 @@ private struct RootContainerView: View {
                                 RunDetailView(works: works, deviceId: runRoute.deviceId, runId: runRoute.runId)
                                     .id(runRoute)
                             }
+                        case .settings(let settingsDest):
+                            switch settingsDest {
+                            case .notifications:
+                                NotificationSettingsView(store: store, works: works)
+                            case .chatDisplay:
+                                ChatDisplaySettingsView(store: store)
+                            case .agentCollaboration:
+                                AgentCollaborationSettingsView(store: store) {
+                                    navPath.append(.settings(.archivedAgents))
+                                }
+                            case .archivedAgents:
+                                ArchivedAgentsView(store: store)
+                            }
                         }
                     }
                 }
@@ -603,7 +619,7 @@ private struct RootContainerView: View {
                 if store.activeTopicId != nil { store.activeTopicId = nil }
                 if store.activeChatKey != nil { store.activeChatKey = nil }
                 store.scheduleFeedPreloadIfNeeded()
-            case .note, .automationPlan, .automationRun:
+            case .note, .automationPlan, .automationRun, .settings:
                 if store.activeTopicId != nil { store.activeTopicId = nil }
                 if store.activeChatKey != nil { store.activeChatKey = nil }
             case .chat:
@@ -687,6 +703,7 @@ private struct RootTabView: View {
     let onOpenNote: (NoteRoute) -> Void
     let onOpenPlan: (PlanRoute) -> Void
     let onOpenRun: (RunRoute) -> Void
+    let onOpenSettings: (SettingsDestination) -> Void
     let onTabBottomSafeAreaChange: (CGFloat) -> Void
 
     var body: some View {
@@ -738,7 +755,11 @@ private struct RootTabView: View {
             }
 
             Tab("设置", systemImage: "gearshape", value: RootTab.settings) {
-                SettingsView(store: store, works: works)
+                SettingsView(
+                    store: store,
+                    works: works,
+                    onOpenSettings: onOpenSettings
+                )
                     .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.bottom } action: { inset in
                         if selectedTab == .settings, inset > 0 {
                             onTabBottomSafeAreaChange(inset)
