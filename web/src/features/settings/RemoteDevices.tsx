@@ -23,7 +23,12 @@ import {
 import { toast } from "sonner";
 import { api } from "@/api/client";
 import { clearNodeState } from "@/features/nodes/nodes";
-import type { Agent, Chat, SharedScope } from "@/api/types.gen";
+import type {
+  Agent,
+  Chat,
+  ScreenShareStatus,
+  SharedScope,
+} from "@/api/types.gen";
 import type { Device, Role } from "@/api/hub.gen";
 import { deviceLink } from "@/hub/client";
 import { AgentAvatar } from "@/features/agents/AgentAvatar";
@@ -333,6 +338,24 @@ export function RemoteDevices({
     queryKey: ["remote", "peers"],
     queryFn: () => api<PairedPeer[]>("/remote", { action: "peers" }),
     refetchInterval: 6000,
+  });
+
+  const screenShare = useQuery({
+    queryKey: ["screen-share", "local"],
+    queryFn: () => api<ScreenShareStatus>("/screen-share"),
+    refetchInterval: 10000,
+  });
+
+  const screenShareMutation = useMutation({
+    mutationFn: (enabled: boolean) =>
+      api<ScreenShareStatus>("/screen-share", { enabled }, "PUT"),
+    onSuccess: (next) => {
+      qc.setQueryData(["screen-share", "local"], next);
+      toast.success(next.enabled ? "已开启远程屏幕共享" : "已关闭远程屏幕共享");
+    },
+    onError: (err) => {
+      toast.error(err instanceof Error ? err.message : "更新远程屏幕共享失败");
+    },
   });
 
   const pendingDirect = useQuery({
@@ -975,6 +998,28 @@ export function RemoteDevices({
               }
             />
           </SettingsRow>
+
+          {effectivePolicy.accessLevel !== "chat" && (
+            <SettingsRow
+              title="远程屏幕共享（VNC 5900）"
+              description={
+                screenShare.data?.listening
+                  ? `已检测到本机屏幕共享服务（127.0.0.1:5900${screenShare.data.banner ? ` · ${screenShare.data.banner}` : ""}）。开启后，具备工作区权限的远程设备可通过加密隧道查看或接管桌面。`
+                  : screenShare.data?.os === "darwin"
+                    ? "未检测到 127.0.0.1:5900 服务。请先在「系统设置 → 通用 → 共享 → 屏幕共享」中开启，再允许远程接入。"
+                    : "未检测到 127.0.0.1:5900 的 VNC 服务。请先在本机启动 VNC 服务，再允许远程接入。"
+              }
+            >
+              <Switch
+                aria-label="远程屏幕共享"
+                checked={!!screenShare.data?.enabled}
+                disabled={screenShareMutation.isPending}
+                onCheckedChange={(enabled) =>
+                  screenShareMutation.mutate(enabled)
+                }
+              />
+            </SettingsRow>
+          )}
 
           {hubExecBindings.length > 0 && (
             <SettingsRow

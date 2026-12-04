@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 enum WorkspaceSheetTab: String, CaseIterable, Identifiable {
     case files = "文件"
@@ -60,6 +61,7 @@ struct WorkspaceSheetView: View {
 
     // Display options
     @State private var showGitIgnored = false
+    @State private var showRemoteScreen = false
 
     private enum FileSearchMode: String, CaseIterable, Identifiable {
         case path = "文件名"
@@ -231,6 +233,13 @@ struct WorkspaceSheetView: View {
                         }
 
                         Button {
+                            Haptics.light()
+                            showRemoteScreen = true
+                        } label: {
+                            Label("远程屏幕（VNC）", systemImage: "display")
+                        }
+
+                        Button {
                             Task { await loadRoots() }
                         } label: {
                             Label("刷新工作区", systemImage: "arrow.clockwise")
@@ -307,6 +316,9 @@ struct WorkspaceSheetView: View {
             }
         }
         .tint(LeverTheme.inkPrimary)
+        .sheet(isPresented: $showRemoteScreen) {
+            RemoteScreenSheet(device: device)
+        }
         .task {
             if roots.isEmpty {
                 await loadRoots()
@@ -1608,5 +1620,201 @@ private struct ConditionalNavigationTitle: ViewModifier {
         } else {
             content
         }
+    }
+}
+
+private struct RemoteScreenSheet: View {
+    let device: DeviceInfo
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
+    @State private var status: ScreenShareStatus?
+    @State private var forward: MobilePortForwardInfo?
+    @State private var isLoading = true
+    @State private var isBusy = false
+    @State private var error: String?
+    @State private var copied = false
+
+    private var targetPort: Int { status?.port ?? 5900 }
+    private var localAddress: String? {
+        forward.map { "127.0.0.1:\($0.localPort)" }
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 16) {
+                if let unavailable = NodeAction.workspace.unavailable(on: device) {
+                    statusCard(icon: "display.trianglebadge.exclamationmark", title: "当前不可用", detail: unavailable)
+                } else if isLoading {
+                    ProgressView().tint(LeverTheme.inkSecondary)
+                    Text("正在检测远程屏幕共享状态…")
+                        .font(.system(size: 13))
+                        .foregroundStyle(LeverTheme.inkTertiary)
+                } else if let error {
+                    statusCard(icon: "exclamationmark.circle", title: "无法获取状态", detail: error)
+                    actionButton("重试") { Task { await refresh() } }
+                } else if let status, !status.enabled {
+                    statusCard(
+                        icon: "lock.desktopcomputer",
+                        title: "主机未开启远程屏幕共享",
+                        detail: "请在「\(device.name)」的 Lever「设置 → 远程与设备」中开启「远程屏幕共享（VNC 5900）」。"
+                    )
+                    actionButton("重新检测") { Task { await refresh() } }
+                } else if let status, !status.listening {
+                    statusCard(
+                        icon: "desktopcomputer",
+                        title: "未检测到屏幕共享服务",
+                        detail: status.os == "darwin"
+                            ? "请先在「\(device.name)」的「系统设置 → 通用 → 共享 → 屏幕共享」中开启服务。"
+                            : "请先在「\(device.name)」本机 127.0.0.1:\(status.port) 启动 VNC 服务。"
+                    )
+                    actionButton("重新检测") { Task { await refresh() } }
+                } else if let status {
+                    statusCard(
+                        icon: "display",
+                        title: forward == nil ? "远程屏幕已就绪" : "加密 VNC 隧道运行中",
+                        detail: forward == nil
+                            ? "将在本机开启临时回环隧道转发至 \(device.name) 的 127.0.0.1:\(status.port)\(status.banner.map { "（\($0)）" } ?? "")。"
+                            : "保持 Lever 在前台或后台运行，使用任意 VNC 客户端连接下方地址。如需网页直接查看，可在 Hub 浏览器面板切换至「屏幕」。"
+                    )
+
+                    if let addr = localAddress {
+                        HStack(spacing: 10) {
+                            Text(addr)
+                                .font(.system(size: 14, weight: .medium, design: .monospaced))
+                                .foregroundStyle(LeverTheme.inkPrimary)
+                                .textSelection(.enabled)
+                            Spacer()
+                            Button(copied ? "已复制" : "复制") {
+                                UIPasteboard.general.string = addr
+                                Haptics.light()
+                                copied = true
+                                Task {
+                                    try? await Task.sleep(for: .seconds(1.5))
+                                    copied = false
+                                }
+                            }
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(LeverTheme.inkPrimary)
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 12)
+                        .background(LeverTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(LeverTheme.hairline, lineWidth: 0.5))
+
+                        HStack(spacing: 10) {
+                            actionButton("打开 VNC 客户端", prominent: true) {
+                                if let url = URL(string: "vnc://\(addr)") {
+                                    openURL(url)
+                                }
+                            }
+                            actionButton("停止隧道") {
+                                Task { await stopTunnel() }
+                            }
+                        }
+                    } else {
+                        actionButton(isBusy ? "正在启动…" : "开启加密隧道", prominent: true) {
+                            Task { await startTunnel() }
+                        }
+                        .disabled(isBusy)
+                    }
+                }
+            }
+            .padding(20)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(LeverTheme.canvas)
+            .navigationTitle("远程屏幕")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }
+                        .foregroundStyle(LeverTheme.inkPrimary)
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        Task { await refresh() }
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 14.5, weight: .medium))
+                            .foregroundStyle(LeverTheme.inkPrimary)
+                    }
+                    .disabled(isLoading || isBusy)
+                }
+            }
+        }
+        .presentationDetents([.medium])
+        .task { await refresh() }
+    }
+
+    @ViewBuilder
+    private func statusCard(icon: String, title: String, detail: String) -> some View {
+        VStack(spacing: 10) {
+            Image(systemName: icon)
+                .font(.system(size: 28, weight: .light))
+                .foregroundStyle(LeverTheme.inkSecondary)
+            Text(title)
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(LeverTheme.inkPrimary)
+            Text(detail)
+                .font(.system(size: 13.5))
+                .foregroundStyle(LeverTheme.inkSecondary)
+                .multilineTextAlignment(.center)
+        }
+        .padding(.horizontal, 8)
+    }
+
+    @ViewBuilder
+    private func actionButton(_ label: String, prominent: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(label)
+                .font(.system(size: 14, weight: .medium))
+                .frame(maxWidth: .infinity)
+                .frame(height: 40)
+                .foregroundStyle(prominent ? LeverTheme.canvas : LeverTheme.inkPrimary)
+                .background(
+                    prominent ? LeverTheme.inkPrimary : LeverTheme.surfaceInset,
+                    in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                )
+        }
+        .buttonStyle(.plain)
+    }
+
+    @MainActor
+    private func refresh() async {
+        isLoading = true
+        error = nil
+        do {
+            async let st = WorkspaceAPI.fetchScreenShare(device: device.id)
+            async let list = WorkspaceAPI.listPortForwards()
+            let fetched = try await st
+            status = fetched
+            let forwards = (try? await list) ?? []
+            forward = forwards.first(where: { $0.nodeId == device.id && $0.remotePort == fetched.port })
+        } catch let err {
+            error = err.localizedDescription
+        }
+        isLoading = false
+    }
+
+    @MainActor
+    private func startTunnel() async {
+        isBusy = true
+        error = nil
+        do {
+            forward = try await WorkspaceAPI.startPortForward(device: device.id, port: targetPort)
+            Haptics.light()
+        } catch let err {
+            error = err.localizedDescription
+        }
+        isBusy = false
+    }
+
+    @MainActor
+    private func stopTunnel() async {
+        guard let current = forward else { return }
+        isBusy = true
+        try? await WorkspaceAPI.stopPortForward(id: current.id)
+        forward = nil
+        isBusy = false
     }
 }

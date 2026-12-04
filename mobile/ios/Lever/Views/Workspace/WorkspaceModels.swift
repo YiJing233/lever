@@ -79,6 +79,27 @@ struct WorkspaceDiffFile: Codable, Sendable, Equatable, Hashable, Identifiable {
     var id: String { path }
 }
 
+struct ScreenShareStatus: Codable, Sendable, Equatable {
+    let enabled: Bool
+    let listening: Bool
+    let port: Int
+    let banner: String?
+    let os: String
+}
+
+struct MobilePortForwardInfo: Codable, Sendable, Equatable, Identifiable {
+    let id: String
+    let nodeId: String
+    let remotePort: Int
+    let localPort: Int
+    let url: String
+}
+
+private struct MobilePortForwardStartRequest: Encodable {
+    let node: String
+    let port: Int
+}
+
 struct WorkspaceDiffResult: Codable, Sendable, Equatable {
     let repository: String?
     let patch: String
@@ -153,6 +174,26 @@ enum WorkspaceAPI {
         )
         let match = index.agents?.first(where: { $0.id == agent })
         return (match?.profile.roots ?? [], match?.profile.primaryRootId)
+    }
+
+    static func fetchScreenShare(device: String) async throws -> ScreenShareStatus {
+        try await LeverBridge.shared.request("GET", path: "/api/nodes/\(device)/screen-share")
+    }
+
+    static func listPortForwards() async throws -> [MobilePortForwardInfo] {
+        try await LeverBridge.shared.request("GET", path: "/native/ports/forward")
+    }
+
+    static func startPortForward(device: String, port: Int) async throws -> MobilePortForwardInfo {
+        try await LeverBridge.shared.request(
+            "POST",
+            path: "/native/ports/forward",
+            body: MobilePortForwardStartRequest(node: device, port: port)
+        )
+    }
+
+    static func stopPortForward(id: String) async throws {
+        try await LeverBridge.shared.requestVoid("DELETE", path: "/native/ports/forward/\(id)")
     }
 }
 

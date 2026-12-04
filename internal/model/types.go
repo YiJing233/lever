@@ -1404,6 +1404,14 @@ type ExposedPortsConfig struct {
 	Ports []int `json:"ports"`
 }
 
+type ScreenShareStatus struct {
+	Enabled   bool   `json:"enabled"`
+	Listening bool   `json:"listening"`
+	Port      int    `json:"port"`
+	Banner    string `json:"banner,omitempty"`
+	OS        string `json:"os"`
+}
+
 type SandboxSettings struct {
 	AgentSandbox  bool `json:"agentSandbox"`
 	PluginSandbox bool `json:"pluginSandbox"`

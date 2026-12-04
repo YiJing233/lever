@@ -39,11 +39,12 @@ func TestPeerWebSocketRoutesAndHeaderForwarding(t *testing.T) {
 	src.Set("Connection", "Upgrade")
 	src.Set("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
 	src.Set("Sec-WebSocket-Version", "13")
+	src.Set("Sec-WebSocket-Protocol", "binary")
 	src.Set("Cookie", "session=secret")
 
 	dst := http.Header{}
 	CopyPeerRequest(dst, src, "ports/3000/connect")
-	if dst.Get("Upgrade") != "websocket" || dst.Get("Sec-WebSocket-Key") == "" {
+	if dst.Get("Upgrade") != "websocket" || dst.Get("Sec-WebSocket-Key") == "" || dst.Get("Sec-WebSocket-Protocol") != "binary" {
 		t.Fatalf("expected websocket upgrade headers forwarded on ports/3000/connect, got %v", dst)
 	}
 	if dst.Get("Cookie") != "" {

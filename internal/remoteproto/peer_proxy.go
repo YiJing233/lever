@@ -20,6 +20,9 @@ func CopyPeerRequest(dst, src http.Header, path string) {
 		dst.Set("Upgrade", "websocket")
 		dst.Set("Sec-WebSocket-Key", src.Get("Sec-WebSocket-Key"))
 		dst.Set("Sec-WebSocket-Version", src.Get("Sec-WebSocket-Version"))
+		if proto := src.Get("Sec-WebSocket-Protocol"); proto != "" {
+			dst.Set("Sec-WebSocket-Protocol", proto)
+		}
 	}
 }
 
@@ -75,6 +78,9 @@ func ProxyPeer(w http.ResponseWriter, r *http.Request, route string, transport P
 			safe.Set("Connection", "Upgrade")
 			safe.Set("Upgrade", "websocket")
 			safe.Set("Sec-WebSocket-Accept", resp.Header.Get("Sec-WebSocket-Accept"))
+			if proto := resp.Header.Get("Sec-WebSocket-Protocol"); proto != "" {
+				safe.Set("Sec-WebSocket-Protocol", proto)
+			}
 		} else {
 			parts := strings.Split(route, "/")
 			asset := len(parts) == 3 && (((parts[0] == "runs" || parts[0] == "attachments") && parts[2] == "preview") || (parts[0] == "agents" && parts[2] == "file"))

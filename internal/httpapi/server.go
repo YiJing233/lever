@@ -332,6 +332,8 @@ func (s *Server) routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/ports/{port}/connect", s.connectPort)
 	mux.HandleFunc("GET /api/remote/exposed-ports", s.exposedPorts)
 	mux.HandleFunc("PUT /api/remote/exposed-ports", s.saveExposedPorts)
+	mux.HandleFunc("GET /api/screen-share", s.screenShareStatus)
+	mux.HandleFunc("PUT /api/screen-share", s.setScreenShare)
 	mux.HandleFunc("GET /api/preview/connect", s.connectPreview)
 	mux.HandleFunc("GET /api/script/decisions", func(w http.ResponseWriter, r *http.Request) {
 		v, err := a.ListScriptDecisions(r.Context(), r.URL.Query().Get("status"))

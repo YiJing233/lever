@@ -54,7 +54,10 @@ func (s *Server) connectPort(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	clearSocketDeadlines(w)
-	ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+	ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{
+		InsecureSkipVerify: true,
+		Subprotocols:       []string{"binary"},
+	})
 	if err != nil {
 		return
 	}
@@ -62,6 +65,23 @@ func (s *Server) connectPort(w http.ResponseWriter, r *http.Request) {
 	if err := device.BridgeWebSocketToLoopback(r.Context(), ws, port); err == nil {
 		_ = ws.Close(websocket.StatusNormalClosure, "")
 	}
+}
+
+func (s *Server) screenShareStatus(w http.ResponseWriter, r *http.Request) {
+	status, err := s.App.ScreenShareStatus(r.Context())
+	respond(w, status, err)
+}
+
+func (s *Server) setScreenShare(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Enabled bool `json:"enabled"`
+	}
+	if err := read(w, r, &in); err != nil {
+		respond(w, nil, err)
+		return
+	}
+	status, err := s.App.SetScreenShareEnabled(r.Context(), in.Enabled)
+	respond(w, status, err)
 }
 
 func (s *Server) connectPreview(w http.ResponseWriter, r *http.Request) {

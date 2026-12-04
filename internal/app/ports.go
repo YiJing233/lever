@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/url"
+	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 
@@ -13,13 +15,18 @@ import (
 	"lever/internal/model"
 )
 
-const exposedPortsSettingKey = "remote_exposed_ports"
+const (
+	exposedPortsSettingKey = "remote_exposed_ports"
+	// ScreenSharePort is the standard loopback VNC / macOS Screen Sharing port.
+	ScreenSharePort = 5900
+)
 
 // sensitiveLocalDaemonPorts are never auto-tunneled to remote peers unless the
 // host owner explicitly adds them to remote_exposed_ports.
 var sensitiveLocalDaemonPorts = map[int]bool{
 	2375:  true, // Docker unencrypted API
 	2376:  true, // Docker TLS API
+	5900:  true, // VNC / Screen Sharing (must be explicitly enabled)
 	6443:  true, // Kubernetes API server
 	8001:  true, // kubectl proxy
 	8200:  true, // HashiCorp Vault
@@ -150,4 +157,37 @@ func (a *App) CanPeerConnectPort(ctx context.Context, port int, extraExclude ...
 	}
 	probe := device.ProbeHTTPPort(ctx, port)
 	return probe.HTTP
+}
+
+// ScreenShareStatus reports whether remote VNC screen sharing (port 5900) is
+// explicitly exposed and whether a local RFB server is currently listening.
+func (a *App) ScreenShareStatus(ctx context.Context) (model.ScreenShareStatus, error) {
+	cfg, err := a.ExposedPorts(ctx)
+	if err != nil {
+		return model.ScreenShareStatus{}, err
+	}
+	probe := device.ProbeVNCPort(ctx, ScreenSharePort)
+	return model.ScreenShareStatus{
+		Enabled:   slices.Contains(cfg.Ports, ScreenSharePort),
+		Listening: probe.Listening,
+		Port:      ScreenSharePort,
+		Banner:    probe.Banner,
+		OS:        runtime.GOOS,
+	}, nil
+}
+
+// SetScreenShareEnabled toggles port 5900 in remote_exposed_ports (host-only).
+func (a *App) SetScreenShareEnabled(ctx context.Context, enabled bool) (model.ScreenShareStatus, error) {
+	cfg, err := a.ExposedPorts(ctx)
+	if err != nil {
+		return model.ScreenShareStatus{}, err
+	}
+	ports := slices.DeleteFunc(slices.Clone(cfg.Ports), func(p int) bool { return p == ScreenSharePort })
+	if enabled {
+		ports = append(ports, ScreenSharePort)
+	}
+	if _, err := a.SaveExposedPorts(ctx, model.ExposedPortsConfig{Ports: ports}); err != nil {
+		return model.ScreenShareStatus{}, err
+	}
+	return a.ScreenShareStatus(ctx)
 }

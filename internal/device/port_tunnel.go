@@ -5,10 +5,50 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"strings"
 	"time"
 
 	"github.com/coder/websocket"
 )
+
+// VNCProbe describes whether a loopback TCP port serves an RFB (VNC) greeting.
+type VNCProbe struct {
+	Listening bool
+	Banner    string
+}
+
+// ProbeVNCPort dials 127.0.0.1:<port> briefly and reads the initial RFB version
+// banner (e.g. "RFB 003.889" for macOS Screen Sharing).
+func ProbeVNCPort(ctx context.Context, port int) VNCProbe {
+	if port < 1 || port > 65535 {
+		return VNCProbe{}
+	}
+	pCtx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	conn, err := (&net.Dialer{Timeout: time.Second}).DialContext(pCtx, "tcp", fmt.Sprintf("127.0.0.1:%d", port))
+	if err != nil {
+		return VNCProbe{}
+	}
+	defer conn.Close()
+	_ = conn.SetReadDeadline(time.Now().Add(time.Second))
+	buf := make([]byte, 32)
+	n, err := conn.Read(buf)
+	if n == 0 && err != nil {
+		return VNCProbe{}
+	}
+	line, _, _ := strings.Cut(string(buf[:n]), "\n")
+	line = strings.TrimRight(line, "\r\n ")
+	if !strings.HasPrefix(line, "RFB ") {
+		return VNCProbe{}
+	}
+	var clean strings.Builder
+	for _, r := range line {
+		if r >= 0x20 && r <= 0x7e {
+			clean.WriteRune(r)
+		}
+	}
+	return VNCProbe{Listening: true, Banner: clean.String()}
+}
 
 // BridgeWebSocketToLoopback connects a WebSocket stream to a loopback TCP port
 // on 127.0.0.1:<port> and relays raw binary frames in both directions until

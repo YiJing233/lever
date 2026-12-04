@@ -49,7 +49,10 @@ func (q *peerRequest) connectPort(w http.ResponseWriter, r *http.Request) (any, 
 		return nil, &app.Error{Status: 403, Message: "Port is not an active HTTP dev server and is not in exposed ports"}
 	}
 	clearPeerSocketDeadlines(w)
-	ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+	ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{
+		InsecureSkipVerify: true,
+		Subprotocols:       []string{"binary"},
+	})
 	if err != nil {
 		return nil, nil
 	}
@@ -58,6 +61,10 @@ func (q *peerRequest) connectPort(w http.ResponseWriter, r *http.Request) (any, 
 		_ = ws.Close(websocket.StatusNormalClosure, "")
 	}
 	return nil, nil
+}
+
+func (q *peerRequest) screenShareStatus(_ http.ResponseWriter, r *http.Request) (any, error) {
+	return q.host.App.ScreenShareStatus(r.Context())
 }
 
 func (q *peerRequest) connectPreview(w http.ResponseWriter, r *http.Request) (any, error) {

@@ -5,6 +5,7 @@ import {
   ArrowRight,
   Camera,
   Globe,
+  Monitor,
   MousePointer2,
   RefreshCw,
   RotateCw,
@@ -18,6 +19,7 @@ import type { BrowserElement } from "@/api/desktop.gen";
 import type { DiscoveredPort } from "@/api/types.gen";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -29,6 +31,7 @@ import {
 import { useEventCallback } from "@/hooks/useEventCallback";
 import { browserAddress } from "./browserAddress";
 import type { BrowserContext } from "./BrowserPanel";
+import ScreenSharePanel from "./ScreenSharePanel";
 
 function toWebSocketURL(path: string, params: Record<string, string>) {
   const raw = apiUrl(path);
@@ -76,6 +79,7 @@ export default function RemotePreviewPanel({
   const [picked, setPicked] = useState<BrowserElement | null>(null);
   const [sessionKey, setSessionKey] = useState(0);
   const [hasShown, setHasShown] = useState(visible);
+  const [mode, setMode] = useState<"preview" | "screen">("preview");
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const wsRef = useRef<WebSocket | null>(null);
@@ -100,6 +104,7 @@ export default function RemotePreviewPanel({
     if (initialUrl && initialUrl !== urlRef.current) {
       const normalized = browserAddress(initialUrl);
       if (!normalized) return;
+      setMode("preview");
       setUrl(normalized);
       setErrorMsg("");
       const ws = wsRef.current;
@@ -114,8 +119,8 @@ export default function RemotePreviewPanel({
   const ports = useQuery({
     queryKey: ["discovered-ports", peerNodeId],
     queryFn: () => api<DiscoveredPort[]>("/ports"),
-    enabled: visible,
-    refetchInterval: visible ? 15_000 : false,
+    enabled: visible && mode === "preview",
+    refetchInterval: visible && mode === "preview" ? 15_000 : false,
     retry: false,
   });
 
@@ -149,7 +154,7 @@ export default function RemotePreviewPanel({
   // this Browser tab itself unmounts or explicitly reconnects.
   useEffect(() => {
     const targetUrl = urlRef.current;
-    if (!hasShown || !targetUrl) return;
+    if (!hasShown || !targetUrl || mode !== "preview") return;
     let active = true;
     const width = mobile ? 390 : 1280;
     const height = mobile ? 844 : 800;
@@ -256,7 +261,7 @@ export default function RemotePreviewPanel({
       ws.close();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hasShown, sessionKey, peerNodeId]);
+  }, [hasShown, sessionKey, peerNodeId, mode]);
 
   useEffect(() => {
     const width = mobile ? 390 : 1280;
@@ -280,12 +285,54 @@ export default function RemotePreviewPanel({
   const buttonName = (b: number) =>
     b === 2 ? "right" : b === 1 ? "middle" : "left";
 
+  const modeToggle = (
+    <ToggleGroup
+      type="single"
+      variant="outline"
+      size="sm"
+      spacing={0}
+      value={mode}
+      onValueChange={(value) => {
+        if (value === "preview" || value === "screen") setMode(value);
+      }}
+      aria-label={t("browser.mode")}
+    >
+      <ToggleGroupItem
+        value="preview"
+        className="h-7 gap-1 px-2 text-xs"
+        title={t("browser.modePreview")}
+      >
+        <Globe size={13} />
+        <span className="hidden sm:inline">{t("browser.modePreview")}</span>
+      </ToggleGroupItem>
+      <ToggleGroupItem
+        value="screen"
+        className="h-7 gap-1 px-2 text-xs"
+        title={t("browser.modeScreen")}
+      >
+        <Monitor size={13} />
+        <span className="hidden sm:inline">{t("browser.modeScreen")}</span>
+      </ToggleGroupItem>
+    </ToggleGroup>
+  );
+
+  if (mode === "screen") {
+    return (
+      <ScreenSharePanel
+        visible={visible}
+        onFocus={onFocus}
+        headerStart={modeToggle}
+      />
+    );
+  }
+
   return (
     <section
       className="browser-panel flex h-full min-h-0 flex-col"
       onMouseDown={onFocus}
     >
       <div className="browser-toolbar flex items-center gap-1 border-b border-border px-2 py-1.5">
+        {modeToggle}
         <Button
           type="button"
           variant="ghost"

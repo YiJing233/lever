@@ -2355,6 +2355,13 @@ export interface DiscoveredPort {
 export interface ExposedPortsConfig {
   ports: number /* int */[];
 }
+export interface ScreenShareStatus {
+  enabled: boolean;
+  listening: boolean;
+  port: number /* int */;
+  banner?: string;
+  os: string;
+}
 export interface SandboxSettings {
   agentSandbox: boolean;
   pluginSandbox: boolean;
