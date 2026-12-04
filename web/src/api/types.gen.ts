@@ -1300,6 +1300,8 @@ export interface PermissionSettings {
 export const DefaultQuestionTimeoutSeconds = 180;
 export const MaxQuestionTimeoutSeconds = 3600;
 export const QuestionTimeoutFallbackAnswer = "No user response before timeout. Please proceed with your recommended option.";
+export const DefaultMaxTransientRetries = 5;
+export const MaxTransientRetriesLimit = 12;
 export interface QuestionSettings {
   timeoutSeconds: number /* int */;
 }
