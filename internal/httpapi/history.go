@@ -26,6 +26,23 @@ func deferHistorySteps(runs []model.Run) {
 	}
 }
 
+func applyLazyHistory(runs []model.Run, topicPreviews map[string][]model.Run, lazyTools, lazySteps bool) {
+	if lazyTools {
+		deferHistoryToolOutput(runs)
+		for k, preview := range topicPreviews {
+			deferHistoryToolOutput(preview)
+			topicPreviews[k] = preview
+		}
+	}
+	if lazySteps {
+		deferHistorySteps(runs)
+		for k, preview := range topicPreviews {
+			deferHistorySteps(preview)
+			topicPreviews[k] = preview
+		}
+	}
+}
+
 // Only the response copy is compacted. Output of a running tool and small
 // tool results stay inline, and clients that request the full run see its
 // original items. Finished tools in an active run are compacted too: their

@@ -1021,6 +1021,23 @@ type ChatView struct {
 	NextAfter     int64              `json:"nextAfter,omitempty"`
 }
 
+// AgentTopicsView is a paginated timeline of Topic sessions across an Agent's
+// Chats, ordered chronologically by each Topic root run's creation position.
+type AgentTopicsView struct {
+	AgentID       string           `json:"agentId"`
+	Chats         []Chat           `json:"chats"`
+	Sessions      []Session        `json:"sessions"`
+	Entries       []TimelineEntry  `json:"entries"`
+	Runs          []Run            `json:"runs"`
+	TopicPreviews map[string][]Run `json:"topicPreviews,omitempty"`
+	Requests      []Request        `json:"requests"`
+	Delegations   *ChatDelegations `json:"delegations,omitempty"`
+	Cursor        int64            `json:"cursor"`
+	SyncCursor    *SyncCursor      `json:"syncCursor,omitempty"`
+	HasMore       bool             `json:"hasMore"`
+	NextAfter     int64            `json:"nextAfter,omitempty"`
+}
+
 type SessionView struct {
 	Session Session      `json:"session"`
 	Root    *Run         `json:"root,omitempty"`

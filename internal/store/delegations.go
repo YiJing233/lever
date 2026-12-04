@@ -49,12 +49,20 @@ func runSummaryExcerpt(raw string, maxRunes int) string {
 }
 
 func (s *Store) ChatDelegations(ctx context.Context, chatID string) (model.ChatDelegations, error) {
-	view := model.ChatDelegations{Outgoing: map[string][]model.DelegatedRun{}}
 	tx, err := s.ReadDB().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return model.ChatDelegations{Outgoing: map[string][]model.DelegatedRun{}}, err
+	}
+	defer tx.Rollback()
+	view, err := chatDelegationsTx(ctx, tx, chatID)
 	if err != nil {
 		return view, err
 	}
-	defer tx.Rollback()
+	return view, tx.Commit()
+}
+
+func chatDelegationsTx(ctx context.Context, tx *sql.Tx, chatID string) (model.ChatDelegations, error) {
+	view := model.ChatDelegations{Outgoing: map[string][]model.DelegatedRun{}}
 
 	// Collect delegated runs recorded in delegation_runs (multi-turn aware) and
 	// fall back to legacy delegations rows created before delegation_runs existed.
@@ -257,7 +265,7 @@ WHERE chat_id=? AND json_type(data,'$.delegatedFrom')='object'`, chatID)
 	if len(sources) > 0 {
 		view.Sources = sources
 	}
-	return view, tx.Commit()
+	return view, nil
 }
 
 func notifyDelegation(tx *sql.Tx, runID string) error {

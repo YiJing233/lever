@@ -648,20 +648,23 @@ func (s *Server) routes(mux *http.ServeMux) {
 			LazySteps:            lazySteps,
 			IncludeTopicPreviews: true,
 		})
-		if lazyTools {
-			deferHistoryToolOutput(v.Runs)
-			for k, preview := range v.TopicPreviews {
-				deferHistoryToolOutput(preview)
-				v.TopicPreviews[k] = preview
-			}
-		}
-		if lazySteps {
-			deferHistorySteps(v.Runs)
-			for k, preview := range v.TopicPreviews {
-				deferHistorySteps(preview)
-				v.TopicPreviews[k] = preview
-			}
-		}
+		applyLazyHistory(v.Runs, v.TopicPreviews, lazyTools, lazySteps)
+		respond(w, v, err)
+	})
+	mux.HandleFunc("GET /api/agents/{id}/topics", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		before, _ := strconv.ParseInt(q.Get("before"), 10, 64)
+		limit, _ := strconv.Atoi(q.Get("limit"))
+		lazyTools := q.Get("toolOutput") == "lazy"
+		lazySteps := q.Get("steps") == "lazy"
+		v, err := a.Store.AgentTopicsPageWithOptions(r.Context(), r.PathValue("id"), before, limit, store.PageOptions{
+			ThroughID:            q.Get("through"),
+			After:                afterPosition(r),
+			LazyToolOutputs:      lazyTools || lazySteps,
+			LazySteps:            lazySteps,
+			IncludeTopicPreviews: true,
+		})
+		applyLazyHistory(v.Runs, v.TopicPreviews, lazyTools, lazySteps)
 		respond(w, v, err)
 	})
 	mux.HandleFunc("GET /api/chats/{id}/delegations", func(w http.ResponseWriter, r *http.Request) {

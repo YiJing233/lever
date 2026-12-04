@@ -438,6 +438,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS automation_slot_target ON automation_runs(auto
   WHERE trigger='schedule';
 CREATE INDEX IF NOT EXISTS session_run_positions ON runs(session_id, position);
 CREATE UNIQUE INDEX IF NOT EXISTS chat_run_positions ON runs(chat_id, position);
+CREATE INDEX IF NOT EXISTS agent_run_positions ON runs(agent_id, position);
 CREATE INDEX IF NOT EXISTS chat_title_runs ON chats(title_run_id) WHERE title_run_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS comparison_runs ON runs(session_id, sequence) WHERE json_type(data,'$.comparisonId') = 'text';`)
 		return err
@@ -1671,32 +1672,8 @@ LEFT JOIN channel_deliveries d ON d.run_id=r.id AND d.part='answer'
 	if _, seen := sessions[main.ID]; main.ID != "" && !seen {
 		v.Sessions = append(v.Sessions, main)
 	}
-	if len(topicIDs) > 0 {
-		replyCounts := make(map[string]int, len(topicIDs))
-		cRows, err := tx.QueryContext(ctx, `SELECT session_id, COUNT(*)-1 FROM runs
-WHERE session_id IN (SELECT value FROM json_each(?))
-  AND position IS NOT NULL AND status NOT IN ('queued','steering','steered','cancelled')
-GROUP BY session_id`, JSON(topicIDs))
-		if err != nil {
-			return v, err
-		}
-		for cRows.Next() {
-			var sid string
-			var cnt int
-			if err := cRows.Scan(&sid, &cnt); err != nil {
-				cRows.Close()
-				return v, err
-			}
-			replyCounts[sid] = max(0, cnt)
-		}
-		if err := errors.Join(cRows.Err(), cRows.Close()); err != nil {
-			return v, err
-		}
-		for i := range v.Entries {
-			if v.Entries[i].Kind == "topic" {
-				v.Entries[i].ReplyCount = replyCounts[v.Entries[i].SessionID]
-			}
-		}
+	if err := populateTopicReplies(ctx, tx, v.Entries, topicIDs); err != nil {
+		return v, err
 	}
 	if !opts.LazyToolOutputs {
 		if err := HydrateRunsToolOutputs(ctx, tx, v.Runs); err != nil {
@@ -1704,52 +1681,11 @@ GROUP BY session_id`, JSON(topicIDs))
 		}
 	}
 	if opts.IncludeTopicPreviews && len(topicIDs) > 0 {
-		previewIDs := make([]string, 0, len(topicIDs))
-		for _, item := range v.Entries {
-			if item.Kind == "topic" && item.ReplyCount > 0 && item.SessionID != "" {
-				previewIDs = append(previewIDs, item.SessionID)
-			}
+		previews, err := s.loadTopicPreviews(ctx, tx, v.Entries, opts)
+		if err != nil {
+			return v, err
 		}
-		if len(previewIDs) > 0 {
-			pRows, err := tx.QueryContext(ctx, `SELECT session_id, run_json FROM (
-  SELECT r.session_id, `+RunWithWaitingOn+` AS run_json, r.position,
-         ROW_NUMBER() OVER (PARTITION BY r.session_id ORDER BY r.position DESC) AS rn
-  FROM runs r
-  LEFT JOIN channel_deliveries d ON d.run_id=r.id AND d.part='answer'
-  WHERE r.session_id IN (SELECT value FROM json_each(?))
-    AND r.position<?
-    AND r.status NOT IN ('queued','steering','steered','cancelled')
-) WHERE rn <= 5 ORDER BY session_id, position DESC`, JSON(previewIDs), int64(1)<<62)
-			if err != nil {
-				return v, err
-			}
-			v.TopicPreviews = make(map[string][]model.Run, len(previewIDs))
-			for pRows.Next() {
-				var sid, raw string
-				if err := pRows.Scan(&sid, &raw); err != nil {
-					pRows.Close()
-					return v, err
-				}
-				run, err := unmarshalRun(raw, opts.LazySteps)
-				if err != nil {
-					pRows.Close()
-					return v, err
-				}
-				v.TopicPreviews[sid] = append(v.TopicPreviews[sid], run)
-			}
-			if err := errors.Join(pRows.Err(), pRows.Close()); err != nil {
-				return v, err
-			}
-			for sid, preview := range v.TopicPreviews {
-				if !opts.LazyToolOutputs {
-					if err := HydrateRunsToolOutputs(ctx, tx, preview); err != nil {
-						return v, err
-					}
-				}
-				s.LiveText.overlayRuns(preview)
-				v.TopicPreviews[sid] = preview
-			}
-		}
+		v.TopicPreviews = previews
 	}
 	s.LiveText.overlayRuns(v.Runs)
 	v.Requests, err = pageRequests(ctx, tx, chatID, "", v.Runs)

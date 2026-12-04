@@ -251,3 +251,58 @@ func TestHistoryOffloadsToolsStepsAndThroughReveal(t *testing.T) {
 		t.Fatal("expected through= query to reach target topic in a single request")
 	}
 }
+
+func TestAgentTopicsEndpointAggregatesAcrossChatsInCreationOrder(t *testing.T) {
+	f := newFixture(t)
+	agent := f.agent("codex")
+	otherAgent := f.agent("codex")
+	chatA := f.chat(agent)
+	chatB := f.chat(agent)
+	otherChat := f.chat(otherAgent)
+
+	// Interleave main turns, topics across chatA & chatB, and another agent's topic.
+	f.wait(f.send(chatA.ID, "main", "", "chatA main message").ID, "completed")
+	t1 := f.wait(f.send(chatA.ID, "topic", "", "topic one in A").ID, "completed")
+	f.wait(f.send(otherChat.ID, "topic", "", "other agent topic").ID, "completed")
+	t2 := f.wait(f.send(chatB.ID, "topic", "", "topic two in B").ID, "completed")
+	// Add a reply to t1 AFTER t2 was created: ordering must stay by creation time (t1 before t2).
+	f.wait(f.send(chatA.ID, "reply", t1.SessionID, "follow-up on t1").ID, "completed")
+	t3 := f.wait(f.send(chatA.ID, "topic", "", "topic three in A").ID, "completed")
+
+	var page1 model.AgentTopicsView
+	f.request("GET", "/agents/"+agent.ID+"/topics?limit=2&toolOutput=lazy&steps=lazy", nil, 200, &page1)
+	if !page1.HasMore {
+		t.Fatal("expected hasMore=true on first page of 3 topics with limit=2")
+	}
+	if len(page1.Entries) != 2 || page1.Entries[0].SessionID != t2.SessionID || page1.Entries[1].SessionID != t3.SessionID {
+		t.Fatalf("expected [t2, t3] in creation order, got %+v", page1.Entries)
+	}
+	if len(page1.Chats) != 2 {
+		t.Fatalf("expected 2 distinct chats referenced on page1, got %d", len(page1.Chats))
+	}
+
+	var page2 model.AgentTopicsView
+	f.request("GET", fmt.Sprintf("/agents/%s/topics?before=%d&limit=2&toolOutput=lazy&steps=lazy", agent.ID, page1.Entries[0].Sequence), nil, 200, &page2)
+	if page2.HasMore {
+		t.Fatal("expected hasMore=false on oldest page")
+	}
+	if len(page2.Entries) != 1 || page2.Entries[0].SessionID != t1.SessionID {
+		t.Fatalf("expected [t1] on page2, got %+v", page2.Entries)
+	}
+	if page2.Entries[0].ReplyCount != 1 {
+		t.Fatalf("expected replyCount=1 on t1, got %d", page2.Entries[0].ReplyCount)
+	}
+	if len(page2.TopicPreviews[t1.SessionID]) == 0 {
+		t.Fatal("expected topicPreviews populated for replied cross-chat topic t1")
+	}
+
+	// Single-roundtrip through= reveal reaches t1 across chats.
+	var revealed model.AgentTopicsView
+	f.request("GET", fmt.Sprintf("/agents/%s/topics?limit=2&through=%s", agent.ID, t1.SessionID), nil, 200, &revealed)
+	if !slices.ContainsFunc(revealed.Entries, func(e model.TimelineEntry) bool { return e.SessionID == t1.SessionID }) {
+		t.Fatal("expected through= to include target cross-chat topic t1")
+	}
+
+	// Unknown agent yields 404.
+	f.request("GET", "/agents/missing-agent/topics", nil, 404, nil)
+}

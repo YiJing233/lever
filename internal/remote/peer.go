@@ -174,6 +174,7 @@ func (h *Host) peerRoutes() http.Handler {
 	handle("PUT /peer/v1/push/live-activity-start", p.AccessChat, "", (*peerRequest).putLiveActivityStart)
 	handle("DELETE /peer/v1/push/live-activity-start", p.AccessChat, "", (*peerRequest).deleteLiveActivityStart)
 	handle("GET /peer/v1/overview", p.AccessChat, "", (*peerRequest).overview)
+	handle("GET /peer/v1/agents/{id}/topics", p.AccessChat, "agent", (*peerRequest).agentTopics)
 	handle("GET /peer/v1/chats/{id}", p.AccessChat, "chat", (*peerRequest).chat)
 	handle("GET /peer/v1/chats/{id}/delegations", p.AccessChat, "chat", (*peerRequest).chatDelegations)
 	handle("GET /peer/v1/chats/{id}/topics/page", p.AccessChat, "chat", (*peerRequest).topics)
@@ -516,6 +517,47 @@ func projectPeerSteps(run *model.Run, mode string) {
 	}
 }
 
+func (q *peerRequest) agentTopics(_ http.ResponseWriter, r *http.Request) (any, error) {
+	b, l, e := peerPage(r)
+	if e != nil {
+		return nil, e
+	}
+	afterSeq, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
+	steps := r.URL.Query().Get("steps")
+	lazy := steps == "lazy" || r.URL.Query().Get("toolOutput") == "lazy"
+	allowWorkspace := q.policy.level.Allows(p.AccessWorkspace)
+	page, e := q.host.App.Store.AgentTopicsPageWithOptions(r.Context(), r.PathValue("id"), b, l, store.PageOptions{
+		ThroughID:            r.URL.Query().Get("through"),
+		After:                afterSeq,
+		LazyToolOutputs:      lazy,
+		LazySteps:            steps == "lazy",
+		IncludeTopicPreviews: true,
+	})
+	if e != nil {
+		return nil, e
+	}
+	for i := range page.Runs {
+		peerRun(&page.Runs[i], allowWorkspace)
+		projectPeerSteps(&page.Runs[i], steps)
+	}
+	for sid, preview := range page.TopicPreviews {
+		for i := range preview {
+			peerRun(&preview[i], allowWorkspace)
+			projectPeerSteps(&preview[i], steps)
+		}
+		page.TopicPreviews[sid] = preview
+	}
+	for i := range page.Sessions {
+		page.Sessions[i].NativeID = ""
+		if !allowWorkspace {
+			page.Sessions[i].Scope = model.Scope{}
+		}
+	}
+	if page.Delegations != nil {
+		page.Requests = q.appendDelegatedChildRequests(r.Context(), page.Requests, *page.Delegations)
+	}
+	return page, nil
+}
 func (q *peerRequest) chat(_ http.ResponseWriter, r *http.Request) (any, error) {
 	b, l, e := peerPage(r)
 	if e != nil {
