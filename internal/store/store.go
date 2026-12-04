@@ -786,7 +786,7 @@ func (s *Store) Subscribe() (<-chan struct{}, func()) {
 func (s *Store) Events(ctx context.Context, after int64) ([]model.Event, bool, error) {
 	page, err := s.ReplayPage(ctx, after)
 	if err == nil {
-		err = s.HydrateEvents(ctx, page.Events, false)
+		page.Events, err = s.HydrateEvents(ctx, page.Events, false)
 	}
 	return page.Events, page.Full, err
 }
@@ -857,24 +857,41 @@ func (s *Store) ReplayPageWithEpoch(ctx context.Context, epoch string, after int
 	return page, rows.Err()
 }
 
-func (s *Store) HydrateEvents(ctx context.Context, events []model.Event, lazyToolOutputs bool) error {
-	db := s.ReadDB()
+func (s *Store) HydrateEvents(ctx context.Context, events []model.Event, lazyToolOutputs bool) ([]model.Event, error) {
+	if len(events) == 0 {
+		return events, nil
+	}
+	tx, err := s.ReadDB().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
 	runs := map[string]*model.Run{}
+	missingRuns := map[string]bool{}
 	requests := map[string]*model.Request{}
+	missingRequests := map[string]bool{}
 	conversations := map[string]*model.Conversation{}
-	for i := range events {
-		e := &events[i]
+	out := make([]model.Event, 0, len(events))
+	for _, e := range events {
 		var sessionID string
 		if e.RunID != "" {
+			if missingRuns[e.RunID] {
+				continue
+			}
 			if runs[e.RunID] == nil {
-				v, err := Get[model.Run](ctx, db, `SELECT `+RunWithOverviewFields+` FROM runs r
+				v, err := Get[model.Run](ctx, tx, `SELECT `+RunWithOverviewFields+` FROM runs r
 LEFT JOIN channel_deliveries d ON d.run_id=r.id AND d.part='answer' WHERE r.id=?`, e.RunID)
+				if errors.Is(err, sql.ErrNoRows) {
+					missingRuns[e.RunID] = true
+					continue
+				}
 				if err != nil {
-					return err
+					return nil, err
 				}
 				if !lazyToolOutputs {
-					if err := HydrateRunToolOutputs(ctx, db, &v); err != nil {
-						return err
+					if err := HydrateRunToolOutputs(ctx, tx, &v); err != nil {
+						return nil, err
 					}
 				}
 				runs[e.RunID] = &v
@@ -883,10 +900,17 @@ LEFT JOIN channel_deliveries d ON d.run_id=r.id AND d.part='answer' WHERE r.id=?
 			sessionID = e.Run.SessionID
 		}
 		if e.RequestID != "" {
+			if missingRequests[e.RequestID] {
+				continue
+			}
 			if requests[e.RequestID] == nil {
-				v, err := Get[model.Request](ctx, db, "SELECT data FROM requests WHERE id=?", e.RequestID)
+				v, err := Get[model.Request](ctx, tx, "SELECT data FROM requests WHERE id=?", e.RequestID)
+				if errors.Is(err, sql.ErrNoRows) {
+					missingRequests[e.RequestID] = true
+					continue
+				}
 				if err != nil {
-					return err
+					return nil, err
 				}
 				requests[e.RequestID] = &v
 			}
@@ -895,18 +919,22 @@ LEFT JOIN channel_deliveries d ON d.run_id=r.id AND d.part='answer' WHERE r.id=?
 		}
 		if sessionID != "" {
 			if conversations[sessionID] == nil {
-				v, err := Get[model.Conversation](ctx, db, ConversationQuery+" WHERE s.id=?", sessionID)
-				if err != nil {
-					return err
+				v, err := Get[model.Conversation](ctx, tx, ConversationQuery+" WHERE s.id=?", sessionID)
+				if errors.Is(err, sql.ErrNoRows) {
+					conversations[sessionID] = &model.Conversation{}
+				} else if err != nil {
+					return nil, err
+				} else {
+					conversations[sessionID] = &v
 				}
-				conversations[sessionID] = &v
 			}
 			if conversations[sessionID].ID != "" {
 				e.Conversation = conversations[sessionID]
 			}
 		}
+		out = append(out, e)
 	}
-	return nil
+	return out, nil
 }
 
 type RestartRun struct {

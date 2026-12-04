@@ -604,8 +604,12 @@ ORDER BY json_extract(c.data,'$.updatedAt') DESC, c.rowid DESC LIMIT ?`, agentID
 			})
 			if page.Reset {
 				events = []model.Event{{Type: "reset", Sequence: cursor}}
-			} else if err := a.Store.HydrateEvents(r.Context(), events, false); err != nil {
-				return
+			} else {
+				var err error
+				events, err = a.Store.HydrateEvents(r.Context(), events, false)
+				if err != nil {
+					return
+				}
 			}
 			for _, event := range events {
 				if _, err := fmt.Fprintln(w, store.JSON(event)); err != nil {

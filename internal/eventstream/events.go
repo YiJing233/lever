@@ -151,7 +151,8 @@ func fromStore(ctx context.Context, st *store.Store, epoch string, cursor int64,
 					visible = append(visible, e)
 				}
 			}
-			if err := st.HydrateEvents(ctx, visible, options.Lazy); err != nil {
+			visible, err = st.HydrateEvents(ctx, visible, options.Lazy)
+			if err != nil {
 				return err
 			}
 		}

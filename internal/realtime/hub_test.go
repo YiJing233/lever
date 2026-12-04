@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,7 @@ import (
 
 	cgo "github.com/centrifugal/centrifuge-go"
 	"lever/internal/model"
+	"lever/internal/store"
 )
 
 func TestBrokerPubSubRecoveryOverflowAndEphemeralLive(t *testing.T) {
@@ -248,5 +250,42 @@ func TestLANTokenSignParseVerify(t *testing.T) {
 	tok.Grant = "tampered"
 	if tok.Verify(pub, now) {
 		t.Fatal("expected tampered grant to fail verification")
+	}
+}
+
+func TestHydrateEventsSkipsDeletedRunAndKeepsSibling(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ctx := t.Context()
+
+	if err := st.Write(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.Exec("INSERT INTO agents(id,data) VALUES('a1',?)", store.JSON(model.Agent{ID: "a1", Name: "A1"})); err != nil {
+			return err
+		}
+		if _, err := tx.Exec("INSERT INTO chats(id,agent_id,data) VALUES('c1','a1',?)", store.JSON(model.Chat{ID: "c1", AgentID: "a1", Title: "C1"})); err != nil {
+			return err
+		}
+		if _, err := tx.Exec("INSERT INTO sessions(id,chat_id,kind,data) VALUES('s1','c1','main',?)", store.JSON(model.Session{ID: "s1", ChatID: "c1", AgentID: "a1", Kind: "main"})); err != nil {
+			return err
+		}
+		r := model.Run{ID: "run-live", AgentID: "a1", ChatID: "c1", SessionID: "s1", Status: "completed"}
+		return store.InsertRun(tx, &r, "cmd-1", "hash-1")
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	in := []model.Event{
+		{Type: "run", Sequence: 1, ChatID: "c1", RunID: "run-deleted"},
+		{Type: "run", Sequence: 2, ChatID: "c1", RunID: "run-live"},
+	}
+	got, err := st.HydrateEvents(ctx, in, true)
+	if err != nil {
+		t.Fatalf("HydrateEvents should skip deleted run instead of failing batch: %v", err)
+	}
+	if len(got) != 1 || got[0].RunID != "run-live" || got[0].Run == nil {
+		t.Fatalf("unexpected hydrated events: %+v", got)
 	}
 }
