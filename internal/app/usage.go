@@ -16,6 +16,7 @@ import (
 const (
 	usageTTL      = 5 * time.Minute
 	usageRetry    = 30 * time.Second
+	usageRetryMax = 15 * time.Minute
 	usageStaleAge = 30 * time.Minute
 	usageMaxAge   = 3 * 24 * time.Hour
 )
@@ -34,6 +35,7 @@ type usageEntry struct {
 	confirmed   bool // Value comes from a live probe, stream update, SQLite, or rollout.
 	provisional bool // Seeded from SQLite or rollout and not yet confirmed in this process.
 	refreshFail bool // Latest refresh attempt failed.
+	failStreak  int  // Consecutive failed refreshes for bounded exponential backoff.
 	lastErr     error
 	expires     time.Time
 	loading     *usageLoad
@@ -193,6 +195,7 @@ func (a *App) refreshUsage(config model.Provider, key usageKey, entry *usageEntr
 		entry.confirmed = true
 		entry.provisional = false
 		entry.refreshFail = false
+		entry.failStreak = 0
 		entry.lastErr = nil
 		entry.expires = finishedAt.Add(usageTTL)
 		a.deleteSavedUsageLocked(key)
@@ -227,6 +230,12 @@ func (a *App) refreshUsage(config model.Provider, key usageKey, entry *usageEntr
 	if err != nil {
 		prevWindows := entry.windows
 		wasFail := entry.refreshFail
+		prevErr := entry.lastErr
+		entry.failStreak++
+		retryDelay := usageRetryDelay(entry.failStreak)
+		if prevErr == nil || prevErr.Error() != err.Error() {
+			slog.Warn("refresh provider usage failed", "provider", key.id, "retryIn", retryDelay, "error", err)
+		}
 		if hasRollout && rolloutAt.After(entry.sampledAt) {
 			entry.windows = rolloutWindows
 			entry.sampledAt = rolloutAt
@@ -235,7 +244,7 @@ func (a *App) refreshUsage(config model.Provider, key usageKey, entry *usageEntr
 			entry.confirmed = true
 			entry.refreshFail = true
 			entry.lastErr = err
-			entry.expires = finishedAt.Add(usageRetry)
+			entry.expires = finishedAt.Add(retryDelay)
 			notify = !wasFail || !slices.Equal(prevWindows, entry.windows)
 			a.mu.Unlock()
 			if notify {
@@ -248,7 +257,7 @@ func (a *App) refreshUsage(config model.Provider, key usageKey, entry *usageEntr
 		entry.provisional = false
 		entry.refreshFail = true
 		entry.lastErr = err
-		entry.expires = finishedAt.Add(usageRetry)
+		entry.expires = finishedAt.Add(retryDelay)
 		a.mu.Unlock()
 		return nil, err
 	}
@@ -260,6 +269,7 @@ func (a *App) refreshUsage(config model.Provider, key usageKey, entry *usageEntr
 	entry.confirmed = true
 	entry.provisional = false
 	entry.refreshFail = false
+	entry.failStreak = 0
 	entry.lastErr = nil
 	entry.expires = finishedAt.Add(usageTTL)
 	if len(live) > 0 {
@@ -313,6 +323,7 @@ func (a *App) recordProviderUsage(config model.Provider, windows []model.UsageWi
 	entry.confirmed = true
 	entry.provisional = false
 	entry.refreshFail = false
+	entry.failStreak = 0
 	entry.lastErr = nil
 	entry.expires = now.Add(usageTTL)
 	if shouldPersist {
@@ -431,6 +442,14 @@ func formatUsageTime(t time.Time) string {
 		return ""
 	}
 	return t.UTC().Format(time.RFC3339)
+}
+
+func usageRetryDelay(streak int) time.Duration {
+	delay := usageRetry
+	for i := 1; i < streak && delay < usageRetryMax; i++ {
+		delay *= 2
+	}
+	return min(delay, usageRetryMax)
 }
 
 func mergeUsageWindows(existing, update []model.UsageWindow, now time.Time) []model.UsageWindow {

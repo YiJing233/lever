@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"math"
 	"os"
 	"path/filepath"
@@ -38,6 +39,14 @@ func SupportsUsage(config model.Provider) bool {
 func supportsAntigravityUsage(version string) bool {
 	// Before 1.1.11, print-mode /usage could fall through to an agent turn.
 	return versionAtLeast(runtimeVersion(version), "1.1.11")
+}
+
+func antigravityUsageArgs(version string) []string {
+	// agy 1.5.22 added the dedicated `agy usage --json` subcommand.
+	if versionAtLeast(runtimeVersion(version), "1.5.22") {
+		return []string{"usage", "--json"}
+	}
+	return []string{"--print", "/usage", "--output-format", "json"}
 }
 
 // Usage asks the configured CLI for the signed-in account's allowance without
@@ -101,9 +110,9 @@ func readAntigravityUsage(ctx context.Context, config model.Provider, home strin
 	}
 	usageCtx, usageCancel := context.WithTimeout(ctx, antigravityUsageTimeout)
 	defer usageCancel()
-	cmd := device.Command(path, "--print", "/usage", "--output-format", "json")
+	cmd := device.Command(path, antigravityUsageArgs(string(version))...)
 	cmd.Dir = home
-	// Keep /usage strictly non-interactive: agy treats os.DevNull (ModeCharDevice)
+	// Keep usage probes strictly non-interactive: agy treats os.DevNull (ModeCharDevice)
 	// or an inherited CONIN$//dev/tty as a controlling terminal and opens a browser
 	// OAuth login page whenever silent auth fails or times out during token refresh.
 	cmd.Stdin = strings.NewReader("")
@@ -114,12 +123,18 @@ func readAntigravityUsage(ctx context.Context, config model.Provider, home strin
 	cmd.Env = setEnv(cmd.Env, "AGY_CLI_DISABLE_AUTO_UPDATE=true")
 	data, err := device.OutputCommand(usageCtx, cmd)
 	if err != nil {
+		if detail := antigravityUsageFailureDetail(data, err); detail != "" {
+			slog.Warn("antigravity usage probe failed", "provider", config.ID, "detail", detail)
+		}
 		return nil, errors.New("agy could not read subscription usage")
 	}
 	result, err := decode(data)
 	command := obj(result["command"])
 	groups := arr(obj(command["data"])["groups"])
 	if err != nil || result["status"] != "SUCCESS" || command["name"] != "usage" || groups == nil {
+		if detail := antigravityUsageFailureDetail(data, err); detail != "" {
+			slog.Warn("antigravity usage report invalid", "provider", config.ID, "detail", detail)
+		}
 		return nil, errors.New("agy did not return a usage report")
 	}
 	var windows []model.UsageWindow
@@ -420,8 +435,35 @@ func usageUnixTime(value any) string {
 	return ""
 }
 
+func antigravityUsageFailureDetail(data []byte, err error) string {
+	if result, decErr := decode(data); decErr == nil {
+		if msg := strings.TrimSpace(str(result["error"])); msg != "" {
+			return clipUsageDetail(msg)
+		}
+	}
+	var outErr *device.OutputError
+	if errors.As(err, &outErr) {
+		if msg := strings.TrimSpace(outErr.Stderr); msg != "" {
+			return clipUsageDetail(msg)
+		}
+	}
+	if err != nil {
+		return clipUsageDetail(err.Error())
+	}
+	return ""
+}
+
+func clipUsageDetail(s string) string {
+	s = strings.Join(strings.Fields(s), " ")
+	const maxRunes = 256
+	if runes := []rune(s); len(runes) > maxRunes {
+		return string(runes[:maxRunes]) + "…"
+	}
+	return s
+}
+
 func usageISOTime(value any) string {
-	if reset, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(str(value))); err == nil {
+	if reset, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(str(value))); err == nil && reset.Unix() > 0 {
 		return reset.UTC().Format(time.RFC3339)
 	}
 	return ""

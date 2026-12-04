@@ -1,13 +1,16 @@
 package provider
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"lever/internal/device"
 	"lever/internal/model"
 )
 
@@ -128,5 +131,35 @@ func TestLiveUsageWindowsFiltersExpired(t *testing.T) {
 	live := LiveUsageWindows(windows, now)
 	if len(live) != 2 || live[0].ID != "active" || live[1].ID != "no-reset" {
 		t.Fatalf("unexpected live windows: %+v", live)
+	}
+}
+
+func TestAntigravityUsageArgsAndHelpers(t *testing.T) {
+	if got := antigravityUsageArgs("1.5.22"); !slices.Equal(got, []string{"usage", "--json"}) {
+		t.Fatalf("1.5.22 args = %v, want [usage --json]", got)
+	}
+	if got := antigravityUsageArgs("1.5.23"); !slices.Equal(got, []string{"usage", "--json"}) {
+		t.Fatalf("1.5.23 args = %v, want [usage --json]", got)
+	}
+	if got := antigravityUsageArgs("1.5.21"); !slices.Equal(got, []string{"--print", "/usage", "--output-format", "json"}) {
+		t.Fatalf("1.5.21 args = %v, want legacy print args", got)
+	}
+	if got := antigravityUsageArgs("1.1.11"); !slices.Equal(got, []string{"--print", "/usage", "--output-format", "json"}) {
+		t.Fatalf("1.1.11 args = %v, want legacy print args", got)
+	}
+
+	// Untouched agy buckets report Unix epoch 0; usageISOTime must treat that as unset so LiveUsageWindows keeps them.
+	if got := usageISOTime("1970-01-01T00:00:00Z"); got != "" {
+		t.Fatalf("epoch reset_time = %q, want empty", got)
+	}
+	if got := usageISOTime("2026-12-08T06:09:43Z"); got != "2026-12-08T06:09:43Z" {
+		t.Fatalf("valid reset_time = %q", got)
+	}
+
+	if got := antigravityUsageFailureDetail([]byte(`{"status":"ERROR","error":"Eligibility check failed"}`), errors.New("exit status 1")); got != "Eligibility check failed" {
+		t.Fatalf("json error detail = %q", got)
+	}
+	if got := antigravityUsageFailureDetail(nil, &device.OutputError{Err: errors.New("exit status 1"), Stderr: "proxy refused\n"}); got != "proxy refused" {
+		t.Fatalf("stderr detail = %q", got)
 	}
 }

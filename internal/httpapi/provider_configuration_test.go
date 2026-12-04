@@ -229,8 +229,17 @@ func TestNativeAntigravityUsageReportsAccountQuota(t *testing.T) {
 	windows := usage.Windows
 	if len(windows) != 3 || windows[0].Group != "Gemini Models" || windows[0].Minutes != 7*24*60 || windows[0].UsedPercent != 25 ||
 		windows[1].UsedPercent != 0 || windows[1].Minutes != 5*60 || windows[1].ResetsAt == "" ||
-		windows[2].Group != "Claude and GPT models" || windows[2].UsedPercent != 50 {
+		windows[2].Group != "Claude and GPT models" || windows[2].UsedPercent != 50 || windows[2].ResetsAt != "" {
 		t.Fatal("unexpected subscription usage", usage)
+	}
+	// Pre-1.5.22 agy falls back to `--print /usage --output-format json`.
+	t.Setenv("LEVER_FIXTURE_AGY_VERSION", "1.5.12")
+	if info := find(); !info.ReportsUsage {
+		t.Fatal("1.5.12 CLI did not advertise subscription usage", info)
+	}
+	f.request("GET", "/providers/antigravity/usage?refresh=true", nil, 200, &usage)
+	if len(usage.Windows) != 3 {
+		t.Fatal("1.5.12 CLI fallback failed", usage)
 	}
 	t.Setenv("LEVER_FIXTURE_AGY_VERSION", "1.1.10")
 	if info := find(); info.ReportsUsage {

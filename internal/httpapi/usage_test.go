@@ -250,3 +250,41 @@ func TestDisablingProviderClearsCachedUsage(t *testing.T) {
 	f.request(http.MethodPost, "/providers", codex, http.StatusOK, &codex)
 	f.request(http.MethodGet, "/providers/codex/usage", nil, http.StatusInternalServerError, nil)
 }
+
+func TestProviderUsageBackoffResetsOnEnvChange(t *testing.T) {
+	f := newFixture(t)
+	countFile := filepath.Join(t.TempDir(), "probes.log")
+	t.Setenv("LEVER_FIXTURE_USAGE_COUNT_FILE", countFile)
+	t.Setenv("LEVER_FIXTURE_USAGE_ERROR", "1")
+
+	// First failing probe enters failure backoff; immediate repeat read must not re-run the CLI.
+	f.request(http.MethodGet, "/providers/antigravity/usage", nil, http.StatusInternalServerError, nil)
+	f.request(http.MethodGet, "/providers/antigravity/usage", nil, http.StatusInternalServerError, nil)
+	if got := countLines(t, countFile); got != 1 {
+		t.Fatalf("expected 1 probe during failure backoff, got %d", got)
+	}
+
+	// Switching proxy env invalidates the backed-off entry and immediately probes with the new env.
+	t.Setenv("LEVER_FIXTURE_USAGE_ERROR", "0")
+	t.Setenv("LEVER_FIXTURE_EXPECT_ENV", "HTTPS_PROXY=http://127.0.0.1:18118")
+	var providers []model.ProviderInfo
+	f.request(http.MethodGet, "/providers", nil, http.StatusOK, &providers)
+	var agy model.Provider
+	for _, p := range providers {
+		if p.ID == "antigravity" {
+			agy = p.Provider
+			break
+		}
+	}
+	agy.Env = map[string]string{"HTTPS_PROXY": "http://127.0.0.1:18118"}
+	f.request(http.MethodPost, "/providers", agy, http.StatusOK, &agy)
+
+	var recovered model.ProviderUsage
+	f.request(http.MethodGet, "/providers/antigravity/usage", nil, http.StatusOK, &recovered)
+	if recovered.Stale || len(recovered.Windows) != 3 {
+		t.Fatalf("expected fresh usage after env change, got %+v", recovered)
+	}
+	if got := countLines(t, countFile); got != 2 {
+		t.Fatalf("expected 2 total probes after env change, got %d", got)
+	}
+}

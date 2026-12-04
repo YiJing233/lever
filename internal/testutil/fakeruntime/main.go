@@ -165,24 +165,27 @@ func main() {
 		acpFixture()
 		return
 	}
+	agyVersion := os.Getenv("LEVER_FIXTURE_AGY_VERSION")
+	if agyVersion == "" {
+		agyVersion = "1.5.22"
+	}
 	if len(os.Args) > 1 && os.Args[1] == "--version" {
 		if nativeAGY {
-			version := os.Getenv("LEVER_FIXTURE_AGY_VERSION")
-			if version == "" {
-				version = "1.5.12"
-			}
-			fmt.Println(version)
+			fmt.Println(agyVersion)
 		} else {
 			fmt.Println("fixture 1.0.0")
 		}
 		return
 	}
-	if nativeAGY && slices.Equal(os.Args[1:], []string{"--print", "/usage", "--output-format", "json"}) {
+	agyUsageSubcommand := fixtureVersionAtLeast(agyVersion, 1, 5, 22)
+	isAgyUsageCall := (agyUsageSubcommand && slices.Equal(os.Args[1:], []string{"usage", "--json"})) ||
+		(!agyUsageSubcommand && slices.Equal(os.Args[1:], []string{"--print", "/usage", "--output-format", "json"}))
+	if nativeAGY && isAgyUsageCall {
 		if os.Getenv("AGY_CLI_DISABLE_AUTO_UPDATE") != "true" {
 			os.Exit(2)
 		}
-		// Match agy print mode's controlling-terminal checks so background usage
-		// polling cannot trigger interactive browser OAuth when silent auth fails.
+		// Match agy's controlling-terminal checks so background usage polling
+		// cannot trigger interactive browser OAuth when silent auth fails.
 		if info, err := os.Stdin.Stat(); err != nil || info.Mode()&os.ModeCharDevice != 0 {
 			os.Exit(3)
 		}
@@ -215,7 +218,7 @@ func main() {
 				{"id": "gemini-5h", "window": "5h", "remaining_fraction": 1, "reset_time": reset},
 			}},
 			{"name": "Claude and GPT models", "buckets": []object{
-				{"id": "3p-weekly", "window": "weekly", "remaining_fraction": 0.5},
+				{"id": "3p-weekly", "window": "weekly", "remaining_fraction": 0.5, "reset_time": "1970-01-01T00:00:00Z"},
 			}},
 		}}}})
 		return
@@ -1312,4 +1315,26 @@ func writeClaudeFixtureMessage(session, kind, id string) {
 	if err := json.NewEncoder(file).Encode(object{"uuid": id, "type": kind}); err != nil {
 		panic(err)
 	}
+}
+
+func fixtureVersionAtLeast(raw string, major, minor, patch int) bool {
+	parts := strings.Split(strings.TrimSpace(raw), ".")
+	if len(parts) < 3 {
+		return false
+	}
+	got := [3]int{}
+	for i := range 3 {
+		n, err := strconv.Atoi(parts[i])
+		if err != nil {
+			return false
+		}
+		got[i] = n
+	}
+	want := [3]int{major, minor, patch}
+	for i := range 3 {
+		if got[i] != want[i] {
+			return got[i] > want[i]
+		}
+	}
+	return true
 }
