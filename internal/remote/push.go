@@ -564,7 +564,7 @@ func (q *peerRequest) deleteLiveActivityStart(_ http.ResponseWriter, r *http.Req
 func (h *Host) runDirectPush() {
 	defer h.wg.Done()
 	seenPendingReqs := map[string]bool{}
-	seenTerminalRuns := map[string]bool{}
+	seenTerminalRuns := map[string]int64{}
 	seeded := false
 	seedWatermarks := func() {
 		id := h.directScopeID()
@@ -578,6 +578,7 @@ func (h *Host) runDirectPush() {
 			}
 			rows.Close()
 		}
+		nowUnix := time.Now().Unix()
 		cutoff := time.Now().UTC().Add(-5 * time.Minute).Format(time.RFC3339)
 		rows, err = h.App.Store.ReadDB().QueryContext(h.ctx, `SELECT r.id FROM runs r JOIN peer_chats v ON v.chat_id=r.chat_id AND v.hub=? AND v.space=?
 			WHERE r.status IN ('completed','failed','interrupted') AND coalesce(json_extract(r.data,'$.finishedAt'),'') >= ?`, id, id, cutoff)
@@ -585,7 +586,7 @@ func (h *Host) runDirectPush() {
 			for rows.Next() {
 				var rid string
 				if rows.Scan(&rid) == nil {
-					seenTerminalRuns[rid] = true
+					seenTerminalRuns[rid] = nowUnix
 				}
 			}
 			rows.Close()
@@ -632,7 +633,7 @@ func (h *Host) runDirectPush() {
 	}
 }
 
-func (h *Host) scanDirectPushEvents(ctx context.Context, seenPendingReqs, seenTerminalRuns map[string]bool) error {
+func (h *Host) scanDirectPushEvents(ctx context.Context, seenPendingReqs map[string]bool, seenTerminalRuns map[string]int64) error {
 	id := h.directScopeID()
 	now := time.Now()
 	nowUnix := now.Unix()
@@ -679,10 +680,10 @@ func (h *Host) scanDirectPushEvents(ctx context.Context, seenPendingReqs, seenTe
 				if finUnix := parseISOUnix(fin); finUnix == 0 || nowUnix-finUnix > 120 {
 					continue
 				}
-				if seenTerminalRuns[rid] {
+				if _, ok := seenTerminalRuns[rid]; ok {
 					continue
 				}
-				seenTerminalRuns[rid] = true
+				seenTerminalRuns[rid] = nowUnix
 				col := "notify_results"
 				if status == "failed" || status == "interrupted" {
 					col = "notify_failures"
@@ -691,6 +692,11 @@ func (h *Host) scanDirectPushEvents(ctx context.Context, seenPendingReqs, seenTe
 			}
 		}
 		runRows.Close()
+		for rid, seenAt := range seenTerminalRuns {
+			if nowUnix-seenAt > 600 {
+				delete(seenTerminalRuns, rid)
+			}
+		}
 	}
 
 	if len(queue) == 0 {

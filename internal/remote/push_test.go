@@ -188,7 +188,7 @@ func TestDirectLANPushAndLiveActivity(t *testing.T) {
 	// 5. Complete run-1 -> both encrypted result Alert Push AND two-phase Live Activity update fire!
 	deliveries = nil
 	seenReqs := map[string]bool{}
-	seenRuns := map[string]bool{}
+	seenRuns := map[string]int64{}
 	run.Status = "completed"
 	run.FinishedAt = time.Now().UTC().Format(time.RFC3339Nano)
 	if err := a.Store.Write(t.Context(), func(tx *sql.Tx) error {
