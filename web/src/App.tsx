@@ -3054,44 +3054,56 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
     setPage("agents");
   }
 
+  function composeAgentDraft({
+    agentId,
+    chatId,
+    mode,
+    text,
+  }: {
+    agentId: string;
+    chatId?: string;
+    mode?: "chat" | "topic";
+    text: string;
+  }) {
+    const target = agents.find((item) => item.id === agentId);
+    if (!target || target.archived) {
+      toast.error(t("plugins.views.agentUnavailable"));
+      return;
+    }
+    const existingChat =
+      (chatId
+        ? allChats.find(
+            (item) => item.id === chatId && item.agentId === agentId,
+          )
+        : undefined) ??
+      preferredAgentChat(allChats, agentId);
+    const draftKey = existingChat ? existingChat.id : draftChatId(agentId);
+    saveComposerDraft(draftKey, {
+      content: textPrompt(text),
+      topic: mode === "topic",
+      files: [],
+      quote: null,
+    });
+    if (existingChat) {
+      const openedId = openChat(
+        existingChat.id,
+        agentId,
+        displayChatTitle(existingChat, t),
+      );
+      requestFocusComposer(openedId);
+    } else {
+      const draftTab = newChat(agentId, "main");
+      choose(agentId);
+      setPage("agents");
+      requestFocusComposer(draftTab.id);
+    }
+  }
+
   const pluginBridgeHost: PluginBridgeHostActions = {
     agents,
     chats: allChats,
     conversations: overview.data?.conversations ?? [],
-    onCompose: ({ agentId, chatId, mode, text }) => {
-      const target = agents.find((item) => item.id === agentId);
-      if (!target || target.archived) {
-        toast.error(t("plugins.views.agentUnavailable"));
-        return;
-      }
-      const existingChat =
-        (chatId
-          ? allChats.find(
-              (item) => item.id === chatId && item.agentId === agentId,
-            )
-          : undefined) ??
-        preferredAgentChat(allChats, agentId);
-      const draftKey = existingChat ? existingChat.id : draftChatId(agentId);
-      saveComposerDraft(draftKey, {
-        content: textPrompt(text),
-        topic: mode === "topic",
-        files: [],
-        quote: null,
-      });
-      if (existingChat) {
-        const openedId = openChat(
-          existingChat.id,
-          agentId,
-          displayChatTitle(existingChat, t),
-        );
-        requestFocusComposer(openedId);
-      } else {
-        const draftTab = newChat(agentId, "main");
-        choose(agentId);
-        setPage("agents");
-        requestFocusComposer(draftTab.id);
-      }
-    },
+    onCompose: composeAgentDraft,
     onSend: async ({ agentId, chatId, mode, text, commandId }) => {
       const target = agents.find((item) => item.id === agentId);
       if (!target || target.archived) {
@@ -4491,6 +4503,7 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
                   onOpenChat={openTaskChat}
                   onOpenConversation={openLinkedConversation}
                   onOpenRun={openRun}
+                  onComposeDraft={composeAgentDraft}
                   onOpenAutomation={showAutomations}
                 />
               )}

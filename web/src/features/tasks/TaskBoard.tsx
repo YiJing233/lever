@@ -50,6 +50,7 @@ import {
   List,
   NotebookPen,
   Play,
+  Sparkles,
   Undo2,
   UserRound,
   type LucideIcon,
@@ -167,6 +168,8 @@ export function TaskBoard({
   onOpen,
   onAssign,
   onOpenTriage,
+  triageBanner,
+  onAiTriage,
 }: {
   viewKey: string;
   name: string;
@@ -197,6 +200,12 @@ export function TaskBoard({
   onOpen: TaskCardAction;
   onAssign: TaskCardAction;
   onOpenTriage?: () => void;
+  triageBanner?: ReactNode;
+  onAiTriage?: (request: {
+    scope: "selected" | "todo";
+    selected?: BoardTask[];
+    todo: BoardTask[];
+  }) => void;
 }) {
   const { t } = useTranslation();
   const dispatch = useTaskDispatch();
@@ -759,6 +768,17 @@ export function TaskBoard({
   }
 
   const pendingReorder = reorder.isPending ? reorder.variables : undefined;
+  const todoBacklog = useMemo(() => {
+    const comparator =
+      sort === "priority" ? compareTasksByPriority : compareTasksByDeadline;
+    return shown
+      .filter(
+        (task) =>
+          task.record !== "automation" &&
+          (task.status === "todo" || task.status === "unconfirmed"),
+      )
+      .sort(comparator);
+  }, [shown, sort]);
 
   const content =
     loading && !shown.length ? (
@@ -801,6 +821,12 @@ export function TaskBoard({
         onAccept={(task) => acceptTask.mutate(task)}
         onQuickComplete={(task) => completeTask.mutate({ task, done: true })}
         onChangeDeadline={handleChangeDeadline}
+        onAiTriage={
+          !consumingOnly && onAiTriage
+            ? (selected) =>
+                onAiTriage({ scope: "selected", selected, todo: todoBacklog })
+            : undefined
+        }
       />
     ) : (
       <div
@@ -839,6 +865,28 @@ export function TaskBoard({
               GroupIcon={GroupIcon}
               droppable={droppableColumn}
               activeDragTask={activeDrag?.task}
+              headerAction={
+                !consumingOnly &&
+                onAiTriage &&
+                activeAgents.length > 0 &&
+                group === "status" &&
+                key === "todo" &&
+                todoBacklog.length > 0 ? (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    className="ml-auto h-6 px-1.5 text-[11px]"
+                    title={t("tasks.aiTriage.triggerTodoColumn")}
+                    onClick={() =>
+                      onAiTriage({ scope: "todo", todo: todoBacklog })
+                    }
+                  >
+                    <Sparkles className="size-3" aria-hidden="true" />
+                    <span>{t("tasks.aiTriage.shortTrigger")}</span>
+                  </Button>
+                ) : undefined
+              }
             >
               {columnTasks.length === 0 ? (
                 <div className="task-board-column-empty">
@@ -1059,6 +1107,22 @@ export function TaskBoard({
                 </span>
               </Button>
             )}
+          {!consumingOnly &&
+            onAiTriage &&
+            activeAgents.length > 0 &&
+            (todoBacklog.length > 0 || pendingTriageCount > 0) && (
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                onClick={() =>
+                  onAiTriage({ scope: "todo", todo: todoBacklog })
+                }
+              >
+                <Sparkles className="size-3.5" aria-hidden="true" />
+                <span>{t("tasks.aiTriage.trigger")}</span>
+              </Button>
+            )}
           {!filters.status?.length && (group === "status" || display === "list") && (
             <Button
               ref={quickAssignFallbackRef}
@@ -1155,6 +1219,7 @@ export function TaskBoard({
             onNeedsDispatch={onAssign}
           />
         </div>
+        {triageBanner}
 
         <div className="task-board-workspace">
           <div className="task-board-body">
@@ -1182,6 +1247,7 @@ function BoardColumn({
   GroupIcon,
   droppable,
   activeDragTask,
+  headerAction,
   children,
 }: {
   columnKey: string;
@@ -1192,6 +1258,7 @@ function BoardColumn({
   GroupIcon: LucideIcon;
   droppable: boolean;
   activeDragTask?: BoardTask;
+  headerAction?: ReactNode;
   children: ReactNode;
 }) {
   const { t } = useTranslation();
@@ -1248,8 +1315,10 @@ function BoardColumn({
           {label}
         </span>
         <small className="task-board-column-count">{count}</small>
-        {accepts && isOver && dropHint && (
+        {accepts && isOver && dropHint ? (
           <span className="task-board-column-drop-hint">{dropHint}</span>
+        ) : (
+          headerAction
         )}
       </h2>
       <div className="task-board-column-scroll">{children}</div>

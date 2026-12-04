@@ -9,6 +9,7 @@ import {
   Clock,
   Folder,
   PauseCircle,
+  Sparkles,
   Undo2,
   UserRound,
   X,
@@ -57,7 +58,8 @@ import {
   type BoardTask,
 } from "./taskBoardModel";
 import type { TaskStatus } from "./taskDocument";
-import { useTaskDispatch, type TaskDispatchTarget } from "./useTaskDispatch";
+import { batchEnqueueTasks, undoBatchEnqueue } from "./useTaskAiTriage";
+import type { TaskDispatchTarget } from "./useTaskDispatch";
 
 type Group = TaskView["group"];
 
@@ -96,6 +98,7 @@ export function TaskListView({
   onAccept,
   onQuickComplete,
   onChangeDeadline,
+  onAiTriage,
 }: {
   tasks: BoardTask[];
   group: Group;
@@ -111,9 +114,9 @@ export function TaskListView({
   onAccept?: (task: BoardTask) => void;
   onQuickComplete?: (task: BoardTask) => void;
   onChangeDeadline?: (task: BoardTask, next: TaskDeadlineInput | null) => void;
+  onAiTriage?: (tasks: BoardTask[]) => void;
 }) {
   const { t, i18n } = useTranslation();
-  const dispatch = useTaskDispatch();
   const activeAgents = useMemo(
     () => agents.filter((agent) => !agent.archived),
     [agents],
@@ -308,19 +311,54 @@ export function TaskListView({
     if (!dispatchableSelected.length || batchBusy) return;
     setEnqueueOpen(false);
     setBatchBusy(true);
-    let succeeded = 0;
     try {
-      for (const task of dispatchableSelected) {
-        try {
-          await dispatch(task, { agentId: agent.id });
-          succeeded += 1;
-        } catch (error) {
-          toast.error(error instanceof Error ? error.message : String(error));
-        }
-      }
-      if (succeeded > 0) {
+      const outcome = await batchEnqueueTasks(
+        dispatchableSelected.map((task) => ({ task, agentId: agent.id })),
+        {
+          sourceRemoved: t("tasks.sourceRemoved"),
+          imagesChanged: t("tasks.dispatchImagesChanged"),
+        },
+      );
+      if (outcome.applied.length > 0) {
+        const appliedSnapshot = outcome.applied;
         setSelectedIds(new Set());
+        toast(
+          outcome.skipped.length > 0
+            ? t("tasks.aiTriage.toast.enqueuedPartial", {
+                enqueued: outcome.applied.length,
+                skipped: outcome.skipped.length,
+              })
+            : t("tasks.aiTriage.toast.enqueuedCount", {
+                count: outcome.applied.length,
+              }),
+          {
+            duration: 10_000,
+            action: {
+              label: t("tasks.undo"),
+              onClick: () => {
+                void undoBatchEnqueue(appliedSnapshot)
+                  .then((undone) => {
+                    if (undone.alreadyStarted.length > 0) {
+                      toast(
+                        t("tasks.aiTriage.toast.undidEnqueuePartial", {
+                          withdrawn: undone.withdrawn.length,
+                          started: undone.alreadyStarted.length,
+                        }),
+                      );
+                    }
+                  })
+                  .catch((error: Error) => toast.error(error.message));
+              },
+            },
+          },
+        );
+      } else if (outcome.skipped.length > 0) {
+        toast.error(
+          t("tasks.batchPartialSkipped", { count: outcome.skipped.length }),
+        );
       }
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : String(error));
     } finally {
       setBatchBusy(false);
     }
@@ -643,6 +681,24 @@ export function TaskListView({
           </span>
           <span className="task-batch-divider" aria-hidden="true" />
           <div className="task-batch-actions">
+            {onAiTriage &&
+              activeAgents.length > 0 &&
+              selectedTasks.some(
+                (item) =>
+                  item.record !== "automation" &&
+                  item.status !== "done" &&
+                  item.status !== "closed",
+              ) && (
+                <Button
+                  size="xs"
+                  variant="outline"
+                  disabled={batchBusy}
+                  onClick={() => onAiTriage(selectedTasks)}
+                >
+                  <Sparkles data-icon="inline-start" />
+                  {t("tasks.aiTriage.trigger")}
+                </Button>
+              )}
             {unconfirmedSelected.length > 0 && (
               <Button
                 size="xs"

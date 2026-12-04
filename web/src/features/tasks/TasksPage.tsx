@@ -7,6 +7,7 @@ import { api, APIError, queryClient } from "@/api/client";
 import type {
   Agent,
   Chat,
+  Project,
   Request,
   TaskExecution,
   TaskLocation,
@@ -52,6 +53,8 @@ import {
   setBoardDisplayMode,
 } from "./taskBoardDisplay";
 import { TaskDispatchPanel } from "./TaskDispatchPanel";
+import { TaskAiTriageDialog, type TriageScopeCandidates } from "./TaskAiTriageDialog";
+import { TaskAiTriageBanner, TaskAiTriageSheet } from "./TaskAiTriageSheet";
 import { TaskInbox } from "./TaskInbox";
 import { TaskLabelDialog } from "./TaskLabelDialog";
 import { TaskNoteList } from "./TaskNoteList";
@@ -60,12 +63,16 @@ import type { ConversationLinkAttrs } from "./ConversationLinkView";
 import { TaskNotePane } from "./TaskNotePane";
 import {
   buildAgentQueueMetrics,
+  compareTasksByDeadline,
   pendingRequestRunIds,
+  sortInboxTasks,
   taskInboxReason,
   useBoardTasks,
   type BoardTask,
   type InboxReason,
 } from "./taskBoardModel";
+import type { AiTriageScope } from "./taskAiTriageLogic";
+import { clearTaskTriage, useTaskTriageSnapshot } from "./useTaskAiTriage";
 import { useTaskActivity } from "./taskWorkflow";
 import {
   TaskSidebarGroups,
@@ -127,6 +134,7 @@ export default function TasksPage({
   onOpenConversation,
   onOpenAutomation,
   onOpenRun,
+  onComposeDraft,
 }: {
   visible: boolean;
   agents: Agent[];
@@ -141,6 +149,11 @@ export default function TasksPage({
   ) => void;
   onOpenAutomation: (id: string) => void;
   onOpenRun: OpenRun;
+  onComposeDraft: (input: {
+    agentId: string;
+    mode: "topic";
+    text: string;
+  }) => void;
 }) {
   const { t } = useTranslation();
   const [sidebar, setSidebar] = useState(() => innerWidth >= 760);
@@ -154,6 +167,14 @@ export default function TasksPage({
   const showSources = section === "sources";
   const [boardTask, setBoardTask] = useState<TaskTarget>();
   const [assignment, setAssignment] = useState<TaskDispatchTarget>();
+  const [triageSheetOpen, setTriageSheetOpen] = useState(false);
+  const [triageDialog, setTriageDialog] = useState<{
+    open: boolean;
+    initialScope: AiTriageScope;
+    selected?: BoardTask[];
+    unconfirmed?: BoardTask[];
+    todo?: BoardTask[];
+  }>({ open: false, initialScope: "unconfirmed" });
   const detailTrigger = useRef<HTMLButtonElement>(null);
   const taskDialogTrigger = useRef<HTMLButtonElement>(null);
   const visibleBoardTasksRef = useRef<BoardTask[]>([]);
@@ -299,6 +320,64 @@ export default function TasksPage({
     }
     return { running, queued, total: running + queued };
   }, [boardData.tasks]);
+
+  const triageSnapshotQuery = useTaskTriageSnapshot(visible);
+  const triageSnapshot = triageSnapshotQuery.data ?? null;
+  const projectsQuery = useQuery({
+    queryKey: ["projects"] as const,
+    queryFn: ({ signal }) =>
+      api<Project[]>("/projects", undefined, "GET", signal),
+    enabled: visible && triageDialog.open,
+    staleTime: 60_000,
+  });
+
+  const defaultUnconfirmedCandidates = useMemo(
+    () =>
+      sortInboxTasks(boardData.tasks, requestRunIds, nowMs).filter(
+        (task) => task.status === "unconfirmed",
+      ),
+    [boardData.tasks, requestRunIds, nowMs],
+  );
+  const defaultTodoCandidates = useMemo(
+    () =>
+      boardData.tasks
+        .filter(
+          (task) =>
+            task.record !== "automation" &&
+            (task.status === "todo" || task.status === "unconfirmed"),
+        )
+        .sort(compareTasksByDeadline),
+    [boardData.tasks],
+  );
+  const triageCandidates = useMemo<TriageScopeCandidates>(
+    () => ({
+      selected: triageDialog.selected ?? [],
+      unconfirmed: triageDialog.unconfirmed ?? defaultUnconfirmedCandidates,
+      todo: triageDialog.todo ?? defaultTodoCandidates,
+    }),
+    [
+      defaultTodoCandidates,
+      defaultUnconfirmedCandidates,
+      triageDialog.selected,
+      triageDialog.todo,
+      triageDialog.unconfirmed,
+    ],
+  );
+
+  const triageBanner =
+    triageSnapshot && !triageSheetOpen ? (
+      <TaskAiTriageBanner
+        snapshot={triageSnapshot}
+        tasks={boardData.tasks}
+        agents={agents}
+        onOpen={() => setTriageSheetOpen(true)}
+        onClear={() => {
+          void clearTaskTriage()
+            .then(() => toast(t("tasks.aiTriage.toast.cleared")))
+            .catch((error: Error) => toast.error(error.message));
+        }}
+      />
+    ) : undefined;
 
   useUnsavedTaskWarning();
 
@@ -767,6 +846,15 @@ export default function TasksPage({
               nowMs={nowMs}
               search={search}
               initialFilter={inboxFilterRequest}
+              triageBanner={triageBanner}
+              onAiTriage={({ scope, selected, unconfirmed }) =>
+                setTriageDialog({
+                  open: true,
+                  initialScope: scope,
+                  selected,
+                  unconfirmed,
+                })
+              }
               onLocate={(noteId, taskId) =>
                 openNote(noteId, { id: taskId, detail: false })
               }
@@ -889,6 +977,18 @@ export default function TasksPage({
               setAssignment(task);
             }}
             onOpenTriage={() => openInbox("unconfirmed")}
+            triageBanner={!activePreset ? triageBanner : undefined}
+            onAiTriage={
+              !activePreset
+                ? ({ scope, selected, todo }) =>
+                    setTriageDialog({
+                      open: true,
+                      initialScope: scope,
+                      selected,
+                      todo,
+                    })
+                : undefined
+            }
           />
         ) : (
           <TaskNotePane
@@ -1060,6 +1160,55 @@ export default function TasksPage({
           }}
         />
       )}
+      <TaskAiTriageDialog
+        open={visible && triageDialog.open}
+        initialScope={triageDialog.initialScope}
+        candidates={triageCandidates}
+        agents={agents}
+        executions={executions}
+        projects={projectsQuery.data}
+        allTasks={boardData.tasks}
+        onOpenChange={(open) =>
+          setTriageDialog((prev) => ({ ...prev, open }))
+        }
+        onStarted={() => setTriageSheetOpen(true)}
+      />
+      <TaskAiTriageSheet
+        open={visible && triageSheetOpen && !!triageSnapshot}
+        snapshot={triageSnapshot}
+        tasks={boardData.tasks}
+        agents={agents}
+        requests={requests}
+        nowMs={nowMs}
+        onOpenChange={setTriageSheetOpen}
+        onRerun={() =>
+          setTriageDialog({
+            open: true,
+            initialScope: showInbox ? "unconfirmed" : "todo",
+          })
+        }
+        onOpenRun={onOpenRun}
+        onComposeDraft={onComposeDraft}
+        onOpenTask={(task) => {
+          setTriageSheetOpen(false);
+          if (showBoard) {
+            setBoardTask({
+              id: task.id,
+              record: task.record,
+              noteId: task.noteId,
+            });
+          } else if (task.record === "note" && task.noteId) {
+            openNote(task.noteId, { id: task.id, detail: false });
+          } else {
+            openBoard();
+            setBoardTask({
+              id: task.id,
+              record: task.record,
+              noteId: task.noteId,
+            });
+          }
+        }}
+      />
     </div>
   );
 }

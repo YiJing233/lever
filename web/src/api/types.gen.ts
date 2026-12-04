@@ -766,6 +766,7 @@ export interface WorksSnapshot {
   reminderSettings: TaskReminderSettings;
   dispatchSettings: TaskDispatchSettings;
   agentQueues?: { [key: string]: AgentTaskQueueSettings};
+  triageSnapshot?: TaskTriageSnapshot;
   notesError?: string;
 }
 export interface NoteHandover {
@@ -821,6 +822,85 @@ export interface ExternalTaskDispatch {
 }
 export interface TaskQueueInput extends TaskDispatch {
   record: TaskRecord;
+}
+export interface TaskQueueBatchInput {
+  items: TaskQueueInput[];
+}
+export interface TaskQueueBatchItemResult {
+  taskId: string;
+  queueId?: string;
+  outcome: 'enqueued' | 'skipped';
+  message?: string;
+}
+export interface TaskQueueBatchResult {
+  enqueued: number /* int */;
+  skipped: number /* int */;
+  results: TaskQueueBatchItemResult[];
+}
+export type TaskTriagePermissionTier = string;
+export const TaskTriagePermSandboxReadOnly: TaskTriagePermissionTier = "sandbox_readonly";
+export const TaskTriagePermPlanReadOnly: TaskTriagePermissionTier = "plan_readonly";
+export const TaskTriagePermAskFallback: TaskTriagePermissionTier = "ask_fallback";
+export const TaskTriagePermUnverified: TaskTriagePermissionTier = "unverified";
+export const TaskTriageActionEnqueue = "enqueue";
+export const TaskTriageActionReview = "review";
+export const TaskTriageActionClarify = "clarify";
+export const TaskTriageActionDefer = "defer";
+export type TaskTriageAction = typeof TaskTriageActionEnqueue | typeof TaskTriageActionReview | typeof TaskTriageActionClarify | typeof TaskTriageActionDefer;
+export interface TaskTriageTarget extends TaskLocation {
+  id: string;
+}
+export interface TaskTriageInput {
+  commandId: string;
+  agentId: string;
+  scopeLabel?: string;
+  tasks: TaskTriageTarget[];
+  totalCandidates?: number /* int */;
+  confirmUnverified?: boolean;
+  language?: string;
+}
+export interface TaskTriageAgentCapability {
+  agentId: string;
+  providerId: string;
+  providerType: string;
+  providerName: string;
+  permissionTier: 'sandbox_readonly' | 'plan_readonly' | 'ask_fallback' | 'unverified';
+  effectivePermission?: string;
+}
+export interface TaskTriageItem {
+  taskId: string;
+  action: 'enqueue' | 'review' | 'clarify' | 'defer';
+  reason: string;
+  recommendedAgentId?: string;
+  verifyHint?: string;
+  questions?: string[];
+  duplicateOf?: string;
+}
+export interface TaskTriageStep {
+  id: string;
+  title: string;
+  status: string;
+}
+export interface TaskTriageSnapshot {
+  runId: string;
+  chatId: string;
+  sessionId: string;
+  agentId: string;
+  scopeLabel?: string;
+  taskIds: string[];
+  totalCandidates?: number /* int */;
+  permissionTier: 'sandbox_readonly' | 'plan_readonly' | 'ask_fallback' | 'unverified';
+  effectivePermission?: string;
+  createdAt: string;
+  startedAt?: string;
+  finishedAt?: string;
+  status: string;
+  error?: string;
+  items?: TaskTriageItem[];
+  unclassifiedIds?: string[];
+  fallback?: boolean;
+  rawMarkdown?: string;
+  steps?: TaskTriageStep[];
 }
 export interface TaskQueueEntry {
   id: string;
@@ -1780,6 +1860,7 @@ export interface Run {
   quiet?: boolean;
   quietFailure?: boolean;
   localDelegation?: boolean;
+  disableWriteTools?: boolean;
   task?: RunTask;
   taskCompletionRequested?: boolean; // Explicit delivery requested by this execution.
   sequence: number /* int64 */; // Position in the conversation timeline.

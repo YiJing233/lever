@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import {
   AlarmClock,
   AlarmClockOff,
@@ -8,6 +15,7 @@ import {
   CircleCheck,
   Ellipsis,
   Inbox,
+  Sparkles,
   X,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -106,6 +114,8 @@ export function TaskInbox({
   nowMs = Date.now(),
   search,
   initialFilter,
+  triageBanner,
+  onAiTriage,
   onLocate,
   onOpenChat,
   onOpenAutomation,
@@ -125,6 +135,12 @@ export function TaskInbox({
   nowMs?: number;
   search: string;
   initialFilter?: { reason: InboxReason | "all"; key: number };
+  triageBanner?: ReactNode;
+  onAiTriage?: (request: {
+    scope: "selected" | "unconfirmed";
+    selected?: BoardTask[];
+    unconfirmed: BoardTask[];
+  }) => void;
   onLocate: (noteId: string, taskId: string) => void;
   onOpenChat: (execution: TaskExecution, title: string) => void;
   onOpenAutomation: (id: string) => void;
@@ -766,6 +782,29 @@ export function TaskInbox({
               {t("tasks.snooze.tabHint")}
             </span>
           )}
+          {tab === "inbox" &&
+            onAiTriage &&
+            (unconfirmedInView.length > 0 || selectedTasks.length > 0) &&
+            agents.some((agent) => !agent.archived) && (
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                disabled={batchBusy}
+                onClick={() =>
+                  onAiTriage({
+                    scope:
+                      selectedTasks.length > 0 ? "selected" : "unconfirmed",
+                    selected:
+                      selectedTasks.length > 0 ? selectedTasks : undefined,
+                    unconfirmed: unconfirmedInView,
+                  })
+                }
+              >
+                <Sparkles className="size-3.5" aria-hidden="true" />
+                <span>{t("tasks.aiTriage.trigger")}</span>
+              </Button>
+            )}
           {filtered.length > 0 && (
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
@@ -860,6 +899,7 @@ export function TaskInbox({
           )}
         </div>
       </header>
+      {triageBanner}
 
       <div className="task-inbox">
         <div className="task-inbox-list-pane">
@@ -879,6 +919,26 @@ export function TaskInbox({
               </span>
               {selectedTasks.length > 0 && (
                 <div className="task-inbox-list-toolbar-actions">
+                  {tab === "inbox" &&
+                    onAiTriage &&
+                    agents.some((agent) => !agent.archived) && (
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        disabled={batchBusy}
+                        onClick={() =>
+                          onAiTriage({
+                            scope: "selected",
+                            selected: selectedTasks,
+                            unconfirmed: unconfirmedInView,
+                          })
+                        }
+                      >
+                        <Sparkles data-icon="inline-start" />
+                        {t("tasks.aiTriage.trigger")}
+                      </Button>
+                    )}
                   {tab === "inbox" && unconfirmedSelected.length > 0 && (
                     <Button
                       type="button"

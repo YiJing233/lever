@@ -35,6 +35,12 @@ export function displayChatTitle(
     (!chat.title || chat.title === "Work items")
   )
     return t("tasks.workItemsChat");
+  if (
+    chat.source === "triage" &&
+    !chat.titleIsCustom &&
+    (!chat.title || chat.title === "AI Triage")
+  )
+    return t("tasks.aiTriage.chatTitle");
   if (chat.source === "delegation" && !chat.titleIsCustom) {
     if (
       chat.delegationGroup === "all" &&
