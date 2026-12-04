@@ -113,7 +113,9 @@ private struct SwiftTermView: UIViewRepresentable {
             guard let view = gesture.view as? TerminalView else { return }
             let size = min(18, max(10, view.font.pointSize * gesture.scale))
             gesture.scale = 1
-            view.font = .monospacedSystemFont(ofSize: size, weight: .regular)
+            if abs(size - view.font.pointSize) > 0.01 {
+                view.font = .monospacedSystemFont(ofSize: size, weight: .regular)
+            }
             if gesture.state == .ended { UserDefaults.standard.set(size, forKey: "lever.terminal.font") }
         }
 

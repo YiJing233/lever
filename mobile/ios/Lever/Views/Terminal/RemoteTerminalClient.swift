@@ -11,17 +11,26 @@ final class RemoteTerminalClient {
     @ObservationIgnored private var socket: URLSessionWebSocketTask?
     @ObservationIgnored private var output: AsyncStream<URLSessionWebSocketTask.Message>.Continuation?
     @ObservationIgnored private var ready = false
-    @ObservationIgnored private var size = (cols: 80, rows: 24)
+    @ObservationIgnored private var size = GridSize(cols: 80, rows: 24)
+    @ObservationIgnored private var remoteSize: GridSize?
+    @ObservationIgnored private var lastSentSize: GridSize?
+    @ObservationIgnored private var applyingSize = false
+    @ObservationIgnored private var pendingResize: Task<Void, Never>?
 
     struct Request: Encodable {
         let node, agent, sessionId, terminalId: String
         let cols, rows: Int
     }
+    private struct GridSize: Equatable { let cols, rows: Int }
     private struct Control: Decodable { let type: String; let cols, rows, code: Int?; let message: String? }
 
     func connect(device: String, agent: String, session: String?) async {
         finished = false
         ready = false
+        remoteSize = nil
+        lastSentSize = nil
+        pendingResize?.cancel()
+        pendingResize = nil
         status = "正在连接"
         let request = Request(node: device, agent: agent, sessionId: session ?? "", terminalId: terminalId, cols: size.cols, rows: size.rows)
         do {
@@ -44,7 +53,15 @@ final class RemoteTerminalClient {
                 continuation.finish()
                 writer.cancel()
                 ws.cancel(with: .goingAway, reason: nil)
-                if socket === ws { socket = nil; output = nil; ready = false }
+                if socket === ws {
+                    pendingResize?.cancel()
+                    pendingResize = nil
+                    socket = nil
+                    output = nil
+                    ready = false
+                    remoteSize = nil
+                    lastSentSize = nil
+                }
             }
             try await withTaskCancellationHandler {
                 while !Task.isCancelled {
@@ -58,11 +75,18 @@ final class RemoteTerminalClient {
                         switch control.type {
                         case "replay", "size":
                             if control.type == "replay" { view?.resetToInitialState() }
-                            if let cols = control.cols, let rows = control.rows { view?.resize(cols: cols, rows: rows) }
+                            if let cols = control.cols, let rows = control.rows,
+                               (2...500).contains(cols), (1...300).contains(rows) {
+                                let next = GridSize(cols: cols, rows: rows)
+                                remoteSize = next
+                                applyRemoteSize(next)
+                            }
                         case "ready":
-                            ready = true; status = "已连接"
-                            view?.resize(cols: size.cols, rows: size.rows)
-                            resize(cols: size.cols, rows: size.rows)
+                            ready = true
+                            status = "已连接"
+                            lastSentSize = remoteSize
+                            pendingResize?.cancel()
+                            sendResizeIfNeeded()
                         case "exit": status = "终端已退出（\(control.code ?? 0)）"; finished = true; return
                         case "ended", "busy", "error":
                             status = control.message ?? (control.type == "busy" ? "终端已被占用" : "终端已关闭")
@@ -82,9 +106,39 @@ final class RemoteTerminalClient {
     func input(_ data: Data) { if ready { enqueue(.data(data)) } }
 
     func resize(cols: Int, rows: Int) {
-        guard (2...500).contains(cols), (1...300).contains(rows) else { return }
-        size = (cols, rows)
-        if ready { enqueue(.string("{\"type\":\"resize\",\"cols\":\(cols),\"rows\":\(rows)}")) }
+        // TerminalView.resize(cols:rows:) synchronously invokes sizeChanged(_:newCols:newRows:);
+        // ignore echoes from remote replay/size frames to avoid clobbering viewport size or looping.
+        guard !applyingSize, (2...500).contains(cols), (1...300).contains(rows) else { return }
+        let next = GridSize(cols: cols, rows: rows)
+        guard next != size else { return }
+        size = next
+        guard ready else { return }
+        scheduleResize()
+    }
+
+    private func applyRemoteSize(_ next: GridSize) {
+        guard let view else { return }
+        let current = view.terminalDimensions
+        guard current.cols != next.cols || current.rows != next.rows else { return }
+        applyingSize = true
+        defer { applyingSize = false }
+        view.resize(cols: next.cols, rows: next.rows)
+    }
+
+    private func scheduleResize() {
+        pendingResize?.cancel()
+        pendingResize = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(100))
+            guard !Task.isCancelled else { return }
+            self?.sendResizeIfNeeded()
+        }
+    }
+
+    private func sendResizeIfNeeded() {
+        pendingResize = nil
+        guard ready, size != lastSentSize else { return }
+        lastSentSize = size
+        enqueue(.string("{\"type\":\"resize\",\"cols\":\(size.cols),\"rows\":\(size.rows)}"))
     }
 
     private func enqueue(_ frame: URLSessionWebSocketTask.Message) {
