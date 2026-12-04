@@ -412,7 +412,7 @@ type reminderCandidate struct {
 	snoozedUntil  int64
 }
 
-func (a *App) loadReminderCandidates(ctx context.Context) ([]reminderCandidate, error) {
+func (a *App) loadReminderCandidates(ctx context.Context, now time.Time) ([]reminderCandidate, error) {
 	deadlines, err := listTaskDeadlines(ctx, a.Store.DB)
 	if err != nil {
 		return nil, err
@@ -423,7 +423,7 @@ func (a *App) loadReminderCandidates(ctx context.Context) ([]reminderCandidate, 
 	}
 
 	closedSet := map[string]bool{}
-	closedRows, err := a.Store.DB.QueryContext(ctx, "SELECT task_id FROM task_triage WHERE closed=1")
+	closedRows, err := a.Store.DB.QueryContext(ctx, "SELECT task_id FROM task_triage WHERE closed=1 OR disposition='deleted' OR snoozed_until>?", now.UnixMilli())
 	if err != nil {
 		return nil, err
 	}
@@ -485,6 +485,7 @@ LEFT JOIN task_deadlines d ON d.task_id=e.id
 WHERE d.task_id IS NOT NULL OR (
   s.status<>'removed' AND e.in_scope=1 AND COALESCE(json_extract(e.data,'$.state'),'')='open'
   AND COALESCE(CAST(json_extract(e.data,'$.dueAt') AS INTEGER), 0) > 0
+  AND (s.intake_mode='todo' OR EXISTS(SELECT 1 FROM task_triage t WHERE t.task_id=e.id AND (t.accepted=1 OR t.disposition='todo')))
 )`)
 	if err != nil {
 		return nil, err
@@ -565,7 +566,7 @@ func (a *App) CheckTaskRemindersAt(ctx context.Context, now time.Time) (time.Tim
 	if err != nil {
 		allDayHour, allDayMinute = 9, 0
 	}
-	candidates, err := a.loadReminderCandidates(ctx)
+	candidates, err := a.loadReminderCandidates(ctx, now)
 	if err != nil {
 		return time.Time{}, err
 	}

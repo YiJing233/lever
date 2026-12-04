@@ -290,6 +290,15 @@ func (a *App) UpdateWorkItem(ctx context.Context, id string, input model.WorkIte
 		if _, err := tx.ExecContext(ctx, "UPDATE work_items SET data=? WHERE id=?", store.JSON(item), id); err != nil {
 			return err
 		}
+		if item.Done {
+			if cleared, err := clearTaskSnooze(ctx, tx, id); err != nil {
+				return err
+			} else if cleared {
+				if err := store.Event(tx, model.Event{Type: "task-workflow"}); err != nil {
+					return err
+				}
+			}
+		}
 		return store.Event(tx, model.Event{Type: "work-items"})
 	})
 	return item, err
@@ -329,6 +338,15 @@ func setWorkItemDone(ctx context.Context, tx *sql.Tx, id string, done bool) erro
 	}
 	if _, err := tx.ExecContext(ctx, "UPDATE work_items SET data=json_set(data,'$.done',json(?)) WHERE id=?", store.JSON(done), id); err != nil {
 		return err
+	}
+	if done {
+		if cleared, err := clearTaskSnooze(ctx, tx, id); err != nil {
+			return err
+		} else if cleared {
+			if err := store.Event(tx, model.Event{Type: "task-workflow"}); err != nil {
+				return err
+			}
+		}
 	}
 	return store.Event(tx, model.Event{Type: "work-items"})
 }

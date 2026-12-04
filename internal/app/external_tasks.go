@@ -8,7 +8,7 @@ import (
 	"lever/internal/store"
 )
 
-const externalTaskColumns = `'id',e.id,'source',s.contribution_id,'project',s.name,
+const externalTaskColumns = `'id',e.id,'source',s.contribution_id,'project',s.name,'intakeMode',s.intake_mode,
   'reference',json_extract(e.data,'$.reference'),'kind',json_extract(e.data,'$.kind'),
   'state',json_extract(e.data,'$.state'),'title',json_extract(e.data,'$.title'),
   'done',json(CASE WHEN e.done THEN 'true' ELSE 'false' END),
@@ -29,7 +29,7 @@ OR e.done=1 OR EXISTS(
 ) OR EXISTS(
   SELECT 1 FROM chats WHERE json_type(data,'$.taskId')='text' AND json_extract(data,'$.taskId')=e.id
 )
-OR EXISTS(SELECT 1 FROM task_triage WHERE task_id=e.id AND (closed=1 OR disposition='todo'))
+OR EXISTS(SELECT 1 FROM task_triage WHERE task_id=e.id AND (accepted=1 OR closed=1 OR disposition='todo' OR snoozed_until>0))
 OR EXISTS(SELECT 1 FROM task_queue WHERE task_id=e.id AND state='queued'))
 AND NOT EXISTS(SELECT 1 FROM task_triage WHERE task_id=e.id AND disposition='deleted')
 ORDER BY s.name COLLATE NOCASE,e.rowid DESC`)
@@ -78,6 +78,15 @@ func (a *App) SetExternalTaskDone(ctx context.Context, id string, done bool) err
 		}
 		if _, err := tx.ExecContext(ctx, "UPDATE external_tasks SET done=? WHERE id=?", done, id); err != nil {
 			return err
+		}
+		if done {
+			if cleared, err := clearTaskSnooze(ctx, tx, id); err != nil {
+				return err
+			} else if cleared {
+				if err := store.Event(tx, model.Event{Type: "task-workflow"}); err != nil {
+					return err
+				}
+			}
 		}
 		return store.Event(tx, model.Event{Type: "external-tasks"})
 	})

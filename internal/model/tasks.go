@@ -149,17 +149,43 @@ type AgentTaskQueueSettings struct {
 }
 
 type TaskWorkflow struct {
-	Disposition string          `json:"disposition,omitempty" tstype:"'todo' | 'deleted'"`
-	TaskID      string          `json:"taskId"`
-	Accepted    bool            `json:"accepted"`
-	Closed      bool            `json:"closed"`
-	Queue       *TaskQueueEntry `json:"queue,omitempty"`
+	Disposition  string          `json:"disposition,omitempty" tstype:"'todo' | 'deleted'"`
+	TaskID       string          `json:"taskId"`
+	Accepted     bool            `json:"accepted"`
+	Closed       bool            `json:"closed"`
+	SnoozedUntil int64           `json:"snoozedUntil,omitempty"`
+	Queue        *TaskQueueEntry `json:"queue,omitempty"`
 }
 
 type TaskWorkflowUpdate struct {
 	TaskLocation `tstype:",extends"`
-	Action       string `json:"action" tstype:"'accept' | 'close' | 'reopen' | 'withdraw' | 'todo' | 'delete'"`
+	Action       string `json:"action" tstype:"'accept' | 'unaccept' | 'close' | 'reopen' | 'withdraw' | 'todo' | 'delete' | 'snooze' | 'unsnooze'"`
 	QueueID      string `json:"queueId,omitempty"`
+	SnoozedUntil int64  `json:"snoozedUntil,omitempty"`
+}
+
+type TaskWorkflowBatchTarget struct {
+	ID           string `json:"id"`
+	TaskLocation `tstype:",extends"`
+	QueueID      string `json:"queueId,omitempty"`
+}
+
+type TaskWorkflowBatchUpdate struct {
+	Items        []TaskWorkflowBatchTarget `json:"items"`
+	Action       string                    `json:"action" tstype:"'accept' | 'unaccept' | 'close' | 'reopen' | 'withdraw' | 'todo' | 'delete' | 'snooze' | 'unsnooze'"`
+	SnoozedUntil int64                     `json:"snoozedUntil,omitempty"`
+}
+
+type TaskWorkflowBatchItemResult struct {
+	ID      string `json:"id"`
+	Outcome string `json:"outcome" tstype:"'updated' | 'skipped'"`
+	Message string `json:"message,omitempty"`
+}
+
+type TaskWorkflowBatchResult struct {
+	Updated int                           `json:"updated"`
+	Skipped int                           `json:"skipped"`
+	Results []TaskWorkflowBatchItemResult `json:"results"`
 }
 
 type TaskExecution struct {
@@ -268,6 +294,17 @@ const (
 
 func (kind TaskSourceKind) Valid() bool {
 	return kind == TaskSourceKindIssue || kind == TaskSourceKindPR || kind == TaskSourceKindBoth
+}
+
+type TaskSourceIntakeMode string
+
+const (
+	TaskSourceIntakeModeTriage TaskSourceIntakeMode = "triage"
+	TaskSourceIntakeModeTodo   TaskSourceIntakeMode = "todo"
+)
+
+func (mode TaskSourceIntakeMode) Valid() bool {
+	return mode == TaskSourceIntakeModeTriage || mode == TaskSourceIntakeModeTodo
 }
 
 type LarkTaskSection struct {
@@ -428,51 +465,55 @@ type TaskSourceCreate struct {
 	ContributionID string `json:"contributionId"`
 	Target         string `json:"target,omitempty"`
 	// Name overrides the default display name for sources that support renaming.
-	Name      string          `json:"name,omitempty"`
-	SyncKind  TaskSourceKind  `json:"syncKind,omitempty"`
-	LarkScope *LarkTaskScope  `json:"larkScope,omitempty"`
-	Config    json.RawMessage `json:"config,omitempty" tstype:"{ [key: string]: unknown }"`
+	Name       string               `json:"name,omitempty"`
+	SyncKind   TaskSourceKind       `json:"syncKind,omitempty"`
+	IntakeMode TaskSourceIntakeMode `json:"intakeMode,omitempty"`
+	LarkScope  *LarkTaskScope       `json:"larkScope,omitempty"`
+	Config     json.RawMessage      `json:"config,omitempty" tstype:"{ [key: string]: unknown }"`
 }
 
 type TaskSource struct {
-	ID             string          `json:"id"`
-	PluginID       string          `json:"pluginId"`
-	ContributionID string          `json:"contributionId"`
-	Name           string          `json:"name"`
-	Summary        string          `json:"summary,omitempty"`
-	SyncKind       TaskSourceKind  `json:"syncKind"`
-	LarkScope      *LarkTaskScope  `json:"larkScope,omitempty"`
-	Config         json.RawMessage `json:"config,omitempty" tstype:"{ [key: string]: unknown }"`
-	Enabled        bool            `json:"enabled"`
-	PluginEnabled  bool            `json:"pluginEnabled"`
-	SyncPending    bool            `json:"syncPending"`
-	LastSyncedAt   int64           `json:"lastSyncedAt,omitempty"`
-	Error          string          `json:"error,omitempty"`
+	ID             string               `json:"id"`
+	PluginID       string               `json:"pluginId"`
+	ContributionID string               `json:"contributionId"`
+	Name           string               `json:"name"`
+	Summary        string               `json:"summary,omitempty"`
+	SyncKind       TaskSourceKind       `json:"syncKind"`
+	IntakeMode     TaskSourceIntakeMode `json:"intakeMode,omitempty"`
+	LarkScope      *LarkTaskScope       `json:"larkScope,omitempty"`
+	Config         json.RawMessage      `json:"config,omitempty" tstype:"{ [key: string]: unknown }"`
+	Enabled        bool                 `json:"enabled"`
+	PluginEnabled  bool                 `json:"pluginEnabled"`
+	SyncPending    bool                 `json:"syncPending"`
+	LastSyncedAt   int64                `json:"lastSyncedAt,omitempty"`
+	Error          string               `json:"error,omitempty"`
 }
 
 type TaskSourceUpdate struct {
-	Name      *string         `json:"name,omitempty"`
-	Enabled   *bool           `json:"enabled,omitempty"`
-	SyncKind  *TaskSourceKind `json:"syncKind,omitempty"`
-	LarkScope *LarkTaskScope  `json:"larkScope,omitempty"`
-	Config    json.RawMessage `json:"config,omitempty" tstype:"{ [key: string]: unknown }"`
+	Name       *string               `json:"name,omitempty"`
+	Enabled    *bool                 `json:"enabled,omitempty"`
+	SyncKind   *TaskSourceKind       `json:"syncKind,omitempty"`
+	IntakeMode *TaskSourceIntakeMode `json:"intakeMode,omitempty"`
+	LarkScope  *LarkTaskScope        `json:"larkScope,omitempty"`
+	Config     json.RawMessage       `json:"config,omitempty" tstype:"{ [key: string]: unknown }"`
 }
 
 type ExternalTask struct {
-	ID        string   `json:"id"`
-	Source    string   `json:"source"`
-	Project   string   `json:"project"`
-	Reference string   `json:"reference"`
-	Kind      string   `json:"kind"`
-	State     string   `json:"state"`
-	Title     string   `json:"title"`
-	Done      bool     `json:"done"`
-	URL       string   `json:"url,omitempty"`
-	Body      string   `json:"body,omitempty"`
-	Summary   string   `json:"summary,omitempty"`
-	Meta      []string `json:"meta,omitempty"`
-	DueAt     int64    `json:"dueAt,omitempty"`
-	DueDate   string   `json:"dueDate,omitempty"`
+	ID         string               `json:"id"`
+	Source     string               `json:"source"`
+	Project    string               `json:"project"`
+	IntakeMode TaskSourceIntakeMode `json:"intakeMode,omitempty"`
+	Reference  string               `json:"reference"`
+	Kind       string               `json:"kind"`
+	State      string               `json:"state"`
+	Title      string               `json:"title"`
+	Done       bool                 `json:"done"`
+	URL        string               `json:"url,omitempty"`
+	Body       string               `json:"body,omitempty"`
+	Summary    string               `json:"summary,omitempty"`
+	Meta       []string             `json:"meta,omitempty"`
+	DueAt      int64                `json:"dueAt,omitempty"`
+	DueDate    string               `json:"dueDate,omitempty"`
 }
 
 // TaskDeadline stores local deadline and reminder overrides/state for any task

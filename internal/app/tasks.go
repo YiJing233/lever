@@ -131,9 +131,18 @@ func checkTaskNotQueued(ctx context.Context, q store.Queryer, id string) error {
 }
 
 func markTaskAccepted(ctx context.Context, tx *sql.Tx, id string) error {
-	_, err := tx.ExecContext(ctx, `INSERT INTO task_triage(task_id,accepted) VALUES(?,1)
-ON CONFLICT(task_id) DO UPDATE SET accepted=1`, id)
+	_, err := tx.ExecContext(ctx, `INSERT INTO task_triage(task_id,accepted,snoozed_until) VALUES(?,1,0)
+ON CONFLICT(task_id) DO UPDATE SET accepted=1, snoozed_until=0`, id)
 	return err
+}
+
+func clearTaskSnooze(ctx context.Context, tx *sql.Tx, id string) (bool, error) {
+	result, err := tx.ExecContext(ctx, "UPDATE task_triage SET snoozed_until=0 WHERE task_id=? AND snoozed_until<>0", id)
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	return n > 0, err
 }
 
 const (
@@ -181,6 +190,9 @@ func (a *App) acceptTask(ctx context.Context, tx *sql.Tx, record model.TaskRecor
 	if _, err := tx.ExecContext(ctx, "UPDATE task_triage SET disposition='' WHERE task_id=? AND disposition='todo'", input.TaskID); err != nil {
 		return taskDelivery{}, err
 	}
+	if _, err := clearTaskSnooze(ctx, tx, input.TaskID); err != nil {
+		return taskDelivery{}, err
+	}
 	if record == model.TaskRecordWorkItem {
 		item, err := store.Get[model.WorkItem](ctx, tx, "SELECT data FROM work_items WHERE id=?", input.TaskID)
 		if err != nil {
@@ -204,6 +216,9 @@ func (a *App) acceptTask(ctx context.Context, tx *sql.Tx, record model.TaskRecor
 		var sourceID, sourceTitle string
 		if err := tx.QueryRowContext(ctx, `SELECT e.source_id, s.name FROM external_tasks e
 JOIN task_sources s ON s.id=e.source_id WHERE e.id=?`, input.TaskID).Scan(&sourceID, &sourceTitle); err != nil {
+			return taskDelivery{}, err
+		}
+		if err := markTaskAccepted(ctx, tx, input.TaskID); err != nil {
 			return taskDelivery{}, err
 		}
 		return taskDelivery{sourceID: sourceID, sourceTitle: strings.TrimSpace(sourceTitle)}, nil

@@ -202,6 +202,15 @@ func (s *Server) taskRoutes(mux *http.ServeMux) {
 		}
 		respond(w, nil, s.App.UpdateTaskWorkflow(r.Context(), r.PathValue("id"), input))
 	})
+	mux.HandleFunc("POST /api/tasks/workflows/batch", func(w http.ResponseWriter, r *http.Request) {
+		var input model.TaskWorkflowBatchUpdate
+		if err := read(w, r, &input); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		result, err := s.App.BatchUpdateTaskWorkflow(r.Context(), input)
+		respond(w, result, err)
+	})
 	mux.HandleFunc("POST /api/tasks/queue", func(w http.ResponseWriter, r *http.Request) {
 		var input model.TaskQueueInput
 		if err := readLimit(w, r, &input, 2<<20); err != nil {

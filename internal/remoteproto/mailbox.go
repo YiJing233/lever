@@ -58,6 +58,7 @@ var (
 		{"POST", regexp.MustCompile(`^/tasks/deadlines/[^/]+/snooze$`)},
 		{"PUT DELETE", regexp.MustCompile(`^/tasks/views/[^/]+$`)},
 		{"PATCH", regexp.MustCompile(`^/tasks/workflows/[^/]+$`)},
+		{"POST", regexp.MustCompile(`^/tasks/workflows/batch$`)},
 		{"PUT", regexp.MustCompile(`^/tasks/external/[^/]+$`)},
 		{"PATCH", regexp.MustCompile(`^/tasks/automation-runs/[^/]+$`)},
 	}
