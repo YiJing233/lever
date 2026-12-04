@@ -18,10 +18,59 @@ import (
 	"lever/internal/tunnelmux"
 )
 
+type approvalKey struct {
+	space, node, controller string
+}
+
+const approvalCacheTTL = 15 * time.Second
+
+func hubRealtimeDeviceUserID(space, user, device string) string {
+	return space + "\x00" + user + "\x00d:" + device
+}
+
+func hubRealtimeSessionUserID(space, user, session string) string {
+	return space + "\x00" + user + "\x00s:" + session
+}
+
+func parseHubRealtimeUserID(uid string) (space, user, device, session string, ok bool) {
+	parts := strings.Split(uid, "\x00")
+	if len(parts) < 3 || parts[1] == "" {
+		return "", "", "", "", false
+	}
+	space, user = parts[0], parts[1]
+	if d, isDev := strings.CutPrefix(parts[2], "d:"); isDev && d != "" {
+		return space, user, d, "", true
+	}
+	if s, isSess := strings.CutPrefix(parts[2], "s:"); isSess && s != "" {
+		return space, user, "", s, true
+	}
+	return "", "", "", "", false
+}
+
+func hubRealtimeLabels(uid string) map[string]string {
+	space, user, device, session, ok := parseHubRealtimeUserID(uid)
+	if !ok {
+		return nil
+	}
+	labels := map[string]string{"user": user}
+	if space != "" {
+		labels["space"] = space
+	}
+	if device != "" {
+		labels["device"] = device
+	}
+	if session != "" {
+		labels["session"] = session
+	}
+	return labels
+}
+
 func (h *Hub) initRealtime() error {
 	broker, err := realtime.New(realtime.Config{
 		Authorize:         h.authorizeRealtime,
+		AllowRecovery:     h.allowRealtimeRecovery,
 		AuthenticateToken: h.authenticateRealtimeToken,
+		Labels:            hubRealtimeLabels,
 		CheckOrigin: func(r *http.Request) bool {
 			return true
 		},
@@ -57,13 +106,153 @@ func (h *Hub) authenticateRealtimeToken(ctx context.Context, rawToken string) (s
 	if !h.consumeNonce(digest, tok.Nonce, now.Unix()) {
 		return "", errors.New("replayed nonce")
 	}
-	return space + "\x00" + user, nil
+	return hubRealtimeDeviceUserID(space, user, device), nil
+}
+
+func (h *Hub) allowRealtimeRecovery(ctx context.Context, channel string) bool {
+	if !strings.HasPrefix(channel, "node:") {
+		return true
+	}
+	rest := strings.TrimPrefix(channel, "node:")
+	nodeID, _, ok := strings.Cut(rest, ":")
+	if !ok || nodeID == "" {
+		return false
+	}
+	var raw string
+	if err := h.rdb().QueryRowContext(ctx, "SELECT node FROM devices WHERE id=? AND revoked=0 LIMIT 1", nodeID).Scan(&raw); err != nil || raw == "" {
+		return true
+	}
+	var desc p.NodeDescriptor
+	if json.Unmarshal([]byte(raw), &desc) != nil {
+		return true
+	}
+	return !desc.RequireApproval
+}
+
+func (h *Hub) nodeRequiresApproval(ctx context.Context, k deviceKey) bool {
+	var raw string
+	if err := h.rdb().QueryRowContext(ctx, "SELECT node FROM devices WHERE space_id=? AND id=? AND revoked=0", k.space, k.device).Scan(&raw); err != nil || raw == "" {
+		return false
+	}
+	var desc p.NodeDescriptor
+	return json.Unmarshal([]byte(raw), &desc) == nil && desc.RequireApproval
+}
+
+func (h *Hub) clearApprovalCache(space, node, controller string) {
+	h.mu.Lock()
+	for k := range h.approvalCache {
+		if k.space == space && k.node == node && (controller == "" || k.controller == controller) {
+			delete(h.approvalCache, k)
+		}
+	}
+	h.mu.Unlock()
+}
+
+func (h *Hub) checkHostControllerApproved(ctx context.Context, k deviceKey, user, controllerID string) bool {
+	if controllerID == "" {
+		return false
+	}
+	ck := approvalKey{space: k.space, node: k.device, controller: controllerID}
+	now := time.Now()
+	h.mu.Lock()
+	if exp, ok := h.approvalCache[ck]; ok && exp.After(now) {
+		h.mu.Unlock()
+		return true
+	}
+	var session tunnelmux.Session
+	if l := h.links[k]; l != nil {
+		session = l.session
+	}
+	h.mu.Unlock()
+	if session == nil {
+		return false
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	transport := ownerTransport(session)
+	defer transport.CloseIdleConnections()
+	req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, "http://peer.invalid/peer/v1/health", nil)
+	if err != nil {
+		return false
+	}
+	req.Header.Set("X-Lever-Actor-User", user)
+	req.Header.Set("X-Lever-Actor-Node", controllerID)
+	resp, err := (&http.Client{Transport: transport}).Do(req)
+	if err != nil {
+		return false
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return false
+	}
+	h.mu.Lock()
+	if h.approvalCache == nil {
+		h.approvalCache = map[approvalKey]time.Time{}
+	}
+	h.approvalCache[ck] = now.Add(approvalCacheTTL)
+	h.mu.Unlock()
+	return true
+}
+
+func (h *Hub) disconnectRealtimeDevice(deviceID string) {
+	if h == nil || h.realtime == nil || deviceID == "" {
+		return
+	}
+	_ = h.realtime.DisconnectLabel("device", deviceID, realtime.DisconnectRevoked)
+}
+
+func (h *Hub) disconnectRealtimeSession(sessionID string) {
+	if h == nil || h.realtime == nil || sessionID == "" {
+		return
+	}
+	_ = h.realtime.DisconnectLabel("session", sessionID, realtime.DisconnectRevoked)
+}
+
+func (h *Hub) invalidateNodeRealtime(spaceID, nodeID, ownerUser, controllerID string) {
+	if h == nil {
+		return
+	}
+	h.clearApprovalCache(spaceID, nodeID, controllerID)
+	if h.realtime == nil {
+		return
+	}
+	if nodeID != "" {
+		h.realtime.ClearHistoryPrefix("node:" + nodeID + ":")
+	}
+	if controllerID != "" {
+		_ = h.realtime.DisconnectLabel("device", controllerID, realtime.DisconnectInvalidated)
+		return
+	}
+	if spaceID != "" {
+		_ = h.realtime.DisconnectLabel("space", spaceID, realtime.DisconnectInvalidated)
+	}
+	if ownerUser != "" {
+		_ = h.realtime.DisconnectLabel("user", ownerUser, realtime.DisconnectInvalidated)
+	}
 }
 
 func (h *Hub) authorizeRealtime(ctx context.Context, userID, channel string) bool {
-	space, user, ok := strings.Cut(userID, "\x00")
-	if !ok || user == "" {
+	space, user, device, session, ok := parseHubRealtimeUserID(userID)
+	if !ok {
 		return false
+	}
+	// Re-verify the underlying credential so offline/CLI revocations (e.g.
+	// reset-password) cannot subscribe to new channels on existing connections.
+	var active bool
+	if device != "" {
+		err := h.rdb().QueryRowContext(ctx,
+			"SELECT EXISTS(SELECT 1 FROM devices WHERE id=? AND user_id=? AND revoked=0 AND (?='' OR space_id=?))",
+			device, user, space, space).Scan(&active)
+		if err != nil || !active {
+			return false
+		}
+	} else {
+		err := h.rdb().QueryRowContext(ctx,
+			"SELECT EXISTS(SELECT 1 FROM sessions WHERE id=? AND user_id=? AND expires>?)",
+			session, user, time.Now().Unix()).Scan(&active)
+		if err != nil || !active {
+			return false
+		}
 	}
 	if strings.HasPrefix(channel, "space:") {
 		targetSpace := strings.TrimPrefix(channel, "space:")
@@ -76,20 +265,37 @@ func (h *Hub) authorizeRealtime(ctx context.Context, userID, channel string) boo
 	}
 	if strings.HasPrefix(channel, "node:") {
 		rest := strings.TrimPrefix(channel, "node:")
-		nodeID, _, hasSuffix := strings.Cut(rest, ":")
+		nodeID, suffix, hasSuffix := strings.Cut(rest, ":")
 		if !hasSuffix || nodeID == "" {
 			return false
 		}
-		var allowed bool
-		err := h.rdb().QueryRowContext(ctx, `SELECT EXISTS(
-			SELECT 1 FROM devices d
+		var nodeSpace, rawNode string
+		err := h.rdb().QueryRowContext(ctx, `SELECT d.space_id, d.node
+			FROM devices d
 			JOIN spaces s ON s.id=d.space_id
 			JOIN memberships m ON m.space_id=s.id AND m.user_id=?
 			WHERE d.id=? AND d.revoked=0 AND d.role IN ('workstation','executor')
 			AND (?='' OR d.space_id=?)
 			AND (s.kind<>'personal' OR d.user_id=?)
-		)`, user, nodeID, space, space, user).Scan(&allowed)
-		return err == nil && allowed
+			LIMIT 1`, user, nodeID, space, space, user).Scan(&nodeSpace, &rawNode)
+		if err != nil {
+			return false
+		}
+		if rawNode != "" {
+			var desc p.NodeDescriptor
+			if json.Unmarshal([]byte(rawNode), &desc) == nil {
+				if desc.AccessLevel != "" && !desc.AccessLevel.Allows(p.AccessChat) {
+					return false
+				}
+				if suffix == "works" && desc.AccessLevel != "" && !desc.AccessLevel.Allows(p.AccessWorkspace) {
+					return false
+				}
+				if desc.RequireApproval && !h.checkHostControllerApproved(ctx, deviceKey{nodeSpace, nodeID}, user, device) {
+					return false
+				}
+			}
+		}
+		return true
 	}
 	return false
 }
@@ -121,7 +327,11 @@ func (h *Hub) serveRealtime(w http.ResponseWriter, r *http.Request, _ principal)
 		} else {
 			space = a.space
 		}
-		h.realtime.ServeClient(w, r, space+"\x00"+a.user)
+		uid := hubRealtimeSessionUserID(space, a.user, a.session)
+		if a.device != "" {
+			uid = hubRealtimeDeviceUserID(space, a.user, a.device)
+		}
+		h.realtime.ServeClient(w, r, uid)
 		return nil
 	}
 	h.realtime.ServeClient(w, r, "")
@@ -178,7 +388,7 @@ func (h *Hub) bridgeNodeRealtime(ctx context.Context, k deviceKey, user string, 
 		after = strconv.FormatInt(saved.Sequence, 10)
 	}
 	for ctx.Err() == nil {
-		q := "after=" + url.QueryEscape(after) + "&live=1&toolOutput=lazy"
+		q := "scope=all&after=" + url.QueryEscape(after) + "&live=1&toolOutput=lazy"
 		if epoch != "" {
 			q += "&epoch=" + url.QueryEscape(epoch)
 		}
@@ -246,7 +456,8 @@ func (h *Hub) bridgeNodeRealtime(ctx context.Context, k deviceKey, user string, 
 					if seq, err := strconv.ParseInt(lastID, 10, 64); err == nil && seq >= 0 {
 						h.saveNodeCursor(k, model.SyncCursor{Epoch: "", Sequence: seq})
 					}
-					realtime.RouteRemoteEvent(h.realtime, k.device, model.Event{Type: "reset", NodeID: k.device})
+					retainHistory := !h.nodeRequiresApproval(ctx, k)
+					realtime.RouteRemoteEventWithOptions(h.realtime, k.device, model.Event{Type: "reset", NodeID: k.device}, retainHistory)
 					continue
 				}
 				var ev model.Event
@@ -261,7 +472,8 @@ func (h *Hub) bridgeNodeRealtime(ctx context.Context, k deviceKey, user string, 
 						after = strconv.FormatInt(ev.Sequence, 10)
 						h.saveNodeCursor(k, model.SyncCursor{Epoch: epoch, Sequence: ev.Sequence})
 					}
-					realtime.RouteRemoteEvent(h.realtime, k.device, ev)
+					retainHistory := !h.nodeRequiresApproval(ctx, k)
+					realtime.RouteRemoteEventWithOptions(h.realtime, k.device, ev, retainHistory)
 				}
 			}
 		}

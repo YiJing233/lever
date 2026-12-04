@@ -3,6 +3,7 @@ package hub
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"sync"
@@ -117,6 +118,7 @@ func (h *Hub) serveLink(parent context.Context, a principal, session tunnelmux.S
 		}
 		h.mu.Unlock()
 		if removed && a.role.Executes() {
+			h.clearApprovalCache(k.space, k.device, "")
 			h.scheduleHostLiveRunsExpiry(k, a.user)
 		}
 		h.notifyNodes()
@@ -186,24 +188,41 @@ func (h *Hub) serveLink(parent context.Context, a principal, session tunnelmux.S
 		switch f.Type {
 		case "pong":
 			_, _ = h.db.ExecContext(ctx, "UPDATE devices SET seen=? WHERE space_id=? AND id=? AND generation=?", time.Now().Unix(), k.space, k.device, l.generation)
-		case "node":
-			if f.Node == nil || f.Node.NodeID != a.device || !f.Node.Supports(p.FeaturePeer) {
+		case "node", "policy":
+			policyChanged := f.Type == "policy"
+			if f.Node != nil {
+				if f.Node.NodeID != a.device || !f.Node.Supports(p.FeaturePeer) {
+					return
+				}
+				var prevRaw string
+				_ = h.rdb().QueryRowContext(ctx, "SELECT node FROM devices WHERE space_id=? AND id=? AND generation=?", k.space, k.device, l.generation).Scan(&prevRaw)
+				if !policyChanged && prevRaw != "" {
+					var prev p.NodeDescriptor
+					if json.Unmarshal([]byte(prevRaw), &prev) == nil &&
+						(prev.AccessLevel != f.Node.AccessLevel || prev.RequireApproval != f.Node.RequireApproval || prev.CacheEpoch != f.Node.CacheEpoch) {
+						policyChanged = true
+					}
+				}
+				f.Node.LANAddrs = p.SanitizePeerAddrs(f.Node.LANAddrs)
+				result, err := h.db.ExecContext(ctx, "UPDATE devices SET node=?,seen=? WHERE space_id=? AND id=? AND generation=? AND pub=? AND revoked=0", encoded(f.Node), time.Now().Unix(), k.space, k.device, l.generation, f.Node.PublicKey)
+				if err != nil {
+					return
+				}
+				if n, _ := result.RowsAffected(); n != 1 {
+					return
+				}
+				if _, err = h.db.ExecContext(ctx, "DELETE FROM node_hot_pages WHERE space_id=? AND device_id=? AND epoch<>?", k.space, k.device, f.Node.CacheEpoch); err != nil {
+					return
+				}
+				select {
+				case l.checkpoint <- struct{}{}:
+				default:
+				}
+			} else if f.Type == "node" {
 				return
 			}
-			f.Node.LANAddrs = p.SanitizePeerAddrs(f.Node.LANAddrs)
-			result, err := h.db.ExecContext(ctx, "UPDATE devices SET node=?,seen=? WHERE space_id=? AND id=? AND generation=? AND pub=? AND revoked=0", encoded(f.Node), time.Now().Unix(), k.space, k.device, l.generation, f.Node.PublicKey)
-			if err != nil {
-				return
-			}
-			if n, _ := result.RowsAffected(); n != 1 {
-				return
-			}
-			if _, err = h.db.ExecContext(ctx, "DELETE FROM node_hot_pages WHERE space_id=? AND device_id=? AND epoch<>?", k.space, k.device, f.Node.CacheEpoch); err != nil {
-				return
-			}
-			select {
-			case l.checkpoint <- struct{}{}:
-			default:
+			if policyChanged {
+				h.invalidateNodeRealtime(k.space, k.device, a.user, f.ControllerID)
 			}
 			h.notifyNodes()
 			h.notify(a.space)

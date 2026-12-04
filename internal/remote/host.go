@@ -36,8 +36,8 @@ type Host struct {
 	nodesChanged              chan struct{}
 	peerOnce                  sync.Once
 	peerMux                   http.Handler
-	rtOnce                    sync.Once
-	rt                        *realtime.Broker
+	rtMu                      sync.Mutex
+	rtByScope                 map[model.SharedScope]*realtime.Broker
 	rtCancel                  context.CancelFunc
 	localBrokerMu             sync.RWMutex
 	localBroker               *realtime.Broker
@@ -66,10 +66,11 @@ type Host struct {
 	clients                   map[model.SharedScope]*connection
 }
 type connection struct {
-	state  p.ClientState
-	cancel context.CancelFunc
-	online bool
-	detail string
+	state    p.ClientState
+	cancel   context.CancelFunc
+	policyCh chan p.Frame
+	online   bool
+	detail   string
 }
 type Binding struct {
 	AccessLevel     p.AccessLevel `json:"accessLevel"`
@@ -169,16 +170,40 @@ func (h *Host) getLocalRealtimeBroker() *realtime.Broker {
 }
 
 func (h *Host) Close() {
-	if h.rtCancel != nil {
-		h.rtCancel()
-	}
-	if h.rt != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		_ = h.rt.Close(ctx)
-		cancel()
-	}
+	h.closePeerRealtime()
 	h.cancel()
 	h.wg.Wait()
+}
+
+func (h *Host) notifyHubPolicy(scope model.SharedScope, controllerID string) {
+	h.mu.Lock()
+	c := h.clients[scope]
+	h.mu.Unlock()
+	if c == nil || c.policyCh == nil {
+		return
+	}
+	select {
+	case c.policyCh <- p.Frame{Type: "policy", ControllerID: controllerID}:
+	default:
+	}
+}
+
+func (h *Host) notifyHubPolicyAll(controllerID string) {
+	h.mu.Lock()
+	conns := make([]*connection, 0, len(h.clients))
+	for _, c := range h.clients {
+		conns = append(conns, c)
+	}
+	h.mu.Unlock()
+	for _, c := range conns {
+		if c == nil || c.policyCh == nil {
+			continue
+		}
+		select {
+		case c.policyCh <- p.Frame{Type: "policy", ControllerID: controllerID}:
+		default:
+		}
+	}
 }
 func (h *Host) reload() {
 	select {
@@ -337,7 +362,7 @@ func (h *Host) manage() {
 						old.cancel()
 					}
 					ctx, cancel := context.WithCancel(h.ctx)
-					c := &connection{state: st, cancel: cancel}
+					c := &connection{state: st, cancel: cancel, policyCh: make(chan p.Frame, 8)}
 					h.clients[v.SharedScope] = c
 					h.wg.Add(1)
 					go h.run(ctx, c)
@@ -574,6 +599,17 @@ func (h *Host) sync(ctx context.Context, c *connection) error {
 		case <-session.CloseChan():
 			return errors.New("Hub tunnel closed")
 		case <-tick.C:
+		case pf := <-c.policyCh:
+			if m.Role.Executes() {
+				if node, err := h.descriptor(ctx, m); err == nil && node.Supports(p.FeaturePeer) {
+					pf.Node = &node
+					lastDescriptor = store.JSON(node)
+					checkedDescriptorAt = time.Now()
+				}
+				if err = send(pf); err != nil {
+					return err
+				}
+			}
 		case f, ok := <-ch:
 			if !ok {
 				return errors.New("Hub disconnected")
@@ -835,6 +871,9 @@ func (h *Host) Unpair(ctx context.Context, scope model.SharedScope) error {
 		_, err := tx.Exec("DELETE FROM remote_memberships WHERE hub=? AND space=?", scope.HubID, scope.SpaceID)
 		return err
 	})
+	if err == nil {
+		h.invalidatePeerRealtimeScope(scope, true)
+	}
 	h.reload()
 	return err
 }

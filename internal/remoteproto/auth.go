@@ -81,6 +81,21 @@ func Verify(r *http.Request, key ed25519.PublicKey, body []byte, now time.Time) 
 	return err == nil && ed25519.Verify(key, signedMessage(r, body), sig)
 }
 
+// QUICAuthHandshake is sent on Stream #1 of a QUIC reverse tunnel to authenticate
+// a Host before entering the JSON control loop. Path must be "/ws/tunnel".
+type QUICAuthHandshake struct {
+	Path    string      `json:"path"`
+	Headers http.Header `json:"headers"`
+}
+
+// QUICAuthReply reports the Hub's authentication result for a QUIC reverse tunnel.
+type QUICAuthReply struct {
+	OK      bool   `json:"ok"`
+	Status  int    `json:"status,omitempty"`
+	Revoked bool   `json:"revoked,omitempty"`
+	Error   string `json:"error,omitempty"`
+}
+
 var rootCAPool *x509.CertPool
 
 var Client = &http.Client{Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}

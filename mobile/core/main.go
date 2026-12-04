@@ -94,6 +94,8 @@ type core struct {
 	directRTs      map[string]*directPeerRealtime
 	chatWatchMu    sync.Mutex
 	chatWatchKey   string
+	chatWatchRoute string
+	reconcileMu    sync.Mutex
 	lastHubDevices []p.Device
 
 	cbMu     sync.RWMutex
@@ -890,18 +892,9 @@ func (c *core) request(reqID uint64, method, path, body string) (json.RawMessage
 		}
 		c.mu.Lock()
 		c.lastHubDevices = append([]p.Device(nil), devices...)
-		rt := c.hubRealtime
 		c.mu.Unlock()
-		if rt != nil {
-			var ids []string
-			for _, d := range devices {
-				if !d.Revoked && d.Role != p.Controller {
-					ids = append(ids, d.ID)
-				}
-			}
-			rt.SyncNodes(ids)
-		}
 		out, _ = json.Marshal(c.directory.Refresh(ctx, accounts, &c.lan, devices))
+		c.reconcileRealtimeRoutes()
 	}
 	return out, "", nil
 }
@@ -975,13 +968,7 @@ func (c *core) watch(active bool, gen uint64) error {
 	for _, dr := range createdDirect {
 		dr.Start(ctx)
 	}
-	// Re-attach any active chat watch onto the freshly started Centrifuge clients.
-	c.chatWatchMu.Lock()
-	activeKey := c.chatWatchKey
-	c.chatWatchMu.Unlock()
-	if nodeID, chatID, ok := strings.Cut(activeKey, "\x00"); ok && nodeID != "" && chatID != "" {
-		c.watchChat(nodeID, chatID, "", false)
-	}
+	c.reconcileRealtimeRoutes()
 	return nil
 }
 
@@ -1001,7 +988,112 @@ func (c *core) stopChatWatchStream() {
 	}
 	c.chatWatchMu.Lock()
 	c.chatWatchKey = ""
+	c.chatWatchRoute = ""
 	c.chatWatchMu.Unlock()
+}
+
+func (c *core) useDirectRealtime(nodeID string, dr *directPeerRealtime, hasHub bool) bool {
+	if dr == nil {
+		return false
+	}
+	if !hasHub {
+		return true
+	}
+	if c.directory.Route(nodeID) == "hub" {
+		return false
+	}
+	return dr.IsConnected()
+}
+
+// reconcileRealtimeRoutes assigns each node and the active chat to exactly one
+// live transport (direct LAN when connected and not routed via Hub, otherwise
+// Hub), avoiding duplicate node_event fan-out on Wi-Fi and freezing off-LAN.
+func (c *core) reconcileRealtimeRoutes() {
+	c.reconcileMu.Lock()
+	defer c.reconcileMu.Unlock()
+
+	c.mu.Lock()
+	rt := c.hubRealtime
+	hubDevices := append([]p.Device(nil), c.lastHubDevices...)
+	directs := make(map[string]*directPeerRealtime, len(c.directRTs))
+	for id, dr := range c.directRTs {
+		directs[id] = dr
+	}
+	c.mu.Unlock()
+
+	if rt == nil && len(directs) == 0 {
+		return
+	}
+
+	hubDeviceSet := make(map[string]bool, len(hubDevices))
+	var hubNodeIDs []string
+	for _, d := range hubDevices {
+		if d.Revoked || d.Role == p.Controller || d.ID == "" {
+			continue
+		}
+		hubDeviceSet[d.ID] = true
+		if dr := directs[d.ID]; c.useDirectRealtime(d.ID, dr, true) {
+			dr.SetOverviewActive(true)
+			continue
+		}
+		if dr := directs[d.ID]; dr != nil {
+			dr.SetOverviewActive(false)
+		}
+		hubNodeIDs = append(hubNodeIDs, d.ID)
+	}
+	for id, dr := range directs {
+		if !hubDeviceSet[id] {
+			dr.SetOverviewActive(true)
+		}
+	}
+	if rt != nil {
+		rt.SyncNodes(hubNodeIDs)
+	}
+
+	c.chatWatchMu.Lock()
+	activeKey := c.chatWatchKey
+	prevRoute := c.chatWatchRoute
+	c.chatWatchMu.Unlock()
+
+	nodeID, chatID, hasChat := strings.Cut(activeKey, "\x00")
+	if !hasChat || nodeID == "" || chatID == "" {
+		return
+	}
+
+	targetDirect := directs[nodeID]
+	hasHub := rt != nil && (hubDeviceSet[nodeID] || c.directory.Route(nodeID) == "hub")
+	useDirect := c.useDirectRealtime(nodeID, targetDirect, hasHub)
+	nextRoute := "hub"
+	if useDirect {
+		nextRoute = "lan"
+	} else if rt == nil {
+		nextRoute = ""
+	}
+
+	for id, dr := range directs {
+		if id != nodeID || !useDirect {
+			dr.WatchChat("")
+		}
+	}
+	if useDirect {
+		if rt != nil {
+			rt.WatchChat("", "")
+		}
+		targetDirect.WatchChat(chatID)
+	} else if rt != nil {
+		rt.WatchChat(nodeID, chatID)
+	}
+
+	routeSwitched := false
+	c.chatWatchMu.Lock()
+	if c.chatWatchKey == activeKey {
+		routeSwitched = prevRoute != "" && nextRoute != "" && prevRoute != nextRoute
+		c.chatWatchRoute = nextRoute
+	}
+	c.chatWatchMu.Unlock()
+	if routeSwitched {
+		c.emit("chat_event", `{"nodeId":`+strconv.Quote(nodeID)+`,"chatId":`+strconv.Quote(chatID)+`,"event":{"type":"reset"}}`)
+	}
 }
 
 func (c *core) restartChatWatchIfActive() {
@@ -1027,35 +1119,21 @@ func (c *core) watchChat(nodeID, chatID, _ string, forceRestart bool) {
 	}
 	key := nodeID + "\x00" + chatID
 	c.chatWatchMu.Lock()
-	c.chatWatchKey = key
+	if c.chatWatchKey != key {
+		c.chatWatchKey = key
+		c.chatWatchRoute = ""
+	}
 	c.chatWatchMu.Unlock()
 
-	c.mu.Lock()
-	rt := c.hubRealtime
-	targetDirect := c.directRTs[nodeID]
-	otherDirects := make([]*directPeerRealtime, 0, len(c.directRTs))
-	for id, dr := range c.directRTs {
-		if id != nodeID {
-			otherDirects = append(otherDirects, dr)
-		}
-	}
-	c.mu.Unlock()
-
-	for _, dr := range otherDirects {
-		dr.WatchChat("")
-	}
-	if targetDirect != nil {
-		if rt != nil {
-			rt.WatchChat("", "")
-		}
-		targetDirect.WatchChat(chatID)
-		if forceRestart {
+	c.reconcileRealtimeRoutes()
+	if forceRestart {
+		c.mu.Lock()
+		targetDirect := c.directRTs[nodeID]
+		rt := c.hubRealtime
+		c.mu.Unlock()
+		if targetDirect != nil && c.useDirectRealtime(nodeID, targetDirect, rt != nil) {
 			targetDirect.Reconnect()
 		}
-		return
-	}
-	if rt != nil {
-		rt.WatchChat(nodeID, chatID)
 	}
 }
 

@@ -249,27 +249,40 @@ export function connectEvents(_after: number, onEvent?: (event: Event) => void) 
     });
   };
 
-  // Deduplicate persisted events received on both overview and active chat channels.
-  const seenSeq = new Map<string, number>();
+  // Deduplicate persisted events received on both overview and active chat channels,
+  // scoped by database epoch so Host DB resets never mask subsequent events.
+  const seenSeq = new Map<string, { epoch: string; seq: number }>();
   const handleEvent = (event: Event) => {
     if (!event || typeof event !== "object") return;
     if (event.type === "run-progress") {
       applyProgress(event);
       return;
     }
-    if (event.sequence > 0 && !event.run && !event.request) {
-      const prev = seenSeq.get(event.chatId || "") ?? 0;
-      if (event.sequence <= prev) return;
+    if (event.type === "reset") {
+      seenSeq.clear();
+      notifyManager.batch(() => {
+        void queryClient.invalidateQueries();
+      });
+      return;
     }
-    if (event.sequence > 0 && (event.run || event.request)) {
+    if (event.sequence > 0) {
       const key = event.chatId || "";
-      seenSeq.set(key, Math.max(seenSeq.get(key) ?? 0, event.sequence));
+      const epoch = event.epoch || "";
+      const prev = seenSeq.get(key);
+      const sameEpoch = prev && (!epoch || !prev.epoch || prev.epoch === epoch);
+      if (prev && !sameEpoch) {
+        seenSeq.delete(key);
+      }
+      if (!event.run && !event.request) {
+        if (sameEpoch && event.sequence <= prev.seq) return;
+      } else {
+        const nextSeq = sameEpoch
+          ? Math.max(prev.seq, event.sequence)
+          : event.sequence;
+        seenSeq.set(key, { epoch: epoch || prev?.epoch || "", seq: nextSeq });
+      }
     }
     notifyManager.batch(() => {
-      if (event.type === "reset") {
-        void queryClient.invalidateQueries();
-        return;
-      }
       onEvent?.(event);
     if (
       ["work-items", "external-tasks", "automation-runs"].includes(event.type)

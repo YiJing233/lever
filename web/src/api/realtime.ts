@@ -47,7 +47,35 @@ function acquirePool(wsPath: string): PoolEntry {
     cleanupWindow: () => {},
   };
 
+  let terminalDisconnect = false;
+  let stateInvalidated = false;
+
+  client.on("connecting", (ctx) => {
+    if (ctx.code === 3014) {
+      stateInvalidated = true;
+    }
+  });
+  client.on("connected", () => {
+    terminalDisconnect = false;
+    if (stateInvalidated) {
+      stateInvalidated = false;
+      for (const { listeners } of entry.subs.values()) {
+        for (const listener of listeners) {
+          listener.onGap?.();
+        }
+      }
+    }
+  });
+  client.on("disconnected", (ctx) => {
+    if (ctx.code >= 3500 && ctx.code < 4000) {
+      terminalDisconnect = true;
+    }
+  });
+
   const wake = () => {
+    if (terminalDisconnect) {
+      return;
+    }
     if (typeof document !== "undefined" && document.visibilityState === "hidden") {
       return;
     }

@@ -518,12 +518,7 @@ func TestDirectLANCentrifugeRealtimeTokenAuth(t *testing.T) {
 	}
 	defer func() {
 		_, _ = h.syncLAN(false)
-		if h.rtCancel != nil {
-			h.rtCancel()
-		}
-		if h.rt != nil {
-			_ = h.rt.Close(t.Context())
-		}
+		h.closePeerRealtime()
 	}()
 	ctx := t.Context()
 
@@ -666,5 +661,207 @@ func TestDirectLANCentrifugeRealtimeTokenAuth(t *testing.T) {
 	}
 	if _, err := h.authenticateLANRealtimeToken(ctx, freshToken); err == nil {
 		t.Fatal("expected revoked controller LANToken to be rejected")
+	}
+}
+
+func TestLANRealtimeEnforcesScopeSanitizationAndInvalidation(t *testing.T) {
+	s, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	h := &Host{
+		App:           &app.App{Store: s},
+		ctx:           t.Context(),
+		configChanged: make(chan struct{}, 1),
+		lanTickets:    map[string]int64{},
+		listenAddr:    "127.0.0.1:0",
+	}
+	defer func() {
+		_, _ = h.syncLAN(false)
+		h.closePeerRealtime()
+	}()
+	ctx := t.Context()
+
+	if err := s.Write(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.Exec("INSERT INTO agents(id,data) VALUES('agent-vis',?)", store.JSON(model.Agent{ID: "agent-vis", Name: "Visible"})); err != nil {
+			return err
+		}
+		vis := model.Chat{ID: "chat-vis", AgentID: "agent-vis", Title: "Visible Chat"}
+		if _, err := tx.Exec("INSERT INTO chats(id,agent_id,data) VALUES(?,?,?)", vis.ID, vis.AgentID, store.JSON(vis)); err != nil {
+			return err
+		}
+		priv := model.Chat{ID: "chat-local", AgentID: "agent-vis", Title: "Secret Local", LocalOnly: true}
+		_, err := tx.Exec("INSERT INTO chats(id,agent_id,data) VALUES(?,?,?)", priv.ID, priv.AgentID, store.JSON(priv))
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	ticket, err := h.IssueLANTicket(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Exec("UPDATE remote_access SET level='chat' WHERE hub=? AND space=?", s.DeviceID, s.DeviceID); err != nil {
+		t.Fatal(err)
+	}
+	params, _, err := p.ParseDirectPairLink(ticket.Link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	phonePub, phoneKey, _ := ed25519.GenerateKey(rand.Reader)
+	st, receipt, err := p.PairDirect(ctx, params, p.PairInput{
+		Identity: p.Identity{ID: p.NewID(), PublicKey: phonePub},
+		Name:     "ChatOnlyPhone",
+		Platform: "ios",
+		Role:     p.Controller,
+	}, phoneKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.DirectGrant = receipt.Grant
+
+	lan := &lanclient.Client{}
+	target, err := lan.DirectRealtimeTarget(ctx, st, s.DeviceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(target.URL, "hub=") || !strings.Contains(target.URL, "space=") {
+		t.Fatalf("expected scope query params in LAN realtime URL, got %q", target.URL)
+	}
+
+	client := cgo.NewJsonClient(target.URL, cgo.Config{
+		TLSConfig:         target.TLSConfig,
+		NetDialContext:    target.DialContext,
+		MinReconnectDelay: 50 * time.Millisecond,
+		MaxReconnectDelay: 150 * time.Millisecond,
+		GetToken: func(_ cgo.ConnectionTokenEvent) (string, error) {
+			return realtime.SignLANToken(target.Grant, st.Key)
+		},
+	})
+	defer client.Close()
+	invalidated := make(chan struct{}, 4)
+	client.OnConnecting(func(e cgo.ConnectingEvent) {
+		if e.Code == realtime.DisconnectInvalidated.Code {
+			select {
+			case invalidated <- struct{}{}:
+			default:
+			}
+		}
+	})
+	_ = client.Connect()
+
+	// AccessChat must be denied :works.
+	worksErr := make(chan cgo.SubscriptionErrorEvent, 1)
+	worksSub, _ := client.NewSubscription(realtime.NodeWorksChannel(s.DeviceID))
+	worksSub.OnError(func(e cgo.SubscriptionErrorEvent) {
+		select {
+		case worksErr <- e:
+		default:
+		}
+	})
+	_ = worksSub.Subscribe()
+	select {
+	case <-worksErr:
+	case <-time.After(3 * time.Second):
+		t.Fatal("expected AccessChat subscription to :works to be rejected")
+	}
+
+	// Subscribe to :overview and visible :chat.
+	ready := make(chan struct{}, 2)
+	overviewPubs := make(chan model.Event, 8)
+	chatPubs := make(chan model.Event, 8)
+	ovSub, _ := client.NewSubscription(realtime.NodeOverviewChannel(s.DeviceID))
+	ovSub.OnSubscribed(func(_ cgo.SubscribedEvent) { ready <- struct{}{} })
+	ovSub.OnPublication(func(e cgo.PublicationEvent) {
+		var ev model.Event
+		if json.Unmarshal(e.Data, &ev) == nil {
+			overviewPubs <- ev
+		}
+	})
+	chSub, _ := client.NewSubscription(realtime.NodeChatChannel(s.DeviceID, "chat-vis"))
+	chSub.OnSubscribed(func(_ cgo.SubscribedEvent) { ready <- struct{}{} })
+	chSub.OnPublication(func(e cgo.PublicationEvent) {
+		var ev model.Event
+		if json.Unmarshal(e.Data, &ev) == nil {
+			chatPubs <- ev
+		}
+	})
+	_ = ovSub.Subscribe()
+	_ = chSub.Subscribe()
+	for range 2 {
+		select {
+		case <-ready:
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for LAN subscriptions")
+		}
+	}
+
+	// Emit localOnly chat run, admin script-decision, work-items, and a visible run with sensitive fields.
+	if err := s.Write(ctx, func(tx *sql.Tx) error {
+		for _, pair := range [][2]string{{"sess-local", "chat-local"}, {"sess-vis", "chat-vis"}} {
+			if _, err := tx.Exec("INSERT INTO sessions(id,chat_id,kind,data) VALUES(?,?,'main',?)",
+				pair[0], pair[1], store.JSON(model.Session{ID: pair[0], ChatID: pair[1], AgentID: "agent-vis", Kind: "main"})); err != nil {
+				return err
+			}
+		}
+		privRun := model.Run{ID: "run-priv", AgentID: "agent-vis", ChatID: "chat-local", SessionID: "sess-local", Status: "running", Input: "top secret"}
+		if err := store.InsertRun(tx, &privRun, "cmd-priv", "hash-priv"); err != nil {
+			return err
+		}
+		if err := store.Event(tx, model.Event{Type: "run", ChatID: "chat-local", RunID: "run-priv"}); err != nil {
+			return err
+		}
+		if err := store.Event(tx, model.Event{Type: "script-decision"}); err != nil {
+			return err
+		}
+		if err := store.Event(tx, model.Event{Type: "work-items"}); err != nil {
+			return err
+		}
+		visRun := model.Run{
+			ID:             "run-vis",
+			AgentID:        "agent-vis",
+			ChatID:         "chat-vis",
+			SessionID:      "sess-vis",
+			Status:         "running",
+			ChannelPrompt:  "secret prompt",
+			ChannelContext: "secret ctx",
+			ScopePaths:     []string{"/private/repo"},
+		}
+		if err := store.InsertRun(tx, &visRun, "cmd-vis", "hash-vis"); err != nil {
+			return err
+		}
+		return store.Event(tx, model.Event{Type: "run", ChatID: "chat-vis", RunID: "run-vis"})
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case ev := <-chatPubs:
+		if ev.Run == nil || ev.Run.ID != "run-vis" {
+			t.Fatalf("unexpected visible chat event: %+v", ev)
+		}
+		if ev.Run.ChannelPrompt != "" || ev.Run.ChannelContext != "" || len(ev.Run.ScopePaths) != 0 {
+			t.Fatalf("expected peerRun to sanitize run fields, got %+v", ev.Run)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for visible chat event")
+	}
+
+	select {
+	case ev := <-overviewPubs:
+		if ev.ChatID != "chat-vis" || ev.RunID != "run-vis" {
+			t.Fatalf("leaked non-visible or chat-less event onto :overview: %+v", ev)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for visible overview signal")
+	}
+
+	// Scope invalidation disconnects active client with DisconnectInvalidated (3014).
+	h.invalidatePeerRealtimeScope(model.SharedScope{HubID: s.DeviceID, SpaceID: s.DeviceID}, false)
+	select {
+	case <-invalidated:
+	case <-time.After(3 * time.Second):
+		t.Fatal("expected active LAN client to receive DisconnectInvalidated (3014)")
 	}
 }

@@ -22,6 +22,11 @@ var worksEventSet = func() map[string]bool {
 	return out
 }()
 
+// IsWorksEvent reports whether an event type belongs to the Works / Automations stream.
+func IsWorksEvent(eventType string) bool {
+	return worksEventSet[eventType]
+}
+
 // BridgeOptions customizes how store events are projected onto Centrifuge channels.
 type BridgeOptions struct {
 	// NodeID selects channel naming: empty uses `local:*`, non-empty uses `node:<id>:*`.
@@ -229,45 +234,45 @@ func BridgeStore(ctx context.Context, st *store.Store, broker *Broker, opts Brid
 	WatchStore(ctx, st, nil, onLive, onBatch)
 }
 
-// RouteRemoteEvent routes an already-hydrated remote node event (for example,
-// read over a Host↔Hub tunnel) onto Hub's Centrifuge channels for nodeID.
+// RouteRemoteEvent routes an already-hydrated, policy-filtered remote node event
+// onto Centrifuge channels for nodeID with bounded recovery history.
 func RouteRemoteEvent(broker *Broker, nodeID string, e model.Event) {
+	RouteRemoteEventWithOptions(broker, nodeID, e, true)
+}
+
+// RouteRemoteEventWithOptions routes a remote node event onto Centrifuge channels.
+// Chat-less events are allowlisted strictly to Works events and delivered only on
+// `node:<id>:works` so `AccessChat` subscribers on `:overview` never receive
+// Works or admin-only events.
+func RouteRemoteEventWithOptions(broker *Broker, nodeID string, e model.Event, retainHistory bool) {
 	if broker == nil || nodeID == "" {
 		return
+	}
+	pub := broker.Publish
+	if !retainHistory {
+		pub = broker.PublishNoHistory
 	}
 	e.NodeID = nodeID
 	if e.Type == "run-progress" {
 		if e.ChatID != "" {
-			_, _ = broker.Publish(NodeLiveChannel(nodeID, e.ChatID), e)
+			_, _ = broker.PublishNoHistory(NodeLiveChannel(nodeID, e.ChatID), e)
 		}
 		return
 	}
 	if e.Type == "reset" {
-		_, _ = broker.Publish(NodeOverviewChannel(nodeID), e)
-		_, _ = broker.Publish(NodeWorksChannel(nodeID), e)
+		_, _ = pub(NodeOverviewChannel(nodeID), e)
+		_, _ = pub(NodeWorksChannel(nodeID), e)
 		return
 	}
 	if e.ChatID != "" {
-		_, _ = broker.Publish(NodeChatChannel(nodeID, e.ChatID), e)
-		sig := model.Event{
-			Type:         e.Type,
-			Sequence:     e.Sequence,
-			Epoch:        e.Epoch,
-			NodeID:       nodeID,
-			ChatID:       e.ChatID,
-			SessionID:    e.SessionID,
-			RunID:           e.RunID,
-			RequestID:       e.RequestID,
-			ReadSequence:    e.ReadSequence,
-			ClearedSequence: e.ClearedSequence,
-			Conversation:    e.Conversation,
-			TaskNoteID:      e.TaskNoteID,
+		_, _ = pub(NodeChatChannel(nodeID, e.ChatID), e)
+		_, _ = pub(NodeOverviewChannel(nodeID), overviewSignal(e))
+		if worksEventSet[e.Type] {
+			_, _ = pub(NodeWorksChannel(nodeID), e)
 		}
-		_, _ = broker.Publish(NodeOverviewChannel(nodeID), sig)
-	} else {
-		_, _ = broker.Publish(NodeOverviewChannel(nodeID), e)
+		return
 	}
 	if worksEventSet[e.Type] {
-		_, _ = broker.Publish(NodeWorksChannel(nodeID), e)
+		_, _ = pub(NodeWorksChannel(nodeID), e)
 	}
 }

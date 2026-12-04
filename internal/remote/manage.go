@@ -100,7 +100,7 @@ func (h *Host) Manage(ctx context.Context, in Management) (any, error) {
 		default:
 			return nil, errors.New("select an Agent or Chat")
 		}
-		return true, h.App.Store.Write(ctx, func(tx *sql.Tx) error {
+		err := h.App.Store.Write(ctx, func(tx *sql.Tx) error {
 			result, err := tx.Exec("UPDATE "+table+" SET data=json_set(data,'$.localOnly',json(?)) WHERE id=?", store.JSON(in.Enabled), in.ID)
 			if err != nil {
 				return err
@@ -112,6 +112,11 @@ func (h *Host) Manage(ctx context.Context, in Management) (any, error) {
 			_, err = tx.Exec("UPDATE remote_memberships SET epoch=?,version=version+1,acked=0", p.NewID())
 			return err
 		})
+		if err == nil {
+			h.invalidateAllPeerRealtime(false)
+			h.notifyHubPolicyAll("")
+		}
+		return true, err
 	case "diagnostics":
 		bindings, err := h.Bindings(ctx)
 		return map[string]any{"nodeId": h.App.Store.DeviceID, "bindings": bindings, "nodes": h.NodeStatus()}, err
@@ -314,6 +319,10 @@ func (h *Host) Manage(ctx context.Context, in Management) (any, error) {
 				VALUES(?,?,coalesce(nullif(?,''),'workspace'),coalesce(?,0),coalesce(?,1))
 				ON CONFLICT(hub,space) DO UPDATE SET level=coalesce(nullif(?,''),level),read_only=coalesce(?,read_only),confirm=coalesce(?,confirm)`,
 				in.Scope.HubID, in.Scope.SpaceID, in.AccessLevel, in.ReadOnlyFS, in.RequireApproval, in.AccessLevel, in.ReadOnlyFS, in.RequireApproval)
+			if err == nil {
+				h.invalidatePeerRealtimeScope(in.Scope, false)
+				h.notifyHubPolicy(in.Scope, "")
+			}
 			return true, err
 		}
 		err = h.App.Store.Write(ctx, func(tx *sql.Tx) error {
@@ -327,6 +336,10 @@ func (h *Host) Manage(ctx context.Context, in Management) (any, error) {
 				in.AccessLevel, in.ReadOnlyFS, in.RequireApproval)
 			return err
 		})
+		if err == nil {
+			h.invalidateAllPeerRealtime(false)
+			h.notifyHubPolicyAll("")
+		}
 		return true, err
 	case "pending_controllers", "discard_controller", "trust", "untrust", "rename_trusted", "permission", "set_permissions", "trusted":
 		return h.manageController(ctx, st, in)
@@ -375,6 +388,15 @@ WHERE m.hub=? AND m.space=?
 ON CONFLICT(hub,space,kind,object_id) DO UPDATE SET version=excluded.version,chat_id=''`, in.Scope.HubID, in.Scope.SpaceID)
 			return err
 		})
+		if err == nil {
+			if isPersonal {
+				h.invalidateAllPeerRealtime(false)
+				h.notifyHubPolicyAll("")
+			} else {
+				h.invalidatePeerRealtimeScope(in.Scope, false)
+				h.notifyHubPolicy(in.Scope, "")
+			}
+		}
 		return true, err
 	case "expose", "hide":
 		if !st.Membership.Role.Executes() {
@@ -405,6 +427,15 @@ ON CONFLICT(hub,space,kind,object_id) DO UPDATE SET version=excluded.version,cha
 			_, err := tx.Exec("INSERT OR IGNORE INTO hub_exposed_agents VALUES(?,?,?)", in.Scope.HubID, in.Scope.SpaceID, id)
 			return err
 		})
+		if err == nil {
+			if isPersonal {
+				h.invalidateAllPeerRealtime(false)
+				h.notifyHubPolicyAll("")
+			} else {
+				h.invalidatePeerRealtimeScope(in.Scope, false)
+				h.notifyHubPolicy(in.Scope, "")
+			}
+		}
 		return true, err
 	case "private_grants":
 		return store.List[privateGrant](ctx, h.App.Store.DB, "SELECT json_object('controllerId',g.controller,'chatId',g.chat,'title',json_extract(c.data,'$.title')) FROM remote_private_chats g JOIN chats c ON c.id=g.chat WHERE g.hub=? AND g.space=? ORDER BY g.chat", in.Scope.HubID, in.Scope.SpaceID)
@@ -442,8 +473,14 @@ ON CONFLICT(hub,space,kind,object_id) DO UPDATE SET version=excluded.version,cha
 		} else {
 			_, err = h.App.Store.DB.ExecContext(ctx, "UPDATE remote_memberships SET lan=? WHERE hub=? AND space=?", in.Enabled, in.Scope.HubID, in.Scope.SpaceID)
 		}
-		if err == nil && in.Enabled {
-			_, _ = h.syncLAN(true)
+		if err == nil {
+			if in.Enabled {
+				_, _ = h.syncLAN(true)
+			} else if isPersonal {
+				h.invalidateAllPeerRealtime(true)
+			} else {
+				h.invalidatePeerRealtimeScope(in.Scope, true)
+			}
 		}
 		h.reload()
 		return true, err

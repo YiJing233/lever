@@ -17,53 +17,220 @@ func peerRealtimeUserID(hubID, spaceID, controllerID string) string {
 	return hubID + "\x00" + spaceID + "\x00" + controllerID
 }
 
-func (h *Host) ensureRealtime() *realtime.Broker {
-	h.rtOnce.Do(func() {
-		nodeID := h.App.Store.DeviceID
-		broker, err := realtime.New(realtime.Config{
-			CheckOrigin:       func(*http.Request) bool { return true },
-			AuthenticateToken: h.authenticateLANRealtimeToken,
-			Authorize: func(ctx context.Context, userID, channel string) bool {
-				parts := strings.Split(userID, "\x00")
-				if len(parts) < 2 {
-					return false
-				}
-				hubID, spaceID := parts[0], parts[1]
-				prefix := "node:" + nodeID + ":"
-				if !strings.HasPrefix(channel, prefix) {
-					return false
-				}
-				rest := strings.TrimPrefix(channel, prefix)
-				if rest == "overview" || rest == "works" {
-					return true
-				}
-				if chatID, ok := strings.CutPrefix(rest, "chat:"); ok {
-					return h.peerChatVisible(ctx, hubID, spaceID, chatID)
-				}
-				if chatID, ok := strings.CutPrefix(rest, "live:"); ok {
-					return h.peerChatVisible(ctx, hubID, spaceID, chatID)
-				}
+func peerRealtimeLabels(userID string) map[string]string {
+	parts := strings.Split(userID, "\x00")
+	if len(parts) < 3 {
+		return nil
+	}
+	return map[string]string{
+		"hub":        parts[0],
+		"space":      parts[1],
+		"controller": parts[2],
+	}
+}
+
+func (h *Host) scopeRealtimePolicy(ctx context.Context, scope model.SharedScope, controllerID string) (peerPolicy, bool) {
+	var ownerUser string
+	if err := h.App.Store.ReadDB().QueryRowContext(ctx,
+		"SELECT coalesce(json_extract(credential,'$.userId'),'') FROM remote_memberships WHERE hub=? AND space=?",
+		scope.HubID, scope.SpaceID).Scan(&ownerUser); err != nil || ownerUser == "" {
+		return peerPolicy{}, false
+	}
+	pp, err := h.peerPolicy(ctx, peerActor{
+		scope:  scope,
+		user:   ownerUser,
+		device: controllerID,
+	})
+	if err != nil || !pp.level.Allows(p.AccessChat) {
+		return peerPolicy{}, false
+	}
+	return pp, true
+}
+
+func (h *Host) scopeAccessLevel(ctx context.Context, scope model.SharedScope) (p.AccessLevel, bool) {
+	var level p.AccessLevel
+	err := h.App.Store.ReadDB().QueryRowContext(ctx,
+		`SELECT x.level FROM remote_memberships m JOIN remote_access x USING(hub,space)
+		WHERE m.hub=? AND m.space=? AND json_extract(m.credential,'$.role') IN ('workstation','executor')`,
+		scope.HubID, scope.SpaceID).Scan(&level)
+	if err != nil || !level.Allows(p.AccessChat) {
+		return "", false
+	}
+	return level, true
+}
+
+func (h *Host) ensurePeerRealtime(scope model.SharedScope) *realtime.Broker {
+	if scope.HubID == "" || scope.SpaceID == "" {
+		scope = model.SharedScope{HubID: h.App.Store.DeviceID, SpaceID: h.App.Store.DeviceID}
+	}
+	h.rtMu.Lock()
+	defer h.rtMu.Unlock()
+	if existing := h.rtByScope[scope]; existing != nil {
+		return existing
+	}
+	nodeID := h.App.Store.DeviceID
+	broker, err := realtime.New(realtime.Config{
+		CheckOrigin: func(*http.Request) bool { return true },
+		Labels:      peerRealtimeLabels,
+		AuthenticateToken: func(ctx context.Context, rawToken string) (string, error) {
+			return h.authenticateLANRealtimeTokenForScope(ctx, scope, rawToken)
+		},
+		Authorize: func(ctx context.Context, userID, channel string) bool {
+			parts := strings.Split(userID, "\x00")
+			if len(parts) < 3 {
 				return false
-			},
-		})
-		if err != nil {
-			return
-		}
+			}
+			if parts[0] != scope.HubID || parts[1] != scope.SpaceID {
+				return false
+			}
+			controllerID := parts[2]
+			pp, ok := h.scopeRealtimePolicy(ctx, scope, controllerID)
+			if !ok {
+				return false
+			}
+			prefix := "node:" + nodeID + ":"
+			if !strings.HasPrefix(channel, prefix) {
+				return false
+			}
+			rest := strings.TrimPrefix(channel, prefix)
+			if rest == "overview" {
+				return true
+			}
+			if rest == "works" {
+				return pp.level.Allows(p.AccessWorkspace)
+			}
+			if chatID, ok := strings.CutPrefix(rest, "chat:"); ok {
+				return h.peerChatVisible(ctx, scope.HubID, scope.SpaceID, chatID)
+			}
+			if chatID, ok := strings.CutPrefix(rest, "live:"); ok {
+				return h.peerChatVisible(ctx, scope.HubID, scope.SpaceID, chatID)
+			}
+			return false
+		},
+	})
+	if err != nil {
+		return nil
+	}
+	if h.rtByScope == nil {
+		h.rtByScope = make(map[model.SharedScope]*realtime.Broker)
+	}
+	h.rtByScope[scope] = broker
+	if h.rtCancel == nil {
 		parentCtx := h.ctx
 		if parentCtx == nil {
 			parentCtx = context.Background()
 		}
 		rtCtx, rtCancel := context.WithCancel(parentCtx)
-		h.rt = broker
 		h.rtCancel = rtCancel
-		go realtime.BridgeStore(rtCtx, h.App.Store, broker, realtime.BridgeOptions{NodeID: nodeID})
-	})
-	return h.rt
+		go h.runPeerRealtimeWatcher(rtCtx)
+	}
+	return broker
+}
+
+type activePeerBroker struct {
+	scope  model.SharedScope
+	broker *realtime.Broker
+}
+
+func (h *Host) activePeerBrokers() []activePeerBroker {
+	h.rtMu.Lock()
+	defer h.rtMu.Unlock()
+	var out []activePeerBroker
+	for scope, broker := range h.rtByScope {
+		if broker != nil && broker.NumClients() > 0 {
+			out = append(out, activePeerBroker{scope: scope, broker: broker})
+		}
+	}
+	return out
+}
+
+func (h *Host) hasPeerRealtimeClients() bool {
+	h.rtMu.Lock()
+	defer h.rtMu.Unlock()
+	for _, broker := range h.rtByScope {
+		if broker != nil && broker.NumClients() > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// runPeerRealtimeWatcher runs a single SQLite replay/hydration loop and fans out
+// policy-filtered, sanitized events only to scopes with active connected clients.
+func (h *Host) runPeerRealtimeWatcher(ctx context.Context) {
+	nodeID := h.App.Store.DeviceID
+	realtime.WatchStore(
+		ctx,
+		h.App.Store,
+		h.hasPeerRealtimeClients,
+		func(e model.Event) {
+			for _, target := range h.activePeerBrokers() {
+				ev := e
+				ok, err := h.peerEventVisible(ctx, target.scope, false, "", &ev)
+				if err != nil || !ok {
+					continue
+				}
+				_, _ = target.broker.PublishNoHistory(realtime.NodeLiveChannel(nodeID, ev.ChatID), ev)
+			}
+		},
+		func(events []model.Event, reset bool, cursor int64) {
+			for _, target := range h.activePeerBrokers() {
+				if reset {
+					resetEv := model.Event{Type: "reset", Sequence: cursor, Epoch: h.App.Store.Epoch(), NodeID: nodeID}
+					realtime.RouteRemoteEvent(target.broker, nodeID, resetEv)
+				}
+				if len(events) == 0 {
+					continue
+				}
+				level, ok := h.scopeAccessLevel(ctx, target.scope)
+				if !ok {
+					continue
+				}
+				allowWorkspace := level.Allows(p.AccessWorkspace)
+				for _, e := range events {
+					ev := e
+					visible, err := h.peerEventVisible(ctx, target.scope, allowWorkspace, "", &ev)
+					if err != nil || !visible {
+						continue
+					}
+					projectPeerEvent(&ev, allowWorkspace)
+					realtime.RouteRemoteEvent(target.broker, nodeID, ev)
+				}
+			}
+		},
+	)
+}
+
+func (h *Host) closePeerRealtime() {
+	h.rtMu.Lock()
+	cancel := h.rtCancel
+	h.rtCancel = nil
+	brokers := make([]*realtime.Broker, 0, len(h.rtByScope))
+	for scope, broker := range h.rtByScope {
+		brokers = append(brokers, broker)
+		delete(h.rtByScope, scope)
+	}
+	h.rtMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	for _, broker := range brokers {
+		if broker == nil {
+			continue
+		}
+		ctx, c := context.WithTimeout(context.Background(), 2*time.Second)
+		_ = broker.Close(ctx)
+		c()
+	}
 }
 
 // authenticateLANRealtimeToken validates a per-connect Ed25519-signed LANToken
 // carrying the controller's Host-issued SignedGrant and single-use nonce.
 func (h *Host) authenticateLANRealtimeToken(ctx context.Context, rawToken string) (string, error) {
+	return h.authenticateLANRealtimeTokenForScope(ctx, model.SharedScope{}, rawToken)
+}
+
+func (h *Host) authenticateLANRealtimeTokenForScope(ctx context.Context, expected model.SharedScope, rawToken string) (string, error) {
 	tok, err := realtime.ParseLANToken(rawToken)
 	if err != nil {
 		return "", err
@@ -73,6 +240,9 @@ func (h *Host) authenticateLANRealtimeToken(ctx context.Context, rawToken string
 		return "", errors.New("invalid grant")
 	}
 	g := grant.Grant
+	if (expected.HubID != "" && g.HubID != expected.HubID) || (expected.SpaceID != "" && g.SpaceID != expected.SpaceID) {
+		return "", errors.New("scope mismatch")
+	}
 	now := time.Now()
 	var policy int64
 	var raw string
@@ -112,14 +282,72 @@ func (h *Host) authenticateLANRealtimeToken(ctx context.Context, rawToken string
 }
 
 func (h *Host) disconnectPeerRealtime(hubID, spaceID, controllerID string) {
-	if h == nil || h.rt == nil || hubID == "" || spaceID == "" || controllerID == "" {
+	if h == nil || hubID == "" || spaceID == "" || controllerID == "" {
 		return
 	}
-	_ = h.rt.DisconnectUser(peerRealtimeUserID(hubID, spaceID, controllerID))
+	scope := model.SharedScope{HubID: hubID, SpaceID: spaceID}
+	h.rtMu.Lock()
+	broker := h.rtByScope[scope]
+	h.rtMu.Unlock()
+	if broker == nil {
+		return
+	}
+	_ = broker.DisconnectUserWith(peerRealtimeUserID(hubID, spaceID, controllerID), realtime.DisconnectRevoked)
+}
+
+func (h *Host) invalidatePeerRealtimeScope(scope model.SharedScope, terminal bool) {
+	if h == nil || scope.HubID == "" || scope.SpaceID == "" {
+		return
+	}
+	h.rtMu.Lock()
+	broker := h.rtByScope[scope]
+	h.rtMu.Unlock()
+	if broker == nil {
+		return
+	}
+	broker.ClearHistoryPrefix("node:" + h.App.Store.DeviceID + ":")
+	code := realtime.DisconnectInvalidated
+	if terminal {
+		code = realtime.DisconnectRevoked
+	}
+	_ = broker.DisconnectAll(code)
+}
+
+func (h *Host) invalidateAllPeerRealtime(terminal bool) {
+	if h == nil {
+		return
+	}
+	h.rtMu.Lock()
+	brokers := make([]*realtime.Broker, 0, len(h.rtByScope))
+	for _, broker := range h.rtByScope {
+		if broker != nil {
+			brokers = append(brokers, broker)
+		}
+	}
+	h.rtMu.Unlock()
+	prefix := "node:" + h.App.Store.DeviceID + ":"
+	code := realtime.DisconnectInvalidated
+	if terminal {
+		code = realtime.DisconnectRevoked
+	}
+	for _, broker := range brokers {
+		broker.ClearHistoryPrefix(prefix)
+		_ = broker.DisconnectAll(code)
+	}
 }
 
 func (h *Host) serveLANRealtime(w http.ResponseWriter, r *http.Request) {
-	broker := h.ensureRealtime()
+	scope := model.SharedScope{
+		HubID:   strings.TrimSpace(r.URL.Query().Get("hub")),
+		SpaceID: strings.TrimSpace(r.URL.Query().Get("space")),
+	}
+	if scope.HubID == "" && scope.SpaceID == "" {
+		scope = model.SharedScope{HubID: h.App.Store.DeviceID, SpaceID: h.App.Store.DeviceID}
+	} else if scope.HubID == "" || scope.SpaceID == "" {
+		http.Error(w, "invalid scope", http.StatusBadRequest)
+		return
+	}
+	broker := h.ensurePeerRealtime(scope)
 	if broker == nil {
 		http.Error(w, "realtime unavailable", http.StatusServiceUnavailable)
 		return
@@ -140,7 +368,7 @@ func (h *Host) peerChatVisible(ctx context.Context, hubID, spaceID, chatID strin
 }
 
 func (q *peerRequest) serveRealtime(w http.ResponseWriter, r *http.Request) (any, error) {
-	broker := q.host.ensureRealtime()
+	broker := q.host.ensurePeerRealtime(q.actor.scope)
 	if broker == nil {
 		http.Error(w, "realtime unavailable", http.StatusServiceUnavailable)
 		return nil, nil

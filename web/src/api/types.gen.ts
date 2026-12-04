@@ -724,7 +724,7 @@ export interface TaskNoteSummary {
   title: string;
   project?: string;
   version?: string;
-  updatedAt?: number;
+  updatedAt?: number /* int64 */;
   state: TaskNoteState;
   directory?: string;
   conflict?: string;
@@ -1149,6 +1149,11 @@ export interface TaskReminderNotice {
 //////////
 // source: text_progress.go
 
+/**
+ * TextProgress carries a latest-wins text snapshot for an active streaming item.
+ * Rev monotonically increases per (runID, itemID) so clients can safely drop
+ * stale or out-of-order frames without fragile prefix stitching.
+ */
 export interface TextProgress {
   id: string;
   kind: string;
@@ -1156,11 +1161,6 @@ export interface TextProgress {
   text?: string;
   base?: string;
   append?: string;
-}
-
-export interface SyncCursor {
-  epoch: string;
-  sequence: number /* int64 */;
 }
 
 //////////
@@ -1917,6 +1917,10 @@ export interface TimelineEntry {
   comparisonId?: string;
   sourceTopicId?: string;
 }
+export interface SyncCursor {
+  epoch: string;
+  sequence: number /* int64 */;
+}
 export interface ChatView {
   chat: Chat;
   sessions: Session[];
@@ -2131,7 +2135,7 @@ export interface Event {
   readSequence?: number /* int64 */;
   clearedSequence?: number /* int64 */;
   nodeId?: string; // Assigned by the multi-device HTTP gateway.
-  epoch?: string;
+  epoch?: string; // Durable SQLite db_epoch for monotonic reset detection.
   sessionId?: string;
   runId?: string;
   requestId?: string;

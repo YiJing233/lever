@@ -452,3 +452,35 @@ test("peerApi POST /sessions/cleared syncs to both node and hub when online and 
     ["/spaces/space-1/cleared"],
   );
 });
+
+test("reset and epoch rollover clear seenSeq so non-run events are not dropped", () => {
+  const received: Event[] = [];
+  const stream = mockRunStream((event) => received.push(event));
+  try {
+    // Advance watermark to sequence 50 under epoch ep-1.
+    stream.send({ type: "run", sequence: 50, epoch: "ep-1", chatId: "chat", run });
+    // Duplicate lower-sequence signal in the same epoch must be deduplicated.
+    stream.send({ type: "conversation-read", sequence: 40, epoch: "ep-1", chatId: "chat" });
+    assert.deepEqual(received.map((e) => `${e.type}:${e.sequence}`), ["run:50"]);
+
+    // A lower-sequence reset event must still clear seenSeq (not be dropped by sequence <= 50).
+    stream.send({ type: "reset", sequence: 1, epoch: "ep-1", chatId: "chat" });
+    stream.send({ type: "conversation-read", sequence: 2, epoch: "ep-1", chatId: "chat" });
+    assert.deepEqual(received.map((e) => `${e.type}:${e.sequence}`), [
+      "run:50",
+      "conversation-read:2",
+    ]);
+
+    // Advance watermark again, then roll over to a new epoch without an explicit reset.
+    stream.send({ type: "run", sequence: 80, epoch: "ep-1", chatId: "chat", run });
+    stream.send({ type: "queue", sequence: 3, epoch: "ep-2", chatId: "chat" });
+    assert.deepEqual(received.map((e) => `${e.type}:${e.sequence}`), [
+      "run:50",
+      "conversation-read:2",
+      "run:80",
+      "queue:3",
+    ]);
+  } finally {
+    stream.close();
+  }
+});

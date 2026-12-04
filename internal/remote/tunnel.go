@@ -19,24 +19,40 @@ import (
 	"lever/internal/tunnelmux"
 )
 
-type quicAuthHandshake struct {
-	Path    string      `json:"path"`
-	Headers http.Header `json:"headers"`
+type tunnelAuthError struct {
+	status  int
+	revoked bool
+	message string
 }
 
-type quicAuthReply struct {
-	OK    bool   `json:"ok"`
-	Error string `json:"error,omitempty"`
+func (e tunnelAuthError) Error() string { return e.message }
+
+func (h *Host) handleTunnelAuthStatus(ctx context.Context, m p.Membership, status int, revoked bool, body string) {
+	if status == http.StatusUnauthorized && (revoked || !strings.Contains(body, "clock skew")) {
+		_ = h.App.Store.Write(ctx, func(tx *sql.Tx) error {
+			_, err := tx.Exec("DELETE FROM remote_memberships WHERE hub=? AND space=? AND json_extract(credential,'$.token')=?", m.Hub.ID, m.SpaceID, m.Token)
+			return err
+		})
+		h.invalidatePeerRealtimeScope(model.SharedScope{HubID: m.Hub.ID, SpaceID: m.SpaceID}, true)
+		h.reload()
+	} else if status == http.StatusUnauthorized || status == http.StatusForbidden {
+		_, _ = h.App.Store.DB.ExecContext(ctx, "UPDATE remote_memberships SET policy=-1 WHERE hub=? AND space=? AND json_extract(credential,'$.token')=?", m.Hub.ID, m.SpaceID, m.Token)
+	}
 }
 
 // dialHubTunnel establishes a single unified multiplexed tunnel to Hub.
 // When Hub serves HTTPS and advertises a QUIC port, it attempts QUIC first
 // (UDP with native connection migration) and falls back seamlessly to
-// SMUX-over-WebSocket (/ws/tunnel) over HTTPS/443.
+// SMUX-over-WebSocket (/ws/tunnel) over HTTPS/443 on transport errors.
 func (h *Host) dialHubTunnel(ctx context.Context, st p.ClientState, quicPort int) (tunnelmux.Session, *tunnelmux.ControlConn, error) {
 	if quicPort > 0 && strings.HasPrefix(st.Origin, "https://") {
-		if session, ctrl, err := h.dialQUICTunnel(ctx, st, quicPort); err == nil {
+		session, ctrl, err := h.dialQUICTunnel(ctx, st, quicPort)
+		if err == nil {
 			return session, ctrl, nil
+		}
+		var authErr tunnelAuthError
+		if errors.As(err, &authErr) {
+			return nil, nil, err
 		}
 	}
 	return h.dialWSTunnel(ctx, st)
@@ -82,23 +98,32 @@ func (h *Host) dialQUICTunnel(ctx context.Context, st p.ClientState, quicPort in
 		return nil, nil, err
 	}
 	ctrl := tunnelmux.NewControlConn(authStream)
-	if err := ctrl.WriteFrame(quicAuthHandshake{Path: "/ws/tunnel", Headers: req.Header}); err != nil {
+	if err := ctrl.WriteFrame(p.QUICAuthHandshake{Path: "/ws/tunnel", Headers: req.Header}); err != nil {
 		_ = session.Close()
 		return nil, nil, err
 	}
 	_ = ctrl.SetReadDeadline(time.Now().Add(5 * time.Second))
-	var reply quicAuthReply
+	var reply p.QUICAuthReply
 	err = ctrl.ReadFrame(&reply)
 	_ = ctrl.SetReadDeadline(time.Time{})
 	if err != nil || !reply.OK {
 		_ = session.Close()
-		if reply.Error != "" {
-			return nil, nil, errors.New(reply.Error)
-		}
 		if err != nil {
 			return nil, nil, err
 		}
-		return nil, nil, errors.New("quic tunnel auth rejected")
+		msg := reply.Error
+		if msg == "" {
+			msg = "quic tunnel auth rejected"
+		}
+		status := reply.Status
+		if status == 0 && reply.Revoked {
+			status = http.StatusUnauthorized
+		}
+		if status == http.StatusUnauthorized || status == http.StatusForbidden {
+			h.handleTunnelAuthStatus(ctx, st.Membership, status, reply.Revoked, msg)
+			return nil, nil, tunnelAuthError{status: status, revoked: reply.Revoked, message: msg}
+		}
+		return nil, nil, errors.New(msg)
 	}
 	return session, ctrl, nil
 }
@@ -121,15 +146,7 @@ func (h *Host) dialWSTunnel(ctx context.Context, st p.ClientState) (tunnelmux.Se
 			b, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 			body = string(b)
 		}
-		if resp.StatusCode == http.StatusUnauthorized && (resp.Header.Get(p.HeaderRevoked) == "1" || !strings.Contains(body, "clock skew")) {
-			_ = h.App.Store.Write(ctx, func(tx *sql.Tx) error {
-				_, err := tx.Exec("DELETE FROM remote_memberships WHERE hub=? AND space=? AND json_extract(credential,'$.token')=?", m.Hub.ID, m.SpaceID, m.Token)
-				return err
-			})
-			h.reload()
-		} else if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-			_, _ = h.App.Store.DB.ExecContext(ctx, "UPDATE remote_memberships SET policy=-1 WHERE hub=? AND space=? AND json_extract(credential,'$.token')=?", m.Hub.ID, m.SpaceID, m.Token)
-		}
+		h.handleTunnelAuthStatus(ctx, m, resp.StatusCode, resp.Header.Get(p.HeaderRevoked) == "1", body)
 		if resp.Body != nil {
 			_ = resp.Body.Close()
 		}
@@ -182,11 +199,14 @@ func (h *Host) serveTunnelPeer(ctx context.Context, st p.ClientState, session tu
 				http.Error(w, "owner required", http.StatusForbidden)
 				return
 			}
+			actorNode := r.Header.Get("X-Lever-Actor-Node")
+			hubFanout := r.Method == http.MethodGet && r.URL.Path == "/peer/v1/events" && actorNode != "" && actorNode == st.Membership.Hub.ID
 			h.servePeer(w, r, peerActor{
-				scope:    scope,
-				user:     st.Membership.UserID,
-				device:   r.Header.Get("X-Lever-Actor-Node"),
-				draining: r.Header.Get("X-Lever-Draining") == "1",
+				scope:     scope,
+				user:      st.Membership.UserID,
+				device:    actorNode,
+				draining:  r.Header.Get("X-Lever-Draining") == "1",
+				hubFanout: hubFanout,
 			})
 		}),
 	}

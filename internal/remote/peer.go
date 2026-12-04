@@ -22,6 +22,7 @@ import (
 	"lever/internal/app"
 	"lever/internal/eventstream"
 	"lever/internal/model"
+	"lever/internal/realtime"
 	p "lever/internal/remoteproto"
 	"lever/internal/store"
 	"lever/internal/workspace"
@@ -31,6 +32,7 @@ type peerActor struct {
 	scope        model.SharedScope
 	user, device string
 	draining     bool
+	hubFanout    bool
 	lan          *p.Grant
 }
 
@@ -45,13 +47,14 @@ func (h *Host) peerPolicy(ctx context.Context, a peerActor) (peerPolicy, error) 
 	var direct, lan bool
 	var epoch int64
 	var trustedKey []byte
+	allowFanout := a.hubFanout && a.lan == nil
 	err := h.App.Store.ReadDB().QueryRowContext(ctx, `SELECT x.level,x.read_only,m.origin='',m.lan,m.policy,t.pub
 		FROM remote_memberships m JOIN remote_access x USING(hub,space)
 		LEFT JOIN remote_trusted_controllers t ON (t.hub,t.space,t.controller)=(m.hub,m.space,?3)
 		WHERE m.hub=?1 AND m.space=?2 AND json_extract(m.credential,'$.userId')=?4
 		AND json_extract(m.credential,'$.role') IN ('workstation','executor')
 		AND (m.origin='' OR json_extract(m.credential,'$.spaceKind')='personal')
-		AND (x.confirm=0 OR t.controller IS NOT NULL)`, a.scope.HubID, a.scope.SpaceID, a.device, a.user).Scan(&out.level, &out.readOnly, &direct, &lan, &epoch, &trustedKey)
+		AND (x.confirm=0 OR t.controller IS NOT NULL OR ?5)`, a.scope.HubID, a.scope.SpaceID, a.device, a.user, allowFanout).Scan(&out.level, &out.readOnly, &direct, &lan, &epoch, &trustedKey)
 	if err != nil {
 		return out, err
 	}
@@ -101,14 +104,6 @@ func (h *Host) descriptor(ctx context.Context, m p.Membership) (p.NodeDescriptor
 	n.DelegationEnabled = &delegation
 	return n, err
 }
-
-var worksEvents = func() map[string]bool {
-	out := map[string]bool{}
-	for _, name := range strings.Split(store.WorksEventTypes, ",") {
-		out[strings.Trim(name, "'")] = true
-	}
-	return out
-}()
 
 type peerRequest struct {
 	host   *Host
@@ -965,6 +960,38 @@ func (q *peerRequest) pinned(w http.ResponseWriter, r *http.Request) (any, error
 	return true, q.host.App.MarkSessionsPinned(r.Context(), in.Items)
 }
 
+func (h *Host) peerEventVisible(ctx context.Context, scope model.SharedScope, allowWorks bool, chat string, e *model.Event) (bool, error) {
+	if allowWorks && e.ChatID == "" && realtime.IsWorksEvent(e.Type) {
+		e.NodeID = h.App.Store.DeviceID
+		return true, nil
+	}
+	if e.ChatID == "" || (chat != "" && e.ChatID != chat) {
+		return false, nil
+	}
+	e.NodeID = h.App.Store.DeviceID
+	var visible string
+	err := h.App.Store.ReadDB().QueryRowContext(ctx,
+		"SELECT chat_id FROM peer_chats WHERE hub=?1 AND space=?2 AND chat_id=?3",
+		scope.HubID, scope.SpaceID, e.ChatID).Scan(&visible)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+func projectPeerEvent(e *model.Event, allowWorkspace bool) {
+	if e.Run != nil {
+		run := *e.Run
+		peerRun(&run, allowWorkspace)
+		e.Run = &run
+	}
+	if e.Conversation != nil && !allowWorkspace {
+		conversation := *e.Conversation
+		conversation.PrimaryRootID, conversation.UsesAgentScope = "", false
+		e.Conversation = &conversation
+	}
+}
+
 func (q *peerRequest) events(w http.ResponseWriter, r *http.Request) (any, error) {
 	chat := r.URL.Query().Get("chat")
 	ctx := r.Context()
@@ -975,36 +1002,19 @@ func (q *peerRequest) events(w http.ResponseWriter, r *http.Request) (any, error
 	}
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
 	// Works events are opt-in so older clients keep their chat-only stream.
-	works := r.URL.Query().Get("scope") == "all" && q.policy.level.Allows(p.AccessWorkspace)
+	allowWorkspace := q.policy.level.Allows(p.AccessWorkspace)
+	works := r.URL.Query().Get("scope") == "all" && allowWorkspace
 	eventstream.Serve(w, r, q.host.App.Store, func() bool {
 		policy, err := q.host.peerPolicy(ctx, q.actor)
 		return err == nil && policy == q.policy
-	}, eventstream.View{Visible: func(e *model.Event) (bool, error) {
-		if works && e.ChatID == "" && worksEvents[e.Type] {
-			e.NodeID = q.host.App.Store.DeviceID
-			return true, nil
-		}
-		if e.ChatID == "" || (chat != "" && e.ChatID != chat) {
-			return false, nil
-		}
-		e.NodeID = q.host.App.Store.DeviceID
-		_, err := q.target(ctx, "chat", e.ChatID)
-		if errors.Is(err, sql.ErrNoRows) {
-			return false, nil
-		}
-		return err == nil, err
-	}, Project: func(e *model.Event) {
-		if e.Run != nil {
-			run := *e.Run
-			peerRun(&run, q.policy.level.Allows(p.AccessWorkspace))
-			e.Run = &run
-		}
-		if e.Conversation != nil && !q.policy.level.Allows(p.AccessWorkspace) {
-			conversation := *e.Conversation
-			conversation.PrimaryRootID, conversation.UsesAgentScope = "", false
-			e.Conversation = &conversation
-		}
-	}})
+	}, eventstream.View{
+		Visible: func(e *model.Event) (bool, error) {
+			return q.host.peerEventVisible(ctx, q.actor.scope, works, chat, e)
+		},
+		Project: func(e *model.Event) {
+			projectPeerEvent(e, allowWorkspace)
+		},
+	})
 	return nil, nil
 }
 

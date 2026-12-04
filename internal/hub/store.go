@@ -39,6 +39,7 @@ type Hub struct {
 	mu               sync.Mutex
 	links            map[deviceKey]*link
 	nodeCursors      map[deviceKey]model.SyncCursor
+	approvalCache    map[approvalKey]time.Time
 	disconnectTimers map[deviceKey]*time.Timer
 	wakes            map[string]chan struct{}
 	authWake         chan struct{}

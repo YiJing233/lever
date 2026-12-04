@@ -53,12 +53,23 @@ type SpaceEvent struct {
 	TaskID   string `json:"taskId,omitempty"`
 }
 
+var (
+	// DisconnectRevoked terminates revoked devices or logged-out browser sessions
+	// with Centrifuge's terminal code (3503) so clients stop reconnecting.
+	DisconnectRevoked = centrifuge.DisconnectForceNoReconnect
+	// DisconnectInvalidated disconnects clients after policy or visibility changes
+	// (code 3014) so SDKs drop cached tokens/recovery offsets and resync cleanly.
+	DisconnectInvalidated = centrifuge.DisconnectStateInvalidated
+)
+
 // Config configures an embedded Centrifuge Broker.
 type Config struct {
 	HistorySize       int
 	HistoryTTL        time.Duration
 	Authorize         func(ctx context.Context, userID, channel string) bool
+	AllowRecovery     func(ctx context.Context, channel string) bool
 	AuthenticateToken func(ctx context.Context, token string) (string, error)
+	Labels            func(userID string) map[string]string
 	CheckOrigin       func(r *http.Request) bool
 }
 
@@ -70,6 +81,8 @@ type Broker struct {
 	historySize       int
 	historyTTL        time.Duration
 	authenticateToken func(ctx context.Context, token string) (string, error)
+	histMu            sync.Mutex
+	histChannels      map[string]struct{}
 	closeOnce         sync.Once
 }
 
@@ -95,20 +108,27 @@ func New(cfg Config) (*Broker, error) {
 		historySize:       histSize,
 		historyTTL:        histTTL,
 		authenticateToken: cfg.AuthenticateToken,
+		histChannels:      map[string]struct{}{},
+	}
+
+	replyFor := func(cred *centrifuge.Credentials) centrifuge.ConnectReply {
+		reply := centrifuge.ConnectReply{Credentials: cred}
+		if cfg.Labels != nil && cred != nil && cred.UserID != "" {
+			reply.Labels = cfg.Labels(cred.UserID)
+		}
+		return reply
 	}
 
 	node.OnConnecting(func(ctx context.Context, e centrifuge.ConnectEvent) (centrifuge.ConnectReply, error) {
 		if cred, ok := centrifuge.GetCredentials(ctx); ok && cred != nil && cred.UserID != "" {
-			return centrifuge.ConnectReply{Credentials: cred}, nil
+			return replyFor(cred), nil
 		}
 		if e.Token != "" && b.authenticateToken != nil {
 			uid, err := b.authenticateToken(ctx, e.Token)
 			if err != nil || uid == "" {
 				return centrifuge.ConnectReply{}, centrifuge.DisconnectInvalidToken
 			}
-			return centrifuge.ConnectReply{
-				Credentials: &centrifuge.Credentials{UserID: uid},
-			}, nil
+			return replyFor(&centrifuge.Credentials{UserID: uid}), nil
 		}
 		return centrifuge.ConnectReply{}, centrifuge.DisconnectInvalidToken
 	})
@@ -119,11 +139,14 @@ func New(cfg Config) (*Broker, error) {
 				cb(centrifuge.SubscribeReply{}, centrifuge.ErrorPermissionDenied)
 				return
 			}
-			ephemeral := IsEphemeralChannel(e.Channel)
+			recoverable := !IsEphemeralChannel(e.Channel)
+			if recoverable && cfg.AllowRecovery != nil {
+				recoverable = cfg.AllowRecovery(client.Context(), e.Channel)
+			}
 			cb(centrifuge.SubscribeReply{
 				Options: centrifuge.SubscribeOptions{
-					EnableRecovery:    !ephemeral,
-					EnablePositioning: !ephemeral,
+					EnableRecovery:    recoverable,
+					EnablePositioning: recoverable,
 				},
 			}, nil)
 		})
@@ -173,10 +196,28 @@ func (b *Broker) ServeClient(w http.ResponseWriter, r *http.Request, userID stri
 	b.wsHandler.ServeHTTP(w, r.WithContext(ctx))
 }
 
+// NumClients reports the current number of active WebSocket clients.
+func (b *Broker) NumClients() int {
+	if b == nil || b.node == nil {
+		return 0
+	}
+	return b.node.Hub().NumClients()
+}
+
 // Publish marshals v as JSON and publishes it to channel.
 // Persisted channels retain a bounded recovery ring; ephemeral `:live:` channels
 // skip history so rapid streaming updates never bloat recovery storage.
 func (b *Broker) Publish(channel string, v any) (centrifuge.PublishResult, error) {
+	return b.publish(channel, v, true)
+}
+
+// PublishNoHistory marshals v as JSON and forwards it only to live subscribers
+// without retaining anything in the in-memory recovery ring.
+func (b *Broker) PublishNoHistory(channel string, v any) (centrifuge.PublishResult, error) {
+	return b.publish(channel, v, false)
+}
+
+func (b *Broker) publish(channel string, v any, retainHistory bool) (centrifuge.PublishResult, error) {
 	if b == nil || b.node == nil {
 		return centrifuge.PublishResult{}, errors.New("broker closed")
 	}
@@ -184,27 +225,89 @@ func (b *Broker) Publish(channel string, v any) (centrifuge.PublishResult, error
 	if err != nil {
 		return centrifuge.PublishResult{}, err
 	}
-	return b.PublishRaw(channel, raw)
+	return b.publishRaw(channel, raw, retainHistory)
 }
 
 // PublishRaw publishes a pre-encoded JSON payload to channel.
 func (b *Broker) PublishRaw(channel string, data []byte) (centrifuge.PublishResult, error) {
+	return b.publishRaw(channel, data, true)
+}
+
+func (b *Broker) publishRaw(channel string, data []byte, retainHistory bool) (centrifuge.PublishResult, error) {
 	if b == nil || b.node == nil {
 		return centrifuge.PublishResult{}, errors.New("broker closed")
 	}
-	if IsEphemeralChannel(channel) {
+	if !retainHistory || IsEphemeralChannel(channel) {
 		return b.node.Publish(channel, data)
 	}
+	b.histMu.Lock()
+	b.histChannels[channel] = struct{}{}
+	b.histMu.Unlock()
 	return b.node.Publish(channel, data, centrifuge.WithHistory(b.historySize, b.historyTTL))
 }
 
+// ClearHistoryPrefix removes in-memory recovery history for every channel
+// matching prefix (including channels with zero current subscribers).
+func (b *Broker) ClearHistoryPrefix(prefix string) {
+	if b == nil || b.node == nil || prefix == "" {
+		return
+	}
+	seen := map[string]struct{}{}
+	b.histMu.Lock()
+	for ch := range b.histChannels {
+		if strings.HasPrefix(ch, prefix) {
+			seen[ch] = struct{}{}
+			delete(b.histChannels, ch)
+		}
+	}
+	b.histMu.Unlock()
+	for _, ch := range b.node.Hub().Channels() {
+		if strings.HasPrefix(ch, prefix) {
+			seen[ch] = struct{}{}
+		}
+	}
+	for ch := range seen {
+		_ = b.node.RemoveHistory(ch)
+	}
+}
+
 // DisconnectUser forcefully terminates all active connections authenticated as
-// userID (for example, when a paired LAN controller is untrusted/revoked).
+// userID using the terminal revoked disconnect code.
 func (b *Broker) DisconnectUser(userID string) error {
+	return b.DisconnectUserWith(userID, DisconnectRevoked)
+}
+
+// DisconnectUserWith disconnects all active connections for userID with a
+// specific Centrifuge disconnect code/reason.
+func (b *Broker) DisconnectUserWith(userID string, d centrifuge.Disconnect) error {
 	if b == nil || b.node == nil || userID == "" {
 		return nil
 	}
-	return b.node.Disconnect(userID)
+	return b.node.Disconnect(userID, centrifuge.WithCustomDisconnect(d))
+}
+
+// DisconnectLabel disconnects all active connections whose connection label
+// matches key == val.
+func (b *Broker) DisconnectLabel(key, val string, d centrifuge.Disconnect) error {
+	if b == nil || b.node == nil || key == "" || val == "" {
+		return nil
+	}
+	return b.node.Disconnect("",
+		centrifuge.WithDisconnectAllUsers(true),
+		centrifuge.WithDisconnectLabelFilter(&centrifuge.FilterNode{Key: key, Cmp: "eq", Val: val}),
+		centrifuge.WithCustomDisconnect(d),
+	)
+}
+
+// DisconnectAll disconnects every active connection on the broker.
+func (b *Broker) DisconnectAll(d centrifuge.Disconnect) error {
+	if b == nil || b.node == nil {
+		return nil
+	}
+	return b.node.Disconnect("",
+		centrifuge.WithDisconnectAllUsers(true),
+		centrifuge.WithCustomDisconnect(d),
+	)
 }
 
 // Close gracefully shuts down the embedded Centrifuge node.

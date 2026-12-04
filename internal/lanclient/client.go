@@ -753,8 +753,19 @@ func (c *Client) DirectRealtimeTarget(ctx context.Context, st p.ClientState, hos
 		return RealtimeTarget{}, err
 	}
 	dialer := p.LANDialer(lanDialTimeout, r.ifaceIndex)
+	q := url.Values{}
+	if r.grant.Grant.HubID != "" {
+		q.Set("hub", r.grant.Grant.HubID)
+	}
+	if r.grant.Grant.SpaceID != "" {
+		q.Set("space", r.grant.Grant.SpaceID)
+	}
+	wsURL := "wss://" + r.address + "/peer/v1/realtime"
+	if encoded := q.Encode(); encoded != "" {
+		wsURL += "?" + encoded
+	}
 	return RealtimeTarget{
-		URL:         "wss://" + r.address + "/peer/v1/realtime",
+		URL:         wsURL,
 		TLSConfig:   tlsConfig(r.grant.Grant.Host.PublicKey),
 		DialContext: dialer.DialContext,
 		Grant:       r.token,

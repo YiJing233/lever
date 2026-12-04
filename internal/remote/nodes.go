@@ -96,7 +96,7 @@ func (h *Host) pruneRevokedHubControllers(ctx context.Context, scope model.Share
 	if len(toDelete) == 0 {
 		return
 	}
-	_ = h.App.Store.Write(ctx, func(tx *sql.Tx) error {
+	if err := h.App.Store.Write(ctx, func(tx *sql.Tx) error {
 		for _, id := range toDelete {
 			if _, err := tx.Exec("DELETE FROM remote_trusted_controllers WHERE hub=? AND space=? AND controller=?", scope.HubID, scope.SpaceID, id); err != nil {
 				return err
@@ -109,7 +109,12 @@ func (h *Host) pruneRevokedHubControllers(ctx context.Context, scope model.Share
 			}
 		}
 		return nil
-	})
+	}); err == nil {
+		for _, id := range toDelete {
+			h.disconnectPeerRealtime(scope.HubID, scope.SpaceID, id)
+			h.notifyHubPolicy(scope, id)
+		}
+	}
 }
 
 func (h *Host) forgetRevokedDirectPeer(ctx context.Context, nodeID string, pub []byte) {
@@ -304,9 +309,6 @@ func (h *Host) followNode(ctx context.Context, n *connectedNode) {
 			watchCursorMu.Unlock()
 		}
 		wantRoute := status.Route
-		if n.consumers.Load() > 0 {
-			wantRoute = ""
-		}
 		if watched != wantRoute || (watchDone != nil && closed(watchDone)) {
 			stopCurrentWatch()
 			watched = wantRoute
@@ -334,7 +336,7 @@ func (h *Host) followNode(ctx context.Context, n *connectedNode) {
 				nodeID := status.NodeID
 				go func(done chan struct{}, after int64, ep string) {
 					defer close(done)
-					q := "live=1&toolOutput=lazy&after=" + strconv.FormatInt(after, 10)
+					q := "scope=all&live=1&toolOutput=lazy&after=" + strconv.FormatInt(after, 10)
 					if ep != "" {
 						q += "&epoch=" + ep
 					}

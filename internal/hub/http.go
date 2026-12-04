@@ -206,49 +206,17 @@ func (h *Hub) Handler(assets fs.FS) http.Handler {
 }
 func (h *Hub) authenticate(r *http.Request) (principal, error) {
 	var a principal
-	if hdr := r.Header.Get("Authorization"); hdr != "" {
-		token, ok := strings.CutPrefix(hdr, "Bearer ")
-		if !ok || len(token) != 43 {
-			return a, unauth
-		}
-		a.token = p.Digest([]byte(token))
-		var pub []byte
-		err := h.db.QueryRowContext(r.Context(), "SELECT space_id,id,user_id,role,pub FROM devices WHERE token=? AND revoked=0", a.token).Scan(&a.space, &a.device, &a.user, &a.role, &pub)
-		if errors.Is(err, sql.ErrNoRows) {
-			return a, revokedAuth
-		}
-		if err != nil {
-			return a, err
-		}
-		body, err := io.ReadAll(r.Body)
-		if err != nil {
-			return a, invalid("body too large")
-		}
-		r.Body = io.NopCloser(bytes.NewReader(body))
-		now := time.Now()
-		if !p.Verify(r, pub, body, now) {
-			return a, invalidSig
-		}
-		nonce := r.Header.Get("X-Lever-Nonce")
-		if !h.consumeNonce(a.token, nonce, now.Unix()) {
-			return a, invalidSig
-		}
-		if ts, _ := strconv.ParseInt(r.Header.Get("X-Lever-Time"), 10, 64); ts <= h.startedAt {
-			_, _ = h.db.Exec("DELETE FROM nonces WHERE expires<?", now.Unix())
-			res, err := h.db.Exec("INSERT OR IGNORE INTO nonces VALUES(?,?,?)", a.token, nonce, now.Unix()+121)
+	if r.Header.Get("Authorization") != "" {
+		var body []byte
+		if r.Body != nil {
+			var err error
+			body, err = io.ReadAll(r.Body)
 			if err != nil {
-				return a, err
+				return a, invalid("body too large")
 			}
-			if n, _ := res.RowsAffected(); n != 1 {
-				return a, invalidSig
-			}
+			r.Body = io.NopCloser(bytes.NewReader(body))
 		}
-		if a.role == p.Controller {
-			if _, err = h.db.Exec("UPDATE devices SET seen=? WHERE token=? AND seen<?", now.Unix(), a.token, now.Add(-60*time.Second).Unix()); err != nil {
-				return a, err
-			}
-		}
-		return a, nil
+		return h.authenticateDevice(r, body)
 	}
 	c, err := r.Cookie("lever_hub")
 	if err != nil {
@@ -260,6 +228,47 @@ func (h *Hub) authenticate(r *http.Request) (principal, error) {
 	}
 	a.role = p.Controller
 	return a, err
+}
+
+func (h *Hub) authenticateDevice(r *http.Request, body []byte) (principal, error) {
+	var a principal
+	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !ok || len(token) != 43 {
+		return a, unauth
+	}
+	a.token = p.Digest([]byte(token))
+	var pub []byte
+	err := h.db.QueryRowContext(r.Context(), "SELECT space_id,id,user_id,role,pub FROM devices WHERE token=? AND revoked=0", a.token).Scan(&a.space, &a.device, &a.user, &a.role, &pub)
+	if errors.Is(err, sql.ErrNoRows) {
+		return a, revokedAuth
+	}
+	if err != nil {
+		return a, err
+	}
+	now := time.Now()
+	if !p.Verify(r, pub, body, now) {
+		return a, invalidSig
+	}
+	nonce := r.Header.Get("X-Lever-Nonce")
+	if !h.consumeNonce(a.token, nonce, now.Unix()) {
+		return a, invalidSig
+	}
+	if ts, _ := strconv.ParseInt(r.Header.Get("X-Lever-Time"), 10, 64); ts <= h.startedAt {
+		_, _ = h.db.Exec("DELETE FROM nonces WHERE expires<?", now.Unix())
+		res, err := h.db.Exec("INSERT OR IGNORE INTO nonces VALUES(?,?,?)", a.token, nonce, now.Unix()+121)
+		if err != nil {
+			return a, err
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			return a, invalidSig
+		}
+	}
+	if a.role == p.Controller {
+		if _, err = h.db.Exec("UPDATE devices SET seen=? WHERE token=? AND seen<?", now.Unix(), a.token, now.Add(-60*time.Second).Unix()); err != nil {
+			return a, err
+		}
+	}
+	return a, nil
 }
 func (h *Hub) consumeNonce(token, nonce string, now int64) bool {
 	if nonce == "" {
@@ -446,6 +455,7 @@ func (h *Hub) logout(w http.ResponseWriter, r *http.Request, a principal) error 
 		return err
 	}
 	http.SetCookie(w, &http.Cookie{Name: "lever_hub", Value: "", Path: "/", MaxAge: -1, HttpOnly: true, SameSite: http.SameSiteLaxMode})
+	h.disconnectRealtimeSession(a.session)
 	h.notifyAuth()
 	h.notifyUser(a.user)
 	return send(w, true)
@@ -488,6 +498,7 @@ func (h *Hub) revokeSession(w http.ResponseWriter, r *http.Request, a principal)
 	if err != nil {
 		return err
 	}
+	h.disconnectRealtimeSession(r.PathValue("id"))
 	h.notifyAuth()
 	h.notifyUser(a.user)
 	return send(w, true)
@@ -568,6 +579,7 @@ WHERE devices.pub=excluded.pub AND devices.user_id=excluded.user_id`, m.SpaceID,
 		return err
 	}
 	h.disconnect(deviceKey{m.SpaceID, in.ID})
+	h.disconnectRealtimeDevice(in.ID)
 	h.notifyAuth()
 	h.notify(m.SpaceID)
 	return send(w, m)
@@ -664,6 +676,11 @@ func (h *Hub) revoke(w http.ResponseWriter, r *http.Request, a principal) error 
 		return sql.ErrNoRows
 	}
 	h.disconnect(deviceKey{space, id})
+	h.disconnectRealtimeDevice(id)
+	if h.realtime != nil {
+		h.realtime.ClearHistoryPrefix("node:" + id + ":")
+	}
+	h.clearApprovalCache(space, id, "")
 	h.notifyAuth()
 	h.notify(space)
 	return send(w, true)

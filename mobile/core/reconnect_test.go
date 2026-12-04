@@ -150,3 +150,58 @@ func mustJSON(s string) string {
 	b, _ := json.Marshal(s)
 	return string(b)
 }
+
+func TestReconcileRealtimeRoutesDualPairedFailover(t *testing.T) {
+	c := newCore()
+	hostID := "node-dual"
+	_, hubPriv, _ := ed25519.GenerateKey(rand.Reader)
+	_, lanPriv, _ := ed25519.GenerateKey(rand.Reader)
+
+	mr := newMobileRealtime(c, p.ClientState{
+		Origin:     "https://hub.invalid",
+		Key:        hubPriv,
+		Membership: p.Membership{SpaceID: "space-1", DeviceID: "phone-1", Token: strings.Repeat("a", 43)},
+	})
+	dr := newDirectPeerRealtime(c, p.ClientState{
+		Direct:     true,
+		Key:        lanPriv,
+		Membership: p.Membership{Hub: p.Identity{ID: hostID}, SpaceID: hostID, DeviceID: "phone-1"},
+	})
+	c.mu.Lock()
+	c.hubRealtime = mr
+	c.directRTs = map[string]*directPeerRealtime{hostID: dr}
+	c.lastHubDevices = []p.Device{{Identity: p.Identity{ID: hostID}, Role: p.Workstation}}
+	c.mu.Unlock()
+
+	// 1. Off-LAN (directPeerRealtime disconnected): both overview and active chat route via Hub.
+	c.watchChat(hostID, "chat-1", "", false)
+	if mr.chatKey != hostID+"\x00chat-1" {
+		t.Fatalf("expected active chat on Hub when LAN disconnected, got %q", mr.chatKey)
+	}
+	if dr.chatID != "" || dr.overviewActive {
+		t.Fatalf("expected direct peer inactive off-LAN, got chatID=%q overviewActive=%v", dr.chatID, dr.overviewActive)
+	}
+	if len(mr.nodeSubs[hostID]) == 0 {
+		t.Fatal("expected Hub overview subscription active off-LAN")
+	}
+
+	// 2. Back on Wi-Fi (directPeerRealtime connected): active chat and overview move exclusively to LAN.
+	dr.connected.Store(true)
+	c.reconcileRealtimeRoutes()
+	if dr.chatID != "chat-1" || !dr.overviewActive {
+		t.Fatalf("expected direct peer active on LAN, got chatID=%q overviewActive=%v", dr.chatID, dr.overviewActive)
+	}
+	if mr.chatKey != "" || len(mr.nodeSubs[hostID]) != 0 {
+		t.Fatalf("expected Hub subscription dropped on LAN to avoid duplicates, got chatKey=%q nodeSubs=%d", mr.chatKey, len(mr.nodeSubs[hostID]))
+	}
+
+	// 3. Drop Wi-Fi back to cellular: active chat immediately fails back to Hub.
+	dr.connected.Store(false)
+	c.reconcileRealtimeRoutes()
+	if mr.chatKey != hostID+"\x00chat-1" || len(mr.nodeSubs[hostID]) == 0 {
+		t.Fatalf("expected immediate failover back to Hub, got chatKey=%q nodeSubs=%d", mr.chatKey, len(mr.nodeSubs[hostID]))
+	}
+	if dr.chatID != "" || dr.overviewActive {
+		t.Fatalf("expected direct peer deactivated after failover, got chatID=%q overviewActive=%v", dr.chatID, dr.overviewActive)
+	}
+}

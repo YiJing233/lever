@@ -117,6 +117,23 @@ func newMobileRealtime(c *core, st p.ClientState) *mobileRealtime {
 			return realtime.SignDeviceToken(st.Membership.Token, st.Membership.SpaceID, st.Key)
 		},
 	})
+	var needsResync atomic.Bool
+	client.OnConnecting(func(e cgo.ConnectingEvent) {
+		if e.Code == realtime.DisconnectInvalidated.Code {
+			needsResync.Store(true)
+		}
+	})
+	client.OnConnected(func(_ cgo.ConnectedEvent) {
+		if needsResync.Swap(false) {
+			c.emit("refresh", "")
+			mr.mu.Lock()
+			activeKey := mr.chatKey
+			mr.mu.Unlock()
+			if nodeID, chatID, ok := strings.Cut(activeKey, "\x00"); ok && nodeID != "" && chatID != "" {
+				c.emit("chat_event", `{"nodeId":`+strconv.Quote(nodeID)+`,"chatId":`+strconv.Quote(chatID)+`,"event":{"type":"reset"}}`)
+			}
+		}
+	})
 	mr.client = client
 
 	// Subscribe to space:<spaceId> for devices/online/read/cleared/tasks updates.
@@ -219,26 +236,57 @@ func (mr *mobileRealtime) WatchChat(nodeID, chatID string) bool {
 // address discovery, IP changes, Wi-Fi transitions, and revocation detection,
 // multiplexing overview, works, active chat, and ephemeral live frames on one socket.
 type directPeerRealtime struct {
-	core   *core
-	st     p.ClientState
-	nodeID string
+	core      *core
+	st        p.ClientState
+	nodeID    string
+	connected atomic.Bool
 
-	mu        sync.Mutex
-	closed    bool
-	client    *cgo.Client
-	chatID    string
-	chatSubs  []*cgo.Subscription
-	cancel    context.CancelFunc
-	reconnect chan struct{}
+	mu             sync.Mutex
+	closed         bool
+	client         *cgo.Client
+	overviewActive bool
+	overviewSubs   []*cgo.Subscription
+	chatID         string
+	chatSubs       []*cgo.Subscription
+	cancel         context.CancelFunc
+	reconnect      chan struct{}
 }
 
 func newDirectPeerRealtime(c *core, st p.ClientState) *directPeerRealtime {
 	return &directPeerRealtime{
-		core:      c,
-		st:        st,
-		nodeID:    st.Membership.Hub.ID,
-		reconnect: make(chan struct{}, 1),
+		core:           c,
+		st:             st,
+		nodeID:         st.Membership.Hub.ID,
+		overviewActive: true,
+		reconnect:      make(chan struct{}, 1),
 	}
+}
+
+func (dr *directPeerRealtime) IsConnected() bool {
+	return dr != nil && dr.connected.Load()
+}
+
+func (dr *directPeerRealtime) SetOverviewActive(active bool) {
+	dr.mu.Lock()
+	defer dr.mu.Unlock()
+	if dr.closed || dr.overviewActive == active {
+		return
+	}
+	dr.overviewActive = active
+	if dr.client == nil {
+		return
+	}
+	if active {
+		if len(dr.overviewSubs) == 0 {
+			dr.overviewSubs = subscribeNodeOverviewPair(dr.client, dr.core, dr.nodeID)
+		}
+		return
+	}
+	for _, s := range dr.overviewSubs {
+		_ = s.Unsubscribe()
+		_ = dr.client.RemoveSubscription(s)
+	}
+	dr.overviewSubs = nil
 }
 
 func (dr *directPeerRealtime) Start(parent context.Context) {
@@ -267,10 +315,12 @@ func (dr *directPeerRealtime) Close() {
 		dr.mu.Unlock()
 		return
 	}
+	dr.connected.Store(false)
 	dr.closed = true
 	cancel := dr.cancel
 	client := dr.client
 	dr.client = nil
+	dr.overviewSubs = nil
 	dr.chatSubs = nil
 	dr.mu.Unlock()
 	if cancel != nil {
@@ -360,8 +410,19 @@ func (dr *directPeerRealtime) supervise(ctx context.Context) {
 				return realtime.SignLANToken(target.Grant, dr.st.Key)
 			},
 		})
+		client.OnConnecting(func(e cgo.ConnectingEvent) {
+			if e.Code == realtime.DisconnectInvalidated.Code {
+				wasDisconnected.Store(true)
+			}
+			if dr.connected.Swap(false) {
+				go dr.core.reconcileRealtimeRoutes()
+			}
+		})
 		client.OnConnected(func(_ cgo.ConnectedEvent) {
 			errCount.Store(0)
+			if !dr.connected.Swap(true) {
+				go dr.core.reconcileRealtimeRoutes()
+			}
 			if wasDisconnected.Swap(false) {
 				dr.core.emit("refresh", "")
 				dr.mu.Lock()
@@ -380,14 +441,15 @@ func (dr *directPeerRealtime) supervise(ctx context.Context) {
 		})
 		client.OnDisconnected(func(_ cgo.DisconnectedEvent) {
 			// centrifuge-go emits OnDisconnected only on terminal disconnect
-			// (e.g. DisconnectInvalidToken=3500 or server DisconnectUser); re-probe
+			// (e.g. DisconnectInvalidToken=3500 or server DisconnectUser=3503); re-probe
 			// HostInfo immediately to detect revocation or recover.
+			if dr.connected.Swap(false) {
+				go dr.core.reconcileRealtimeRoutes()
+			}
 			if ctx.Err() == nil {
 				triggerCycle()
 			}
 		})
-
-		subscribeNodeOverviewPair(client, dr.core, dr.nodeID)
 
 		dr.mu.Lock()
 		if dr.closed {
@@ -396,6 +458,9 @@ func (dr *directPeerRealtime) supervise(ctx context.Context) {
 			return
 		}
 		dr.client = client
+		if dr.overviewActive {
+			dr.overviewSubs = subscribeNodeOverviewPair(client, dr.core, dr.nodeID)
+		}
 		if dr.chatID != "" {
 			dr.chatSubs = subscribeChatPair(client, dr.core, dr.nodeID, dr.chatID)
 		}
@@ -420,13 +485,18 @@ func (dr *directPeerRealtime) supervise(ctx context.Context) {
 }
 
 func (dr *directPeerRealtime) detachClient(client *cgo.Client) {
+	changed := dr.connected.Swap(false)
 	dr.mu.Lock()
 	if dr.client == client {
 		dr.client = nil
+		dr.overviewSubs = nil
 		dr.chatSubs = nil
 	}
 	dr.mu.Unlock()
 	client.Close()
+	if changed {
+		go dr.core.reconcileRealtimeRoutes()
+	}
 }
 
 func (dr *directPeerRealtime) waitRetry(ctx context.Context, delay time.Duration) bool {

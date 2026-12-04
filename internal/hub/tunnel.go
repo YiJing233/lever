@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
@@ -43,16 +45,6 @@ func (h *Hub) tunnel(w http.ResponseWriter, r *http.Request, a principal) error 
 	return nil
 }
 
-type quicAuthHandshake struct {
-	Path    string      `json:"path"`
-	Headers http.Header `json:"headers"`
-}
-
-type quicAuthReply struct {
-	OK    bool   `json:"ok"`
-	Error string `json:"error,omitempty"`
-}
-
 // ServeQUIC accepts UDP QUIC reverse tunnels (connection-migrating primary
 // transport for Hosts when UDP is reachable; Hosts fall back to /ws/tunnel).
 func (h *Hub) ServeQUIC(ctx context.Context, addr string, tlsCfg *tls.Config) error {
@@ -82,55 +74,76 @@ func (h *Hub) ServeQUIC(ctx context.Context, addr string, tlsCfg *tls.Config) er
 }
 
 func (h *Hub) handleQUICConn(parent context.Context, conn *quic.Conn) {
+	defer func() {
+		if r := recover(); r != nil {
+			slog.Error("QUIC tunnel panic", "remote", conn.RemoteAddr().String(), "panic", r)
+		}
+	}()
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	session := tunnelmux.NewQUICSession(conn)
 	defer session.Close()
 
-	authCtx, authCancel := context.WithTimeout(ctx, 10*time.Second)
-	st, err := conn.AcceptStream(authCtx)
-	authCancel()
+	authTimer := time.AfterFunc(10*time.Second, func() { _ = session.Close() })
+	st, err := session.Accept()
+	authTimer.Stop()
 	if err != nil {
 		return
 	}
-	ctrl := tunnelmux.NewControlConn(&quicAuthConn{Stream: st, local: conn.LocalAddr(), remote: conn.RemoteAddr()})
+	ctrl := tunnelmux.NewControlConn(st)
 	_ = ctrl.SetReadDeadline(time.Now().Add(10 * time.Second))
-	var hs quicAuthHandshake
+	var hs p.QUICAuthHandshake
 	if err := ctrl.ReadFrame(&hs); err != nil {
 		return
 	}
 	_ = ctrl.SetReadDeadline(time.Time{})
 
-	req := &http.Request{
+	reject := func(reply p.QUICAuthReply) {
+		_ = ctrl.WriteFrame(reply)
+		_ = ctrl.Close()
+		// Half-close write side and wait briefly for peer FIN so QUIC
+		// CONNECTION_CLOSE does not race ahead of the auth-rejection frame.
+		_ = st.SetReadDeadline(time.Now().Add(250 * time.Millisecond))
+		var drain [1]byte
+		_, _ = st.Read(drain[:])
+	}
+
+	if hs.Path != "/ws/tunnel" || hs.Headers.Get("Origin") != "" {
+		reject(p.QUICAuthReply{OK: false, Status: http.StatusForbidden, Error: "access denied"})
+		return
+	}
+	req := (&http.Request{
 		Method:     http.MethodGet,
 		URL:        &url.URL{Path: "/ws/tunnel"},
 		Header:     hs.Headers,
+		Body:       http.NoBody,
 		RemoteAddr: conn.RemoteAddr().String(),
-	}
-	if hs.Path != "" {
-		if parsed, err := url.ParseRequestURI(hs.Path); err == nil {
-			req.URL = parsed
-		}
-	}
-	a, err := h.authenticate(req.WithContext(ctx))
+	}).WithContext(ctx)
+	a, err := h.authenticateDevice(req, nil)
 	if err != nil || a.device == "" {
-		_ = ctrl.WriteFrame(quicAuthReply{OK: false, Error: "unauthorized"})
+		reply := p.QUICAuthReply{OK: false, Status: http.StatusUnauthorized, Error: "unauthorized"}
+		var rp revokedProblem
+		var pr problem
+		switch {
+		case errors.As(err, &rp):
+			reply.Status = rp.code
+			reply.Revoked = true
+			reply.Error = rp.message
+		case errors.As(err, &pr):
+			reply.Status = pr.code
+			reply.Error = pr.message
+		case err == nil && a.device == "":
+			reply.Status = http.StatusForbidden
+			reply.Error = "access denied"
+		}
+		reject(reply)
 		return
 	}
-	if err := ctrl.WriteFrame(quicAuthReply{OK: true}); err != nil {
+	if err := ctrl.WriteFrame(p.QUICAuthReply{OK: true}); err != nil {
 		return
 	}
 	h.serveLink(ctx, a, session, ctrl)
 }
-
-type quicAuthConn struct {
-	*quic.Stream
-	local  net.Addr
-	remote net.Addr
-}
-
-func (c *quicAuthConn) LocalAddr() net.Addr  { return c.local }
-func (c *quicAuthConn) RemoteAddr() net.Addr { return c.remote }
 
 func (h *Hub) peer(w http.ResponseWriter, r *http.Request, a principal) error {
 	id := r.PathValue("node")

@@ -167,6 +167,16 @@ func (d *MobileDirectory) node(id string) *Node {
 	return d.nodes[id]
 }
 
+// Route reports the currently verified active transport route ("lan", "hub", or "")
+// for node id.
+func (d *MobileDirectory) Route(id string) string {
+	n := d.node(id)
+	if n == nil {
+		return ""
+	}
+	return n.Status().Route
+}
+
 func (d *MobileDirectory) Attachment(ctx context.Context, id, attachment string) ([]byte, string, error) {
 	return d.Binary(ctx, id, "/attachments/"+attachment)
 }
