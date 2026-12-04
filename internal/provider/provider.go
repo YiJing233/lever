@@ -51,6 +51,8 @@ type Input struct {
 	RequireMCP                                     bool
 	DelegationEnabled                              bool
 	DelegationAllowWait                            bool
+	AgentSandbox                                   bool
+	LeverDataDir                                   string `json:",omitempty"`
 	Recovery                                       *Recovery
 }
 

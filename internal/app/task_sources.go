@@ -91,6 +91,8 @@ func (a *App) resolveExternalTaskSource(ctx context.Context, q store.Queryer, pl
 		Command:        item.Command,
 		CacheDir:       a.taskSourceCacheDir(p.ID),
 		SourceID:       sourceID,
+		SandboxEnabled: sb.PluginSandbox,
+		LeverDataDir:   a.Store.Dir,
 	}, item, p.Enabled && p.Installed, nil
 }
 

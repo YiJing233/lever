@@ -48,6 +48,8 @@ func codex(ctx context.Context, in Input, sink Sink) (err error) {
 		return err
 	}
 	cmd.Dir = workspace.CWD(in.Session.Scope)
+	cleanupSandbox := wrapProviderCommand(cmd, in)
+	defer cleanupSandbox()
 	p, err := device.Start(cmd)
 	if err != nil {
 		return err

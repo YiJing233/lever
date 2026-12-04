@@ -480,6 +480,7 @@ func claudeLaunchFingerprint(in Input, executablePath, cwd, entrypoint string, a
 		SkillsClaudeDirs    []string
 		AddDirs             []string
 		HasMCP              bool
+		AgentSandbox        bool
 	}{
 		Executable:          executablePath,
 		ProviderID:          in.Provider.ID,
@@ -503,6 +504,7 @@ func claudeLaunchFingerprint(in Input, executablePath, cwd, entrypoint string, a
 		SkillsClaudeDirs:    in.Skills.ClaudeDirectories,
 		AddDirs:             addDirs,
 		HasMCP:              in.MCPURL != "",
+		AgentSandbox:        in.AgentSandbox,
 	}
 	raw, _ := json.Marshal(payload)
 	sum := sha256.Sum256(raw)

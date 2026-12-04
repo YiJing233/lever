@@ -114,6 +114,11 @@ import {
   useQuestionSettings,
   useSaveQuestionSettings,
 } from "@/features/runtime/questionSettings";
+import {
+  defaultSandboxStatus,
+  useSandboxStatus,
+  useSaveSandboxSettings,
+} from "@/features/runtime/sandboxSettings";
 import { RemoteDevices } from "./RemoteDevices";
 import { NotesDirectorySetting } from "./NotesDirectorySetting";
 import { SettingsProviders } from "./SettingsProviders";
@@ -209,6 +214,11 @@ const sectionGroups = [
           "defaultPermissionMode.yolo",
           "questionTimeout",
           "questionTimeoutDescription",
+          "sandboxAgent",
+          "sandboxAgentDescription",
+          "sandboxUnsupported",
+          "sandboxPlugin",
+          "sandboxPluginDescription",
         ],
       },
       { id: "providers", icon: Plug, fields: [] },
@@ -473,6 +483,9 @@ export function SettingsPage({
     questionSettingsQuery.data ??
     overview.data?.questionSettings ??
     defaultQuestionSettings;
+  const sandboxStatusQuery = useSandboxStatus(visible);
+  const saveSandboxSettings = useSaveSandboxSettings();
+  const sandboxStatus = sandboxStatusQuery.data ?? defaultSandboxStatus;
   const questionTimeoutChoices = questionTimeoutPresets.includes(
     questionSettings.timeoutSeconds as (typeof questionTimeoutPresets)[number],
   )
@@ -1103,6 +1116,46 @@ export function SettingsPage({
                     </ToggleGroupItem>
                   ))}
                 </ToggleGroup>
+              </SettingsRow>
+              <SettingsRow
+                title={t("settings.sandboxAgent")}
+                description={
+                  sandboxStatus.supported
+                    ? t("settings.sandboxAgentDescription", {
+                        backend: sandboxStatus.detail || sandboxStatus.backend,
+                      })
+                    : t("settings.sandboxUnsupported")
+                }
+              >
+                <Switch
+                  checked={sandboxStatus.settings.agentSandbox}
+                  disabled={
+                    !sandboxStatus.supported || saveSandboxSettings.isPending
+                  }
+                  aria-label={t("settings.sandboxAgent")}
+                  onCheckedChange={(agentSandbox) =>
+                    saveSandboxSettings.mutate(
+                      { ...sandboxStatus.settings, agentSandbox },
+                      { onError: (error) => toast.error(error.message) },
+                    )
+                  }
+                />
+              </SettingsRow>
+              <SettingsRow
+                title={t("settings.sandboxPlugin")}
+                description={t("settings.sandboxPluginDescription")}
+              >
+                <Switch
+                  checked={sandboxStatus.settings.pluginSandbox}
+                  disabled={saveSandboxSettings.isPending}
+                  aria-label={t("settings.sandboxPlugin")}
+                  onCheckedChange={(pluginSandbox) =>
+                    saveSandboxSettings.mutate(
+                      { ...sandboxStatus.settings, pluginSandbox },
+                      { onError: (error) => toast.error(error.message) },
+                    )
+                  }
+                />
               </SettingsRow>
             </SettingsGroup>
             <p className="settings-note">{t("settings.autoSave")}</p>

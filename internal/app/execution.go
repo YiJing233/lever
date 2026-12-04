@@ -153,11 +153,13 @@ func (e *execution) syncCheckpointsLocked(now time.Time) {
 }
 
 func (e *execution) providerInput(run model.Run) provider.Input {
+	sb := e.app.currentSandboxSettings(e.ctx)
 	input := provider.Input{
 		Provider: e.provider, Session: e.session, Profile: e.profile, ProfileUpdatedAt: e.profileUpdatedAt,
 		Skills: e.skills, RunID: run.ID, Text: runPrompt(run),
 		Assets: filepath.Join(e.app.Store.Dir, "sessions", e.session.ID), Selection: run.Selection,
 		References: run.References, Steers: e.steers, Recovery: e.recovery, ChannelPrompt: run.ChannelPrompt,
+		AgentSandbox: sb.AgentSandbox, LeverDataDir: e.app.Store.Dir,
 	}
 	if run.Task != nil && run.Selection.Permission != "read_only" {
 		input.TaskPrompt = "This turn is assigned a Lever task. Call complete_current_task if available when you have delivered the original assigned task. Leave it open for progress updates, unrelated follow-ups, outstanding input or work, or a review requested by the user."

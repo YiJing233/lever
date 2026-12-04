@@ -299,13 +299,16 @@ func (e *ViewActionError) Error() string { return e.Message }
 // StdioViewAction invokes a package-relative executable for action-stdio-v1.
 // Request JSON is delivered over stdin; a single JSON response arrives on stdout.
 type StdioViewAction struct {
-	Directory string
-	PluginID  string
-	InstallID string
-	ViewID    string
-	Command   string
-	DataDir   string
-	CacheDir  string
+	Directory      string
+	PluginID       string
+	InstallID      string
+	ViewID         string
+	Command        string
+	DataDir        string
+	CacheDir       string
+	SandboxEnabled bool
+	LeverDataDir   string
+	ConnectOrigins []string
 }
 
 type viewActionStdioRequest struct {
@@ -376,6 +379,21 @@ func (s StdioViewAction) Invoke(ctx context.Context, action string, req model.Pl
 			return zero, err
 		}
 		cmd.Env = append(cmd.Env, "LEVER_PLUGIN_CACHE_DIR="+s.CacheDir)
+	}
+	if s.SandboxEnabled {
+		cleanupSandbox, _, sbErr := device.WrapPluginCommand(cmd, device.PluginSandboxPolicy{
+			Enabled:        true,
+			LeverDataDir:   s.LeverDataDir,
+			PluginDir:      s.Directory,
+			DataDir:        s.DataDir,
+			CacheDir:       s.CacheDir,
+			RestrictEgress: len(s.ConnectOrigins) > 0,
+			ConnectOrigins: s.ConnectOrigins,
+		})
+		if sbErr != nil {
+			return zero, &ViewActionError{Status: http.StatusBadGateway, Code: "sandbox", Message: sbErr.Error()}
+		}
+		defer cleanupSandbox()
 	}
 
 	out := &boundedBuffer{limit: maxViewActionOutputBytes, onOverflow: cancel}

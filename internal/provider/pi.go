@@ -20,7 +20,7 @@ const piSetupTimeout = 30 * time.Second
 
 var piThinkingLevels = []string{"off", "minimal", "low", "medium", "high", "xhigh", "max"}
 
-func startPi(path string, config model.Provider, cwd string, extraEnv []string, args ...string) (*device.Process, error) {
+func startPi(path string, config model.Provider, cwd string, extraEnv []string, sandbox *Input, args ...string) (*device.Process, error) {
 	cmd := device.Command(path, "--mode", "rpc")
 	cmd.Args = append(cmd.Args, config.Args...)
 	cmd.Args = append(cmd.Args, args...)
@@ -30,6 +30,10 @@ func startPi(path string, config model.Provider, cwd string, extraEnv []string, 
 	}
 	if len(extraEnv) > 0 {
 		cmd.Env = replaceEnv(cmd.Env, extraEnv)
+	}
+	if sandbox != nil {
+		cleanup := wrapProviderCommand(cmd, *sandbox)
+		defer cleanup()
 	}
 	return device.Start(cmd)
 }
@@ -159,7 +163,7 @@ func discoverPi(ctx context.Context, config model.Provider, cwd string) (model.C
 		return catalog, err
 	}
 	// Discovery inherits Pi's configured models without refreshing OAuth or saving sessions.
-	p, err := startPi(path, config, cwd, nil, "--no-session", "--offline")
+	p, err := startPi(path, config, cwd, nil, nil, "--no-session", "--offline")
 	if err != nil {
 		return catalog, err
 	}
@@ -307,7 +311,7 @@ func runPi(ctx context.Context, in Input, sink Sink) error {
 	if in.Selection.Effort != "" {
 		args = append(args, "--thinking", in.Selection.Effort)
 	}
-	p, err := startPi(path, in.Provider, cwd, cliEnv, args...)
+	p, err := startPi(path, in.Provider, cwd, cliEnv, &in, args...)
 	if err != nil {
 		return err
 	}

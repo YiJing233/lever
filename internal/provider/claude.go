@@ -184,7 +184,9 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 			return err
 		}
 		cmd.Dir = cwd
+		cleanupSandbox := wrapProviderCommand(cmd, in)
 		p, err := device.Start(cmd)
+		cleanupSandbox()
 		if err != nil {
 			if relay != nil {
 				relay.close()

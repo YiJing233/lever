@@ -2276,6 +2276,16 @@ export interface ChatDelegations {
   source?: DelegationTarget;
   sources?: { [key: string]: DelegationTarget};
 }
+export interface SandboxSettings {
+  agentSandbox: boolean;
+  pluginSandbox: boolean;
+}
+export interface SandboxStatus {
+  supported: boolean;
+  backend: string;
+  detail?: string;
+  settings: SandboxSettings;
+}
 
 //////////
 // source: worktrees.go

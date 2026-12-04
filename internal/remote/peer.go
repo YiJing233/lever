@@ -156,6 +156,8 @@ func (h *Host) peerRoutes() http.Handler {
 	handle("PUT /peer/v1/settings/delegation", p.AccessAdmin, "", (*peerRequest).saveDelegationSettings)
 	handle("GET /peer/v1/settings/permissions", p.AccessChat, "", (*peerRequest).permissionSettings)
 	handle("PUT /peer/v1/settings/permissions", p.AccessAdmin, "", (*peerRequest).savePermissionSettings)
+	handle("GET /peer/v1/settings/sandbox", p.AccessChat, "", (*peerRequest).sandboxStatus)
+	handle("PUT /peer/v1/settings/sandbox", p.AccessAdmin, "", (*peerRequest).saveSandboxSettings)
 	handle("GET /peer/v1/cache/index", p.AccessChat, "", (*peerRequest).cacheIndex)
 	handle("GET /peer/v1/health", p.AccessChat, "", func(*peerRequest, http.ResponseWriter, *http.Request) (any, error) { return true, nil })
 	handle("GET /peer/v1/realtime", p.AccessChat, "", (*peerRequest).serveRealtime)
@@ -881,6 +883,19 @@ func (q *peerRequest) queueAction(w http.ResponseWriter, r *http.Request) (any, 
 		Operation:  in.Action,
 		SteerRunID: in.SteerRunID,
 	})
+}
+func (q *peerRequest) sandboxStatus(_ http.ResponseWriter, r *http.Request) (any, error) {
+	return q.host.App.SandboxStatus(r.Context())
+}
+func (q *peerRequest) saveSandboxSettings(w http.ResponseWriter, r *http.Request) (any, error) {
+	if q.policy.readOnly {
+		return nil, os.ErrPermission
+	}
+	var in model.SandboxSettings
+	if err := peerBody(w, r, &in); err != nil {
+		return nil, err
+	}
+	return q.host.App.SaveSandboxSettings(r.Context(), in)
 }
 func (q *peerRequest) runAction(w http.ResponseWriter, r *http.Request) (any, error) {
 	kind, ok := map[string]string{"pause": "pause", "retry": "retry", "resume": "resume", "stop": "stop", "resolve": "resolve_unknown", "approvals": "allow_run", "permission": "set_permission"}[r.PathValue("action")]

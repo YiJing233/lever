@@ -1361,3 +1361,16 @@ type ChatDelegations struct {
 func Active(status string) bool {
 	return status == "starting" || status == "running" || status == "waiting_user" || status == "cancelling" || status == "unknown"
 }
+
+type SandboxSettings struct {
+	AgentSandbox  bool `json:"agentSandbox"`
+	PluginSandbox bool `json:"pluginSandbox"`
+}
+
+type SandboxStatus struct {
+	Supported bool            `json:"supported"`
+	Backend   string          `json:"backend"`
+	Detail    string          `json:"detail,omitempty"`
+	Settings  SandboxSettings `json:"settings"`
+}
+

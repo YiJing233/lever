@@ -36,7 +36,7 @@ func piCommandReferences(ctx context.Context, process *device.Process, id string
 func listPiReferences(ctx context.Context, path string, config model.Provider, cwd string, args []string) ([]model.Reference, error) {
 	ctx, cancel := context.WithTimeout(ctx, piSetupTimeout)
 	defer cancel()
-	process, err := startPi(path, config, cwd, nil, append(slices.Clone(args), "--no-session", "--offline")...)
+	process, err := startPi(path, config, cwd, nil, nil, append(slices.Clone(args), "--no-session", "--offline")...)
 	if err != nil {
 		return nil, err
 	}

@@ -653,6 +653,19 @@ func (s *Server) routes(mux *http.ServeMux) {
 		v, err := a.SaveQuestionSettings(r.Context(), in)
 		respond(w, v, err)
 	})
+	mux.HandleFunc("GET /api/settings/sandbox", func(w http.ResponseWriter, r *http.Request) {
+		v, err := a.SandboxStatus(r.Context())
+		respond(w, v, err)
+	})
+	mux.HandleFunc("PUT /api/settings/sandbox", func(w http.ResponseWriter, r *http.Request) {
+		var in model.SandboxSettings
+		if err := read(w, r, &in); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		v, err := a.SaveSandboxSettings(r.Context(), in)
+		respond(w, v, err)
+	})
 	mux.HandleFunc("GET /api/settings/starred-models", func(w http.ResponseWriter, r *http.Request) {
 		out := map[string][]string{}
 		var raw string

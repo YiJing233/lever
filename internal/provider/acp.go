@@ -153,6 +153,10 @@ func openACPOptions(ctx context.Context, config model.Provider, cwd string, sink
 			return nil, false, err
 		}
 	}
+	if sb := sandboxInputFromContext(ctx); sb != nil {
+		cleanup := wrapProviderCommand(cmd, *sb)
+		defer cleanup()
+	}
 	c.process, err = device.StartProtocol(cmd, func(w io.Writer, r io.Reader) <-chan struct{} {
 		if c.output != nil {
 			r = c.output.stdout(r)
@@ -571,7 +575,7 @@ func runACP(ctx context.Context, in Input, sink Sink) error {
 		in.Provider.Args = traeSkillArguments(in.Provider.Args, in.Skills)
 	}
 	setupAction := sessionSetupAction(in.Session.NativeID != "")
-	c, err := openACP(ctx, in.Provider, cwd, sink, in.Selection.Permission)
+	c, err := openACP(withSandboxInput(ctx, in), in.Provider, cwd, sink, in.Selection.Permission)
 	if err != nil {
 		var timedOut setupTimeoutErr
 		if ctx.Err() == nil && errors.As(err, &timedOut) {

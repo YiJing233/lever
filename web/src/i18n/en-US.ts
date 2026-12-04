@@ -2702,6 +2702,13 @@ export const enUS = {
   "settings.questionTimeoutOff": "Off",
   "settings.questionTimeoutSeconds": "{{seconds}}s",
   "settings.questionTimeoutMinutes": "{{minutes}}m",
+  "settings.sandboxAgent": "Agent credential sandbox",
+  "settings.sandboxAgentDescription":
+    "Isolate Agent processes with the OS sandbox ({{backend}}) so they cannot read or modify Lever’s database, pairing keys, or channel tokens.",
+  "settings.sandboxPlugin": "Plugin sandbox & egress allowlist",
+  "settings.sandboxPluginDescription":
+    "Isolate external plugin stdio backends and enforce declared connectOrigins through an authenticated loopback egress proxy.",
+  "settings.sandboxUnsupported": "No supported OS sandbox backend detected (macOS Seatbelt / Linux bwrap).",
   "permissionSetup.title": "Choose default permission mode",
   "permissionSetup.description":
     "Pick your default permission preference on first launch. Lever maps it to the equivalent permission level for each runtime across configuration points.",

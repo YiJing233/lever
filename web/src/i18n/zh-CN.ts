@@ -2595,6 +2595,13 @@ export const zhCN: Record<keyof typeof enUS, string> = {
   "settings.questionTimeoutOff": "关闭",
   "settings.questionTimeoutSeconds": "{{seconds}} 秒",
   "settings.questionTimeoutMinutes": "{{minutes}} 分钟",
+  "settings.sandboxAgent": "Agent 凭据隔离沙箱",
+  "settings.sandboxAgentDescription":
+    "使用系统沙箱（{{backend}}）阻止 Agent 进程读写 Lever 数据库、配对密钥与通道凭据，同时保持工作区与开发工具链可用。",
+  "settings.sandboxPlugin": "插件进程沙箱与网络白名单",
+  "settings.sandboxPluginDescription":
+    "隔离外部插件子进程的文件访问，并通过本地出口代理严格限制插件仅访问声明的 connectOrigins。",
+  "settings.sandboxUnsupported": "当前系统未检测到可用的 OS 沙箱后端（macOS Seatbelt / Linux bwrap）。",
   "permissionSetup.title": "选择默认权限模式",
   "permissionSetup.description":
     "首次启动时选择全局默认权限偏好，Lever 会在各个配置点自动对应到各运行时的等价权限级别。",
