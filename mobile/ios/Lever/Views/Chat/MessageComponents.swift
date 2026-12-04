@@ -805,7 +805,6 @@ struct InlineTopicCardView: View, Equatable {
     var store: LeverStore? = nil
     let agentSeed: String
     let onOpen: () -> Void
-    var onTogglePin: (() -> Void)? = nil
 
     static func == (lhs: InlineTopicCardView, rhs: InlineTopicCardView) -> Bool {
         lhs.topic == rhs.topic
@@ -814,7 +813,6 @@ struct InlineTopicCardView: View, Equatable {
             && lhs.agentAvatarSpec == rhs.agentAvatarSpec
             && lhs.deviceId == rhs.deviceId
             && lhs.agentSeed == rhs.agentSeed
-            && (lhs.onTogglePin != nil) == (rhs.onTogglePin != nil)
     }
 
     private var isSending: Bool { topic.status == "sending" }
@@ -855,51 +853,24 @@ struct InlineTopicCardView: View, Equatable {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            // Root prompt / title + Desktop-aligned Pin toggle button
-            HStack(alignment: .top, spacing: 8) {
-                Button {
-                    guard !isSending else { return }
-                    onOpen()
-                } label: {
-                    Text(topic.rootPrompt)
-                        .font(.system(size: 14.5, weight: .semibold))
-                        .foregroundStyle(LeverTheme.inkPrimary)
-                        .lineLimit(2)
-                        .multilineTextAlignment(.leading)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .disabled(isSending)
+        Button {
+            guard !isSending else { return }
+            onOpen()
+        } label: {
+            VStack(alignment: .leading, spacing: 9) {
+                // Root prompt / title
+                Text(topic.rootPrompt)
+                    .font(.system(size: 14.5, weight: .semibold))
+                    .foregroundStyle(LeverTheme.inkPrimary)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
 
-                if !isSending, let onTogglePin {
-                    Button {
-                        onTogglePin()
-                    } label: {
-                        Image(systemName: topic.isPinned ? "pin.fill" : "pin")
-                            .font(.system(size: 11.5, weight: topic.isPinned ? .semibold : .medium))
-                            .foregroundStyle(topic.isPinned ? LeverTheme.inkPrimary : LeverTheme.inkTertiary)
-                            .frame(width: 28, height: 24)
-                            .background(topic.isPinned ? LeverTheme.surfaceInset : .clear, in: Capsule())
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(topic.isPinned ? "取消置顶话题" : "置顶话题")
-                }
-            }
+                Rectangle()
+                    .fill(LeverTheme.hairline)
+                    .frame(height: 0.5)
 
-            Button {
-                guard !isSending else { return }
-                onOpen()
-            } label: {
-                VStack(alignment: .leading, spacing: 9) {
-                    Rectangle()
-                        .fill(LeverTheme.hairline)
-                        .frame(height: 0.5)
-
-                    // Compact Desktop-style recent reply previews
-                    VStack(alignment: .leading, spacing: 6) {
+                // Compact Desktop-style recent reply previews
+                VStack(alignment: .leading, spacing: 6) {
                     if !topic.previewLines.isEmpty {
                         ForEach(topic.previewLines.prefix(2)) { line in
                             HStack(alignment: .center, spacing: 7) {
@@ -1117,6 +1088,14 @@ struct InlineTopicCardView: View, Equatable {
 
                     Spacer(minLength: 4)
 
+                    if !isSending && topic.isPinned {
+                        Image(systemName: "pin.fill")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(LeverTheme.inkTertiary)
+                            .accessibilityLabel("已置顶")
+                            .transition(.opacity)
+                    }
+
                     if topic.isUnread {
                         Circle()
                             .fill(LeverTheme.unreadRed)
@@ -1129,24 +1108,22 @@ struct InlineTopicCardView: View, Equatable {
                 }
                 .frame(minHeight: 20)
                 .padding(.top, 2)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .disabled(isSending)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 13)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(LeverTheme.surface)
+            .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 15, style: .continuous)
+                    .strokeBorder(LeverTheme.hairlineStrong, lineWidth: 0.5)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+            .shadow(color: Color.black.opacity(0.03), radius: 6, x: 0, y: 2)
+            .animation(.easeOut(duration: 0.22), value: cardMotionKey)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 13)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(LeverTheme.surface)
-        .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 15, style: .continuous)
-                .strokeBorder(LeverTheme.hairlineStrong, lineWidth: 0.5)
-        )
-        .shadow(color: Color.black.opacity(0.03), radius: 6, x: 0, y: 2)
-        .animation(.easeOut(duration: 0.22), value: cardMotionKey)
+        .buttonStyle(.plain)
+        .disabled(isSending)
     }
 }
 

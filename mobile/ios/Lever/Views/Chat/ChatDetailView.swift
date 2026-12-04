@@ -1563,15 +1563,6 @@ struct ChatDetailView: View {
                         isPrivate: currentIsPrivate,
                         topicId: topic.id
                     ))
-                },
-                onTogglePin: isPendingTopic ? nil : {
-                    withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
-                        store.toggleTopicPin(
-                            deviceId: route.deviceId,
-                            topicId: topic.id,
-                            title: topic.title
-                        )
-                    }
                 }
             )
             .equatable()
@@ -1580,6 +1571,7 @@ struct ChatDetailView: View {
                 anchor: .bottom,
                 highlightCornerRadius: item.shouldHighlight ? 15 : nil
             )
+            .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 15, style: .continuous))
             .contextMenu {
                 if !isPendingTopic {
                     Button {
