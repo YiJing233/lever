@@ -38,6 +38,7 @@ export default defineConfig(({ command, mode }) => {
     },
     // The iOS app loads the note editor from its bundle with relative paths.
     base: mode === "mobile-note" ? "./" : "/",
+    publicDir: mode === "mobile-note" ? false : "public",
     build: {
       target: "es2022",
       ...(mode === "hub"

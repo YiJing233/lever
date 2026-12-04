@@ -53,6 +53,11 @@ import type { Theme } from "@/hooks/useTheme";
 import { deviceLink } from "./client";
 import { deviceStatus, type Workspace } from "./HubApp";
 import { HubDeviceIcon, LeverMark, roleLabel } from "./ui";
+import {
+  disableBrowserWebPush,
+  enableBrowserWebPush,
+  isWebPushSupported,
+} from "./webPush";
 
 const ACCESS_LABELS: Record<string, string> = {
   chat: "对话",
@@ -669,11 +674,23 @@ export function ProfilePanel({
     enabled: ws.transport.kind === "mobile",
     queryFn: () => ws.transport.request<PushSettings>(ws.path + "/push"),
   });
+  const webPush = useQuery({
+    queryKey: [ws.key, "web-push"],
+    enabled: browser,
+    queryFn: () =>
+      ws.transport.request<{
+        enabled: boolean;
+        notifyRequests: boolean;
+        notifyResults: boolean;
+        notifyFailures: boolean;
+      }>("/api/push/web"),
+  });
+  const webPushSupported = isWebPushSupported();
 
   const showGeneral = section === "all" || section === "general";
   const showNotifications =
     (section === "all" || section === "notifications") &&
-    ws.transport.kind === "mobile";
+    (ws.transport.kind === "mobile" || browser);
   const showSessions = (section === "all" || section === "sessions") && browser;
   const showAccount = section === "all" || section === "account";
 
@@ -766,39 +783,102 @@ export function ProfilePanel({
         {showNotifications && (
           <section className="settings-category">
             <h2 className="hub-heading-clearance">推送通知</h2>
-            <SettingsGroup title="移动通知">
-              <SettingsRow
-                id="hub-push-switch"
-                title="锁屏通知"
-                description={
-                  !ws.origin && ws.transport.kind === "mobile"
-                    ? "局域网直连模式不支持锁屏推送，接入 Lever Hub 后可开启"
-                    : push.data && !push.data.available
-                      ? "请在 Hub 配置此平台的推送服务"
-                      : "待审批、运行失败与完成时及时推送"
-                }
-              >
-                <Switch
+            {ws.transport.kind === "mobile" && (
+              <SettingsGroup title="移动通知">
+                <SettingsRow
                   id="hub-push-switch"
-                  aria-label="锁屏通知"
-                  checked={push.data?.enabled ?? false}
-                  disabled={
-                    !push.data || (!push.data.available && !push.data.enabled)
+                  title="锁屏通知"
+                  description={
+                    !ws.origin && ws.transport.kind === "mobile"
+                      ? "局域网直连模式不支持锁屏推送，接入 Lever Hub 后可开启"
+                      : push.data && !push.data.available
+                        ? "请在 Hub 配置此平台的推送服务"
+                        : "待审批、运行失败与完成时及时推送"
                   }
-                  onCheckedChange={(enabled) =>
-                    void ws.act(async () => {
-                      await call("Mobile.SetPush", enabled);
-                      await push.refetch();
-                    })
+                >
+                  <Switch
+                    id="hub-push-switch"
+                    aria-label="锁屏通知"
+                    checked={push.data?.enabled ?? false}
+                    disabled={
+                      !push.data || (!push.data.available && !push.data.enabled)
+                    }
+                    onCheckedChange={(enabled) =>
+                      void ws.act(async () => {
+                        await call("Mobile.SetPush", enabled);
+                        await push.refetch();
+                      })
+                    }
+                  />
+                </SettingsRow>
+                {push.error && (
+                  <p role="alert" className="py-2 text-xs text-destructive">
+                    {String(push.error)}
+                  </p>
+                )}
+              </SettingsGroup>
+            )}
+            {browser && (
+              <SettingsGroup title="浏览器后台推送">
+                <SettingsRow
+                  id="hub-web-push-switch"
+                  title="关闭标签页后继续提醒"
+                  description={
+                    !webPushSupported
+                      ? "需要 HTTPS 或 localhost 安全上下文与支持 Web Push 的浏览器"
+                      : "即使关闭 Hub 网页标签，待审批、任务失败和完成仍会通过浏览器推送提醒"
                   }
-                />
-              </SettingsRow>
-              {push.error && (
-                <p role="alert" className="py-2 text-xs text-destructive">
-                  {String(push.error)}
-                </p>
-              )}
-            </SettingsGroup>
+                >
+                  <div className="flex items-center gap-2">
+                    {webPush.data?.enabled && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() =>
+                          void ws.act(async () => {
+                            await ws.transport.request(
+                              "/api/push/web/test",
+                              "POST",
+                            );
+                            toast.success("测试推送已发送");
+                          })
+                        }
+                      >
+                        发送测试
+                      </Button>
+                    )}
+                    <Switch
+                      id="hub-web-push-switch"
+                      aria-label="浏览器后台推送"
+                      checked={webPush.data?.enabled ?? false}
+                      disabled={!webPushSupported || webPush.isLoading}
+                      onCheckedChange={(enabled) =>
+                        void ws.act(async () => {
+                          if (enabled) {
+                            await enableBrowserWebPush(
+                              ws.transport.request.bind(ws.transport),
+                            );
+                            toast.success("已开启浏览器后台推送");
+                          } else {
+                            await disableBrowserWebPush(
+                              ws.transport.request.bind(ws.transport),
+                            );
+                            toast.success("已关闭浏览器后台推送");
+                          }
+                          await webPush.refetch();
+                        })
+                      }
+                    />
+                  </div>
+                </SettingsRow>
+                {webPush.error && (
+                  <p role="alert" className="py-2 text-xs text-destructive">
+                    {String(webPush.error)}
+                  </p>
+                )}
+              </SettingsGroup>
+            )}
           </section>
         )}
 

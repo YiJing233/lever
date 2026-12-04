@@ -51,9 +51,10 @@ type Hub struct {
 	tlsPin           string
 	quicPort         int
 	hashSlots        chan struct{}
-	push             *pushclient.Providers
-	realtime         *realtime.Broker
-	clearPendingSeq  atomic.Int64
+	push                 *pushclient.Providers
+	realtime             *realtime.Broker
+	clearPendingSeq      atomic.Int64
+	allowLoopbackWebPush bool
 }
 type deviceKey struct{ space, device string }
 type attempts struct {
@@ -459,6 +460,9 @@ func ResetPassword(dir, user, password string) error {
 		if _, err := tx.Exec("UPDATE users SET salt=?, verifier=? WHERE id=?", salt, verifier, uid); err != nil {
 			return err
 		}
+		if _, err := tx.Exec("DELETE FROM webpush_subscriptions WHERE user_id=?", uid); err != nil {
+			return err
+		}
 		_, err := tx.Exec("DELETE FROM sessions WHERE user_id=?", uid)
 		return err
 	})
@@ -576,4 +580,7 @@ CREATE TABLE IF NOT EXISTS cleared_cursors(space_id TEXT NOT NULL,user_id TEXT N
 CREATE TABLE IF NOT EXISTS mailbox(seq INTEGER PRIMARY KEY AUTOINCREMENT,space_id TEXT NOT NULL,node_id TEXT NOT NULL,id TEXT NOT NULL,user_id TEXT NOT NULL,origin TEXT NOT NULL,data TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'queued',result TEXT NOT NULL DEFAULT '',created INTEGER NOT NULL,expires INTEGER NOT NULL,UNIQUE(space_id,node_id,id),FOREIGN KEY(space_id,node_id) REFERENCES devices ON DELETE CASCADE);
 CREATE INDEX IF NOT EXISTS mailbox_queue ON mailbox(space_id,node_id,status,seq);
 CREATE TABLE IF NOT EXISTS mailbox_assets(space_id TEXT NOT NULL,node_id TEXT NOT NULL,hash TEXT NOT NULL,name TEXT NOT NULL,size INTEGER NOT NULL,used INTEGER NOT NULL DEFAULT 0,expires INTEGER NOT NULL,PRIMARY KEY(space_id,node_id,hash),FOREIGN KEY(space_id,node_id) REFERENCES devices ON DELETE CASCADE);
+CREATE TABLE IF NOT EXISTS webpush_vapid(singleton INTEGER PRIMARY KEY CHECK(singleton=1),private_key BLOB NOT NULL,public_key BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS webpush_subscriptions(user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,session_id TEXT NOT NULL,endpoint TEXT NOT NULL,p256dh TEXT NOT NULL,auth TEXT NOT NULL,notify_requests INTEGER NOT NULL DEFAULT 1,notify_results INTEGER NOT NULL DEFAULT 1,notify_failures INTEGER NOT NULL DEFAULT 1,updated_at INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(user_id,session_id));
+CREATE TABLE IF NOT EXISTS webpush_sent(user_id TEXT NOT NULL,host TEXT NOT NULL,kind TEXT NOT NULL,object TEXT NOT NULL,status TEXT NOT NULL,sent_at INTEGER NOT NULL,PRIMARY KEY(user_id,host,kind,object,status));
 PRAGMA user_version=1;`

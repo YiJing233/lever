@@ -144,8 +144,10 @@ func (h *Hub) refreshHot(ctx context.Context, k deviceKey, user string, generati
 	// Do not replay old results on first pairing. The durable native hot page
 	// supplies delivery-time visibility and status for all visible chats.
 	publicChats := map[string]bool{}
+	chatTitles := map[string]string{}
 	for _, c := range index.Chats {
 		publicChats[c.ID] = true
+		chatTitles[c.ID] = c.Title
 	}
 	conversations := map[string]model.Conversation{}
 	for _, c := range index.Conversations {
@@ -160,13 +162,17 @@ func (h *Hub) refreshHot(ctx context.Context, k deviceKey, user string, generati
 				continue
 			}
 			changed[run.ID] = true
-			if r := (p.Record{Kind: "run", ID: run.ID, ChatID: run.ChatID, Status: run.Status, Superseded: run.Superseded}); noticeKind(r) != "" {
+			runTitle := session.Title
+			if runTitle == "" {
+				runTitle = chatTitles[run.ChatID]
+			}
+			if r := (p.Record{Kind: "run", ID: run.ID, ChatID: run.ChatID, Status: run.Status, Title: runTitle, Superseded: run.Superseded}); noticeKind(r) != "" {
 				result = append(result, r)
 			}
 		}
 		for _, q := range requests {
 			if changed[q.RunID] && q.Status == "pending" {
-				result = append(result, p.Record{Kind: "request", ID: q.ID, ChatID: q.ChatID, Status: q.Status})
+				result = append(result, p.Record{Kind: "request", ID: q.ID, ChatID: q.ChatID, Type: q.Kind, Title: q.Title, Status: q.Status})
 			}
 		}
 		return result

@@ -1383,7 +1383,7 @@ function Workbench({
                     <Settings2 data-icon="inline-start" />
                     <span className="truncate">外观与对话</span>
                   </Button>
-                  {transport.kind === "mobile" && (
+                  {(transport.kind === "mobile" || browser) && (
                     <Button
                       type="button"
                       variant="ghost"

@@ -143,6 +143,11 @@ func (h *Hub) Handler(assets fs.FS) http.Handler {
 	m.HandleFunc("PUT /api/spaces/{space}/push", h.handler("controller", h.pushDevice))
 	m.HandleFunc("PATCH /api/spaces/{space}/push", h.handler("controller", h.pushDevice))
 	m.HandleFunc("DELETE /api/spaces/{space}/push", h.handler("controller", h.pushDevice))
+	m.HandleFunc("GET /api/push/web/vapid-key", h.handler("browser", h.webPushVAPIDKey))
+	m.HandleFunc("GET /api/push/web", h.handler("browser", h.webPushSubscription))
+	m.HandleFunc("PUT /api/push/web", h.handler("browser", h.webPushSubscription))
+	m.HandleFunc("DELETE /api/push/web", h.handler("browser", h.webPushSubscription))
+	m.HandleFunc("POST /api/push/web/test", h.handler("browser", h.webPushTest))
 	m.HandleFunc("GET /api/spaces/{space}/read", h.handler("controller", h.readCursors))
 	m.HandleFunc("POST /api/spaces/{space}/read", h.handler("controller", h.markRead))
 	m.HandleFunc("GET /api/spaces/{space}/cleared", h.handler("controller", h.clearedCursors))
@@ -160,6 +165,17 @@ func (h *Hub) Handler(assets fs.FS) http.Handler {
 	if assets != nil {
 		files := http.FileServerFS(assets)
 		m.Handle("GET /assets/", files)
+		m.HandleFunc("GET /sw.js", func(w http.ResponseWriter, r *http.Request) {
+			data, err := fs.ReadFile(assets, "sw.js")
+			if err != nil {
+				http.NotFound(w, r)
+				return
+			}
+			w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
+			w.Header().Set("Cache-Control", "no-cache")
+			w.Header().Set("Service-Worker-Allowed", "/")
+			_, _ = w.Write(data)
+		})
 		m.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path != "/" && r.URL.Path != "/pair" && !strings.HasPrefix(r.URL.Path, "/s/") {
 				http.NotFound(w, r)
@@ -450,6 +466,7 @@ func (h *Hub) me(w http.ResponseWriter, r *http.Request, a principal) error {
 	return send(w, out)
 }
 func (h *Hub) logout(w http.ResponseWriter, r *http.Request, a principal) error {
+	_, _ = h.db.Exec("DELETE FROM webpush_subscriptions WHERE user_id=? AND session_id=?", a.user, a.session)
 	_, err := h.db.Exec("DELETE FROM sessions WHERE id=?", a.session)
 	if err != nil {
 		return err
@@ -494,6 +511,7 @@ func (h *Hub) sessions(w http.ResponseWriter, r *http.Request, a principal) erro
 	return send(w, out)
 }
 func (h *Hub) revokeSession(w http.ResponseWriter, r *http.Request, a principal) error {
+	_, _ = h.db.Exec("DELETE FROM webpush_subscriptions WHERE user_id=? AND session_id=?", a.user, r.PathValue("id"))
 	_, err := h.db.Exec("DELETE FROM sessions WHERE user_id=? AND id=?", a.user, r.PathValue("id"))
 	if err != nil {
 		return err

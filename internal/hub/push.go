@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -390,6 +391,49 @@ func (h *Hub) queuePagePush(tx *sql.Tx, a principal, r p.Record, path string) er
 		WHERE p.space_id=? AND d.user_id=? AND d.revoked=0 AND d.role='controller' AND `+filterCol+`=1
 		ON CONFLICT(space_id,recipient,host,kind,object) DO UPDATE SET status=excluded.status,due=excluded.due,expires=excluded.expires,source_page=excluded.source_page,attempts=0`,
 		a.device, r.Kind, r.ID, r.Status, now.Unix(), now.Add(24*time.Hour).Unix(), path, a.space, a.user)
+	if err == nil {
+		// Suppress browser Web Push while the host desktop is actively in use,
+		// and deduplicate per (user, host, kind, object, status) so hot-cache
+		// page revisions never re-fire old notifications.
+		var desktopActiveUntil int64
+		_ = tx.QueryRow("SELECT desktop_active_until FROM devices WHERE space_id=? AND id=?", a.space, a.device).Scan(&desktopActiveUntil)
+		if desktopActiveUntil <= now.Unix() {
+			_, _ = tx.Exec("DELETE FROM webpush_sent WHERE sent_at < ?", now.Add(-7*24*time.Hour).Unix())
+			res, sentErr := tx.Exec(`INSERT OR IGNORE INTO webpush_sent(user_id,host,kind,object,status,sent_at) VALUES(?,?,?,?,?,?)`,
+				a.user, a.device, r.Kind, r.ID, r.Status, now.Unix())
+			if sentErr == nil {
+				if inserted, _ := res.RowsAffected(); inserted > 0 {
+					title := "Lever"
+					body := "任务有新状态"
+					switch kind {
+					case "request":
+						title = "Lever 待处理"
+						if r.Type == "question" {
+							body = "有 Agent 提问等待你回答"
+						} else {
+							body = "有 Agent 审批请求等待你确认"
+						}
+					case "failure":
+						title = "Lever 执行异常"
+						body = "有任务执行失败或中断，点击查看"
+					case "result":
+						title = "Lever 任务完成"
+						body = "有任务已完成，点击查看结果"
+					}
+					if strings.TrimSpace(r.Title) != "" {
+						body = clipRunes(r.Title, 80)
+					}
+					h.DispatchWebPushUser(a.user, kind, WebPushPayload{
+						Kind:  kind,
+						Title: title,
+						Body:  body,
+						Tag:   fmt.Sprintf("lever:%s:%s", kind, r.ID),
+						URL:   "/",
+					})
+				}
+			}
+		}
+	}
 	return err
 }
 
