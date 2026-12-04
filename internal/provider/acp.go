@@ -73,7 +73,9 @@ type acpRuntime struct {
 	err              error
 	output           *antigravityOutput
 	preset           *antigravityPreset
+	syncSettings     func()
 	cleanup          func()
+	sessionDB        *antigravitySessionDB
 	dshFlash         bool
 }
 
@@ -138,7 +140,7 @@ func openACPOptions(ctx context.Context, config model.Provider, cwd string, sink
 		if nativeCLI {
 			c.preset = antigravityCLIPreset(permission)
 		}
-		cmd, c.cleanup, err = antigravityCommand(ctx, config, path, cwd, c.preset, processPerSession)
+		cmd, c.syncSettings, c.cleanup, err = antigravityCommand(ctx, config, path, cwd, c.preset, processPerSession)
 		if err != nil {
 			cancel()
 			return nil, false, err
@@ -294,17 +296,36 @@ func acpDirectoryContext(caps model.ProviderCapabilities) bool {
 	return !caps.MultiRoot && caps.Files
 }
 
-func (c *acpRuntime) sessionState(ctx context.Context, cwd, native string, directories []string, servers []acp.McpServer) (acpState, error) {
+func acpSupportsSystemPromptAppend(initial acp.InitializeResponse) bool {
+	if initial.AgentCapabilities.Meta == nil {
+		return false
+	}
+	agy := obj(initial.AgentCapabilities.Meta["antigravity"])
+	sp := obj(agy["systemPrompt"])
+	return sp["append"] == true
+}
+
+func (c *acpRuntime) sessionState(ctx context.Context, cwd, native string, directories []string, servers []acp.McpServer, systemPromptAppend ...string) (acpState, error) {
 	if servers == nil {
 		servers = []acp.McpServer{}
 	}
-	var meta map[string]any
+	var agyMeta object
 	if c.output != nil && c.initial.AgentInfo != nil {
 		switch c.initial.AgentInfo.Version {
 		case "1.4.2", "1.4.3", "1.4.4", "1.4.5":
 			// These versions otherwise write a system skill into the workspace.
-			meta = object{"antigravity": object{"disabledTools": []string{"run_workflow"}}}
+			agyMeta = object{"disabledTools": []string{"run_workflow"}}
 		}
+	}
+	if len(systemPromptAppend) > 0 && systemPromptAppend[0] != "" && acpSupportsSystemPromptAppend(c.initial) {
+		if agyMeta == nil {
+			agyMeta = object{}
+		}
+		agyMeta["systemPrompt"] = object{"append": systemPromptAppend[0]}
+	}
+	var meta map[string]any
+	if len(agyMeta) > 0 {
+		meta = object{"antigravity": agyMeta}
 	}
 	if native == "" {
 		return acp.SendRequest[acpState](c.conn, ctx, "session/new", acp.NewSessionRequest{Meta: meta, Cwd: cwd, AdditionalDirectories: directories, McpServers: servers})
@@ -562,7 +583,35 @@ func (c *acpRuntime) applySelection(ctx context.Context, state *acpState, select
 	return nil
 }
 
-func runACP(ctx context.Context, in Input, sink Sink) error {
+func (c *acpRuntime) resetTurnState(sink Sink, assets, runID string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.sink = sink
+	c.assets = assets
+	c.runID = runID
+	c.active = false
+	c.modeTouched = false
+	c.promptStarted = nil
+	c.compacted = false
+	c.items = map[string]model.Item{}
+	c.tools = map[string]*acpToolState{}
+	c.subagents = map[string]*subagent{}
+	c.imageBudget = newTurnImageBudget()
+	c.imageSeq = 0
+	c.generatedImages = nil
+	c.firstGeneratedID = ""
+	c.lastTextID = ""
+	c.textEndedWithEmbed = false
+	c.textID = ""
+	c.textMessageID = ""
+	c.nextMsg = 0
+	c.err = nil
+	if c.antigravity {
+		c.background = newAntigravityBackground()
+	}
+}
+
+func runACP(ctx context.Context, in Input, sink Sink) (err error) {
 	if in.Recovery != nil && in.Recovery.Continue {
 		if in.Session.NativeID == "" {
 			return errors.New("Cannot continue ACP reply without a native session")
@@ -574,17 +623,95 @@ func runACP(ctx context.Context, in Input, sink Sink) error {
 	if isTraeCLI(in.Provider) {
 		in.Provider.Args = traeSkillArguments(in.Provider.Args, in.Skills)
 	}
+	stateDir, _ := ctx.Value(stateDirKey{}).(string)
+	poolEnabled := in.Provider.Type == "antigravity" && stateDir != "" && in.Session.ID != "" && in.Recovery == nil && defaultACPPool.maxIdle() > 0
 	setupAction := sessionSetupAction(in.Session.NativeID != "")
-	c, err := openACP(withSandboxInput(ctx, in), in.Provider, cwd, sink, in.Selection.Permission)
-	if err != nil {
-		var timedOut setupTimeoutErr
-		if ctx.Err() == nil && errors.As(err, &timedOut) {
-			return formatTimeoutError(in.Provider, timedOut.timeout, setupAction)
+	execPath, execErr := Executable(ctx, in.Provider)
+	computeDirs := func(caps model.ProviderCapabilities, agyCLI bool) (dirs, contextDirs []string) {
+		dirs = additionalDirectories(in.Session.Scope)
+		if acpDirectoryContext(caps) {
+			contextDirs, dirs = dirs, nil
 		}
-		return err
+		if agyCLI && caps.MultiRoot && in.Skills.AntigravityCatalogRoot != "" {
+			dirs = append(dirs, in.Skills.AntigravityCatalogRoot)
+		}
+		if caps.MultiRoot && in.Skills.AntigravityRoot != "" {
+			dirs = append(dirs, in.Skills.AntigravityRoot)
+		}
+		return dirs, contextDirs
 	}
-	defer c.close()
-	c.assets, c.runID = in.Assets, in.RunID
+	var res *acpResident
+	reused := false
+	if prev, ok := defaultACPPool.take(stateDir, in.Session.ID); ok {
+		prevCaps := prev.c.capabilities()
+		prevDirs, _ := computeDirs(prevCaps, prev.c.agyCLI)
+		prevHasSP := prev.c.antigravity && acpSupportsSystemPromptAppend(prev.c.initial)
+		if poolEnabled && execErr == nil && prev.nativeID != "" &&
+			(in.Session.NativeID == "" || prev.nativeID == in.Session.NativeID) &&
+			prev.fingerprint == acpLaunchFingerprint(in, execPath, cwd, prevDirs, prevHasSP) &&
+			prev.stopIdle() {
+			if prev.mcpRelay != nil {
+				if relayErr := prev.mcpRelay.set(in.MCPURL, in.MCPToken); relayErr != nil {
+					prev.close()
+					prev = nil
+				}
+			} else if in.MCPURL != "" {
+				prev.close()
+				prev = nil
+			}
+			if prev != nil {
+				res = prev
+				reused = true
+			}
+		} else {
+			prev.close()
+		}
+	}
+	var c *acpRuntime
+	if reused {
+		c = res.c
+		c.resetTurnState(sink, in.Assets, in.RunID)
+	} else {
+		openCtx := withSandboxInput(ctx, in)
+		if poolEnabled {
+			openCtx = withSandboxInput(context.WithoutCancel(ctx), in)
+		}
+		var openErr error
+		c, openErr = openACP(openCtx, in.Provider, cwd, sink, in.Selection.Permission)
+		if openErr != nil {
+			var timedOut setupTimeoutErr
+			if ctx.Err() == nil && errors.As(openErr, &timedOut) {
+				return formatTimeoutError(in.Provider, timedOut.timeout, setupAction)
+			}
+			return openErr
+		}
+		c.assets, c.runID = in.Assets, in.RunID
+		res = &acpResident{
+			c:          c,
+			providerID: in.Provider.ID,
+			cwd:        cwd,
+		}
+	}
+	stopWatch, interrupted := watchTurnCancel(ctx, c.process, c.cancel)
+	canPark := false
+	defer func() {
+		stopWatch()
+		c.mu.Lock()
+		modeTouched := c.modeTouched
+		c.mu.Unlock()
+		if poolEnabled && canPark && err == nil && ctx.Err() == nil && !interrupted.Load() && !modeTouched && res.nativeID != "" && res.alive() {
+			c.mu.Lock()
+			c.active = false
+			c.sink = nil
+			c.mu.Unlock()
+			if res.mcpRelay != nil {
+				res.mcpRelay.clear()
+			}
+			defaultACPPool.park(stateDir, in.Session.ID, res)
+			return
+		}
+		res.close()
+	}()
 	caps := c.capabilities()
 	if in.Steers != nil {
 		state := SteerUnavailable
@@ -598,58 +725,83 @@ func runACP(ctx context.Context, in Input, sink Sink) error {
 	if len(in.Profile.Skills) > 0 && !acpSkillContext(in.Provider) {
 		return errors.New("This ACP runtime does not support Agent skill directories")
 	}
-	directories := additionalDirectories(in.Session.Scope)
-	var contextDirectories []string
-	if acpDirectoryContext(caps) {
-		contextDirectories, directories = directories, nil
-	}
-	if c.agyCLI && caps.MultiRoot && in.Skills.AntigravityCatalogRoot != "" {
-		directories = append(directories, in.Skills.AntigravityCatalogRoot)
-	}
+	directories, contextDirectories := computeDirs(caps, c.agyCLI)
 	c.mu.Lock()
 	c.nativeSkills = slices.Clone(in.Skills.NativeSkills)
 	c.disabledSkills = slices.Clone(in.Skills.Disabled)
 	if caps.MultiRoot && in.Skills.AntigravityRoot != "" {
-		directories = append(directories, in.Skills.AntigravityRoot)
 		c.skillCommands = make(map[string]bool, len(in.Skills.AntigravitySkills))
 		for _, name := range in.Skills.AntigravitySkills {
 			c.skillCommands[name] = true
 		}
+	} else {
+		c.skillCommands = nil
 	}
 	c.mu.Unlock()
-	servers := []acp.McpServer{}
-	if in.MCPURL != "" {
-		if c.initial.AgentCapabilities.McpCapabilities.Http {
-			servers = append(servers, acp.McpServer{Http: &acp.McpServerHttpInline{Name: "lever", Url: in.MCPURL, Headers: []acp.HttpHeader{{Name: "Authorization", Value: "Bearer " + in.MCPToken}}}})
-		} else {
-			stdio, err := mcpStdioServer(in.MCPURL, in.MCPToken)
-			if err != nil {
-				return err
-			}
-			servers = append(servers, stdio)
-		}
-	} else if in.RequireMCP {
-		return errors.New("This ACP runtime does not support the MCP connection required by this message")
-	}
 	timeout := setupTimeout(in.Provider)
-	setup, stop := context.WithTimeout(c.ctx, timeout)
+	setup, stop := context.WithTimeout(ctx, timeout)
 	defer stop()
-	state, err := c.sessionState(setup, cwd, in.Session.NativeID, directories, servers)
-	if err != nil {
-		return c.setupFailure(c.ctx, setup, timeout, setupAction, err)
+	var state acpState
+	var native string
+	var systemPromptAppend string
+	if reused {
+		state = res.state
+		native = res.nativeID
+		systemPromptAppend = res.systemPromptAppend
+		canPark = true
+	} else {
+		servers := []acp.McpServer{}
+		httpMCP := c.initial.AgentCapabilities.McpCapabilities.Http
+		if in.MCPURL != "" {
+			if httpMCP {
+				mcpURL, mcpToken := in.MCPURL, in.MCPToken
+				if poolEnabled && caps.Resume {
+					relay, relayErr := newHTTPMCPRelay(in.MCPURL, in.MCPToken)
+					if relayErr != nil {
+						return relayErr
+					}
+					res.mcpRelay = relay
+					mcpURL, mcpToken = relay.endpoint()
+				}
+				servers = append(servers, acp.McpServer{Http: &acp.McpServerHttpInline{Name: "lever", Url: mcpURL, Headers: []acp.HttpHeader{{Name: "Authorization", Value: "Bearer " + mcpToken}}}})
+			} else {
+				stdio, err := mcpStdioServer(in.MCPURL, in.MCPToken)
+				if err != nil {
+					return err
+				}
+				servers = append(servers, stdio)
+			}
+		} else if in.RequireMCP {
+			return errors.New("This ACP runtime does not support the MCP connection required by this message")
+		}
+		if in.Provider.Type == "antigravity" && in.Profile.Instructions != "" && acpSupportsSystemPromptAppend(c.initial) {
+			systemPromptAppend = in.Profile.Instructions
+		}
+		state, err = c.sessionState(setup, cwd, in.Session.NativeID, directories, servers, systemPromptAppend)
+		if err != nil {
+			return c.setupFailure(ctx, setup, timeout, setupAction, err)
+		}
+		native = in.Session.NativeID
+		if native == "" {
+			native = string(state.SessionID)
+		} else if state.SessionID != "" && string(state.SessionID) != native {
+			return errors.New("ACP runtime restored a different native session")
+		}
+		if native == "" {
+			return errors.New("ACP runtime returned an empty native session ID")
+		}
+		c.mu.Lock()
+		c.session = acp.SessionId(native)
+		c.mu.Unlock()
+		res.state = state
+		res.dirs = directories
+		res.nativeID = native
+		res.systemPromptAppend = systemPromptAppend
+		if execErr == nil && caps.Resume && (in.MCPURL == "" || httpMCP) {
+			res.fingerprint = acpLaunchFingerprint(in, execPath, cwd, directories, c.antigravity && acpSupportsSystemPromptAppend(c.initial))
+			canPark = true
+		}
 	}
-	native := in.Session.NativeID
-	if native == "" {
-		native = string(state.SessionID)
-	} else if state.SessionID != "" && string(state.SessionID) != native {
-		return errors.New("ACP runtime restored a different native session")
-	}
-	if native == "" {
-		return errors.New("ACP runtime returned an empty native session ID")
-	}
-	c.mu.Lock()
-	c.session = acp.SessionId(native)
-	c.mu.Unlock()
 	if caps.Resume {
 		if err = sink.Bind(native); err != nil {
 			return err
@@ -660,17 +812,20 @@ func runACP(ctx context.Context, in Input, sink Sink) error {
 		selection.Permission = c.preset.nativeMode
 	}
 	if err = c.applySelection(setup, &state, selection); err != nil {
-		return c.setupFailure(c.ctx, setup, timeout, setupAction, err)
+		return c.setupFailure(ctx, setup, timeout, setupAction, err)
 	}
+	res.state = state
 	name, argument := in.command()
+	leadName, _ := Command(in.Text, false, false)
 	var advertised []model.NativeCommand
-	if name != "" || (caps.MultiRoot && len(in.Skills.AntigravitySkills) > 0) {
+	if name != "" || leadName != "" || (caps.MultiRoot && len(in.Skills.AntigravitySkills) > 0) {
 		advertised = c.initialCommands(setup, c.session)
-		if name != "" && advertised == nil && in.Session.Runtime != nil && in.Session.Runtime.Commands != nil {
+		if (name != "" || leadName != "") && advertised == nil && in.Session.Runtime != nil && in.Session.Runtime.Commands != nil {
 			advertised = *in.Session.Runtime.Commands
 		}
 	}
 	nativeCommand := hasCommand(advertised, name)
+	leadingNative := !nativeCommand && leadName != "" && !isCoreNativeCommand(leadName) && hasCommand(advertised, leadName)
 	if !nativeCommand && (name == "goal" || name == "loop" || name == "compact") {
 		return fmt.Errorf("This ACP session does not advertise /%s", name)
 	}
@@ -678,7 +833,11 @@ func runACP(ctx context.Context, in Input, sink Sink) error {
 		return errors.New("Antigravity /goal requires an objective")
 	}
 	alreadyPrompted := acpAlreadyPrompted(in)
-	prompt, err := acpPrompt(in, caps, advertised)
+	promptInput := in
+	if systemPromptAppend != "" {
+		promptInput.Profile.Instructions = ""
+	}
+	prompt, err := acpPromptWithLeadingCommand(promptInput, caps, advertised, leadingNative)
 	if err != nil {
 		return err
 	}
@@ -752,6 +911,9 @@ func runACP(ctx context.Context, in Input, sink Sink) error {
 	var outcome func(acp.StopReason) error
 	if in.Provider.Type == "antigravity" {
 		sessionDB := openAntigravitySessionDB(c.ctx, in.Provider, native)
+		c.mu.Lock()
+		c.sessionDB = sessionDB
+		c.mu.Unlock()
 		outcome = watchAntigravityOutcomeDB(c.ctx, sessionDB)
 		if c.background != nil {
 			c.mu.Lock()
@@ -761,6 +923,9 @@ func runACP(ctx context.Context, in Input, sink Sink) error {
 		}
 	}
 	err = c.prompt(ctx, prompt, outcome, in.Steers)
+	if c.syncSettings != nil {
+		c.syncSettings()
+	}
 	if err == nil && caps.Resume && in.ProfileUpdatedAt != "" {
 		c.mu.Lock()
 		compacted := c.compacted
@@ -835,6 +1000,10 @@ func acpAlreadyPrompted(in Input) bool {
 }
 
 func acpPrompt(in Input, caps model.ProviderCapabilities, advertised []model.NativeCommand) ([]acp.ContentBlock, error) {
+	return acpPromptWithLeadingCommand(in, caps, advertised, false)
+}
+
+func acpPromptWithLeadingCommand(in Input, caps model.ProviderCapabilities, advertised []model.NativeCommand, preserveLeadingCommand bool) ([]acp.ContentBlock, error) {
 	var skills []string
 	if caps.MultiRoot && len(in.Skills.AntigravitySkills) > 0 {
 		refs := make([]model.Reference, 0, len(in.References))
@@ -850,9 +1019,39 @@ func acpPrompt(in Input, caps model.ProviderCapabilities, advertised []model.Nat
 		}
 		in.References = refs
 	}
-	text := in.Message()
-	if in.Profile.Instructions != "" && !acpAlreadyPrompted(in) {
-		text = "Agent instructions:\n" + in.Profile.Instructions + "\n\nUser message:\n" + text
+	var text string
+	if preserveLeadingCommand {
+		// Keep leading slash command (e.g. /browser ...) at the very start of
+		// the first text block even when attachments, references, history, or
+		// Agent instructions are present so the ACP runtime still expands it.
+		var trailing []string
+		if in.Profile.Instructions != "" && !acpAlreadyPrompted(in) {
+			trailing = append(trailing, "Agent instructions:\n"+in.Profile.Instructions)
+		}
+		if in.HistoryContext != "" {
+			trailing = append(trailing, in.HistoryContext)
+		}
+		if in.ChannelPrompt != "" {
+			trailing = append(trailing, "<channel-instructions>\n"+in.ChannelPrompt+"\n</channel-instructions>")
+		}
+		if in.TaskPrompt != "" {
+			trailing = append(trailing, "<turn-task>\n"+in.TaskPrompt+"\n</turn-task>")
+		}
+		if in.DelegationContext != "" {
+			trailing = append(trailing, in.DelegationContext)
+		}
+		bare := in
+		bare.Text = strings.TrimSpace(in.Text)
+		bare.HistoryContext, bare.ChannelPrompt, bare.TaskPrompt, bare.DelegationContext = "", "", "", ""
+		text = bare.Message()
+		if len(trailing) > 0 {
+			text += "\n\n" + strings.Join(trailing, "\n\n")
+		}
+	} else {
+		text = in.Message()
+		if in.Profile.Instructions != "" && !acpAlreadyPrompted(in) {
+			text = "Agent instructions:\n" + in.Profile.Instructions + "\n\nUser message:\n" + text
+		}
 	}
 	// Antigravity expands consecutive skill commands only at the start of
 	// the first text block, before Agent instructions and handoff history.
@@ -941,7 +1140,11 @@ func (c *acpRuntime) handle(ctx context.Context, method string, raw json.RawMess
 			return nil, acp.NewInvalidParams(err.Error())
 		}
 		c.mu.Lock()
-		active := c.active && params.SessionId == c.session
+		sameSession := params.SessionId == c.session
+		if !sameSession && c.antigravity && c.sessionDB != nil && params.SessionId != "" {
+			sameSession = c.sessionDB.ownsChildSession(string(c.session), string(params.SessionId))
+		}
+		active := c.active && sameSession
 		var finishErr error
 		if active && c.sink != nil && len(params.Options) > 0 {
 			finishErr = c.finishMessage()
@@ -1174,7 +1377,11 @@ func (c *acpRuntime) handleElicitation(ctx context.Context, raw json.RawMessage)
 	cancelled := object{"action": "cancel"}
 	declined := object{"action": "decline"}
 	c.mu.Lock()
-	active := c.active && (params.SessionID == "" || params.SessionID == c.session)
+	sameSession := params.SessionID == "" || params.SessionID == c.session
+	if !sameSession && c.antigravity && c.sessionDB != nil {
+		sameSession = c.sessionDB.ownsChildSession(string(c.session), string(params.SessionID))
+	}
+	active := c.active && sameSession
 	var finishErr error
 	if active && c.sink != nil {
 		finishErr = c.finishMessage()
@@ -1194,28 +1401,50 @@ func (c *acpRuntime) handleElicitation(ctx context.Context, raw json.RawMessage)
 	if !active || c.sink == nil {
 		return cancelled, nil
 	}
-	if params.Mode != "form" || len(bytes.TrimSpace(params.RequestedSchema)) == 0 {
-		return declined, nil
+	if !isFormElicitationMode(params.Mode) {
+		return cancelled, nil
 	}
-	form, ok := parseElicitationForm(params.RequestedSchema, params.Message, elicitationOptions{
-		allowOther:                params.Meta["cognition.ai/allowOther"] == true,
+	trimmedSchema := bytes.TrimSpace(params.RequestedSchema)
+	if len(trimmedSchema) == 0 {
+		if str(params.Meta["codex_approval_kind"]) == "mcp_tool_call" {
+			trimmedSchema = []byte(`{"type":"object","properties":{}}`)
+		} else {
+			return cancelled, nil
+		}
+	}
+	form, ok := parseElicitationForm(trimmedSchema, params.Message, elicitationOptions{
+		allowOther:                 params.Meta["cognition.ai/allowOther"] == true,
 		antigravityTitleAsQuestion: c.antigravity,
 	})
-	if !ok {
-		return declined, nil
+	if !ok || isUnanswerableBrowserAuth(params.Meta, form) {
+		return cancelled, nil
 	}
+	allowSession, allowAlways := elicitationPersistScopes(params.Meta)
 	var request model.Request
 	if form.empty {
-		title := form.title
-		if title == "" {
-			title = "Confirmation required"
-		}
+		title := elicitationDisplayTitle(params.Meta, params.Message, "", form.title, "Confirmation required")
 		request = model.Request{
 			Kind:      "approval",
 			Title:     title,
 			Detail:    strings.TrimSpace(params.Message),
 			Questions: []model.Question{},
-			AllowOnce: &model.Answer{Allow: true, Answers: map[string][]string{}},
+			AllowOnce: &model.Answer{Allow: true, OptionID: elicitOptAccept, Answers: map[string][]string{}},
+		}
+		if allowSession || allowAlways {
+			options := []model.RequestOption{
+				{ID: elicitOptAccept, Name: "Allow once", Allow: true},
+			}
+			if allowSession {
+				options = append(options, model.RequestOption{ID: elicitOptAcceptSession, Name: "Allow this session", Allow: true})
+			}
+			if allowAlways {
+				options = append(options, model.RequestOption{ID: elicitOptAcceptAlways, Name: "Always allow", Allow: true})
+			}
+			options = append(options,
+				model.RequestOption{ID: elicitOptDecline, Name: "Decline", Allow: false},
+				model.RequestOption{ID: elicitOptCancel, Name: "Cancel", Allow: false},
+			)
+			request.Options = options
 		}
 	} else {
 		title := form.title
@@ -1249,6 +1478,16 @@ func (c *acpRuntime) handleElicitation(ctx context.Context, raw json.RawMessage)
 		return cancelled, nil
 	}
 	if form.empty {
+		switch answer.OptionID {
+		case elicitOptCancel:
+			return cancelled, nil
+		case elicitOptDecline:
+			return declined, nil
+		case elicitOptAcceptSession:
+			return object{"action": "accept", "content": object{}, "_meta": object{"persist": "session"}}, nil
+		case elicitOptAcceptAlways:
+			return object{"action": "accept", "content": object{}, "_meta": object{"persist": "always"}}, nil
+		}
 		if answer.Allow {
 			return object{"action": "accept", "content": object{}}, nil
 		}

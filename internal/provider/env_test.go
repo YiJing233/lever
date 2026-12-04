@@ -154,7 +154,7 @@ func TestApplyProfileEnvironmentPrecedence(t *testing.T) {
 			},
 		}
 		ctx := WithStateDir(context.Background(), stateDir)
-		cmd, cleanup, err := antigravityCommand(ctx, config, acpPath, t.TempDir(), nil, false)
+		cmd, _, cleanup, err := antigravityCommand(ctx, config, acpPath, t.TempDir(), nil, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -184,7 +184,7 @@ func TestApplyProfileEnvironmentPrecedence(t *testing.T) {
 				"BROWSER":     "/should-not-override",
 			},
 		}
-		cmd, cleanup, err := antigravityCommand(context.Background(), config, "/usr/local/bin/agy", t.TempDir(), nil, true)
+		cmd, _, cleanup, err := antigravityCommand(context.Background(), config, "/usr/local/bin/agy", t.TempDir(), nil, true)
 		if err != nil {
 			t.Fatal(err)
 		}

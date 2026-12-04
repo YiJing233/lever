@@ -208,11 +208,11 @@ func (a *App) Shutdown() {
 	a.Terminals.Close()
 	a.wg.Wait()
 	a.localStats.Close()
-	provider.CloseClaudeSessions(a.Store.Dir)
+	provider.CloseRuntimeSessions(a.Store.Dir)
 }
 
 func (a *App) evictClaudeSessions(filter provider.EvictFilter) {
-	provider.EvictClaudeSessions(a.Store.Dir, filter)
+	provider.EvictRuntimeSessions(a.Store.Dir, filter)
 }
 
 func (a *App) RunningCount() int {

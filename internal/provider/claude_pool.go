@@ -348,15 +348,10 @@ type claudeMCPRelay struct {
 	token  string
 }
 
-func newClaudeMCPRelay(assets, upstreamURL, upstreamToken string) (*claudeMCPRelay, error) {
+func newHTTPMCPRelay(upstreamURL, upstreamToken string) (*claudeMCPRelay, error) {
 	parsed, err := url.Parse(upstreamURL)
 	if err != nil {
 		return nil, err
-	}
-	if assets != "" {
-		if err := os.MkdirAll(assets, 0700); err != nil {
-			return nil, err
-		}
 	}
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -405,17 +400,35 @@ func newClaudeMCPRelay(assets, upstreamURL, upstreamToken string) (*claudeMCPRel
 			proxy.ServeHTTP(w, r)
 		}),
 	}
+	go func() { _ = relay.server.Serve(l) }()
+	return relay, nil
+}
+
+func (r *claudeMCPRelay) endpoint() (rawURL, token string) {
+	return "http://" + r.addr + "/mcp", r.secret
+}
+
+func newClaudeMCPRelay(assets, upstreamURL, upstreamToken string) (*claudeMCPRelay, error) {
+	if assets != "" {
+		if err := os.MkdirAll(assets, 0700); err != nil {
+			return nil, err
+		}
+	}
+	relay, err := newHTTPMCPRelay(upstreamURL, upstreamToken)
+	if err != nil {
+		return nil, err
+	}
+	rawURL, secret := relay.endpoint()
 	config := object{"mcpServers": object{"lever": object{
 		"type":    "http",
-		"url":     "http://" + relay.addr + "/mcp",
-		"headers": object{"Authorization": "Bearer " + relay.secret},
+		"url":     rawURL,
+		"headers": object{"Authorization": "Bearer " + secret},
 	}}}
 	relay.configPath = filepath.Join(assets, "mcp-relay-"+uuid.NewString()+".json")
 	if err := os.WriteFile(relay.configPath, []byte(pretty(config)), 0600); err != nil {
-		_ = l.Close()
+		relay.close()
 		return nil, err
 	}
-	go func() { _ = relay.server.Serve(l) }()
 	return relay, nil
 }
 

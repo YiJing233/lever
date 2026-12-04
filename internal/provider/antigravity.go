@@ -157,14 +157,14 @@ func antigravityBrowserCommand() (string, error) {
 	return "'" + strings.ReplaceAll(helper, "'", "'\"'\"'") + "' --antigravity-auth-url %s", nil
 }
 
-func antigravityCommand(ctx context.Context, config model.Provider, path, cwd string, preset *antigravityPreset, processPerSession bool) (*exec.Cmd, func(), error) {
+func antigravityCommand(ctx context.Context, config model.Provider, path, cwd string, preset *antigravityPreset, processPerSession bool) (*exec.Cmd, func(), func(), error) {
 	browser, err := antigravityBrowserCommand()
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	if IsAntigravityCLI(config, path) {
 		if config.AuthMethod != "" {
-			return nil, nil, errors.New("Local agy uses the authentication configured in its CLI")
+			return nil, nil, nil, errors.New("Local agy uses the authentication configured in its CLI")
 		}
 		// Local agy owns its account, settings and GEMINI_HOME.
 		// --process-per-session enables per-session HTTP MCP support in agy acp.
@@ -172,12 +172,13 @@ func antigravityCommand(ctx context.Context, config model.Provider, path, cwd st
 		if processPerSession {
 			args = append(args, "--process-per-session")
 		}
+		syncSettings := func() {}
 		cleanup := func() {}
 		if preset != nil {
 			var override []string
-			override, cleanup, err = antigravityPresetArgs(cwd, preset)
+			override, syncSettings, cleanup, err = antigravityPresetArgs(cwd, preset)
 			if err != nil {
-				return nil, nil, err
+				return nil, nil, nil, err
 			}
 			args = append(args, override...)
 		}
@@ -185,38 +186,38 @@ func antigravityCommand(ctx context.Context, config model.Provider, path, cwd st
 		cmd.Dir = cwd
 		if err := applyProfile(cmd, config); err != nil {
 			cleanup()
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		cmd.Env = slices.DeleteFunc(cmd.Env, func(value string) bool {
 			key, _, _ := strings.Cut(value, "=")
 			return strings.EqualFold(key, "BROWSER")
 		})
 		cmd.Env = append(cmd.Env, "BROWSER="+browser)
-		return cmd, cleanup, nil
+		return cmd, syncSettings, cleanup, nil
 	}
 	dir, err := antigravityDir(ctx)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	profile := antigravityProfileDir(dir, config.ID)
 	acpDir := filepath.Join(profile, "antigravity-acp")
 	if err := os.MkdirAll(acpDir, 0700); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	credential, err := antigravityCredential(ctx, config)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	settings := object{"auth": object{"type": antigravityAuthMethod(config)}}
 	if config.GCPProject != "" || config.GCPLocation != "" {
 		settings["gcp"] = object{"project": config.GCPProject, "location": config.GCPLocation}
 	}
 	if err := writeProfileFile(filepath.Join(acpDir, "settings.json"), []byte(pretty(settings))); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	temp, err := os.MkdirTemp(acpDir, "tmp-")
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	cleanup := func() { _ = os.RemoveAll(temp) }
 	args := []string{}
@@ -259,12 +260,12 @@ func antigravityCommand(ctx context.Context, config model.Provider, path, cwd st
 		resolved, err := filepath.EvalSymlinks(path)
 		if err != nil {
 			cleanup()
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		harness, err := device.Executable(filepath.Join(filepath.Dir(resolved), harnessName))
 		if err != nil {
 			cleanup()
-			return nil, nil, errors.New("Antigravity ACP needs localharness_external from the same release beside its executable")
+			return nil, nil, nil, errors.New("Antigravity ACP needs localharness_external from the same release beside its executable")
 		}
 		managedEnv = append(managedEnv, "ANTIGRAVITY_HARNESS_PATH="+harness)
 	}
@@ -277,7 +278,7 @@ func antigravityCommand(ctx context.Context, config model.Provider, path, cwd st
 			}
 		}
 	}
-	return cmd, cleanup, nil
+	return cmd, nil, cleanup, nil
 }
 
 type antigravityOutput struct {
@@ -366,7 +367,11 @@ func (o *antigravityOutput) Write(b []byte) (int, error) {
 		if raw, ok := strings.CutPrefix(line, antigravityBrowserMarker); ok {
 			var link string
 			if json.Unmarshal([]byte(raw), &link) == nil {
-				o.authorization(link)
+				// During normal turns (onURL == nil), ignore non-Google-OAuth URLs
+				// invoked via $BROWSER by tools/scripts instead of aborting the run.
+				if o.onURL != nil || antigravityAuthorizationURL(link) == nil {
+					o.authorization(link)
+				}
 			}
 		} else if raw, ok := strings.CutPrefix(line, antigravityAuthPrefix); ok {
 			o.authorization(raw)

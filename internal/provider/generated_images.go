@@ -27,8 +27,8 @@ import (
 
 const (
 	maxGeneratedImageBytes     = 16 << 20
-	maxTurnGeneratedImageBytes = 32 << 20
-	maxTurnGeneratedImages     = 8
+	maxTurnGeneratedImageBytes = 128 << 20
+	maxTurnGeneratedImages     = 48
 	maxImagePathLength         = 4096
 )
 

@@ -3,7 +3,6 @@ package provider
 import (
 	"context"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -875,67 +874,31 @@ func claudeApproval(ctx context.Context, p *device.Process, sink Sink, frame obj
 		if schemaVal == nil {
 			schemaVal = r["requestedSchema"]
 		}
-		if str(r["mode"]) != "form" || schemaVal == nil {
-			return p.Send(object{"type": "control_response", "response": object{"subtype": "success", "request_id": frame["request_id"], "response": object{"action": "cancel"}}})
+		meta := obj(r["_meta"])
+		if meta == nil {
+			meta = obj(r["meta"])
 		}
-		rawSchema, err := json.Marshal(schemaVal)
-		if err != nil {
-			return p.Send(object{"type": "control_response", "response": object{"subtype": "success", "request_id": frame["request_id"], "response": object{"action": "cancel"}}})
-		}
-		form, ok := parseElicitationForm(rawSchema, str(r["message"]), elicitationOptions{})
+		req, state, immediate, ok := buildMCPElicitationRequest(
+			str(r["mode"]),
+			str(r["message"]),
+			str(r["server_name"]),
+			str(r["title"]),
+			schemaVal,
+			meta,
+			subagentID,
+			false,
+		)
 		if !ok {
 			return p.Send(object{"type": "control_response", "response": object{"subtype": "success", "request_id": frame["request_id"], "response": object{"action": "cancel"}}})
 		}
-		var req model.Request
-		if form.empty {
-			title := form.title
-			if title == "" {
-				title = strings.TrimSpace(str(r["title"]))
-			}
-			if title == "" {
-				title = strings.TrimSpace(str(r["server_name"]))
-			}
-			if title == "" {
-				title = "MCP confirmation"
-			}
-			req = model.Request{
-				Kind:       "approval",
-				Title:      title,
-				Detail:     strings.TrimSpace(str(r["message"])),
-				Questions:  []model.Question{},
-				SubagentID: subagentID,
-				AllowOnce:  &model.Answer{Allow: true, Answers: map[string][]string{}},
-			}
-		} else {
-			title := form.title
-			if title == "" {
-				title = "Agent needs your input"
-			}
-			req = model.Request{
-				Kind:       "question",
-				Title:      title,
-				Detail:     strings.TrimSpace(str(r["message"])),
-				Questions:  form.questions,
-				SubagentID: subagentID,
-			}
+		if immediate != nil {
+			return p.Send(object{"type": "control_response", "response": object{"subtype": "success", "request_id": frame["request_id"], "response": immediate}})
 		}
 		answer, err := sink.Ask(ctx, req)
 		if err != nil {
 			return err
 		}
-		response := object{"action": "cancel"}
-		if form.empty {
-			if answer.Allow {
-				response = object{"action": "accept", "content": object{}}
-			} else {
-				response = object{"action": "decline"}
-			}
-		} else if answer.Allow {
-			if content, ok := form.content(answer.Answers); ok {
-				response = object{"action": "accept", "content": content}
-			}
-		}
-		return p.Send(object{"type": "control_response", "response": object{"subtype": "success", "request_id": frame["request_id"], "response": response}})
+		return p.Send(object{"type": "control_response", "response": object{"subtype": "success", "request_id": frame["request_id"], "response": state.response(answer)}})
 	}
 	if str(r["subtype"]) != "can_use_tool" {
 		return fmt.Errorf("unsupported Claude request: %s", str(r["subtype"]))

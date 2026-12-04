@@ -209,7 +209,11 @@ func codexImageViewItem(v object, cwd, status string) model.Item {
 func applyCodexToolCall(item *model.Item, kind string, v object, assets, runID, cwd string, budget *turnImageBudget, citations codexCitationIndex) {
 	item.Kind = "tool"
 	if kind == "mcpToolCall" {
-		item.Title = str(v["server"]) + " / " + str(v["tool"])
+		if title, ok := codexToolSurfaceTitle(v); ok {
+			item.Title = title
+		} else {
+			item.Title = str(v["server"]) + " / " + str(v["tool"])
+		}
 	} else {
 		item.Title = str(v["tool"])
 		if ns := str(v["namespace"]); ns != "" {

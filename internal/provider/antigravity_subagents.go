@@ -64,6 +64,23 @@ type antigravityChildOutcome struct {
 
 type antigravityChildProbe func(context.Context, map[string]int) (map[string]antigravityChildOutcome, error)
 
+func (s *antigravitySessionDB) ownsChildSession(parent, child string) bool {
+	if s == nil || !antigravitySessionID.MatchString(parent) || !antigravitySessionID.MatchString(child) {
+		return false
+	}
+	root, err := os.OpenRoot(s.dataDir)
+	if err != nil {
+		return false
+	}
+	defer root.Close()
+	dir, err := openManagedSubdir(root, "brain", parent, ".system_generated", "subagents")
+	if err != nil {
+		return false
+	}
+	defer dir.Close()
+	return readAntigravityChild(dir, child) != nil
+}
+
 func (s *antigravitySessionDB) watchSubagents(parent string) antigravityChildProbe {
 	before := s.regular()
 	dbAllowed := before != nil

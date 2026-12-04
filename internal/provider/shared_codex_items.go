@@ -58,9 +58,13 @@ func codexSharedEntry(item object, turn, id, at string) (sharedEntry, bool) {
 	case "filechange":
 		entry.Title, entry.Text = "File changes", pretty(item["changes"])
 	case "mcptoolcall", "dynamictoolcall":
-		entry.Title = str(item["tool"])
-		if server := str(item["server"]); server != "" {
-			entry.Title = server + " / " + entry.Title
+		if title, ok := codexToolSurfaceTitle(item); ok && kind == "mcptoolcall" {
+			entry.Title = title
+		} else {
+			entry.Title = str(item["tool"])
+			if server := str(item["server"]); server != "" {
+				entry.Title = server + " / " + entry.Title
+			}
 		}
 		result := obj(item["result"])
 		parts := []string{pretty(item["arguments"])}

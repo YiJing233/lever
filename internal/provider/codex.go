@@ -42,24 +42,11 @@ func codex(ctx context.Context, in Input, sink Sink) (err error) {
 	if err != nil {
 		return err
 	}
-	cmd := codexCommand(path, in.Provider)
-	cmd.Args = append(cmd.Args, codexSkillArguments(in.Skills)...)
-	if err := applyProfile(cmd, in.Provider); err != nil {
-		return err
-	}
-	cmd.Dir = workspace.CWD(in.Session.Scope)
-	cleanupSandbox := wrapProviderCommand(cmd, in)
-	defer cleanupSandbox()
-	p, err := device.Start(cmd)
-	if err != nil {
-		return err
-	}
-	defer p.Close()
-	var stateMu sync.Mutex
-	threadID, turnID := in.Session.NativeID, ""
-	goal := codexGoal{sink: sink}
-	if in.Session.Runtime != nil {
-		goal.value = in.Session.Runtime.Goal
+	stateDir, _ := ctx.Value(stateDirKey{}).(string)
+	cwd := workspace.CWD(in.Session.Scope)
+	roots := make([]string, 0, len(in.Profile.Roots))
+	for _, r := range in.Profile.Roots {
+		roots = append(roots, r.Path)
 	}
 	name, argument := in.command()
 	if in.Recovery != nil {
@@ -72,34 +59,115 @@ func codex(ctx context.Context, in Input, sink Sink) (err error) {
 	if compacting && argument != "" {
 		return errors.New("Codex /compact takes no arguments")
 	}
-	if compacting && threadID == "" {
+	if compacting && in.Session.NativeID == "" {
 		return commandResult(sink, "compaction", "There is no conversation to compact yet.")
 	}
-	activating := false
-	defer func() {
-		if ctx.Err() != nil && threadID != "" && (activating || goal.active()) {
-			goal.pauseOnStop(p, threadID)
+	poolEnabled := stateDir != "" && in.Session.ID != "" && in.Recovery == nil && defaultCodexPool.maxIdle() > 0
+	fp := codexLaunchFingerprint(in, path, cwd, roots)
+	var res *codexResident
+	reused := false
+	if prev, ok := defaultCodexPool.take(stateDir, in.Session.ID); ok {
+		if poolEnabled && prev.fingerprint == fp && prev.threadID != "" &&
+			(in.Session.NativeID == "" || prev.threadID == in.Session.NativeID) &&
+			prev.stopIdle() {
+			if prev.mcpRelay != nil {
+				if err := prev.mcpRelay.set(in.MCPURL, in.MCPToken); err != nil {
+					prev.close()
+					prev = nil
+				}
+			} else if in.MCPURL != "" {
+				prev.close()
+				prev = nil
+			}
+			if prev != nil {
+				res = prev
+				reused = true
+			}
+		} else {
+			prev.close()
 		}
-	}()
-	p.Watch(ctx, func() {
+	}
+	if !reused {
+		cmd := codexCommand(path, in.Provider)
+		cmd.Args = append(cmd.Args, codexSkillArguments(in.Skills)...)
+		if err := applyProfile(cmd, in.Provider); err != nil {
+			return err
+		}
+		cmd.Args = insertCodexShadowArgs(cmd.Args, in.Provider)
+		cmd.Dir = cwd
+		var relay *claudeMCPRelay
+		if poolEnabled && in.MCPURL != "" {
+			relay, err = newHTTPMCPRelay(in.MCPURL, in.MCPToken)
+			if err != nil {
+				return err
+			}
+		}
+		cleanupSandbox := wrapProviderCommand(cmd, in)
+		proc, startErr := device.Start(cmd)
+		if startErr != nil {
+			if relay != nil {
+				relay.close()
+			}
+			cleanupSandbox()
+			return startErr
+		}
+		res = &codexResident{
+			p:              proc,
+			providerID:     in.Provider.ID,
+			cwd:            cwd,
+			roots:          roots,
+			fingerprint:    fp,
+			mcpRelay:       relay,
+			cleanupSandbox: cleanupSandbox,
+		}
+	}
+	p := res.p
+	var stateMu sync.Mutex
+	threadID, turnID := in.Session.NativeID, ""
+	if reused {
+		threadID = res.threadID
+	}
+	goal := codexGoal{sink: sink}
+	if in.Session.Runtime != nil {
+		goal.value = in.Session.Runtime.Goal
+	}
+	terminal := false
+	var outcome error
+	stopWatch, interrupted := watchTurnCancel(ctx, p, func() {
 		stateMu.Lock()
 		defer stateMu.Unlock()
 		if threadID != "" && turnID != "" {
 			_ = p.Send(object{"id": "interrupt", "method": "turn/interrupt", "params": object{"threadId": threadID, "turnId": turnID}})
 		}
 	})
+	defer func() {
+		stopWatch()
+		if poolEnabled && err == nil && outcome == nil && terminal && !interrupted.Load() && ctx.Err() == nil && !goal.active() && threadID != "" && res.alive() {
+			if res.mcpRelay != nil {
+				res.mcpRelay.clear()
+			}
+			res.threadID = threadID
+			defaultCodexPool.park(stateDir, in.Session.ID, res)
+			return
+		}
+		res.close()
+	}()
+	activating := false
+	defer func() {
+		if ctx.Err() != nil && threadID != "" && (activating || goal.active()) {
+			goal.pauseOnStop(p, threadID)
+		}
+	}()
 	items := map[string]model.Item{}
 	rawText := map[string]string{}
 	citations := codexCitationIndex{}
-	images := newCodexImageTracker(in.Assets, in.RunID, cmd.Dir)
+	images := newCodexImageTracker(in.Assets, in.RunID, cwd)
 	reasoning := map[string]codexReasoning{}
 	subagents := codexSubagents{}
 	emit := func(item model.Item) error {
 		items[item.ID] = item
 		return sink.Item(item)
 	}
-	terminal := false
-	var outcome error
 	var initialTurnID string
 	var lastUsage []model.UsageWindow
 	// turn/start can deliver a patch or completion before it returns its turn
@@ -125,7 +193,9 @@ func codex(ctx context.Context, in Input, sink Sink) (err error) {
 				return nil
 			}
 			request := model.Request{Kind: "approval", Title: method, Detail: pretty(q), Questions: []model.Question{}}
-			var elicitation *elicitationForm
+			var elicitation *mcpElicitationState
+			var permissionsReq any
+			isPermissionsApproval := false
 			switch method {
 			case "item/commandExecution/requestApproval":
 				request.Title = "Run command"
@@ -136,6 +206,10 @@ func codex(ctx context.Context, in Input, sink Sink) (err error) {
 			case "item/fileChange/requestApproval":
 				request.Title = "Apply file changes"
 				request.AllowOnce = &model.Answer{Allow: true, Answers: map[string][]string{}}
+			case "item/permissions/requestApproval":
+				isPermissionsApproval = true
+				permissionsReq = q["permissions"]
+				request = buildCodexPermissionsRequest(q)
 			case "item/tool/requestUserInput":
 				request.Kind = "question"
 				request.Title = "Agent needs your input"
@@ -173,38 +247,24 @@ func codex(ctx context.Context, in Input, sink Sink) (err error) {
 					request.Questions = append(request.Questions, question)
 				}
 			case "mcpServer/elicitation/request":
-				if str(q["mode"]) != "form" || q["requestedSchema"] == nil {
-					return p.Send(object{"id": frame["id"], "result": object{"action": "cancel"}})
-				}
-				rawSchema, err := json.Marshal(q["requestedSchema"])
-				if err != nil {
-					return p.Send(object{"id": frame["id"], "result": object{"action": "cancel"}})
-				}
-				form, ok := parseElicitationForm(rawSchema, str(q["message"]), elicitationOptions{})
+				built, state, immediate, ok := buildMCPElicitationRequest(
+					str(q["mode"]),
+					str(q["message"]),
+					str(q["serverName"]),
+					str(q["title"]),
+					q["requestedSchema"],
+					obj(q["_meta"]),
+					"",
+					in.Selection.Permission == "full_access",
+				)
 				if !ok {
 					return p.Send(object{"id": frame["id"], "result": object{"action": "cancel"}})
 				}
-				elicitation = form
-				if form.empty {
-					request.Title = form.title
-					if request.Title == "" {
-						if server := strings.TrimSpace(str(q["serverName"])); server != "" {
-							request.Title = server
-						} else {
-							request.Title = "MCP confirmation"
-						}
-					}
-					request.Detail = strings.TrimSpace(str(q["message"]))
-					request.AllowOnce = &model.Answer{Allow: true, Answers: map[string][]string{}}
-				} else {
-					request.Kind = "question"
-					request.Title = form.title
-					if request.Title == "" {
-						request.Title = "Agent needs your input"
-					}
-					request.Detail = strings.TrimSpace(str(q["message"]))
-					request.Questions = form.questions
+				if immediate != nil {
+					return p.Send(object{"id": frame["id"], "result": immediate})
 				}
+				request = built
+				elicitation = state
 			default:
 				return p.Send(object{"id": frame["id"], "error": object{"code": -32601, "message": "Lever does not support this runtime request: " + method}})
 			}
@@ -224,19 +284,9 @@ func codex(ctx context.Context, in Input, sink Sink) (err error) {
 				result["decision"] = "accept"
 			}
 			if elicitation != nil {
-				if elicitation.empty {
-					if answer.Allow {
-						result = object{"action": "accept", "content": object{}}
-					} else {
-						result = object{"action": "decline"}
-					}
-				} else if !answer.Allow {
-					result = object{"action": "cancel"}
-				} else if content, ok := elicitation.content(answer.Answers); ok {
-					result = object{"action": "accept", "content": content}
-				} else {
-					result = object{"action": "cancel"}
-				}
+				result = elicitation.response(answer)
+			} else if isPermissionsApproval {
+				result = codexPermissionsResponse(permissionsReq, answer)
 			} else if request.Kind == "question" {
 				answers := object{}
 				if answer.Allow {
@@ -380,7 +430,7 @@ func codex(ctx context.Context, in Input, sink Sink) (err error) {
 				item.Title = "File changes"
 				item.Text = clip(pretty(v["changes"]))
 			case "mcpToolCall", "dynamicToolCall":
-				applyCodexToolCall(&item, kind, v, in.Assets, in.RunID, cmd.Dir, images.budget, citations)
+				applyCodexToolCall(&item, kind, v, in.Assets, in.RunID, cwd, images.budget, citations)
 			case "imageGeneration":
 				item = images.imageGenerationItem(v, method == "item/completed")
 				if err := emit(item); err != nil {
@@ -391,7 +441,7 @@ func codex(ctx context.Context, in Input, sink Sink) (err error) {
 				}
 				return nil
 			case "imageView":
-				item = codexImageViewItem(v, cmd.Dir, item.Status)
+				item = codexImageViewItem(v, cwd, item.Status)
 			case "webSearch":
 				item.Kind = "tool"
 				item.ToolAction = model.ToolActionSearch
@@ -449,13 +499,11 @@ func codex(ctx context.Context, in Input, sink Sink) (err error) {
 		rpcCtx, cancel = context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
 	}
-	next := 0
 	call := func(method string, params object) (object, error) {
 		if err := rpcCtx.Err(); err != nil {
 			return nil, err
 		}
-		next++
-		id := fmt.Sprintf("lever-%d", next)
+		id := fmt.Sprintf("lever-%d", res.reqSeq.Add(1))
 		if err := p.Send(object{"id": id, "method": method, "params": params}); err != nil {
 			return nil, err
 		}
@@ -529,121 +577,123 @@ func codex(ctx context.Context, in Input, sink Sink) (err error) {
 		}
 		err = ErrPaused
 	}()
-	if _, err = call("initialize", object{"clientInfo": object{"name": "lever", "version": "0.3.0"}, "capabilities": object{"experimentalApi": true}}); err != nil {
-		return err
-	}
-	if err = p.Send(object{"method": "initialized"}); err != nil {
-		return err
-	}
+	profile := in.Profile
+	id := threadID
 	var interruptedTurnID string
-	if in.Recovery != nil {
-		previous, err := codexRecoveryTurn(rpcCtx, call, in)
-		if err != nil {
+	var result object
+	if !reused {
+		if _, err = call("initialize", object{"clientInfo": object{"name": "lever", "version": "0.3.0"}, "capabilities": object{"experimentalApi": true}}); err != nil {
 			return err
 		}
-		checking = false
-		stateMu.Lock()
-		threadID = in.Session.NativeID
-		stateMu.Unlock()
-		if !in.Recovery.SkipOutputReplay {
-			for _, value := range arr(previous["items"]) {
-				item := obj(value)
-				if item["type"] == "mcpToolCall" && item["result"] != nil {
-					citations.addMCPResult(item["result"])
-				}
-			}
-			for _, value := range arr(previous["items"]) {
-				item := obj(value)
-				if item["type"] == "agentMessage" || item["type"] == "imageGeneration" {
-					if err := handle(object{"method": "item/completed", "params": object{"threadId": threadID, "item": item}}); err != nil {
-						return err
-					}
-				}
-			}
-			if err := images.project(items, emit); err != nil {
+		if err = p.Send(object{"method": "initialized"}); err != nil {
+			return err
+		}
+		if in.Recovery != nil {
+			previous, err := codexRecoveryTurn(rpcCtx, call, in)
+			if err != nil {
 				return err
 			}
-			images.reset()
-		}
-		switch previous["status"] {
-		case "completed":
-			return nil
-		case "failed":
-			if !in.Recovery.Continue || !in.Recovery.ResumeFailed {
-				return fail(previous["error"])
+			checking = false
+			stateMu.Lock()
+			threadID = in.Session.NativeID
+			stateMu.Unlock()
+			if !in.Recovery.SkipOutputReplay {
+				for _, value := range arr(previous["items"]) {
+					item := obj(value)
+					if item["type"] == "mcpToolCall" && item["result"] != nil {
+						citations.addMCPResult(item["result"])
+					}
+				}
+				for _, value := range arr(previous["items"]) {
+					item := obj(value)
+					if item["type"] == "agentMessage" || item["type"] == "imageGeneration" {
+						if err := handle(object{"method": "item/completed", "params": object{"threadId": threadID, "item": item}}); err != nil {
+							return err
+						}
+					}
+				}
+				if err := images.project(items, emit); err != nil {
+					return err
+				}
+				images.reset()
 			}
-			interruptedTurnID = str(previous["id"])
-		case "interrupted":
-			if !in.Recovery.Continue {
-				return context.Canceled
+			switch previous["status"] {
+			case "completed":
+				return nil
+			case "failed":
+				if !in.Recovery.Continue || !in.Recovery.ResumeFailed {
+					return fail(previous["error"])
+				}
+				interruptedTurnID = str(previous["id"])
+			case "interrupted":
+				if !in.Recovery.Continue {
+					return context.Canceled
+				}
+				interruptedTurnID = str(previous["id"])
 			}
-			interruptedTurnID = str(previous["id"])
+			rpcCtx = ctx
 		}
-		rpcCtx = ctx
-	}
-	if err = codexSkillRoots(call, in.Skills); err != nil {
-		return err
-	}
-	if len(in.Skills.Disabled) > 0 {
-		skills, err := codexSkillReferences(call, cmd.Dir, in.Provider.ID)
+		if err = codexSkillRoots(call, in.Skills); err != nil {
+			return err
+		}
+		if len(in.Skills.Disabled) > 0 {
+			skills, err := codexSkillReferences(call, cwd, in.Provider.ID)
+			if err != nil {
+				return err
+			}
+			if err := verifySkillPolicy(in.Skills, skills); err != nil {
+				return err
+			}
+		}
+		approval, sandbox, reviewer := "on-request", "workspace-write", "user"
+		switch in.Selection.Permission {
+		case "auto_review":
+			reviewer = "auto_review"
+		case "read_only":
+			approval = "never"
+			sandbox = "read-only"
+		case "full_access":
+			approval = "never"
+			sandbox = "danger-full-access"
+		}
+		config := object{"features.default_mode_request_user_input": true}
+		config["sandbox_workspace_write.writable_roots"] = roots
+		if res.mcpRelay != nil {
+			relayURL, relayToken := res.mcpRelay.endpoint()
+			config["mcp_servers.lever"] = object{"url": relayURL, "http_headers": object{"Authorization": "Bearer " + relayToken}}
+		} else if in.MCPURL != "" {
+			config["mcp_servers.lever"] = object{"url": in.MCPURL, "http_headers": object{"Authorization": "Bearer " + in.MCPToken}}
+		}
+		params := object{"cwd": cwd, "approvalPolicy": approval, "approvalsReviewer": reviewer, "sandbox": sandbox, "config": config}
+		if in.Selection.Model != "" {
+			params["model"] = in.Selection.Model
+		}
+		if interruptedTurnID != "" {
+			var cancel context.CancelFunc
+			rpcCtx, cancel = context.WithTimeout(ctx, 90*time.Second)
+			result, err = resumeInterruptedCodexThread(rpcCtx, call, params, in.Session.NativeID, interruptedTurnID, in.Recovery != nil && in.Recovery.ResumeFailed)
+			cancel()
+			rpcCtx = ctx
+		} else {
+			result, err = openCodexThread(call, params, in.Session.NativeID)
+		}
 		if err != nil {
 			return err
 		}
-		if err := verifySkillPolicy(in.Skills, skills); err != nil {
-			return err
+		if reviewer == "auto_review" && str(result["approvalsReviewer"]) != reviewer {
+			return errors.New("Codex did not enable Approve for me. Update Codex or choose another permission mode.")
 		}
+		id = str(obj(result["thread"])["id"])
+		if id == "" {
+			return errors.New("Codex did not return a thread id")
+		}
+		if in.Session.NativeID != "" && id != in.Session.NativeID {
+			return errors.New("Codex resumed a different thread")
+		}
+		stateMu.Lock()
+		threadID = id
+		stateMu.Unlock()
 	}
-	profile := in.Profile
-	approval, sandbox, reviewer := "on-request", "workspace-write", "user"
-	switch in.Selection.Permission {
-	case "auto_review":
-		reviewer = "auto_review"
-	case "read_only":
-		approval = "never"
-		sandbox = "read-only"
-	case "full_access":
-		approval = "never"
-		sandbox = "danger-full-access"
-	}
-	config := object{"features.default_mode_request_user_input": true}
-	roots := []string{}
-	for _, r := range profile.Roots {
-		roots = append(roots, r.Path)
-	}
-	config["sandbox_workspace_write.writable_roots"] = roots
-	if in.MCPURL != "" {
-		config["mcp_servers.lever"] = object{"url": in.MCPURL, "http_headers": object{"Authorization": "Bearer " + in.MCPToken}}
-	}
-	params := object{"cwd": cmd.Dir, "approvalPolicy": approval, "approvalsReviewer": reviewer, "sandbox": sandbox, "config": config}
-	if in.Selection.Model != "" {
-		params["model"] = in.Selection.Model
-	}
-	var result object
-	if interruptedTurnID != "" {
-		var cancel context.CancelFunc
-		rpcCtx, cancel = context.WithTimeout(ctx, 90*time.Second)
-		result, err = resumeInterruptedCodexThread(rpcCtx, call, params, in.Session.NativeID, interruptedTurnID, in.Recovery != nil && in.Recovery.ResumeFailed)
-		cancel()
-		rpcCtx = ctx
-	} else {
-		result, err = openCodexThread(call, params, in.Session.NativeID)
-	}
-	if err != nil {
-		return err
-	}
-	if reviewer == "auto_review" && str(result["approvalsReviewer"]) != reviewer {
-		return errors.New("Codex did not enable Approve for me. Update Codex or choose another permission mode.")
-	}
-	id := str(obj(result["thread"])["id"])
-	if id == "" {
-		return errors.New("Codex did not return a thread id")
-	}
-	if in.Session.NativeID != "" && id != in.Session.NativeID {
-		return errors.New("Codex resumed a different thread")
-	}
-	stateMu.Lock()
-	threadID = id
-	stateMu.Unlock()
 	if name != "goal" && goal.active() {
 		if err := goal.request(call, "get", id, nil); err != nil {
 			return err
