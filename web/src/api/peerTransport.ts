@@ -12,6 +12,7 @@ import type {
   Chat,
   ChatView,
   ComparisonResult,
+  AgentTopicsView,
   Conversation,
   DelegationSettings,
   FileSearch,
@@ -517,6 +518,38 @@ export async function peerApi<T>(
     return page as T;
   }
 
+  // 2b. Agent aggregated topics page
+  const agentTopicsMatch = pathname.match(/^\/agents\/([^/]+)\/topics$/);
+  if (httpMethod === "GET" && agentTopicsMatch) {
+    const rawPage = await rawRequest<AgentTopicsView>(
+      nodeSubPath(peer.nodeId, path),
+      undefined,
+      "GET",
+      signal,
+    );
+    const topicPreviews = rawPage.topicPreviews
+      ? Object.fromEntries(
+          Object.entries(rawPage.topicPreviews).map(([sid, list]) => [
+            sid,
+            (list ?? []).map((r) => normalizeRun(r)),
+          ]),
+        )
+      : undefined;
+    const page: AgentTopicsView = {
+      ...rawPage,
+      chats: rawPage.chats ?? [],
+      sessions: (rawPage.sessions ?? []).map(normalizeSession),
+      entries: rawPage.entries ?? [],
+      runs: (rawPage.runs ?? []).map((r) => normalizeRun(r)),
+      topicPreviews,
+      requests: (rawPage.requests ?? []).map(normalizeRequest),
+    };
+    rememberRunsAndSessions(page.runs, page.sessions);
+    syncOverviewRunItems(queryClient, page.runs);
+    mergeOverviewRequests(queryClient, page.requests);
+    return page as T;
+  }
+
   // 3. Session runs page
   const sessionRunsMatch = pathname.match(/^\/sessions\/([^/]+)\/runs$/);
   if (httpMethod === "GET" && sessionRunsMatch) {
@@ -750,6 +783,7 @@ export async function peerApi<T>(
         );
       }
       void queryClient.invalidateQueries({ queryKey: ["chat"] });
+      void queryClient.invalidateQueries({ queryKey: ["agent-topics"] });
       void queryClient.invalidateQueries({ queryKey: ["session"] });
       void queryClient.invalidateQueries({ queryKey: ["overview"] });
     }

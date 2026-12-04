@@ -36,6 +36,7 @@ export function SearchableSelect({
   onCloseAutoFocus,
   disabled,
   defaultOpen = false,
+  side,
   align = "end",
   className,
   trigger,
@@ -52,6 +53,7 @@ export function SearchableSelect({
   onCloseAutoFocus?: ComponentProps<typeof PopoverContent>["onCloseAutoFocus"];
   disabled?: boolean;
   defaultOpen?: boolean;
+  side?: ComponentProps<typeof PopoverContent>["side"];
   align?: ComponentProps<typeof PopoverContent>["align"];
   className?: string;
   trigger?: ReactNode;
@@ -93,6 +95,7 @@ export function SearchableSelect({
         )}
       </PopoverTrigger>
       <PopoverContent
+        side={side}
         align={align}
         aria-label={label}
         onCloseAutoFocus={onCloseAutoFocus}

@@ -2,11 +2,13 @@ import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { WorkspaceTab } from "./useWorkspaces";
 
 export const retainedConversationCount = 12;
-type ConversationTab = WorkspaceTab & { kind: "chat" | "topic" };
+type ConversationTab = WorkspaceTab & { kind: "chats" | "chat" | "topic" };
 type ConversationPanel = { agentId: string; tab: ConversationTab };
 
 export function isConversationTab(tab?: WorkspaceTab): tab is ConversationTab {
-  return tab?.kind === "chat" || tab?.kind === "topic";
+  return (
+    tab?.kind === "chats" || tab?.kind === "chat" || tab?.kind === "topic"
+  );
 }
 
 export function useRecentConversations(

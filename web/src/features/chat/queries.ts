@@ -6,6 +6,7 @@ import {
 } from "@tanstack/react-query";
 import { api, fetchLocalOverview, queryClient } from "@/api/client";
 import type {
+  AgentTopicsView,
   ChatDelegations,
   ChatView,
   ComparisonResult,
@@ -62,6 +63,31 @@ export function useChatActivity(chatId: string, enabled: boolean) {
   });
 }
 
+export function useAgentChatsOverview(agentId: string, enabled: boolean) {
+  return useQuery({
+    queryKey: ["overview"],
+    queryFn: fetchLocalOverview,
+    enabled,
+    subscribed: enabled,
+    select: useCallback(
+      (overview: Overview) => {
+        const chats = overview.chats.filter((chat) => chat.agentId === agentId);
+        const chatIds = new Set(chats.map((chat) => chat.id));
+        return {
+          chats,
+          conversations: overview.conversations.filter(
+            (conversation) => conversation.agentId === agentId,
+          ),
+          runs: overview.runs.filter((run) => run.agentId === agentId),
+          requests: overview.requests.filter((req) => chatIds.has(req.chatId)),
+          delegationSettings: overview.delegationSettings,
+        };
+      },
+      [agentId],
+    ),
+  });
+}
+
 export function chatDelegationsQuery(chatId: string) {
   return queryOptions({
     queryKey: ["delegations", chatId],
@@ -95,6 +121,27 @@ export function chatQuery(chatId: string, anchor?: string) {
     queryFn: ({ pageParam, signal }) =>
       api<ChatView>(
         `/chats/${chatId}?${historyParams(pageParam, initialHistoryPageSize)}`,
+        undefined,
+        "GET",
+        signal,
+      ),
+    getNextPageParam: (page): HistoryCursor | undefined =>
+      page.hasMore && page.entries[0]
+        ? { before: page.entries[0].sequence }
+        : undefined,
+    getPreviousPageParam: newerCursor,
+  });
+}
+
+export function agentTopicsQuery(agentId: string, anchor?: string) {
+  return infiniteQueryOptions({
+    queryKey: anchor
+      ? ["agent-topics", agentId, "around", anchor]
+      : ["agent-topics", agentId],
+    initialPageParam: firstCursor(anchor),
+    queryFn: ({ pageParam, signal }) =>
+      api<AgentTopicsView>(
+        `/agents/${encodeURIComponent(agentId)}/topics?${historyParams(pageParam, initialHistoryPageSize)}`,
         undefined,
         "GET",
         signal,
@@ -159,7 +206,10 @@ export function topicPreviewQuery(sessionId: string) {
 }
 
 export function prefetchConversation(tab: WorkspaceTab) {
-  if (tab.kind === "chat") {
+  if (tab.kind === "chats") {
+    if (tab.chatId) prefetchChat(tab.chatId);
+    if (tab.expandedTopicId) prefetchTopic(tab.expandedTopicId, tab.chatId);
+  } else if (tab.kind === "chat") {
     prefetchChat(tab.id);
     if (tab.expandedTopicId) prefetchTopic(tab.expandedTopicId, tab.id);
   } else if (tab.kind === "topic") {

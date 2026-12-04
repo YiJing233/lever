@@ -5,14 +5,8 @@ import {
   Minimize2,
   PanelRight,
   Plus,
-  Search,
 } from "lucide-react";
-import {
-  useLayoutEffect,
-  useRef,
-  type MouseEventHandler,
-  type ReactNode,
-} from "react";
+import { useLayoutEffect, useRef, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import {
@@ -91,35 +85,18 @@ export function WorkspaceActions({
   compact,
   selected,
   gitStatus,
-  history,
   extraActions,
-  onSearch,
   ...newTabActions
 }: {
   compact: boolean;
   selected?: WorkspaceTab;
   gitStatus?: ReactNode;
-  history?: ReactNode;
   extraActions?: ReactNode;
-  onSearch?: MouseEventHandler<HTMLButtonElement>;
 } & NewTabActions) {
   const { t } = useTranslation();
   const { archived, onNewChat, onOpen } = newTabActions;
   return (
     <>
-      {onSearch && (
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          aria-label={t("conversationSearch.searchAgent")}
-          aria-haspopup="dialog"
-          title={t("conversationSearch.searchAgent")}
-          onClick={onSearch}
-        >
-          <Search aria-hidden="true" />
-        </Button>
-      )}
-      {history}
       {extraActions}
       {compact ? (
         <DropdownMenu>

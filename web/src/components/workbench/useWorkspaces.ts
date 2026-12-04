@@ -17,6 +17,11 @@ import {
   type Pane,
 } from "./workspacePanes";
 import {
+  chatHubTabId,
+  normalizeWorkspaceChatHub,
+  type ChatHubMode,
+} from "./chatHubModel";
+import {
   migrateTabLeftOrder,
   mostRecentlyLeftTab,
   selectedPaneTab,
@@ -25,7 +30,13 @@ import {
   type TabVisit,
 } from "./workspaceTabLimits";
 
-export type { Pane };
+export { chatHubTabId, type ChatHubMode, type Pane };
+export type ChatHubPatch = {
+  chatMode?: ChatHubMode;
+  chatId?: string;
+  sendChatId?: string;
+  expandedTopicId?: string;
+};
 export type WorkspaceTab = {
   id: string;
   title: string;
@@ -57,6 +68,15 @@ export type WorkspaceTab = {
       topic?: never;
     }
   | {
+      kind: "chats";
+      chatMode?: ChatHubMode;
+      chatId?: string;
+      sendChatId?: string;
+      expandedTopicId?: string;
+      file?: never;
+      topic?: never;
+    }
+  | {
       kind: "chat";
       expandedTopicId?: string;
       file?: never;
@@ -74,7 +94,10 @@ export type WorkspaceTab = {
       topic?: never;
     }
   | {
-      kind: Exclude<TabKind, "chat" | "topic" | "shared" | "browser" | "plugin">;
+      kind: Exclude<
+        TabKind,
+        "chats" | "chat" | "topic" | "shared" | "browser" | "plugin"
+      >;
       file?: FileSelection & { source?: SkillFileSource | HostFileSource };
       topic?: never;
     }
@@ -197,7 +220,14 @@ function readWorkspaces(storageKey = "lever:workspaces"): WorkspaceState {
           leftEntries.length > 0
             ? Object.fromEntries(leftEntries)
             : undefined;
-        return [id, { ...workspace, tabHistory, tabLeftOrder }];
+        return [
+          id,
+          normalizeWorkspaceChatHub(id, {
+            ...workspace,
+            tabHistory,
+            tabLeftOrder,
+          }),
+        ];
       }),
     );
     return { workspaces, order };
@@ -273,11 +303,17 @@ export function useWorkspaces(
           [id]: {
             ...next,
             lastChatId:
-              activeTab?.kind === "chat"
-                ? activeTab.id
-                : activeTab?.kind === "topic"
-                  ? activeTab.topic.chatId
-                  : current.lastChatId,
+              activeTab?.kind === "chats"
+                ? activeTab.chatMode === "all"
+                  ? (activeTab.sendChatId ??
+                    activeTab.chatId ??
+                    current.lastChatId)
+                  : (activeTab.chatId ?? current.lastChatId)
+                : activeTab?.kind === "chat"
+                  ? activeTab.id
+                  : activeTab?.kind === "topic"
+                    ? activeTab.topic.chatId
+                    : current.lastChatId,
             selected: mainTab?.id ?? "",
             sideSelected: sideTab?.id,
             tabHistory,
@@ -338,6 +374,14 @@ export function useWorkspaces(
               };
               if (next.kind === "files" && tab.file) next.file = tab.file;
               if (next.kind === "shared") next.title = tab.title;
+              if (next.kind === "chats" && tab.kind === "chats") {
+                if ("chatMode" in tab) next.chatMode = tab.chatMode;
+                if (tab.chatId !== undefined) next.chatId = tab.chatId;
+                if (tab.sendChatId !== undefined)
+                  next.sendChatId = tab.sendChatId;
+                if ("expandedTopicId" in tab)
+                  next.expandedTopicId = tab.expandedTopicId;
+              }
               if (
                 next.kind === "browser" &&
                 tab.kind === "browser" &&
@@ -438,10 +482,13 @@ export function useWorkspaces(
         };
       }, targetAgentId);
     },
-    setChatTopic(agentId: string, chatId: string, expandedTopicId?: string) {
+    setChatTopic(agentId: string, tabId: string, expandedTopicId?: string) {
       update((current) => {
-        const tab = current.tabs.find((item) => item.id === chatId);
-        if (tab?.kind !== "chat" || tab.expandedTopicId === expandedTopicId)
+        const tab = current.tabs.find((item) => item.id === tabId);
+        if (
+          (tab?.kind !== "chat" && tab?.kind !== "chats") ||
+          tab.expandedTopicId === expandedTopicId
+        )
           return current;
         return {
           ...current,
@@ -450,6 +497,36 @@ export function useWorkspaces(
           ),
         };
       }, agentId);
+    },
+    updateChatHub(targetAgentId: string, patch: ChatHubPatch) {
+      const hubId = chatHubTabId(targetAgentId);
+      update((current) => {
+        const tab = current.tabs.find(
+          (item) => item.id === hubId && item.kind === "chats",
+        );
+        if (!tab || tab.kind !== "chats") return current;
+        const next: WorkspaceTab = {
+          ...tab,
+          ...("chatMode" in patch ? { chatMode: patch.chatMode } : {}),
+          ...("chatId" in patch ? { chatId: patch.chatId } : {}),
+          ...("sendChatId" in patch ? { sendChatId: patch.sendChatId } : {}),
+          ...("expandedTopicId" in patch
+            ? { expandedTopicId: patch.expandedTopicId }
+            : {}),
+        };
+        if (
+          next.chatMode === tab.chatMode &&
+          next.chatId === tab.chatId &&
+          next.sendChatId === tab.sendChatId &&
+          next.expandedTopicId === tab.expandedTopicId
+        ) {
+          return current;
+        }
+        return {
+          ...current,
+          tabs: current.tabs.map((item) => (item === tab ? next : item)),
+        };
+      }, targetAgentId);
     },
     updateBrowserLocation(
       agent: string,

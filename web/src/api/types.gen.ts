@@ -2014,6 +2014,24 @@ export interface ChatView {
   hasMore: boolean;
   nextAfter?: number /* int64 */;
 }
+/**
+ * AgentTopicsView is a paginated timeline of Topic sessions across an Agent's
+ * Chats, ordered chronologically by each Topic root run's creation position.
+ */
+export interface AgentTopicsView {
+  agentId: string;
+  chats: Chat[];
+  sessions: Session[];
+  entries: TimelineEntry[];
+  runs: Run[];
+  topicPreviews?: { [key: string]: Run[]};
+  requests: Request[];
+  delegations?: ChatDelegations;
+  cursor: number /* int64 */;
+  syncCursor?: SyncCursor;
+  hasMore: boolean;
+  nextAfter?: number /* int64 */;
+}
 export interface SessionView {
   session: Session;
   root?: Run;

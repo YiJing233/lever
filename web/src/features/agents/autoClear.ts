@@ -112,6 +112,13 @@ export function conversationAutoClearBaseMs(
 
 export type OpenTabDescriptor =
   | { kind: "topic"; topic: { sessionId: string } }
+  | {
+      kind: "chats";
+      id: string;
+      chatMode?: string;
+      chatId?: string;
+      expandedTopicId?: string;
+    }
   | { kind: "chat"; id: string; expandedTopicId?: string }
   | { kind: string; id?: string };
 
@@ -132,6 +139,18 @@ export function collectOpenSessionIds(
     for (const tab of ws.tabs) {
       if (tab.kind === "topic" && "topic" in tab && tab.topic?.sessionId) {
         open.add(tab.topic.sessionId);
+      } else if (tab.kind === "chats") {
+        if (
+          "chatId" in tab &&
+          tab.chatId &&
+          tab.chatMode !== "all" &&
+          tab.chatMode !== "draft"
+        ) {
+          openChatIds.add(tab.chatId);
+        }
+        if ("expandedTopicId" in tab && tab.expandedTopicId) {
+          open.add(tab.expandedTopicId);
+        }
       } else if (tab.kind === "chat" && tab.id) {
         openChatIds.add(tab.id);
         if ("expandedTopicId" in tab && tab.expandedTopicId) {

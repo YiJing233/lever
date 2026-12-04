@@ -18,14 +18,28 @@ import { AnimatePresence, motion } from "motion/react";
 import { useTranslation } from "react-i18next";
 import {
   ArrowLeft,
+  ArrowRight,
+  Check,
   ChevronRight,
+  CirclePause,
+  CircleX,
+  Clock,
+  CornerDownRight,
   CornerUpLeft,
   EllipsisVertical,
+  GitBranch,
+  GitFork,
+  Link2,
+  LoaderCircle,
   Maximize2,
   MessageCircle,
   Minimize2,
   Monitor,
+  NotebookPen,
   Pin,
+  RotateCcw,
+  Square,
+  SquareKanban,
 } from "lucide-react";
 import { active, api, fetchLocalOverview, isPeerMode } from "@/api/client";
 import type {
@@ -50,6 +64,7 @@ import {
   MessageTimeline,
   useMessageScroller,
 } from "@/components/ui/message-scroller";
+import { ChatSourceIcon } from "@/components/workbench/ChatHistoryPopover";
 import { AgentAvatar } from "@/features/agents/AgentAvatar";
 import { useGitRoots } from "@/features/diff/useGitRoots";
 import {
@@ -93,6 +108,10 @@ import { useEventCallback } from "@/hooks/useEventCallback";
 import { useFocusComposer } from "./useFocusComposer";
 import { TopicOpeningContent, TopicSourceContent } from "./TopicSourceContent";
 import { buildTopicPreview } from "./topicPreview";
+import {
+  summarizeTopicDiff,
+  type TopicListItemSummary,
+} from "./topicListModel";
 import { WaitingDependencies } from "./WaitingDependencies";
 import { formatChannelOrigin } from "./conversationTitle";
 import {
@@ -173,9 +192,20 @@ const emptyRuns: Run[] = [];
 export const Topic = memo(function Topic({
   selected,
   pinned,
+  revealed,
+  foldedCleared,
+  summary,
+  agents,
+  defaultModel,
   delegationSource,
   delegationSenderName,
   onPinnedChange,
+  onClear,
+  onRestore,
+  onOpenDiff,
+  onOpenChat,
+  onRevealTopic,
+  onLocateTask,
   onExpand,
   onOpen,
   onQuote,
@@ -186,9 +216,20 @@ export const Topic = memo(function Topic({
 }: TopicProps & {
   selected: boolean;
   pinned: boolean;
+  revealed?: boolean;
+  foldedCleared?: boolean;
+  summary?: TopicListItemSummary;
+  agents?: readonly Agent[];
+  defaultModel?: string;
   delegationSource?: DelegationTarget;
   delegationSenderName?: string;
   onPinnedChange: (sessionId: string, pinned: boolean) => void;
+  onClear?: (sessionId: string, unreadSequence: number, title: string) => void;
+  onRestore?: (sessionId: string, title: string) => void;
+  onOpenDiff?: (sessionId: string) => void;
+  onOpenChat?: (chatId: string, title: string) => void;
+  onRevealTopic?: (sessionId: string) => boolean | void;
+  onLocateTask?: (taskId: string) => void;
   onExpand?: (sessionId: string) => void;
   onOpen: (view: SessionView) => void;
   onQuote: (view: SessionView, message: MessageQuote) => void;
@@ -197,6 +238,7 @@ export const Topic = memo(function Topic({
   onOpenRun?: OpenRun;
 }) {
   const { t } = useTranslation();
+  const composer = useContext(ComposerContext);
   const { session, root, agent, activeRuns, previewRuns, previewUpdatedAt } =
     props;
   const handleOpen = useCallback(
@@ -266,11 +308,203 @@ export const Topic = memo(function Topic({
             t("chat.delegationAgent"),
         })
     : "";
+  const diff = useMemo(
+    () => summary?.diff ?? summarizeTopicDiff(runs),
+    [summary?.diff, runs],
+  );
+  const cleared = Boolean(summary?.cleared);
+  const topicModel =
+    session.selection?.model &&
+    defaultModel &&
+    session.selection.model !== defaultModel
+      ? session.selection.model
+      : "";
+  const lifecycle = summary?.lifecycle;
+  const isWaiting = lifecycle === "waiting_user";
+  const isFailed = lifecycle === "failed";
+
+  if (foldedCleared && cleared) {
+    return (
+      <MessageScrollerItem
+        className={cn(
+          "topic-thread is-cleared",
+          selected && "is-selected",
+          revealed && "is-revealed",
+        )}
+        data-session-id={session.id}
+        data-status={latest.status}
+        data-cleared="true"
+      >
+        <div className="topic-cleared-compact">
+          <button
+            type="button"
+            className="topic-open topic-cleared-open"
+            aria-label={t("chat.openTopic", { title })}
+            aria-expanded={selected}
+            onClick={handleOpen}
+            {...intent}
+          >
+            <span className="topic-cleared-badge">
+              {t("chat.topicStatus.cleared")}
+            </span>
+            {summary?.chatSource && (
+              <span className="topic-cleared-chat" title={summary.chatSource.title}>
+                {summary.chatSource.title}
+              </span>
+            )}
+            <span className="topic-cleared-title">{title}</span>
+          </button>
+          <span className="topic-cleared-meta tabular-nums">
+            {props.replyCount > 0 && (
+              <span>
+                {t("chat.topicRepliesCount", { count: props.replyCount })}
+              </span>
+            )}
+            {diff && (
+              <span className="font-mono">
+                +{diff.additions} -{diff.deletions}
+              </span>
+            )}
+            {onRestore && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                aria-label={t("agents.restoreConversation")}
+                title={t("agents.restoreConversation")}
+                onClick={() => onRestore(session.id, title)}
+              >
+                <RotateCcw />
+              </Button>
+            )}
+            {onExpand && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                className="topic-expand"
+                aria-label={t("chat.expandTopic")}
+                title={t("chat.expandTopic")}
+                onClick={handleExpand}
+                {...intent}
+              >
+                <Maximize2 />
+              </Button>
+            )}
+          </span>
+        </div>
+      </MessageScrollerItem>
+    );
+  }
+
+  const renderStatusPill = () => {
+    if (!summary) return null;
+    switch (summary.lifecycle) {
+      case "running":
+        return (
+          <span className="topic-meta-tag is-running">
+            <LoaderCircle
+              className="size-3 animate-spin motion-reduce:animate-none"
+              aria-hidden="true"
+            />
+            <span>
+              {latest.pauseRequested
+                ? t("chat.pausingReply")
+                : t("chat.topicStatus.running")}
+            </span>
+          </span>
+        );
+      case "waiting_user":
+        return (
+          <span className="topic-meta-tag is-attention">
+            <CirclePause className="size-3" aria-hidden="true" />
+            <span>
+              {summary.pendingCount > 0
+                ? t("chat.topicStatus.waitingCount", {
+                    count: summary.pendingCount,
+                  })
+                : t("chat.topicStatus.waiting")}
+            </span>
+          </span>
+        );
+      case "queued":
+        return (
+          <span className="topic-meta-tag">
+            <Clock className="size-3" aria-hidden="true" />
+            <span>{t("chat.topicStatus.queued")}</span>
+          </span>
+        );
+      case "failed":
+        return (
+          <span className="topic-meta-tag is-danger">
+            <CircleX className="size-3" aria-hidden="true" />
+            <span>{t("chat.topicStatus.failed")}</span>
+          </span>
+        );
+      case "paused":
+        return (
+          <span className="topic-meta-tag is-attention">
+            <CirclePause className="size-3" aria-hidden="true" />
+            <span>{t("status.paused")}</span>
+          </span>
+        );
+      case "interrupted":
+        return (
+          <span className="topic-meta-tag">
+            <Square className="size-2.5" aria-hidden="true" />
+            <span>{t("status.interrupted")}</span>
+          </span>
+        );
+      case "cleared":
+        return (
+          <span className="topic-meta-tag">
+            {t("chat.topicStatus.cleared")}
+          </span>
+        );
+      case "unread":
+        return (
+          <span className="topic-meta-tag is-unread">
+            <span className="topic-unread-dot" aria-hidden="true" />
+            <span>{t("chat.topicStatus.unread")}</span>
+          </span>
+        );
+      case "draft":
+        return (
+          <span className="topic-meta-tag">{t("chat.topicStatus.draft")}</span>
+        );
+      case "active":
+        return (
+          <span className="topic-meta-tag">{t("chat.topicStatus.active")}</span>
+        );
+    }
+  };
+
+  const hasRelations = Boolean(
+    summary &&
+      (summary.handoff ||
+        summary.blocks.length > 0 ||
+        summary.outgoingDelegations.length > 0 ||
+        summary.relatedRefs.length > 0),
+  );
+  const showLegacyRunStatus =
+    !summary &&
+    latest.status !== "completed" &&
+    !(latest.status === "queued" && latest.waitingOn?.length);
+
   return (
     <MessageScrollerItem
-      className={cn("topic-thread", selected && "is-selected")}
+      className={cn(
+        "topic-thread",
+        selected && "is-selected",
+        pinned && "is-pinned",
+        cleared && "is-cleared",
+        isWaiting && "is-waiting",
+        isFailed && "is-failed",
+        revealed && "is-revealed",
+      )}
       data-session-id={session.id}
       data-status={latest.status}
+      data-cleared={cleared || undefined}
     >
       {(channelSource || root.channel || delegationOriginLabel) && (
         <p className="text-right text-xs text-muted-foreground">
@@ -309,6 +543,258 @@ export const Topic = memo(function Topic({
           )
         }
       >
+        {summary && (
+          <div className="topic-meta-line">
+            {renderStatusPill()}
+            {summary.unread && summary.lifecycle !== "unread" && (
+              <span
+                className="topic-unread-dot"
+                title={t("chat.topicStatus.unread")}
+                aria-label={t("chat.topicStatus.unread")}
+              />
+            )}
+            {pinned && (
+              <span
+                className="topic-meta-icon"
+                title={t("chat.pinTopic")}
+                aria-hidden="true"
+              >
+                <Pin className="size-2.5 fill-current" />
+              </span>
+            )}
+            {summary.chatSource &&
+              (onOpenChat ? (
+                <button
+                  type="button"
+                  className="topic-meta-tag is-interactive"
+                  title={t("chat.topicSwitchToChat", {
+                    title: summary.chatSource.title,
+                  })}
+                  onClick={() =>
+                    onOpenChat(
+                      summary.chatSource!.id,
+                      summary.chatSource!.title,
+                    )
+                  }
+                >
+                  <ChatSourceIcon
+                    badge={summary.chatSource.badge}
+                    size={10}
+                    className="shrink-0 opacity-75"
+                  />
+                  <span className="max-w-32 truncate">
+                    {summary.chatSource.title}
+                  </span>
+                </button>
+              ) : (
+                <span className="topic-meta-tag">
+                  <ChatSourceIcon
+                    badge={summary.chatSource.badge}
+                    size={10}
+                    className="shrink-0 opacity-75"
+                  />
+                  <span className="max-w-32 truncate">
+                    {summary.chatSource.title}
+                  </span>
+                </span>
+              ))}
+            {session.workingCopyName && (
+              <span
+                className="topic-meta-tag font-mono"
+                title={session.workingCopyName}
+              >
+                <GitBranch className="size-2.5 shrink-0" aria-hidden="true" />
+                <span className="max-w-36 truncate">
+                  {session.workingCopyName}
+                </span>
+              </span>
+            )}
+            {diff &&
+              (onOpenDiff ? (
+                <button
+                  type="button"
+                  className="topic-meta-tag is-interactive font-mono tabular-nums"
+                  title={t("chat.topicOpenDiff")}
+                  onClick={() => onOpenDiff(session.id)}
+                >
+                  <span className="text-(--diff-added)">+{diff.additions}</span>
+                  <span className="text-(--diff-removed)">
+                    -{diff.deletions}
+                  </span>
+                  <span>
+                    · {t("chat.topicDiffFiles", { count: diff.files })}
+                  </span>
+                </button>
+              ) : (
+                <span className="topic-meta-tag font-mono tabular-nums">
+                  <span className="text-(--diff-added)">+{diff.additions}</span>
+                  <span className="text-(--diff-removed)">
+                    -{diff.deletions}
+                  </span>
+                  <span>
+                    · {t("chat.topicDiffFiles", { count: diff.files })}
+                  </span>
+                </span>
+              ))}
+            {topicModel && (
+              <span className="topic-meta-tag max-w-36 truncate" title={topicModel}>
+                {topicModel}
+              </span>
+            )}
+            {session.taskId && onLocateTask && (
+              <button
+                type="button"
+                className="topic-meta-tag is-interactive"
+                onClick={() => onLocateTask(session.taskId!)}
+              >
+                <SquareKanban className="size-2.5 shrink-0" aria-hidden="true" />
+                <span>{t("chat.topicLinkedTask")}</span>
+              </button>
+            )}
+            {summary.linkedNotes.slice(0, 2).map((note) => (
+              <button
+                key={note.id}
+                type="button"
+                className="topic-meta-tag is-interactive"
+                title={t("tasks.openLinkedNote", { title: note.title })}
+                onClick={() =>
+                  void composer?.openReference?.(
+                    { kind: "note", id: note.id, name: note.title, path: "" },
+                    {},
+                  )
+                }
+              >
+                <NotebookPen className="size-2.5 shrink-0" aria-hidden="true" />
+                <span className="max-w-28 truncate">{note.title}</span>
+              </button>
+            ))}
+          </div>
+        )}
+        {hasRelations && summary && (
+          <div className="topic-rel-line">
+            {summary.handoff && (
+              <button
+                type="button"
+                className="topic-rel-link"
+                onClick={() => {
+                  const h = summary.handoff!;
+                  if (h.sameChat && h.kind === "topic" && onRevealTopic) {
+                    onRevealTopic(h.sessionId);
+                  } else if (onOpenRun) {
+                    onOpenRun(
+                      {
+                        chatId: session.chatId,
+                        sessionId: h.sessionId,
+                        runId: h.runId ?? "",
+                        agentId: session.agentId,
+                        topic: h.kind === "topic",
+                      },
+                      h.title || t("chat.topic"),
+                    );
+                  }
+                }}
+              >
+                <GitFork className="size-3 shrink-0" aria-hidden="true" />
+                <span className="topic-rel-text">
+                  {t("context.handoffFrom", {
+                    title:
+                      summary.handoff.title ||
+                      (summary.handoff.kind === "topic"
+                        ? t("chat.topic")
+                        : t("workspace.chat")),
+                  })}
+                </span>
+              </button>
+            )}
+            {summary.blocks.map((target) => (
+              <button
+                key={target.sessionId}
+                type="button"
+                className="topic-rel-link"
+                onClick={() => onRevealTopic?.(target.sessionId)}
+              >
+                <ArrowRight className="size-3 shrink-0" aria-hidden="true" />
+                <span className="topic-rel-text">
+                  {t("chat.topicBlocksDownstream", { title: target.title })}
+                </span>
+              </button>
+            ))}
+            {summary.outgoingDelegations.slice(0, 2).map((item) => {
+              const targetAgent = !item.deviceId
+                ? agents?.find((candidate) => candidate.id === item.agentId)
+                : undefined;
+              const targetName =
+                targetAgent?.name ||
+                item.agentName ||
+                t("chat.delegationAgent");
+              const delegRunning = isWorking(item.status);
+              const delegStatus = t(`status.${item.status}`, {
+                defaultValue: item.status,
+              });
+              return (
+                <button
+                  key={item.delegationId || item.remoteRowId || item.runId}
+                  type="button"
+                  className="topic-rel-link"
+                  title={`${targetName} · ${item.title} (${delegStatus})`}
+                  onClick={() => {
+                    if (onOpenRun && !item.deviceId) {
+                      onOpenRun(item, item.title || targetName, {
+                        sideBySide: true,
+                        sourceSessionId: session.id,
+                      });
+                    } else {
+                      handleOpen();
+                    }
+                  }}
+                >
+                  <CornerDownRight
+                    className="size-3 shrink-0"
+                    aria-hidden="true"
+                  />
+                  {targetAgent && (
+                    <span className="topic-rel-avatar">
+                      <AgentAvatar agent={targetAgent} size="xs" />
+                    </span>
+                  )}
+                  <span className="topic-rel-text">
+                    {t("chat.topicDelegatedTo", {
+                      agent: targetName,
+                      title: item.title || delegStatus,
+                    })}
+                  </span>
+                  {delegRunning ? (
+                    <LoaderCircle
+                      className="size-2.5 shrink-0 animate-spin text-foreground motion-reduce:animate-none"
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <span className="shrink-0 text-[10.5px] opacity-75">
+                      · {delegStatus}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+            {summary.relatedRefs.slice(0, 3).map((ref) => (
+              <button
+                key={`${ref.kind}:${ref.id}`}
+                type="button"
+                className="topic-rel-link is-ref"
+                title={ref.description ? `${ref.name} · ${ref.description}` : ref.name}
+                onClick={() => {
+                  if (ref.kind === "topic" && ref.id && onRevealTopic?.(ref.id)) {
+                    return;
+                  }
+                  void composer?.openReference?.(ref, {});
+                }}
+              >
+                <Link2 className="size-3 shrink-0" aria-hidden="true" />
+                <span className="topic-rel-text">@{ref.name}</span>
+              </button>
+            ))}
+          </div>
+        )}
         <Separator />
         {preview.items.length > 0 && (
           <button
@@ -390,17 +876,47 @@ export const Topic = memo(function Topic({
           >
             <MessageCircle data-icon="inline-start" />
             {t("chat.replyAction")}
-          </Button>
-          {latest.status !== "completed" &&
-            !(latest.status === "queued" && latest.waitingOn?.length) && (
-              <RunStatus
-                status={latest.status}
-                label={
-                  latest.pauseRequested ? t("chat.pausingReply") : undefined
-                }
-                iconOnly={isWorking(latest.status)}
-              />
+            {props.replyCount > 0 && (
+              <span className="text-[11px] font-normal text-muted-foreground tabular-nums">
+                {props.replyCount}
+              </span>
             )}
+          </Button>
+          {showLegacyRunStatus && (
+            <RunStatus
+              status={latest.status}
+              label={latest.pauseRequested ? t("chat.pausingReply") : undefined}
+              iconOnly={isWorking(latest.status)}
+            />
+          )}
+          {summary?.canClear && onClear && !agent.archived && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="topic-clear-action"
+              title={t("agents.clearFromActivity")}
+              onClick={() =>
+                onClear(session.id, summary.unreadSequence, title)
+              }
+            >
+              <Check data-icon="inline-start" />
+              {t("chat.topicAction.clear")}
+            </Button>
+          )}
+          {cleared && onRestore && !agent.archived && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="topic-restore-action"
+              title={t("agents.restoreConversation")}
+              onClick={() => onRestore(session.id, title)}
+            >
+              <RotateCcw data-icon="inline-start" />
+              {t("chat.topicAction.restore")}
+            </Button>
+          )}
           {channelDelivery && (
             <span
               role="status"

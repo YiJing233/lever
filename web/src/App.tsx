@@ -20,9 +20,11 @@ import {
   WorkspaceDrag,
 } from "@/components/workbench/WorkspaceTabs";
 import {
+  chatHubTabId,
   paneOf,
   useWorkspaces,
   workspaceView,
+  type ChatHubMode,
   type Pane,
   type Workspace,
   type WorkspaceTab,
@@ -30,6 +32,7 @@ import {
 import {
   companionPane,
   locateChatPane,
+  oppositePane,
   primaryTabPane,
   resolveTopicPanes,
 } from "@/components/workbench/workspacePanes";
@@ -313,12 +316,12 @@ function expandedChatPane(
     workspace,
     compact,
   );
-  if (activeTab?.kind === "chat" && activeTab.expandedTopicId)
-    return paneOf(activeTab);
-  if (!maximized && mainTab?.kind === "chat" && mainTab.expandedTopicId)
-    return "main";
-  if (split && sideTab?.kind === "chat" && sideTab.expandedTopicId)
-    return "side";
+  const isExpanded = (tab?: WorkspaceTab) =>
+    (tab?.kind === "chat" || tab?.kind === "chats") &&
+    Boolean(tab.expandedTopicId);
+  if (isExpanded(activeTab)) return paneOf(activeTab!);
+  if (!maximized && isExpanded(mainTab)) return "main";
+  if (split && isExpanded(sideTab)) return "side";
 }
 
 function focusWorkspaceTab(id: string) {
@@ -801,15 +804,18 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
   const fallback = useMemo<Workspace>(
     () => ({
       tabs: firstChat
-        ? [{ id: firstChat.id, kind: "chat", title: firstChat.title }]
+        ? [
+            {
+              id: chatHubTabId(selected),
+              kind: "chats",
+              title: t("workspace.chat"),
+              chatId: firstChat.id,
+            },
+          ]
         : [],
-      selected: firstChat?.id ?? "",
-      previews:
-        firstChat && !hasStoredComposerInput(firstChat.id)
-          ? { main: firstChat.id }
-          : undefined,
+      selected: firstChat ? chatHubTabId(selected) : "",
     }),
-    [firstChat],
+    [firstChat, selected, t],
   );
   const {
     workspaces,
@@ -821,6 +827,7 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
     updateTerminalLayout,
     updateBrowserLocation,
     setChatTopic,
+    updateChatHub,
     selectTab: selectWorkspaceTab,
     focusPane,
     moveTab,
@@ -840,7 +847,8 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
     );
     for (const tab of workspace.tabs) {
       let title = tab.title;
-      if (tab.kind === "chat") title = chatTitles.get(tab.id) ?? title;
+      if (tab.kind === "chats") title = t("workspace.chat");
+      else if (tab.kind === "chat") title = chatTitles.get(tab.id) ?? title;
       else if (tab.kind === "topic")
         title = topicTitles.get(tab.topic.sessionId) || title;
       else if (tab.kind === "browser" && (tab.htmlPreview || tab.url))
@@ -928,9 +936,19 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
   const searchTab = page === "agents" && agent ? activeTab : undefined;
   function sessionIdFor(tab?: WorkspaceTab) {
     if (tab?.kind === "topic") return tab.topic.sessionId;
-    if (tab?.kind === "chat" && tab.expandedTopicId) return tab.expandedTopicId;
+    if ((tab?.kind === "chat" || tab?.kind === "chats") && tab.expandedTopicId)
+      return tab.expandedTopicId;
     if (tab?.kind === "shared") return tab.id;
-    const chatId = tab?.kind === "chat" ? tab.id : tab?.reviewChatId;
+    const chatId =
+      tab?.kind === "chats"
+        ? tab.chatMode === "draft"
+          ? undefined
+          : tab.chatMode === "all"
+            ? (tab.sendChatId ?? tab.chatId)
+            : tab.chatId
+        : tab?.kind === "chat"
+          ? tab.id
+          : tab?.reviewChatId;
     if (chatId)
       return overview.data?.conversations.find(
         (item) => item.chatId === chatId && item.kind === "main",
@@ -940,9 +958,15 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
   const selectedDraftKey =
     activeTab?.kind === "draft"
       ? activeTab.id
-      : activeTab?.kind === "chat" && !activeTab.expandedTopicId
-        ? activeTab.id
-        : undefined;
+      : activeTab?.kind === "chats" && !activeTab.expandedTopicId
+        ? activeTab.chatMode === "draft"
+          ? draftChatId(selected)
+          : activeTab.chatMode === "all"
+            ? (activeTab.sendChatId ?? activeTab.chatId)
+            : activeTab.chatId
+        : activeTab?.kind === "chat" && !activeTab.expandedTopicId
+          ? activeTab.id
+          : undefined;
   const [sidebarInteracting, setSidebarInteracting] = useState(false);
   const [revealClearedNonce, setRevealClearedNonce] = useState(0);
   const [autoClearNowMs, setAutoClearNowMs] = useState(() => Date.now());
@@ -1159,13 +1183,21 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
       return {
         ...tab,
         sourceConversation:
-          source?.kind === "draft" || isConversationTab(source)
-            ? source.id
-            : lastConversation.current.get(selected),
+          source?.kind === "chats"
+            ? source.chatMode === "draft"
+              ? draftChatId(selected)
+              : (source.chatMode === "all"
+                  ? (source.sendChatId ?? source.chatId)
+                  : source.chatId) ?? source.id
+            : source?.kind === "draft" || isConversationTab(source)
+              ? source.id
+              : lastConversation.current.get(selected),
       };
     if (
       tab.kind === "terminal" &&
-      (source?.kind === "topic" || source?.kind === "chat")
+      (source?.kind === "topic" ||
+        source?.kind === "chat" ||
+        source?.kind === "chats")
     )
       return {
         ...tab,
@@ -1175,13 +1207,22 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
             : (source.expandedTopicId ?? tab.sessionId),
       };
     if (tab.kind !== "diff" || source?.kind === "shared") return tab;
-    if (source?.kind === "chat" && source.expandedTopicId)
+    if (
+      (source?.kind === "chat" || source?.kind === "chats") &&
+      source.expandedTopicId
+    )
       return toolTab("diff", source.expandedTopicId);
     // A Chat can contain only Topics and have no main session yet.
     const chatId =
-      source?.kind === "chat" || source?.kind === "draft"
-        ? source.id
-        : source?.reviewChatId;
+      source?.kind === "chats"
+        ? source.chatMode === "draft"
+          ? draftChatId(selected)
+          : source.chatMode === "all"
+            ? (source.sendChatId ?? source.chatId)
+            : source.chatId
+        : source?.kind === "chat" || source?.kind === "draft"
+          ? source.id
+          : source?.reviewChatId;
     if (chatId)
       return { ...tab, id: `diff:chat:${chatId}`, reviewChatId: chatId };
     return toolTab("diff", source?.sessionId ?? sessionIdFor(source));
@@ -1287,6 +1328,7 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
     });
   }
   function canPreviewConversation(tab: WorkspaceTab) {
+    if (tab.kind === "chats") return false;
     const keys =
       tab.kind === "chat" && tab.expandedTopicId
         ? [tab.id, tab.expandedTopicId]
@@ -1315,12 +1357,15 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
     prefetchConversation(tab);
     if (
       activatePane &&
-      (tab.kind === "chat" || tab.kind === "topic" || tab.kind === "draft")
+      (tab.kind === "chats" ||
+        tab.kind === "chat" ||
+        tab.kind === "topic" ||
+        tab.kind === "draft")
     )
       lastConversation.current.set(agentId, tab.id);
     openWorkspaceTab(tab, agentId, pane, {
       canPreview:
-        mode === "browse" && isConversationTab(tab)
+        mode === "browse" && isConversationTab(tab) && tab.kind !== "chats"
           ? canPreviewConversation
           : undefined,
       activatePane,
@@ -1328,7 +1373,12 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
   }
   function rememberConversation(id: string) {
     const tab = workspace.tabs.find((tab) => tab.id === id);
-    if (tab?.kind === "chat" || tab?.kind === "topic" || tab?.kind === "draft")
+    if (
+      tab?.kind === "chats" ||
+      tab?.kind === "chat" ||
+      tab?.kind === "topic" ||
+      tab?.kind === "draft"
+    )
       lastConversation.current.set(selected, id);
   }
   function selectTab(id: string) {
@@ -1474,15 +1524,100 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
     },
     [],
   );
-  function openChat(chatId: string, agentId: string, title: string) {
+  function openChatInHub(
+    agentId: string,
+    chatId: string,
+    {
+      chatMode = "chat",
+      pane,
+      activatePane = true,
+      clearExpandedTopic = false,
+      keepAggregateIfActive = false,
+      preserveExistingMode = false,
+    }: {
+      chatMode?: ChatHubMode;
+      pane?: Pane;
+      activatePane?: boolean;
+      clearExpandedTopic?: boolean;
+      keepAggregateIfActive?: boolean;
+      preserveExistingMode?: boolean;
+    } = {},
+  ): string {
+    const tabs = workspaceFor(agentId)?.tabs ?? [];
+    const hubId = chatHubTabId(agentId);
+    const existingHub = tabs.find(
+      (item): item is Extract<WorkspaceTab, { kind: "chats" }> =>
+        item.id === hubId && item.kind === "chats",
+    );
+    const resolvedMode = preserveExistingMode
+      ? existingHub?.chatMode
+      : keepAggregateIfActive &&
+          existingHub &&
+          (existingHub.chatMode === "all" || existingHub.chatMode === undefined)
+        ? existingHub.chatMode
+        : chatMode;
+    const resolvedChatId =
+      preserveExistingMode && existingHub?.chatId ? existingHub.chatId : chatId;
+    openTab(
+      {
+        id: hubId,
+        kind: "chats",
+        title: t("workspace.chat"),
+        ...(resolvedMode !== undefined
+          ? { chatMode: resolvedMode }
+          : { chatMode: undefined }),
+        chatId: resolvedChatId,
+        ...(clearExpandedTopic ? { expandedTopicId: undefined } : {}),
+      },
+      agentId,
+      primaryTabPane(tabs, hubId, pane),
+      { mode: "keep", activatePane },
+    );
+    return hubId;
+  }
+  function detachChatToOtherPane(
+    agentId: string,
+    sourceTabId: string,
+    chatId: string,
+    title: string,
+  ) {
+    const tabs = workspaceFor(agentId)?.tabs ?? [];
+    const source = tabs.find((item) => item.id === sourceTabId);
     const chat = overview.data?.chats.find((item) => item.id === chatId);
     openTab(
-      { id: chatId, kind: "chat", title: chat?.title ?? title },
+      {
+        id: chatId,
+        kind: "chat",
+        title: chat ? displayChatTitle(chat, t) : title,
+      },
       agentId,
-      primaryTabPane(workspaceFor(agentId)?.tabs ?? [], chatId),
+      source ? oppositePane(paneOf(source)) : "side",
+      { mode: "keep" },
     );
+  }
+  function openChat(chatId: string, agentId: string, title: string): string {
+    const tabs = workspaceFor(agentId)?.tabs ?? [];
+    const detached = tabs.find(
+      (item) => item.kind === "chat" && item.id === chatId,
+    );
+    let tabId: string;
+    if (detached) {
+      const chat = overview.data?.chats.find((item) => item.id === chatId);
+      openTab(
+        { id: chatId, kind: "chat", title: chat?.title ?? title },
+        agentId,
+        paneOf(detached),
+      );
+      tabId = chatId;
+    } else {
+      tabId = openChatInHub(agentId, chatId, {
+        chatMode: "chat",
+        clearExpandedTopic: true,
+      });
+    }
     choose(agentId);
     setPage("agents");
+    return tabId;
   }
   function showAutomations(id?: string) {
     if (id) setSelectedAutomation(id);
@@ -1529,6 +1664,7 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
       requestReveal({ tabId: run.chatId, runId: run.runId });
       return;
     }
+    let revealedChatTabId = run.chatId;
     if (run.topic) {
       const topic = overview.data?.conversations.find(
         ({ id }) => id === run.sessionId,
@@ -1542,12 +1678,12 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
       choose(run.agentId);
       setPage("agents");
     } else {
-      openChat(run.chatId, run.agentId, title);
+      revealedChatTabId = openChat(run.chatId, run.agentId, title);
     }
     requestFocusComposer(undefined);
     if (run.runId) {
       requestReveal({
-        tabId: run.topic ? "topic:" + run.sessionId : run.chatId,
+        tabId: run.topic ? "topic:" + run.sessionId : revealedChatTabId,
         runId: run.runId,
       });
     }
@@ -1591,12 +1727,34 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
     [showPlugin],
   );
   function newChat(agentId: string, pane?: Pane) {
-    const tab: WorkspaceTab = {
-      id: draftChatId(agentId),
-      kind: "draft",
-      title: t("workspace.newChat"),
-    };
-    openTab(tab, agentId, pane);
+    const tabs = workspaceFor(agentId)?.tabs ?? [];
+    const hubId = chatHubTabId(agentId);
+    const existingHub = tabs.find(
+      (item): item is Extract<WorkspaceTab, { kind: "chats" }> =>
+        item.id === hubId && item.kind === "chats",
+    );
+    const openStandaloneDraft =
+      pane === "side" && (!existingHub || paneOf(existingHub) === "main");
+    const tab: WorkspaceTab = openStandaloneDraft
+      ? {
+          id: draftChatId(agentId),
+          kind: "draft",
+          title: t("workspace.newChat"),
+        }
+      : {
+          id: hubId,
+          kind: "chats",
+          title: t("workspace.chat"),
+          chatMode: "draft",
+          ...(existingHub?.chatId ? { chatId: existingHub.chatId } : {}),
+          expandedTopicId: undefined,
+        };
+    openTab(
+      tab,
+      agentId,
+      openStandaloneDraft ? "side" : primaryTabPane(tabs, hubId, pane),
+      { mode: openStandaloneDraft ? "browse" : "keep" },
+    );
     choose(agentId);
     requestAnimationFrame(() =>
       document
@@ -1608,7 +1766,7 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
   }
   function openNewWorkspaceChat(agentId: string) {
     setPage("agents");
-    newChat(agentId, mainTab ? activePane : "main");
+    newChat(agentId, "main");
   }
   function finishDraft(
     agentId: string,
@@ -1617,19 +1775,36 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
     fallbackPane?: Pane,
   ) {
     const id = draftChatId(agentId);
-    replaceTab(
-      id,
-      { id: chatId, kind: "chat", title: t("workspace.newChat") },
-      agentId,
-      fallbackPane,
-    );
-    if (focus) requestFocusComposer(chatId);
+    const tabs = workspaceFor(agentId)?.tabs ?? [];
+    if (tabs.some((tab) => tab.kind === "draft" && tab.id === id)) {
+      replaceTab(
+        id,
+        { id: chatId, kind: "chat", title: t("workspace.newChat") },
+        agentId,
+        fallbackPane,
+      );
+      if (focus) requestFocusComposer(chatId);
+      if (lastConversation.current.get(agentId) === id)
+        lastConversation.current.set(agentId, chatId);
+      return;
+    }
+    const hubId = openChatInHub(agentId, chatId, {
+      chatMode: "chat",
+      pane: fallbackPane,
+      activatePane: focus,
+      clearExpandedTopic: true,
+    });
+    updateChatHub(agentId, { sendChatId: chatId });
+    if (focus) requestFocusComposer(hubId);
     if (lastConversation.current.get(agentId) === id)
-      lastConversation.current.set(agentId, chatId);
+      lastConversation.current.set(agentId, hubId);
   }
   function composerTarget(preferred?: string) {
     const isConversation = (tab: WorkspaceTab) =>
-      tab.kind === "chat" || tab.kind === "topic" || tab.kind === "draft";
+      tab.kind === "chats" ||
+      tab.kind === "chat" ||
+      tab.kind === "topic" ||
+      tab.kind === "draft";
     const source =
       preferred && !workspace.tabs.some((tab) => tab.id === preferred)
         ? overview.data?.conversations.find(
@@ -1639,15 +1814,17 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
                 preferred,
           )
         : undefined;
+    if (source && source.kind !== "topic") {
+      openChatInHub(selected, source.chatId, { chatMode: "chat" });
+      return source.chatId;
+    }
     const restored: WorkspaceTab | undefined = source
-      ? source.kind === "topic"
-        ? {
-            id: "topic:" + source.id,
-            kind: "topic",
-            title: source.title,
-            topic: { chatId: source.chatId, sessionId: source.id },
-          }
-        : { id: source.chatId, kind: "chat", title: source.title }
+      ? {
+          id: "topic:" + source.id,
+          kind: "topic",
+          title: source.title,
+          topic: { chatId: source.chatId, sessionId: source.id },
+        }
       : undefined;
     const target =
       workspace.tabs.find(
@@ -1661,10 +1838,28 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
       ) ??
       [mainTab, sideTab].find((tab) => tab && isConversation(tab)) ??
       (chats[0]
-        ? { id: chats[0].id, kind: "chat" as const, title: chats[0].title }
+        ? ({
+            id: chatHubTabId(selected),
+            kind: "chats",
+            title: t("workspace.chat"),
+            chatId: chats[0].id,
+          } satisfies WorkspaceTab)
         : newChat(selected, "main"));
-    openTab(target, selected);
+    openTab(target, selected, undefined, {
+      mode: target.kind === "chats" ? "keep" : "browse",
+    });
     if (target.kind === "topic") return target.topic.sessionId;
+    if (target.kind === "chats") {
+      if (target.expandedTopicId) return target.expandedTopicId;
+      if (target.chatMode === "draft") return draftChatId(selected);
+      return (
+        (target.chatMode === "all"
+          ? (target.sendChatId ?? target.chatId)
+          : target.chatId) ??
+        chats[0]?.id ??
+        draftChatId(selected)
+      );
+    }
     if (target.kind === "chat" && target.expandedTopicId)
       return target.expandedTopicId;
     return target.id;
@@ -1736,13 +1931,24 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
   }
   function conversationTabState(conversation: Conversation) {
     const target = workspaceFor(conversation.agentId);
-    const id =
-      conversation.kind === "topic"
-        ? "topic:" + conversation.id
-        : conversation.chatId;
+    if (conversation.kind === "topic") {
+      const id = "topic:" + conversation.id;
+      if (target?.previews?.main === id || target?.previews?.side === id)
+        return "preview";
+      return target?.tabs.some((tab) => tab.id === id) ? "open" : "closed";
+    }
+    const id = conversation.chatId;
     if (target?.previews?.main === id || target?.previews?.side === id)
       return "preview";
-    return target?.tabs.some((tab) => tab.id === id) ? "open" : "closed";
+    return target?.tabs.some(
+      (tab) =>
+        (tab.kind === "chat" && tab.id === id) ||
+        (tab.kind === "chats" &&
+          tab.chatMode === "chat" &&
+          tab.chatId === id),
+    )
+      ? "open"
+      : "closed";
   }
   function openTopicTab(
     chatId: string,
@@ -1756,25 +1962,36 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
     }: {
       pane?: Pane;
       mode?: "browse" | "keep";
-      revealInChat?: { tab: WorkspaceTab; comparisonId?: string };
+      revealInChat?: { comparisonId?: string };
     } = {},
   ) {
     const id = `topic:${sessionId}`;
     const targetTabs = workspaceFor(agentId)?.tabs ?? [];
+    const detachedChat = targetTabs.find(
+      (item) => item.kind === "chat" && item.id === chatId,
+    );
+    const parentTabId = detachedChat ? chatId : chatHubTabId(agentId);
     const { topicPane, chatPane } = resolveTopicPanes({
       tabs: targetTabs,
-      chatId,
+      chatId: parentTabId,
       topicTabId: id,
       preferredPane,
       revealInChat: !!revealInChat,
     });
     if (revealInChat && chatPane) {
-      const { tab, comparisonId } = revealInChat;
-      openTab(tab, agentId, chatPane, {
-        activatePane: false,
-      });
+      const { comparisonId } = revealInChat;
+      if (detachedChat) {
+        openTab(detachedChat, agentId, chatPane, { activatePane: false });
+      } else {
+        openChatInHub(agentId, chatId, {
+          chatMode: "chat",
+          pane: chatPane,
+          activatePane: false,
+          keepAggregateIfActive: !comparisonId,
+        });
+      }
       requestReveal({
-        tabId: chatId,
+        tabId: parentTabId,
         focusEntry: false,
         ...(comparisonId ? { comparisonId } : { topicId: sessionId }),
       });
@@ -1829,25 +2046,38 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
     const chat = overview.data?.chats.find((item) => item.id === origin.chatId);
     if (!chat) return;
     const tabs = workspaceFor(chat.agentId)?.tabs ?? [];
-    openTab(
-      { id: chat.id, kind: "chat", title: displayChatTitle(chat, t) },
-      chat.agentId,
-      locateChatPane({
-        tabs,
-        chatId: chat.id,
-        sourceTopicTabId: sourceSessionId
-          ? `topic:${sourceSessionId}`
-          : undefined,
-      }),
+    const detached = tabs.find(
+      (item) => item.kind === "chat" && item.id === chat.id,
     );
+    const parentTabId = detached ? chat.id : chatHubTabId(chat.agentId);
+    const targetPane = locateChatPane({
+      tabs,
+      chatId: parentTabId,
+      sourceTopicTabId: sourceSessionId
+        ? `topic:${sourceSessionId}`
+        : undefined,
+    });
+    if (detached) {
+      openTab(
+        { id: chat.id, kind: "chat", title: displayChatTitle(chat, t) },
+        chat.agentId,
+        targetPane,
+      );
+    } else {
+      openChatInHub(chat.agentId, chat.id, {
+        chatMode: "chat",
+        pane: targetPane,
+        clearExpandedTopic: true,
+      });
+    }
     choose(chat.agentId);
     setPage("agents");
     requestFocusComposer(undefined);
-    requestReveal({ tabId: chat.id, comparisonId: origin.id });
+    requestReveal({ tabId: parentTabId, comparisonId: origin.id });
   }
-  function selectChatTopic(agentId: string, chatId: string, topicId?: string) {
-    setChatTopic(agentId, chatId, topicId);
-    requestFocusComposer(topicId ? chatId : undefined);
+  function selectChatTopic(agentId: string, tabId: string, topicId?: string) {
+    setChatTopic(agentId, tabId, topicId);
+    requestFocusComposer(topicId ? tabId : undefined);
   }
   function openConversation(
     chatId: string,
@@ -1857,11 +2087,12 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
       mode,
       fromSidebar,
     }: { mode?: OpenConversationMode; fromSidebar?: boolean } = {},
-  ) {
+  ): string | undefined {
     const data = queryClient.getQueryData<Overview>(["overview"]);
     const chat = data?.chats.find((item) => item.id === chatId);
-    if (!chat) return;
+    if (!chat) return undefined;
     const target = workspaceFor(chat.agentId);
+    const targetTabs = target?.tabs ?? [];
     const pane =
       mode === "other"
         ? target &&
@@ -1870,22 +2101,34 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
           : "side"
         : undefined;
     const tabMode = mode ? "keep" : "browse";
-    const chatTab: WorkspaceTab = {
-      id: chatId,
-      kind: "chat",
-      title: displayChatTitle(chat, t),
-    };
     const inlinePane =
       fromSidebar && !mode && target
         ? expandedChatPane(target, compactWorkbench)
         : undefined;
+    let openedTabId = chatHubTabId(chat.agentId);
     if (inlinePane) {
-      openTab(chatTab, chat.agentId, inlinePane);
-      selectChatTopic(chat.agentId, chatId, topicId);
+      const detached = targetTabs.find(
+        (item) =>
+          item.kind === "chat" &&
+          item.id === chatId &&
+          paneOf(item) === inlinePane,
+      );
+      if (detached) {
+        openTab(detached, chat.agentId, inlinePane);
+        openedTabId = detached.id;
+      } else {
+        openedTabId = openChatInHub(chat.agentId, chatId, {
+          chatMode: "chat",
+          pane: inlinePane,
+          keepAggregateIfActive: Boolean(topicId),
+        });
+      }
+      selectChatTopic(chat.agentId, openedTabId, topicId);
       requestReveal(undefined);
     } else if (topicId) {
       const topic = data?.conversations.find((item) => item.id === topicId);
       const comparison = topic?.comparison;
+      openedTabId = `topic:${topicId}`;
       openTopicTab(
         chatId,
         topicId,
@@ -1899,25 +2142,45 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
             mode !== "other" &&
             topic &&
             (!comparison || comparison.chatId === chatId)
-              ? { tab: chatTab, comparisonId: comparison?.id }
+              ? { comparisonId: comparison?.id }
               : undefined,
         },
       );
-    } else {
+    } else if (mode === "other") {
+      openedTabId = chatId;
       openTab(
-        chatTab,
+        { id: chatId, kind: "chat", title: displayChatTitle(chat, t) },
         chat.agentId,
-        primaryTabPane(target?.tabs ?? [], chatId, pane),
-        { mode: tabMode },
+        pane ?? "side",
+        { mode: "keep" },
       );
-      if (fromSidebar && !mode) setChatTopic(chat.agentId, chatId);
+    } else {
+      const detached = targetTabs.find(
+        (item) => item.kind === "chat" && item.id === chatId,
+      );
+      if (detached) {
+        openedTabId = chatId;
+        openTab(
+          { id: chatId, kind: "chat", title: displayChatTitle(chat, t) },
+          chat.agentId,
+          paneOf(detached),
+          { mode: tabMode },
+        );
+        if (fromSidebar && !mode) setChatTopic(chat.agentId, chatId);
+      } else {
+        openedTabId = openChatInHub(chat.agentId, chatId, {
+          chatMode: "chat",
+          clearExpandedTopic: Boolean(fromSidebar && !mode),
+        });
+      }
     }
     choose(chat.agentId);
     setPage("agents");
     if (runId) {
       requestFocusComposer(undefined);
-      requestReveal({ tabId: topicId ? `topic:${topicId}` : chatId, runId });
+      requestReveal({ tabId: openedTabId, runId });
     }
+    return openedTabId;
   }
   const openNotifiedConversation = useEffectEvent(
     async ({ kind, taskId, chatId, topicId, runId, section }: NotificationTarget) => {
@@ -2000,18 +2263,32 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
     const chat = overview.data?.chats.find((item) => item.id === chatId);
     if (!chat) return;
     const tabs = workspaceFor(chat.agentId)?.tabs ?? [];
-    openTab(
-      {
-        id: chatId,
-        kind: "chat",
-        title: displayChatTitle(chat, t),
-      },
-      chat.agentId,
-      locateChatPane({ tabs, chatId, sourceTopicTabId: `topic:${sessionId}` }),
+    const detached = tabs.find(
+      (item) => item.kind === "chat" && item.id === chatId,
     );
+    const parentTabId = detached ? chatId : chatHubTabId(chat.agentId);
+    const targetPane = locateChatPane({
+      tabs,
+      chatId: parentTabId,
+      sourceTopicTabId: `topic:${sessionId}`,
+    });
+    if (detached) {
+      openTab(
+        { id: chatId, kind: "chat", title: displayChatTitle(chat, t) },
+        chat.agentId,
+        targetPane,
+      );
+    } else {
+      openChatInHub(chat.agentId, chatId, {
+        chatMode: "chat",
+        pane: targetPane,
+        keepAggregateIfActive: true,
+        clearExpandedTopic: true,
+      });
+    }
     choose(chat.agentId);
     setPage("agents");
-    requestReveal({ tabId: chatId, topicId: sessionId });
+    requestReveal({ tabId: parentTabId, topicId: sessionId });
   }
   async function replyToDiff(
     target: DiffFeedbackTarget,
@@ -2031,15 +2308,7 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
             (item) => item.id === session.chatId,
           );
           if (!chat) throw new Error(t("composer.sourceUnavailable"));
-          openTab(
-            {
-              id: session.chatId,
-              kind: "chat",
-              title: displayChatTitle(chat, t),
-            },
-            session.agentId,
-            tabs.some((tab) => tab.id === session.chatId) ? undefined : "main",
-          );
+          openChat(session.chatId, session.agentId, displayChatTitle(chat, t));
         }
         insertIntoComposer({
           id: crypto.randomUUID(),
@@ -2055,24 +2324,12 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
       const openChatForReply = (chatId: string) => {
         const draftId = draftChatId(target.agentId);
         if (chatId === draftId) {
-          newChat(
-            target.agentId,
-            tabs.some((tab) => tab.id === draftId) ? undefined : "main",
-          );
+          newChat(target.agentId, "main");
           return draftId;
         }
         const chat = overview.data?.chats.find((item) => item.id === chatId);
         if (!chat) return undefined;
-        choose(chat.agentId);
-        openTab(
-          {
-            id: chat.id,
-            kind: "chat",
-            title: displayChatTitle(chat, t),
-          },
-          chat.agentId,
-          tabs.some((tab) => tab.id === chat.id) ? undefined : "main",
-        );
+        openChat(chat.id, chat.agentId, displayChatTitle(chat, t));
         return chat.id;
       };
 
@@ -2081,6 +2338,7 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
         : undefined;
       if (!composerKey) {
         const openConversationTab =
+          tabs.find((tab) => tab.kind === "chats") ??
           tabs.find(
             (tab) =>
               tab.kind === "chat" && tab.id === targetWorkspace?.lastChatId,
@@ -2098,6 +2356,14 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
           choose(view.session.agentId);
           openTopic(view);
           composerKey = view.session.id;
+        } else if (openConversationTab?.kind === "chats") {
+          const hubChat =
+            openConversationTab.chatMode === "draft"
+              ? draftChatId(target.agentId)
+              : openConversationTab.chatMode === "all"
+                ? (openConversationTab.sendChatId ?? openConversationTab.chatId)
+                : openConversationTab.chatId;
+          if (hubChat) composerKey = openChatForReply(hubChat);
         } else if (openConversationTab) {
           composerKey = openChatForReply(openConversationTab.id);
         }
@@ -2233,6 +2499,12 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
         continue;
       if (tab.kind === "chat" && !data.chats.some((chat) => chat.id === tab.id))
         continue;
+      if (
+        tab.kind === "chats" &&
+        target?.archived &&
+        !data.chats.some((chat) => chat.agentId === agentId)
+      )
+        continue;
       if (tab.kind === "draft" && target?.archived) continue;
       if (
         tab.kind === "topic" &&
@@ -2253,7 +2525,10 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
   const canUseAgentActions = overview.isSuccess && page === "agents";
   const findTarget = useMemo(() => {
     if (page !== "agents" || !activeTab) return undefined;
-    if (activeTab.kind === "chat") {
+    if (activeTab.kind === "chat" || activeTab.kind === "chats") {
+      if (activeTab.kind === "chats" && activeTab.chatMode === "draft") {
+        return undefined;
+      }
       return {
         tabId: activeTab.id,
         scopeId: activeTab.expandedTopicId
@@ -2494,7 +2769,23 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
     onOpenRun: useEventCallback(openRun),
     onOpenAgent: useEventCallback(openAgentProfile),
     onOpenTopic: useEventCallback(openTopic),
+    onOpenChat: useEventCallback(openChat),
     onSelectTopic: useEventCallback(selectChatTopic),
+    onClearTopic: useEventCallback(
+      (sessionId: string, unreadSequence: number, title: string) => {
+        recentState.clearConversations([{ id: sessionId, unreadSequence }]);
+        toast(t("chat.topicClearedToast", { title }), {
+          action: {
+            label: t("agents.autoClearUndo"),
+            onClick: () => recentState.restoreConversation(sessionId),
+          },
+        });
+      },
+    ),
+    onRestoreTopic: useEventCallback((sessionId: string, title: string) => {
+      recentState.restoreConversation(sessionId);
+      toast(t("chat.topicRestoredToast", { title }));
+    }),
     onOpenTopicTool: useEventCallback(
       (
         sourceId: string,
@@ -2510,6 +2801,15 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
       },
     ),
   };
+  const openChatTabIds = useMemo(
+    () =>
+      new Set(
+        workspace.tabs
+          .filter((tab) => tab.kind === "chat")
+          .map((tab) => tab.id),
+      ),
+    [workspace.tabs],
+  );
   const openTopicPanelTool = useEventCallback(
     (
       kind: "files" | "diff" | "terminal",
@@ -2723,16 +3023,11 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
       (agentActivity
         ? preferredAgentChat(agentActivity.chats, target.id)
         : undefined);
-    const tabs = workspaceFor(target.id)?.tabs ?? [];
     if (chat) {
-      openTab(
-        { id: chat.id, kind: "chat", title: chat.title },
-        target.id,
-        primaryTabPane(tabs, chat.id),
-      );
+      openChatInHub(target.id, chat.id, { preserveExistingMode: true });
       choose(target.id);
     } else if (!target.archived) {
-      newChat(target.id, primaryTabPane(tabs, draftChatId(target.id)));
+      newChat(target.id, "main");
     }
   }
 
@@ -2784,16 +3079,18 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
         quote: null,
       });
       if (existingChat) {
-        openChat(existingChat.id, agentId, displayChatTitle(existingChat, t));
-      } else {
-        newChat(
+        const openedId = openChat(
+          existingChat.id,
           agentId,
-          primaryTabPane(workspaceFor(agentId)?.tabs ?? [], draftKey),
+          displayChatTitle(existingChat, t),
         );
+        requestFocusComposer(openedId);
+      } else {
+        const draftTab = newChat(agentId, "main");
         choose(agentId);
         setPage("agents");
+        requestFocusComposer(draftTab.id);
       }
-      requestFocusComposer(draftKey);
     },
     onSend: async ({ agentId, chatId, mode, text, commandId }) => {
       const target = agents.find((item) => item.id === agentId);
@@ -2977,15 +3274,7 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
                   markRead={markConversationsRead}
                   canSplit={!compactWorkbench}
                   tabState={conversationTabState}
-                  onNewChat={(agentId) =>
-                    newChat(
-                      agentId,
-                      primaryTabPane(
-                        workspaceFor(agentId)?.tabs ?? [],
-                        draftChatId(agentId),
-                      ),
-                    )
-                  }
+                  onNewChat={(agentId) => newChat(agentId, "main")}
                   onOpenChat={(chatId, mode) =>
                     openConversation(chatId, undefined, undefined, {
                       mode,
@@ -3131,59 +3420,16 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
                                       ? gitStatus
                                       : undefined
                                   }
-                                  onSearch={
-                                    pane === (maximized ? "side" : "main")
-                                      ? (event) =>
-                                          showWorkspaceSearch({
-                                            scope: `agent:${agent.id}`,
-                                            trigger: event.currentTarget,
-                                          })
-                                      : undefined
-                                  }
-                                  history={
-                                    pane === (maximized ? "side" : "main") ? (
-                                      <ChatHistoryPopover
-                                        agent={agent}
-                                        overview={overview.data}
-                                        readCursors={readCursors}
-                                        clearedCursors={recentState.cleared}
-                                        openTabs={workspace.tabs}
-                                        activeTabId={currentTab?.id}
-                                        canSplit={!compactWorkbench}
-                                        onSelectChat={(chatId, mode) => {
-                                          openConversation(
-                                            chatId,
-                                            undefined,
-                                            undefined,
-                                            { mode },
-                                          );
-                                          focusWorkspaceTab(chatId);
-                                        }}
-                                        onNewChat={() =>
-                                          newChat(agent.id, pane)
-                                        }
-                                        onSearchMessages={(trigger) =>
-                                          showWorkspaceSearch({
-                                            type: "message",
-                                            scope: `agent:${agent.id}`,
-                                            trigger,
-                                          })
-                                        }
-                                        onPrefetchChat={(chatId) =>
-                                          prefetchConversation({
-                                            id: chatId,
-                                            kind: "chat",
-                                            title: "",
-                                          })
-                                        }
-                                      />
-                                    ) : undefined
-                                  }
                                   extraActions={
                                     hub?.onCreateTaskFromChat &&
                                     pane === (maximized ? "side" : "main") &&
-                                    (currentTab?.kind === "chat" ||
-                                      currentTab?.kind === "topic") ? (
+                                    (currentTab?.kind === "chats" ||
+                                      currentTab?.kind === "chat" ||
+                                      currentTab?.kind === "topic") &&
+                                    !(
+                                      currentTab.kind === "chats" &&
+                                      currentTab.chatMode === "draft"
+                                    ) ? (
                                       <Button
                                         variant="ghost"
                                         size="icon-sm"
@@ -3193,7 +3439,16 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
                                           const targetChatId =
                                             currentTab.kind === "topic"
                                               ? currentTab.topic.chatId
-                                              : currentTab.id;
+                                              : currentTab.kind === "chats"
+                                                ? ((currentTab.chatMode ===
+                                                  "all"
+                                                    ? (currentTab.sendChatId ??
+                                                      currentTab.chatId)
+                                                    : currentTab.chatId) ??
+                                                  firstChat?.id ??
+                                                  "")
+                                                : currentTab.id;
+                                          if (!targetChatId) return;
                                           const targetTopicId =
                                             currentTab.kind === "topic"
                                               ? currentTab.topic.sessionId
@@ -3202,7 +3457,9 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
                                             (c) => c.id === targetChatId,
                                           );
                                           const title =
-                                            currentTab.title ||
+                                            (currentTab.kind === "chats"
+                                              ? chatRecord?.title
+                                              : currentTab.title) ||
                                             chatRecord?.title ||
                                             agent.name;
                                           hub.onCreateTaskFromChat?.(
@@ -3344,13 +3601,20 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
                           conversations={agentActivity!.conversations}
                           visible={page === "agents"}
                           hasDraft={workspace.tabs.some(
-                            (tab) => tab.kind === "draft",
+                            (tab) =>
+                              tab.kind === "draft" ||
+                              (tab.kind === "chats" &&
+                                tab.chatMode === "draft"),
                           )}
                           onFocus={() => focusPane("main")}
                           onOpenDraft={() => newChat(agent.id, "main")}
                           onConversation={(chatId, topicId) => {
-                            openConversation(chatId, topicId);
-                            if (!topicId) focusWorkspaceTab(chatId);
+                            const targetTabId = openConversation(
+                              chatId,
+                              topicId,
+                            );
+                            if (!topicId && targetTabId)
+                              focusWorkspaceTab(targetTabId);
                           }}
                           onOpen={(tab) => {
                             openTab(tab, agent.id, "main");
@@ -3544,24 +3808,40 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
                                       finishDraft(agent.id, chatId, active)
                                     }
                                   />
-                                ) : t.kind === "chat" ? (
+                                ) : t.kind === "chats" || t.kind === "chat" ? (
                                   (() => {
-                                    const chatOwnerId = allChats.find(
-                                      (item) => item.id === t.id,
-                                    )?.agentId;
+                                    const isHub = t.kind === "chats";
+                                    const resolvedChatId = isHub
+                                      ? ((t.chatId &&
+                                        allChats.some(
+                                          (item) =>
+                                            item.id === t.chatId &&
+                                            item.agentId === agent.id,
+                                        )
+                                          ? t.chatId
+                                          : undefined) ??
+                                        firstChat?.id ??
+                                        "")
+                                      : t.id;
+                                    const chatOwnerId = isHub
+                                      ? agent.id
+                                      : allChats.find(
+                                          (item) => item.id === t.id,
+                                        )?.agentId;
                                     const chatAgent =
                                       (chatOwnerId
                                         ? agents.find(
                                             (item) => item.id === chatOwnerId,
                                           )
                                         : undefined) ?? agent;
-                                    const mainConversation = active
-                                      ? overview.data?.conversations.find(
-                                          (item) =>
-                                            item.chatId === t.id &&
-                                            item.kind === "main",
-                                        )
-                                      : undefined;
+                                    const mainConversation =
+                                      active && resolvedChatId
+                                        ? overview.data?.conversations.find(
+                                            (item) =>
+                                              item.chatId === resolvedChatId &&
+                                              item.kind === "main",
+                                          )
+                                        : undefined;
                                     const expandedTopicConversation =
                                       active && t.expandedTopicId
                                         ? overview.data?.conversations.find(
@@ -3573,7 +3853,99 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
                                       <Chat
                                         {...chatNavigation}
                                         positions={messagePositions}
-                                        chatId={t.id}
+                                        tabId={t.id}
+                                        standalone={!isHub}
+                                        chatMode={isHub ? t.chatMode : "chat"}
+                                        sendChatId={
+                                          isHub ? t.sendChatId : undefined
+                                        }
+                                        onHubChange={
+                                          isHub
+                                            ? (patch) =>
+                                                updateChatHub(agent.id, patch)
+                                            : undefined
+                                        }
+                                        onDetachChat={
+                                          isHub && !compactWorkbench
+                                            ? (cid, title) =>
+                                                detachChatToOtherPane(
+                                                  agent.id,
+                                                  t.id,
+                                                  cid,
+                                                  title,
+                                                )
+                                            : undefined
+                                        }
+                                        onNewChat={
+                                          isHub
+                                            ? () => newChat(agent.id, paneOf(t))
+                                            : undefined
+                                        }
+                                        historyPopover={
+                                          isHub ? (
+                                            <ChatHistoryPopover
+                                              compact
+                                              agent={chatAgent}
+                                              overview={overview.data}
+                                              readCursors={readCursors}
+                                              clearedCursors={
+                                                recentState.cleared
+                                              }
+                                              openTabs={workspace.tabs}
+                                              activeTabId={
+                                                t.chatMode === "chat"
+                                                  ? resolvedChatId
+                                                  : undefined
+                                              }
+                                              canSplit={!compactWorkbench}
+                                              onSelectChat={(cid, mode) => {
+                                                const targetTabId =
+                                                  openConversation(
+                                                    cid,
+                                                    undefined,
+                                                    undefined,
+                                                    { mode },
+                                                  );
+                                                if (
+                                                  mode === "other" &&
+                                                  targetTabId
+                                                ) {
+                                                  focusWorkspaceTab(
+                                                    targetTabId,
+                                                  );
+                                                }
+                                              }}
+                                              onNewChat={() =>
+                                                newChat(agent.id, paneOf(t))
+                                              }
+                                              onSearchMessages={(trigger) =>
+                                                showWorkspaceSearch({
+                                                  type: "message",
+                                                  scope: `agent:${agent.id}`,
+                                                  trigger,
+                                                })
+                                              }
+                                              onPrefetchChat={(cid) =>
+                                                prefetchConversation({
+                                                  id: cid,
+                                                  kind: "chat",
+                                                  title: "",
+                                                })
+                                              }
+                                            />
+                                          ) : undefined
+                                        }
+                                        onDraftSent={
+                                          isHub
+                                            ? (createdId) =>
+                                                finishDraft(
+                                                  agent.id,
+                                                  createdId,
+                                                  active,
+                                                )
+                                            : undefined
+                                        }
+                                        chatId={resolvedChatId}
                                         agent={chatAgent}
                                         onLocateTask={showTasks}
                                         onLocateChannel={showChannel}
@@ -3626,6 +3998,9 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
                                         }
                                         pinnedTopicIds={recentState.pinnedIds}
                                         onPinTopic={recentState.setPinned}
+                                        readCursors={readCursors}
+                                        clearedCursors={recentState.cleared}
+                                        openChatTabIds={openChatTabIds}
                                         revealKey={reveal?.key}
                                         revealTopic={reveal?.topicId}
                                         revealRun={reveal?.runId}
@@ -3965,13 +4340,7 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
               overview={overview.data}
               onClose={() => setForward(undefined)}
               onForwarded={(chat) => {
-                openTab(
-                  { id: chat.id, kind: "chat", title: chat.title },
-                  chat.agentId,
-                  primaryTabPane(workspaceFor(chat.agentId)?.tabs ?? [], chat.id),
-                );
-                choose(chat.agentId);
-                setPage("agents");
+                openChat(chat.id, chat.agentId, displayChatTitle(chat, t));
                 setForward(undefined);
               }}
             />

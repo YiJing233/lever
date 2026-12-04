@@ -685,6 +685,27 @@ export function recoverTopicLauncherDraft(chatId: string) {
   draftEvents.dispatchEvent(new Event(old));
 }
 
+// Moves plain unsent text/references when switching the destination Chat in
+// place. Never overwrites an existing target draft or moves chat-scoped edits,
+// quotes, uploaded attachments, or pending submissions.
+export function transferComposerDraft(fromKey: string, toKey: string): boolean {
+  if (fromKey === toKey) return false;
+  if (readSubmission(fromKey)) return false;
+  if (!hasStoredComposerInput(fromKey) || hasStoredComposerInput(toKey)) {
+    return false;
+  }
+  const from = readDraft(fromKey, getStoredRaw(storageKey(fromKey)), null);
+  if (from.editing || from.files.length > 0 || from.quote) return false;
+  const to = readDraft(toKey, getStoredRaw(storageKey(toKey)), null);
+  saveComposerDraft(toKey, {
+    ...to,
+    content: from.content,
+    topic: from.topic,
+  });
+  clearComposerDraft(fromKey);
+  return true;
+}
+
 export function useComposerDraft(key: string) {
   const subscribe = useCallback(
     (notify: () => void) => {

@@ -2386,11 +2386,511 @@ button:focus-visible,
   min-width: 0;
   padding: 8px var(--conversation-gutter) 16px;
 }
+/* Active sibling chats strip & topic status filter inside Chat pane */
+.chat-active-strip {
+  flex-shrink: 0;
+  border-bottom: 1px solid var(--surface-border);
+  background: var(--panel-background);
+}
+.chat-active-strip-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 8px 5px 10px;
+  min-width: 0;
+}
+.chat-active-chips {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  padding-right: 18px;
+  scrollbar-width: none;
+  -webkit-mask-image: linear-gradient(
+    to right,
+    #000 calc(100% - 20px),
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to right,
+    #000 calc(100% - 20px),
+    transparent 100%
+  );
+}
+.chat-active-chips::-webkit-scrollbar {
+  display: none;
+}
+.chat-active-divider {
+  width: 1px;
+  height: 14px;
+  background: var(--surface-border);
+  flex-shrink: 0;
+  margin: 0 1px;
+}
+.chat-send-target {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  margin: 0 0 4px 4px;
+  padding: 2px 6px;
+  border-radius: var(--radius-sm);
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--muted-foreground);
+  transition: background-color 120ms ease, color 120ms ease;
+}
+.chat-send-target:hover,
+.chat-send-target[data-state="open"] {
+  background: var(--control-hover);
+  color: var(--foreground);
+}
+.chat-send-target.is-static:hover {
+  background: transparent;
+  color: var(--muted-foreground);
+}
+.chat-send-target:focus,
+.chat-send-target:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+.chat-send-target:focus-visible {
+  background: var(--control-focus);
+  color: var(--foreground);
+}
+.chat-active-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  max-width: 190px;
+  padding: 0 8px;
+  border-radius: var(--radius-md);
+  border: 1px solid transparent;
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background-color 120ms ease, color 120ms ease,
+    border-color 120ms ease;
+}
+.chat-active-chip svg {
+  flex-shrink: 0;
+}
+.chat-active-chip:hover {
+  background: var(--control-hover);
+  color: var(--foreground);
+}
+.chat-active-chip:focus-visible {
+  outline: none;
+  box-shadow: none;
+  background: var(--control-focus);
+  color: var(--foreground);
+}
+.chat-active-chip.is-current {
+  background: var(--background);
+  border-color: var(--surface-border);
+  color: var(--foreground);
+  font-weight: 500;
+}
+.chat-active-chip.is-temp {
+  border-style: dashed;
+  border-color: color-mix(in srgb, var(--foreground) 22%, transparent);
+}
+.chat-active-chip.is-draft {
+  padding-right: 4px;
+}
+.chat-active-draft-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: var(--radius-sm);
+  color: var(--muted-foreground);
+  flex-shrink: 0;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+.chat-active-draft-close:hover {
+  background: var(--control-hover);
+  color: var(--foreground);
+}
+.chat-active-draft-close:focus,
+.chat-active-draft-close:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+.chat-active-draft-close:focus-visible {
+  background: var(--control-focus);
+  color: var(--foreground);
+}
+.chat-active-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+.chat-active-history-btn .chat-history-trigger-dot {
+  top: 2px;
+  right: 2px;
+}
+.chat-active-new {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-md);
+  color: var(--muted-foreground);
+  flex-shrink: 0;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+.chat-active-new:hover {
+  background: var(--control-hover);
+  color: var(--foreground);
+}
+.chat-active-new:focus,
+.chat-active-new:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+.chat-active-new:focus-visible {
+  background: var(--control-focus);
+  color: var(--foreground);
+}
+.chat-active-chip-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.chat-active-chip-count {
+  font-size: 10.5px;
+  color: color-mix(in srgb, var(--foreground) 45%, transparent);
+  flex-shrink: 0;
+}
+.chat-active-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--foreground);
+  flex-shrink: 0;
+}
+.chat-active-dot.is-attention {
+  background: var(--status-attention);
+}
+
+.chat-topic-filter-bar {
+  flex-shrink: 0;
+  border-bottom: 1px solid var(--surface-border);
+  padding: 6px var(--conversation-gutter);
+  background: var(--background);
+}
+.chat-topic-filter-inner {
+  width: 100%;
+  max-width: calc(var(--chat-content-width, 850px) - 2 * var(--conversation-gutter));
+  margin: 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+.chat-topic-filter-scroll {
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.chat-topic-filter-scroll::-webkit-scrollbar {
+  display: none;
+}
+.chat-topic-filter-group {
+  padding: 2px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--foreground) 5%, transparent);
+}
+.chat-topic-filter-item {
+  height: 22px;
+  min-width: 0;
+  padding: 0 8px;
+  border-radius: 5px;
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+}
+.chat-topic-filter-item[data-state="on"] {
+  background: var(--background);
+  color: var(--foreground);
+  box-shadow: 0 1px 2px var(--surface-shadow);
+}
+.chat-topic-filter-count {
+  font-size: 10.5px;
+  font-weight: 400;
+  color: color-mix(in srgb, var(--foreground) 45%, transparent);
+}
+.chat-topic-filter-item[data-state="on"] .chat-topic-filter-count {
+  color: var(--muted-foreground);
+}
+.chat-fold-cleared-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  user-select: none;
+}
+.chat-fold-cleared-label:hover {
+  color: var(--foreground);
+}
+
 .topic-thread.is-selected [data-slot="bubble-content"] {
   border-color: var(--ring);
 }
+.topic-thread.is-waiting [data-slot="bubble-content"] {
+  border-color: color-mix(in srgb, var(--status-attention) 32%, transparent);
+}
+.topic-thread.is-failed [data-slot="bubble-content"] {
+  border-color: color-mix(in srgb, var(--destructive) 30%, transparent);
+}
+.topic-thread.is-cleared [data-slot="bubble-content"] {
+  background: var(--panel-background);
+  border-color: var(--surface-border);
+  opacity: 0.74;
+  transition: opacity 140ms ease, border-color 140ms ease;
+}
+.topic-thread.is-cleared:hover [data-slot="bubble-content"],
+.topic-thread.is-cleared.is-selected [data-slot="bubble-content"] {
+  opacity: 0.96;
+}
 .topic-thread [data-slot="bubble-content"] {
   min-width: min(280px, 100%);
+}
+.topic-thread.is-revealed [data-slot="bubble-content"],
+.topic-thread.is-revealed .topic-cleared-compact {
+  animation: topicRevealPulse 1s ease-out;
+}
+@keyframes topicRevealPulse {
+  0% {
+    border-color: var(--ring);
+    background-color: var(--control-hover);
+  }
+  100% {
+    border-color: var(--surface-border);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .topic-thread.is-revealed [data-slot="bubble-content"],
+  .topic-thread.is-revealed .topic-cleared-compact {
+    animation: none;
+  }
+}
+
+.topic-meta-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  font-size: 11px;
+  line-height: 1.2;
+  color: var(--muted-foreground);
+}
+.topic-meta-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 3.5px;
+  height: 19px;
+  padding: 0 6px;
+  border-radius: 5px;
+  border: 1px solid var(--surface-border);
+  background: color-mix(in srgb, var(--background) 68%, transparent);
+  color: var(--muted-foreground);
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background-color 120ms ease, color 120ms ease,
+    border-color 120ms ease;
+}
+.topic-meta-tag.is-interactive:hover {
+  background: var(--background);
+  color: var(--foreground);
+  border-color: color-mix(in srgb, var(--foreground) 18%, transparent);
+}
+.topic-meta-tag.is-interactive:focus-visible {
+  outline: none;
+  box-shadow: none;
+  background: var(--control-focus);
+  color: var(--foreground);
+}
+.topic-meta-tag.is-running,
+.topic-meta-tag.is-unread {
+  color: var(--foreground);
+  background: var(--background);
+}
+.topic-meta-tag.is-attention {
+  color: var(--status-attention);
+  background: color-mix(in srgb, var(--status-attention) 9%, transparent);
+  border-color: color-mix(in srgb, var(--status-attention) 25%, transparent);
+}
+.topic-meta-tag.is-danger {
+  color: var(--destructive);
+  background: color-mix(in srgb, var(--destructive) 8.5%, transparent);
+  border-color: color-mix(in srgb, var(--destructive) 25%, transparent);
+}
+.topic-meta-icon {
+  display: inline-flex;
+  align-items: center;
+  color: var(--muted-foreground);
+  flex-shrink: 0;
+}
+.topic-unread-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--foreground);
+  flex-shrink: 0;
+}
+
+.topic-rel-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 3px 8px;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--muted-foreground);
+}
+.topic-rel-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  padding: 1px 5px;
+  margin: -1px -5px;
+  border-radius: 5px;
+  color: var(--muted-foreground);
+  text-align: left;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+.topic-rel-link:hover {
+  background: var(--control-hover);
+  color: var(--foreground);
+}
+.topic-rel-link:focus-visible {
+  outline: none;
+  box-shadow: none;
+  background: var(--control-focus);
+  color: var(--foreground);
+}
+.topic-rel-link.is-ref {
+  color: var(--composer-reference);
+}
+.topic-rel-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 240px;
+}
+.topic-rel-avatar {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+.topic-rel-avatar .agent-avatar {
+  --avatar-size: 14px;
+  --avatar-text-size: 7px;
+}
+
+.topic-clear-action {
+  opacity: 0;
+  transition: opacity 120ms ease, background-color 120ms ease;
+}
+.topic-thread:hover .topic-clear-action,
+.topic-thread:focus-within .topic-clear-action,
+.topic-clear-action:focus-visible {
+  opacity: 1;
+}
+@media (hover: none) {
+  .topic-clear-action {
+    opacity: 1;
+  }
+}
+
+/* Compact folded row for cleared topics when "Fold cleared" is enabled */
+.topic-cleared-compact {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-left: auto;
+  width: fit-content;
+  min-width: min(280px, 100%);
+  max-width: clamp(80%, 30rem, 100%);
+  padding: 4px 6px 4px 8px;
+  border-radius: 10px;
+  border: 1px solid var(--surface-border);
+  background: var(--panel-background);
+  color: var(--muted-foreground);
+  font-size: 12px;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+.topic-thread.is-selected .topic-cleared-compact {
+  border-color: var(--ring);
+  color: var(--foreground);
+}
+.topic-open.topic-cleared-open {
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+  width: auto;
+  margin: 0;
+  padding: 3px 6px;
+  color: inherit;
+}
+.topic-cleared-badge {
+  font-size: 10.5px;
+  line-height: 17px;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: var(--radius-sm);
+  background: var(--muted);
+  color: var(--muted-foreground);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.topic-cleared-chat {
+  max-width: 96px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex-shrink: 0;
+  font-size: 11px;
+  color: color-mix(in srgb, var(--foreground) 48%, transparent);
+}
+.topic-cleared-chat::after {
+  content: "·";
+  margin-left: 5px;
+  opacity: 0.6;
+}
+.topic-cleared-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  flex: 1;
+}
+.topic-cleared-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  font-size: 11px;
+  color: color-mix(in srgb, var(--foreground) 48%, transparent);
+  white-space: nowrap;
 }
 .topic-open {
   color: var(--foreground);

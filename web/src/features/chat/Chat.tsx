@@ -7,24 +7,49 @@ import {
   useMemo,
   useRef,
   useState,
+  type ReactNode,
 } from "react";
 import { useInfiniteQuery, useMutation, useQuery } from "@tanstack/react-query";
-import { ArrowLeft, MessageCircle, Minimize2, Monitor } from "lucide-react";
+import {
+  ArrowLeft,
+  ChevronDown,
+  MessageCircle,
+  Minimize2,
+  Monitor,
+} from "lucide-react";
 import { toast } from "sonner";
-import { active, api, isPeerMode, queryClient } from "@/api/client";
+import { active, api, APIError, isPeerMode, queryClient } from "@/api/client";
 import type {
   Agent,
+  Chat as ChatRecord,
+  ChatDelegations,
   Comparison,
+  DelegatedRun,
+  DelegationTarget,
   MessageQuote,
   Request,
   Run,
   Session,
   SessionView,
+  TaskNoteSummary,
   TimelineEntry,
 } from "@/api/types.gen";
+import {
+  buildChatHistory,
+  classifyChatSource,
+} from "@/components/workbench/chatHistoryModel";
+import type {
+  ChatHubMode,
+  ChatHubPatch,
+} from "@/components/workbench/useWorkspaces";
+import {
+  ChatSourceIcon,
+  chatSourceBadgeLabel,
+} from "@/components/workbench/ChatHistoryPopover";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { InputGroupButton } from "@/components/ui/input-group";
+import { SearchableSelect } from "@/components/ui/searchable-select";
 import {
   Empty,
   EmptyContent,
@@ -58,16 +83,39 @@ import {
 import { groupResolvedQuestionsByRun } from "./questionState";
 import { RunContent } from "./RunContent";
 import { canContinueRun } from "./runControls";
-import { Topic, type TopicConversationProps } from "./Topic";
+import {
+  conversationDraftKey,
+  transferComposerDraft,
+  useComposerDraftActivity,
+} from "./composerDraft";
+import { displayChatTitle } from "./conversationTitle";
+import { ChatActiveStrip } from "./ChatActiveStrip";
+import { NewChat } from "./NewChat";
+import { Topic, topicTitle, type TopicConversationProps } from "./Topic";
+import {
+  buildActiveChatSummaries,
+  buildReverseWaitingMap,
+  classifyTopicState,
+  countTopicFilters,
+  extractRelatedReferences,
+  matchesTopicFilter,
+  shouldDefaultAggregateTopics,
+  summarizeTopicDiff,
+  type ActiveChatSummary,
+  type TopicListItemSummary,
+  type TopicStatusFilter,
+} from "./topicListModel";
 import { ChatTopicView } from "./ChatTopicView";
 import { useRevealEntry } from "./useRevealEntry";
 import { useUnreadStart } from "./useUnreadStart";
 import { useFocusComposer } from "./useFocusComposer";
 import { isWorking } from "./RunStatus";
 import {
+  agentTopicsQuery,
   chatDelegationsQuery,
   chatQuery,
   sessionQuery,
+  useAgentChatsOverview,
   useChatActivity,
 } from "./queries";
 import type { OpenRun } from "./DelegatedTasks";
@@ -85,6 +133,7 @@ import {
   ConversationNoteLinks,
   useLinkedNotes,
 } from "@/features/tasks/ConversationNoteLinks";
+import { taskNotesQuery } from "@/features/tasks/noteQueries";
 import {
   ConversationFindBar,
   ConversationFindContext,
@@ -99,6 +148,19 @@ import {
 
 type ChatProps = {
   positions: MessagePositions;
+  /** Workspace tab ID owning this view (defaults to `chatId` for standalone chat tabs). */
+  tabId?: string;
+  /** Standalone single-chat mode (detached side-pane or cross-agent chat); hides cross-chat switcher. */
+  standalone?: boolean;
+  /** Controlled container mode when hosted inside the primary `chats` hub tab. */
+  chatMode?: ChatHubMode;
+  /** Controlled destination Chat ID used by the Composer in `all` aggregate mode. */
+  sendChatId?: string;
+  onHubChange?: (patch: ChatHubPatch) => void;
+  onDetachChat?: (chatId: string, title: string) => void;
+  onNewChat?: () => void;
+  historyPopover?: ReactNode;
+  onDraftSent?: (chatId: string) => void;
   chatId: string;
   agent: Agent;
   onForward: (message: MessageQuote) => void;
@@ -129,6 +191,12 @@ type ChatProps = {
   onOpenTopic: (view: SessionView, quote?: MessageQuote) => void;
   pinnedTopicIds: ReadonlySet<string>;
   onPinTopic: (id: string, pinned: boolean) => void;
+  readCursors?: Record<string, number>;
+  clearedCursors?: Record<string, number>;
+  openChatTabIds?: ReadonlySet<string>;
+  onOpenChat?: (chatId: string, agentId: string, title: string) => void;
+  onClearTopic?: (sessionId: string, unreadSequence: number, title: string) => void;
+  onRestoreTopic?: (sessionId: string, title: string) => void;
   revealKey?: number;
   revealTopic?: string;
   revealRun?: string;
@@ -143,12 +211,33 @@ const timelineKey = (entry: TimelineEntry) => entry.comparisonId || entry.runId;
 const emptyRuns: Run[] = [];
 const emptyRequests: Request[] = [];
 const emptyRequestIds: ReadonlySet<string> = new Set();
+const emptyTabIds: ReadonlySet<string> = new Set();
+const emptyCursors: Record<string, number> = {};
+const emptyChatsMap = new Map<string, ChatRecord>();
+const emptyComparisonsMap = new Map<string, Comparison>();
+
+function isLiveChatEntry(entry: ActiveChatSummary["entry"]) {
+  return (
+    !entry.quiet &&
+    (entry.activeTopicCount > 0 ||
+      entry.status !== undefined ||
+      entry.unread ||
+      Boolean(entry.hasDraft))
+  );
+}
 
 export const Chat = memo(function Chat(props: ChatProps) {
+  const historyId = props.standalone
+    ? props.chatId
+    : props.chatMode === "chat"
+      ? props.chatId
+      : props.chatMode === "draft"
+        ? `draft:${props.agent.id}`
+        : `all:${props.agent.id}`;
   return (
     <MessageScrollerProvider
-      key={props.chatId}
-      historyId={props.chatId}
+      key={historyId}
+      historyId={historyId}
       positions={props.positions}
       active={props.enabled}
     >
@@ -161,6 +250,15 @@ export const Chat = memo(function Chat(props: ChatProps) {
 
 function ChatContent(props: ChatProps) {
   const {
+    tabId,
+    standalone = false,
+    chatMode,
+    sendChatId: controlledSendChatId,
+    onHubChange,
+    onDetachChat,
+    onNewChat,
+    historyPopover,
+    onDraftSent,
     chatId,
     agent,
     onForward,
@@ -187,6 +285,12 @@ function ChatContent(props: ChatProps) {
     onOpenTopicTool,
     pinnedTopicIds,
     onPinTopic,
+    readCursors = emptyCursors,
+    clearedCursors,
+    openChatTabIds = emptyTabIds,
+    onOpenChat,
+    onClearTopic,
+    onRestoreTopic,
     revealKey,
     revealTopic,
     revealRun,
@@ -196,21 +300,64 @@ function ChatContent(props: ChatProps) {
     onLocateTask,
     onLocateChannel,
   } = props;
+  const sourceTabId = tabId ?? chatId;
+  const draftActive = !standalone && (chatMode === "draft" || !chatId);
   const [returnToTopic, setReturnToTopic] = useState<string>();
   const [writingChat, setWritingChat] = useState(false);
+  const [topicFilter, setTopicFilter] = useState<TopicStatusFilter>("all");
+  const [foldCleared, setFoldCleared] = useState(true);
+  const [unsupportedAgentId, setUnsupportedAgentId] = useState<string>();
+  const [localMode, setLocalMode] = useState<"all" | "chat" | undefined>();
+  const [localSendChatId, setLocalSendChatId] = useState<string>(chatId);
+  const [pulsedTopicId, setPulsedTopicId] = useState<string>();
+  const effectiveMode = onHubChange ? chatMode : localMode;
+  const effectiveSelectedSendChatId =
+    onHubChange && controlledSendChatId !== undefined
+      ? controlledSendChatId
+      : localSendChatId;
+  const setMode = useCallback(
+    (next: ChatHubMode, nextChatId?: string) => {
+      if (onHubChange) {
+        onHubChange({
+          chatMode: next,
+          ...(nextChatId !== undefined ? { chatId: nextChatId } : {}),
+        });
+      } else if (next === "all" || next === "chat") {
+        setLocalMode(next);
+      }
+    },
+    [onHubChange],
+  );
+  const pulseTimer = useRef<number | undefined>(undefined);
+  const pendingRevealTopic = useRef<string | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(pulseTimer.current), []);
   const onReturned = useCallback(() => setReturnToTopic(undefined), []);
   const onExpand = (id: string) => {
     setWritingChat(false);
-    onSelectTopic(agent.id, chatId, id);
+    onSelectTopic(agent.id, sourceTabId, id);
   };
   const externalReveal = !!(revealTopic || revealRun || revealComparison);
-  const inlineTopic = !externalReveal ? expandedTopicId : undefined;
+  const inlineTopic = !externalReveal && !draftActive ? expandedTopicId : undefined;
   useEffect(() => {
     if (externalReveal) {
       setReturnToTopic(undefined);
-      if (expandedTopicId) onSelectTopic(agent.id, chatId);
+      if (expandedTopicId) onSelectTopic(agent.id, sourceTabId);
+      if (revealComparison || (revealRun && !revealTopic)) {
+        setMode("chat", chatId);
+      }
     }
-  }, [externalReveal, expandedTopicId, onSelectTopic, agent.id, chatId]);
+  }, [
+    externalReveal,
+    expandedTopicId,
+    onSelectTopic,
+    agent.id,
+    sourceTabId,
+    chatId,
+    revealComparison,
+    revealRun,
+    revealTopic,
+    setMode,
+  ]);
   const { t } = useTranslation();
   const { preferences } = usePreferences();
   const composer = useContext(ComposerContext);
@@ -226,31 +373,25 @@ function ChatContent(props: ChatProps) {
   );
   const providers = useProviders();
   const preview = useImagePreview();
-  const [anchor, setAnchor] = useState(() => props.positions.get(chatId)?.anchor);
+  const hasChat = Boolean(chatId) && !draftActive;
+  const [anchor, setAnchor] = useState(() =>
+    chatId ? props.positions.get(chatId)?.anchor : undefined,
+  );
   const view = useInfiniteQuery({
     ...chatQuery(chatId, anchor),
-    enabled,
-    subscribed: enabled,
+    enabled: enabled && hasChat,
+    subscribed: enabled && hasChat,
   });
   const { data: delegations } = useQuery({
     ...chatDelegationsQuery(chatId),
-    enabled,
-    subscribed: enabled,
+    enabled: enabled && hasChat,
+    subscribed: enabled && hasChat,
   });
   const { data: overview } = useChatActivity(chatId, enabled);
-  const liveRuns = useMemo(
-    () => new Map(overview?.runs.map((run) => [run.id, run])),
-    [overview?.runs],
-  );
+  const { data: agentOverview } = useAgentChatsOverview(agent.id, enabled);
+  const draftActivity = useComposerDraftActivity();
   const scroller = useMessageScroller();
-  const {
-    entries,
-    sessions,
-    runs,
-    comparisons,
-    topicPreviews,
-    hasMainMessages,
-  } = useMemo(() => {
+  const chatViewData = useMemo(() => {
     const pages = [...(view.data?.pages ?? [])].reverse();
     const entries = pages.flatMap((page) => page.entries);
     return {
@@ -278,7 +419,332 @@ function ChatContent(props: ChatProps) {
   const chatMeta = latestPage?.chat ?? lastChatRef.current;
   const channel = chatMeta?.channel;
   const botChat = channel === "feishu";
-  const { data: feishu } = useFeishuChannel(visible && botChat);
+  const chatHistoryOverview = useMemo(
+    () =>
+      agentOverview
+        ? {
+            ...agentOverview,
+            runs: agentOverview.runs.map((run) => ({
+              chatId: run.chatId,
+              sessionId: run.sessionId,
+              status: run.status,
+              waiting:
+                run.status === "queued" && Boolean(run.waitingOn?.length),
+              waitingBlocked: Boolean(run.waitingOn?.some((d) => d.blocked)),
+              quiet: run.quiet,
+              localDelegation: run.localDelegation,
+            })),
+          }
+        : undefined,
+    [agentOverview],
+  );
+  const stripCurrentChatId =
+    !standalone && (effectiveMode === "all" || draftActive) ? "" : chatId;
+  const activeChats = useMemo(
+    () =>
+      buildActiveChatSummaries({
+        agentId: agent.id,
+        currentChatId: stripCurrentChatId,
+        overview: chatHistoryOverview,
+        readCursors,
+        clearedCursors,
+        draftActivity,
+        openTabIds: openChatTabIds,
+        titleOf: (chat) => displayChatTitle(chat, t),
+        sourceLabelOf: (badge) => chatSourceBadgeLabel(badge, t),
+      }),
+    [
+      agent.id,
+      chatHistoryOverview,
+      stripCurrentChatId,
+      clearedCursors,
+      draftActivity,
+      openChatTabIds,
+      readCursors,
+      t,
+    ],
+  );
+  const liveActiveChatCount = useMemo(
+    () => activeChats.filter(({ entry }) => isLiveChatEntry(entry)).length,
+    [activeChats],
+  );
+  const { nonQuietChatCount, sendTargetEntries } = useMemo(() => {
+    if (!chatHistoryOverview) {
+      return { nonQuietChatCount: 0, sendTargetEntries: [] };
+    }
+    const { entries: historyEntries } = buildChatHistory({
+      agentId: agent.id,
+      overview: chatHistoryOverview,
+      readCursors,
+      clearedCursors,
+      draftActivity,
+      openTabIds: openChatTabIds,
+      activeTabId: chatId,
+      titleOf: (chat) => displayChatTitle(chat, t),
+      sourceLabelOf: (badge) => chatSourceBadgeLabel(badge, t),
+    });
+    const nonQuietChatCount = historyEntries.filter(
+      (entry) => !entry.quiet,
+    ).length;
+    const sendTargetEntries = historyEntries.filter((entry) => {
+      if (entry.chat.channel === "feishu") return false;
+      if (
+        entry.chat.id === chatId ||
+        entry.chat.id === effectiveSelectedSendChatId
+      ) {
+        return true;
+      }
+      return !entry.quiet;
+    });
+    return { nonQuietChatCount, sendTargetEntries };
+  }, [
+    agent.id,
+    chatHistoryOverview,
+    chatId,
+    clearedCursors,
+    draftActivity,
+    effectiveSelectedSendChatId,
+    openChatTabIds,
+    readCursors,
+    t,
+  ]);
+  const aggregateUnsupported = unsupportedAgentId === agent.id;
+  const hasAnyAgentTopics = useMemo(
+    () =>
+      (agentOverview?.conversations ?? []).some(
+        (conv) => conv.kind === "topic",
+      ),
+    [agentOverview?.conversations],
+  );
+  const canAggregate =
+    !standalone &&
+    nonQuietChatCount >= 2 &&
+    hasAnyAgentTopics &&
+    !aggregateUnsupported;
+  const defaultAggregate =
+    hasAnyAgentTopics &&
+    shouldDefaultAggregateTopics({
+      chat: chatMeta,
+      hasDelegationSource: Boolean(delegations?.source),
+      activeChatCount: liveActiveChatCount,
+    });
+  const wantAggregate =
+    !draftActive &&
+    canAggregate &&
+    (effectiveMode ? effectiveMode === "all" : defaultAggregate);
+  const agentTopicsView = useInfiniteQuery({
+    ...agentTopicsQuery(agent.id, anchor),
+    enabled: enabled && wantAggregate,
+    subscribed: enabled && wantAggregate,
+    retry: (failureCount, error) =>
+      !(error instanceof APIError && error.status === 404) &&
+      failureCount < 3,
+  });
+  const isAggregate404 =
+    agentTopicsView.error instanceof APIError &&
+    agentTopicsView.error.status === 404;
+  useEffect(() => {
+    if (isAggregate404) setUnsupportedAgentId(agent.id);
+  }, [isAggregate404, agent.id]);
+  const aggregateAll = wantAggregate && !isAggregate404;
+  const stripHistory =
+    !standalone && nonQuietChatCount > 1 ? historyPopover : undefined;
+  const temporaryChatId = useMemo(() => {
+    if (
+      standalone ||
+      draftActive ||
+      aggregateAll ||
+      !chatId ||
+      nonQuietChatCount <= 1
+    ) {
+      return undefined;
+    }
+    const current = activeChats.find(({ entry }) => entry.chat.id === chatId);
+    if (!current) return undefined;
+    return !isLiveChatEntry(current.entry) && !openChatTabIds.has(chatId)
+      ? chatId
+      : undefined;
+  }, [
+    activeChats,
+    aggregateAll,
+    chatId,
+    draftActive,
+    nonQuietChatCount,
+    openChatTabIds,
+    standalone,
+  ]);
+  const sendChatId =
+    aggregateAll && !inlineTopic
+      ? sendTargetEntries.some(
+          (entry) => entry.chat.id === effectiveSelectedSendChatId,
+        )
+        ? effectiveSelectedSendChatId
+        : botChat && sendTargetEntries[0]
+          ? sendTargetEntries[0].chat.id
+          : chatId
+      : chatId;
+  const usingAlternateSendChat =
+    !draftActive && Boolean(sendChatId) && sendChatId !== chatId;
+  const targetChatView = useInfiniteQuery({
+    ...chatQuery(sendChatId),
+    enabled: enabled && usingAlternateSendChat,
+    subscribed: enabled && usingAlternateSendChat,
+  });
+  const { data: targetDelegations } = useQuery({
+    ...chatDelegationsQuery(sendChatId),
+    enabled: enabled && usingAlternateSendChat,
+    subscribed: enabled && usingAlternateSendChat,
+  });
+  const handleSelectSendChat = useCallback(
+    (nextChatId: string) => {
+      if (nextChatId === sendChatId) return;
+      transferComposerDraft(sendChatId, nextChatId);
+      setLocalSendChatId(nextChatId);
+      onHubChange?.({ sendChatId: nextChatId });
+    },
+    [onHubChange, sendChatId],
+  );
+  const sendTargetOptions = useMemo(
+    () =>
+      sendTargetEntries.map((entry) => {
+        const metaParts = [
+          entry.sourceLabel,
+          entry.topicCount > 0
+            ? t("chat.activeChatsTopics", {
+                active: entry.activeTopicCount,
+                total: entry.topicCount,
+              })
+            : "",
+        ].filter(Boolean);
+        return {
+          id: entry.chat.id,
+          label: entry.title,
+          icon: (
+            <ChatSourceIcon
+              badge={entry.sourceBadge}
+              size={13}
+              className="shrink-0 text-muted-foreground"
+            />
+          ),
+          description: metaParts.length ? metaParts.join(" · ") : undefined,
+          keywords: [entry.sourceLabel, entry.preview].filter(Boolean),
+        };
+      }),
+    [sendTargetEntries, t],
+  );
+  const agentTopicsData = useMemo(() => {
+    if (!aggregateAll) return undefined;
+    const pages = [...(agentTopicsView.data?.pages ?? [])].reverse();
+    const outgoing: Record<string, DelegatedRun[]> = {};
+    const sources: Record<string, DelegationTarget> = {};
+    const chatsById = new Map<string, ChatRecord>();
+    for (const chat of agentOverview?.chats ?? []) {
+      chatsById.set(chat.id, chat);
+    }
+    for (const page of pages) {
+      for (const chat of page.chats ?? []) {
+        chatsById.set(chat.id, chat);
+      }
+      if (page.delegations?.outgoing) {
+        Object.assign(outgoing, page.delegations.outgoing);
+      }
+      if (page.delegations?.sources) {
+        Object.assign(sources, page.delegations.sources);
+      }
+    }
+    const mergedDelegations: ChatDelegations = { outgoing, sources };
+    return {
+      entries: pages.flatMap((page) => page.entries),
+      sessions: new Map(
+        pages.flatMap((page) => page.sessions.map((s) => [s.id, s])),
+      ),
+      runs: new Map(
+        pages.flatMap((page) => page.runs.map((run) => [run.id, run])),
+      ),
+      topicPreviews: new Map(
+        pages.flatMap((page) => Object.entries(page.topicPreviews ?? {})),
+      ),
+      delegations: mergedDelegations,
+      chatsById,
+    };
+  }, [aggregateAll, agentTopicsView.data?.pages, agentOverview?.chats]);
+  const activeView = aggregateAll ? agentTopicsView : view;
+  const activeLatestPage = aggregateAll
+    ? agentTopicsView.data?.pages[0]
+    : latestPage;
+  const entries = agentTopicsData?.entries ?? chatViewData.entries;
+  const sessions = agentTopicsData?.sessions ?? chatViewData.sessions;
+  const runs = agentTopicsData?.runs ?? chatViewData.runs;
+  const comparisons = aggregateAll
+    ? emptyComparisonsMap
+    : chatViewData.comparisons;
+  const topicPreviews =
+    agentTopicsData?.topicPreviews ?? chatViewData.topicPreviews;
+  const activeDelegations = aggregateAll
+    ? agentTopicsData?.delegations
+    : delegations;
+  const chatsById = agentTopicsData?.chatsById ?? emptyChatsMap;
+  const hasMainMessages = chatViewData.hasMainMessages;
+  const chatLiveRuns = useMemo(
+    () => new Map(overview?.runs.map((run) => [run.id, run])),
+    [overview?.runs],
+  );
+  const activeLiveRunsList = aggregateAll
+    ? (agentOverview?.runs ?? overview?.runs ?? emptyRuns)
+    : (overview?.runs ?? emptyRuns);
+  const activeRequestsList = aggregateAll
+    ? (agentOverview?.requests ?? overview?.requests ?? emptyRequests)
+    : (overview?.requests ?? emptyRequests);
+  const liveRuns = useMemo(
+    () =>
+      aggregateAll
+        ? new Map(activeLiveRunsList.map((run) => [run.id, run]))
+        : chatLiveRuns,
+    [aggregateAll, activeLiveRunsList, chatLiveRuns],
+  );
+  const selectAggregate = useCallback(() => {
+    setMode("all");
+    setAnchor(undefined);
+    requestAnimationFrame(() => scroller.current?.scrollToEnd());
+  }, [scroller, setMode]);
+  const selectSpecificChat = useCallback(
+    (targetChatId: string, title: string) => {
+      if (onHubChange) {
+        onHubChange({
+          chatMode: "chat",
+          chatId: targetChatId,
+          expandedTopicId: undefined,
+        });
+        if (targetChatId === chatId) {
+          setAnchor(undefined);
+          requestAnimationFrame(() => scroller.current?.scrollToEnd());
+        }
+        return;
+      }
+      setMode("chat");
+      if (targetChatId === chatId) {
+        setAnchor(undefined);
+        requestAnimationFrame(() => scroller.current?.scrollToEnd());
+      } else {
+        onOpenChat?.(targetChatId, agent.id, title);
+      }
+    },
+    [agent.id, chatId, onHubChange, onOpenChat, scroller, setMode],
+  );
+  const cancelDraft = useCallback(() => {
+    if (!onHubChange) return;
+    if (chatId) {
+      onHubChange({ chatMode: undefined });
+    } else if (activeChats[0]) {
+      onHubChange({
+        chatMode: undefined,
+        chatId: activeChats[0].entry.chat.id,
+      });
+    }
+  }, [activeChats, chatId, onHubChange]);
+  const { data: feishu } = useFeishuChannel(
+    visible && botChat && !draftActive && !aggregateAll,
+  );
   const activeFeishuBot = feishu?.bots?.find((b) => b.chatId === chatId);
   const feishuActiveHere = feishu
     ? activeFeishuBot
@@ -313,11 +779,202 @@ function ChatContent(props: ChatProps) {
   });
   const main = latestPage?.sessions.find((session) => session.kind === "main");
   const linkedNotes = useLinkedNotes(main?.id, enabled);
+  const hasTopics = useMemo(
+    () => entries.some((entry) => entry.kind === "topic"),
+    [entries],
+  );
+  const allNotesQuery = useQuery({
+    ...taskNotesQuery,
+    enabled: enabled && hasTopics && !inlineTopic,
+    subscribed: enabled && hasTopics && !inlineTopic,
+    retry: false,
+  });
+  const notesBySession = useMemo(() => {
+    const map = new Map<string, TaskNoteSummary[]>();
+    for (const note of allNotesQuery.data ?? []) {
+      if (note.state === "deleted" || !note.sessionLinks?.length) continue;
+      for (const sid of note.sessionLinks) {
+        const list = map.get(sid);
+        if (list) list.push(note);
+        else map.set(sid, [note]);
+      }
+    }
+    return map;
+  }, [allNotesQuery.data]);
+  const { topicSummaries, topicFilterCounts } = useMemo(() => {
+    const convById = new Map(
+      (agentOverview?.conversations ?? []).map((conv) => [conv.id, conv]),
+    );
+    const liveRunsBySession = new Map<string, Run[]>();
+    for (const run of activeLiveRunsList) {
+      const list = liveRunsBySession.get(run.sessionId);
+      if (list) list.push(run);
+      else liveRunsBySession.set(run.sessionId, [run]);
+    }
+    const pendingBySession = new Map<string, number>();
+    for (const req of activeRequestsList) {
+      pendingBySession.set(
+        req.sessionId,
+        (pendingBySession.get(req.sessionId) ?? 0) + 1,
+      );
+    }
+
+    type Prepared = {
+      session: Session;
+      root: Run;
+      latest: Run;
+      title: string;
+      sessionRuns: Run[];
+      state: ReturnType<typeof classifyTopicState>;
+      diff: ReturnType<typeof summarizeTopicDiff>;
+    };
+    const prepared: Prepared[] = [];
+    for (const entry of entries) {
+      if (entry.kind !== "topic" || entry.comparisonId) continue;
+      const root = liveRuns.get(entry.runId) ?? runs.get(entry.runId);
+      const session = sessions.get(entry.sessionId);
+      if (!root || !session) continue;
+      const sessionLive = liveRunsBySession.get(session.id) ?? emptyRuns;
+      const previewList = topicPreviews.get(session.id) ?? emptyRuns;
+      const bySeq = new Map<number, Run>();
+      if (!root.superseded) bySeq.set(root.sequence, root);
+      for (const r of previewList) bySeq.set(r.sequence, r);
+      for (const r of sessionLive) bySeq.set(r.sequence, r);
+      const sessionRuns = [...bySeq.values()].sort(
+        (a, b) => a.sequence - b.sequence,
+      );
+      const latest = sessionRuns.at(-1) ?? root;
+      const conversation = convById.get(session.id);
+      const draftKey = conversationDraftKey({
+        id: session.id,
+        chatId: session.chatId,
+        kind: "topic",
+      });
+      const state = classifyTopicState({
+        sessionId: session.id,
+        conversation,
+        latestStatus: latest.status,
+        liveRuns: sessionLive,
+        pendingCount: pendingBySession.get(session.id) ?? 0,
+        pinned: pinnedTopicIds.has(session.id),
+        hasDraft: draftActivity.has(draftKey),
+        readCursors,
+        clearedCursors,
+      });
+      prepared.push({
+        session,
+        root,
+        latest,
+        title: topicTitle(session, root) || t("chat.topic"),
+        sessionRuns,
+        state,
+        diff: summarizeTopicDiff(sessionRuns),
+      });
+    }
+
+    const reverseWaiting = buildReverseWaitingMap(
+      prepared.map((item) => ({
+        sessionId: item.session.id,
+        runId: item.root.id,
+        title: item.title,
+        status: item.latest.status,
+        waitingOn: item.latest.waitingOn,
+      })),
+    );
+
+    const summaries = new Map<string, TopicListItemSummary>();
+    for (const item of prepared) {
+      const hf = item.session.handoffFrom;
+      const handoff = hf
+        ? {
+            sessionId: hf.sessionId,
+            runId: hf.upToRunId,
+            kind: hf.kind,
+            title:
+              hf.kind === "topic"
+                ? convById.get(hf.sessionId)?.title ||
+                  sessions.get(hf.sessionId)?.title
+                : undefined,
+            sameChat:
+              sessions.has(hf.sessionId) ||
+              convById.get(hf.sessionId)?.chatId === chatId,
+          }
+        : undefined;
+      const sourceChat = aggregateAll
+        ? chatsById.get(item.session.chatId)
+        : undefined;
+      const chatSource = aggregateAll
+        ? {
+            id: item.session.chatId,
+            title: sourceChat
+              ? displayChatTitle(sourceChat, t)
+              : t("workspace.chat"),
+            badge: sourceChat
+              ? classifyChatSource(sourceChat).badge
+              : ("user" as const),
+            isCurrent: item.session.chatId === chatId,
+          }
+        : undefined;
+      summaries.set(item.session.id, {
+        ...item.state,
+        diff: item.diff,
+        chatSource,
+        handoff,
+        blocks: reverseWaiting.get(item.session.id) ?? [],
+        outgoingDelegations: selectSessionDelegations(
+          activeDelegations,
+          item.session.id,
+          item.sessionRuns,
+        ),
+        relatedRefs: extractRelatedReferences(
+          item.sessionRuns
+            .filter((run) => run.id !== item.root.id)
+            .flatMap((run) => run.references ?? []),
+          item.root.references,
+        ),
+        linkedNotes: notesBySession.get(item.session.id) ?? [],
+      });
+    }
+    return {
+      topicSummaries: summaries,
+      topicFilterCounts: countTopicFilters(
+        prepared.map((item) => item.state),
+      ),
+    };
+  }, [
+    activeDelegations,
+    activeLiveRunsList,
+    activeRequestsList,
+    agentOverview?.conversations,
+    aggregateAll,
+    chatId,
+    chatsById,
+    clearedCursors,
+    draftActivity,
+    entries,
+    liveRuns,
+    notesBySession,
+    pinnedTopicIds,
+    readCursors,
+    runs,
+    sessions,
+    t,
+    topicPreviews,
+  ]);
+  const visibleEntries = useMemo(() => {
+    if (topicFilter === "all") return entries;
+    return entries.filter((entry) => {
+      if (entry.kind !== "topic" || entry.comparisonId) return false;
+      const summary = topicSummaries.get(entry.sessionId);
+      return summary ? matchesTopicFilter(summary, topicFilter) : false;
+    });
+  }, [entries, topicFilter, topicSummaries]);
   const readCursor = view.hasPreviousPage ? undefined : latestPage?.cursor;
   useEffect(() => {
     if (
       visible &&
       !inlineTopic &&
+      !aggregateAll &&
       !preview.file &&
       main &&
       hasMainMessages &&
@@ -328,6 +985,7 @@ function ChatContent(props: ChatProps) {
     main?.id,
     visible,
     inlineTopic,
+    aggregateAll,
     preview.file,
     hasMainMessages,
     readCursor,
@@ -336,14 +994,49 @@ function ChatContent(props: ChatProps) {
   const panel = useRef<HTMLDivElement>(null);
   const onSent = useEventCallback(
     (result: Run | Comparison, launchedFromTopicId?: string) => {
+      const isTopicRun = "operation" in result && result.operation === "topic";
+      if (isTopicRun) {
+        void queryClient.invalidateQueries({
+          queryKey: ["agent-topics", agent.id],
+        });
+      }
       if (!launchedFromTopicId) {
         if (!inlineTopic) {
+          if (aggregateAll && !isTopicRun) {
+            const sentChatId = result.chatId || sendChatId;
+            if (onHubChange) {
+              onHubChange({
+                chatMode: "chat",
+                chatId: sentChatId,
+                sendChatId: sentChatId,
+              });
+              return;
+            }
+            setMode("chat");
+            if (sentChatId !== chatId && onOpenChat) {
+              const targetChat =
+                agentOverview?.chats.find((c) => c.id === sentChatId) ??
+                chatsById.get(sentChatId);
+              onOpenChat(
+                sentChatId,
+                agent.id,
+                targetChat ? displayChatTitle(targetChat, t) : t("workspace.chat"),
+              );
+              return;
+            }
+          }
+          if (
+            topicFilter === "cleared" ||
+            (topicFilter !== "all" && !isTopicRun)
+          ) {
+            setTopicFilter("all");
+          }
           setAnchor(undefined);
           requestAnimationFrame(() => scroller.current?.scrollToEnd());
         }
         return;
       }
-      if (!("operation" in result) || result.operation !== "topic") return;
+      if (!isTopicRun) return;
       const root = panel.current;
       if (
         preferences.openNewTopicOnCreate &&
@@ -360,18 +1053,58 @@ function ChatContent(props: ChatProps) {
   const topicToReveal = externalReveal ? revealTopic : returnToTopic;
   const mainRuns = useMemo(
     () =>
-      entries
+      chatViewData.entries
         .filter((entry) => entry.kind === "main")
-        .map((entry) => liveRuns.get(entry.runId) ?? runs.get(entry.runId))
+        .map(
+          (entry) =>
+            chatLiveRuns.get(entry.runId) ?? chatViewData.runs.get(entry.runId),
+        )
         .filter((run): run is Run => !!run),
-    [entries, liveRuns, runs],
+    [chatViewData.entries, chatViewData.runs, chatLiveRuns],
   );
-  const hasActiveMainDelegations = useMemo(
+  const targetLatestPage = usingAlternateSendChat
+    ? targetChatView.data?.pages[0]
+    : undefined;
+  const composerMain = usingAlternateSendChat
+    ? targetLatestPage?.sessions.find((session) => session.kind === "main")
+    : main;
+  const composerDelegations = usingAlternateSendChat
+    ? targetDelegations
+    : delegations;
+  const composerLiveRunsList = useMemo(
     () =>
-      selectSessionDelegations(delegations, main?.id, mainRuns).some((d) =>
-        isDelegatedRunActive(d.status),
-      ),
-    [delegations, main?.id, mainRuns],
+      usingAlternateSendChat
+        ? (agentOverview?.runs.filter((run) => run.chatId === sendChatId) ??
+          emptyRuns)
+        : (overview?.runs ?? emptyRuns),
+    [usingAlternateSendChat, agentOverview?.runs, sendChatId, overview?.runs],
+  );
+  const composerMainRuns = useMemo(() => {
+    if (!usingAlternateSendChat) return mainRuns;
+    const pages = [...(targetChatView.data?.pages ?? [])].reverse();
+    const runMap = new Map(
+      pages.flatMap((page) => page.runs.map((run) => [run.id, run])),
+    );
+    const liveMap = new Map(composerLiveRunsList.map((run) => [run.id, run]));
+    return pages
+      .flatMap((page) => page.entries)
+      .filter((entry) => entry.kind === "main")
+      .map((entry) => liveMap.get(entry.runId) ?? runMap.get(entry.runId))
+      .filter((run): run is Run => !!run);
+  }, [
+    usingAlternateSendChat,
+    mainRuns,
+    targetChatView.data?.pages,
+    composerLiveRunsList,
+  ]);
+  const composerHasActiveMainDelegations = useMemo(
+    () =>
+      selectSessionDelegations(
+        composerDelegations,
+        composerMain?.id,
+        composerMainRuns,
+      ).some((d) => isDelegatedRunActive(d.status)),
+    [composerDelegations, composerMain?.id, composerMainRuns],
   );
   const requestsByRun = useMemo(() => {
     const map = new Map<string, Request[]>();
@@ -409,6 +1142,23 @@ function ChatContent(props: ChatProps) {
   const mainQuestions = useMemo(
     () => selectSessionQuestions(overview?.requests, main?.id, mainRuns),
     [overview?.requests, main?.id, mainRuns],
+  );
+  const composerMainQuestions = useMemo(
+    () =>
+      usingAlternateSendChat
+        ? selectSessionQuestions(
+            overview?.requests,
+            composerMain?.id,
+            composerMainRuns,
+          )
+        : mainQuestions,
+    [
+      usingAlternateSendChat,
+      overview?.requests,
+      composerMain?.id,
+      composerMainRuns,
+      mainQuestions,
+    ],
   );
   const dockedMainQuestionIds = useMemo(
     () =>
@@ -455,19 +1205,31 @@ function ChatContent(props: ChatProps) {
     [entries, comparisons, liveRuns, runs, topicPreviews],
   );
   const chatFindKey =
-    !inlineTopic && findRequest?.scopeId === `chat:${chatId}`
+    !inlineTopic &&
+    !draftActive &&
+    (findRequest?.scopeId === `chat:${sourceTabId}` ||
+      findRequest?.scopeId === `chat:${chatId}`)
       ? findRequest.key
       : 0;
+  const handleFindNeedAnchor = useCallback(
+    (nextAnchor: string) => {
+      if (aggregateAll) {
+        setMode("chat", chatId);
+      }
+      setAnchor(nextAnchor);
+    },
+    [aggregateAll, chatId, setMode],
+  );
   const find = useConversationFind({
     scope: findScope,
-    active: enabled && visible && !inlineTopic && !preview.file,
+    active: enabled && visible && !inlineTopic && !draftActive && !preview.file,
     focused: focusedPane ?? (enabled && visible),
     findRequestKey: chatFindKey,
     onFindHandled,
     loadedOrder,
     computeLocalHits,
-    hasNewer: Boolean(view.hasPreviousPage),
-    onNeedAnchor: setAnchor,
+    hasNewer: Boolean(activeView.hasPreviousPage),
+    onNeedAnchor: handleFindNeedAnchor,
   });
   useFocusComposer(
     panel,
@@ -480,12 +1242,76 @@ function ChatContent(props: ChatProps) {
     );
     return items?.length ? items : emptyRuns;
   }, [overview?.runs, main?.id]);
+  const composerQueuedRuns = useMemo(() => {
+    if (!usingAlternateSendChat) return queuedRuns;
+    const items = composerLiveRunsList.filter(
+      (r) => r.sessionId === composerMain?.id && r.status === "queued",
+    );
+    return items.length ? items : emptyRuns;
+  }, [
+    usingAlternateSendChat,
+    queuedRuns,
+    composerLiveRunsList,
+    composerMain?.id,
+  ]);
+  useEffect(() => {
+    if (topicFilter === "all") return;
+    if (find.open || externalReveal || returnToTopic) {
+      setTopicFilter("all");
+    }
+  }, [externalReveal, find.open, returnToTopic, topicFilter]);
+
+  const pulseTopic = useCallback((sessionId: string) => {
+    setPulsedTopicId(sessionId);
+    window.clearTimeout(pulseTimer.current);
+    pulseTimer.current = window.setTimeout(() => {
+      setPulsedTopicId((cur) => (cur === sessionId ? undefined : cur));
+    }, 1050);
+  }, []);
+
+  const revealLocalTopic = useEventCallback((sessionId: string): boolean => {
+    const entry = entries.find(
+      (item) => item.kind === "topic" && item.sessionId === sessionId,
+    );
+    if (!entry) return false;
+    const isCurrentlyVisible = visibleEntries.some(
+      (item) => item.runId === entry.runId,
+    );
+    if (!isCurrentlyVisible) {
+      pendingRevealTopic.current = sessionId;
+      setTopicFilter("all");
+      return true;
+    }
+    scroller.current?.scrollToMessage(entry.runId, "center");
+    pulseTopic(sessionId);
+    return true;
+  });
+
+  useEffect(() => {
+    const targetId = pendingRevealTopic.current;
+    if (!targetId) return;
+    const entry = visibleEntries.find(
+      (item) => item.kind === "topic" && item.sessionId === targetId,
+    );
+    if (!entry) return;
+    pendingRevealTopic.current = undefined;
+    requestAnimationFrame(() => {
+      scroller.current?.scrollToMessage(entry.runId, "center");
+      pulseTopic(targetId);
+    });
+  }, [pulseTopic, scroller, visibleEntries]);
+
+  const openTopicDiff = useCallback(
+    (sessionId: string) => onOpenTopicTool(sourceTabId, sessionId, "diff"),
+    [onOpenTopicTool, sourceTabId],
+  );
+
   const openInlineTopicTool = useCallback(
     (
       kind: Parameters<TopicConversationProps["onOpenTool"]>[0],
       sessionId: string,
-    ) => onOpenTopicTool(chatId, sessionId, kind),
-    [onOpenTopicTool, chatId],
+    ) => onOpenTopicTool(sourceTabId, sessionId, kind),
+    [onOpenTopicTool, sourceTabId],
   );
   const handleReplyFocus = useCallback(() => setWritingChat(false), []);
   const handleEditTopic = useEventCallback((session: Session, message: Run) => {
@@ -508,7 +1334,7 @@ function ChatContent(props: ChatProps) {
   });
   const collapseTopic = useEventCallback(() => {
     setReturnToTopic(inlineTopic);
-    onSelectTopic(agent.id, chatId);
+    onSelectTopic(agent.id, sourceTabId);
   });
   const topicLauncher = useMemo(
     () =>
@@ -531,7 +1357,7 @@ function ChatContent(props: ChatProps) {
     [inlineTopic, collapseTopic, t],
   );
   useUnreadStart({
-    active: enabled && !inlineTopic,
+    active: enabled && !inlineTopic && !draftActive && !aggregateAll,
     ready: !!overview && !!latestPage,
     suppressed: externalReveal || !!returnToTopic || !!anchor || find.open,
     readCursor: lastReadCursor,
@@ -550,8 +1376,8 @@ function ChatContent(props: ChatProps) {
             entry.sessionId === topicToReveal ||
             entry.sourceTopicId === topicToReveal,
         )?.runId),
-    enabled && !!overview && (externalReveal || !!returnToTopic),
-    view,
+    enabled && !draftActive && !!overview && (externalReveal || !!returnToTopic),
+    activeView,
     externalReveal ? onRevealed : onReturned,
     externalReveal ? (visible ? focusRevealedEntry : false) : "expand",
     externalReveal ? revealKey : undefined,
@@ -562,7 +1388,46 @@ function ChatContent(props: ChatProps) {
       setAnchor,
     },
   );
-  if (!overview || !chatMeta)
+  if (!overview) {
+    return view.error ? (
+      <ErrorNotice error={view.error} retry={() => void view.refetch()} />
+    ) : (
+      <Loading />
+    );
+  }
+  if (draftActive) {
+    return (
+      <div className="chat-panel" ref={panel}>
+        <ChatActiveStrip
+          currentChatId=""
+          activeChats={activeChats}
+          aggregateAll={false}
+          canAggregate={canAggregate}
+          draftActive
+          history={stripHistory}
+          onSelectAggregate={selectAggregate}
+          onSelectChat={selectSpecificChat}
+          onDetachChat={onDetachChat}
+          onCancelDraft={chatId || activeChats.length > 0 ? cancelDraft : undefined}
+          showTopicFilters={false}
+          filter={topicFilter}
+          counts={topicFilterCounts}
+          onFilterChange={setTopicFilter}
+          foldCleared={foldCleared}
+          onFoldClearedChange={setFoldCleared}
+        />
+        <div className="chat-view-content">
+          <NewChat
+            visible={visible}
+            agent={agent}
+            agents={overview.agents}
+            onSent={(createdChatId) => onDraftSent?.(createdChatId)}
+          />
+        </div>
+      </div>
+    );
+  }
+  if (!chatMeta)
     return view.error ? (
       <ErrorNotice error={view.error} retry={() => void view.refetch()} />
     ) : (
@@ -575,20 +1440,36 @@ function ChatContent(props: ChatProps) {
     (r) => r.sessionId === main?.id && active(r.status),
   );
   const latestMainRun = mainRuns.at(-1);
-  const pausedMainRun = overview.runs.find(
-    (run) => run.sessionId === main?.id && run.status === "paused",
+  const composerActiveRun = usingAlternateSendChat
+    ? composerLiveRunsList.find(
+        (r) => r.sessionId === composerMain?.id && active(r.status),
+      )
+    : activeRun;
+  const latestComposerMainRun = composerMainRuns.at(-1);
+  const pausedComposerMainRun = composerLiveRunsList.find(
+    (run) => run.sessionId === composerMain?.id && run.status === "paused",
   );
-  const resumableMainRun =
-    pausedMainRun ??
-    (!activeRun && latestMainRun && canContinueRun(latestMainRun, main)
-      ? latestMainRun
+  const resumableComposerMainRun =
+    pausedComposerMainRun ??
+    (!composerActiveRun &&
+    latestComposerMainRun &&
+    canContinueRun(latestComposerMainRun, composerMain)
+      ? latestComposerMainRun
       : undefined);
+  const sendChatMeta = usingAlternateSendChat
+    ? (targetLatestPage?.chat ??
+      agentOverview?.chats.find((c) => c.id === sendChatId) ??
+      chatsById.get(sendChatId) ??
+      chatMeta)
+    : chatMeta;
+  const sendChatTitle = displayChatTitle(sendChatMeta, t);
+  const composerReadOnlyBot = sendChatMeta.channel === "feishu";
   return (
     <div
       className={inlineTopic ? "chat-panel chat-topic-view" : "chat-panel"}
       ref={panel}
     >
-      {chatMeta.localOnly && (
+      {!aggregateAll && chatMeta.localOnly && (
         <span className="self-start px-3 text-xs text-muted-foreground">
           仅本机可见
         </span>
@@ -597,6 +1478,12 @@ function ChatContent(props: ChatProps) {
         {inlineTopic ? (
           <ChatTopicView
             {...props}
+            chatId={
+              sessions.get(inlineTopic)?.chatId ??
+              agentOverview?.conversations.find((c) => c.id === inlineTopic)
+                ?.chatId ??
+              chatId
+            }
             sessionId={inlineTopic}
             focusedPane={focusedPane}
             findRequestKey={
@@ -615,7 +1502,27 @@ function ChatContent(props: ChatProps) {
           />
         ) : (
           <>
-            {source && (
+            <ChatActiveStrip
+              currentChatId={chatId}
+              temporaryChatId={temporaryChatId}
+              activeChats={activeChats}
+              aggregateAll={aggregateAll}
+              canAggregate={canAggregate}
+              history={stripHistory}
+              onSelectAggregate={selectAggregate}
+              onSelectChat={standalone ? undefined : selectSpecificChat}
+              onDetachChat={standalone ? undefined : onDetachChat}
+              onNewChat={
+                !standalone && !agent.archived ? onNewChat : undefined
+              }
+              showTopicFilters={hasTopics}
+              filter={topicFilter}
+              counts={topicFilterCounts}
+              onFilterChange={setTopicFilter}
+              foldCleared={foldCleared}
+              onFoldClearedChange={setFoldCleared}
+            />
+            {!aggregateAll && source && (
               <div className="flex shrink-0 items-center border-b px-3 py-1">
                 {source.deviceId ? (
                   <span className="inline-flex min-w-0 items-center gap-1.5 py-1 text-xs text-muted-foreground">
@@ -644,7 +1551,7 @@ function ChatContent(props: ChatProps) {
                 )}
               </div>
             )}
-            {taskId && (
+            {!aggregateAll && taskId && (
               <div className="flex shrink-0 items-center border-b px-3 py-1">
                 <Button
                   variant="ghost"
@@ -656,7 +1563,7 @@ function ChatContent(props: ChatProps) {
                 </Button>
               </div>
             )}
-            {channel && (
+            {!aggregateAll && channel && (
               <div className="flex shrink-0 items-center justify-between gap-2 border-b px-3 py-1">
                 <span className="text-xs text-muted-foreground">
                   {t(
@@ -677,7 +1584,7 @@ function ChatContent(props: ChatProps) {
                 </Button>
               </div>
             )}
-            {linkedNotes.length > 0 && (
+            {!aggregateAll && linkedNotes.length > 0 && (
               <div className="topic-toolbar">
                 <ConversationNoteLinks notes={linkedNotes} />
               </div>
@@ -698,11 +1605,11 @@ function ChatContent(props: ChatProps) {
                   onClose={find.onClose}
                 />
               )}
-              {!latestPage ? (
-                view.error ? (
+              {!activeLatestPage ? (
+                activeView.error ? (
                   <ErrorNotice
-                    error={view.error}
-                    retry={() => void view.refetch()}
+                    error={activeView.error}
+                    retry={() => void activeView.refetch()}
                   />
                 ) : (
                   <Loading />
@@ -710,44 +1617,67 @@ function ChatContent(props: ChatProps) {
               ) : (
                 <ConversationFindContext.Provider value={find.contextValue}>
                   <MessageTimeline
-                    items={entries}
+                    items={visibleEntries}
                     historyAnchor={anchor}
                     itemKey={timelineKey}
                     className="chat-history"
               busy={
-                view.isFetchingNextPage ||
-                (!!activeRun && isWorking(activeRun.status))
+                activeView.isFetchingNextPage ||
+                (!aggregateAll && !!activeRun && isWorking(activeRun.status))
               }
               inert={!!preview.file}
               overlay={<ImagePreview />}
               onLoadNewer={
-                view.hasPreviousPage
-                  ? () => void view.fetchPreviousPage({ cancelRefetch: false })
+                activeView.hasPreviousPage
+                  ? () =>
+                      void activeView.fetchPreviousPage({
+                        cancelRefetch: false,
+                      })
                   : undefined
               }
-              loadingNewer={view.isFetching}
+              loadingNewer={activeView.isFetching}
               onLatest={anchor ? () => setAnchor(undefined) : undefined}
               onLoadEarlier={
-                view.hasNextPage && !view.isFetching && !view.error
-                  ? () => void view.fetchNextPage({ cancelRefetch: false })
+                activeView.hasNextPage &&
+                !activeView.isFetching &&
+                !activeView.error
+                  ? () =>
+                      void activeView.fetchNextPage({ cancelRefetch: false })
                   : undefined
               }
               notice={
-                view.error && (
+                activeView.error && (
                   <ErrorNotice
-                    error={view.error}
+                    error={activeView.error}
                     retry={() =>
-                      void (view.isFetchPreviousPageError
-                        ? view.fetchPreviousPage()
-                        : view.isFetchNextPageError
-                          ? view.fetchNextPage()
-                          : view.refetch())
+                      void (activeView.isFetchPreviousPageError
+                        ? activeView.fetchPreviousPage()
+                        : activeView.isFetchNextPageError
+                          ? activeView.fetchNextPage()
+                          : activeView.refetch())
                     }
                   />
                 )
               }
               empty={
-                <Empty>
+                topicFilter !== "all" && entries.length > 0 ? (
+                  <Empty>
+                    <EmptyHeader>
+                      <EmptyTitle>{t("chat.topicFilter.empty")}</EmptyTitle>
+                    </EmptyHeader>
+                    <EmptyContent>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => setTopicFilter("all")}
+                      >
+                        {t("chat.topicFilter.showAll")}
+                      </Button>
+                    </EmptyContent>
+                  </Empty>
+                ) : (
+                  <Empty>
                   <EmptyHeader>
                     <EmptyMedia variant="icon">
                       <MessageCircle />
@@ -796,6 +1726,7 @@ function ChatContent(props: ChatProps) {
                     </EmptyContent>
                   )}
                 </Empty>
+                )
               }
             >
               {(entry) => {
@@ -822,7 +1753,7 @@ function ChatContent(props: ChatProps) {
                 if (!run || !session) return null;
                 const topicDelegationSource =
                   entry.kind === "topic"
-                    ? delegations?.sources?.[session.id]
+                    ? activeDelegations?.sources?.[session.id]
                     : undefined;
                 const topicDelegationSenderName =
                   topicDelegationSource && !topicDelegationSource.deviceId
@@ -836,17 +1767,28 @@ function ChatContent(props: ChatProps) {
                     session={session}
                     root={run}
                     agent={agent}
-                    activeRuns={overview.runs}
+                    agents={overview.agents}
+                    defaultModel={agent.profile.model}
+                    activeRuns={activeLiveRunsList}
                     replyCount={entry.replyCount}
                     previewRuns={topicPreviews.get(session.id)}
-                    previewUpdatedAt={view.dataUpdatedAt}
+                    previewUpdatedAt={activeView.dataUpdatedAt}
                     enabled={enabled}
                     selected={openTopics.includes(session.id)}
                     pinned={pinnedTopicIds.has(session.id)}
+                    revealed={pulsedTopicId === session.id}
+                    foldedCleared={topicFilter === "all" && foldCleared}
+                    summary={topicSummaries.get(session.id)}
                     delegationSource={topicDelegationSource}
                     delegationSenderName={topicDelegationSenderName}
                     onPinnedChange={onPinTopic}
-                    onExpand={botChat ? undefined : onExpand}
+                    onClear={onClearTopic}
+                    onRestore={onRestoreTopic}
+                    onOpenDiff={openTopicDiff}
+                    onOpenChat={selectSpecificChat}
+                    onRevealTopic={revealLocalTopic}
+                    onLocateTask={onLocateTask}
+                    onExpand={aggregateAll || !botChat ? onExpand : undefined}
                     onOpen={onOpenTopic}
                     onQuote={onOpenTopic}
                     onForward={onForward}
@@ -893,7 +1835,7 @@ function ChatContent(props: ChatProps) {
           </>
         )}
       </div>
-      {botChat ? (
+      {composerReadOnlyBot ? (
         <div className="chat-composer-wrap">
           <ActiveDelegationsBar
             chatId={chatId}
@@ -951,37 +1893,90 @@ function ChatContent(props: ChatProps) {
           }}
         >
           <ActiveDelegationsBar
-            chatId={chatId}
-            sessionId={main?.id}
-            delegations={delegations}
-            sessionRuns={mainRuns}
+            chatId={sendChatId}
+            sessionId={composerMain?.id}
+            delegations={composerDelegations}
+            sessionRuns={composerMainRuns}
             agents={overview.agents}
             requests={overview.requests}
             onOpenRun={onOpenRun}
           />
           {!inlineTopic && (
             <PendingQuestionPanel
-              requests={mainQuestions}
-              runs={mainRuns}
+              requests={composerMainQuestions}
+              runs={composerMainRuns}
               visible={enabled}
             />
           )}
+          {aggregateAll &&
+            !inlineTopic &&
+            (sendTargetOptions.length > 1 ? (
+              <SearchableSelect
+                label={t("chat.selectSendTargetChat")}
+                searchLabel={t("chat.searchSendTargetChat")}
+                emptyLabel={t("chatHistory.emptyFiltered")}
+                side="top"
+                align="start"
+                value={sendChatId}
+                currentLabel={sendChatTitle}
+                options={sendTargetOptions}
+                onChange={handleSelectSendChat}
+                trigger={
+                  <button
+                    type="button"
+                    className="chat-send-target"
+                    aria-label={t("chat.selectSendTargetChat")}
+                    title={sendChatTitle}
+                  >
+                    <ChatSourceIcon
+                      badge={classifyChatSource(sendChatMeta).badge}
+                      size={11}
+                      className="shrink-0 opacity-70"
+                    />
+                    <span className="truncate">
+                      {t("chat.sendTargetChat", { title: sendChatTitle })}
+                    </span>
+                    <ChevronDown
+                      className="size-3 shrink-0 opacity-60"
+                      aria-hidden="true"
+                    />
+                  </button>
+                }
+              />
+            ) : (
+              <span className="chat-send-target is-static" title={sendChatTitle}>
+                <ChatSourceIcon
+                  badge={classifyChatSource(sendChatMeta).badge}
+                  size={11}
+                  className="shrink-0 opacity-70"
+                />
+                <span className="truncate">
+                  {t("chat.sendTargetChat", { title: sendChatTitle })}
+                </span>
+              </span>
+            ))}
           <Composer
             agentId={agent.id}
             agents={overview.agents}
-            chatId={chatId}
+            chatId={sendChatId}
             topicLauncher={topicLauncher}
             compact={inlineTopic ? !writingChat : undefined}
-            session={main}
+            session={composerMain}
             profile={agent.profile}
-            activeRun={activeRun}
-            resumableRun={resumableMainRun}
-            queuedRuns={queuedRuns}
-            hasActiveDelegations={hasActiveMainDelegations}
+            activeRun={composerActiveRun}
+            resumableRun={resumableComposerMainRun}
+            queuedRuns={composerQueuedRuns}
+            hasActiveDelegations={composerHasActiveMainDelegations}
             hasHistory={
-              Boolean(main) &&
-              (mainRuns.some((run) => isSettledHistoryStatus(run.status)) ||
-                Boolean(view.hasNextPage))
+              Boolean(composerMain) &&
+              (composerMainRuns.some((run) =>
+                isSettledHistoryStatus(run.status),
+              ) ||
+                Boolean(
+                  usingAlternateSendChat
+                    ? targetChatView.hasNextPage
+                    : view.hasNextPage,
+                ))
             }
             archived={agent.archived}
             visible={enabled}

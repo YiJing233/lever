@@ -12,6 +12,7 @@ import {
   saveComposerDraft,
   saveSubmission,
   syncAllComposerDrafts,
+  transferComposerDraft,
   type Draft,
 } from "../src/features/chat/composerDraft.ts";
 import { textPrompt } from "../src/features/chat/prompt.ts";
@@ -373,4 +374,92 @@ test("tracks draft updatedAt on input changes, preserves it on metadata-only upd
   } finally {
     Date.now = realNow;
   }
+});
+
+test("transferComposerDraft moves plain unsent input without clobbering target drafts or chat-scoped state", () => {
+  const srcSel = {
+    provider: "codex",
+    model: "gpt-5.4",
+    effort: "high",
+    fast: false,
+  };
+  const dstSel = {
+    provider: "claude",
+    model: "sonnet",
+    effort: "",
+    fast: false,
+  };
+  saveComposerDraft(
+    "c1",
+    emptyDraft({
+      content: textPrompt("发到另一个对话"),
+      topic: false,
+      sessionSelection: srcSel,
+    }),
+  );
+  saveComposerDraft(
+    "c2",
+    emptyDraft({
+      content: textPrompt(""),
+      topic: true,
+      sessionSelection: dstSel,
+    }),
+  );
+
+  assert.equal(transferComposerDraft("c1", "c2"), true);
+  assert.equal(hasStoredComposerInput("c1"), false);
+  assert.equal(readComposerDraftSummary("c2")?.text, "发到另一个对话");
+  const movedDst = JSON.parse(storage.getItem("lever:composer:c2") ?? "null");
+  assert.deepEqual(movedDst?.sessionSelection, dstSel);
+  assert.equal(movedDst?.topic, false);
+  const keptSrc = JSON.parse(storage.getItem("lever:composer:c1") ?? "null");
+  assert.deepEqual(keptSrc?.sessionSelection, srcSel);
+
+  // Never overwrites an existing non-empty destination draft.
+  saveComposerDraft("c1", emptyDraft({ content: textPrompt("源草稿") }));
+  assert.equal(transferComposerDraft("c1", "c2"), false);
+  assert.equal(readComposerDraftSummary("c1")?.text, "源草稿");
+  assert.equal(readComposerDraftSummary("c2")?.text, "发到另一个对话");
+
+  // Skips chat-scoped attachments, quotes, edits, and pending submissions.
+  saveComposerDraft(
+    "c-att",
+    emptyDraft({
+      content: textPrompt("带附件"),
+      files: [
+        { id: "att-1", name: "a.png", mediaType: "image/png", size: 100 },
+      ],
+    }),
+  );
+  assert.equal(transferComposerDraft("c-att", "c-empty"), false);
+  assert.equal(hasStoredComposerInput("c-empty"), false);
+
+  saveComposerDraft(
+    "c-quote",
+    emptyDraft({
+      content: textPrompt("带引用"),
+      quote: { role: "assistant", text: "q", sessionId: "s1", runId: "r1" },
+    }),
+  );
+  assert.equal(transferComposerDraft("c-quote", "c-empty"), false);
+
+  saveComposerDraft(
+    "c-edit",
+    emptyDraft({
+      content: textPrompt("编辑中"),
+      editing: { runId: "r1", previous: emptyDraft() },
+    }),
+  );
+  assert.equal(transferComposerDraft("c-edit", "c-empty"), false);
+
+  saveComposerDraft("c-pending", emptyDraft({ content: textPrompt("发送中") }));
+  saveSubmission("c-pending", {
+    commandId: "cmd-1",
+    chatId: "c-pending",
+    operation: "topic",
+    text: "发送中",
+    attachmentIds: [],
+    selection: srcSel,
+  });
+  assert.equal(transferComposerDraft("c-pending", "c-empty"), false);
 });

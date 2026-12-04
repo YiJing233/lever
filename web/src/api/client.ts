@@ -5,6 +5,7 @@ import {
   type InfiniteData,
 } from "@tanstack/react-query";
 import type {
+  AgentTopicsView,
   Automation,
   AutomationRun,
   ChatView,
@@ -221,6 +222,10 @@ export function connectEvents(_after: number, onEvent?: (event: Event) => void) 
         { queryKey: ["chat", event.chatId] },
         (old) => progressHistory(old, event),
       );
+      queryClient.setQueriesData<InfiniteData<AgentTopicsView>>(
+        { queryKey: ["agent-topics"] },
+        (old) => progressHistory(old, event),
+      );
       queryClient.setQueriesData<InfiniteData<SessionRuns>>(
         { queryKey: ["session", event.sessionId, "runs"] },
         (old) => progressHistory(old, event),
@@ -297,6 +302,7 @@ export function connectEvents(_after: number, onEvent?: (event: Event) => void) 
         void queryClient.invalidateQueries({ queryKey: ["working-copies"] });
       }
       void queryClient.invalidateQueries({ queryKey: ["chat", event.chatId] });
+      void queryClient.invalidateQueries({ queryKey: ["agent-topics"] });
       if (event.sessionId)
         void queryClient.invalidateQueries({
           queryKey: ["session", event.sessionId],
@@ -308,6 +314,7 @@ export function connectEvents(_after: number, onEvent?: (event: Event) => void) 
         void queryClient.invalidateQueries({
           queryKey: ["chat", event.chatId],
         });
+      void queryClient.invalidateQueries({ queryKey: ["agent-topics"] });
       void queryClient.invalidateQueries({ queryKey: ["overview"] });
       return;
     }
@@ -378,6 +385,7 @@ export function connectEvents(_after: number, onEvent?: (event: Event) => void) 
     }
     if (event.type === "channel-delivery") {
       void queryClient.invalidateQueries({ queryKey: ["chat", event.chatId] });
+      void queryClient.invalidateQueries({ queryKey: ["agent-topics"] });
       if (event.sessionId)
         void queryClient.invalidateQueries({
           queryKey: ["session", event.sessionId],
@@ -388,6 +396,7 @@ export function connectEvents(_after: number, onEvent?: (event: Event) => void) 
       const queryKey = ["delegations", event.chatId];
       void queryClient.cancelQueries({ queryKey });
       void queryClient.invalidateQueries({ queryKey });
+      void queryClient.invalidateQueries({ queryKey: ["agent-topics"] });
       return;
     }
     if (event.type === "delegation-settings") {
@@ -595,6 +604,10 @@ export function connectEvents(_after: number, onEvent?: (event: Event) => void) 
         { queryKey: ["chat", run.chatId] },
         (old) => updateHistoryRun(old, run),
       );
+      queryClient.setQueriesData<InfiniteData<AgentTopicsView>>(
+        { queryKey: ["agent-topics", run.agentId] },
+        (old) => updateHistoryRun(old, run),
+      );
       queryClient.setQueriesData<InfiniteData<SessionRuns>>(
         { queryKey: ["session", run.sessionId, "runs"] },
         (old) => updateHistoryRun(old, run),
@@ -614,6 +627,9 @@ export function connectEvents(_after: number, onEvent?: (event: Event) => void) 
       if (run.status === "starting" || needsRefresh) {
         void queryClient.invalidateQueries({ queryKey: ["overview"] });
         void queryClient.invalidateQueries({ queryKey: ["chat", run.chatId] });
+        void queryClient.invalidateQueries({
+          queryKey: ["agent-topics", run.agentId],
+        });
         void queryClient.invalidateQueries({
           queryKey: ["session", run.sessionId],
         });
@@ -639,6 +655,10 @@ export function connectEvents(_after: number, onEvent?: (event: Event) => void) 
       );
       queryClient.setQueriesData<InfiniteData<ChatView>>(
         { queryKey: ["chat", request.chatId] },
+        (old) => updateHistoryRequest(old, request),
+      );
+      queryClient.setQueriesData<InfiniteData<AgentTopicsView>>(
+        { queryKey: ["agent-topics"] },
         (old) => updateHistoryRequest(old, request),
       );
       queryClient.setQueriesData<InfiniteData<SessionRuns>>(
@@ -711,10 +731,14 @@ export function connectEvents(_after: number, onEvent?: (event: Event) => void) 
       }
       if (event.type === "chats" || event.type === "queue")
         void queryClient.invalidateQueries({ queryKey: ["task-executions"] });
-      if (event.type === "chats" && event.chatId)
+      if (event.type === "chats" && event.chatId) {
         void queryClient.invalidateQueries({ queryKey: ["chat", event.chatId] });
-      if (event.type === "queue")
+        void queryClient.invalidateQueries({ queryKey: ["agent-topics"] });
+      }
+      if (event.type === "queue") {
         void queryClient.invalidateQueries({ queryKey: ["chat"] });
+        void queryClient.invalidateQueries({ queryKey: ["agent-topics"] });
+      }
     }
     // Cancellation above can restore a pre-event snapshot. Apply the sidebar
     // projection afterwards so a failed refetch cannot erase a new result.

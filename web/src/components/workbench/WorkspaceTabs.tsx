@@ -69,6 +69,7 @@ const AddToNoteDialog = lazy(
 );
 
 export const tabIcons = {
+  chats: MessageCircle,
   chat: MessageCircle,
   shared: MessageCircle,
   draft: MessageCircle,
@@ -413,7 +414,10 @@ const SortableTab = memo(function SortableTab({
   const [menu, setMenu] = useState<MenuAnchor>();
   const [renaming, setRenaming] = useState<RenameTarget>();
   const [addingToNote, setAddingToNote] = useState<AddToNoteTarget>();
-  const canRename = tab.kind === "chat" || tab.kind === "topic";
+  const hubSingleChatId =
+    tab.kind === "chats" && tab.chatMode === "chat" ? tab.chatId : undefined;
+  const canRename =
+    tab.kind === "chat" || tab.kind === "topic" || Boolean(hubSingleChatId);
   const menuActions: (MenuAction | null)[] = [];
   if (menu) {
     if (preview)
@@ -423,25 +427,31 @@ const SortableTab = memo(function SortableTab({
         run: () => onKeep(tab.id),
       });
     if (canRename) {
+      const overview = queryClient.getQueryData<Overview>(["overview"]);
+      const targetChatId =
+        tab.kind === "topic" ? tab.topic.chatId : (hubSingleChatId ?? tab.id);
+      const targetTitle = hubSingleChatId
+        ? (overview?.chats.find((item) => item.id === hubSingleChatId)?.title ||
+          tab.title)
+        : tab.title;
       menuActions.push({
         id: "rename",
         label: t("agents.renameConversation") + "…",
         run: () =>
           setRenaming({
-            chatId: tab.topic?.chatId ?? tab.id,
-            topicId: tab.topic?.sessionId,
-            title: tab.title,
+            chatId: targetChatId,
+            topicId: tab.kind === "topic" ? tab.topic.sessionId : undefined,
+            title: targetTitle,
             trigger: menu.trigger,
           }),
       });
-      const overview = queryClient.getQueryData<Overview>(["overview"]);
       const session =
         tab.kind === "topic"
           ? overview?.conversations.find(
               (item) => item.id === tab.topic?.sessionId,
             )
           : overview?.conversations.find(
-              (item) => item.chatId === tab.id && item.kind === "main",
+              (item) => item.chatId === targetChatId && item.kind === "main",
             );
       if (session) {
         menuActions.push({
@@ -453,7 +463,7 @@ const SortableTab = memo(function SortableTab({
                 id: session.id,
                 chatId: session.chatId,
                 kind: session.kind === "topic" ? "topic" : "chat",
-                label: tab.title,
+                label: targetTitle,
                 agentId: session.agentId,
               },
               trigger: menu.trigger,

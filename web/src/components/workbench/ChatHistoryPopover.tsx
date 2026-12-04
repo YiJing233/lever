@@ -112,6 +112,7 @@ function formatHistoryTime(timestamp: string, locale: string) {
 }
 
 export function ChatHistoryPopover({
+  compact = false,
   agent,
   overview,
   readCursors,
@@ -124,6 +125,7 @@ export function ChatHistoryPopover({
   onSearchMessages,
   onPrefetchChat,
 }: {
+  compact?: boolean;
   agent: Agent;
   overview?: ChatHistoryOverview;
   readCursors: Record<string, number>;
@@ -148,15 +150,20 @@ export function ChatHistoryPopover({
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
 
-  const openTabIds = useMemo(
-    () =>
-      new Set(
-        openTabs
-          .filter((tab) => tab.kind === "chat")
-          .map((tab) => tab.id),
-      ),
-    [openTabs],
-  );
+  const openTabIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const tab of openTabs) {
+      if (tab.kind === "chat") ids.add(tab.id);
+      else if (
+        tab.kind === "chats" &&
+        tab.chatId &&
+        tab.chatMode === "chat"
+      ) {
+        ids.add(tab.chatId);
+      }
+    }
+    return ids;
+  }, [openTabs]);
 
   const draftActivity = useComposerDraftActivity();
 
@@ -272,16 +279,20 @@ export function ChatHistoryPopover({
         <Button
           ref={triggerRef}
           variant="ghost"
-          size="icon-sm"
+          size={compact ? "icon-xs" : "icon-sm"}
           className={cn(
             "relative",
+            compact && "chat-active-history-btn text-muted-foreground",
             open && "bg-control-selected text-foreground",
           )}
           aria-label={triggerLabel}
           aria-haspopup="dialog"
           title={triggerLabel}
         >
-          <History aria-hidden="true" />
+          <History
+            className={compact ? "size-3.5" : undefined}
+            aria-hidden="true"
+          />
           {history.triggerAlert && (
             <span
               className="chat-history-trigger-dot"
@@ -293,7 +304,7 @@ export function ChatHistoryPopover({
       </PopoverTrigger>
       <PopoverContent
         align="end"
-        sideOffset={7}
+        sideOffset={compact ? 5 : 7}
         aria-label={dialogLabel}
         className="chat-history-popover"
         onOpenAutoFocus={(event) => {
