@@ -1,0 +1,3451 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>方案 2 · 决策分组清单 — Lever 原型</title>
+  <style>
+
+:root {
+  --font-sans: "Geist Variable", "Geist", -apple-system, BlinkMacSystemFont, "Segoe UI",
+    "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Monaco, "Cascadia Mono", Consolas, monospace;
+
+  --background: oklch(1 0 0);
+  --foreground: oklch(0.145 0 0);
+  --card: oklch(1 0 0);
+  --popover: oklch(1 0 0);
+  --primary: oklch(0.205 0 0);
+  --primary-foreground: oklch(0.985 0 0);
+  --secondary: oklch(0.968 0 0);
+  --muted: oklch(0.968 0 0);
+  --muted-foreground: oklch(0.51 0 0);
+  --subtle-foreground: oklch(0.62 0 0);
+  --border: oklch(0.915 0 0);
+  --ring: oklch(0.66 0 0);
+
+  --canvas-background: #ececec;
+  --panel-background: color-mix(in srgb, var(--foreground) 2.8%, var(--background));
+  --panel-elevated: color-mix(in srgb, var(--foreground) 4.2%, var(--background));
+  --surface-border: color-mix(in srgb, var(--foreground) 9%, transparent);
+  --surface-border-strong: color-mix(in srgb, var(--foreground) 16%, transparent);
+  --control-hover: color-mix(in srgb, var(--foreground) 5.5%, transparent);
+  --control-selected: color-mix(in srgb, var(--foreground) 9.5%, transparent);
+  --control-focus: color-mix(in srgb, var(--foreground) 14%, transparent);
+  --control-background: var(--background);
+  --surface-highlight: oklch(1 0 0 / 90%);
+  --surface-shadow: oklch(0 0 0 / 6%);
+  --overlay-shadow: oklch(0 0 0 / 16%);
+  --shadow-surface:
+    inset 0 1px 0 var(--surface-highlight),
+    0 1px 2px var(--surface-shadow),
+    0 4px 12px -6px var(--surface-shadow);
+  --shadow-overlay:
+    inset 0 1px 0 var(--surface-highlight),
+    0 2px 6px var(--surface-shadow),
+    0 12px 28px -10px var(--overlay-shadow);
+
+  --status-attention: oklch(0.55 0.13 65);
+  --status-attention-bg: color-mix(in srgb, var(--status-attention) 9%, transparent);
+  --status-attention-border: color-mix(in srgb, var(--status-attention) 24%, transparent);
+  --status-positive: oklch(0.51 0.14 149);
+  --status-positive-bg: color-mix(in srgb, var(--status-positive) 9%, transparent);
+  --status-positive-border: color-mix(in srgb, var(--status-positive) 22%, transparent);
+  --status-danger: oklch(0.55 0.2 25);
+  --status-danger-bg: color-mix(in srgb, var(--status-danger) 8.5%, transparent);
+  --status-danger-border: color-mix(in srgb, var(--status-danger) 24%, transparent);
+  --composer-ref: oklch(0.5 0.1 285);
+  --composer-ref-bg: color-mix(in srgb, var(--composer-ref) 9%, transparent);
+
+  --diff-add-bg: oklch(0.53 0.14 149 / 9%);
+  --diff-add-fg: oklch(0.42 0.13 149);
+  --diff-del-bg: oklch(0.57 0.2 25 / 8%);
+  --diff-del-fg: oklch(0.48 0.18 25);
+
+  --agent-codex: #4169ba;
+  --agent-security: #ad604a;
+  --agent-claude: #7962aa;
+
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --radius-xl: 12px;
+  --radius-2xl: 16px;
+}
+
+.dark {
+  --background: oklch(0.155 0 0);
+  --foreground: oklch(0.96 0 0);
+  --card: oklch(0.195 0 0);
+  --popover: oklch(0.2 0 0);
+  --primary: oklch(0.93 0 0);
+  --primary-foreground: oklch(0.16 0 0);
+  --secondary: oklch(0.24 0 0);
+  --muted: oklch(0.23 0 0);
+  --muted-foreground: oklch(0.67 0 0);
+  --subtle-foreground: oklch(0.54 0 0);
+  --border: oklch(1 0 0 / 10%);
+  --ring: oklch(0.58 0 0);
+
+  --canvas-background: #141414;
+  --panel-background: color-mix(in srgb, var(--foreground) 4.2%, var(--background));
+  --panel-elevated: color-mix(in srgb, var(--foreground) 6.5%, var(--background));
+  --surface-border: oklch(1 0 0 / 10%);
+  --surface-border-strong: oklch(1 0 0 / 18%);
+  --control-hover: oklch(1 0 0 / 6.5%);
+  --control-selected: oklch(1 0 0 / 11%);
+  --control-focus: oklch(1 0 0 / 16%);
+  --control-background: oklch(0.205 0 0);
+  --surface-highlight: oklch(1 0 0 / 6%);
+  --surface-shadow: oklch(0 0 0 / 28%);
+  --overlay-shadow: oklch(0 0 0 / 50%);
+
+  --status-attention: oklch(0.79 0.13 76);
+  --status-attention-bg: color-mix(in srgb, var(--status-attention) 12%, transparent);
+  --status-attention-border: color-mix(in srgb, var(--status-attention) 28%, transparent);
+  --status-positive: oklch(0.74 0.15 149);
+  --status-positive-bg: color-mix(in srgb, var(--status-positive) 12%, transparent);
+  --status-positive-border: color-mix(in srgb, var(--status-positive) 26%, transparent);
+  --status-danger: oklch(0.73 0.17 25);
+  --status-danger-bg: color-mix(in srgb, var(--status-danger) 12%, transparent);
+  --status-danger-border: color-mix(in srgb, var(--status-danger) 28%, transparent);
+  --composer-ref: oklch(0.78 0.08 285);
+  --composer-ref-bg: color-mix(in srgb, var(--composer-ref) 13%, transparent);
+
+  --diff-add-bg: oklch(0.74 0.15 149 / 12%);
+  --diff-add-fg: oklch(0.8 0.13 149);
+  --diff-del-bg: oklch(0.73 0.17 25 / 12%);
+  --diff-del-fg: oklch(0.8 0.14 25);
+
+  --agent-codex: #7aa0ee;
+  --agent-security: #e2957b;
+  --agent-claude: #b698ef;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--foreground);
+  background: var(--canvas-background);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Global zero focus ring invariant on all buttons & links */
+button, a, [role="button"], [role="tab"], [role="switch"] {
+  font-family: inherit;
+  color: inherit;
+  outline: none !important;
+  box-shadow: none;
+}
+button {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  cursor: pointer;
+}
+button:focus, button:focus-visible,
+a:focus, a:focus-visible,
+[role="button"]:focus-visible,
+[role="switch"]:focus-visible {
+  outline: none !important;
+  box-shadow: none !important;
+  background: var(--control-focus);
+}
+button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+input:focus, textarea:focus {
+  outline: none;
+}
+
+.tnum { font-variant-numeric: tabular-nums; }
+.mono { font-family: var(--font-mono); }
+
+/* Thin discreet scrollbars */
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--foreground) 14%, transparent);
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--foreground) 24%, transparent);
+}
+
+/* App vertical wrapper: tiny mockup switcher bar + real Lever shell */
+.app-root {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--canvas-background);
+}
+
+/* Unobtrusive prototype bar (not part of Lever UI) */
+.proto-bar {
+  height: 36px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--surface-border);
+  font-size: 12px;
+  color: var(--muted-foreground);
+  background: color-mix(in srgb, var(--foreground) 2%, var(--canvas-background));
+}
+.proto-left, .proto-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.proto-tag {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.toggle-group {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--foreground) 5.5%, transparent);
+  gap: 1px;
+  flex-shrink: 0;
+}
+.toggle-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 5px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--muted-foreground);
+  text-decoration: none;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+.toggle-item:hover {
+  color: var(--foreground);
+  background: var(--control-hover);
+}
+.toggle-item.is-active {
+  color: var(--foreground);
+  background: var(--background);
+  box-shadow: 0 1px 2px var(--surface-shadow);
+}
+.toggle-item.is-active:focus-visible {
+  background: var(--background);
+}
+.toggle-item .tg-count {
+  font-size: 10.5px;
+  color: var(--subtle-foreground);
+  font-variant-numeric: tabular-nums;
+}
+.toggle-item.is-active .tg-count {
+  color: var(--muted-foreground);
+}
+
+.proto-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+.proto-btn:hover { background: var(--control-hover); color: var(--foreground); }
+.proto-btn.is-on {
+  background: var(--control-selected);
+  color: var(--foreground);
+  font-weight: 500;
+}
+
+/* Switch control (AGENTS.md rule: Switch for independent booleans) */
+.ui-switch-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  user-select: none;
+}
+.ui-switch-label:hover { color: var(--foreground); }
+.ui-switch {
+  width: 26px;
+  height: 15px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--foreground) 18%, transparent);
+  position: relative;
+  transition: background-color 140ms ease;
+  flex-shrink: 0;
+}
+.ui-switch::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: var(--background);
+  transition: transform 140ms ease;
+}
+.ui-switch[aria-checked="true"] {
+  background: var(--primary);
+}
+.ui-switch[aria-checked="true"]::after {
+  transform: translateX(11px);
+  background: var(--primary-foreground);
+}
+
+/* Lever 3-level desktop shell */
+.lever-shell {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  padding: 6px 8px 8px 0;
+  overflow: hidden;
+}
+
+/* Level 1: PrimaryNav icon rail (UNCHANGED) */
+.primary-nav {
+  width: 50px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 0 4px;
+}
+.primary-nav-group {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+.brand-mark {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 8px;
+  color: var(--foreground);
+}
+.pnav-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted-foreground);
+  position: relative;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+.pnav-btn:hover { background: var(--control-hover); color: var(--foreground); }
+.pnav-btn.is-active { background: var(--control-selected); color: var(--foreground); }
+.pnav-dot {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--status-attention);
+}
+
+/* Level 2: Collapsible Agents SecondarySidebar (UNCHANGED) */
+.agent-sidebar {
+  width: 218px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding: 0 8px 0 2px;
+  transition: width 160ms ease, opacity 140ms ease, padding 160ms ease;
+  overflow: hidden;
+}
+.agent-sidebar.is-collapsed {
+  width: 0;
+  padding: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+.sidebar-header {
+  height: 36px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 4px 0 8px;
+  flex-shrink: 0;
+}
+.sidebar-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+.sidebar-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.icon-btn {
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted-foreground);
+  flex-shrink: 0;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+.icon-btn:hover { background: var(--control-hover); color: var(--foreground); }
+.icon-btn.is-active { background: var(--control-selected); color: var(--foreground); }
+
+.sidebar-search {
+  margin: 2px 4px 8px;
+  height: 29px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--foreground) 4.5%, transparent);
+  color: var(--muted-foreground);
+  font-size: 12px;
+  flex-shrink: 0;
+}
+.sidebar-search input {
+  border: 0;
+  background: transparent;
+  width: 100%;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--foreground);
+}
+.sidebar-search input::placeholder { color: var(--subtle-foreground); }
+
+.sidebar-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 2px 8px;
+}
+.sb-agent-group { margin-bottom: 10px; }
+.sb-agent-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 28px;
+  padding: 0 6px;
+  border-radius: 6px;
+  font-size: 12.5px;
+  font-weight: 500;
+  width: 100%;
+  text-align: left;
+  color: var(--foreground);
+}
+.sb-agent-row:hover { background: var(--control-hover); }
+.agent-avatar {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 9.5px;
+  font-weight: 600;
+  color: #fff;
+  flex-shrink: 0;
+}
+.agent-avatar.sm { width: 16px; height: 16px; font-size: 8.5px; }
+.agent-avatar.codex { background: var(--agent-codex); }
+.agent-avatar.security { background: var(--agent-security); }
+.agent-avatar.claude { background: var(--agent-claude); }
+.sb-agent-meta {
+  margin-left: auto;
+  font-size: 10.5px;
+  color: var(--subtle-foreground);
+  white-space: nowrap;
+}
+
+.sb-chat-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 6px 0 18px;
+  border-radius: 6px;
+  font-size: 12.5px;
+  color: var(--muted-foreground);
+  width: 100%;
+  text-align: left;
+  margin-top: 1px;
+}
+.sb-chat-item:hover { background: var(--control-hover); color: var(--foreground); }
+.sb-chat-item.is-active {
+  background: var(--control-selected);
+  color: var(--foreground);
+  font-weight: 500;
+}
+.sb-chat-name {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sb-topics {
+  margin: 2px 0 4px 23px;
+  padding-left: 8px;
+  border-left: 1px solid var(--surface-border);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.sb-topic-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 6px;
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--muted-foreground);
+  width: 100%;
+  text-align: left;
+  position: relative;
+}
+.sb-topic-row:hover { background: var(--control-hover); color: var(--foreground); }
+.sb-topic-row.is-selected {
+  background: var(--control-selected);
+  color: var(--foreground);
+  font-weight: 500;
+}
+.sb-topic-title {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sb-unread-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--foreground);
+  flex-shrink: 0;
+}
+.sb-section-note {
+  padding: 6px 8px 2px;
+  font-size: 10.5px;
+  color: var(--subtle-foreground);
+}
+
+/* Status indicator micro-icons */
+.st-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  display: inline-block;
+}
+.st-dot.waiting { background: var(--status-attention); }
+.st-dot.failed { background: var(--status-danger); }
+.st-dot.ready { background: var(--status-positive); }
+.st-dot.experiment { background: var(--composer-ref); }
+.st-dot.running {
+  background: transparent;
+  border: 1.5px solid var(--foreground);
+  border-top-color: transparent;
+  width: 9px;
+  height: 9px;
+  animation: spin 0.9s linear infinite;
+}
+.st-dot.queued {
+  background: transparent;
+  border: 1.5px solid var(--subtle-foreground);
+}
+.st-dot.settled { background: var(--subtle-foreground); opacity: 0.6; }
+
+@keyframes spin { to { transform: rotate(360deg); } }
+
+/* Level 3: Shared rounded workspace frame (dual-pane split — UNCHANGED) */
+.workspace-frame {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  background: var(--background);
+  border: 1px solid var(--surface-border);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--shadow-surface);
+  overflow: hidden;
+}
+
+.pane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  position: relative;
+}
+.pane-main {
+  flex: 0 0 var(--main-split, 52%);
+  min-width: 360px;
+}
+.workspace-frame.is-single .pane-main {
+  flex: 1 1 100% !important;
+}
+.workspace-frame.is-single .pane-splitter,
+.workspace-frame.is-single .pane-side {
+  display: none;
+}
+.pane-side {
+  flex: 1 1 0%;
+  min-width: 320px;
+  background: var(--background);
+}
+
+/* Draggable hairline divider */
+.pane-splitter {
+  width: 1px;
+  flex-shrink: 0;
+  background: var(--surface-border);
+  position: relative;
+  cursor: col-resize;
+  z-index: 5;
+}
+.pane-splitter::before {
+  content: "";
+  position: absolute;
+  inset: 0 -4px;
+}
+.pane-splitter:hover,
+.pane-splitter.is-dragging {
+  background: var(--ring);
+}
+
+/* Pane tab header (UNCHANGED) */
+.pane-header {
+  height: 40px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 10px 0 12px;
+  border-bottom: 1px solid var(--surface-border);
+  min-width: 0;
+}
+.pane-header-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+.pane-header-right {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.pane-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--foreground);
+  background: var(--panel-background);
+  border: 1px solid var(--surface-border);
+  min-width: 0;
+  max-width: 100%;
+}
+.pane-tab-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.pane-tab-close {
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted-foreground);
+  opacity: 0;
+  flex-shrink: 0;
+  transition: opacity 120ms ease, background-color 120ms ease;
+}
+.pane-tab:hover .pane-tab-close,
+.pane-tab-close:focus-visible { opacity: 1; }
+.pane-tab-close:hover { background: var(--control-hover); color: var(--foreground); }
+.pane-repo-tag {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--subtle-foreground);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+/* THE ONLY REDESIGNED REGION inside main Chat pane */
+.chat-list-zone {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  overflow: hidden;
+}
+.show-scope-ring .chat-list-zone::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border: 1.5px dashed var(--composer-ref);
+  pointer-events: none;
+  z-index: 25;
+}
+.scope-badge {
+  display: none;
+  position: absolute;
+  bottom: 8px;
+  right: 12px;
+  z-index: 26;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--composer-ref);
+  background: var(--background);
+  border: 1px dashed var(--composer-ref);
+  pointer-events: none;
+}
+.show-scope-ring .scope-badge { display: inline-flex; }
+
+.chat-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+.chat-inner {
+  width: 100%;
+  max-width: 820px;
+  margin: 0 auto;
+  padding: 12px 16px 20px;
+}
+
+/* Shared inline toast anchored cleanly above Chat Composer */
+.chat-toast {
+  position: absolute;
+  left: 16px;
+  right: 16px;
+  bottom: 10px;
+  max-width: 520px;
+  margin: 0 auto;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 10px 7px 12px;
+  border-radius: 9px;
+  background: var(--primary);
+  color: var(--primary-foreground);
+  font-size: 12px;
+  box-shadow: var(--shadow-overlay);
+  opacity: 0;
+  transform: translateY(6px);
+  pointer-events: none;
+  transition: opacity 150ms ease, transform 150ms ease;
+}
+.chat-toast.is-visible {
+  opacity: 1;
+  transform: translateY(0);
+  pointer-events: auto;
+}
+.chat-toast-undo {
+  font-size: 11.5px;
+  font-weight: 500;
+  padding: 2px 8px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--primary-foreground) 16%, transparent);
+  color: var(--primary-foreground);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.chat-toast-undo:hover {
+  background: color-mix(in srgb, var(--primary-foreground) 26%, transparent);
+}
+
+/* UNCHANGED Lever Bottom Composer (matches web/src/features/chat/composer.css) */
+.chat-composer-wrap,
+.topic-composer-wrap {
+  flex-shrink: 0;
+  width: 100%;
+  max-width: 820px;
+  margin: 0 auto;
+  padding: 6px 16px 14px;
+}
+.composer {
+  border-radius: var(--radius-2xl);
+  border: 1px solid var(--surface-border);
+  background: var(--control-background);
+  box-shadow: var(--shadow-surface);
+  transition: border-color 120ms ease;
+}
+.composer:focus-within {
+  border-color: var(--surface-border-strong);
+}
+.composer-input {
+  display: block;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  resize: none;
+  padding: 12px 14px 8px;
+  font-family: inherit;
+  font-size: 13.5px;
+  line-height: 1.45;
+  color: var(--foreground);
+  min-height: 42px;
+  max-height: 140px;
+}
+.composer-input::placeholder { color: var(--subtle-foreground); }
+.composer-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 8px 8px 8px;
+}
+.composer-tools, .composer-submit {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+}
+.composer-plus {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted-foreground);
+  flex-shrink: 0;
+}
+.composer-plus:hover { background: var(--control-hover); color: var(--foreground); }
+.composer-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 25px;
+  padding: 0 7px;
+  border-radius: 7px;
+  font-size: 12px;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+.composer-chip:hover { background: var(--control-hover); color: var(--foreground); }
+.composer-chip.is-mode-topic {
+  color: var(--foreground);
+  background: var(--panel-background);
+  border: 1px solid var(--surface-border);
+  font-weight: 500;
+}
+.composer-send {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: color-mix(in srgb, var(--foreground) 12%, transparent);
+  color: var(--muted-foreground);
+  flex-shrink: 0;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+.composer-send.is-ready {
+  background: var(--primary);
+  color: var(--primary-foreground);
+}
+.composer-send.is-ready:hover { opacity: 0.88; }
+
+/* Shared micro pills & buttons for Chat topic list */
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 5px;
+  font-size: 11px;
+  line-height: 1;
+  color: var(--muted-foreground);
+  background: var(--panel-background);
+  border: 1px solid var(--surface-border);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.pill.is-click:hover {
+  background: var(--control-hover);
+  color: var(--foreground);
+  border-color: var(--surface-border-strong);
+}
+.pill.is-pos {
+  color: var(--status-positive);
+  background: var(--status-positive-bg);
+  border-color: var(--status-positive-border);
+}
+.pill.is-attn {
+  color: var(--status-attention);
+  background: var(--status-attention-bg);
+  border-color: var(--status-attention-border);
+}
+.pill.is-danger {
+  color: var(--status-danger);
+  background: var(--status-danger-bg);
+  border-color: var(--status-danger-border);
+}
+.pill.is-ref {
+  color: var(--composer-ref);
+  background: var(--composer-ref-bg);
+  border-color: color-mix(in srgb, var(--composer-ref) 22%, transparent);
+}
+
+.act-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--foreground);
+  background: var(--panel-background);
+  border: 1px solid var(--surface-border);
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+.act-btn:hover {
+  background: var(--control-hover);
+  border-color: var(--surface-border-strong);
+}
+.act-btn.is-primary {
+  background: var(--primary);
+  color: var(--primary-foreground);
+  border-color: transparent;
+}
+.act-btn.is-primary:hover { opacity: 0.88; background: var(--primary); }
+.act-btn.is-ghost {
+  background: transparent;
+  border-color: transparent;
+  color: var(--muted-foreground);
+}
+.act-btn.is-ghost:hover {
+  background: var(--control-hover);
+  color: var(--foreground);
+}
+.act-btn.is-danger {
+  color: var(--status-danger);
+  background: var(--status-danger-bg);
+  border-color: var(--status-danger-border);
+}
+.act-btn.is-danger:hover {
+  background: color-mix(in srgb, var(--status-danger) 15%, transparent);
+}
+
+/* Inline cheap-kill form */
+.kill-inline {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  margin-top: 6px;
+  border-radius: 7px;
+  background: var(--status-danger-bg);
+  border: 1px solid var(--status-danger-border);
+}
+.kill-inline input {
+  flex: 1;
+  min-width: 0;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 5px;
+  border: 1px solid var(--surface-border);
+  background: var(--background);
+  color: var(--foreground);
+  font-size: 11.5px;
+  font-family: inherit;
+}
+.kill-inline input::placeholder { color: var(--subtle-foreground); }
+
+/* Right Companion Pane: UNCHANGED Lever TopicConversation / Diff / Preview */
+.side-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 16px 18px 20px;
+}
+.side-meta-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-bottom: 12px;
+  margin-bottom: 14px;
+  border-bottom: 1px solid var(--surface-border);
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+}
+.msg-user-wrap {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 14px;
+}
+.msg-user-bubble {
+  max-width: 88%;
+  padding: 9px 12px;
+  border-radius: 13px;
+  background: var(--panel-elevated);
+  border: 1px solid var(--surface-border);
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--foreground);
+}
+.msg-asst {
+  margin-bottom: 16px;
+}
+.msg-asst-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-bottom: 6px;
+  font-size: 12.5px;
+  font-weight: 500;
+}
+.msg-asst-time {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--subtle-foreground);
+}
+.tool-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 6px 0 10px;
+  padding-left: 10px;
+  border-left: 1.5px solid var(--surface-border);
+}
+.tool-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+  font-family: var(--font-mono);
+  min-width: 0;
+}
+.tool-line span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.msg-prose {
+  font-size: 13.5px;
+  line-height: 1.62;
+  color: var(--foreground);
+}
+.msg-prose p { margin: 0 0 8px; }
+.msg-prose p:last-child { margin-bottom: 0; }
+.msg-prose code {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--panel-elevated);
+  border: 1px solid var(--surface-border);
+}
+.side-question-card {
+  margin-top: 12px;
+  padding: 12px;
+  border-radius: 10px;
+  background: var(--panel-background);
+  border: 1px solid var(--status-attention-border);
+}
+.side-question-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  margin-bottom: 4px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.side-question-desc {
+  font-size: 12.5px;
+  color: var(--muted-foreground);
+  margin-bottom: 10px;
+}
+.side-question-opts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.side-fail-box {
+  margin-top: 10px;
+  padding: 9px 11px;
+  border-radius: 8px;
+  background: var(--status-danger-bg);
+  border: 1px solid var(--status-danger-border);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--status-danger);
+  overflow-x: auto;
+  white-space: pre;
+  line-height: 1.5;
+}
+
+/* Side pane Diff tab (Pierre-style) */
+.diff-file {
+  border: 1px solid var(--surface-border);
+  border-radius: 9px;
+  overflow: hidden;
+  margin-bottom: 12px;
+}
+.diff-file-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 10px;
+  background: var(--panel-background);
+  border-bottom: 1px solid var(--surface-border);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  gap: 8px;
+}
+.diff-file-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.diff-stat { white-space: nowrap; flex-shrink: 0; font-size: 11px; }
+.diff-stat .add { color: var(--status-positive); }
+.diff-stat .del { color: var(--status-danger); margin-left: 4px; }
+.diff-body {
+  overflow-x: auto;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.55;
+}
+.diff-line {
+  display: flex;
+  min-width: max-content;
+  padding: 0 10px;
+  white-space: pre;
+}
+.diff-line.add { background: var(--diff-add-bg); color: var(--diff-add-fg); }
+.diff-line.del { background: var(--diff-del-bg); color: var(--diff-del-fg); }
+.diff-line.ctx { color: var(--muted-foreground); }
+.diff-ln {
+  width: 34px;
+  flex-shrink: 0;
+  color: var(--subtle-foreground);
+  user-select: none;
+  text-align: right;
+  padding-right: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Side pane Preview tab (Workspace Browser mock) */
+.preview-chrome {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--surface-border);
+  background: var(--panel-background);
+}
+.preview-url {
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px;
+  border-radius: 6px;
+  background: var(--background);
+  border: 1px solid var(--surface-border);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.preview-stage {
+  flex: 1;
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  background: var(--panel-background);
+}
+.preview-mock-card {
+  width: 100%;
+  max-width: 360px;
+  padding: 18px;
+  border-radius: 12px;
+  background: var(--background);
+  border: 1px solid var(--surface-border);
+  box-shadow: var(--shadow-surface);
+}
+.preview-mock-banner {
+  padding: 7px 10px;
+  border-radius: 7px;
+  font-size: 12px;
+  margin-bottom: 12px;
+  border: 1px solid var(--surface-border);
+  background: var(--panel-background);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+/* Mixed main-session bubble (coexists in Chat) */
+.main-turn {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.main-user-row {
+  display: flex;
+  justify-content: flex-end;
+}
+.main-user-bubble {
+  max-width: 85%;
+  padding: 7px 11px;
+  border-radius: 12px;
+  background: var(--panel-elevated);
+  border: 1px solid var(--surface-border);
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--foreground);
+}
+.main-asst-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--muted-foreground);
+  padding: 0 2px;
+}
+.main-asst-row strong { color: var(--foreground); font-weight: 500; }
+
+/* Subtle highlight pulse when jumping to colliding/linked topic */
+@keyframes softPulse {
+  0% { background-color: var(--status-attention-bg); }
+  100% { background-color: transparent; }
+}
+.is-pulsing {
+  animation: softPulse 1.1s ease-out;
+}
+
+/* Responsive nicety on narrow viewports */
+@media (max-width: 1180px) {
+  .agent-sidebar { width: 188px; }
+  .proto-tag { display: none; }
+}
+
+
+.o2-bar {
+  flex-shrink: 0;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--surface-border);
+  background: var(--background);
+}
+.o2-bar-inner {
+  width: 100%;
+  max-width: 788px;
+  margin: 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+/* Slim collision guard banner */
+.o2-col-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  margin-bottom: 10px;
+  border-radius: 8px;
+  background: var(--status-attention-bg);
+  border: 1px solid var(--status-attention-border);
+  font-size: 11.5px;
+  color: var(--status-attention);
+}
+.o2-col-msg {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Collapsible main dialogue bar (in grouped modes) */
+.o2-main-strip {
+  border: 1px solid var(--surface-border);
+  border-radius: 8px;
+  background: var(--panel-background);
+  margin-bottom: 12px;
+  overflow: hidden;
+}
+.o2-main-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+  text-align: left;
+}
+.o2-main-toggle:hover { background: var(--control-hover); color: var(--foreground); }
+.o2-main-body {
+  padding: 8px 10px 4px;
+  border-top: 1px solid var(--surface-border);
+  background: var(--background);
+}
+
+/* Group section */
+.o2-group {
+  margin-bottom: 14px;
+}
+.o2-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 2px 6px;
+}
+.o2-group-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--muted-foreground);
+  padding: 2px 4px;
+  margin-left: -4px;
+  border-radius: 5px;
+  white-space: nowrap;
+}
+.o2-group-toggle:hover { background: var(--control-hover); color: var(--foreground); }
+.o2-group-cnt {
+  font-weight: 500;
+  color: var(--subtle-foreground);
+}
+.o2-group-box {
+  border: 1px solid var(--surface-border);
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--background);
+}
+
+/* Dense list row */
+.o2-row {
+  border-bottom: 1px solid var(--surface-border);
+  transition: background-color 110ms ease;
+}
+.o2-row:last-child { border-bottom: 0; }
+.o2-row.is-selected {
+  background: color-mix(in srgb, var(--foreground) 5.2%, var(--background));
+  box-shadow: inset 2.5px 0 0 var(--foreground);
+}
+.o2-row-top {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 10px;
+  cursor: pointer;
+  min-width: 0;
+}
+.o2-row:hover .o2-row-top {
+  background: var(--control-hover);
+}
+.o2-row.is-selected:hover .o2-row-top {
+  background: transparent;
+}
+.o2-exp-btn {
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--subtle-foreground);
+  flex-shrink: 0;
+}
+.o2-exp-btn:hover { background: var(--control-selected); color: var(--foreground); }
+.o2-row-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.o2-row-line1 {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.o2-row-num {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--subtle-foreground);
+  flex-shrink: 0;
+}
+.o2-row-title {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--foreground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  flex: 1;
+}
+.o2-row.is-settled .o2-row-title {
+  color: var(--muted-foreground);
+  font-weight: 400;
+}
+.o2-row-meta {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 11px;
+  color: var(--subtle-foreground);
+  min-width: 0;
+  overflow: hidden;
+}
+.o2-row-meta span {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.o2-meta-trunc {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex-shrink: 1 !important;
+  min-width: 0;
+}
+.o2-row-right {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+.o2-age-tag {
+  font-size: 11px;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.o2-age-tag.is-aging {
+  color: var(--status-attention);
+  font-weight: 500;
+}
+.o2-age-tag.is-danger {
+  color: var(--status-danger);
+  font-weight: 500;
+}
+.o2-chk-mini {
+  font-size: 11px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.o2-chk-mini.ok { color: var(--status-positive); }
+.o2-chk-mini.fail { color: var(--status-danger); }
+
+/* Hover-friendly / always-visible compact action drawer inside row */
+.o2-row-sub {
+  padding: 0 10px 9px 35px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.o2-row-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.o2-sub-note {
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+  line-height: 1.45;
+}
+.o2-sub-fail {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--status-danger);
+  background: var(--status-danger-bg);
+  border: 1px solid var(--status-danger-border);
+  padding: 4px 7px;
+  border-radius: 5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Compact /compare table inside Decision Inbox row */
+.o2-exp-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11.5px;
+  border: 1px solid var(--surface-border);
+  border-radius: 7px;
+  overflow: hidden;
+  display: block;
+}
+.o2-exp-tr {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--surface-border);
+  background: var(--panel-background);
+}
+.o2-exp-tr:last-child { border-bottom: 0; }
+.o2-exp-tr.is-dropped { opacity: 0.45; }
+.o2-exp-tr.is-dropped .o2-exp-name { text-decoration: line-through; }
+.o2-exp-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+/* Indented delegation sub-row */
+.o2-sub-deleg {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px 6px 35px;
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+  background: var(--panel-background);
+  border-top: 1px dashed var(--surface-border);
+}
+
+.o2-inventory-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 4px 2px;
+  font-size: 11px;
+  color: var(--subtle-foreground);
+}
+
+  </style>
+</head>
+<body>
+  <div class="app-root">
+    <!-- Minimal prototype switch bar (outside Lever shell) -->
+    <div class="proto-bar" role="banner">
+      <div class="proto-left">
+        <span class="proto-tag">仅改动 Chat 话题列表</span>
+        <nav class="toggle-group" aria-label="原型方案切换">
+          <a class="toggle-item " href="./option-1-evidence-stream.html">1 · 证据化时间流</a>
+          <a class="toggle-item is-active" href="./option-2-decision-inbox.html">2 · 决策分组清单</a>
+          <a class="toggle-item " href="./option-3-thread-ledger.html">3 · 脉络与实验目录</a>
+        </nav>
+      </div>
+      <div class="proto-right">
+        <div class="toggle-group" role="group" aria-label="栏位布局">
+          <button type="button" id="mode-dual" class="toggle-item is-active" onclick="setSinglePane(false)">双栏</button>
+          <button type="button" id="mode-single" class="toggle-item" onclick="setSinglePane(true)">单栏</button>
+        </div>
+        <button type="button" id="scope-btn" class="proto-btn" onclick="toggleScopeRing()" title="高亮唯一改动区域">标出改动区</button>
+        <button type="button" class="proto-btn" onclick="resetDemo()">重置</button>
+        <button type="button" id="theme-btn" class="proto-btn" onclick="toggleTheme()"></button>
+      </div>
+    </div>
+
+    <!-- Exact unchanged Lever 3-level desktop shell -->
+    <div class="lever-shell">
+      <!-- Level 1: PrimaryNav (UNCHANGED) -->
+      <aside class="primary-nav" aria-label="一级导航">
+        <div class="primary-nav-group">
+          <div class="brand-mark" id="brand-mark"></div>
+          <button type="button" class="pnav-btn is-active" title="Agents" id="pn-agents"><span class="pnav-dot"></span></button>
+          <button type="button" class="pnav-btn" title="Works" id="pn-works"></button>
+          <button type="button" class="pnav-btn" title="Notes" id="pn-notes"></button>
+          <button type="button" class="pnav-btn" title="Automations" id="pn-auto"></button>
+          <button type="button" class="pnav-btn" title="Skills" id="pn-skills"></button>
+          <button type="button" class="pnav-btn" title="Usage" id="pn-usage"></button>
+        </div>
+        <div class="primary-nav-group">
+          <button type="button" class="pnav-btn" title="设置" id="pn-settings"></button>
+        </div>
+      </aside>
+
+      <!-- Level 2: Collapsible Agents SecondarySidebar (UNCHANGED) -->
+      <aside class="agent-sidebar" id="agent-sidebar" aria-label="Agents 侧栏">
+        <div class="sidebar-header">
+          <span class="sidebar-title">Agents</span>
+          <div class="sidebar-actions">
+            <button type="button" class="icon-btn" title="新建对话" id="sb-new-btn"></button>
+            <button type="button" class="icon-btn" title="折叠侧栏" id="sb-collapse-btn" onclick="toggleSidebar()"></button>
+          </div>
+        </div>
+        <div class="sidebar-search">
+          <span id="sb-search-ico" style="display:inline-flex"></span>
+          <input id="sb-search-input" type="text" placeholder="搜索话题或对话…" aria-label="搜索话题" />
+        </div>
+        <div class="sidebar-scroll">
+          <div class="sb-agent-group">
+            <button type="button" class="sb-agent-row">
+              <span class="agent-avatar codex">C</span>
+              <span>Codex</span>
+              <span class="sb-agent-meta tnum">lever</span>
+            </button>
+            <button type="button" class="sb-chat-item is-active">
+              <span class="sb-chat-name">认证与会话重构</span>
+            </button>
+            <div class="sb-topics" id="sb-active-topics"></div>
+            <button type="button" class="sb-chat-item" onclick="showToast('跨专题：Hub 协议 v2（当前演示聚焦「认证与会话重构」）', false)">
+              <span class="sb-chat-name">Hub 协议 v2</span>
+            </button>
+            <button type="button" class="sb-chat-item" onclick="showToast('跨专题：iOS 离线同步（当前演示聚焦「认证与会话重构」）', false)">
+              <span class="sb-chat-name">iOS 离线同步</span>
+            </button>
+          </div>
+
+          <div class="sb-agent-group">
+            <button type="button" class="sb-agent-row">
+              <span class="agent-avatar security">S</span>
+              <span>Security</span>
+              <span class="sb-agent-meta">委派中</span>
+            </button>
+            <button type="button" class="sb-chat-item" onclick="selectTopic('t5','chat')">
+              <span class="st-dot running"></span>
+              <span class="sb-chat-name">审计 QUIC 握手状态机</span>
+            </button>
+          </div>
+
+          <div class="sb-agent-group">
+            <button type="button" class="sb-agent-row">
+              <span class="agent-avatar claude">A</span>
+              <span>Claude</span>
+              <span class="sb-agent-meta">空闲</span>
+            </button>
+            <button type="button" class="sb-chat-item">
+              <span class="sb-chat-name">设计系统打磨</span>
+            </button>
+          </div>
+          <div class="sb-section-note">侧栏保持未读与导航索引职责不变</div>
+        </div>
+      </aside>
+
+      <!-- Level 3: Shared Rounded Workspace Frame (Dual-Pane UNCHANGED) -->
+      <main class="workspace-frame" id="workspace-frame" style="--main-split: 52%">
+        <!-- Main Pane: Chat Page -->
+        <section class="pane pane-main" aria-label="Chat 主栏">
+          <header class="pane-header">
+            <div class="pane-header-left">
+              <button type="button" class="icon-btn" id="expand-sb-btn" style="display:none" title="展开侧栏" onclick="toggleSidebar()"></button>
+              <div class="pane-tab">
+                <span class="agent-avatar sm codex">C</span>
+                <span class="pane-tab-title">认证与会话重构</span>
+              </div>
+              <span class="pane-repo-tag">lever</span>
+            </div>
+            <div class="pane-header-right">
+              <button type="button" class="icon-btn" id="reopen-side-btn" style="display:none" title="打开右侧话题栏" onclick="setSinglePane(false)"></button>
+            </div>
+          </header>
+
+          <!-- ONLY REDESIGNED AREA -->
+          <div class="chat-list-zone" id="chat-list-zone">
+            <span class="scope-badge">唯一改动区 · Chat 话题列表</span>
+            <div id="chat-list-mount" style="display:flex;flex-direction:column;flex:1;min-height:0"></div>
+            <div class="chat-toast" id="chat-toast" role="status" aria-live="polite"></div>
+          </div>
+
+          <!-- Bottom Chat Composer (100% UNCHANGED) -->
+          <div class="chat-composer-wrap">
+            <div class="composer">
+              <textarea id="chat-composer-input" class="composer-input" rows="1" placeholder="发起新话题，/ 使用命令（/compare、/after），@ 引用…"></textarea>
+              <div class="composer-actions">
+                <div class="composer-tools">
+                  <button type="button" class="composer-plus" id="comp-plus-btn" title="附件或上下文"></button>
+                  <button type="button" class="composer-chip is-mode-topic" id="composer-mode-btn" onclick="toggleComposerMode()" title="切换话题 / 对话模式"></button>
+                  <button type="button" class="composer-chip" id="composer-wt-btn" onclick="cycleComposerWt()" title="切换目标 Worktree"></button>
+                  <button type="button" class="composer-chip" id="composer-model-btn" onclick="cycleComposerModel()" title="切换模型"></button>
+                </div>
+                <div class="composer-submit">
+                  <button type="button" class="composer-chip" id="comp-perm-btn" title="权限模式：自动审批"></button>
+                  <button type="button" class="composer-send" id="chat-send-btn" onclick="sendChatComposer()" title="发送"></button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Draggable hairline splitter -->
+        <div class="pane-splitter" id="pane-splitter" role="separator" aria-orientation="vertical" aria-label="调整双栏宽度"></div>
+
+        <!-- Side Pane: Standard Lever TopicConversation / Companion Pane (100% UNCHANGED) -->
+        <section class="pane pane-side" aria-label="右侧话题详情栏">
+          <header class="pane-header">
+            <div class="pane-header-left">
+              <div class="pane-tab">
+                <span class="st-dot waiting" id="side-tab-dot"></span>
+                <span class="pane-tab-title" id="side-tab-title"></span>
+                <button type="button" class="pane-tab-close" id="side-tab-close-btn" title="关闭右侧栏" onclick="setSinglePane(true)"></button>
+              </div>
+            </div>
+            <div class="pane-header-right">
+              <div class="toggle-group" id="side-view-tabs" role="tablist"></div>
+            </div>
+          </header>
+
+          <div id="side-pane-body" style="flex:1;min-height:0;display:flex;flex-direction:column"></div>
+
+          <!-- Topic Reply Composer (100% UNCHANGED) -->
+          <div class="topic-composer-wrap" id="topic-reply-wrap">
+            <div class="composer">
+              <textarea id="topic-reply-input" class="composer-input" rows="1" placeholder="回复此话题…"></textarea>
+              <div class="composer-actions">
+                <div class="composer-tools">
+                  <button type="button" class="composer-plus" id="topic-plus-btn" title="附件"></button>
+                  <span class="composer-chip" style="cursor:default;color:var(--subtle-foreground)">GPT-5.4</span>
+                </div>
+                <div class="composer-submit">
+                  <button type="button" class="composer-send" id="topic-send-btn" onclick="sendTopicReply()" title="发送回复"></button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <script>
+
+const I = {
+  lever: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 17h14"/><path d="M9 17l6-11"/><circle cx="15" cy="6" r="2" fill="currentColor" stroke="none"/></svg>',
+  agents: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>',
+  works: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="6" height="16" rx="1.5"/><rect x="10" y="4" width="5" height="11" rx="1.5"/><rect x="16" y="4" width="5" height="14" rx="1.5"/></svg>',
+  notes: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M8 13h8"/><path d="M8 17h5"/></svg>',
+  auto: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
+  skills: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.8 4.8L19 9.5l-4.2 3.2L16.2 18 12 15l-4.2 3 1.4-5.3L5 9.5l5.2-1.7z"/></svg>',
+  usage: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19h16"/><path d="M7 15v-4"/><path d="M12 15V7"/><path d="M17 15v-6"/></svg>',
+  settings: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>',
+  sidebar: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>',
+  split: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/></svg>',
+  plus: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>',
+  search: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>',
+  x: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>',
+  check: '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg>',
+  warn: '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 9v4"/><path d="M12 17h.01"/><path d="M10.3 3.9L1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg>',
+  branch: '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><path d="M6 8.5v7"/><path d="M18 8.5c0 4-12 3-12 7"/></svg>',
+  globe: '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>',
+  arrowUp: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="M5 12l7-7 7 7"/></svg>',
+  topic: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a8 8 0 0 1-8 8H5l-2 2v-8a8 8 0 1 1 18-2z"/></svg>',
+  shield: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 3v5c0 4.5-3 8.2-7 10-4-1.8-7-5.5-7-10V6l7-3z"/></svg>',
+  chevDown: '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>',
+  chevRight: '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg>',
+  sun: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>',
+  moon: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>',
+  flask: '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h6"/><path d="M10 3v6l-5 9a2 2 0 0 0 1.7 3h10.6a2 2 0 0 0 1.7-3l-5-9V3"/></svg>',
+  clock: '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
+  rotate: '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>',
+  sendSm: '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M7 17L17 7M9 7h8v8"/></svg>',
+  bookmark: '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4h12v17l-6-4-6 4V4z"/></svg>',
+  link: '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></svg>',
+  pin: '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 17v5"/><path d="M7 4h10l-1 6 3 3H5l3-3-1-6z"/></svg>'
+};
+
+
+function createInitialState() {
+  return {
+    selectedId: "t1",
+    selectedCandidate: "B",
+    sideTab: "chat", // chat | diff | preview
+    singlePane: false,
+    sidebarCollapsed: false,
+    showScope: false,
+    dark: false,
+    composerMode: "topic", // topic | main
+    composerWt: "auto",
+    composerModel: "GPT-5.4",
+    killingId: null,
+    killNote: "",
+    sidebarQuery: "",
+    nextNum: 8,
+    undoSnapshot: null,
+    mainTurns: [
+      {
+        id: "m1",
+        time: "09:15",
+        user: "本专题聚焦认证与会话稳定性重构：核心目标是解决多端 token 刷新竞态、Safari 跨域 Cookie 和续签体验。",
+        asst: "已收到边界约束。所有子话题默认在 <code>lever</code> 仓库内执行并挂载 <code>fast</code> 检查集（typecheck + go test）。高并发写入建议走独立 Worktree。"
+      }
+    ],
+    learningLog: [
+      {
+        id: "ll1",
+        topicNum: 0,
+        title: "尝试 WebAuthn Passkey 免密登录（实验）",
+        outcome: "killed",
+        date: "昨天",
+        note: "iOS WebView 缺少 residentKey 持久支持，收益不及复杂度，延后至 Q2。"
+      }
+    ],
+    impossibleLog: [
+      {
+        id: "imp0",
+        title: "零停机自动重写历史 SQLite session schema",
+        model: "GPT-5.2",
+        check: "go test ./internal/store -run TestMigrate",
+        date: "11/19",
+        reason: "跨版本外键约束迁移遗漏 WAL 并发锁边界。"
+      }
+    ],
+    topics: [
+      {
+        id: "t1",
+        num: 1,
+        seq: 1,
+        title: "重构 OAuth token 刷新竞态",
+        prompt: "多个并发请求在 token 过期瞬间会触发重复 refresh，导致第二个请求拿到失效 token。重构刷新锁并补齐并发回归测试。",
+        status: "waiting", // waiting | failed | ready | experiment | running | queued | merged | killed
+        risk: "high", // high | low
+        verifiability: "hard",
+        unread: true,
+        pinned: true,
+        worktree: "main",
+        sharedFiles: ["internal/auth/session.go"],
+        ageLabel: "阻塞 38m",
+        ageHours: 0.6,
+        time: "10:28",
+        add: 118,
+        del: 43,
+        files: 3,
+        port: null,
+        checks: [
+          { name: "typecheck", ok: true, dur: "1.1s" },
+          { name: "go test", ok: true, dur: "3.4s", detail: "12/12" }
+        ],
+        summary: "已复现并发 refresh 覆盖问题，需要确认旧 refresh_token 失效策略后再提交最终写入。",
+        question: {
+          title: "旧 refresh_token 宽限期策略？",
+          desc: "弱网重试下 iOS 端可能晚 5–15 秒携带上一个 refresh_token。",
+          options: [
+            { id: "grace", label: "双缓冲 30s 宽限期", primary: true },
+            { id: "strict", label: "强校验立即失效", primary: false }
+          ]
+        },
+        blocks: ["t6"],
+        waitingOn: [],
+        delegation: null,
+        refs: [],
+        messages: [
+          {
+            role: "asst",
+            time: "10:29",
+            tools: [
+              "read internal/auth/session.go (L42-186)",
+              "edit internal/auth/refresh_lock.go (+82 -14)",
+              "run go test ./internal/auth -race -> PASS (12/12)"
+            ],
+            body: [
+              "定位到 <code>SessionManager.Refresh()</code> 缺少按 <code>userID</code> 分片的 singleflight 合并，两个并发 401 重试会同时轮换 <code>refresh_token</code>。",
+              "我已经把 singleflight 合并与竞态单测写好，但在写入轮换失效逻辑前需要你拍板：是否保留 <strong>30 秒双缓冲宽限期</strong>以兼容移动端弱网重放？"
+            ]
+          }
+        ],
+        diff: [
+          {
+            file: "internal/auth/session.go",
+            add: 36,
+            del: 29,
+            lines: [
+              { t: "ctx", n: 84, s: " func (m *SessionManager) Refresh(ctx context.Context, uid, tok string) (*TokenPair, error) {" },
+              { t: "del", n: 85, s: "-  pair, err := m.rotateImmediate(ctx, uid, tok)" },
+              { t: "del", n: 86, s: "-  return pair, err" },
+              { t: "add", n: 85, s: "+  v, err, _ := m.refreshGroup.Do(uid, func() (any, error) {" },
+              { t: "add", n: 86, s: "+    return m.rotateWithPolicy(ctx, uid, tok, m.graceWindow)" },
+              { t: "add", n: 87, s: "+  })" },
+              { t: "add", n: 88, s: "+  if err != nil { return nil, err }" },
+              { t: "add", n: 89, s: "+  return v.(*TokenPair), nil" },
+              { t: "ctx", n: 90, s: " }" }
+            ]
+          }
+        ]
+      },
+      {
+        id: "t2",
+        num: 2,
+        seq: 2,
+        title: "修复 Safari ITP 跨域 Cookie 丢失",
+        prompt: "Hub Web 在 Safari 18 下静默刷新后 Set-Cookie 被 ITP 拦截，排查代理转发头并补 Playwright 回归。",
+        status: "failed",
+        risk: "high",
+        verifiability: "easy",
+        unread: true,
+        pinned: false,
+        worktree: "wt/safari-cookie",
+        sharedFiles: [],
+        ageLabel: "待处理 1h",
+        ageHours: 1.2,
+        time: "09:58",
+        add: 64,
+        del: 19,
+        files: 4,
+        port: 5175,
+        checks: [
+          { name: "typecheck", ok: true, dur: "0.9s" },
+          { name: "build", ok: true, dur: "4.8s" },
+          { name: "e2e", ok: false, dur: "11.2s", detail: "1 failed" }
+        ],
+        failSnippet: "cookie_refresh.spec.ts:48\nExpected Set-Cookie to include Secure when SameSite=None\nReceived: lever_sid=***; Path=/; HttpOnly; SameSite=None",
+        summary: "localhost 反向代理未透传 X-Forwarded-Proto=https，导致 e2e 断言失败。",
+        loggedImpossible: false,
+        blocks: [],
+        waitingOn: [],
+        delegation: null,
+        refs: [],
+        messages: [
+          {
+            role: "asst",
+            time: "10:01",
+            tools: [
+              "edit internal/hub/cookie.go (+41 -12)",
+              "run pnpm build -> PASS (4.8s)",
+              "run pnpm test:e2e cookie_refresh -> FAIL (1/4)"
+            ],
+            body: [
+              "已将生产环境 Cookie 切换为 <code>SameSite=None; Partitioned</code>，typecheck 与 build 均通过。",
+              "但本机确定性门禁 <code>e2e</code> 在 <code>cookie_refresh.spec.ts:48</code> 失败：测试代理未标记 TLS，触发了缺少 <code>Secure</code> 属性的拒绝规则。你可以直接点击「报错回灌续跑」让我自动修复代理判定。"
+            ]
+          }
+        ],
+        diff: [
+          {
+            file: "internal/hub/cookie.go",
+            add: 24,
+            del: 9,
+            lines: [
+              { t: "ctx", n: 31, s: " http.SetCookie(w, &http.Cookie{" },
+              { t: "del", n: 32, s: "-  SameSite: http.SameSiteLaxMode," },
+              { t: "add", n: 32, s: "+  SameSite: http.SameSiteNoneMode," },
+              { t: "add", n: 33, s: "+  Secure:   r.TLS != nil," },
+              { t: "add", n: 34, s: "+  Partitioned: true," },
+              { t: "ctx", n: 35, s: " })" }
+            ]
+          }
+        ]
+      },
+      {
+        id: "t3",
+        num: 3,
+        seq: 3,
+        title: "补齐 JWT 过期边界单测与 clock mock",
+        prompt: "给 auth/session 注入可测试时钟接口，覆盖恰好过期、时钟回拨 5s、leeway 容差三组边界单测。",
+        status: "ready",
+        risk: "low",
+        verifiability: "easy",
+        batch: true,
+        unread: false,
+        pinned: false,
+        worktree: "main",
+        sharedFiles: ["internal/auth/session.go"],
+        ageLabel: "待决 2d",
+        ageHours: 48,
+        aging: true,
+        time: "前天",
+        add: 186,
+        del: 12,
+        files: 2,
+        port: null,
+        checks: [
+          { name: "typecheck", ok: true, dur: "1.2s" },
+          { name: "go test", ok: true, dur: "2.1s", detail: "18/18" },
+          { name: "race", ok: true, dur: "4.0s" }
+        ],
+        summary: "低风险纯单测与时钟接口注入，全部 3 项确定性检查一次通过，已在待决库存停留 2 天。",
+        blocks: [],
+        waitingOn: [],
+        delegation: null,
+        refs: [],
+        messages: [
+          {
+            role: "asst",
+            time: "前天 22:14",
+            tools: [
+              "edit internal/auth/session.go (+14 -12)",
+              "create internal/auth/session_expiry_test.go (+172)",
+              "run go test ./internal/auth -race -> PASS (18/18)"
+            ],
+            body: [
+              "已完成 <code>Clock</code> 接口注入并补充 18 个边界用例（含时钟回拨与 leeway 窗口）。",
+              "所有预设 Checks 均已绿灯通过，无需逐行修改，可直接合入 <code>main</code>。"
+            ]
+          }
+        ],
+        diff: [
+          {
+            file: "internal/auth/session_expiry_test.go",
+            add: 172,
+            del: 0,
+            lines: [
+              { t: "add", n: 1, s: "+func TestJWTExpiryBoundaries(t *testing.T) {" },
+              { t: "add", n: 2, s: "+  clk := newFakeClock(time.Unix(1733200000, 0))" },
+              { t: "add", n: 3, s: "+  mgr := NewSessionManager(WithClock(clk), WithLeeway(5*time.Second))" },
+              { t: "add", n: 4, s: "+  // exact expiry, clock skew -5s, post-leeway rejection" },
+              { t: "add", n: 5, s: "+  assertValid(t, mgr.Verify(tok, clk.Advance(0)))" },
+              { t: "add", n: 6, s: "+  assertExpired(t, mgr.Verify(tok, clk.Advance(6*time.Second)))" },
+              { t: "add", n: 7, s: "+}" }
+            ]
+          }
+        ]
+      },
+      {
+        id: "t4",
+        num: 4,
+        seq: 4,
+        title: "登录态失效无感续签交互实验",
+        prompt: "/compare 隔离构建 3 套登录态失效续签交互原型并启动预览端口，Dogfood 后留 1 删 2。",
+        status: "experiment",
+        risk: "low",
+        verifiability: "hard",
+        unread: true,
+        pinned: false,
+        worktree: "3× 隔离 wt",
+        sharedFiles: [],
+        ageLabel: "待选型 4h",
+        ageHours: 4,
+        killDate: "12/07",
+        time: "07:10",
+        add: 287,
+        del: 48,
+        files: 6,
+        port: 5177,
+        checks: [
+          { name: "2/3 通过", ok: true, dur: "" }
+        ],
+        summary: "已自动分配 3 个独立 Worktree 与本地预览端口；候选 A / B 全部绿灯，C e2e 失败。",
+        candidates: [
+          {
+            key: "A",
+            name: "静默 iframe 续签",
+            model: "Claude 4.6",
+            wt: "wt/exp-iframe",
+            port: 5176,
+            add: 92,
+            del: 14,
+            ok: true,
+            checkText: "3/3 ✓",
+            state: "active", // active | winner | dropped
+            previewNote: "后台隐藏 iframe 刷新，表单输入零打断；Safari 第三方上下文需额外检测。"
+          },
+          {
+            key: "B",
+            name: "ServiceWorker 队列重放",
+            model: "GPT-5.4",
+            wt: "wt/exp-sw",
+            port: 5177,
+            add: 154,
+            del: 28,
+            ok: true,
+            checkText: "3/3 ✓",
+            state: "active",
+            previewNote: "拦截 401 请求挂起并单次续签后自动重放，不依赖第三方 Cookie，体验最稳。"
+          },
+          {
+            key: "C",
+            name: "顶部轻提示手动重登",
+            model: "Gemini 3",
+            wt: "wt/exp-banner",
+            port: 5178,
+            add: 41,
+            del: 6,
+            ok: false,
+            checkText: "e2e ✗",
+            state: "active",
+            previewNote: "改动最小但会打断流式编辑；e2e 并发重试测试未通过。"
+          }
+        ],
+        blocks: [],
+        waitingOn: [],
+        delegation: null,
+        refs: [],
+        messages: [
+          {
+            role: "asst",
+            time: "07:16",
+            tools: [
+              "worktree create wt/exp-iframe (:5176) -> Claude 4.6",
+              "worktree create wt/exp-sw (:5177) -> GPT-5.4",
+              "worktree create wt/exp-banner (:5178) -> Gemini 3"
+            ],
+            body: [
+              "3 个隔离原型已全部构建完成并启动本地预览服务。点击上方 <strong>预览</strong> 标签页或任意端口号即可并排 Dogfood。",
+              "确定胜出方案后点击「采纳」，Lever 会自动合入该分支并清理其余 Worktree 与 dev 进程。"
+            ]
+          }
+        ],
+        diff: [
+          {
+            file: "web/src/lib/swAuthReplay.ts (候选 B · wt/exp-sw)",
+            add: 154,
+            del: 28,
+            lines: [
+              { t: "add", n: 12, s: "+export async function enqueueUnauthorized(req: Request): Promise<Response> {" },
+              { t: "add", n: 13, s: "+  if (!refreshPromise) refreshPromise = refreshOnce().finally(() => refreshPromise = null);" },
+              { t: "add", n: 14, s: "+  await refreshPromise;" },
+              { t: "add", n: 15, s: "+  return fetch(cloneWithFreshHeader(req));" },
+              { t: "add", n: 16, s: "+}" }
+            ]
+          }
+        ]
+      },
+      {
+        id: "t5",
+        num: 5,
+        seq: 5,
+        title: "梳理 Hub QUIC 握手重放防护",
+        prompt: "对照 @Hub 协议 v2 的 0-RTT 握手设计，检查 nonce 缓存窗口并委派 @Security 做状态机审计。",
+        status: "running",
+        risk: "high",
+        verifiability: "easy",
+        unread: false,
+        pinned: false,
+        worktree: "wt/quic-replay",
+        sharedFiles: [],
+        ageLabel: "运行 4m",
+        ageHours: 0.07,
+        time: "11:03",
+        add: 73,
+        del: 15,
+        files: 3,
+        port: null,
+        checks: [
+          { name: "typecheck", ok: true, dur: "1.0s" },
+          { name: "go test", running: true }
+        ],
+        summary: "正在运行 internal/hub 重放测试套件，并等待 @Security 异步审计回执。",
+        blocks: [],
+        waitingOn: [],
+        delegation: {
+          agent: "Security",
+          avatar: "security",
+          title: "审计 QUIC 握手状态机",
+          status: "running",
+          autoWake: true
+        },
+        refs: [
+          { label: "@Hub 协议 v2", kind: "chat" }
+        ],
+        messages: [
+          {
+            role: "asst",
+            time: "11:04",
+            tools: [
+              "read_chat_context target=hub-proto-v2",
+              "delegate_start agent=Security autoWake=true",
+              "run go test ./internal/hub/... (running…)"
+            ],
+            body: [
+              "已读取跨专题 <code>@Hub 协议 v2</code> 中的 0-RTT 握手约定，补充了 120s 滑动时间窗 nonce bloom filter。",
+              "同时已异步委派 <strong>@Security</strong> 检查断线重连时的重放边界（完成后将 <code>autoWake</code> 自动汇总）。"
+            ]
+          }
+        ],
+        diff: [
+          {
+            file: "internal/hub/replay_guard.go",
+            add: 73,
+            del: 15,
+            lines: [
+              { t: "add", n: 18, s: "+func (g *ReplayGuard) Accept(nonce [16]byte, ts time.Time) bool {" },
+              { t: "add", n: 19, s: "+  if absDuration(g.now().Sub(ts)) > 120*time.Second { return false }" },
+              { t: "add", n: 20, s: "+  return g.ring.InsertIfAbsent(nonce)" },
+              { t: "add", n: 21, s: "+}" }
+            ]
+          }
+        ]
+      },
+      {
+        id: "t6",
+        num: 6,
+        seq: 6,
+        title: "更新移动端 iOS Keychain 同步契约",
+        prompt: "/after #1 根据最终选定的 refresh_token 轮换策略，同步更新 iOS AuthStore 与错误码处理。",
+        status: "queued",
+        risk: "low",
+        verifiability: "easy",
+        unread: false,
+        pinned: false,
+        worktree: "wt/ios-keychain",
+        sharedFiles: [],
+        ageLabel: "等待 #1",
+        ageHours: 0.4,
+        time: "10:35",
+        add: 0,
+        del: 0,
+        files: 0,
+        port: null,
+        checks: [],
+        summary: "已就绪排队；一旦 #1 确认刷新宽限期策略，自动拉起执行。",
+        blocks: [],
+        waitingOn: ["t1"],
+        delegation: null,
+        refs: [{ label: "@#1 刷新竞态", kind: "topic", targetId: "t1" }],
+        messages: [
+          {
+            role: "asst",
+            time: "10:35",
+            tools: ["queued · waiting on #1 (重构 OAuth token 刷新竞态)"],
+            body: [
+              "此话题配置了 <code>/after #1</code> 依赖。请在左侧列表或 #1 话题中先拍板 token 刷新宽限期策略，我将自动开始更新 <code>mobile/ios/Lever/Auth/AuthStore.swift</code>。"
+            ]
+          }
+        ],
+        diff: []
+      },
+      {
+        id: "t7",
+        num: 7,
+        seq: 0,
+        title: "清理旧版 session_v1 迁移脚本",
+        prompt: "移除 0.1.x 遗留的 session_v1 迁移兼容代码并确认测试通过。",
+        status: "merged",
+        risk: "low",
+        verifiability: "easy",
+        firstPass: true,
+        unread: false,
+        pinned: false,
+        worktree: "wt/clean-v1 (已清理)",
+        sharedFiles: [],
+        ageLabel: "已合入 09:42",
+        ageHours: 0,
+        time: "09:42",
+        add: 8,
+        del: 194,
+        files: 3,
+        port: null,
+        checks: [{ name: "3/3 ✓", ok: true, dur: "5.2s" }],
+        summary: "一次通过并已合入 main，临时 Worktree 已自动清理。",
+        blocks: [],
+        waitingOn: [],
+        delegation: null,
+        refs: [],
+        messages: [
+          {
+            role: "asst",
+            time: "09:41",
+            tools: ["git merge --squash wt/clean-v1 -> main", "worktree remove wt/clean-v1"],
+            body: ["已删除旧版 <code>session_v1</code> 迁移路径（净删 186 行），全部检查一次通过并已合入 <code>main</code>。"]
+          }
+        ],
+        diff: [
+          {
+            file: "internal/auth/migrate_v1.go",
+            add: 0,
+            del: 194,
+            lines: [
+              { t: "del", n: 1, s: "-// Deprecated 0.1.x session table migration removed" }
+            ]
+          }
+        ]
+      }
+    ]
+  };
+}
+
+
+let state = createInitialState();
+let toastTimer = null;
+
+function esc(str) {
+  return String(str ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function getCollisions() {
+  // Detect active topics sharing the same writable non-isolated worktree and overlapping files
+  const active = state.topics.filter(t => !["merged", "killed"].includes(t.status) && t.worktree === "main" && t.sharedFiles?.length);
+  const byFile = {};
+  for (const t of active) {
+    for (const f of t.sharedFiles) {
+      if (!byFile[f]) byFile[f] = [];
+      byFile[f].push(t);
+    }
+  }
+  const pairs = [];
+  for (const [file, list] of Object.entries(byFile)) {
+    if (list.length >= 2) pairs.push({ file, topics: list });
+  }
+  return pairs;
+}
+
+function topicCollision(topic) {
+  const cols = getCollisions();
+  for (const c of cols) {
+    if (c.topics.some(x => x.id === topic.id)) {
+      const others = c.topics.filter(x => x.id !== topic.id);
+      return { file: c.file, shortFile: c.file.split("/").pop(), others };
+    }
+  }
+  return null;
+}
+
+function saveUndo() {
+  state.undoSnapshot = JSON.stringify({
+    topics: state.topics,
+    learningLog: state.learningLog,
+    impossibleLog: state.impossibleLog,
+    selectedId: state.selectedId,
+    mainTurns: state.mainTurns
+  });
+}
+
+function undoLast() {
+  if (!state.undoSnapshot) return;
+  const snap = JSON.parse(state.undoSnapshot);
+  state.topics = snap.topics;
+  state.learningLog = snap.learningLog;
+  state.impossibleLog = snap.impossibleLog;
+  state.selectedId = snap.selectedId;
+  state.mainTurns = snap.mainTurns;
+  state.undoSnapshot = null;
+  state.killingId = null;
+  hideToast();
+  renderAll();
+}
+
+function showToast(msg, canUndo = true) {
+  const el = document.getElementById("chat-toast");
+  if (!el) return;
+  el.innerHTML = '<span>' + esc(msg) + '</span>' + (canUndo ? '<button type="button" class="chat-toast-undo" onclick="undoLast()">撤销</button>' : '');
+  el.classList.add("is-visible");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(hideToast, 4600);
+}
+
+function hideToast() {
+  const el = document.getElementById("chat-toast");
+  if (el) el.classList.remove("is-visible");
+}
+
+function selectTopic(id, tab) {
+  const t = state.topics.find(x => x.id === id);
+  if (!t) return;
+  state.selectedId = id;
+  t.unread = false;
+  if (tab) state.sideTab = tab;
+  else if (state.sideTab === "preview" && !t.port) state.sideTab = "chat";
+  if (state.singlePane && tab) state.singlePane = false;
+  else if (state.singlePane) state.singlePane = false;
+  renderAll();
+}
+
+function openPreview(id, candKey) {
+  const t = state.topics.find(x => x.id === id);
+  if (!t) return;
+  state.selectedId = id;
+  t.unread = false;
+  if (candKey) state.selectedCandidate = candKey;
+  state.sideTab = "preview";
+  state.singlePane = false;
+  renderAll();
+}
+
+function openDiff(id) {
+  selectTopic(id, "diff");
+}
+
+function pulseTopic(id) {
+  const el = document.querySelector('[data-topic-id="' + id + '"]');
+  if (el) {
+    el.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    el.classList.remove("is-pulsing");
+    void el.offsetWidth;
+    el.classList.add("is-pulsing");
+  }
+}
+
+function answerQuestion(id, optId) {
+  const t = state.topics.find(x => x.id === id);
+  if (!t || !t.question) return;
+  saveUndo();
+  const chosen = t.question.options.find(o => o.id === optId);
+  t.status = "ready";
+  t.ageLabel = "刚刚绿灯";
+  t.ageHours = 0.01;
+  t.unread = false;
+  t.question = null;
+  t.summary = "已采纳「" + chosen.label + "」，并发单测与 race 检查已全部通过，等待合入。";
+  t.checks = [
+    { name: "typecheck", ok: true, dur: "1.1s" },
+    { name: "go test", ok: true, dur: "3.6s", detail: "16/16" },
+    { name: "race", ok: true, dur: "4.1s" }
+  ];
+  t.messages.push({ role: "user", text: "采用：" + chosen.label });
+  t.messages.push({
+    role: "asst",
+    time: "刚刚",
+    tools: ["edit internal/auth/session.go", "run go test ./internal/auth -race -> PASS (16/16)"],
+    body: ["已按「<strong>" + esc(chosen.label) + "</strong>」完成写入，全部确定性检查绿灯。现在可以随时合入。"]
+  });
+  // Auto-unblock downstream /after topics
+  let unblocked = [];
+  for (const child of state.topics) {
+    if (child.status === "queued" && child.waitingOn.includes(id)) {
+      child.waitingOn = child.waitingOn.filter(x => x !== id);
+      if (child.waitingOn.length === 0) {
+        child.status = "running";
+        child.ageLabel = "运行中";
+        child.checks = [{ name: "swift build", running: true }];
+        child.summary = "上游 #1 已拍板（" + chosen.label + "），正在自动更新 iOS Keychain 契约…";
+        child.messages.push({
+          role: "asst",
+          time: "刚刚",
+          tools: ["unblocked by #1", "edit mobile/ios/Lever/Auth/AuthStore.swift (running…)"],
+          body: ["上游 <strong>#1</strong> 已确认「" + esc(chosen.label) + "」，已自动启动同步修改。"]
+        });
+        unblocked.push("#" + child.num);
+      }
+    }
+  }
+  showToast("已确认 #" + t.num + "「" + chosen.label + "」" + (unblocked.length ? "，下游 " + unblocked.join("、") + " 已自动解锁运行" : ""));
+  renderAll();
+}
+
+function rerunFailedCheck(id) {
+  const t = state.topics.find(x => x.id === id);
+  if (!t) return;
+  saveUndo();
+  t.status = "running";
+  t.ageLabel = "自动修复中";
+  t.unread = false;
+  t.checks = [
+    { name: "typecheck", ok: true, dur: "0.9s" },
+    { name: "build", ok: true, dur: "4.8s" },
+    { name: "e2e", running: true }
+  ];
+  t.summary = "已将 cookie_refresh.spec.ts:48 报错回灌给原会话，正在自动修复并重跑 e2e…";
+  t.messages.push({
+    role: "user",
+    text: "[Checks 回灌] cookie_refresh.spec.ts:48 缺少 Secure 属性，请修复本机代理 TLS 判定并重跑 e2e。"
+  });
+  t.messages.push({
+    role: "asst",
+    time: "刚刚",
+    tools: ["edit internal/hub/cookie.go (X-Forwarded-Proto)", "run pnpm test:e2e cookie_refresh (running…)"],
+    body: ["收到门禁报错，已补上 <code>X-Forwarded-Proto == https</code> 判定，正在重跑 <code>e2e</code> 回归…"]
+  });
+  showToast("已将失败输出回灌给 #" + t.num + " 并重跑 Checks");
+  renderAll();
+}
+
+function logImpossible(id) {
+  const t = state.topics.find(x => x.id === id);
+  if (!t || t.loggedImpossible) return;
+  saveUndo();
+  t.loggedImpossible = true;
+  state.impossibleLog.unshift({
+    id: "imp-" + Date.now(),
+    title: t.title,
+    model: state.composerModel,
+    check: "pnpm test:e2e cookie_refresh",
+    date: "刚刚",
+    reason: "Safari ITP / localhost proxy SameSite=None Secure 断言未通过。"
+  });
+  showToast("已将 #" + t.num + " 记入 IMPOSSIBLE.md（含 Prompt、失败 Check 与模型版本）");
+  renderAll();
+}
+
+function promoteTopic(id) {
+  const t = state.topics.find(x => x.id === id);
+  if (!t) return;
+  saveUndo();
+  t.status = "merged";
+  t.unread = false;
+  t.aging = false;
+  t.firstPass = true;
+  t.sharedFiles = [];
+  const oldWt = t.worktree;
+  t.worktree = oldWt === "main" ? "main" : oldWt + " (已清理)";
+  t.ageLabel = "刚刚合入";
+  t.summary = "已 squash 合入 main" + (oldWt !== "main" ? "，临时 Worktree 已清理" : "") + "。";
+  showToast("已合入 #" + t.num + "「" + t.title + "」到 main");
+  renderAll();
+}
+
+function batchPromoteLowRisk() {
+  const list = state.topics.filter(t => t.status === "ready" && t.risk === "low");
+  if (!list.length) return;
+  saveUndo();
+  for (const t of list) {
+    t.status = "merged";
+    t.unread = false;
+    t.aging = false;
+    t.sharedFiles = [];
+    t.ageLabel = "刚刚合入";
+    t.summary = "已随低风险绿灯批次合入 main。";
+  }
+  showToast("已一键合入 " + list.length + " 个低风险绿灯话题");
+  renderAll();
+}
+
+function startKill(id) {
+  state.killingId = id;
+  state.killNote = "";
+  renderList();
+  setTimeout(() => {
+    const inp = document.getElementById("kill-input-" + id);
+    if (inp) inp.focus();
+  }, 15);
+}
+
+function cancelKill() {
+  state.killingId = null;
+  state.killNote = "";
+  renderList();
+}
+
+function confirmKill(id) {
+  const t = state.topics.find(x => x.id === id);
+  if (!t) return;
+  saveUndo();
+  const inp = document.getElementById("kill-input-" + id);
+  const note = (inp ? inp.value : state.killNote).trim();
+  t.status = "killed";
+  t.unread = false;
+  t.aging = false;
+  t.sharedFiles = [];
+  const oldWt = t.worktree;
+  t.worktree = oldWt === "main" ? "已丢弃改动" : oldWt + " (已销毁)";
+  t.ageLabel = "刚刚止损";
+  t.killReason = note || "主动止损，清理临时改动与分支";
+  t.summary = "已止损 Kill" + (note ? " · " + note : "") + "（已写入 Learning Log）。";
+  state.learningLog.unshift({
+    id: "ll-" + Date.now(),
+    topicNum: t.num,
+    title: t.title,
+    outcome: "killed",
+    date: "刚刚",
+    note: note || "主动止损并清理临时环境。"
+  });
+  state.killingId = null;
+  state.killNote = "";
+  showToast("已销毁 #" + t.num + " 并记录到 Learning Log");
+  renderAll();
+}
+
+function promoteCandidate(topicId, candKey) {
+  const t = state.topics.find(x => x.id === topicId);
+  if (!t || !t.candidates) return;
+  saveUndo();
+  const win = t.candidates.find(c => c.key === candKey);
+  const dropped = t.candidates.filter(c => c.key !== candKey && c.state !== "dropped");
+  for (const c of t.candidates) {
+    c.state = c.key === candKey ? "winner" : "dropped";
+  }
+  t.status = "merged";
+  t.unread = false;
+  t.ageLabel = "已采纳 " + candKey;
+  t.worktree = win.wt + " → main";
+  t.summary = "实验胜出：方案 " + win.key + "（" + win.name + " · " + win.model + "），已自动清理其余 " + dropped.length + " 个 Worktree 与预览进程。";
+  state.learningLog.unshift({
+    id: "ll-" + Date.now(),
+    topicNum: t.num,
+    title: t.title + " → 采纳方案 " + win.key,
+    outcome: "promoted",
+    date: "刚刚",
+    note: "采纳 " + win.name + "（" + win.model + "），自动淘汰并销毁 " + dropped.map(d => "方案 " + d.key).join("、") + "。"
+  });
+  showToast("已采纳方案 " + candKey + "「" + win.name + "」，并清理其余 " + dropped.length + " 个 Worktree 与端口");
+  renderAll();
+}
+
+function dropCandidate(topicId, candKey) {
+  const t = state.topics.find(x => x.id === topicId);
+  if (!t || !t.candidates) return;
+  saveUndo();
+  const c = t.candidates.find(x => x.key === candKey);
+  c.state = "dropped";
+  const alive = t.candidates.filter(x => x.state === "active");
+  t.summary = "已淘汰方案 " + candKey + "（" + c.wt + " 已销毁），剩余 " + alive.length + " 个候选。";
+  showToast("已淘汰方案 " + candKey + " 并释放端口 :" + c.port);
+  renderAll();
+}
+
+function isolateWorktree(id) {
+  const t = state.topics.find(x => x.id === id);
+  if (!t) return;
+  saveUndo();
+  const slug = id === "t3" ? "wt/jwt-tests" : "wt/topic-" + t.num;
+  t.worktree = slug;
+  t.sharedFiles = [];
+  showToast("已将 #" + t.num + " 切出到独立 Worktree " + slug + "，文件碰撞已解除");
+  renderAll();
+}
+
+function rerunImpossible(impId) {
+  const item = state.impossibleLog.find(x => x.id === impId);
+  if (!item) return;
+  saveUndo();
+  const num = state.nextNum++;
+  const nt = {
+    id: "t" + num,
+    num,
+    seq: num,
+    title: "[复验] " + item.title,
+    prompt: "使用 " + state.composerModel + " 在隔离 Worktree 重跑 IMPOSSIBLE 记录：" + item.title + "（原模型 " + item.model + "）",
+    status: "running",
+    risk: "high",
+    verifiability: "easy",
+    unread: true,
+    pinned: false,
+    worktree: "wt/retry-" + num,
+    sharedFiles: [],
+    ageLabel: "复验中",
+    ageHours: 0,
+    time: "刚刚",
+    add: 0,
+    del: 0,
+    files: 0,
+    port: null,
+    checks: [{ name: "preset checks", running: true }],
+    summary: "正用 " + state.composerModel + " 复验历史能力边界条目（原失败于 " + item.model + "）。",
+    blocks: [],
+    waitingOn: [],
+    delegation: null,
+    refs: [{ label: "@IMPOSSIBLE.md", kind: "chat" }],
+    messages: [{
+      role: "asst",
+      time: "刚刚",
+      tools: ["worktree create wt/retry-" + num, "attach check: " + item.check],
+      body: ["已在隔离 Worktree 中启动复验，运行完成后将自动执行同一组 Check <code>" + esc(item.check) + "</code>。"]
+    }],
+    diff: []
+  };
+  state.topics.push(nt);
+  state.selectedId = nt.id;
+  state.sideTab = "chat";
+  state.singlePane = false;
+  showToast("已用 " + state.composerModel + " 拉起隔离复验话题 #" + num);
+  renderAll();
+}
+
+function sendChatComposer() {
+  const ta = document.getElementById("chat-composer-input");
+  const text = ta.value.trim();
+  if (!text) return;
+  saveUndo();
+  ta.value = "";
+  updateComposerSend();
+  if (state.composerMode === "main") {
+    state.mainTurns.push({
+      id: "m" + Date.now(),
+      time: "刚刚",
+      user: text,
+      asst: "已记录到本专题主对话上下文，后续新建子话题可通过 <code>read_chat_context</code> 自动继承。"
+    });
+    showToast("已发送到主对话（main）");
+    renderAll();
+    const sc = document.querySelector(".chat-scroll");
+    if (sc) sc.scrollTop = sc.scrollHeight;
+    return;
+  }
+  const num = state.nextNum++;
+  const isCompare = text.startsWith("/compare");
+  const wt = state.composerWt === "auto" ? "wt/topic-" + num : state.composerWt;
+  const nt = {
+    id: "t" + num,
+    num,
+    seq: num,
+    title: text.replace(/^\/(compare|after\s+#\d+)\s*/i, "").slice(0, 38) || "新话题 #" + num,
+    prompt: text,
+    status: isCompare ? "experiment" : "running",
+    risk: "low",
+    verifiability: "easy",
+    unread: false,
+    pinned: false,
+    worktree: isCompare ? "2× 隔离 wt" : wt,
+    sharedFiles: wt === "main" ? ["internal/auth/session.go"] : [],
+    ageLabel: isCompare ? "构建中" : "运行中",
+    ageHours: 0,
+    killDate: isCompare ? "12/11" : undefined,
+    time: "刚刚",
+    add: 0,
+    del: 0,
+    files: 0,
+    port: isCompare ? 5179 : null,
+    checks: [{ name: "fast checks", running: true }],
+    summary: isCompare ? "正在为 2 个候选创建隔离 Worktree 与预览端口…" : "正在分析仓库上下文并执行任务…",
+    candidates: isCompare ? [
+      { key: "A", name: "方案 A", model: "GPT-5.4", wt: "wt/exp-" + num + "a", port: 5179, add: 12, del: 2, ok: true, checkText: "运行中", state: "active", previewNote: "构建中…" },
+      { key: "B", name: "方案 B", model: "Claude 4.6", wt: "wt/exp-" + num + "b", port: 5180, add: 18, del: 4, ok: true, checkText: "运行中", state: "active", previewNote: "构建中…" }
+    ] : undefined,
+    blocks: [],
+    waitingOn: [],
+    delegation: null,
+    refs: [],
+    messages: [{
+      role: "asst",
+      time: "刚刚",
+      tools: ["scope: " + (isCompare ? "isolated /compare" : wt), "model: " + state.composerModel],
+      body: ["已开启新话题，正在读取相关文件并准备执行预设 <code>fast</code> 检查集…"]
+    }],
+    diff: []
+  };
+  state.topics.push(nt);
+  state.selectedId = nt.id;
+  state.sideTab = "chat";
+  state.singlePane = false;
+  showToast("已创建话题 #" + num + " 并在右侧打开");
+  renderAll();
+}
+
+function sendTopicReply() {
+  const ta = document.getElementById("topic-reply-input");
+  const text = ta.value.trim();
+  if (!text) return;
+  const t = state.topics.find(x => x.id === state.selectedId);
+  if (!t) return;
+  ta.value = "";
+  t.messages.push({ role: "user", text });
+  t.messages.push({
+    role: "asst",
+    time: "刚刚",
+    tools: ["continue session #" + t.num],
+    body: ["收到，正在基于当前上下文继续处理并在完成后更新本话题的验证证据。"]
+  });
+  renderSidePane();
+  const sc = document.querySelector(".side-scroll");
+  if (sc) sc.scrollTop = sc.scrollHeight;
+}
+
+function toggleComposerMode() {
+  state.composerMode = state.composerMode === "topic" ? "main" : "topic";
+  renderComposer();
+}
+
+function cycleComposerWt() {
+  const order = ["auto", "main", "wt/safari-cookie"];
+  state.composerWt = order[(order.indexOf(state.composerWt) + 1) % order.length];
+  renderComposer();
+}
+
+function cycleComposerModel() {
+  const order = ["GPT-5.4", "Claude 4.6", "Gemini 3"];
+  state.composerModel = order[(order.indexOf(state.composerModel) + 1) % order.length];
+  renderComposer();
+}
+
+function updateComposerSend() {
+  const ta = document.getElementById("chat-composer-input");
+  const btn = document.getElementById("chat-send-btn");
+  if (ta && btn) btn.classList.toggle("is-ready", ta.value.trim().length > 0);
+}
+
+function setSinglePane(val) {
+  state.singlePane = val;
+  renderChrome();
+}
+
+function toggleSidebar() {
+  state.sidebarCollapsed = !state.sidebarCollapsed;
+  renderChrome();
+}
+
+function toggleTheme() {
+  state.dark = !state.dark;
+  document.documentElement.classList.toggle("dark", state.dark);
+  renderChrome();
+}
+
+function toggleScopeRing() {
+  state.showScope = !state.showScope;
+  document.body.classList.toggle("show-scope-ring", state.showScope);
+  renderChrome();
+}
+
+function resetDemo() {
+  const keepDark = state.dark;
+  const keepSingle = state.singlePane;
+  state = createInitialState();
+  state.dark = keepDark;
+  state.singlePane = keepSingle;
+  if (typeof resetOptionView === "function") resetOptionView();
+  hideToast();
+  renderAll();
+}
+
+function statusDotClass(s) {
+  if (s === "waiting") return "waiting";
+  if (s === "failed") return "failed";
+  if (s === "ready") return "ready";
+  if (s === "experiment") return "experiment";
+  if (s === "running") return "running";
+  if (s === "queued") return "queued";
+  return "settled";
+}
+
+function statusLabel(s) {
+  return {
+    waiting: "待审批",
+    failed: "检查失败",
+    ready: "待决策",
+    experiment: "实验选型",
+    running: "运行中",
+    queued: "排队等待",
+    merged: "已合入",
+    killed: "已止损"
+  }[s] || s;
+}
+
+function renderChrome() {
+  const frame = document.getElementById("workspace-frame");
+  frame.classList.toggle("is-single", state.singlePane);
+  const sb = document.getElementById("agent-sidebar");
+  sb.classList.toggle("is-collapsed", state.sidebarCollapsed);
+  const expandBtn = document.getElementById("expand-sb-btn");
+  if (expandBtn) expandBtn.style.display = state.sidebarCollapsed ? "inline-flex" : "none";
+  const reopenBtn = document.getElementById("reopen-side-btn");
+  if (reopenBtn) reopenBtn.style.display = state.singlePane ? "inline-flex" : "none";
+
+  const dualBtn = document.getElementById("mode-dual");
+  const singleBtn = document.getElementById("mode-single");
+  if (dualBtn) dualBtn.classList.toggle("is-active", !state.singlePane);
+  if (singleBtn) singleBtn.classList.toggle("is-active", state.singlePane);
+
+  const scopeBtn = document.getElementById("scope-btn");
+  if (scopeBtn) scopeBtn.classList.toggle("is-on", state.showScope);
+
+  const themeBtn = document.getElementById("theme-btn");
+  if (themeBtn) themeBtn.innerHTML = (state.dark ? I.sun : I.moon) + '<span>' + (state.dark ? "浅色" : "深色") + '</span>';
+}
+
+function renderSidebar() {
+  const q = state.sidebarQuery.trim().toLowerCase();
+  const visible = state.topics.filter(t => !["merged", "killed"].includes(t.status))
+    .filter(t => !q || t.title.toLowerCase().includes(q));
+  const el = document.getElementById("sb-active-topics");
+  if (!el) return;
+  el.innerHTML = visible.map(t => `
+    <button type="button" class="sb-topic-row ${t.id === state.selectedId ? "is-selected" : ""}" onclick="selectTopic('${t.id}')">
+      <span class="st-dot ${statusDotClass(t.status)}"></span>
+      <span class="sb-topic-title">${esc(t.title)}</span>
+      ${t.unread ? '<span class="sb-unread-dot" aria-label="未读"></span>' : ''}
+    </button>
+  `).join("");
+}
+
+function renderComposer() {
+  const modeBtn = document.getElementById("composer-mode-btn");
+  const wtBtn = document.getElementById("composer-wt-btn");
+  const modelBtn = document.getElementById("composer-model-btn");
+  const ta = document.getElementById("chat-composer-input");
+  if (modeBtn) {
+    modeBtn.className = "composer-chip" + (state.composerMode === "topic" ? " is-mode-topic" : "");
+    modeBtn.innerHTML = I.topic + '<span>' + (state.composerMode === "topic" ? "话题" : "对话") + '</span>';
+  }
+  if (wtBtn) {
+    const label = state.composerWt === "auto" ? "自动 wt" : state.composerWt;
+    wtBtn.innerHTML = I.branch + '<span class="mono" style="font-size:11px">' + esc(label) + '</span>' + I.chevDown;
+  }
+  if (modelBtn) {
+    modelBtn.innerHTML = '<span>' + esc(state.composerModel) + '</span>' + I.chevDown;
+  }
+  if (ta) {
+    ta.placeholder = state.composerMode === "topic"
+      ? "发起新话题，/ 使用命令（/compare、/after），@ 引用…"
+      : "在主对话中发送消息（共享给本专题子话题）…";
+  }
+  updateComposerSend();
+}
+
+function renderSidePane() {
+  const t = state.topics.find(x => x.id === state.selectedId) || state.topics[0];
+  if (!t) return;
+  const tabTitle = document.getElementById("side-tab-title");
+  const tabDot = document.getElementById("side-tab-dot");
+  if (tabTitle) tabTitle.textContent = "#" + t.num + " " + t.title;
+  if (tabDot) tabDot.className = "st-dot " + statusDotClass(t.status);
+
+  const tabsEl = document.getElementById("side-view-tabs");
+  if (tabsEl) {
+    tabsEl.innerHTML = `
+      <button type="button" class="toggle-item ${state.sideTab === "chat" ? "is-active" : ""}" onclick="state.sideTab='chat';renderSidePane()">对话</button>
+      <button type="button" class="toggle-item ${state.sideTab === "diff" ? "is-active" : ""}" onclick="state.sideTab='diff';renderSidePane()">Diff${t.files ? ' <span class="tg-count">' + t.files + '</span>' : ''}</button>
+      ${t.port ? `<button type="button" class="toggle-item ${state.sideTab === "preview" ? "is-active" : ""}" onclick="state.sideTab='preview';renderSidePane()">预览</button>` : ""}
+    `;
+  }
+
+  const body = document.getElementById("side-pane-body");
+  const replyWrap = document.getElementById("topic-reply-wrap");
+  if (replyWrap) replyWrap.style.display = state.sideTab === "chat" ? "block" : "none";
+
+  if (state.sideTab === "diff") {
+    if (!t.diff || !t.diff.length) {
+      body.innerHTML = '<div class="side-scroll"><p style="font-size:12.5px;color:var(--muted-foreground)">该话题尚未产生代码改动。</p></div>';
+      return;
+    }
+    body.innerHTML = '<div class="side-scroll">' + t.diff.map(f => `
+      <div class="diff-file">
+        <div class="diff-file-head">
+          <span class="diff-file-name">${esc(f.file)}</span>
+          <span class="diff-stat tnum"><span class="add">+${f.add}</span><span class="del">-${f.del}</span></span>
+        </div>
+        <div class="diff-body">
+          ${f.lines.map(l => `<div class="diff-line ${l.t}"><span class="diff-ln">${l.n}</span><span>${esc(l.s)}</span></div>`).join("")}
+        </div>
+      </div>
+    `).join("") + '</div>';
+    return;
+  }
+
+  if (state.sideTab === "preview") {
+    const isExp = Boolean(t.candidates?.length);
+    const cand = isExp ? (t.candidates.find(c => c.key === state.selectedCandidate) || t.candidates[0]) : null;
+    const port = cand ? cand.port : t.port;
+    body.innerHTML = `
+      <div style="display:flex;flex-direction:column;height:100%;min-height:0">
+        <div class="preview-chrome">
+          ${isExp ? `
+            <div class="toggle-group">
+              ${t.candidates.map(c => `
+                <button type="button" class="toggle-item ${c.key === cand.key ? "is-active" : ""}" onclick="state.selectedCandidate='${c.key}';renderSidePane()" style="${c.state === "dropped" ? "opacity:0.45;text-decoration:line-through" : ""}">${c.key} · ${c.port}</button>
+              `).join("")}
+            </div>
+          ` : ""}
+          <div class="preview-url">${I.globe}<span>http://localhost:${port}/auth/session</span></div>
+        </div>
+        <div class="preview-stage">
+          <div class="preview-mock-card">
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px">
+              <span style="font-size:13px;font-weight:600">${cand ? "候选 " + cand.key + " · " + esc(cand.name) : esc(t.title)}</span>
+              <span class="pill ${cand ? (cand.ok ? "is-pos" : "is-danger") : "is-danger"}">${cand ? cand.checkText : "e2e 1 failed"}</span>
+            </div>
+            <div class="preview-mock-banner">
+              <span>${cand?.key === "C" ? "登录态已过期，请重新验证" : cand?.key === "A" ? "iframe 后台续签完成 (180ms)" : cand?.key === "B" ? "SW 拦截 3 个 401 并已无感重放" : "Safari 18 ITP Cookie 检查"}</span>
+              <span class="mono tnum" style="font-size:10.5px;color:var(--subtle-foreground)">:${port}</span>
+            </div>
+            <p style="font-size:12.5px;color:var(--muted-foreground);margin:0 0 12px;line-height:1.55">
+              ${cand ? esc(cand.previewNote) : "当前复现环境：Safari 18 代理模式下缺少 Secure 属性。"}
+            </p>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding-top:10px;border-top:1px solid var(--surface-border)">
+              <span class="mono" style="font-size:11px;color:var(--subtle-foreground)">${cand ? esc(cand.wt) : esc(t.worktree)}</span>
+              ${cand && t.status === "experiment" && cand.state === "active" ? `
+                <div style="display:flex;gap:5px">
+                  <button type="button" class="act-btn is-ghost" onclick="dropCandidate('${t.id}','${cand.key}')">淘汰</button>
+                  <button type="button" class="act-btn is-primary" onclick="promoteCandidate('${t.id}','${cand.key}')">采纳方案 ${cand.key}</button>
+                </div>
+              ` : ""}
+            </div>
+          </div>
+          <span style="font-size:11px;color:var(--subtle-foreground)">Lever 工作区内置浏览器预览（右侧栏保持原设计不变）</span>
+        </div>
+      </div>
+    `;
+    return;
+  }
+
+  // Standard unchanged TopicConversation stream
+  const col = topicCollision(t);
+  body.innerHTML = `
+    <div class="side-scroll">
+      <div class="side-meta-bar">
+        <span class="pill"><span class="st-dot ${statusDotClass(t.status)}"></span>${statusLabel(t.status)}</span>
+        <span class="pill mono">${I.branch}${esc(t.worktree)}</span>
+        ${t.files ? `<button type="button" class="pill is-click mono tnum" onclick="state.sideTab='diff';renderSidePane()">+${t.add} -${t.del} · ${t.files} files</button>` : ""}
+        ${t.port ? `<button type="button" class="pill is-click mono tnum" onclick="state.sideTab='preview';renderSidePane()">${I.globe}:${t.port}</button>` : ""}
+        ${col ? `<span class="pill is-attn">${I.warn}与 #${col.others.map(o=>o.num).join(",")} 重叠 ${esc(col.shortFile)}</span>` : ""}
+      </div>
+      <div class="msg-user-wrap">
+        <div class="msg-user-bubble">${esc(t.prompt)}</div>
+      </div>
+      ${t.messages.map(m => m.role === "user" ? `
+        <div class="msg-user-wrap"><div class="msg-user-bubble">${esc(m.text)}</div></div>
+      ` : `
+        <div class="msg-asst">
+          <div class="msg-asst-head">
+            <span class="agent-avatar sm codex">C</span>
+            <span>Codex</span>
+            <span class="msg-asst-time tnum">${esc(m.time)}</span>
+          </div>
+          ${m.tools?.length ? `
+            <div class="tool-strip">
+              ${m.tools.map(tl => `<div class="tool-line"><span>› ${esc(tl)}</span></div>`).join("")}
+            </div>
+          ` : ""}
+          <div class="msg-prose">${m.body.map(p => `<p>${p}</p>`).join("")}</div>
+        </div>
+      `).join("")}
+      ${t.question ? `
+        <div class="side-question-card">
+          <div class="side-question-title"><span class="st-dot waiting"></span>${esc(t.question.title)}</div>
+          <div class="side-question-desc">${esc(t.question.desc)}</div>
+          <div class="side-question-opts">
+            ${t.question.options.map(o => `
+              <button type="button" class="act-btn ${o.primary ? "is-primary" : ""}" onclick="answerQuestion('${t.id}','${o.id}')">${esc(o.label)}</button>
+            `).join("")}
+          </div>
+        </div>
+      ` : ""}
+      ${t.status === "failed" && t.failSnippet ? `
+        <div class="side-fail-box">${esc(t.failSnippet)}</div>
+      ` : ""}
+    </div>
+  `;
+}
+
+function renderAll() {
+  renderChrome();
+  renderSidebar();
+  renderList();
+  renderComposer();
+  renderSidePane();
+}
+
+function initSplitter() {
+  const sp = document.getElementById("pane-splitter");
+  const frame = document.getElementById("workspace-frame");
+  if (!sp || !frame) return;
+  let dragging = false;
+  sp.addEventListener("mousedown", (e) => {
+    dragging = true;
+    sp.classList.add("is-dragging");
+    document.body.style.cursor = "col-resize";
+    document.body.style.userSelect = "none";
+    e.preventDefault();
+  });
+  window.addEventListener("mousemove", (e) => {
+    if (!dragging) return;
+    const rect = frame.getBoundingClientRect();
+    const pct = Math.min(68, Math.max(36, ((e.clientX - rect.left) / rect.width) * 100));
+    frame.style.setProperty("--main-split", pct.toFixed(1) + "%");
+  });
+  window.addEventListener("mouseup", () => {
+    if (!dragging) return;
+    dragging = false;
+    sp.classList.remove("is-dragging");
+    document.body.style.cursor = "";
+    document.body.style.userSelect = "";
+  });
+}
+
+function initBaseEvents() {
+  initSplitter();
+  const cInp = document.getElementById("chat-composer-input");
+  if (cInp) {
+    cInp.addEventListener("input", updateComposerSend);
+    cInp.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        sendChatComposer();
+      }
+    });
+  }
+  const rInp = document.getElementById("topic-reply-input");
+  if (rInp) {
+    rInp.addEventListener("input", () => {
+      const btn = document.getElementById("topic-send-btn");
+      if (btn) btn.classList.toggle("is-ready", rInp.value.trim().length > 0);
+    });
+    rInp.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        sendTopicReply();
+      }
+    });
+  }
+  const sbSearch = document.getElementById("sb-search-input");
+  if (sbSearch) {
+    sbSearch.addEventListener("input", (e) => {
+      state.sidebarQuery = e.target.value;
+      renderSidebar();
+    });
+  }
+}
+
+
+let o2GroupBy = "status"; // status | worktree | time
+let o2HideSettled = false;
+let o2MainOpen = false;
+let o2Collapsed = { settled: true };
+let o2ExpandedRows = { t1: true, t2: true, t4: true };
+
+function resetOptionView() {
+  o2GroupBy = "status";
+  o2HideSettled = false;
+  o2MainOpen = false;
+  o2Collapsed = { settled: true };
+  o2ExpandedRows = { t1: true, t2: true, t4: true };
+}
+
+function toggleO2Group(key) {
+  o2Collapsed[key] = !o2Collapsed[key];
+  renderList();
+}
+
+function toggleO2Row(id) {
+  o2ExpandedRows[id] = !o2ExpandedRows[id];
+  renderList();
+}
+
+function renderO2Row(t) {
+  const sel = t.id === state.selectedId;
+  const isSettled = t.status === "merged" || t.status === "killed";
+  const exp = Boolean(o2ExpandedRows[t.id]) || state.killingId === t.id;
+  const col = topicCollision(t);
+
+  // Compact check indicator
+  let chkHtml = "";
+  if (t.status === "ready") chkHtml = '<span class="o2-chk-mini ok tnum">' + I.check + t.checks.length + '/' + t.checks.length + '</span>';
+  else if (t.status === "failed") chkHtml = '<span class="o2-chk-mini fail">' + I.x + 'e2e</span>';
+  else if (t.status === "waiting") chkHtml = '<span class="o2-chk-mini ok tnum">' + I.check + '2/2</span>';
+  else if (t.status === "experiment") chkHtml = '<span class="pill is-ref tnum" style="height:18px;font-size:10.5px;padding:0 5px">止损 ' + esc(t.killDate) + '</span>';
+
+  const ageCls = t.status === "failed" ? "is-danger" : (t.aging || t.status === "waiting" ? "is-aging" : "");
+
+  // Quick resting action button on right for fast inbox-zero clearing
+  let quickBtn = "";
+  if (t.status === "ready") {
+    quickBtn = '<button type="button" class="act-btn is-primary" style="height:22px;font-size:11px;padding:0 7px" onclick="event.stopPropagation();promoteTopic(\'' + t.id + '\')">合入</button>';
+  } else if (t.status === "merged") {
+    quickBtn = '<span class="o2-age-tag">已合入</span>';
+  } else if (t.status === "killed") {
+    quickBtn = '<span class="o2-age-tag">已止损</span>';
+  }
+
+  return `
+    <div class="o2-row ${sel ? "is-selected" : ""} ${isSettled ? "is-settled" : ""}" data-topic-id="${t.id}">
+      <div class="o2-row-top" onclick="selectTopic('${t.id}')">
+        <button type="button" class="o2-exp-btn" aria-label="展开证据" onclick="event.stopPropagation();toggleO2Row('${t.id}')">
+          ${exp ? I.chevDown : I.chevRight}
+        </button>
+        <span class="st-dot ${statusDotClass(t.status)}"></span>
+        <div class="o2-row-main">
+          <div class="o2-row-line1">
+            <span class="o2-row-num tnum">#${t.num}</span>
+            <span class="o2-row-title">${esc(t.title)}</span>
+          </div>
+          <div class="o2-row-meta">
+            <span class="mono" style="${col ? "color:var(--status-attention)" : ""}">${esc(t.worktree)}${col ? " ⚠" : ""}</span>
+            ${t.files ? '<span class="mono tnum">+' + t.add + ' -' + t.del + '</span>' : ''}
+            ${t.risk === "high" && !isSettled ? '<span>高风险</span>' : ''}
+            ${t.batch && t.status === "ready" ? '<span>Batch</span>' : ''}
+            ${t.refs?.length ? '<span style="color:var(--composer-ref)">' + esc(t.refs[0].label) + '</span>' : ''}
+            ${isSettled && t.firstPass ? '<span>一次通过</span>' : ''}
+            ${t.status === "killed" ? '<span class="o2-meta-trunc">Learning Log</span>' : ''}
+          </div>
+        </div>
+        <div class="o2-row-right">
+          ${chkHtml}
+          ${!isSettled ? '<span class="o2-age-tag tnum ' + ageCls + '">' + esc(t.ageLabel) + '</span>' : ''}
+          ${quickBtn}
+        </div>
+      </div>
+
+      ${exp ? `
+        <div class="o2-row-sub">
+          ${t.status === "waiting" && t.question ? `
+            <div class="o2-sub-note"><strong style="color:var(--foreground);font-weight:500">${esc(t.question.title)}</strong> ${esc(t.question.desc)}</div>
+            <div class="o2-row-actions">
+              ${t.question.options.map(o => `
+                <button type="button" class="act-btn ${o.primary ? "is-primary" : ""}" onclick="answerQuestion('${t.id}','${o.id}')">${esc(o.label)}</button>
+              `).join("")}
+              ${t.blocks?.length ? '<span style="font-size:11px;color:var(--subtle-foreground);margin-left:4px">拍板后自动解锁 #6</span>' : ''}
+            </div>
+          ` : t.status === "failed" ? `
+            <div class="o2-sub-fail">✗ cookie_refresh.spec.ts:48 · SameSite=None missing Secure</div>
+            <div class="o2-row-actions">
+              <button type="button" class="act-btn is-primary" onclick="rerunFailedCheck('${t.id}')">${I.rotate}报错回灌续跑</button>
+              <button type="button" class="act-btn" onclick="openPreview('${t.id}')">${I.globe}:${t.port}</button>
+              <button type="button" class="act-btn is-ghost" onclick="logImpossible('${t.id}')" ${t.loggedImpossible ? "disabled" : ""}>${t.loggedImpossible ? "已记入 IMPOSSIBLE" : "记入 IMPOSSIBLE"}</button>
+            </div>
+          ` : t.status === "experiment" && t.candidates ? `
+            <div class="o2-exp-table">
+              ${t.candidates.map(c => `
+                <div class="o2-exp-tr ${c.state === "dropped" ? "is-dropped" : ""}">
+                  <span class="mono" style="font-weight:600;width:14px;flex-shrink:0">${c.key}</span>
+                  <span class="o2-exp-name">${esc(c.name)} <span style="font-weight:400;color:var(--subtle-foreground)">· ${esc(c.model)}</span></span>
+                  <span class="o2-chk-mini ${c.ok ? "ok" : "fail"}">${esc(c.checkText)}</span>
+                  <button type="button" class="pill is-click mono tnum" style="height:19px;font-size:10.5px" onclick="openPreview('${t.id}','${c.key}')">:${c.port}</button>
+                  ${c.state === "active" ? `
+                    <button type="button" class="act-btn ${c.ok ? "is-primary" : ""}" style="height:20px;font-size:10.5px;padding:0 6px" onclick="promoteCandidate('${t.id}','${c.key}')">采纳</button>
+                    <button type="button" class="act-btn is-ghost" style="height:20px;font-size:10.5px;padding:0 4px" onclick="dropCandidate('${t.id}','${c.key}')">${I.x}</button>
+                  ` : '<span style="font-size:10.5px;color:var(--subtle-foreground)">淘汰</span>'}
+                </div>
+              `).join("")}
+            </div>
+            <div class="o2-row-actions">
+              <button type="button" class="act-btn is-ghost" onclick="startKill('${t.id}')">全部销毁 → Learning Log</button>
+            </div>
+          ` : `
+            <div class="o2-sub-note">${esc(t.summary)}</div>
+            <div style="display:flex;align-items:center;flex-wrap:wrap;gap:5px">
+              ${(t.checks || []).map(c => c.running
+                ? '<span class="pill"><span class="st-dot running" style="width:7px;height:7px"></span>' + esc(c.name) + '</span>'
+                : '<span class="pill ' + (c.ok ? 'is-pos' : 'is-danger') + '">' + (c.ok ? I.check : I.x) + esc(c.name) + (c.dur ? ' ' + esc(c.dur) : '') + '</span>'
+              ).join("")}
+              ${t.files ? '<button type="button" class="pill is-click mono tnum" onclick="openDiff(\'' + t.id + '\')">查看 Diff (' + t.files + ')</button>' : ''}
+            </div>
+            ${t.status === "ready" ? `
+              <div class="o2-row-actions">
+                <button type="button" class="act-btn is-primary" onclick="promoteTopic('${t.id}')">${I.check}合入 main</button>
+                <button type="button" class="act-btn is-ghost" onclick="startKill('${t.id}')">销毁 (Kill)</button>
+                ${col ? '<button type="button" class="act-btn" onclick="isolateWorktree(\'' + t.id + '\')">切出独立 wt</button>' : ''}
+              </div>
+            ` : ""}
+          `}
+
+          ${state.killingId === t.id ? `
+            <div class="kill-inline">
+              <input id="kill-input-${t.id}" type="text" placeholder="止损原因（可选，自动写入 Learning Log）" onkeydown="if(event.key==='Enter')confirmKill('${t.id}');if(event.key==='Escape')cancelKill();" />
+              <button type="button" class="act-btn is-danger" onclick="confirmKill('${t.id}')">确认销毁</button>
+              <button type="button" class="act-btn is-ghost" onclick="cancelKill()">取消</button>
+            </div>
+          ` : ""}
+        </div>
+      ` : ""}
+
+      ${t.delegation && !isSettled ? `
+        <div class="o2-sub-deleg">
+          <span class="agent-avatar sm ${t.delegation.avatar}">S</span>
+          <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">↳ 委派 @${esc(t.delegation.agent)} · ${esc(t.delegation.title)}</span>
+          <span class="st-dot running" style="width:8px;height:8px"></span>
+          <span style="font-size:10.5px">autoWake</span>
+        </div>
+      ` : ""}
+    </div>
+  `;
+}
+
+function renderGroup(key, title, items, extraRight = "") {
+  if (!items.length) return "";
+  const isCol = Boolean(o2Collapsed[key]);
+  return `
+    <section class="o2-group">
+      <div class="o2-group-head">
+        <button type="button" class="o2-group-toggle" onclick="toggleO2Group('${key}')">
+          ${isCol ? I.chevRight : I.chevDown}
+          <span>${esc(title)}</span>
+          <span class="o2-group-cnt tnum">${items.length}</span>
+        </button>
+        <div>${extraRight}</div>
+      </div>
+      ${!isCol ? `<div class="o2-group-box">${items.map(renderO2Row).join("")}</div>` : ""}
+    </section>
+  `;
+}
+
+function renderList() {
+  const mount = document.getElementById("chat-list-mount");
+  if (!mount) return;
+  const cols = getCollisions();
+  const lowRiskReady = state.topics.filter(t => t.status === "ready" && t.risk === "low");
+
+  const needYou = state.topics.filter(t => ["waiting", "failed"].includes(t.status));
+  const inventory = state.topics.filter(t => ["ready", "experiment"].includes(t.status))
+    .sort((a, b) => (b.ageHours || 0) - (a.ageHours || 0));
+  const running = state.topics.filter(t => ["running", "queued"].includes(t.status));
+  const settled = state.topics.filter(t => ["merged", "killed"].includes(t.status));
+
+  let bodyHtml = "";
+  if (o2GroupBy === "status") {
+    const batchBtn = lowRiskReady.length
+      ? '<button type="button" class="act-btn" style="height:22px;font-size:11px" onclick="batchPromoteLowRisk()">' + I.check + '一键合入低风险 (' + lowRiskReady.length + ')</button>'
+      : "";
+    bodyHtml =
+      renderGroup("need", "需你拍板 · 阻塞/失败", needYou) +
+      renderGroup("inv", "待决策库存 · 按停留时长", inventory, batchBtn) +
+      renderGroup("run", "进行中与排队", running) +
+      (!o2HideSettled ? renderGroup("settled", "已收敛 · 本专题", settled) : "");
+  } else if (o2GroupBy === "worktree") {
+    const active = state.topics.filter(t => !["merged", "killed"].includes(t.status));
+    const sharedMain = active.filter(t => t.worktree === "main");
+    const expWts = active.filter(t => t.candidates?.length);
+    const isolated = active.filter(t => t.worktree !== "main" && !t.candidates?.length);
+    const colAction = cols.length
+      ? '<button type="button" class="act-btn" style="height:22px;font-size:11px;color:var(--status-attention);border-color:var(--status-attention-border)" onclick="isolateWorktree(\'t3\')">切出 #3 解除碰撞</button>'
+      : "";
+    bodyHtml =
+      renderGroup("wt-main", "main（共享工作目录" + (cols.length ? " · 1 碰撞" : "") + "）", sharedMain, colAction) +
+      renderGroup("wt-exp", "隔离实验 Worktrees（3 个端口预览中）", expWts) +
+      renderGroup("wt-iso", "独立功能 Worktrees", isolated) +
+      (!o2HideSettled ? renderGroup("settled", "已清理 Worktree / 已收敛", settled) : "");
+  } else {
+    const chrono = state.topics
+      .filter(t => !o2HideSettled || !["merged", "killed"].includes(t.status))
+      .sort((a, b) => a.seq - b.seq);
+    bodyHtml =
+      state.mainTurns.map(m => `
+        <div class="main-turn">
+          <div class="main-user-row"><div class="main-user-bubble">${esc(m.user)}</div></div>
+          <div class="main-asst-row">
+            <span class="agent-avatar sm codex" style="margin-top:2px">C</span>
+            <div><strong>Codex</strong> <span class="tnum" style="font-size:11px;color:var(--subtle-foreground)">${esc(m.time)}</span><br/>${m.asst}</div>
+          </div>
+        </div>
+      `).join("") +
+      '<div class="o2-group-box">' + chrono.map(renderO2Row).join("") + '</div>';
+  }
+
+  mount.innerHTML = `
+    <div class="o2-bar">
+      <div class="o2-bar-inner">
+        <div class="toggle-group" role="group" aria-label="分组方式">
+          <button type="button" class="toggle-item ${o2GroupBy === "status" ? "is-active" : ""}" onclick="o2GroupBy='status';renderList()">按决策态</button>
+          <button type="button" class="toggle-item ${o2GroupBy === "worktree" ? "is-active" : ""}" onclick="o2GroupBy='worktree';renderList()">按 Worktree</button>
+          <button type="button" class="toggle-item ${o2GroupBy === "time" ? "is-active" : ""}" onclick="o2GroupBy='time';renderList()">按时间</button>
+        </div>
+        <label class="ui-switch-label">
+          <span>仅未收敛</span>
+          <button type="button" role="switch" class="ui-switch" aria-checked="${o2HideSettled}" onclick="o2HideSettled=!o2HideSettled;renderList()"></button>
+        </label>
+      </div>
+    </div>
+
+    <div class="chat-scroll">
+      <div class="chat-inner">
+        ${cols.length && o2GroupBy !== "worktree" ? `
+          <div class="o2-col-banner">
+            <span class="o2-col-msg">${I.warn}<span><strong style="font-weight:600">防碰撞守护</strong>：#1 与 #3 在 <code class="mono">main</code> 重叠修改 <code class="mono">session.go</code></span></span>
+            <button type="button" class="act-btn" style="height:22px;font-size:11px;padding:0 7px" onclick="isolateWorktree('t3')">隔离 #3</button>
+          </div>
+        ` : ""}
+
+        ${o2GroupBy !== "time" ? `
+          <div class="o2-main-strip">
+            <button type="button" class="o2-main-toggle" onclick="o2MainOpen=!o2MainOpen;renderList()">
+              <span style="display:flex;align-items:center;gap:6px;min-width:0;overflow:hidden">
+                ${o2MainOpen ? I.chevDown : I.chevRight}
+                <span>主对话上下文（${state.mainTurns.length} 轮）</span>
+                <span style="color:var(--subtle-foreground);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">· 聚焦认证与会话稳定性重构…</span>
+              </span>
+              <span class="tnum" style="font-size:10.5px;color:var(--subtle-foreground);flex-shrink:0">共享给子话题</span>
+            </button>
+            ${o2MainOpen ? `
+              <div class="o2-main-body">
+                ${state.mainTurns.map(m => `
+                  <div class="main-turn">
+                    <div class="main-user-row"><div class="main-user-bubble">${esc(m.user)}</div></div>
+                    <div class="main-asst-row">
+                      <span class="agent-avatar sm codex" style="margin-top:2px">C</span>
+                      <div><strong>Codex</strong> · ${esc(m.time)}<br/>${m.asst}</div>
+                    </div>
+                  </div>
+                `).join("")}
+              </div>
+            ` : ""}
+          </div>
+        ` : ""}
+
+        ${bodyHtml}
+
+        <div class="o2-inventory-foot tnum">
+          <span>未决库存：${needYou.length + inventory.length} 项${inventory.some(x => x.aging) ? " · 最久停留 2d" : ""}</span>
+          <span>Learning Log：${state.learningLog.length} · IMPOSSIBLE：${state.impossibleLog.length}</span>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+
+// Hydrate static shell icons
+document.getElementById("brand-mark").innerHTML = I.lever;
+document.getElementById("pn-agents").insertAdjacentHTML("afterbegin", I.agents);
+document.getElementById("pn-works").innerHTML = I.works;
+document.getElementById("pn-notes").innerHTML = I.notes;
+document.getElementById("pn-auto").innerHTML = I.auto;
+document.getElementById("pn-skills").innerHTML = I.skills;
+document.getElementById("pn-usage").innerHTML = I.usage;
+document.getElementById("pn-settings").innerHTML = I.settings;
+document.getElementById("sb-new-btn").innerHTML = I.plus;
+document.getElementById("sb-collapse-btn").innerHTML = I.sidebar;
+document.getElementById("expand-sb-btn").innerHTML = I.sidebar;
+document.getElementById("reopen-side-btn").innerHTML = I.split;
+document.getElementById("sb-search-ico").innerHTML = I.search;
+document.getElementById("comp-plus-btn").innerHTML = I.plus;
+document.getElementById("comp-perm-btn").innerHTML = I.shield;
+document.getElementById("chat-send-btn").innerHTML = I.arrowUp;
+document.getElementById("side-tab-close-btn").innerHTML = I.x;
+document.getElementById("topic-plus-btn").innerHTML = I.plus;
+document.getElementById("topic-send-btn").innerHTML = I.arrowUp;
+
+initBaseEvents();
+renderAll();
+  </script>
+</body>
+</html>
