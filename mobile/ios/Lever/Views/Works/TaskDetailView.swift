@@ -14,6 +14,7 @@ struct TaskDetailView: View {
     @State private var dispatching = false
     @State private var dispatchInitialQueued = false
     @State private var editing: EditingWorkItem?
+    @State private var showSnoozeSheet = false
     @State private var showCustomDatePicker = false
     @State private var customDueDate: Date = .now
     @State private var editingProjectAlert = false
@@ -37,6 +38,10 @@ struct TaskDetailView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     heroCard
+
+                    if current.isTaskSnoozed() || current.isTaskSnoozeEnded() {
+                        snoozeStatusCard
+                    }
 
                     propertiesCard
 
@@ -78,6 +83,18 @@ struct TaskDetailView: View {
             }
             .sheet(item: $editing) {
                 WorkItemEditor(works: works, editing: $0)
+            }
+            .sheet(isPresented: $showSnoozeSheet) {
+                TaskSnoozeSheet(
+                    title: current.isTaskSnoozed() ? "调整暂缓时间" : "暂缓此工作项",
+                    currentSnoozedUntil: current.taskSnoozedUntil,
+                    onSnooze: { untilMs in
+                        works.applyWorkflowWithUndo(current, action: "snooze", snoozedUntil: untilMs)
+                    },
+                    onUnsnooze: current.isTaskSnoozed() ? {
+                        works.applyWorkflowWithUndo(current, action: "unsnooze")
+                    } : nil
+                )
             }
             .alert("设置项目标签", isPresented: $editingProjectAlert) {
                 TextField("项目名称（留空清除）", text: $projectDraft)
@@ -209,6 +226,71 @@ struct TaskDetailView: View {
         case "automation": return "infinity"
         default: return current.createdByAgentId != nil ? "sparkles" : "checklist"
         }
+    }
+
+    // MARK: - Snooze Status Banner
+
+    @ViewBuilder
+    private var snoozeStatusCard: some View {
+        let isEnded = current.isTaskSnoozeEnded()
+        let untilLabel = current.taskSnoozedUntil.map { TaskSnoozePreset.formatSnoozeLabel(untilMs: $0) } ?? ""
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: isEnded ? "alarm.fill" : "alarm")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(isEnded ? LeverTheme.approvalAmber : LeverTheme.inkSecondary)
+                    .padding(.top, 1)
+                Text(
+                    isEnded
+                        ? "暂缓时间已到，请决定继续推进或再次暂缓"
+                        : "已暂缓至 \(untilLabel)，到期前不显示在默认看板"
+                )
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(LeverTheme.inkPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+            }
+
+            if editable {
+                LiquidGlassGroup(spacing: 8) {
+                    HStack(spacing: 8) {
+                        if isEnded {
+                            LiquidGlassProminentButton(
+                                title: current.status == .unconfirmed ? "收下待办" : "回到待办",
+                                systemImage: "checkmark",
+                                size: .xs
+                            ) {
+                                let action = current.status == .unconfirmed ? "accept" : "unsnooze"
+                                works.applyWorkflowWithUndo(current, action: action)
+                            }
+                            LiquidGlassCapsuleButton(title: "再次暂缓", systemImage: "alarm", size: .xs) {
+                                showSnoozeSheet = true
+                            }
+                        } else {
+                            LiquidGlassCapsuleButton(title: "立即唤回", systemImage: "bell", size: .xs) {
+                                works.applyWorkflowWithUndo(current, action: "unsnooze")
+                            }
+                            LiquidGlassCapsuleButton(title: "调整时间", systemImage: "alarm", size: .xs) {
+                                showSnoozeSheet = true
+                            }
+                        }
+                        Spacer(minLength: 0)
+                    }
+                }
+            }
+        }
+        .padding(13)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(isEnded ? LeverTheme.approvalAmberSoft : LeverTheme.surface)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .strokeBorder(
+                            isEnded ? LeverTheme.approvalAmber.opacity(0.32) : LeverTheme.hairline,
+                            lineWidth: 0.75
+                        )
+                )
+        )
     }
 
     // MARK: - In-Place Properties Grid
@@ -642,13 +724,20 @@ struct TaskDetailView: View {
                 case .unconfirmed:
                     if editable {
                         LiquidGlassProminentButton(title: "收下待办", systemImage: "checkmark", size: .md, fullWidth: true) {
-                            works.workflow(current, "accept")
+                            works.applyWorkflowWithUndo(current, action: "accept")
                         }
                         if online {
-                            LiquidGlassCapsuleButton(title: "交给 Agent", systemImage: "paperplane", size: .md) {
-                                dispatchInitialQueued = false
+                            LiquidGlassCapsuleButton(title: "收下并入队", systemImage: "paperplane", size: .md) {
+                                dispatchInitialQueued = true
                                 dispatching = true
                             }
+                        }
+                        LiquidGlassIconButton(
+                            systemImage: "alarm",
+                            accessibilityLabel: "暂缓",
+                            size: 40
+                        ) {
+                            showSnoozeSheet = true
                         }
                     }
 
@@ -703,7 +792,7 @@ struct TaskDetailView: View {
                 case .closed:
                     if editable {
                         LiquidGlassCapsuleButton(title: "取消归档", systemImage: "arrow.uturn.backward", size: .md, fullWidth: true) {
-                            works.workflow(current, "reopen")
+                            works.applyWorkflowWithUndo(current, action: "reopen")
                         }
                     }
 
@@ -752,9 +841,23 @@ struct TaskDetailView: View {
                     Label("在笔记中查看", systemImage: "doc.text")
                 }
             }
+            if current.canSnooze {
+                Button {
+                    showSnoozeSheet = true
+                } label: {
+                    Label(current.isTaskSnoozed() ? "调整暂缓时间…" : "暂缓处理…", systemImage: "alarm")
+                }
+                if current.isTaskSnoozed() {
+                    Button {
+                        works.applyWorkflowWithUndo(current, action: "unsnooze")
+                    } label: {
+                        Label("立即唤回", systemImage: "bell")
+                    }
+                }
+            }
             if current.status != .closed && current.status != .done {
                 Button {
-                    works.workflow(current, "close")
+                    works.applyWorkflowWithUndo(current, action: "close")
                     dismiss()
                 } label: {
                     Label("关闭归档", systemImage: "archivebox")
@@ -1684,5 +1787,155 @@ struct WorkItemEditor: View {
             }
             enqueuing = false
         }
+    }
+}
+
+// MARK: - Task-Level Snooze Picker Sheet (Desktop `TaskSnoozeMenu` Parity)
+
+struct TaskSnoozeSheet: View {
+    let title: String
+    var currentSnoozedUntil: Int64? = nil
+    let onSnooze: (Int64) -> Void
+    var onUnsnooze: (() -> Void)? = nil
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var showCustomPicker = false
+    @State private var customDate: Date = TaskSnoozePreset.tomorrow.targetDate()
+
+    private var hasActiveSnooze: Bool {
+        guard let ts = currentSnoozedUntil, ts > 0 else { return false }
+        return ts > Int64(Date().timeIntervalSince1970 * 1000)
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    WorkbenchCard(padding: 0) {
+                        VStack(spacing: 0) {
+                            let presets = TaskSnoozePreset.allCases
+                            ForEach(Array(presets.enumerated()), id: \.element.id) { idx, preset in
+                                Button {
+                                    Haptics.light()
+                                    let untilMs = Int64(preset.targetDate().timeIntervalSince1970 * 1000)
+                                    onSnooze(untilMs)
+                                    dismiss()
+                                } label: {
+                                    HStack(spacing: 11) {
+                                        Image(systemName: "alarm")
+                                            .font(.system(size: 14, weight: .medium))
+                                            .foregroundStyle(LeverTheme.inkSecondary)
+                                            .frame(width: 20)
+                                        Text(preset.label)
+                                            .font(.system(size: 15, weight: .medium))
+                                            .foregroundStyle(LeverTheme.inkPrimary)
+                                        Spacer()
+                                        Text(preset.hint())
+                                            .font(.system(size: 13).monospacedDigit())
+                                            .foregroundStyle(LeverTheme.inkTertiary)
+                                    }
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 12)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+
+                                if idx < presets.count - 1 {
+                                    Divider().overlay(LeverTheme.hairline).padding(.leading, 45)
+                                }
+                            }
+                        }
+                    }
+
+                    WorkbenchCard(padding: 0) {
+                        VStack(spacing: 0) {
+                            Button {
+                                Haptics.light()
+                                withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
+                                    showCustomPicker.toggle()
+                                }
+                            } label: {
+                                HStack(spacing: 11) {
+                                    Image(systemName: "calendar.badge.clock")
+                                        .font(.system(size: 14, weight: .medium))
+                                        .foregroundStyle(LeverTheme.inkSecondary)
+                                        .frame(width: 20)
+                                    Text("自定义时间…")
+                                        .font(.system(size: 15, weight: .medium))
+                                        .foregroundStyle(LeverTheme.inkPrimary)
+                                    Spacer()
+                                    Image(systemName: showCustomPicker ? "chevron.up" : "chevron.down")
+                                        .font(.system(size: 11.5, weight: .semibold))
+                                        .foregroundStyle(LeverTheme.inkTertiary)
+                                }
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 12)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+
+                            if showCustomPicker {
+                                Divider().overlay(LeverTheme.hairline)
+                                VStack(spacing: 12) {
+                                    DatePicker(
+                                        "唤回时间",
+                                        selection: $customDate,
+                                        in: Date().addingTimeInterval(60)...Date().addingTimeInterval(365 * 86_400),
+                                        displayedComponents: [.date, .hourAndMinute]
+                                    )
+                                    .font(.system(size: 14, weight: .medium))
+
+                                    LiquidGlassProminentButton(
+                                        title: "暂缓至所选时间",
+                                        systemImage: "alarm",
+                                        size: .sm,
+                                        fullWidth: true
+                                    ) {
+                                        let untilMs = Int64(customDate.timeIntervalSince1970 * 1000)
+                                        guard untilMs > Int64(Date().timeIntervalSince1970 * 1000) else { return }
+                                        onSnooze(untilMs)
+                                        dismiss()
+                                    }
+                                }
+                                .padding(14)
+                            }
+                        }
+                    }
+
+                    if hasActiveSnooze, let onUnsnooze {
+                        LiquidGlassCapsuleButton(
+                            title: "立即唤回",
+                            systemImage: "bell",
+                            size: .md,
+                            fullWidth: true
+                        ) {
+                            onUnsnooze()
+                            dismiss()
+                        }
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 12)
+                .padding(.bottom, 24)
+            }
+            .background(LeverTheme.canvas.ignoresSafeArea())
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                        .foregroundStyle(LeverTheme.inkSecondary)
+                }
+            }
+            .onAppear {
+                if let ts = currentSnoozedUntil, ts > Int64(Date().timeIntervalSince1970 * 1000) {
+                    customDate = Date(timeIntervalSince1970: Double(ts) / 1000)
+                } else {
+                    customDate = TaskSnoozePreset.tomorrow.targetDate()
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
     }
 }

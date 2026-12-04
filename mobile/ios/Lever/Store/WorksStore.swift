@@ -234,11 +234,71 @@ enum DeadlineUrgency: Hashable {
     case normal
 }
 
+/// Quick task-level snooze presets aligned with Desktop `taskTriageLogic.ts`.
+enum TaskSnoozePreset: String, CaseIterable, Identifiable, Hashable {
+    case oneHour
+    case threeHours
+    case tomorrow
+    case threeDays
+    case nextMonday
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .oneHour: "1 小时后"
+        case .threeHours: "3 小时后"
+        case .tomorrow: "明天上午"
+        case .threeDays: "3 天后"
+        case .nextMonday: "下周一"
+        }
+    }
+
+    func targetDate(from now: Date = .now) -> Date {
+        let cal = Calendar.current
+        switch self {
+        case .oneHour:
+            return now.addingTimeInterval(3600)
+        case .threeHours:
+            return now.addingTimeInterval(3 * 3600)
+        case .tomorrow:
+            let next = cal.date(byAdding: .day, value: 1, to: now) ?? now.addingTimeInterval(86_400)
+            return cal.date(bySettingHour: 9, minute: 0, second: 0, of: next) ?? next
+        case .threeDays:
+            let next = cal.date(byAdding: .day, value: 3, to: now) ?? now.addingTimeInterval(3 * 86_400)
+            return cal.date(bySettingHour: 9, minute: 0, second: 0, of: next) ?? next
+        case .nextMonday:
+            let weekday = cal.component(.weekday, from: now) // 1=Sun, 2=Mon..7=Sat
+            let daysUntilMonday = weekday == 1 ? 1 : (9 - weekday)
+            let next = cal.date(byAdding: .day, value: daysUntilMonday, to: now) ?? now.addingTimeInterval(Double(daysUntilMonday) * 86_400)
+            return cal.date(bySettingHour: 9, minute: 0, second: 0, of: next) ?? next
+        }
+    }
+
+    @MainActor
+    func hint(from now: Date = .now) -> String {
+        let targetMs = Int64(targetDate(from: now).timeIntervalSince1970 * 1000)
+        return Self.formatSnoozeLabel(untilMs: targetMs, now: now)
+    }
+
+    @MainActor
+    static func formatSnoozeLabel(untilMs: Int64, now: Date = .now) -> String {
+        let date = Date(timeIntervalSince1970: Double(untilMs) / 1000)
+        let cal = Calendar.current
+        let timeText = WorksDateFormatting.formatTime(date)
+        if cal.isDateInToday(date) { return "今天 \(timeText)" }
+        if cal.isDateInTomorrow(date) { return "明天 \(timeText)" }
+        let sameYear = cal.component(.year, from: date) == cal.component(.year, from: now)
+        return "\(WorksDateFormatting.formatShortDate(date, sameYear: sameYear)) \(timeText)"
+    }
+}
+
 /// Primary reason a task surfaces in the Works Inbox, aligned with Desktop `taskBoardModel.ts`.
 enum InboxReason: String, CaseIterable, Identifiable, Hashable {
     case request
     case attention
     case deadline
+    case snoozed
     case review
     case unconfirmed
 
@@ -249,8 +309,9 @@ enum InboxReason: String, CaseIterable, Identifiable, Hashable {
         case .request: 0
         case .attention: 1
         case .deadline: 2
-        case .review: 3
-        case .unconfirmed: 4
+        case .snoozed: 3
+        case .review: 4
+        case .unconfirmed: 5
         }
     }
 
@@ -259,6 +320,7 @@ enum InboxReason: String, CaseIterable, Identifiable, Hashable {
         case .request: "需审批"
         case .attention: "执行失败"
         case .deadline: "即将截止"
+        case .snoozed: "暂缓到期"
         case .review: "待验收"
         case .unconfirmed: "待确认"
         }
@@ -269,6 +331,7 @@ enum InboxReason: String, CaseIterable, Identifiable, Hashable {
         case .request: "hand.raised.fill"
         case .attention: "exclamationmark.triangle.fill"
         case .deadline: "clock.badge.exclamationmark"
+        case .snoozed: "alarm.fill"
         case .review: "checkmark.seal.fill"
         case .unconfirmed: "sparkles"
         }
@@ -306,6 +369,7 @@ struct BoardTask: Identifiable, Hashable {
     var project = ""
     var priority = ""
     var source = ""
+    var intakeMode: String? = nil
     var kind = ""
     var reference = ""
     var remoteState = ""
@@ -317,8 +381,37 @@ struct BoardTask: Identifiable, Hashable {
     var dueAt: Int64? = nil
     var dueDate: String? = nil
     var remindOffsets: [Int]? = nil
-    var snoozedUntil: Int64? = nil
+    var deadlineSnoozedUntil: Int64? = nil
+    var taskSnoozedUntil: Int64? = nil
     var automationId: String? = nil
+
+    var canSnooze: Bool {
+        status != .done && status != .closed
+    }
+
+    func isTaskSnoozed(now: Date = .now) -> Bool {
+        guard canSnooze, let until = taskSnoozedUntil, until > 0 else { return false }
+        return until > Int64(now.timeIntervalSince1970 * 1000)
+    }
+
+    func isTaskSnoozeEnded(now: Date = .now) -> Bool {
+        guard canSnooze, let until = taskSnoozedUntil, until > 0 else { return false }
+        return until <= Int64(now.timeIntervalSince1970 * 1000)
+    }
+
+    func isHiddenFromDefaultBoard(
+        now: Date = .now,
+        explicitStatuses: [String]? = nil,
+        hasPendingRequest: Bool = false
+    ) -> Bool {
+        if status == .unconfirmed && explicitStatuses?.contains("unconfirmed") != true {
+            return true
+        }
+        if !hasPendingRequest && status != .running && status != .queued && isTaskSnoozed(now: now) {
+            return true
+        }
+        return false
+    }
 
     var needsAttention: Bool {
         status == .attention || status == .review || status == .unconfirmed || (queue?.error?.isEmpty == false)
@@ -344,7 +437,7 @@ struct BoardTask: Identifiable, Hashable {
         guard status != .done && status != .closed, let d = resolvedDueDate(allDayTime: allDayTime) else {
             return nil
         }
-        if let snoozed = snoozedUntil, Double(snoozed) / 1000 > now.timeIntervalSince1970, d <= now {
+        if let snoozed = deadlineSnoozedUntil, Double(snoozed) / 1000 > now.timeIntervalSince1970, d <= now {
             return .soon
         }
         if d < now { return .overdue }
@@ -674,6 +767,32 @@ final class WorksStore {
                 }
             }
         }
+        // 3b. Preserve pending offline task workflow & batch transitions (accept/snooze/archive/reopen).
+        for change in changes where change.deviceId == device {
+            if change.method == "PATCH", change.path.hasPrefix("/tasks/workflows/") {
+                let taskId = String(change.path.dropFirst("/tasks/workflows/".count))
+                guard !taskId.isEmpty, !taskId.contains("/"), let action = change.body?["action"]?.string else { continue }
+                Self.applyWorkflowMutation(
+                    to: &out,
+                    taskId: taskId,
+                    action: action,
+                    snoozedUntil: change.body?["snoozedUntil"]?.int64
+                )
+            } else if change.method == "POST", change.path == "/tasks/workflows/batch" {
+                guard let action = change.body?["action"]?.string,
+                      let items = change.body?["items"]?.array else { continue }
+                let snoozedUntil = change.body?["snoozedUntil"]?.int64
+                for entry in items {
+                    guard let taskId = entry["id"]?.string, !taskId.isEmpty else { continue }
+                    Self.applyWorkflowMutation(
+                        to: &out,
+                        taskId: taskId,
+                        action: action,
+                        snoozedUntil: snoozedUntil
+                    )
+                }
+            }
+        }
         // 4. Overlay active local drafts (title, project, recency).
         for idx in out.notes.indices {
             let key = Self.key(device, out.notes[idx].id)
@@ -961,7 +1080,9 @@ final class WorksStore {
         var count = 0
         for task in tasks where task.status != .done && task.status != .closed {
             guard count < 50, let snapshot = works[task.deviceId] else { continue }
+            if task.isTaskSnoozed(now: now) { continue }
             let deadline = snapshot.deadlines.first { $0.taskId == task.taskId }
+            if task.record == "external" && task.status == .unconfirmed && deadline == nil { continue }
             guard let dueDate = Self.dueTimestamp(task.dueAt, dueDate: task.dueDate ?? deadline?.dueDate, allDayTime: snapshot.reminderSettings.allDayReminderTime) else { continue }
             let rawOffsets = deadline?.remindOffsets ?? snapshot.reminderSettings.defaultRemindOffsets
             let offsets = rawOffsets.isEmpty && deadline?.remindOffsets == nil ? [0] : rawOffsets
@@ -1017,7 +1138,7 @@ final class WorksStore {
             return proposed && workflow?.accepted != true ? .unconfirmed : .todo
         }
         func card(_ id: String, _ record: String, _ title: String, done: Bool, agent: String?, proposed: Bool = false) -> BoardTask {
-            let execution = executions[id], queue = workflows[id]?.queue, dl = deadlines[id]
+            let execution = executions[id], flow = workflows[id], queue = flow?.queue, dl = deadlines[id]
             return BoardTask(
                 deviceId: device,
                 taskId: id,
@@ -1030,7 +1151,8 @@ final class WorksStore {
                 dueAt: dl?.dueAt,
                 dueDate: dl?.dueDate,
                 remindOffsets: dl?.remindOffsets,
-                snoozedUntil: dl?.snoozedUntil
+                deadlineSnoozedUntil: dl?.snoozedUntil,
+                taskSnoozedUntil: flow?.snoozedUntil
             )
         }
         var out: [BoardTask] = []
@@ -1052,9 +1174,17 @@ final class WorksStore {
             out.append(task)
         }
         for external in snapshot.externalTasks {
-            var task = card(external.id, "external", external.title, done: external.done, agent: nil)
+            var task = card(
+                external.id,
+                "external",
+                external.title,
+                done: external.done,
+                agent: nil,
+                proposed: external.intakeMode == "triage"
+            )
             task.project = external.project
             task.source = external.source
+            task.intakeMode = external.intakeMode
             task.kind = external.kind
             task.reference = external.reference
             task.remoteState = external.state
@@ -1709,6 +1839,18 @@ final class WorksStore {
         }
     }
 
+    func setSourceIntakeMode(_ device: String, _ source: TaskSource, _ intakeMode: String) async throws {
+        try await perform(device, "PUT", "/tasks/sources/\(source.id)", body: JSONValue.object(["intakeMode": .string(intakeMode)]))
+        if let idx = works[device]?.sources.firstIndex(where: { $0.id == source.id }) {
+            works[device]?.sources[idx].intakeMode = intakeMode
+        }
+        if var snap = serverWorks[device], let idx = snap.sources.firstIndex(where: { $0.id == source.id }) {
+            snap.sources[idx].intakeMode = intakeMode
+            commitWorks(snap, for: device, persist: true)
+        }
+        scheduleCoalescedRefresh(delayMs: 150)
+    }
+
     func syncSource(_ device: String, _ source: TaskSource) async throws {
         try await perform(device, "POST", "/tasks/sources/\(source.id)/sync")
         if let idx = works[device]?.sources.firstIndex(where: { $0.id == source.id }) {
@@ -1737,38 +1879,261 @@ final class WorksStore {
             if let index = works[task.deviceId]?.workItems.firstIndex(where: { $0.id == task.taskId }) {
                 works[task.deviceId]?.workItems[index].done = done
             }
+            if done { clearOptimisticSnooze(device: task.deviceId, taskId: task.taskId) }
         case "external":
             queue(task.deviceId, "PUT", "/tasks/external/\(task.taskId)", body: body)
             if let index = works[task.deviceId]?.externalTasks.firstIndex(where: { $0.id == task.taskId }) {
                 works[task.deviceId]?.externalTasks[index].done = done
             }
+            if done { clearOptimisticSnooze(device: task.deviceId, taskId: task.taskId) }
         default:
             queue(task.deviceId, "PATCH", "/tasks/automation-runs/\(task.taskId)", body: body)
             reprojectAutomations(for: task.deviceId)
             reprojectWorks(for: task.deviceId)
             applyAutomationRunDoneToPlanHistory(device: task.deviceId, runId: task.taskId, automationId: task.automationId, done: done)
         }
+        if done {
+            Task { await scheduleReminders() }
+        }
     }
 
-    func workflow(_ task: BoardTask, _ action: String) {
+    private func clearOptimisticSnooze(device: String, taskId: String) {
+        if let idx = works[device]?.workflows.firstIndex(where: { $0.taskId == taskId }),
+           (works[device]?.workflows[idx].snoozedUntil ?? 0) > 0 {
+            works[device]?.workflows[idx].snoozedUntil = 0
+        }
+    }
+
+    private static func applyWorkflowMutation(
+        to snapshot: inout WorksSnapshot,
+        taskId: String,
+        action: String,
+        snoozedUntil: Int64?
+    ) {
+        var flow = snapshot.workflows.first { $0.taskId == taskId }
+            ?? TaskWorkflow(taskId: taskId, accepted: false, closed: false)
+        switch action {
+        case "accept":
+            flow.accepted = true
+            flow.snoozedUntil = 0
+        case "unaccept":
+            flow.accepted = false
+            flow.disposition = ""
+            flow.snoozedUntil = 0
+        case "snooze":
+            if let snoozedUntil { flow.snoozedUntil = snoozedUntil }
+        case "unsnooze":
+            flow.snoozedUntil = 0
+        case "close":
+            flow.closed = true
+            flow.queue = nil
+            flow.snoozedUntil = 0
+        case "reopen":
+            flow.closed = false
+            flow.snoozedUntil = 0
+        case "withdraw":
+            flow.queue = nil
+        case "todo":
+            flow.disposition = "todo"
+            flow.closed = false
+            flow.accepted = true
+            flow.queue = nil
+            flow.snoozedUntil = 0
+        case "delete":
+            flow.disposition = "deleted"
+            flow.closed = true
+            flow.queue = nil
+            flow.snoozedUntil = 0
+        default:
+            break
+        }
+        snapshot.workflows.removeAll { $0.taskId == taskId }
+        snapshot.workflows.append(flow)
+    }
+
+    func workflow(_ task: BoardTask, _ action: String, snoozedUntil: Int64? = nil) {
+        guard canEditWorks(task.deviceId) else { return }
         var body: [String: JSONValue] = ["record": .string(task.record), "action": .string(action)]
         if let noteId = task.noteId { body["noteId"] = .string(noteId) }
         if action == "withdraw", let queueId = task.queue?.id { body["queueId"] = .string(queueId) }
+        if action == "snooze", let snoozedUntil { body["snoozedUntil"] = .int(snoozedUntil) }
         queue(task.deviceId, "PATCH", "/tasks/workflows/\(task.taskId)", body: .object(body))
-        guard var snapshot = works[task.deviceId] else { return }
-        var flow = snapshot.workflows.first { $0.taskId == task.taskId } ?? TaskWorkflow(taskId: task.taskId, accepted: false, closed: false)
-        switch action {
-        case "accept": flow.accepted = true
-        case "close": flow.closed = true
-        case "reopen": flow.closed = false
-        case "withdraw": flow.queue = nil
-        case "todo": flow.disposition = "todo"
-        case "delete": flow.disposition = "deleted"
-        default: break
+        if var snapshot = works[task.deviceId] {
+            Self.applyWorkflowMutation(to: &snapshot, taskId: task.taskId, action: action, snoozedUntil: snoozedUntil)
+            works[task.deviceId] = snapshot
         }
-        snapshot.workflows.removeAll { $0.taskId == task.taskId }
-        snapshot.workflows.append(flow)
-        works[task.deviceId] = snapshot
+        if ["accept", "unaccept", "snooze", "unsnooze", "close", "reopen", "delete"].contains(action) {
+            Task { await scheduleReminders() }
+        }
+    }
+
+    @discardableResult
+    func batchWorkflow(_ list: [BoardTask], action: String, snoozedUntil: Int64? = nil) -> (updated: Int, skippedReadOnly: Int) {
+        var seen = Set<String>()
+        var editableByDevice: [String: [BoardTask]] = [:]
+        var editableCount = 0
+        var skippedReadOnly = 0
+        for task in list {
+            guard seen.insert(task.id).inserted else { continue }
+            guard canEditWorks(task.deviceId) else {
+                skippedReadOnly += 1
+                continue
+            }
+            editableByDevice[task.deviceId, default: []].append(task)
+            editableCount += 1
+        }
+        guard editableCount > 0 else { return (0, skippedReadOnly) }
+        for (deviceId, deviceTasks) in editableByDevice {
+            var offset = 0
+            while offset < deviceTasks.count {
+                let end = min(offset + 200, deviceTasks.count)
+                let slice = deviceTasks[offset..<end]
+                offset = end
+                let items: [JSONValue] = slice.map { task in
+                    var obj: [String: JSONValue] = [
+                        "id": .string(task.taskId),
+                        "record": .string(task.record),
+                    ]
+                    if let noteId = task.noteId { obj["noteId"] = .string(noteId) }
+                    if action == "withdraw", let queueId = task.queue?.id { obj["queueId"] = .string(queueId) }
+                    return .object(obj)
+                }
+                var payload: [String: JSONValue] = [
+                    "action": .string(action),
+                    "items": .array(items),
+                ]
+                if action == "snooze", let snoozedUntil {
+                    payload["snoozedUntil"] = .int(snoozedUntil)
+                }
+                queue(deviceId, "POST", "/tasks/workflows/batch", body: .object(payload))
+            }
+            if var snapshot = works[deviceId] {
+                for task in deviceTasks {
+                    Self.applyWorkflowMutation(to: &snapshot, taskId: task.taskId, action: action, snoozedUntil: snoozedUntil)
+                }
+                works[deviceId] = snapshot
+            }
+        }
+        if ["accept", "unaccept", "snooze", "unsnooze", "close", "reopen", "delete"].contains(action) {
+            Task { await scheduleReminders() }
+        }
+        return (editableCount, skippedReadOnly)
+    }
+
+    func applyWorkflowWithUndo(_ task: BoardTask, action: String, snoozedUntil: Int64? = nil) {
+        guard canEditWorks(task.deviceId) else {
+            store.showBanner("当前设备为只读权限，无法修改工作项")
+            return
+        }
+        let previousSnoozed = task.taskSnoozedUntil
+        workflow(task, action, snoozedUntil: snoozedUntil)
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        switch action {
+        case "accept":
+            store.showBanner("已收入待办", actionLabel: "撤销", duration: 10) { [weak self] in
+                self?.workflow(task, "unaccept")
+            }
+        case "close":
+            store.showBanner("已归档工作项", actionLabel: "撤销", duration: 10) { [weak self] in
+                self?.workflow(task, "reopen")
+            }
+        case "reopen":
+            store.showBanner("已恢复工作项", actionLabel: "撤销", duration: 10) { [weak self] in
+                self?.workflow(task, "close")
+            }
+        case "snooze":
+            if let until = snoozedUntil {
+                let label = TaskSnoozePreset.formatSnoozeLabel(untilMs: until)
+                store.showBanner("已暂缓至 \(label)", actionLabel: "撤销", duration: 10) { [weak self] in
+                    if let prev = previousSnoozed, prev > Int64(Date().timeIntervalSince1970 * 1000) {
+                        self?.workflow(task, "snooze", snoozedUntil: prev)
+                    } else {
+                        self?.workflow(task, "unsnooze")
+                    }
+                }
+            }
+        case "unsnooze":
+            if let prev = previousSnoozed, prev > nowMs {
+                store.showBanner("已唤回该工作项", actionLabel: "撤销", duration: 10) { [weak self] in
+                    self?.workflow(task, "snooze", snoozedUntil: prev)
+                }
+            } else {
+                store.showBanner("已回到待办")
+            }
+        default:
+            break
+        }
+    }
+
+    @discardableResult
+    func applyBatchWorkflowWithUndo(_ list: [BoardTask], action: String, snoozedUntil: Int64? = nil) -> Int {
+        let editableTargets = list.filter { canEditWorks($0.deviceId) }
+        let previousSnoozeById = Dictionary(
+            editableTargets.compactMap { task -> (String, Int64)? in
+                guard let ts = task.taskSnoozedUntil, ts > 0 else { return nil }
+                return (task.id, ts)
+            },
+            uniquingKeysWith: { a, _ in a }
+        )
+        let res = batchWorkflow(list, action: action, snoozedUntil: snoozedUntil)
+        guard res.updated > 0 else {
+            if res.skippedReadOnly > 0 {
+                store.showBanner("所选任务所在设备均为只读权限")
+            }
+            return 0
+        }
+        let skipSuffix = res.skippedReadOnly > 0 ? "（跳过 \(res.skippedReadOnly) 项只读）" : ""
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        switch action {
+        case "accept":
+            store.showBanner("已收入 \(res.updated) 项到待办\(skipSuffix)", actionLabel: "撤销", duration: 10) { [weak self] in
+                self?.batchWorkflow(editableTargets, action: "unaccept")
+            }
+        case "close":
+            store.showBanner("已归档 \(res.updated) 项\(skipSuffix)", actionLabel: "撤销", duration: 10) { [weak self] in
+                self?.batchWorkflow(editableTargets, action: "reopen")
+            }
+        case "reopen":
+            store.showBanner("已恢复 \(res.updated) 项\(skipSuffix)", actionLabel: "撤销", duration: 10) { [weak self] in
+                self?.batchWorkflow(editableTargets, action: "close")
+            }
+        case "snooze":
+            if let until = snoozedUntil {
+                let label = TaskSnoozePreset.formatSnoozeLabel(untilMs: until)
+                store.showBanner("已将 \(res.updated) 项暂缓至 \(label)\(skipSuffix)", actionLabel: "撤销", duration: 10) { [weak self] in
+                    guard let self else { return }
+                    let currentNow = Int64(Date().timeIntervalSince1970 * 1000)
+                    let toClear = editableTargets.filter { (previousSnoozeById[$0.id] ?? 0) <= currentNow }
+                    let toRestore = editableTargets.filter { (previousSnoozeById[$0.id] ?? 0) > currentNow }
+                    if !toClear.isEmpty {
+                        self.batchWorkflow(toClear, action: "unsnooze")
+                    }
+                    for task in toRestore {
+                        if let prev = previousSnoozeById[task.id] {
+                            self.workflow(task, "snooze", snoozedUntil: prev)
+                        }
+                    }
+                }
+            }
+        case "unsnooze":
+            let hadFuture = editableTargets.filter { (previousSnoozeById[$0.id] ?? 0) > nowMs }
+            if !hadFuture.isEmpty {
+                store.showBanner("已唤回 \(res.updated) 项\(skipSuffix)", actionLabel: "撤销", duration: 10) { [weak self] in
+                    guard let self else { return }
+                    let currentNow = Int64(Date().timeIntervalSince1970 * 1000)
+                    for task in hadFuture {
+                        if let prev = previousSnoozeById[task.id], prev > currentNow {
+                            self.workflow(task, "snooze", snoozedUntil: prev)
+                        }
+                    }
+                }
+            } else {
+                store.showBanner("已唤回 \(res.updated) 项\(skipSuffix)")
+            }
+        default:
+            break
+        }
+        return res.updated
     }
 
     func setDeadline(_ task: BoardTask, _ date: Date?) {
@@ -2208,12 +2573,18 @@ final class WorksStore {
         if task.execution?.status == "waiting_user" {
             return .request
         }
+        if task.isTaskSnoozed(now: now) {
+            return nil
+        }
         if task.status == .attention || (task.queue?.error?.isEmpty == false) {
             return .attention
         }
         if let urgency = task.deadlineUrgency(now: now, allDayTime: allDayTime(for: task.deviceId)),
            urgency == .overdue || urgency == .today {
             return .deadline
+        }
+        if task.isTaskSnoozeEnded(now: now) {
+            return .snoozed
         }
         if task.status == .review {
             return .review
@@ -2222,6 +2593,11 @@ final class WorksStore {
             return .unconfirmed
         }
         return nil
+    }
+
+    func sortedSnoozedTasks(_ list: [BoardTask], now: Date = .now) -> [BoardTask] {
+        list.filter { $0.isTaskSnoozed(now: now) }
+            .sorted { ($0.taskSnoozedUntil ?? 0) < ($1.taskSnoozedUntil ?? 0) }
     }
 
     var inboxCount: Int {

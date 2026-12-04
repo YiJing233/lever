@@ -7,6 +7,28 @@ private enum WorksSection: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+private enum InboxTab: String, CaseIterable, Identifiable {
+    case pending
+    case snoozed
+    var id: String { rawValue }
+}
+
+private struct SnoozeTarget: Identifiable {
+    let id = UUID()
+    let title: String
+    let currentSnoozedUntil: Int64?
+    let tasks: [BoardTask]
+    let onApplied: (() -> Void)?
+}
+
+private struct BulkArchiveConfirmation: Identifiable {
+    let id = UUID()
+    let title: String
+    let message: String
+    let targets: [BoardTask]
+    let onApplied: (() -> Void)?
+}
+
 struct SelectedTaskView: Hashable, Identifiable {
     let deviceId: String
     let viewId: String
@@ -34,7 +56,15 @@ struct WorksView: View {
     @State private var tabStripHeight: CGFloat = 40
     @State private var notesSwipeCoordinator = SwipeRowCoordinator()
     @State private var deviceFilter: String?
+    @State private var inboxTab: InboxTab = .pending
     @State private var inboxReasonFilter: InboxReason? = nil
+    @State private var isSelectingInbox = false
+    @State private var selectedInboxIds: Set<String> = []
+    @State private var isSelectingBoard = false
+    @State private var selectedBoardIds: Set<String> = []
+    @State private var snoozeTarget: SnoozeTarget?
+    @State private var bulkArchiveConfirm: BulkArchiveConfirmation?
+    @State private var nowTick = Date()
 
     @State private var selected: BoardTask?
     @State private var dispatchingTask: BoardTask?
@@ -93,19 +123,36 @@ struct WorksView: View {
         return targets.count == 1 ? targets.first?.id : nil
     }
 
-    private func filteredBoardTasks(from tasks: [BoardTask]) -> [BoardTask] {
+    private func filteredBoardTasks(from tasks: [BoardTask], now: Date) -> [BoardTask] {
         let list: [BoardTask]
         if let resolved = resolvedTaskView {
-            list = tasks.filter {
-                $0.deviceId == resolved.device
-                    && matches($0, filters: resolved.view.filters)
-                    && (agentFilterId == nil || $0.agentId == agentFilterId)
+            list = tasks.filter { task in
+                guard task.deviceId == resolved.device else { return false }
+                guard matches(task, filters: resolved.view.filters) else { return false }
+                if let agentFilterId, task.agentId != agentFilterId { return false }
+                let hasReq = works.hasPendingRequest(deviceId: task.deviceId, execution: task.execution)
+                if task.isHiddenFromDefaultBoard(
+                    now: now,
+                    explicitStatuses: resolved.view.filters.status,
+                    hasPendingRequest: hasReq
+                ) {
+                    return false
+                }
+                return true
             }
         } else {
             list = tasks.filter { task in
                 if !showDone && (task.status == .done || task.status == .closed) { return false }
                 if !dueFilter.isEmpty && !matchesDue(task, due: [dueFilter]) { return false }
                 if let agentFilterId, task.agentId != agentFilterId { return false }
+                let hasReq = works.hasPendingRequest(deviceId: task.deviceId, execution: task.execution)
+                if task.isHiddenFromDefaultBoard(
+                    now: now,
+                    explicitStatuses: nil,
+                    hasPendingRequest: hasReq
+                ) {
+                    return false
+                }
                 return true
             }
         }
@@ -113,9 +160,13 @@ struct WorksView: View {
     }
 
     var body: some View {
+        let now = nowTick
         let allTasks = scopedTasks
-        let inboxItems = works.sortedInboxTasks(allTasks)
-        let urgentInbox = inboxItems.contains { $0.reason == .request || $0.reason == .attention || $0.reason == .deadline }
+        let inboxItems = works.sortedInboxTasks(allTasks, now: now)
+        let snoozedItems = works.sortedSnoozedTasks(allTasks, now: now)
+        let pendingTriageCount = allTasks.filter { $0.status == .unconfirmed && !$0.isTaskSnoozed(now: now) }.count
+        let boardTasksList = filteredBoardTasks(from: allTasks, now: now)
+        let urgentInbox = inboxItems.contains { $0.reason == .request || $0.reason == .attention || $0.reason == .deadline || $0.reason == .snoozed }
         let consumingCount = allTasks.filter { $0.status == .running || $0.status == .queued }.count
         let tabItems: [SegmentedOptionItem<WorksSection>] = [
             SegmentedOptionItem(
@@ -138,11 +189,19 @@ struct WorksView: View {
 
         ZStack(alignment: .top) {
             HorizontalTabPager(chromeState: chromeState) {
-                boardScrollView(tasks: allTasks)
+                boardScrollView(
+                    boardTasks: boardTasksList,
+                    pendingTriageCount: pendingTriageCount,
+                    now: now
+                )
                     .containerRelativeFrame(.horizontal)
                     .id(WorksSection.board)
 
-                inboxScrollView(allInbox: inboxItems)
+                inboxScrollView(
+                    allInbox: inboxItems,
+                    allSnoozed: snoozedItems,
+                    now: now
+                )
                     .containerRelativeFrame(.horizontal)
                     .id(WorksSection.inbox)
 
@@ -238,7 +297,76 @@ struct WorksView: View {
         .sheet(item: $quickQueueTarget) { target in
             AgentQueueQuickSheet(works: works, metric: target.metric)
         }
-        .overlay(alignment: .bottom) { noticeBanner }
+        .sheet(item: $snoozeTarget) { target in
+            TaskSnoozeSheet(
+                title: target.title,
+                currentSnoozedUntil: target.currentSnoozedUntil,
+                onSnooze: { untilMs in
+                    if target.tasks.count == 1, let single = target.tasks.first {
+                        works.applyWorkflowWithUndo(single, action: "snooze", snoozedUntil: untilMs)
+                    } else {
+                        works.applyBatchWorkflowWithUndo(target.tasks, action: "snooze", snoozedUntil: untilMs)
+                    }
+                    target.onApplied?()
+                },
+                onUnsnooze: (target.tasks.count == 1 && target.tasks.first?.isTaskSnoozed(now: now) == true) ? {
+                    if let single = target.tasks.first {
+                        works.applyWorkflowWithUndo(single, action: "unsnooze")
+                    }
+                    target.onApplied?()
+                } : nil
+            )
+        }
+        .confirmationDialog(
+            bulkArchiveConfirm?.title ?? "",
+            isPresented: Binding(
+                get: { bulkArchiveConfirm != nil },
+                set: { if !$0 { bulkArchiveConfirm = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("确认归档", role: .destructive) {
+                if let confirm = bulkArchiveConfirm {
+                    works.applyBatchWorkflowWithUndo(confirm.targets, action: "close")
+                    confirm.onApplied?()
+                    bulkArchiveConfirm = nil
+                }
+            }
+            Button("取消", role: .cancel) {
+                bulkArchiveConfirm = nil
+            }
+        } message: {
+            Text(bulkArchiveConfirm?.message ?? "")
+        }
+        .overlay(alignment: .bottom) {
+            VStack(spacing: 8) {
+                if chromeState.selection == .inbox && isSelectingInbox {
+                    inboxBatchBar(allInbox: inboxItems, allSnoozed: snoozedItems)
+                } else if chromeState.selection == .board && isSelectingBoard {
+                    boardBatchBar(boardTasks: boardTasksList)
+                }
+                noticeBanner
+            }
+        }
+        .onChange(of: chromeState.selection) { _, _ in
+            if isSelectingInbox {
+                isSelectingInbox = false
+                selectedInboxIds.removeAll()
+            }
+            if isSelectingBoard {
+                isSelectingBoard = false
+                selectedBoardIds.removeAll()
+            }
+        }
+        .task {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(30))
+                guard !Task.isCancelled else { break }
+                if scopedTasks.contains(where: { ($0.taskSnoozedUntil ?? 0) > 0 }) {
+                    nowTick = Date()
+                }
+            }
+        }
         .onChange(of: works.store.pendingWorksTaskRoute, initial: true) { _, pending in
             guard let pending else { return }
             if let match = works.boardTasks(pending.deviceId).first(where: { $0.taskId == pending.taskId }) {
@@ -308,61 +436,262 @@ struct WorksView: View {
         }
     }
 
-    // MARK: - Section 1: Inbox (Reason-Classified Triage)
+    // MARK: - Section 1: Inbox (Reason-Classified Triage + Snoozed Tab + Batch Clear)
 
-    private func inboxScrollView(allInbox: [(task: BoardTask, reason: InboxReason)]) -> some View {
+    private func displayedInboxTasks(
+        allInbox: [(task: BoardTask, reason: InboxReason)],
+        allSnoozed: [BoardTask]
+    ) -> [BoardTask] {
+        if inboxTab == .snoozed { return allSnoozed }
+        let effectiveReason = inboxReasonFilter.flatMap { reason in
+            allInbox.contains(where: { $0.reason == reason }) ? reason : nil
+        }
+        return effectiveReason.map { reason in
+            allInbox.filter { $0.reason == reason }.map(\.task)
+        } ?? allInbox.map(\.task)
+    }
+
+    private func inboxScrollView(
+        allInbox: [(task: BoardTask, reason: InboxReason)],
+        allSnoozed: [BoardTask],
+        now: Date
+    ) -> some View {
         let counts = Dictionary(grouping: allInbox, by: \.reason).mapValues(\.count)
         let activeReasons = InboxReason.allCases.filter { (counts[$0] ?? 0) > 0 }
-        let displayedInbox = inboxReasonFilter.map { reason in allInbox.filter { $0.reason == reason } } ?? allInbox
+        let effectiveReason = inboxReasonFilter.flatMap { (counts[$0] ?? 0) > 0 ? $0 : nil }
+        let displayedInbox = effectiveReason.map { reason in allInbox.filter { $0.reason == reason } } ?? allInbox
+        let showSnoozedTab = !allSnoozed.isEmpty || inboxTab == .snoozed
+        let currentVisibleTasks = inboxTab == .snoozed ? allSnoozed : displayedInbox.map(\.task)
+        let editableVisible = currentVisibleTasks.filter { works.canEditWorks($0.deviceId) }
+        let unconfirmedEditable = displayedInbox.map(\.task).filter { $0.status == .unconfirmed && works.canEditWorks($0.deviceId) }
+        let selectedEditableCount = editableVisible.filter { selectedInboxIds.contains($0.id) }.count
 
         return ScrollView {
             LazyVStack(alignment: .leading, spacing: 12) {
-                if activeReasons.count > 1 {
+                if showSnoozedTab {
+                    MonochromeSegmentedControl(
+                        options: [
+                            (InboxTab.pending, "待处理 \(allInbox.count)"),
+                            (InboxTab.snoozed, "已暂缓 \(allSnoozed.count)"),
+                        ],
+                        selection: Binding(
+                            get: { inboxTab },
+                            set: { next in
+                                inboxTab = next
+                                isSelectingInbox = false
+                                selectedInboxIds.removeAll()
+                            }
+                        )
+                    )
+                    .padding(.horizontal, 16)
+                }
+
+                if inboxTab == .pending && activeReasons.count > 1 {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 6) {
                             filterCapsule(
                                 title: "全部",
                                 count: allInbox.count,
-                                selected: inboxReasonFilter == nil
+                                selected: effectiveReason == nil
                             ) {
                                 inboxReasonFilter = nil
+                                selectedInboxIds.removeAll()
                             }
                             ForEach(activeReasons) { reason in
                                 filterCapsule(
                                     title: reason.label,
                                     count: counts[reason] ?? 0,
-                                    selected: inboxReasonFilter == reason
+                                    selected: effectiveReason == reason
                                 ) {
-                                    inboxReasonFilter = (inboxReasonFilter == reason) ? nil : reason
+                                    inboxReasonFilter = (effectiveReason == reason) ? nil : reason
+                                    selectedInboxIds.removeAll()
                                 }
                             }
                         }
                         .padding(.horizontal, 16)
                     }
                     .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-                    .padding(.bottom, 2)
                 }
 
-                if displayedInbox.isEmpty {
+                if !currentVisibleTasks.isEmpty {
+                    HStack(spacing: 8) {
+                        if isSelectingInbox {
+                            let allSelected = !editableVisible.isEmpty && selectedEditableCount == editableVisible.count
+                            Button {
+                                Haptics.light()
+                                if allSelected {
+                                    selectedInboxIds.removeAll()
+                                } else {
+                                    selectedInboxIds = Set(editableVisible.map(\.id))
+                                }
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: allSelected ? "checkmark.circle.fill" : (selectedEditableCount > 0 ? "minus.circle.fill" : "circle"))
+                                        .font(.system(size: 15, weight: .medium))
+                                        .foregroundStyle(selectedEditableCount > 0 ? LeverTheme.inkPrimary : LeverTheme.inkTertiary)
+                                    Text(selectedEditableCount > 0 ? "已选 \(selectedEditableCount) 项" : "全选 (\(editableVisible.count))")
+                                        .font(.system(size: 12.5, weight: .medium).monospacedDigit())
+                                        .foregroundStyle(LeverTheme.inkPrimary)
+                                }
+                            }
+                            .buttonStyle(.plain)
+                        } else {
+                            Text(
+                                inboxTab == .snoozed
+                                    ? "到期后自动回到「待处理」"
+                                    : "\(currentVisibleTasks.count) 项待处理"
+                            )
+                            .font(.system(size: 12).monospacedDigit())
+                            .foregroundStyle(LeverTheme.inkTertiary)
+                            .lineLimit(1)
+                        }
+
+                        Spacer(minLength: 4)
+
+                        if !editableVisible.isEmpty {
+                            LiquidGlassCapsuleButton(
+                                title: isSelectingInbox ? "完成" : "批量",
+                                systemImage: isSelectingInbox ? nil : "checklist",
+                                size: .xs
+                            ) {
+                                withAnimation(.spring(response: 0.25, dampingFraction: 0.86)) {
+                                    isSelectingInbox.toggle()
+                                    if !isSelectingInbox { selectedInboxIds.removeAll() }
+                                }
+                            }
+
+                            if !isSelectingInbox {
+                                Menu {
+                                    if inboxTab == .pending {
+                                        if !unconfirmedEditable.isEmpty {
+                                            Button {
+                                                works.applyBatchWorkflowWithUndo(unconfirmedEditable, action: "accept")
+                                            } label: {
+                                                Label("全部收下待确认 (\(unconfirmedEditable.count))", systemImage: "checkmark.circle")
+                                            }
+                                            Button(role: .destructive) {
+                                                requestBulkArchive(
+                                                    title: "归档全部 \(unconfirmedEditable.count) 项待确认？",
+                                                    message: "这些待确认项将被归档，不再出现在「需处理」中（10 秒内可撤销）。",
+                                                    targets: unconfirmedEditable
+                                                )
+                                            } label: {
+                                                Label("归档全部待确认 (\(unconfirmedEditable.count))", systemImage: "archivebox")
+                                            }
+                                            Divider()
+                                        }
+                                        Button(role: .destructive) {
+                                            requestBulkArchive(
+                                                title: "归档当前全部 \(editableVisible.count) 项？",
+                                                message: "当前列表中的工作项将全部归档，原始外部记录与对话历史会保留（10 秒内可撤销）。",
+                                                targets: editableVisible
+                                            )
+                                        } label: {
+                                            Label("归档当前全部 (\(editableVisible.count))", systemImage: "archivebox")
+                                        }
+                                    } else {
+                                        Button {
+                                            works.applyBatchWorkflowWithUndo(editableVisible, action: "unsnooze")
+                                        } label: {
+                                            Label("唤回全部已暂缓 (\(editableVisible.count))", systemImage: "bell")
+                                        }
+                                        Divider()
+                                        Button(role: .destructive) {
+                                            requestBulkArchive(
+                                                title: "归档全部 \(editableVisible.count) 项已暂缓？",
+                                                message: "这些已暂缓项将被直接归档（10 秒内可撤销）。",
+                                                targets: editableVisible
+                                            )
+                                        } label: {
+                                            Label("归档全部已暂缓 (\(editableVisible.count))", systemImage: "archivebox")
+                                        }
+                                    }
+                                } label: {
+                                    Image(systemName: "ellipsis.circle")
+                                        .font(.system(size: 15, weight: .medium))
+                                        .foregroundStyle(LeverTheme.inkSecondary)
+                                        .frame(width: 28, height: 28)
+                                        .contentShape(Circle())
+                                }
+                                .accessibilityLabel("批量清理选项")
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                }
+
+                if inboxTab == .snoozed {
+                    if allSnoozed.isEmpty {
+                        snoozedEmptyView
+                            .padding(.top, 44)
+                            .padding(.horizontal, 20)
+                    } else {
+                        ForEach(allSnoozed) { task in
+                            let canSelect = works.canEditWorks(task.deviceId)
+                            InboxTaskCard(
+                                works: works,
+                                task: task,
+                                mode: .snoozed,
+                                now: now,
+                                showDevice: devices.count > 1 && deviceFilter == nil,
+                                isSelecting: isSelectingInbox,
+                                isSelected: selectedInboxIds.contains(task.id),
+                                onTap: {
+                                    if isSelectingInbox {
+                                        guard canSelect else { return }
+                                        toggleInboxSelection(task.id)
+                                    } else {
+                                        selected = task
+                                    }
+                                },
+                                onDispatch: { dispatchingTask = task },
+                                onSnooze: { openSingleSnooze(task) },
+                                onStartSelect: {
+                                    guard canSelect else { return }
+                                    isSelectingInbox = true
+                                    selectedInboxIds = [task.id]
+                                }
+                            )
+                            .padding(.horizontal, 16)
+                        }
+                    }
+                } else if displayedInbox.isEmpty {
                     inboxEmptyView
                         .padding(.top, 44)
                         .padding(.horizontal, 20)
                 } else {
                     ForEach(displayedInbox, id: \.task.id) { entry in
+                        let canSelect = works.canEditWorks(entry.task.deviceId)
                         InboxTaskCard(
                             works: works,
                             task: entry.task,
-                            reason: entry.reason,
+                            mode: .pending(entry.reason),
+                            now: now,
                             showDevice: devices.count > 1 && deviceFilter == nil,
-                            onTap: { selected = entry.task },
-                            onDispatch: { dispatchingTask = entry.task }
+                            isSelecting: isSelectingInbox,
+                            isSelected: selectedInboxIds.contains(entry.task.id),
+                            onTap: {
+                                if isSelectingInbox {
+                                    guard canSelect else { return }
+                                    toggleInboxSelection(entry.task.id)
+                                } else {
+                                    selected = entry.task
+                                }
+                            },
+                            onDispatch: { dispatchingTask = entry.task },
+                            onSnooze: { openSingleSnooze(entry.task) },
+                            onStartSelect: {
+                                guard canSelect else { return }
+                                isSelectingInbox = true
+                                selectedInboxIds = [entry.task.id]
+                            }
                         )
                         .padding(.horizontal, 16)
                     }
                 }
             }
             .padding(.top, tabStripHeight + 2)
-            .padding(.bottom, 28)
+            .padding(.bottom, isSelectingInbox ? 92 : 28)
         }
         .scrollDismissesKeyboard(.interactively)
         .onScrollGeometryChange(for: CGFloat.self) { geo in
@@ -376,6 +705,252 @@ struct WorksView: View {
             chromeState.updateScrollY(clampedY, for: .inbox)
         }
         .refreshable { await works.refresh(forceReconnect: true) }
+    }
+
+    private var snoozedEmptyView: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "alarm")
+                .font(.system(size: 32, weight: .light))
+                .foregroundStyle(LeverTheme.inkTertiary)
+
+            Text("暂无暂缓中的工作项")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(LeverTheme.inkPrimary)
+
+            Text("暂时不需要处理的任务可以一键暂缓，到期后会自动回到「待处理」提醒你。")
+                .font(.system(size: 13))
+                .foregroundStyle(LeverTheme.inkSecondary)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 12)
+
+            LiquidGlassCapsuleButton(title: "返回待处理", systemImage: "tray", size: .sm) {
+                inboxTab = .pending
+            }
+            .padding(.top, 4)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private func toggleInboxSelection(_ id: String) {
+        Haptics.light()
+        if selectedInboxIds.contains(id) {
+            selectedInboxIds.remove(id)
+        } else {
+            selectedInboxIds.insert(id)
+        }
+    }
+
+    private func toggleBoardSelection(_ id: String) {
+        Haptics.light()
+        if selectedBoardIds.contains(id) {
+            selectedBoardIds.remove(id)
+        } else {
+            selectedBoardIds.insert(id)
+        }
+    }
+
+    private func openSingleSnooze(_ task: BoardTask) {
+        snoozeTarget = SnoozeTarget(
+            title: task.isTaskSnoozed(now: nowTick) ? "调整暂缓时间" : "暂缓此工作项",
+            currentSnoozedUntil: task.taskSnoozedUntil,
+            tasks: [task],
+            onApplied: nil
+        )
+    }
+
+    private func requestBulkArchive(
+        title: String,
+        message: String,
+        targets: [BoardTask],
+        onApplied: (() -> Void)? = nil
+    ) {
+        guard !targets.isEmpty else { return }
+        if targets.count == 1 {
+            works.applyBatchWorkflowWithUndo(targets, action: "close")
+            onApplied?()
+        } else {
+            bulkArchiveConfirm = BulkArchiveConfirmation(
+                title: title,
+                message: message,
+                targets: targets,
+                onApplied: onApplied
+            )
+        }
+    }
+
+    private func openTriageInbox() {
+        inboxTab = .pending
+        inboxReasonFilter = .unconfirmed
+        isSelectingBoard = false
+        selectedBoardIds.removeAll()
+        isSelectingInbox = false
+        selectedInboxIds.removeAll()
+        chromeState.select(.inbox, animated: true)
+    }
+
+    @ViewBuilder
+    private func inboxBatchBar(
+        allInbox: [(task: BoardTask, reason: InboxReason)],
+        allSnoozed: [BoardTask]
+    ) -> some View {
+        let visible = displayedInboxTasks(allInbox: allInbox, allSnoozed: allSnoozed)
+        let selected = visible.filter { selectedInboxIds.contains($0.id) && works.canEditWorks($0.deviceId) }
+        let unconfirmedSelected = selected.filter { $0.status == .unconfirmed }
+        let snoozableSelected = selected.filter { $0.canSnooze }
+
+        if !selected.isEmpty {
+            batchActionShelf(count: selected.count) {
+                if inboxTab == .snoozed {
+                    LiquidGlassProminentButton(title: "唤回", systemImage: "bell", size: .xs) {
+                        works.applyBatchWorkflowWithUndo(selected, action: "unsnooze")
+                        isSelectingInbox = false
+                        selectedInboxIds.removeAll()
+                    }
+                    LiquidGlassCapsuleButton(title: "调时间", systemImage: "alarm", size: .xs) {
+                        snoozeTarget = SnoozeTarget(
+                            title: "批量调整暂缓 (\(selected.count) 项)",
+                            currentSnoozedUntil: nil,
+                            tasks: selected,
+                            onApplied: {
+                                isSelectingInbox = false
+                                selectedInboxIds.removeAll()
+                            }
+                        )
+                    }
+                    LiquidGlassCapsuleButton(title: "归档", systemImage: "archivebox", size: .xs) {
+                        works.applyBatchWorkflowWithUndo(selected, action: "close")
+                        isSelectingInbox = false
+                        selectedInboxIds.removeAll()
+                    }
+                } else {
+                    if !unconfirmedSelected.isEmpty {
+                        LiquidGlassProminentButton(title: "收下", systemImage: "checkmark", size: .xs) {
+                            works.applyBatchWorkflowWithUndo(unconfirmedSelected, action: "accept")
+                            isSelectingInbox = false
+                            selectedInboxIds.removeAll()
+                        }
+                    }
+                    if !snoozableSelected.isEmpty {
+                        LiquidGlassCapsuleButton(title: "暂缓", systemImage: "alarm", size: .xs) {
+                            snoozeTarget = SnoozeTarget(
+                                title: "批量暂缓 \(snoozableSelected.count) 项",
+                                currentSnoozedUntil: nil,
+                                tasks: snoozableSelected,
+                                onApplied: {
+                                    isSelectingInbox = false
+                                    selectedInboxIds.removeAll()
+                                }
+                            )
+                        }
+                    }
+                    LiquidGlassCapsuleButton(title: "归档", systemImage: "archivebox", size: .xs) {
+                        works.applyBatchWorkflowWithUndo(selected, action: "close")
+                        isSelectingInbox = false
+                        selectedInboxIds.removeAll()
+                    }
+                }
+            } onClear: {
+                isSelectingInbox = false
+                selectedInboxIds.removeAll()
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func boardBatchBar(boardTasks: [BoardTask]) -> some View {
+        let selected = boardTasks.filter { selectedBoardIds.contains($0.id) && works.canEditWorks($0.deviceId) }
+        let unconfirmedSelected = selected.filter { $0.status == .unconfirmed }
+        let snoozableSelected = selected.filter { $0.canSnooze }
+        let archivableSelected = selected.filter { $0.status != .closed }
+        let restorableSelected = selected.filter { $0.status == .closed }
+
+        if !selected.isEmpty {
+            batchActionShelf(count: selected.count) {
+                if !unconfirmedSelected.isEmpty {
+                    LiquidGlassProminentButton(title: "收下", systemImage: "checkmark", size: .xs) {
+                        works.applyBatchWorkflowWithUndo(unconfirmedSelected, action: "accept")
+                        isSelectingBoard = false
+                        selectedBoardIds.removeAll()
+                    }
+                }
+                if !snoozableSelected.isEmpty {
+                    LiquidGlassCapsuleButton(title: "暂缓", systemImage: "alarm", size: .xs) {
+                        snoozeTarget = SnoozeTarget(
+                            title: "批量暂缓 \(snoozableSelected.count) 项",
+                            currentSnoozedUntil: nil,
+                            tasks: snoozableSelected,
+                            onApplied: {
+                                isSelectingBoard = false
+                                selectedBoardIds.removeAll()
+                            }
+                        )
+                    }
+                }
+                if !archivableSelected.isEmpty {
+                    LiquidGlassCapsuleButton(title: "归档", systemImage: "archivebox", size: .xs) {
+                        works.applyBatchWorkflowWithUndo(archivableSelected, action: "close")
+                        isSelectingBoard = false
+                        selectedBoardIds.removeAll()
+                    }
+                }
+                if !restorableSelected.isEmpty {
+                    LiquidGlassCapsuleButton(title: "恢复", systemImage: "arrow.uturn.backward", size: .xs) {
+                        works.applyBatchWorkflowWithUndo(restorableSelected, action: "reopen")
+                        isSelectingBoard = false
+                        selectedBoardIds.removeAll()
+                    }
+                }
+            } onClear: {
+                isSelectingBoard = false
+                selectedBoardIds.removeAll()
+            }
+        }
+    }
+
+    private func batchActionShelf<Actions: View>(
+        count: Int,
+        @ViewBuilder actions: @escaping () -> Actions,
+        onClear: @escaping () -> Void
+    ) -> some View {
+        HStack(spacing: 8) {
+            Text("已选 \(count) 项")
+                .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
+                .foregroundStyle(LeverTheme.inkPrimary)
+                .fixedSize()
+
+            Spacer(minLength: 2)
+
+            LiquidGlassGroup(spacing: 6) {
+                HStack(spacing: 6) {
+                    actions()
+                }
+            }
+
+            Button {
+                Haptics.light()
+                onClear()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(LeverTheme.inkSecondary)
+                    .frame(width: 26, height: 26)
+                    .background(LeverTheme.surfaceInset, in: Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("取消选择")
+        }
+        .padding(.leading, 14)
+        .padding(.trailing, 10)
+        .padding(.vertical, 9)
+        .background(
+            Capsule()
+                .fill(LeverTheme.surfaceElevated.opacity(0.97))
+                .overlay(Capsule().strokeBorder(LeverTheme.hairlineStrong, lineWidth: 0.75))
+                .shadow(color: Color.black.opacity(0.18), radius: 14, x: 0, y: 6)
+        )
+        .padding(.horizontal, 16)
+        .padding(.bottom, 12)
+        .transition(.move(edge: .bottom).combined(with: .opacity))
     }
 
     private var inboxEmptyView: some View {
@@ -416,66 +991,113 @@ struct WorksView: View {
 
     // MARK: - Section 2: Board (Agent Queue Dock + Saved Views + Grouped Cards)
 
-    private func boardScrollView(tasks: [BoardTask]) -> some View {
-        let groups = groupedSections(filteredBoardTasks(from: tasks), by: effectiveGroup)
+    private func boardScrollView(
+        boardTasks: [BoardTask],
+        pendingTriageCount: Int,
+        now: Date
+    ) -> some View {
+        let groups = groupedSections(boardTasks, by: effectiveGroup)
+        let hasEditableBoardTasks = boardTasks.contains { works.canEditWorks($0.deviceId) }
 
         return ScrollView {
             LazyVStack(alignment: .leading, spacing: 14) {
-                boardControlsBar
+                boardControlsBar(
+                    pendingTriageCount: pendingTriageCount,
+                    hasEditableTasks: hasEditableBoardTasks
+                )
 
                 if !queueMetrics.isEmpty {
                     agentQueueDockStrip
                 }
 
                 if groups.isEmpty {
-                    boardEmptyView
+                    boardEmptyView(pendingTriageCount: pendingTriageCount)
                         .padding(.top, 40)
                         .padding(.horizontal, 20)
                 } else {
                     ForEach(groups, id: \.title) { sec in
                         let isCollapsed = collapsedGroups.contains(sec.title)
+                        let editableInGroup = sec.items.filter { works.canEditWorks($0.deviceId) }
+                        let groupSelectedCount = editableInGroup.filter { selectedBoardIds.contains($0.id) }.count
+                        let groupAllSelected = !editableInGroup.isEmpty && groupSelectedCount == editableInGroup.count
                         VStack(alignment: .leading, spacing: 8) {
-                            Button {
-                                Haptics.light()
-                                withAnimation(.spring(response: 0.26, dampingFraction: 0.88)) {
-                                    if isCollapsed {
-                                        collapsedGroups.remove(sec.title)
-                                    } else {
-                                        collapsedGroups.insert(sec.title)
+                            HStack(spacing: 8) {
+                                if isSelectingBoard && !editableInGroup.isEmpty {
+                                    Button {
+                                        Haptics.light()
+                                        if groupAllSelected {
+                                            for item in editableInGroup { selectedBoardIds.remove(item.id) }
+                                        } else {
+                                            for item in editableInGroup { selectedBoardIds.insert(item.id) }
+                                        }
+                                    } label: {
+                                        Image(systemName: groupAllSelected ? "checkmark.circle.fill" : (groupSelectedCount > 0 ? "minus.circle.fill" : "circle"))
+                                            .font(.system(size: 16, weight: .medium))
+                                            .foregroundStyle(groupSelectedCount > 0 ? LeverTheme.inkPrimary : LeverTheme.inkTertiary)
                                     }
+                                    .buttonStyle(.plain)
+                                    .accessibilityLabel("全选 \(sec.title)")
                                 }
-                            } label: {
-                                HStack(spacing: 6) {
-                                    if let st = sec.status {
-                                        TaskStatusDot(status: st)
-                                            .padding(.top, -5)
+
+                                Button {
+                                    Haptics.light()
+                                    withAnimation(.spring(response: 0.26, dampingFraction: 0.88)) {
+                                        if isCollapsed {
+                                            collapsedGroups.remove(sec.title)
+                                        } else {
+                                            collapsedGroups.insert(sec.title)
+                                        }
                                     }
-                                    Text(sec.title)
-                                        .font(.system(size: 13.5, weight: .semibold))
-                                        .foregroundStyle(LeverTheme.inkSecondary)
-                                    Text("\(sec.items.count)")
-                                        .font(.system(size: 12, weight: .medium).monospacedDigit())
-                                        .foregroundStyle(LeverTheme.inkTertiary)
-                                    Spacer()
-                                    Image(systemName: "chevron.right")
-                                        .font(.system(size: 11, weight: .semibold))
-                                        .foregroundStyle(LeverTheme.inkTertiary)
-                                        .rotationEffect(.degrees(isCollapsed ? 0 : 90))
+                                } label: {
+                                    HStack(spacing: 6) {
+                                        if let st = sec.status {
+                                            TaskStatusDot(status: st)
+                                                .padding(.top, -5)
+                                        }
+                                        Text(sec.title)
+                                            .font(.system(size: 13.5, weight: .semibold))
+                                            .foregroundStyle(LeverTheme.inkSecondary)
+                                        Text("\(sec.items.count)")
+                                            .font(.system(size: 12, weight: .medium).monospacedDigit())
+                                            .foregroundStyle(LeverTheme.inkTertiary)
+                                        Spacer()
+                                        Image(systemName: "chevron.right")
+                                            .font(.system(size: 11, weight: .semibold))
+                                            .foregroundStyle(LeverTheme.inkTertiary)
+                                            .rotationEffect(.degrees(isCollapsed ? 0 : 90))
+                                    }
+                                    .padding(.horizontal, 4)
+                                    .contentShape(Rectangle())
                                 }
-                                .padding(.horizontal, 4)
-                                .contentShape(Rectangle())
+                                .buttonStyle(.plain)
                             }
-                            .buttonStyle(.plain)
 
                             if !isCollapsed {
                                 VStack(spacing: 0) {
                                     ForEach(Array(sec.items.enumerated()), id: \.element.id) { idx, task in
+                                        let canSelect = works.canEditWorks(task.deviceId)
                                         BoardTaskRowView(
                                             works: works,
                                             task: task,
+                                            now: now,
                                             showDevice: devices.count > 1 && deviceFilter == nil,
-                                            onOpen: { selected = task },
-                                            onDispatch: { dispatchingTask = task }
+                                            isSelecting: isSelectingBoard,
+                                            isSelected: selectedBoardIds.contains(task.id),
+                                            onOpen: {
+                                                if isSelectingBoard {
+                                                    guard canSelect else { return }
+                                                    toggleBoardSelection(task.id)
+                                                } else {
+                                                    selected = task
+                                                }
+                                            },
+                                            onDispatch: { dispatchingTask = task },
+                                            onSnooze: { openSingleSnooze(task) },
+                                            onStartSelect: {
+                                                guard canSelect else { return }
+                                                isSelectingBoard = true
+                                                selectedBoardIds = [task.id]
+                                            }
                                         )
                                         if idx < sec.items.count - 1 {
                                             Rectangle()
@@ -500,7 +1122,7 @@ struct WorksView: View {
                 }
             }
             .padding(.top, tabStripHeight + 2)
-            .padding(.bottom, 28)
+            .padding(.bottom, isSelectingBoard ? 92 : 28)
         }
         .scrollDismissesKeyboard(.interactively)
         .onScrollGeometryChange(for: CGFloat.self) { geo in
@@ -516,7 +1138,7 @@ struct WorksView: View {
         .refreshable { await works.refresh(forceReconnect: true) }
     }
 
-    private var boardControlsBar: some View {
+    private func boardControlsBar(pendingTriageCount: Int, hasEditableTasks: Bool) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 7) {
                 filterCapsule(title: "全部", count: nil, selected: activeView == nil) {
@@ -533,12 +1155,51 @@ struct WorksView: View {
                     }
                 }
 
+                if pendingTriageCount > 0 {
+                    Button {
+                        Haptics.light()
+                        openTriageInbox()
+                    } label: {
+                        HStack(spacing: 4.5) {
+                            Image(systemName: "tray")
+                                .font(.system(size: 11, weight: .semibold))
+                            Text("待分诊")
+                                .font(.system(size: 12.5, weight: .medium))
+                            Text("\(pendingTriageCount)")
+                                .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                                .foregroundStyle(LeverTheme.inkSecondary)
+                        }
+                        .foregroundStyle(LeverTheme.inkPrimary)
+                        .padding(.horizontal, 11)
+                        .frame(height: 30)
+                        .background(
+                            Capsule()
+                                .fill(LeverTheme.surface)
+                                .overlay(Capsule().strokeBorder(LeverTheme.hairlineStrong, lineWidth: 0.6))
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+
                 if let resolved = resolvedTaskView, works.canEditWorks(resolved.device) {
                     LiquidGlassCapsuleButton(title: "编辑视图", systemImage: "slider.horizontal.3", size: .xs) {
                         editingView = EditingTaskView(deviceId: resolved.device, view: resolved.view)
                     }
                 } else {
                     boardFilterMenu
+                }
+
+                if hasEditableTasks {
+                    LiquidGlassCapsuleButton(
+                        title: isSelectingBoard ? "完成" : "批量",
+                        systemImage: isSelectingBoard ? nil : "checklist",
+                        size: .xs
+                    ) {
+                        withAnimation(.spring(response: 0.25, dampingFraction: 0.86)) {
+                            isSelectingBoard.toggle()
+                            if !isSelectingBoard { selectedBoardIds.removeAll() }
+                        }
+                    }
                 }
             }
             .padding(.horizontal, 16)
@@ -725,7 +1386,7 @@ struct WorksView: View {
         }
     }
 
-    private var boardEmptyView: some View {
+    private func boardEmptyView(pendingTriageCount: Int) -> some View {
         VStack(spacing: 12) {
             Image(systemName: "checklist")
                 .font(.system(size: 32, weight: .light))
@@ -735,12 +1396,24 @@ struct WorksView: View {
                 .font(.system(size: 15.5, weight: .semibold))
                 .foregroundStyle(LeverTheme.inkPrimary)
 
+            if pendingTriageCount > 0 && agentFilterId == nil && dueFilter.isEmpty {
+                Text("有 \(pendingTriageCount) 项同步或提议的待分诊任务，可在「需处理」中快速筛选收下或归档。")
+                    .font(.system(size: 13))
+                    .foregroundStyle(LeverTheme.inkSecondary)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 12)
+            }
+
             LiquidGlassGroup(spacing: 10) {
                 HStack(spacing: 10) {
                     if agentFilterId != nil || !dueFilter.isEmpty {
                         LiquidGlassCapsuleButton(title: "清除筛选", systemImage: "xmark", size: .sm) {
                             agentFilterId = nil
                             dueFilter = ""
+                        }
+                    } else if pendingTriageCount > 0 {
+                        LiquidGlassCapsuleButton(title: "查看待分诊 (\(pendingTriageCount))", systemImage: "tray", size: .sm) {
+                            openTriageInbox()
                         }
                     }
                     LiquidGlassProminentButton(title: "新建工作项", systemImage: "plus", size: .sm) {
@@ -1055,34 +1728,56 @@ private struct WorksFloatingTabBar: View {
 
 // MARK: - Inbox Triage Card (Desktop `TaskInbox` Parity + Native Liquid Glass Quick Actions)
 
+private enum InboxCardMode {
+    case pending(InboxReason)
+    case snoozed
+}
+
 private struct InboxTaskCard: View {
     @Bindable var works: WorksStore
     let task: BoardTask
-    let reason: InboxReason
+    let mode: InboxCardMode
+    let now: Date
     let showDevice: Bool
+    var isSelecting: Bool = false
+    var isSelected: Bool = false
     let onTap: () -> Void
     let onDispatch: () -> Void
+    let onSnooze: () -> Void
+    let onStartSelect: () -> Void
 
     private var editable: Bool { works.canEditWorks(task.deviceId) }
     private var online: Bool { works.isOnline(task.deviceId) }
     private var agentRec: ArchiveRecord? { works.agentRecord(task.deviceId, task.agentId) }
     private var allDay: String { works.allDayTime(for: task.deviceId) }
 
-    private var reasonPill: (text: String, tone: StatusPillTone) {
-        if reason == .deadline, task.deadlineUrgency(allDayTime: allDay) == .overdue {
-            return ("已逾期", .danger)
-        }
-        switch reason {
-        case .request: return ("需审批", .attention)
-        case .attention: return ("执行失败", .danger)
-        case .deadline: return ("即将截止", .attention)
-        case .review: return ("待验收", .running)
-        case .unconfirmed: return ("待确认提议", .neutral)
+    private var reasonPill: (text: String, icon: String, tone: StatusPillTone) {
+        switch mode {
+        case .snoozed:
+            let label = task.taskSnoozedUntil.map { TaskSnoozePreset.formatSnoozeLabel(untilMs: $0, now: now) } ?? "已暂缓"
+            return (label, "alarm", .neutral)
+        case .pending(let reason):
+            if reason == .deadline, task.deadlineUrgency(now: now, allDayTime: allDay) == .overdue {
+                return ("已逾期", reason.icon, .danger)
+            }
+            switch reason {
+            case .request: return ("需审批", reason.icon, .attention)
+            case .attention: return ("执行失败", reason.icon, .danger)
+            case .deadline: return ("即将截止", reason.icon, .attention)
+            case .snoozed: return ("暂缓到期", reason.icon, .attention)
+            case .review: return ("待验收", reason.icon, .running)
+            case .unconfirmed:
+                let label = task.record == "external" ? "待确认同步" : "待确认提议"
+                return (label, reason.icon, .neutral)
+            }
         }
     }
 
     private var previewText: String? {
-        if reason == .request, let req = works.pendingRequest(deviceId: task.deviceId, runId: task.execution?.runId) {
+        if case .snoozed = mode, let until = task.taskSnoozedUntil {
+            return "暂缓至 \(TaskSnoozePreset.formatSnoozeLabel(untilMs: until, now: now))"
+        }
+        if case .pending(.request) = mode, let req = works.pendingRequest(deviceId: task.deviceId, runId: task.execution?.runId) {
             if let t = req.text?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty { return t }
             if let title = req.title, !title.isEmpty { return title }
         }
@@ -1100,142 +1795,238 @@ private struct InboxTaskCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Button(action: onTap) {
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack(spacing: 6) {
-                        WorkbenchStatusPill(text: reasonPill.text, systemImage: reason.icon, tone: reasonPill.tone)
-
-                        if let dlText = task.deadlineLabel(allDayTime: allDay) {
-                            let urg = task.deadlineUrgency(allDayTime: allDay)
-                            WorkbenchStatusPill(
-                                text: dlText,
-                                systemImage: "calendar.badge.clock",
-                                tone: urg == .overdue ? .danger : (urg == .today ? .attention : .neutral)
+                HStack(alignment: .top, spacing: 10) {
+                    if isSelecting {
+                        Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                            .font(.system(size: 18, weight: .medium))
+                            .foregroundStyle(
+                                editable
+                                    ? (isSelected ? LeverTheme.inkPrimary : LeverTheme.inkTertiary)
+                                    : LeverTheme.inkTertiary.opacity(0.35)
                             )
-                        }
-
-                        if !task.project.isEmpty || !task.reference.isEmpty {
-                            Text([task.project, task.reference].filter { !$0.isEmpty }.joined(separator: " "))
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(LeverTheme.inkTertiary)
-                                .lineLimit(1)
-                        }
-
-                        Spacer(minLength: 4)
-
-                        if let rec = agentRec {
-                            AgentAvatarView(
-                                name: rec.title ?? "AG",
-                                avatar: rec.avatar,
-                                avatarSpec: rec.avatarSpec,
-                                deviceId: task.deviceId,
-                                store: works.store,
-                                seed: rec.id,
-                                size: 24
-                            )
-                        } else if showDevice, let devName = works.device(task.deviceId)?.name {
-                            Text(devName)
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(LeverTheme.inkTertiary)
-                        }
+                            .padding(.top, 2)
                     }
 
-                    Text(task.title)
-                        .font(.system(size: 15.5, weight: .semibold))
-                        .foregroundStyle(LeverTheme.inkPrimary)
-                        .lineLimit(2)
-                        .multilineTextAlignment(.leading)
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 6) {
+                            WorkbenchStatusPill(text: reasonPill.text, systemImage: reasonPill.icon, tone: reasonPill.tone)
 
-                    if let previewText {
-                        Text(previewText)
-                            .font(.system(size: 13))
-                            .foregroundStyle(LeverTheme.inkSecondary)
+                            if let dlText = task.deadlineLabel(now: now, allDayTime: allDay) {
+                                let urg = task.deadlineUrgency(now: now, allDayTime: allDay)
+                                WorkbenchStatusPill(
+                                    text: dlText,
+                                    systemImage: "calendar.badge.clock",
+                                    tone: urg == .overdue ? .danger : (urg == .today ? .attention : .neutral)
+                                )
+                            }
+
+                            if !task.project.isEmpty || !task.reference.isEmpty {
+                                Text([task.project, task.reference].filter { !$0.isEmpty }.joined(separator: " "))
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundStyle(LeverTheme.inkTertiary)
+                                    .lineLimit(1)
+                            }
+
+                            Spacer(minLength: 4)
+
+                            if let rec = agentRec {
+                                AgentAvatarView(
+                                    name: rec.title ?? "AG",
+                                    avatar: rec.avatar,
+                                    avatarSpec: rec.avatarSpec,
+                                    deviceId: task.deviceId,
+                                    store: works.store,
+                                    seed: rec.id,
+                                    size: 24
+                                )
+                            } else if showDevice, let devName = works.device(task.deviceId)?.name {
+                                Text(devName)
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(LeverTheme.inkTertiary)
+                            }
+                        }
+
+                        Text(task.title)
+                            .font(.system(size: 15.5, weight: .semibold))
+                            .foregroundStyle(LeverTheme.inkPrimary)
                             .lineLimit(2)
                             .multilineTextAlignment(.leading)
+
+                        if let previewText {
+                            Text(previewText)
+                                .font(.system(size: 13))
+                                .foregroundStyle(LeverTheme.inkSecondary)
+                                .lineLimit(2)
+                                .multilineTextAlignment(.leading)
+                        }
                     }
                 }
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
 
-            LiquidGlassGroup(spacing: 8) {
-                HStack(spacing: 8) {
-                    quickActions
-                    Spacer(minLength: 0)
+            if !isSelecting {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LiquidGlassGroup(spacing: 8) {
+                        HStack(spacing: 8) {
+                            quickActions
+                        }
+                    }
                 }
+                .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
             }
         }
         .padding(14)
         .background(
             RoundedRectangle(cornerRadius: 15, style: .continuous)
-                .fill(LeverTheme.surface)
+                .fill(isSelected ? LeverTheme.surfaceInset : LeverTheme.surface)
                 .overlay(
                     RoundedRectangle(cornerRadius: 15, style: .continuous)
-                        .strokeBorder(LeverTheme.hairline, lineWidth: 0.5)
+                        .strokeBorder(
+                            isSelected ? LeverTheme.inkPrimary.opacity(0.45) : LeverTheme.hairline,
+                            lineWidth: isSelected ? 1 : 0.5
+                        )
                 )
         )
+        .contextMenu {
+            if editable {
+                Button(action: onStartSelect) {
+                    Label("批量选择", systemImage: "checklist")
+                }
+                if task.status == .unconfirmed {
+                    Button {
+                        works.applyWorkflowWithUndo(task, action: "accept")
+                    } label: {
+                        Label("收下待办", systemImage: "checkmark")
+                    }
+                }
+                if task.canSnooze {
+                    Button(action: onSnooze) {
+                        Label(task.isTaskSnoozed(now: now) ? "调整暂缓时间…" : "暂缓处理…", systemImage: "alarm")
+                    }
+                    if task.isTaskSnoozed(now: now) {
+                        Button {
+                            works.applyWorkflowWithUndo(task, action: "unsnooze")
+                        } label: {
+                            Label("立即唤回", systemImage: "bell")
+                        }
+                    }
+                }
+                if task.canHandOff && online {
+                    Button(action: onDispatch) {
+                        Label("交给 Agent / 入队…", systemImage: "paperplane")
+                    }
+                }
+                Divider()
+                Button(role: .destructive) {
+                    works.applyWorkflowWithUndo(task, action: "close")
+                } label: {
+                    Label("关闭归档", systemImage: "archivebox")
+                }
+            }
+        }
     }
 
     @ViewBuilder
     private var quickActions: some View {
-        switch reason {
-        case .unconfirmed:
+        switch mode {
+        case .snoozed:
             if editable {
-                LiquidGlassProminentButton(title: "收下", systemImage: "checkmark", size: .xs) {
-                    works.workflow(task, "accept")
+                LiquidGlassProminentButton(title: "立即唤回", systemImage: "bell", size: .xs) {
+                    works.applyWorkflowWithUndo(task, action: "unsnooze")
                 }
-                if online {
-                    LiquidGlassCapsuleButton(title: "交给 Agent", systemImage: "paperplane", size: .xs, action: onDispatch)
-                }
-                LiquidGlassCapsuleButton(title: "忽略", size: .xs) {
-                    works.workflow(task, "close")
+                LiquidGlassCapsuleButton(title: "调整时间", systemImage: "alarm", size: .xs, action: onSnooze)
+                LiquidGlassCapsuleButton(title: "归档", systemImage: "archivebox", size: .xs) {
+                    works.applyWorkflowWithUndo(task, action: "close")
                 }
             }
 
-        case .review:
-            if editable {
-                LiquidGlassProminentButton(title: "验收完成", systemImage: "checkmark.circle.fill", size: .xs) {
-                    works.setDone(task, true)
+        case .pending(let reason):
+            switch reason {
+            case .unconfirmed:
+                if editable {
+                    LiquidGlassProminentButton(title: "收下", systemImage: "checkmark", size: .xs) {
+                        works.applyWorkflowWithUndo(task, action: "accept")
+                    }
+                    LiquidGlassCapsuleButton(title: "暂缓", systemImage: "alarm", size: .xs, action: onSnooze)
+                    if online {
+                        LiquidGlassCapsuleButton(title: "交给 Agent", systemImage: "paperplane", size: .xs, action: onDispatch)
+                    }
+                    LiquidGlassCapsuleButton(title: "归档", systemImage: "archivebox", size: .xs) {
+                        works.applyWorkflowWithUndo(task, action: "close")
+                    }
                 }
-            }
-            if let execution = task.execution {
-                LiquidGlassCapsuleButton(title: "查看对话", systemImage: "bubble.left", size: .xs) {
-                    openChat(execution)
-                }
-            }
-            if editable {
-                LiquidGlassCapsuleButton(title: "退回待办", size: .xs) {
-                    works.workflow(task, "todo")
-                }
-            }
 
-        case .request, .attention:
-            if let execution = task.execution {
-                LiquidGlassProminentButton(
-                    title: reason == .request ? "前往审批" : "查看对话",
-                    systemImage: "arrow.up.right",
-                    size: .xs
-                ) {
-                    openChat(execution)
+            case .snoozed:
+                if editable {
+                    LiquidGlassProminentButton(
+                        title: task.status == .unconfirmed ? "收下" : "回到待办",
+                        systemImage: "checkmark",
+                        size: .xs
+                    ) {
+                        let action = task.status == .unconfirmed ? "accept" : "unsnooze"
+                        works.applyWorkflowWithUndo(task, action: action)
+                    }
+                    LiquidGlassCapsuleButton(title: "再次暂缓", systemImage: "alarm", size: .xs, action: onSnooze)
+                    if online && task.canHandOff {
+                        LiquidGlassCapsuleButton(title: "交给 Agent", systemImage: "paperplane", size: .xs, action: onDispatch)
+                    }
+                    LiquidGlassCapsuleButton(title: "归档", systemImage: "archivebox", size: .xs) {
+                        works.applyWorkflowWithUndo(task, action: "close")
+                    }
                 }
-            } else if editable && online && task.canHandOff {
-                LiquidGlassProminentButton(title: "交给 Agent", systemImage: "paperplane", size: .xs, action: onDispatch)
-            }
-            if editable {
-                LiquidGlassCapsuleButton(title: "标记完成", systemImage: "checkmark", size: .xs) {
-                    works.setDone(task, true)
-                }
-            }
 
-        case .deadline:
-            if editable && online && task.canHandOff {
-                LiquidGlassProminentButton(title: "交给 Agent", systemImage: "paperplane", size: .xs, action: onDispatch)
-            }
-            if editable {
-                LiquidGlassCapsuleButton(title: "顺延明天", systemImage: "calendar.badge.plus", size: .xs) {
-                    postponeTomorrow()
+            case .review:
+                if editable {
+                    LiquidGlassProminentButton(title: "验收完成", systemImage: "checkmark.circle.fill", size: .xs) {
+                        works.setDone(task, true)
+                    }
                 }
-                LiquidGlassCapsuleButton(title: "完成", systemImage: "checkmark", size: .xs) {
-                    works.setDone(task, true)
+                if let execution = task.execution {
+                    LiquidGlassCapsuleButton(title: "查看对话", systemImage: "bubble.left", size: .xs) {
+                        openChat(execution)
+                    }
+                }
+                if editable {
+                    LiquidGlassCapsuleButton(title: "暂缓", systemImage: "alarm", size: .xs, action: onSnooze)
+                    LiquidGlassCapsuleButton(title: "退回待办", size: .xs) {
+                        works.workflow(task, "todo")
+                    }
+                }
+
+            case .request, .attention:
+                if let execution = task.execution {
+                    LiquidGlassProminentButton(
+                        title: reason == .request ? "前往审批" : "查看对话",
+                        systemImage: "arrow.up.right",
+                        size: .xs
+                    ) {
+                        openChat(execution)
+                    }
+                } else if editable && online && task.canHandOff {
+                    LiquidGlassProminentButton(title: "交给 Agent", systemImage: "paperplane", size: .xs, action: onDispatch)
+                }
+                if editable {
+                    LiquidGlassCapsuleButton(title: "标记完成", systemImage: "checkmark", size: .xs) {
+                        works.setDone(task, true)
+                    }
+                    if reason == .attention {
+                        LiquidGlassCapsuleButton(title: "暂缓", systemImage: "alarm", size: .xs, action: onSnooze)
+                    }
+                }
+
+            case .deadline:
+                if editable && online && task.canHandOff {
+                    LiquidGlassProminentButton(title: "交给 Agent", systemImage: "paperplane", size: .xs, action: onDispatch)
+                }
+                if editable {
+                    LiquidGlassCapsuleButton(title: "暂缓", systemImage: "alarm", size: .xs, action: onSnooze)
+                    LiquidGlassCapsuleButton(title: "顺延明天", systemImage: "calendar.badge.plus", size: .xs) {
+                        postponeTomorrow()
+                    }
+                    LiquidGlassCapsuleButton(title: "完成", systemImage: "checkmark", size: .xs) {
+                        works.setDone(task, true)
+                    }
                 }
             }
         }
@@ -1265,9 +2056,14 @@ private struct InboxTaskCard: View {
 private struct BoardTaskRowView: View {
     @Bindable var works: WorksStore
     let task: BoardTask
+    let now: Date
     let showDevice: Bool
+    var isSelecting: Bool = false
+    var isSelected: Bool = false
     let onOpen: () -> Void
     let onDispatch: () -> Void
+    let onSnooze: () -> Void
+    let onStartSelect: () -> Void
 
     private var editable: Bool { works.canEditWorks(task.deviceId) }
     private var agentRec: ArchiveRecord? { works.agentRecord(task.deviceId, task.agentId) }
@@ -1275,7 +2071,23 @@ private struct BoardTaskRowView: View {
 
     var body: some View {
         HStack(alignment: .center, spacing: 11) {
-            statusToggleButton
+            if isSelecting {
+                Button(action: onOpen) {
+                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 18, weight: .medium))
+                        .foregroundStyle(
+                            editable
+                                ? (isSelected ? LeverTheme.inkPrimary : LeverTheme.inkTertiary)
+                                : LeverTheme.inkTertiary.opacity(0.35)
+                        )
+                        .frame(width: 24, height: 24)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!editable)
+            } else {
+                statusToggleButton
+            }
 
             Button(action: onOpen) {
                 HStack(alignment: .center, spacing: 0) {
@@ -1295,28 +2107,59 @@ private struct BoardTaskRowView: View {
             }
             .buttonStyle(.plain)
 
-            trailingAccessory
+            if !isSelecting {
+                trailingAccessory
+            }
         }
         .padding(.horizontal, 13)
         .padding(.vertical, 11)
+        .background(isSelected ? LeverTheme.surfaceInset : Color.clear)
         .contextMenu {
             if editable {
+                Button(action: onStartSelect) {
+                    Label("批量选择", systemImage: "checklist")
+                }
+                if task.status == .unconfirmed {
+                    Button {
+                        works.applyWorkflowWithUndo(task, action: "accept")
+                    } label: {
+                        Label("收下待办", systemImage: "checkmark")
+                    }
+                }
                 if task.canHandOff && works.isOnline(task.deviceId) {
                     Button(action: onDispatch) {
                         Label("交给 Agent / 入队…", systemImage: "paperplane")
                     }
                 }
-                if task.status != .done {
+                if task.canSnooze {
+                    Button(action: onSnooze) {
+                        Label(task.isTaskSnoozed(now: now) ? "调整暂缓时间…" : "暂缓处理…", systemImage: "alarm")
+                    }
+                    if task.isTaskSnoozed(now: now) {
+                        Button {
+                            works.applyWorkflowWithUndo(task, action: "unsnooze")
+                        } label: {
+                            Label("立即唤回", systemImage: "bell")
+                        }
+                    }
+                }
+                if task.status != .done && task.status != .closed {
                     Button {
                         works.setDone(task, true)
                     } label: {
                         Label("标记完成", systemImage: "checkmark.circle")
                     }
-                } else {
+                } else if task.status == .done {
                     Button {
                         works.setDone(task, false)
                     } label: {
                         Label("重新打开", systemImage: "arrow.uturn.backward")
+                    }
+                } else if task.status == .closed {
+                    Button {
+                        works.applyWorkflowWithUndo(task, action: "reopen")
+                    } label: {
+                        Label("恢复工作项", systemImage: "arrow.uturn.backward")
                     }
                 }
                 if task.record != "automation" && task.status != .done && task.status != .closed {
@@ -1332,7 +2175,7 @@ private struct BoardTaskRowView: View {
                 if task.status != .closed && task.status != .done {
                     Divider()
                     Button(role: .destructive) {
-                        works.workflow(task, "close")
+                        works.applyWorkflowWithUndo(task, action: "close")
                     } label: {
                         Label("关闭归档", systemImage: "archivebox")
                     }
@@ -1363,12 +2206,25 @@ private struct BoardTaskRowView: View {
 
     @ViewBuilder
     private var metadataRow: some View {
-        let dlLabel = task.deadlineLabel(allDayTime: allDay)
+        let dlLabel = task.deadlineLabel(now: now, allDayTime: allDay)
+        let snoozeLabel: String? = task.isTaskSnoozed(now: now)
+            ? task.taskSnoozedUntil.map { TaskSnoozePreset.formatSnoozeLabel(untilMs: $0, now: now) }
+            : nil
         let pBadge = priorityMeta(task.priority)
-        let hasMeta = pBadge != nil || dlLabel != nil || task.queue != nil || !task.project.isEmpty || !task.source.isEmpty || (showDevice && works.device(task.deviceId) != nil)
+        let hasMeta = pBadge != nil || dlLabel != nil || snoozeLabel != nil || task.queue != nil || !task.project.isEmpty || !task.source.isEmpty || (showDevice && works.device(task.deviceId) != nil)
 
         if hasMeta {
             HStack(spacing: 6) {
+                if let snoozeLabel {
+                    HStack(spacing: 2.5) {
+                        Image(systemName: "alarm")
+                            .font(.system(size: 9.5))
+                        Text(snoozeLabel)
+                    }
+                    .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                    .foregroundStyle(LeverTheme.inkSecondary)
+                }
+
                 if let pBadge {
                     HStack(spacing: 2.5) {
                         Image(systemName: "flag.fill")
@@ -1956,6 +2812,30 @@ private struct WorksManageSheet: View {
                                             Text(err)
                                                 .font(.system(size: 12))
                                                 .foregroundStyle(LeverTheme.approvalAmber)
+                                        }
+
+                                        VStack(alignment: .leading, spacing: 5) {
+                                            HStack(spacing: 8) {
+                                                Text("同步后进入")
+                                                    .font(.system(size: 12, weight: .medium))
+                                                    .foregroundStyle(LeverTheme.inkSecondary)
+                                                    .fixedSize()
+                                                MonochromeSegmentedControl(
+                                                    options: [("triage", "先入待分诊"), ("todo", "直接入待办")],
+                                                    selection: Binding(
+                                                        get: { source.intakeMode == "todo" ? "todo" : "triage" },
+                                                        set: { mode in
+                                                            guard mode != (source.intakeMode ?? "triage") else { return }
+                                                            run { try await works.setSourceIntakeMode(selectedDevice, source, mode) }
+                                                        }
+                                                    )
+                                                )
+                                                .disabled(!adminOnline)
+                                                .opacity(adminOnline ? 1 : 0.5)
+                                            }
+                                            Text("选择先进入「需处理」待确认，避免无关同步项直接涌入看板。")
+                                                .font(.system(size: 11.5))
+                                                .foregroundStyle(LeverTheme.inkTertiary)
                                         }
 
                                         HStack(spacing: 8) {

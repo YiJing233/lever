@@ -34,6 +34,13 @@ enum JSONValue: Codable, Sendable, Hashable {
     }
     var string: String? { if case .string(let s) = self { return s }; return nil }
     var bool: Bool? { if case .bool(let b) = self { return b }; return nil }
+    var int64: Int64? {
+        switch self {
+        case .int(let v): return v
+        case .number(let v): return Int64(v)
+        default: return nil
+        }
+    }
     var array: [JSONValue]? { if case .array(let a) = self { return a }; return nil }
 
     /// The text of a document, for search and previews.
@@ -120,6 +127,7 @@ struct ExternalTask: Codable, Sendable, Hashable, Identifiable {
     let id: String
     let source: String
     let project: String
+    var intakeMode: String? = nil
     let reference: String
     let kind: String
     let state: String
@@ -159,6 +167,7 @@ struct TaskWorkflow: Codable, Sendable, Hashable {
     let taskId: String
     var accepted: Bool
     var closed: Bool
+    var snoozedUntil: Int64? = nil
     var queue: TaskQueueEntry? = nil
 }
 
@@ -190,6 +199,7 @@ struct TaskSource: Codable, Sendable, Hashable, Identifiable {
     let contributionId: String
     var name: String
     var summary: String? = nil
+    var intakeMode: String? = nil
     var enabled: Bool
     var pluginEnabled: Bool
     var syncPending: Bool
