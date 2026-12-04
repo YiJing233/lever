@@ -8,6 +8,7 @@ final class LeverAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificatio
     weak var store: LeverStore?
     private var bufferedPushPayload: String?
     private var bufferedMarkReadPayload: String?
+    private var bufferedApproval: (payload: String, allow: Bool)?
     private var bufferedDeadline: (deviceId: String, taskId: String)?
 
     @MainActor
@@ -20,6 +21,10 @@ final class LeverAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificatio
         if let markPayload = bufferedMarkReadPayload {
             bufferedMarkReadPayload = nil
             store.handleNotificationMarkRead(leverPayload: markPayload)
+        }
+        if let approval = bufferedApproval {
+            bufferedApproval = nil
+            store.handleNotificationApproval(leverPayload: approval.payload, allow: approval.allow)
         }
         if let deadline = bufferedDeadline {
             bufferedDeadline = nil
@@ -42,6 +47,8 @@ final class LeverAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificatio
     }
 
     private func registerNotificationCategories(center: UNUserNotificationCenter) {
+        let approveAction = UNNotificationAction(identifier: "LEVER_APPROVE", title: "允许", options: [])
+        let denyAction = UNNotificationAction(identifier: "LEVER_DENY", title: "拒绝", options: [.destructive])
         let openHandle = UNNotificationAction(identifier: "LEVER_OPEN", title: "前往处理", options: [.foreground])
         let openView = UNNotificationAction(identifier: "LEVER_OPEN", title: "打开查看", options: [.foreground])
         let markRead = UNNotificationAction(identifier: "LEVER_MARK_READ", title: "标为已读", options: [])
@@ -49,11 +56,12 @@ final class LeverAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificatio
         let snooze15 = UNNotificationAction(identifier: "LEVER_SNOOZE_15", title: "推迟 15 分钟", options: [])
         let snooze60 = UNNotificationAction(identifier: "LEVER_SNOOZE_60", title: "推迟 1 小时", options: [])
 
+        let approvalCat = UNNotificationCategory(identifier: "LEVER_APPROVAL", actions: [approveAction, denyAction, openHandle], intentIdentifiers: [])
         let reqCat = UNNotificationCategory(identifier: "LEVER_REQUEST", actions: [openHandle], intentIdentifiers: [])
         let failCat = UNNotificationCategory(identifier: "LEVER_FAILURE", actions: [openView], intentIdentifiers: [])
         let resCat = UNNotificationCategory(identifier: "LEVER_RESULT", actions: [openView, markRead], intentIdentifiers: [])
         let deadlineCat = UNNotificationCategory(identifier: "LEVER_DEADLINE", actions: [openWorks, snooze15, snooze60], intentIdentifiers: [])
-        center.setNotificationCategories([reqCat, failCat, resCat, deadlineCat])
+        center.setNotificationCategories([approvalCat, reqCat, failCat, resCat, deadlineCat])
     }
 
     func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
@@ -131,15 +139,34 @@ final class LeverAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificatio
         }
 
         if let payload = userInfo["lever"] as? String {
-            await MainActor.run { [weak self] in
-                guard let self else { return }
-                if actionId == "LEVER_MARK_READ" {
+            if actionId == "LEVER_APPROVE" || actionId == "LEVER_DENY" {
+                let allow = actionId == "LEVER_APPROVE"
+                await LeverBackgroundApproval.withBackgroundTask(name: "lever.notif.approval") { [weak self] in
+                    guard let self else { return }
                     if let store = self.store {
-                        store.handleNotificationMarkRead(leverPayload: payload)
+                        _ = await store.performNotificationApproval(leverPayload: payload, allow: allow)
+                    } else {
+                        let ok = await LeverBackgroundApproval.submitNotificationApproval(
+                            leverPayload: payload,
+                            allow: allow
+                        )
+                        if !ok {
+                            self.bufferedApproval = (payload, allow)
+                        }
+                    }
+                }
+            } else if actionId == "LEVER_MARK_READ" {
+                await LeverBackgroundApproval.withBackgroundTask(name: "lever.notif.markread") { [weak self] in
+                    guard let self else { return }
+                    if let store = self.store {
+                        await store.performNotificationMarkRead(leverPayload: payload)
                     } else {
                         self.bufferedMarkReadPayload = payload
                     }
-                } else {
+                }
+            } else {
+                await MainActor.run { [weak self] in
+                    guard let self else { return }
                     if let store = self.store {
                         store.handlePushOpened(leverPayload: payload)
                     } else {

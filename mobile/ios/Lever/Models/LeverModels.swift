@@ -1240,6 +1240,9 @@ struct PushNotice: Codable, Sendable, Equatable {
     let runId: String?
     let requestId: String?
     let kind: String
+    let requestKind: String?
+    let allowOptionId: String?
+    let denyOptionId: String?
     let deviceName: String?
     let agentId: String?
     let agentName: String?

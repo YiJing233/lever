@@ -12,6 +12,9 @@ struct DecryptedPushNotice: Codable, Sendable, Equatable {
     let sessionId: String?
     let runId: String?
     let requestId: String?
+    let requestKind: String?
+    let allowOptionId: String?
+    let denyOptionId: String?
     let kind: String
     let deviceName: String?
     let agentId: String?
@@ -89,7 +92,7 @@ enum LeverPushCrypto {
         let fallbackBody: String
         switch notice.kind {
         case "request":
-            category = "LEVER_REQUEST"
+            category = notice.requestKind == "question" ? "LEVER_REQUEST" : "LEVER_APPROVAL"
             fallbackBody = "有请求等待你处理"
         case "failure":
             category = "LEVER_FAILURE"

@@ -398,9 +398,26 @@ func (h *Hub) enrichPushNotice(ctx context.Context, notice *p.PushNotice, source
 	switch notice.Kind {
 	case "request":
 		if r.Type == "question" {
+			notice.RequestKind = "question"
 			notice.Summary = "等待你回答，点击处理"
 		} else {
-			notice.Summary = "等待你审批，点击处理"
+			notice.RequestKind = "approval"
+			if strings.TrimSpace(r.Title) != "" {
+				notice.Summary = clipRunes(r.Title, 80)
+			} else {
+				notice.Summary = "等待你审批，点击处理"
+			}
+			if r.AllowOnce != nil && r.AllowOnce.OptionID != "" {
+				notice.AllowOptionID = r.AllowOnce.OptionID
+			}
+			for _, opt := range r.Options {
+				if opt.Allow && notice.AllowOptionID == "" {
+					notice.AllowOptionID = opt.ID
+				}
+				if !opt.Allow && notice.DenyOptionID == "" {
+					notice.DenyOptionID = opt.ID
+				}
+			}
 		}
 	case "failure":
 		if r.Status == "interrupted" {

@@ -284,19 +284,22 @@ type ArchivePage struct {
 // Sealed end-to-end with the phone's push key before crossing APNs/FCM or a
 // push relay. Never includes raw prompts, commands, or message bodies.
 type PushNotice struct {
-	HubID        string `json:"hubId"`
-	SpaceID      string `json:"spaceId"`
-	DeviceID     string `json:"deviceId"`
-	ChatID       string `json:"chatId,omitempty"`
-	SessionID    string `json:"sessionId,omitempty"`
-	RunID        string `json:"runId,omitempty"`
-	RequestID    string `json:"requestId,omitempty"`
-	Kind         string `json:"kind"`
-	DeviceName   string `json:"deviceName,omitempty"`
-	AgentID      string `json:"agentId,omitempty"`
-	AgentName    string `json:"agentName,omitempty"`
-	SessionTitle string `json:"sessionTitle,omitempty"`
-	Summary      string `json:"summary,omitempty"`
+	HubID         string `json:"hubId"`
+	SpaceID       string `json:"spaceId"`
+	DeviceID      string `json:"deviceId"`
+	ChatID        string `json:"chatId,omitempty"`
+	SessionID     string `json:"sessionId,omitempty"`
+	RunID         string `json:"runId,omitempty"`
+	RequestID     string `json:"requestId,omitempty"`
+	RequestKind   string `json:"requestKind,omitempty"`
+	AllowOptionID string `json:"allowOptionId,omitempty"`
+	DenyOptionID  string `json:"denyOptionId,omitempty"`
+	Kind          string `json:"kind"`
+	DeviceName    string `json:"deviceName,omitempty"`
+	AgentID       string `json:"agentId,omitempty"`
+	AgentName     string `json:"agentName,omitempty"`
+	SessionTitle  string `json:"sessionTitle,omitempty"`
+	Summary       string `json:"summary,omitempty"`
 }
 type FirebaseClient struct {
 	ProjectID string `json:"projectId"`

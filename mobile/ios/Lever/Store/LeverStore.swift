@@ -423,6 +423,7 @@ final class LeverStore {
            let decoded = try? JSONDecoder().decode(PushTargets.self, from: rawTargets) {
             pushTargets = decoded
         }
+        LiveActivityCoordinator.shared.store = self
         LiveActivityCoordinator.shared.onDiagnosticsChanged = { [weak self] diag in
             self?.liveActivityDiagnostics = diag
         }
@@ -802,28 +803,136 @@ final class LeverStore {
     }
 
     func handleNotificationMarkRead(leverPayload: String) {
-        guard isPaired else { return }
         Task {
-            guard let notice = try? await bridge.openPush(payload: leverPayload) else { return }
-            await refreshAll(silent: true)
-            let records = mergedIndex(for: notice.deviceId)
-            if let sid = notice.sessionId, !sid.isEmpty,
-               let sess = records.first(where: { $0.kind == "session" && $0.id == sid }) {
-                let seq = max(sess.unreadSequence ?? 0, sess.sequence ?? 0)
-                if seq > 0 {
-                    markSessionsRead(deviceId: notice.deviceId, marks: [ReadMark(sessionId: sid, sequence: seq)])
-                }
-            } else if let chatId = notice.chatId, !chatId.isEmpty {
-                let marks = records
-                    .filter { $0.kind == "session" && $0.chatId == chatId }
-                    .compactMap { s -> ReadMark? in
-                        let seq = max(s.unreadSequence ?? 0, s.sequence ?? 0)
-                        return seq > 0 ? ReadMark(sessionId: s.id, sequence: seq) : nil
-                    }
-                if !marks.isEmpty {
-                    markSessionsRead(deviceId: notice.deviceId, marks: marks)
-                }
+            await performNotificationMarkRead(leverPayload: leverPayload)
+        }
+    }
+
+    func performNotificationMarkRead(leverPayload: String) async {
+        guard isPaired else { return }
+        guard let notice = try? await bridge.openPush(payload: leverPayload) else { return }
+        await refreshAll(silent: true)
+        let records = mergedIndex(for: notice.deviceId)
+        if let sid = notice.sessionId, !sid.isEmpty,
+           let sess = records.first(where: { $0.kind == "session" && $0.id == sid }) {
+            let seq = max(sess.unreadSequence ?? 0, sess.sequence ?? 0)
+            if seq > 0 {
+                markSessionsRead(deviceId: notice.deviceId, marks: [ReadMark(sessionId: sid, sequence: seq)])
             }
+        } else if let chatId = notice.chatId, !chatId.isEmpty {
+            let marks = records
+                .filter { $0.kind == "session" && $0.chatId == chatId }
+                .compactMap { s -> ReadMark? in
+                    let seq = max(s.unreadSequence ?? 0, s.sequence ?? 0)
+                    return seq > 0 ? ReadMark(sessionId: s.id, sequence: seq) : nil
+                }
+            if !marks.isEmpty {
+                markSessionsRead(deviceId: notice.deviceId, marks: marks)
+            }
+        }
+    }
+
+    func handleNotificationApproval(leverPayload: String, allow: Bool) {
+        Task {
+            _ = await performNotificationApproval(leverPayload: leverPayload, allow: allow)
+        }
+    }
+
+    @discardableResult
+    func performNotificationApproval(leverPayload: String, allow: Bool) async -> Bool {
+        bridge.start()
+        guard let notice = try? await bridge.openPush(payload: leverPayload),
+              let requestId = notice.requestId, !requestId.isEmpty else {
+            return false
+        }
+        let targetSpace: String
+        if !notice.spaceId.isEmpty {
+            targetSpace = "/api/spaces/\(notice.spaceId)"
+        } else if let current = spacePath {
+            targetSpace = current
+        } else if let resolved = try? await LeverBackgroundApproval.resolveSpacePath() {
+            targetSpace = resolved
+        } else {
+            return false
+        }
+        let chatId = notice.chatId ?? ""
+        let chatRec = mergedIndex(for: notice.deviceId).first { $0.kind == "chat" && $0.id == chatId }
+        let optionId = allow ? notice.allowOptionId : notice.denyOptionId
+        let intent = CommandIntent(
+            privateFlag: (chatRec?.isPrivate == true) ? true : nil,
+            id: UUID().uuidString.lowercased(),
+            kind: "answer",
+            deviceId: notice.deviceId,
+            agentId: nil,
+            workingCopyId: nil,
+            chatId: chatId.isEmpty ? nil : chatId,
+            sessionId: notice.sessionId,
+            runId: nil,
+            requestId: requestId,
+            operation: nil,
+            delivery: nil,
+            text: nil,
+            selection: nil,
+            answer: RequestAnswer(allow: allow, optionId: optionId, answers: nil)
+        )
+        do {
+            _ = try await enqueueDurableCommand(intent, space: targetSpace)
+            showBanner(allow ? "已通过通知允许操作" : "已通过通知拒绝操作")
+            await refreshAll(silent: true)
+            return true
+        } catch {
+            // Outbox already holds transient failures for retry.
+            return false
+        }
+    }
+
+    @discardableResult
+    func performLiveActivityApproval(
+        deviceId: String,
+        chatId: String,
+        sessionId: String,
+        requestId: String,
+        allow: Bool,
+        optionId: String?
+    ) async -> Bool {
+        guard !deviceId.isEmpty, !requestId.isEmpty else { return false }
+        bridge.start()
+        let targetSpace: String
+        if let current = spacePath {
+            targetSpace = current
+        } else if let resolved = try? await LeverBackgroundApproval.resolveSpacePath() {
+            targetSpace = resolved
+        } else {
+            return false
+        }
+        let chatRec = mergedIndex(for: deviceId).first { $0.kind == "chat" && $0.id == chatId }
+        let intent = CommandIntent(
+            privateFlag: (chatRec?.isPrivate == true) ? true : nil,
+            id: UUID().uuidString.lowercased(),
+            kind: "answer",
+            deviceId: deviceId,
+            agentId: nil,
+            workingCopyId: nil,
+            chatId: chatId.isEmpty ? nil : chatId,
+            sessionId: sessionId.isEmpty ? nil : sessionId,
+            runId: nil,
+            requestId: requestId,
+            operation: nil,
+            delivery: nil,
+            text: nil,
+            selection: nil,
+            answer: RequestAnswer(allow: allow, optionId: optionId, answers: nil)
+        )
+        do {
+            _ = try await enqueueDurableCommand(intent, space: targetSpace)
+            if UIApplication.shared.applicationState == .active {
+                Haptics.success()
+            }
+            await refreshAll(silent: true)
+            return true
+        } catch {
+            // Outbox already holds transient failures for retry.
+            return false
         }
     }
 

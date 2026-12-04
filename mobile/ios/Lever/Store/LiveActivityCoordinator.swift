@@ -25,11 +25,118 @@ struct LiveActivityDiagnostics: Equatable {
     var lastError: String? = nil
 }
 
+enum LeverBackgroundApproval {
+    @MainActor
+    static func withBackgroundTask(name: String, operation: @escaping @MainActor () async -> Void) async {
+        let app = UIApplication.shared
+        var bgId: UIBackgroundTaskIdentifier = .invalid
+        bgId = app.beginBackgroundTask(withName: name) {
+            if bgId != .invalid {
+                app.endBackgroundTask(bgId)
+                bgId = .invalid
+            }
+        }
+        defer {
+            if bgId != .invalid {
+                app.endBackgroundTask(bgId)
+                bgId = .invalid
+            }
+        }
+        await operation()
+    }
+
+    static func resolveSpacePath() async throws -> String {
+        LeverBridge.shared.start()
+        let me: AccountInfo = try await LeverBridge.shared.request("GET", path: "/api/me")
+        guard let space = me.spaces.first, !space.id.isEmpty else {
+            throw LeverCoreError.message("未找到可用工作空间")
+        }
+        return "/api/spaces/\(space.id)"
+    }
+
+    static func submitDirectAnswer(
+        spaceId: String?,
+        deviceId: String,
+        chatId: String,
+        sessionId: String,
+        requestId: String,
+        allow: Bool,
+        optionId: String?
+    ) async -> Bool {
+        guard !deviceId.isEmpty, !requestId.isEmpty else { return false }
+        LeverBridge.shared.start()
+        let status = try? await LeverBridge.shared.status()
+        guard status?.paired == true else { return false }
+        let targetSpace: String
+        if let spaceId, !spaceId.isEmpty {
+            targetSpace = "/api/spaces/\(spaceId)"
+        } else if let resolved = try? await resolveSpacePath() {
+            targetSpace = resolved
+        } else {
+            return false
+        }
+        let intent = CommandIntent(
+            privateFlag: nil,
+            id: UUID().uuidString.lowercased(),
+            kind: "answer",
+            deviceId: deviceId,
+            agentId: nil,
+            workingCopyId: nil,
+            chatId: chatId.isEmpty ? nil : chatId,
+            sessionId: sessionId.isEmpty ? nil : sessionId,
+            runId: nil,
+            requestId: requestId,
+            operation: nil,
+            delivery: nil,
+            text: nil,
+            selection: nil,
+            answer: RequestAnswer(allow: allow, optionId: optionId, answers: nil)
+        )
+        let base = "\(targetSpace)/nodes/\(deviceId)"
+        do {
+            let _: CommandReceipt = try await LeverBridge.shared.request(
+                "POST",
+                path: "\(base)/requests/\(requestId)/answer",
+                body: PeerCommandBody(intent: intent)
+            )
+            return true
+        } catch {
+            if let _: CommandReceipt = try? await LeverBridge.shared.request(
+                "GET",
+                path: "\(base)/commands/\(intent.id)"
+            ) {
+                return true
+            }
+            return false
+        }
+    }
+
+    static func submitNotificationApproval(leverPayload: String, allow: Bool) async -> Bool {
+        LeverBridge.shared.start()
+        guard let notice = try? await LeverBridge.shared.openPush(payload: leverPayload),
+              let requestId = notice.requestId, !requestId.isEmpty else {
+            return false
+        }
+        let optionId = allow ? notice.allowOptionId : notice.denyOptionId
+        return await submitDirectAnswer(
+            spaceId: notice.spaceId,
+            deviceId: notice.deviceId,
+            chatId: notice.chatId ?? "",
+            sessionId: notice.sessionId ?? "",
+            requestId: requestId,
+            allow: allow,
+            optionId: optionId
+        )
+    }
+}
+
 @MainActor
 final class LiveActivityCoordinator {
     static let shared = LiveActivityCoordinator()
 
     typealias Live = Activity<LeverActivityAttributes>
+
+    weak var store: LeverStore?
 
     private static let activeStaleInterval: TimeInterval = 4 * 3600
     private static let activeRenewThreshold: TimeInterval = 2 * 3600
@@ -67,6 +174,77 @@ final class LiveActivityCoordinator {
         LeverLiveActivityHooks.onDismissActivities = { dismissed in
             await MainActor.run {
                 LiveActivityCoordinator.shared.handleDismissedFromIntent(dismissed)
+            }
+        }
+        LeverLiveActivityHooks.onAnswerApproval = { deviceId, chatId, sessionId, requestId, allow, optionId in
+            await LiveActivityCoordinator.shared.handleApprovalFromIntent(
+                deviceId: deviceId,
+                chatId: chatId,
+                sessionId: sessionId,
+                requestId: requestId,
+                allow: allow,
+                optionId: optionId
+            )
+        }
+    }
+
+    func handleApprovalFromIntent(
+        deviceId: String,
+        chatId: String,
+        sessionId: String,
+        requestId: String,
+        allow: Bool,
+        optionId: String?
+    ) async {
+        await withBackgroundTask(name: "lever.la.approve") {
+            let ok: Bool
+            if let store = self.store {
+                ok = await store.performLiveActivityApproval(
+                    deviceId: deviceId,
+                    chatId: chatId,
+                    sessionId: sessionId,
+                    requestId: requestId,
+                    allow: allow,
+                    optionId: optionId
+                )
+            } else {
+                ok = await LeverBackgroundApproval.submitDirectAnswer(
+                    spaceId: nil,
+                    deviceId: deviceId,
+                    chatId: chatId,
+                    sessionId: sessionId,
+                    requestId: requestId,
+                    allow: allow,
+                    optionId: optionId
+                )
+            }
+            guard ok else { return }
+            for activity in Live.activities where activity.content.state.focusRequestId == requestId {
+                var next = activity.content.state
+                next.focusRequestId = nil
+                next.focusRequestKind = nil
+                next.focusAllowOptionId = nil
+                next.focusDenyOptionId = nil
+                let remainingWait = max(0, next.waitingCount - 1)
+                let updated = LeverActivityAttributes.ContentState(
+                    phase: remainingWait > 0 ? .waitingUser : .running,
+                    runningCount: next.runningCount + (allow ? 1 : 0),
+                    waitingCount: remainingWait,
+                    completedCount: next.completedCount,
+                    failedCount: next.failedCount,
+                    startedAt: next.startedAt,
+                    focusAgent: next.focusAgent,
+                    focusTitle: allow ? "已允许，继续执行中…" : "已拒绝操作",
+                    focusDevice: next.focusDevice,
+                    focusChat: next.focusChat,
+                    focusAgentId: next.focusAgentId,
+                    focusTopic: next.focusTopic
+                )
+                let content = ActivityContent(
+                    state: updated,
+                    staleDate: Date().addingTimeInterval(Self.activeStaleInterval)
+                )
+                await activity.update(content)
             }
         }
     }
@@ -676,6 +854,35 @@ extension LeverStore {
 
             if let phase {
                 let earliestStart = scopeActive.map(\.meta.startedAt).min() ?? focusMeta?.startedAt
+                var focusReqId: String? = nil
+                var focusReqKind: String? = nil
+                var focusReqSessionId: String? = nil
+                var focusAllowOptId: String? = nil
+                var focusDenyOptId: String? = nil
+                if phase == .waitingUser, let focus = focusMeta {
+                    let chatRecs = chatRecordsByKey
+                        .filter {
+                            guard let parsed = parseChatKey($0.key) else { return false }
+                            return parsed.deviceId == focus.deviceId && parsed.chatId == focus.chatId
+                        }
+                        .flatMap(\.value)
+                    let candidates = chatRecs + mergedIndex(for: focus.deviceId)
+                    if let pending = candidates.first(where: {
+                        $0.kind == "request" && $0.runId == focus.runId && $0.status == "pending"
+                    }) {
+                        focusReqId = pending.id
+                        focusReqKind = pending.type ?? "approval"
+                        focusReqSessionId = pending.sessionId ?? focus.sessionId
+                        if let allowOnceOpt = pending.allowOnce?.optionId, !allowOnceOpt.isEmpty {
+                            focusAllowOptId = allowOnceOpt
+                        } else if let firstAllow = pending.options?.first(where: { $0.allow == true }) {
+                            focusAllowOptId = firstAllow.id
+                        }
+                        if let firstDeny = pending.options?.first(where: { $0.allow == false }) {
+                            focusDenyOptId = firstDeny.id
+                        }
+                    }
+                }
                 let state = LeverActivityAttributes.ContentState(
                     phase: phase,
                     runningCount: runningList.count,
@@ -688,7 +895,12 @@ extension LeverStore {
                     focusDevice: focusMeta?.deviceId,
                     focusChat: focusMeta?.chatId,
                     focusAgentId: focusMeta?.agentId,
-                    focusTopic: focusMeta?.isTopic == true ? focusMeta?.sessionId : nil
+                    focusTopic: focusMeta?.isTopic == true ? focusMeta?.sessionId : nil,
+                    focusRequestId: focusReqId,
+                    focusRequestKind: focusReqKind,
+                    focusSessionId: focusReqSessionId,
+                    focusAllowOptionId: focusAllowOptId,
+                    focusDenyOptionId: focusDenyOptId
                 )
                 snapshotsByScope[scope] = LiveActivityCoordinator.Snapshot(
                     scope: scope,

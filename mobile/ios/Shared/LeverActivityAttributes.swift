@@ -6,6 +6,7 @@ import Foundation
 /// Activity is dismissed from the lock screen / Dynamic Island button.
 enum LeverLiveActivityHooks {
     nonisolated(unsafe) static var onDismissActivities: (@Sendable ([(id: String, scope: String)]) async -> Void)?
+    nonisolated(unsafe) static var onAnswerApproval: (@Sendable (String, String, String, String, Bool, String?) async -> Void)?
 }
 
 struct LeverActivityAttributes: ActivityAttributes, Hashable {
@@ -26,6 +27,11 @@ struct LeverActivityAttributes: ActivityAttributes, Hashable {
         var focusChat: String? = nil
         var focusAgentId: String? = nil
         var focusTopic: String? = nil
+        var focusRequestId: String? = nil
+        var focusRequestKind: String? = nil
+        var focusSessionId: String? = nil
+        var focusAllowOptionId: String? = nil
+        var focusDenyOptionId: String? = nil
 
         var ended: Bool { phase == .completed || phase == .failed }
         var activeCount: Int { max(0, runningCount) + max(0, waitingCount) }
@@ -168,6 +174,39 @@ struct DismissLeverLiveActivityIntent: LiveActivityIntent {
         if !dismissed.isEmpty {
             await LeverLiveActivityHooks.onDismissActivities?(dismissed)
         }
+        return .result()
+    }
+}
+
+/// Directly allows or denies a pending approval card from the Lock Screen or
+/// Dynamic Island without unlocking into the app.
+struct AnswerLeverApprovalIntent: LiveActivityIntent {
+    static var title: LocalizedStringResource = "审批待处理请求"
+    static var description = IntentDescription("在锁屏或灵动岛直接允许或拒绝 Lever 待审批操作")
+
+    @Parameter(title: "设备") var deviceId: String
+    @Parameter(title: "对话") var chatId: String
+    @Parameter(title: "会话") var sessionId: String
+    @Parameter(title: "请求") var requestId: String
+    @Parameter(title: "允许") var allow: Bool
+    @Parameter(title: "选项") var optionId: String?
+
+    init() {}
+
+    init(deviceId: String, chatId: String, sessionId: String, requestId: String, allow: Bool, optionId: String?) {
+        self.deviceId = deviceId
+        self.chatId = chatId
+        self.sessionId = sessionId
+        self.requestId = requestId
+        self.allow = allow
+        self.optionId = optionId
+    }
+
+    func perform() async throws -> some IntentResult {
+        guard !deviceId.isEmpty, !chatId.isEmpty, !requestId.isEmpty else {
+            return .result()
+        }
+        await LeverLiveActivityHooks.onAnswerApproval?(deviceId, chatId, sessionId, requestId, allow, optionId)
         return .result()
     }
 }

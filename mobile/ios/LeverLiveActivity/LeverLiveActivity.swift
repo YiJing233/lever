@@ -161,16 +161,55 @@ struct LeverLiveActivity: Widget {
                 .buttonStyle(.plain)
             }
         } else if state.phase == .waitingUser {
-            if let destination {
-                Link(destination: destination) {
-                    Text("去处理")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 11)
-                        .padding(.vertical, 5)
-                        .background(Color.orange, in: Capsule())
+            HStack(spacing: 6) {
+                if state.focusRequestKind == "approval",
+                   let deviceId = state.focusDevice, !deviceId.isEmpty,
+                   let chatId = state.focusChat, !chatId.isEmpty,
+                   let requestId = state.focusRequestId, !requestId.isEmpty {
+                    let sessionId = state.focusSessionId ?? ""
+                    Button(intent: AnswerLeverApprovalIntent(
+                        deviceId: deviceId,
+                        chatId: chatId,
+                        sessionId: sessionId,
+                        requestId: requestId,
+                        allow: false,
+                        optionId: state.focusDenyOptionId
+                    )) {
+                        Text("拒绝")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 5)
+                            .background(.primary.opacity(0.08), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    Button(intent: AnswerLeverApprovalIntent(
+                        deviceId: deviceId,
+                        chatId: chatId,
+                        sessionId: sessionId,
+                        requestId: requestId,
+                        allow: true,
+                        optionId: state.focusAllowOptionId
+                    )) {
+                        Text("允许")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 5)
+                            .background(Color.orange, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                } else if let destination {
+                    Link(destination: destination) {
+                        Text("去处理")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 5)
+                            .background(Color.orange, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
             }
         } else {
             HStack(spacing: 6) {

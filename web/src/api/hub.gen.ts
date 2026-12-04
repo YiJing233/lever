@@ -284,6 +284,9 @@ export interface PushNotice {
   sessionId?: string;
   runId?: string;
   requestId?: string;
+  requestKind?: string;
+  allowOptionId?: string;
+  denyOptionId?: string;
   kind: string;
   deviceName?: string;
   agentId?: string;

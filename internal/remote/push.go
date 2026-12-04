@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -753,17 +754,43 @@ func (h *Host) deliverDirectPushNext(ctx context.Context) (bool, error) {
 			DeviceID:   id,
 			DeviceName: clipPushRunes(hostName, 24),
 		}
-		var chatID, sessionID, agentID, reqType, curStatus string
+		var chatID, sessionID, agentID, reqType, curStatus, reqData string
 		if kind == "request" {
-			err = h.App.Store.DB.QueryRowContext(ctx, `SELECT q.chat_id,coalesce(json_extract(q.data,'$.sessionId'),''),q.run_id,q.status,coalesce(json_extract(q.data,'$.kind'),'')
-				FROM requests q JOIN peer_chats v ON v.chat_id=q.chat_id AND v.hub=? AND v.space=? WHERE q.id=?`, id, id, object).Scan(&chatID, &sessionID, &notice.RunID, &curStatus, &reqType)
+			err = h.App.Store.DB.QueryRowContext(ctx, `SELECT q.chat_id,coalesce(json_extract(q.data,'$.sessionId'),''),q.run_id,q.status,coalesce(json_extract(q.data,'$.kind'),''),q.data
+				FROM requests q JOIN peer_chats v ON v.chat_id=q.chat_id AND v.hub=? AND v.space=? WHERE q.id=?`, id, id, object).Scan(&chatID, &sessionID, &notice.RunID, &curStatus, &reqType, &reqData)
 			if err == nil && curStatus == "pending" && nReq != 0 {
 				notice.Kind = "request"
 				notice.RequestID = object
 				if reqType == "question" {
+					notice.RequestKind = "question"
 					notice.Summary = "等待你回答，点击处理"
 				} else {
+					notice.RequestKind = "approval"
 					notice.Summary = "等待你审批，点击处理"
+					var req struct {
+						AllowOnce *struct {
+							OptionID string `json:"optionId"`
+						} `json:"allowOnce"`
+						Options []struct {
+							ID    string `json:"id"`
+							Allow *bool  `json:"allow"`
+						} `json:"options"`
+					}
+					if json.Unmarshal([]byte(reqData), &req) == nil {
+						if req.AllowOnce != nil && req.AllowOnce.OptionID != "" {
+							notice.AllowOptionID = req.AllowOnce.OptionID
+						}
+						for _, opt := range req.Options {
+							if opt.ID == "" || opt.Allow == nil {
+								continue
+							}
+							if *opt.Allow && notice.AllowOptionID == "" {
+								notice.AllowOptionID = opt.ID
+							} else if !*opt.Allow && notice.DenyOptionID == "" {
+								notice.DenyOptionID = opt.ID
+							}
+						}
+					}
 				}
 				valid = true
 			}
