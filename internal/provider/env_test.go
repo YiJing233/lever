@@ -197,6 +197,54 @@ func TestApplyProfileEnvironmentPrecedence(t *testing.T) {
 			t.Fatalf("BROWSER hook was overridden: %q", got["BROWSER"])
 		}
 	})
+
+	t.Run("configured proxy env clears opposite-case inherited proxy vars", func(t *testing.T) {
+		cmd := &exec.Cmd{
+			Env: []string{
+				"PATH=/usr/bin",
+				"http_proxy=http://host-old.example:8080",
+				"https_proxy=http://host-old.example:8080",
+				"all_proxy=socks5://host-old.example:1080",
+				"no_proxy=old.local",
+				"foo=host-lower",
+			},
+		}
+		config := model.Provider{
+			Type: "antigravity",
+			Env: map[string]string{
+				"HTTPS_PROXY": "http://127.0.0.1:18118",
+				"HTTP_PROXY":  "",
+				"NO_PROXY":    "localhost,127.0.0.1",
+				"FOO":         "custom-upper",
+			},
+		}
+		if err := applyProfile(cmd, config); err != nil {
+			t.Fatal(err)
+		}
+		got := envMap(cmd.Env)
+		if got["HTTPS_PROXY"] != "http://127.0.0.1:18118" {
+			t.Fatalf("HTTPS_PROXY = %q", got["HTTPS_PROXY"])
+		}
+		if _, leaked := got["https_proxy"]; leaked {
+			t.Fatalf("inherited lowercase https_proxy was not cleared: %v", got)
+		}
+		if v, ok := got["HTTP_PROXY"]; !ok || v != "" {
+			t.Fatalf("HTTP_PROXY = %q (present=%v), want empty override", v, ok)
+		}
+		if _, leaked := got["http_proxy"]; leaked {
+			t.Fatalf("inherited lowercase http_proxy was not cleared: %v", got)
+		}
+		if _, leaked := got["no_proxy"]; leaked {
+			t.Fatalf("inherited lowercase no_proxy was not cleared: %v", got)
+		}
+		// Unconfigured proxy vars and non-proxy vars keep host values.
+		if got["all_proxy"] != "socks5://host-old.example:1080" {
+			t.Fatalf("unconfigured all_proxy changed: %q", got["all_proxy"])
+		}
+		if runtime.GOOS != "windows" && got["foo"] != "host-lower" {
+			t.Fatalf("non-proxy lowercase var was unexpectedly cleared: %v", got)
+		}
+	})
 }
 
 func TestClaudeLaunchFingerprintIncludesEnv(t *testing.T) {

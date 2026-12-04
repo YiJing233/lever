@@ -94,13 +94,36 @@ func envValue(env []string, target string) string {
 	return ""
 }
 
+func isProxyEnvKey(key string) bool {
+	switch strings.ToUpper(key) {
+	case "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY":
+		return true
+	}
+	return false
+}
+
 func applyConfiguredEnv(cmd *exec.Cmd, config model.Provider) {
 	if len(config.Env) == 0 {
 		return
 	}
+	var configuredProxy map[string]bool
 	extra := make([]string, 0, len(config.Env))
 	for _, key := range slices.Sorted(maps.Keys(config.Env)) {
+		if isProxyEnvKey(key) {
+			if configuredProxy == nil {
+				configuredProxy = make(map[string]bool)
+			}
+			configuredProxy[strings.ToUpper(key)] = true
+		}
 		extra = append(extra, key+"="+config.Env[key])
+	}
+	if len(configuredProxy) > 0 {
+		// Clear inherited proxy vars of the opposite case (e.g. host https_proxy when
+		// provider configures HTTPS_PROXY) so tools preferring lowercase do not bypass it.
+		cmd.Env = slices.DeleteFunc(cmd.Env, func(entry string) bool {
+			key, _, _ := strings.Cut(entry, "=")
+			return configuredProxy[strings.ToUpper(key)]
+		})
 	}
 	cmd.Env = setEnv(cmd.Env, extra...)
 }
