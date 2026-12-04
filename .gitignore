@@ -7,6 +7,8 @@ node_modules/
 /lever.exe
 /lever-desktop
 /lever-desktop.exe
+/lever-hub
+/lever-hub.exe
 /output/
 /web/dist/
 /web/hubassets/dist/
@@ -20,6 +22,7 @@ node_modules/
 /mobile/ios/Lever/Resources/NoteEditor/
 /mobile/android/build/
 /mobile/android/.gradle/
+/mobile/android/.kotlin/
 /mobile/android/local.properties
 /mobile/android/app/build/
 /mobile/android/app/src/main/jniLibs/
@@ -27,6 +30,7 @@ node_modules/
 /mobile/android/app/src/main/assets/Vendor/
 /desktop/dist/
 *.tsbuildinfo
+*.test
 
 # Test reports, browser snapshots and design experiments
 .playwright-cli/
@@ -65,11 +69,18 @@ coverage.out
 *.p12
 *.pfx
 *.mobileprovision
+*.keystore
+*.jks
+/mobile/android/app/google-services.json
 
 # Editor, OS and language caches
-/.idea/
-/.vscode/
+.idea/
+*.iml
+.vscode/
 /*.code-workspace
+xcuserdata/
+*.xcuserstate
+DerivedData/
 __pycache__/
 *.py[cod]
 *.log
