@@ -92,6 +92,7 @@ import type {
   MessageQuote,
   Overview,
   Project,
+  ProviderInfo,
   Reference,
   Run,
   Session,
@@ -271,8 +272,32 @@ const noAutoClearPlan = {
   due: [] as Conversation[],
 };
 const noProjects: Project[] = [];
+const noProviders: ProviderInfo[] = [];
+const noTopicIds: string[] = [];
 const noChats: Overview["chats"] = [];
 const noRequests: Overview["requests"] = [];
+
+const KeepTabOpenProvider = memo(function KeepTabOpenProvider({
+  tabId,
+  owner,
+  preview,
+  keepTab,
+  children,
+}: {
+  tabId: string;
+  owner: string;
+  preview: boolean;
+  keepTab: (id: string, agentId: string) => void;
+  children: ReactNode;
+}) {
+  const value = useMemo(
+    () => (preview ? () => keepTab(tabId, owner) : undefined),
+    [preview, keepTab, tabId, owner],
+  );
+  return (
+    <KeepConversationOpen value={value}>{children}</KeepConversationOpen>
+  );
+});
 type WorkspaceTabTarget = { agentId: string; tab: WorkspaceTab };
 type RevealTarget = { tabId: string; focusEntry?: boolean } & (
   | { topicId: string; runId?: never; comparisonId?: never }
@@ -580,9 +605,22 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
   const focusAfterClose = useRef<{ agentId: string; id: string } | undefined>(
     undefined,
   );
-  const [focusComposer, setFocusComposer] = useState<string>();
-  const onComposerFocused = useCallback(() => setFocusComposer(undefined), []);
+  const focusSequence = useRef(0);
+  const handledFocusKey = useRef(0);
+  const [focusComposer, setFocusComposer] = useState<
+    { tabId: string; key: number } | undefined
+  >();
+  const requestFocusComposer = useCallback((tabId?: string) => {
+    setFocusComposer(
+      tabId ? { tabId, key: ++focusSequence.current } : undefined,
+    );
+  }, []);
+  const onComposerFocused = useCallback((key?: number) => {
+    if (key !== undefined) handledFocusKey.current = key;
+    else setFocusComposer(undefined);
+  }, []);
   const revealSequence = useRef(0);
+  const handledRevealKey = useRef(0);
   const [revealEntry, setRevealEntry] = useState<
     (RevealTarget & { key: number }) | undefined
   >();
@@ -591,7 +629,10 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
       target ? { ...target, key: ++revealSequence.current } : undefined,
     );
   }, []);
-  const onRevealed = useCallback(() => setRevealEntry(undefined), []);
+  const onRevealed = useCallback((key?: number) => {
+    if (key !== undefined) handledRevealKey.current = key;
+    else setRevealEntry(undefined);
+  }, []);
   useEffect(() => {
     const observer = new ResizeObserver(([entry]) => {
       if (entry.contentRect.width > 0)
@@ -861,9 +902,13 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
     agent || sharedWorkspace ? workspace : fallback,
     compactWorkbench,
   );
-  if (focusComposer && (page !== "agents" || focusComposer !== activeTab?.id)) {
-    setFocusComposer(undefined);
-  }
+  const activeFocusComposer =
+    focusComposer &&
+    focusComposer.key !== handledFocusKey.current &&
+    page === "agents" &&
+    focusComposer.tabId === activeTab?.id
+      ? focusComposer
+      : undefined;
   useEffect(() => {
     const closing = focusAfterClose.current;
     if (
@@ -946,7 +991,8 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
       for (const id of prev) {
         if (!openSessionIds.has(id)) closed.push(id);
       }
-      if (closed.length) recentState.touchConversations(closed);
+      if (closed.length)
+        recentState.touchConversations(closed, { minIntervalMs: 60_000 });
     }
     prevOpenSessionIdsRef.current = new Set(openSessionIds);
   }, [openSessionIds, recentState.touchConversations]);
@@ -1465,7 +1511,7 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
           agent.id,
           pane,
         );
-        setFocusComposer(undefined);
+        requestFocusComposer(undefined);
         if (run.runId) requestReveal({ tabId: id, runId: run.runId });
         return;
       }
@@ -1479,7 +1525,7 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
         agent.id,
         pane,
       );
-      setFocusComposer(undefined);
+      requestFocusComposer(undefined);
       requestReveal({ tabId: run.chatId, runId: run.runId });
       return;
     }
@@ -1498,7 +1544,7 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
     } else {
       openChat(run.chatId, run.agentId, title);
     }
-    setFocusComposer(undefined);
+    requestFocusComposer(undefined);
     if (run.runId) {
       requestReveal({
         tabId: run.topic ? "topic:" + run.sessionId : run.chatId,
@@ -1577,7 +1623,7 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
       agentId,
       fallbackPane,
     );
-    if (focus) setFocusComposer(chatId);
+    if (focus) requestFocusComposer(chatId);
     if (lastConversation.current.get(agentId) === id)
       lastConversation.current.set(agentId, chatId);
   }
@@ -1744,7 +1790,7 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
       topicPane,
       { mode },
     );
-    setFocusComposer(id);
+    requestFocusComposer(id);
   }
   function openTopic(view: SessionView, quote?: MessageQuote) {
     const { session, root } = view;
@@ -1796,12 +1842,12 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
     );
     choose(chat.agentId);
     setPage("agents");
-    setFocusComposer(undefined);
+    requestFocusComposer(undefined);
     requestReveal({ tabId: chat.id, comparisonId: origin.id });
   }
   function selectChatTopic(agentId: string, chatId: string, topicId?: string) {
     setChatTopic(agentId, chatId, topicId);
-    setFocusComposer(topicId ? chatId : undefined);
+    requestFocusComposer(topicId ? chatId : undefined);
   }
   function openConversation(
     chatId: string,
@@ -1869,7 +1915,7 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
     choose(chat.agentId);
     setPage("agents");
     if (runId) {
-      setFocusComposer(undefined);
+      requestFocusComposer(undefined);
       requestReveal({ tabId: topicId ? `topic:${topicId}` : chatId, runId });
     }
   }
@@ -2229,13 +2275,34 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
     }
     return undefined;
   }, [page, activeTab]);
+  const handledFindKey = useRef(0);
   const [findRequest, setFindRequest] = useState<{
     tabId: string;
     scopeId: string;
     key: number;
   }>();
+  const onFindHandled = useCallback((key: number) => {
+    handledFindKey.current = Math.max(handledFindKey.current, key);
+  }, []);
+  useEffect(() => {
+    if (
+      findRequest &&
+      (findRequest.tabId !== findTarget?.tabId ||
+        findRequest.scopeId !== findTarget?.scopeId)
+    ) {
+      handledFindKey.current = Math.max(
+        handledFindKey.current,
+        findRequest.key,
+      );
+    }
+  }, [findRequest, findTarget?.tabId, findTarget?.scopeId]);
+  const activeFindRequest =
+    findRequest && findRequest.key !== handledFindKey.current
+      ? findRequest
+      : undefined;
   function findInCurrentConversation() {
     if (!findTarget) return;
+    requestFocusComposer(undefined);
     setFindRequest((current) => ({
       ...findTarget,
       key: (current?.key ?? 0) + 1,
@@ -2443,6 +2510,28 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
       },
     ),
   };
+  const openTopicPanelTool = useEventCallback(
+    (
+      kind: "files" | "diff" | "terminal",
+      sessionId: string,
+      agentId: string,
+    ) => {
+      const tab = workspaceFor(agentId)?.tabs.find(
+        (item) => item.id === `topic:${sessionId}`,
+      );
+      openTab(
+        toolTab(kind, sessionId),
+        agentId,
+        tab && paneOf(tab) === "side" ? "main" : "side",
+      );
+    },
+  );
+  const locateTopicSession = useEventCallback((session: Session) => {
+    if (session.taskId) showTasks(session.taskId);
+    else if (session.comparison)
+      locateComparison(session.comparison, session.id);
+    else locateTopic(session.chatId, session.id);
+  });
   const selectStripTab = useEventCallback(selectTab);
   const closeStripTab = useEventCallback(closeWorkspaceTab);
   const closeStripTabs = useEventCallback(closePaneTabs);
@@ -2704,7 +2793,7 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
         choose(agentId);
         setPage("agents");
       }
-      setFocusComposer(draftKey);
+      requestFocusComposer(draftKey);
     },
     onSend: async ({ agentId, chatId, mode, text, commandId }) => {
       const target = agents.find((item) => item.id === agentId);
@@ -2805,7 +2894,7 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
           customNavigation={hub?.renderNavigation}
           secondarySidebarWidth={preferences.secondarySidebarWidth}
           page={page}
-          providers={providers.data ?? []}
+          providers={providers.data ?? noProviders}
           pluginViews={pinnedPrimaryPluginViews}
           taskAlert={taskAlert && page !== "tasks"}
           settingsAlert={desktopUpdates.hasActionableUpdate && page !== "settings"}
@@ -3282,7 +3371,11 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
                         const shown = current && isVisible(t.id);
                         const active = shown && page === "agents";
                         const reveal =
-                          revealEntry?.tabId === t.id ? revealEntry : undefined;
+                          revealEntry &&
+                          revealEntry.tabId === t.id &&
+                          revealEntry.key !== handledRevealKey.current
+                            ? revealEntry
+                            : undefined;
                         const conversation = isConversationTab(t);
                         const retained = recent.some(
                           (entry) => entry.tab.id === t.id,
@@ -3325,14 +3418,15 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
                             inert={!active}
                             aria-hidden={!active}
                           >
-                            <KeepConversationOpen
-                              value={
+                            <KeepTabOpenProvider
+                              tabId={t.id}
+                              owner={owner}
+                              preview={
                                 (workspaces[owner] ?? workspace).previews?.[
                                   paneOf(t)
                                 ] === t.id
-                                  ? () => keepTab(t.id, owner)
-                                  : undefined
                               }
+                              keepTab={keepTab}
                             >
                               <MountOnVisit
                                 visible={active || t.kind === "draft"}
@@ -3411,11 +3505,13 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
                                       }
                                       findRequestKey={
                                         current &&
-                                        findRequest?.tabId === t.id &&
-                                        findRequest.scopeId === `shared:${t.id}`
-                                          ? findRequest.key
+                                        activeFindRequest?.tabId === t.id &&
+                                        activeFindRequest.scopeId ===
+                                          `shared:${t.id}`
+                                          ? activeFindRequest.key
                                           : 0
                                       }
+                                      onFindHandled={onFindHandled}
                                     />
                                   )
                                 ) : t.kind === "files" &&
@@ -3490,11 +3586,18 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
                                           activeTab?.id === t.id
                                         }
                                         findRequest={
-                                          current && findRequest?.tabId === t.id
-                                            ? findRequest
+                                          current &&
+                                          activeFindRequest?.tabId === t.id
+                                            ? activeFindRequest
                                             : undefined
                                         }
-                                        focus={focusComposer === t.id && active}
+                                        onFindHandled={onFindHandled}
+                                        focus={
+                                          activeFocusComposer?.tabId === t.id &&
+                                          active
+                                            ? activeFocusComposer.key
+                                            : 0
+                                        }
                                         onFocused={onComposerFocused}
                                         lastReadCursor={
                                           mainConversation
@@ -3518,7 +3621,9 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
                                         }
                                         onRead={markRead}
                                         expandedTopicId={t.expandedTopicId}
-                                        openTopics={visibleTopicIds}
+                                        openTopics={
+                                          active ? visibleTopicIds : noTopicIds
+                                        }
                                         pinnedTopicIds={recentState.pinnedIds}
                                         onPinTopic={recentState.setPinned}
                                         revealKey={reveal?.key}
@@ -3542,15 +3647,7 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
                                       <TopicConversation
                                         positions={messagePositions}
                                         onOpenFile={chatNavigation.onOpenFile}
-                                        onOpenTool={(kind) =>
-                                          openTab(
-                                            toolTab(kind, t.topic!.sessionId),
-                                            agent.id,
-                                            paneOf(t) === "side"
-                                              ? "main"
-                                              : "side",
-                                          )
-                                        }
+                                        onOpenTool={openTopicPanelTool}
                                         chatId={t.topic.chatId}
                                         sessionId={t.topic.sessionId}
                                         onOpenRun={chatNavigation.onOpenRun}
@@ -3565,12 +3662,13 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
                                         }
                                         findRequestKey={
                                           current &&
-                                          findRequest?.tabId === t.id &&
-                                          findRequest.scopeId ===
+                                          activeFindRequest?.tabId === t.id &&
+                                          activeFindRequest.scopeId ===
                                             `topic:${t.topic.sessionId}`
-                                            ? findRequest.key
+                                            ? activeFindRequest.key
                                             : 0
                                         }
+                                        onFindHandled={onFindHandled}
                                         lastReadCursor={
                                           active
                                             ? (readCursors[t.topic.sessionId] ??
@@ -3582,22 +3680,14 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
                                         }
                                         onRead={markRead}
                                         onForward={setForward}
-                                        onLocate={(session) => {
-                                          if (session.taskId)
-                                            showTasks(session.taskId);
-                                          else if (session.comparison)
-                                            locateComparison(
-                                              session.comparison,
-                                              session.id,
-                                            );
-                                          else
-                                            locateTopic(
-                                              session.chatId,
-                                              session.id,
-                                            );
-                                        }}
+                                        onLocate={locateTopicSession}
                                         onLocateChannel={showChannel}
-                                        focus={focusComposer === t.id && active}
+                                        focus={
+                                          activeFocusComposer?.tabId === t.id &&
+                                          active
+                                            ? activeFocusComposer.key
+                                            : 0
+                                        }
                                         onFocused={onComposerFocused}
                                         revealKey={reveal?.key}
                                         revealRun={reveal?.runId}
@@ -3725,7 +3815,7 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
                                   />
                                 ) : null}
                               </MountOnVisit>
-                            </KeepConversationOpen>
+                            </KeepTabOpenProvider>
                           </div>
                         );
                         const source = conversation || t.kind === "shared";
@@ -3957,7 +4047,7 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
                 <SkillsPage
                   agents={overview.data?.agents ?? noAgents}
                   selectedAgentId={selected}
-                  providers={providers.data ?? []}
+                  providers={providers.data ?? noProviders}
                   homeDir={overview.data?.homeDir ?? ""}
                   dark={dark}
                 />

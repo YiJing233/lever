@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, isPeerMode, queryClient } from "@/api/client";
 import type { Conversation, SharedConversation } from "@/api/types.gen";
 import { sharedConversationKey } from "@/features/chat/sharedConversations";
@@ -55,12 +55,30 @@ function readRecentState(): RecentState {
 
 export function useRecentState() {
   const [state, setState] = useState(readRecentState);
+  const stateRef = useRef(state);
+  stateRef.current = state;
   const unsaved = useRef<RecentState>(undefined);
   const serverClearedRef = useRef<Record<string, number>>({});
   const pendingClearedRef = useRef<Record<string, PendingClearedEntry>>({});
   const serverPinnedRef = useRef<Record<string, number>>({});
   const pushedPinnedRef = useRef<Record<string, number>>({});
   const lastPinAtRef = useRef(0);
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (
+        event.key !== null &&
+        event.key !== storageKey &&
+        event.key !== legacyClearedKey
+      )
+        return;
+      unsaved.current = undefined;
+      const refreshed = readRecentState();
+      stateRef.current = refreshed;
+      setState(refreshed);
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, []);
   const nextPinTimestamp = useCallback(() => {
     const next = Math.max(Date.now(), lastPinAtRef.current + 1);
     lastPinAtRef.current = next;
@@ -68,18 +86,17 @@ export function useRecentState() {
   }, []);
   const updateState = useCallback(
     (change: (current: RecentState) => RecentState) => {
-      // Read storage again to preserve clears and pins saved by another window.
-      const current = unsaved.current ?? readRecentState();
+      const current = unsaved.current ?? stateRef.current;
       const next = change(current);
-      if (next !== current) {
-        try {
-          localStorage.setItem(storageKey, JSON.stringify(next));
-          localStorage.removeItem(legacyClearedKey);
-          unsaved.current = undefined;
-        } catch {
-          // The current window can still organize the list.
-          unsaved.current = next;
-        }
+      if (next === current) return;
+      stateRef.current = next;
+      try {
+        localStorage.setItem(storageKey, JSON.stringify(next));
+        localStorage.removeItem(legacyClearedKey);
+        unsaved.current = undefined;
+      } catch {
+        // The current window can still organize the list.
+        unsaved.current = next;
       }
       setState(next);
     },
@@ -488,15 +505,28 @@ export function useRecentState() {
     (id: string) => restoreConversations([id]),
     [restoreConversations],
   );
-  return {
-    ...state,
-    pinnedIds,
-    setPinned,
-    touchConversations,
-    clearConversations,
-    restoreConversation,
-    restoreConversations,
-    syncServerCleared,
-    syncServerPinned,
-  };
+  return useMemo(
+    () => ({
+      ...state,
+      pinnedIds,
+      setPinned,
+      touchConversations,
+      clearConversations,
+      restoreConversation,
+      restoreConversations,
+      syncServerCleared,
+      syncServerPinned,
+    }),
+    [
+      state,
+      pinnedIds,
+      setPinned,
+      touchConversations,
+      clearConversations,
+      restoreConversation,
+      restoreConversations,
+      syncServerCleared,
+      syncServerPinned,
+    ],
+  );
 }

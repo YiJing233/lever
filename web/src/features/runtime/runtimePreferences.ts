@@ -21,6 +21,43 @@ const storageKey = (agentId: string) => `lever:model-preferences:${agentId}`;
 const starredModelsKey = (provider: string) =>
   `lever:starred-models:${provider}`;
 
+const rawCache = new Map<string, string | null>();
+let preferenceVersion = 0;
+let storageListenerAttached = false;
+
+function attachStorageListener() {
+  if (storageListenerAttached || typeof window === "undefined") return;
+  storageListenerAttached = true;
+  window.addEventListener("storage", (event) => {
+    if (event.storageArea && event.storageArea !== localStorage) return;
+    if (event.key === null) {
+      rawCache.clear();
+    } else {
+      rawCache.delete(event.key);
+    }
+    preferenceVersion += 1;
+    changes.dispatchEvent(new Event("change"));
+  });
+}
+
+function readStoredRaw(key: string): string | null {
+  if (typeof localStorage === "undefined") return null;
+  attachStorageListener();
+  if (rawCache.has(key)) return rawCache.get(key) ?? null;
+  const raw = localStorage.getItem(key);
+  rawCache.set(key, raw);
+  return raw;
+}
+
+function writeStoredRaw(key: string, serialized: string) {
+  attachStorageListener();
+  rawCache.set(key, serialized);
+  if (typeof localStorage !== "undefined") {
+    localStorage.setItem(key, serialized);
+  }
+  preferenceVersion += 1;
+}
+
 function parse(raw: string | null): RuntimePreferences | undefined {
   try {
     const saved = raw === null ? undefined : JSON.parse(raw);
@@ -31,26 +68,29 @@ function parse(raw: string | null): RuntimePreferences | undefined {
 }
 
 function subscribe(notify: () => void) {
+  attachStorageListener();
   changes.addEventListener("change", notify);
-  window.addEventListener("storage", notify);
   return () => {
     changes.removeEventListener("change", notify);
-    window.removeEventListener("storage", notify);
   };
 }
 
+function getPreferenceVersion() {
+  return preferenceVersion;
+}
+
 function useStoredPreference(key: string) {
-  return useSyncExternalStore(subscribe, () => localStorage.getItem(key));
+  return useSyncExternalStore(subscribe, () => readStoredRaw(key));
 }
 
 function savePreference(key: string, value: unknown) {
-  localStorage.setItem(key, JSON.stringify(value));
+  writeStoredRaw(key, JSON.stringify(value));
   changes.dispatchEvent(new Event("change"));
 }
 
 export function readRuntimePreferences(agentId: string) {
   if (!agentId || typeof localStorage === "undefined") return undefined;
-  return parse(localStorage.getItem(storageKey(agentId)));
+  return parse(readStoredRaw(storageKey(agentId)));
 }
 
 export function agentProfileSelection(
@@ -123,13 +163,14 @@ export function useRuntimePreferences(agentId: string) {
 }
 
 export function useAgentRuntimePreferences(agentIds: string[]) {
-  const raw = useSyncExternalStore(subscribe, () =>
-    JSON.stringify(agentIds.map((id) => localStorage.getItem(storageKey(id)))),
-  );
-  return useMemo(
-    () => (JSON.parse(raw) as (string | null)[]).map(parse),
-    [raw],
-  );
+  const version = useSyncExternalStore(subscribe, getPreferenceVersion);
+  const idsKey = agentIds.join("\0");
+  return useMemo(() => {
+    void version;
+    return idsKey
+      ? idsKey.split("\0").map((id) => parse(readStoredRaw(storageKey(id))))
+      : [];
+  }, [idsKey, version]);
 }
 
 function updatePreferences(
@@ -137,7 +178,7 @@ function updatePreferences(
   update: (previous: RuntimePreferences) => RuntimePreferences,
 ) {
   const key = storageKey(agentId);
-  const previous = parse(localStorage.getItem(key)) ?? { models: {} };
+  const previous = parse(readStoredRaw(key)) ?? { models: {} };
   savePreference(key, update(previous));
 }
 
@@ -190,7 +231,7 @@ function ensureStarredModelsSynced() {
         for (const id of ids) set.add(id);
         if (set.size > before) {
           merged[provider] = [...set];
-          localStorage.setItem(
+          writeStoredRaw(
             starredModelsKey(provider),
             JSON.stringify(merged[provider]),
           );
@@ -222,22 +263,22 @@ export function useStarredModels(provider: string) {
 
 export function useStarredModelsByProvider(providers: string[]) {
   ensureStarredModelsSynced();
-  const raw = useSyncExternalStore(subscribe, () =>
-    JSON.stringify(
-      providers.map((id) => [id, localStorage.getItem(starredModelsKey(id))]),
-    ),
-  );
+  const version = useSyncExternalStore(subscribe, getPreferenceVersion);
+  const providersKey = providers.join("\0");
   return useMemo(() => {
-    const entries: [string, string | null][] = JSON.parse(raw);
-    return new Map(
-      entries.map(([id, saved]) => [id, parseStarredModels(saved)]),
-    );
-  }, [raw]);
+    void version;
+    const result = new Map<string, Set<string>>();
+    if (!providersKey) return result;
+    for (const id of providersKey.split("\0")) {
+      result.set(id, parseStarredModels(readStoredRaw(starredModelsKey(id))));
+    }
+    return result;
+  }, [providersKey, version]);
 }
 
 export function toggleModelStar(provider: string, model: string) {
   const key = starredModelsKey(provider);
-  const next = parseStarredModels(localStorage.getItem(key));
+  const next = parseStarredModels(readStoredRaw(key));
   if (next.has(model)) next.delete(model);
   else next.add(model);
   savePreference(key, [...next]);

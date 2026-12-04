@@ -1,4 +1,5 @@
 import {
+  memo,
   type ReactElement,
   useContext,
   useEffect,
@@ -155,7 +156,7 @@ type RunPermissionChange = { run: Run } & (
   | { allow: boolean }
 );
 
-export function Composer({
+export const Composer = memo(function Composer({
   agentId,
   agents = [],
   chatId,
@@ -270,7 +271,10 @@ export function Composer({
   const actionsDisabled = Boolean(
     uploading || sending || archived || compact || visible === false,
   );
-  useEffect(() => setActionMenu(null), [key, actionsDisabled]);
+  useEffect(() => {
+    setActionMenu(null);
+    setModelOpen(false);
+  }, [key, actionsDisabled]);
   const [dragging, setDragging] = useState(false);
   const dragDepth = useRef(0);
   const intakeBusy = useRef(false);
@@ -2216,4 +2220,4 @@ export function Composer({
       </InputGroup>
     </div>
   );
-}
+});

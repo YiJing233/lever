@@ -74,6 +74,11 @@ const summaryCache = new Map<
   }
 >();
 const draftCache = new Map<string, { raw: string; draft: Draft }>();
+const rawStorageCache = new Map<string, string | null>();
+const submissionCache = new Map<
+  string,
+  { raw: string | null; value: SendInput | ComparisonInput | null }
+>();
 const submissionUpdatedAt = new Map<string, number>();
 let draftKeysCache: Set<string> | null = null;
 let draftKeysSnapshot: ReadonlySet<string> | null = null;
@@ -103,6 +108,26 @@ function keyFromStorageKey(name: string): string | null {
   return null;
 }
 
+function getStoredRaw(fullKey: string): string | null {
+  attachStorageListener();
+  if (rawStorageCache.has(fullKey)) return rawStorageCache.get(fullKey) ?? null;
+  const value = localStorage.getItem(fullKey);
+  rawStorageCache.set(fullKey, value);
+  return value;
+}
+
+function setStoredRaw(fullKey: string, value: string) {
+  attachStorageListener();
+  rawStorageCache.set(fullKey, value);
+  localStorage.setItem(fullKey, value);
+}
+
+function removeStoredRaw(fullKey: string) {
+  attachStorageListener();
+  rawStorageCache.set(fullKey, null);
+  localStorage.removeItem(fullKey);
+}
+
 function parse<T>(raw: string | null): T | null {
   try {
     return raw === null ? null : JSON.parse(raw);
@@ -112,9 +137,12 @@ function parse<T>(raw: string | null): T | null {
 }
 
 export function readSubmission(key: string) {
-  return parse<SendInput | ComparisonInput>(
-    localStorage.getItem(submissionStorageKey(key)),
-  );
+  const raw = getStoredRaw(submissionStorageKey(key));
+  const cached = submissionCache.get(key);
+  if (cached && cached.raw === raw) return cached.value;
+  const value = parse<SendInput | ComparisonInput>(raw);
+  submissionCache.set(key, { raw, value });
+  return value;
 }
 
 function truncatePreview(text: string, limit = 120) {
@@ -252,7 +280,7 @@ function readDraft(
   raw: string | null,
   pending = readSubmission(key),
 ) {
-  const legacyText = localStorage.getItem(legacyDraftStorageKey(key)) ?? "";
+  const legacyText = getStoredRaw(legacyDraftStorageKey(key)) ?? "";
   if (raw !== null && !pending && !legacyText) {
     const cached = draftCache.get(key);
     if (cached && cached.raw === raw) return cached.draft;
@@ -310,9 +338,9 @@ function computeDraftSummary(
 }
 
 function readComposerDraftEntry(key: string) {
-  const rawComposer = localStorage.getItem(storageKey(key));
-  const rawSubmission = localStorage.getItem(submissionStorageKey(key));
-  const rawLegacy = localStorage.getItem(legacyDraftStorageKey(key));
+  const rawComposer = getStoredRaw(storageKey(key));
+  const rawSubmission = getStoredRaw(submissionStorageKey(key));
+  const rawLegacy = getStoredRaw(legacyDraftStorageKey(key));
   const cached = summaryCache.get(key);
   if (
     cached &&
@@ -516,6 +544,8 @@ export function syncAllComposerDrafts() {
   }
   summaryCache.clear();
   draftCache.clear();
+  rawStorageCache.clear();
+  submissionCache.clear();
   submissionUpdatedAt.clear();
   const nextActivity = scanDraftActivity();
   const nextKeys = new Set(nextActivity.keys());
@@ -548,6 +578,8 @@ function attachStorageListener() {
     }
     const key = keyFromStorageKey(event.key);
     if (!key) return;
+    rawStorageCache.delete(event.key);
+    submissionCache.delete(key);
     draftCache.delete(key);
     syncDraftKey(key);
     draftEvents.dispatchEvent(new Event(key));
@@ -559,21 +591,24 @@ export function saveSubmission(
   input: SendInput | ComparisonInput,
 ) {
   submissionUpdatedAt.set(key, Date.now());
-  localStorage.setItem(submissionStorageKey(key), JSON.stringify(input));
+  const raw = JSON.stringify(input);
+  setStoredRaw(submissionStorageKey(key), raw);
+  submissionCache.set(key, { raw, value: input });
   syncDraftKey(key);
   draftEvents.dispatchEvent(new Event(key));
 }
 
 export function clearSubmission(key: string) {
   submissionUpdatedAt.delete(key);
-  if (localStorage.getItem(submissionStorageKey(key)) === null) return;
-  localStorage.removeItem(submissionStorageKey(key));
+  if (getStoredRaw(submissionStorageKey(key)) === null) return;
+  removeStoredRaw(submissionStorageKey(key));
+  submissionCache.set(key, { raw: null, value: null });
   syncDraftKey(key);
   draftEvents.dispatchEvent(new Event(key));
 }
 
 export function saveComposerDraft(key: string, draft: Draft) {
-  const previousRaw = localStorage.getItem(storageKey(key));
+  const previousRaw = getStoredRaw(storageKey(key));
   const previousSaved = previousRaw ? parse<SavedDraft>(previousRaw) : null;
   const previousDraft = previousRaw ? readDraft(key, previousRaw, null) : null;
   let updatedAt: number | undefined;
@@ -594,18 +629,19 @@ export function saveComposerDraft(key: string, draft: Draft) {
     updatedAt !== undefined ? { ...draft, updatedAt } : draft;
   const raw = JSON.stringify(saved);
   draftCache.set(key, { raw, draft });
-  localStorage.setItem(storageKey(key), raw);
-  localStorage.removeItem(legacyDraftStorageKey(key));
+  setStoredRaw(storageKey(key), raw);
+  removeStoredRaw(legacyDraftStorageKey(key));
   syncDraftKey(key);
   draftEvents.dispatchEvent(new Event(key));
 }
 
 export function clearComposerDraft(key: string) {
-  const raw = localStorage.getItem(storageKey(key));
+  const raw = getStoredRaw(storageKey(key));
   const current = raw ? readDraft(key, raw, null) : null;
   submissionUpdatedAt.delete(key);
-  localStorage.removeItem(submissionStorageKey(key));
-  localStorage.removeItem(legacyDraftStorageKey(key));
+  removeStoredRaw(submissionStorageKey(key));
+  submissionCache.set(key, { raw: null, value: null });
+  removeStoredRaw(legacyDraftStorageKey(key));
   if (
     current &&
     (current.sessionSelection ||
@@ -622,10 +658,10 @@ export function clearComposerDraft(key: string) {
     };
     const nextRaw = JSON.stringify(cleared);
     draftCache.set(key, { raw: nextRaw, draft: cleared });
-    localStorage.setItem(storageKey(key), nextRaw);
+    setStoredRaw(storageKey(key), nextRaw);
   } else {
     draftCache.delete(key);
-    localStorage.removeItem(storageKey(key));
+    removeStoredRaw(storageKey(key));
   }
   syncDraftKey(key);
   draftEvents.dispatchEvent(new Event(key));
@@ -637,13 +673,14 @@ export function recoverTopicLauncherDraft(chatId: string) {
   const old = `new-topic:${chatId}`;
   if (!hasStoredComposerInput(old) || hasStoredComposerInput(chatId)) return;
   const pending = readSubmission(old);
-  const draft = readDraft(old, localStorage.getItem(storageKey(old)), pending);
+  const draft = readDraft(old, getStoredRaw(storageKey(old)), pending);
   if (pending) saveSubmission(chatId, pending);
   saveComposerDraft(chatId, { ...draft, topic: true });
   draftCache.delete(old);
-  localStorage.removeItem(storageKey(old));
-  localStorage.removeItem(submissionStorageKey(old));
-  localStorage.removeItem(legacyDraftStorageKey(old));
+  removeStoredRaw(storageKey(old));
+  removeStoredRaw(submissionStorageKey(old));
+  submissionCache.set(old, { raw: null, value: null });
+  removeStoredRaw(legacyDraftStorageKey(old));
   syncDraftKey(old);
   draftEvents.dispatchEvent(new Event(old));
 }
@@ -657,7 +694,7 @@ export function useComposerDraft(key: string) {
     },
     [key],
   );
-  const getSnapshot = () => localStorage.getItem(storageKey(key));
+  const getSnapshot = useCallback(() => getStoredRaw(storageKey(key)), [key]);
   const raw = useSyncExternalStore(subscribe, getSnapshot);
   const draft = useMemo(() => readDraft(key, raw), [key, raw]);
 

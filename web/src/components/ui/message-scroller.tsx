@@ -1,5 +1,9 @@
 import * as React from "react";
-import { useVirtualizer, type VirtualItem } from "@tanstack/react-virtual";
+import {
+  useVirtualizer,
+  type VirtualItem,
+  type Virtualizer,
+} from "@tanstack/react-virtual";
 import { ArrowDown } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
@@ -32,6 +36,53 @@ const scrollKeys = new Set([
   "End",
   " ",
 ]);
+
+const observeVisibleElementRect = (
+  instance: Virtualizer<HTMLDivElement, HTMLDivElement>,
+  cb: (rect: { width: number; height: number }) => void,
+) => {
+  const element = instance.scrollElement;
+  const targetWindow = instance.targetWindow;
+  if (!element || !targetWindow) return;
+  const notify = (width: number, height: number) => {
+    if (width <= 0 || height <= 0) return;
+    cb({ width: Math.round(width), height: Math.round(height) });
+  };
+  notify(element.clientWidth, element.clientHeight);
+  if (!targetWindow.ResizeObserver) return;
+  const observer = new targetWindow.ResizeObserver(([entry]) => {
+    const width = entry?.contentRect.width ?? element.clientWidth;
+    const height = entry?.contentRect.height ?? element.clientHeight;
+    notify(width, height);
+  });
+  observer.observe(element, { box: "content-box" });
+  return () => observer.unobserve(element);
+};
+
+// Defer initial row measurement to TanStack Virtual's batched ResizeObserver
+// pass instead of forcing N unbatched offsetHeight reflows during React ref
+// commits, and ignore 0-height reports from content-visibility: hidden panels.
+const measureVisibleRowElement = (
+  element: HTMLDivElement,
+  entry: ResizeObserverEntry | undefined,
+  instance: Virtualizer<HTMLDivElement, HTMLDivElement>,
+) => {
+  if (entry) {
+    const blockSize = entry.borderBoxSize?.[0]?.blockSize;
+    const size = Math.round(
+      blockSize !== undefined ? blockSize : entry.contentRect.height,
+    );
+    if (size > 0) return size;
+  }
+  const index = instance.indexFromElement(element);
+  const key = instance.options.getItemKey(index);
+  const cached = instance.itemSizeCache.get(key);
+  if (cached !== undefined) return cached;
+  if (entry || instance.targetWindow?.ResizeObserver) {
+    return instance.options.estimateSize(index);
+  }
+  return element.offsetHeight;
+};
 
 type History = {
   active?: boolean;
@@ -165,6 +216,19 @@ export function MessageTimeline<Item>({
   const lastTotalSize = React.useRef(0);
   const lastWrittenScrollTop = React.useRef<number | null>(null);
   const retainedRows = React.useRef<VirtualItem[]>([]);
+  const initializedRef = React.useRef(false);
+  const lastHistoryIdRef = React.useRef<string | undefined>(historyId);
+  const itemsSig =
+    items.length === 0
+      ? "0"
+      : `${items.length}:${itemKey(items[0])}:${itemKey(items[items.length - 1])}`;
+  const lastVisibleItemsSigRef = React.useRef(itemsSig);
+  const staleWhileHiddenRef = React.useRef(false);
+  if (active) {
+    lastVisibleItemsSigRef.current = itemsSig;
+  } else if (itemsSig !== lastVisibleItemsSigRef.current) {
+    staleWhileHiddenRef.current = true;
+  }
   const listRef = React.useRef<ReturnType<
     typeof useVirtualizer<HTMLDivElement, HTMLDivElement>
   > | null>(null);
@@ -234,10 +298,13 @@ export function MessageTimeline<Item>({
     (index: number) => itemKey(items[index]),
     [items, itemKey],
   );
+  const getScrollElement = React.useCallback(() => viewport.current, []);
   const list = useVirtualizer<HTMLDivElement, HTMLDivElement>({
     count: items.length,
     getItemKey,
-    getScrollElement: () => (active ? viewport.current : null),
+    getScrollElement,
+    observeElementRect: observeVisibleElementRect,
+    measureElement: measureVisibleRowElement,
     estimateSize: () => estimatedHeight,
     paddingStart,
     paddingEnd: 24,
@@ -264,7 +331,7 @@ export function MessageTimeline<Item>({
           ),
     initialMeasurementsCache: initial && [initial.item],
     onChange: (instance) => {
-      if (!active || !instance.scrollElement?.clientHeight) return;
+      if (!active || !instance.scrollRect?.height) return;
       setAtEnd(instance.isAtEnd());
       const size = instance.getTotalSize();
       if (size !== lastTotalSize.current) {
@@ -356,11 +423,22 @@ export function MessageTimeline<Item>({
       const index = itemIndex(pending.id);
       if (index >= 0) {
         pending.index = index;
+        initializedRef.current = true;
+        lastHistoryIdRef.current = historyId;
+        staleWhileHiddenRef.current = false;
         scrollToTarget(index, pending.align);
         return;
       }
     }
     clearPendingReveal();
+    const needsRestore =
+      !initializedRef.current ||
+      lastHistoryIdRef.current !== historyId ||
+      staleWhileHiddenRef.current;
+    initializedRef.current = true;
+    lastHistoryIdRef.current = historyId;
+    staleWhileHiddenRef.current = false;
+    if (!needsRestore) return;
     const saved = historyId ? positions?.get(historyId) : undefined;
     const anchor =
       saved &&
@@ -399,11 +477,16 @@ export function MessageTimeline<Item>({
   React.useEffect(() => {
     const node = viewport.current;
     if (!active || !node) return;
-    let lastWidth = node.clientWidth;
-    let lastHeight = node.clientHeight;
-    const observer = new ResizeObserver(() => {
-      const width = node.clientWidth;
-      const height = node.clientHeight;
+    let lastWidth: number | undefined;
+    let lastHeight: number | undefined;
+    const observer = new ResizeObserver(([entry]) => {
+      const width = entry?.contentRect.width ?? node.clientWidth;
+      const height = entry?.contentRect.height ?? node.clientHeight;
+      if (lastWidth === undefined) {
+        lastWidth = width;
+        lastHeight = height;
+        return;
+      }
       if (width === lastWidth && height === lastHeight) return;
       lastWidth = width;
       lastHeight = height;
@@ -442,15 +525,19 @@ export function MessageTimeline<Item>({
   // Overscan can include the first row while the reader is still at the end.
   const nearStart = list.range?.startIndex === 0;
   React.useEffect(() => {
+    if (!active || inert || !items.length) return;
+    if (!nearStart) {
+      requestedAtStart.current = false;
+      return;
+    }
+    if (!onLoadEarlier) return;
     const node = viewport.current;
-    if (!active || inert || !node?.clientHeight || !items.length) return;
-    if (!nearStart) requestedAtStart.current = false;
-    else if (
-      onLoadEarlier &&
-      (totalSize <= node.clientHeight ||
-        (!atEnd &&
-          node.scrollHeight - node.clientHeight - node.scrollTop > 2 &&
-          !requestedAtStart.current))
+    if (!node?.clientHeight) return;
+    if (
+      totalSize <= node.clientHeight ||
+      (!atEnd &&
+        node.scrollHeight - node.clientHeight - node.scrollTop > 2 &&
+        !requestedAtStart.current)
     ) {
       requestedAtStart.current = true;
       onLoadEarlier();

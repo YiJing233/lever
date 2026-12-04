@@ -17,6 +17,7 @@ export function useUnreadStart({
   active,
   ready,
   suppressed,
+  sessionKey = "",
   readCursor,
   unreadSequence,
   latestCursor,
@@ -27,6 +28,7 @@ export function useUnreadStart({
   active: boolean;
   ready: boolean;
   suppressed: boolean;
+  sessionKey?: string;
   readCursor: number;
   unreadSequence: number;
   latestCursor: number | undefined;
@@ -36,6 +38,7 @@ export function useUnreadStart({
 }) {
   const scroller = useMessageScroller();
   const wasActive = useRef(false);
+  const lastSessionKey = useRef(sessionKey);
   const pendingRef = useRef<PendingUnread | null>(null);
   const {
     data,
@@ -50,11 +53,13 @@ export function useUnreadStart({
   useLayoutEffect(() => {
     if (!active) {
       wasActive.current = false;
+      lastSessionKey.current = sessionKey;
       pendingRef.current = null;
       return;
     }
-    if (!wasActive.current) {
+    if (!wasActive.current || lastSessionKey.current !== sessionKey) {
       wasActive.current = true;
+      lastSessionKey.current = sessionKey;
       pendingRef.current =
         !suppressed && unreadSequence > readCursor
           ? { readCursor, unreadSequence, pagesFetched: 0 }
@@ -119,6 +124,7 @@ export function useUnreadStart({
     active,
     ready,
     suppressed,
+    sessionKey,
     readCursor,
     unreadSequence,
     latestCursor,

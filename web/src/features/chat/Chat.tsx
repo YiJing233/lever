@@ -110,8 +110,9 @@ type ChatProps = {
   enabled: boolean;
   focusedPane?: boolean;
   findRequest?: { scopeId: string; key: number };
-  focus: boolean;
-  onFocused: () => void;
+  onFindHandled?: (key: number) => void;
+  focus: boolean | number;
+  onFocused?: (key?: number) => void;
   lastReadCursor?: number;
   unreadSequence?: number;
   expandedTopicReadCursor?: number;
@@ -133,12 +134,13 @@ type ChatProps = {
   revealRun?: string;
   revealComparison?: string;
   focusRevealedEntry?: boolean;
-  onRevealed: () => void;
+  onRevealed?: (key?: number) => void;
   onLocateTask: (id: string) => void;
   onLocateChannel: (channel: string) => void;
 };
 
 const timelineKey = (entry: TimelineEntry) => entry.comparisonId || entry.runId;
+const emptyRuns: Run[] = [];
 const emptyRequests: Request[] = [];
 const emptyRequestIds: ReadonlySet<string> = new Set();
 
@@ -170,6 +172,7 @@ function ChatContent(props: ChatProps) {
     enabled,
     focusedPane,
     findRequest,
+    onFindHandled,
     focus,
     onFocused,
     lastReadCursor = 0,
@@ -460,12 +463,73 @@ function ChatContent(props: ChatProps) {
     active: enabled && visible && !inlineTopic && !preview.file,
     focused: focusedPane ?? (enabled && visible),
     findRequestKey: chatFindKey,
+    onFindHandled,
     loadedOrder,
     computeLocalHits,
     hasNewer: Boolean(view.hasPreviousPage),
     onNeedAnchor: setAnchor,
   });
-  useFocusComposer(panel, focus && !inlineTopic && !!latestPage, onFocused);
+  useFocusComposer(
+    panel,
+    !inlineTopic && !find.open && !!latestPage ? focus : false,
+    onFocused,
+  );
+  const queuedRuns = useMemo(() => {
+    const items = overview?.runs.filter(
+      (r) => r.sessionId === main?.id && r.status === "queued",
+    );
+    return items?.length ? items : emptyRuns;
+  }, [overview?.runs, main?.id]);
+  const openInlineTopicTool = useCallback(
+    (
+      kind: Parameters<TopicConversationProps["onOpenTool"]>[0],
+      sessionId: string,
+    ) => onOpenTopicTool(chatId, sessionId, kind),
+    [onOpenTopicTool, chatId],
+  );
+  const handleReplyFocus = useCallback(() => setWritingChat(false), []);
+  const handleEditTopic = useEventCallback((session: Session, message: Run) => {
+    onOpenTopic({ session, root: message });
+    composer?.edit(session.id, message);
+  });
+  const handleOpenHandoffTopic = useEventCallback((run: Run) => {
+    if (inlineTopic) onExpand(run.sessionId);
+    else
+      onOpenRun(
+        {
+          chatId: run.chatId,
+          sessionId: run.sessionId,
+          runId: run.id,
+          agentId: run.agentId,
+          topic: true,
+        },
+        run.input,
+      );
+  });
+  const collapseTopic = useEventCallback(() => {
+    setReturnToTopic(inlineTopic);
+    onSelectTopic(agent.id, chatId);
+  });
+  const topicLauncher = useMemo(
+    () =>
+      inlineTopic
+        ? {
+            topicId: inlineTopic,
+            backButton: (
+              <InputGroupButton
+                size="icon-sm"
+                aria-label={t("chat.collapseTopic")}
+                title={t("chat.collapseTopic")}
+                className="topic-collapse text-muted-foreground"
+                onClick={collapseTopic}
+              >
+                <Minimize2 />
+              </InputGroupButton>
+            ),
+          }
+        : undefined,
+    [inlineTopic, collapseTopic, t],
+  );
   useUnreadStart({
     active: enabled && !inlineTopic,
     ready: !!overview && !!latestPage,
@@ -519,29 +583,6 @@ function ChatContent(props: ChatProps) {
     (!activeRun && latestMainRun && canContinueRun(latestMainRun, main)
       ? latestMainRun
       : undefined);
-  const queuedRuns = overview.runs.filter(
-    (r) => r.sessionId === main?.id && r.status === "queued",
-  );
-  const collapseTopic = () => {
-    setReturnToTopic(inlineTopic);
-    onSelectTopic(agent.id, chatId);
-  };
-  const topicLauncher = inlineTopic
-    ? {
-        topicId: inlineTopic,
-        backButton: (
-          <InputGroupButton
-            size="icon-sm"
-            aria-label={t("chat.collapseTopic")}
-            title={t("chat.collapseTopic")}
-            className="topic-collapse text-muted-foreground"
-            onClick={collapseTopic}
-          >
-            <Minimize2 />
-          </InputGroupButton>
-        ),
-      }
-    : undefined;
   return (
     <div
       className={inlineTopic ? "chat-panel chat-topic-view" : "chat-panel"}
@@ -563,13 +604,14 @@ function ChatContent(props: ChatProps) {
                 ? findRequest.key
                 : 0
             }
+            onFindHandled={onFindHandled}
             lastReadCursor={expandedTopicReadCursor}
             unreadSequence={expandedTopicUnreadSequence}
             compactReply={writingChat}
-            onReplyFocus={() => setWritingChat(false)}
+            onReplyFocus={handleReplyFocus}
             onSelect={onExpand}
             onCollapseTopic={collapseTopic}
-            onOpenTool={(kind) => onOpenTopicTool(chatId, inlineTopic, kind)}
+            onOpenTool={openInlineTopicTool}
           />
         ) : (
           <>
@@ -803,17 +845,12 @@ function ChatContent(props: ChatProps) {
                     pinned={pinnedTopicIds.has(session.id)}
                     delegationSource={topicDelegationSource}
                     delegationSenderName={topicDelegationSenderName}
-                    onPinnedChange={(pinned) => onPinTopic(session.id, pinned)}
-                    onExpand={botChat ? undefined : () => onExpand(session.id)}
-                    onOpen={() => onOpenTopic({ session, root: run })}
-                    onQuote={(message) =>
-                      onOpenTopic({ session, root: run }, message)
-                    }
+                    onPinnedChange={onPinTopic}
+                    onExpand={botChat ? undefined : onExpand}
+                    onOpen={onOpenTopic}
+                    onQuote={onOpenTopic}
                     onForward={onForward}
-                    onEdit={(message) => {
-                      onOpenTopic({ session, root: message });
-                      composer?.edit(session.id, message);
-                    }}
+                    onEdit={handleEditTopic}
                     onOpenRun={onOpenRun}
                   />
                 ) : (
@@ -949,20 +986,7 @@ function ChatContent(props: ChatProps) {
             archived={agent.archived}
             visible={enabled}
             onSent={onSent}
-            onOpenHandoffTopic={(run) => {
-              if (inlineTopic) onExpand(run.sessionId);
-              else
-                onOpenRun(
-                  {
-                    chatId: run.chatId,
-                    sessionId: run.sessionId,
-                    runId: run.id,
-                    agentId: run.agentId,
-                    topic: true,
-                  },
-                  run.input,
-                );
-            }}
+            onOpenHandoffTopic={handleOpenHandoffTopic}
           />
         </div>
       )}

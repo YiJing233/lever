@@ -21,13 +21,34 @@ export function PressStableList({ children }: { children: ReactNode }) {
     timeStamp: number;
     button: HTMLButtonElement | null;
   }>(undefined);
-  const [press, setPress] = useState<{ rows: ReactNode; pointerId: number }>();
-  const rows = press ? press.rows : children;
+  const press = useRef<{ rows: ReactNode; pointerId: number } | undefined>(
+    undefined,
+  );
+  const deferred = useRef(false);
+  const latestRows = useRef<ReactNode>(children);
+  const [, setReleaseTick] = useState(0);
+
+  let rows: ReactNode;
+  if (press.current) {
+    deferred.current = true;
+    rows = press.current.rows;
+  } else {
+    latestRows.current = children;
+    rows = children;
+  }
 
   useLayoutEffect(() => {
     const controller = new AbortController();
     const options = { capture: true, signal: controller.signal };
     let frame = 0;
+    const clearPress = () => {
+      if (!press.current) return;
+      press.current = undefined;
+      if (deferred.current) {
+        deferred.current = false;
+        setReleaseTick((tick) => tick + 1);
+      }
+    };
     const afterPointer = (event: PointerEvent) => {
       if (event.isPrimary && event.pointerType === "mouse") {
         const button = conversationButton(event.target);
@@ -43,8 +64,10 @@ export function PressStableList({ children }: { children: ReactNode }) {
               : null,
         };
       }
-      if (event.pointerId === press?.pointerId)
-        frame = requestAnimationFrame(() => setPress(undefined));
+      if (event.pointerId === press.current?.pointerId) {
+        cancelAnimationFrame(frame);
+        frame = requestAnimationFrame(clearPress);
+      }
     };
     window.addEventListener("pointerup", afterPointer, options);
     window.addEventListener("pointercancel", afterPointer, options);
@@ -52,7 +75,7 @@ export function PressStableList({ children }: { children: ReactNode }) {
       "blur",
       () => {
         lastMouseRelease.current = undefined;
-        setPress(undefined);
+        clearPress();
       },
       { signal: controller.signal },
     );
@@ -60,7 +83,7 @@ export function PressStableList({ children }: { children: ReactNode }) {
       controller.abort();
       cancelAnimationFrame(frame);
     };
-  }, [press]);
+  }, []);
 
   function onPointerDownCapture(event: ReactPointerEvent<HTMLElement>) {
     if (event.button !== 0 || event.ctrlKey || !event.isPrimary) return;
@@ -79,19 +102,26 @@ export function PressStableList({ children }: { children: ReactNode }) {
         return;
       }
     }
-    setPress({ rows, pointerId: event.pointerId });
+    deferred.current = false;
+    press.current = { rows: latestRows.current, pointerId: event.pointerId };
   }
 
   return (
     <div
       ref={list}
       onPointerDownCapture={onPointerDownCapture}
-      onClick={(event) => {
+      onClickCapture={(event) => {
         // WebKit may already have delivered the click with the early release.
         const up = lastMouseRelease.current;
         if (up && up.button === conversationButton(event.target))
           up.button = null;
-        if (press) setPress(undefined);
+        if (press.current) {
+          press.current = undefined;
+          if (deferred.current) {
+            deferred.current = false;
+            setReleaseTick((tick) => tick + 1);
+          }
+        }
       }}
     >
       {rows}

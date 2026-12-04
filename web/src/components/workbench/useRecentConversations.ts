@@ -1,7 +1,7 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { WorkspaceTab } from "./useWorkspaces";
 
-const retainedConversationCount = 6;
+export const retainedConversationCount = 12;
 type ConversationTab = WorkspaceTab & { kind: "chat" | "topic" };
 type ConversationPanel = { agentId: string; tab: ConversationTab };
 

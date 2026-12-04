@@ -1,4 +1,5 @@
 import {
+  memo,
   useEffect,
   useId,
   useRef,
@@ -560,7 +561,7 @@ function SortablePluginNavItem({
   );
 }
 
-function PrimaryNavigation({
+const PrimaryNavigation = memo(function PrimaryNavigation({
   page,
   providers,
   pluginViews = [],
@@ -764,4 +765,4 @@ function PrimaryNavigation({
       />
     </nav>
   );
-}
+});

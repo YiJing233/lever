@@ -25,7 +25,6 @@ export function ChatTopicView({
         }}
       >
         <TopicConversation
-          key={conversation.sessionId}
           {...conversation}
           onCollapseTopic={onCollapseTopic}
           onOpenSiblingTopic={onSelect}

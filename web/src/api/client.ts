@@ -766,8 +766,13 @@ export function connectEvents(_after: number, onEvent?: (event: Event) => void) 
   });
 
   // Automatically subscribe/unsubscribe active ["chat", chatId] channels over
-  // the exact same multiplexed Centrifuge WebSocket.
+  // the exact same multiplexed Centrifuge WebSocket. Keep inactive chat
+  // subscriptions warm briefly so quick back-and-forth switches do not
+  // unsubscribe and trigger a full chat refetch on return.
+  const chatUnsubGraceMs = 60_000;
   const chatSubs = new Map<string, () => void>();
+  const liveSubs = new Map<string, () => void>();
+  const pendingChatUnsubs = new Map<string, ReturnType<typeof setTimeout>>();
   const syncActiveChats = () => {
     const activeChatIds = new Set<string>();
     for (const q of queryClient.getQueryCache().getAll()) {
@@ -780,37 +785,69 @@ export function connectEvents(_after: number, onEvent?: (event: Event) => void) 
         activeChatIds.add(q.queryKey[1]);
       }
     }
-    for (const [chatId, stop] of chatSubs) {
+    for (const [chatId, stopLive] of liveSubs) {
       if (!activeChatIds.has(chatId)) {
-        stop();
-        chatSubs.delete(chatId);
+        stopLive();
+        liveSubs.delete(chatId);
+      }
+    }
+    for (const chatId of chatSubs.keys()) {
+      if (activeChatIds.has(chatId)) {
+        const timer = pendingChatUnsubs.get(chatId);
+        if (timer !== undefined) {
+          clearTimeout(timer);
+          pendingChatUnsubs.delete(chatId);
+        }
+      } else if (!pendingChatUnsubs.has(chatId)) {
+        const timer = setTimeout(() => {
+          pendingChatUnsubs.delete(chatId);
+          const stop = chatSubs.get(chatId);
+          if (stop) {
+            stop();
+            chatSubs.delete(chatId);
+          }
+        }, chatUnsubGraceMs);
+        pendingChatUnsubs.set(chatId, timer);
       }
     }
     for (const chatId of activeChatIds) {
-      if (chatSubs.has(chatId)) continue;
-      let chatInitialSubDone = false;
-      const stopChat = subscribeChannel<Event>(rt.wsPath, rt.chatChannel(chatId), {
-        onMessage: handleEvent,
-        onGap: () => {
-          void queryClient.invalidateQueries({ queryKey: ["chat", chatId] });
-          void queryClient.invalidateQueries({ queryKey: ["overview"] });
-        },
-        onSubscribed: ({ wasRecovering }) => {
-          if (wasRecovering || chatInitialSubDone) return;
-          chatInitialSubDone = true;
-          const state = queryClient.getQueryState(["chat", chatId]);
-          if (state && state.dataUpdatedAt > 0) {
-            void queryClient.invalidateQueries({ queryKey: ["chat", chatId] });
-          }
-        },
-      });
-      const stopLive = subscribeChannel<Event>(rt.wsPath, rt.liveChannel(chatId), {
-        onMessage: handleEvent,
-      });
-      chatSubs.set(chatId, () => {
-        stopChat();
-        stopLive();
-      });
+      if (!chatSubs.has(chatId)) {
+        let chatInitialSubDone = false;
+        const stopChat = subscribeChannel<Event>(
+          rt.wsPath,
+          rt.chatChannel(chatId),
+          {
+            onMessage: handleEvent,
+            onGap: () => {
+              void queryClient.invalidateQueries({
+                queryKey: ["chat", chatId],
+              });
+              void queryClient.invalidateQueries({ queryKey: ["overview"] });
+            },
+            onSubscribed: ({ wasRecovering }) => {
+              if (wasRecovering || chatInitialSubDone) return;
+              chatInitialSubDone = true;
+              const state = queryClient.getQueryState(["chat", chatId]);
+              if (state && state.dataUpdatedAt > 0) {
+                void queryClient.invalidateQueries({
+                  queryKey: ["chat", chatId],
+                });
+              }
+            },
+          },
+        );
+        chatSubs.set(chatId, stopChat);
+      }
+      if (!liveSubs.has(chatId)) {
+        const stopLive = subscribeChannel<Event>(
+          rt.wsPath,
+          rt.liveChannel(chatId),
+          {
+            onMessage: handleEvent,
+          },
+        );
+        liveSubs.set(chatId, stopLive);
+      }
     }
   };
 
@@ -819,6 +856,10 @@ export function connectEvents(_after: number, onEvent?: (event: Event) => void) 
 
   return () => {
     unsubCache();
+    for (const timer of pendingChatUnsubs.values()) clearTimeout(timer);
+    pendingChatUnsubs.clear();
+    for (const stop of liveSubs.values()) stop();
+    liveSubs.clear();
     for (const stop of chatSubs.values()) stop();
     chatSubs.clear();
     unsubOverview();

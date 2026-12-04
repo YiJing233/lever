@@ -10,6 +10,7 @@ import type {
 } from "../src/api/types.gen";
 
 const standardTurns = 52;
+const retainedConversationCount = 12;
 const timestamp = "2026-01-15T12:00:00Z";
 const selection = { provider: "codex", model: "", effort: "", fast: false };
 const reply = [
@@ -622,8 +623,8 @@ test("reopens long histories beyond the retained tabs without rebuilding every r
 }, testInfo) => {
   test.setTimeout(120_000);
   const turns = 132;
-  const chats = await seedChats(page, 12, turns);
-  const retained = 6;
+  const retained = retainedConversationCount;
+  const chats = await seedChats(page, retained + 4, turns);
   const first: number[] = [];
   const warm: number[] = [];
   const reopened: number[] = [];
@@ -635,7 +636,7 @@ test("reopens long histories beyond the retained tabs without rebuilding every r
   for (const chat of chats.slice(-retained))
     warm.push(await switchChat(page, chat, turns));
   const nodes = await page.locator("body *").count();
-  for (const chat of chats.slice(0, retained))
+  for (const chat of chats.slice(0, 4))
     reopened.push(await switchChat(page, chat, turns));
   const timings = {
     first: p90(first),
@@ -651,7 +652,7 @@ test("reopens long histories beyond the retained tabs without rebuilding every r
   expect(timings.reopened).toBeLessThanOrEqual(
     browserName === "webkit" ? 220 : 180,
   );
-  const panel = page.locator(`#panel-${chats[retained - 1].id}`);
+  const panel = page.locator(`#panel-${chats[3].id}`);
   expect(await panel.locator(".run-content").count()).toBeLessThan(turns / 2);
   expect(await panel.locator(".chat-response").count()).toBeLessThan(turns / 2);
   await panel.locator(".chat-scroll").evaluate((node) => {
@@ -665,7 +666,7 @@ test("reopens long histories beyond the retained tabs without rebuilding every r
     await page.locator(`#tab-${chat.id}`).click();
   }
   await expect(panel.locator(".run-content")).toHaveCount(0);
-  await page.locator(`#tab-${chats[retained - 1].id}`).click();
+  await page.locator(`#tab-${chats[3].id}`).click();
   await expectReadingPosition();
 });
 
@@ -815,14 +816,19 @@ for (const sidebar of ["all", "recent"] as const) {
     const row = (chat: Chat) =>
       page.locator(`#agent-sidebar button[data-session-id="${chat.id}-main"]`);
     const panel = (chat: Chat) => page.locator(`#panel-${chat.id}`);
-    const recent = chats.slice(4, 8);
-    for (const chat of chats.slice(1, 8)) {
+    const recent = chats.slice(
+      retainedConversationCount - 2,
+      retainedConversationCount + 2,
+    );
+    for (const chat of chats.slice(1, retainedConversationCount + 2)) {
       await switchChat(page, chat, turns, row(chat));
       if (!recent.includes(chat)) continue;
       await loadHistory(panel(chat), chat, turns);
     }
     await expect(page.locator(".tab-strip [role=tab]")).toHaveCount(1);
-    await expect(page.locator(".chat-panel")).toHaveCount(6);
+    await expect(page.locator(".chat-panel")).toHaveCount(
+      retainedConversationCount,
+    );
     await expect(panel(chats[0])).toHaveCount(0);
     const warm: number[] = [];
     for (let pass = 0; pass < 3; pass++) {

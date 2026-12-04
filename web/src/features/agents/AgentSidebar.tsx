@@ -1523,7 +1523,7 @@ const stopPropagation = {
   onClick: (event: React.SyntheticEvent) => event.stopPropagation(),
 };
 
-function AgentRow({
+const AgentRow = memo(function AgentRow({
   agent,
   layout,
   selected,
@@ -1867,4 +1867,4 @@ function AgentRow({
       )}
     </Collapsible>
   );
-}
+});

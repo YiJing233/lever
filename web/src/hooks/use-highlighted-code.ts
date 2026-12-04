@@ -17,7 +17,9 @@ export function useHighlightedCode(value: string, language: string) {
     loadHighlighter(language)
       .then((next) => {
         if (!cancelled) {
-          setLoaded({ language, highlighter: next });
+          React.startTransition(() => {
+            setLoaded({ language, highlighter: next });
+          });
         }
       })
       .catch(() => {});

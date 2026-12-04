@@ -134,6 +134,7 @@ export function useConversationFind({
   active,
   focused = active,
   findRequestKey,
+  onFindHandled,
   loadedOrder,
   computeLocalHits,
   hasNewer,
@@ -143,6 +144,7 @@ export function useConversationFind({
   active: boolean;
   focused?: boolean;
   findRequestKey: number;
+  onFindHandled?: (key: number) => void;
   loadedOrder: readonly string[];
   computeLocalHits: (query: string) => FindEntryHit[];
   hasNewer: boolean;
@@ -163,7 +165,7 @@ export function useConversationFind({
 
   const inputRef = useRef<HTMLInputElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
-  const lastHandledKeyRef = useRef(findRequestKey);
+  const lastHandledKeyRef = useRef(0);
   const domRangesRef = useRef<Map<string, Range[]>>(new Map());
   const activeAnchorRef = useRef<FindAnchor | null>(null);
   const needsInitialPickRef = useRef(false);
@@ -213,6 +215,7 @@ export function useConversationFind({
   useEffect(() => {
     if (!findRequestKey || findRequestKey === lastHandledKeyRef.current) return;
     lastHandledKeyRef.current = findRequestKey;
+    onFindHandled?.(findRequestKey);
     if (!active) return;
     if (!open) {
       const currentFocus = document.activeElement;
@@ -224,7 +227,7 @@ export function useConversationFind({
       setOpen(true);
     }
     setFocusTick((count) => count + 1);
-  }, [findRequestKey, active, open, trimmedQuery]);
+  }, [findRequestKey, active, open, trimmedQuery, onFindHandled]);
 
   const close = useCallback(() => {
     setOpen(false);

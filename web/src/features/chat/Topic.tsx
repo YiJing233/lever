@@ -1,4 +1,5 @@
 import {
+  memo,
   useCallback,
   useContext,
   useEffect,
@@ -87,6 +88,7 @@ import {
   isDelegatedRunActive,
   selectSessionDelegations,
 } from "./ActiveDelegationsBar";
+import { useEventCallback } from "@/hooks/useEventCallback";
 import { useFocusComposer } from "./useFocusComposer";
 import { TopicSourceContent } from "./TopicSourceContent";
 import { buildTopicPreview } from "./topicPreview";
@@ -165,7 +167,9 @@ export function topicTitle(session: Session, root?: Run) {
   );
 }
 
-export function Topic({
+const emptyRuns: Run[] = [];
+
+export const Topic = memo(function Topic({
   selected,
   pinned,
   delegationSource,
@@ -178,21 +182,38 @@ export function Topic({
   onEdit,
   onOpenRun,
   ...props
-}: TopicProps &
-  MessageActionHandlers & {
-    selected: boolean;
-    pinned: boolean;
-    delegationSource?: DelegationTarget;
-    delegationSenderName?: string;
-    onPinnedChange: (pinned: boolean) => void;
-    onExpand?: () => void;
-    onOpen: () => void;
-    onEdit: (run: Run) => void;
-    onOpenRun?: OpenRun;
-  }) {
+}: TopicProps & {
+  selected: boolean;
+  pinned: boolean;
+  delegationSource?: DelegationTarget;
+  delegationSenderName?: string;
+  onPinnedChange: (sessionId: string, pinned: boolean) => void;
+  onExpand?: (sessionId: string) => void;
+  onOpen: (view: SessionView) => void;
+  onQuote: (view: SessionView, message: MessageQuote) => void;
+  onForward?: (message: MessageQuote) => void;
+  onEdit: (session: Session, message: Run) => void;
+  onOpenRun?: OpenRun;
+}) {
   const { t } = useTranslation();
   const { session, root, agent, activeRuns, previewRuns, previewUpdatedAt } =
     props;
+  const handleOpen = useCallback(
+    () => onOpen({ session, root }),
+    [onOpen, session, root],
+  );
+  const handleQuote = useCallback(
+    (message: MessageQuote) => onQuote({ session, root }, message),
+    [onQuote, session, root],
+  );
+  const handleEdit = useCallback(
+    (message: Run) => onEdit(session, message),
+    [onEdit, session],
+  );
+  const handleExpand = useCallback(
+    () => onExpand?.(session.id),
+    [onExpand, session.id],
+  );
   const query = useQuery({
     ...topicPreviewQuery(session.id),
     initialData: previewRuns ? { runs: previewRuns, cursor: 0 } : undefined,
@@ -260,7 +281,7 @@ export function Topic({
         sessionId={session.id}
         message={root}
         archived={agent.archived}
-        onQuote={onQuote}
+        onQuote={handleQuote}
         onForward={onForward}
         onEdit={
           !agent.archived &&
@@ -268,7 +289,7 @@ export function Topic({
           !activeRuns.some(
             (run) => run.sessionId === session.id && active(run.status),
           )
-            ? () => onEdit(root)
+            ? () => handleEdit(root)
             : undefined
         }
         footerActions={
@@ -280,7 +301,7 @@ export function Topic({
               aria-pressed={pinned}
               aria-label={t("chat.pinTopic")}
               title={t(pinned ? "agents.unpinConversation" : "chat.pinTopic")}
-              onClick={() => onPinnedChange(!pinned)}
+              onClick={() => onPinnedChange(session.id, !pinned)}
             >
               <Pin className={cn(pinned && "fill-current")} />
             </Button>
@@ -298,7 +319,7 @@ export function Topic({
                 ? `panel-${encodeURIComponent(`topic:${session.id}`)}`
                 : undefined
             }
-            onClick={onOpen}
+            onClick={handleOpen}
             {...intent}
           >
             {preview.hasEarlier && (
@@ -350,7 +371,7 @@ export function Topic({
             run={latest}
             compact
             disabled={agent.archived}
-            onEdit={!agent.archived ? onEdit : undefined}
+            onEdit={!agent.archived ? handleEdit : undefined}
             onOpenRun={onOpenRun}
           />
         ) : null}
@@ -363,7 +384,7 @@ export function Topic({
             variant="ghost"
             size="sm"
             className="topic-reply-button"
-            onClick={onOpen}
+            onClick={handleOpen}
             {...intent}
           >
             <MessageCircle data-icon="inline-start" />
@@ -412,7 +433,7 @@ export function Topic({
               className="topic-expand ms-auto"
               aria-label={t("chat.expandTopic")}
               title={t("chat.expandTopic")}
-              onClick={onExpand}
+              onClick={handleExpand}
               {...intent}
             >
               <Maximize2 />
@@ -422,7 +443,7 @@ export function Topic({
       </UserMessage>
     </MessageScrollerItem>
   );
-}
+});
 
 export type TopicConversationProps = {
   compactReply?: boolean;
@@ -432,22 +453,27 @@ export type TopicConversationProps = {
   agent: Agent;
   onForward: (message: MessageQuote) => void;
   onOpenFile: OpenChatFile;
-  onOpenTool: (kind: "files" | "diff" | "terminal") => void;
+  onOpenTool: (
+    kind: "files" | "diff" | "terminal",
+    sessionId: string,
+    agentId: string,
+  ) => void;
   onOpenRun: OpenRun;
   onOpenAgent: (id: string) => void;
   onOpenSiblingTopic?: (sessionId: string) => void;
   onCollapseTopic?: () => void;
   onLocate?: (session: Session) => void;
   onLocateChannel?: (channel: string) => void;
-  focus: boolean;
-  onFocused: () => void;
+  focus: boolean | number;
+  onFocused?: (key?: number) => void;
   revealKey?: number;
   revealRun?: string;
-  onRevealed: () => void;
+  onRevealed?: (key?: number) => void;
   visible: boolean;
   enabled: boolean;
   focusedPane?: boolean;
   findRequestKey?: number;
+  onFindHandled?: (key: number) => void;
   lastReadCursor?: number;
   unreadSequence?: number;
   onRead: (sessionId: string, cursor: number) => void;
@@ -542,9 +568,26 @@ function TopicCornerButton({
   );
 }
 
-export function TopicConversation(props: TopicConversationProps) {
+export const TopicConversation = memo(function TopicConversation(
+  props: TopicConversationProps,
+) {
   const { t } = useTranslation();
-  const [anchor, setAnchor] = useState(() => props.positions.get(`topic:${props.sessionId}`)?.anchor);
+  const [anchorState, setAnchorState] = useState<{
+    sessionId: string;
+    anchor?: string;
+  }>(() => ({
+    sessionId: props.sessionId,
+    anchor: props.positions.get(`topic:${props.sessionId}`)?.anchor,
+  }));
+  const anchor =
+    anchorState.sessionId === props.sessionId
+      ? anchorState.anchor
+      : props.positions.get(`topic:${props.sessionId}`)?.anchor;
+  const setAnchor = useCallback(
+    (next?: string) =>
+      setAnchorState({ sessionId: props.sessionId, anchor: next }),
+    [props.sessionId],
+  );
   const view = useQuery({
     ...sessionQuery(props.sessionId),
     enabled: props.enabled,
@@ -590,7 +633,6 @@ export function TopicConversation(props: TopicConversationProps) {
     );
   return (
     <MessageScrollerProvider
-      key={props.sessionId}
       active={props.enabled}
       historyId={`topic:${props.sessionId}`}
       positions={props.positions}
@@ -606,7 +648,7 @@ export function TopicConversation(props: TopicConversationProps) {
       </ImagePreviewProvider>
     </MessageScrollerProvider>
   );
-}
+});
 
 const topicRowKey = (row: Run | TopicSource) =>
   "message" in row ? row.message.id : row.id;
@@ -633,6 +675,7 @@ function TopicConversationContent({
   enabled,
   focusedPane,
   findRequestKey = 0,
+  onFindHandled,
   lastReadCursor = 0,
   unreadSequence = 0,
   onRead,
@@ -789,6 +832,7 @@ function TopicConversationContent({
     active: enabled && visible && !preview.file,
     focused: focusedPane ?? (enabled && visible),
     findRequestKey,
+    onFindHandled,
     loadedOrder,
     computeLocalHits,
     hasNewer: Boolean(query.hasPreviousPage),
@@ -798,6 +842,7 @@ function TopicConversationContent({
     active: enabled,
     ready: !!overview && !!query.data,
     suppressed: !!revealRun || !!anchor || find.open,
+    sessionKey: session.id,
     readCursor: lastReadCursor,
     unreadSequence,
     latestCursor: readCursor,
@@ -816,7 +861,34 @@ function TopicConversationContent({
     "start",
     { anchor, target: revealRun, setAnchor },
   );
-  useFocusComposer(panel, focus, onFocused);
+  useFocusComposer(panel, find.open ? false : focus, onFocused);
+  const queuedRuns = useMemo(() => {
+    const items = overview?.runs.filter(
+      (run) =>
+        run.sessionId === session.id &&
+        run.status === "queued" &&
+        !(props.root?.status === "queued" && run.id === props.root.id),
+    );
+    return items?.length ? items : emptyRuns;
+  }, [overview?.runs, session.id, props.root?.status, props.root?.id]);
+  const handleSent = useCallback(() => {
+    setAnchor(undefined);
+    requestAnimationFrame(() => scroller.current?.scrollToEnd());
+  }, [scroller, setAnchor]);
+  const handleOpenHandoffTopic = useEventCallback((run: Run) => {
+    if (onOpenSiblingTopic) onOpenSiblingTopic(run.sessionId);
+    else
+      onOpenRun(
+        {
+          chatId: run.chatId,
+          sessionId: run.sessionId,
+          runId: run.id,
+          agentId: run.agentId,
+          topic: true,
+        },
+        run.input,
+      );
+  });
   const channelOrigin =
     session.channel && session.channel.channel !== "feishu"
       ? session.channel
@@ -978,7 +1050,7 @@ function TopicConversationContent({
                     key={kind}
                     variant="ghost"
                     size="sm"
-                    onClick={() => onOpenTool(kind)}
+                    onClick={() => onOpenTool(kind, session.id, agent.id)}
                   >
                     {t(`workspace.${kind}`)}
                   </Button>
@@ -1019,6 +1091,7 @@ function TopicConversationContent({
           </div>
         ) : (
           <MessageTimeline
+            key={session.id}
             items={rows}
             historyAnchor={anchor}
             itemKey={topicRowKey}
@@ -1117,12 +1190,7 @@ function TopicConversationContent({
           compact={props.compactReply}
           activeRun={activeRun}
           resumableRun={resumableRun}
-          queuedRuns={overview.runs.filter(
-            (run) =>
-              run.sessionId === session.id &&
-              run.status === "queued" &&
-              !(props.root?.status === "queued" && run.id === props.root.id),
-          )}
+          queuedRuns={queuedRuns}
           hasActiveDelegations={selectSessionDelegations(
             delegations,
             session.id,
@@ -1136,24 +1204,8 @@ function TopicConversationContent({
           }
           archived={agent.archived}
           visible={enabled}
-          onSent={() => {
-            setAnchor(undefined);
-            requestAnimationFrame(() => scroller.current?.scrollToEnd());
-          }}
-          onOpenHandoffTopic={(run) => {
-            if (onOpenSiblingTopic) onOpenSiblingTopic(run.sessionId);
-            else
-              onOpenRun(
-                {
-                  chatId: run.chatId,
-                  sessionId: run.sessionId,
-                  runId: run.id,
-                  agentId: run.agentId,
-                  topic: true,
-                },
-                run.input,
-              );
-          }}
+          onSent={handleSent}
+          onOpenHandoffTopic={handleOpenHandoffTopic}
         />
       </footer>
     </section>

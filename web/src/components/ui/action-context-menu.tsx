@@ -1,4 +1,5 @@
 import { useEffect, useRef, type KeyboardEvent, type MouseEvent } from "react";
+import { createPortal } from "react-dom";
 import type { LucideIcon } from "lucide-react";
 import { isMyGo } from "mygo-runtime";
 import { toast } from "sonner";
@@ -77,7 +78,7 @@ export function ActionContextMenu({
   };
   if (isMyGo())
     return <NativeMenu actions={actions} point={point} onSelect={select} />;
-  return (
+  const menu = (
     <DropdownMenu
       open
       modal={false}
@@ -125,6 +126,9 @@ export function ActionContextMenu({
       </DropdownMenuContent>
     </DropdownMenu>
   );
+  return typeof document === "undefined"
+    ? menu
+    : createPortal(menu, document.body);
 }
 
 function NativeMenu({

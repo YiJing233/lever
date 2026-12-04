@@ -48,12 +48,14 @@ export function SharedChat({
   active = true,
   focusedPane = active,
   findRequestKey = 0,
+  onFindHandled,
 }: {
   conversation: SharedConversationRef;
   onOpenFile?: (file: ChatFileSelection) => void;
   active?: boolean;
   focusedPane?: boolean;
   findRequestKey?: number;
+  onFindHandled?: (key: number) => void;
 }) {
   return (
     <MessageScrollerProvider
@@ -67,6 +69,7 @@ export function SharedChat({
           active={active}
           focusedPane={focusedPane}
           findRequestKey={findRequestKey}
+          onFindHandled={onFindHandled}
         />
       </ImagePreviewProvider>
     </MessageScrollerProvider>
@@ -83,12 +86,14 @@ function SharedChatContent({
   active,
   focusedPane,
   findRequestKey,
+  onFindHandled,
 }: {
   conversation: SharedConversationRef;
   onOpenFile?: (file: ChatFileSelection) => void;
   active: boolean;
   focusedPane: boolean;
   findRequestKey: number;
+  onFindHandled?: (key: number) => void;
 }) {
   const { t } = useTranslation();
   const preview = useImagePreview();
@@ -170,6 +175,7 @@ function SharedChatContent({
     active: active && !preview.file,
     focused: focusedPane,
     findRequestKey,
+    onFindHandled,
     loadedOrder,
     computeLocalHits,
     hasNewer: false,

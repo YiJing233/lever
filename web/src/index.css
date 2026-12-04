@@ -1502,6 +1502,7 @@ button:focus-visible,
   --workspace-duration: 0s;
   flex: 1;
   min-height: 0;
+  contain: strict;
   display: grid;
   grid-template-columns: minmax(0, var(--workspace-main)) var(--workspace-divider)
     minmax(0, var(--workspace-side));
@@ -1582,6 +1583,7 @@ button:focus-visible,
   align-items: stretch;
   flex-shrink: 0;
   min-width: 0;
+  contain: strict;
   border-bottom: 1px solid var(--border);
   background: var(--sidebar);
 }
