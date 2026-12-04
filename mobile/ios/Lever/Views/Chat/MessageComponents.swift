@@ -456,6 +456,15 @@ struct RunTurnView: View, Equatable {
                                                         .lineLimit(isExpanded ? nil : 4)
                                                         .textSelection(.enabled)
                                                 }
+                                                if let imageFiles = item.imageFiles, !imageFiles.isEmpty,
+                                                   let deviceId, !deviceId.isEmpty,
+                                                   NodeAction.workspace.unavailable(on: device) == nil {
+                                                    RunItemImagesStrip(
+                                                        deviceId: deviceId,
+                                                        runId: run.id,
+                                                        files: imageFiles
+                                                    )
+                                                }
                                             }
                                             .padding(8)
                                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -792,6 +801,111 @@ struct RunTurnView: View, Equatable {
                 pipeline: ["workspace", "admin"].contains(device?.node?.accessLevel ?? "") ? store?.media.pipeline : nil
             )
         )
+    }
+}
+
+@MainActor
+private enum RunItemImageCache {
+    static let shared: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.countLimit = 96
+        return cache
+    }()
+}
+
+private struct RunItemImagesStrip: View {
+    let deviceId: String
+    let runId: String
+    let files: [RunItemImageFile]
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(files) { file in
+                    RunItemImageThumbnail(deviceId: deviceId, runId: runId, file: file)
+                }
+            }
+            .padding(.top, 4)
+        }
+    }
+}
+
+private struct RunItemImageThumbnail: View {
+    let deviceId: String
+    let runId: String
+    let file: RunItemImageFile
+
+    @Environment(\.leverPreviewImage) private var previewImage
+    @State private var image: UIImage?
+    @State private var failed = false
+
+    private var cacheKey: NSString {
+        "\(deviceId)|\(runId)|\(file.path)" as NSString
+    }
+
+    var body: some View {
+        Group {
+            if let image {
+                Button {
+                    Haptics.light()
+                    previewImage?(image, title: file.displayName)
+                } label: {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: 112, height: 76)
+                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .stroke(LeverTheme.hairline, lineWidth: 0.5)
+                        )
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(file.displayName)
+            } else if failed {
+                HStack(spacing: 4) {
+                    Image(systemName: "photo")
+                        .font(.system(size: 11))
+                    Text(file.displayName)
+                        .font(.system(size: 10.5))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(LeverTheme.inkTertiary)
+                .padding(.horizontal, 8)
+                .frame(height: 36)
+                .background(LeverTheme.surface)
+                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            } else {
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(LeverTheme.surface)
+                    .frame(width: 112, height: 76)
+                    .overlay(
+                        ProgressView()
+                            .scaleEffect(0.6)
+                            .tint(LeverTheme.inkTertiary)
+                    )
+            }
+        }
+        .task(id: cacheKey) {
+            if let cached = RunItemImageCache.shared.object(forKey: cacheKey) {
+                image = cached
+                return
+            }
+            let previewPath = WorkspaceAPI.runPreviewBinaryPath(
+                device: deviceId,
+                runId: runId,
+                kind: "image",
+                path: file.path
+            )
+            guard !previewPath.isEmpty,
+                  let (data, _) = try? await LeverBridge.shared.fetchBinaryWithContentType(previewPath),
+                  let loaded = UIImage(data: data) else {
+                failed = true
+                return
+            }
+            RunItemImageCache.shared.setObject(loaded, forKey: cacheKey)
+            image = loaded
+        }
     }
 }
 

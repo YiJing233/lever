@@ -406,6 +406,19 @@ struct SubagentActivity: Codable, Sendable, Equatable {
     let finishedAt: String?
 }
 
+struct RunItemImageFile: Codable, Sendable, Equatable, Hashable, Identifiable {
+    let path: String
+    let name: String?
+
+    var id: String { path }
+
+    var displayName: String {
+        if let name, !name.isEmpty { return name }
+        let last = (path as NSString).lastPathComponent
+        return last.isEmpty ? "截图" : last
+    }
+}
+
 struct RunItem: Codable, Sendable, Equatable, Identifiable {
     let id: String
     let kind: String
@@ -416,6 +429,7 @@ struct RunItem: Codable, Sendable, Equatable, Identifiable {
     var message: RunItemMessage? = nil
     var subagent: SubagentActivity? = nil
     var citations: [Citation]? = nil
+    var imageFiles: [RunItemImageFile]? = nil
 
     var displayText: String {
         let raw = (text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
