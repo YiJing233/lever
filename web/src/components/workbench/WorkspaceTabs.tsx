@@ -18,7 +18,6 @@ import {
   closestCenter,
   DndContext,
   pointerWithin,
-  PointerSensor,
   useDroppable,
   useSensor,
   useSensors,
@@ -59,6 +58,7 @@ import {
   RenameConversationDialog,
   type RenameTarget,
 } from "@/features/chat/RenameConversationDialog";
+import { PointerSensor } from "@/lib/dndSensors";
 import { cn } from "@/lib/utils";
 import { paneOf, type Pane, type WorkspaceTab } from "./useWorkspaces";
 

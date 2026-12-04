@@ -18,7 +18,6 @@ import {
 } from "motion/react";
 import {
   DndContext,
-  PointerSensor,
   closestCenter,
   useSensor,
   useSensors,
@@ -30,6 +29,7 @@ import {
   verticalListSortingStrategy,
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
+import { PointerSensor } from "@/lib/dndSensors";
 import { cn } from "@/lib/utils";
 import type { ProviderInfo } from "@/api/types.gen";
 import {

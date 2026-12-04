@@ -10,7 +10,6 @@ import {
 import {
   DndContext,
   KeyboardSensor,
-  MouseSensor,
   TouchSensor,
   closestCenter,
   pointerWithin,
@@ -29,6 +28,7 @@ import {
   verticalListSortingStrategy,
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
+import { MouseSensor } from "@/lib/dndSensors";
 import { useMutation } from "@tanstack/react-query";
 import { toast } from "sonner";
 import {
