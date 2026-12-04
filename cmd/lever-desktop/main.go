@@ -35,7 +35,7 @@ func main() {
 	}
 	generate := os.Getenv("MYGO_GENERATE") != ""
 	var dir, address, devOrigin *string
-	var freshBackend, reloadOnSighup bool
+	var freshBackend, reloadOnSighup, startBackground bool
 	host.DesktopVersion = mygo.App.Version()
 	if !generate {
 		dir = flag.String("data-dir", host.DefaultDir(), "Local data directory")
@@ -46,6 +46,7 @@ func main() {
 		devOrigin = flag.String("dev-origin", "", "Vite development origin for frontend hot updates")
 		flag.BoolVar(&freshBackend, "fresh-backend", false, "Start the backend from this executable when restarting the desktop")
 		flag.BoolVar(&reloadOnSighup, "reload-on-sighup", false, "Reload the desktop frontend on SIGHUP")
+		flag.BoolVar(&startBackground, "background", false, "Start silently in the menu bar / system tray without opening the main window")
 		serve := flag.Bool(host.DesktopServerFlag, false, "Run the desktop's local backend without a window")
 		flag.Parse()
 		if *printDir {
@@ -102,7 +103,10 @@ func main() {
 		dataDir = *dir
 	}
 	updates := newUpdates(dataDir, browser)
-	mygo.Bind(&Appearance{}, dialogs, notifications, browser, updates)
+	tray := newTray(dataDir, notifications, updates)
+	updates.onStateChange = tray.onUpdateState
+	updates.showMainWindowFn = tray.ShowMainWindow
+	mygo.Bind(&Appearance{}, dialogs, notifications, browser, updates, tray)
 	// Binding generation must not open the user's database or start a server.
 	if generate {
 		if err := mygo.App.Run(); err != nil {
@@ -127,7 +131,11 @@ func main() {
 		return
 	}
 	defer backend.Close()
+	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) {
+		tray.quitting.Store(true)
+	})
 	mygo.App.OnQuit(func() {
+		tray.stop()
 		updates.stop()
 		backend.Close()
 	})
@@ -156,13 +164,12 @@ func main() {
 		defer logFile.Close()
 		slog.SetDefault(slog.New(slog.NewTextHandler(logFile, nil)))
 	}
-	mygo.App.OnNotificationClick(notifications.open)
-	if runtime.GOOS == "darwin" {
-		mygo.App.OnLocaleChanged(func(string) {
-			mygo.App.SetMenu(darwinMenu(updates))
-		})
-	}
-	mygo.App.WhenReady(func() {
+
+	var mainWindow *mygo.Window
+	ensureMainWindow := func() *mygo.Window {
+		if mainWindow != nil && !mainWindow.IsDestroyed() {
+			return mainWindow
+		}
 		options := mygo.WindowOptions{
 			Title:     "Lever",
 			Width:     1320,
@@ -173,10 +180,6 @@ func main() {
 			Content:   ui.View(browser.paint),
 		}
 		if runtime.GOOS == "darwin" {
-			mygo.App.SetMenu(darwinMenu(updates))
-			if err := mygo.App.Dock.SetIcon(appIcon); err != nil {
-				slog.Warn("set app icon", "error", err)
-			}
 			options.TitleBarStyle = mygo.TitleBarHidden
 			options.TrafficLightPosition = &mygo.Point{X: 12, Y: 17}
 			options.TitleBarHeight = 48
@@ -188,12 +191,63 @@ func main() {
 		window := mygo.NewWindow(options)
 		if err := browser.attach(window, backend.URL, backend.PairURL); err != nil {
 			slog.Error("load workbench", "error", err)
-			mygo.App.Quit()
-			return
+			window.Destroy()
+			return nil
+		}
+		mainWindow = window
+		tray.attachMainWindow(window)
+		window.OnClosed(func() {
+			if mainWindow == window {
+				mainWindow = nil
+			}
+		})
+		return window
+	}
+	getMainWindow := func() *mygo.Window {
+		return mainWindow
+	}
+	tray.bindRuntime(backend.URL, backend.PairURL, ensureMainWindow)
+	notifications.setWindowHooks(getMainWindow, tray.ShowMainWindow)
+
+	mygo.App.OnNotificationClick(notifications.open)
+	if runtime.GOOS == "darwin" {
+		mygo.App.OnLocaleChanged(func(string) {
+			mygo.App.SetMenu(darwinMenu(updates))
+			tray.onLocaleChanged()
+		})
+	} else {
+		mygo.App.OnLocaleChanged(func(string) {
+			tray.onLocaleChanged()
+		})
+	}
+	mygo.App.OnActivate(func(hasVisibleWindows bool) {
+		if !hasVisibleWindows && !tray.quitting.Load() {
+			tray.ShowMainWindow()
+		}
+	})
+	mygo.App.WhenReady(func() {
+		if runtime.GOOS == "darwin" {
+			mygo.App.SetMenu(darwinMenu(updates))
+			if err := mygo.App.Dock.SetIcon(appIcon); err != nil {
+				slog.Warn("set app icon", "error", err)
+			}
+		}
+		tray.start()
+		if tray.startInBackground(startBackground) {
+			tray.syncDockPolicy(false)
+		} else {
+			if win := ensureMainWindow(); win == nil {
+				mygo.App.Quit()
+				return
+			}
 		}
 		updates.start()
 	})
-	mygo.App.OnWindowAllClosed(func() { mygo.App.Quit() })
+	mygo.App.OnWindowAllClosed(func() {
+		if tray.quitting.Load() || !tray.shouldCloseToTray() {
+			mygo.App.Quit()
+		}
+	})
 	if err = mygo.App.Run(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 	}

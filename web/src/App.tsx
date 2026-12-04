@@ -104,6 +104,7 @@ import type {
 } from "@/api/types.gen";
 import {
   Notifications,
+  Tray,
   events as desktopEvents,
   type NotificationTarget,
 } from "@/api/desktop.gen";
@@ -499,8 +500,14 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
     id?: string;
     pluginId?: string;
   }>();
+  const [generalSettingsTarget, setGeneralSettingsTarget] = useState(0);
   const [updatesTarget, setUpdatesTarget] = useState(0);
   const [usageStatsTarget, setUsageStatsTarget] = useState(0);
+  const openGeneralSettings = useCallback(() => {
+    setProviderTarget(undefined);
+    setGeneralSettingsTarget((count) => count + 1);
+    setPage("settings");
+  }, []);
   const openUpdatesSettings = useCallback(() => {
     setProviderTarget(undefined);
     setUpdatesTarget((count) => count + 1);
@@ -675,6 +682,12 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
       name ?? "",
     ).catch((error: unknown) => console.warn("Agent notification", error));
   });
+  useEffect(() => {
+    if (!isDesktop) return;
+    void Tray.setDesktopNotifications(preferences.desktopNotifications).catch(
+      () => undefined,
+    );
+  }, [preferences.desktopNotifications]);
   // Subscribe BEFORE or alongside initial overview fetch so events emitted
   // during bootstrap are never missed in the snapshot-to-subscribe gap.
   useEffect(() => {
@@ -1861,7 +1874,17 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
     }
   }
   const openNotifiedConversation = useEffectEvent(
-    async ({ kind, taskId, chatId, topicId, runId }: NotificationTarget) => {
+    async ({ kind, taskId, chatId, topicId, runId, section }: NotificationTarget) => {
+      if (kind === "settings") {
+        if (section === "usage") {
+          openUsageStats();
+        } else if (section === "updates") {
+          openUpdatesSettings();
+        } else {
+          openGeneralSettings();
+        }
+        return;
+      }
       if (kind === "task" && taskId) {
         showTasks(taskId, "card");
         return;
@@ -4026,6 +4049,7 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
                   onThemeChange={setTheme}
                   overview={overview}
                   providerTarget={providerTarget}
+                  generalTarget={generalSettingsTarget}
                   updatesTarget={updatesTarget}
                   usageStatsTarget={usageStatsTarget}
                   desktopUpdates={desktopUpdates}

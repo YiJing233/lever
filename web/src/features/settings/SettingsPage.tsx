@@ -128,6 +128,10 @@ import { RemoteDevices } from "./RemoteDevices";
 import { NotesDirectorySetting } from "./NotesDirectorySetting";
 import { SettingsProviders } from "./SettingsProviders";
 import { UpdatesSettings } from "./UpdatesSettings";
+import {
+  DesktopTraySettings,
+  desktopTraySearchFields,
+} from "./DesktopTraySettings";
 import type { DesktopUpdatesController } from "./useDesktopUpdates";
 import { UsageStatsPage } from "@/features/usage/UsageStatsPage";
 
@@ -184,6 +188,7 @@ const sectionGroups = [
           "sidebarAutoClearNoticeDescription",
           "maxWorkspaceTabs",
           "maxWorkspaceTabsDescription",
+          ...(isMyGo() ? desktopTraySearchFields : []),
           "notifications",
           ...(hasDesktopNotifications
             ? ["desktopNotifications", "desktopNotificationsDescription"]
@@ -378,6 +383,7 @@ export function SettingsPage({
   onThemeChange,
   overview,
   providerTarget,
+  generalTarget,
   updatesTarget,
   usageStatsTarget,
   desktopUpdates,
@@ -401,6 +407,7 @@ export function SettingsPage({
     Error
   >;
   providerTarget?: { id?: string; pluginId?: string };
+  generalTarget?: number;
   updatesTarget?: number;
   usageStatsTarget?: number;
   desktopUpdates?: DesktopUpdatesController;
@@ -451,6 +458,13 @@ export function SettingsPage({
       if (innerWidth < 760) setSidebar(false);
     }
   }, [usageStatsTarget]);
+  useEffect(() => {
+    if (generalTarget) {
+      setSection("general");
+      setSearch("");
+      if (innerWidth < 760) setSidebar(false);
+    }
+  }, [generalTarget]);
   const language = useMutation({ mutationFn: changeLanguage });
   const preference = useMutation({
     mutationFn: async (patch: Parameters<typeof updatePreferences>[0]) =>
@@ -867,6 +881,7 @@ export function SettingsPage({
                 }
               />
             </SettingsGroup>
+            <DesktopTraySettings />
             <SettingsGroup title={t("settings.notifications")}>
               {hasDesktopNotifications && (
                 <SettingsRow
@@ -1138,30 +1153,6 @@ export function SettingsPage({
                 </ToggleGroup>
               </SettingsRow>
               <SettingsRow
-                title={t("settings.sandboxAgent")}
-                description={
-                  sandboxStatus.supported
-                    ? t("settings.sandboxAgentDescription", {
-                        backend: sandboxStatus.detail || sandboxStatus.backend,
-                      })
-                    : t("settings.sandboxUnsupported")
-                }
-              >
-                <Switch
-                  checked={sandboxStatus.settings.agentSandbox}
-                  disabled={
-                    !sandboxStatus.supported || saveSandboxSettings.isPending
-                  }
-                  aria-label={t("settings.sandboxAgent")}
-                  onCheckedChange={(agentSandbox) =>
-                    saveSandboxSettings.mutate(
-                      { ...sandboxStatus.settings, agentSandbox },
-                      { onError: (error) => toast.error(error.message) },
-                    )
-                  }
-                />
-              </SettingsRow>
-              <SettingsRow
                 title={t("settings.autoRetry")}
                 description={t("settings.autoRetryDescription")}
               >
@@ -1195,6 +1186,30 @@ export function SettingsPage({
                   />
                 </SettingsRow>
               )}
+              <SettingsRow
+                title={t("settings.sandboxAgent")}
+                description={
+                  sandboxStatus.supported
+                    ? t("settings.sandboxAgentDescription", {
+                        backend: sandboxStatus.detail || sandboxStatus.backend,
+                      })
+                    : t("settings.sandboxUnsupported")
+                }
+              >
+                <Switch
+                  checked={sandboxStatus.settings.agentSandbox}
+                  disabled={
+                    !sandboxStatus.supported || saveSandboxSettings.isPending
+                  }
+                  aria-label={t("settings.sandboxAgent")}
+                  onCheckedChange={(agentSandbox) =>
+                    saveSandboxSettings.mutate(
+                      { ...sandboxStatus.settings, agentSandbox },
+                      { onError: (error) => toast.error(error.message) },
+                    )
+                  }
+                />
+              </SettingsRow>
               <SettingsRow
                 title={t("settings.sandboxPlugin")}
                 description={t("settings.sandboxPluginDescription")}

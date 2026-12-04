@@ -112,6 +112,8 @@ type Updates struct {
 	relaunchFn       func()
 	emitStateFn      func(UpdateState)
 	emitOpenFn       func()
+	onStateChange    func(UpdateState)
+	showMainWindowFn func()
 	nowFn            func() time.Time
 	firstCheckWait   time.Duration
 	checkInterval    time.Duration
@@ -148,38 +150,58 @@ func newUpdates(dataDir string, browser *Browser) *Updates {
 		relaunchFn: func() {
 			mygo.App.Relaunch()
 		},
-		emitStateFn: func(state UpdateState) {
-			if browser == nil {
-				return
-			}
-			mygo.RunOnMain(func() {
-				if shell := browser.shell; shell != nil && !shell.IsDestroyed() {
-					_ = updateStateChanged.EmitPage(shell.Page(), state)
-				}
-			})
-		},
-		emitOpenFn: func() {
-			if browser == nil {
-				return
-			}
-			mygo.RunOnMain(func() {
-				if windows := mygo.Windows(); len(windows) > 0 {
-					w := windows[0]
-					if w.IsMinimized() {
-						w.Restore()
-					}
-					w.Focus()
-				}
-				mygo.App.Focus()
-				if shell := browser.shell; shell != nil && !shell.IsDestroyed() {
-					_ = openUpdatesRequested.EmitPage(shell.Page(), struct{}{})
-				}
-			})
-		},
 		nowFn:          time.Now,
 		firstCheckWait: updateFirstCheck,
 		checkInterval:  updateCheckInterval,
 		retryInterval:  updateRetryInterval,
+	}
+	u.emitStateFn = func(state UpdateState) {
+		if u.onStateChange != nil {
+			u.onStateChange(state)
+		}
+		if browser == nil {
+			return
+		}
+		mygo.RunOnMain(func() {
+			if shell := browser.shell; shell != nil && !shell.IsDestroyed() {
+				_ = updateStateChanged.EmitPage(shell.Page(), state)
+			}
+			for _, w := range mygo.Windows() {
+				if !w.IsDestroyed() && w.IsFlyout() {
+					_ = updateStateChanged.Emit(w, state)
+				}
+			}
+		})
+	}
+	u.emitOpenFn = func() {
+		if u.showMainWindowFn != nil {
+			u.showMainWindowFn()
+		}
+		if browser == nil {
+			return
+		}
+		mygo.RunOnMain(func() {
+			if shell := browser.shell; shell != nil && !shell.IsDestroyed() {
+				w := shell.Window()
+				if w.IsMinimized() {
+					w.Restore()
+				}
+				w.Show()
+				w.Focus()
+				mygo.App.Focus()
+				_ = openUpdatesRequested.EmitPage(shell.Page(), struct{}{})
+				return
+			}
+			if windows := mygo.Windows(); len(windows) > 0 {
+				w := windows[0]
+				if w.IsMinimized() {
+					w.Restore()
+				}
+				w.Show()
+				w.Focus()
+			}
+			mygo.App.Focus()
+		})
 	}
 	return u
 }

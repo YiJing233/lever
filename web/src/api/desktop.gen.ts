@@ -49,6 +49,47 @@ export interface NotificationTarget {
   topicId?: string;
   runId?: string;
   taskId?: string;
+  section?: string;
+}
+
+/** TrayPreferences configures Lever's menu bar / system tray presence and window lifecycle. */
+export interface TrayPreferences {
+  enabled: boolean;
+  closeToTray: boolean;
+  hideDockClosed: boolean;
+  statusTextMode: string;
+  globalShortcut: string;
+}
+
+/** TrayState is pushed to desktop pages (main Settings and the /tray Quick Panel). */
+export interface TrayState {
+  supported: boolean;
+  platform: string;
+  preferences: TrayPreferences;
+  openAtLogin: boolean;
+  openAtLoginSupported: boolean;
+  openAtLoginError?: string;
+  keepAwake: boolean;
+  globalShortcutError?: string;
+  summary: TrayStatusSummary;
+}
+
+/** TrayStatusSummary captures the glanceable background state rendered on the status bar item. */
+export interface TrayStatusSummary {
+  pendingCount: number;
+  runningCount: number;
+  unreadCount: number;
+  lowestQuotaPercent: number;
+  todayCostUsd: number;
+  todayTokens: number;
+  updateStatus?: string;
+  updateVersion?: string;
+}
+
+/** TrayVisibilityEvent notifies the /tray Quick Panel when it is shown or hidden. */
+export interface TrayVisibilityEvent {
+  visible: boolean;
+  focusComposer: boolean;
 }
 
 /** UpdatePreferences configures how Lever Desktop checks for and installs updates. */
@@ -108,7 +149,7 @@ export const Dialogs = {
 
 /**
  * Notifications delivers Agent and task notifications and holds a click until
- * the page can navigate, including a click that launched the app on macOS.
+ * the page can navigate, including a click that launched or restored the app on macOS.
  */
 export const Notifications = {
   show: bind<[string, NotificationTarget, string, string], void>("Notifications.Show", (id: string, target: NotificationTarget, title: string, body: string) => [id, target, title, body]),
@@ -146,6 +187,36 @@ export const Updates = {
   takeOpenRequest: bind<[], boolean>("Updates.TakeOpenRequest", () => []),
 } as const;
 
+/**
+ * Tray manages Lever's menu bar / system tray icon, anchored Quick Panel flyout,
+ * close-to-tray lifecycle, global shortcut, keep-awake assertion, and login startup.
+ */
+export const Tray = {
+  /** HidePanel closes the tray-anchored Quick Panel without destroying it. */
+  hidePanel: bind<[], void>("Tray.HidePanel", () => []),
+  /** OpenTarget hides the Quick Panel, focuses the main window, and navigates to target. */
+  openTarget: bind<[NotificationTarget], void>("Tray.OpenTarget", (target: NotificationTarget) => [target]),
+  /** Quit exits the desktop shell explicitly (bypassing close-to-tray). */
+  quit: bind<[], void>("Tray.Quit", () => []),
+  /**
+   * SetDesktopNotifications syncs the user's notification toggle so background
+   * delivery works even when the main window is hidden or not yet created.
+   */
+  setDesktopNotifications: bind<[boolean], void>("Tray.SetDesktopNotifications", (enabled: boolean) => [enabled]),
+  /** SetKeepAwake prevents or allows idle system sleep while Lever runs background Agents. */
+  setKeepAwake: bind<[boolean], TrayState>("Tray.SetKeepAwake", (enabled: boolean) => [enabled]),
+  /** SetOpenAtLogin registers or unregisters Lever Desktop to start at login. */
+  setOpenAtLogin: bind<[boolean], TrayState>("Tray.SetOpenAtLogin", (enabled: boolean) => [enabled]),
+  /** SetPreferences updates persisted menu bar preferences and applies them immediately. */
+  setPreferences: bind<[TrayPreferences], TrayState>("Tray.SetPreferences", (in_: TrayPreferences) => [in_]),
+  /** ShowMainWindow creates (if launched silently in background), restores, and focuses Lever's main window. */
+  showMainWindow: bind<[], void>("Tray.ShowMainWindow", () => []),
+  /** State returns the current menu bar / tray configuration and status snapshot. */
+  state: bind<[], TrayState>("Tray.State", () => []),
+  /** TogglePanel shows or hides the tray-anchored Quick Panel. */
+  togglePanel: bind<[], void>("Tray.TogglePanel", () => []),
+} as const;
+
 // ---- Events ----
 
 /** Events sent by the Go side. Subscribe with `events.name.on(listener)`. */
@@ -154,6 +225,8 @@ export const events = {
   leverBrowserPressed: event<string>("lever:browser-pressed"),
   leverDesktopFrame: event<DesktopFrame>("lever:desktop-frame"),
   leverAgentNotificationClicked: event<{}>("lever:agent-notification-clicked"),
+  leverTrayState: event<TrayState>("lever:tray-state"),
+  leverTrayVisibility: event<TrayVisibilityEvent>("lever:tray-visibility"),
   leverUpdateState: event<UpdateState>("lever:update-state"),
   leverOpenUpdates: event<{}>("lever:open-updates"),
 } as const;

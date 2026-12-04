@@ -11,6 +11,7 @@ import { events } from "@/api/desktop.gen";
 import App from "./App";
 import { PreferencesProvider } from "@/features/settings/Preferences";
 import { StandaloneHtmlPreview } from "@/features/chat/HtmlPreview";
+import { TrayPopoverApp } from "@/features/tray/TrayPopoverApp";
 import "./index.css";
 import "./desktop.css";
 
@@ -40,6 +41,7 @@ function Notifications() {
 
 const root = ReactDOM.createRoot(document.getElementById("root")!);
 const previewPage = location.pathname.startsWith("/view/");
+const trayPage = location.pathname === "/tray" || location.pathname.startsWith("/tray/");
 (previewPage ? Promise.resolve() : pair())
   .then(() =>
     root.render(
@@ -47,6 +49,8 @@ const previewPage = location.pathname.startsWith("/view/");
         <QueryClientProvider client={queryClient}>
           {previewPage ? (
             <StandaloneHtmlPreview />
+          ) : trayPage ? (
+            <TrayPopoverApp />
           ) : (
             <>
               <PreferencesProvider>
