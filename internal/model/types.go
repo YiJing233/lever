@@ -907,24 +907,35 @@ func (q Question) AllowsCustom() bool {
 	return q.AllowCustom == nil || *q.AllowCustom
 }
 
+type RequestClarification struct {
+	ID         string `json:"id"`
+	Question   string `json:"question"`
+	Answer     string `json:"answer,omitempty"`
+	Status     string `json:"status" tstype:"'pending' | 'answered' | 'failed'"`
+	Error      string `json:"error,omitempty"`
+	CreatedAt  string `json:"createdAt"`
+	AnsweredAt string `json:"answeredAt,omitempty"`
+}
+
 type Request struct {
-	AnsweredByUserID  string          `json:"answeredByUserId,omitempty"`
-	ID                string          `json:"id"`
-	RunID             string          `json:"runId"`
-	ChatID            string          `json:"chatId"`
-	SessionID         string          `json:"sessionId"`
-	Kind              string          `json:"kind"`
-	Title             string          `json:"title"`
-	Detail            string          `json:"detail"`
-	DelegationAgentID string          `json:"delegationAgentId,omitempty"`
-	SubagentID        string          `json:"subagentId,omitempty"`
-	Questions         []Question      `json:"questions"`
-	Options           []RequestOption `json:"options,omitempty"`
-	AllowOnce         *Answer         `json:"allowOnce,omitempty"`
-	ExpiresAt         string          `json:"expiresAt,omitempty"`
-	AutoAnswered      bool            `json:"autoAnswered,omitempty"`
-	Status            string          `json:"status"`
-	Answer            *Answer         `json:"answer,omitempty"`
+	AnsweredByUserID  string                 `json:"answeredByUserId,omitempty"`
+	ID                string                 `json:"id"`
+	RunID             string                 `json:"runId"`
+	ChatID            string                 `json:"chatId"`
+	SessionID         string                 `json:"sessionId"`
+	Kind              string                 `json:"kind"`
+	Title             string                 `json:"title"`
+	Detail            string                 `json:"detail"`
+	DelegationAgentID string                 `json:"delegationAgentId,omitempty"`
+	SubagentID        string                 `json:"subagentId,omitempty"`
+	Questions         []Question             `json:"questions"`
+	Options           []RequestOption        `json:"options,omitempty"`
+	AllowOnce         *Answer                `json:"allowOnce,omitempty"`
+	ExpiresAt         string                 `json:"expiresAt,omitempty"`
+	AutoAnswered      bool                   `json:"autoAnswered,omitempty"`
+	Clarifications    []RequestClarification `json:"clarifications,omitempty"`
+	Status            string                 `json:"status"`
+	Answer            *Answer                `json:"answer,omitempty"`
 }
 
 type RequestOption struct {

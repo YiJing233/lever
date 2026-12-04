@@ -1866,6 +1866,15 @@ export interface Question {
   inputType?: string;
   secret?: boolean;
 }
+export interface RequestClarification {
+  id: string;
+  question: string;
+  answer?: string;
+  status: 'pending' | 'answered' | 'failed';
+  error?: string;
+  createdAt: string;
+  answeredAt?: string;
+}
 export interface Request {
   answeredByUserId?: string;
   id: string;
@@ -1882,6 +1891,7 @@ export interface Request {
   allowOnce?: Answer;
   expiresAt?: string;
   autoAnswered?: boolean;
+  clarifications?: RequestClarification[];
   status: string;
   answer?: Answer;
 }

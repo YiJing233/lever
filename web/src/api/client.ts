@@ -695,6 +695,16 @@ export function connectEvents(_after: number, onEvent?: (event: Event) => void) 
         void queryClient.invalidateQueries({ queryKey: ["channel"] });
       }
       void queryClient.invalidateQueries({ queryKey: ["overview"] });
+      if (event.type === "request") {
+        if (event.chatId) {
+          void queryClient.invalidateQueries({ queryKey: ["chat", event.chatId] });
+        }
+        if (event.sessionId) {
+          void queryClient.invalidateQueries({
+            queryKey: ["session", event.sessionId],
+          });
+        }
+      }
       if (event.type === "chats" || event.type === "queue")
         void queryClient.invalidateQueries({ queryKey: ["task-executions"] });
       if (event.type === "chats" && event.chatId)

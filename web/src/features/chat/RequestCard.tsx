@@ -1,14 +1,23 @@
-import { useContext } from "react";
+import { useContext, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
-import { Check, CircleHelp, LoaderCircle, ShieldCheck, X } from "lucide-react";
+import {
+  Check,
+  CircleHelp,
+  LoaderCircle,
+  MessageCircleQuestion,
+  Send,
+  ShieldCheck,
+  X,
+} from "lucide-react";
 import { api, queryClient } from "@/api/client";
-import type { Answer, Request } from "@/api/types.gen";
+import type { Answer, Overview, Request } from "@/api/types.gen";
 import { CodeSnippet } from "@/components/ai-elements/code-block";
 import { KeepConversationOpen } from "./ComposerContext";
 import { QuestionPrompt } from "./QuestionPrompt";
 import { ErrorNotice } from "@/components/common";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import {
   Item,
   ItemActions,
@@ -35,6 +44,8 @@ export function RequestCard({
 }) {
   const { t } = useTranslation();
   const keepOpen = useContext(KeepConversationOpen);
+  const [clarifyOpen, setClarifyOpen] = useState(false);
+  const [clarifyDraft, setClarifyDraft] = useState("");
   const answer = useMutation({
     onMutate: () => keepOpen?.(),
     mutationFn: (value: Answer | "allow-run") =>
@@ -48,6 +59,30 @@ export function RequestCard({
       if (onSubmit) {
         void queryClient.invalidateQueries({ queryKey: ["delegations"] });
       }
+    },
+  });
+  const clarify = useMutation({
+    onMutate: () => keepOpen?.(),
+    mutationFn: (question: string) =>
+      api<Request>(`/requests/${request.id}/clarify`, { question }),
+    onSuccess: (updated) => {
+      setClarifyDraft("");
+      queryClient.setQueryData<Overview>(["overview"], (old) =>
+        old
+          ? {
+              ...old,
+              requests: old.requests.map((r) =>
+                r.id === updated.id ? updated : r,
+              ),
+            }
+          : old,
+      );
+      void queryClient.invalidateQueries({ queryKey: ["overview"] });
+      void queryClient.invalidateQueries({ queryKey: ["chat", request.chatId] });
+      void queryClient.invalidateQueries({
+        queryKey: ["session", request.sessionId],
+      });
+      void queryClient.invalidateQueries({ queryKey: ["comparison"] });
     },
   });
 
@@ -104,9 +139,83 @@ export function RequestCard({
             />
           )
         )}
+        {request.clarifications && request.clarifications.length > 0 && (
+          <div className="mt-2 flex flex-col gap-2 rounded-md border border-border/60 bg-muted/40 p-2.5 text-xs">
+            {request.clarifications.map((item) => (
+              <div key={item.id} className="flex flex-col gap-1">
+                <div className="font-medium text-foreground">
+                  {t("chat.clarifyQuestionPrefix")}
+                  {item.question}
+                </div>
+                {item.status === "pending" ? (
+                  <div className="flex items-center gap-1.5 text-muted-foreground">
+                    <LoaderCircle className="size-3 animate-spin motion-reduce:animate-none" />
+                    <span>{t("chat.clarifyPending")}</span>
+                  </div>
+                ) : item.status === "failed" ? (
+                  <div className="text-destructive">
+                    {item.error || t("chat.clarifyFailed")}
+                  </div>
+                ) : (
+                  <div className="whitespace-pre-wrap break-words text-muted-foreground">
+                    {item.answer}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+        {clarifyOpen && !onSubmit && (
+          <form
+            className="mt-2 flex items-center gap-1.5"
+            onSubmit={(event) => {
+              event.preventDefault();
+              const trimmed = clarifyDraft.trim();
+              if (!trimmed || clarify.isPending) return;
+              clarify.mutate(trimmed);
+            }}
+          >
+            <Input
+              value={clarifyDraft}
+              onChange={(event) => setClarifyDraft(event.target.value)}
+              placeholder={t("chat.clarifyPlaceholder")}
+              disabled={clarify.isPending}
+              className="h-8 text-xs"
+              autoFocus
+            />
+            <Button
+              type="submit"
+              size="sm"
+              variant="secondary"
+              disabled={!clarifyDraft.trim() || clarify.isPending}
+            >
+              {clarify.isPending ? (
+                <LoaderCircle className="size-3.5 animate-spin motion-reduce:animate-none" />
+              ) : (
+                <Send className="size-3.5" />
+              )}
+              {t("chat.clarifySend")}
+            </Button>
+          </form>
+        )}
+        {clarify.error && <ErrorNotice error={clarify.error} />}
         {answer.error && <ErrorNotice error={answer.error} />}
       </ItemContent>
-      <ItemFooter className="justify-end">
+      <ItemFooter className="justify-between gap-2">
+        {!onSubmit ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            disabled={answer.isPending}
+            onClick={() => setClarifyOpen((prev) => !prev)}
+          >
+            <MessageCircleQuestion data-icon="inline-start" />
+            {t("chat.clarifyButton")}
+          </Button>
+        ) : (
+          <span />
+        )}
         <ItemActions className="flex-wrap justify-end">
           {request.options?.map((option) => (
             <Button

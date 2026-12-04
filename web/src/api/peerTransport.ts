@@ -224,7 +224,9 @@ function mergeOverviewRequests(
         if (
           !existing ||
           existing.status !== req.status ||
-          existing.expiresAt !== req.expiresAt
+          existing.expiresAt !== req.expiresAt ||
+          JSON.stringify(existing.clarifications ?? []) !==
+            JSON.stringify(req.clarifications ?? [])
         ) {
           byId.set(req.id, req);
           changed = true;

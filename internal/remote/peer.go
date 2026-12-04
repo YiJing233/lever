@@ -199,6 +199,7 @@ func (h *Host) peerRoutes() http.Handler {
 	handle("POST /peer/v1/runs/{id}/{action}", p.AccessChat, "run", (*peerRequest).runAction)
 	handle("POST /peer/v1/requests/{id}/answer", p.AccessChat, "request", (*peerRequest).answer)
 	handle("POST /peer/v1/requests/{id}/cancel-timeout", p.AccessChat, "request", (*peerRequest).cancelRequestTimeout)
+	handle("POST /peer/v1/requests/{id}/clarify", p.AccessChat, "request", (*peerRequest).clarifyRequest)
 	handle("POST /peer/v1/sessions/{id}/queue/resume", p.AccessChat, "session", (*peerRequest).resumeQueue)
 	handle("POST /peer/v1/read", p.AccessChat, "", (*peerRequest).read)
 	handle("POST /peer/v1/cleared", p.AccessChat, "", (*peerRequest).cleared)
@@ -936,6 +937,18 @@ func (q *peerRequest) answer(w http.ResponseWriter, r *http.Request) (any, error
 }
 func (q *peerRequest) cancelRequestTimeout(w http.ResponseWriter, r *http.Request) (any, error) {
 	return q.command(w, r, "request", "cancel_request_timeout")
+}
+func (q *peerRequest) clarifyRequest(w http.ResponseWriter, r *http.Request) (any, error) {
+	if q.actor.draining || q.policy.readOnly {
+		return nil, os.ErrPermission
+	}
+	var in struct {
+		Question string `json:"question"`
+	}
+	if err := peerBody(w, r, &in); err != nil {
+		return nil, err
+	}
+	return q.host.App.ClarifyRequest(r.Context(), r.PathValue("id"), in.Question)
 }
 func (q *peerRequest) resumeQueue(w http.ResponseWriter, r *http.Request) (any, error) {
 	return q.command(w, r, "session", "resume_queue")

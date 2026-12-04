@@ -1003,6 +1003,17 @@ func (s *Server) routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/requests/{id}/cancel-timeout", func(w http.ResponseWriter, r *http.Request) {
 		respond(w, map[string]bool{"cancelled": true}, a.CancelQuestionTimeout(r.Context(), r.PathValue("id")))
 	})
+	mux.HandleFunc("POST /api/requests/{id}/clarify", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Question string `json:"question"`
+		}
+		if err := read(w, r, &in); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		v, err := a.ClarifyRequest(r.Context(), r.PathValue("id"), in.Question)
+		respond(w, v, err)
+	})
 	mux.HandleFunc("POST /api/desktop/prepare-restart", func(w http.ResponseWriter, r *http.Request) {
 		_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
 		respond(w, map[string]bool{"prepared": true}, a.PrepareDesktopRestart(r.Context()))
