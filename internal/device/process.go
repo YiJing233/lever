@@ -85,6 +85,19 @@ func Command(path string, args ...string) *exec.Cmd {
 	return cmd
 }
 
+// TerminateCommand kills cmd and its OS process group / job object when running.
+func TerminateCommand(cmd *exec.Cmd) {
+	if cmd == nil || cmd.Process == nil {
+		return
+	}
+	if kill, release, err := ownProcess(cmd); err == nil {
+		defer release()
+		_ = kill()
+		return
+	}
+	_ = cmd.Process.Kill()
+}
+
 type tailBuffer struct {
 	mu   sync.Mutex
 	data []byte

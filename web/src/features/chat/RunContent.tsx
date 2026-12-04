@@ -40,6 +40,7 @@ import { AgentAvatar } from "@/features/agents/AgentAvatar";
 import { AnsweredQuestionCard } from "./AnsweredQuestionCard";
 import { RequestCard } from "./RequestCard";
 import { AutoRetryNotice } from "./AutoRetryNotice";
+import { PortChips } from "./PortChips";
 import { useRunResponse } from "./useRunResponse";
 import { canRecoverRun, RunRecoveryButton } from "./RunRecoveryButton";
 import { isWorking, RunStatus } from "./RunStatus";
@@ -394,6 +395,7 @@ export function RunMessages({
               </AlertTitle>
               <AlertDescription className="whitespace-pre-wrap break-words">
                 {run.error}
+                <AutoRetryNotice run={run} />
               </AlertDescription>
               {recovery && <AlertAction>{recovery}</AlertAction>}
             </Alert>
@@ -406,7 +408,6 @@ export function RunMessages({
                 {run.error && (
                   <div className="whitespace-pre-wrap break-words">
                     {run.error}
-                <AutoRetryNotice run={run} />
                   </div>
                 )}
                 <Field orientation="horizontal">
@@ -472,6 +473,7 @@ export function RunMessages({
               </div>
             )}
           {retryReply.error && <ErrorNotice error={retryReply.error} />}
+          <PortChips text={output} agentId={agent.id} />
           {!hideTurnChanges && <TurnChanges run={run} />}
           <MessageActions
             message={{

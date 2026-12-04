@@ -78,6 +78,48 @@ func (s *Server) StartLocalCLI(desktop http.Handler) error {
 			handler.ServeHTTP(w, r)
 		})
 	}
+		mux.HandleFunc("GET /nodes", func(w http.ResponseWriter, r *http.Request) {
+			if !requireLocalOperator(w, r, "node listing requires a local operator") {
+				return
+			}
+			respond(w, s.Remote.Nodes(), nil)
+		})
+		mux.HandleFunc("GET /nodes/{node}/{route...}", func(w http.ResponseWriter, r *http.Request) {
+			if !requireLocalOperator(w, r, "node tunneling requires a local operator") {
+				return
+			}
+			clearSocketDeadlines(w)
+			nodeID := r.PathValue("node")
+			if nodeID == s.App.Store.DeviceID || nodeID == "local" {
+				route := r.PathValue("route")
+				if strings.HasPrefix(route, "ports/") && strings.HasSuffix(route, "/connect") {
+					portStr := strings.TrimSuffix(strings.TrimPrefix(route, "ports/"), "/connect")
+					r.SetPathValue("port", portStr)
+					s.connectPort(w, r)
+					return
+				}
+			}
+			s.Remote.RouteNode(w, r)
+		})
+	}
+	mux.HandleFunc("GET /ports", func(w http.ResponseWriter, r *http.Request) {
+		if !requireLocalOperator(w, r, "port discovery requires a local operator") {
+			return
+		}
+		s.listPorts(w, r)
+	})
+	mux.HandleFunc("GET /remote/exposed-ports", func(w http.ResponseWriter, r *http.Request) {
+		if !requireLocalOperator(w, r, "exposed ports require a local operator") {
+			return
+		}
+		s.exposedPorts(w, r)
+	})
+	mux.HandleFunc("PUT /remote/exposed-ports", func(w http.ResponseWriter, r *http.Request) {
+		if !requireLocalOperator(w, r, "exposed ports require a local operator") {
+			return
+		}
+		s.saveExposedPorts(w, r)
+	})
 	mux.HandleFunc("POST /script/ask", func(w http.ResponseWriter, r *http.Request) {
 		if !requireLocalOperator(w, r, "script ask requires a local operator") {
 			return

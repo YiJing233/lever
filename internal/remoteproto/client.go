@@ -178,6 +178,29 @@ func (s ClientState) StreamingClient() *http.Client {
 	}
 }
 
+// HTTP1StreamingClient forces HTTP/1.1 ALPN so RFC 6455 `101 Switching Protocols`
+// WebSocket upgrades succeed even when the Hub or reverse proxy advertises HTTP/2.
+func (s ClientState) HTTP1StreamingClient() *http.Client {
+	base := s.Transport()
+	if tr, ok := base.(*http.Transport); ok {
+		cloned := tr.Clone()
+		cloned.ForceAttemptHTTP2 = false
+		cloned.TLSNextProto = make(map[string]func(string, *tls.Conn) http.RoundTripper)
+		if cloned.TLSClientConfig != nil {
+			cfg := cloned.TLSClientConfig.Clone()
+			cfg.NextProtos = []string{"http/1.1"}
+			cloned.TLSClientConfig = cfg
+		} else {
+			cloned.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12, NextProtos: []string{"http/1.1"}}
+		}
+		base = cloned
+	}
+	return &http.Client{
+		CheckRedirect: Client.CheckRedirect,
+		Transport:     base,
+	}
+}
+
 func (s ClientState) CloseIdleConnections() {
 	if tr, ok := s.Transport().(*http.Transport); ok {
 		tr.CloseIdleConnections()

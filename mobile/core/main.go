@@ -87,6 +87,7 @@ type core struct {
 	directory      multinode.MobileDirectory
 	workspace      multinode.MobileWorkspace
 	terminal       multinode.MobileTerminal
+	ports          multinode.MobilePortForwarder
 	lan            lanclient.Client
 	stopWatch      context.CancelFunc
 	watchGen       uint64
@@ -470,6 +471,7 @@ func (c *core) forget(st p.ClientState) (bool, error) {
 	c.lan.Forget(st)
 	c.workspace.Close()
 	c.terminal.Close()
+	c.ports.CloseAll()
 	c.directory.Clear()
 	c.mu.Lock()
 	if c.stopWatch != nil {
@@ -774,6 +776,30 @@ func (c *core) request(reqID uint64, method, path, body string) (json.RawMessage
 		raw, err := json.Marshal(location)
 		return raw, "", err
 	}
+	if path == "/native/ports/forward" && method == "GET" {
+		raw, err := json.Marshal(c.ports.List())
+		return raw, "", err
+	}
+	if path == "/native/ports/forward" && method == "POST" {
+		var args struct {
+			Node string `json:"node"`
+			Port int    `json:"port"`
+		}
+		if err := json.Unmarshal([]byte(body), &args); err != nil {
+			return nil, "", err
+		}
+		info, err := c.ports.Start(&c.directory, args.Node, args.Port)
+		if err != nil {
+			return nil, "", err
+		}
+		raw, err := json.Marshal(info)
+		return raw, "", err
+	}
+	if strings.HasPrefix(path, "/native/ports/forward/") && method == "DELETE" {
+		id := strings.TrimPrefix(path, "/native/ports/forward/")
+		c.ports.Stop(id)
+		return json.RawMessage("true"), "", nil
+	}
 	if raw, ok, e := c.handlePushRequest(ctx, accounts, method, path, body); ok {
 		return raw, "", e
 	}
@@ -918,6 +944,7 @@ func (c *core) watch(active bool, gen uint64) error {
 	}
 	if !active {
 		c.terminal.Close()
+		c.ports.CloseAll()
 		if c.stopWatch != nil {
 			c.stopWatch()
 			c.stopWatch = nil

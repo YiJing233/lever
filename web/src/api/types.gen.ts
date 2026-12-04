@@ -2297,6 +2297,20 @@ export interface ChatDelegations {
   source?: DelegationTarget;
   sources?: { [key: string]: DelegationTarget};
 }
+export interface DiscoveredPort {
+  port: number /* int */;
+  pid?: number /* int */;
+  process?: string;
+  address?: string;
+  url: string;
+  title?: string;
+  http: boolean;
+  exposed?: boolean;
+  source: string;
+}
+export interface ExposedPortsConfig {
+  ports: number /* int */[];
+}
 export interface SandboxSettings {
   agentSandbox: boolean;
   pluginSandbox: boolean;

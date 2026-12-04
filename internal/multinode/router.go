@@ -200,6 +200,9 @@ func (n *Node) Open(ctx context.Context, method, path string, body []byte, heade
 		return nil, err
 	}
 	p.CopyPeerRequest(req.Header, headers, u.Path)
+	if req.Header.Get("Upgrade") != "" {
+		return t.Hub.HTTP1StreamingClient().Do(req)
+	}
 	return t.Hub.StreamingClient().Do(req)
 }
 

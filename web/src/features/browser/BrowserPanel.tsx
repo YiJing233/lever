@@ -50,25 +50,18 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { isPeerMode } from "@/api/client";
 import { useEventCallback } from "@/hooks/useEventCallback";
 import { browserAddress } from "./browserAddress";
 import { trackBrowserSurface } from "./browserSurface";
+import RemotePreviewPanel from "./RemotePreviewPanel";
 import "./browser.css";
 
 type BrowserTab = Extract<WorkspaceTab, { kind: "browser" }>;
 export type BrowserContext = { element: BrowserElement } | { file: File };
 const zoomLevels = [0.5, 0.67, 0.75, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3];
 
-export default function BrowserPanel({
-  tab,
-  agent,
-  visible,
-  floating,
-  onFloat,
-  onLocation,
-  onFocus,
-  onAdd,
-}: {
+type BrowserPanelProps = {
   tab: BrowserTab;
   agent: string;
   visible: boolean;
@@ -77,7 +70,33 @@ export default function BrowserPanel({
   onLocation: (url: string, title: string) => void;
   onFocus: () => void;
   onAdd?: (context: BrowserContext) => void;
-}) {
+};
+
+export default function BrowserPanel(props: BrowserPanelProps) {
+  if (!isMyGo() || isPeerMode()) {
+    return (
+      <RemotePreviewPanel
+        initialUrl={props.tab.url ?? ""}
+        visible={props.visible || props.floating}
+        onLocation={props.onLocation}
+        onFocus={props.onFocus}
+        onAdd={props.onAdd}
+      />
+    );
+  }
+  return <DesktopBrowserPanel {...props} />;
+}
+
+function DesktopBrowserPanel({
+  tab,
+  agent,
+  visible,
+  floating,
+  onFloat,
+  onLocation,
+  onFocus,
+  onAdd,
+}: BrowserPanelProps) {
   const { t } = useTranslation();
   const desktop = isMyGo();
   const slot = useRef<HTMLDivElement>(null);

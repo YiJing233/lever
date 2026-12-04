@@ -226,6 +226,10 @@ func (h *Host) peerRoutes() http.Handler {
 	}
 	handle("GET /peer/v1/agents/archived", p.AccessAdmin, "", (*peerRequest).archivedAgents)
 	handle("GET /peer/v1/agents/{id}/terminal", p.AccessAdmin, "agent", (*peerRequest).terminal)
+	handle("GET /peer/v1/ports", p.AccessChat, "", (*peerRequest).listPorts)
+	handle("POST /peer/v1/ports/{port}/probe", p.AccessChat, "", (*peerRequest).probePort)
+	handle("GET /peer/v1/ports/{port}/connect", p.AccessWorkspace, "", (*peerRequest).connectPort)
+	handle("GET /peer/v1/preview/connect", p.AccessWorkspace, "", (*peerRequest).connectPreview)
 	handle("GET /peer/v1/script/decisions", p.AccessAdmin, "", (*peerRequest).listScriptDecisions)
 	handle("POST /peer/v1/script/decisions/{id}/answer", p.AccessAdmin, "", (*peerRequest).answerScriptDecision)
 	handle("POST /peer/v1/script/decisions/{id}/withdraw", p.AccessAdmin, "", (*peerRequest).withdrawScriptDecision)

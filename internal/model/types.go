@@ -1388,6 +1388,22 @@ func Active(status string) bool {
 	return status == "starting" || status == "running" || status == "waiting_user" || status == "cancelling" || status == "unknown"
 }
 
+type DiscoveredPort struct {
+	Port    int    `json:"port"`
+	PID     int    `json:"pid,omitempty"`
+	Process string `json:"process,omitempty"`
+	Address string `json:"address,omitempty"`
+	URL     string `json:"url"`
+	Title   string `json:"title,omitempty"`
+	HTTP    bool   `json:"http"`
+	Exposed bool   `json:"exposed,omitempty"`
+	Source  string `json:"source"`
+}
+
+type ExposedPortsConfig struct {
+	Ports []int `json:"ports"`
+}
+
 type SandboxSettings struct {
 	AgentSandbox  bool `json:"agentSandbox"`
 	PluginSandbox bool `json:"pluginSandbox"`

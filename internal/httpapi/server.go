@@ -325,6 +325,12 @@ func (s *Server) routes(mux *http.ServeMux) {
 	s.pluginRoutes(mux)
 	mux.HandleFunc("GET /api/agents/{id}/terminal", s.terminal)
 	mux.HandleFunc("DELETE /api/agents/{id}/terminal", s.closeTerminal)
+	mux.HandleFunc("GET /api/ports", s.listPorts)
+	mux.HandleFunc("POST /api/ports/{port}/probe", s.probePort)
+	mux.HandleFunc("GET /api/ports/{port}/connect", s.connectPort)
+	mux.HandleFunc("GET /api/remote/exposed-ports", s.exposedPorts)
+	mux.HandleFunc("PUT /api/remote/exposed-ports", s.saveExposedPorts)
+	mux.HandleFunc("GET /api/preview/connect", s.connectPreview)
 	mux.HandleFunc("GET /api/script/decisions", func(w http.ResponseWriter, r *http.Request) {
 		v, err := a.ListScriptDecisions(r.Context(), r.URL.Query().Get("status"))
 		respond(w, v, err)

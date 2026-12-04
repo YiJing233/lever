@@ -1141,6 +1141,34 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
       paneOf(terminal) === "main" ? "side" : "main",
     );
   }
+  const openBrowserFromEvent = useEventCallback((url: string, agentId: string) => {
+    const targetAgent = agentId || agent?.id;
+    if (!targetAgent) return;
+    const { id, title } = toolTab("browser");
+    openTab(
+      {
+        id,
+        title,
+        kind: "browser",
+        url,
+        sourceConversation: lastConversation.current.get(targetAgent),
+      },
+      targetAgent,
+      "side",
+    );
+  });
+  useEffect(() => {
+    const onOpenBrowser = (event: Event) => {
+      const detail = (event as CustomEvent<{ url?: string; agentId?: string }>).detail;
+      if (detail?.url) {
+        openBrowserFromEvent(detail.url, detail.agentId ?? "");
+      }
+    };
+    window.addEventListener("lever:open-browser", onOpenBrowser);
+    return () => {
+      window.removeEventListener("lever:open-browser", onOpenBrowser);
+    };
+  }, [openBrowserFromEvent]);
   function showWorkspaceSearch({
     type = "all",
     scope,

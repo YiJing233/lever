@@ -1,0 +1,846 @@
+package workspace
+
+import (
+	"bufio"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/coder/websocket"
+	"lever/internal/device"
+)
+
+// Max concurrent headless Chromium preview processes per host.
+var previewSem = make(chan struct{}, 4)
+
+// IsLoopbackPreviewURL verifies that a URL targets localhost / 127.0.0.0/8 /
+// [::1] (or about:blank) and does not target blocked internal ports, preventing
+// SSRF against internal networks or Lever/DevTools control ports.
+func IsLoopbackPreviewURL(raw string, blockedPorts ...int) bool {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || raw == "about:blank" {
+		return true
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	isLocal := host == "localhost" || strings.HasSuffix(host, ".localhost")
+	if !isLocal {
+		ip := net.ParseIP(host)
+		isLocal = ip != nil && ip.IsLoopback()
+	}
+	if !isLocal {
+		return false
+	}
+	port, _ := strconv.Atoi(u.Port())
+	if port == 0 {
+		if scheme == "https" {
+			port = 443
+		} else {
+			port = 80
+		}
+	}
+	for _, bp := range blockedPorts {
+		if bp > 0 && port == bp {
+			return false
+		}
+	}
+	return true
+}
+
+// FindHeadlessBrowser locates a local Chromium/Chrome/Edge/Brave binary for
+// headless remote preview. Respects LEVER_BROWSER_BIN first.
+func FindHeadlessBrowser() string {
+	if env := strings.TrimSpace(os.Getenv("LEVER_BROWSER_BIN")); env != "" {
+		if info, err := os.Stat(env); err == nil && !info.IsDir() {
+			return env
+		}
+	}
+	var candidates []string
+	switch runtime.GOOS {
+	case "darwin":
+		candidates = []string{
+			"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+			"/Applications/Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary",
+			"/Applications/Chromium.app/Contents/MacOS/Chromium",
+			"/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+			"/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+		}
+		if home, err := os.UserHomeDir(); err == nil {
+			matches, _ := filepath.Glob(filepath.Join(home, "Library/Caches/ms-playwright/chromium-*/chrome-mac*/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"))
+			candidates = append(candidates, matches...)
+		}
+	case "linux":
+		for _, name := range []string{"google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "brave-browser", "microsoft-edge"} {
+			if p, err := exec.LookPath(name); err == nil {
+				return p
+			}
+		}
+		if home, err := os.UserHomeDir(); err == nil {
+			matches, _ := filepath.Glob(filepath.Join(home, ".cache/ms-playwright/chromium-*/chrome-linux/chrome"))
+			candidates = append(candidates, matches...)
+		}
+	case "windows":
+		for _, base := range []string{os.Getenv("ProgramFiles"), os.Getenv("ProgramFiles(x86)"), os.Getenv("LocalAppData")} {
+			if base == "" {
+				continue
+			}
+			candidates = append(candidates,
+				filepath.Join(base, "Google/Chrome/Application/chrome.exe"),
+				filepath.Join(base, "Microsoft/Edge/Application/msedge.exe"),
+				filepath.Join(base, "Chromium/Application/chrome.exe"),
+			)
+		}
+	}
+	for _, c := range candidates {
+		if info, err := os.Stat(c); err == nil && !info.IsDir() {
+			return c
+		}
+	}
+	return ""
+}
+
+type previewClientMsg struct {
+	Type     string  `json:"type"`
+	URL      string  `json:"url,omitempty"`
+	Width    int     `json:"width,omitempty"`
+	Height   int     `json:"height,omitempty"`
+	Mobile   bool    `json:"mobile,omitempty"`
+	Action   string  `json:"action,omitempty"`
+	X        float64 `json:"x,omitempty"`
+	Y        float64 `json:"y,omitempty"`
+	DeltaX   float64 `json:"deltaX,omitempty"`
+	DeltaY   float64 `json:"deltaY,omitempty"`
+	Button   string  `json:"button,omitempty"`
+	ClickCnt int     `json:"clickCount,omitempty"`
+	Key      string  `json:"key,omitempty"`
+	Code     string  `json:"code,omitempty"`
+	Text     string  `json:"text,omitempty"`
+	KeyCode  int     `json:"keyCode,omitempty"`
+}
+
+type previewServerMsg struct {
+	Type    string          `json:"type"`
+	URL     string          `json:"url,omitempty"`
+	Title   string          `json:"title,omitempty"`
+	Width   int             `json:"width,omitempty"`
+	Height  int             `json:"height,omitempty"`
+	Error   string          `json:"error,omitempty"`
+	DataURL string          `json:"dataUrl,omitempty"`
+	Element *PreviewElement `json:"element,omitempty"`
+}
+
+type PreviewElement struct {
+	URL      string `json:"url"`
+	Tag      string `json:"tag"`
+	Text     string `json:"text"`
+	Selector string `json:"selector"`
+}
+
+// ServeRemotePreview launches an isolated headless Chromium session bound to
+// loopback (with non-loopback egress blocked at Chromium's socket/proxy layer)
+// and streams interactive CDP screencast frames over clientWS.
+func ServeRemotePreview(ctx context.Context, clientWS *websocket.Conn, initialURL string, width, height int, blockedPorts []int) error {
+	if initialURL == "" {
+		initialURL = "about:blank"
+	}
+	if !IsLoopbackPreviewURL(initialURL, blockedPorts...) {
+		_ = writePreviewJSON(ctx, clientWS, previewServerMsg{
+			Type:  "error",
+			Error: "Remote preview only allows localhost / 127.0.0.1 dev server URLs",
+		})
+		return errors.New("disallowed preview url rejected")
+	}
+	bin := FindHeadlessBrowser()
+	if bin == "" {
+		_ = writePreviewJSON(ctx, clientWS, previewServerMsg{
+			Type:  "error",
+			Error: "No Chrome/Chromium binary found on host (set LEVER_BROWSER_BIN or install Chrome)",
+		})
+		return errors.New("headless browser binary not found")
+	}
+
+	select {
+	case previewSem <- struct{}{}:
+		defer func() { <-previewSem }()
+	default:
+		_ = writePreviewJSON(ctx, clientWS, previewServerMsg{
+			Type:  "error",
+			Error: "Too many active remote browser preview sessions (limit 4)",
+		})
+		return errors.New("preview concurrency limit reached")
+	}
+
+	if width < 240 || width > 2560 {
+		width = 1280
+	}
+	if height < 240 || height > 2560 {
+		height = 800
+	}
+
+	profileDir, err := os.MkdirTemp("", "lever-preview-*")
+	if err != nil {
+		return err
+	}
+	_ = os.Chmod(profileDir, 0o700)
+	defer os.RemoveAll(profileDir)
+
+	// Socket-level loopback confinement: resolve only localhost/*.localhost to
+	// 127.0.0.1, fail all external DNS, route any non-loopback IP literal to a
+	// dead loopback port (127.0.0.1:1), and disable WebRTC UDP leaks.
+	args := []string{
+		"--headless=new",
+		"--remote-debugging-port=0",
+		"--remote-debugging-address=127.0.0.1",
+		"--user-data-dir=" + profileDir,
+		"--no-first-run",
+		"--no-default-browser-check",
+		"--disable-background-networking",
+		"--disable-sync",
+		"--disable-translate",
+		"--metrics-recording-only",
+		"--mute-audio",
+		"--hide-scrollbars",
+		"--host-resolver-rules=MAP localhost 127.0.0.1, MAP *.localhost 127.0.0.1, MAP * ~NOTFOUND",
+		"--proxy-server=http://127.0.0.1:1",
+		"--proxy-bypass-list=127.0.0.0/8;[::1];localhost;*.localhost",
+		"--webrtc-ip-handling-policy=disable_non_proxied_udp",
+		fmt.Sprintf("--window-size=%d,%d", width, height),
+		"about:blank",
+	}
+	if runtime.GOOS == "linux" && os.Geteuid() == 0 {
+		args = append(args, "--no-sandbox")
+	}
+
+	procCtx, procCancel := context.WithCancel(ctx)
+	defer procCancel()
+
+	// device.Command configures OS process-group isolation so helper/renderer
+	// children can be terminated cleanly together with the parent browser.
+	cmd := device.Command(bin, args...)
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		return err
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	defer func() {
+		procCancel()
+		device.TerminateCommand(cmd)
+		_ = cmd.Wait()
+	}()
+
+	wsBaseURL, devtoolsPort, err := waitForDevToolsURLAndDrain(procCtx, stderr)
+	if err != nil {
+		_ = writePreviewJSON(ctx, clientWS, previewServerMsg{
+			Type:  "error",
+			Error: "Failed to start headless browser: " + err.Error(),
+		})
+		return err
+	}
+	allBlockedPorts := append(append([]int{}, blockedPorts...), devtoolsPort)
+	if !IsLoopbackPreviewURL(initialURL, allBlockedPorts...) {
+		_ = writePreviewJSON(ctx, clientWS, previewServerMsg{
+			Type:  "error",
+			Error: "Navigation to internal control port is forbidden",
+		})
+		return errors.New("devtools port navigation rejected")
+	}
+
+	pageWSURL, err := findFirstPageWSURL(procCtx, wsBaseURL)
+	if err != nil {
+		_ = writePreviewJSON(ctx, clientWS, previewServerMsg{
+			Type:  "error",
+			Error: "Failed to attach DevTools page target: " + err.Error(),
+		})
+		return err
+	}
+
+	cdpConn, _, err := websocket.Dial(procCtx, pageWSURL, nil)
+	if err != nil {
+		return err
+	}
+	defer cdpConn.CloseNow()
+	cdpConn.SetReadLimit(32 << 20)
+	clientWS.SetReadLimit(4 << 20)
+
+	sess := &cdpPreviewSession{
+		cdp:          cdpConn,
+		client:       clientWS,
+		pending:      map[int64]chan cdpReply{},
+		width:        width,
+		height:       height,
+		curURL:       initialURL,
+		blockedPorts: allBlockedPorts,
+	}
+
+	readErr := make(chan error, 1)
+	go func() {
+		readErr <- sess.readCDPLoop(procCtx)
+	}()
+
+	if err := sess.bootstrap(procCtx, initialURL, width, height); err != nil {
+		_ = writePreviewJSON(ctx, clientWS, previewServerMsg{Type: "error", Error: err.Error()})
+		return err
+	}
+
+	clientErr := make(chan error, 1)
+	go func() {
+		for {
+			_, raw, err := clientWS.Read(procCtx)
+			if err != nil {
+				clientErr <- err
+				return
+			}
+			var msg previewClientMsg
+			if json.Unmarshal(raw, &msg) != nil {
+				continue
+			}
+			sess.handleClientMsg(procCtx, msg)
+		}
+	}()
+
+	select {
+	case err := <-clientErr:
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		return err
+	case err := <-readErr:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func waitForDevToolsURLAndDrain(ctx context.Context, stderr io.Reader) (string, int, error) {
+	ch := make(chan string, 1)
+	go func() {
+		r := bufio.NewReader(stderr)
+		found := false
+		for {
+			line, err := r.ReadString('\n')
+			if !found && strings.Contains(line, "ws://127.0.0.1:") {
+				idx := strings.Index(line, "ws://127.0.0.1:")
+				wsURL := strings.Fields(line[idx:])[0]
+				found = true
+				select {
+				case ch <- wsURL:
+				default:
+				}
+				// Continue draining remaining stderr with io.Copy so Chromium never blocks!
+				_, _ = io.Copy(io.Discard, r)
+				return
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+	timer := time.NewTimer(8 * time.Second)
+	defer timer.Stop()
+	select {
+	case wsURL := <-ch:
+		u, err := url.Parse(wsURL)
+		if err != nil {
+			return "", 0, err
+		}
+		port, _ := strconv.Atoi(u.Port())
+		return wsURL, port, nil
+	case <-timer.C:
+		return "", 0, errors.New("timed out waiting for DevTools port")
+	case <-ctx.Done():
+		return "", 0, ctx.Err()
+	}
+}
+
+func findFirstPageWSURL(ctx context.Context, browserWSURL string) (string, error) {
+	u, err := url.Parse(browserWSURL)
+	if err != nil {
+		return "", err
+	}
+	listURL := fmt.Sprintf("http://%s/json/list", u.Host)
+	client := &http.Client{Timeout: 3 * time.Second}
+	for range 12 {
+		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, listURL, nil)
+		resp, err := client.Do(req)
+		if err == nil {
+			var targets []struct {
+				Type                 string `json:"type"`
+				WebSocketDebuggerURL string `json:"webSocketDebuggerUrl"`
+			}
+			_ = json.NewDecoder(resp.Body).Decode(&targets)
+			resp.Body.Close()
+			for _, t := range targets {
+				if t.Type == "page" && t.WebSocketDebuggerURL != "" {
+					return t.WebSocketDebuggerURL, nil
+				}
+			}
+		}
+		select {
+		case <-time.After(150 * time.Millisecond):
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}
+	return "", errors.New("no DevTools page target available")
+}
+
+type cdpReply struct {
+	result json.RawMessage
+	errMsg string
+}
+
+type cdpPreviewSession struct {
+	cdp          *websocket.Conn
+	client       *websocket.Conn
+	writeMu      sync.Mutex
+	cdpMu        sync.Mutex
+	seq          atomic.Int64
+	pendingM     sync.Mutex
+	pending      map[int64]chan cdpReply
+	stateMu      sync.Mutex
+	width        int
+	height       int
+	mobile       bool
+	curURL       string
+	curTitle     string
+	picking      bool
+	blockedPorts []int
+	moveBusy     atomic.Bool
+}
+
+func (s *cdpPreviewSession) writeClient(ctx context.Context, typ websocket.MessageType, data []byte) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	wCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	return s.client.Write(wCtx, typ, data)
+}
+
+func (s *cdpPreviewSession) sendJSON(ctx context.Context, msg previewServerMsg) {
+	b, err := json.Marshal(msg)
+	if err != nil {
+		return
+	}
+	_ = s.writeClient(ctx, websocket.MessageText, b)
+}
+
+func writePreviewJSON(ctx context.Context, ws *websocket.Conn, msg previewServerMsg) error {
+	b, err := json.Marshal(msg)
+	if err != nil {
+		return err
+	}
+	wCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	return ws.Write(wCtx, websocket.MessageText, b)
+}
+
+func (s *cdpPreviewSession) call(ctx context.Context, method string, params any) (json.RawMessage, error) {
+	id := s.seq.Add(1)
+	ch := make(chan cdpReply, 1)
+	s.pendingM.Lock()
+	s.pending[id] = ch
+	s.pendingM.Unlock()
+	defer func() {
+		s.pendingM.Lock()
+		delete(s.pending, id)
+		s.pendingM.Unlock()
+	}()
+
+	payload := map[string]any{"id": id, "method": method}
+	if params != nil {
+		payload["params"] = params
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	s.cdpMu.Lock()
+	err = s.cdp.Write(ctx, websocket.MessageText, raw)
+	s.cdpMu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+
+	cCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	defer cancel()
+	select {
+	case rep := <-ch:
+		if rep.errMsg != "" {
+			return nil, errors.New(rep.errMsg)
+		}
+		return rep.result, nil
+	case <-cCtx.Done():
+		return nil, cCtx.Err()
+	}
+}
+
+func (s *cdpPreviewSession) bootstrap(ctx context.Context, initialURL string, width, height int) error {
+	_, _ = s.call(ctx, "Page.enable", nil)
+	_, _ = s.call(ctx, "Runtime.enable", nil)
+	_, _ = s.call(ctx, "Runtime.addBinding", map[string]any{"name": "__leverPickElement"})
+	_, _ = s.call(ctx, "Emulation.setDeviceMetricsOverride", map[string]any{
+		"width":             width,
+		"height":            height,
+		"deviceScaleFactor": 1,
+		"mobile":            false,
+	})
+	_, _ = s.call(ctx, "Page.startScreencast", map[string]any{
+		"format":        "jpeg",
+		"quality":       72,
+		"maxWidth":      width,
+		"maxHeight":     height,
+		"everyNthFrame": 1,
+	})
+	if initialURL != "" && initialURL != "about:blank" {
+		_, _ = s.call(ctx, "Page.navigate", map[string]any{"url": initialURL})
+	}
+	s.sendJSON(ctx, previewServerMsg{Type: "ready", URL: initialURL, Width: width, Height: height})
+	return nil
+}
+
+func (s *cdpPreviewSession) readCDPLoop(ctx context.Context) error {
+	for {
+		_, raw, err := s.cdp.Read(ctx)
+		if err != nil {
+			return err
+		}
+		var env struct {
+			ID     int64           `json:"id"`
+			Method string          `json:"method"`
+			Params json.RawMessage `json:"params"`
+			Result json.RawMessage `json:"result"`
+			Error  *struct {
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		if json.Unmarshal(raw, &env) != nil {
+			continue
+		}
+		if env.ID > 0 {
+			s.pendingM.Lock()
+			ch := s.pending[env.ID]
+			s.pendingM.Unlock()
+			if ch != nil {
+				rep := cdpReply{result: env.Result}
+				if env.Error != nil {
+					rep.errMsg = env.Error.Message
+				}
+				select {
+				case ch <- rep:
+				default:
+				}
+			}
+			continue
+		}
+		switch env.Method {
+		case "Page.screencastFrame":
+			var frame struct {
+				Data      string `json:"data"`
+				SessionID int64  `json:"sessionId"`
+			}
+			if json.Unmarshal(env.Params, &frame) == nil {
+				go func(sid int64) {
+					_, _ = s.call(ctx, "Page.screencastFrameAck", map[string]any{"sessionId": sid})
+				}(frame.SessionID)
+				if jpg, err := base64.StdEncoding.DecodeString(frame.Data); err == nil && len(jpg) > 0 {
+					buf := make([]byte, 1+len(jpg))
+					buf[0] = 0x01
+					copy(buf[1:], jpg)
+					_ = s.writeClient(ctx, websocket.MessageBinary, buf)
+				}
+			}
+		case "Page.javascriptDialogOpening":
+			// Auto-dismiss modal alert/confirm/prompt so page JS never stalls CDP.
+			go func() {
+				_, _ = s.call(ctx, "Page.handleJavaScriptDialog", map[string]any{"accept": false})
+			}()
+		case "Page.frameNavigated":
+			var nav struct {
+				Frame struct {
+					ID       string `json:"id"`
+					ParentID string `json:"parentId"`
+					URL      string `json:"url"`
+				} `json:"frame"`
+			}
+			if json.Unmarshal(env.Params, &nav) == nil && nav.Frame.URL != "" {
+				if !IsLoopbackPreviewURL(nav.Frame.URL, s.blockedPorts...) {
+					go func(isTop bool) {
+						_, _ = s.call(ctx, "Page.stopLoading", nil)
+						if isTop {
+							_, _ = s.call(ctx, "Page.navigate", map[string]any{"url": "about:blank"})
+						}
+						s.sendJSON(ctx, previewServerMsg{Type: "error", Error: "Blocked navigation outside localhost"})
+					}(nav.Frame.ParentID == "")
+					continue
+				}
+				if nav.Frame.ParentID == "" {
+					s.stateMu.Lock()
+					s.curURL = nav.Frame.URL
+					s.stateMu.Unlock()
+					go s.emitLocation(ctx)
+				}
+			}
+		case "Page.loadEventFired":
+			go s.emitLocation(ctx)
+		case "Runtime.bindingCalled":
+			var bind struct {
+				Name    string `json:"name"`
+				Payload string `json:"payload"`
+			}
+			if json.Unmarshal(env.Params, &bind) == nil && bind.Name == "__leverPickElement" {
+				var el PreviewElement
+				if json.Unmarshal([]byte(bind.Payload), &el) == nil {
+					s.stateMu.Lock()
+					s.picking = false
+					if el.URL == "" {
+						el.URL = s.curURL
+					}
+					s.stateMu.Unlock()
+					s.sendJSON(ctx, previewServerMsg{Type: "picked", Element: &el})
+				}
+			}
+		}
+	}
+}
+
+func (s *cdpPreviewSession) emitLocation(ctx context.Context) {
+	res, err := s.call(ctx, "Runtime.evaluate", map[string]any{
+		"expression":    `JSON.stringify({url: location.href, title: document.title || ""})`,
+		"returnByValue": true,
+	})
+	if err != nil {
+		return
+	}
+	var eval struct {
+		Result struct {
+			Value string `json:"value"`
+		} `json:"result"`
+	}
+	if json.Unmarshal(res, &eval) != nil || eval.Result.Value == "" {
+		return
+	}
+	var loc struct {
+		URL   string `json:"url"`
+		Title string `json:"title"`
+	}
+	if json.Unmarshal([]byte(eval.Result.Value), &loc) != nil {
+		return
+	}
+	s.stateMu.Lock()
+	s.curURL = loc.URL
+	s.curTitle = loc.Title
+	w, h := s.width, s.height
+	s.stateMu.Unlock()
+	s.sendJSON(ctx, previewServerMsg{
+		Type:   "state",
+		URL:    loc.URL,
+		Title:  loc.Title,
+		Width:  w,
+		Height: h,
+	})
+}
+
+func (s *cdpPreviewSession) handleClientMsg(ctx context.Context, msg previewClientMsg) {
+	switch msg.Type {
+	case "navigate":
+		target := strings.TrimSpace(msg.URL)
+		if !IsLoopbackPreviewURL(target, s.blockedPorts...) {
+			s.sendJSON(ctx, previewServerMsg{Type: "error", Error: "Only localhost / 127.0.0.1 dev server URLs are allowed in remote preview"})
+			return
+		}
+		go func() {
+			_, _ = s.call(ctx, "Page.navigate", map[string]any{"url": target})
+		}()
+	case "reload":
+		go func() { _, _ = s.call(ctx, "Page.reload", nil) }()
+	case "back":
+		go func() { _, _ = s.call(ctx, "Runtime.evaluate", map[string]any{"expression": "history.back()"}) }()
+	case "forward":
+		go func() { _, _ = s.call(ctx, "Runtime.evaluate", map[string]any{"expression": "history.forward()"}) }()
+	case "resize":
+		w, h, mobile := msg.Width, msg.Height, msg.Mobile
+		if w < 240 || w > 2560 {
+			w = 1280
+		}
+		if h < 240 || h > 2560 {
+			h = 800
+		}
+		s.stateMu.Lock()
+		s.width, s.height, s.mobile = w, h, mobile
+		s.stateMu.Unlock()
+		go func() {
+			_, _ = s.call(ctx, "Page.stopScreencast", nil)
+			_, _ = s.call(ctx, "Emulation.setDeviceMetricsOverride", map[string]any{
+				"width":             w,
+				"height":            h,
+				"deviceScaleFactor": 1,
+				"mobile":            mobile,
+			})
+			_, _ = s.call(ctx, "Page.startScreencast", map[string]any{
+				"format":        "jpeg",
+				"quality":       72,
+				"maxWidth":      w,
+				"maxHeight":     h,
+				"everyNthFrame": 1,
+			})
+		}()
+	case "mouse":
+		params := map[string]any{
+			"type": msg.Action,
+			"x":    msg.X,
+			"y":    msg.Y,
+		}
+		if msg.Button != "" {
+			params["button"] = msg.Button
+		}
+		if msg.ClickCnt > 0 {
+			params["clickCount"] = msg.ClickCnt
+		}
+		if msg.Action == "mouseWheel" {
+			params["deltaX"] = msg.DeltaX
+			params["deltaY"] = msg.DeltaY
+		}
+		if msg.Action == "mouseMoved" {
+			if !s.moveBusy.CompareAndSwap(false, true) {
+				return
+			}
+			go func() {
+				defer s.moveBusy.Store(false)
+				_, _ = s.call(ctx, "Input.dispatchMouseEvent", params)
+			}()
+			return
+		}
+		go func() {
+			_, _ = s.call(ctx, "Input.dispatchMouseEvent", params)
+		}()
+	case "key":
+		params := map[string]any{
+			"type": msg.Action,
+			"key":  msg.Key,
+			"code": msg.Code,
+		}
+		if msg.KeyCode > 0 {
+			params["windowsVirtualKeyCode"] = msg.KeyCode
+			params["nativeVirtualKeyCode"] = msg.KeyCode
+		}
+		text := msg.Text
+		if text == "" && msg.Action == "keyDown" && msg.Key == "Enter" {
+			text = "\r"
+		}
+		if text != "" {
+			params["text"] = text
+		}
+		go func() {
+			_, _ = s.call(ctx, "Input.dispatchKeyEvent", params)
+		}()
+	case "screenshot":
+		go func() {
+			res, err := s.call(ctx, "Page.captureScreenshot", map[string]any{"format": "png"})
+			if err != nil {
+				s.sendJSON(ctx, previewServerMsg{Type: "error", Error: "Screenshot failed: " + err.Error()})
+				return
+			}
+			var shot struct {
+				Data string `json:"data"`
+			}
+			if json.Unmarshal(res, &shot) == nil && shot.Data != "" {
+				s.sendJSON(ctx, previewServerMsg{
+					Type:    "screenshot",
+					DataURL: "data:image/png;base64," + shot.Data,
+				})
+			}
+		}()
+	case "pick":
+		s.stateMu.Lock()
+		s.picking = true
+		s.stateMu.Unlock()
+		go func() {
+			_, _ = s.call(ctx, "Runtime.evaluate", map[string]any{"expression": pickOverlayScript})
+		}()
+	case "cancelPick":
+		s.stateMu.Lock()
+		s.picking = false
+		s.stateMu.Unlock()
+		go func() {
+			_, _ = s.call(ctx, "Runtime.evaluate", map[string]any{"expression": "window.__leverCancelPick && window.__leverCancelPick()"})
+		}()
+	}
+}
+
+const pickOverlayScript = `(() => {
+  if (window.__leverCancelPick) window.__leverCancelPick();
+  const box = document.createElement('div');
+  box.style.cssText = 'position:fixed;pointer-events:none;z-index:2147483647;border:2px solid #2563eb;background:rgba(37,99,235,0.12);border-radius:3px;transition:all 40ms ease;';
+  document.documentElement.appendChild(box);
+  const selectorFor = (el) => {
+    if (!el || el.nodeType !== 1) return '';
+    if (el.id) return '#' + CSS.escape(el.id);
+    const parts = [];
+    let cur = el;
+    while (cur && cur.nodeType === 1 && parts.length < 4) {
+      let s = cur.tagName.toLowerCase();
+      if (cur.classList && cur.classList.length) {
+        s += '.' + Array.from(cur.classList).slice(0, 2).map(c => CSS.escape(c)).join('.');
+      }
+      parts.unshift(s);
+      cur = cur.parentElement;
+    }
+    return parts.join(' > ');
+  };
+  const onMove = (e) => {
+    const el = document.elementFromPoint(e.clientX, e.clientY);
+    if (!el || el === box) return;
+    const r = el.getBoundingClientRect();
+    box.style.left = r.left + 'px';
+    box.style.top = r.top + 'px';
+    box.style.width = r.width + 'px';
+    box.style.height = r.height + 'px';
+  };
+  const cleanup = () => {
+    document.removeEventListener('mousemove', onMove, true);
+    document.removeEventListener('click', onClick, true);
+    box.remove();
+    delete window.__leverCancelPick;
+  };
+  const onClick = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const el = document.elementFromPoint(e.clientX, e.clientY);
+    cleanup();
+    if (el && typeof window.__leverPickElement === 'function') {
+      window.__leverPickElement(JSON.stringify({
+        url: location.href,
+        tag: el.tagName.toLowerCase(),
+        text: (el.innerText || el.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 120),
+        selector: selectorFor(el)
+      }));
+    }
+  };
+  window.__leverCancelPick = cleanup;
+  document.addEventListener('mousemove', onMove, true);
+  document.addEventListener('click', onClick, true);
+})()`

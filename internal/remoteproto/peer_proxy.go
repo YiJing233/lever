@@ -15,7 +15,7 @@ func CopyPeerRequest(dst, src http.Header, path string) {
 			dst.Set(key, value)
 		}
 	}
-	if terminalRoute(path) && strings.EqualFold(src.Get("Upgrade"), "websocket") {
+	if peerWebSocketRoute(path) && strings.EqualFold(src.Get("Upgrade"), "websocket") {
 		dst.Set("Connection", "Upgrade")
 		dst.Set("Upgrade", "websocket")
 		dst.Set("Sec-WebSocket-Key", src.Get("Sec-WebSocket-Key"))
@@ -23,10 +23,19 @@ func CopyPeerRequest(dst, src http.Header, path string) {
 	}
 }
 
-func terminalRoute(path string) bool {
+func peerWebSocketRoute(path string) bool {
 	path = strings.TrimPrefix(path, "/peer/v1/")
 	parts := strings.Split(strings.TrimPrefix(path, "/"), "/")
-	return len(parts) == 3 && parts[0] == "agents" && parts[1] != "" && parts[2] == "terminal"
+	if len(parts) == 3 && parts[0] == "agents" && parts[1] != "" && parts[2] == "terminal" {
+		return true
+	}
+	if len(parts) == 3 && parts[0] == "ports" && parts[1] != "" && parts[2] == "connect" {
+		return true
+	}
+	if len(parts) == 2 && parts[0] == "preview" && parts[1] == "connect" {
+		return true
+	}
+	return false
 }
 
 type PeerRoundTrip func(*http.Request) (*http.Response, error)
@@ -38,7 +47,7 @@ func (f PeerRoundTrip) RoundTrip(r *http.Request) (*http.Response, error) { retu
 // are allowed to cross transports unchanged.
 func ProxyPeer(w http.ResponseWriter, r *http.Request, route string, transport PeerRoundTrip) {
 	upgrade := r.Header.Get("Upgrade")
-	socket := r.Method == "GET" && terminalRoute(route) && strings.EqualFold(upgrade, "websocket")
+	socket := r.Method == "GET" && peerWebSocketRoute(route) && strings.EqualFold(upgrade, "websocket")
 	if upgrade != "" && !socket {
 		http.Error(w, "unsupported upgrade", 400)
 		return
