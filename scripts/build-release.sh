@@ -25,6 +25,36 @@ collect_desktop_updates() {
   shopt -u nullglob
 }
 
+check_hub_deploy_files() {
+  grep -Fxq "LEVER_HUB_IMAGE=lever-hub:$VERSION" deploy/hub/.env.example
+  grep -Fxq "LEVER_NODE_IMAGE=lever-node:$VERSION" deploy/hub/.env.example
+  grep -Fq "\${LEVER_HUB_IMAGE:-lever-hub:$VERSION}" deploy/hub/compose.yaml
+  grep -Fq "\${LEVER_NODE_IMAGE:-lever-node:$VERSION}" deploy/hub/compose.yaml
+  docker compose --env-file deploy/hub/.env.example -f deploy/hub/compose.yaml config --quiet
+}
+
+build_hub_arch() {
+  local arch="$1"
+  local check_health="$2"
+  local image="lever-hub:$VERSION"
+  local node_image="lever-node:$VERSION"
+  WITH_NODE=1 HUB_ARCH="$arch" bash deploy/hub/build-image.sh "$VERSION"
+  [[ "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" == "linux/$arch" ]]
+  [[ "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$node_image")" == "linux/$arch" ]]
+  docker save "$image" "$node_image" | gzip -n > "$package_dir/lever-hub-$VERSION-linux-$arch.tar.gz"
+  if [[ "$check_health" == true ]]; then
+    local container endpoint
+    container=$(docker run --rm -d -p 127.0.0.1::8090 "$image" --listen :8090)
+    if ! endpoint=$(docker port "$container" 8090/tcp) || \
+       ! curl --fail --silent --show-error --retry 10 --retry-delay 1 --retry-all-errors "http://$endpoint/healthz"; then
+      docker logs "$container" >&2 || true
+      docker stop "$container" >/dev/null || true
+      return 1
+    fi
+    docker stop "$container" >/dev/null
+  fi
+}
+
 case "$1" in
   macos)
     identity=-
@@ -124,24 +154,25 @@ case "$1" in
     [[ "$package" == *"package: name='app.lever.mobile'"*"versionName='$VERSION'"* ]]
     [[ "$package" == *"'arm64-v8a'"* ]]
     ;;
+  hub-amd64)
+    check_hub_deploy_files
+    build_hub_arch amd64 true
+    make hub-deploy VERSION="$VERSION"
+    mv "output/remote/lever-hub-deploy-$VERSION.tar.gz" "$package_dir/"
+    ;;
+  hub-arm64)
+    build_hub_arch arm64 true
+    ;;
   hub)
-    grep -Fxq "LEVER_HUB_IMAGE=lever-hub:$VERSION" deploy/hub/.env.example
-    grep -Fxq "LEVER_NODE_IMAGE=lever-node:$VERSION" deploy/hub/.env.example
-    grep -Fq "\${LEVER_HUB_IMAGE:-lever-hub:$VERSION}" deploy/hub/compose.yaml
-    grep -Fq "\${LEVER_NODE_IMAGE:-lever-node:$VERSION}" deploy/hub/compose.yaml
-    docker compose --env-file deploy/hub/.env.example -f deploy/hub/compose.yaml config --quiet
+    check_hub_deploy_files
+    host_arch=$(go env GOARCH)
     for arch in arm64 amd64; do
-      image="lever-hub:$VERSION"
-      node_image="lever-node:$VERSION"
-      WITH_NODE=1 HUB_ARCH="$arch" bash deploy/hub/build-image.sh "$VERSION"
-      [[ "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" == "linux/$arch" ]]
-      [[ "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$node_image")" == "linux/$arch" ]]
-      docker save "$image" "$node_image" | gzip -n > "$package_dir/lever-hub-$VERSION-linux-$arch.tar.gz"
+      check_health=false
+      if [[ "$host_arch" == "$arch" ]]; then
+        check_health=true
+      fi
+      build_hub_arch "$arch" "$check_health"
     done
-    container=$(docker run --rm -d -p 127.0.0.1::8090 "$image" --listen :8090)
-    trap 'docker stop "$container" >/dev/null' EXIT
-    endpoint=$(docker port "$container" 8090/tcp)
-    curl --fail --silent --show-error --retry 10 --retry-delay 1 --retry-all-errors "http://$endpoint/healthz"
     make hub-deploy VERSION="$VERSION"
     mv "output/remote/lever-hub-deploy-$VERSION.tar.gz" "$package_dir/"
     ;;

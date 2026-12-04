@@ -35,8 +35,10 @@ jobs:
             runner: windows-2025
           - target: android
             runner: ubuntu-24.04
-          - target: hub
+          - target: hub-amd64
             runner: ubuntu-24.04
+          - target: hub-arm64
+            runner: ubuntu-24.04-arm
     defaults:
       run:
         shell: bash
@@ -137,16 +139,11 @@ jobs:
         run: bash scripts/build-release.sh android
 
       - name: Build desktop and Hub web assets
-        if: matrix.target == 'hub'
+        if: startsWith(matrix.target, 'hub-')
         run: make privacy web
-      - name: Enable ARM64 container builds for the optional Node
-        if: matrix.target == 'hub'
-        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
-        with:
-          platforms: arm64
-      - name: Package Hub Linux images and Compose files
-        if: matrix.target == 'hub'
-        run: bash scripts/build-release.sh hub
+      - name: Package Hub Linux image (${{ matrix.target }})
+        if: startsWith(matrix.target, 'hub-')
+        run: bash scripts/build-release.sh "${{ matrix.target }}"
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -158,32 +155,7 @@ jobs:
 
   checks:
     name: Source checks
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
-        with:
-          go-version-file: go.mod
-          cache-dependency-path: go.sum
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version: "24"
-      - name: Install pinned pnpm
-        run: npm install --global "$(node -p "require('./web/package.json').packageManager")"
-      - name: Run privacy check and build web assets
-        run: make privacy web
-      - name: Run source tests
-        run: |
-          python3 -B -m unittest discover -s internal/plugin/builtin/larkx
-          pnpm --dir web test:unit
-          go test -race -timeout 25m ./internal/...
-          go test -race ./cmd/...
+    uses: ./.github/workflows/checks.yml
 
   publish:
     name: Publish release
