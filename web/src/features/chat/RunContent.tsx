@@ -39,6 +39,7 @@ import { RuntimeIcon } from "@/components/RuntimeIcon";
 import { AgentAvatar } from "@/features/agents/AgentAvatar";
 import { AnsweredQuestionCard } from "./AnsweredQuestionCard";
 import { RequestCard } from "./RequestCard";
+import { AutoRetryNotice } from "./AutoRetryNotice";
 import { useRunResponse } from "./useRunResponse";
 import { canRecoverRun, RunRecoveryButton } from "./RunRecoveryButton";
 import { isWorking, RunStatus } from "./RunStatus";
@@ -405,6 +406,7 @@ export function RunMessages({
                 {run.error && (
                   <div className="whitespace-pre-wrap break-words">
                     {run.error}
+                <AutoRetryNotice run={run} />
                   </div>
                 )}
                 <Field orientation="horizontal">

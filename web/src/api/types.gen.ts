@@ -1275,6 +1275,11 @@ export const QuestionTimeoutFallbackAnswer = "No user response before timeout. P
 export interface QuestionSettings {
   timeoutSeconds: number /* int */;
 }
+export interface AutoRetrySettings {
+  enabled: boolean;
+  maxTransientRetries: number /* int */;
+  waitForUsageReset: boolean;
+}
 export interface DelegationRule {
   deviceId?: string;
   agentId: string;
@@ -1749,6 +1754,9 @@ export interface Run {
   continued?: boolean;
   continuationCommandId?: string;
   resumeAfterShutdown?: boolean;
+  autoRetryAt?: string;
+  autoRetryCount?: number /* int */;
+  autoRetryReason?: '' | 'transient' | 'usage_limit';
   operation?: string;
   delivery?: string;
   steerRunId?: string;
@@ -2123,6 +2131,7 @@ export interface Overview {
   delegationSettings: DelegationSettings;
   permissionSettings: PermissionSettings;
   questionSettings: QuestionSettings;
+  autoRetrySettings: AutoRetrySettings;
   lastSelection?: Selection;
   dataDir: string;
   homeDir: string;

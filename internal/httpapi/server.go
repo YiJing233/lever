@@ -653,6 +653,19 @@ func (s *Server) routes(mux *http.ServeMux) {
 		v, err := a.SaveQuestionSettings(r.Context(), in)
 		respond(w, v, err)
 	})
+	mux.HandleFunc("GET /api/settings/auto-retry", func(w http.ResponseWriter, r *http.Request) {
+		v, err := a.AutoRetrySettings(r.Context())
+		respond(w, v, err)
+	})
+	mux.HandleFunc("PUT /api/settings/auto-retry", func(w http.ResponseWriter, r *http.Request) {
+		var in model.AutoRetrySettings
+		if err := read(w, r, &in); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		v, err := a.SaveAutoRetrySettings(r.Context(), in)
+		respond(w, v, err)
+	})
 	mux.HandleFunc("GET /api/settings/sandbox", func(w http.ResponseWriter, r *http.Request) {
 		v, err := a.SandboxStatus(r.Context())
 		respond(w, v, err)
@@ -907,6 +920,10 @@ func (s *Server) routes(mux *http.ServeMux) {
 			return
 		}
 		v, err := a.Retry(r.Context(), r.PathValue("id"), in.CommandID)
+		respond(w, v, err)
+	})
+	mux.HandleFunc("POST /api/runs/{id}/cancel-retry", func(w http.ResponseWriter, r *http.Request) {
+		v, err := a.CancelAutoRetry(r.Context(), r.PathValue("id"))
 		respond(w, v, err)
 	})
 	mux.HandleFunc("POST /api/runs/{id}/permission", func(w http.ResponseWriter, r *http.Request) {

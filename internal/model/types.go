@@ -196,10 +196,19 @@ const (
 	DefaultQuestionTimeoutSeconds = 180
 	MaxQuestionTimeoutSeconds     = 3600
 	QuestionTimeoutFallbackAnswer = "No user response before timeout. Please proceed with your recommended option."
+
+	DefaultMaxTransientRetries = 5
+	MaxTransientRetriesLimit   = 12
 )
 
 type QuestionSettings struct {
 	TimeoutSeconds int `json:"timeoutSeconds"`
+}
+
+type AutoRetrySettings struct {
+	Enabled             bool `json:"enabled"`
+	MaxTransientRetries int  `json:"maxTransientRetries"`
+	WaitForUsageReset   bool `json:"waitForUsageReset"`
 }
 
 type DelegationRule struct {
@@ -770,6 +779,9 @@ type Run struct {
 	Continued             bool                `json:"continued,omitempty"`
 	ContinuationCommandID string              `json:"continuationCommandId,omitempty"`
 	ResumeAfterShutdown   bool                `json:"resumeAfterShutdown,omitempty"`
+	AutoRetryAt           string              `json:"autoRetryAt,omitempty"`
+	AutoRetryCount        int                 `json:"autoRetryCount,omitempty"`
+	AutoRetryReason       string              `json:"autoRetryReason,omitempty" tstype:"'' | 'transient' | 'usage_limit'"`
 	Operation             string              `json:"operation,omitempty"`
 	Delivery              string              `json:"delivery,omitempty"`
 	SteerRunID            string              `json:"steerRunId,omitempty"`
@@ -1186,6 +1198,7 @@ type Overview struct {
 	DelegationSettings DelegationSettings `json:"delegationSettings"`
 	PermissionSettings PermissionSettings `json:"permissionSettings"`
 	QuestionSettings   QuestionSettings   `json:"questionSettings"`
+	AutoRetrySettings  AutoRetrySettings  `json:"autoRetrySettings"`
 	LastSelection      *Selection         `json:"lastSelection,omitempty"`
 	DataDir            string             `json:"dataDir"`
 	HomeDir            string             `json:"homeDir"`

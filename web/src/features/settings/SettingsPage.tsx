@@ -115,6 +115,11 @@ import {
   useSaveQuestionSettings,
 } from "@/features/runtime/questionSettings";
 import {
+  defaultAutoRetrySettings,
+  useAutoRetrySettings,
+  useSaveAutoRetrySettings,
+} from "@/features/runtime/autoRetrySettings";
+import {
   defaultSandboxStatus,
   useSandboxStatus,
   useSaveSandboxSettings,
@@ -214,6 +219,10 @@ const sectionGroups = [
           "defaultPermissionMode.yolo",
           "questionTimeout",
           "questionTimeoutDescription",
+          "autoRetry",
+          "autoRetryDescription",
+          "autoRetryUsageReset",
+          "autoRetryUsageResetDescription",
           "sandboxAgent",
           "sandboxAgentDescription",
           "sandboxUnsupported",
@@ -382,7 +391,12 @@ export function SettingsPage({
   overview: UseQueryResult<
     Pick<
       Overview,
-      "dataDir" | "agents" | "chats" | "permissionSettings" | "questionSettings"
+      | "dataDir"
+      | "agents"
+      | "chats"
+      | "permissionSettings"
+      | "questionSettings"
+      | "autoRetrySettings"
     >,
     Error
   >;
@@ -483,6 +497,12 @@ export function SettingsPage({
     questionSettingsQuery.data ??
     overview.data?.questionSettings ??
     defaultQuestionSettings;
+  const autoRetrySettingsQuery = useAutoRetrySettings(visible);
+  const saveAutoRetrySettings = useSaveAutoRetrySettings();
+  const autoRetrySettings =
+    autoRetrySettingsQuery.data ??
+    overview.data?.autoRetrySettings ??
+    defaultAutoRetrySettings;
   const sandboxStatusQuery = useSandboxStatus(visible);
   const saveSandboxSettings = useSaveSandboxSettings();
   const sandboxStatus = sandboxStatusQuery.data ?? defaultSandboxStatus;
@@ -1141,6 +1161,40 @@ export function SettingsPage({
                   }
                 />
               </SettingsRow>
+              <SettingsRow
+                title={t("settings.autoRetry")}
+                description={t("settings.autoRetryDescription")}
+              >
+                <Switch
+                  checked={autoRetrySettings.enabled}
+                  disabled={saveAutoRetrySettings.isPending}
+                  aria-label={t("settings.autoRetry")}
+                  onCheckedChange={(enabled) =>
+                    saveAutoRetrySettings.mutate(
+                      { ...autoRetrySettings, enabled },
+                      { onError: (error) => toast.error(error.message) },
+                    )
+                  }
+                />
+              </SettingsRow>
+              {autoRetrySettings.enabled && (
+                <SettingsRow
+                  title={t("settings.autoRetryUsageReset")}
+                  description={t("settings.autoRetryUsageResetDescription")}
+                >
+                  <Switch
+                    checked={autoRetrySettings.waitForUsageReset}
+                    disabled={saveAutoRetrySettings.isPending}
+                    aria-label={t("settings.autoRetryUsageReset")}
+                    onCheckedChange={(waitForUsageReset) =>
+                      saveAutoRetrySettings.mutate(
+                        { ...autoRetrySettings, waitForUsageReset },
+                        { onError: (error) => toast.error(error.message) },
+                      )
+                    }
+                  />
+                </SettingsRow>
+              )}
               <SettingsRow
                 title={t("settings.sandboxPlugin")}
                 description={t("settings.sandboxPluginDescription")}

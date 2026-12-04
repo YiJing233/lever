@@ -92,6 +92,7 @@ type App struct {
 	typingDeferSince         map[string]time.Time
 	receiptTimers            map[string]*time.Timer
 	questionTimers           map[string]*questionTimer
+	autoRetryTimers          map[string]*autoRetryTimer
 	delegationCoalesceWindow time.Duration
 	presenceMu               sync.Mutex
 	desktopActive            bool
@@ -119,6 +120,7 @@ func Open(dir string) (*App, error) {
 		typingDeferSince:         make(map[string]time.Time),
 		receiptTimers:            make(map[string]*time.Timer),
 		questionTimers:           make(map[string]*questionTimer),
+		autoRetryTimers:          make(map[string]*autoRetryTimer),
 		delegationCoalesceWindow: 1500 * time.Millisecond,
 	}
 	if err = migrateAgentPermissionPolicies(ctx, s); err != nil {
@@ -190,6 +192,12 @@ func (a *App) Shutdown() {
 			entry.timer.Stop()
 		}
 		delete(a.questionTimers, id)
+	}
+	for id, entry := range a.autoRetryTimers {
+		if entry.timer != nil {
+			entry.timer.Stop()
+		}
+		delete(a.autoRetryTimers, id)
 	}
 	a.mu.Unlock()
 	a.Terminals.Close()
@@ -285,6 +293,10 @@ ORDER BY r.sequence`)
 		return o, err
 	}
 	o.QuestionSettings, err = questionSettings(ctx, tx)
+	if err != nil {
+		return o, err
+	}
+	o.AutoRetrySettings, err = autoRetrySettings(ctx, tx)
 	if err != nil {
 		return o, err
 	}
@@ -808,6 +820,8 @@ type sendOrigin struct {
 	taskRecord             model.TaskRecord
 	taskQueue              *queuedTask
 	retry                  *model.Run
+	autoRetry              bool
+	autoRetryCount         int
 	channel                *channelInput
 	feishu                 *feishuTurn
 	personal               *personalTurn
@@ -1474,6 +1488,9 @@ EXISTS(SELECT 1 FROM runs WHERE session_id=? AND status='queued')`, session.ID, 
 		}
 		if origin.retry != nil {
 			run.ComparisonID = origin.retry.ComparisonID
+			if origin.autoRetry {
+				run.AutoRetryCount = origin.autoRetryCount
+			}
 		}
 		switch {
 		case sourceRun != nil && (editing.ID == "" || editing.SessionID == session.ID):
@@ -1534,8 +1551,9 @@ EXISTS(SELECT 1 FROM runs WHERE session_id=? AND status='queued')`, session.ID, 
 					return err
 				}
 				run.Sequence = origin.retry.Sequence
-				// Start the chosen input while leaving the session's queue paused.
-				session.QueuePaused = true
+				// Start the chosen input while leaving the session's queue paused for
+				// manual retries; automatic retries restore queue progression on success.
+				session.QueuePaused = !origin.autoRetry
 			}
 			if origin.retry != nil || replaced.ID != "" || origin.taskQueue != nil || startAfterPause {
 				if err = reserveRun(tx, &run, &session, config); err != nil {
@@ -1558,6 +1576,9 @@ EXISTS(SELECT 1 FROM runs WHERE session_id=? AND status='queued')`, session.ID, 
 			}
 			if origin.remote != nil {
 				if err := origin.remote.record(tx, run); err != nil {
+					return err
+				}
+				if _, err := tx.ExecContext(ctx, "UPDATE delegation_runs SET child_run_id=? WHERE child_run_id=?", run.ID, origin.retry.ID); err != nil {
 					return err
 				}
 			}
@@ -1765,7 +1786,11 @@ func (a *App) completeExecutionLocked(e *execution, completeNote bool) {
 		slog.Error("advance message queue", "session", sessionID, "error", err)
 	}
 	a.advanceDependentRunsLocked(id)
-	if e.session.ParentRunID != "" {
+	scheduledAutoRetry := false
+	if run.Status == "failed" {
+		scheduledAutoRetry = a.scheduleAutoRetryIfEligibleLocked(e, run)
+	}
+	if e.session.ParentRunID != "" && !scheduledAutoRetry {
 		a.onDelegatedChildFinishedLocked(run)
 	}
 	if run.Status == "completed" {
@@ -1877,6 +1902,18 @@ func (a *App) stopInactiveLocked(ctx context.Context, runID string, pause bool) 
 	}
 	if pause && run.Status != "paused" {
 		return conflict("This reply is no longer running")
+	}
+	if !pause && run.Status == "failed" && run.AutoRetryAt != "" {
+		a.cancelAutoRetryTimerLocked(runID)
+		return a.Store.Write(ctx, func(tx *sql.Tx) error {
+			latest, err := store.Get[model.Run](ctx, tx, "SELECT data FROM runs WHERE id=?", runID)
+			if err != nil {
+				return err
+			}
+			latest.AutoRetryAt = ""
+			latest.AutoRetryReason = ""
+			return store.SaveRun(tx, latest)
+		})
 	}
 	if !pause && model.Active(run.Status) {
 		return a.reconcileOrphanedRunLocked(ctx, runID)

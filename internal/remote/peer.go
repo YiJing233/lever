@@ -156,6 +156,8 @@ func (h *Host) peerRoutes() http.Handler {
 	handle("PUT /peer/v1/settings/delegation", p.AccessAdmin, "", (*peerRequest).saveDelegationSettings)
 	handle("GET /peer/v1/settings/permissions", p.AccessChat, "", (*peerRequest).permissionSettings)
 	handle("PUT /peer/v1/settings/permissions", p.AccessAdmin, "", (*peerRequest).savePermissionSettings)
+	handle("GET /peer/v1/settings/auto-retry", p.AccessChat, "", (*peerRequest).autoRetrySettings)
+	handle("PUT /peer/v1/settings/auto-retry", p.AccessAdmin, "", (*peerRequest).saveAutoRetrySettings)
 	handle("GET /peer/v1/settings/sandbox", p.AccessChat, "", (*peerRequest).sandboxStatus)
 	handle("PUT /peer/v1/settings/sandbox", p.AccessAdmin, "", (*peerRequest).saveSandboxSettings)
 	handle("GET /peer/v1/cache/index", p.AccessChat, "", (*peerRequest).cacheIndex)
@@ -193,6 +195,7 @@ func (h *Host) peerRoutes() http.Handler {
 	handle("GET /peer/v1/comparisons/{id}", p.AccessChat, "comparison", (*peerRequest).comparison)
 	handle("GET /peer/v1/commands/{id}", p.AccessChat, "", (*peerRequest).receipt)
 	handle("POST /peer/v1/runs/{id}/queue", p.AccessChat, "run", (*peerRequest).queueAction)
+	handle("POST /peer/v1/runs/{id}/cancel-retry", p.AccessChat, "run", (*peerRequest).cancelAutoRetry)
 	handle("POST /peer/v1/runs/{id}/{action}", p.AccessChat, "run", (*peerRequest).runAction)
 	handle("POST /peer/v1/requests/{id}/answer", p.AccessChat, "request", (*peerRequest).answer)
 	handle("POST /peer/v1/requests/{id}/cancel-timeout", p.AccessChat, "request", (*peerRequest).cancelRequestTimeout)
@@ -883,6 +886,30 @@ func (q *peerRequest) queueAction(w http.ResponseWriter, r *http.Request) (any, 
 		Operation:  in.Action,
 		SteerRunID: in.SteerRunID,
 	})
+}
+func (q *peerRequest) cancelAutoRetry(_ http.ResponseWriter, r *http.Request) (any, error) {
+	if q.policy.readOnly {
+		return nil, os.ErrPermission
+	}
+	run, err := q.host.App.CancelAutoRetry(r.Context(), r.PathValue("id"))
+	if err != nil {
+		return nil, err
+	}
+	peerRun(&run, q.policy.level.Allows(p.AccessWorkspace))
+	return run, nil
+}
+func (q *peerRequest) autoRetrySettings(_ http.ResponseWriter, r *http.Request) (any, error) {
+	return q.host.App.AutoRetrySettings(r.Context())
+}
+func (q *peerRequest) saveAutoRetrySettings(w http.ResponseWriter, r *http.Request) (any, error) {
+	if q.policy.readOnly {
+		return nil, os.ErrPermission
+	}
+	var in model.AutoRetrySettings
+	if err := peerBody(w, r, &in); err != nil {
+		return nil, err
+	}
+	return q.host.App.SaveAutoRetrySettings(r.Context(), in)
 }
 func (q *peerRequest) sandboxStatus(_ http.ResponseWriter, r *http.Request) (any, error) {
 	return q.host.App.SandboxStatus(r.Context())

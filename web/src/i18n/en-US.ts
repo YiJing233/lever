@@ -2702,6 +2702,12 @@ export const enUS = {
   "settings.questionTimeoutOff": "Off",
   "settings.questionTimeoutSeconds": "{{seconds}}s",
   "settings.questionTimeoutMinutes": "{{minutes}}m",
+  "settings.autoRetry": "Auto-continue transient failures",
+  "settings.autoRetryDescription":
+    "Automatically back off and resume in place after transient 429, 503, or connection interruptions, then continue queued turns.",
+  "settings.autoRetryUsageReset": "Wake on usage reset",
+  "settings.autoRetryUsageResetDescription":
+    "Wait until the provider usage window resets after hitting a subscription limit, then resume automatically.",
   "settings.sandboxAgent": "Agent credential sandbox",
   "settings.sandboxAgentDescription":
     "Isolate Agent processes with the OS sandbox ({{backend}}) so they cannot read or modify Lever’s database, pairing keys, or channel tokens.",
@@ -2994,6 +3000,11 @@ export const enUS = {
   "chat.pauseReply": "Pause reply",
   "chat.pausingReply": "Pausing reply",
   "chat.resumeReply": "Continue",
+  "chat.autoRetryTransientScheduled":
+    "Transient interruption — auto-resuming in {{countdown}} (attempt {{attempt}})",
+  "chat.autoRetryUsageScheduled":
+    "Subscription limit reached — auto-resuming in {{countdown}} after reset",
+  "chat.cancelAutoRetry": "Cancel auto-retry",
   "chat.copy": "Copy message",
   "chat.quote": "Quote message",
   "chat.newTopicDestination": "New Topic",

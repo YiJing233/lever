@@ -1487,6 +1487,7 @@ LEFT JOIN agents ag ON ag.id=child.agent_id
 WHERE dr.parent_session_id=? AND dr.auto_wake=1 AND dr.receipt_consumed=0 AND dr.wake_run_id=''
   AND parent.status IN ('completed','interrupted') AND coalesce(json_extract(parent.data,'$.resumeAfterShutdown'),0)=0
   AND child.status IN ('completed','failed','interrupted','unknown') AND coalesce(json_extract(child.data,'$.resumeAfterShutdown'),0)=0
+  AND coalesce(json_extract(child.data,'$.autoRetryAt'),'')=''
 ORDER BY dr.created_at`, parentSessionID)
 	if err != nil {
 		return

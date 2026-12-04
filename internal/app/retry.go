@@ -45,6 +45,7 @@ func (a *App) Retry(ctx context.Context, runID, commandID string) (model.Run, er
 	if a.closed {
 		return model.Run{}, conflict("Backend is shutting down")
 	}
+	a.cancelAutoRetryTimerLocked(runID)
 	run, err := store.Get[model.Run](ctx, a.Store.DB, "SELECT data FROM runs WHERE id=?", runID)
 	if err != nil {
 		return model.Run{}, err
@@ -71,6 +72,10 @@ func (a *App) Retry(ctx context.Context, runID, commandID string) (model.Run, er
 }
 
 func (a *App) continueInterruptedLocked(ctx context.Context, runID, commandID string, autoRestart bool) (model.Run, error) {
+	return a.continueInterruptedWithCountLocked(ctx, runID, commandID, autoRestart, 0)
+}
+
+func (a *App) continueInterruptedWithCountLocked(ctx context.Context, runID, commandID string, autoRestart bool, autoRetryCount int) (model.Run, error) {
 	var run model.Run
 	var session model.Session
 	var profile model.Profile
@@ -156,11 +161,18 @@ func (a *App) continueInterruptedLocked(ctx context.Context, runID, commandID st
 		run.Continued = true
 		run.ContinuationCommandID = commandID
 		run.ResumeAfterShutdown = false
+		run.AutoRetryAt = ""
+		run.AutoRetryReason = ""
+		if autoRetryCount > 0 {
+			run.AutoRetryCount = autoRetryCount
+		}
 		if err := initRunSteerState(tx, &run, session, config); err != nil {
 			return err
 		}
 		if !autoRestart {
 			session.QueuePaused = true
+		} else {
+			session.QueuePaused = false
 		}
 		if _, err := tx.ExecContext(ctx, "UPDATE sessions SET data=? WHERE id=?", store.JSON(session), session.ID); err != nil {
 			return err

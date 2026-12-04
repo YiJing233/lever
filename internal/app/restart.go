@@ -104,6 +104,7 @@ func (a *App) startRestartRecoveryLocked() {
 	a.restarts = nil
 
 	a.resumeSuspendedRunsLocked()
+	a.reschedulePendingAutoRetriesLocked()
 	a.advanceReadyQueuesLocked()
 }
 

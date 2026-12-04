@@ -2595,6 +2595,12 @@ export const zhCN: Record<keyof typeof enUS, string> = {
   "settings.questionTimeoutOff": "关闭",
   "settings.questionTimeoutSeconds": "{{seconds}} 秒",
   "settings.questionTimeoutMinutes": "{{minutes}} 分钟",
+  "settings.autoRetry": "瞬态错误自动续跑",
+  "settings.autoRetryDescription":
+    "遇到 429、503、连接中断等临时服务抖动时自动退避并原地续跑，保留已生成内容并在完成后继续后续队列。",
+  "settings.autoRetryUsageReset": "额度重置后自动唤醒",
+  "settings.autoRetryUsageResetDescription":
+    "订阅额度窗口触顶时自动等待额度重置时间点，并在重置后继续执行。",
   "settings.sandboxAgent": "Agent 凭据隔离沙箱",
   "settings.sandboxAgentDescription":
     "使用系统沙箱（{{backend}}）阻止 Agent 进程读写 Lever 数据库、配对密钥与通道凭据，同时保持工作区与开发工具链可用。",
@@ -2859,6 +2865,11 @@ export const zhCN: Record<keyof typeof enUS, string> = {
   "chat.pauseReply": "暂停回复",
   "chat.pausingReply": "正在暂停回复",
   "chat.resumeReply": "继续",
+  "chat.autoRetryTransientScheduled":
+    "服务临时波动，将在 {{countdown}} 后自动续跑（第 {{attempt}} 次）",
+  "chat.autoRetryUsageScheduled":
+    "已达订阅额度上限，将在 {{countdown}} 额度重置后自动继续",
+  "chat.cancelAutoRetry": "取消自动续跑",
   "chat.copy": "复制消息",
   "chat.quote": "引用消息",
   "chat.newTopicDestination": "新话题",

@@ -478,6 +478,11 @@ export async function peerApi<T>(
         ? { ...raw.permissionSettings, needsSetup: false }
         : { defaultMode: "auto", needsSetup: false },
       questionSettings: { timeoutSeconds: 0 },
+      autoRetrySettings: {
+        enabled: true,
+        maxTransientRetries: 5,
+        waitForUsageReset: true,
+      },
       dataDir: "",
       homeDir: "",
       deviceId: raw.node?.nodeId ?? peer.nodeId,
