@@ -292,6 +292,7 @@ func (a *App) stopPersonalLocked(id string) {
 type personalMessage struct {
 	ID, Chat, ChatName, Sender, Text, Kind, Thread, Parent string
 	Created                                                int64
+	HasImages                                              bool
 }
 
 func sanitizePersonalChatName(name string) string {

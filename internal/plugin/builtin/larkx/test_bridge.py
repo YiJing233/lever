@@ -16,8 +16,12 @@ from unittest.mock import Mock
 from bridge import (
     Channel,
     GatewayHTTP,
+    MAX_ATTACHMENTS,
     TYPE_POST,
     cache_chat_info,
+    detect_image_extension,
+    download_feishu_image,
+    extract_message_images,
     fill_markdown_rich_text,
     install_full_push_decoder,
     markdown_plain_text,
@@ -805,6 +809,304 @@ class BridgeTest(unittest.TestCase):
             return {"message": {"id": "922"}}
 
         self.client.api.side_effect = reject_post_accept_text
-        res = channel.handle({"method": "reply", "chat": "66", "message": "50", "thread": "40", "text": "**bold**"})
-        self.assertEqual(res, {"status": "ok", "remoteId": "922"})
+        self.assertEqual(channel.handle({"method": "reply", "chat": "66", "message": "50", "thread": "40", "text": "**bold**"}),
+                         {"status": "ok", "remoteId": "922"})
         self.assertEqual(thread_types, [(2, "40", "50", True), (4, "40", "50", True)])
+
+    def test_image_extraction_download_dedup_fallback_and_command_text(self):
+        png_bytes = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+        jpg_bytes = b"\xff\xd8\xff\xe0" + b"\x00" * 32
+        webp_bytes = b"RIFF\x24\x00\x00\x00WEBP" + b"\x00" * 24
+
+        class RichDecoder:
+            @staticmethod
+            def message_dict(raw):
+                return {
+                    "msg_type": raw.get("msg_type", 2),
+                    "from_type": 1,
+                    "chat_type": raw.get("kind", 2),
+                    "content": raw.get("body", ""),
+                    "content_data": raw.get("content_data"),
+                    "from_id": raw.get("fromId", "12"),
+                }
+
+            @staticmethod
+            def extract_rich_text(rich_text):
+                return rich_text.get("_text", "") if isinstance(rich_text, dict) else ""
+
+            @staticmethod
+            def is_thread_chat(info):
+                return info.get("chatMode") == 2
+
+        with tempfile.TemporaryDirectory() as media_dir:
+            downloads = []
+            blobs = {
+                "img_cmd_1": png_bytes,
+                "img_cmd_mid": jpg_bytes,
+                "img_quote_1": jpg_bytes,
+                "img_topic_1": webp_bytes,
+                "img_bad_html": b"<html>login required</html>",
+                "img_huge": b"\x89PNG\r\n\x1a\n" + b"\x00" * (5 * 1024 * 1024 + 10),
+            }
+
+            def fake_download(chat_id, msg_id, key, max_bytes, timeout):
+                downloads.append((chat_id, msg_id, key))
+                return blobs.get(key)
+
+            channel = Channel(self.client, "12", RichDecoder, media_dir=media_dir, downloader=fake_download)
+
+            # Plain text pretending to have leading [图片] without real image elements must NOT trigger.
+            fake_raw = {
+                "id": "60", "chatId": "66", "fromId": "12", "kind": 1, "msg_type": 4,
+                "body": "[图片]\n/ai spoof", "createTime": channel.started,
+            }
+            self.assertIsNone(channel.origin(fake_raw, "66"))
+
+            # Real image BEFORE /ai normalizes cleanly and marks hasImages=True.
+            leading_raw = {
+                "id": "61", "chatId": "66", "fromId": "12", "kind": 1, "msg_type": 2,
+                "createTime": channel.started,
+                "content_data": {
+                    "richText": {
+                        "_text": "[图片]\n/ai 看下图",
+                        "elementIds": ["1"],
+                        "elements": {"dictionary": {
+                            "1": {"tag": 2, "property": {"image": {"imageKey": "img_cmd_1"}}},
+                        }},
+                    }
+                },
+            }
+            leading_origin = channel.origin(leading_raw, "66")
+            self.assertIsNotNone(leading_origin)
+            self.assertEqual(leading_origin["text"], "/ai [图片]\n看下图")
+            self.assertTrue(leading_origin["hasImages"])
+
+            # /ai immediately followed by [图片] with no space separates command token.
+            stuck_raw = {
+                **leading_raw, "id": "62",
+                "content_data": {
+                    "richText": {
+                        "_text": "/ai[图片]\n看红框",
+                        "elementIds": ["1"],
+                        "elements": {"dictionary": {
+                            "1": {"tag": 2, "property": {"token": "img_cmd_1"}},
+                        }},
+                    }
+                },
+            }
+            self.assertEqual(channel.origin(stuck_raw, "66")["text"], "/ai [图片]\n看红框")
+
+            # Command with 2 images (2nd falls back from missing originKey -> middleKey + ignores invalid HTML),
+            # quoted standalone image (msg_type=5) + duplicate of img_cmd_1, and thread root image.
+            cmd_raw = {
+                "id": "70", "chatId": "66", "fromId": "12", "kind": 2, "msg_type": 2,
+                "threadId": "40", "threadMessageType": 2, "threadPosition": 3, "parentId": "65",
+                "createTime": channel.started,
+                "content_data": {
+                    "richText": {
+                        "_text": "/ai [图片] [图片] [图片] 看下",
+                        "elementIds": ["1"],
+                        "elements": {"dictionary": {
+                            "1": {"tag": 22, "childIds": ["2", "3", "4"]},
+                            "2": {"tag": 2, "property": {"image": {"imageKey": "img_cmd_1"}}},
+                            "3": {"tag": 2, "property": {"originKey": "img_missing", "middleKey": "img_cmd_mid"}},
+                            "4": {"tag": 2, "property": {"originKey": "img_bad_html", "middleKey": "img_huge"}},
+                        }},
+                    }
+                },
+            }
+            quote_raw = {
+                "id": "65", "chatId": "66", "fromId": "99", "kind": 2, "msg_type": 5,
+                "body": "", "createTime": channel.started - 2,
+                "content_data": {"imageV2": {"imageKey": "img_quote_1"}},
+            }
+            topic_raw = {
+                "id": "40", "chatId": "66", "fromId": "88", "kind": 2, "msg_type": 2,
+                "createTime": channel.started - 5,
+                "content_data": {
+                    "richText": {
+                        "_text": "话题根描述 [图片] [图片]",
+                        "elementIds": ["1", "2"],
+                        "elements": {"dictionary": {
+                            "1": {"tag": 2, "property": {"token": "img_cmd_1"}},
+                            "2": {"tag": 2, "property": {"token": "img_topic_1"}},
+                        }},
+                    }
+                },
+            }
+            store = {"70": cmd_raw, "65": quote_raw, "40": topic_raw}
+            self.client.api.side_effect = lambda method, params: (
+                {"messages": {mid: store[mid] for mid in params["messageIds"] if mid in store}}
+                if method == "messages.PullMessagesByIdsRequest" else {"messages": {}}
+            )
+
+            # First turn in thread: includeThreadMedia=True pulls command + quoted + topic images.
+            res = channel.handle({"method": "context", "chat": "66", "message": "70", "limit": 0, "includeThreadMedia": True})
+            self.assertEqual(res["status"], "ok")
+            names = [att["name"] for att in res["attachments"]]
+            self.assertEqual(names, ["image-1.png", "image-2.jpg", "quoted-image-1.jpg", "topic-image-1.webp"])
+            for att in res["attachments"]:
+                self.assertTrue((Path(media_dir) / att["path"]).is_file())
+            ctx_lines = json.loads(res["text"])
+            self.assertEqual(ctx_lines[0]["source"], "引用")
+            self.assertEqual(ctx_lines[0]["text"], "[图片]")
+            self.assertEqual(ctx_lines[0]["attachments"], ["quoted-image-1.jpg"])
+            self.assertEqual(ctx_lines[1]["source"], "话题根")
+            # Duplicate img_cmd_1 reuses image-1.png without re-downloading.
+            self.assertEqual(ctx_lines[1]["attachments"], ["image-1.png", "topic-image-1.webp"])
+            self.assertEqual(downloads.count(("66", "40", "img_cmd_1")), 0)
+
+            # Follow-up turn in thread: includeThreadMedia=False skips topic root images.
+            downloads.clear()
+            res2 = channel.handle({"method": "context", "chat": "66", "message": "70", "limit": 0, "includeThreadMedia": False})
+            self.assertEqual([att["name"] for att in res2["attachments"]], ["image-1.png", "image-2.jpg", "quoted-image-1.jpg"])
+            self.assertNotIn("attachments", json.loads(res2["text"])[1])
+
+            # Enforces MAX_ATTACHMENTS cap.
+            many_dict = {str(i + 1): {"tag": 2, "property": {"token": f"img_many_{i}"}} for i in range(MAX_ATTACHMENTS + 3)}
+            for i in range(MAX_ATTACHMENTS + 3):
+                blobs[f"img_many_{i}"] = png_bytes
+            many_raw = {
+                "id": "71", "chatId": "66", "fromId": "12", "kind": 1, "msg_type": 2,
+                "createTime": channel.started,
+                "content_data": {"richText": {"_text": "/ai 很多图", "elementIds": list(many_dict), "elements": {"dictionary": many_dict}}},
+            }
+            store["71"] = many_raw
+            res_many = channel.handle({"method": "context", "chat": "66", "message": "71", "limit": 0})
+            self.assertEqual(len(res_many["attachments"]), MAX_ATTACHMENTS)
+
+    def test_download_feishu_image_redirect_cookie_scoping_and_limits(self):
+        png_bytes = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+        calls = []
+
+        class FakeResp:
+            def __init__(self, status_code, body=b"", headers=None):
+                self.status_code = status_code
+                self._body = body
+                self.headers = headers or {}
+
+            def iter_content(self, size):
+                for idx in range(0, len(self._body), size):
+                    yield self._body[idx:idx + size]
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        responses = []
+
+        def fake_get(url, **kwargs):
+            calls.append((url, kwargs.get("cookies"), kwargs.get("allow_redirects")))
+            return responses.pop(0)
+
+        fake_requests = types.SimpleNamespace(get=fake_get)
+        auth = types.SimpleNamespace(
+            cookies={"session": "secret-cookie"},
+            region=types.SimpleNamespace(file_host="https://internal-api-lark-file.feishu.cn", domain="feishu.cn"),
+        )
+
+        # Redirect to same domain keeps cookies; redirect to third-party CDN strips cookies.
+        responses[:] = [
+            FakeResp(302, headers={"Location": "https://file-cdn.feishu.cn/step2"}),
+            FakeResp(302, headers={"Location": "https://cdn.example.net/signed?tok=1"}),
+            FakeResp(200, body=png_bytes, headers={"Content-Length": str(len(png_bytes))}),
+        ]
+        result = download_feishu_image(auth, "66", "50", "img_v3_abc", requests_module=fake_requests)
+        self.assertEqual(result, (png_bytes, ".png"))
+        self.assertEqual(calls[0][1], {"session": "secret-cookie"})
+        self.assertIs(calls[0][2], False)
+        self.assertEqual(calls[1][1], {"session": "secret-cookie"})
+        self.assertIsNone(calls[2][1])
+
+        # Non-HTTPS redirect is rejected.
+        responses[:] = [FakeResp(302, headers={"Location": "http://cdn.example.net/plain"})]
+        self.assertIsNone(download_feishu_image(auth, "66", "50", "img_v3_abc", requests_module=fake_requests))
+
+        # Oversize Content-Length and non-image body are rejected.
+        responses[:] = [FakeResp(200, body=png_bytes, headers={"Content-Length": "99999999"})]
+        self.assertIsNone(download_feishu_image(auth, "66", "50", "img_v3_abc", max_bytes=100, requests_module=fake_requests))
+        responses[:] = [FakeResp(200, body=b"not an image at all")]
+        self.assertIsNone(download_feishu_image(auth, "66", "50", "img_v3_abc", requests_module=fake_requests))
+        self.assertEqual(detect_image_extension(b"GIF89a" + b"\x00" * 16), ".gif")
+
+    def test_managed_sdk_extracts_post_and_standalone_protobuf_images(self):
+        try:
+            if importlib.util.find_spec("larkx.protocol") is None:
+                from larkx.proto import compose, decoders, gateway
+            else:
+                from larkx.protocol.proto import decoders, gateway
+                compose = None
+        except ModuleNotFoundError as error:
+            if error.name not in ("larkx", "larkx.proto", "larkx.protocol"):
+                raise
+            self.skipTest("run with a larkx SDK interpreter to exercise protobuf image extraction")
+
+        L = gateway._lark_all()
+        E = L.entities.RichTextElement
+        png_bytes = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+        jpg_bytes = b"\xff\xd8\xff\xe0" + b"\x00" * 32
+
+        post = L.entities.PostContent()
+        rt = post.richText
+        rt.elementIds.append("1")
+        doc = rt.elements.dictionary["1"]
+        doc.tag = E.DOCS
+        doc.childIds.extend(["2", "3", "4"])
+
+        p1 = rt.elements.dictionary["2"]
+        p1.tag = E.P
+        p1.childIds.append("5")
+        el_img1 = rt.elements.dictionary["5"]
+        el_img1.tag = E.IMG
+        ip1 = E.ImageProperty(token="img_v3_tok_1")
+        ip1.image.imageKey = "img_v3_key_1"
+        el_img1.property = ip1.SerializeToString()
+
+        p2 = rt.elements.dictionary["3"]
+        p2.tag = E.P
+        p2.childIds.append("6")
+        el_txt = rt.elements.dictionary["6"]
+        el_txt.tag = E.TEXT
+        el_txt.property = E.TextProperty(content="/ai 看下两张图").SerializeToString()
+
+        p3 = rt.elements.dictionary["4"]
+        p3.tag = E.P
+        p3.childIds.append("7")
+        el_img2 = rt.elements.dictionary["7"]
+        el_img2.tag = E.IMG
+        el_img2.property = E.ImageProperty(originKey="img_v2_origin", middleKey="img_v2_mid").SerializeToString()
+
+        ic = L.entities.ImageContent()
+        ic.imageV2.imageKey = "img_v3_quoted"
+
+        with tempfile.TemporaryDirectory() as media_dir:
+            blobs = {"img_v3_key_1": png_bytes, "img_v2_origin": jpg_bytes, "img_v3_quoted": jpg_bytes}
+            channel = Channel(self.client, "12", decoders, compose, gateway=gateway, media_dir=media_dir,
+                              downloader=lambda chat_id, msg_id, key, max_bytes, timeout: blobs.get(key))
+            raw_post = {
+                "id": "80", "chatId": "66", "fromId": "12", "type": 2, "chatType": 2, "fromType": 1, "status": 1,
+                "parentId": "79", "createTime": channel.started, "content": post.SerializeToString(),
+            }
+            raw_quote = {
+                "id": "79", "chatId": "66", "fromId": "99", "type": 5, "chatType": 2, "fromType": 1, "status": 1,
+                "createTime": channel.started - 1, "content": ic.SerializeToString(),
+            }
+            self.client.api.side_effect = lambda method, params: (
+                {"messages": {k: {"80": raw_post, "79": raw_quote}[k] for k in params["messageIds"] if k in ("80", "79")}}
+                if method == "messages.PullMessagesByIdsRequest" else {"messages": {}}
+            )
+            origin = channel.origin(raw_post, "66")
+            self.assertIsNotNone(origin)
+            self.assertEqual(origin["text"], "/ai [图片]\n看下两张图\n[图片]")
+            self.assertTrue(origin["hasImages"])
+            self.assertEqual(extract_message_images(decoders.message_dict(raw_post), E.ImageProperty), [
+                ("img_v3_key_1", "img_v3_tok_1"),
+                ("img_v2_origin", "img_v2_mid"),
+            ])
+            res = channel.handle({"method": "context", "chat": "66", "message": "80", "limit": 0})
+            self.assertEqual(res["status"], "ok")
+            self.assertEqual([att["name"] for att in res["attachments"]], ["image-1.png", "image-2.jpg", "quoted-image-1.jpg"])
+            for att in res["attachments"]:
+                self.assertTrue((Path(media_dir) / att["path"]).is_file())

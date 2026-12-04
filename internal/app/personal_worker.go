@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -38,19 +39,26 @@ type personalCall struct {
 }
 
 type personalRequest struct {
-	ID        string `json:"id"`
-	Method    string `json:"method"`
-	Message   string `json:"message,omitempty"`
-	Chat      string `json:"chat,omitempty"`
-	Thread    string `json:"thread,omitempty"`
-	Reaction  string `json:"reaction,omitempty"`
-	Text      string `json:"text,omitempty"`
-	Signature string `json:"signature,omitempty"`
-	Limit     int    `json:"limit,omitempty"`
+	ID                 string `json:"id"`
+	Method             string `json:"method"`
+	Message            string `json:"message,omitempty"`
+	Chat               string `json:"chat,omitempty"`
+	Thread             string `json:"thread,omitempty"`
+	Reaction           string `json:"reaction,omitempty"`
+	Text               string `json:"text,omitempty"`
+	Signature          string `json:"signature,omitempty"`
+	Limit              int    `json:"limit,omitempty"`
+	IncludeThreadMedia bool   `json:"includeThreadMedia,omitempty"`
+}
+
+type personalAttachment struct {
+	Path string `json:"path"`
+	Name string `json:"name"`
 }
 
 type personalResponse struct {
 	ID, Status, Text, RemoteID string
+	Attachments                []personalAttachment
 }
 
 type personalEvent struct {
@@ -118,6 +126,7 @@ func (a *App) launchPersonal(p model.Plugin, config personalConfig, directory, a
 	if err := os.MkdirAll(home, 0700); err != nil {
 		return nil, err
 	}
+	prunePersonalMedia(filepath.Join(home, "media"), 5*time.Minute)
 	cmd := device.Command(path, action, config.Region)
 	cmd.Dir, cmd.Stderr = directory, io.Discard
 	cmd.Env = append(cmd.Env, "LEVER_CHANNEL_HOME="+home, "LEVER_CHANNEL_CACHE="+filepath.Join(filepath.Dir(home), "runtime"))
@@ -289,6 +298,15 @@ func (a *App) receivePersonal(worker *personalWorker, message personalMessage) {
 	if body == "" {
 		body = "请根据引用或当前上下文回答；意图不明确时请询问。"
 	}
+	includeThreadMedia := false
+	if message.Thread != "" && message.Thread != message.ID {
+		var seenThread bool
+		if err := a.Store.DB.QueryRowContext(worker.ctx,
+			"SELECT EXISTS(SELECT 1 FROM personal_channel_turns WHERE binding=? AND chat=? AND conversation=?)",
+			binding, message.Chat, message.Thread).Scan(&seenThread); err == nil && !seenThread {
+			includeThreadMedia = true
+		}
+	}
 	turn := personalTurn{
 		install:      worker.install,
 		binding:      binding,
@@ -305,7 +323,7 @@ func (a *App) receivePersonal(worker *personalWorker, message personalMessage) {
 		reaction:     config.Reaction,
 		rawBody:      rawBody,
 		chatMode:     config.ChatMode,
-		needsContext: config.ContextLimit > 0 || message.Parent != "" || message.Thread != "",
+		needsContext: config.ContextLimit > 0 || message.Parent != "" || message.Thread != "" || message.HasImages,
 	}
 	origin := channelInput{binding, message.ID, message.Text}
 	run, err := a.sendLocked(worker.ctx, model.SendInput{CommandID: commandID, AgentID: agent.ID, Operation: "main", Text: body, Delivery: "queue", Selection: &selection},
@@ -331,32 +349,160 @@ func (a *App) receivePersonal(worker *personalWorker, message personalMessage) {
 		})
 	}
 	if turn.needsContext {
+		mediaDir := filepath.Join(a.personalHome(worker.install, worker.session), "media")
 		a.wg.Go(func() {
-			response := worker.call(personalRequest{Method: "context", Message: message.ID, Chat: message.Chat, Limit: config.ContextLimit})
+			response := worker.call(personalRequest{
+				Method:             "context",
+				Message:            message.ID,
+				Chat:               message.Chat,
+				Limit:              config.ContextLimit,
+				IncludeThreadMedia: includeThreadMedia,
+			})
 			extra := ""
-			if response.Status == "ok" && len(response.Text) <= 128<<10 {
-				extra = strings.TrimSpace(response.Text)
+			var attachments []personalAttachment
+			if response.Status == "ok" {
+				if len(response.Text) <= 128<<10 {
+					extra = strings.TrimSpace(response.Text)
+				}
+				attachments = response.Attachments
 			}
-			a.finishPersonalContext(run, extra)
+			a.finishPersonalContext(run, extra, mediaDir, attachments)
 		})
 	}
 }
 
-func (a *App) finishPersonalContext(run model.Run, extra string) {
+func prunePersonalMedia(dir string, maxAge time.Duration) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	cutoff := time.Now().Add(-maxAge)
+	for _, entry := range entries {
+		info, err := entry.Info()
+		if err != nil || info.IsDir() || !info.ModTime().Before(cutoff) {
+			continue
+		}
+		_ = os.Remove(filepath.Join(dir, entry.Name()))
+	}
+}
+
+func isPersonalMediaFile(name string) bool {
+	return name != "" && name != "." && name != ".." &&
+		!strings.ContainsAny(name, `/\:`+"\x00\r\n") &&
+		filepath.Base(name) == name && filepath.IsLocal(name)
+}
+
+func (a *App) importPersonalAttachments(mediaDir, chatID string, staged []personalAttachment) []model.Attachment {
+	if len(staged) == 0 {
+		return nil
+	}
+	root, err := os.OpenRoot(mediaDir)
+	if err != nil {
+		return nil
+	}
+	defer func() {
+		for _, item := range staged {
+			if isPersonalMediaFile(item.Path) {
+				_ = root.Remove(item.Path)
+			}
+		}
+		_ = root.Close()
+	}()
+	var files []model.Attachment
+	var total int64
+	seen := map[string]bool{}
+	for _, item := range staged {
+		if len(files) >= MaxAttachments || !isPersonalMediaFile(item.Path) || seen[item.Path] {
+			continue
+		}
+		seen[item.Path] = true
+		if linfo, err := root.Lstat(item.Path); err != nil || !linfo.Mode().IsRegular() {
+			continue
+		}
+		src, err := root.Open(item.Path)
+		if err != nil {
+			continue
+		}
+		info, statErr := src.Stat()
+		if statErr != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > maxAttachmentImageBytes || total+info.Size() > MaxAttachmentBytes {
+			_ = src.Close()
+			continue
+		}
+		name := item.Name
+		if name == "" {
+			name = item.Path
+		}
+		file, err := newAttachment(chatID, name)
+		if err != nil {
+			file, err = newAttachment(chatID, fmt.Sprintf("image-%d%s", len(files)+1, filepath.Ext(item.Path)))
+		}
+		if err != nil {
+			_ = src.Close()
+			continue
+		}
+		file, err = a.writeAttachment(file, io.LimitReader(src, maxAttachmentImageBytes+1))
+		_ = src.Close()
+		if err != nil {
+			continue
+		}
+		if !isImage(file) || file.Size <= 0 || total+file.Size > MaxAttachmentBytes {
+			_ = a.removeAttachmentFile(file)
+			continue
+		}
+		total += file.Size
+		files = append(files, file)
+	}
+	return files
+}
+
+func (a *App) finishPersonalContext(run model.Run, extra, mediaDir string, staged []personalAttachment) {
+	files := a.importPersonalAttachments(mediaDir, run.ChatID, staged)
+	cleanupFiles := func() {
+		for _, file := range files {
+			_ = a.removeAttachmentFile(file)
+		}
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.closed {
+		cleanupFiles()
 		return
 	}
+	attached := false
 	err := a.Store.Write(a.ctx, func(tx *sql.Tx) error {
-		if extra != "" {
-			if _, err := tx.Exec("UPDATE runs SET data=json_set(data,'$.channelContext',?) WHERE id=? AND status='queued'", extra, run.ID); err != nil {
+		attached = false
+		if extra != "" || len(files) > 0 {
+			current, err := store.Get[model.Run](a.ctx, tx, "SELECT data FROM runs WHERE id=?", run.ID)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return err
+			}
+			if err == nil && current.Status == "queued" {
+				if extra != "" {
+					current.ChannelContext = extra
+				}
+				if len(files) > 0 && len(current.Attachments) == 0 {
+					for _, file := range files {
+						if err := insertAttachment(a.ctx, tx, file); err != nil {
+							return err
+						}
+					}
+					current.Attachments = append(current.Attachments, files...)
+					if err := linkRunAttachments(tx, current); err != nil {
+						return err
+					}
+					attached = true
+				}
+				if err := store.SaveRun(tx, current); err != nil {
+					return err
+				}
 			}
 		}
 		_, err := tx.Exec("UPDATE personal_channel_turns SET context_ready=1 WHERE run_id=?", run.ID)
 		return err
 	})
+	if err != nil || !attached {
+		cleanupFiles()
+	}
 	if err == nil {
 		err = a.advanceQueueLocked(run.SessionID)
 	}

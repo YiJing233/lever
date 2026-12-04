@@ -4,12 +4,14 @@ import importlib.util
 import json
 import os
 import re
+import secrets
 import sys
 import threading
 import time
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from urllib.parse import quote as url_quote, urljoin, urlparse
 
 
 SAFE_RETRY_METHODS = (
@@ -183,11 +185,21 @@ def install_full_push_decoder(decoders, gateway):
     return True
 
 
-TYPE_POST = 2
-RT_TEXT, RT_PARA, RT_LINK, RT_DOCS, RT_UL, RT_OL, RT_LI, RT_QUOTE, RT_CODE_BLOCK_V2 = 1, 3, 6, 22, 26, 27, 28, 29, 37
+TYPE_POST, TYPE_TEXT, TYPE_IMAGE = 2, 4, 5
+RT_TEXT, RT_IMG, RT_PARA, RT_LINK, RT_DOCS, RT_UL, RT_OL, RT_LI, RT_QUOTE, RT_CODE_BLOCK_V2 = 1, 2, 3, 6, 22, 26, 27, 28, 29, 37
 RT_BOLD = ("fontWeight", "bold")
 RT_ITALIC = ("fontStyle", "italic")
 RT_ANCHOR_CUSTOM = 3  # AnchorProperty.Scene.CUSTOM_EDIT
+
+MAX_ATTACHMENTS = 8
+MAX_IMAGE_BYTES = 5 * 1024 * 1024
+MAX_TOTAL_IMAGE_BYTES = 20 * 1024 * 1024
+IMAGE_DOWNLOAD_TIMEOUT = 10.0
+IMAGE_TOTAL_BUDGET = 20.0
+MAX_IMAGE_REDIRECTS = 3
+IMAGE_KEY_RE = re.compile(r"^[A-Za-z0-9_.~:-]{1,256}$")
+LEADING_IMAGE_CMD_RE = re.compile(r"^((?:\[图片\]\s*)+)(/[^\s\[\]]+)(.*)$", re.DOTALL)
+CMD_STUCK_IMAGE_RE = re.compile(r"^(/[^\s\[\]]+)(\[图片\])")
 
 # CodeBlockV2Property.Language; unknown languages default to PLAIN_TEXT (0).
 CODE_LANGS = {
@@ -1023,17 +1035,276 @@ def render_normalized_markdown(blocks):
     return "\n\n".join(part for part in out if part).strip()
 
 
+def detect_image_extension(data):
+    if not data or len(data) < 12:
+        return ""
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return ".png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return ".jpg"
+    if data[:6] in (b"GIF87a", b"GIF89a"):
+        return ".gif"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return ".webp"
+    return ""
+
+
+def _valid_image_key(value):
+    if not isinstance(value, str):
+        return ""
+    key = value.strip()
+    if not key or ".." in key or not IMAGE_KEY_RE.fullmatch(key):
+        return ""
+    return key
+
+
+def _image_property_keys(prop, image_prop_cls=None):
+    candidates = []
+    if isinstance(prop, (bytes, bytearray)) and prop and image_prop_cls is not None:
+        try:
+            parsed = image_prop_cls.FromString(bytes(prop))
+        except Exception:
+            return ()
+        image_v2 = getattr(parsed, "image", None)
+        candidates.extend([
+            getattr(image_v2, "imageKey", "") if image_v2 is not None else "",
+            getattr(parsed, "originKey", ""),
+            getattr(parsed, "token", ""),
+            getattr(parsed, "middleKey", ""),
+            getattr(parsed, "thumbKey", ""),
+            getattr(getattr(parsed, "middleWebp", None), "key", ""),
+            getattr(getattr(parsed, "thumbnailWebp", None), "key", ""),
+            getattr(getattr(parsed, "cover", None), "key", ""),
+        ])
+    elif isinstance(prop, dict):
+        image_v2 = prop.get("image") if isinstance(prop.get("image"), dict) else {}
+        candidates.extend([
+            image_v2.get("imageKey", ""),
+            prop.get("originKey", ""),
+            prop.get("token", ""),
+            prop.get("middleKey", ""),
+            prop.get("thumbKey", ""),
+            (prop.get("middleWebp") or {}).get("key", "") if isinstance(prop.get("middleWebp"), dict) else "",
+            (prop.get("thumbnailWebp") or {}).get("key", "") if isinstance(prop.get("thumbnailWebp"), dict) else "",
+            (prop.get("cover") or {}).get("key", "") if isinstance(prop.get("cover"), dict) else "",
+        ])
+    return tuple(dict.fromkeys(k for k in (_valid_image_key(c) for c in candidates) if k))
+
+
+def extract_rich_text_images(rich_text_dict, image_prop_cls=None):
+    if not isinstance(rich_text_dict, dict):
+        return []
+    elements = rich_text_dict.get("elements")
+    dictionary = elements.get("dictionary") if isinstance(elements, dict) else None
+    if not isinstance(dictionary, dict) or not dictionary:
+        return []
+    out = []
+    seen_nodes = set()
+    seen_primary = set()
+
+    def walk(node_id):
+        if node_id in seen_nodes:
+            return
+        node = dictionary.get(node_id)
+        if not isinstance(node, dict):
+            return
+        seen_nodes.add(node_id)
+        if node.get("tag") in (RT_IMG, "IMG", "2"):
+            keys = _image_property_keys(node.get("property"), image_prop_cls)
+            if keys and keys[0] not in seen_primary:
+                seen_primary.add(keys[0])
+                out.append(keys)
+        for child in node.get("childIds") or ():
+            walk(child)
+
+    roots = [k for k in (rich_text_dict.get("elementIds") or ()) if k in dictionary]
+    listed = set(roots)
+    roots += [k for k in sorted(dictionary, key=lambda x: int(x) if str(x).isdigit() else 0) if k not in listed]
+    for root in roots:
+        walk(root)
+    return out
+
+
+def extract_message_images(decoded, image_prop_cls=None):
+    if not isinstance(decoded, dict):
+        return []
+    msg_type = decoded.get("msg_type")
+    data = decoded.get("content_data")
+    if not isinstance(data, dict):
+        return []
+    if msg_type in (TYPE_POST, TYPE_TEXT):
+        return extract_rich_text_images(data.get("richText"), image_prop_cls)
+    if msg_type == TYPE_IMAGE:
+        image_v2 = data.get("imageV2") if isinstance(data.get("imageV2"), dict) else {}
+        image_v1 = data.get("image") if isinstance(data.get("image"), dict) else {}
+        candidates = [
+            image_v2.get("imageKey", ""),
+            (image_v1.get("origin") or {}).get("key", "") if isinstance(image_v1.get("origin"), dict) else "",
+            image_v1.get("key", ""),
+            image_v1.get("imageKey", ""),
+            (image_v1.get("middle") or {}).get("key", "") if isinstance(image_v1.get("middle"), dict) else "",
+            (image_v1.get("thumbnail") or {}).get("key", "") if isinstance(image_v1.get("thumbnail"), dict) else "",
+            (image_v1.get("middleWebp") or {}).get("key", "") if isinstance(image_v1.get("middleWebp"), dict) else "",
+            (image_v1.get("thumbnailWebp") or {}).get("key", "") if isinstance(image_v1.get("thumbnailWebp"), dict) else "",
+        ]
+        keys = tuple(dict.fromkeys(k for k in (_valid_image_key(c) for c in candidates) if k))
+        return [keys] if keys else []
+    return []
+
+
+def _same_region_host(hostname, domain):
+    if not hostname or not domain:
+        return False
+    host = hostname.lower().rstrip(".")
+    dom = domain.lower().lstrip(".")
+    return host == dom or host.endswith("." + dom)
+
+
+def download_feishu_image(auth, chat_id, msg_id, key, *, max_bytes=MAX_IMAGE_BYTES,
+                          timeout=IMAGE_DOWNLOAD_TIMEOUT, requests_module=None):
+    cookies = getattr(auth, "cookies", None)
+    region = getattr(auth, "region", None)
+    file_host = getattr(region, "file_host", None)
+    domain = getattr(region, "domain", None)
+    if not isinstance(cookies, dict) or not cookies or not isinstance(file_host, str) or not file_host:
+        return None
+    if not _valid_image_key(key):
+        return None
+    if requests_module is None:
+        import requests as requests_module
+    url = f"{file_host.rstrip('/')}/download/messages/{msg_id}/keys/{url_quote(key, safe='')}?chat_id={chat_id}"
+    deadline = time.monotonic() + max(0.5, float(timeout))
+    for _ in range(MAX_IMAGE_REDIRECTS + 1):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return None
+        parsed = urlparse(url)
+        if parsed.scheme != "https" or not parsed.hostname:
+            return None
+        send_cookies = cookies if _same_region_host(parsed.hostname, domain) else None
+        req_timeout = (min(5.0, remaining), remaining)
+        with requests_module.get(url, cookies=send_cookies, timeout=req_timeout, stream=True, allow_redirects=False) as resp:
+            if resp.status_code in (301, 302, 303, 307, 308):
+                location = resp.headers.get("location") or resp.headers.get("Location")
+                if not location:
+                    return None
+                url = urljoin(url, location)
+                continue
+            if resp.status_code != 200:
+                return None
+            content_len = resp.headers.get("content-length") or resp.headers.get("Content-Length")
+            if content_len:
+                with contextlib.suppress(ValueError):
+                    if int(content_len) > max_bytes:
+                        return None
+            chunks = []
+            size = 0
+            for chunk in resp.iter_content(65536):
+                if not chunk:
+                    continue
+                size += len(chunk)
+                if size > max_bytes or time.monotonic() > deadline:
+                    return None
+                chunks.append(chunk)
+            data = b"".join(chunks)
+            ext = detect_image_extension(data)
+            if not ext:
+                return None
+            return data, ext
+    return None
+
+
 class Channel:
-    def __init__(self, client, owner, decoders, compose=None):
+    def __init__(self, client, owner, decoders, compose=None, gateway=None, media_dir=None, downloader=None):
         self.client = client
         self.owner = owner
         self.decoders = decoders
         self.compose = compose
+        self.gateway = gateway
+        self.media_dir = Path(media_dir) if media_dir is not None else None
+        self.downloader = downloader
+        self._cached_image_prop_cls = False
         self.started = int(time.time())
         self.recent_commands = OrderedDict()
         self.recent_contexts = OrderedDict()
         self.chat_names = OrderedDict()
         self.receipt_lock = threading.Lock()
+
+    def _image_prop_cls(self):
+        if self._cached_image_prop_cls is not False:
+            return self._cached_image_prop_cls
+        cls = None
+        for source in (self.gateway, self.compose, self.decoders):
+            lark_all = getattr(source, "_lark_all", None)
+            if callable(lark_all):
+                with contextlib.suppress(Exception):
+                    cls = lark_all().entities.RichTextElement.ImageProperty
+                    if cls is not None:
+                        break
+        self._cached_image_prop_cls = cls
+        return cls
+
+    def message_images(self, decoded):
+        return extract_message_images(decoded, self._image_prop_cls())
+
+    def command_text(self, decoded, has_images=None):
+        text = self.message_text(decoded)
+        if has_images is None:
+            has_images = bool(self.message_images(decoded))
+        if has_images:
+            if not text.startswith("/"):
+                match = LEADING_IMAGE_CMD_RE.match(text)
+                if match:
+                    prefix, cmd, tail = match.group(1), match.group(2), match.group(3)
+                    if "\n" in prefix and tail.strip():
+                        text = f"{cmd} {prefix.strip()}\n{tail.lstrip()}".strip()
+                    else:
+                        text = f"{cmd} {prefix.strip()}{tail}".strip()
+            text = CMD_STUCK_IMAGE_RE.sub(r"\1 \2", text, count=1)
+        return text
+
+    def _download_image(self, chat_id, msg_id, key, *, max_bytes, timeout):
+        if self.downloader is not None:
+            try:
+                result = self.downloader(chat_id, msg_id, key, max_bytes, timeout)
+            except Exception:
+                return None
+            if isinstance(result, (bytes, bytearray)):
+                data = bytes(result)
+                if len(data) > max_bytes:
+                    return None
+                ext = detect_image_extension(data)
+                return (data, ext) if ext else None
+            if isinstance(result, tuple) and len(result) == 2:
+                data, ext = bytes(result[0]), result[1]
+                if len(data) > max_bytes:
+                    return None
+                detected = detect_image_extension(data)
+                return (data, detected or ext) if detected else None
+            return None
+        auth = getattr(self.client, "auth", None)
+        if auth is None:
+            return None
+        try:
+            return download_feishu_image(auth, chat_id, msg_id, key, max_bytes=max_bytes, timeout=timeout)
+        except Exception:
+            return None
+
+    def _save_media(self, data, ext):
+        if self.media_dir is None:
+            return ""
+        self.media_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        name = secrets.token_hex(16) + ext
+        path = self.media_dir / name
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(data)
+        except Exception:
+            with contextlib.suppress(OSError):
+                path.unlink()
+            raise
+        return name
 
     def remember_chat_name(self, chat, info):
         if not isinstance(info, dict):
@@ -1080,7 +1351,8 @@ class Channel:
         decoded = self.decoders.message_dict(raw)
         if decoded["msg_type"] not in (2, 4) or raw.get("fromType") in (2, "2", "BOT") or decoded.get("from_type") == 2:
             return None
-        text = self.message_text(decoded)
+        has_images = bool(self.message_images(decoded))
+        text = self.command_text(decoded, has_images)
         if not text.startswith("/") or len(text) > 32000:
             return None
         message = identifier(raw["id"])
@@ -1111,6 +1383,8 @@ class Channel:
                   "created": int(raw.get("createTime") or 0)}
         if chat_name:
             result["chatName"] = chat_name
+        if has_images:
+            result["hasImages"] = True
         return result
 
     def fetch_origin(self, chat, message):
@@ -1133,7 +1407,7 @@ class Channel:
     async def incoming(self, pushed):
         if (str(pushed.get("from_id")) != self.owner or pushed.get("msg_type") not in (2, 4)
                 or int(pushed.get("create_time") or 0) < self.started
-                or not self.message_text(pushed).startswith("/")):
+                or not self.command_text(pushed).startswith("/")):
             return
         chat, message = identifier(pushed.get("chat_id")), identifier(pushed.get("msg_id"))
         if not chat or not message:
@@ -1153,12 +1427,64 @@ class Channel:
                     self.recent_contexts.popitem(last=False)
             emit(event="message", message=origin)
 
-    def context(self, raw, origin, limit):
+    def context(self, raw, origin, limit, include_thread_media=False):
         chat, thread = origin["chat"], origin["thread"]
         seen = {origin["id"]}
         lines = []
+        attachments = []
+        downloaded_by_key = {}
+        label_counts = {}
+        total_bytes = 0
+        deadline = time.monotonic() + IMAGE_TOTAL_BUDGET
 
-        def add(item, label, maximum=450):
+        def collect_images(msg_id, decoded, prefix):
+            nonlocal total_bytes
+            if self.media_dir is None or not msg_id:
+                return []
+            attached_names = []
+            for keys in self.message_images(decoded):
+                existing = next((downloaded_by_key[k] for k in keys if k in downloaded_by_key), None)
+                if existing is not None:
+                    if existing not in attached_names:
+                        attached_names.append(existing)
+                    continue
+                if len(attachments) >= MAX_ATTACHMENTS or total_bytes >= MAX_TOTAL_IMAGE_BYTES:
+                    break
+                remaining = deadline - time.monotonic()
+                if remaining <= 0.2:
+                    break
+                cap = min(MAX_IMAGE_BYTES, MAX_TOTAL_IMAGE_BYTES - total_bytes)
+                for img_key in keys:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0.2:
+                        break
+                    downloaded = self._download_image(chat, msg_id, img_key, max_bytes=cap,
+                                                      timeout=min(IMAGE_DOWNLOAD_TIMEOUT, remaining))
+                    if not downloaded:
+                        continue
+                    data, ext = downloaded
+                    if not data or len(data) > cap or not ext:
+                        continue
+                    try:
+                        saved = self._save_media(data, ext)
+                    except OSError:
+                        continue
+                    if not saved:
+                        continue
+                    count = label_counts.get(prefix, 0) + 1
+                    label_counts[prefix] = count
+                    display_name = f"{prefix}-{count}{ext}"
+                    attachments.append({"path": saved, "name": display_name})
+                    total_bytes += len(data)
+                    for alias in keys:
+                        downloaded_by_key[alias] = display_name
+                    attached_names.append(display_name)
+                    break
+            return attached_names
+
+        collect_images(origin["id"], self.decoders.message_dict(raw), "image")
+
+        def add(item, label, maximum=450, media_prefix=""):
             if not item or not self.visible(item, chat):
                 return
             key = str(item.get("id"))
@@ -1166,9 +1492,15 @@ class Channel:
                 return
             seen.add(key)
             decoded = self.decoders.message_dict(item)
+            attached_names = collect_images(key, decoded, media_prefix) if media_prefix else []
             text = self.message_text(decoded)[:maximum]
+            if not text and attached_names:
+                text = "[图片]"
             if text:
-                lines.append({"source": label, "sender": str(decoded.get("from_id") or ""), "text": text})
+                entry = {"source": label, "sender": str(decoded.get("from_id") or ""), "text": text}
+                if attached_names:
+                    entry["attachments"] = attached_names
+                lines.append(entry)
 
         refs = list(dict.fromkeys(key for key in (origin["parent"], thread) if key and key not in seen))
         if refs:
@@ -1177,7 +1509,9 @@ class Channel:
             except Exception:
                 sources = {}
             for key in refs:
-                add(sources.get(key), "引用" if key == origin["parent"] else "话题根", 2000)
+                is_parent = key == origin["parent"]
+                media_prefix = "quoted-image" if is_parent else ("topic-image" if include_thread_media else "")
+                add(sources.get(key), "引用" if is_parent else "话题根", 2000, media_prefix=media_prefix)
         position = int(raw.get("threadPosition" if thread else "position") or 0)
         positions = list(range(max(0, position - limit), position))
         if positions:
@@ -1196,7 +1530,7 @@ class Channel:
                 if not thread and item.get("threadMessageType") in (2, "THREAD_REPLY_MESSAGE"):
                     continue
                 add(item, "前文")
-        return json.dumps(lines, ensure_ascii=False) if lines else ""
+        return (json.dumps(lines, ensure_ascii=False) if lines else ""), attachments
 
     def react(self, chat, message, reaction):
         with self.receipt_lock:
@@ -1266,7 +1600,11 @@ class Channel:
             raw, origin = cached if cached is not None else self.fetch_origin(chat, message)
             if not origin:
                 return {"status": "failed"}
-            return {"status": "ok", "text": self.context(raw, origin, limit)}
+            text, attachments = self.context(raw, origin, limit, include_thread_media=bool(req.get("includeThreadMedia")))
+            response = {"status": "ok", "text": text}
+            if attachments:
+                response["attachments"] = attachments
+            return response
         raw, origin = self.fetch_origin(chat, message)
         if not origin:
             return {"status": "failed"}
@@ -1377,7 +1715,7 @@ def main():
         install_gateway_http(client, gateway)
         cache_chat_info(client)
         install_full_push_decoder(decoders, gateway)
-        channel = Channel(client, owner, decoders, compose)
+        channel = Channel(client, owner, decoders, compose, gateway=gateway, media_dir=home / "media")
         threading.Thread(target=commands, args=(channel,), daemon=True).start()
         asyncio.run(listen(channel, region, AuthExpired))
     except AuthExpired:

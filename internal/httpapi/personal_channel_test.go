@@ -699,3 +699,183 @@ done
 		t.Fatalf("disabled route should not trigger a run: totalRuns=%d err=%v", totalRuns, err)
 	}
 }
+
+func TestPersonalChannelImageAttachments(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX stdio fixture")
+	}
+	f := newFixture(t)
+	agent := f.agent("codex")
+	dir := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "outside.png")
+	pngBytes := append([]byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}, make([]byte, 32)...)
+	jpgBytes := append([]byte{0xff, 0xd8, 0xff, 0xe0}, make([]byte, 32)...)
+	if err := os.WriteFile(outside, pngBytes, 0600); err != nil {
+		t.Fatal(err)
+	}
+	write := func(name string, contents []byte, mode os.FileMode) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), contents, mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("sample.png", pngBytes, 0600)
+	write("sample.jpg", jpgBytes, 0600)
+	manifest := `{"manifestVersion":1,"id":"example.personal-images","name":"Larkx","version":"1","contributes":{"channels":[{"id":"personal","name":"Larkx","driver":"personal-stdio-v1","command":"bridge"}]}}`
+	write("lever-plugin.json", []byte(manifest), 0600)
+	bridgeScript := `#!/bin/sh
+set -eu
+printf '{"event":"online","account":"100","region":"feishu"}\n'
+if test -f inbox; then
+  sed "s/\"created\":0/\"created\":$(date +%s)/" inbox
+fi
+media="$LEVER_CHANNEL_HOME/media"
+printf '%s\n' "$media" > media-dir
+while IFS= read -r input; do
+  printf '%s\n' "$input" >> calls
+  id=$(printf '%s\n' "$input" | sed 's/.*"id":"\([^"]*\)".*/\1/')
+  case "$input" in
+    *'"method":"context"'*'"message":"401"'*)
+      mkdir -p "$media"
+      cp sample.png "$media/a.png"
+      cp sample.jpg "$media/b.jpg"
+      printf '{"id":"%s","status":"ok","text":"","attachments":[{"path":"a.png","name":"image-1.png"},{"path":"b.jpg","name":"image-2.jpg"}]}\n' "$id"
+      ;;
+    *'"method":"context"'*'"message":"402"'*)
+      mkdir -p "$media"
+      cp sample.png "$media/good.png"
+      printf '<html>not an image</html>' > "$media/bad.html"
+      ln -sf "` + outside + `" "$media/link.png"
+      cp sample.png "$media/huge.png"
+      dd if=/dev/zero bs=1048576 count=5 >> "$media/huge.png" 2>/dev/null
+      printf '{"id":"%s","status":"ok","text":"context with bad files","attachments":[{"path":"good.png","name":"image-1.png"},{"path":"bad.html","name":"bad.png"},{"path":"../outside.png","name":"escape.png"},{"path":"link.png","name":"sym.png"},{"path":"huge.png","name":"huge.png"}]}\n' "$id"
+      ;;
+    *'"method":"context"'*'"message":"403"'*)
+      mkdir -p "$media"
+      if printf '%s\n' "$input" | grep -q '"includeThreadMedia":true'; then
+        cp sample.png "$media/topic.png"
+        printf '{"id":"%s","status":"ok","text":"topic root","attachments":[{"path":"topic.png","name":"topic-image-1.png"}]}\n' "$id"
+      else
+        printf '{"id":"%s","status":"ok","text":"topic root"}\n' "$id"
+      fi
+      ;;
+    *'"method":"context"'*'"message":"404"'*)
+      mkdir -p "$media"
+      if printf '%s\n' "$input" | grep -q '"includeThreadMedia":true'; then
+        cp sample.png "$media/topic2.png"
+        printf '{"id":"%s","status":"ok","text":"topic root","attachments":[{"path":"topic2.png","name":"topic-image-1.png"}]}\n' "$id"
+      else
+        printf '{"id":"%s","status":"ok","text":"topic root"}\n' "$id"
+      fi
+      ;;
+    *)
+      printf '{"id":"%s","status":"ok","remoteId":"999"}\n' "$id"
+      ;;
+  esac
+done
+`
+	write("bridge", []byte(bridgeScript), 0700)
+
+	var installed model.Plugin
+	f.request("POST", "/plugins", map[string]string{"directory": dir}, 200, &installed)
+	path := "/plugins/" + installed.ID + "/channel"
+	var view model.PersonalChannelView
+	f.request("GET", path, nil, 200, &view)
+	settings := view.Settings
+	settings.ContextLimit = 0
+	settings.Routes = []model.PersonalChannelRoute{{AgentID: agent.ID, Commands: []string{"/ai"}, Enabled: true}}
+	f.request("PUT", path, settings, 200, nil)
+
+	event := func(id, text, kind, thread string, hasImages bool) string {
+		msg := map[string]any{
+			"id": id, "sender": "100", "chat": "300", "chatName": "研发群",
+			"text": text, "kind": kind, "thread": thread, "parent": "", "created": 0,
+		}
+		if hasImages {
+			msg["hasImages"] = true
+		}
+		data, err := json.Marshal(map[string]any{"event": "message", "message": msg})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	write("inbox", []byte(strings.Join([]string{
+		event("401", "/ai [wire] [图片] 看两张图", "dm", "", true),
+		event("402", "/ai [wire] [图片] 过滤非法附件", "dm", "", true),
+		event("403", "/ai [wire] 话题首次提问", "group", "900", false),
+		event("404", "/ai [wire] 话题继续追问", "group", "900", false),
+	}, "\n")+"\n"), 0600)
+	f.request("POST", path+"/login", map[string]string{"region": "feishu"}, 200, nil)
+
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		var count int
+		if err := f.a.Store.DB.QueryRow("SELECT count(*) FROM channel_deliveries WHERE part='answer' AND status='sent'").Scan(&count); err == nil && count == 4 {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	runByMessage := func(message string) model.Run {
+		t.Helper()
+		var id string
+		if err := f.a.Store.DB.QueryRow("SELECT run_id FROM channel_deliveries WHERE part='answer' AND message_id=?", message).Scan(&id); err != nil {
+			t.Fatal(message, err)
+		}
+		return f.wait(id, "completed")
+	}
+	wireImages := func(run model.Run) int {
+		t.Helper()
+		for _, item := range run.Items {
+			if wire, ok := strings.CutPrefix(item.Text, "wire:"); ok {
+				var receipt struct{ Images int }
+				if err := json.Unmarshal([]byte(wire), &receipt); err != nil {
+					t.Fatal(err)
+				}
+				return receipt.Images
+			}
+		}
+		t.Fatalf("missing wire receipt in run %s: %+v", run.ID, run.Items)
+		return 0
+	}
+
+	r401 := runByMessage("401")
+	if len(r401.Attachments) != 2 || r401.Attachments[0].Name != "image-1.png" || r401.Attachments[0].MediaType != "image/png" ||
+		r401.Attachments[1].Name != "image-2.jpg" || r401.Attachments[1].MediaType != "image/jpeg" {
+		t.Fatalf("unexpected attachments on 401: %+v", r401.Attachments)
+	}
+	if wireImages(r401) != 2 {
+		t.Fatalf("expected runtime to receive 2 images for 401, got %d", wireImages(r401))
+	}
+	for _, att := range r401.Attachments {
+		f.request("GET", "/attachments/"+att.ID, nil, 200, nil)
+		f.request("DELETE", "/attachments/"+att.ID, map[string]bool{}, 409, nil)
+	}
+
+	r402 := runByMessage("402")
+	if len(r402.Attachments) != 1 || r402.Attachments[0].Name != "image-1.png" || wireImages(r402) != 1 {
+		t.Fatalf("expected only the single valid PNG on 402, got attachments=%+v wireImages=%d", r402.Attachments, wireImages(r402))
+	}
+
+	r403 := runByMessage("403")
+	if len(r403.Attachments) != 1 || r403.Attachments[0].Name != "topic-image-1.png" || wireImages(r403) != 1 {
+		t.Fatalf("expected topic root image on first thread turn 403, got attachments=%+v wireImages=%d", r403.Attachments, wireImages(r403))
+	}
+	r404 := runByMessage("404")
+	if len(r404.Attachments) != 0 || wireImages(r404) != 0 {
+		t.Fatalf("expected no repeated topic root image on follow-up turn 404, got attachments=%+v wireImages=%d", r404.Attachments, wireImages(r404))
+	}
+
+	// Staging files inside $LEVER_CHANNEL_HOME/media must be cleaned up after ingestion.
+	mediaDirRaw, err := os.ReadFile(filepath.Join(dir, "media-dir"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(strings.TrimSpace(string(mediaDirRaw)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("expected staging media directory to be empty after import, found %d entries", len(entries))
+	}
+}
