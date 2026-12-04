@@ -200,6 +200,7 @@ func codex(ctx context.Context, in Input, sink Sink) (err error) {
 	}()
 	items := map[string]model.Item{}
 	rawText := map[string]string{}
+	agentPhase := map[string]string{}
 	citations := codexCitationIndex{}
 	images := newCodexImageTracker(in.Assets, in.RunID, cwd)
 	reasoning := map[string]codexReasoning{}
@@ -393,12 +394,15 @@ func codex(ctx context.Context, in Input, sink Sink) (err error) {
 			return sink.TurnDiff(patch)
 		case "item/agentMessage/delta":
 			id := str(q["itemId"])
+			rawText[id] += str(q["delta"])
+			if agentPhase[id] != "final_answer" && isPartialCodexBrowserComplete(rawText[id]) {
+				return nil
+			}
 			images.noteAnswer(id)
 			item := items[id]
 			item.ID = id
 			item.Kind = "text"
 			item.Status = "running"
-			rawText[id] += str(q["delta"])
 			item.Text, item.Citations = resolveCodexCitations(rawText[id], citations, true)
 			return emit(item)
 		case "item/reasoning/summaryTextDelta", "item/reasoning/textDelta":
@@ -445,16 +449,35 @@ func codex(ctx context.Context, in Input, sink Sink) (err error) {
 			case "subAgentActivity", "collabAgentToolCall":
 				return subagents.lifecycle(v, tid, sink)
 			case "agentMessage":
-				images.noteAnswer(id)
-				item.Kind = "text"
+				phase := str(v["phase"])
+				if phase == "" {
+					phase = agentPhase[id]
+				} else if method != "item/completed" {
+					agentPhase[id] = phase
+				}
 				if text, ok := v["text"].(string); ok {
 					rawText[id] = text
 				}
-				if raw, ok := rawText[id]; ok {
-					item.Text, item.Citations = resolveCodexCitations(raw, citations, method != "item/completed")
-				}
+				raw, hasRaw := rawText[id]
 				if method == "item/completed" {
 					delete(rawText, id)
+					delete(agentPhase, id)
+					if phase != "final_answer" && isCodexBrowserCompleteDirective(raw) {
+						if _, existed := items[id]; !existed {
+							return nil
+						}
+						item.Kind = "text"
+						item.Text = ""
+						item.Citations = nil
+						return emit(item)
+					}
+				} else if phase != "final_answer" && isPartialCodexBrowserComplete(raw) {
+					return nil
+				}
+				images.noteAnswer(id)
+				item.Kind = "text"
+				if hasRaw {
+					item.Text, item.Citations = resolveCodexCitations(raw, citations, method != "item/completed")
 				}
 			case "commandExecution":
 				item.Kind = "tool"

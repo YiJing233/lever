@@ -59,7 +59,11 @@ func sharedCodexSummaries(ctx context.Context, dir string, threads []sharedCodex
 		var id string
 		var state codexSharedState
 		if rows.Scan(&id, &state.turn, &state.status, &state.startedAt, &state.preview) == nil {
-			state.preview = sharedSnippet(stripCodexCitations(state.preview))
+			if isCodexBrowserCompleteDirective(state.preview) {
+				state.preview = ""
+			} else {
+				state.preview = sharedSnippet(stripCodexCitations(state.preview))
+			}
 			states[id] = state
 		}
 	}
@@ -112,10 +116,12 @@ func sharedCodexRolloutPreview(ctx context.Context, path string) string {
 			Type    string `json:"type"`
 			Payload struct {
 				Type             string `json:"type"`
+				Phase            string `json:"phase"`
 				Message          string `json:"message"`
 				LastAgentMessage string `json:"last_agent_message"`
 				Item             struct {
 					Type    string `json:"type"`
+					Phase   string `json:"phase"`
 					Content []struct {
 						Type string `json:"type"`
 						Text string `json:"text"`
@@ -129,7 +135,9 @@ func sharedCodexRolloutPreview(ctx context.Context, path string) string {
 		payload := event.Payload
 		switch payload.Type {
 		case "user_message", "agent_message":
-			preview = sharedSnippet(stripCodexCitations(payload.Message))
+			if payload.Type == "user_message" || payload.Phase == "final_answer" || !isCodexBrowserCompleteDirective(payload.Message) {
+				preview = sharedSnippet(stripCodexCitations(payload.Message))
+			}
 		case "task_complete", "turn_complete":
 			preview = sharedSnippet(stripCodexCitations(payload.LastAgentMessage))
 		case "item_completed":
@@ -143,7 +151,10 @@ func sharedCodexRolloutPreview(ctx context.Context, path string) string {
 					message.WriteString(part.Text)
 				}
 			}
-			preview = sharedSnippet(stripCodexCitations(message.String()))
+			text := message.String()
+			if item.Type == "UserMessage" || item.Phase == "final_answer" || !isCodexBrowserCompleteDirective(text) {
+				preview = sharedSnippet(stripCodexCitations(text))
+			}
 		case "thread_rolled_back":
 			return true
 		}

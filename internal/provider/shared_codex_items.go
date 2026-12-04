@@ -48,6 +48,9 @@ func codexSharedEntry(item object, turn, id, at string) (sharedEntry, bool) {
 				entry.addImageURL(str(part["url"]))
 			}
 		}
+		if kind == "agentmessage" && entry.Kind != "final" && len(entry.Images) == 0 && isCodexBrowserCompleteDirective(entry.Text) {
+			return entry, false
+		}
 	case "reasoning":
 		entry.Kind = "reasoning"
 		entry.Text = codexReasoning(nil).text(item)

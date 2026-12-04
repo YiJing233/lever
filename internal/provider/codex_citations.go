@@ -206,6 +206,119 @@ func stripCodexCitations(raw string) string {
 	return text
 }
 
+const codexBrowserCompletePrefix = "::browser-complete{"
+
+// isCodexBrowserCompleteDirective reports whether raw is a standalone Codex
+// unified-computer-use commentary marker such as
+// `::browser-complete{title="Stopped the browser session"}`.
+func isCodexBrowserCompleteDirective(raw string) bool {
+	return scanCodexBrowserComplete(raw, false)
+}
+
+// isPartialCodexBrowserComplete reports whether a streaming assistant message
+// could still resolve to a standalone ::browser-complete{...} directive and
+// should be held back until completed or disambiguated.
+func isPartialCodexBrowserComplete(raw string) bool {
+	return scanCodexBrowserComplete(raw, true)
+}
+
+func scanCodexBrowserComplete(raw string, allowPartial bool) bool {
+	s := strings.TrimLeft(raw, " \t\r\n")
+	if s == "" {
+		return allowPartial
+	}
+	if len(s) < len(codexBrowserCompletePrefix) {
+		return allowPartial && strings.HasPrefix(codexBrowserCompletePrefix, s)
+	}
+	if !strings.HasPrefix(s, codexBrowserCompletePrefix) {
+		return false
+	}
+	if allowPartial && len(s) > 512 {
+		return false
+	}
+	i := len(codexBrowserCompletePrefix)
+	for i < len(s) {
+		for i < len(s) && (s[i] == ' ' || s[i] == '\t' || s[i] == ',') {
+			i++
+		}
+		if i >= len(s) {
+			return allowPartial
+		}
+		if s[i] == '}' {
+			return strings.Trim(s[i+1:], " \t\r\n") == ""
+		}
+		if s[i] == '\r' || s[i] == '\n' {
+			return false
+		}
+		keyStart := i
+		for i < len(s) && isCodexDirectiveKeyChar(s[i], i == keyStart) {
+			i++
+		}
+		if i == keyStart {
+			return false
+		}
+		if i >= len(s) {
+			return allowPartial
+		}
+		if s[i] != '=' {
+			return false
+		}
+		i++
+		if i >= len(s) {
+			return allowPartial
+		}
+		if s[i] == '"' || s[i] == '\'' {
+			quote := s[i]
+			i++
+			closed := false
+			for i < len(s) {
+				c := s[i]
+				if c == '\r' || c == '\n' {
+					return false
+				}
+				if c == '\\' {
+					i++
+					if i >= len(s) {
+						return allowPartial
+					}
+					if s[i] == '\r' || s[i] == '\n' {
+						return false
+					}
+					i++
+					continue
+				}
+				i++
+				if c == quote {
+					closed = true
+					break
+				}
+			}
+			if !closed {
+				return allowPartial
+			}
+			if i < len(s) && s[i] != ' ' && s[i] != '\t' && s[i] != ',' && s[i] != '}' {
+				return false
+			}
+		} else {
+			valStart := i
+			for i < len(s) && s[i] != ' ' && s[i] != '\t' && s[i] != ',' && s[i] != '}' && s[i] != '\r' && s[i] != '\n' {
+				i++
+			}
+			if i == valStart {
+				return false
+			}
+		}
+	}
+	return allowPartial
+}
+
+func isCodexDirectiveKeyChar(c byte, first bool) bool {
+	if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' {
+		return true
+	}
+	return !first && ((c >= '0' && c <= '9') || c == '-')
+}
+
 // resolveCodexCitations strips OpenAI/Codex inline PUA citation markers outside
 // Markdown code spans/blocks and returns clean text plus resolved citations
 // anchored by UTF-16 offset. While streaming, incomplete trailing cite tokens

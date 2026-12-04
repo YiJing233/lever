@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -273,5 +275,182 @@ func TestResidentPoolReuseCapacityAndEviction(t *testing.T) {
 	}
 	if n := pool.evict("/state", EvictFilter{All: true}); n != 1 || !e2.closed {
 		t.Fatalf("expected All eviction to close s2, n=%d e2.closed=%v", n, e2.closed)
+	}
+}
+
+func TestCodexBrowserCompleteDirectiveDetection(t *testing.T) {
+	complete := []string{
+		`::browser-complete{title="Stopped the browser session"}`,
+		"  ::browser-complete{title=\"Verified the Task Agent workspace\"}\n",
+		`::browser-complete{title="Couldn’t open Apple account settings"}`,
+		`::browser-complete{title="Checked \"Settings\" {v2}"}`,
+		`::browser-complete{title='Opened tab'}`,
+		`::browser-complete{title="Done" status=ok}`,
+		`::browser-complete{}`,
+	}
+	for _, raw := range complete {
+		if !isCodexBrowserCompleteDirective(raw) {
+			t.Errorf("expected complete directive match for %q", raw)
+		}
+		if !isPartialCodexBrowserComplete(raw) {
+			t.Errorf("expected partial holdback match for %q", raw)
+		}
+	}
+
+	partialOnly := []string{
+		"",
+		"  ",
+		":",
+		"::",
+		"::browser",
+		"::browser-complete",
+		"::browser-complete{",
+		"::browser-complete{title",
+		"::browser-complete{title=",
+		`::browser-complete{title="Stopped`,
+		`::browser-complete{title="Stopped\`,
+		`::browser-complete{title="Stopped"`,
+	}
+	for _, raw := range partialOnly {
+		if isCodexBrowserCompleteDirective(raw) {
+			t.Errorf("did not expect complete directive match for partial %q", raw)
+		}
+		if !isPartialCodexBrowserComplete(raw) {
+			t.Errorf("expected partial holdback for %q", raw)
+		}
+	}
+
+	notDirective := []string{
+		":)",
+		`::before{content:""}`,
+		"`::browser-complete{title=\"Stopped\"}`",
+		`The marker is ::browser-complete{title="Stopped"}`,
+		`::browser-complete{title="Stopped"} trailing text`,
+		"::browser-complete{title=\"Stopped\"}\nsecond line",
+		`::browser-complete{title="a"b="c"}`,
+		"::browser-complete{title=\"line1\nline2\"}",
+	}
+	for _, raw := range notDirective {
+		if isCodexBrowserCompleteDirective(raw) {
+			t.Errorf("unexpected complete directive match for %q", raw)
+		}
+		if isPartialCodexBrowserComplete(raw) {
+			t.Errorf("unexpected partial holdback for %q", raw)
+		}
+	}
+
+	oversized := `::browser-complete{title="` + strings.Repeat("a", 600) + `"}`
+	if isPartialCodexBrowserComplete(oversized) {
+		t.Error("expected streaming partial check to stop buffering past 512 bytes")
+	}
+	if !isCodexBrowserCompleteDirective(oversized) {
+		t.Error("expected completed oversized directive to still be recognized")
+	}
+}
+
+func TestCodexBrowserCompleteSuppressedInSharedAndSubagents(t *testing.T) {
+	const marker = `::browser-complete{title="Stopped the browser session"}`
+	if _, ok := codexSharedEntry(object{"type": "agentMessage", "phase": "commentary", "text": marker}, "t1", "m1", ""); ok {
+		t.Fatal("expected commentary browser-complete directive to be omitted from shared entries")
+	}
+	if _, ok := codexSharedEntry(object{"type": "agentMessage", "text": marker}, "t1", "m2", ""); ok {
+		t.Fatal("expected unphased browser-complete directive to be omitted from shared entries")
+	}
+	if entry, ok := codexSharedEntry(object{"type": "agentMessage", "phase": "final_answer", "text": marker}, "t1", "m3", ""); !ok || entry.Text != marker {
+		t.Fatalf("expected final_answer literal directive to be preserved, got ok=%v text=%q", ok, entry.Text)
+	}
+	if entry, ok := codexSharedEntry(object{"type": "userMessage", "text": marker}, "t1", "u1", ""); !ok || entry.Text != marker {
+		t.Fatalf("expected userMessage literal directive to be preserved, got ok=%v text=%q", ok, entry.Text)
+	}
+
+	sink := newRecordingSink()
+	subs := codexSubagents{}
+	agent := subs.add("child-1")
+	agent.detail.Progress = "Checking Chrome tab"
+	if err := subs.frame(agent, "item/completed", object{
+		"threadId": "child-1",
+		"item":     object{"type": "agentMessage", "phase": "commentary", "text": marker},
+	}, sink); err != nil {
+		t.Fatal(err)
+	}
+	if agent.detail.Progress != "Checking Chrome tab" {
+		t.Fatalf("directive overwrote subagent progress: %q", agent.detail.Progress)
+	}
+
+	rollout := filepath.Join(t.TempDir(), "rollout.jsonl")
+	lines := strings.Join([]string{
+		`{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"AgentMessage","phase":"commentary","content":[{"type":"Text","text":"Earlier update"}]}}}`,
+		`{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"AgentMessage","phase":"commentary","content":[{"type":"Text","text":"::browser-complete{title=\"Stopped the browser session\"}"}]}}}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(rollout, []byte(lines), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := sharedCodexRolloutPreview(t.Context(), rollout); got != "Earlier update" {
+		t.Fatalf("sharedCodexRolloutPreview = %q, want %q", got, "Earlier update")
+	}
+}
+
+func TestCodexStreamingSuppressesBrowserCompleteDirective(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fixture requires POSIX sh")
+	}
+	dir := t.TempDir()
+	script := filepath.Join(dir, "fake-codex.sh")
+	body := `#!/bin/sh
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*)
+      id=$(printf '%s\n' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
+      printf '{"id":"%s","result":{}}\n' "$id"
+      ;;
+    *'"method":"thread/start"'*)
+      id=$(printf '%s\n' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
+      printf '{"id":"%s","result":{"thread":{"id":"thr-1"}}}\n' "$id"
+      ;;
+    *'"method":"turn/start"'*)
+      id=$(printf '%s\n' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
+      printf '{"id":"%s","result":{"turn":{"id":"turn-1"}}}\n' "$id"
+      printf '{"method":"item/started","params":{"threadId":"thr-1","turnId":"turn-1","item":{"id":"m-dir","type":"agentMessage","phase":"commentary","text":""}}}\n'
+      printf '{"method":"item/agentMessage/delta","params":{"threadId":"thr-1","turnId":"turn-1","itemId":"m-dir","delta":"::browser"}}\n'
+      printf '{"method":"item/agentMessage/delta","params":{"threadId":"thr-1","turnId":"turn-1","itemId":"m-dir","delta":"-complete{title=\\"Stopped the browser session\\"}"}}\n'
+      printf '{"method":"item/completed","params":{"threadId":"thr-1","turnId":"turn-1","item":{"id":"m-dir","type":"agentMessage","phase":"commentary","text":"::browser-complete{title=\\"Stopped the browser session\\"}"}}}\n'
+      printf '{"method":"item/started","params":{"threadId":"thr-1","turnId":"turn-1","item":{"id":"m-colon","type":"agentMessage","phase":"commentary","text":""}}}\n'
+      printf '{"method":"item/agentMessage/delta","params":{"threadId":"thr-1","turnId":"turn-1","itemId":"m-colon","delta":":"}}\n'
+      printf '{"method":"item/agentMessage/delta","params":{"threadId":"thr-1","turnId":"turn-1","itemId":"m-colon","delta":") checking"}}\n'
+      printf '{"method":"item/completed","params":{"threadId":"thr-1","turnId":"turn-1","item":{"id":"m-colon","type":"agentMessage","phase":"commentary","text":":) checking"}}}\n'
+      printf '{"method":"item/completed","params":{"threadId":"thr-1","turnId":"turn-1","item":{"id":"m-final","type":"agentMessage","phase":"final_answer","text":"::browser-complete{title=\\"Literal in final answer\\"}"}}}\n'
+      printf '{"method":"turn/completed","params":{"threadId":"thr-1","turn":{"id":"turn-1","status":"completed"}}}\n'
+      exit 0
+      ;;
+  esac
+done
+`
+	if err := os.WriteFile(script, []byte(body), 0700); err != nil {
+		t.Fatal(err)
+	}
+	sink := newRecordingSink()
+	in := Input{
+		RunID:    "run-1",
+		Text:     "browse",
+		Provider: model.Provider{ID: "codex", Type: "codex", Command: script},
+		Session: model.Session{
+			ID:        "sess-1",
+			Scope:     model.Scope{Roots: []model.Root{{ID: "r1", Path: dir}}, PrimaryRootID: "r1"},
+			Selection: model.Selection{Provider: "codex", Permission: "full_access"},
+		},
+		Selection: model.Selection{Provider: "codex", Permission: "full_access"},
+		Profile:   model.Profile{Roots: []model.Root{{ID: "r1", Path: dir}}},
+	}
+	if err := codex(t.Context(), in, sink); err != nil {
+		t.Fatalf("codex() error = %v", err)
+	}
+	if _, leaked := sink.byID["m-dir"]; leaked {
+		t.Fatalf("browser-complete commentary leaked to sink: %+v", sink.byID["m-dir"])
+	}
+	if got := sink.byID["m-colon"]; got.Text != ":) checking" || got.Status != "completed" {
+		t.Fatalf("colon commentary = %+v, want text %q completed", got, ":) checking")
+	}
+	if got := sink.byID["m-final"]; got.Text != `::browser-complete{title="Literal in final answer"}` || got.Status != "completed" {
+		t.Fatalf("final_answer literal = %+v, want preserved literal", got)
 	}
 }

@@ -92,7 +92,11 @@ func (s codexSubagents) frame(agent *codexSubagent, method string, params object
 		case "userMessage":
 			agent.task("", contentText(item["content"]))
 		case "agentMessage":
-			message := clip(stripCodexCitations(str(item["text"])))
+			raw := str(item["text"])
+			if str(item["phase"]) != "final_answer" && isCodexBrowserCompleteDirective(raw) {
+				return nil
+			}
+			message := clip(stripCodexCitations(raw))
 			if message == "" {
 				return nil
 			}
