@@ -1,10 +1,12 @@
 package app
 
 import (
+	"context"
 	"crypto/subtle"
 	"net/http"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"lever/internal/model"
 	"lever/internal/provider"
 )
 
@@ -28,6 +30,28 @@ func (a *App) executionWithToken(authHeader string, tools bool) *execution {
 		}
 	}
 	return nil
+}
+
+// isReadOnlyRun reports whether a run must be prevented from mutating Lever
+// state through MCP write tools. It checks both explicit run-level write tool
+// locks (e.g. AI triage runs) and normalized runtime permission modes such as
+// Codex "read_only" and Claude Code / ACP "plan".
+func (a *App) isReadOnlyRun(ctx context.Context, config model.Provider, scope model.Scope, run model.Run) bool {
+	if run.DisableWriteTools || run.Selection.Permission == "read_only" {
+		return true
+	}
+	var catalog *model.Catalog
+	if a != nil && a.Store != nil {
+		catalog, _ = cachedCatalogForProvider(ctx, a.Store.ReadDB(), config, scope)
+	}
+	return provider.DelegationPermissionMode(config, catalog, run.Selection.Permission) == "read_only"
+}
+
+func (a *App) isReadOnlyExecutionLocked(ctx context.Context, owner *execution) bool {
+	if owner == nil {
+		return true
+	}
+	return a.isReadOnlyRun(ctx, owner.provider, owner.session.Scope, owner.run)
 }
 
 func (a *App) MCP(w http.ResponseWriter, r *http.Request) {

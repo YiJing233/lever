@@ -72,6 +72,9 @@ func (a *App) WorksSnapshot(ctx context.Context) (model.WorksSnapshot, error) {
 	if out.DispatchSettings, err = a.TaskDispatchSettings(ctx); err != nil {
 		return out, err
 	}
+	if out.TriageSnapshot, err = a.LatestTaskTriage(ctx); err != nil {
+		return out, err
+	}
 	agents, err := store.List[model.Agent](ctx, a.Store.DB, "SELECT data FROM agents WHERE coalesce(json_extract(data,'$.archived'),0)=0")
 	if err != nil {
 		return out, err

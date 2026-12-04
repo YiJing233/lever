@@ -61,7 +61,7 @@ func (e *execution) addTaskCompletionTool(server *mcp.Server) {
 		if err := e.ctx.Err(); err != nil {
 			return nil, nil, err
 		}
-		if e.run.Selection.Permission == "read_only" || e.permissionChange != nil || e.run.Status != "running" || e.run.Task == nil || e.run.Task.Record == "" {
+		if e.app.isReadOnlyExecutionLocked(ctx, e) || e.permissionChange != nil || e.run.Status != "running" || e.run.Task == nil || e.run.Task.Record == "" {
 			return nil, nil, conflict("This run cannot complete the task")
 		}
 		if !e.run.TaskCompletionRequested {

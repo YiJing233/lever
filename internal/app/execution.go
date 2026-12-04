@@ -161,7 +161,7 @@ func (e *execution) providerInput(run model.Run) provider.Input {
 		References: run.References, Steers: e.steers, Recovery: e.recovery, ChannelPrompt: run.ChannelPrompt,
 		AgentSandbox: sb.AgentSandbox, LeverDataDir: e.app.Store.Dir,
 	}
-	if run.Task != nil && run.Selection.Permission != "read_only" {
+	if run.Task != nil && !e.app.isReadOnlyRun(e.ctx, e.provider, e.session.Scope, run) {
 		input.TaskPrompt = "This turn is assigned a Lever task. Call complete_current_task if available when you have delivered the original assigned task. Leave it open for progress updates, unrelated follow-ups, outstanding input or work, or a review requested by the user."
 	}
 	for _, file := range run.Attachments {
@@ -867,9 +867,12 @@ func (e *execution) persistOutcome(ctx context.Context) (bool, error) {
 			return err
 		}
 		saved = run
+		if err := emitTaskTriageEventIfMatchesTx(ctx, tx, run); err != nil {
+			return err
+		}
 		task := run.Task
 		delivered := run.TaskCompletionRequested && run.Status == "completed" && !hadInterruptions
-		if !delivered || task == nil || run.Selection.Permission == "read_only" {
+		if !delivered || task == nil || e.app.isReadOnlyRun(ctx, e.provider, e.session.Scope, run) {
 			return nil
 		}
 		var ownsAssignment bool

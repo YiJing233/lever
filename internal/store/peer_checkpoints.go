@@ -6,7 +6,7 @@ import (
 )
 
 // WorksEventTypes lists the events that change Works or Automations.
-const WorksEventTypes = `'task-note','note-handover','work-items','external-tasks','task-workflow','task-views','task-deadlines','task-reminder-settings','task-dispatch-settings','task-sources','task-notes-directory','automations','automation-runs'`
+const WorksEventTypes = `'task-note','note-handover','work-items','external-tasks','task-workflow','task-triage','task-views','task-deadlines','task-reminder-settings','task-dispatch-settings','task-sources','task-notes-directory','automations','automation-runs'`
 
 // Only structural changes and status transitions advance the hot window.
 // Token deltas update runs.data and never schedule a Hub write.
@@ -31,7 +31,8 @@ func initPeerCheckpoints(tx *sql.Tx) error {
 			return err
 		}
 	}
-	if _, err := tx.Exec(`CREATE TRIGGER IF NOT EXISTS peer_index_works AFTER INSERT ON events
+	if _, err := tx.Exec(`DROP TRIGGER IF EXISTS peer_index_works;
+		CREATE TRIGGER peer_index_works AFTER INSERT ON events
 		WHEN json_extract(NEW.data,'$.type') IN (` + WorksEventTypes + `)
 		BEGIN UPDATE peer_clock SET works=works+1 WHERE singleton=1; END`); err != nil {
 		return err

@@ -23,8 +23,8 @@ type agentCreateResult struct {
 	Name    string `json:"name"`
 }
 
-func (e *execution) canCreateAgentLocked() bool {
-	return e.acceptsPermissionChanges() && e.permissionChange == nil && e.run.Selection.Permission != "read_only"
+func (e *execution) canCreateAgentLocked(ctx context.Context) bool {
+	return e.acceptsPermissionChanges() && e.permissionChange == nil && !e.app.isReadOnlyExecutionLocked(ctx, e)
 }
 
 func (a *App) addAgentCreationTool(server *mcp.Server, owner *execution) {
@@ -57,7 +57,7 @@ func (a *App) createAgentFromRun(ctx context.Context, owner *execution, input ag
 	defer a.mu.Unlock()
 	owner.mu.Lock()
 	defer owner.mu.Unlock()
-	if a.closed || a.active[owner.run.ID] != owner || !owner.canCreateAgentLocked() {
+	if a.closed || a.active[owner.run.ID] != owner || !owner.canCreateAgentLocked(ctx) {
 		return created, conflict("Agent creation requires an active run with write permissions")
 	}
 	for _, previous := range owner.run.CreatedAgents {

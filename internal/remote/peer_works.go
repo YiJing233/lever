@@ -43,6 +43,7 @@ func worksAccess(method, path string) (level p.AccessLevel, writesFiles, allowed
 // startsWork reports routes that start or schedule Agent turns.
 func startsWork(method, path string) bool {
 	return method == http.MethodPost && (path == "/tasks/dispatch" || path == "/tasks/queue" ||
+		path == "/tasks/queue/batch" || path == "/tasks/triage" ||
 		strings.HasSuffix(path, "/dispatch") || strings.HasSuffix(path, "/run")) ||
 		method == http.MethodPut && path == "/tasks/queue/order"
 }
@@ -60,6 +61,29 @@ func (q *peerRequest) works(w http.ResponseWriter, r *http.Request) (any, error)
 	}
 	if startsWork(r.Method, path) && q.actor.draining {
 		return nil, &app.Error{Status: 409, Message: "device is draining"}
+	}
+	if r.Method == http.MethodGet && path == "/tasks/triage/capabilities" {
+		caps, err := q.host.App.TaskTriageCapabilities(r.Context())
+		if err != nil {
+			return nil, err
+		}
+		filtered := make([]model.TaskTriageAgentCapability, 0, len(caps))
+		for _, cap := range caps {
+			if _, err := q.target(r.Context(), "agent", cap.AgentID); err == nil {
+				filtered = append(filtered, cap)
+			}
+		}
+		return filtered, nil
+	}
+	if r.Method == http.MethodGet && path == "/tasks/triage/latest" {
+		snap, err := q.host.App.LatestTaskTriage(r.Context())
+		if err != nil || snap == nil {
+			return snap, err
+		}
+		if _, err := q.target(r.Context(), "agent", snap.AgentID); err != nil {
+			return nil, nil
+		}
+		return snap, nil
 	}
 	if r.Method == http.MethodGet && !q.policy.level.Allows(p.AccessAdmin) {
 		switch path {
@@ -108,6 +132,18 @@ func (q *peerRequest) checkWorkAgents(r *http.Request, path string, body []byte)
 		}
 		for _, target := range input.EffectiveTargets() {
 			agents = append(agents, target.AgentID)
+		}
+	case path == "/tasks/queue/batch" && r.Method == http.MethodPost:
+		var input struct {
+			Items []struct {
+				AgentID string `json:"agentId"`
+			} `json:"items"`
+		}
+		if json.Unmarshal(body, &input) != nil {
+			return &app.Error{Status: 400, Message: "invalid task dispatch"}
+		}
+		for _, item := range input.Items {
+			agents = append(agents, item.AgentID)
 		}
 	case startsWork(r.Method, path) && !strings.HasSuffix(path, "/run"):
 		var input struct {

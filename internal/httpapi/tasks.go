@@ -219,6 +219,35 @@ func (s *Server) taskRoutes(mux *http.ServeMux) {
 		}
 		respond(w, nil, s.App.EnqueueTask(r.Context(), input))
 	})
+	mux.HandleFunc("POST /api/tasks/queue/batch", func(w http.ResponseWriter, r *http.Request) {
+		var input model.TaskQueueBatchInput
+		if err := readLimit(w, r, &input, 4<<20); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		result, err := s.App.BatchEnqueueTasks(r.Context(), input)
+		respond(w, result, err)
+	})
+	mux.HandleFunc("GET /api/tasks/triage/capabilities", func(w http.ResponseWriter, r *http.Request) {
+		caps, err := s.App.TaskTriageCapabilities(r.Context())
+		respond(w, caps, err)
+	})
+	mux.HandleFunc("GET /api/tasks/triage/latest", func(w http.ResponseWriter, r *http.Request) {
+		snap, err := s.App.LatestTaskTriage(r.Context())
+		respond(w, snap, err)
+	})
+	mux.HandleFunc("POST /api/tasks/triage", func(w http.ResponseWriter, r *http.Request) {
+		var input model.TaskTriageInput
+		if err := read(w, r, &input); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		snap, err := s.App.StartTaskTriage(r.Context(), input)
+		respond(w, snap, err)
+	})
+	mux.HandleFunc("DELETE /api/tasks/triage/latest", func(w http.ResponseWriter, r *http.Request) {
+		respond(w, nil, s.App.ClearLatestTaskTriage(r.Context()))
+	})
 	mux.HandleFunc("PUT /api/tasks/queue/order", func(w http.ResponseWriter, r *http.Request) {
 		var input struct {
 			AgentID string   `json:"agentId"`

@@ -246,6 +246,9 @@ func (e *execution) nextDelegationChain() []string {
 }
 
 func (e *execution) canDelegateLocked() bool {
+	if e.run.DisableWriteTools {
+		return false
+	}
 	if !e.session.DelegationDepthAllowsMore() {
 		return false
 	}

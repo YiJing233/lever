@@ -444,7 +444,7 @@ func (a *App) BatchUpdateTaskWorkflow(ctx context.Context, input model.TaskWorkf
 	return result, err
 }
 
-func (a *App) EnqueueTask(ctx context.Context, input model.TaskQueueInput) error {
+func (a *App) enqueueTaskTx(ctx context.Context, tx *sql.Tx, input model.TaskQueueInput) error {
 	input.Title = strings.TrimSpace(input.Title)
 	input.Note = strings.TrimSpace(input.Note)
 	if !taskIDPattern.MatchString(input.TaskID) || input.AgentID == "" ||
@@ -452,6 +452,112 @@ func (a *App) EnqueueTask(ctx context.Context, input model.TaskQueueInput) error
 		return invalid("Choose a task and an Agent")
 	}
 	digest := hash(input)
+	var existing string
+	err := tx.QueryRowContext(ctx, "SELECT input_hash FROM task_queue WHERE id=?", input.CommandID).Scan(&existing)
+	if err == nil {
+		if existing != digest {
+			return errCommandConflict
+		}
+		return nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	note, err := a.openTaskSource(ctx, tx, input.Record, input.TaskID, input.NoteID)
+	if err != nil {
+		return err
+	}
+	if err := prepareTaskHandoff(ctx, tx, input.TaskID); err != nil {
+		return err
+	}
+	if err := checkTaskNotClosed(ctx, tx, input.TaskID); err != nil {
+		return err
+	}
+	if err := checkTaskNotQueued(ctx, tx, input.TaskID); err != nil {
+		return err
+	}
+	entry := queuedTask{TaskQueueInput: input}
+	if err := a.prepareQueuedTask(ctx, tx, note, &entry); err != nil {
+		return err
+	}
+	if input.Record == model.TaskRecordWorkItem || input.Record == model.TaskRecordExternal {
+		if err := markTaskAccepted(ctx, tx, input.TaskID); err != nil {
+			return err
+		}
+	} else if _, err := clearTaskSnooze(ctx, tx, input.TaskID); err != nil {
+		return err
+	}
+	newDue, err := effectiveTaskDueAt(ctx, tx, input.TaskID)
+	if err != nil {
+		return err
+	}
+	var position int
+	if newDue > 0 {
+		rows, err := tx.QueryContext(ctx, `
+SELECT q.id, COALESCE(
+  (SELECT NULLIF(d.due_at, 0) FROM task_deadlines d WHERE d.task_id=q.task_id),
+  (SELECT NULLIF(CAST(COALESCE(json_extract(e.data,'$.dueAt'),0) AS INTEGER), 0) FROM external_tasks e WHERE e.id=q.task_id),
+  0
+) AS due_at
+FROM task_queue q
+WHERE q.agent_id=? AND q.state='queued' AND q.error=''
+ORDER BY q.position, q.id`, input.AgentID)
+		if err != nil {
+			return err
+		}
+		type queuedPos struct {
+			id    string
+			dueAt int64
+		}
+		var existingRows []queuedPos
+		for rows.Next() {
+			var qp queuedPos
+			if err := rows.Scan(&qp.id, &qp.dueAt); err != nil {
+				rows.Close()
+				return err
+			}
+			existingRows = append(existingRows, qp)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		insertAt := len(existingRows)
+		for i, qp := range existingRows {
+			if qp.dueAt == 0 || newDue < qp.dueAt {
+				insertAt = i
+				break
+			}
+		}
+		position = insertAt + 1
+		for i, qp := range existingRows {
+			nextPos := i + 1
+			if i >= insertAt {
+				nextPos = i + 2
+			}
+			if _, err := tx.ExecContext(ctx, "UPDATE task_queue SET position=? WHERE id=?", nextPos, qp.id); err != nil {
+				return err
+			}
+		}
+	} else {
+		if err := tx.QueryRowContext(ctx, "SELECT COALESCE(MAX(position),0)+1 FROM task_queue WHERE agent_id=? AND state='queued'", input.AgentID).Scan(&position); err != nil {
+			return err
+		}
+	}
+	_, err = tx.ExecContext(ctx, `
+INSERT INTO task_queue(id,task_id,agent_id,input_hash,position,data,state)
+VALUES(?,?,?,?,?,?,'queued')`,
+		input.CommandID, input.TaskID, input.AgentID, digest, position, store.JSON(entry))
+	return err
+}
+
+func (a *App) EnqueueTask(ctx context.Context, input model.TaskQueueInput) error {
+	input.Title = strings.TrimSpace(input.Title)
+	input.Note = strings.TrimSpace(input.Note)
+	if !taskIDPattern.MatchString(input.TaskID) || input.AgentID == "" ||
+		input.CommandID == "" || len(input.CommandID) > 100 {
+		return invalid("Choose a task and an Agent")
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.closed {
@@ -462,103 +568,7 @@ func (a *App) EnqueueTask(ctx context.Context, input model.TaskQueueInput) error
 		defer a.notesMu.Unlock()
 	}
 	err := a.Store.Write(ctx, func(tx *sql.Tx) error {
-		var existing string
-		err := tx.QueryRowContext(ctx, "SELECT input_hash FROM task_queue WHERE id=?", input.CommandID).Scan(&existing)
-		if err == nil {
-			if existing != digest {
-				return errCommandConflict
-			}
-			return nil
-		}
-		if !errors.Is(err, sql.ErrNoRows) {
-			return err
-		}
-		note, err := a.openTaskSource(ctx, tx, input.Record, input.TaskID, input.NoteID)
-		if err != nil {
-			return err
-		}
-		if err := prepareTaskHandoff(ctx, tx, input.TaskID); err != nil {
-			return err
-		}
-		if err := checkTaskNotClosed(ctx, tx, input.TaskID); err != nil {
-			return err
-		}
-		if err := checkTaskNotQueued(ctx, tx, input.TaskID); err != nil {
-			return err
-		}
-		entry := queuedTask{TaskQueueInput: input}
-		if err := a.prepareQueuedTask(ctx, tx, note, &entry); err != nil {
-			return err
-		}
-		if input.Record == model.TaskRecordWorkItem || input.Record == model.TaskRecordExternal {
-			if err := markTaskAccepted(ctx, tx, input.TaskID); err != nil {
-				return err
-			}
-		} else if _, err := clearTaskSnooze(ctx, tx, input.TaskID); err != nil {
-			return err
-		}
-		newDue, err := effectiveTaskDueAt(ctx, tx, input.TaskID)
-		if err != nil {
-			return err
-		}
-		var position int
-		if newDue > 0 {
-			rows, err := tx.QueryContext(ctx, `
-SELECT q.id, COALESCE(
-  (SELECT NULLIF(d.due_at, 0) FROM task_deadlines d WHERE d.task_id=q.task_id),
-  (SELECT NULLIF(CAST(COALESCE(json_extract(e.data,'$.dueAt'),0) AS INTEGER), 0) FROM external_tasks e WHERE e.id=q.task_id),
-  0
-) AS due_at
-FROM task_queue q
-WHERE q.agent_id=? AND q.state='queued' AND q.error=''
-ORDER BY q.position, q.id`, input.AgentID)
-			if err != nil {
-				return err
-			}
-			type queuedPos struct {
-				id    string
-				dueAt int64
-			}
-			var existing []queuedPos
-			for rows.Next() {
-				var qp queuedPos
-				if err := rows.Scan(&qp.id, &qp.dueAt); err != nil {
-					rows.Close()
-					return err
-				}
-				existing = append(existing, qp)
-			}
-			rows.Close()
-			if err := rows.Err(); err != nil {
-				return err
-			}
-			insertAt := len(existing)
-			for i, qp := range existing {
-				if qp.dueAt == 0 || newDue < qp.dueAt {
-					insertAt = i
-					break
-				}
-			}
-			position = insertAt + 1
-			for i, qp := range existing {
-				nextPos := i + 1
-				if i >= insertAt {
-					nextPos = i + 2
-				}
-				if _, err := tx.ExecContext(ctx, "UPDATE task_queue SET position=? WHERE id=?", nextPos, qp.id); err != nil {
-					return err
-				}
-			}
-		} else {
-			if err := tx.QueryRowContext(ctx, "SELECT COALESCE(MAX(position),0)+1 FROM task_queue WHERE agent_id=? AND state='queued'", input.AgentID).Scan(&position); err != nil {
-				return err
-			}
-		}
-		_, err = tx.ExecContext(ctx, `
-INSERT INTO task_queue(id,task_id,agent_id,input_hash,position,data,state)
-VALUES(?,?,?,?,?,?,'queued')`,
-			input.CommandID, input.TaskID, input.AgentID, digest, position, store.JSON(entry))
-		if err != nil {
+		if err := a.enqueueTaskTx(ctx, tx, input); err != nil {
 			return err
 		}
 		return store.Event(tx, model.Event{Type: "task-workflow"})
@@ -567,6 +577,85 @@ VALUES(?,?,?,?,?,?,'queued')`,
 		a.wakeTaskQueue()
 	}
 	return err
+}
+
+func (a *App) BatchEnqueueTasks(ctx context.Context, input model.TaskQueueBatchInput) (model.TaskQueueBatchResult, error) {
+	if len(input.Items) == 0 {
+		return model.TaskQueueBatchResult{}, invalid("Select at least one task")
+	}
+	if len(input.Items) > maxTaskWorkflowBatch {
+		return model.TaskQueueBatchResult{}, invalid("Batch enqueue supports up to 200 tasks at a time")
+	}
+	seen := make(map[string]bool, len(input.Items))
+	targets := make([]model.TaskQueueInput, 0, len(input.Items))
+	hasNote := false
+	for _, item := range input.Items {
+		if item.TaskID == "" || seen[item.TaskID] {
+			continue
+		}
+		seen[item.TaskID] = true
+		targets = append(targets, item)
+		if item.Record == model.TaskRecordNote {
+			hasNote = true
+		}
+	}
+	if len(targets) == 0 {
+		return model.TaskQueueBatchResult{}, invalid("Select at least one task")
+	}
+
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.closed {
+		return model.TaskQueueBatchResult{}, conflict("Backend is shutting down")
+	}
+	if hasNote {
+		a.notesMu.Lock()
+		defer a.notesMu.Unlock()
+	}
+
+	result := model.TaskQueueBatchResult{
+		Results: make([]model.TaskQueueBatchItemResult, 0, len(targets)),
+	}
+	err := a.Store.Write(ctx, func(tx *sql.Tx) error {
+		for _, item := range targets {
+			if _, err := tx.ExecContext(ctx, "SAVEPOINT batch_enqueue_item"); err != nil {
+				return err
+			}
+			itemErr := a.enqueueTaskTx(ctx, tx, item)
+			if itemErr != nil {
+				if _, rbErr := tx.ExecContext(ctx, "ROLLBACK TO SAVEPOINT batch_enqueue_item"); rbErr != nil {
+					return rbErr
+				}
+				if _, relErr := tx.ExecContext(ctx, "RELEASE SAVEPOINT batch_enqueue_item"); relErr != nil {
+					return relErr
+				}
+				result.Skipped++
+				result.Results = append(result.Results, model.TaskQueueBatchItemResult{
+					TaskID:  item.TaskID,
+					Outcome: "skipped",
+					Message: itemErr.Error(),
+				})
+				continue
+			}
+			if _, relErr := tx.ExecContext(ctx, "RELEASE SAVEPOINT batch_enqueue_item"); relErr != nil {
+				return relErr
+			}
+			result.Enqueued++
+			result.Results = append(result.Results, model.TaskQueueBatchItemResult{
+				TaskID:  item.TaskID,
+				QueueID: item.CommandID,
+				Outcome: "enqueued",
+			})
+		}
+		if result.Enqueued > 0 {
+			return store.Event(tx, model.Event{Type: "task-workflow"})
+		}
+		return nil
+	})
+	if err == nil && result.Enqueued > 0 {
+		a.wakeTaskQueue()
+	}
+	return result, err
 }
 
 func (a *App) prepareQueuedTask(ctx context.Context, tx *sql.Tx, note model.TaskNote, entry *queuedTask) error {

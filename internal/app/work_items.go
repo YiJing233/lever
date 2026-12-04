@@ -362,7 +362,7 @@ func (a *App) addWorkItemTool(server *mcp.Server, owner *execution) {
 		if err := owner.ctx.Err(); err != nil {
 			return nil, nil, err
 		}
-		if owner.run.Selection.Permission == "read_only" {
+		if a.isReadOnlyExecutionLocked(ctx, owner) {
 			return nil, nil, invalid("This run is read-only")
 		}
 		if owner.permissionChange != nil {

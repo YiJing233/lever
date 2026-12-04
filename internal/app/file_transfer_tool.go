@@ -93,6 +93,12 @@ func (a *App) authorizeFileTransferTool(ctx context.Context, owner *execution, t
 	if owner.ctx.Err() != nil {
 		return owner.ctx.Err()
 	}
+	owner.mu.Lock()
+	writeToolsDisabled := owner.run.DisableWriteTools
+	owner.mu.Unlock()
+	if writeToolsDisabled {
+		return errors.New("cross-device file transfer is disabled in read-only mode")
+	}
 	mode, err := a.delegationPermissionMode(ctx, owner)
 	if err != nil {
 		return err

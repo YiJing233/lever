@@ -765,6 +765,7 @@ type Run struct {
 	Quiet                   bool           `json:"quiet,omitempty"`
 	QuietFailure            bool           `json:"quietFailure,omitempty"`
 	LocalDelegation         bool           `json:"localDelegation,omitempty"`
+	DisableWriteTools       bool           `json:"disableWriteTools,omitempty"`
 	Task                    *RunTask       `json:"task,omitempty"`
 	TaskCompletionRequested bool           `json:"taskCompletionRequested,omitempty"` // Explicit delivery requested by this execution.
 	Sequence                int64          `json:"sequence"`                          // Position in the conversation timeline.

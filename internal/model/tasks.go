@@ -74,6 +74,7 @@ type WorksSnapshot struct {
 	ReminderSettings TaskReminderSettings              `json:"reminderSettings"`
 	DispatchSettings TaskDispatchSettings              `json:"dispatchSettings"`
 	AgentQueues      map[string]AgentTaskQueueSettings `json:"agentQueues,omitempty"`
+	TriageSnapshot   *TaskTriageSnapshot               `json:"triageSnapshot,omitempty"`
 	NotesError       string                            `json:"notesError,omitempty"`
 }
 
@@ -138,6 +139,103 @@ type ExternalTaskDispatch struct {
 type TaskQueueInput struct {
 	TaskDispatch `tstype:",extends"`
 	Record       TaskRecord `json:"record"`
+}
+
+type TaskQueueBatchInput struct {
+	Items []TaskQueueInput `json:"items"`
+}
+
+type TaskQueueBatchItemResult struct {
+	TaskID  string `json:"taskId"`
+	QueueID string `json:"queueId,omitempty"`
+	Outcome string `json:"outcome" tstype:"'enqueued' | 'skipped'"`
+	Message string `json:"message,omitempty"`
+}
+
+type TaskQueueBatchResult struct {
+	Enqueued int                        `json:"enqueued"`
+	Skipped  int                        `json:"skipped"`
+	Results  []TaskQueueBatchItemResult `json:"results"`
+}
+
+type TaskTriagePermissionTier string
+
+const (
+	TaskTriagePermSandboxReadOnly TaskTriagePermissionTier = "sandbox_readonly"
+	TaskTriagePermPlanReadOnly    TaskTriagePermissionTier = "plan_readonly"
+	TaskTriagePermAskFallback     TaskTriagePermissionTier = "ask_fallback"
+	TaskTriagePermUnverified      TaskTriagePermissionTier = "unverified"
+)
+
+type TaskTriageAction string
+
+const (
+	TaskTriageActionEnqueue TaskTriageAction = "enqueue"
+	TaskTriageActionReview  TaskTriageAction = "review"
+	TaskTriageActionClarify TaskTriageAction = "clarify"
+	TaskTriageActionDefer   TaskTriageAction = "defer"
+)
+
+type TaskTriageTarget struct {
+	ID           string `json:"id"`
+	TaskLocation `tstype:",extends"`
+}
+
+type TaskTriageInput struct {
+	CommandID         string             `json:"commandId"`
+	AgentID           string             `json:"agentId"`
+	ScopeLabel        string             `json:"scopeLabel,omitempty"`
+	Tasks             []TaskTriageTarget `json:"tasks"`
+	TotalCandidates   int                `json:"totalCandidates,omitempty"`
+	ConfirmUnverified bool               `json:"confirmUnverified,omitempty"`
+	Language          string             `json:"language,omitempty"`
+}
+
+type TaskTriageAgentCapability struct {
+	AgentID             string                   `json:"agentId"`
+	ProviderID          string                   `json:"providerId"`
+	ProviderType        string                   `json:"providerType"`
+	ProviderName        string                   `json:"providerName"`
+	PermissionTier      TaskTriagePermissionTier `json:"permissionTier" tstype:"'sandbox_readonly' | 'plan_readonly' | 'ask_fallback' | 'unverified'"`
+	EffectivePermission string                   `json:"effectivePermission,omitempty"`
+}
+
+type TaskTriageItem struct {
+	TaskID             string           `json:"taskId"`
+	Action             TaskTriageAction `json:"action" tstype:"'enqueue' | 'review' | 'clarify' | 'defer'"`
+	Reason             string           `json:"reason"`
+	RecommendedAgentID string           `json:"recommendedAgentId,omitempty"`
+	VerifyHint         string           `json:"verifyHint,omitempty"`
+	Questions          []string         `json:"questions,omitempty"`
+	DuplicateOf        string           `json:"duplicateOf,omitempty"`
+}
+
+type TaskTriageStep struct {
+	ID     string `json:"id"`
+	Title  string `json:"title"`
+	Status string `json:"status"`
+}
+
+type TaskTriageSnapshot struct {
+	RunID               string                   `json:"runId"`
+	ChatID              string                   `json:"chatId"`
+	SessionID           string                   `json:"sessionId"`
+	AgentID             string                   `json:"agentId"`
+	ScopeLabel          string                   `json:"scopeLabel,omitempty"`
+	TaskIDs             []string                 `json:"taskIds"`
+	TotalCandidates     int                      `json:"totalCandidates,omitempty"`
+	PermissionTier      TaskTriagePermissionTier `json:"permissionTier" tstype:"'sandbox_readonly' | 'plan_readonly' | 'ask_fallback' | 'unverified'"`
+	EffectivePermission string                   `json:"effectivePermission,omitempty"`
+	CreatedAt           string                   `json:"createdAt"`
+	StartedAt           string                   `json:"startedAt,omitempty"`
+	FinishedAt          string                   `json:"finishedAt,omitempty"`
+	Status              string                   `json:"status"`
+	Error               string                   `json:"error,omitempty"`
+	Items               []TaskTriageItem         `json:"items,omitempty"`
+	UnclassifiedIDs     []string                 `json:"unclassifiedIds,omitempty"`
+	Fallback            bool                     `json:"fallback,omitempty"`
+	RawMarkdown         string                   `json:"rawMarkdown,omitempty"`
+	Steps               []TaskTriageStep         `json:"steps,omitempty"`
 }
 
 type TaskQueueEntry struct {

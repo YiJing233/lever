@@ -831,6 +831,8 @@ type sendOrigin struct {
 	feishu                 *feishuTurn
 	personal               *personalTurn
 	automation             *automationFire
+	triage                 *triageOrigin
+	disableWriteTools      bool
 }
 
 func (o sendOrigin) isZero() bool {
@@ -855,7 +857,9 @@ func (o sendOrigin) isZero() bool {
 		o.channel == nil &&
 		o.feishu == nil &&
 		o.personal == nil &&
-		o.automation == nil
+		o.automation == nil &&
+		o.triage == nil &&
+		!o.disableWriteTools
 }
 
 var errCommandConflict = conflict("commandId already belongs to a different message")
@@ -922,6 +926,8 @@ func (a *App) sendLocked(ctx context.Context, input model.SendInput, origin send
 		}})
 	} else if origin.task != nil {
 		digest = hash(origin.task)
+	} else if origin.triage != nil {
+		digest = hash(origin.triage.commandKey)
 	}
 	var taskFiles []model.Attachment
 	noteErr := a.validateNoteReferences(ctx, input.References)
@@ -976,6 +982,10 @@ LEFT JOIN channel_deliveries d ON d.run_id=r.id AND d.part='answer' WHERE r.comm
 			input.Operation = feishuDest.operation
 			input.SessionID = feishuDest.sessionID
 			newChat = chat.ID == ""
+		} else if origin.triage != nil {
+			chat, err = resolveTriageChat(ctx, tx, input.AgentID)
+			input.Operation = "topic"
+			newChat = chat.ID == ""
 		} else if task != nil {
 			settings, settingsErr := taskDispatchSettings(ctx, tx)
 			if settingsErr != nil {
@@ -1027,6 +1037,9 @@ LEFT JOIN channel_deliveries d ON d.run_id=r.id AND d.part='answer' WHERE r.comm
 			if task != nil {
 				chat.Title, chat.Source = destination.title, destination.source
 				chat.NoteID, chat.TaskSourceID, chat.TaskID = destination.noteID, destination.taskSourceID, destination.taskID
+			}
+			if origin.triage != nil {
+				chat.Title, chat.Source = taskTriageChatTitle, "triage"
 			}
 			if fire := origin.automation; fire != nil {
 				chat.Title, chat.Source = fire.plan.Name, "automation"
@@ -1269,6 +1282,8 @@ LEFT JOIN channel_deliveries d ON d.run_id=r.id AND d.part='answer' WHERE r.comm
 				session.Title, session.TaskID = task.Title, task.TaskID
 			} else if origin.automation != nil && kind == "topic" {
 				session.Title = origin.automation.plan.Name
+			} else if origin.triage != nil && kind == "topic" && origin.triage.sessionTitle != "" {
+				session.Title = origin.triage.sessionTitle
 			}
 			if editing.ID != "" && editing.SessionID != "" {
 				sourceSession, err := store.Get[model.Session](ctx, tx, "SELECT data FROM sessions WHERE id=? AND chat_id=?", editing.SessionID, chat.ID)
@@ -1482,6 +1497,7 @@ EXISTS(SELECT 1 FROM runs WHERE session_id=? AND status='queued')`, session.ID, 
 		run.Quiet = origin.idleCompaction || origin.delegationQuiet
 		run.QuietFailure = origin.delegationQuietFailure
 		run.LocalDelegation = origin.localDelegation
+		run.DisableWriteTools = origin.disableWriteTools
 		if origin.delegationWake != nil {
 			run.DelegationReceipts = origin.delegationWake.receipts
 		}
