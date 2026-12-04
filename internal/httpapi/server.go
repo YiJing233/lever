@@ -591,6 +591,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 			ThroughID:            q.Get("through"),
 			After:                afterPosition(r),
 			LazyToolOutputs:      lazyTools || lazySteps,
+			LazySteps:            lazySteps,
 			IncludeTopicPreviews: true,
 		})
 		if lazyTools {
@@ -749,7 +750,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 		q := r.URL.Query()
 		lazyTools := q.Get("toolOutput") == "lazy"
 		lazySteps := q.Get("steps") == "lazy"
-		v, err := a.Store.SessionViewLazy(r.Context(), r.PathValue("id"), lazyTools || lazySteps)
+		v, err := a.Store.SessionViewLazy(r.Context(), r.PathValue("id"), lazyTools || lazySteps, lazySteps)
 		if v.Root != nil {
 			if lazyTools {
 				deferRunToolOutput(v.Root)
@@ -770,6 +771,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 			ThroughID:       q.Get("through"),
 			After:           afterPosition(r),
 			LazyToolOutputs: lazyTools || lazySteps,
+			LazySteps:       lazySteps,
 		})
 		if lazyTools {
 			deferHistoryToolOutput(v.Runs)

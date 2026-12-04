@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -10,19 +11,31 @@ import (
 )
 
 func runSummaryExcerpt(raw string, maxRunes int) string {
-	var run model.Run
-	if err := json.Unmarshal([]byte(raw), &run); err != nil {
+	var partial struct {
+		Error string            `json:"error"`
+		Items []json.RawMessage `json:"items"`
+	}
+	if err := json.Unmarshal([]byte(raw), &partial); err != nil {
 		return ""
 	}
 	var parts []string
-	for _, item := range run.Items {
-		if item.Kind == "text" && strings.TrimSpace(item.Text) != "" {
-			parts = append(parts, strings.TrimSpace(item.Text))
+	for _, rawItem := range partial.Items {
+		if !bytes.Contains(rawItem, []byte(`"text"`)) {
+			continue
+		}
+		var item struct {
+			Kind string `json:"kind"`
+			Text string `json:"text"`
+		}
+		if json.Unmarshal(rawItem, &item) == nil && item.Kind == "text" {
+			if trimmed := strings.TrimSpace(item.Text); trimmed != "" {
+				parts = append(parts, trimmed)
+			}
 		}
 	}
 	text := strings.TrimSpace(strings.Join(parts, "\n"))
 	if text == "" {
-		text = strings.TrimSpace(run.Error)
+		text = strings.TrimSpace(partial.Error)
 	}
 	if text == "" {
 		return ""

@@ -62,11 +62,11 @@ func openConnection(dir string, readOnly bool) (*sql.DB, error) {
 	if !strings.HasPrefix(path, "/") {
 		path = "/" + path
 	}
-	query := "_txlock=immediate&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=temp_store(MEMORY)"
+	query := "_txlock=immediate&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=temp_store(MEMORY)&_pragma=synchronous(NORMAL)"
 	maxOpen := 1
 	if readOnly {
 		query = "mode=ro&_pragma=busy_timeout(5000)&_pragma=query_only(1)&_pragma=temp_store(MEMORY)"
-		maxOpen = 4
+		maxOpen = 8
 	}
 	uri := url.URL{Scheme: "file", Path: path, RawQuery: query}
 	db, err := sql.Open("sqlite", uri.String())
@@ -94,7 +94,12 @@ func Open(dir string) (*Store, error) {
 		return nil, err
 	}
 	s := &Store{DB: db, Dir: dir, lock: lock, watchers: make(map[chan struct{}]struct{})}
-	_, err = db.Exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;
+	if _, err = db.Exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;"); err != nil {
+		_ = s.Close()
+		return nil, err
+	}
+	err = s.Write(context.Background(), func(tx *sql.Tx) error {
+		if _, err := tx.Exec(`
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 INSERT OR IGNORE INTO settings(key,value) SELECT '` + StarterAgentPending + `','1'
 WHERE NOT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='agents');
@@ -167,6 +172,7 @@ CREATE TABLE IF NOT EXISTS external_tasks(
   data TEXT NOT NULL, done INTEGER NOT NULL DEFAULT 0, UNIQUE(source_id, external_id)
 );
 CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, chat_id TEXT NOT NULL REFERENCES chats(id), kind TEXT NOT NULL CHECK(kind IN ('main','topic')), data TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS sessions_chat ON sessions(chat_id);
 CREATE UNIQUE INDEX IF NOT EXISTS one_main ON sessions(chat_id) WHERE kind='main';
 CREATE INDEX IF NOT EXISTS chat_topics ON sessions(chat_id) WHERE kind='topic';
 CREATE UNIQUE INDEX IF NOT EXISTS topic_task ON sessions(json_extract(data,'$.taskId'))
@@ -381,45 +387,53 @@ UPDATE sessions SET data = json_remove(json_set(data,
     END), '$.profile', '$.revision')
 WHERE json_type(data, '$.profile') = 'object';
 UPDATE agents SET data = json_remove(data, '$.revision') WHERE json_type(data, '$.revision') IS NOT NULL;
-`)
-	if err == nil {
-		err = addStoreColumns(db)
-	}
-	if err == nil {
+`); err != nil {
+			return err
+		}
+		if err := addStoreColumns(tx); err != nil {
+			return err
+		}
 		var requiresAgent bool
-		err = db.QueryRow(`SELECT "notnull" FROM pragma_table_info('note_handovers') WHERE name='agent_id'`).Scan(&requiresAgent)
-		if err == nil && requiresAgent {
-			_, err = db.Exec("ALTER TABLE note_handovers ALTER COLUMN agent_id DROP NOT NULL")
+		if err := tx.QueryRow(`SELECT "notnull" FROM pragma_table_info('note_handovers') WHERE name='agent_id'`).Scan(&requiresAgent); err != nil {
+			return err
 		}
-	}
-	if err == nil {
+		if requiresAgent {
+			if _, err := tx.Exec("ALTER TABLE note_handovers ALTER COLUMN agent_id DROP NOT NULL"); err != nil {
+				return err
+			}
+		}
 		var hasSyncKind bool
-		err = db.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info('task_sources') WHERE name='sync_kind')").Scan(&hasSyncKind)
-		if err == nil && !hasSyncKind {
-			_, err = db.Exec("ALTER TABLE task_sources ADD COLUMN " + taskSourceSyncKindColumn)
+		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info('task_sources') WHERE name='sync_kind')").Scan(&hasSyncKind); err != nil {
+			return err
 		}
-	}
-	if err == nil {
+		if !hasSyncKind {
+			if _, err := tx.Exec("ALTER TABLE task_sources ADD COLUMN " + taskSourceSyncKindColumn); err != nil {
+				return err
+			}
+		}
 		// The active transcript orders by position. Superseded runs remain
 		// addressable by ID and commandId but no longer occupy a position.
 		var hasPosition bool
-		err = db.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_xinfo('runs') WHERE name='position')").Scan(&hasPosition)
-		if err == nil && !hasPosition {
-			_, err = db.Exec(`ALTER TABLE runs ADD COLUMN position INTEGER GENERATED ALWAYS AS (
+		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_xinfo('runs') WHERE name='position')").Scan(&hasPosition); err != nil {
+			return err
+		}
+		if !hasPosition {
+			if _, err := tx.Exec(`ALTER TABLE runs ADD COLUMN position INTEGER GENERATED ALWAYS AS (
   CASE WHEN json_extract(data,'$.superseded') THEN NULL
   ELSE COALESCE(NULLIF(json_extract(data,'$.sequence'),0),sequence) END
-) VIRTUAL`)
+) VIRTUAL`); err != nil {
+				return err
+			}
 		}
-	}
-	if err == nil {
-		_, err = db.Exec(`DROP INDEX IF EXISTS automation_slot;
+		_, err := tx.Exec(`DROP INDEX IF EXISTS automation_slot;
 CREATE UNIQUE INDEX IF NOT EXISTS automation_slot_target ON automation_runs(automation_id, target_id, planned_at)
   WHERE trigger='schedule';
 CREATE INDEX IF NOT EXISTS session_run_positions ON runs(session_id, position);
 CREATE UNIQUE INDEX IF NOT EXISTS chat_run_positions ON runs(chat_id, position);
 CREATE INDEX IF NOT EXISTS chat_title_runs ON chats(title_run_id) WHERE title_run_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS comparison_runs ON runs(session_id, sequence) WHERE json_type(data,'$.comparisonId') = 'text';`)
-	}
+		return err
+	})
 	if err == nil {
 		err = s.backfillActivity()
 	}
@@ -445,7 +459,7 @@ CREATE INDEX IF NOT EXISTS comparison_runs ON runs(session_id, sequence) WHERE j
 	return s, nil
 }
 
-func addStoreColumns(db *sql.DB) error {
+func addStoreColumns(tx *sql.Tx) error {
 	for _, column := range []struct{ table, name, definition string }{
 		{"note_handovers", "one_click", "INTEGER NOT NULL DEFAULT 0"},
 		{"automations", "bound_chat_id", "TEXT REFERENCES chats(id)"},
@@ -470,11 +484,11 @@ func addStoreColumns(db *sql.DB) error {
 		{"channel_deliveries", "next_retry_at", "INTEGER NOT NULL DEFAULT 0"},
 	} {
 		var exists bool
-		if err := db.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info(?) WHERE name=?)", column.table, column.name).Scan(&exists); err != nil {
+		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info(?) WHERE name=?)", column.table, column.name).Scan(&exists); err != nil {
 			return err
 		}
 		if !exists {
-			if _, err := db.Exec("ALTER TABLE " + column.table + " ADD COLUMN " + column.name + " " + column.definition); err != nil {
+			if _, err := tx.Exec("ALTER TABLE " + column.table + " ADD COLUMN " + column.name + " " + column.definition); err != nil {
 				return err
 			}
 		}
@@ -1085,14 +1099,151 @@ type PageOptions struct {
 	ThroughID            string
 	After                int64
 	LazyToolOutputs      bool
+	LazySteps            bool
 	IncludeTopicPreviews bool
 }
 
-func (s *Store) SessionView(ctx context.Context, id string) (model.SessionView, error) {
-	return s.SessionViewLazy(ctx, id, false)
+// unmarshalRun decodes a stored Run JSON blob. When lazySteps is true and the
+// run is a completed multi-step turn eligible for DeferCompletedSteps, it skips
+// full unmarshaling of discarded intermediate tool/reasoning items.
+func unmarshalRun(raw string, lazySteps bool) (model.Run, error) {
+	if !lazySteps {
+		var run model.Run
+		err := json.Unmarshal([]byte(raw), &run)
+		return run, err
+	}
+	var envelope struct {
+		model.Run
+		Items []json.RawMessage `json:"items"`
+	}
+	if err := json.Unmarshal([]byte(raw), &envelope); err != nil {
+		return model.Run{}, err
+	}
+	run := envelope.Run
+	rawItems := envelope.Items
+	if len(rawItems) == 0 {
+		if rawItems != nil {
+			run.Items = []model.Item{}
+		}
+		return run, nil
+	}
+	decodeAll := func() (model.Run, error) {
+		items := make([]model.Item, len(rawItems))
+		for i, itemRaw := range rawItems {
+			if err := json.Unmarshal(itemRaw, &items[i]); err != nil {
+				return model.Run{}, err
+			}
+		}
+		run.Items = items
+		return run, nil
+	}
+	if run.Status != "completed" || len(rawItems) < 2 {
+		return decodeAll()
+	}
+	kinds := make([]string, len(rawItems))
+	emptyText := make([]bool, len(rawItems))
+	lastOrdinary := -1
+	activitySteps := 0
+	for i, itemRaw := range rawItems {
+		var kindProbe struct {
+			Kind string `json:"kind"`
+		}
+		if err := json.Unmarshal(itemRaw, &kindProbe); err != nil {
+			return model.Run{}, err
+		}
+		kind := kindProbe.Kind
+		kinds[i] = kind
+		if kind == "user" || kind == "question" {
+			return decodeAll()
+		}
+		if kind == "subagent" {
+			continue
+		}
+		if kind == "text" || kind == "reasoning" {
+			var textProbe struct {
+				Text      string            `json:"text"`
+				Citations []json.RawMessage `json:"citations"`
+			}
+			if err := json.Unmarshal(itemRaw, &textProbe); err != nil {
+				return model.Run{}, err
+			}
+			if kind == "text" && len(textProbe.Citations) == 0 && strings.ContainsRune(textProbe.Text, '\ue200') {
+				return decodeAll()
+			}
+			if strings.TrimSpace(textProbe.Text) == "" {
+				emptyText[i] = true
+				continue
+			}
+		}
+		lastOrdinary = i
+		if kind != "text" {
+			activitySteps++
+		}
+	}
+	if lastOrdinary < 0 || kinds[lastOrdinary] != "text" || activitySteps == 0 {
+		return decodeAll()
+	}
+	kept := make([]model.Item, 0, 2)
+	omitted := 0
+	for i, kind := range kinds {
+		if kind == "subagent" {
+			var item model.Item
+			if err := json.Unmarshal(rawItems[i], &item); err != nil {
+				return model.Run{}, err
+			}
+			kept = append(kept, item)
+			continue
+		}
+		if emptyText[i] {
+			continue
+		}
+		if i == lastOrdinary || (run.Continued && kind == "text") {
+			var item model.Item
+			if err := json.Unmarshal(rawItems[i], &item); err != nil {
+				return model.Run{}, err
+			}
+			kept = append(kept, item)
+		} else {
+			omitted++
+		}
+	}
+	if omitted == 0 {
+		return decodeAll()
+	}
+	run.Items = kept
+	run.StepCount = omitted
+	return run, nil
 }
 
-func (s *Store) SessionViewLazy(ctx context.Context, id string, lazyToolOutputs bool) (model.SessionView, error) {
+func listRuns(ctx context.Context, q Queryer, lazySteps bool, query string, args ...any) ([]model.Run, error) {
+	if !lazySteps {
+		return List[model.Run](ctx, q, query, args...)
+	}
+	rows, err := q.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]model.Run, 0)
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			return nil, err
+		}
+		run, err := unmarshalRun(raw, true)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, run)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) SessionView(ctx context.Context, id string) (model.SessionView, error) {
+	return s.SessionViewLazy(ctx, id, false, false)
+}
+
+func (s *Store) SessionViewLazy(ctx context.Context, id string, lazyToolOutputs, lazySteps bool) (model.SessionView, error) {
 	var v model.SessionView
 	tx, err := s.ReadDB().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
@@ -1111,10 +1262,15 @@ func (s *Store) SessionViewLazy(ctx context.Context, id string, lazyToolOutputs 
 	}
 	// Match the topic root in View, including a queued first message. A topic
 	// with all its queued messages removed still has a usable reply composer.
-	root, err := Get[model.Run](ctx, tx, `SELECT `+RunWithWaitingOn+` FROM runs r
+	var rawRoot string
+	err = tx.QueryRowContext(ctx, `SELECT `+RunWithWaitingOn+` FROM runs r
 LEFT JOIN channel_deliveries d ON d.run_id=r.id AND d.part='answer'
-WHERE r.session_id=? AND r.position IS NOT NULL AND r.status NOT IN ('steering','steered','cancelled') ORDER BY r.position LIMIT 1`, id)
+WHERE r.session_id=? AND r.position IS NOT NULL AND r.status NOT IN ('steering','steered','cancelled') ORDER BY r.position LIMIT 1`, id).Scan(&rawRoot)
 	if err == nil {
+		root, err := unmarshalRun(rawRoot, lazySteps)
+		if err != nil {
+			return v, err
+		}
 		if !lazyToolOutputs {
 			if err := HydrateRunToolOutputs(ctx, tx, &root); err != nil {
 				return v, err
@@ -1156,12 +1312,44 @@ func pageRequests(ctx context.Context, q Queryer, chatID, sessionID string, runs
 	for _, run := range runs {
 		ids = append(ids, run.ID)
 	}
-	return List[model.Request](ctx, q, `SELECT q.data FROM requests q
+	switch {
+	case chatID != "" && sessionID == "":
+		if len(ids) == 0 {
+			return List[model.Request](ctx, q, `SELECT q.data FROM requests q
+WHERE q.status='pending' AND q.chat_id=?1
+ORDER BY q.rowid`, chatID)
+		}
+		return List[model.Request](ctx, q, `SELECT data FROM (
+  SELECT q.rowid AS rid, q.data FROM requests q
+  WHERE q.status='pending' AND q.chat_id=?1
+  UNION
+  SELECT q.rowid AS rid, q.data FROM requests q
+  WHERE q.chat_id=?1 AND q.run_id IN (SELECT value FROM json_each(?2))
+) ORDER BY rid`, chatID, JSON(ids))
+	case sessionID != "" && chatID == "":
+		if len(ids) == 0 {
+			return List[model.Request](ctx, q, `SELECT q.data FROM requests q
+JOIN runs r ON r.id=q.run_id
+WHERE q.status='pending' AND r.session_id=?1
+ORDER BY q.rowid`, sessionID)
+		}
+		return List[model.Request](ctx, q, `SELECT data FROM (
+  SELECT q.rowid AS rid, q.data FROM requests q
+  JOIN runs r ON r.id=q.run_id
+  WHERE q.status='pending' AND r.session_id=?1
+  UNION
+  SELECT q.rowid AS rid, q.data FROM requests q
+  JOIN runs r ON r.id=q.run_id
+  WHERE r.session_id=?1 AND q.run_id IN (SELECT value FROM json_each(?2))
+) ORDER BY rid`, sessionID, JSON(ids))
+	default:
+		return List[model.Request](ctx, q, `SELECT q.data FROM requests q
 JOIN runs r ON r.id=q.run_id
 WHERE (?1='' OR q.chat_id=?1)
   AND (?2='' OR r.session_id=?2)
   AND (q.status='pending' OR q.run_id IN (SELECT value FROM json_each(?3)))
 ORDER BY q.rowid`, chatID, sessionID, JSON(ids))
+	}
 }
 
 func (s *Store) SessionRunPage(ctx context.Context, id string, before int64, limit int) (model.SessionRuns, error) {
@@ -1188,7 +1376,7 @@ AND status NOT IN ('queued','steering','steered','cancelled')`, opts.ThroughID, 
 		return v, err
 	}
 	v.NextBefore, v.NextAfter = window.nextBefore, window.nextAfter
-	v.Runs, err = List[model.Run](ctx, tx, `SELECT `+RunWithWaitingOn+` FROM runs r
+	v.Runs, err = listRuns(ctx, tx, opts.LazySteps, `SELECT `+RunWithWaitingOn+` FROM runs r
 LEFT JOIN channel_deliveries d ON d.run_id=r.id AND d.part='answer'`+sessionHistoryFilter+
 		" ORDER BY r.position DESC", id, window.first, window.last)
 	if err != nil {
@@ -1372,7 +1560,7 @@ func (s *Store) ChatPageWithOptions(ctx context.Context, chatID string, before i
 	// A comparison takes one position in its source Chat. Its local Topic is
 	// represented by that entry. Other Agents retain their normal Topic entries.
 	// A Topic created from a turn is represented by the action on that turn.
-	rows, err := tx.QueryContext(ctx, `SELECT r.position, s.kind, `+RunWithWaitingOn+`,
+	rows, err := tx.QueryContext(ctx, `SELECT r.position, s.kind, `+RunWithWaitingOn+`, s.data,
 CASE WHEN s.kind='main' THEN COALESCE((
   SELECT topic.id FROM sessions topic
   WHERE topic.kind='topic' AND json_extract(topic.data,'$.sourceRunId') IS NOT NULL
@@ -1381,20 +1569,20 @@ CASE WHEN s.kind='main' THEN COALESCE((
 ),'') ELSE '' END
 FROM runs r JOIN sessions s ON r.session_id=s.id
 LEFT JOIN channel_deliveries d ON d.run_id=r.id AND d.part='answer'
-`+chatHistoryFilter+` UNION ALL SELECT position,'comparison',data,''`+comparisonHistoryFrom+
+`+chatHistoryFilter+` UNION ALL SELECT position,'comparison',data,'',''`+comparisonHistoryFrom+
 		" ORDER BY 1 DESC", chatID, window.first, window.last)
 	if err != nil {
 		return v, err
 	}
 	defer rows.Close()
 	type entry struct {
-		position                  int64
-		kind, data, sourceTopicID string
+		position                               int64
+		kind, data, sessionData, sourceTopicID string
 	}
 	entries := make([]entry, 0)
 	for rows.Next() {
 		var e entry
-		if err := rows.Scan(&e.position, &e.kind, &e.data, &e.sourceTopicID); err != nil {
+		if err := rows.Scan(&e.position, &e.kind, &e.data, &e.sessionData, &e.sourceTopicID); err != nil {
 			return v, err
 		}
 		entries = append(entries, e)
@@ -1410,6 +1598,7 @@ LEFT JOIN channel_deliveries d ON d.run_id=r.id AND d.part='answer'
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return v, err
 	}
+	topicIDs := make([]string, 0)
 	for i := len(entries) - 1; i >= 0; i-- {
 		entry := entries[i]
 		if entry.kind == "comparison" {
@@ -1421,63 +1610,107 @@ LEFT JOIN channel_deliveries d ON d.run_id=r.id AND d.part='answer'
 			v.Comparisons = append(v.Comparisons, comparison)
 			continue
 		}
-		var run model.Run
-		if err := json.Unmarshal([]byte(entry.data), &run); err != nil {
+		run, err := unmarshalRun(entry.data, opts.LazySteps)
+		if err != nil {
 			return v, err
 		}
 		session, ok := sessions[run.SessionID]
 		if !ok {
 			if run.SessionID == main.ID {
 				session = main
-			} else {
-				session, err = Get[model.Session](ctx, tx, "SELECT data FROM sessions WHERE id=?", run.SessionID)
-				if err != nil {
-					return v, err
-				}
+			} else if err := json.Unmarshal([]byte(entry.sessionData), &session); err != nil {
+				return v, err
 			}
 			v.Sessions = append(v.Sessions, session)
 			sessions[run.SessionID] = session
 		}
-		count := 0
 		if session.Kind == "topic" {
-			if err := tx.QueryRowContext(ctx, "SELECT COUNT(*)-1 FROM runs WHERE session_id=? AND position IS NOT NULL AND status NOT IN ('queued','steering','steered','cancelled')", session.ID).Scan(&count); err != nil {
-				return v, err
-			}
-			count = max(0, count)
+			topicIDs = append(topicIDs, session.ID)
 		}
-		v.Entries = append(v.Entries, model.TimelineEntry{SessionID: session.ID, RunID: run.ID, Kind: session.Kind, Sequence: run.Sequence, ReplyCount: count, SourceTopicID: entry.sourceTopicID})
+		v.Entries = append(v.Entries, model.TimelineEntry{SessionID: session.ID, RunID: run.ID, Kind: session.Kind, Sequence: run.Sequence, SourceTopicID: entry.sourceTopicID})
 		v.Runs = append(v.Runs, run)
 	}
 	if _, seen := sessions[main.ID]; main.ID != "" && !seen {
 		v.Sessions = append(v.Sessions, main)
+	}
+	if len(topicIDs) > 0 {
+		replyCounts := make(map[string]int, len(topicIDs))
+		cRows, err := tx.QueryContext(ctx, `SELECT session_id, COUNT(*)-1 FROM runs
+WHERE session_id IN (SELECT value FROM json_each(?))
+  AND position IS NOT NULL AND status NOT IN ('queued','steering','steered','cancelled')
+GROUP BY session_id`, JSON(topicIDs))
+		if err != nil {
+			return v, err
+		}
+		for cRows.Next() {
+			var sid string
+			var cnt int
+			if err := cRows.Scan(&sid, &cnt); err != nil {
+				cRows.Close()
+				return v, err
+			}
+			replyCounts[sid] = max(0, cnt)
+		}
+		if err := errors.Join(cRows.Err(), cRows.Close()); err != nil {
+			return v, err
+		}
+		for i := range v.Entries {
+			if v.Entries[i].Kind == "topic" {
+				v.Entries[i].ReplyCount = replyCounts[v.Entries[i].SessionID]
+			}
+		}
 	}
 	if !opts.LazyToolOutputs {
 		if err := HydrateRunsToolOutputs(ctx, tx, v.Runs); err != nil {
 			return v, err
 		}
 	}
-	if opts.IncludeTopicPreviews {
+	if opts.IncludeTopicPreviews && len(topicIDs) > 0 {
+		previewIDs := make([]string, 0, len(topicIDs))
 		for _, item := range v.Entries {
-			if item.Kind != "topic" || item.ReplyCount <= 0 || item.SessionID == "" {
-				continue
+			if item.Kind == "topic" && item.ReplyCount > 0 && item.SessionID != "" {
+				previewIDs = append(previewIDs, item.SessionID)
 			}
-			preview, err := List[model.Run](ctx, tx, `SELECT `+RunWithWaitingOn+` FROM runs r
-LEFT JOIN channel_deliveries d ON d.run_id=r.id AND d.part='answer'
-WHERE r.session_id=? AND r.position<? AND r.status NOT IN ('queued','steering','steered','cancelled')
-ORDER BY r.position DESC LIMIT 5`, item.SessionID, int64(1)<<62)
+		}
+		if len(previewIDs) > 0 {
+			pRows, err := tx.QueryContext(ctx, `SELECT session_id, run_json FROM (
+  SELECT r.session_id, `+RunWithWaitingOn+` AS run_json, r.position,
+         ROW_NUMBER() OVER (PARTITION BY r.session_id ORDER BY r.position DESC) AS rn
+  FROM runs r
+  LEFT JOIN channel_deliveries d ON d.run_id=r.id AND d.part='answer'
+  WHERE r.session_id IN (SELECT value FROM json_each(?))
+    AND r.position<?
+    AND r.status NOT IN ('queued','steering','steered','cancelled')
+) WHERE rn <= 5 ORDER BY session_id, position DESC`, JSON(previewIDs), int64(1)<<62)
 			if err != nil {
 				return v, err
 			}
-			if !opts.LazyToolOutputs {
-				if err := HydrateRunsToolOutputs(ctx, tx, preview); err != nil {
+			v.TopicPreviews = make(map[string][]model.Run, len(previewIDs))
+			for pRows.Next() {
+				var sid, raw string
+				if err := pRows.Scan(&sid, &raw); err != nil {
+					pRows.Close()
 					return v, err
 				}
+				run, err := unmarshalRun(raw, opts.LazySteps)
+				if err != nil {
+					pRows.Close()
+					return v, err
+				}
+				v.TopicPreviews[sid] = append(v.TopicPreviews[sid], run)
 			}
-			s.LiveText.overlayRuns(preview)
-			if v.TopicPreviews == nil {
-				v.TopicPreviews = make(map[string][]model.Run)
+			if err := errors.Join(pRows.Err(), pRows.Close()); err != nil {
+				return v, err
 			}
-			v.TopicPreviews[item.SessionID] = preview
+			for sid, preview := range v.TopicPreviews {
+				if !opts.LazyToolOutputs {
+					if err := HydrateRunsToolOutputs(ctx, tx, preview); err != nil {
+						return v, err
+					}
+				}
+				s.LiveText.overlayRuns(preview)
+				v.TopicPreviews[sid] = preview
+			}
 		}
 	}
 	s.LiveText.overlayRuns(v.Runs)

@@ -150,7 +150,9 @@ CREATE TRIGGER IF NOT EXISTS runs_bd_messages BEFORE DELETE ON runs BEGIN
 END;`
 
 func (s *Store) initMessageSearch() error {
-	if _, err := s.DB.Exec(`
+	ctx := context.Background()
+	return s.Write(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.Exec(`
 CREATE TABLE IF NOT EXISTS run_messages (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
@@ -179,17 +181,15 @@ CREATE VIRTUAL TABLE IF NOT EXISTS run_messages_fts USING fts5(
   content_rowid='id',
   tokenize='trigram'
 );`); err != nil {
-		return err
-	}
-	var done string
-	if err := s.DB.QueryRow("SELECT value FROM settings WHERE key=?", messageSearchIndexedFlag).Scan(&done); err == nil && done == "1" {
-		_, err := s.DB.Exec(messageSearchTriggersSQL)
-		return err
-	} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return err
-	}
-	ctx := context.Background()
-	return s.Write(ctx, func(tx *sql.Tx) error {
+			return err
+		}
+		var done string
+		if err := tx.QueryRow("SELECT value FROM settings WHERE key=?", messageSearchIndexedFlag).Scan(&done); err == nil && done == "1" {
+			_, err := tx.Exec(messageSearchTriggersSQL)
+			return err
+		} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
 		// Drop triggers before bulk backfill so FTS5 is built in a single compact
 		// rebuild pass instead of per-row segment merges.
 		if _, err := tx.Exec(`

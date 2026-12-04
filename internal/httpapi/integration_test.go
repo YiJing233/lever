@@ -122,6 +122,9 @@ func openFixture(t *testing.T, open func(string) (*app.App, error)) *fixture {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err := a.Store.DB.Exec("PRAGMA synchronous=OFF"); err != nil {
+		t.Fatal(err)
+	}
 	s, err := httpapi.New(a, "127.0.0.1:0", "", fstest.MapFS{"index.html": {Data: []byte("Lever")}})
 	if err != nil {
 		t.Fatal(err)
