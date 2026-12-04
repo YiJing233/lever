@@ -1,6 +1,17 @@
-import { useMemo, useState } from "react";
-import { CircleCheck, Inbox } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  AlarmClock,
+  AlarmClockOff,
+  Archive,
+  Check,
+  CheckCheck,
+  CircleCheck,
+  Ellipsis,
+  Inbox,
+  X,
+} from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { toast } from "sonner";
 import type {
   Agent,
   Request,
@@ -10,6 +21,23 @@ import type {
   TaskWorkflow,
   WorkItem,
 } from "@/api/types.gen";
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import {
   Empty,
   EmptyDescription,
@@ -21,16 +49,51 @@ import { AgentAvatar } from "@/features/agents/AgentAvatar";
 import type { OpenRun } from "@/features/chat/DelegatedTasks";
 import { BoardTaskDetail } from "./BoardTaskDetail";
 import { TaskDeadlineBadge } from "./TaskDeadlineBadge";
+import { TaskSnoozeMenu } from "./TaskSnoozeMenu";
 import { defaultReminderSettings, formatDeadlineLabel } from "./taskDeadlines";
 import {
   sortInboxTasks,
+  sortSnoozedTasks,
   taskInboxReason,
   type AgentQueueMetrics,
   type BoardTask,
   type InboxReason,
 } from "./taskBoardModel";
+import {
+  canSnoozeTask,
+  computeRangeSelection,
+  formatSnoozeUntilLabel,
+} from "./taskTriageLogic";
+import { batchChangeTaskWorkflow, changeTaskWorkflow } from "./taskWorkflow";
+
+type InboxTab = "inbox" | "snoozed";
+
+type UndoEntry = {
+  expiresAt: number;
+  run: () => Promise<void>;
+};
+
+type BulkArchiveConfirm = {
+  title: string;
+  description: string;
+  targets: BoardTask[];
+};
+
+function isEditableElement(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.isContentEditable) return true;
+  const tag = target.tagName;
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+}
+
+function hasOpenOverlay(): boolean {
+  return !!document.querySelector(
+    '[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"], [role="menu"][data-state="open"], [role="listbox"][data-state="open"], .floating-surface[data-state="open"]',
+  );
+}
 
 export function TaskInbox({
+  active = true,
   tasks,
   agents,
   executions,
@@ -42,12 +105,14 @@ export function TaskInbox({
   reminderSettings = defaultReminderSettings,
   nowMs = Date.now(),
   search,
+  initialFilter,
   onLocate,
   onOpenChat,
   onOpenAutomation,
   onOpenRun,
   onOpenOrigin,
 }: {
+  active?: boolean;
   tasks: BoardTask[];
   agents: Agent[];
   executions: Map<string, TaskExecution>;
@@ -59,6 +124,7 @@ export function TaskInbox({
   reminderSettings?: TaskReminderSettings;
   nowMs?: number;
   search: string;
+  initialFilter?: { reason: InboxReason | "all"; key: number };
   onLocate: (noteId: string, taskId: string) => void;
   onOpenChat: (execution: TaskExecution, title: string) => void;
   onOpenAutomation: (id: string) => void;
@@ -66,8 +132,31 @@ export function TaskInbox({
   onOpenOrigin: (item: WorkItem) => void;
 }) {
   const { t, i18n } = useTranslation();
+  const [tab, setTab] = useState<InboxTab>("inbox");
   const [reasonFilter, setReasonFilter] = useState<InboxReason | "all">("all");
   const [selectedId, setSelectedId] = useState<string>();
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [batchBusy, setBatchBusy] = useState(false);
+  const [batchSnoozeOpen, setBatchSnoozeOpen] = useState(false);
+  const [detailSnoozeOpen, setDetailSnoozeOpen] = useState(false);
+  const [bulkConfirm, setBulkConfirm] = useState<BulkArchiveConfirm>();
+  const lastClickedIdRef = useRef<string | undefined>(undefined);
+  const lastShiftRef = useRef(false);
+  const assignTriggerRef = useRef<(() => void) | null>(null);
+  const undoRef = useRef<UndoEntry | null>(null);
+  const appliedFilterKeyRef = useRef<number | undefined>(undefined);
+
+  useEffect(() => {
+    if (
+      initialFilter &&
+      initialFilter.key !== appliedFilterKeyRef.current
+    ) {
+      appliedFilterKeyRef.current = initialFilter.key;
+      setTab("inbox");
+      setReasonFilter(initialFilter.reason);
+      setSelectedIds(new Set());
+    }
+  }, [initialFilter]);
 
   const requestByRunId = useMemo(() => {
     const map = new Map<string, Request>();
@@ -80,42 +169,99 @@ export function TaskInbox({
   }, [requests]);
 
   const allInbox = useMemo(
-    () => sortInboxTasks(tasks, requestRunIds),
-    [tasks, requestRunIds],
+    () => sortInboxTasks(tasks, requestRunIds, nowMs),
+    [tasks, requestRunIds, nowMs],
+  );
+  const allSnoozed = useMemo(
+    () => sortSnoozedTasks(tasks, nowMs),
+    [tasks, nowMs],
   );
 
   const term = search.trim().toLocaleLowerCase();
-  const filtered = useMemo(
+  const matchesTerm = useCallback(
+    (task: BoardTask) => {
+      if (!term) return true;
+      return [
+        task.title,
+        task.project,
+        task.agent?.name,
+        task.noteTitle,
+        task.reference,
+      ].some((value) => value?.toLocaleLowerCase().includes(term));
+    },
+    [term],
+  );
+
+  const filteredInbox = useMemo(
     () =>
       allInbox.filter((task) => {
-        const reason = taskInboxReason(task, requestRunIds);
+        const reason = taskInboxReason(task, requestRunIds, nowMs);
         if (reasonFilter !== "all" && reason !== reasonFilter) return false;
-        if (!term) return true;
-        return [task.title, task.project, task.agent?.name, task.noteTitle].some(
-          (value) => value?.toLocaleLowerCase().includes(term),
-        );
+        return matchesTerm(task);
       }),
-    [allInbox, requestRunIds, reasonFilter, term],
+    [allInbox, requestRunIds, nowMs, reasonFilter, matchesTerm],
   );
+  const filteredSnoozed = useMemo(
+    () => allSnoozed.filter(matchesTerm),
+    [allSnoozed, matchesTerm],
+  );
+
+  const filtered = tab === "snoozed" ? filteredSnoozed : filteredInbox;
 
   const reasonCounts = useMemo(() => {
     const counts: Record<InboxReason, number> = {
       request: 0,
       attention: 0,
       deadline: 0,
+      snoozed: 0,
       review: 0,
       unconfirmed: 0,
     };
     for (const task of allInbox) {
-      const reason = taskInboxReason(task, requestRunIds);
+      const reason = taskInboxReason(task, requestRunIds, nowMs);
       if (reason) counts[reason] += 1;
     }
     return counts;
-  }, [allInbox, requestRunIds]);
+  }, [allInbox, requestRunIds, nowMs]);
 
   const activeCategories = (
-    ["request", "attention", "deadline", "review", "unconfirmed"] as const
+    [
+      "request",
+      "attention",
+      "deadline",
+      "snoozed",
+      "review",
+      "unconfirmed",
+    ] as const
   ).filter((key) => reasonCounts[key] > 0);
+
+  useEffect(() => {
+    if (reasonFilter !== "all" && reasonCounts[reasonFilter] === 0) {
+      setReasonFilter("all");
+    }
+  }, [reasonFilter, reasonCounts]);
+
+  const orderedIds = useMemo(
+    () => filtered.map((item) => item.id),
+    [filtered],
+  );
+  const visibleIds = useMemo(() => new Set(orderedIds), [orderedIds]);
+  const selectedTasks = useMemo(
+    () => filtered.filter((item) => selectedIds.has(item.id)),
+    [filtered, selectedIds],
+  );
+  const allChecked =
+    filtered.length > 0 && selectedTasks.length === filtered.length;
+  const someChecked =
+    selectedTasks.length > 0 && selectedTasks.length < filtered.length;
+  const unconfirmedInView = useMemo(
+    () => filteredInbox.filter((item) => item.status === "unconfirmed"),
+    [filteredInbox],
+  );
+  const unconfirmedSelected = selectedTasks.filter(
+    (item) => item.status === "unconfirmed",
+  );
+  const snoozableSelected = selectedTasks.filter((item) => canSnoozeTask(item));
 
   const selectedIndex = useMemo(() => {
     if (!filtered.length) return -1;
@@ -126,16 +272,396 @@ export function TaskInbox({
   // Keep a task pinned in the detail pane while an in-place follow-up/retry runs.
   const pinnedRunning = useMemo(
     () =>
-      selectedId && !filtered.some((item) => item.id === selectedId)
+      tab === "inbox" &&
+      selectedId &&
+      !filtered.some((item) => item.id === selectedId)
         ? tasks.find(
             (item) => item.id === selectedId && item.status === "running",
           )
         : undefined,
-    [selectedId, filtered, tasks],
+    [tab, selectedId, filtered, tasks],
   );
 
   const activeTask =
     pinnedRunning ?? (selectedIndex >= 0 ? filtered[selectedIndex] : undefined);
+
+  const registerUndo = useCallback(
+    (message: string, undo: () => Promise<void>) => {
+      const entry: UndoEntry = {
+        expiresAt: Date.now() + 10_000,
+        run: undo,
+      };
+      undoRef.current = entry;
+      toast(message, {
+        duration: 10_000,
+        action: {
+          label: t("tasks.undo"),
+          onClick: () => {
+            if (undoRef.current === entry) undoRef.current = null;
+            void undo().catch((error: Error) => toast.error(error.message));
+          },
+        },
+      });
+    },
+    [t],
+  );
+
+  const advancePast = useCallback(
+    (taskId: string) => {
+      const index = filtered.findIndex((item) => item.id === taskId);
+      if (index < 0) return;
+      const next = filtered[index + 1] ?? filtered[index - 1];
+      setSelectedId(next?.id);
+    },
+    [filtered],
+  );
+
+  const snoozeDateLabels = useMemo(
+    () => ({
+      today: t("tasks.deadline.today"),
+      tomorrow: t("tasks.deadline.tomorrow"),
+    }),
+    [t],
+  );
+
+  const handleQuickAccept = useCallback(
+    async (task: BoardTask) => {
+      if (batchBusy) return;
+      advancePast(task.id);
+      try {
+        if (task.status === "unconfirmed") {
+          await changeTaskWorkflow(task, "accept");
+          registerUndo(t("tasks.toast.acceptedOne"), () =>
+            changeTaskWorkflow(task, "unaccept"),
+          );
+        } else {
+          const prevSnoozed = task.snoozedUntil;
+          await changeTaskWorkflow(task, "unsnooze");
+          if (prevSnoozed && prevSnoozed > Date.now()) {
+            registerUndo(t("tasks.toast.unsnoozedOne"), () =>
+              changeTaskWorkflow(task, "snooze", { snoozedUntil: prevSnoozed }),
+            );
+          }
+        }
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : String(error));
+      }
+    },
+    [advancePast, batchBusy, registerUndo, t],
+  );
+
+  const handleQuickArchive = useCallback(
+    async (task: BoardTask) => {
+      if (batchBusy) return;
+      advancePast(task.id);
+      try {
+        await changeTaskWorkflow(task, "close");
+        registerUndo(t("tasks.toast.archivedOne"), () =>
+          changeTaskWorkflow(task, "reopen"),
+        );
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : String(error));
+      }
+    },
+    [advancePast, batchBusy, registerUndo, t],
+  );
+
+  const handleQuickSnooze = useCallback(
+    async (task: BoardTask, untilMs: number) => {
+      if (batchBusy) return;
+      const prevSnoozed = task.snoozedUntil;
+      advancePast(task.id);
+      try {
+        await changeTaskWorkflow(task, "snooze", { snoozedUntil: untilMs });
+        const untilLabel = formatSnoozeUntilLabel(
+          untilMs,
+          Date.now(),
+          snoozeDateLabels,
+          i18n.language,
+        );
+        registerUndo(
+          t("tasks.toast.snoozedOne", { time: untilLabel }),
+          () =>
+            prevSnoozed && prevSnoozed > Date.now()
+              ? changeTaskWorkflow(task, "snooze", {
+                  snoozedUntil: prevSnoozed,
+                })
+              : changeTaskWorkflow(task, "unsnooze"),
+        );
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : String(error));
+      }
+    },
+    [advancePast, batchBusy, i18n.language, registerUndo, snoozeDateLabels, t],
+  );
+
+  const handleQuickUnsnooze = useCallback(
+    async (task: BoardTask) => {
+      if (batchBusy) return;
+      const prevSnoozed = task.snoozedUntil;
+      advancePast(task.id);
+      try {
+        await changeTaskWorkflow(task, "unsnooze");
+        if (prevSnoozed && prevSnoozed > Date.now()) {
+          registerUndo(t("tasks.toast.unsnoozedOne"), () =>
+            changeTaskWorkflow(task, "snooze", { snoozedUntil: prevSnoozed }),
+          );
+        }
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : String(error));
+      }
+    },
+    [advancePast, batchBusy, registerUndo, t],
+  );
+
+  const runBatchAccept = useCallback(
+    async (targets: BoardTask[]) => {
+      if (!targets.length || batchBusy) return;
+      setBatchBusy(true);
+      try {
+        const result = await batchChangeTaskWorkflow(targets, "accept");
+        if (result.updated > 0) {
+          const updatedIds = new Set(
+            result.results
+              .filter((entry) => entry.outcome === "updated")
+              .map((entry) => entry.id),
+          );
+          const applied = targets.filter((item) => updatedIds.has(item.id));
+          setSelectedIds(new Set());
+          registerUndo(
+            t("tasks.toast.acceptedCount", { count: result.updated }),
+            async () => {
+              await batchChangeTaskWorkflow(applied, "unaccept");
+            },
+          );
+        }
+        if (result.skipped > 0) {
+          toast.error(
+            t("tasks.batchPartialSkipped", { count: result.skipped }),
+          );
+        }
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : String(error));
+      } finally {
+        setBatchBusy(false);
+      }
+    },
+    [batchBusy, registerUndo, t],
+  );
+
+  const runBatchArchive = useCallback(
+    async (targets: BoardTask[]) => {
+      if (!targets.length || batchBusy) return;
+      setBatchBusy(true);
+      try {
+        const result = await batchChangeTaskWorkflow(targets, "close");
+        if (result.updated > 0) {
+          const updatedIds = new Set(
+            result.results
+              .filter((entry) => entry.outcome === "updated")
+              .map((entry) => entry.id),
+          );
+          const applied = targets.filter((item) => updatedIds.has(item.id));
+          setSelectedIds(new Set());
+          registerUndo(
+            t("tasks.toast.archivedCount", { count: result.updated }),
+            async () => {
+              await batchChangeTaskWorkflow(applied, "reopen");
+            },
+          );
+        }
+        if (result.skipped > 0) {
+          toast.error(
+            t("tasks.batchPartialSkipped", { count: result.skipped }),
+          );
+        }
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : String(error));
+      } finally {
+        setBatchBusy(false);
+        setBulkConfirm(undefined);
+      }
+    },
+    [batchBusy, registerUndo, t],
+  );
+
+  const runBatchSnooze = useCallback(
+    async (targets: BoardTask[], untilMs: number) => {
+      if (!targets.length || batchBusy) return;
+      setBatchSnoozeOpen(false);
+      setBatchBusy(true);
+      try {
+        const result = await batchChangeTaskWorkflow(targets, "snooze", {
+          snoozedUntil: untilMs,
+        });
+        if (result.updated > 0) {
+          const updatedIds = new Set(
+            result.results
+              .filter((entry) => entry.outcome === "updated")
+              .map((entry) => entry.id),
+          );
+          const applied = targets.filter((item) => updatedIds.has(item.id));
+          setSelectedIds(new Set());
+          const untilLabel = formatSnoozeUntilLabel(
+            untilMs,
+            Date.now(),
+            snoozeDateLabels,
+            i18n.language,
+          );
+          registerUndo(
+            t("tasks.toast.snoozedCount", {
+              count: result.updated,
+              time: untilLabel,
+            }),
+            async () => {
+              await batchChangeTaskWorkflow(applied, "unsnooze");
+            },
+          );
+        }
+        if (result.skipped > 0) {
+          toast.error(
+            t("tasks.batchPartialSkipped", { count: result.skipped }),
+          );
+        }
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : String(error));
+      } finally {
+        setBatchBusy(false);
+      }
+    },
+    [batchBusy, i18n.language, registerUndo, snoozeDateLabels, t],
+  );
+
+  const runBatchUnsnooze = useCallback(
+    async (targets: BoardTask[]) => {
+      if (!targets.length || batchBusy) return;
+      setBatchBusy(true);
+      try {
+        const result = await batchChangeTaskWorkflow(targets, "unsnooze");
+        if (result.updated > 0) {
+          setSelectedIds(new Set());
+          toast(t("tasks.toast.unsnoozedCount", { count: result.updated }));
+        }
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : String(error));
+      } finally {
+        setBatchBusy(false);
+      }
+    },
+    [batchBusy, t],
+  );
+
+  function toggleOne(id: string, checked: boolean, shiftKey: boolean) {
+    setSelectedIds((prev) => {
+      if (shiftKey && lastClickedIdRef.current) {
+        return computeRangeSelection(
+          orderedIds,
+          prev,
+          lastClickedIdRef.current,
+          id,
+          checked,
+        );
+      }
+      const next = new Set([...prev].filter((item) => visibleIds.has(item)));
+      if (checked) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+    lastClickedIdRef.current = id;
+  }
+
+  function toggleAll(checked: boolean) {
+    setSelectedIds(checked ? new Set(orderedIds) : new Set());
+  }
+
+  useEffect(() => {
+    if (!active) return;
+    function onKeyDown(event: KeyboardEvent) {
+      if (
+        event.defaultPrevented ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.altKey ||
+        event.isComposing
+      ) {
+        return;
+      }
+      if (isEditableElement(event.target) || hasOpenOverlay()) return;
+      const key = event.key.toLowerCase();
+      if (key === "z") {
+        const entry = undoRef.current;
+        if (entry && entry.expiresAt > Date.now()) {
+          event.preventDefault();
+          undoRef.current = null;
+          void entry.run().catch((error: Error) => toast.error(error.message));
+        }
+        return;
+      }
+      if (!filtered.length) return;
+      if (key === "j") {
+        event.preventDefault();
+        const nextIndex = Math.min(filtered.length - 1, selectedIndex + 1);
+        if (filtered[nextIndex]) setSelectedId(filtered[nextIndex].id);
+        return;
+      }
+      if (key === "k") {
+        event.preventDefault();
+        const prevIndex = Math.max(0, selectedIndex - 1);
+        if (filtered[prevIndex]) setSelectedId(filtered[prevIndex].id);
+        return;
+      }
+      if (!activeTask) return;
+      if (key === "a") {
+        const reason =
+          tab === "snoozed"
+            ? "snoozed"
+            : taskInboxReason(activeTask, requestRunIds, nowMs);
+        if (
+          activeTask.status === "unconfirmed" ||
+          reason === "snoozed" ||
+          tab === "snoozed"
+        ) {
+          event.preventDefault();
+          if (tab === "snoozed") void handleQuickUnsnooze(activeTask);
+          else void handleQuickAccept(activeTask);
+        }
+        return;
+      }
+      if (key === "e") {
+        if (activeTask.status !== "closed") {
+          event.preventDefault();
+          void handleQuickArchive(activeTask);
+        }
+        return;
+      }
+      if (key === "h") {
+        if (canSnoozeTask(activeTask)) {
+          event.preventDefault();
+          setDetailSnoozeOpen(true);
+        }
+        return;
+      }
+      if (key === "d") {
+        if (assignTriggerRef.current) {
+          event.preventDefault();
+          assignTriggerRef.current();
+        }
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [
+    active,
+    activeTask,
+    filtered,
+    handleQuickAccept,
+    handleQuickArchive,
+    handleQuickUnsnooze,
+    nowMs,
+    requestRunIds,
+    selectedIndex,
+    tab,
+  ]);
 
   function rowPreview(task: BoardTask, reason: InboxReason) {
     if (reason === "request" && task.execution?.runId) {
@@ -148,9 +674,12 @@ export function TaskInbox({
     }
     if (task.queue?.error) return task.queue.error;
     if (task.body) return task.body.split("\n")[0];
+    if (task.summary) return task.summary.split("\n")[0];
     if (task.agent?.name) return task.agent.name;
     return task.noteTitle ?? "";
   }
+
+  const showSnoozedTab = allSnoozed.length > 0 || tab === "snoozed";
 
   return (
     <section className="task-inbox-page" aria-label={t("tasks.focus.inbox")}>
@@ -161,58 +690,289 @@ export function TaskInbox({
             aria-hidden="true"
           />
           <h1>{t("tasks.focus.inbox")}</h1>
-          <span className="task-board-total">
-            {t("tasks.inboxPendingCount", { count: allInbox.length })}
-          </span>
-        </div>
-        <div className="task-inbox-topbar-right">
-          {activeCategories.length > 1 ? (
+          {showSnoozedTab ? (
             <ToggleGroup
               type="single"
               variant="outline"
               size="sm"
               spacing={0}
               className="task-segmented-toggle"
-              aria-label={t("tasks.filter")}
-              value={reasonFilter}
+              aria-label={t("tasks.inboxTabs")}
+              value={tab}
               onValueChange={(value) => {
-                if (value) setReasonFilter(value as InboxReason | "all");
+                if (value === "inbox" || value === "snoozed") {
+                  setTab(value);
+                  setSelectedIds(new Set());
+                  setSelectedId(undefined);
+                }
               }}
             >
-              <ToggleGroupItem value="all">
-                {t("tasks.allView")}
+              <ToggleGroupItem value="inbox">
+                {t("tasks.inboxTab.pending")}
+                <span className="ml-1 text-[11px] opacity-70 tabular-nums">
+                  {allInbox.length}
+                </span>
               </ToggleGroupItem>
-              {activeCategories.map((reason) => (
-                <ToggleGroupItem key={reason} value={reason}>
-                  {t("tasks.inboxReason." + reason)}
-                  <span className="ml-1 text-[11px] opacity-70 tabular-nums">
-                    {reasonCounts[reason]}
-                  </span>
-                </ToggleGroupItem>
-              ))}
+              <ToggleGroupItem value="snoozed">
+                {t("tasks.inboxTab.snoozed")}
+                <span className="ml-1 text-[11px] opacity-70 tabular-nums">
+                  {allSnoozed.length}
+                </span>
+              </ToggleGroupItem>
             </ToggleGroup>
           ) : (
-            <span className="task-inbox-subtitle">
-              {t("tasks.inboxSubtitle")}
+            <span className="task-board-total">
+              {t("tasks.inboxPendingCount", { count: allInbox.length })}
             </span>
+          )}
+        </div>
+        <div className="task-inbox-topbar-right">
+          {tab === "inbox" ? (
+            activeCategories.length > 1 ? (
+              <ToggleGroup
+                type="single"
+                variant="outline"
+                size="sm"
+                spacing={0}
+                className="task-segmented-toggle"
+                aria-label={t("tasks.filter")}
+                value={reasonFilter}
+                onValueChange={(value) => {
+                  if (value) {
+                    setReasonFilter(value as InboxReason | "all");
+                    setSelectedIds(new Set());
+                  }
+                }}
+              >
+                <ToggleGroupItem value="all">
+                  {t("tasks.allView")}
+                </ToggleGroupItem>
+                {activeCategories.map((reason) => (
+                  <ToggleGroupItem key={reason} value={reason}>
+                    {t("tasks.inboxReason." + reason)}
+                    <span className="ml-1 text-[11px] opacity-70 tabular-nums">
+                      {reasonCounts[reason]}
+                    </span>
+                  </ToggleGroupItem>
+                ))}
+              </ToggleGroup>
+            ) : (
+              <span className="task-inbox-subtitle">
+                {t("tasks.inboxSubtitle")}
+              </span>
+            )
+          ) : (
+            <span className="task-inbox-subtitle">
+              {t("tasks.snooze.tabHint")}
+            </span>
+          )}
+          {filtered.length > 0 && (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  disabled={batchBusy}
+                  aria-label={t("tasks.inboxMoreActions")}
+                  title={t("tasks.inboxMoreActions")}
+                >
+                  <Ellipsis />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-56">
+                {tab === "inbox" && unconfirmedInView.length > 0 && (
+                  <>
+                    <DropdownMenuItem
+                      onSelect={() => void runBatchAccept(unconfirmedInView)}
+                    >
+                      <CheckCheck />
+                      {t("tasks.inboxBulk.acceptUnconfirmed", {
+                        count: unconfirmedInView.length,
+                      })}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      onSelect={() => {
+                        if (unconfirmedInView.length === 1) {
+                          void runBatchArchive(unconfirmedInView);
+                        } else {
+                          setBulkConfirm({
+                            title: t(
+                              "tasks.inboxBulk.archiveUnconfirmedTitle",
+                              { count: unconfirmedInView.length },
+                            ),
+                            description: t(
+                              "tasks.inboxBulk.archiveUnconfirmedDesc",
+                              { count: unconfirmedInView.length },
+                            ),
+                            targets: unconfirmedInView,
+                          });
+                        }
+                      }}
+                    >
+                      <Archive />
+                      {t("tasks.inboxBulk.archiveUnconfirmed", {
+                        count: unconfirmedInView.length,
+                      })}
+                    </DropdownMenuItem>
+                    {filtered.length > unconfirmedInView.length && (
+                      <DropdownMenuSeparator />
+                    )}
+                  </>
+                )}
+                {tab === "snoozed" && (
+                  <>
+                    <DropdownMenuItem
+                      onSelect={() => void runBatchUnsnooze(filtered)}
+                    >
+                      <AlarmClockOff />
+                      {t("tasks.inboxBulk.wakeAllSnoozed", {
+                        count: filtered.length,
+                      })}
+                    </DropdownMenuItem>
+                    <DropdownMenuSeparator />
+                  </>
+                )}
+                <DropdownMenuItem
+                  onSelect={() => {
+                    if (filtered.length === 1) {
+                      void runBatchArchive(filtered);
+                    } else {
+                      setBulkConfirm({
+                        title: t("tasks.inboxBulk.archiveAllTitle", {
+                          count: filtered.length,
+                        }),
+                        description: t("tasks.inboxBulk.archiveAllDesc", {
+                          count: filtered.length,
+                        }),
+                        targets: filtered,
+                      });
+                    }
+                  }}
+                >
+                  <Archive />
+                  {t("tasks.inboxBulk.archiveAll", {
+                    count: filtered.length,
+                  })}
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
           )}
         </div>
       </header>
 
       <div className="task-inbox">
         <div className="task-inbox-list-pane">
+          {filtered.length > 0 && (
+            <div className="task-inbox-list-toolbar">
+              <Checkbox
+                aria-label={t("tasks.selectAllTasks")}
+                checked={
+                  allChecked ? true : someChecked ? "indeterminate" : false
+                }
+                onCheckedChange={(checked) => toggleAll(checked === true)}
+              />
+              <span className="task-inbox-list-toolbar-label tabular-nums">
+                {selectedTasks.length > 0
+                  ? t("tasks.batchSelected", { count: selectedTasks.length })
+                  : t("tasks.boardTotal", { count: filtered.length })}
+              </span>
+              {selectedTasks.length > 0 && (
+                <div className="task-inbox-list-toolbar-actions">
+                  {tab === "inbox" && unconfirmedSelected.length > 0 && (
+                    <Button
+                      type="button"
+                      size="xs"
+                      disabled={batchBusy}
+                      onClick={() => void runBatchAccept(unconfirmedSelected)}
+                    >
+                      <Check data-icon="inline-start" />
+                      {t("tasks.batchAccept")}
+                    </Button>
+                  )}
+                  {tab === "snoozed" && (
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      disabled={batchBusy}
+                      onClick={() => void runBatchUnsnooze(selectedTasks)}
+                    >
+                      <AlarmClockOff data-icon="inline-start" />
+                      {t("tasks.snooze.wakeNow")}
+                    </Button>
+                  )}
+                  {tab === "inbox" && snoozableSelected.length > 0 && (
+                    <TaskSnoozeMenu
+                      open={batchSnoozeOpen}
+                      onOpenChange={setBatchSnoozeOpen}
+                      nowMs={nowMs}
+                      disabled={batchBusy}
+                      align="start"
+                      side="bottom"
+                      onSnooze={(untilMs) =>
+                        void runBatchSnooze(snoozableSelected, untilMs)
+                      }
+                    >
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        disabled={batchBusy}
+                        aria-label={t("tasks.batchSnooze")}
+                        title={t("tasks.batchSnooze")}
+                      >
+                        <AlarmClock className="size-3.5" />
+                      </Button>
+                    </TaskSnoozeMenu>
+                  )}
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    disabled={batchBusy}
+                    onClick={() => void runBatchArchive(selectedTasks)}
+                  >
+                    <Archive data-icon="inline-start" />
+                    {t("tasks.batchArchive")}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="icon-xs"
+                    variant="ghost"
+                    disabled={batchBusy}
+                    aria-label={t("tasks.clearSelection")}
+                    onClick={() => setSelectedIds(new Set())}
+                  >
+                    <X className="size-3.5" />
+                  </Button>
+                </div>
+              )}
+            </div>
+          )}
+
           {filtered.length === 0 ? (
             <div className="task-inbox-empty">
               <Empty>
                 <EmptyMedia variant="icon">
-                  <CircleCheck />
+                  {tab === "snoozed" ? <AlarmClock /> : <CircleCheck />}
                 </EmptyMedia>
                 <EmptyTitle>
-                  {t(term ? "tasks.noMatches" : "tasks.inboxEmpty")}
+                  {t(
+                    term
+                      ? "tasks.noMatches"
+                      : tab === "snoozed"
+                        ? "tasks.snooze.empty"
+                        : "tasks.inboxEmpty",
+                  )}
                 </EmptyTitle>
                 {!term && (
                   <EmptyDescription>
-                    {t("tasks.inboxEmptyDescription")}
+                    {t(
+                      tab === "snoozed"
+                        ? "tasks.snooze.emptyDescription"
+                        : "tasks.inboxEmptyDescription",
+                    )}
                   </EmptyDescription>
                 )}
               </Empty>
@@ -220,20 +980,57 @@ export function TaskInbox({
           ) : (
             <ul className="task-inbox-items" role="list">
               {filtered.map((task) => {
-                const reason = taskInboxReason(task, requestRunIds) ?? "review";
+                const reason =
+                  tab === "snoozed"
+                    ? "snoozed"
+                    : (taskInboxReason(task, requestRunIds, nowMs) ?? "review");
                 const isCurrent = task.id === activeTask?.id;
-                const preview = rowPreview(task, reason);
+                const isChecked = selectedIds.has(task.id);
+                const preview =
+                  tab === "snoozed" && task.snoozedUntil
+                    ? t("tasks.snooze.untilLabel", {
+                        time: formatSnoozeUntilLabel(
+                          task.snoozedUntil,
+                          nowMs,
+                          snoozeDateLabels,
+                          i18n.language,
+                        ),
+                      })
+                    : rowPreview(task, reason);
                 const chipStatus =
                   reason === "attention" ||
                   (reason === "deadline" && task.deadline?.urgency === "overdue")
                     ? "failed"
                     : reason === "request" ||
                         reason === "review" ||
-                        reason === "deadline"
+                        reason === "deadline" ||
+                        reason === "snoozed"
                       ? "attention"
                       : "todo";
+                const canQuickAccept =
+                  tab === "inbox" &&
+                  (task.status === "unconfirmed" || reason === "snoozed");
                 return (
-                  <li key={task.id}>
+                  <li
+                    key={task.id}
+                    className="task-inbox-row"
+                    data-current={isCurrent || undefined}
+                    data-checked={isChecked || undefined}
+                    data-selecting={selectedTasks.length > 0 || undefined}
+                  >
+                    <Checkbox
+                      className="task-inbox-row-check"
+                      aria-label={t("tasks.selectTask", { title: task.title })}
+                      checked={isChecked}
+                      onClick={(event) => {
+                        lastShiftRef.current = event.shiftKey;
+                      }}
+                      onCheckedChange={(value) => {
+                        const shift = lastShiftRef.current;
+                        lastShiftRef.current = false;
+                        toggleOne(task.id, value === true, shift);
+                      }}
+                    />
                     <button
                       type="button"
                       className="task-inbox-item"
@@ -247,10 +1044,17 @@ export function TaskInbox({
                             className="task-status-chip"
                             data-status={chipStatus}
                           >
-                            {reason === "deadline" &&
-                            task.deadline?.urgency === "overdue"
-                              ? t("tasks.inboxReason.overdue")
-                              : t("tasks.inboxReason." + reason)}
+                            {tab === "snoozed" && task.snoozedUntil
+                              ? formatSnoozeUntilLabel(
+                                  task.snoozedUntil,
+                                  nowMs,
+                                  snoozeDateLabels,
+                                  i18n.language,
+                                )
+                              : reason === "deadline" &&
+                                  task.deadline?.urgency === "overdue"
+                                ? t("tasks.inboxReason.overdue")
+                                : t("tasks.inboxReason." + reason)}
                           </span>
                           {task.deadline && reason !== "deadline" && (
                             <TaskDeadlineBadge
@@ -286,10 +1090,87 @@ export function TaskInbox({
                         </div>
                       )}
                     </button>
+                    <div className="task-inbox-row-quick">
+                      {canQuickAccept && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon-xs"
+                          disabled={batchBusy}
+                          aria-label={
+                            task.status === "unconfirmed"
+                              ? t("tasks.acceptTask")
+                              : t("tasks.snooze.acknowledge")
+                          }
+                          title={
+                            task.status === "unconfirmed"
+                              ? t("tasks.acceptTask")
+                              : t("tasks.snooze.acknowledge")
+                          }
+                          onClick={() => void handleQuickAccept(task)}
+                        >
+                          <Check className="size-3.5" />
+                        </Button>
+                      )}
+                      {tab === "snoozed" ? (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon-xs"
+                          disabled={batchBusy}
+                          aria-label={t("tasks.snooze.wakeNow")}
+                          title={t("tasks.snooze.wakeNow")}
+                          onClick={() => void handleQuickUnsnooze(task)}
+                        >
+                          <AlarmClockOff className="size-3.5" />
+                        </Button>
+                      ) : (
+                        canSnoozeTask(task) && (
+                          <TaskSnoozeMenu
+                            nowMs={nowMs}
+                            snoozedUntil={task.snoozedUntil}
+                            disabled={batchBusy}
+                            align="end"
+                            side="bottom"
+                            onSnooze={(untilMs) =>
+                              void handleQuickSnooze(task, untilMs)
+                            }
+                          >
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon-xs"
+                              disabled={batchBusy}
+                              aria-label={t("tasks.snooze.action")}
+                              title={t("tasks.snooze.action")}
+                            >
+                              <AlarmClock className="size-3.5" />
+                            </Button>
+                          </TaskSnoozeMenu>
+                        )
+                      )}
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-xs"
+                        disabled={batchBusy}
+                        aria-label={t("tasks.archiveItem")}
+                        title={t("tasks.archiveItem")}
+                        onClick={() => void handleQuickArchive(task)}
+                      >
+                        <Archive className="size-3.5" />
+                      </Button>
+                    </div>
                   </li>
                 );
               })}
             </ul>
+          )}
+
+          {filtered.length > 0 && selectedTasks.length === 0 && (
+            <div className="task-inbox-shortcut-hint" aria-hidden="true">
+              {t("tasks.inboxShortcutsHint")}
+            </div>
           )}
         </div>
 
@@ -306,6 +1187,58 @@ export function TaskInbox({
               agentMetrics={agentMetrics}
               localDeadline={deadlinesById?.get(activeTask.id)}
               reminderSettings={reminderSettings}
+              nowMs={nowMs}
+              snoozeOpen={detailSnoozeOpen}
+              onSnoozeOpenChange={setDetailSnoozeOpen}
+              assignTriggerRef={assignTriggerRef}
+              onTriageAction={(action, meta) => {
+                if (
+                  action === "accept" ||
+                  action === "close" ||
+                  action === "snooze" ||
+                  action === "unsnooze" ||
+                  action === "delete" ||
+                  action === "complete" ||
+                  action === "enqueue"
+                ) {
+                  advancePast(activeTask.id);
+                }
+                if (action === "close") {
+                  undoRef.current = {
+                    expiresAt: Date.now() + 10_000,
+                    run: () => changeTaskWorkflow(activeTask, "reopen"),
+                  };
+                } else if (action === "accept") {
+                  undoRef.current = {
+                    expiresAt: Date.now() + 10_000,
+                    run: () => changeTaskWorkflow(activeTask, "unaccept"),
+                  };
+                } else if (action === "snooze") {
+                  const prev = meta?.previousSnoozedUntil;
+                  undoRef.current = {
+                    expiresAt: Date.now() + 10_000,
+                    run: () =>
+                      prev && prev > Date.now()
+                        ? changeTaskWorkflow(activeTask, "snooze", {
+                            snoozedUntil: prev,
+                          })
+                        : changeTaskWorkflow(activeTask, "unsnooze"),
+                  };
+                } else if (
+                  action === "unsnooze" &&
+                  meta?.previousSnoozedUntil &&
+                  meta.previousSnoozedUntil > Date.now()
+                ) {
+                  const prev = meta.previousSnoozedUntil;
+                  undoRef.current = {
+                    expiresAt: Date.now() + 10_000,
+                    run: () =>
+                      changeTaskWorkflow(activeTask, "snooze", {
+                        snoozedUntil: prev,
+                      }),
+                  };
+                }
+              }}
               onPrev={
                 selectedIndex > 0
                   ? () => setSelectedId(filtered[selectedIndex - 1].id)
@@ -326,14 +1259,54 @@ export function TaskInbox({
             <div className="task-inbox-empty">
               <Empty>
                 <EmptyMedia variant="icon">
-                  <CircleCheck />
+                  {tab === "snoozed" ? <AlarmClock /> : <CircleCheck />}
                 </EmptyMedia>
-                <EmptyTitle>{t("tasks.inboxEmpty")}</EmptyTitle>
+                <EmptyTitle>
+                  {t(
+                    tab === "snoozed"
+                      ? "tasks.snooze.empty"
+                      : "tasks.inboxEmpty",
+                  )}
+                </EmptyTitle>
               </Empty>
             </div>
           )}
         </div>
       </div>
+
+      <Dialog
+        open={!!bulkConfirm}
+        onOpenChange={(open) => {
+          if (!open && !batchBusy) setBulkConfirm(undefined);
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{bulkConfirm?.title}</DialogTitle>
+            <DialogDescription>{bulkConfirm?.description}</DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={batchBusy}
+              onClick={() => setBulkConfirm(undefined)}
+            >
+              {t("common.cancel")}
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              disabled={batchBusy}
+              onClick={() => {
+                if (bulkConfirm) void runBatchArchive(bulkConfirm.targets);
+              }}
+            >
+              {t("tasks.batchArchive")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </section>
   );
 }

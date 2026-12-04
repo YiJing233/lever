@@ -1,6 +1,14 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MutableRefObject,
+} from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import {
+  AlarmClock,
+  AlarmClockOff,
   AlertTriangle,
   ArrowUpRight,
   Bell,
@@ -52,8 +60,14 @@ import { AgentAvatar } from "@/features/agents/AgentAvatar";
 import type { OpenRun } from "@/features/chat/DelegatedTasks";
 import { RequestCard } from "@/features/chat/RequestCard";
 import { TaskActivity } from "./TaskActivity";
-import { TaskBoardActions } from "./TaskBoardActions";
+import { TaskBoardActions, type TaskBoardActionKind } from "./TaskBoardActions";
 import { TaskAssignee } from "./TaskAssignee";
+import { TaskSnoozeMenu } from "./TaskSnoozeMenu";
+import {
+  formatSnoozeUntilLabel,
+  isTaskSnoozeEnded,
+  isTaskSnoozed,
+} from "./taskTriageLogic";
 import {
   defaultReminderSettings,
   formatDeadlineFull,
@@ -84,7 +98,7 @@ import {
   taskNoteSchema,
   taskStatus,
 } from "./taskDocument";
-import { useTaskWorkflowUpdate } from "./taskWorkflow";
+import { changeTaskWorkflow, useTaskWorkflowUpdate } from "./taskWorkflow";
 import { useTaskDispatch, type TaskTarget } from "./useTaskDispatch";
 import { taskNoteQuery } from "./noteQueries";
 import {
@@ -102,7 +116,12 @@ export function BoardTaskDetail({
   agentMetrics,
   localDeadline,
   reminderSettings = defaultReminderSettings,
+  nowMs = Date.now(),
   embedded = false,
+  snoozeOpen,
+  onSnoozeOpenChange,
+  assignTriggerRef,
+  onTriageAction,
   onClose,
   onPrev,
   onNext,
@@ -120,7 +139,19 @@ export function BoardTaskDetail({
   agentMetrics?: Map<string, AgentQueueMetrics>;
   localDeadline?: TaskDeadline;
   reminderSettings?: TaskReminderSettings;
+  nowMs?: number;
   embedded?: boolean;
+  snoozeOpen?: boolean;
+  onSnoozeOpenChange?: (open: boolean) => void;
+  assignTriggerRef?: MutableRefObject<(() => void) | null>;
+  onTriageAction?: (
+    action:
+      | TaskBoardActionKind
+      | "accept"
+      | "complete"
+      | "enqueue",
+    meta?: { previousSnoozedUntil?: number; snoozedUntil?: number },
+  ) => void;
   onClose?: () => void;
   onPrev?: () => void;
   onNext?: () => void;
@@ -187,9 +218,9 @@ export function BoardTaskDetail({
   }[record];
   const task = written ?? external ?? workItem ?? automation;
   const queue = !execution ? workflow?.queue : undefined;
-  const status =
-    task &&
-    taskStatus(task, execution, workflow, !!workItem?.createdByAgentId);
+  const proposed =
+    !!workItem?.createdByAgentId || external?.intakeMode === "triage";
+  const status = task && taskStatus(task, execution, workflow, proposed);
   const agentId =
     execution?.agentId ??
     queue?.agentId ??
@@ -199,6 +230,16 @@ export function BoardTaskDetail({
   const project =
     written?.issue?.repository || note?.project || workItem?.project || "";
   const canAssign = !!status && canHandOffTask({ record, status, execution });
+  useEffect(() => {
+    if (!assignTriggerRef) return;
+    assignTriggerRef.current = canAssign ? () => setAssigning(true) : null;
+    return () => {
+      assignTriggerRef.current = null;
+    };
+  }, [assignTriggerRef, canAssign]);
+  const snoozedUntil = workflow?.snoozedUntil || undefined;
+  const activeSnooze = !!status && isTaskSnoozed({ status, snoozedUntil }, nowMs);
+  const snoozeEnded = !!status && isTaskSnoozeEnded({ status, snoozedUntil }, nowMs);
   const canEditWorkItem =
     record === "workItem" && !!workItem && !execution && !queue;
   const canHaveDeadline = record !== "automation";
@@ -399,17 +440,21 @@ export function BoardTaskDetail({
     pendingRequests.length === 0;
 
   async function acceptAndEnqueue() {
-    if (!workItem) return;
+    if (record !== "workItem" && record !== "external") return;
+    const preferredAgentId = workItem?.assigneeAgentId;
     const directAgent =
-      activeAgents.find((a) => a.id === workItem.assigneeAgentId) ??
+      (preferredAgentId
+        ? activeAgents.find((a) => a.id === preferredAgentId)
+        : undefined) ??
       (activeAgents.length === 1 ? activeAgents[0] : undefined);
     if (!directAgent) {
       setAssigning(true);
       return;
     }
     try {
-      await dispatch({ id, record: "workItem" }, { agentId: directAgent.id });
+      await dispatch({ id, record }, { agentId: directAgent.id });
       toast.success(t("tasks.enqueuedTo", { name: directAgent.name }));
+      onTriageAction?.("enqueue");
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
     }
@@ -1030,6 +1075,144 @@ export function BoardTaskDetail({
                 </>
               )}
             </div>
+            {activeSnooze && snoozedUntil && (
+              <div className="task-detail-snooze-banner" data-state="active">
+                <span className="task-detail-deadline-banner-text tabular-nums">
+                  <AlarmClock className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span className="truncate">
+                    {t("tasks.snooze.untilBanner", {
+                      time: formatSnoozeUntilLabel(
+                        snoozedUntil,
+                        nowMs,
+                        {
+                          today: t("tasks.deadline.today"),
+                          tomorrow: t("tasks.deadline.tomorrow"),
+                        },
+                        i18n.language,
+                      ),
+                    })}
+                  </span>
+                </span>
+                <div className="task-detail-deadline-banner-actions">
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    disabled={actionsDisabled}
+                    onClick={() => {
+                      const prev = snoozedUntil;
+                      workflowUpdate.mutate("unsnooze", {
+                        onSuccess: () => {
+                          if (prev && prev > Date.now()) {
+                            toast(t("tasks.toast.unsnoozedOne"), {
+                              duration: 10_000,
+                              action: {
+                                label: t("tasks.undo"),
+                                onClick: () => {
+                                  void changeTaskWorkflow(target, "snooze", {
+                                    snoozedUntil: prev,
+                                  }).catch((err: Error) =>
+                                    toast.error(err.message),
+                                  );
+                                },
+                              },
+                            });
+                          }
+                          onTriageAction?.("unsnooze", {
+                            previousSnoozedUntil: prev,
+                          });
+                        },
+                        onError: (err) => toast.error(err.message),
+                      });
+                    }}
+                  >
+                    <AlarmClockOff data-icon="inline-start" />
+                    {t("tasks.snooze.wakeNow")}
+                  </Button>
+                </div>
+              </div>
+            )}
+            {snoozeEnded && (
+              <div className="task-detail-snooze-banner" data-state="ended">
+                <span className="task-detail-deadline-banner-text">
+                  <AlarmClock className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span className="truncate">{t("tasks.snooze.endedBanner")}</span>
+                </span>
+                <div className="task-detail-deadline-banner-actions">
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    disabled={actionsDisabled}
+                    onClick={() => {
+                      workflowUpdate.mutate("unsnooze", {
+                        onSuccess: () => {
+                          onTriageAction?.("unsnooze");
+                        },
+                        onError: (err) => toast.error(err.message),
+                      });
+                    }}
+                  >
+                    <Check data-icon="inline-start" />
+                    {t("tasks.snooze.acknowledge")}
+                  </Button>
+                  <TaskSnoozeMenu
+                    nowMs={nowMs}
+                    disabled={actionsDisabled}
+                    align="end"
+                    side="bottom"
+                    onSnooze={(untilMs) => {
+                      workflowUpdate.mutate(
+                        { action: "snooze", snoozedUntil: untilMs },
+                        {
+                          onSuccess: () => {
+                            const untilLabel = formatSnoozeUntilLabel(
+                              untilMs,
+                              Date.now(),
+                              {
+                                today: t("tasks.deadline.today"),
+                                tomorrow: t("tasks.deadline.tomorrow"),
+                              },
+                              i18n.language,
+                            );
+                            toast(
+                              t("tasks.toast.snoozedOne", { time: untilLabel }),
+                              {
+                                duration: 10_000,
+                                action: {
+                                  label: t("tasks.undo"),
+                                  onClick: () => {
+                                    void changeTaskWorkflow(
+                                      target,
+                                      "unsnooze",
+                                    ).catch((err: Error) =>
+                                      toast.error(err.message),
+                                    );
+                                  },
+                                },
+                              },
+                            );
+                            onTriageAction?.("snooze", {
+                              snoozedUntil: untilMs,
+                            });
+                          },
+                          onError: (err) => toast.error(err.message),
+                        },
+                      );
+                    }}
+                  >
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      disabled={actionsDisabled}
+                    >
+                      {t("tasks.snooze.again")}
+                    </Button>
+                  </TaskSnoozeMenu>
+                </div>
+              </div>
+            )}
             {canEditDeadline && effectiveDeadline?.attentionActive && (
               <div
                 className="task-detail-deadline-banner"
@@ -1207,9 +1390,19 @@ export function BoardTaskDetail({
             <TaskBoardActions
               task={{ ...target, title: task.title }}
               status={status}
+              snoozedUntil={snoozedUntil}
+              nowMs={nowMs}
+              snoozeOpen={snoozeOpen}
+              onSnoozeOpenChange={onSnoozeOpenChange}
               disabled={actionsDisabled}
               inline
-              onDeleted={onClose}
+              onDeleted={() => {
+                onTriageAction?.("delete");
+                onClose?.();
+              }}
+              onActionApplied={(action, meta) => {
+                onTriageAction?.(action, meta);
+              }}
             />
             <TaskDetailActions
               task={{ title: task.title, status }}
@@ -1228,19 +1421,44 @@ export function BoardTaskDetail({
                 !actionsDisabled &&
                 !workflow?.queue &&
                 !hasUnfinishedTaskRun(execution)
-                  ? () => update.mutate(true)
+                  ? () =>
+                      update.mutate(true, {
+                        onSuccess: () => onTriageAction?.("complete"),
+                      })
                   : undefined
               }
               onReopen={
                 actionsDisabled
                   ? undefined
                   : status === "closed"
-                    ? () => workflowUpdate.mutate("reopen")
+                    ? () =>
+                        workflowUpdate.mutate("reopen", {
+                          onSuccess: () => onTriageAction?.("reopen"),
+                        })
                     : () => update.mutate(false)
               }
               onAccept={
                 !actionsDisabled && status === "unconfirmed"
-                  ? () => workflowUpdate.mutate("accept")
+                  ? () =>
+                      workflowUpdate.mutate("accept", {
+                        onSuccess: () => {
+                          toast(t("tasks.toast.acceptedOne"), {
+                            duration: 10_000,
+                            action: {
+                              label: t("tasks.undo"),
+                              onClick: () => {
+                                void changeTaskWorkflow(
+                                  target,
+                                  "unaccept",
+                                ).catch((err: Error) =>
+                                  toast.error(err.message),
+                                );
+                              },
+                            },
+                          });
+                          onTriageAction?.("accept");
+                        },
+                      })
                   : undefined
               }
               onAcceptAndEnqueue={

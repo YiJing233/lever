@@ -1,6 +1,9 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { useDraggable, type ClientRect } from "@dnd-kit/core";
 import {
+  AlarmClock,
+  Archive,
+  ArchiveRestore,
   ArrowUpRight,
   Check,
   Clock,
@@ -12,7 +15,6 @@ import {
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
-import { api, queryClient } from "@/api/client";
 import type {
   Agent,
   TaskDeadlineInput,
@@ -35,6 +37,14 @@ import { TaskDeadlineBadge } from "./TaskDeadlineBadge";
 import { defaultReminderSettings } from "./taskDeadlines";
 import { extractTaskDetails } from "./taskDetailSummary";
 import { TaskPriorityIcon } from "./TaskPriorityIcon";
+import { TaskSnoozeMenu } from "./TaskSnoozeMenu";
+import {
+  canSnoozeTask,
+  computeRangeSelection,
+  formatSnoozeUntilLabel,
+  isTaskSnoozed,
+} from "./taskTriageLogic";
+import { batchChangeTaskWorkflow } from "./taskWorkflow";
 import {
   canHandOffTask,
   compareTasksByDeadline,
@@ -102,7 +112,7 @@ export function TaskListView({
   onQuickComplete?: (task: BoardTask) => void;
   onChangeDeadline?: (task: BoardTask, next: TaskDeadlineInput | null) => void;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const dispatch = useTaskDispatch();
   const activeAgents = useMemo(
     () => agents.filter((agent) => !agent.archived),
@@ -110,7 +120,9 @@ export function TaskListView({
   );
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [enqueueOpen, setEnqueueOpen] = useState(false);
+  const [snoozeOpen, setSnoozeOpen] = useState(false);
   const [batchBusy, setBatchBusy] = useState(false);
+  const lastClickedIdRef = useRef<string | undefined>(undefined);
 
   const visibleIds = useMemo(() => new Set(tasks.map((item) => item.id)), [tasks]);
   const selectedTasks = useMemo(
@@ -122,10 +134,22 @@ export function TaskListView({
   const someChecked =
     selectedTasks.length > 0 && selectedTasks.length < tasks.length;
 
+  const unconfirmedSelected = selectedTasks.filter(
+    (item) => item.status === "unconfirmed",
+  );
   const dispatchableSelected = selectedTasks.filter(canHandOffTask);
   const queuedSelected = selectedTasks.filter((item) => !!item.queue);
   const completableSelected = selectedTasks.filter(
     (item) => item.status === "todo" || item.status === "review",
+  );
+  const snoozableSelected = selectedTasks.filter((item) =>
+    canSnoozeTask(item),
+  );
+  const archivableSelected = selectedTasks.filter(
+    (item) => item.status !== "closed",
+  );
+  const closedSelected = selectedTasks.filter(
+    (item) => item.status === "closed",
   );
 
   const grouped = useMemo(() => {
@@ -203,17 +227,81 @@ export function TaskListView({
     return list;
   }, [tasks, group, sort, t]);
 
-  function toggleOne(id: string, checked: boolean) {
+  const orderedIds = useMemo(
+    () => grouped.flatMap((bucket) => bucket.items.map((item) => item.id)),
+    [grouped],
+  );
+
+  function toggleOne(id: string, checked: boolean, shiftKey = false) {
     setSelectedIds((prev) => {
+      if (shiftKey && lastClickedIdRef.current) {
+        return computeRangeSelection(
+          orderedIds,
+          prev,
+          lastClickedIdRef.current,
+          id,
+          checked,
+        );
+      }
       const next = new Set([...prev].filter((item) => visibleIds.has(item)));
       if (checked) next.add(id);
       else next.delete(id);
+      return next;
+    });
+    lastClickedIdRef.current = id;
+  }
+
+  function toggleGroup(items: BoardTask[], checked: boolean) {
+    setSelectedIds((prev) => {
+      const next = new Set([...prev].filter((item) => visibleIds.has(item)));
+      for (const item of items) {
+        if (checked) next.add(item.id);
+        else next.delete(item.id);
+      }
       return next;
     });
   }
 
   function toggleAll(checked: boolean) {
     setSelectedIds(checked ? new Set(tasks.map((item) => item.id)) : new Set());
+  }
+
+  async function batchAccept() {
+    if (!unconfirmedSelected.length || batchBusy) return;
+    const targets = [...unconfirmedSelected];
+    setBatchBusy(true);
+    try {
+      const result = await batchChangeTaskWorkflow(targets, "accept");
+      if (result.updated > 0) {
+        const updatedIds = new Set(
+          result.results
+            .filter((entry) => entry.outcome === "updated")
+            .map((entry) => entry.id),
+        );
+        const appliedTargets = targets.filter((item) =>
+          updatedIds.has(item.id),
+        );
+        setSelectedIds(new Set());
+        toast(t("tasks.toast.acceptedCount", { count: result.updated }), {
+          duration: 10_000,
+          action: {
+            label: t("tasks.undo"),
+            onClick: () => {
+              void batchChangeTaskWorkflow(appliedTargets, "unaccept").catch(
+                (error: Error) => toast.error(error.message),
+              );
+            },
+          },
+        });
+      }
+      if (result.skipped > 0) {
+        toast.error(t("tasks.batchPartialSkipped", { count: result.skipped }));
+      }
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : String(error));
+    } finally {
+      setBatchBusy(false);
+    }
   }
 
   async function batchEnqueueTo(agent: Agent) {
@@ -242,21 +330,16 @@ export function TaskListView({
     if (!queuedSelected.length || batchBusy) return;
     setBatchBusy(true);
     try {
-      for (const task of queuedSelected) {
-        if (!task.queue) continue;
-        await api(
-          "/tasks/workflows/" + task.id,
-          {
-            record: task.record,
-            noteId: task.noteId,
-            action: "withdraw",
-            queueId: task.queue.id,
-          },
-          "PATCH",
-        );
+      const targets = queuedSelected
+        .filter((task) => !!task.queue)
+        .map((task) => ({ ...task, queueId: task.queue!.id }));
+      const result = await batchChangeTaskWorkflow(targets, "withdraw");
+      if (result.updated > 0) {
+        setSelectedIds(new Set());
       }
-      await queryClient.invalidateQueries({ queryKey: ["task-workflows"] });
-      setSelectedIds(new Set());
+      if (result.skipped > 0) {
+        toast.error(t("tasks.batchPartialSkipped", { count: result.skipped }));
+      }
     } catch (error) {
       toast.error(error instanceof Error ? error.message : String(error));
     } finally {
@@ -272,6 +355,135 @@ export function TaskListView({
         await setTaskDoneState(task, true, t("tasks.sourceRemoved"));
       }
       setSelectedIds(new Set());
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : String(error));
+    } finally {
+      setBatchBusy(false);
+    }
+  }
+
+  async function batchSnooze(untilMs: number) {
+    if (!snoozableSelected.length || batchBusy) return;
+    const targets = [...snoozableSelected];
+    setSnoozeOpen(false);
+    setBatchBusy(true);
+    try {
+      const result = await batchChangeTaskWorkflow(targets, "snooze", {
+        snoozedUntil: untilMs,
+      });
+      if (result.updated > 0) {
+        const updatedIds = new Set(
+          result.results
+            .filter((entry) => entry.outcome === "updated")
+            .map((entry) => entry.id),
+        );
+        const appliedTargets = targets.filter((item) =>
+          updatedIds.has(item.id),
+        );
+        setSelectedIds(new Set());
+        const untilLabel = formatSnoozeUntilLabel(
+          untilMs,
+          Date.now(),
+          {
+            today: t("tasks.deadline.today"),
+            tomorrow: t("tasks.deadline.tomorrow"),
+          },
+          i18n.language,
+        );
+        toast(
+          t("tasks.toast.snoozedCount", {
+            count: result.updated,
+            time: untilLabel,
+          }),
+          {
+            duration: 10_000,
+            action: {
+              label: t("tasks.undo"),
+              onClick: () => {
+                void batchChangeTaskWorkflow(appliedTargets, "unsnooze").catch(
+                  (error: Error) => toast.error(error.message),
+                );
+              },
+            },
+          },
+        );
+      }
+      if (result.skipped > 0) {
+        toast.error(t("tasks.batchPartialSkipped", { count: result.skipped }));
+      }
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : String(error));
+    } finally {
+      setBatchBusy(false);
+    }
+  }
+
+  async function batchArchive() {
+    if (!archivableSelected.length || batchBusy) return;
+    const targets = [...archivableSelected];
+    setBatchBusy(true);
+    try {
+      const result = await batchChangeTaskWorkflow(targets, "close");
+      if (result.updated > 0) {
+        const updatedIds = new Set(
+          result.results
+            .filter((entry) => entry.outcome === "updated")
+            .map((entry) => entry.id),
+        );
+        const appliedTargets = targets.filter((item) =>
+          updatedIds.has(item.id),
+        );
+        setSelectedIds(new Set());
+        toast(t("tasks.toast.archivedCount", { count: result.updated }), {
+          duration: 10_000,
+          action: {
+            label: t("tasks.undo"),
+            onClick: () => {
+              void batchChangeTaskWorkflow(appliedTargets, "reopen").catch(
+                (error: Error) => toast.error(error.message),
+              );
+            },
+          },
+        });
+      }
+      if (result.skipped > 0) {
+        toast.error(t("tasks.batchPartialSkipped", { count: result.skipped }));
+      }
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : String(error));
+    } finally {
+      setBatchBusy(false);
+    }
+  }
+
+  async function batchReopen() {
+    if (!closedSelected.length || batchBusy) return;
+    const targets = [...closedSelected];
+    setBatchBusy(true);
+    try {
+      const result = await batchChangeTaskWorkflow(targets, "reopen");
+      if (result.updated > 0) {
+        const updatedIds = new Set(
+          result.results
+            .filter((entry) => entry.outcome === "updated")
+            .map((entry) => entry.id),
+        );
+        const appliedTargets = targets.filter((item) =>
+          updatedIds.has(item.id),
+        );
+        setSelectedIds(new Set());
+        toast(t("tasks.toast.restoredCount", { count: result.updated }), {
+          duration: 10_000,
+          action: {
+            label: t("tasks.undo"),
+            onClick: () => {
+              void batchChangeTaskWorkflow(appliedTargets, "close").catch(
+                (error: Error) => toast.error(error.message),
+              );
+            },
+          },
+        });
+      }
     } catch (error) {
       toast.error(error instanceof Error ? error.message : String(error));
     } finally {
@@ -320,6 +532,14 @@ export function TaskListView({
           const metrics = bucket.agent
             ? agentMetrics.get(bucket.agent.id)
             : undefined;
+          const groupSelectedCount = bucket.items.filter((item) =>
+            selectedIds.has(item.id),
+          ).length;
+          const groupAllChecked =
+            bucket.items.length > 0 &&
+            groupSelectedCount === bucket.items.length;
+          const groupSomeChecked =
+            groupSelectedCount > 0 && groupSelectedCount < bucket.items.length;
           return (
             <section
               key={bucket.key}
@@ -327,7 +547,21 @@ export function TaskListView({
               data-group-key={bucket.key}
             >
               <div className="task-list-group-bar">
-                <span className="task-list-check-spacer" aria-hidden="true" />
+                <Checkbox
+                  aria-label={t("tasks.selectGroupTasks", {
+                    label: bucket.label,
+                  })}
+                  checked={
+                    groupAllChecked
+                      ? true
+                      : groupSomeChecked
+                        ? "indeterminate"
+                        : false
+                  }
+                  onCheckedChange={(checked) =>
+                    toggleGroup(bucket.items, checked === true)
+                  }
+                />
                 <h2 className="task-list-group-head">
                   {bucket.statusDot ? (
                     <span
@@ -382,7 +616,9 @@ export function TaskListView({
                         : undefined,
                       nowMs,
                     )}
-                    onToggleCheck={(value) => toggleOne(task.id, value)}
+                    onToggleCheck={(value, shiftKey) =>
+                      toggleOne(task.id, value, shiftKey)
+                    }
                     onOpen={onOpen}
                     onAssign={onAssign}
                     onAccept={onAccept}
@@ -407,10 +643,26 @@ export function TaskListView({
           </span>
           <span className="task-batch-divider" aria-hidden="true" />
           <div className="task-batch-actions">
+            {unconfirmedSelected.length > 0 && (
+              <Button
+                size="xs"
+                disabled={batchBusy}
+                onClick={() => void batchAccept()}
+              >
+                <Check data-icon="inline-start" />
+                {t("tasks.batchAccept")}
+              </Button>
+            )}
             {dispatchableSelected.length > 0 && activeAgents.length > 0 && (
               <Popover open={enqueueOpen} onOpenChange={setEnqueueOpen}>
                 <PopoverTrigger asChild>
-                  <Button size="xs" disabled={batchBusy}>
+                  <Button
+                    size="xs"
+                    variant={
+                      unconfirmedSelected.length > 0 ? "outline" : "default"
+                    }
+                    disabled={batchBusy}
+                  >
                     <ArrowUpRight data-icon="inline-start" />
                     {t("tasks.batchEnqueue")}
                   </Button>
@@ -457,6 +709,44 @@ export function TaskListView({
                 {t("tasks.batchComplete")}
               </Button>
             )}
+            {snoozableSelected.length > 0 && (
+              <TaskSnoozeMenu
+                open={snoozeOpen}
+                onOpenChange={setSnoozeOpen}
+                nowMs={nowMs}
+                disabled={batchBusy}
+                align="center"
+                side="top"
+                onSnooze={(untilMs) => void batchSnooze(untilMs)}
+              >
+                <Button size="xs" variant="outline" disabled={batchBusy}>
+                  <AlarmClock data-icon="inline-start" />
+                  {t("tasks.batchSnooze")}
+                </Button>
+              </TaskSnoozeMenu>
+            )}
+            {archivableSelected.length > 0 && (
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={batchBusy}
+                onClick={() => void batchArchive()}
+              >
+                <Archive data-icon="inline-start" />
+                {t("tasks.batchArchive")}
+              </Button>
+            )}
+            {closedSelected.length > 0 && (
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={batchBusy}
+                onClick={() => void batchReopen()}
+              >
+                <ArchiveRestore data-icon="inline-start" />
+                {t("tasks.batchRestore")}
+              </Button>
+            )}
             <Button
               size="icon-xs"
               variant="ghost"
@@ -498,14 +788,15 @@ function TaskListRow({
   selected: boolean;
   activeDrag?: ActiveListDrag;
   waitState?: ReturnType<typeof queueWaitState>;
-  onToggleCheck: (checked: boolean) => void;
+  onToggleCheck: (checked: boolean, shiftKey: boolean) => void;
   onOpen: (task: TaskDispatchTarget, trigger: HTMLButtonElement) => void;
   onAssign: (task: TaskDispatchTarget, trigger: HTMLButtonElement) => void;
   onAccept?: (task: BoardTask) => void;
   onQuickComplete?: (task: BoardTask) => void;
   onChangeDeadline?: (task: BoardTask, next: TaskDeadlineInput | null) => void;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const shiftPressedRef = useRef(false);
   const dragId = task.queue?.id ?? `card:${task.id}`;
   const draggable =
     task.record !== "automation" &&
@@ -600,7 +891,14 @@ function TaskListRow({
         <Checkbox
           aria-label={t("tasks.selectTask", { title: task.title })}
           checked={checked}
-          onCheckedChange={(value) => onToggleCheck(value === true)}
+          onClick={(event) => {
+            shiftPressedRef.current = event.shiftKey;
+          }}
+          onCheckedChange={(value) => {
+            const shiftKey = shiftPressedRef.current;
+            shiftPressedRef.current = false;
+            onToggleCheck(value === true, shiftKey);
+          }}
         />
         <button
           ref={draggable ? setActivatorNodeRef : undefined}
@@ -635,6 +933,35 @@ function TaskListRow({
             {task.reference && (
               <span className="task-list-tag task-list-ref shrink-0">
                 {task.reference}
+              </span>
+            )}
+            {isTaskSnoozed(task, nowMs) && task.snoozedUntil && (
+              <span
+                className="task-list-tag task-list-snoozed-tag shrink-0 tabular-nums"
+                title={t("tasks.snooze.untilLabel", {
+                  time: formatSnoozeUntilLabel(
+                    task.snoozedUntil,
+                    nowMs,
+                    {
+                      today: t("tasks.deadline.today"),
+                      tomorrow: t("tasks.deadline.tomorrow"),
+                    },
+                    i18n.language,
+                  ),
+                })}
+              >
+                <AlarmClock className="size-3 shrink-0" aria-hidden="true" />
+                <span>
+                  {formatSnoozeUntilLabel(
+                    task.snoozedUntil,
+                    nowMs,
+                    {
+                      today: t("tasks.deadline.today"),
+                      tomorrow: t("tasks.deadline.tomorrow"),
+                    },
+                    i18n.language,
+                  )}
+                </span>
               </span>
             )}
           </span>
@@ -748,7 +1075,12 @@ function TaskListRow({
               <span>{t("tasks.complete")}</span>
             </Button>
           )}
-          <TaskBoardActions task={task} status={task.status} />
+          <TaskBoardActions
+            task={task}
+            status={task.status}
+            snoozedUntil={task.snoozedUntil}
+            nowMs={nowMs}
+          />
         </div>
       </div>
     </li>

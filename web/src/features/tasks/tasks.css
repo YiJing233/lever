@@ -3168,6 +3168,27 @@ button.task-agent-mention:is(:active, [aria-expanded="true"]) {
   color: var(--foreground);
   font-weight: 550;
 }
+.task-triage-pill {
+  flex: none;
+  height: 28px;
+  gap: 5px;
+  padding-inline: 9px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--foreground) 12%, transparent);
+  background: color-mix(in srgb, var(--foreground) 4%, transparent);
+  color: var(--foreground);
+  font-size: 12px;
+  font-weight: 500;
+}
+.task-triage-pill:hover {
+  background: var(--control-hover);
+}
+.task-list-snoozed-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--muted-foreground);
+}
 
 /* ── Solid Card Drag, Wait Reason & Unconfirmed Triage ─────────────────── */
 .task-board-card-slot {
@@ -3599,6 +3620,29 @@ button.task-agent-mention:is(:active, [aria-expanded="true"]) {
   font-weight: 600;
   letter-spacing: -0.015em;
 }
+.task-inbox-list-toolbar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 5px 12px;
+  border-block-end: 1px solid var(--surface-border);
+  background: var(--sidebar);
+}
+.task-inbox-list-toolbar-label {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+}
+.task-inbox-list-toolbar-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-inline-start: auto;
+  min-width: 0;
+}
 .task-inbox-items {
   flex: 1;
   min-height: 0;
@@ -3610,33 +3654,90 @@ button.task-agent-mention:is(:active, [aria-expanded="true"]) {
   margin: 0;
   list-style: none;
 }
-.task-inbox-item {
-  display: grid;
-  gap: 5px;
-  width: 100%;
+.task-inbox-row {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
   border: 1px solid transparent;
   border-radius: 8px;
-  padding: 10px;
-  background: transparent;
-  color: var(--foreground);
-  text-align: start;
-  cursor: pointer;
-  outline: none;
+  padding-inline-start: 6px;
   transition:
     border-color 120ms ease,
     background-color 120ms ease,
     box-shadow 120ms ease;
 }
-.task-inbox-item:hover {
+.task-inbox-row:hover {
   background: var(--control-hover);
+}
+.task-inbox-row[data-current="true"] {
+  border-color: color-mix(in srgb, var(--foreground) 16%, transparent);
+  background: var(--background);
+  box-shadow: var(--task-shadow-card);
+}
+.task-inbox-row[data-checked="true"]:not([data-current="true"]) {
+  background: var(--control-selected);
+}
+.task-inbox-row-check {
+  margin-top: 12px;
+  flex: none;
+  opacity: 0.45;
+  transition: opacity 120ms ease;
+}
+.task-inbox-row:hover .task-inbox-row-check,
+.task-inbox-row:focus-within .task-inbox-row-check,
+.task-inbox-row[data-checked="true"] .task-inbox-row-check,
+.task-inbox-row[data-selecting="true"] .task-inbox-row-check {
+  opacity: 1;
+}
+.task-inbox-item {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  gap: 5px;
+  width: 100%;
+  border: 0;
+  border-radius: 8px;
+  padding: 9px 10px 9px 4px;
+  background: transparent;
+  color: var(--foreground);
+  text-align: start;
+  cursor: pointer;
+  outline: none;
 }
 .task-inbox-item:focus-visible {
   background: var(--control-focus);
 }
-.task-inbox-item[aria-current="true"] {
-  border-color: color-mix(in srgb, var(--foreground) 16%, transparent);
-  background: var(--background);
+.task-inbox-row-quick {
+  position: absolute;
+  top: 6px;
+  inset-inline-end: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--background) 92%, transparent);
   box-shadow: var(--task-shadow-card);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 120ms ease;
+}
+.task-inbox-row:hover .task-inbox-row-quick,
+.task-inbox-row:focus-within .task-inbox-row-quick,
+.task-inbox-row:has([data-state="open"]) .task-inbox-row-quick {
+  opacity: 1;
+  pointer-events: auto;
+}
+.task-inbox-shortcut-hint {
+  flex: none;
+  padding: 6px 12px;
+  border-block-start: 1px solid var(--surface-border);
+  font-size: 11px;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .task-inbox-item-top {
   display: flex;
@@ -3824,6 +3925,14 @@ button.task-agent-mention:is(:active, [aria-expanded="true"]) {
     border-inline-end: 0;
     border-block-end: 1px solid var(--surface-border);
   }
+  .task-inbox-shortcut-hint {
+    display: none;
+  }
+}
+@media (pointer: coarse) {
+  .task-inbox-row-check {
+    opacity: 1;
+  }
 }
 
 /* --- Deadlines & reminders --- */
@@ -3950,6 +4059,24 @@ button.task-agent-mention:is(:active, [aria-expanded="true"]) {
   flex-wrap: wrap;
   align-items: center;
   gap: 4px;
+}
+
+.task-detail-snooze-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--surface-border);
+  background: var(--panel-background);
+  color: var(--foreground);
+}
+.task-detail-snooze-banner[data-state="ended"] {
+  border-color: color-mix(in srgb, var(--status-attention) 28%, transparent);
+  background: color-mix(in srgb, var(--status-attention) 8%, transparent);
+  color: var(--status-attention);
 }
 
 /* Deadline Picker Popover */

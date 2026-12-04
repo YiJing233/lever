@@ -829,11 +829,32 @@ export interface TaskWorkflow {
   taskId: string;
   accepted: boolean;
   closed: boolean;
+  snoozedUntil?: number /* int64 */;
   queue?: TaskQueueEntry;
 }
 export interface TaskWorkflowUpdate extends TaskLocation {
-  action: 'accept' | 'close' | 'reopen' | 'withdraw' | 'todo' | 'delete';
+  action: 'accept' | 'unaccept' | 'close' | 'reopen' | 'withdraw' | 'todo' | 'delete' | 'snooze' | 'unsnooze';
   queueId?: string;
+  snoozedUntil?: number /* int64 */;
+}
+export interface TaskWorkflowBatchTarget extends TaskLocation {
+  id: string;
+  queueId?: string;
+}
+export interface TaskWorkflowBatchUpdate {
+  items: TaskWorkflowBatchTarget[];
+  action: 'accept' | 'unaccept' | 'close' | 'reopen' | 'withdraw' | 'todo' | 'delete' | 'snooze' | 'unsnooze';
+  snoozedUntil?: number /* int64 */;
+}
+export interface TaskWorkflowBatchItemResult {
+  id: string;
+  outcome: 'updated' | 'skipped';
+  message?: string;
+}
+export interface TaskWorkflowBatchResult {
+  updated: number /* int */;
+  skipped: number /* int */;
+  results: TaskWorkflowBatchItemResult[];
 }
 export interface TaskExecution {
   automationId?: string;
@@ -923,6 +944,9 @@ export const TaskSourceKindIssue = "issue";
 export const TaskSourceKindPR = "pr";
 export const TaskSourceKindBoth = "both";
 export type TaskSourceKind = typeof TaskSourceKindIssue | typeof TaskSourceKindPR | typeof TaskSourceKindBoth;
+export const TaskSourceIntakeModeTriage = "triage";
+export const TaskSourceIntakeModeTodo = "todo";
+export type TaskSourceIntakeMode = typeof TaskSourceIntakeModeTriage | typeof TaskSourceIntakeModeTodo;
 export interface LarkTaskSection {
   guid: string;
   name: string;
@@ -1065,6 +1089,7 @@ export interface TaskSourceCreate {
    */
   name?: string;
   syncKind?: TaskSourceKind;
+  intakeMode?: TaskSourceIntakeMode;
   larkScope?: LarkTaskScope;
   config?: { [key: string]: unknown };
 }
@@ -1075,6 +1100,7 @@ export interface TaskSource {
   name: string;
   summary?: string;
   syncKind: TaskSourceKind;
+  intakeMode?: TaskSourceIntakeMode;
   larkScope?: LarkTaskScope;
   config?: { [key: string]: unknown };
   enabled: boolean;
@@ -1087,6 +1113,7 @@ export interface TaskSourceUpdate {
   name?: string;
   enabled?: boolean;
   syncKind?: TaskSourceKind;
+  intakeMode?: TaskSourceIntakeMode;
   larkScope?: LarkTaskScope;
   config?: { [key: string]: unknown };
 }
@@ -1094,6 +1121,7 @@ export interface ExternalTask {
   id: string;
   source: string;
   project: string;
+  intakeMode?: TaskSourceIntakeMode;
   reference: string;
   kind: string;
   state: string;

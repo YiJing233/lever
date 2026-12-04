@@ -42,9 +42,15 @@ import {
   useTaskReminderSettings,
   type EffectiveTaskDeadline,
 } from "./taskDeadlines";
+import {
+  isTaskSnoozed,
+  resolveInboxReason,
+  type TriageInboxReason,
+} from "./taskTriageLogic";
 
 export type BoardTask = TaskDispatchTarget & {
   status: TaskStatus;
+  snoozedUntil?: number;
   noteTitle?: string;
   agent?: Agent;
   execution?: TaskExecution;
@@ -107,33 +113,23 @@ export function pendingRequestRunIds(requests: Request[]) {
   return ids;
 }
 
-export type InboxReason =
-  | "request"
-  | "attention"
-  | "deadline"
-  | "review"
-  | "unconfirmed";
+export type InboxReason = TriageInboxReason;
 
 export function taskInboxReason(
   task: BoardTask,
   requestRunIds: ReadonlySet<string>,
+  nowMs = Date.now(),
 ): InboxReason | undefined {
-  if (task.status === "closed") return undefined;
-  if (task.execution?.runId && requestRunIds.has(task.execution.runId))
-    return "request";
-  if (needsAttention(task)) return "attention";
-  if (task.deadline?.attentionActive) return "deadline";
-  if (task.status === "review") return "review";
-  if (task.status === "unconfirmed") return "unconfirmed";
-  return undefined;
+  return resolveInboxReason(task, requestRunIds, nowMs);
 }
 
 const inboxRank: Record<InboxReason, number> = {
   request: 0,
   attention: 1,
   deadline: 2,
-  review: 3,
-  unconfirmed: 4,
+  snoozed: 3,
+  review: 4,
+  unconfirmed: 5,
 };
 
 const priorityOrder: Record<string, number> = {
@@ -184,13 +180,14 @@ export function compareTasksByPriority(a: BoardTask, b: BoardTask) {
 export function sortInboxTasks(
   tasks: BoardTask[],
   requestRunIds: ReadonlySet<string>,
+  nowMs = Date.now(),
 ) {
   return tasks
-    .filter((task) => taskInboxReason(task, requestRunIds) !== undefined)
+    .filter((task) => taskInboxReason(task, requestRunIds, nowMs) !== undefined)
     .sort((a, b) => {
       const rankDiff =
-        inboxRank[taskInboxReason(a, requestRunIds)!] -
-        inboxRank[taskInboxReason(b, requestRunIds)!];
+        inboxRank[taskInboxReason(a, requestRunIds, nowMs)!] -
+        inboxRank[taskInboxReason(b, requestRunIds, nowMs)!];
       if (rankDiff !== 0) return rankDiff;
       const dueA = a.deadline?.dueAt ?? 0;
       const dueB = b.deadline?.dueAt ?? 0;
@@ -203,6 +200,12 @@ export function sortInboxTasks(
       const timeB = b.execution?.activityAt ?? b.updatedAt ?? "";
       return timeB.localeCompare(timeA);
     });
+}
+
+export function sortSnoozedTasks(tasks: BoardTask[], nowMs = Date.now()) {
+  return tasks
+    .filter((task) => isTaskSnoozed(task, nowMs))
+    .sort((a, b) => (a.snoozedUntil ?? 0) - (b.snoozedUntil ?? 0));
 }
 
 export type AgentQueueMetrics = {
@@ -438,6 +441,7 @@ export function useBoardTasks({
       });
       return {
         status,
+        snoozedUntil: workflow?.snoozedUntil || undefined,
         agentId,
         agent: agentsById.get(agentId ?? ""),
         queue,
@@ -474,7 +478,7 @@ export function useBoardTasks({
         id: task.id,
         record: "external",
         title: task.title,
-        ...cardState(task),
+        ...cardState(task, undefined, task.intakeMode === "triage"),
         project: task.project,
         source: task.source,
         kind: task.kind,
@@ -488,11 +492,13 @@ export function useBoardTasks({
     const automated: BoardTask[] = [];
     for (const execution of executions.values()) {
       if (!execution.automationId || !execution.title) continue;
+      const workflow = workflows.get(execution.taskId);
       automated.push({
         id: execution.taskId,
         record: "automation",
         title: execution.title,
-        status: taskStatus(execution, execution, workflows.get(execution.taskId)),
+        status: taskStatus(execution, execution, workflow),
+        snoozedUntil: workflow?.snoozedUntil || undefined,
         agentId: execution.agentId,
         agent: agentsById.get(execution.agentId),
         project: "",

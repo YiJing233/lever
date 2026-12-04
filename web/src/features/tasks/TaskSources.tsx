@@ -5,11 +5,14 @@ import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { api, APIError, queryClient } from "@/api/client";
 import {
+  TaskSourceIntakeModeTodo,
+  TaskSourceIntakeModeTriage,
   TaskSourceKindBoth,
   TaskSourceKindIssue,
   TaskSourceKindPR,
   type TaskSource,
   type TaskSourceCreate,
+  type TaskSourceIntakeMode,
   type TaskSourceKind,
   type TaskSourceUpdate,
 } from "@/api/types.gen";
@@ -57,6 +60,10 @@ const syncKinds = [
   TaskSourceKindIssue,
   TaskSourceKindPR,
   TaskSourceKindBoth,
+] as const;
+const intakeModes = [
+  TaskSourceIntakeModeTriage,
+  TaskSourceIntakeModeTodo,
 ] as const;
 
 const sourceTypeKey = (
@@ -115,7 +122,11 @@ export function TaskSourceDetail({
     mutationFn: (update: TaskSourceUpdate) =>
       api("/tasks/sources/" + source.id, update, "PUT"),
     onSuccess: (_result, update) =>
-      update.syncKind || update.larkScope || update.config || update.name
+      update.syncKind ||
+      update.intakeMode ||
+      update.larkScope ||
+      update.config ||
+      update.name
         ? refreshSourceFeed()
         : refreshTaskSources(),
     onError: (error) => toast.error(error.message),
@@ -133,6 +144,7 @@ export function TaskSourceDetail({
   const syncEnabled = source.enabled && source.pluginEnabled;
   const syncId = useId();
   const kindId = useId();
+  const intakeId = useId();
   const [removeOpen, setRemoveOpen] = useState(false);
   const remove = useMutation({
     mutationFn: () => api("/tasks/sources/" + source.id, {}, "DELETE"),
@@ -198,6 +210,18 @@ export function TaskSourceDetail({
                 checked={source.enabled}
                 disabled={change.isPending}
                 onCheckedChange={(enabled) => change.mutate({ enabled })}
+              />
+            </SettingsRow>
+            <SettingsRow
+              labelId={intakeId}
+              title={t("tasks.intakeMode")}
+              description={t("tasks.intakeModeHint")}
+            >
+              <IntakeModePicker
+                labelId={intakeId}
+                value={source.intakeMode ?? TaskSourceIntakeModeTriage}
+                disabled={change.isPending}
+                onChange={(intakeMode) => change.mutate({ intakeMode })}
               />
             </SettingsRow>
             {source.contributionId === "github" && (
@@ -398,6 +422,42 @@ function SyncKindPicker({
   );
 }
 
+function IntakeModePicker({
+  labelId,
+  value,
+  disabled,
+  onChange,
+}: {
+  labelId: string;
+  value: TaskSourceIntakeMode;
+  disabled: boolean;
+  onChange: (value: TaskSourceIntakeMode) => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <ToggleGroup
+      type="single"
+      size="sm"
+      variant="outline"
+      spacing={0}
+      className="max-w-full flex-wrap"
+      aria-labelledby={labelId}
+      value={value}
+      disabled={disabled}
+      onValueChange={(next) => {
+        const mode = intakeModes.find((item) => item === next);
+        if (mode && mode !== value) onChange(mode);
+      }}
+    >
+      {intakeModes.map((mode) => (
+        <ToggleGroupItem key={mode} value={mode}>
+          {t("tasks.intakeMode." + mode)}
+        </ToggleGroupItem>
+      ))}
+    </ToggleGroup>
+  );
+}
+
 export function AddTaskSourceDialog({
   pluginId,
   onAdded,
@@ -427,6 +487,9 @@ export function AddTaskSourceDialog({
   const [name, setName] = useState<string>();
   const [suggestedName, setSuggestedName] = useState<string>();
   const [syncKind, setSyncKind] = useState<TaskSourceKind>(TaskSourceKindBoth);
+  const [intakeMode, setIntakeMode] = useState<TaskSourceIntakeMode>(
+    TaskSourceIntakeModeTriage,
+  );
   const type =
     types.find((item) => sourceTypeKey(item) === selection) ?? types[0];
   const github = type?.contributionId === "github";
@@ -484,6 +547,7 @@ export function AddTaskSourceDialog({
               setName(undefined);
               setSuggestedName(undefined);
               setSyncKind(TaskSourceKindBoth);
+              setIntakeMode(TaskSourceIntakeModeTriage);
               add.reset();
             }}
             disabled={add.isPending}
@@ -556,6 +620,17 @@ export function AddTaskSourceDialog({
           />
         </Field>
       )}
+      <Field data-disabled={add.isPending || undefined}>
+        <FieldTitle id="task-source-intake-mode">
+          {t("tasks.intakeMode")}
+        </FieldTitle>
+        <IntakeModePicker
+          labelId="task-source-intake-mode"
+          value={intakeMode}
+          disabled={add.isPending}
+          onChange={setIntakeMode}
+        />
+      </Field>
     </FieldGroup>
   );
 
@@ -617,6 +692,7 @@ export function AddTaskSourceDialog({
                   pluginId: type.pluginId,
                   contributionId: type.contributionId,
                   name: (name ?? suggestedName)?.trim() || undefined,
+                  intakeMode,
                   config,
                 })
               }
@@ -632,6 +708,7 @@ export function AddTaskSourceDialog({
                   pluginId: type.pluginId,
                   contributionId: type.contributionId,
                   target: target.trim(),
+                  intakeMode,
                   ...(github && { syncKind }),
                 });
             }}
@@ -648,6 +725,7 @@ export function AddTaskSourceDialog({
                     contributionId: type.contributionId,
                     target,
                     name: name?.trim() || undefined,
+                    intakeMode,
                     larkScope,
                   })
                 }

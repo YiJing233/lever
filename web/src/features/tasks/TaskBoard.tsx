@@ -44,6 +44,7 @@ import {
   FileText,
   Folder,
   GitPullRequest,
+  Inbox,
   Kanban,
   LayoutGrid,
   List,
@@ -108,6 +109,7 @@ import {
   type BoardTask,
 } from "./taskBoardModel";
 import type { TaskStatus } from "./taskDocument";
+import { isHiddenFromDefaultBoard, isTaskSnoozed } from "./taskTriageLogic";
 import { useTaskDispatch, type TaskDispatchTarget } from "./useTaskDispatch";
 import type { useTaskDrafts } from "./useTaskNote";
 
@@ -164,6 +166,7 @@ export function TaskBoard({
   onSaveAs,
   onOpen,
   onAssign,
+  onOpenTriage,
 }: {
   viewKey: string;
   name: string;
@@ -193,6 +196,7 @@ export function TaskBoard({
   onSaveAs?: () => void;
   onOpen: TaskCardAction;
   onAssign: TaskCardAction;
+  onOpenTriage?: () => void;
 }) {
   const { t } = useTranslation();
   const dispatch = useTaskDispatch();
@@ -279,6 +283,15 @@ export function TaskBoard({
     [projects],
   );
 
+  const pendingTriageCount = useMemo(
+    () =>
+      tasks.filter(
+        (task) =>
+          task.status === "unconfirmed" && !isTaskSnoozed(task, nowMs),
+      ).length,
+    [tasks, nowMs],
+  );
+
   const term = search.trim().toLocaleLowerCase();
   const scoped = tasks.filter((task) => {
     if (
@@ -288,7 +301,17 @@ export function TaskBoard({
       task.status !== "attention"
     )
       return false;
-    if (task.status === "closed" && !filters.status?.includes("closed"))
+    if (
+      isHiddenFromDefaultBoard(task, {
+        statusFilter: filters.status,
+        consumingOnly,
+        hasSearch: !!term,
+        hasPendingRequest: !!(
+          task.execution?.runId && requestByRunId.has(task.execution.runId)
+        ),
+        nowMs,
+      })
+    )
       return false;
     if (
       !filters.remote?.length &&
@@ -755,6 +778,12 @@ export function TaskBoard({
             {t("tasks.clearFilters")}
           </Button>
         )}
+        {!filterCount && !term && !consumingOnly && pendingTriageCount > 0 && onOpenTriage && (
+          <Button variant="outline" size="sm" onClick={onOpenTriage}>
+            <Inbox data-icon="inline-start" />
+            {t("tasks.goToPendingTriage", { count: pendingTriageCount })}
+          </Button>
+        )}
       </Empty>
     ) : display === "list" ? (
       <TaskListView
@@ -1013,6 +1042,23 @@ export function TaskBoard({
               </ToggleGroupItem>
             ))}
           </ToggleGroup>
+          {!consumingOnly &&
+            !filters.status?.includes("unconfirmed") &&
+            pendingTriageCount > 0 &&
+            onOpenTriage && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                className="task-triage-pill"
+                onClick={onOpenTriage}
+              >
+                <Inbox className="size-3.5" aria-hidden="true" />
+                <span className="tabular-nums">
+                  {t("tasks.pendingTriagePill", { count: pendingTriageCount })}
+                </span>
+              </Button>
+            )}
           {!filters.status?.length && (group === "status" || display === "list") && (
             <Button
               ref={quickAssignFallbackRef}
@@ -1806,7 +1852,12 @@ function TaskCard({
           ) : !groupedQueue && task.execution?.activityAt ? (
             <ActivityTime timestamp={task.execution.activityAt} compact />
           ) : null}
-          <TaskBoardActions task={task} status={task.status} />
+          <TaskBoardActions
+            task={task}
+            status={task.status}
+            snoozedUntil={task.snoozedUntil}
+            nowMs={nowMs}
+          />
         </div>
       </div>
     </li>

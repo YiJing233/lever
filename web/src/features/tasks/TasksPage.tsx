@@ -64,6 +64,7 @@ import {
   taskInboxReason,
   useBoardTasks,
   type BoardTask,
+  type InboxReason,
 } from "./taskBoardModel";
 import { useTaskActivity } from "./taskWorkflow";
 import {
@@ -144,6 +145,10 @@ export default function TasksPage({
   const { t } = useTranslation();
   const [sidebar, setSidebar] = useState(() => innerWidth >= 760);
   const [section, setSection] = useState<PageSection>("note");
+  const [inboxFilterRequest, setInboxFilterRequest] = useState<{
+    reason: InboxReason | "all";
+    key: number;
+  }>();
   const showInbox = section === "inbox";
   const showBoard = section === "board";
   const showSources = section === "sources";
@@ -272,18 +277,19 @@ export default function TasksPage({
     let count = 0;
     let urgent = false;
     for (const task of boardData.tasks) {
-      const reason = taskInboxReason(task, requestRunIds);
+      const reason = taskInboxReason(task, requestRunIds, nowMs);
       if (!reason) continue;
       count += 1;
       if (
         reason === "request" ||
         reason === "attention" ||
-        reason === "deadline"
+        reason === "deadline" ||
+        reason === "snoozed"
       )
         urgent = true;
     }
     return { count, urgent };
-  }, [boardData.tasks, requestRunIds]);
+  }, [boardData.tasks, requestRunIds, nowMs]);
   const consumingStats = useMemo(() => {
     let running = 0;
     let queued = 0;
@@ -296,10 +302,16 @@ export default function TasksPage({
 
   useUnsavedTaskWarning();
 
-  function openInbox() {
+  function openInbox(initialReason?: InboxReason | "all") {
     setBoardTask(undefined);
     detailTrigger.current = null;
     setActivePreset(false);
+    if (initialReason) {
+      setInboxFilterRequest((prev) => ({
+        reason: initialReason,
+        key: (prev?.key ?? 0) + 1,
+      }));
+    }
     setSection("inbox");
     setReveal(undefined);
     if (innerWidth < 760) setSidebar(false);
@@ -534,7 +546,7 @@ export default function TasksPage({
               variant="ghost"
               className="sidebar-nav-item task-focus-item"
               aria-current={showInbox ? "page" : undefined}
-              onClick={openInbox}
+              onClick={() => openInbox()}
             >
               <Inbox data-icon="inline-start" />
               <span className="truncate">{t("tasks.focus.inbox")}</span>
@@ -742,6 +754,7 @@ export default function TasksPage({
             <Loading />
           ) : (
             <TaskInbox
+              active={visible && showInbox}
               tasks={boardData.tasks}
               agents={agents}
               executions={executions}
@@ -753,6 +766,7 @@ export default function TasksPage({
               reminderSettings={boardData.reminderSettings}
               nowMs={nowMs}
               search={search}
+              initialFilter={inboxFilterRequest}
               onLocate={(noteId, taskId) =>
                 openNote(noteId, { id: taskId, detail: false })
               }
@@ -874,6 +888,7 @@ export default function TasksPage({
               taskDialogTrigger.current = trigger;
               setAssignment(task);
             }}
+            onOpenTriage={() => openInbox("unconfirmed")}
           />
         ) : (
           <TaskNotePane
