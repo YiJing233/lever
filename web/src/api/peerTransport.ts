@@ -978,11 +978,18 @@ export async function peerApi<T>(
       pathname === "/tasks/board/references" ||
       pathname === "/tasks/notes/references" ||
       pathname === "/remote" ||
-      pathname === "/search/messages" ||
       /^\/(agents|projects)\/[^/]+\/(working-copies|worktrees)/.test(pathname) ||
       pathname.startsWith("/channels/feishu/"))
   ) {
     return [] as T;
+  }
+  if (httpMethod === "GET" && pathname === "/search/messages") {
+    return rawRequest<T>(
+      nodeSubPath(peer.nodeId, path),
+      undefined,
+      "GET",
+      signal,
+    ).catch(() => [] as T);
   }
   if (httpMethod === "GET" && pathname === "/search/conversation") {
     return { matches: [] } as T;

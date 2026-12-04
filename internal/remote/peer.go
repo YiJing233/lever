@@ -233,6 +233,8 @@ func (h *Host) peerRoutes() http.Handler {
 	handle("GET /peer/v1/script/decisions", p.AccessAdmin, "", (*peerRequest).listScriptDecisions)
 	handle("POST /peer/v1/script/decisions/{id}/answer", p.AccessAdmin, "", (*peerRequest).answerScriptDecision)
 	handle("POST /peer/v1/script/decisions/{id}/withdraw", p.AccessAdmin, "", (*peerRequest).withdrawScriptDecision)
+	handle("GET /peer/v1/search/messages", p.AccessChat, "", (*peerRequest).searchMessages)
+	handle("GET /peer/v1/system/metrics", p.AccessChat, "", (*peerRequest).systemMetrics)
 	handle("GET /peer/v1/transfer/read", p.AccessAdmin, "", (*peerRequest).transferRead)
 	handle("POST /peer/v1/transfer/write", p.AccessAdmin, "", (*peerRequest).transferWrite)
 	handle("POST /peer/v1/agents", p.AccessAdmin, "", (*peerRequest).saveAgent)

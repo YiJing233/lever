@@ -362,6 +362,7 @@ export function WorkspaceSearch({
     queryKey: ["message-search", scope, kind, debounced],
     queryFn: ({ signal }) => {
       const params = new URLSearchParams({ query: debounced });
+      if (scope === "all") params.set("includeNodes", "true");
       if (scope.startsWith("agent:")) params.set("agentId", scope.slice(6));
       if (scope.startsWith("chat:")) params.set("chatId", scope.slice(5));
       if (kind) params.set("kind", kind);
@@ -641,6 +642,32 @@ export function WorkspaceSearch({
           })
       : [];
   const messageEntries = (matches ?? []).flatMap((match): SearchEntry[] => {
+    if (match.nodeId) {
+      const nodeLabel = match.nodeName || match.nodeId;
+      return [
+        {
+          id: `remote-message:${match.nodeId}:${match.runId}`,
+          title: match.topicId ? t("chat.topic") : t("conversationSearch.remoteMatch"),
+          icon: match.topicId ? "topic" : "chat",
+          badge: nodeLabel,
+          path: nodeLabel,
+          preview: match.preview ?? match.text,
+          open: () => {
+            window.dispatchEvent(
+              new CustomEvent("lever:open-remote-agent", {
+                detail: {
+                  nodeId: match.nodeId,
+                  agentId: match.agentId,
+                  chatId: match.chatId,
+                  topicId: match.topicId,
+                  runId: match.runId,
+                },
+              }),
+            );
+          },
+        },
+      ];
+    }
     const chat = chats.get(match.chatId);
     if (!chat) return [];
     const topic = match.topicId ? topics.get(match.topicId) : undefined;

@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"lever/internal/app"
+	"lever/internal/device"
 	"lever/internal/eventstream"
 	"lever/internal/localstats"
 	"lever/internal/model"
@@ -349,6 +350,9 @@ func (s *Server) routes(mux *http.ServeMux) {
 		v, err := a.WithdrawScriptDecision(r.Context(), r.PathValue("id"))
 		respond(w, v, err)
 	})
+	mux.HandleFunc("GET /api/system/metrics", func(w http.ResponseWriter, _ *http.Request) {
+		respond(w, device.CollectSystemMetrics(""), nil)
+	})
 	mux.HandleFunc("POST /api/nodes/transfer", func(w http.ResponseWriter, r *http.Request) {
 		if s.Remote == nil {
 			respond(w, nil, &app.Error{Status: 503, Message: "Remote networking is unavailable"})
@@ -598,6 +602,15 @@ func (s *Server) routes(mux *http.ServeMux) {
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 		defer cancel()
 		v, err := a.SearchMessages(ctx, q.Get("query"), q.Get("agentId"), q.Get("chatId"), q.Get("kind"))
+		if err == nil && (q.Get("includeNodes") == "true" || q.Get("scope") == "all") && q.Get("agentId") == "" && q.Get("chatId") == "" && s.Remote != nil {
+			remoteMatches := s.Remote.SearchMessagesAcrossNodes(ctx, q.Get("query"), q.Get("kind"))
+			if len(remoteMatches) > 0 {
+				v = append(v, remoteMatches...)
+				if len(v) > 60 {
+					v = v[:60]
+				}
+			}
+		}
 		respond(w, v, err)
 	})
 	mux.HandleFunc("GET /api/search/conversation", func(w http.ResponseWriter, r *http.Request) {

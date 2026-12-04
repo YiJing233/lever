@@ -1977,6 +1977,9 @@ export interface ChatTopicsPage {
   nextBefore?: number /* int64 */;
 }
 export interface MessageMatch {
+  nodeId?: string;
+  nodeName?: string;
+  agentId?: string;
   chatId: string;
   topicId?: string;
   runId: string;
@@ -2386,6 +2389,19 @@ export interface TransferNodeSummary {
   online: boolean;
   accessLevel?: string;
   readOnlyFs?: boolean;
+}
+export interface SystemMetrics {
+  cpuCores: number /* int */;
+  cpuUsagePercent: number /* float64 */;
+  loadAvg1: number /* float64 */;
+  memUsedBytes: number /* uint64 */;
+  memTotalBytes: number /* uint64 */;
+  diskUsedBytes: number /* uint64 */;
+  diskTotalBytes: number /* uint64 */;
+  diskFreeBytes: number /* uint64 */;
+  diskPath: string;
+  uptimeSeconds: number /* uint64 */;
+  collectedAt: string;
 }
 
 //////////

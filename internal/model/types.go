@@ -1028,11 +1028,14 @@ type ChatTopicsPage struct {
 }
 
 type MessageMatch struct {
-	ChatID  string             `json:"chatId"`
-	TopicID string             `json:"topicId,omitempty"`
-	RunID   string             `json:"runId"`
-	Text    string             `json:"text"`
-	Preview []MessageMatchPart `json:"preview,omitempty"`
+	NodeID   string             `json:"nodeId,omitempty"`
+	NodeName string             `json:"nodeName,omitempty"`
+	AgentID  string             `json:"agentId,omitempty"`
+	ChatID   string             `json:"chatId"`
+	TopicID  string             `json:"topicId,omitempty"`
+	RunID    string             `json:"runId"`
+	Text     string             `json:"text"`
+	Preview  []MessageMatchPart `json:"preview,omitempty"`
 }
 
 type ConversationFindMatch struct {
@@ -1488,4 +1491,22 @@ type TransferNodeSummary struct {
 	Online      bool   `json:"online"`
 	AccessLevel string `json:"accessLevel,omitempty"`
 	ReadOnlyFS  bool   `json:"readOnlyFs,omitempty"`
+}
+
+type SystemMetrics struct {
+	CPUCores        int     `json:"cpuCores"`
+	CPUUsagePercent float64 `json:"cpuUsagePercent"`
+	LoadAvg1        float64 `json:"loadAvg1"`
+	MemUsedBytes    uint64  `json:"memUsedBytes"`
+	MemTotalBytes   uint64  `json:"memTotalBytes"`
+	DiskUsedBytes   uint64  `json:"diskUsedBytes"`
+	DiskTotalBytes  uint64  `json:"diskTotalBytes"`
+	DiskFreeBytes   uint64  `json:"diskFreeBytes"`
+	DiskPath        string  `json:"diskPath"`
+	UptimeSeconds   uint64  `json:"uptimeSeconds"`
+	CollectedAt     string  `json:"collectedAt"`
+}
+
+func Active(status string) bool {
+	return status == "starting" || status == "running" || status == "waiting_user" || status == "cancelling" || status == "unknown"
 }

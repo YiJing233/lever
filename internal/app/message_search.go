@@ -41,6 +41,7 @@ func (a *App) SearchMessages(ctx context.Context, query, agentID, chatID, kind s
 	// Emit at most one snippet per turn, and show a shared comparison prompt once.
 	seenRuns := map[string]bool{}
 	prompts := map[string]bool{}
+	chatAgents := map[string]string{}
 	err := a.Store.WalkSearchableMessages(ctx, store.MessageSearchFilter{
 		Query:              query,
 		AgentID:            agentID,
@@ -71,8 +72,14 @@ func (a *App) SearchMessages(ctx context.Context, query, agentID, chatID, kind s
 		if end < len(message.Text) {
 			snippet += "…"
 		}
+		resolvedAgent := chatAgents[message.ChatID]
+		if resolvedAgent == "" {
+			_ = a.Store.DB.QueryRowContext(ctx, "SELECT agent_id FROM chats WHERE id=?", message.ChatID).Scan(&resolvedAgent)
+			chatAgents[message.ChatID] = resolvedAgent
+		}
 		result := model.MessageMatch{
-			ChatID: message.ChatID, RunID: message.RunID, Text: snippet,
+			AgentID: resolvedAgent,
+			ChatID:  message.ChatID, RunID: message.RunID, Text: snippet,
 			Preview: markdownSearchPreview(message.Text, match),
 		}
 		if message.SessionKind == "topic" {

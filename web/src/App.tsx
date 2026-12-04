@@ -527,6 +527,12 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
     fileSource?: AgentFileSource;
     returnFocus: HTMLElement | null;
   }>();
+  const [remoteNavTarget, setRemoteNavTarget] = useState<{
+    key: string;
+    chatId?: string;
+    topicId?: string;
+    runId?: string;
+  }>();
   const [sidebar, setSidebar] = useState(
     () => !(isHub && typeof window !== "undefined" && window.innerWidth <= 760),
   );
@@ -1164,9 +1170,34 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
         openBrowserFromEvent(detail.url, detail.agentId ?? "");
       }
     };
+    const onOpenRemoteAgent = (event: Event) => {
+      const detail = (
+        event as CustomEvent<{
+          nodeId?: string;
+          agentId?: string;
+          chatId?: string;
+          topicId?: string;
+          runId?: string;
+        }>
+      ).detail;
+      if (detail?.nodeId && detail?.agentId) {
+        const key = `node/${detail.nodeId}/${detail.agentId}`;
+        setRemoteNavTarget({
+          key,
+          chatId: detail.chatId,
+          topicId: detail.topicId,
+          runId: detail.runId,
+        });
+        setSelected(key);
+        setPage("agents");
+        setWorkspaceSearch(undefined);
+      }
+    };
     window.addEventListener("lever:open-browser", onOpenBrowser);
+    window.addEventListener("lever:open-remote-agent", onOpenRemoteAgent);
     return () => {
       window.removeEventListener("lever:open-browser", onOpenBrowser);
+      window.removeEventListener("lever:open-remote-agent", onOpenRemoteAgent);
     };
   }, [openBrowserFromEvent]);
   function showWorkspaceSearch({
@@ -2902,7 +2933,28 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
               <main className="workbench" ref={workbench}>
                 {remoteSelection && (remoteNode ? (
                   <Suspense fallback={<Loading />}>
-                    <NodeWorkspace key={selected} node={remoteNode.node} agentId={remoteSelection[2]} index={remoteNode} dark={dark} />
+                    <NodeWorkspace
+                      key={selected}
+                      node={remoteNode.node}
+                      agentId={remoteSelection[2]}
+                      index={remoteNode}
+                      dark={dark}
+                      initialChat={
+                        remoteNavTarget?.key === selected
+                          ? remoteNavTarget.chatId
+                          : undefined
+                      }
+                      initialTopic={
+                        remoteNavTarget?.key === selected
+                          ? remoteNavTarget.topicId
+                          : undefined
+                      }
+                      targetRecord={
+                        remoteNavTarget?.key === selected
+                          ? remoteNavTarget.runId
+                          : undefined
+                      }
+                    />
                   </Suspense>
                 ) : (
                   <div className="p-4 text-muted-foreground">设备未连接</div>

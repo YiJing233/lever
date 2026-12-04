@@ -97,6 +97,7 @@ import { usePreferences } from "@/features/settings/Preferences";
 import { cn } from "@/lib/utils";
 import { canUseFiles, nodeApi, nodePath, type NodeOverview } from "./nodes";
 import { canManage, NodeAgentForm } from "./NodeAgentForm";
+import { NodeMetricsBadge } from "./NodeMetricsBadge";
 import "./node-workspace.css";
 
 const TerminalPane = lazy(() => import("@/features/terminal/TerminalPane"));
@@ -402,6 +403,7 @@ export function NodeWorkspace({
             <span className="max-w-28 truncate">{node.name}</span>
             {!node.online && <span>· 离线</span>}
           </span>
+          <NodeMetricsBadge nodeId={node.nodeId} online={node.online} />
         </div>
 
         <span className="tab-action-divider" aria-hidden="true" />

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"lever/internal/device"
 )
 
 func TestTransferSecurityGuards(t *testing.T) {
@@ -169,3 +170,18 @@ func TestTransferFileAndDirectoryRoundTrip(t *testing.T) {
 	}
 }
 
+func TestCollectSystemMetrics(t *testing.T) {
+	m := device.CollectSystemMetrics("")
+	if m.CPUCores < 1 {
+		t.Fatalf("CPUCores = %d, want >= 1", m.CPUCores)
+	}
+	if m.DiskTotalBytes == 0 {
+		t.Fatalf("expected non-zero DiskTotalBytes, got %+v", m)
+	}
+	if m.MemTotalBytes == 0 {
+		t.Fatalf("expected non-zero MemTotalBytes, got %+v", m)
+	}
+	if m.CollectedAt == "" {
+		t.Fatal("expected CollectedAt timestamp")
+	}
+}

@@ -2502,6 +2502,7 @@ export const enUS = {
   "script.cliRequest": "Script CLI request",
   "script.approve": "Approve",
   "script.dismiss": "Dismiss & withdraw",
+  "conversationSearch.remoteMatch": "Remote device chat",
   "terminal.actions": "Terminal actions",
   "terminal.splitRight": "Split right",
   "terminal.splitDown": "Split down",

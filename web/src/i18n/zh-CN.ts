@@ -2404,6 +2404,7 @@ export const zhCN: Record<keyof typeof enUS, string> = {
   "script.cliRequest": "命令行脚本请求",
   "script.approve": "允许",
   "script.dismiss": "关闭并撤回",
+  "conversationSearch.remoteMatch": "远程设备对话",
   "terminal.actions": "终端操作",
   "terminal.splitRight": "左右分屏",
   "terminal.splitDown": "上下分屏",
