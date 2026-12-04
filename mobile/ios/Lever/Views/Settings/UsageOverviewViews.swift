@@ -1,0 +1,892 @@
+import SwiftUI
+
+// MARK: - Formatting & Pace Calculation (Mirrors web/src/features/usage/format.ts)
+
+struct UsageWindowPace: Equatable {
+    enum Status: Equatable {
+        case fast
+        case ok
+        case steady
+    }
+
+    let usedPercent: Int
+    let remainingPercent: Int
+    let elapsedPercent: Int?
+    let delta: Int?
+    let status: Status
+
+    static func compute(for window: UsageWindow, now: Date) -> UsageWindowPace {
+        let clampedUsed = max(0, min(100, Int(window.usedPercent.rounded())))
+        let remaining = max(0, 100 - clampedUsed)
+        let totalSec = Double(window.minutes ?? 0) * 60.0
+        var elapsed: Int? = nil
+        if totalSec > 0, let reset = window.resetDate, reset > now {
+            let remainingSec = min(totalSec, reset.timeIntervalSince(now))
+            let ratio = (totalSec - remainingSec) / totalSec
+            elapsed = max(0, min(100, Int((ratio * 100.0).rounded())))
+        }
+        let delta = elapsed.map { clampedUsed - $0 }
+        let status: Status
+        if clampedUsed >= 90 || (delta != nil && delta! >= 6) {
+            status = .fast
+        } else if let delta, delta <= -6 {
+            status = .ok
+        } else {
+            status = .steady
+        }
+        return UsageWindowPace(
+            usedPercent: clampedUsed,
+            remainingPercent: remaining,
+            elapsedPercent: elapsed,
+            delta: delta,
+            status: status
+        )
+    }
+}
+
+enum UsageDisplay {
+    static func windowLabel(_ window: UsageWindow) -> String {
+        if window.id == "individual" {
+            return "月度积分"
+        }
+        let minutes = window.minutes ?? 0
+        if minutes <= 0 {
+            if let group = window.group, !group.isEmpty {
+                return "额度"
+            }
+            return window.id == "primary" ? "主要额度" : "次要额度"
+        }
+        if minutes % 1440 == 0 {
+            return "\(minutes / 1440)d"
+        }
+        if minutes % 60 == 0 {
+            return "\(minutes / 60)h"
+        }
+        return "\(minutes)m"
+    }
+
+    static func compactWindowTag(_ window: UsageWindow) -> String {
+        if let group = window.group, !group.isEmpty {
+            let w = windowLabel(window)
+            return w == "额度" ? group : "\(group) · \(w)"
+        }
+        return windowLabel(window)
+    }
+
+    static func resetCountdown(until date: Date?, now: Date) -> String? {
+        guard let date else { return nil }
+        let remainingSec = date.timeIntervalSince(now)
+        guard remainingSec > 0 else { return nil }
+        let totalMin = Int(remainingSec / 60)
+        let days = totalMin / 1440
+        let hours = (totalMin / 60) % 24
+        if days > 0 {
+            return hours > 0 ? "\(days)d \(hours)h" : "\(days)d"
+        }
+        let mins = totalMin % 60
+        if hours > 0 {
+            return mins > 0 ? "\(hours)h \(mins)m" : "\(hours)h"
+        }
+        return mins > 0 ? "\(mins)m" : "<1m"
+    }
+
+    static func paceBadgeText(for pace: UsageWindowPace) -> String? {
+        if pace.usedPercent >= 90 {
+            return "接近上限"
+        }
+        guard let delta = pace.delta else { return nil }
+        if delta >= 6 {
+            return "略快 +\(delta)%"
+        }
+        if delta <= -6 {
+            return "充裕"
+        }
+        return "持平"
+    }
+
+    static func barFillColor(for pace: UsageWindowPace) -> Color {
+        if pace.remainingPercent <= 10 {
+            return LeverTheme.unreadRed
+        }
+        if pace.remainingPercent <= 25 || pace.status == .fast {
+            return LeverTheme.approvalAmber
+        }
+        return LeverTheme.inkPrimary
+    }
+
+    static func remainingColor(for pace: UsageWindowPace) -> Color {
+        if pace.remainingPercent <= 10 {
+            return LeverTheme.unreadRed
+        }
+        if pace.remainingPercent <= 25 {
+            return LeverTheme.approvalAmber
+        }
+        return LeverTheme.inkPrimary
+    }
+
+    static func formatTokens(_ n: Int64) -> String {
+        guard n > 0 else { return "0" }
+        let v = Double(n)
+        if v >= 1e9 { return String(format: "%.2fB", v / 1e9) }
+        if v >= 1e6 { return String(format: "%.1fM", v / 1e6) }
+        if v >= 1e3 { return String(format: "%.1fK", v / 1e3) }
+        return "\(n)"
+    }
+
+    static func formatUsd(_ n: Double) -> String {
+        guard n.isFinite && n > 0 else { return "$0.00" }
+        if n >= 1000 {
+            let f = NumberFormatter()
+            f.numberStyle = .decimal
+            f.maximumFractionDigits = 0
+            return "$" + (f.string(from: NSNumber(value: n.rounded())) ?? "\(Int(n.rounded()))")
+        }
+        if n >= 0.01 { return String(format: "$%.2f", n) }
+        return String(format: "$%.3f", n)
+    }
+
+    static func formatPct(_ ratio: Double) -> String {
+        guard ratio.isFinite && ratio > 0 else { return "0%" }
+        let pct = ratio * 100.0
+        if pct < 0.1 { return "<0.1%" }
+        if pct >= 99.95 { return "100%" }
+        let s = String(format: "%.1f", pct)
+        return (s.hasSuffix(".0") ? String(s.dropLast(2)) : s) + "%"
+    }
+
+    static func formatShortTime(_ date: Date) -> String {
+        let cal = Calendar.current
+        let f = DateFormatter()
+        if cal.isDateInToday(date) {
+            f.dateFormat = "HH:mm"
+            return f.string(from: date)
+        }
+        f.dateFormat = "MM/dd HH:mm"
+        return f.string(from: date)
+    }
+
+    /// Pick the most urgent / primary live window for single-line compact previews.
+    static func leadWindow(for sub: PeerProviderUsage, now: Date) -> UsageWindow? {
+        let live = sub.liveWindows(at: now)
+        guard !live.isEmpty else { return nil }
+        // Prefer the first window (e.g. 5h) unless another window is critically tight (>= 85% used).
+        if let urgent = live.max(by: { $0.usedPercent < $1.usedPercent }), urgent.usedPercent >= 85 {
+            return urgent
+        }
+        return live.first
+    }
+}
+
+// MARK: - Reusable Monochrome Progress Bar with Optional Elapsed-Time Pace Tick
+
+struct UsagePaceBarView: View {
+    let pace: UsageWindowPace
+    var height: CGFloat = 5
+
+    var body: some View {
+        GeometryReader { geo in
+            let w = max(1, geo.size.width)
+            let fillW = w * CGFloat(pace.usedPercent) / 100.0
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(LeverTheme.surfaceInset)
+                    .frame(height: height)
+
+                if pace.usedPercent > 0 {
+                    Capsule()
+                        .fill(UsageDisplay.barFillColor(for: pace))
+                        .frame(width: max(height, fillW), height: height)
+                }
+
+                if let elapsed = pace.elapsedPercent, elapsed > 1, elapsed < 99 {
+                    let tickX = max(1, min(w - 2, w * CGFloat(elapsed) / 100.0))
+                    RoundedRectangle(cornerRadius: 0.75, style: .continuous)
+                        .fill(LeverTheme.inkPrimary.opacity(0.62))
+                        .frame(width: 1.5, height: height + 4)
+                        .offset(x: tickX - 0.75)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        }
+        .frame(height: height + 4)
+    }
+}
+
+// MARK: - Compact Level-1 Settings Preview Row
+
+struct SettingsUsagePreviewRow: View {
+    @Bindable var store: LeverStore
+    let action: () -> Void
+
+    private struct CompactLimitItem: Identifiable {
+        let deviceId: String
+        let deviceName: String
+        let sub: PeerProviderUsage
+        let window: UsageWindow
+        let pace: UsageWindowPace
+        var id: String { "\(deviceId):\(sub.providerId):\(window.id)" }
+    }
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 60)) { context in
+            let now = context.date
+            let items = collectPreviewItems(now: now)
+            let shown = Array(items.prefix(3))
+            let overflow = max(0, items.count - shown.count)
+            let showDeviceTag = Set(items.map(\.deviceId)).count > 1
+            let warningColor = tightestWarningColor(items: items)
+            let summary = trailingSummaryText(itemsCount: items.count)
+
+            Button {
+                Haptics.light()
+                action()
+            } label: {
+                VStack(alignment: .leading, spacing: shown.isEmpty ? 0 : 9) {
+                    HStack(spacing: 11) {
+                        Image(systemName: "gauge.with.dots.needle.33percent")
+                            .font(.system(size: 13.5, weight: .medium))
+                            .foregroundStyle(store.hostDevices.isEmpty ? LeverTheme.inkTertiary : LeverTheme.inkPrimary)
+                            .frame(width: 28, height: 28)
+                            .background(
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .fill(LeverTheme.surfaceInset)
+                            )
+
+                        Text("用量与额度")
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundStyle(store.hostDevices.isEmpty ? LeverTheme.inkTertiary : LeverTheme.inkPrimary)
+
+                        Spacer(minLength: 8)
+
+                        if let warningColor {
+                            Circle()
+                                .fill(warningColor)
+                                .frame(width: 7, height: 7)
+                        }
+
+                        if !summary.isEmpty {
+                            Text(summary)
+                                .font(.system(size: 13).monospacedDigit())
+                                .foregroundStyle(LeverTheme.inkSecondary)
+                                .lineLimit(1)
+                        } else if !store.usageLoadingDevices.isEmpty {
+                            ProgressView()
+                                .scaleEffect(0.72)
+                        }
+
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(LeverTheme.inkTertiary)
+                    }
+
+                    if !shown.isEmpty {
+                        VStack(spacing: 6) {
+                            ForEach(shown) { item in
+                                HStack(spacing: 7) {
+                                    ProviderIconView(
+                                        providerId: item.sub.providerId,
+                                        providerType: item.sub.type,
+                                        pluginId: item.sub.pluginId,
+                                        size: 13
+                                    )
+                                    .foregroundStyle(LeverTheme.inkPrimary)
+
+                                    HStack(spacing: 4) {
+                                        Text(item.sub.name)
+                                            .font(.system(size: 12.5, weight: .medium))
+                                            .foregroundStyle(LeverTheme.inkPrimary)
+                                            .lineLimit(1)
+                                        Text(UsageDisplay.compactWindowTag(item.window))
+                                            .font(.system(size: 11.5))
+                                            .foregroundStyle(LeverTheme.inkTertiary)
+                                            .lineLimit(1)
+                                        if showDeviceTag {
+                                            Text("· \(item.deviceName)")
+                                                .font(.system(size: 11))
+                                                .foregroundStyle(LeverTheme.inkTertiary)
+                                                .lineLimit(1)
+                                        }
+                                    }
+
+                                    Spacer(minLength: 6)
+
+                                    UsagePaceBarView(pace: item.pace, height: 4)
+                                        .frame(width: 54)
+
+                                    Text("\(item.pace.remainingPercent)%")
+                                        .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                                        .foregroundStyle(UsageDisplay.remainingColor(for: item.pace))
+                                        .frame(minWidth: 34, alignment: .trailing)
+                                }
+                            }
+
+                            if overflow > 0 {
+                                HStack {
+                                    Spacer()
+                                    Text("还有 \(overflow) 项订阅额度")
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(LeverTheme.inkTertiary)
+                                }
+                            }
+                        }
+                        .padding(.leading, 39)
+                    }
+                }
+                .padding(.vertical, 2)
+                .contentShape(Rectangle())
+            }
+            .disabled(store.hostDevices.isEmpty)
+        }
+    }
+
+    private func collectPreviewItems(now: Date) -> [CompactLimitItem] {
+        // Order online hosts first so active devices appear at the top.
+        let orderedHosts = store.hostDevices.sorted { lhs, rhs in
+            if lhs.online != rhs.online { return lhs.online && !rhs.online }
+            return false
+        }
+        var out: [CompactLimitItem] = []
+        for host in orderedHosts {
+            guard let overview = store.usageOverviewByDevice[host.id] else { continue }
+            for sub in overview.subscriptions {
+                guard let lead = UsageDisplay.leadWindow(for: sub, now: now) else { continue }
+                let pace = UsageWindowPace.compute(for: lead, now: now)
+                out.append(CompactLimitItem(
+                    deviceId: host.id,
+                    deviceName: host.name,
+                    sub: sub,
+                    window: lead,
+                    pace: pace
+                ))
+            }
+        }
+        return out
+    }
+
+    private func tightestWarningColor(items: [CompactLimitItem]) -> Color? {
+        guard let minRemaining = items.map(\.pace.remainingPercent).min() else { return nil }
+        if minRemaining <= 10 { return LeverTheme.unreadRed }
+        if minRemaining <= 25 { return LeverTheme.approvalAmber }
+        return nil
+    }
+
+    private func trailingSummaryText(itemsCount: Int) -> String {
+        if store.hostDevices.isEmpty { return "未连接" }
+        var todayTokens: Int64 = 0
+        var todayCost: Double = 0
+        var weekTokens: Int64 = 0
+        var weekCost: Double = 0
+        for host in store.hostDevices {
+            guard let local = store.usageOverviewByDevice[host.id]?.local else { continue }
+            todayTokens += local.today.tokens
+            todayCost += local.today.costUsd
+            weekTokens += local.last7d.tokens
+            weekCost += local.last7d.costUsd
+        }
+        if todayTokens > 0 || todayCost > 0 {
+            if todayCost > 0 && todayTokens > 0 {
+                return "今日 \(UsageDisplay.formatUsd(todayCost)) · \(UsageDisplay.formatTokens(todayTokens))"
+            }
+            return todayCost > 0 ? "今日 \(UsageDisplay.formatUsd(todayCost))" : "今日 \(UsageDisplay.formatTokens(todayTokens))"
+        }
+        if weekTokens > 0 || weekCost > 0 {
+            return weekCost > 0 ? "7天 \(UsageDisplay.formatUsd(weekCost))" : "7天 \(UsageDisplay.formatTokens(weekTokens))"
+        }
+        let allUnsupported = !store.hostDevices.isEmpty && store.hostDevices.allSatisfy { !store.deviceSupportsUsage($0.id) }
+        if allUnsupported { return "需升级桌面端" }
+        return itemsCount > 0 ? "" : "概览"
+    }
+}
+
+// MARK: - Usage Overview Subpage (Settings → 用量与额度)
+
+struct UsageOverviewView: View {
+    @Environment(\.dismiss) private var dismiss
+    @Bindable var store: LeverStore
+
+    private enum SummaryRange: String, CaseIterable, Identifiable {
+        case today = "今日"
+        case last7d = "近 7 天"
+        var id: String { rawValue }
+    }
+
+    @State private var selectedDeviceId: String? = nil // nil = all devices
+    @State private var summaryRange: SummaryRange = .today
+    @State private var isRefreshing = false
+
+    private var activeSelectedDeviceId: String? {
+        guard let id = selectedDeviceId,
+              store.hostDevices.contains(where: { $0.id == id }) else {
+            return nil
+        }
+        return id
+    }
+
+    private var scopedDevices: [DeviceInfo] {
+        if let id = activeSelectedDeviceId,
+           let host = store.hostDevices.first(where: { $0.id == id }) {
+            return [host]
+        }
+        return store.hostDevices
+    }
+
+    private var isAnyLoading: Bool {
+        isRefreshing || scopedDevices.contains { store.usageLoadingDevices.contains($0.id) }
+    }
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 60)) { context in
+            let now = context.date
+            List {
+                if store.hostDevices.count > 1 {
+                    devicePickerSection
+                }
+
+                subscriptionLimitsSections(now: now)
+                localOverviewSection
+            }
+            .listStyle(.insetGrouped)
+            .scrollContentBackground(.hidden)
+            .refreshable {
+                await refreshScoped(force: true)
+            }
+        }
+        .background(LeverTheme.canvas.ignoresSafeArea())
+        .floatingTopBar {
+            LiquidGlassNavHeader(
+                title: "用量与额度",
+                subtitle: store.hostDevices.count == 1 ? store.hostDevices.first?.name : nil,
+                onBack: { dismiss() }
+            ) {
+                Button {
+                    Haptics.light()
+                    Task { await refreshScoped(force: true) }
+                } label: {
+                    Group {
+                        if isAnyLoading {
+                            ProgressView()
+                                .controlSize(.small)
+                        } else {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(LeverTheme.inkPrimary)
+                        }
+                    }
+                    .frame(width: 34, height: 34)
+                    .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .disabled(isAnyLoading)
+                .accessibilityLabel("刷新用量与额度")
+            }
+        }
+        .background(InteractivePopEnabler())
+        .toolbar(.hidden, for: .navigationBar)
+        .task {
+            await refreshScoped(force: false)
+        }
+        .onChange(of: selectedDeviceId) { _, _ in
+            Task { await refreshScoped(force: false) }
+        }
+    }
+
+    @MainActor
+    private func refreshScoped(force: Bool) async {
+        isRefreshing = true
+        defer { isRefreshing = false }
+        if let id = activeSelectedDeviceId {
+            await store.loadUsageOverview(deviceId: id, force: force)
+        } else {
+            await store.loadAllUsageOverviews(force: force)
+        }
+    }
+
+    // MARK: - Multi-Device Filter Strip
+
+    private var devicePickerSection: some View {
+        Section {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    deviceChip(id: nil, title: "全部设备", online: nil)
+                    ForEach(store.hostDevices) { host in
+                        deviceChip(id: host.id, title: host.name, online: host.online)
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+            .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+            .listRowBackground(Color.clear)
+        }
+    }
+
+    private func deviceChip(id: String?, title: String, online: Bool?) -> some View {
+        let active = activeSelectedDeviceId == id
+        return Button {
+            guard activeSelectedDeviceId != id else { return }
+            Haptics.light()
+            selectedDeviceId = id
+        } label: {
+            HStack(spacing: 5) {
+                if let online {
+                    Circle()
+                        .fill(online ? LeverTheme.runningEmerald : LeverTheme.inkTertiary.opacity(0.6))
+                        .frame(width: 5.5, height: 5.5)
+                }
+                Text(title)
+                    .font(.system(size: 13, weight: active ? .semibold : .medium))
+                    .foregroundStyle(active ? LeverTheme.canvas : LeverTheme.inkPrimary)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 12)
+            .frame(height: 32)
+            .background(
+                Capsule()
+                    .fill(active ? LeverTheme.inkPrimary : LeverTheme.surface)
+                    .overlay(Capsule().strokeBorder(active ? Color.clear : LeverTheme.hairline, lineWidth: 0.5))
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - Section 1: Subscription Limits
+
+    @ViewBuilder
+    private func subscriptionLimitsSections(now: Date) -> some View {
+        let showDeviceHeaders = scopedDevices.count > 1
+        let anyPaceTick = scopedDevices.contains { dev in
+            (store.usageOverviewByDevice[dev.id]?.subscriptions ?? []).contains { sub in
+                sub.liveWindows(at: now).contains { UsageWindowPace.compute(for: $0, now: now).elapsedPercent != nil }
+            }
+        }
+
+        if scopedDevices.isEmpty {
+            Section("订阅额度") {
+                Text("暂无已配对设备")
+                    .font(.system(size: 14))
+                    .foregroundStyle(LeverTheme.inkTertiary)
+            }
+        } else if !showDeviceHeaders, let host = scopedDevices.first {
+            Section {
+                deviceSubscriptionRows(for: host, now: now)
+            } header: {
+                HStack {
+                    Text("订阅额度")
+                    Spacer()
+                    if anyPaceTick {
+                        Text("竖线 = 时间进度")
+                            .font(.system(size: 11))
+                            .foregroundStyle(LeverTheme.inkTertiary)
+                            .textCase(nil)
+                    }
+                }
+            }
+        } else {
+            ForEach(Array(scopedDevices.enumerated()), id: \.element.id) { idx, host in
+                Section {
+                    deviceSubscriptionRows(for: host, now: now)
+                } header: {
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(host.online ? LeverTheme.runningEmerald : LeverTheme.inkTertiary.opacity(0.6))
+                            .frame(width: 6, height: 6)
+                        Text(host.name)
+                        if !host.online {
+                            Text("离线")
+                                .font(.system(size: 11))
+                                .foregroundStyle(LeverTheme.inkTertiary)
+                        }
+                        Spacer()
+                        if idx == 0 && anyPaceTick {
+                            Text("竖线 = 时间进度")
+                                .font(.system(size: 11))
+                                .foregroundStyle(LeverTheme.inkTertiary)
+                                .textCase(nil)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func deviceSubscriptionRows(for host: DeviceInfo, now: Date) -> some View {
+        let supports = store.deviceSupportsUsage(host.id)
+        let overview = store.usageOverviewByDevice[host.id]
+        let subs = store.deviceLiveSubscriptions(host.id, now: now)
+        let isLoading = store.usageLoadingDevices.contains(host.id)
+        let errText = store.usageErrorByDevice[host.id]
+
+        if !supports {
+            HStack(spacing: 8) {
+                Image(systemName: "arrow.up.circle")
+                    .font(.system(size: 14))
+                    .foregroundStyle(LeverTheme.inkTertiary)
+                Text("请升级「\(host.name)」上的桌面端 Lever 以查看订阅额度与用量")
+                    .font(.system(size: 13))
+                    .foregroundStyle(LeverTheme.inkSecondary)
+            }
+            .padding(.vertical, 2)
+        } else if !subs.isEmpty {
+            ForEach(subs) { sub in
+                providerLimitBlock(sub: sub, hostOnline: host.online, now: now)
+            }
+        } else if isLoading && overview == nil {
+            HStack(spacing: 10) {
+                ProgressView()
+                    .controlSize(.small)
+                Text("正在读取订阅额度…")
+                    .font(.system(size: 13.5))
+                    .foregroundStyle(LeverTheme.inkSecondary)
+            }
+            .padding(.vertical, 4)
+        } else if !host.online && overview == nil {
+            Text("设备当前离线，恢复连接后可获取订阅额度")
+                .font(.system(size: 13))
+                .foregroundStyle(LeverTheme.inkTertiary)
+                .padding(.vertical, 2)
+        } else if let errText, !errText.isEmpty, overview == nil {
+            Text("读取失败：\(errText)")
+                .font(.system(size: 13))
+                .foregroundStyle(LeverTheme.inkSecondary)
+                .padding(.vertical, 2)
+        } else {
+            Text("当前未检测到支持订阅额度查询的 Provider")
+                .font(.system(size: 13))
+                .foregroundStyle(LeverTheme.inkTertiary)
+                .padding(.vertical, 2)
+        }
+    }
+
+    private func providerLimitBlock(sub: PeerProviderUsage, hostOnline: Bool, now: Date) -> some View {
+        let windows = sub.liveWindows(at: now)
+        let leadPace = windows.first.map { UsageWindowPace.compute(for: $0, now: now) }
+        let badge = leadPace.flatMap(UsageDisplay.paceBadgeText(for:))
+
+        return VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 8) {
+                ProviderIconView(
+                    providerId: sub.providerId,
+                    providerType: sub.type,
+                    pluginId: sub.pluginId,
+                    size: 16
+                )
+                .foregroundStyle(LeverTheme.inkPrimary)
+
+                Text(sub.name)
+                    .font(.system(size: 14.5, weight: .semibold))
+                    .foregroundStyle(LeverTheme.inkPrimary)
+                    .lineLimit(1)
+
+                Spacer(minLength: 6)
+
+                if let badge, let leadPace {
+                    Text(badge)
+                        .font(.system(size: 11, weight: .medium).monospacedDigit())
+                        .foregroundStyle(paceBadgeForeground(leadPace))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2.5)
+                        .background(paceBadgeBackground(leadPace))
+                        .clipShape(Capsule())
+                }
+            }
+
+            if let notice = providerNoticeText(sub: sub, hostOnline: hostOnline) {
+                Text(notice)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(LeverTheme.inkTertiary)
+            }
+
+            ForEach(Array(windows.enumerated()), id: \.element.id) { idx, win in
+                let pace = UsageWindowPace.compute(for: win, now: now)
+                let showGroup = (win.group?.isEmpty == false) && win.group != (idx > 0 ? windows[idx - 1].group : nil)
+                let countdown = UsageDisplay.resetCountdown(until: win.resetDate, now: now)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    if showGroup, let group = win.group {
+                        Text(group)
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(LeverTheme.inkSecondary)
+                            .padding(.top, idx > 0 ? 2 : 0)
+                    }
+
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text(UsageDisplay.windowLabel(win))
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(LeverTheme.inkSecondary)
+                        if let countdown {
+                            Text("\(countdown) 后重置")
+                                .font(.system(size: 11.5).monospacedDigit())
+                                .foregroundStyle(LeverTheme.inkTertiary)
+                        }
+                        Spacer(minLength: 6)
+                        Text("剩余 \(pace.remainingPercent)%")
+                            .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(UsageDisplay.remainingColor(for: pace))
+                    }
+
+                    UsagePaceBarView(pace: pace, height: 5)
+                }
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    private func paceBadgeForeground(_ pace: UsageWindowPace) -> Color {
+        if pace.remainingPercent <= 10 { return LeverTheme.unreadRed }
+        if pace.status == .fast { return LeverTheme.approvalAmber }
+        if pace.status == .ok { return LeverTheme.runningEmerald }
+        return LeverTheme.inkSecondary
+    }
+
+    private func paceBadgeBackground(_ pace: UsageWindowPace) -> Color {
+        if pace.remainingPercent <= 10 { return LeverTheme.unreadRed.opacity(0.12) }
+        if pace.status == .fast { return LeverTheme.approvalAmberSoft }
+        if pace.status == .ok { return LeverTheme.runningEmeraldSoft }
+        return LeverTheme.surfaceInset
+    }
+
+    private func providerNoticeText(sub: PeerProviderUsage, hostOnline: Bool) -> String? {
+        if sub.notice == "read_failed" {
+            return "暂时无法读取实时额度，下拉可重新探测"
+        }
+        if !hostOnline {
+            if let sampled = sub.sampledDate {
+                return "设备离线 · 展示上次读取（\(UsageDisplay.formatShortTime(sampled))）"
+            }
+            return "设备离线 · 展示上次缓存快照"
+        }
+        if sub.stale == true || sub.notice == "last_reading" {
+            if let sampled = sub.sampledDate {
+                return "上次成功读取于 \(UsageDisplay.formatShortTime(sampled))"
+            }
+            return "上次成功读取的额度"
+        }
+        return nil
+    }
+
+    // MARK: - Section 2: Quick Local Usage Overview (Today / 7d)
+
+    private var aggregatedLocalPeriod: (period: LocalUsageQuickPeriod, hasData: Bool, latestRead: Date?, hasOfflineCache: Bool) {
+        var tokens: Int64 = 0
+        var cost: Double = 0
+        var weightedHitNumerator: Double = 0
+        var weightedHitDenom: Double = 0
+        var sessions = 0
+        var runs = 0
+        var hasData = false
+        var latestRead: Date? = nil
+        var hasOfflineCache = false
+
+        for host in scopedDevices {
+            guard let overview = store.usageOverviewByDevice[host.id],
+                  let local = overview.local else { continue }
+            hasData = true
+            if !host.online { hasOfflineCache = true }
+            let bucket = (summaryRange == .today) ? local.today : local.last7d
+            tokens += bucket.tokens
+            cost += bucket.costUsd
+            sessions += bucket.sessions
+            runs += bucket.runs
+            if bucket.tokens > 0 {
+                weightedHitNumerator += bucket.cacheHitRate * Double(bucket.tokens)
+                weightedHitDenom += Double(bucket.tokens)
+            }
+            if let d = overview.fetchedDate ?? local.readAt.flatMap(UsageDateParser.parse) {
+                if latestRead == nil || d > latestRead! {
+                    latestRead = d
+                }
+            }
+        }
+        let hitRate = weightedHitDenom > 0 ? (weightedHitNumerator / weightedHitDenom) : 0
+        return (
+            LocalUsageQuickPeriod(
+                tokens: tokens,
+                costUsd: cost,
+                cacheHitRate: hitRate,
+                sessions: sessions,
+                runs: runs
+            ),
+            hasData,
+            latestRead,
+            hasOfflineCache
+        )
+    }
+
+    private var localOverviewSection: some View {
+        let agg = aggregatedLocalPeriod
+        return Section {
+            VStack(alignment: .leading, spacing: 12) {
+                Picker("统计范围", selection: $summaryRange) {
+                    ForEach(SummaryRange.allCases) { range in
+                        Text(range.rawValue).tag(range)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .onChange(of: summaryRange) { _, _ in
+                    Haptics.light()
+                }
+
+                if !agg.hasData && isAnyLoading {
+                    HStack(spacing: 10) {
+                        ProgressView().controlSize(.small)
+                        Text("正在汇总消耗概览…")
+                            .font(.system(size: 13.5))
+                            .foregroundStyle(LeverTheme.inkSecondary)
+                    }
+                    .padding(.vertical, 6)
+                } else {
+                    HStack(alignment: .top, spacing: 0) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("处理 Tokens")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(LeverTheme.inkTertiary)
+                            Text(UsageDisplay.formatTokens(agg.period.tokens))
+                                .font(.system(size: 21, weight: .bold).monospacedDigit())
+                                .foregroundStyle(LeverTheme.inkPrimary)
+                            Text("缓存命中 \(UsageDisplay.formatPct(agg.period.cacheHitRate))")
+                                .font(.system(size: 12).monospacedDigit())
+                                .foregroundStyle(LeverTheme.inkSecondary)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                        Rectangle()
+                            .fill(LeverTheme.hairline)
+                            .frame(width: 0.5, height: 54)
+                            .padding(.horizontal, 12)
+
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("估算费用")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(LeverTheme.inkTertiary)
+                            Text(UsageDisplay.formatUsd(agg.period.costUsd))
+                                .font(.system(size: 21, weight: .bold).monospacedDigit())
+                                .foregroundStyle(LeverTheme.inkPrimary)
+                            Text("\(agg.period.sessions) 会话 · \(agg.period.runs) 轮")
+                                .font(.system(size: 12).monospacedDigit())
+                                .foregroundStyle(LeverTheme.inkSecondary)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .padding(.top, 2)
+                }
+            }
+            .padding(.vertical, 4)
+        } header: {
+            Text("消耗概览")
+        } footer: {
+            Text(localOverviewFooter(latestRead: agg.latestRead, hasOfflineCache: agg.hasOfflineCache))
+        }
+    }
+
+    private func localOverviewFooter(latestRead: Date?, hasOfflineCache: Bool) -> String {
+        var parts: [String] = ["聚合电脑端 Lever 与 CLI 会话的等效估算"]
+        if let latestRead {
+            parts.append("更新于 \(UsageDisplay.formatShortTime(latestRead))")
+        }
+        if hasOfflineCache {
+            parts.append("含离线设备缓存")
+        }
+        return parts.joined(separator: " · ")
+    }
+}

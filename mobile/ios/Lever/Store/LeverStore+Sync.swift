@@ -85,6 +85,13 @@ extension LeverStore {
                     overviewRunsByDevice.removeValue(forKey: removedId)
                     delegationSettingsByDevice.removeValue(forKey: removedId)
                     permissionSettingsByDevice.removeValue(forKey: removedId)
+                    if usageOverviewByDevice.removeValue(forKey: removedId) != nil {
+                        db.saveKV(usageOverviewByDevice, forKey: "usage_overview_by_device")
+                    }
+                    usageLoadingDevices.remove(removedId)
+                    usageErrorByDevice.removeValue(forKey: removedId)
+                    usageUnsupportedDevices.remove(removedId)
+                    usageLastFetchedAt.removeValue(forKey: removedId)
                     remoteTargetsByDevice.removeValue(forKey: removedId)
                     let removedPrefix = "\(removedId):"
                     comparisonResultsByKey = comparisonResultsByKey.filter { !$0.key.hasPrefix(removedPrefix) }
@@ -2564,6 +2571,7 @@ extension LeverStore {
         providersByDevice = await db.loadKVAsync("providers_by_device", as: [String: [ProviderCatalog]].self) ?? [:]
         delegationSettingsByDevice = await db.loadKVAsync("delegation_settings_by_device", as: [String: DelegationSettingsSpec].self) ?? [:]
         permissionSettingsByDevice = await db.loadKVAsync("permission_settings_by_device", as: [String: PermissionSettingsSpec].self) ?? [:]
+        usageOverviewByDevice = await db.loadKVAsync("usage_overview_by_device", as: [String: DeviceUsageOverview].self) ?? [:]
         rememberedSelectionsByAgent = await db.loadKVAsync("composer_selections", as: [String: RememberedModelSelection].self) ?? [:]
         rememberedSelectionsBySession = await db.loadKVAsync("composer_session_selections", as: [String: RememberedSessionSelection].self) ?? [:]
         lastExitedChatByAgent = await db.loadKVAsync("last_exited_chat_by_agent", as: [String: String].self) ?? [:]

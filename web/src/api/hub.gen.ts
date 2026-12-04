@@ -489,7 +489,8 @@ export const FeatureAutomations = "automations_v1";
 export const FeatureMailbox = "mailbox_v1";
 export const FeatureLiveRuns = "live_runs_v1";
 export const FeatureClearSync = "clear_sync_v1";
-export type Feature = typeof FeatureWorkspaceAssets | typeof FeatureAgentSkills | typeof FeatureHealth | typeof FeatureChatControls | typeof FeatureTerminal | typeof FeatureDelegationTargets | typeof FeatureDelegate | typeof FeatureManage | typeof FeatureGit | typeof FeatureHotCache | typeof FeaturePeer | typeof FeatureTunnel | typeof FeatureFiles | typeof FeatureWorks | typeof FeatureAutomations | typeof FeatureMailbox | typeof FeatureLiveRuns | typeof FeatureClearSync;
+export const FeatureUsage = "usage_v1";
+export type Feature = typeof FeatureWorkspaceAssets | typeof FeatureAgentSkills | typeof FeatureHealth | typeof FeatureChatControls | typeof FeatureTerminal | typeof FeatureDelegationTargets | typeof FeatureDelegate | typeof FeatureManage | typeof FeatureGit | typeof FeatureHotCache | typeof FeaturePeer | typeof FeatureTunnel | typeof FeatureFiles | typeof FeatureWorks | typeof FeatureAutomations | typeof FeatureMailbox | typeof FeatureLiveRuns | typeof FeatureClearSync | typeof FeatureUsage;
 export interface BrowseRootInfo {
   id: string;
   name: string;

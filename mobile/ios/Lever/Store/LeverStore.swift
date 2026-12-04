@@ -114,6 +114,11 @@ final class LeverStore {
     var overviewRunsByDevice: [String: [ArchiveRecord]] = [:]
     var delegationSettingsByDevice: [String: DelegationSettingsSpec] = [:]
     var permissionSettingsByDevice: [String: PermissionSettingsSpec] = [:]
+    var usageOverviewByDevice: [String: DeviceUsageOverview] = [:]
+    var usageLoadingDevices: Set<String> = []
+    var usageErrorByDevice: [String: String] = [:]
+    var usageUnsupportedDevices: Set<String> = []
+    @ObservationIgnored var usageLastFetchedAt: [String: Date] = [:]
     var chatDelegationsByKey: [String: ChatDelegationsSpec] = [:]
     var remoteTargetsByDevice: [String: [RemoteAgentTargetSpec]] = [:]
     var pendingScrollToRunId: String? = nil
@@ -1146,6 +1151,11 @@ final class LeverStore {
         overviewRunsByDevice = [:]
         delegationSettingsByDevice = [:]
         permissionSettingsByDevice = [:]
+        usageOverviewByDevice = [:]
+        usageLoadingDevices = []
+        usageErrorByDevice = [:]
+        usageUnsupportedDevices = []
+        usageLastFetchedAt = [:]
         chatDelegationsByKey = [:]
         remoteTargetsByDevice = [:]
         pendingScrollToRunId = nil

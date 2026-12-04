@@ -337,6 +337,7 @@ struct ModelPickerSheetView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 10) {
                         if !searchFocused && searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            subscriptionLimitsStrip
                         }
 
                         LazyVStack(alignment: .leading, spacing: 0) {
@@ -417,11 +418,13 @@ struct ModelPickerSheetView: View {
                 try? await Task.sleep(for: .milliseconds(380))
                 guard !Task.isCancelled else { return }
             }
+            async let usageLoad: Void = store.loadUsageOverview(deviceId: deviceId, force: false)
             await store.loadComposerMeta(deviceId: deviceId, agentId: agentId)
             guard !Task.isCancelled else { return }
             if case .provider(let pid) = activeTab, pid.isEmpty, let first = providers.first {
                 activeTab = .provider(first.id)
             }
+            await usageLoad
         }
     }
 
@@ -657,6 +660,176 @@ struct ModelPickerSheetView: View {
         .padding(.horizontal, 14)
         .padding(.bottom, 10)
         .background(LeverTheme.surface)
+    }
+
+    // MARK: - Compact Subscription Limits Strip (Zero-Height When Unavailable)
+
+    @ViewBuilder
+    private var subscriptionLimitsStrip: some View {
+        TimelineView(.periodic(from: .now, by: 60)) { context in
+            let now = context.date
+            switch activeTab {
+            case .favorites:
+                favoritesLimitsRow(now: now)
+            case .provider(let pid):
+                let tabProv = providers.first(where: { $0.id == pid }) ?? activeProvider
+                let targetId = tabProv?.id ?? pid
+                if let sub = store.subscriptionUsage(
+                    deviceId: deviceId,
+                    providerId: targetId,
+                    providerType: tabProv?.type,
+                    now: now
+                ) {
+                    let windows = sub.liveWindows(at: now)
+                    if !windows.isEmpty {
+                        providerLimitsCard(sub: sub, windows: windows, now: now)
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func favoritesLimitsRow(now: Date) -> some View {
+        let subs = store.deviceLiveSubscriptions(deviceId, now: now)
+            .compactMap { sub -> (PeerProviderUsage, UsageWindow, UsageWindowPace)? in
+                guard let lead = UsageDisplay.leadWindow(for: sub, now: now) else { return nil }
+                return (sub, lead, UsageWindowPace.compute(for: lead, now: now))
+            }
+        if !subs.isEmpty {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 7) {
+                    ForEach(subs, id: \.0.id) { sub, win, pace in
+                        let targetProviderId = providers.first(where: {
+                            sub.matches(providerId: $0.id, providerType: $0.type)
+                        })?.id ?? sub.providerId
+                        Button {
+                            Haptics.light()
+                            withAnimation(.easeInOut(duration: 0.16)) {
+                                activeTab = .provider(targetProviderId)
+                            }
+                        } label: {
+                            HStack(spacing: 5) {
+                                ProviderIconView(
+                                    providerId: sub.providerId,
+                                    providerType: sub.type,
+                                    pluginId: sub.pluginId,
+                                    size: 12.5
+                                )
+                                .foregroundStyle(LeverTheme.inkPrimary)
+
+                                Text(UsageDisplay.compactWindowTag(win))
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .foregroundStyle(LeverTheme.inkSecondary)
+                                    .lineLimit(1)
+
+                                Text("\(pace.remainingPercent)%")
+                                    .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                                    .foregroundStyle(UsageDisplay.remainingColor(for: pace))
+
+                                if subs.count <= 2,
+                                   let countdown = UsageDisplay.resetCountdown(until: win.resetDate, now: now) {
+                                    Text("· \(countdown)")
+                                        .font(.system(size: 11).monospacedDigit())
+                                        .foregroundStyle(LeverTheme.inkTertiary)
+                                        .lineLimit(1)
+                                }
+                            }
+                            .padding(.horizontal, 10)
+                            .frame(height: 29)
+                            .background(LeverTheme.surface)
+                            .clipShape(Capsule())
+                            .overlay(
+                                Capsule()
+                                    .strokeBorder(
+                                        pace.remainingPercent <= 10
+                                            ? LeverTheme.unreadRed.opacity(0.45)
+                                            : (pace.remainingPercent <= 25 ? LeverTheme.approvalAmber.opacity(0.45) : LeverTheme.hairline),
+                                        lineWidth: 0.5
+                                    )
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func providerLimitsCard(sub: PeerProviderUsage, windows: [UsageWindow], now: Date) -> some View {
+        let isStale = sub.stale == true || store.hostDevices.first(where: { $0.id == deviceId })?.online == false
+        if windows.count <= 2 {
+            HStack(spacing: 0) {
+                ForEach(Array(windows.enumerated()), id: \.element.id) { idx, win in
+                    if idx > 0 {
+                        Rectangle()
+                            .fill(LeverTheme.hairline)
+                            .frame(width: 0.5, height: 24)
+                            .padding(.horizontal, 10)
+                    }
+                    compactWindowGauge(win: win, now: now, showStaleTag: isStale && idx == windows.count - 1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(LeverTheme.surface)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(LeverTheme.hairline, lineWidth: 0.5)
+            )
+        } else {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(Array(windows.enumerated()), id: \.element.id) { idx, win in
+                        compactWindowGauge(win: win, now: now, showStaleTag: isStale && idx == 0)
+                            .frame(width: 148, alignment: .leading)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 7)
+                            .background(LeverTheme.surface)
+                            .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                    .strokeBorder(LeverTheme.hairline, lineWidth: 0.5)
+                            )
+                    }
+                }
+            }
+        }
+    }
+
+    private func compactWindowGauge(win: UsageWindow, now: Date, showStaleTag: Bool) -> some View {
+        let pace = UsageWindowPace.compute(for: win, now: now)
+        let countdown = UsageDisplay.resetCountdown(until: win.resetDate, now: now)
+        return VStack(alignment: .leading, spacing: 3.5) {
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                Text(UsageDisplay.compactWindowTag(win))
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(LeverTheme.inkSecondary)
+                    .lineLimit(1)
+
+                if let countdown {
+                    Text(countdown)
+                        .font(.system(size: 10.5).monospacedDigit())
+                        .foregroundStyle(LeverTheme.inkTertiary)
+                        .lineLimit(1)
+                } else if showStaleTag {
+                    Text("缓存")
+                        .font(.system(size: 10))
+                        .foregroundStyle(LeverTheme.inkTertiary)
+                }
+
+                Spacer(minLength: 4)
+
+                Text("剩 \(pace.remainingPercent)%")
+                    .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(UsageDisplay.remainingColor(for: pace))
+            }
+
+            UsagePaceBarView(pace: pace, height: 3.5)
+        }
     }
 
     // MARK: - Model Row (With Provider Icon in Favorites + Synced Star Toggle)

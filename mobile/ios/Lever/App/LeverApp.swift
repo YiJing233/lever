@@ -573,6 +573,8 @@ private struct RootContainerView: View {
                             }
                         case .settings(let settingsDest):
                             switch settingsDest {
+                            case .usage:
+                                UsageOverviewView(store: store)
                             case .notifications:
                                 NotificationSettingsView(store: store, works: works)
                             case .chatDisplay:

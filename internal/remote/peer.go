@@ -67,7 +67,7 @@ func (h *Host) peerPolicy(ctx context.Context, a peerActor) (peerPolicy, error) 
 }
 
 func (h *Host) descriptor(ctx context.Context, m p.Membership) (p.NodeDescriptor, error) {
-	n := p.NodeDescriptor{NodeID: h.App.Store.DeviceID, Platform: runtime.GOOS, Online: true, CanControl: m.Role.Controls(), ProtocolVersion: p.Version, MinCompatibleProtocol: p.Version, Features: []string{p.FeaturePeer, p.FeatureFiles, p.FeatureWorkspaceAssets, p.FeatureManage, p.FeatureTerminal, p.FeatureDelegate, p.FeatureGit, p.FeatureHotCache, p.FeatureChatControls, p.FeatureHealth, p.FeatureAgentSkills, p.FeatureDelegationTargets, p.FeatureWorks, p.FeatureAutomations, p.FeatureMailbox, p.FeatureLiveRuns}}
+	n := p.NodeDescriptor{NodeID: h.App.Store.DeviceID, Platform: runtime.GOOS, Online: true, CanControl: m.Role.Controls(), ProtocolVersion: p.Version, MinCompatibleProtocol: p.Version, Features: []string{p.FeaturePeer, p.FeatureFiles, p.FeatureWorkspaceAssets, p.FeatureManage, p.FeatureTerminal, p.FeatureDelegate, p.FeatureGit, p.FeatureHotCache, p.FeatureChatControls, p.FeatureHealth, p.FeatureAgentSkills, p.FeatureDelegationTargets, p.FeatureWorks, p.FeatureAutomations, p.FeatureMailbox, p.FeatureLiveRuns, p.FeatureUsage}}
 	n.Name, _ = os.Hostname()
 	n.LeverVersion = h.App.Version
 	if n.LeverVersion == "" {
@@ -235,6 +235,7 @@ func (h *Host) peerRoutes() http.Handler {
 	handle("POST /peer/v1/script/decisions/{id}/withdraw", p.AccessAdmin, "", (*peerRequest).withdrawScriptDecision)
 	handle("GET /peer/v1/search/messages", p.AccessChat, "", (*peerRequest).searchMessages)
 	handle("GET /peer/v1/system/metrics", p.AccessChat, "", (*peerRequest).systemMetrics)
+	handle("GET /peer/v1/usage/overview", p.AccessChat, "", (*peerRequest).usageOverview)
 	handle("GET /peer/v1/transfer/read", p.AccessAdmin, "", (*peerRequest).transferRead)
 	handle("POST /peer/v1/transfer/write", p.AccessAdmin, "", (*peerRequest).transferWrite)
 	handle("POST /peer/v1/agents", p.AccessAdmin, "", (*peerRequest).saveAgent)

@@ -2,6 +2,7 @@ import SwiftUI
 import UIKit
 
 enum SettingsDestination: Hashable {
+    case usage
     case notifications
     case chatDisplay
     case agentCollaboration
@@ -214,6 +215,13 @@ struct SettingsView: View {
                 }
             }
 
+            // Compact Paired-Device Usage & Subscription Limits Overview
+            Section("用量") {
+                SettingsUsagePreviewRow(store: store) {
+                    onOpenSettings(.usage)
+                }
+            }
+
             // Grouped Settings Subpages (3 focused groups)
             Section("偏好与策略") {
                 SettingsNavigationRow(
@@ -316,11 +324,13 @@ struct SettingsView: View {
 
     @MainActor
     private func refreshDiagnostics() async {
+        async let usageTask: Void = store.loadAllUsageOverviews(force: false)
         await store.refreshNotificationDiagnostics()
         await store.refreshDirectPeerEndpoints()
         if !store.isDirectMode {
             await store.refreshPushSettings()
         }
+        await usageTask
     }
 
     private func hostSubtitle(_ host: DeviceInfo) -> String {

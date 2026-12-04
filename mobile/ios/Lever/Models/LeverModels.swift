@@ -2187,6 +2187,7 @@ struct PeerNodeInfo: Codable, Sendable, Equatable {
     var supportsChat: Bool { minCompatibleProtocol <= 1 && protocolVersion >= 1 && features.contains("peer_v1") }
     var supportsAgentManage: Bool { supportsChat && features.contains("agent_manage_v1") && accessLevel == "admin" }
     var supportsDelegation: Bool { supportsChat && features.contains("delegation_v1") }
+    var supportsUsage: Bool { supportsChat && features.contains("usage_v1") }
 }
 
 struct DelegatedRunSpec: Codable, Sendable, Equatable, Identifiable {
@@ -2627,5 +2628,104 @@ struct PeerCommandBody: Encodable {
         }
         var container = encoder.container(keyedBy: Keys.self)
         try container.encode(intent.id, forKey: .commandId)
+    }
+}
+
+// MARK: - Device Subscription Limits & Quick Usage Overview
+
+struct UsageWindow: Codable, Sendable, Equatable, Identifiable {
+    let id: String
+    let group: String?
+    let minutes: Int?
+    let usedPercent: Double
+    let resetsAt: String?
+
+    var resetDate: Date? {
+        guard let resetsAt, !resetsAt.isEmpty else { return nil }
+        return UsageDateParser.parse(resetsAt)
+    }
+
+    func isLive(at now: Date = Date()) -> Bool {
+        guard let reset = resetDate else { return true }
+        return reset > now
+    }
+}
+
+struct PeerProviderUsage: Codable, Sendable, Equatable, Identifiable {
+    let providerId: String
+    let providerIds: [String]?
+    let name: String
+    let type: String
+    let pluginId: String?
+    let windows: [UsageWindow]
+    let sampledAt: String?
+    let stale: Bool?
+    let notice: String? // "last_reading" | "read_failed"
+
+    var id: String { providerId }
+
+    var sampledDate: Date? {
+        guard let sampledAt, !sampledAt.isEmpty else { return nil }
+        return UsageDateParser.parse(sampledAt)
+    }
+
+    func matches(providerId targetId: String, providerType targetType: String? = nil) -> Bool {
+        if providerId == targetId { return true }
+        if let ids = providerIds, ids.contains(targetId) { return true }
+        if let targetType, !targetType.isEmpty, type.lowercased() == targetType.lowercased() {
+            return true
+        }
+        return false
+    }
+
+    func liveWindows(at now: Date = Date()) -> [UsageWindow] {
+        windows.filter { $0.isLive(at: now) }
+    }
+}
+
+struct LocalUsageQuickPeriod: Codable, Sendable, Equatable {
+    let tokens: Int64
+    let costUsd: Double
+    let cacheHitRate: Double
+    let sessions: Int
+    let runs: Int
+}
+
+struct LocalUsageQuickSummary: Codable, Sendable, Equatable {
+    let today: LocalUsageQuickPeriod
+    let last7d: LocalUsageQuickPeriod
+    let readAt: String?
+}
+
+struct DeviceUsageOverview: Codable, Sendable, Equatable {
+    let subscriptions: [PeerProviderUsage]
+    let local: LocalUsageQuickSummary?
+    let fetchedAt: String?
+
+    var fetchedDate: Date? {
+        guard let fetchedAt, !fetchedAt.isEmpty else { return nil }
+        return UsageDateParser.parse(fetchedAt)
+    }
+}
+
+enum UsageDateParser {
+    private static let lock = NSLock()
+    private static let fractionalFormatter: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+    private static let basicFormatter: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        return f
+    }()
+
+    static func parse(_ raw: String) -> Date? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        lock.lock()
+        defer { lock.unlock() }
+        return fractionalFormatter.date(from: trimmed) ?? basicFormatter.date(from: trimmed)
     }
 }

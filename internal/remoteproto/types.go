@@ -500,6 +500,7 @@ const (
 	FeatureMailbox           = "mailbox_v1"
 	FeatureLiveRuns          = "live_runs_v1"
 	FeatureClearSync         = "clear_sync_v1"
+	FeatureUsage             = "usage_v1"
 )
 
 type BrowseRootInfo struct {

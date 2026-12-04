@@ -319,7 +319,11 @@ func (s *Service) latestOrEmpty() *scanSnapshot {
 }
 
 func (s *Service) Summary(ctx context.Context, tz string) (*model.LocalStatsQuickSummary, error) {
-	snap := s.getSnapshot(ctx, false)
+	return s.SummaryWithRefresh(ctx, tz, false)
+}
+
+func (s *Service) SummaryWithRefresh(ctx context.Context, tz string, refresh bool) (*model.LocalStatsQuickSummary, error) {
+	snap := s.getSnapshot(ctx, refresh)
 	loc, _ := resolveLocation(tz)
 	now := time.Now().In(loc)
 	startToday := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, loc)

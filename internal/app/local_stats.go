@@ -15,6 +15,10 @@ func (a *App) LocalStatsSummary(ctx context.Context, tz string) (*model.LocalSta
 	return a.localStats.Summary(ctx, tz)
 }
 
+func (a *App) LocalStatsSummaryRefresh(ctx context.Context, tz string, refresh bool) (*model.LocalStatsQuickSummary, error) {
+	return a.localStats.SummaryWithRefresh(ctx, tz, refresh)
+}
+
 func (a *App) WarmLocalStats() {
 	a.mu.Lock()
 	if a.closed {
