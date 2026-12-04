@@ -10,7 +10,70 @@ import (
 	"time"
 
 	"github.com/sideshow/apns2"
+	p "lever/internal/remoteproto"
 )
+
+func TestSendNoticeIOSPayloads(t *testing.T) {
+	var posted []byte
+	var headers http.Header
+	apns := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		headers = r.Header.Clone()
+		posted, _ = io.ReadAll(r.Body)
+	}))
+	defer apns.Close()
+
+	prov := &Providers{
+		Topic: "app.lever.mobile",
+		Apple: &apns2.Client{Host: apns.URL, HTTPClient: apns.Client()},
+	}
+	tok := strings.Repeat("cd", 32)
+	tag := strings.Repeat("ef", 32)
+
+	if err := prov.SendNotice(t.Context(), "ios", tok, p.PushEnvelope{
+		Kind:    "result",
+		Tag:     tag,
+		Payload: "sealed-result-payload",
+	}); err != nil {
+		t.Fatalf("result notice: %v", err)
+	}
+	if headers.Get("apns-push-type") != "alert" || headers.Get("apns-priority") != "10" {
+		t.Fatalf("unexpected headers: %v", headers)
+	}
+	var doc struct {
+		Aps struct {
+			MutableContent   int `json:"mutable-content"`
+			ContentAvailable int `json:"content-available"`
+		} `json:"aps"`
+		Lever string `json:"lever"`
+	}
+	if err := json.Unmarshal(posted, &doc); err != nil {
+		t.Fatalf("unmarshal result notice: %v", err)
+	}
+	if doc.Aps.MutableContent != 1 || doc.Aps.ContentAvailable != 1 || doc.Lever != "sealed-result-payload" {
+		t.Fatalf("unexpected result notice payload: %+v", doc)
+	}
+
+	doc = struct {
+		Aps struct {
+			MutableContent   int `json:"mutable-content"`
+			ContentAvailable int `json:"content-available"`
+		} `json:"aps"`
+		Lever string `json:"lever"`
+	}{}
+	if err := prov.SendNotice(t.Context(), "ios", tok, p.PushEnvelope{
+		Kind:    "test",
+		Tag:     tag,
+		Payload: "sealed-test-payload",
+	}); err != nil {
+		t.Fatalf("test notice: %v", err)
+	}
+	if err := json.Unmarshal(posted, &doc); err != nil {
+		t.Fatalf("unmarshal test notice: %v", err)
+	}
+	if doc.Aps.MutableContent != 1 || doc.Aps.ContentAvailable != 0 {
+		t.Fatalf("expected test notice to omit content-available, got %+v", doc.Aps)
+	}
+}
 
 func TestSendActivityPayloads(t *testing.T) {
 	var posted []byte

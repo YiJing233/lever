@@ -454,7 +454,7 @@ def generate() -> None:
             widget_build = uid(f"widget-build:{rel}")
             build_files.append(f"		{widget_build} = {{isa = PBXBuildFile; fileRef = {f_id}; }};")
             widget_entries.append(widget_build)
-        if rel.startswith("LeverNotificationService/") or rel == "Shared/LeverPushCrypto.swift":
+        if rel.startswith("LeverNotificationService/") or rel in ("Shared/LeverPushCrypto.swift", "Shared/LeverPushPrefetch.swift"):
             nse_build = uid(f"nse-build:{rel}")
             build_files.append(f"		{nse_build} = {{isa = PBXBuildFile; fileRef = {f_id}; }};")
             nse_entries.append(nse_build)

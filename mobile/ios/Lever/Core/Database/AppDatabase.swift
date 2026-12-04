@@ -458,6 +458,11 @@ final class AppDatabase: Sendable {
         write { db in try Self.insert(db, scope: scope, records: records) }
     }
 
+    func upsertRecordsAwait(scope: String, records: [ArchiveRecord]) async {
+        guard !records.isEmpty else { return }
+        await writeAwait { db in try Self.insert(db, scope: scope, records: records) }
+    }
+
     func deleteRecords(scope: String, keys: [(kind: String, id: String)]) {
         write { db in
             for key in keys { try db.execute(sql: "DELETE FROM records WHERE scope=? AND kind=? AND id=?", arguments: [scope,key.kind,key.id]) }

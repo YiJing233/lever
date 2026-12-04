@@ -322,6 +322,16 @@ func (d *Providers) SendNotice(ctx context.Context, platform, recipient string, 
 		interruption = "active"
 	}
 	if platform == "ios" {
+		aps := map[string]any{
+			"alert":              map[string]string{"title": "Lever", "body": body},
+			"sound":              "default",
+			"mutable-content":    1,
+			"category":           category,
+			"interruption-level": interruption,
+		}
+		if n.Kind != "test" {
+			aps["content-available"] = 1
+		}
 		msg := &apns2.Notification{
 			DeviceToken: recipient,
 			Topic:       d.Topic,
@@ -329,13 +339,7 @@ func (d *Providers) SendNotice(ctx context.Context, platform, recipient string, 
 			PushType:    apns2.PushTypeAlert,
 			Priority:    apns2.PriorityHigh,
 			Expiration:  time.Now().Add(24 * time.Hour),
-			Payload: map[string]any{"aps": map[string]any{
-				"alert":              map[string]string{"title": "Lever", "body": body},
-				"sound":              "default",
-				"mutable-content":    1,
-				"category":           category,
-				"interruption-level": interruption,
-			}, "lever": n.Payload},
+			Payload:     map[string]any{"aps": aps, "lever": n.Payload},
 		}
 		return d.sendApple(ctx, msg)
 	}

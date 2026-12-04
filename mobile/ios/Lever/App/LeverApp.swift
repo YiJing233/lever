@@ -78,6 +78,46 @@ final class LeverAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificatio
         }
     }
 
+    func application(
+        _ application: UIApplication,
+        didReceiveRemoteNotification userInfo: [AnyHashable: Any]
+    ) async -> UIBackgroundFetchResult {
+        let isForeground = await MainActor.run { application.applicationState == .active }
+        guard !isForeground,
+              let payload = userInfo["lever"] as? String else {
+            return .noData
+        }
+        let attachedStore = await MainActor.run { self.store }
+        if let attachedStore {
+            let updated = await attachedStore.prefetchPushTargetInBackground(leverPayload: payload)
+            return updated ? .newData : .noData
+        }
+        guard let verified = LeverPushAuth.openVerifiedNotice(payload: payload),
+              verified.notice.kind != "test",
+              let chatId = verified.notice.chatId, !chatId.isEmpty else {
+            return .noData
+        }
+        let notice = verified.notice
+        let topicId = (notice.sessionId?.isEmpty == false) ? notice.sessionId : nil
+        if LeverPushPrefetchStore.hasFreshTarget(
+            spaceId: notice.spaceId,
+            deviceId: notice.deviceId,
+            chatId: chatId,
+            topicId: topicId,
+            expectedKind: notice.kind,
+            expectedRunId: notice.runId,
+            expectedRequestId: notice.requestId,
+            maxAge: 30
+        ) {
+            return .newData
+        }
+        if LeverPushPrefetcher.canPrefetch(verified) {
+            let ok = await LeverPushPrefetcher.prefetch(verified: verified, timeout: 8.0)
+            return ok ? .newData : .failed
+        }
+        return .noData
+    }
+
     func userNotificationCenter(
         _ center: UNUserNotificationCenter,
         willPresent notification: UNNotification

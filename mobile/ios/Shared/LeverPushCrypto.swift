@@ -39,11 +39,12 @@ enum PushDisplayMode: String, CaseIterable, Identifiable, Sendable {
 
 enum LeverPushCrypto {
     private static let keychainService = "app.lever.mobile.credentials"
-    private static let pushPrefAccount = "push-controller-v1"
+    static let pushPrefAccount = "push-controller-v1"
+    static let pairedAccountsAccount = "paired-controller-v1"
     private static let displayModeAccount = "push-display-mode-v1"
     private static let aad = Data("lever-push-v1".utf8)
 
-    private struct StoredPushPref: Decodable {
+    struct StoredPushPref: Decodable {
         let deviceId: String?
         let token: String?
         let key: Data?
@@ -170,18 +171,28 @@ enum LeverPushCrypto {
         return pref.key
     }
 
-    private static func decodeBase64URL(_ input: String) -> Data? {
+    static func decodeBase64URL(_ input: String) -> Data? {
         var b64 = input
             .replacingOccurrences(of: "-", with: "+")
             .replacingOccurrences(of: "_", with: "/")
         let rem = b64.count % 4
+        if rem == 1 {
+            return nil
+        }
         if rem > 0 {
             b64 += String(repeating: "=", count: 4 - rem)
         }
         return Data(base64Encoded: b64)
     }
 
-    private static func readKeychainString(account: String) -> String? {
+    static func encodeBase64URL(_ data: Data) -> String {
+        data.base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+    }
+
+    static func readKeychainString(account: String) -> String? {
         let query: [CFString: Any] = [
             kSecClass: kSecClassGenericPassword,
             kSecAttrService: keychainService,

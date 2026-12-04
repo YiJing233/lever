@@ -505,8 +505,11 @@ final class LeverStore {
             await pair(link: autoLink)
         } else if coreStatus.paired {
             await restoreCachedWorkspace()
-            await refreshDirectPeerEndpoints()
+            _ = await ingestStagedPushPrefetches()
+            await consumePendingPushNoticeNow(triggerBackgroundRefresh: false)
             isBootstrapping = false
+            if pendingPushPayload != nil { consumePendingPushNotice() }
+            await refreshDirectPeerEndpoints()
             scheduleFeedDiskHydration()
             activities.startBackgroundObservers()
             await bridge.watch(true)
@@ -520,8 +523,11 @@ final class LeverStore {
         #else
         if coreStatus.paired {
             await restoreCachedWorkspace()
-            await refreshDirectPeerEndpoints()
+            _ = await ingestStagedPushPrefetches()
+            await consumePendingPushNoticeNow(triggerBackgroundRefresh: false)
             isBootstrapping = false
+            if pendingPushPayload != nil { consumePendingPushNotice() }
+            await refreshDirectPeerEndpoints()
             scheduleFeedDiskHydration()
             activities.startBackgroundObservers()
             await bridge.watch(true)
@@ -572,6 +578,8 @@ final class LeverStore {
             prewarmActiveConversationMarkdown()
             sceneLifecycleTask?.cancel()
             sceneLifecycleTask = Task {
+                _ = await ingestStagedPushPrefetches()
+                guard !Task.isCancelled else { return }
                 if effectiveNetworkChanged {
                     await bridge.networkChanged()
                 } else {
@@ -769,35 +777,106 @@ final class LeverStore {
     }
 
     func consumePendingPushNotice() {
-        guard let leverPayload = pendingPushPayload, isPaired, !isBootstrapping else { return }
+        guard pendingPushPayload != nil, isPaired, !isBootstrapping else { return }
+        Task { @MainActor [weak self] in
+            await self?.consumePendingPushNoticeNow(triggerBackgroundRefresh: true)
+        }
+    }
+
+    /// Decrypts the tapped notification locally, ingests any NSE-staged snapshot for that exact
+    /// conversation, immediately sets `pendingNavigationRoute`, and launches a high-priority
+    /// target-conversation fetch without waiting on a global `refreshAll`.
+    func consumePendingPushNoticeNow(triggerBackgroundRefresh: Bool) async {
+        guard let leverPayload = pendingPushPayload, isPaired else { return }
         pendingPushPayload = nil
-        Task {
-            do {
-                let notice = try await bridge.openPush(payload: leverPayload)
-                if notice.kind == "test" {
-                    showBanner("测试通知送达正常")
-                    return
-                }
-                await refreshAll(silent: true)
-                guard let chatId = notice.chatId, !chatId.isEmpty else {
-                    pendingTabSelection = "chats"
-                    return
-                }
-                let chatRec = mergedIndex(for: notice.deviceId).first { $0.kind == "chat" && $0.id == chatId }
-                let agentId = notice.agentId ?? chatRec?.agentId ?? "__chat:\(chatId)"
-                let sessionRec = notice.sessionId.flatMap { sid in
-                    mergedIndex(for: notice.deviceId).first { $0.kind == "session" && $0.id == sid }
-                }
-                let initialTopicId = (sessionRec?.type == "topic") ? sessionRec?.id : nil
-                pendingNavigationRoute = ChatRoute(
-                    deviceId: notice.deviceId,
-                    agentId: agentId,
-                    chatId: chatId,
-                    isPrivate: chatRec?.isPrivate ?? false,
-                    initialTopicId: initialTopicId
-                )
-            } catch {
-                // Ignore stale or foreign push payload
+        let revision = workspaceRevision
+
+        guard let notice = await decodeVerifiedPushNotice(payload: leverPayload) else { return }
+        guard isPaired, revision == workspaceRevision else { return }
+        if notice.kind == "test" {
+            showBanner("测试通知送达正常")
+            return
+        }
+        guard let chatId = notice.chatId, !chatId.isEmpty else {
+            pendingTabSelection = "chats"
+            return
+        }
+
+        let initialIndex = mergedIndex(for: notice.deviceId)
+        let rawSessionId = (notice.sessionId?.isEmpty == false) ? notice.sessionId : nil
+        let sessionRec = rawSessionId.flatMap { sid in
+            initialIndex.first { $0.kind == "session" && $0.id == sid }
+        }
+        // Both Hub and direct-LAN senders clear `sessionId` for main-chat notices and keep it
+        // only for topic notices, so brand-new topics route immediately without waiting on index sync.
+        let initialTopicId: String? = {
+            guard let rawSessionId else { return nil }
+            if let sessionRec {
+                return sessionRec.type == "topic" ? sessionRec.id : nil
+            }
+            return rawSessionId
+        }()
+
+        _ = await ingestStagedPushPrefetches(target: StagedPushTarget(
+            spaceId: notice.spaceId.isEmpty ? nil : notice.spaceId,
+            deviceId: notice.deviceId,
+            chatId: chatId,
+            topicId: initialTopicId
+        ))
+        guard isPaired, revision == workspaceRevision else { return }
+
+        let index = mergedIndex(for: notice.deviceId)
+        let chatRec = index.first { $0.kind == "chat" && $0.id == chatId }
+        let isPrivate = chatRec?.isPrivate ?? false
+        let key = chatKey(deviceId: notice.deviceId, chatId: chatId, isPrivate: isPrivate)
+        let agentId: String = {
+            if let aid = notice.agentId, !aid.isEmpty { return aid }
+            if let aid = chatRec?.agentId, !aid.isEmpty { return aid }
+            if let stagedChat = chatRecordsByKey[key]?.first(where: { $0.kind == "chat" && $0.id == chatId }),
+               let aid = stagedChat.agentId, !aid.isEmpty {
+                return aid
+            }
+            return "__chat:\(chatId)"
+        }()
+
+        // When waking from background, drop stale idle sockets before kicking off the target fetch
+        // so the request never stalls on a pre-suspend TCP connection.
+        if !isSceneActive && !isBootstrapping {
+            await bridge.prepareReconnect(forceRestart: false)
+            guard isPaired, revision == workspaceRevision else { return }
+        }
+
+        let overrideSpace = notice.spaceId.isEmpty ? nil : "/api/spaces/\(notice.spaceId)"
+        activeChatKey = key
+        activeTopicId = initialTopicId
+        if let tid = initialTopicId {
+            prepareTopicForOpen(
+                deviceId: notice.deviceId,
+                chatId: chatId,
+                isPrivate: isPrivate,
+                topicId: tid,
+                overrideSpacePath: overrideSpace
+            )
+        } else {
+            prepareChatForOpen(
+                deviceId: notice.deviceId,
+                chatId: chatId,
+                isPrivate: isPrivate,
+                overrideSpacePath: overrideSpace
+            )
+        }
+
+        pendingNavigationRoute = ChatRoute(
+            deviceId: notice.deviceId,
+            agentId: agentId,
+            chatId: chatId,
+            isPrivate: isPrivate,
+            initialTopicId: initialTopicId
+        )
+
+        if triggerBackgroundRefresh && !inFlightRefresh {
+            Task { @MainActor [weak self] in
+                await self?.refreshAll(silent: true)
             }
         }
     }
@@ -1071,6 +1150,7 @@ final class LeverStore {
             retained.remove(removed)
         }
         db.retainDeviceScopes(retained)
+        LeverPushPrefetchStore.retainDevices(retained)
         pruneComposerDrafts(retainingDeviceIds: retained)
         pruneLastExitedChats(retainingDeviceIds: retained)
         pruneAgentOrderState(retainingDeviceIds: retained)
@@ -1108,6 +1188,7 @@ final class LeverStore {
         pendingRefreshForceReconnect = false
         if clearDisk {
             db.clearAll()
+            LeverPushPrefetchStore.clearAll()
             composerDrafts = [:]
             lastExitedChatByAgent = [:]
             localTopicPinOverrides = [:]

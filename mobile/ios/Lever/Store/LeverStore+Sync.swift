@@ -710,7 +710,7 @@ extension LeverStore {
 
     /// Kicks off high-priority local SQLite hydration, Markdown pre-warming & coalesced network refresh
     /// immediately when the user selects a Chat so it lands ready on Frame 0.
-    func prepareChatForOpen(deviceId: String, chatId: String, isPrivate: Bool) {
+    func prepareChatForOpen(deviceId: String, chatId: String, isPrivate: Bool, overrideSpacePath: String? = nil) {
         guard isPaired, !deviceId.isEmpty, !chatId.isEmpty else { return }
         let key = chatKey(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate)
         cancelBackgroundTopicPrefetches(exceptChatKey: key)
@@ -723,7 +723,7 @@ extension LeverStore {
         if inFlightChatRefreshTasks[key] != nil {
             return
         }
-        guard let sPath = spacePath else {
+        guard let sPath = overrideSpacePath ?? spacePath else {
             if !hydratedMainChatKeys.contains(key) && !loadedTailKeys.contains(key) && inFlightChatHydrationTasks[key] == nil {
                 let revision = workspaceRevision
                 Task(priority: .userInitiated) { [weak self] in
@@ -1475,7 +1475,7 @@ extension LeverStore {
 
     /// Kicks off high-priority Markdown pre-warming & coalesced topic hydration immediately
     /// when the user taps a topic card or drawer item, before the navigation transition finishes.
-    func prepareTopicForOpen(deviceId: String, chatId: String, isPrivate: Bool, topicId: String) {
+    func prepareTopicForOpen(deviceId: String, chatId: String, isPrivate: Bool, topicId: String, overrideSpacePath: String? = nil) {
         guard isPaired, !deviceId.isEmpty, !chatId.isEmpty, !topicId.isEmpty else { return }
         let key = chatKey(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate)
         let tKey = topicPageKey(chatKey: key, topicId: topicId)
@@ -1495,7 +1495,7 @@ extension LeverStore {
         if inFlightTopicRefreshTasks[tKey] != nil {
             return
         }
-        guard let sPath = spacePath else {
+        guard let sPath = overrideSpacePath ?? spacePath else {
             if !hydratedTopicKeys.contains(tKey) && !loadedTailKeys.contains(tKey) && inFlightTopicDiskHydrationTasks[tKey] == nil {
                 let revision = workspaceRevision
                 Task(priority: .userInitiated) { [weak self] in
@@ -2588,6 +2588,377 @@ extension LeverStore {
         }
         outboxPendingCount = await db.loadPendingOutbox().count
         invalidateAllProjections()
+    }
+
+    // MARK: - APNs Prefetch Ingestion & Background Wakeup
+
+    struct StagedPushTarget: Sendable {
+        let spaceId: String?
+        let deviceId: String
+        let chatId: String
+        let topicId: String?
+    }
+
+    private struct DecodedStagedHistory: Sendable {
+        let meta: StagedPushMeta
+        let records: [ArchiveRecord]
+        let hasMore: Bool?
+        let nextBefore: Int64?
+        let minEntrySequence: Int64?
+    }
+
+    func decodeVerifiedPushNotice(payload: String) async -> DecryptedPushNotice? {
+        if let verified = LeverPushAuth.openVerifiedNotice(payload: payload) {
+            return verified.notice
+        }
+        // Fallback for unsigned simulator builds where `LeverCore` uses the file-backed keystore.
+        guard let raw = try? await bridge.openPush(payload: payload) else {
+            return nil
+        }
+        return DecryptedPushNotice(
+            hubId: raw.hubId,
+            spaceId: raw.spaceId,
+            deviceId: raw.deviceId,
+            chatId: raw.chatId,
+            sessionId: raw.sessionId,
+            runId: raw.runId,
+            requestId: raw.requestId,
+            requestKind: raw.requestKind,
+            allowOptionId: raw.allowOptionId,
+            denyOptionId: raw.denyOptionId,
+            kind: raw.kind,
+            deviceName: raw.deviceName,
+            agentId: raw.agentId,
+            agentName: raw.agentName,
+            sessionTitle: raw.sessionTitle,
+            summary: raw.summary
+        )
+    }
+
+    /// Consumes snapshots staged by `LeverNotificationServiceExtension` inside the shared App Group,
+    /// merges them conservatively (`fromCache: true`) into memory and SQLite, and pre-warms Markdown.
+    @discardableResult
+    func ingestStagedPushPrefetches(
+        target: StagedPushTarget? = nil,
+        awaitPersistence: Bool = false
+    ) async -> Bool {
+        guard isPaired else { return false }
+        let revision = workspaceRevision
+        let priority: TaskPriority = target != nil ? .userInitiated : .utility
+        let entries: [StagedPushEntry] = await Task.detached(priority: priority) {
+            if let target {
+                return LeverPushPrefetchStore.consumeTarget(
+                    spaceId: target.spaceId,
+                    deviceId: target.deviceId,
+                    chatId: target.chatId,
+                    topicId: target.topicId
+                )
+            }
+            return LeverPushPrefetchStore.consumeAll()
+        }.value
+        guard !entries.isEmpty, isPaired, revision == workspaceRevision else { return false }
+
+        let expectedHub = coreStatus.hubId
+        let expectedSpace = coreStatus.spaceId
+        let filtered = entries.filter { entry in
+            if let expectedHub, !expectedHub.isEmpty, entry.meta.hubId != expectedHub {
+                return false
+            }
+            if let expectedSpace, !expectedSpace.isEmpty, entry.meta.spaceId != expectedSpace {
+                return false
+            }
+            if devices.contains(where: { $0.id == entry.meta.deviceId && $0.revoked }) {
+                return false
+            }
+            return true
+        }
+        guard !filtered.isEmpty else { return false }
+
+        let decoded: [DecodedStagedHistory] = await Task.detached(priority: priority) {
+            let decoder = JSONDecoder()
+            return filtered.compactMap { entry in
+                guard let page = try? decoder.decode(PeerHistory.self, from: entry.body) else {
+                    return nil
+                }
+                let minEntry = page.entries?.compactMap(\.sequence).filter { $0 > 0 }.min()
+                return DecodedStagedHistory(
+                    meta: entry.meta,
+                    records: page.records,
+                    hasMore: page.hasMore,
+                    nextBefore: page.nextBefore,
+                    minEntrySequence: minEntry
+                )
+            }
+        }.value
+        guard !decoded.isEmpty, isPaired, revision == workspaceRevision else { return false }
+
+        var appliedAny = false
+        for item in decoded {
+            guard isPaired, revision == workspaceRevision else { break }
+            let applied = await applyPrefetchedRecords(
+                item.records,
+                deviceId: item.meta.deviceId,
+                chatId: item.meta.chatId,
+                topicId: item.meta.topicId,
+                hasMore: item.hasMore,
+                nextBefore: item.nextBefore,
+                minEntrySequence: item.minEntrySequence,
+                isTarget: target != nil,
+                awaitPersistence: awaitPersistence,
+                revision: revision
+            )
+            if applied {
+                appliedAny = true
+            }
+        }
+        return appliedAny
+    }
+
+    /// Background silent-push handler (`content-available: 1`) used when NSE did not already stage
+    /// a fresh snapshot (e.g. direct-LAN mode or NSE timeout).
+    func prefetchPushTargetInBackground(leverPayload: String, timeoutSeconds: Double = 10) async -> Bool {
+        guard isPaired else { return false }
+        let revision = workspaceRevision
+        guard let notice = await decodeVerifiedPushNotice(payload: leverPayload),
+              notice.kind != "test",
+              let chatId = notice.chatId, !chatId.isEmpty,
+              !notice.deviceId.isEmpty else {
+            return false
+        }
+        let topicId = (notice.sessionId?.isEmpty == false) ? notice.sessionId : nil
+        let targetSpace = !notice.spaceId.isEmpty ? "/api/spaces/\(notice.spaceId)" : spacePath
+
+        let alreadyFresh = LeverPushPrefetchStore.hasFreshTarget(
+            spaceId: notice.spaceId,
+            deviceId: notice.deviceId,
+            chatId: chatId,
+            topicId: topicId,
+            expectedKind: notice.kind,
+            expectedRunId: notice.runId,
+            expectedRequestId: notice.requestId,
+            maxAge: 30
+        )
+        if alreadyFresh {
+            return await ingestStagedPushPrefetches(
+                target: StagedPushTarget(
+                    spaceId: notice.spaceId.isEmpty ? nil : notice.spaceId,
+                    deviceId: notice.deviceId,
+                    chatId: chatId,
+                    topicId: topicId
+                ),
+                awaitPersistence: true
+            )
+        }
+
+        // Still drain any older staged file so newer data wins monotonically.
+        _ = await ingestStagedPushPrefetches(
+            target: StagedPushTarget(
+                spaceId: notice.spaceId.isEmpty ? nil : notice.spaceId,
+                deviceId: notice.deviceId,
+                chatId: chatId,
+                topicId: topicId
+            ),
+            awaitPersistence: false
+        )
+
+        guard let sPath = targetSpace, isPaired, revision == workspaceRevision else { return false }
+        await bridge.prepareReconnect(forceRestart: false)
+        guard isPaired, revision == workspaceRevision else { return false }
+
+        let fetchTask = Task<HistoryPage?, Never> { @MainActor [weak self] in
+            guard let self else { return nil }
+            return try? await self.ownerHistory(
+                device: notice.deviceId,
+                space: sPath,
+                chat: chatId,
+                topic: topicId
+            )
+        }
+        let timeoutTask = Task<Void, Never> {
+            try? await Task.sleep(for: .seconds(timeoutSeconds))
+            fetchTask.cancel()
+        }
+        let page = await fetchTask.value
+        timeoutTask.cancel()
+        guard let page, !page.records.isEmpty, isPaired, revision == workspaceRevision else {
+            return false
+        }
+        return await applyPrefetchedRecords(
+            page.records,
+            deviceId: notice.deviceId,
+            chatId: chatId,
+            topicId: topicId,
+            hasMore: page.hasMore,
+            nextBefore: page.nextBefore,
+            minEntrySequence: page.minEntrySequence,
+            isTarget: false,
+            awaitPersistence: true,
+            revision: revision
+        )
+    }
+
+    private func applyPrefetchedRecords(
+        _ incoming: [ArchiveRecord],
+        deviceId: String,
+        chatId: String,
+        topicId: String?,
+        hasMore: Bool?,
+        nextBefore: Int64?,
+        minEntrySequence: Int64?,
+        isTarget: Bool,
+        awaitPersistence: Bool,
+        revision: Int
+    ) async -> Bool {
+        guard !incoming.isEmpty else { return false }
+        let key = chatKey(deviceId: deviceId, chatId: chatId, isPrivate: false)
+        let scope = "chat:\(key)"
+        let tKey = topicId.map { topicPageKey(chatKey: key, topicId: $0) }
+
+        let needsDiskBase: Bool = {
+            if let tKey {
+                return !hydratedTopicKeys.contains(tKey) && !loadedTailKeys.contains(tKey)
+            }
+            return !hydratedMainChatKeys.contains(key) && !loadedTailKeys.contains(key)
+        }()
+        var baseRecords = chatRecordsByKey[key] ?? []
+        if needsDiskBase {
+            let diskRecords = await db.loadChatTailRecordsAsync(scope: scope, topicId: topicId, runLimit: pageSize * 2)
+            guard isPaired, revision == workspaceRevision else { return false }
+            let latestMem = chatRecordsByKey[key] ?? []
+            baseRecords = mergeRecordsDiff(existing: latestMem, incoming: diskRecords, insertMissingOnly: true).merged
+        }
+
+        let focusSessionId: String? = topicId
+            ?? incoming.first(where: { $0.kind == "session" && $0.type == "main" })?.id
+            ?? baseRecords.first(where: { $0.kind == "session" && $0.type == "main" })?.id
+        await prewarmMarkdownNow(
+            from: incoming,
+            focusSessionId: focusSessionId,
+            maxPriorityRuns: 12,
+            maxConcurrent: isTarget ? 4 : 2,
+            priority: isTarget ? .userInitiated : .utility,
+            timeout: isTarget ? .milliseconds(120) : .milliseconds(250)
+        )
+        guard isPaired, revision == workspaceRevision else { return false }
+
+        // Re-read in-memory records in case a live fetch updated while Markdown was pre-warming.
+        if let latestMem = chatRecordsByKey[key], latestMem.count >= baseRecords.count {
+            baseRecords = mergeRecordsDiff(existing: latestMem, incoming: baseRecords, insertMissingOnly: true).merged
+        }
+
+        // Always merge staged/background snapshots with `fromCache: true` so an older snapshot
+        // can never overwrite a newer live run, request resolution, or read cursor.
+        let diff = mergeRecordsDiff(existing: baseRecords, incoming: incoming, fromCache: true)
+        if !diff.changed.isEmpty {
+            if awaitPersistence {
+                await db.upsertRecordsAwait(scope: scope, records: diff.changed)
+            } else {
+                db.upsertRecords(scope: scope, records: diff.changed)
+            }
+        }
+        let memoryUpdated = !diff.changed.isEmpty || (chatRecordsByKey[key]?.count ?? 0) < diff.merged.count
+        if memoryUpdated {
+            chatRecordsByKey[key] = diff.merged
+            invalidateChatCache(forKey: key)
+            if key == activeChatKey {
+                invalidateDrawerCache(forDevice: deviceId)
+            }
+        }
+
+        if let topicId, let tKey {
+            let topicRuns = incoming.filter { $0.kind == "run" && $0.sessionId == topicId && $0.superseded != true }
+            if !topicRuns.isEmpty {
+                hydratedTopicKeys.insert(tKey)
+                if hasMoreTopicByKey[tKey] == nil {
+                    let minSeq = topicRuns.compactMap(\.sequence).min() ?? 0
+                    if let explicitNext = nextBefore, explicitNext > 0 {
+                        topicNextBeforeByKey[tKey] = explicitNext
+                        hasMoreTopicByKey[tKey] = true
+                    } else if topicRuns.count >= pageSize && minSeq > 1 {
+                        topicNextBeforeByKey[tKey] = minSeq
+                        hasMoreTopicByKey[tKey] = true
+                    } else {
+                        hasMoreTopicByKey[tKey] = false
+                    }
+                }
+            }
+        } else {
+            let mainSess = diff.merged.first(where: { $0.kind == "session" && $0.type == "main" })
+            let mainSessId = mainSess?.id
+            let hasMainRuns: Bool = {
+                if let mainSessId {
+                    return diff.merged.contains { $0.kind == "run" && $0.sessionId == mainSessId && $0.superseded != true }
+                }
+                return diff.merged.contains { $0.kind == "run" && $0.superseded != true }
+            }()
+            if hasMainRuns || (mainSess != nil && (mainSess?.replyCount ?? 0) == 0) {
+                hydratedMainChatKeys.insert(key)
+                if hasMoreMainByKey[key] == nil {
+                    if let explicitMore = hasMore {
+                        if explicitMore,
+                           let cursor = minEntrySequence
+                            ?? incoming.filter({ $0.kind == "run" && $0.superseded != true }).compactMap(\.sequence).min(),
+                           cursor > 1 {
+                            hasMoreMainByKey[key] = true
+                            chatNextBeforeByKey[key] = cursor
+                        } else {
+                            hasMoreMainByKey[key] = false
+                        }
+                    }
+                }
+            }
+        }
+
+        let metaUpdated = await mergePrefetchedIndexMetadata(
+            from: incoming,
+            deviceId: deviceId,
+            awaitPersistence: awaitPersistence
+        )
+        return !diff.changed.isEmpty || metaUpdated
+    }
+
+    /// Updates `indexByDevice` with chat/session headers from a prefetched page so the Feed list,
+    /// unread badge, and new topic titles reflect incoming notifications immediately on Frame 0.
+    private func mergePrefetchedIndexMetadata(
+        from incoming: [ArchiveRecord],
+        deviceId: String,
+        awaitPersistence: Bool
+    ) async -> Bool {
+        let metaIncoming = incoming.filter { $0.kind == "chat" || $0.kind == "session" }
+        guard !metaIncoming.isEmpty else { return false }
+        let existingIndex = indexByDevice[deviceId] ?? []
+        var existingByKey: [String: ArchiveRecord] = Dictionary(minimumCapacity: existingIndex.count)
+        for rec in existingIndex {
+            existingByKey["\(rec.kind):\(rec.id)"] = rec
+        }
+        // Hub hot-cache chat pages do not run `overlayOverviewCursors`, so preserve monotonic
+        // `readSequence` / `clearedSequence` and any existing `scopePaths` on session records.
+        let normalized: [ArchiveRecord] = metaIncoming.map { rec in
+            guard rec.kind == "session", let prev = existingByKey["session:\(rec.id)"] else {
+                return rec
+            }
+            var copy = rec
+            if let prevRead = prev.readSequence {
+                copy.readSequence = max(prevRead, copy.readSequence ?? 0)
+            }
+            if let prevCleared = prev.clearedSequence {
+                copy.clearedSequence = max(prevCleared, copy.clearedSequence ?? 0)
+            }
+            if (copy.scopePaths?.isEmpty ?? true), let prevScope = prev.scopePaths, !prevScope.isEmpty {
+                copy.scopePaths = prevScope
+            }
+            return copy
+        }
+        let idxDiff = mergeRecordsDiff(existing: existingIndex, incoming: normalized, fromCache: true)
+        guard !idxDiff.changed.isEmpty else { return false }
+        indexByDevice[deviceId] = idxDiff.merged
+        if awaitPersistence {
+            await db.upsertRecordsAwait(scope: "index:\(deviceId)", records: idxDiff.changed)
+        } else {
+            db.upsertRecords(scope: "index:\(deviceId)", records: idxDiff.changed)
+        }
+        invalidateAllProjections()
+        return true
     }
 
     func syncActiveChatWatch(forceRestart: Bool = false) {
