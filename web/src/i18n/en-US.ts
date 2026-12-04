@@ -3164,6 +3164,9 @@ export const enUS = {
   "chat.elapsedHint":
     "Elapsed time for this run, including time spent waiting for your input.",
   "chat.copyCode": "Copy code",
+  "chat.wrapCode": "Wrap lines",
+  "chat.enableWrapCode": "Enable word wrap",
+  "chat.disableWrapCode": "Disable word wrap",
   "chat.mermaidDiagram": "Mermaid diagram",
   "chat.mermaidUnavailable": "Couldn’t render Mermaid diagram",
   "chat.expandDiagram": "Expand diagram",
