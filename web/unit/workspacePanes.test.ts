@@ -4,6 +4,7 @@ import {
   companionPane,
   defaultOpenPane,
   locateChatPane,
+  moveWorkspaceTab,
   primaryTabPane,
   resolveTopicPanes,
   type PaneTab,
@@ -166,4 +167,69 @@ test("locateChatPane opens parent Chat opposite an open source Topic or in main"
     }),
     "main",
   );
+});
+
+test("moveWorkspaceTab reorders within a pane and inserts before targetId across panes", () => {
+  const paneIds = (tabs: readonly PaneTab[] | undefined, pane: "main" | "side") =>
+    tabs?.filter((tab) => (tab.pane ?? "main") === pane).map((tab) => tab.id);
+
+  const split: PaneTab[] = [
+    { id: "m1", pane: "main" },
+    { id: "m2", pane: "main" },
+    { id: "s1", pane: "side" },
+    { id: "s2", pane: "side" },
+  ];
+
+  // Cross-pane from earlier array index (main -> side) inserts BEFORE the target tab.
+  const toSideFirst = moveWorkspaceTab(split, "m1", "side", "s1");
+  assert.deepEqual(paneIds(toSideFirst, "main"), ["m2"]);
+  assert.deepEqual(paneIds(toSideFirst, "side"), ["m1", "s1", "s2"]);
+
+  const toSideMiddle = moveWorkspaceTab(split, "m1", "side", "s2");
+  assert.deepEqual(paneIds(toSideMiddle, "main"), ["m2"]);
+  assert.deepEqual(paneIds(toSideMiddle, "side"), ["s1", "m1", "s2"]);
+
+  const toSideEnd = moveWorkspaceTab(split, "m1", "side");
+  assert.deepEqual(paneIds(toSideEnd, "main"), ["m2"]);
+  assert.deepEqual(paneIds(toSideEnd, "side"), ["s1", "s2", "m1"]);
+
+  // Interleaved array order does not affect cross-pane insertion before targetId.
+  const interleaved: PaneTab[] = [
+    { id: "m1", pane: "main" },
+    { id: "s1", pane: "side" },
+    { id: "m2", pane: "main" },
+    { id: "m3", pane: "main" },
+  ];
+  assert.deepEqual(
+    paneIds(moveWorkspaceTab(interleaved, "s1", "main", "m1"), "main"),
+    ["s1", "m1", "m2", "m3"],
+  );
+  assert.deepEqual(
+    paneIds(moveWorkspaceTab(interleaved, "s1", "main", "m3"), "main"),
+    ["m1", "m2", "s1", "m3"],
+  );
+  assert.deepEqual(
+    paneIds(moveWorkspaceTab(interleaved, "s1", "main"), "main"),
+    ["m1", "m2", "m3", "s1"],
+  );
+
+  // Same-pane reordering preserves sortable swap semantics in both directions.
+  const threeMain: PaneTab[] = [
+    { id: "a", pane: "main" },
+    { id: "b", pane: "main" },
+    { id: "c", pane: "main" },
+  ];
+  assert.deepEqual(
+    paneIds(moveWorkspaceTab(threeMain, "a", "main", "b"), "main"),
+    ["b", "a", "c"],
+  );
+  assert.deepEqual(
+    paneIds(moveWorkspaceTab(threeMain, "c", "main", "a"), "main"),
+    ["c", "a", "b"],
+  );
+
+  // No-op and invalid target guards return undefined.
+  assert.equal(moveWorkspaceTab(threeMain, "a", "main", "a"), undefined);
+  assert.equal(moveWorkspaceTab(split, "m1", "side", "m2"), undefined);
+  assert.equal(moveWorkspaceTab(split, "missing", "side"), undefined);
 });

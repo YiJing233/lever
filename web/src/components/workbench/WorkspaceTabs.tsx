@@ -22,11 +22,13 @@ import {
   useSensor,
   useSensors,
   type ClientRect,
+  type CollisionDetection,
 } from "@dnd-kit/core";
 import {
   horizontalListSortingStrategy,
   SortableContext,
   useSortable,
+  type AnimateLayoutChanges,
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { useReducedMotion } from "motion/react";
@@ -83,6 +85,81 @@ export type TabKind = keyof typeof tabIcons;
 type TabDrag = { id: string; rect: ClientRect; row: DOMRect };
 const TabDragContext = createContext<TabDrag | undefined>(undefined);
 
+const animateTabLayoutChanges: AnimateLayoutChanges = ({
+  wasDragging,
+  previousItems,
+  items,
+}) => wasDragging && previousItems === items;
+
+const resolveTabCollision: CollisionDetection = (args) => {
+  const probeX =
+    args.pointerCoordinates?.x ??
+    args.collisionRect.left + args.collisionRect.width / 2;
+  const centerY = args.collisionRect.top + args.collisionRect.height / 2;
+  const paneContainers = args.droppableContainers.filter((item) =>
+    String(item.id).startsWith("pane:"),
+  );
+  // Track the pointer horizontally while staying row-aligned vertically.
+  let pane = pointerWithin({
+    ...args,
+    droppableContainers: paneContainers,
+    pointerCoordinates: { x: probeX, y: centerY },
+  })[0];
+  if (!pane) {
+    // Bridge the 1px divider and outer row bounds on the same strip row.
+    let bestDistance = Infinity;
+    for (const candidate of paneContainers) {
+      const rect = args.droppableRects.get(candidate.id);
+      if (!rect || centerY < rect.top || centerY > rect.bottom) continue;
+      const distance =
+        probeX < rect.left
+          ? rect.left - probeX
+          : probeX > rect.right
+            ? probeX - rect.right
+            : 0;
+      if (distance < bestDistance) {
+        bestDistance = distance;
+        pane = {
+          id: candidate.id,
+          data: { droppableContainer: candidate, value: distance },
+        };
+      }
+    }
+  }
+  if (!pane) return [];
+  const containerId = String(pane.id).slice("pane:".length);
+  const tabs = args.droppableContainers.filter(
+    (item) => item.data.current?.sortable?.containerId === containerId,
+  );
+  if (!tabs.length) return [pane];
+  const samePane =
+    args.active.data.current?.sortable?.containerId === containerId;
+  if (samePane) {
+    return closestCenter({ ...args, droppableContainers: tabs });
+  }
+  // Cross-pane drops insert before the first tab whose midpoint is at or after
+  // the pointer, or append to the pane once past the last midpoint.
+  const ordered = tabs
+    .map((item) => ({ item, rect: args.droppableRects.get(item.id) }))
+    .filter(
+      (entry): entry is { item: (typeof tabs)[number]; rect: ClientRect } =>
+        Boolean(entry.rect),
+    )
+    .sort((a, b) => a.rect.left - b.rect.left);
+  const next = ordered.find(({ rect }) => rect.left + rect.width / 2 >= probeX);
+  return next
+    ? [
+        {
+          id: next.item.id,
+          data: {
+            droppableContainer: next.item,
+            value: next.rect.left + next.rect.width / 2 - probeX,
+          },
+        },
+      ]
+    : [pane];
+};
+
 export function WorkspaceDrag({
   scope,
   children,
@@ -118,34 +195,10 @@ export function WorkspaceDrag({
           y: 0,
         }),
       ]}
-      collisionDetection={(args) => {
-        // Use the row-aligned position even when the pointer strays vertically.
-        const hits = pointerWithin({
-          ...args,
-          pointerCoordinates: {
-            x: args.collisionRect.left + args.collisionRect.width / 2,
-            y: args.collisionRect.top + args.collisionRect.height / 2,
-          },
-        });
-        const pane = hits.find((hit) => String(hit.id).startsWith("pane:"));
-        if (!pane) return [];
-        const containerId = String(pane.id).slice("pane:".length);
-        const tabs = args.droppableContainers.filter(
-          (item) => item.data.current?.sortable?.containerId === containerId,
-        );
-        const lastRight = Math.max(
-          ...tabs.map((item) => args.droppableRects.get(item.id)?.right ?? 0),
-        );
-        const samePane =
-          args.active.data.current?.sortable?.containerId === containerId;
-        return tabs.length &&
-          (samePane ||
-            args.collisionRect.left + args.collisionRect.width / 2 <= lastRight)
-          ? closestCenter({ ...args, droppableContainers: tabs })
-          : [pane];
-      }}
+      collisionDetection={resolveTabCollision}
       onDragStart={({ active, activatorEvent }) => {
-        const target = activatorEvent.target as HTMLElement;
+        const target = activatorEvent.target;
+        if (!(target instanceof Element)) return;
         const tab = target.closest(".workspace-tab-slot");
         const row = target.closest(".workspace-layout");
         if (tab && row)
@@ -157,13 +210,24 @@ export function WorkspaceDrag({
       }}
       onDragMove={({ active }) => {
         const rect = active.rect.current.translated;
-        if (rect) setDrag((current) => current && { ...current, rect });
+        if (!rect) return;
+        setDrag((current) =>
+          current &&
+          (current.rect.left !== rect.left ||
+            current.rect.top !== rect.top ||
+            current.rect.width !== rect.width ||
+            current.rect.height !== rect.height)
+            ? { ...current, rect }
+            : current,
+        );
       }}
       onDragCancel={() => setDrag(undefined)}
-      onDragEnd={({ active, over }) => {
+      onDragEnd={({ active, collisions, over }) => {
         setDrag(undefined);
-        if (drag && over && active.id !== over.id)
-          onDrop(String(active.id), String(over.id));
+        // `over` lags one effect flush behind `collisions` on quick releases.
+        const targetId = collisions ? collisions[0]?.id : over?.id;
+        if (drag && targetId !== undefined && active.id !== targetId)
+          onDrop(String(active.id), String(targetId));
       }}
     >
       <TabDragContext value={drag}>{children}</TabDragContext>
@@ -211,13 +275,6 @@ export function WorkspaceTabs({
     disabled: !visible,
   });
   const tabIds = useMemo(() => tabs.map((tab) => tab.id), [tabs]);
-  const setScrollElement = useCallback(
-    (element: HTMLDivElement | null) => {
-      scroll.current = element;
-      setNodeRef(element);
-    },
-    [setNodeRef],
-  );
   useEffect(() => {
     const element = scroll.current;
     if (!element || !visible) return;
@@ -279,6 +336,7 @@ export function WorkspaceTabs({
   }
   return (
     <div
+      ref={setNodeRef}
       className={cn("tab-strip", isOver && "drop-target")}
       data-pane={pane}
       aria-hidden={!visible}
@@ -293,6 +351,7 @@ export function WorkspaceTabs({
         id={pane}
         items={tabIds}
         strategy={horizontalListSortingStrategy}
+        disabled={!visible}
       >
         <div
           className="tab-scroll"
@@ -300,7 +359,7 @@ export function WorkspaceTabs({
           aria-label={t(
             pane === "main" ? "workspace.label" : "workspace.sidePane",
           )}
-          ref={setScrollElement}
+          ref={scroll}
         >
           {tabs.map((tab) => (
             <SortableTab
@@ -443,11 +502,13 @@ const SortableTab = memo(function SortableTab({
   } = useSortable({
     id: tab.id,
     data: { tab },
+    animateLayoutChanges: animateTabLayoutChanges,
     transition: reduceMotion
       ? null
       : { duration: 160, easing: "cubic-bezier(0.23, 1, 0.32, 1)" },
   });
   const Icon = tabIcons[tab.kind];
+  const pane = paneOf(tab);
   const position = isDragging && drag?.id === tab.id ? drag : undefined;
   const makeRoom =
     drag &&
@@ -456,6 +517,14 @@ const SortableTab = memo(function SortableTab({
     !items.includes(draggingTab.id) &&
     items.includes(over.id) &&
     index >= items.indexOf(over.id);
+  const closeGap =
+    drag &&
+    draggingTab &&
+    over &&
+    items.includes(draggingTab.id) &&
+    !items.includes(over.id) &&
+    over.id !== `pane:${pane}` &&
+    index > items.indexOf(draggingTab.id);
   return (
     <div
       ref={setNodeRef}
@@ -466,7 +535,9 @@ const SortableTab = memo(function SortableTab({
           : {
               transform: makeRoom
                 ? `translateX(${drag.rect.width + 4}px)`
-                : CSS.Translate.toString(transform),
+                : closeGap
+                  ? `translateX(-${drag.rect.width + 4}px)`
+                  : CSS.Translate.toString(transform),
               transition,
             }
       }

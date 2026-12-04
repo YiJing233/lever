@@ -117,3 +117,38 @@ export function locateChatPane({
   }
   return existing ? tabPane(existing) : "main";
 }
+
+/**
+ * Reorder a tab within its pane or move it across panes. Cross-pane drops
+ * always insert before `targetId` (matching the shifted gap preview) or append
+ * to the end when `targetId` is omitted.
+ */
+export function moveWorkspaceTab<T extends PaneTab>(
+  tabs: readonly T[],
+  id: string,
+  pane: Pane,
+  targetId?: string,
+): T[] | undefined {
+  const from = tabs.findIndex((tab) => tab.id === id);
+  if (from < 0) return undefined;
+  const source = tabs[from];
+  if (tabPane(source) === pane) {
+    const to = targetId
+      ? tabs.findIndex((tab) => tab.id === targetId && tabPane(tab) === pane)
+      : tabs.length - 1;
+    if (to < 0 || from === to) return undefined;
+    const next = tabs.slice();
+    const [moved] = next.splice(from, 1);
+    next.splice(to, 0, moved);
+    return next;
+  }
+  const moved: T = { ...source, pane };
+  const remaining = tabs.filter((tab) => tab.id !== id);
+  if (!targetId) return [...remaining, moved];
+  const targetIndex = remaining.findIndex(
+    (tab) => tab.id === targetId && tabPane(tab) === pane,
+  );
+  if (targetIndex < 0) return undefined;
+  remaining.splice(targetIndex, 0, moved);
+  return remaining;
+}

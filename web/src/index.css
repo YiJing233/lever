@@ -1587,6 +1587,10 @@ button:focus-visible,
   border-bottom: 1px solid var(--border);
   background: var(--sidebar);
 }
+/* Keep dragged tabs positioned and unclipped against .workspace-layout. */
+.tab-strip:has(.workspace-tab.dragging) {
+  contain: none;
+}
 .tab-shortcuts {
   display: flex;
   align-items: center;
@@ -1654,7 +1658,7 @@ button:focus-visible,
   color: var(--foreground);
 }
 .workspace-tab.dragging {
-  z-index: 3;
+  z-index: 5;
   pointer-events: none;
   color: var(--foreground);
   background: var(--accent);

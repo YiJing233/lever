@@ -1,5 +1,4 @@
 import { useEffect, useEffectEvent, useState } from "react";
-import { arrayMove } from "@dnd-kit/sortable";
 import type { FileSelection } from "@/features/files/filePaths";
 import type {
   HostFileSource,
@@ -11,7 +10,12 @@ import type { DiffTarget } from "@/features/diff/useGitSummary";
 import type { SharedConversationRef } from "@/features/chat/sharedConversations";
 
 import type { TerminalLayout } from "@/features/terminal/terminalSession";
-import { defaultOpenPane, tabPane, type Pane } from "./workspacePanes";
+import {
+  defaultOpenPane,
+  moveWorkspaceTab,
+  tabPane,
+  type Pane,
+} from "./workspacePanes";
 import {
   migrateTabLeftOrder,
   mostRecentlyLeftTab,
@@ -559,19 +563,11 @@ export function useWorkspaces(
         (current) => {
           const source = current.tabs.find((tab) => tab.id === id);
           if (!source) return current;
-          const tabs = current.tabs.map((tab) =>
-            tab.id === id ? { ...tab, pane } : tab,
-          );
-          const from = tabs.findIndex((tab) => tab.id === id);
-          const to = targetId
-            ? tabs.findIndex(
-                (tab) => tab.id === targetId && paneOf(tab) === pane,
-              )
-            : tabs.length - 1;
-          if (to < 0) return current;
+          const tabs = moveWorkspaceTab(current.tabs, id, pane, targetId);
+          if (!tabs) return current;
           return {
             ...keepTabOpen(current, id),
-            tabs: arrayMove(tabs, from, to),
+            tabs,
             ...(pane === "side" && { sideVisible: true }),
             ...(pane === "main" && { sideMaximized: false }),
             ...(paneOf(source) !== pane && {
