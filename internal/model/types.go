@@ -1233,9 +1233,10 @@ type Event struct {
 	RequestID    string              `json:"requestId,omitempty"`
 	Sequence     int64               `json:"sequence"`
 	Type         string              `json:"type"`
-	ChatID       string              `json:"chatId,omitempty"`
-	TaskNoteID   string              `json:"taskNoteId,omitempty"`
-	Run          *Run                `json:"run,omitempty"`
+	ChatID          string              `json:"chatId,omitempty"`
+	TaskNoteID      string              `json:"taskNoteId,omitempty"`
+	TaskNoteVersion string              `json:"taskNoteVersion,omitempty"`
+	Run             *Run                `json:"run,omitempty"`
 	Request      *Request            `json:"request,omitempty"`
 	Conversation       *Conversation       `json:"conversation,omitempty"`
 	TaskReminder       *TaskReminderNotice `json:"taskReminder,omitempty"`
@@ -1385,10 +1386,6 @@ type ChatDelegations struct {
 	Outgoing map[string][]DelegatedRun   `json:"outgoing"`
 	Source   *DelegationTarget           `json:"source,omitempty"`
 	Sources  map[string]DelegationTarget `json:"sources,omitempty"`
-}
-
-func Active(status string) bool {
-	return status == "starting" || status == "running" || status == "waiting_user" || status == "cancelling" || status == "unknown"
 }
 
 type DiscoveredPort struct {

@@ -72,6 +72,8 @@ type App struct {
 	notesMu                  sync.Mutex
 	notesDir                 string
 	noteFiles                map[string]parsedNote
+	noteMutations            map[string]noteMutationRecord
+	noteMutationOrder        []string
 	taskAdapters             map[[2]string]plugin.TaskSourceAdapter
 	eventAdapters            map[[2]string]plugin.EventSourceAdapter
 	taskSyncWake             chan struct{}
@@ -1576,12 +1578,12 @@ EXISTS(SELECT 1 FROM runs WHERE session_id=? AND status='queued')`, session.ID, 
 				if err := replaceRunDependencyTarget(ctx, tx, origin.retry.ID, run.ID); err != nil {
 					return err
 				}
+				if _, err := tx.ExecContext(ctx, "UPDATE delegation_runs SET child_run_id=? WHERE child_run_id=?", run.ID, origin.retry.ID); err != nil {
+					return err
+				}
 			}
 			if origin.remote != nil {
 				if err := origin.remote.record(tx, run); err != nil {
-					return err
-				}
-				if _, err := tx.ExecContext(ctx, "UPDATE delegation_runs SET child_run_id=? WHERE child_run_id=?", run.ID, origin.retry.ID); err != nil {
 					return err
 				}
 			}

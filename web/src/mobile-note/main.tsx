@@ -43,7 +43,6 @@ import {
   taskImages,
   taskStatus,
 } from "@/features/tasks/noteDocumentCore";
-import { mergeNoteText } from "@/features/tasks/noteMerge";
 import {
   appendTaskBlocks,
   imageSlice,
@@ -60,6 +59,13 @@ import {
   useTaskControls,
   type TaskLine,
 } from "@/features/tasks/useTaskControls";
+import {
+  classifySaveAck,
+  mergeMobileNoteProject,
+  mergeMobileNoteTitle,
+  normalizeMobileNoteProject,
+  normalizeMobileNoteTitle,
+} from "./syncState";
 import {
   mobileParseTaskMarkdown,
   mobileTaskNoteExtensions,
@@ -220,11 +226,17 @@ type RemoteUpdate = {
 };
 
 type SaveAck = {
+  seq?: number;
   version: string;
-  editGen: number;
+  clientEditGen?: number;
+  clientSessionId?: string;
+  merged?: boolean;
   savedContent?: JSONContent;
   title?: string;
   project?: string;
+  sentContent?: JSONContent;
+  sentTitle?: string;
+  sentProject?: string;
 };
 
 type SyncMeta = {
@@ -350,8 +362,14 @@ function NoteEditor({
   const changeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
   );
+  const metaTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
+    undefined,
+  );
   const dirtyContent = useRef(false);
+  const dirtyMeta = useRef(false);
   const editGenRef = useRef(0);
+  const sessionIdRef = useRef(crypto.randomUUID());
+  const lastAckSeqRef = useRef(0);
   const lastSyncedDocRef = useRef<ProseMirrorNode | null>(null);
   const lastSyncedTitleRef = useRef<string>(note.baseTitle ?? note.title ?? "");
   const lastSyncedProjectRef = useRef<string>(
@@ -512,14 +530,53 @@ function NoteEditor({
     );
   }, []);
 
-  const flushEditorContent = useCallback((ed: Editor | null) => {
-    clearTimeout(changeTimer.current);
-    changeTimer.current = undefined;
-    if (!ed || ed.isDestroyed || !dirtyContent.current) return;
-    dirtyContent.current = false;
+  const flushMeta = useCallback((immediate = false) => {
+    clearTimeout(metaTimer.current);
+    metaTimer.current = undefined;
+    if (!dirtyMeta.current) return;
+    dirtyMeta.current = false;
     const gen = ++editGenRef.current;
-    post({ type: "change", content: ed.getJSON(), editGen: gen });
+    post({
+      type: "metaChange",
+      title: titleStateRef.current,
+      project: projectStateRef.current,
+      editGen: gen,
+      sessionId: sessionIdRef.current,
+      immediate,
+    });
   }, []);
+
+  const scheduleMetaPost = useCallback(
+    (nextTitle: string, nextProject: string) => {
+      titleStateRef.current = nextTitle;
+      projectStateRef.current = nextProject;
+      onMetaEdited(nextTitle, nextProject);
+      dirtyMeta.current = true;
+      clearTimeout(metaTimer.current);
+      metaTimer.current = setTimeout(() => {
+        flushMeta(false);
+      }, 250);
+    },
+    [flushMeta, onMetaEdited],
+  );
+
+  const flushEditorContent = useCallback(
+    (ed: Editor | null, immediate = false) => {
+      clearTimeout(changeTimer.current);
+      changeTimer.current = undefined;
+      if (!ed || ed.isDestroyed || !dirtyContent.current) return;
+      dirtyContent.current = false;
+      const gen = ++editGenRef.current;
+      post({
+        type: "change",
+        content: ed.getJSON(),
+        editGen: gen,
+        sessionId: sessionIdRef.current,
+        immediate,
+      });
+    },
+    [],
+  );
 
   const scheduleContentPost = useCallback(
     (ed: Editor) => {
@@ -527,8 +584,8 @@ function NoteEditor({
       if (editorComposing.current || ed.view.composing) return;
       clearTimeout(changeTimer.current);
       changeTimer.current = setTimeout(() => {
-        flushEditorContent(ed);
-      }, 120);
+        flushEditorContent(ed, false);
+      }, 160);
     },
     [flushEditorContent],
   );
@@ -557,8 +614,11 @@ function NoteEditor({
         dirtyContent.current ||
         (baseDoc !== null && !ed.state.doc.eq(baseDoc));
       const hasLocalMetaChanges =
-        titleStateRef.current !== baseTitle ||
-        projectStateRef.current !== baseProject;
+        dirtyMeta.current ||
+        normalizeMobileNoteTitle(titleStateRef.current) !==
+          normalizeMobileNoteTitle(baseTitle) ||
+        normalizeMobileNoteProject(projectStateRef.current) !==
+          normalizeMobileNoteProject(baseProject);
 
       // Fast path: incoming doc matches current editor state verbatim.
       if (ed.state.doc.eq(incomingDoc)) {
@@ -568,14 +628,18 @@ function NoteEditor({
         if (
           update.title !== undefined &&
           !hasLocalMetaChanges &&
-          document.activeElement !== titleRef.current
+          document.activeElement !== titleRef.current &&
+          normalizeMobileNoteTitle(update.title) !==
+            normalizeMobileNoteTitle(titleStateRef.current)
         ) {
           setTitle(update.title);
         }
         if (
           update.project !== undefined &&
           !hasLocalMetaChanges &&
-          document.activeElement !== projectRef.current
+          document.activeElement !== projectRef.current &&
+          normalizeMobileNoteProject(update.project) !==
+            normalizeMobileNoteProject(projectStateRef.current)
         ) {
           setProject(update.project);
         }
@@ -583,24 +647,36 @@ function NoteEditor({
       }
 
       // Clean remote update with no local uncommitted changes -> minimal ReplaceStep.
-      if (!hasLocalDocChanges) {
+      if (!hasLocalDocChanges && !hasLocalMetaChanges) {
         applyMinimalStep(ed, incomingDoc);
         lastSyncedDocRef.current = incomingDoc;
         lastSyncedTitleRef.current = incomingTitle;
         lastSyncedProjectRef.current = incomingProject;
+        let nextTitle = titleStateRef.current;
+        let nextProject = projectStateRef.current;
         if (
           update.title !== undefined &&
-          document.activeElement !== titleRef.current
+          document.activeElement !== titleRef.current &&
+          normalizeMobileNoteTitle(update.title) !==
+            normalizeMobileNoteTitle(titleStateRef.current)
         ) {
+          nextTitle = update.title;
           setTitle(update.title);
-          onMetaEdited(update.title, update.project ?? projectStateRef.current);
         }
         if (
           update.project !== undefined &&
-          document.activeElement !== projectRef.current
+          document.activeElement !== projectRef.current &&
+          normalizeMobileNoteProject(update.project) !==
+            normalizeMobileNoteProject(projectStateRef.current)
         ) {
+          nextProject = update.project;
           setProject(update.project);
-          onMetaEdited(update.title ?? titleStateRef.current, update.project);
+        }
+        if (
+          nextTitle !== titleStateRef.current ||
+          nextProject !== projectStateRef.current
+        ) {
+          onMetaEdited(nextTitle, nextProject);
         }
         emitState(ed);
         return;
@@ -610,12 +686,12 @@ function NoteEditor({
       const mergedDoc = baseDoc
         ? mergeTaskDocuments(baseDoc, ed.state.doc, incomingDoc)
         : null;
-      const mergedTitle = mergeNoteText(
+      const mergedTitle = mergeMobileNoteTitle(
         baseTitle,
         titleStateRef.current,
         incomingTitle,
       );
-      const mergedProject = mergeNoteText(
+      const mergedProject = mergeMobileNoteProject(
         baseProject,
         projectStateRef.current,
         incomingProject,
@@ -639,7 +715,9 @@ function NoteEditor({
       }
       onMetaEdited(mergedTitle, mergedProject);
       dirtyContent.current = false;
+      dirtyMeta.current = false;
       clearTimeout(changeTimer.current);
+      clearTimeout(metaTimer.current);
       const gen = ++editGenRef.current;
       post({
         type: "rebased",
@@ -648,6 +726,7 @@ function NoteEditor({
         project: mergedProject,
         content: mergedDoc.toJSON(),
         editGen: gen,
+        sessionId: sessionIdRef.current,
       });
       emitState(ed);
     },
@@ -684,7 +763,7 @@ function NoteEditor({
         isolateNoteEdit(tr);
         ed.view.dispatch(tr.scrollIntoView());
         dirtyContent.current = true;
-        flushEditorContent(ed);
+        flushEditorContent(ed, true);
         emitState(ed);
       } catch {
         // Native side reports banner on asset store failure.
@@ -778,7 +857,7 @@ function NoteEditor({
         clearTimeout(compEndTimer.current);
         editorComposing.current = false;
       }
-      flushEditorContent(ed);
+      flushEditorContent(ed, true);
       if (pendingRemoteRef.current) {
         applyRemoteUpdate(ed, pendingRemoteRef.current);
       }
@@ -802,7 +881,9 @@ function NoteEditor({
     appliedLoadSeq.current = seq;
     if (!note.force) return;
     clearTimeout(changeTimer.current);
+    clearTimeout(metaTimer.current);
     dirtyContent.current = false;
+    dirtyMeta.current = false;
     pendingRemoteRef.current = null;
     const { from } = editor.state.selection;
     editor.commands.setContent(note.content, { emitUpdate: false });
@@ -883,7 +964,8 @@ function NoteEditor({
         if (linkedId) {
           event.preventDefault();
           event.stopPropagation();
-          flushEditorContent(editor);
+          flushMeta(true);
+          flushEditorContent(editor, true);
           post({ type: "openNote", noteId: linkedId });
         }
         return;
@@ -897,7 +979,8 @@ function NoteEditor({
         if (sessionId) {
           event.preventDefault();
           event.stopPropagation();
-          flushEditorContent(editor);
+          flushMeta(true);
+          flushEditorContent(editor, true);
           post({
             type: "openConversation",
             sessionId,
@@ -924,7 +1007,8 @@ function NoteEditor({
         if (hash) {
           event.preventDefault();
           event.stopPropagation();
-          flushEditorContent(editor);
+          flushMeta(true);
+          flushEditorContent(editor, true);
           post({
             type: "openAttachment",
             hash,
@@ -986,12 +1070,14 @@ function NoteEditor({
     dom.addEventListener("click", onClick);
     return () => {
       clearTimeout(compEndTimer.current);
+      clearTimeout(changeTimer.current);
+      clearTimeout(metaTimer.current);
       dom.removeEventListener("compositionstart", onCompStart);
       dom.removeEventListener("compositionend", onCompEnd);
       dom.removeEventListener("input", onInput);
       dom.removeEventListener("click", onClick);
     };
-  }, [editor, flushEditorContent, scheduleContentPost, applyRemoteUpdate]);
+  }, [editor, flushEditorContent, flushMeta, scheduleContentPost, applyRemoteUpdate]);
 
   const doc = editor?.state.doc;
   const indexed = editor
@@ -1057,7 +1143,7 @@ function NoteEditor({
         if (note.editable && line.checkbox && !line.busy) {
           setTaskMarker(editor, line, !line.done);
           dirtyContent.current = true;
-          flushEditorContent(editor);
+          flushEditorContent(editor, true);
         }
         return;
       }
@@ -1065,7 +1151,8 @@ function NoteEditor({
       if (!line.title && !line.linked) return;
       if (line.linked || line.done) {
         if (!line.id) return;
-        flushEditorContent(editor);
+        flushMeta(true);
+        flushEditorContent(editor, true);
         post({
           type: "taskAction",
           mode: "detail",
@@ -1082,7 +1169,8 @@ function NoteEditor({
       if (!line.id) {
         dirtyContent.current = true;
       }
-      flushEditorContent(editor);
+      flushMeta(true);
+      flushEditorContent(editor, true);
       post({
         type: "taskAction",
         mode: "handover",
@@ -1095,7 +1183,7 @@ function NoteEditor({
         oneClickAgentId: line.oneClickAgentId ?? null,
       });
     },
-    [editor, lines, note.editable, flushEditorContent],
+    [editor, lines, note.editable, flushEditorContent, flushMeta],
   );
 
   useTaskControls({
@@ -1117,8 +1205,54 @@ function NoteEditor({
     window.leverNote.ackSave = (ack) => {
       if (editor.isDestroyed) return;
       const savedDoc = safeNodeFromJSON(editor, ack.savedContent);
-      if (ack.editGen >= editGenRef.current && !dirtyContent.current) {
-        // Server may have merged concurrent remote blocks during PUT; patch only the diff.
+      const sentDoc = safeNodeFromJSON(editor, ack.sentContent);
+      const docMatchesSent = !sentDoc || editor.state.doc.eq(sentDoc);
+      const metaMatchesSent =
+        (ack.sentTitle === undefined ||
+          normalizeMobileNoteTitle(ack.sentTitle) ===
+            normalizeMobileNoteTitle(titleStateRef.current)) &&
+        (ack.sentProject === undefined ||
+          normalizeMobileNoteProject(ack.sentProject) ===
+            normalizeMobileNoteProject(projectStateRef.current));
+
+      const action = classifySaveAck({
+        seq: ack.seq,
+        lastAckSeq: lastAckSeqRef.current,
+        merged: ack.merged,
+        dirtyContent: dirtyContent.current,
+        dirtyMeta: dirtyMeta.current,
+        ackClientEditGen: ack.clientEditGen,
+        ackSessionId: ack.clientSessionId,
+        currentEditGen: editGenRef.current,
+        currentSessionId: sessionIdRef.current,
+        docMatchesSent,
+        metaMatchesSent,
+      });
+
+      if (action === "ignore") return;
+      if (ack.seq && ack.seq > lastAckSeqRef.current) {
+        lastAckSeqRef.current = ack.seq;
+      }
+
+      if (action === "advance-only") {
+        // Pure ACK of our own submitted snapshot S1: never touch editor DOM or
+        // run applyRemoteUpdate; only advance the synced baseline to S1.
+        if (savedDoc ?? sentDoc) {
+          lastSyncedDocRef.current = savedDoc ?? sentDoc;
+        }
+        if (ack.sentTitle !== undefined || ack.title !== undefined) {
+          lastSyncedTitleRef.current =
+            ack.sentTitle ?? ack.title ?? lastSyncedTitleRef.current;
+        }
+        if (ack.sentProject !== undefined || ack.project !== undefined) {
+          lastSyncedProjectRef.current =
+            ack.sentProject ?? ack.project ?? lastSyncedProjectRef.current;
+        }
+        return;
+      }
+
+      if (action === "apply-merged-clean") {
+        // Server merged concurrent remote blocks and no newer local typing happened during RTT.
         if (savedDoc && !editor.state.doc.eq(savedDoc)) {
           if (editorComposing.current || editor.view.composing) {
             pendingRemoteRef.current = {
@@ -1126,6 +1260,9 @@ function NoteEditor({
               title: ack.title,
               project: ack.project,
               content: ack.savedContent!,
+              baseContent: ack.sentContent,
+              baseTitle: ack.sentTitle,
+              baseProject: ack.sentProject,
             };
             return;
           }
@@ -1133,19 +1270,42 @@ function NoteEditor({
           emitState(editor);
         }
         lastSyncedDocRef.current = savedDoc ?? editor.state.doc;
-        if (ack.title !== undefined) lastSyncedTitleRef.current = ack.title;
-        if (ack.project !== undefined)
+        if (ack.title !== undefined) {
+          lastSyncedTitleRef.current = ack.title;
+          if (
+            document.activeElement !== titleRef.current &&
+            !titleComposing.current &&
+            normalizeMobileNoteTitle(ack.title) !==
+              normalizeMobileNoteTitle(titleStateRef.current)
+          ) {
+            setTitle(ack.title);
+          }
+        }
+        if (ack.project !== undefined) {
           lastSyncedProjectRef.current = ack.project;
+          if (
+            document.activeElement !== projectRef.current &&
+            !projectComposing.current &&
+            normalizeMobileNoteProject(ack.project) !==
+              normalizeMobileNoteProject(projectStateRef.current)
+          ) {
+            setProject(ack.project);
+          }
+        }
         return;
       }
-      // Newer local edits happened during save RTT. If the server merged remote
-      // blocks into savedDoc, rebase our newer local typing onto savedDoc.
+
+      // action === "rebase-merged": server merged concurrent remote edits AND newer local
+      // typing happened during RTT. Rebase onto savedContent using `sentContent` (S1) as base.
       if (savedDoc && ack.savedContent) {
         applyRemoteUpdate(editor, {
           version: ack.version,
           title: ack.title,
           project: ack.project,
           content: ack.savedContent,
+          baseContent: ack.sentContent,
+          baseTitle: ack.sentTitle,
+          baseProject: ack.sentProject,
         });
       }
     };
@@ -1153,11 +1313,13 @@ function NoteEditor({
       applyRemoteUpdate(editor, { content });
     };
     window.leverNote.flush = () => {
-      flushEditorContent(editor);
+      flushMeta(true);
+      flushEditorContent(editor, true);
     };
     window.leverNote.command = (command) => {
       if (command.name === "blur") {
-        flushEditorContent(editor);
+        flushMeta(true);
+        flushEditorContent(editor, true);
         editor.commands.blur();
         if (document.activeElement instanceof HTMLElement) {
           document.activeElement.blur();
@@ -1191,7 +1353,7 @@ function NoteEditor({
           break;
       }
       dirtyContent.current = true;
-      flushEditorContent(editor);
+      flushEditorContent(editor, true);
       emitState(editor);
     };
     emitState(editor);
@@ -1199,6 +1361,7 @@ function NoteEditor({
     editor,
     emitState,
     flushEditorContent,
+    flushMeta,
     reportFocus,
     applyRemoteUpdate,
   ]);
@@ -1222,17 +1385,6 @@ function NoteEditor({
     };
   }, [editor, note.id]);
 
-  const emitMeta = (nextTitle: string, nextProject: string) => {
-    onMetaEdited(nextTitle, nextProject);
-    const gen = ++editGenRef.current;
-    post({
-      type: "metaChange",
-      title: nextTitle,
-      project: nextProject,
-      editGen: gen,
-    });
-  };
-
   const showProjectRow = note.editable || project.trim().length > 0;
 
   return (
@@ -1242,7 +1394,10 @@ function NoteEditor({
           ref={headerAnchorRef}
           className="mobile-note-doc-header"
           onFocusCapture={() => reportFocus("meta")}
-          onBlurCapture={() => reportFocus("none")}
+          onBlurCapture={() => {
+            flushMeta(true);
+            reportFocus("none");
+          }}
         >
           <textarea
             ref={titleRef}
@@ -1260,18 +1415,19 @@ function NoteEditor({
               titleComposing.current = false;
               const next = e.currentTarget.value.replace(/[\r\n]+/g, " ");
               setTitle(next);
-              emitMeta(next, project);
+              scheduleMetaPost(next, project);
             }}
             onChange={(e) => {
               const next = e.target.value.replace(/[\r\n]+/g, " ");
               setTitle(next);
               if (!titleComposing.current) {
-                emitMeta(next, project);
+                scheduleMetaPost(next, project);
               }
             }}
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.nativeEvent.isComposing) {
                 e.preventDefault();
+                flushMeta(true);
                 editor?.commands.focus("start");
               }
             }}
@@ -1297,18 +1453,19 @@ function NoteEditor({
                   projectComposing.current = false;
                   const next = e.currentTarget.value;
                   setProject(next);
-                  emitMeta(title, next);
+                  scheduleMetaPost(title, next);
                 }}
                 onChange={(e) => {
                   const next = e.target.value;
                   setProject(next);
                   if (!projectComposing.current) {
-                    emitMeta(title, next);
+                    scheduleMetaPost(title, next);
                   }
                 }}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" && !e.nativeEvent.isComposing) {
                     e.preventDefault();
+                    flushMeta(true);
                     editor?.commands.focus("start");
                   }
                 }}

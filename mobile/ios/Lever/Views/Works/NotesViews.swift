@@ -810,11 +810,17 @@ struct NoteEditorView: View {
             note = ack.saved
             if !ack.saved.isMarkdown {
                 editor.ackSave(
+                    seq: ack.seq,
                     version: ack.version,
-                    editGen: ack.editGen,
+                    clientEditGen: ack.clientEditGen,
+                    clientSessionId: ack.clientSessionId,
+                    merged: ack.merged,
                     savedContent: ack.saved.content,
                     title: ack.saved.title,
-                    project: ack.saved.project
+                    project: ack.saved.project,
+                    sentContent: ack.sentContent,
+                    sentTitle: ack.sentTitle,
+                    sentProject: ack.sentProject
                 )
             }
         }
@@ -825,6 +831,7 @@ struct NoteEditorView: View {
                 note = fresh
                 return
             }
+            if works.hasInFlightNoteSave(deviceId, noteId) { return }
             applyRemote(fresh)
         }
         .onChange(of: scenePhase) { _, phase in
@@ -1349,15 +1356,15 @@ struct NoteEditorView: View {
     // MARK: - Data Loading, Sync & Inline Task Actions
 
     private func wireEditorCallbacks() {
-        editor.onChange = { content, editGen in
-            save(contentOverride: content, editGen: editGen)
+        editor.onChange = { content, editGen, sessionId, immediate in
+            save(contentOverride: content, clientEditGen: editGen, clientSessionId: sessionId, immediate: immediate)
         }
-        editor.onMetaChange = { nextTitle, nextProject, editGen in
+        editor.onMetaChange = { nextTitle, nextProject, editGen, sessionId, immediate in
             title = nextTitle
             project = nextProject
-            save(editGen: editGen)
+            save(clientEditGen: editGen, clientSessionId: sessionId, immediate: immediate)
         }
-        editor.onRebased = { _, nextTitle, nextProject, mergedContent, editGen in
+        editor.onRebased = { _, nextTitle, nextProject, mergedContent, editGen, sessionId in
             let safeTitle = nextTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "未命名笔记" : nextTitle
             title = nextTitle
             project = nextProject
@@ -1371,7 +1378,8 @@ struct NoteEditorView: View {
                     title: safeTitle,
                     project: nextProject,
                     content: mergedContent,
-                    editGen: editGen
+                    clientEditGen: editGen,
+                    clientSessionId: sessionId
                 )
             }
         }
@@ -1428,15 +1436,17 @@ struct NoteEditorView: View {
 
     private func load(force: Bool = false) async {
         async let handoverLoad: NoteHandover = works.loadNoteHandover(deviceId, noteId)
-        let saved = await works.note(deviceId, noteId)
-        if let saved {
-            apply(saved, force: force)
+        if !hasLoadedIntoWeb || force {
+            if let saved = await works.note(deviceId, noteId) {
+                apply(saved, force: force)
+            }
         }
         _ = await handoverLoad
         if let fresh = await works.reloadNote(deviceId, noteId) {
             if !hasLoadedIntoWeb || force {
                 apply(fresh, force: force)
             } else if fresh.version != note?.version,
+                      !works.hasInFlightNoteSave(deviceId, noteId),
                       !works.isLocalSavedVersion(deviceId, noteId, version: fresh.version) {
                 applyRemote(fresh)
             }
@@ -1538,11 +1548,26 @@ struct NoteEditorView: View {
         )
     }
 
-    private func save(contentOverride: JSONValue? = nil, editGen: Int? = nil) {
+    private func save(
+        contentOverride: JSONValue? = nil,
+        clientEditGen: Int? = nil,
+        clientSessionId: String? = nil,
+        immediate: Bool = false
+    ) {
         guard editable, let note, let content = contentOverride ?? editor.content else { return }
         let base = draft?.base ?? works.notes[key] ?? note
         let safeTitle = title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "未命名笔记" : title
-        works.editNote(deviceId, base: base, title: safeTitle, project: project, content: content, assets: assets, editGen: editGen)
+        works.editNote(
+            deviceId,
+            base: base,
+            title: safeTitle,
+            project: project,
+            content: content,
+            assets: assets,
+            clientEditGen: clientEditGen,
+            clientSessionId: clientSessionId,
+            immediate: immediate
+        )
     }
 
     private func flushPendingEdits() {
@@ -1912,9 +1937,9 @@ struct NoteWebTaskAction {
 @MainActor
 final class NoteWebController {
     @ObservationIgnored weak var webView: WKWebView?
-    @ObservationIgnored var onChange: ((JSONValue, Int) -> Void)?
-    @ObservationIgnored var onMetaChange: ((String, String, Int) -> Void)?
-    @ObservationIgnored var onRebased: ((String, String, String, JSONValue, Int) -> Void)?
+    @ObservationIgnored var onChange: ((JSONValue, Int, String, Bool) -> Void)?
+    @ObservationIgnored var onMetaChange: ((String, String, Int, String, Bool) -> Void)?
+    @ObservationIgnored var onRebased: ((String, String, String, JSONValue, Int, String) -> Void)?
     @ObservationIgnored var onRemoteConflict: ((String) -> Void)?
     @ObservationIgnored var onProcessTerminated: (() -> Void)?
     @ObservationIgnored var onTaskAction: ((NoteWebTaskAction) -> Void)?
@@ -2011,20 +2036,32 @@ final class NoteWebController {
     }
 
     func ackSave(
+        seq: Int,
         version: String,
-        editGen: Int,
+        clientEditGen: Int,
+        clientSessionId: String,
+        merged: Bool,
         savedContent: JSONValue?,
         title: String?,
-        project: String?
+        project: String?,
+        sentContent: JSONValue?,
+        sentTitle: String?,
+        sentProject: String?
     ) {
         guard loaded else { return }
         var dict: [String: JSONValue] = [
+            "seq": .int(Int64(seq)),
             "version": .string(version),
-            "editGen": .int(Int64(editGen)),
+            "clientEditGen": .int(Int64(clientEditGen)),
+            "clientSessionId": .string(clientSessionId),
+            "merged": .bool(merged),
         ]
         if let savedContent { dict["savedContent"] = savedContent }
         if let title { dict["title"] = .string(title) }
         if let project { dict["project"] = .string(project) }
+        if let sentContent { dict["sentContent"] = sentContent }
+        if let sentTitle { dict["sentTitle"] = .string(sentTitle) }
+        if let sentProject { dict["sentProject"] = .string(sentProject) }
         guard let script = buildCall("ackSave", .object(dict)) else { return }
         evaluate(script)
     }
@@ -2149,13 +2186,17 @@ final class NoteWebController {
                   let data = try? JSONSerialization.data(withJSONObject: raw),
                   let value = try? JSONDecoder().decode(JSONValue.self, from: data) else { return }
             let editGen = (message["editGen"] as? NSNumber)?.intValue ?? 0
+            let sessionId = message["sessionId"] as? String ?? ""
+            let immediate = message["immediate"] as? Bool ?? false
             content = value
-            onChange?(value, editGen)
+            onChange?(value, editGen, sessionId, immediate)
         case "metaChange":
             let nextTitle = message["title"] as? String ?? ""
             let nextProject = message["project"] as? String ?? ""
             let editGen = (message["editGen"] as? NSNumber)?.intValue ?? 0
-            onMetaChange?(nextTitle, nextProject, editGen)
+            let sessionId = message["sessionId"] as? String ?? ""
+            let immediate = message["immediate"] as? Bool ?? false
+            onMetaChange?(nextTitle, nextProject, editGen, sessionId, immediate)
         case "rebased":
             guard let raw = message["content"],
                   let data = try? JSONSerialization.data(withJSONObject: raw),
@@ -2164,8 +2205,9 @@ final class NoteWebController {
             let nextTitle = message["title"] as? String ?? ""
             let nextProject = message["project"] as? String ?? ""
             let editGen = (message["editGen"] as? NSNumber)?.intValue ?? 0
+            let sessionId = message["sessionId"] as? String ?? ""
             content = value
-            onRebased?(version, nextTitle, nextProject, value, editGen)
+            onRebased?(version, nextTitle, nextProject, value, editGen, sessionId)
         case "remoteConflict":
             let version = message["version"] as? String ?? ""
             onRemoteConflict?(version)

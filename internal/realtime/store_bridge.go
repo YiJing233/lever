@@ -160,6 +160,7 @@ func overviewSignal(e model.Event) model.Event {
 		ClearedSequence: e.ClearedSequence,
 		Conversation:    e.Conversation,
 		TaskNoteID:      e.TaskNoteID,
+		TaskNoteVersion: e.TaskNoteVersion,
 	}
 }
 

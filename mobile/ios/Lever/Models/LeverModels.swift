@@ -2552,6 +2552,7 @@ struct PeerSignalEvent: Decodable, Sendable {
     let runId: String?
     let requestId: String?
     let taskNoteId: String?
+    let taskNoteVersion: String?
     let readSequence: Int64?
     let clearedSequence: Int64?
     let sequence: Int64?

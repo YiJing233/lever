@@ -11,17 +11,23 @@ const (
 )
 
 type TaskNote struct {
-	ID        string          `json:"id"`
-	Title     string          `json:"title"`
-	Project   string          `json:"project,omitempty"`
-	State     TaskNoteState   `json:"state"`
-	Version   string          `json:"version"`
-	Path      string          `json:"path"`
-	Directory string          `json:"directory,omitempty"`
-	Content   json.RawMessage `json:"content" tstype:"unknown"`
+	ID         string          `json:"id"`
+	Title      string          `json:"title"`
+	Project    string          `json:"project,omitempty"`
+	State      TaskNoteState   `json:"state"`
+	Version    string          `json:"version"`
+	Path       string          `json:"path"`
+	Directory  string          `json:"directory,omitempty"`
+	Content    json.RawMessage `json:"content" tstype:"unknown"`
 	// Base is the saved note at Version. A save against an older version
 	// merges the independent changes instead of failing.
 	Base *TaskNoteBase `json:"base,omitempty"`
+	// MutationID is an optional client-generated idempotency key for note
+	// creates and saves so retries after a dropped response do not self-conflict.
+	MutationID string `json:"mutationId,omitempty"`
+	// Merged reports whether the saved response differs from the submitted note
+	// because concurrent changes on the Host were merged into it.
+	Merged bool `json:"merged,omitempty"`
 }
 
 type TaskNoteBase struct {

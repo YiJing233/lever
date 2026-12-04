@@ -83,6 +83,8 @@ struct TaskNote: Codable, Sendable, Hashable {
     var directory: String? = nil
     var content: JSONValue
     var base: TaskNoteBase? = nil
+    var mutationId: String? = nil
+    var merged: Bool? = nil
 
     var isMarkdown: Bool { path.lowercased().hasSuffix(".md") || path.lowercased().hasSuffix(".markdown") }
 
@@ -425,10 +427,69 @@ struct WorkChange: Codable, Sendable, Identifiable {
     var assets: [String] = []
     /// The note whose local draft this change saves.
     var noteId: String? = nil
-    /// Local draft edit generation when this change was queued.
+    /// Local draft edit generation (WorksStore monotonic counter) when this change was queued.
     var sentGeneration: Int? = nil
+    /// Exact WebView editor editGen counter that produced this change.
+    var clientEditGen: Int? = nil
+    /// WebView editor session token paired with `clientEditGen`.
+    var clientSessionId: String? = nil
+    /// Set once the change has been transmitted on the wire; its `(id, body)` then stays immutable for idempotent retry.
+    var attempted = false
+    /// Bounded retry count for stale-base 409 self-recovery.
+    var versionRetries = 0
     /// Set once the Hub holds the change for an offline device.
     var mailboxed = false
+
+    init(
+        id: String,
+        deviceId: String,
+        method: String,
+        path: String,
+        body: JSONValue?,
+        assets: [String] = [],
+        noteId: String? = nil,
+        sentGeneration: Int? = nil,
+        clientEditGen: Int? = nil,
+        clientSessionId: String? = nil,
+        attempted: Bool = false,
+        versionRetries: Int = 0,
+        mailboxed: Bool = false
+    ) {
+        self.id = id
+        self.deviceId = deviceId
+        self.method = method
+        self.path = path
+        self.body = body
+        self.assets = assets
+        self.noteId = noteId
+        self.sentGeneration = sentGeneration
+        self.clientEditGen = clientEditGen
+        self.clientSessionId = clientSessionId
+        self.attempted = attempted
+        self.versionRetries = versionRetries
+        self.mailboxed = mailboxed
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, deviceId, method, path, body, assets, noteId, sentGeneration, clientEditGen, clientSessionId, attempted, versionRetries, mailboxed
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        deviceId = try c.decode(String.self, forKey: .deviceId)
+        method = try c.decode(String.self, forKey: .method)
+        path = try c.decode(String.self, forKey: .path)
+        body = try c.decodeIfPresent(JSONValue.self, forKey: .body)
+        assets = try c.decodeIfPresent([String].self, forKey: .assets) ?? []
+        noteId = try c.decodeIfPresent(String.self, forKey: .noteId)
+        sentGeneration = try c.decodeIfPresent(Int.self, forKey: .sentGeneration)
+        clientEditGen = try c.decodeIfPresent(Int.self, forKey: .clientEditGen)
+        clientSessionId = try c.decodeIfPresent(String.self, forKey: .clientSessionId)
+        attempted = try c.decodeIfPresent(Bool.self, forKey: .attempted) ?? false
+        versionRetries = try c.decodeIfPresent(Int.self, forKey: .versionRetries) ?? 0
+        mailboxed = try c.decodeIfPresent(Bool.self, forKey: .mailboxed) ?? false
+    }
 }
 
 struct MailboxResult: Codable, Sendable {

@@ -16,12 +16,13 @@ import (
 
 func TestSignalPreservesTaskNoteID(t *testing.T) {
 	ev := signal(model.Event{
-		Type:       "task-note",
-		Sequence:   42,
-		NodeID:     "node-a",
-		TaskNoteID: "note-123",
+		Type:            "task-note",
+		Sequence:        42,
+		NodeID:          "node-a",
+		TaskNoteID:      "note-123",
+		TaskNoteVersion: "ver-abc",
 	})
-	if ev.TaskNoteID != "note-123" || ev.Type != "task-note" || ev.NodeID != "node-a" || ev.Sequence != 42 {
+	if ev.TaskNoteID != "note-123" || ev.TaskNoteVersion != "ver-abc" || ev.Type != "task-note" || ev.NodeID != "node-a" || ev.Sequence != 42 {
 		t.Fatalf("signal stripped fields: %+v", ev)
 	}
 }

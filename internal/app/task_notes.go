@@ -287,8 +287,48 @@ func (a *App) SaveTaskNote(ctx context.Context, id string, input model.TaskNote)
 	return a.writeTaskNote(ctx, id, input, false)
 }
 
+const maxNoteMutationRecords = 256
+
+type noteMutationRecord struct {
+	noteID string
+	result model.TaskNote
+}
+
+func (a *App) lookupNoteMutationLocked(mutationID, noteID string) (model.TaskNote, bool) {
+	if mutationID == "" || a.noteMutations == nil {
+		return model.TaskNote{}, false
+	}
+	rec, ok := a.noteMutations[mutationID]
+	if !ok || rec.noteID != noteID {
+		return model.TaskNote{}, false
+	}
+	return rec.result, true
+}
+
+func (a *App) recordNoteMutationLocked(mutationID, noteID string, result model.TaskNote) {
+	if mutationID == "" {
+		return
+	}
+	if a.noteMutations == nil {
+		a.noteMutations = make(map[string]noteMutationRecord, 32)
+	}
+	if _, exists := a.noteMutations[mutationID]; !exists {
+		if len(a.noteMutationOrder) >= maxNoteMutationRecords {
+			evict := a.noteMutationOrder[0]
+			copy(a.noteMutationOrder, a.noteMutationOrder[1:])
+			a.noteMutationOrder = a.noteMutationOrder[:len(a.noteMutationOrder)-1]
+			delete(a.noteMutations, evict)
+		}
+		a.noteMutationOrder = append(a.noteMutationOrder, mutationID)
+	}
+	a.noteMutations[mutationID] = noteMutationRecord{noteID: noteID, result: result}
+}
+
 func (a *App) writeTaskNote(ctx context.Context, id string, input model.TaskNote, create bool) (model.TaskNote, error) {
 	var result model.TaskNote
+	mutationID := strings.TrimSpace(input.MutationID)
+	input.MutationID = ""
+	input.Merged = false
 	if input.ID != id || !notes.IDPattern.MatchString(id) || !validTaskLabel(input.Title) || !validTaskLabel(input.Project) {
 		return result, invalid("Enter a valid note ID, title and project name")
 	}
@@ -296,6 +336,12 @@ func (a *App) writeTaskNote(ctx context.Context, id string, input model.TaskNote
 	if err != nil {
 		return result, invalid(err.Error())
 	}
+	submittedContent, err := notes.Content(blocks)
+	if err != nil {
+		return result, invalid(err.Error())
+	}
+	submittedTitle := input.Title
+	submittedProject := input.Project
 	var base []notes.Node
 	if input.Base != nil {
 		if base, _, err = notes.ParseContent(input.Base.Content); err != nil {
@@ -305,6 +351,9 @@ func (a *App) writeTaskNote(ctx context.Context, id string, input model.TaskNote
 
 	a.notesMu.Lock()
 	defer a.notesMu.Unlock()
+	if prev, ok := a.lookupNoteMutationLocked(mutationID, id); ok {
+		return prev, nil
+	}
 	if input.Directory != "" && input.Directory != a.notesDir {
 		return result, ErrTaskNotesDirectoryChanged
 	}
@@ -325,6 +374,9 @@ func (a *App) writeTaskNote(ctx context.Context, id string, input model.TaskNote
 		}
 		return result, conflict("Restore the deleted note before saving changes")
 	}
+	isSameAsSubmitted := func(note model.TaskNote) bool {
+		return note.Title == submittedTitle && note.Project == submittedProject && string(note.Content) == string(submittedContent)
+	}
 	unchanged := func() (bool, error) {
 		input.Content, err = notes.Content(blocks)
 		if err != nil {
@@ -333,6 +385,10 @@ func (a *App) writeTaskNote(ctx context.Context, id string, input model.TaskNote
 		return exists && current.Title == input.Title && current.Project == input.Project && string(current.Content) == string(input.Content), nil
 	}
 	if same, err := unchanged(); err != nil || same {
+		if err == nil {
+			current.Merged = false
+			a.recordNoteMutationLocked(mutationID, id, current)
+		}
 		return current, err
 	}
 	if !create && exists && input.Version != current.Version {
@@ -343,6 +399,10 @@ func (a *App) writeTaskNote(ctx context.Context, id string, input model.TaskNote
 			return result, err
 		}
 		if same, err := unchanged(); err != nil || same {
+			if err == nil {
+				current.Merged = !isSameAsSubmitted(current)
+				a.recordNoteMutationLocked(mutationID, id, current)
+			}
 			return current, err
 		}
 	}
@@ -391,6 +451,7 @@ func (a *App) writeTaskNote(ctx context.Context, id string, input model.TaskNote
 	input.Version = hex.EncodeToString(sum[:])
 	input.Directory = a.notesDir
 	input.Base = nil
+	input.Merged = !isSameAsSubmitted(input)
 	if create {
 		input.State = model.TaskNoteActive
 		name := noteFilename(input.Title)
@@ -416,7 +477,8 @@ func (a *App) writeTaskNote(ctx context.Context, id string, input model.TaskNote
 	if err != nil {
 		return result, err
 	}
-	a.notifyTaskNote(ctx, id)
+	a.recordNoteMutationLocked(mutationID, id, input)
+	a.notifyTaskNote(ctx, id, input.Version)
 	return input, nil
 }
 
@@ -464,10 +526,10 @@ func (a *App) SetNoteTaskDone(ctx context.Context, noteID, taskID string, done b
 	}
 }
 
-func (a *App) notifyTaskNote(ctx context.Context, id string) {
+func (a *App) notifyTaskNote(ctx context.Context, id, version string) {
 	// The notification is a hint to refresh from disk. A failed event write
 	// cannot roll back a file change.
 	_ = a.Store.Write(ctx, func(tx *sql.Tx) error {
-		return store.Event(tx, model.Event{Type: "task-note", TaskNoteID: id})
+		return store.Event(tx, model.Event{Type: "task-note", TaskNoteID: id, TaskNoteVersion: version})
 	})
 }

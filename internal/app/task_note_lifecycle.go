@@ -89,7 +89,7 @@ func (a *App) SetTaskNoteState(ctx context.Context, id string, state model.TaskN
 			return model.TaskNote{}, err
 		}
 		note.Path, note.State = entry.Path, state
-		a.notifyTaskNote(ctx, id)
+		a.notifyTaskNote(ctx, id, note.Version)
 		return note, nil
 	}
 }

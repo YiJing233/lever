@@ -710,6 +710,16 @@ export interface TaskNote {
    * merges the independent changes instead of failing.
    */
   base?: TaskNoteBase;
+  /**
+   * MutationID is an optional client-generated idempotency key for note
+   * creates and saves so retries after a dropped response do not self-conflict.
+   */
+  mutationId?: string;
+  /**
+   * Merged reports whether the saved response differs from the submitted note
+   * because concurrent changes on the Host were merged into it.
+   */
+  merged?: boolean;
 }
 export interface TaskNoteBase {
   title: string;
@@ -2195,6 +2205,7 @@ export interface Event {
   type: string;
   chatId?: string;
   taskNoteId?: string;
+  taskNoteVersion?: string;
   run?: Run;
   request?: Request;
   conversation?: Conversation;

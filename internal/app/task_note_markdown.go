@@ -39,8 +39,14 @@ func decodeMarkdownNote(file model.FileContent) (parsedNote, error) {
 }
 
 func (a *App) saveMarkdownNote(ctx context.Context, id string, input model.TaskNote) (model.TaskNote, error) {
+	mutationID := strings.TrimSpace(input.MutationID)
+	input.MutationID = ""
+	input.Merged = false
 	a.notesMu.Lock()
 	defer a.notesMu.Unlock()
+	if prev, ok := a.lookupNoteMutationLocked(mutationID, id); ok {
+		return prev, nil
+	}
 	var result model.TaskNote
 	if input.Directory != a.notesDir {
 		return result, ErrTaskNotesDirectoryChanged
@@ -67,6 +73,10 @@ func (a *App) saveMarkdownNote(ctx context.Context, id string, input model.TaskN
 	if err != nil {
 		return result, invalid(err.Error())
 	}
+	if string(parsed.note.Content) == string(note.Content) {
+		a.recordNoteMutationLocked(mutationID, id, note)
+		return note, nil
+	}
 	file, err := workspace.Write(a.notesDir, note.Path, source.String(), input.Version)
 	if errors.Is(err, workspace.ErrFileConflict) {
 		delete(a.noteFiles, note.Path)
@@ -76,6 +86,7 @@ func (a *App) saveMarkdownNote(ctx context.Context, id string, input model.TaskN
 		return result, err
 	}
 	note.Version, note.Content = file.Version, parsed.note.Content
-	a.notifyTaskNote(ctx, id)
+	a.recordNoteMutationLocked(mutationID, id, note)
+	a.notifyTaskNote(ctx, id, note.Version)
 	return note, nil
 }
