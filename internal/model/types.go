@@ -519,9 +519,10 @@ type ProviderCandidate struct {
 
 // ProviderSetup is transient host-owned installation or sign-in progress.
 type ProviderSetup struct {
-	Phase string `json:"phase"`
-	URL   string `json:"url,omitempty"`
-	Error string `json:"error,omitempty"`
+	Phase   string `json:"phase"`
+	Version string `json:"version,omitempty"`
+	URL     string `json:"url,omitempty"`
+	Error   string `json:"error,omitempty"`
 }
 
 type PermissionInfo struct {

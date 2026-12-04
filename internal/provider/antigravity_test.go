@@ -165,8 +165,8 @@ func TestAntigravityInstallVerifiesAndPublishesBothFiles(t *testing.T) {
 	var archive bytes.Buffer
 	w := zip.NewWriter(&archive)
 	name, harness := antigravityNames()
-	for _, name := range []string{name, harness} {
-		header := &zip.FileHeader{Name: name, Method: zip.Deflate}
+	for _, entry := range []string{name, harness} {
+		header := &zip.FileHeader{Name: entry, Method: zip.Deflate}
 		header.SetMode(0700)
 		file, err := w.CreateHeader(header)
 		if err != nil {
@@ -179,42 +179,112 @@ func TestAntigravityInstallVerifiesAndPublishesBothFiles(t *testing.T) {
 	if err := w.Close(); err != nil {
 		t.Fatal(err)
 	}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(archive.Bytes()) }))
+	downloads := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		downloads++
+		_, _ = w.Write(archive.Bytes())
+	}))
 	defer server.Close()
-	release := antigravityRelease{URL: server.URL, SHA256: fmt.Sprintf("%x", sha256.Sum256(archive.Bytes())), ArchiveBytes: int64(archive.Len()), ExecutableBytes: 6, HarnessBytes: 6}
-	ctx := WithStateDir(context.Background(), t.TempDir())
-	if err := installAntigravity(ctx, release, nil); err != nil {
-		t.Fatal(err)
+	release := antigravityRelease{
+		Version: "1.5.2",
+		URL:     server.URL,
+		SHA256:  fmt.Sprintf("%x", sha256.Sum256(archive.Bytes())),
 	}
-	dir, _ := antigravityInstallDir(ctx)
+	ctx := WithStateDir(context.Background(), t.TempDir())
+	ver, updated, err := installAntigravity(ctx, release, nil)
+	if err != nil || !updated || ver != "1.5.2" {
+		t.Fatalf("first install = (%q, %v, %v), want (1.5.2, true, nil)", ver, updated, err)
+	}
+	root, _ := antigravityToolsDir(ctx)
+	dir := filepath.Join(root, release.Version)
 	if !antigravityInstalled(dir, release) {
 		t.Fatal("incomplete runtime published")
+	}
+	// Repeat install of the same verified release must be a zero-download no-op.
+	before := downloads
+	ver, updated, err = installAntigravity(ctx, release, nil)
+	if err != nil || updated || ver != "1.5.2" || downloads != before {
+		t.Fatalf("repeat install = (%q, %v, %v) downloads=%d/%d", ver, updated, err, downloads, before)
+	}
+	// Stale older release must not downgrade a newer local version.
+	older := antigravityRelease{Version: "1.4.5", URL: server.URL, SHA256: release.SHA256}
+	ver, updated, err = installAntigravity(ctx, older, nil)
+	if err != nil || updated || ver != "1.5.2" || downloads != before {
+		t.Fatalf("downgrade guard failed: (%q, %v, %v) downloads=%d/%d", ver, updated, err, downloads, before)
 	}
 	if err := os.Remove(filepath.Join(dir, harness)); err != nil {
 		t.Fatal(err)
 	}
 	bad := release
 	bad.SHA256 = strings.Repeat("0", 64)
-	if err := installAntigravity(ctx, bad, nil); err == nil {
+	if _, _, err := installAntigravity(ctx, bad, nil); err == nil {
 		t.Fatal("unverified archive published")
 	}
 	if data, err := os.ReadFile(filepath.Join(dir, name)); err != nil || string(data) != "binary" {
 		t.Fatal("failed installation changed existing files", err)
 	}
-	if err := installAntigravity(ctx, release, nil); err != nil || !antigravityInstalled(dir, release) {
-		t.Fatal("incomplete installation was not repaired", err)
+	if _, updated, err := installAntigravity(ctx, release, nil); err != nil || !updated || !antigravityInstalled(dir, release) {
+		t.Fatalf("incomplete installation was not repaired: updated=%v err=%v", updated, err)
 	}
-	stages, _ := filepath.Glob(filepath.Join(filepath.Dir(dir), ".install-*"))
+	stages, _ := filepath.Glob(filepath.Join(root, ".install-*"))
 	if len(stages) > 0 {
 		t.Fatal("installation left temporary files", stages)
 	}
-	bad.ExecutableBytes++
 	input := filepath.Join(t.TempDir(), "runtime.zip")
 	if err := os.WriteFile(input, archive.Bytes(), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := extractAntigravity(ctx, input, t.TempDir(), bad); err == nil {
-		t.Fatal("invalid executable size accepted")
+	if _, _, err := extractAntigravity(ctx, input, t.TempDir(), 5); err == nil {
+		t.Fatal("oversized executable accepted")
+	}
+}
+
+func TestAntigravityParseReleaseAndDiscovery(t *testing.T) {
+	sha := strings.Repeat("aB", 32)
+	validJSON := fmt.Sprintf(`{"agents":[{"id":"antigravity-acp","version":"1.5.2","distribution":{"binary":{"darwin-aarch64":{"archive":"https://dl.google.com/agy-extensions/releases/macos/agy-acp-server-1.5.2-darwin-arm64.zip","sha256":%q}}}}]}`, sha)
+	rel, err := parseAntigravityRelease([]byte(validJSON), "darwin", "arm64")
+	if err != nil || rel.Version != "1.5.2" || rel.SHA256 != strings.ToLower(sha) {
+		t.Fatalf("parseAntigravityRelease(valid) = (%+v, %v)", rel, err)
+	}
+	badURL := strings.ReplaceAll(validJSON, "https://dl.google.com/agy-extensions/releases/", "https://evil.example/releases/")
+	if _, err := parseAntigravityRelease([]byte(badURL), "darwin", "arm64"); err == nil {
+		t.Fatal("expected untrusted download URL to be rejected")
+	}
+	badVer := strings.ReplaceAll(validJSON, "1.5.2", "../1.5.2")
+	if _, err := parseAntigravityRelease([]byte(badVer), "darwin", "arm64"); err == nil {
+		t.Fatal("expected invalid version to be rejected")
+	}
+	badSHA := strings.ReplaceAll(validJSON, sha, "not-a-sha")
+	if _, err := parseAntigravityRelease([]byte(badSHA), "darwin", "arm64"); err == nil {
+		t.Fatal("expected invalid SHA-256 to be rejected")
+	}
+
+	// Legacy install without .install-complete.json must keep working, and numeric semver picks highest.
+	ctx := WithStateDir(context.Background(), t.TempDir())
+	root, _ := antigravityToolsDir(ctx)
+	name, harness := antigravityNames()
+	writeLegacy := func(ver string) string {
+		d := filepath.Join(root, ver)
+		if err := os.MkdirAll(d, 0700); err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range []string{name, harness} {
+			if err := os.WriteFile(filepath.Join(d, f), []byte("ok"), 0700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return filepath.Join(d, name)
+	}
+	legacy := writeLegacy("1.4.5")
+	got, err := antigravityExecutable(ctx, model.Provider{Type: "antigravity"})
+	if err != nil || got != legacy || antigravityManagedVersion(ctx, got) != "1.4.5" {
+		t.Fatalf("legacy discovery = (%q, %v), want %q", got, err, legacy)
+	}
+	writeLegacy("1.5.2")
+	newest := writeLegacy("1.10.0")
+	got, err = antigravityExecutable(ctx, model.Provider{Type: "antigravity"})
+	if err != nil || got != newest || antigravityManagedVersion(ctx, got) != "1.10.0" {
+		t.Fatalf("semver discovery = (%q, %v), want %q", got, err, newest)
 	}
 }
 

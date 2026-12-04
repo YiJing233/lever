@@ -1815,6 +1815,7 @@ export const enUS = {
   "antigravity.cliLoginVerificationFailed":
     "Could not verify model access. Refresh the model list to check again.",
   "antigravity.install": "Install Antigravity",
+  "antigravity.update": "Update Antigravity",
   "antigravity.signin": "Sign in with Google",
   "antigravity.openSignin": "Open Google sign-in",
   "antigravity.managed": "Managed runtime",
@@ -1823,9 +1824,11 @@ export const enUS = {
   "antigravity.phase.idle":
     "Install the runtime, then sign in with Google on this computer.",
   "antigravity.phase.installing":
-    "Installing Antigravity… You can leave this page.",
+    "Checking and installing Antigravity… You can leave this page.",
   "antigravity.phase.installed":
-    "Antigravity is installed. Sign in with Google to load your models.",
+    "Antigravity{{version}} is installed. Sign in with Google to load your models.",
+  "antigravity.phase.up_to_date":
+    "Antigravity{{version}} is already up to date.",
   "antigravity.phase.signing_in":
     "Waiting for Google sign-in and account verification…",
   "antigravity.phase.authenticated":

@@ -1,7 +1,7 @@
 import { useEffect, useId, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
-import { Download, ExternalLink, LogIn } from "lucide-react";
+import { Download, ExternalLink, LogIn, RefreshCw } from "lucide-react";
 import { api, queryClient } from "@/api/client";
 import type { ProviderInfo, ProviderSetup } from "@/api/types.gen";
 import { ErrorNotice } from "@/components/common";
@@ -61,15 +61,23 @@ export function AntigravitySetup({ provider }: { provider: ProviderInfo }) {
         )}
       >
         <div className="flex flex-wrap items-center justify-end gap-2">
-          {!provider.installed && !provider.command && (
+          {!provider.command && (
             <Button
               variant="outline"
               size="sm"
               disabled={!provider.available || pending || action.isPending}
               onClick={() => action.mutate("install")}
             >
-              <Download data-icon="inline-start" />
-              {t("antigravity.install")}
+              {provider.installed ? (
+                <RefreshCw data-icon="inline-start" />
+              ) : (
+                <Download data-icon="inline-start" />
+              )}
+              {t(
+                provider.installed
+                  ? "antigravity.update"
+                  : "antigravity.install",
+              )}
             </Button>
           )}
           <Button
@@ -132,7 +140,9 @@ export function AntigravitySetup({ provider }: { provider: ProviderInfo }) {
       )}
       {saveKey.error && <ErrorNotice error={saveKey.error} />}
       <div role="status" className="text-sm text-muted-foreground">
-        {t(`antigravity.phase.${phase}`)}
+        {t(`antigravity.phase.${phase}`, {
+          version: setup.data?.version ? ` (${setup.data.version})` : "",
+        })}
       </div>
       {phase === "signing_in" && setup.data?.url && (
         <Button asChild variant="outline" size="sm" className="self-start">

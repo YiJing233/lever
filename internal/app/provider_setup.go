@@ -127,9 +127,13 @@ func (a *App) SetupProvider(ctx context.Context, id, action string) (model.Provi
 	go func() {
 		defer a.wg.Done()
 		defer cancel()
-		var err error
+		var (
+			err     error
+			version string
+			updated bool
+		)
 		if action == "install" {
-			err = provider.InstallAntigravity(work, config)
+			version, updated, err = provider.InstallAntigravity(work, config)
 		} else {
 			err = provider.SignInAntigravity(work, config, func(link string) {
 				a.mu.Lock()
@@ -140,24 +144,36 @@ func (a *App) SetupProvider(ctx context.Context, id, action string) (model.Provi
 			})
 		}
 		var notifyUsage bool
+		var evictInstalled bool
 		a.mu.Lock()
 		setup.cancel = nil
 		setup.state = model.ProviderSetup{Phase: "authenticated"}
 		if action == "install" {
-			setup.state.Phase = "installed"
+			if updated {
+				setup.state = model.ProviderSetup{Phase: "installed", Version: version}
+			} else {
+				setup.state = model.ProviderSetup{Phase: "up_to_date", Version: version}
+			}
 		}
 		if errors.Is(work.Err(), context.Canceled) {
 			setup.state.Phase = "cancelled"
+			setup.state.Version = ""
 		} else if work.Err() != nil {
 			setup.state = model.ProviderSetup{Phase: "failed", Error: "Antigravity setup timed out. Try again."}
 		} else if err != nil {
 			setup.state = model.ProviderSetup{Phase: "failed", Error: err.Error()}
 		} else {
-			a.invalidateProviderCatalogsLocked(id, action == "signin")
-			a.invalidateProviderUsageLocked(id, action == "signin")
-			notifyUsage = !a.closed
+			if action != "install" || updated {
+				a.invalidateProviderCatalogsLocked(id, action == "signin")
+				a.invalidateProviderUsageLocked(id, action == "signin")
+				notifyUsage = !a.closed
+				evictInstalled = action == "install" && updated
+			}
 		}
 		a.mu.Unlock()
+		if evictInstalled {
+			a.evictClaudeSessions(provider.EvictFilter{ProviderID: id})
+		}
 		if notifyUsage {
 			a.notifyProviderUsage()
 		}

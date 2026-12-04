@@ -1738,15 +1738,18 @@ export const zhCN: Record<keyof typeof enUS, string> = {
   "antigravity.cliLoginVerificationFailed":
     "无法验证模型访问。请刷新模型列表后再检查。",
   "antigravity.install": "安装 Antigravity",
+  "antigravity.update": "更新 Antigravity",
   "antigravity.signin": "使用 Google 登录",
   "antigravity.openSignin": "打开 Google 登录",
   "antigravity.managed": "托管运行时",
   "antigravity.setupHint":
     "程序留空可在这里安装 Antigravity，也可指定官方 ACP 程序或 agy CLI。保存后再登录。",
   "antigravity.phase.idle": "安装运行时后，在本机通过 Google 登录。",
-  "antigravity.phase.installing": "正在安装 Antigravity… 可以离开此页面。",
+  "antigravity.phase.installing": "正在检查并安装 Antigravity… 可以离开此页面。",
   "antigravity.phase.installed":
-    "Antigravity 已安装，请通过 Google 登录以读取可用模型。",
+    "Antigravity{{version}} 已安装，请通过 Google 登录以读取可用模型。",
+  "antigravity.phase.up_to_date":
+    "Antigravity{{version}} 已是最新版本。",
   "antigravity.phase.signing_in": "正在等待 Google 登录并验证账号权限…",
   "antigravity.phase.authenticated": "Google 登录和模型访问已验证。",
   "antigravity.phase.cancelling": "正在取消设置…",

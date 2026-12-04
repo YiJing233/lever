@@ -65,9 +65,25 @@ func antigravityNames() (string, string) {
 	return "agy_acp_server.par", "localharness_external"
 }
 
-func antigravityInstallDir(ctx context.Context) (string, error) {
+func antigravityToolsDir(ctx context.Context) (string, error) {
 	dir, err := antigravityDir(ctx)
-	return filepath.Join(dir, "tools", "antigravity", runtime.GOOS+"-"+runtime.GOARCH, antigravityVersion), err
+	return filepath.Join(dir, "tools", "antigravity", runtime.GOOS+"-"+runtime.GOARCH), err
+}
+
+func antigravityManagedVersion(ctx context.Context, path string) string {
+	root, err := antigravityToolsDir(ctx)
+	if err != nil {
+		return ""
+	}
+	dir := filepath.Dir(path)
+	if filepath.Dir(dir) != root {
+		return ""
+	}
+	ver := filepath.Base(dir)
+	if _, ok := parseAntigravitySemver(ver); !ok {
+		return ""
+	}
+	return ver
 }
 
 var errAntigravityNotInstalled = errors.New("Install Antigravity in Settings → Providers, or select an official ACP executable")
@@ -84,10 +100,11 @@ func antigravityExecutable(ctx context.Context, config model.Provider) (string, 
 	if path := os.Getenv("LEVER_ANTIGRAVITY_PATH"); path != "" {
 		return device.Executable(path)
 	}
-	if dir, err := antigravityInstallDir(ctx); err == nil {
-		name, _ := antigravityNames()
-		if path, err := device.Executable(filepath.Join(dir, name)); err == nil && antigravityInstalled(dir, antigravityReleases[runtime.GOOS+"-"+runtime.GOARCH]) {
-			return path, nil
+	if root, err := antigravityToolsDir(ctx); err == nil {
+		if candidate, _, ok := findInstalledAntigravity(root); ok {
+			if path, err := device.Executable(candidate); err == nil {
+				return path, nil
+			}
 		}
 	}
 	name, _ := antigravityNames()

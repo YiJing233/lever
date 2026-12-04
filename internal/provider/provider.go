@@ -264,6 +264,8 @@ func Probe(ctx context.Context, config model.Provider) model.ProviderInfo {
 	nativeAntigravity := config.Type == "antigravity" && IsAntigravityCLI(config, path)
 	if nativeAntigravity {
 		p.Auth = "cli"
+	} else if config.Type == "antigravity" {
+		p.Version = antigravityManagedVersion(ctx, path)
 	}
 	if config.Enabled {
 		_, p.CanLogin = nativeLoginArgs(config, path)

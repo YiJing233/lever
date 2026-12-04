@@ -1577,6 +1577,7 @@ export interface ProviderCandidate {
  */
 export interface ProviderSetup {
   phase: string;
+  version?: string;
   url?: string;
   error?: string;
 }
