@@ -51,19 +51,29 @@ test("plugin groups share card columns at every panel width and after a search",
   const geometry = () =>
     cards.evaluateAll((elements) => {
       const boxes = elements.map((element) => element.getBoundingClientRect());
-      const firstRow = boxes.filter(
-        (box) => Math.abs(box.top - boxes[0].top) < 1,
-      );
-      return {
-        columns: firstRow.length,
-        aligned: boxes.every((box) =>
-          firstRow.some(
+      const tracks: { left: number; right: number }[] = [];
+      for (const box of boxes) {
+        if (
+          !tracks.some(
             (track) =>
               Math.abs(track.left - box.left) < 1 &&
               Math.abs(track.right - box.right) < 1,
-          ),
+          )
+        ) {
+          tracks.push({ left: box.left, right: box.right });
+        }
+      }
+      const widestRow = Math.max(
+        0,
+        ...boxes.map(
+          (row) =>
+            boxes.filter((box) => Math.abs(box.top - row.top) < 1).length,
         ),
-        firstWidth: firstRow[0]?.width,
+      );
+      return {
+        columns: widestRow,
+        aligned: tracks.length === widestRow,
+        firstWidth: boxes[0]?.width,
       };
     });
   await expect.poll(geometry).toMatchObject({ columns: 3, aligned: true });
@@ -444,7 +454,8 @@ test("plugin index switches between groups and restores the overview search, pos
     exact: true,
   });
   const search = nav.getByRole("searchbox");
-  for (const group of ["Agent 运行时", "任务来源", "消息渠道", "事件源"]) {
+  const expectedOrder = ["消息渠道", "任务来源", "事件源", "Agent 运行时"];
+  for (const group of expectedOrder) {
     await expect(
       nav.getByRole("heading", { name: group, exact: true }),
     ).toBeVisible();
@@ -452,6 +463,47 @@ test("plugin index switches between groups and restores the overview search, pos
       library.getByRole("heading", { name: group, exact: true }),
     ).toBeVisible();
   }
+  await expect(
+    nav.locator("#plugin-index-groups h2"),
+  ).toHaveText(expectedOrder.map((group) => new RegExp(`^${group}\\d+$`)));
+  await expect(
+    library.locator(".plugins-group-heading h3"),
+  ).toHaveText(expectedOrder);
+
+  // Collapsing a group hides its entries, persists across reload, auto-expands on search,
+  // and expands again when a plugin inside it is opened from the overview.
+  const providersToggle = nav.getByRole("button", {
+    name: "Agent 运行时",
+    exact: true,
+  });
+  await expect(providersToggle).toHaveAttribute("aria-expanded", "true");
+  await providersToggle.click();
+  await expect(providersToggle).toHaveAttribute("aria-expanded", "false");
+  await expect(
+    nav.getByRole("button", { name: "Claude Code", exact: true }),
+  ).toHaveCount(0);
+  await search.fill("Claude");
+  await expect(providersToggle).toHaveAttribute("aria-expanded", "true");
+  await expect(
+    nav.getByRole("button", { name: "Claude Code", exact: true }),
+  ).toBeVisible();
+  await search.fill("");
+  await expect(providersToggle).toHaveAttribute("aria-expanded", "false");
+  await page.reload();
+  await page
+    .getByRole("navigation", { name: "主导航" })
+    .getByRole("button", { name: "插件", exact: true })
+    .click();
+  await expect(providersToggle).toHaveAttribute("aria-expanded", "false");
+  await library
+    .getByRole("group", { name: "Claude Code", exact: true })
+    .getByRole("button")
+    .click();
+  await expect(providersToggle).toHaveAttribute("aria-expanded", "true");
+  await expect(
+    nav.getByRole("button", { name: "Claude Code", exact: true }),
+  ).toHaveAttribute("aria-current", "page");
+  await nav.getByRole("button", { name: "全部插件总览", exact: true }).click();
   await search.fill("lever.");
   const mail = library.getByRole("group", { name: "IMAP 邮件", exact: true });
   await mail.scrollIntoViewIfNeeded();
@@ -504,12 +556,19 @@ test("compact plugin index supports keyboard selection and the card switch opera
   await search.fill("Lark");
   await search.press("ArrowDown");
   await expect(
-    nav.getByRole("button", { name: "飞书待办", exact: true }),
+    nav.getByRole("button", { name: "飞书机器人", exact: true }),
   ).toBeFocused();
   await page.keyboard.press("ArrowDown");
+  await expect(
+    nav.getByRole("button", { name: "Larkx", exact: true }),
+  ).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(
+    nav.getByRole("button", { name: "飞书待办", exact: true }),
+  ).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(
-    plugins.getByRole("heading", { name: "飞书机器人", exact: true }),
+    plugins.getByRole("heading", { name: "飞书待办", exact: true }),
   ).toBeVisible();
   await expect(nav).toHaveCount(0);
   await plugins.getByRole("button", { name: "返回总览" }).click();

@@ -8,24 +8,29 @@ import {
 } from "lucide-react";
 import type { TFunction } from "i18next";
 import type { Plugin, PluginContributions } from "@/api/types.gen";
-import { pluginDescription, pluginName } from "./PluginCard";
+import { pluginDescription, pluginName, type PluginSignal } from "./PluginCard";
+import {
+  PLUGIN_KIND_ORDER,
+  comparePlugins,
+  pluginPrimaryKind,
+  type PluginGroupId,
+  type PluginKindId,
+} from "./pluginGroupsModel";
 
 const kinds = {
-  providers: { label: "plugins.kind.providers", icon: Bot },
-  taskSources: { label: "plugins.kind.taskSources", icon: Rss },
   channels: { label: "plugins.kind.channels", icon: MessagesSquare },
-  eventSources: { label: "plugins.kind.eventSources", icon: Zap },
   views: { label: "plugins.kind.views", icon: LayoutGrid },
+  taskSources: { label: "plugins.kind.taskSources", icon: Rss },
+  eventSources: { label: "plugins.kind.eventSources", icon: Zap },
+  providers: { label: "plugins.kind.providers", icon: Bot },
 } as const satisfies Record<
   keyof PluginContributions,
   { label: string; icon: typeof Bot }
 >;
 
-const kindIds = Object.keys(kinds) as (keyof typeof kinds)[];
-
 export function pluginKindLabel(plugin: Plugin) {
-  const id = kindIds.find((kind) => plugin.manifest.contributes[kind]?.length);
-  return id ? kinds[id].label : "plugins.kind.other";
+  const id = pluginPrimaryKind(plugin);
+  return id === "other" ? "plugins.kind.other" : kinds[id].label;
 }
 
 export function groupPlugins(
@@ -33,17 +38,28 @@ export function groupPlugins(
   search: string,
   t: TFunction,
   locale?: string,
+  signalFor?: (plugin: Plugin) => PluginSignal,
 ) {
-  const groups = kindIds.map((id) => ({
+  const groups: {
+    id: PluginKindId;
+    label: string;
+    icon: typeof Bot;
+    entries: Plugin[];
+  }[] = PLUGIN_KIND_ORDER.map((id) => ({
     id,
     ...kinds[id],
-    entries: [] as Plugin[],
+    entries: [],
   }));
-  const other = {
+  const other: {
+    id: PluginGroupId;
+    label: string;
+    icon: typeof Bot;
+    entries: Plugin[];
+  } = {
     id: "other",
     label: "plugins.kind.other",
     icon: Puzzle,
-    entries: [] as Plugin[],
+    entries: [],
   };
   const term = search.trim().toLocaleLowerCase(locale);
   for (const plugin of plugins) {
@@ -68,12 +84,17 @@ export function groupPlugins(
     }
     group.entries.push(plugin);
   }
+  const toneOf = signalFor ? (plugin: Plugin) => signalFor(plugin).tone : undefined;
   return [...groups, other]
     .filter(({ entries }) => entries.length)
     .map((group) => ({
       ...group,
       entries: group.entries.sort((a, b) =>
-        pluginName(a, t).localeCompare(pluginName(b, t), locale),
+        comparePlugins(a, b, {
+          nameOf: (plugin) => pluginName(plugin, t),
+          toneOf,
+          locale,
+        }),
       ),
     }));
 }

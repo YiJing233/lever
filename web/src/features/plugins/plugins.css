@@ -414,6 +414,48 @@
   );
   color: var(--subscription-usage-blue);
 }
+.plugin-index-group-heading {
+  margin: 0;
+}
+.plugin-index-group-trigger {
+  justify-content: flex-start;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  height: 28px;
+  padding-inline: 8px 10px;
+  border-radius: 6px;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  font-weight: 500;
+}
+.plugin-index-group-trigger[aria-expanded="true"]:not(:hover, :focus-visible) {
+  background: transparent;
+  color: var(--muted-foreground);
+}
+.plugin-index-group-trigger[data-has-active="true"]:not(:hover, :focus-visible) {
+  color: var(--foreground);
+}
+.plugin-index-chevron {
+  flex-shrink: 0;
+  opacity: 0.65;
+  transition: transform 140ms ease;
+}
+.plugin-index-group-trigger[data-state="open"] .plugin-index-chevron {
+  transform: rotate(90deg);
+}
+@media (prefers-reduced-motion: reduce) {
+  .plugin-index-chevron {
+    transition: none;
+  }
+}
+.plugin-index-item[data-enabled="false"]:not(
+    [aria-current="page"],
+    :hover,
+    :focus-visible
+  ) {
+  color: var(--muted-foreground);
+}
 
 /* Detail Header, Sub-tabs, & Shared Panels */
 .plugins-detail {

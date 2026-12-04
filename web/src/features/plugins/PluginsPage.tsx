@@ -355,10 +355,17 @@ export default function PluginsPage({
     overviewSearch,
     t,
     i18n.resolvedLanguage,
+    signalFor,
   );
   const indexGroups = inOverview
     ? groups
-    : groupPlugins(plugins.data ?? [], detailSearch, t, i18n.resolvedLanguage);
+    : groupPlugins(
+        plugins.data ?? [],
+        detailSearch,
+        t,
+        i18n.resolvedLanguage,
+        signalFor,
+      );
   const visible = groups.flatMap((group) => group.entries);
   const feishuAgent = agents.find((agent) => agent.id === feishu.data?.agentId);
 

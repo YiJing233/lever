@@ -1,8 +1,19 @@
-import { useEffect, useLayoutEffect, useRef, type KeyboardEvent } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+} from "react";
 import { useTranslation } from "react-i18next";
-import { Rss, Search, X } from "lucide-react";
+import { ChevronRight, Rss, Search, X } from "lucide-react";
 import type { Plugin, UpdateSettings } from "@/api/types.gen";
 import { Button } from "@/components/ui/button";
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@/components/ui/collapsible";
 import {
   InputGroup,
   InputGroupAddon,
@@ -12,6 +23,27 @@ import {
 import { OverviewNavigation } from "@/components/workbench/OverviewNavigation";
 import { PluginIcon, pluginName, type PluginSignal } from "./PluginCard";
 import type { PluginGroup } from "./pluginGroups";
+import {
+  COLLAPSED_PLUGIN_GROUPS_STORAGE_KEY,
+  groupAlertTone,
+  isPluginGroupExpanded,
+  readCollapsedPluginGroups,
+  serializeCollapsedPluginGroups,
+  type PluginGroupId,
+} from "./pluginGroupsModel";
+
+function persistCollapsedGroups(next: ReadonlySet<PluginGroupId>) {
+  try {
+    const serialized = serializeCollapsedPluginGroups(next);
+    if (serialized === null) {
+      localStorage.removeItem(COLLAPSED_PLUGIN_GROUPS_STORAGE_KEY);
+    } else {
+      localStorage.setItem(COLLAPSED_PLUGIN_GROUPS_STORAGE_KEY, serialized);
+    }
+  } catch {
+    /* Ignore storage failures in restricted contexts. */
+  }
+}
 
 export function PluginIndex({
   groups,
@@ -54,6 +86,65 @@ export function PluginIndex({
   const input = useRef<HTMLInputElement>(null);
   const names = useRef<HTMLDivElement>(null);
   const wasOpen = useRef(open);
+  const isSearching = search.trim().length > 0;
+  const [collapsed, setCollapsed] = useState<Set<PluginGroupId>>(() => {
+    try {
+      return readCollapsedPluginGroups(
+        localStorage.getItem(COLLAPSED_PLUGIN_GROUPS_STORAGE_KEY),
+      );
+    } catch {
+      return new Set();
+    }
+  });
+  const [searchCollapsed, setSearchCollapsed] = useState<Set<PluginGroupId>>(
+    () => new Set(),
+  );
+
+  useEffect(() => {
+    setSearchCollapsed((prev) => (prev.size ? new Set() : prev));
+  }, [search]);
+
+  const expandedForSelection = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (!selected) {
+      expandedForSelection.current = undefined;
+      return;
+    }
+    if (selected === expandedForSelection.current) return;
+    const owner = groups.find((group) =>
+      group.entries.some((entry) => entry.id === selected),
+    );
+    if (!owner) return;
+    expandedForSelection.current = selected;
+    setCollapsed((prev) => {
+      if (!prev.has(owner.id)) return prev;
+      const next = new Set(prev);
+      next.delete(owner.id);
+      persistCollapsedGroups(next);
+      return next;
+    });
+  }, [selected, groups]);
+
+  function handleGroupOpenChange(id: PluginGroupId, nextOpen: boolean) {
+    if (isSearching) {
+      setSearchCollapsed((prev) => {
+        if (nextOpen ? !prev.has(id) : prev.has(id)) return prev;
+        const next = new Set(prev);
+        if (nextOpen) next.delete(id);
+        else next.add(id);
+        return next;
+      });
+      return;
+    }
+    setCollapsed((prev) => {
+      if (nextOpen ? !prev.has(id) : prev.has(id)) return prev;
+      const next = new Set(prev);
+      if (nextOpen) next.delete(id);
+      else next.add(id);
+      persistCollapsedGroups(next);
+      return next;
+    });
+  }
 
   useLayoutEffect(() => {
     if (open && !wasOpen.current) input.current?.focus({ preventScroll: true });
@@ -119,7 +210,11 @@ export function PluginIndex({
       return;
     }
     if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-    const items = Array.from(names.current?.querySelectorAll("button") ?? []);
+    const items = Array.from(
+      names.current?.querySelectorAll<HTMLButtonElement>(
+        "button.sidebar-nav-item",
+      ) ?? [],
+    );
     if (!items.length) return;
     event.preventDefault();
     const down = event.key === "ArrowDown";
@@ -242,52 +337,101 @@ export function PluginIndex({
     >
       <div
         id="plugin-index-groups"
-        className="flex flex-col gap-3"
+        className="flex flex-col gap-2.5"
         ref={names}
         onKeyDown={handleKeys}
       >
-        {groups.map(({ id, label, entries }) => (
-          <section key={id} aria-labelledby={`plugin-index-${id}`}>
-            <h2
-              id={`plugin-index-${id}`}
-              className="flex h-7 items-center justify-between px-2 text-xs font-medium text-muted-foreground"
-            >
-              {t(label)}
-              <span aria-hidden="true" className="text-[11px] tabular-nums">
-                {entries.length}
-              </span>
-            </h2>
-            <ul>
-              {entries.map((entry) => {
-                const name = pluginName(entry, t);
-                const signal = signalFor(entry);
-                return (
-                  <li key={entry.id}>
+        {groups.map(({ id, label, entries }) => {
+          const expanded = isPluginGroupExpanded(
+            id,
+            collapsed,
+            isSearching,
+            searchCollapsed,
+          );
+          const hasSelected =
+            !!selected && entries.some((entry) => entry.id === selected);
+          const alertTone = !expanded
+            ? groupAlertTone(entries, (entry) => signalFor(entry).tone)
+            : undefined;
+          return (
+            <section key={id} aria-labelledby={`plugin-index-${id}`}>
+              <Collapsible
+                open={expanded}
+                onOpenChange={(nextOpen) => handleGroupOpenChange(id, nextOpen)}
+              >
+                <h2
+                  id={`plugin-index-${id}`}
+                  className="plugin-index-group-heading"
+                >
+                  <CollapsibleTrigger asChild>
                     <Button
                       variant="ghost"
-                      className="sidebar-nav-item"
-                      title={`${name} · ${signal.label}`}
-                      aria-current={entry.id === selected ? "page" : undefined}
-                      onClick={(event) =>
-                        onSelect(entry.id, event.currentTarget)
+                      className="plugin-index-group-trigger"
+                      data-has-active={
+                        hasSelected && !expanded ? "true" : undefined
                       }
                     >
-                      <PluginIcon plugin={entry} size={16} />
-                      <span className="min-w-0 flex-1 truncate text-start">
-                        {name}
-                      </span>
-                      <span
-                        className="plugins-status-dot ms-auto"
-                        data-tone={signal.tone}
+                      <ChevronRight
+                        className="plugin-index-chevron size-3"
                         aria-hidden="true"
                       />
+                      <span className="min-w-0 flex-1 truncate text-start">
+                        {t(label)}
+                      </span>
+                      {alertTone && (
+                        <span
+                          className="plugins-status-dot"
+                          data-tone={alertTone}
+                          aria-hidden="true"
+                        />
+                      )}
+                      <span
+                        aria-hidden="true"
+                        className="text-[11px] font-normal tabular-nums"
+                      >
+                        {entries.length}
+                      </span>
                     </Button>
-                  </li>
-                );
-              })}
-            </ul>
-          </section>
-        ))}
+                  </CollapsibleTrigger>
+                </h2>
+                <CollapsibleContent>
+                  <ul>
+                    {entries.map((entry) => {
+                      const name = pluginName(entry, t);
+                      const signal = signalFor(entry);
+                      return (
+                        <li key={entry.id}>
+                          <Button
+                            variant="ghost"
+                            className="sidebar-nav-item plugin-index-item"
+                            data-enabled={entry.enabled}
+                            title={`${name} · ${signal.label}`}
+                            aria-current={
+                              entry.id === selected ? "page" : undefined
+                            }
+                            onClick={(event) =>
+                              onSelect(entry.id, event.currentTarget)
+                            }
+                          >
+                            <PluginIcon plugin={entry} size={16} />
+                            <span className="min-w-0 flex-1 truncate text-start">
+                              {name}
+                            </span>
+                            <span
+                              className="plugins-status-dot ms-auto"
+                              data-tone={signal.tone}
+                              aria-hidden="true"
+                            />
+                          </Button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </CollapsibleContent>
+              </Collapsible>
+            </section>
+          );
+        })}
         {!loading && !groups.length && (
           <p role="status" className="px-2 py-1 text-xs text-muted-foreground">
             {t("plugins.noMatches")}
