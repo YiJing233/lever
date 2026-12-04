@@ -325,6 +325,23 @@ func (s *Server) routes(mux *http.ServeMux) {
 	s.pluginRoutes(mux)
 	mux.HandleFunc("GET /api/agents/{id}/terminal", s.terminal)
 	mux.HandleFunc("DELETE /api/agents/{id}/terminal", s.closeTerminal)
+	mux.HandleFunc("GET /api/script/decisions", func(w http.ResponseWriter, r *http.Request) {
+		v, err := a.ListScriptDecisions(r.Context(), r.URL.Query().Get("status"))
+		respond(w, v, err)
+	})
+	mux.HandleFunc("POST /api/script/decisions/{id}/answer", func(w http.ResponseWriter, r *http.Request) {
+		var in model.ScriptDecisionAnswer
+		if err := read(w, r, &in); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		v, err := a.AnswerScriptDecision(r.Context(), r.PathValue("id"), in)
+		respond(w, v, err)
+	})
+	mux.HandleFunc("POST /api/script/decisions/{id}/withdraw", func(w http.ResponseWriter, r *http.Request) {
+		v, err := a.WithdrawScriptDecision(r.Context(), r.PathValue("id"))
+		respond(w, v, err)
+	})
 	mux.HandleFunc("GET /api/overview", s.overview)
 	mux.HandleFunc("GET /api/providers", func(w http.ResponseWriter, r *http.Request) {
 		v, err := a.Providers(r.Context(), r.URL.Query().Get("login") == "true")

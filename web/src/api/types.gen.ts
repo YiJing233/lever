@@ -2166,6 +2166,8 @@ export interface Event {
   request?: Request;
   conversation?: Conversation;
   taskReminder?: TaskReminderNotice;
+  scriptDecision?: ScriptDecision;
+  scriptNotification?: ScriptNotification;
 }
 export interface FileEntry {
   name: string;
@@ -2304,6 +2306,49 @@ export interface SandboxStatus {
   backend: string;
   detail?: string;
   settings: SandboxSettings;
+}
+export interface ScriptDecisionOption {
+  id: string;
+  label: string;
+  description?: string;
+  style?: '' | 'primary' | 'danger';
+}
+export interface ScriptDecision {
+  id: string;
+  ref?: string;
+  kind: 'ask' | 'decision';
+  title: string;
+  body?: string;
+  source?: string;
+  options?: ScriptDecisionOption[];
+  status: 'pending' | 'answered' | 'withdrawn' | 'expired';
+  allow?: boolean;
+  selected?: string;
+  note?: string;
+  createdAt: string;
+  answeredAt?: string;
+  expiresAt?: string;
+}
+export interface ScriptDecisionInput {
+  ref?: string;
+  kind?: string;
+  title: string;
+  body?: string;
+  source?: string;
+  options?: ScriptDecisionOption[];
+  timeoutSeconds?: number /* int */;
+}
+export interface ScriptDecisionAnswer {
+  allow: boolean;
+  selected?: string;
+  note?: string;
+}
+export interface ScriptNotification {
+  id: string;
+  title: string;
+  body?: string;
+  severity: 'info' | 'error';
+  createdAt: string;
 }
 
 //////////

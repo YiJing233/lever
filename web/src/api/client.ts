@@ -419,6 +419,10 @@ export function connectEvents(_after: number, onEvent?: (event: Event) => void) 
       void queryClient.invalidateQueries({ queryKey: ["task-deadlines"] });
       return;
     }
+    if (event.type === "script-decision") {
+      void queryClient.invalidateQueries({ queryKey: ["script-decisions"] });
+      return;
+    }
     if (event.type === "task-reminder-settings") {
       void queryClient.invalidateQueries({
         queryKey: ["task-reminder-settings"],

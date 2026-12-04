@@ -93,6 +93,7 @@ type App struct {
 	receiptTimers            map[string]*time.Timer
 	questionTimers           map[string]*questionTimer
 	autoRetryTimers          map[string]*autoRetryTimer
+	scriptWaiters            map[string][]chan model.ScriptDecision
 	delegationCoalesceWindow time.Duration
 	presenceMu               sync.Mutex
 	desktopActive            bool
@@ -121,6 +122,7 @@ func Open(dir string) (*App, error) {
 		receiptTimers:            make(map[string]*time.Timer),
 		questionTimers:           make(map[string]*questionTimer),
 		autoRetryTimers:          make(map[string]*autoRetryTimer),
+		scriptWaiters:            make(map[string][]chan model.ScriptDecision),
 		delegationCoalesceWindow: 1500 * time.Millisecond,
 	}
 	if err = migrateAgentPermissionPolicies(ctx, s); err != nil {

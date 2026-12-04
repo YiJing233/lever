@@ -32,6 +32,9 @@ const UsageText = `Usage: lever [server flags]
        lever work-items list|get|create|update|dispatch [flags]
        lever notes list|get|create [flags]
        lever events tail [flags]
+       lever ask QUESTION [--options a,b,c] [--timeout 10m] [flags]
+       lever notify TITLE [BODY] [--error] [--strict] [flags]
+       lever decision raise|get|list|withdraw [flags]
        lever remote pair|ticket|status|devices|peers|forget-peer|access|agents|browse-roots|lan|inbox|accept|decline|unpair [flags]`
 
 func Run(args []string, dataDir string, out, errOut io.Writer) (bool, error) {
@@ -63,6 +66,12 @@ func RunWithInput(args []string, dataDir string, in io.Reader, out, errOut io.Wr
 		return true, runNotes(args[1:], dataDir, in, out, errOut)
 	case "events":
 		return true, runEvents(args[1:], dataDir, out, errOut)
+	case "ask":
+		return true, runAsk(args[1:], dataDir, in, out, errOut)
+	case "notify":
+		return true, runNotify(args[1:], dataDir, out, errOut)
+	case "decision":
+		return true, runDecision(args[1:], dataDir, in, out, errOut)
 	default:
 		return false, nil
 	}

@@ -367,6 +367,14 @@ CREATE INDEX IF NOT EXISTS remote_delegation_runs_parent_session ON remote_deleg
 CREATE INDEX IF NOT EXISTS remote_delegation_runs_delegation ON remote_delegation_runs(delegation_id, turn);
 CREATE INDEX IF NOT EXISTS remote_delegation_runs_active ON remote_delegation_runs(status, pending_cancel);
 CREATE TABLE IF NOT EXISTS events(sequence INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS script_decisions(
+  id TEXT PRIMARY KEY,
+  ref TEXT UNIQUE,
+  status TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  data TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS script_decisions_status ON script_decisions(status, created_at);
 UPDATE agents SET data = CASE
   WHEN json_extract(data, '$.avatar') = '' THEN json_remove(data, '$.avatar')
   ELSE json_set(data, '$.avatar', json_object('kind', 'emoji', 'value', json_extract(data, '$.avatar')))

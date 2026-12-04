@@ -217,6 +217,7 @@ import { usePrefersReducedMotion } from "@/hooks/usePrefersReducedMotion";
 import { useEventCallback } from "@/hooks/useEventCallback";
 import { Browser as NativeBrowser } from "@/api/desktop.gen";
 import type { BrowserContext } from "@/features/browser/BrowserPanel";
+import { ScriptDecisionsBanner } from "@/features/chat/ScriptDecisionsBanner";
 import { HtmlPreviewHost, HtmlPreviewPanel } from "@/features/chat/HtmlPreview";
 import type { HtmlPreview } from "@/features/chat/chatFileLinks";
 import { SettingsPage } from "@/features/settings/SettingsPage";
@@ -679,6 +680,22 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
       observeAgent?.(event);
       if (event.type === "task-reminder" && event.taskReminder) {
         notifyTaskReminder(event.taskReminder);
+      }
+      if (event.type === "script-notification" && event.scriptNotification) {
+        const notice = event.scriptNotification;
+        if (notice.severity === "error") {
+          toast.error(notice.title, { description: notice.body || undefined });
+        } else {
+          toast(notice.title, { description: notice.body || undefined });
+        }
+        if (hasDesktopNotifications && preferences.desktopNotifications) {
+          void Notifications.show(
+            `script-notify:${notice.id}`,
+            { kind: "chat", chatId: "" },
+            notice.title,
+            notice.body || "",
+          ).catch(() => {});
+        }
       }
     });
   }, [hub?.activeNode.nodeId, hub?.activeNode.online]);
@@ -3992,6 +4009,7 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
           workbenchContent
         )}
       </AgentOrderContext>
+      <ScriptDecisionsBanner />
     </TooltipProvider>
   );
 }

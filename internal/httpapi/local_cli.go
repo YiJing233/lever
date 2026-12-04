@@ -78,6 +78,69 @@ func (s *Server) StartLocalCLI(desktop http.Handler) error {
 			handler.ServeHTTP(w, r)
 		})
 	}
+	mux.HandleFunc("POST /script/ask", func(w http.ResponseWriter, r *http.Request) {
+		if !requireLocalOperator(w, r, "script ask requires a local operator") {
+			return
+		}
+		var in model.ScriptDecisionInput
+		if err := read(w, r, &in); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		// Clear localCLI's 10s ReadTimeout so blocking `lever ask` waits for user decision.
+		_ = http.NewResponseController(w).SetReadDeadline(time.Time{})
+		res, err := a.AskScript(r.Context(), in)
+		respond(w, res, err)
+	})
+	mux.HandleFunc("POST /script/notify", func(w http.ResponseWriter, r *http.Request) {
+		if !requireLocalOperator(w, r, "script notify requires a local operator") {
+			return
+		}
+		var in struct {
+			Title    string `json:"title"`
+			Body     string `json:"body"`
+			Severity string `json:"severity"`
+		}
+		if err := read(w, r, &in); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		res, err := a.SendScriptNotification(r.Context(), in.Title, in.Body, in.Severity)
+		respond(w, res, err)
+	})
+	mux.HandleFunc("POST /script/decisions", func(w http.ResponseWriter, r *http.Request) {
+		if !requireLocalOperator(w, r, "script decisions require a local operator") {
+			return
+		}
+		var in model.ScriptDecisionInput
+		if err := read(w, r, &in); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		res, err := a.CreateScriptDecision(r.Context(), in)
+		respond(w, res, err)
+	})
+	mux.HandleFunc("GET /script/decisions", func(w http.ResponseWriter, r *http.Request) {
+		if !requireLocalOperator(w, r, "script decisions require a local operator") {
+			return
+		}
+		res, err := a.ListScriptDecisions(r.Context(), r.URL.Query().Get("status"))
+		respond(w, res, err)
+	})
+	mux.HandleFunc("GET /script/decisions/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if !requireLocalOperator(w, r, "script decisions require a local operator") {
+			return
+		}
+		res, err := a.GetScriptDecision(r.Context(), r.PathValue("id"))
+		respond(w, res, err)
+	})
+	mux.HandleFunc("POST /script/decisions/{id}/withdraw", func(w http.ResponseWriter, r *http.Request) {
+		if !requireLocalOperator(w, r, "script decisions require a local operator") {
+			return
+		}
+		res, err := a.WithdrawScriptDecision(r.Context(), r.PathValue("id"))
+		respond(w, res, err)
+	})
 	mux.HandleFunc("/mcp", a.MCP)
 	if desktop != nil {
 		mux.Handle("POST /desktop/attach", desktop)

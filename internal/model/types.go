@@ -1234,8 +1234,10 @@ type Event struct {
 	TaskNoteID   string              `json:"taskNoteId,omitempty"`
 	Run          *Run                `json:"run,omitempty"`
 	Request      *Request            `json:"request,omitempty"`
-	Conversation *Conversation       `json:"conversation,omitempty"`
-	TaskReminder *TaskReminderNotice `json:"taskReminder,omitempty"`
+	Conversation       *Conversation       `json:"conversation,omitempty"`
+	TaskReminder       *TaskReminderNotice `json:"taskReminder,omitempty"`
+	ScriptDecision     *ScriptDecision     `json:"scriptDecision,omitempty"`
+	ScriptNotification *ScriptNotification `json:"scriptNotification,omitempty"`
 }
 
 type FileEntry struct {
@@ -1398,3 +1400,50 @@ type SandboxStatus struct {
 	Settings  SandboxSettings `json:"settings"`
 }
 
+type ScriptDecisionOption struct {
+	ID          string `json:"id"`
+	Label       string `json:"label"`
+	Description string `json:"description,omitempty"`
+	Style       string `json:"style,omitempty" tstype:"'' | 'primary' | 'danger'"`
+}
+
+type ScriptDecision struct {
+	ID         string                 `json:"id"`
+	Ref        string                 `json:"ref,omitempty"`
+	Kind       string                 `json:"kind" tstype:"'ask' | 'decision'"`
+	Title      string                 `json:"title"`
+	Body       string                 `json:"body,omitempty"`
+	Source     string                 `json:"source,omitempty"`
+	Options    []ScriptDecisionOption `json:"options,omitempty"`
+	Status     string                 `json:"status" tstype:"'pending' | 'answered' | 'withdrawn' | 'expired'"`
+	Allow      *bool                  `json:"allow,omitempty"`
+	Selected   string                 `json:"selected,omitempty"`
+	Note       string                 `json:"note,omitempty"`
+	CreatedAt  string                 `json:"createdAt"`
+	AnsweredAt string                 `json:"answeredAt,omitempty"`
+	ExpiresAt  string                 `json:"expiresAt,omitempty"`
+}
+
+type ScriptDecisionInput struct {
+	Ref            string                 `json:"ref,omitempty"`
+	Kind           string                 `json:"kind,omitempty"`
+	Title          string                 `json:"title"`
+	Body           string                 `json:"body,omitempty"`
+	Source         string                 `json:"source,omitempty"`
+	Options        []ScriptDecisionOption `json:"options,omitempty"`
+	TimeoutSeconds int                    `json:"timeoutSeconds,omitempty"`
+}
+
+type ScriptDecisionAnswer struct {
+	Allow    bool   `json:"allow"`
+	Selected string `json:"selected,omitempty"`
+	Note     string `json:"note,omitempty"`
+}
+
+type ScriptNotification struct {
+	ID        string `json:"id"`
+	Title     string `json:"title"`
+	Body      string `json:"body,omitempty"`
+	Severity  string `json:"severity" tstype:"'info' | 'error'"`
+	CreatedAt string `json:"createdAt"`
+}

@@ -226,6 +226,9 @@ func (h *Host) peerRoutes() http.Handler {
 	}
 	handle("GET /peer/v1/agents/archived", p.AccessAdmin, "", (*peerRequest).archivedAgents)
 	handle("GET /peer/v1/agents/{id}/terminal", p.AccessAdmin, "agent", (*peerRequest).terminal)
+	handle("GET /peer/v1/script/decisions", p.AccessAdmin, "", (*peerRequest).listScriptDecisions)
+	handle("POST /peer/v1/script/decisions/{id}/answer", p.AccessAdmin, "", (*peerRequest).answerScriptDecision)
+	handle("POST /peer/v1/script/decisions/{id}/withdraw", p.AccessAdmin, "", (*peerRequest).withdrawScriptDecision)
 	handle("POST /peer/v1/agents", p.AccessAdmin, "", (*peerRequest).saveAgent)
 	handle("PUT /peer/v1/agents/{id}", p.AccessAdmin, "", (*peerRequest).saveAgent)
 	handle("/peer/v1/tasks/", p.AccessWorkspace, "", (*peerRequest).works)
@@ -924,6 +927,25 @@ func (q *peerRequest) saveSandboxSettings(w http.ResponseWriter, r *http.Request
 		return nil, err
 	}
 	return q.host.App.SaveSandboxSettings(r.Context(), in)
+}
+func (q *peerRequest) listScriptDecisions(_ http.ResponseWriter, r *http.Request) (any, error) {
+	return q.host.App.ListScriptDecisions(r.Context(), r.URL.Query().Get("status"))
+}
+func (q *peerRequest) answerScriptDecision(w http.ResponseWriter, r *http.Request) (any, error) {
+	if q.policy.readOnly {
+		return nil, os.ErrPermission
+	}
+	var in model.ScriptDecisionAnswer
+	if err := peerBody(w, r, &in); err != nil {
+		return nil, err
+	}
+	return q.host.App.AnswerScriptDecision(r.Context(), r.PathValue("id"), in)
+}
+func (q *peerRequest) withdrawScriptDecision(_ http.ResponseWriter, r *http.Request) (any, error) {
+	if q.policy.readOnly {
+		return nil, os.ErrPermission
+	}
+	return q.host.App.WithdrawScriptDecision(r.Context(), r.PathValue("id"))
 }
 func (q *peerRequest) runAction(w http.ResponseWriter, r *http.Request) (any, error) {
 	kind, ok := map[string]string{"pause": "pause", "retry": "retry", "resume": "resume", "stop": "stop", "resolve": "resolve_unknown", "approvals": "allow_run", "permission": "set_permission"}[r.PathValue("action")]

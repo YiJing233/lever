@@ -64,8 +64,10 @@ func main() {
 	}
 	if handled, err := cli.Run(flag.Args(), *dir, os.Stdout, os.Stderr); handled {
 		if err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
+			if msg := err.Error(); msg != "" {
+				fmt.Fprintln(os.Stderr, msg)
+			}
+			os.Exit(cli.ExitCode(err))
 		}
 		return
 	}
