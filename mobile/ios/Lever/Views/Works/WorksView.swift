@@ -806,7 +806,7 @@ struct WorksView: View {
                         isSelectingInbox = false
                         selectedInboxIds.removeAll()
                     }
-                    LiquidGlassCapsuleButton(title: "调时间", systemImage: "alarm", size: .xs) {
+                    LiquidGlassCapsuleButton(title: "调时", systemImage: "alarm", size: .xs) {
                         snoozeTarget = SnoozeTarget(
                             title: "批量调整暂缓 (\(selected.count) 项)",
                             currentSnoozedUntil: nil,
@@ -817,6 +817,7 @@ struct WorksView: View {
                             }
                         )
                     }
+                    .accessibilityLabel("调整暂缓时间")
                     LiquidGlassCapsuleButton(title: "归档", systemImage: "archivebox", size: .xs) {
                         works.applyBatchWorkflowWithUndo(selected, action: "close")
                         isSelectingInbox = false
@@ -925,6 +926,7 @@ struct WorksView: View {
                     actions()
                 }
             }
+            .controlSize(.small)
 
             Button {
                 Haptics.light()
@@ -1866,14 +1868,21 @@ private struct InboxTaskCard: View {
             .buttonStyle(.plain)
 
             if !isSelecting {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    LiquidGlassGroup(spacing: 8) {
-                        HStack(spacing: 8) {
-                            quickActions
-                        }
+                let row = LiquidGlassGroup(spacing: 6) {
+                    HStack(spacing: 6) {
+                        quickActions
                     }
                 }
-                .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+                .controlSize(.small)
+
+                ViewThatFits(in: .horizontal) {
+                    row.fixedSize(horizontal: true, vertical: false)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        row
+                    }
+                    .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         .padding(14)
@@ -1932,10 +1941,12 @@ private struct InboxTaskCard: View {
         switch mode {
         case .snoozed:
             if editable {
-                LiquidGlassProminentButton(title: "立即唤回", systemImage: "bell", size: .xs) {
+                LiquidGlassProminentButton(title: "唤回", systemImage: "bell", size: .xs) {
                     works.applyWorkflowWithUndo(task, action: "unsnooze")
                 }
-                LiquidGlassCapsuleButton(title: "调整时间", systemImage: "alarm", size: .xs, action: onSnooze)
+                .accessibilityLabel("立即唤回")
+                LiquidGlassCapsuleButton(title: "调时", systemImage: "alarm", size: .xs, action: onSnooze)
+                    .accessibilityLabel("调整暂缓时间")
                 LiquidGlassCapsuleButton(title: "归档", systemImage: "archivebox", size: .xs) {
                     works.applyWorkflowWithUndo(task, action: "close")
                 }
@@ -1950,7 +1961,8 @@ private struct InboxTaskCard: View {
                     }
                     LiquidGlassCapsuleButton(title: "暂缓", systemImage: "alarm", size: .xs, action: onSnooze)
                     if online {
-                        LiquidGlassCapsuleButton(title: "交给 Agent", systemImage: "paperplane", size: .xs, action: onDispatch)
+                        LiquidGlassCapsuleButton(title: "派发", systemImage: "paperplane", size: .xs, action: onDispatch)
+                            .accessibilityLabel("交给 Agent")
                     }
                     LiquidGlassCapsuleButton(title: "归档", systemImage: "archivebox", size: .xs) {
                         works.applyWorkflowWithUndo(task, action: "close")
@@ -1960,16 +1972,19 @@ private struct InboxTaskCard: View {
             case .snoozed:
                 if editable {
                     LiquidGlassProminentButton(
-                        title: task.status == .unconfirmed ? "收下" : "回到待办",
+                        title: task.status == .unconfirmed ? "收下" : "恢复",
                         systemImage: "checkmark",
                         size: .xs
                     ) {
                         let action = task.status == .unconfirmed ? "accept" : "unsnooze"
                         works.applyWorkflowWithUndo(task, action: action)
                     }
-                    LiquidGlassCapsuleButton(title: "再次暂缓", systemImage: "alarm", size: .xs, action: onSnooze)
+                    .accessibilityLabel(task.status == .unconfirmed ? "收下待办" : "回到待办")
+                    LiquidGlassCapsuleButton(title: "暂缓", systemImage: "alarm", size: .xs, action: onSnooze)
+                        .accessibilityLabel("再次暂缓")
                     if online && task.canHandOff {
-                        LiquidGlassCapsuleButton(title: "交给 Agent", systemImage: "paperplane", size: .xs, action: onDispatch)
+                        LiquidGlassCapsuleButton(title: "派发", systemImage: "paperplane", size: .xs, action: onDispatch)
+                            .accessibilityLabel("交给 Agent")
                     }
                     LiquidGlassCapsuleButton(title: "归档", systemImage: "archivebox", size: .xs) {
                         works.applyWorkflowWithUndo(task, action: "close")
@@ -1978,38 +1993,44 @@ private struct InboxTaskCard: View {
 
             case .review:
                 if editable {
-                    LiquidGlassProminentButton(title: "验收完成", systemImage: "checkmark.circle.fill", size: .xs) {
+                    LiquidGlassProminentButton(title: "验收", systemImage: "checkmark.circle.fill", size: .xs) {
                         works.setDone(task, true)
                     }
+                    .accessibilityLabel("验收完成")
                 }
                 if let execution = task.execution {
-                    LiquidGlassCapsuleButton(title: "查看对话", systemImage: "bubble.left", size: .xs) {
+                    LiquidGlassCapsuleButton(title: "对话", systemImage: "bubble.left", size: .xs) {
                         openChat(execution)
                     }
+                    .accessibilityLabel("查看对话")
                 }
                 if editable {
                     LiquidGlassCapsuleButton(title: "暂缓", systemImage: "alarm", size: .xs, action: onSnooze)
-                    LiquidGlassCapsuleButton(title: "退回待办", size: .xs) {
+                    LiquidGlassCapsuleButton(title: "退回", size: .xs) {
                         works.workflow(task, "todo")
                     }
+                    .accessibilityLabel("退回待办")
                 }
 
             case .request, .attention:
                 if let execution = task.execution {
                     LiquidGlassProminentButton(
-                        title: reason == .request ? "前往审批" : "查看对话",
+                        title: reason == .request ? "前往审批" : "对话",
                         systemImage: "arrow.up.right",
                         size: .xs
                     ) {
                         openChat(execution)
                     }
+                    .accessibilityLabel(reason == .request ? "前往审批" : "查看对话")
                 } else if editable && online && task.canHandOff {
-                    LiquidGlassProminentButton(title: "交给 Agent", systemImage: "paperplane", size: .xs, action: onDispatch)
+                    LiquidGlassProminentButton(title: "派发", systemImage: "paperplane", size: .xs, action: onDispatch)
+                        .accessibilityLabel("交给 Agent")
                 }
                 if editable {
-                    LiquidGlassCapsuleButton(title: "标记完成", systemImage: "checkmark", size: .xs) {
+                    LiquidGlassCapsuleButton(title: "完成", systemImage: "checkmark", size: .xs) {
                         works.setDone(task, true)
                     }
+                    .accessibilityLabel("标记完成")
                     if reason == .attention {
                         LiquidGlassCapsuleButton(title: "暂缓", systemImage: "alarm", size: .xs, action: onSnooze)
                     }
@@ -2017,13 +2038,15 @@ private struct InboxTaskCard: View {
 
             case .deadline:
                 if editable && online && task.canHandOff {
-                    LiquidGlassProminentButton(title: "交给 Agent", systemImage: "paperplane", size: .xs, action: onDispatch)
+                    LiquidGlassProminentButton(title: "派发", systemImage: "paperplane", size: .xs, action: onDispatch)
+                        .accessibilityLabel("交给 Agent")
                 }
                 if editable {
                     LiquidGlassCapsuleButton(title: "暂缓", systemImage: "alarm", size: .xs, action: onSnooze)
-                    LiquidGlassCapsuleButton(title: "顺延明天", systemImage: "calendar.badge.plus", size: .xs) {
+                    LiquidGlassCapsuleButton(title: "顺延", systemImage: "calendar.badge.plus", size: .xs) {
                         postponeTomorrow()
                     }
+                    .accessibilityLabel("顺延明天")
                     LiquidGlassCapsuleButton(title: "完成", systemImage: "checkmark", size: .xs) {
                         works.setDone(task, true)
                     }
