@@ -1,0 +1,1616 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>方案一 · 决策验收台账（Triage Ledger + 证据抽屉）— Lever 主控台原型</title>
+<style>
+  :root {
+    --font-sans: "Geist Variable", "Geist", -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    --font-mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+    --canvas-bg: #ececec;
+    --bg: #ffffff;
+    --sidebar: #fafafa;
+    --panel-bg: #f7f7f7;
+    --muted: #f3f3f4;
+    --fg: #171717;
+    --fg-2: #404040;
+    --muted-fg: #6b6b6b;
+    --faint-fg: #9a9a9a;
+    --primary: #212121;
+    --primary-fg: #fafafa;
+    --border: rgba(23, 23, 23, 0.095);
+    --border-subtle: rgba(23, 23, 23, 0.055);
+    --border-strong: rgba(23, 23, 23, 0.17);
+    --control-bg: #ffffff;
+    --control-hover: rgba(23, 23, 23, 0.055);
+    --control-selected: rgba(23, 23, 23, 0.095);
+    --control-focus: rgba(23, 23, 23, 0.14);
+    --shadow-surface: inset 0 1px 0 rgba(255,255,255,0.9), 0 1px 2px rgba(0,0,0,0.05), 0 4px 12px -6px rgba(0,0,0,0.06);
+    --shadow-overlay: 0 2px 6px rgba(0,0,0,0.07), 0 14px 28px -10px rgba(0,0,0,0.16);
+
+    --status-positive: #1f8a52;
+    --status-positive-bg: rgba(31, 138, 82, 0.10);
+    --status-attention: #9a6700;
+    --status-attention-bg: rgba(154, 103, 0, 0.10);
+    --status-danger: #c62828;
+    --status-danger-bg: rgba(198, 40, 40, 0.09);
+    --status-ref: #5b4d9e;
+    --status-ref-bg: rgba(91, 77, 158, 0.10);
+    --status-info: #2f5fb3;
+    --status-info-bg: rgba(47, 95, 179, 0.10);
+
+    --agent-super: #27272a;
+    --agent-code: #3b63b8;
+    --agent-ios: #765aa6;
+    --agent-review: #ad5d45;
+
+    --radius-sm: 4px;
+    --radius-md: 6px;
+    --radius: 8px;
+    --radius-xl: 12px;
+  }
+
+  .dark {
+    --canvas-bg: #1f1f1f;
+    --bg: #121212;
+    --sidebar: #181818;
+    --panel-bg: #1b1b1b;
+    --muted: #232325;
+    --fg: #fafafa;
+    --fg-2: #d4d4d4;
+    --muted-fg: #9c9c9c;
+    --faint-fg: #6b6b6b;
+    --primary: #ececec;
+    --primary-fg: #141414;
+    --border: rgba(255, 255, 255, 0.10);
+    --border-subtle: rgba(255, 255, 255, 0.06);
+    --border-strong: rgba(255, 255, 255, 0.19);
+    --control-bg: rgba(255, 255, 255, 0.045);
+    --control-hover: rgba(255, 255, 255, 0.065);
+    --control-selected: rgba(255, 255, 255, 0.11);
+    --control-focus: rgba(255, 255, 255, 0.16);
+    --shadow-surface: inset 0 1px 0 rgba(255,255,255,0.04), 0 1px 3px rgba(0,0,0,0.3);
+    --shadow-overlay: 0 4px 10px rgba(0,0,0,0.4), 0 18px 36px -10px rgba(0,0,0,0.6);
+
+    --status-positive: #4cc38a;
+    --status-positive-bg: rgba(76, 195, 138, 0.14);
+    --status-attention: #e5b567;
+    --status-attention-bg: rgba(229, 181, 103, 0.14);
+    --status-danger: #ef767a;
+    --status-danger-bg: rgba(239, 118, 122, 0.14);
+    --status-ref: #b7a8f5;
+    --status-ref-bg: rgba(183, 168, 245, 0.14);
+    --status-info: #84a7f2;
+    --status-info-bg: rgba(132, 167, 242, 0.14);
+
+    --agent-super: #52525b;
+    --agent-code: #84a7f2;
+    --agent-ios: #b59bed;
+    --agent-review: #e3947b;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    height: 100%;
+    font-family: var(--font-sans);
+    font-size: 14px;
+    line-height: 1.5;
+    color: var(--fg);
+    background: var(--canvas-bg);
+    -webkit-font-smoothing: antialiased;
+    overflow: hidden;
+  }
+
+  button, [role="button"], [role="switch"], [role="tab"] {
+    font-family: inherit;
+    color: inherit;
+    background: transparent;
+    border: none;
+    cursor: pointer;
+    outline: none !important;
+    box-shadow: none !important;
+    transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease, opacity 140ms ease;
+  }
+  button:focus-visible, [role="switch"]:focus-visible, [role="tab"]:focus-visible {
+    background: var(--control-focus);
+  }
+  button:disabled { cursor: default; opacity: 0.45; }
+  input, textarea, select {
+    font-family: inherit;
+    color: var(--fg);
+    background: transparent;
+    border: none;
+    outline: none;
+  }
+  .tabular { font-variant-numeric: tabular-nums; }
+  .mono { font-family: var(--font-mono); }
+  .truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  .shell {
+    display: flex;
+    height: 100vh;
+    width: 100vw;
+    padding: 8px 8px 8px 0;
+  }
+
+  /* 一级导航 */
+  .primary-nav {
+    width: 152px;
+    flex-shrink: 0;
+    display: flex;
+    flex-direction: column;
+    padding: 6px 8px 6px 10px;
+    gap: 2px;
+    user-select: none;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 8px 12px;
+    font-size: 14px;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+  }
+  .brand-mark {
+    width: 20px;
+    height: 20px;
+    border-radius: 5px;
+    background: var(--primary);
+    color: var(--primary-fg);
+    display: grid;
+    place-items: center;
+    font-size: 11px;
+    font-weight: 700;
+  }
+  .nav-btn {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: 32px;
+    padding: 0 8px;
+    border-radius: var(--radius);
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--muted-fg);
+    text-align: left;
+  }
+  .nav-btn:hover { background: var(--control-hover); color: var(--fg); }
+  .nav-btn.active { background: var(--control-selected); color: var(--fg); }
+  .nav-spacer { flex: 1; }
+  .proto-note {
+    margin: 4px 2px 8px;
+    padding: 8px 9px;
+    border-radius: var(--radius);
+    background: var(--control-hover);
+    font-size: 11.5px;
+    line-height: 1.48;
+    color: var(--muted-fg);
+  }
+  .proto-note strong { color: var(--fg); display: block; margin-bottom: 2px; font-weight: 600; }
+  .nav-footer {
+    border-top: 1px solid var(--border-subtle);
+    padding-top: 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  /* 圆角工作区 */
+  .workspace-frame {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    background: var(--bg);
+    border-radius: var(--radius-xl);
+    border: 1px solid var(--border);
+    overflow: hidden;
+    box-shadow: var(--shadow-surface);
+  }
+
+  /* 二级 Agents 侧栏（保留多专题归属显露） */
+  .secondary-sidebar {
+    width: 244px;
+    flex-shrink: 0;
+    background: var(--sidebar);
+    border-right: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    transition: width 220ms cubic-bezier(0.22, 1, 0.36, 1);
+    overflow: hidden;
+    user-select: none;
+  }
+  .secondary-sidebar.collapsed { width: 0; border-right-color: transparent; }
+  .sidebar-header {
+    height: 36px;
+    padding: 0 8px 0 12px;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+  }
+  .sidebar-title { font-size: 13px; font-weight: 600; flex: 1; }
+  .icon-btn {
+    width: 26px;
+    height: 26px;
+    border-radius: var(--radius-md);
+    display: inline-grid;
+    place-items: center;
+    color: var(--muted-fg);
+    flex-shrink: 0;
+  }
+  .icon-btn:hover { background: var(--control-hover); color: var(--fg); }
+  .icon-btn[aria-pressed="true"] { background: var(--control-selected); color: var(--fg); }
+
+  .sidebar-search {
+    margin: 6px 12px 8px;
+    height: 29px;
+    padding: 0 9px;
+    border-radius: var(--radius);
+    border: 1px solid var(--border);
+    background: var(--control-bg);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12.5px;
+    color: var(--muted-fg);
+  }
+  .sidebar-search input { width: 100%; font-size: 12.5px; }
+  .sidebar-search input::placeholder { color: var(--faint-fg); }
+
+  .agent-list {
+    flex: 1;
+    overflow-y: auto;
+    padding: 2px 8px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .agent-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: 32px;
+    padding: 0 6px 0 8px;
+    border-radius: var(--radius);
+    cursor: pointer;
+  }
+  .agent-row:hover { background: var(--control-hover); }
+  .agent-row.selected { background: var(--control-selected); }
+  .avatar {
+    width: 20px;
+    height: 20px;
+    border-radius: 5px;
+    color: #fff;
+    font-size: 10.5px;
+    font-weight: 600;
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+  }
+  .agent-row-name { flex: 1; min-width: 0; font-size: 13px; font-weight: 500; text-align: left; }
+  .chat-space-list {
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    margin-top: 2px;
+  }
+  .space-btn {
+    width: 100%;
+    height: 28px;
+    padding: 0 8px 0 30px;
+    border-radius: var(--radius-md);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12.5px;
+    color: var(--fg-2);
+    text-align: left;
+  }
+  .space-btn:hover { background: var(--control-hover); color: var(--fg); }
+  .space-btn.active { background: var(--control-selected); color: var(--fg); font-weight: 500; }
+  .space-count { margin-left: auto; font-size: 11px; color: var(--muted-fg); }
+
+  /* 公共标签栏 */
+  .main-stage {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+  }
+  .tab-bar {
+    height: 36px;
+    padding: 0 8px;
+    border-bottom: 1px solid var(--border-subtle);
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+    user-select: none;
+  }
+  .tabs-strip {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 2px;
+  }
+  .tab-item {
+    height: 26px;
+    padding: 0 10px;
+    border-radius: var(--radius-md);
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--muted-fg);
+    white-space: nowrap;
+  }
+  .tab-item:hover { background: var(--control-hover); color: var(--fg); }
+  .tab-item.active { background: var(--control-selected); color: var(--fg); }
+
+  /* ToggleGroup */
+  .toggle-group {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px;
+    border-radius: var(--radius);
+    background: var(--control-hover);
+    border: 1px solid var(--border-subtle);
+    gap: 1px;
+    flex-shrink: 0;
+  }
+  .toggle-opt {
+    height: 24px;
+    padding: 0 8px;
+    border-radius: calc(var(--radius) - 2px);
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--muted-fg);
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    white-space: nowrap;
+  }
+  .toggle-opt:hover { color: var(--fg); }
+  .toggle-opt[aria-pressed="true"] { background: var(--bg); color: var(--fg); }
+
+  /* 台账主视图 + 右侧证据核验抽屉 */
+  .ledger-body {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+  }
+  .ledger-left {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .ledger-toolbar {
+    padding: 10px 16px;
+    border-bottom: 1px solid var(--border-subtle);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+  .toolbar-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .toolbar-title {
+    font-size: 15px;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 20px;
+    padding: 0 7px;
+    border-radius: 99px;
+    font-size: 11px;
+    font-weight: 500;
+    border: 1px solid var(--border);
+    background: var(--panel-bg);
+    color: var(--fg-2);
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .pill.attn { border-color: transparent; background: var(--status-attention-bg); color: var(--status-attention); }
+  .pill.pos { border-color: transparent; background: var(--status-positive-bg); color: var(--status-positive); }
+  .pill.ref { border-color: transparent; background: var(--status-ref-bg); color: var(--status-ref); }
+  .pill.info { border-color: transparent; background: var(--status-info-bg); color: var(--status-info); }
+  .pill.danger { border-color: transparent; background: var(--status-danger-bg); color: var(--status-danger); }
+
+  /* 高密度台账滚动区 */
+  .ledger-scroll {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 8px 16px 16px;
+  }
+  .ledger-group { margin-bottom: 14px; }
+  .ledger-group-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 4px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--muted-fg);
+    border-bottom: 1px solid var(--border-subtle);
+  }
+  .ledger-group-meta { font-weight: 400; font-size: 11.5px; color: var(--faint-fg); }
+
+  .ledger-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 9px 10px;
+    border-bottom: 1px solid var(--border-subtle);
+    border-radius: var(--radius);
+    cursor: pointer;
+    transition: background-color 120ms ease;
+  }
+  .ledger-row:hover { background: var(--control-hover); }
+  .ledger-row.selected { background: var(--control-selected); }
+  .ledger-row-main {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  .ledger-row-top {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+  }
+  .ledger-row-title {
+    font-size: 13.5px;
+    font-weight: 500;
+    color: var(--fg);
+  }
+  .ledger-row-sub {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    font-size: 11.5px;
+    color: var(--muted-fg);
+  }
+  .rel-tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 0 6px;
+    height: 18px;
+    border-radius: 4px;
+    background: var(--status-ref-bg);
+    color: var(--status-ref);
+    font-size: 11px;
+    font-weight: 500;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .ev-tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 0 6px;
+    height: 20px;
+    border-radius: 4px;
+    background: var(--panel-bg);
+    border: 1px solid var(--border);
+    font-size: 11px;
+    color: var(--fg-2);
+    white-space: nowrap;
+  }
+  .add { color: var(--status-positive); }
+  .del { color: var(--status-danger); }
+
+  .ledger-row-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+  .btn-primary {
+    height: 26px;
+    padding: 0 10px;
+    border-radius: var(--radius-md);
+    background: var(--primary);
+    color: var(--primary-fg);
+    font-size: 12px;
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    white-space: nowrap;
+  }
+  .btn-primary:hover { opacity: 0.88; }
+  .btn-outline {
+    height: 26px;
+    padding: 0 9px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border-strong);
+    background: var(--bg);
+    color: var(--fg-2);
+    font-size: 12px;
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    white-space: nowrap;
+  }
+  .btn-outline:hover { background: var(--control-hover); color: var(--fg); }
+  .btn-ghost {
+    height: 26px;
+    padding: 0 8px;
+    border-radius: var(--radius-md);
+    color: var(--muted-fg);
+    font-size: 12px;
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    white-space: nowrap;
+  }
+  .btn-ghost:hover { background: var(--control-hover); color: var(--fg); }
+
+  /* 底部 Worktree 隔离条 + 派发栏 */
+  .bottom-dock {
+    border-top: 1px solid var(--border);
+    background: var(--bg);
+    flex-shrink: 0;
+  }
+  .wt-strip {
+    padding: 7px 16px;
+    border-bottom: 1px solid var(--border-subtle);
+    background: var(--panel-bg);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .wt-strip::-webkit-scrollbar { display: none; }
+  .wt-chip {
+    height: 24px;
+    padding: 0 8px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border);
+    background: var(--bg);
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11.5px;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .wt-chip:hover { border-color: var(--border-strong); background: var(--control-hover); }
+  .wt-chip.active { border-color: var(--fg); background: var(--control-selected); }
+  .wt-chip.warn { border-color: color-mix(in srgb, var(--status-attention) 55%, var(--border)); }
+
+  .dispatch-bar {
+    padding: 9px 16px 11px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .dispatch-input-wrap {
+    flex: 1;
+    min-width: 0;
+    height: 34px;
+    padding: 0 11px;
+    border-radius: var(--radius);
+    border: 1px solid var(--border-strong);
+    background: var(--control-bg);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .dispatch-input-wrap:focus-within { border-color: var(--fg); }
+  .dispatch-input-wrap input { flex: 1; font-size: 13px; }
+  .dispatch-select {
+    height: 28px;
+    max-width: 128px;
+    padding: 0 7px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border);
+    background: var(--panel-bg);
+    font-size: 12px;
+    color: var(--fg-2);
+    cursor: pointer;
+  }
+
+  /* 右侧：证据与关系核验抽屉 */
+  .inspector {
+    width: 430px;
+    flex-shrink: 0;
+    border-left: 1px solid var(--border);
+    background: var(--sidebar);
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+  .inspector-head {
+    padding: 12px 14px 10px;
+    border-bottom: 1px solid var(--border-subtle);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+  .inspector-title-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+  }
+  .inspector-title {
+    font-size: 14px;
+    font-weight: 600;
+    line-height: 1.35;
+    flex: 1;
+  }
+  .inspector-body {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 12px 14px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .ev-card {
+    border: 1px solid var(--border);
+    border-radius: var(--radius-xl);
+    background: var(--bg);
+    padding: 11px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .ev-card.attn-border {
+    border-color: color-mix(in srgb, var(--status-attention) 48%, var(--border));
+    background: color-mix(in srgb, var(--status-attention-bg) 35%, var(--bg));
+  }
+  .ev-card-title {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--muted-fg);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .cmd-box {
+    padding: 8px 10px;
+    border-radius: var(--radius-md);
+    background: var(--panel-bg);
+    border: 1px solid var(--border);
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    line-height: 1.55;
+    word-break: break-all;
+  }
+  .check-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .check-item {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 12.5px;
+  }
+  .diff-snippet {
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    overflow: hidden;
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    line-height: 1.6;
+  }
+  .diff-snippet-head {
+    padding: 5px 9px;
+    background: var(--panel-bg);
+    border-bottom: 1px solid var(--border-subtle);
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 11px;
+  }
+  .diff-snippet-head > span:last-child { white-space: nowrap; flex-shrink: 0; }
+  .diff-snippet-lines { overflow-x: auto; }
+  .dline { padding: 1px 9px; white-space: pre; }
+  .dline.a { background: var(--status-positive-bg); color: var(--status-positive); }
+  .dline.d { background: var(--status-danger-bg); color: var(--status-danger); }
+
+  /* 关系链列表 */
+  .rel-node {
+    padding: 8px 10px;
+    border-radius: var(--radius);
+    border: 1px solid var(--border);
+    background: var(--bg);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    text-align: left;
+    width: 100%;
+  }
+  .rel-node:hover { border-color: var(--border-strong); background: var(--control-hover); }
+
+  .inspector-footer {
+    padding: 10px 14px;
+    border-top: 1px solid var(--border);
+    background: var(--bg);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+  .feedback-input {
+    width: 100%;
+    height: 30px;
+    padding: 0 9px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border);
+    background: var(--control-bg);
+    font-size: 12.5px;
+  }
+  .feedback-input:focus { border-color: var(--fg); }
+
+  .status-dot { width: 7px; height: 7px; border-radius: 99px; flex-shrink: 0; }
+  .dot-attn { background: var(--status-attention); }
+  .dot-review { background: var(--status-info); }
+  .dot-run { background: var(--status-positive); }
+  .dot-dep { background: var(--status-ref); }
+  .dot-done { background: var(--faint-fg); }
+
+  .toast {
+    position: fixed;
+    right: 20px;
+    bottom: 20px;
+    padding: 8px 14px;
+    border-radius: var(--radius);
+    background: var(--primary);
+    color: var(--primary-fg);
+    font-size: 12.5px;
+    font-weight: 500;
+    box-shadow: var(--shadow-overlay);
+    opacity: 0;
+    transform: translateY(8px);
+    pointer-events: none;
+    transition: opacity 150ms ease, transform 150ms ease;
+    z-index: 90;
+  }
+  .toast.show { opacity: 1; transform: translateY(0); }
+</style>
+</head>
+<body>
+<div class="shell">
+  <nav class="primary-nav" aria-label="主导航">
+    <div class="brand">
+      <span class="brand-mark">L</span>
+      <span>Lever</span>
+    </div>
+    <button class="nav-btn active" type="button">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="8" r="4"/><path d="M5 20a7 7 0 0 1 14 0"/></svg>
+      <span>Agents</span>
+    </button>
+    <button class="nav-btn" type="button" onclick="showToast('Works 视图不在本次原型范围内')">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M8 9h8M8 13h6"/></svg>
+      <span>Works</span>
+    </button>
+    <button class="nav-btn" type="button" onclick="showToast('Automations 视图不在本次原型范围内')">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4"/></svg>
+      <span>Automations</span>
+    </button>
+    <button class="nav-btn" type="button" onclick="showToast('Skills 视图不在本次原型范围内')">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l2.5 5 5.5.8-4 3.9.9 5.5L12 15.6 7.1 18.2 8 12.7 4 8.8l5.5-.8z"/></svg>
+      <span>Skills</span>
+    </button>
+
+    <div class="nav-spacer"></div>
+    <div class="proto-note">
+      <strong>方案 1 · 决策验收台账</strong>
+      Linear 式高密度台账 + 右侧证据/关系抽屉。支持一键按「状态 / 专题 / Worktree」重排视角，就地审批与带证据验收。
+    </div>
+    <div class="nav-footer">
+      <button class="nav-btn" type="button" onclick="toggleTheme()">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2"/></svg>
+        <span id="theme-label">深色外观</span>
+      </button>
+    </div>
+  </nav>
+
+  <main class="workspace-frame" id="app"></main>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+const state = {
+  theme: 'light',
+  sidebarCollapsed: false,
+  selectedSpace: 'all', // 'all' | 'sp-v04' | 'sp-ios' | 'sp-ops'
+  filterStatus: 'all',  // 'all' | 'decision' | 'review' | 'active' | 'done'
+  groupBy: 'status',    // 'status' | 'space' | 'worktree'
+  selectedWorktreeFilter: '',
+  search: '',
+  selectedItemId: 'tp-approval-ios',
+  inspectorTab: 'evidence', // 'evidence' | 'relations' | 'chat'
+  feedbackText: '',
+  dispatchText: '',
+  dispatchSpace: 'sp-v04',
+  dispatchWorktree: 'wt/v04-release',
+
+  spaces: [
+    { id: 'sp-v04', agentId: 'super', name: 'v0.4 发布准备', desc: '上下文共享池 · 含 4 话题 + 2 项子委派' },
+    { id: 'sp-ios', agentId: 'super', name: 'iOS 性能与暗色专项', desc: '上下文共享池 · 含 2 话题 + 1 项子委派' },
+    { id: 'sp-ops', agentId: 'super', name: '日常杂项与飞书', desc: '连续聊天 + 零散任务' },
+  ],
+  agents: {
+    super: { id: 'super', name: '研发主管 (Super)', initials: '主', color: 'var(--agent-super)' },
+    code: { id: 'code', name: '代码搭档', initials: '代', color: 'var(--agent-code)' },
+    ios: { id: 'ios', name: 'iOS 搭档', initials: 'i', color: 'var(--agent-ios)' },
+    review: { id: 'review', name: '审阅搭档', initials: '审', color: 'var(--agent-review)' },
+  },
+  worktrees: [
+    { id: 'main', branch: 'main', dirty: false, ahead: 0, note: '主检出目录' },
+    { id: 'wt/push-backoff', branch: 'feat/push-backoff', dirty: true, ahead: 2, note: '推送退避隔离工作树' },
+    { id: 'wt/ios-webview', branch: 'fix/ios-webview', dirty: true, ahead: 1, note: 'iOS 渲染修复工作树' },
+    { id: 'wt/v04-release', branch: 'release/v0.4', dirty: true, ahead: 3, note: '发布打包与文档工作树' },
+  ],
+  items: [
+    {
+      id: 'tp-approval-ios',
+      spaceId: 'sp-ios',
+      agentId: 'ios',
+      delegatedBy: 'tp-v04-main',
+      title: '排查 iOS WebView 暗色切换闪白',
+      status: 'decision', // decision | review | running | waiting_dep | done
+      worktree: 'wt/ios-webview',
+      model: 'Claude Sonnet 4.5',
+      updated: '3m',
+      summary: '定位到 WKWebView 首帧未置 isOpaque=false，已补齐暗色背景预填充与淡入动画，等待批准运行模拟器测试验证。',
+      decision: {
+        kind: '命令审批',
+        risk: '低风险 · 仅本地模拟器测试',
+        cmd: "xcodebuild test -project mobile/ios/Lever.xcodeproj -scheme Lever -destination 'platform=iOS Simulator,name=iPhone 16'",
+        reason: '验证 14 个暗色切换与 Markdown 渲染 UI 测试全绿',
+      },
+      evidence: {
+        checks: [
+          { ok: true, text: 'Swift 编译通过 (xcodebuild build-for-testing)' },
+          { ok: null, text: '模拟器 UI 测试待批准执行 (14 cases)' },
+        ],
+        diff: { files: 2, add: 31, del: 9, file: 'mobile/ios/Lever/Views/Works/MarkdownWebView.swift', lines: [
+          { t: ' ', c: 'let webView = WKWebView(frame: .zero, configuration: config)' },
+          { t: 'd', c: '- webView.backgroundColor = .systemBackground' },
+          { t: 'a', c: '+ webView.isOpaque = false' },
+          { t: 'a', c: '+ webView.backgroundColor = .clear' },
+          { t: 'a', c: '+ webView.alpha = 0 // 首帧加载完成后 140ms 淡入' },
+        ]},
+      },
+      relations: [
+        { type: 'upstream', label: '被跨专题引用', targetId: 'tp-v04-main', detail: 'v0.4 发布准备 将此修复纳入发版清单' },
+      ],
+      transcript: [
+        { role: 'user', text: '定位 iOS 暗色主题回到 Markdown 预览页闪白问题。' },
+        { role: 'agent', text: '已修改 `MarkdownWebView.swift` 并通过编译，申请在本地 iPhone 16 模拟器跑完整测试。' },
+      ],
+    },
+    {
+      id: 'tp-review-push',
+      spaceId: 'sp-v04',
+      agentId: 'code',
+      delegatedBy: 'tp-v04-main',
+      title: '重构推送重连退避逻辑与竞态测试',
+      status: 'review',
+      worktree: 'wt/push-backoff',
+      model: 'GPT-5.3 Codex',
+      updated: '6m',
+      summary: '已完成指数退避收敛（上限 30s + ±20% Full Jitter），-race 并发回归全部通过，等待你验收合并。',
+      evidence: {
+        checks: [
+          { ok: true, text: 'go test ./internal/remote -race -count=5 (PASS · 4.2s)' },
+          { ok: true, text: '无新增外部依赖，已同步更新 push_test.go 6 个边界用例' },
+          { ok: true, text: '上游回执已送达「v0.4 发布主控」并等待合入' },
+        ],
+        diff: { files: 3, add: 128, del: 41, file: 'internal/remote/push.go', lines: [
+          { t: ' ', c: 'func nextReconnectDelay(attempt int) time.Duration {' },
+          { t: 'd', c: '-   return time.Second * time.Duration(1<<attempt)' },
+          { t: 'a', c: '+   base := min(time.Second<<min(attempt, 5), 30*time.Second)' },
+          { t: 'a', c: '+   return applyFullJitter(base, 0.2)' },
+          { t: ' ', c: '}' },
+        ]},
+      },
+      relations: [
+        { type: 'parent', label: '委派自 Super Agent', targetId: 'tp-v04-main', detail: 'v0.4 发布准备 · 研发主管委派' },
+        { type: 'blocks', label: '阻塞下游 /after', targetId: 'tp-v04-docs', detail: '验收通过后自动触发更新协议与发版说明' },
+      ],
+      transcript: [
+        { role: 'user', text: '[委派任务] 重构推送重连退避逻辑，加入抖动上限并跑 -race 测试。' },
+        { role: 'agent', text: '已完成修改并通过 `go test -race -count=5`，变更集中在 `push.go` 与 `push_test.go`，可随时验收并合入 `main`。' },
+      ],
+    },
+    {
+      id: 'tp-review-changelog',
+      spaceId: 'sp-v04',
+      agentId: 'review',
+      delegatedBy: 'tp-v04-main',
+      title: '审阅 v0.4 Release Notes 与不兼容变更',
+      status: 'review',
+      worktree: 'wt/v04-release',
+      model: 'Claude Sonnet 4.5',
+      updated: '14m',
+      summary: '已按 Keep a Changelog 规范精简为纯中文摘要，移除内部重构条目，补齐 Centrifuge 迁移说明。',
+      evidence: {
+        checks: [
+          { ok: true, text: '已核对 v0.3.0..HEAD 全部 28 条提交，无遗漏重大变更' },
+          { ok: true, text: '格式符合 AGENTS.md 变更日志规范（纯中文、含简要说明）' },
+        ],
+        diff: { files: 1, add: 24, del: 18, file: 'CHANGELOG.md', lines: [
+          { t: 'a', c: '+ ## [0.4.0] - 2026-12-04' },
+          { t: 'a', c: '+ ### 简要说明' },
+          { t: 'a', c: '+ 引入 Centrifuge 实时同步与多节点端口转发，优化移动端重连稳定性。' },
+        ]},
+      },
+      relations: [
+        { type: 'parent', label: '委派自 Super Agent', targetId: 'tp-v04-main', detail: 'v0.4 发布准备 · 研发主管委派' },
+      ],
+      transcript: [
+        { role: 'user', text: '核对 v0.4.0 的 CHANGELOG 摘要，过滤内部重构项。' },
+        { role: 'agent', text: '已整理完成，等待你验收确认后随发布分支提交。' },
+      ],
+    },
+    {
+      id: 'tp-v04-main',
+      spaceId: 'sp-v04',
+      agentId: 'super',
+      title: 'v0.4 发布总控（主线协调与委派汇总）',
+      status: 'running',
+      worktree: 'wt/v04-release',
+      model: 'Claude Sonnet 4.5',
+      updated: '刚刚',
+      summary: '已并行委派代码搭档与审阅搭档，并跨专题引用「iOS 闪白修复」结果；当前等待两项验收后汇总触发发布流水线。',
+      liveStep: '正在监听 2 项子委派验收状态，准备整合最终发布检查单…',
+      evidence: {
+        checks: [
+          { ok: true, text: '已完成 2 项子 Agent 委派派发（autoWake 已启用）' },
+          { ok: null, text: '等待「推送退避重构」与「iOS 闪白修复」验收合入' },
+        ],
+        diff: { files: 0, add: 0, del: 0, file: '', lines: [] },
+      },
+      relations: [
+        { type: 'child', label: '委派子任务 #1', targetId: 'tp-review-push', detail: '代码搭档 · wt/push-backoff（待验收）' },
+        { type: 'child', label: '委派子任务 #2', targetId: 'tp-review-changelog', detail: '审阅搭档 · wt/v04-release（待验收）' },
+        { type: 'ref', label: '跨专题引用 @', targetId: 'tp-approval-ios', detail: '引用「iOS 性能专项」WebView 闪白修复结论' },
+      ],
+      transcript: [
+        { role: 'user', text: '统筹一下 v0.4 发版：把推送退避重构交给代码搭档，Changelog 交给审阅搭档，同时盯一下 iOS 闪白那个专题。' },
+        { role: 'agent', text: '已分别委派并建立跟踪。两项本地委派已完成待你验收，iOS 闪白正等待你批准模拟器测试。' },
+      ],
+    },
+    {
+      id: 'tp-v04-docs',
+      spaceId: 'sp-v04',
+      agentId: 'code',
+      title: '同步更新 remote-devices.md 退避参数文档',
+      status: 'waiting_dep',
+      dependsOn: 'tp-review-push',
+      worktree: 'wt/v04-release',
+      model: 'GPT-5.3 Codex',
+      updated: '18m',
+      summary: '挂载 /after 依赖：等待「重构推送重连退避逻辑」验收落盘后自动拉取最新参数并更新文档。',
+      evidence: {
+        checks: [
+          { ok: null, text: '等待前置任务「重构推送重连退避逻辑」验收/完成' },
+        ],
+        diff: { files: 0, add: 0, del: 0, file: '', lines: [] },
+      },
+      relations: [
+        { type: 'depends', label: '等待前置 /after', targetId: 'tp-review-push', detail: '前置验收通过后将自动唤醒执行' },
+      ],
+      transcript: [
+        { role: 'user', text: '等推送退避重构验收后，同步更新 docs/remote-devices.md 中的重连参数。' },
+      ],
+    },
+    {
+      id: 'tp-ops-feishu',
+      spaceId: 'sp-ops',
+      agentId: 'super',
+      title: '每日飞书群问答归档（连续对话）',
+      status: 'done',
+      worktree: 'main',
+      model: 'Claude Sonnet 4.5',
+      updated: '1h',
+      summary: '已汇总今日 3 条技术群咨询结论并写入日常笔记，与 v0.4 发布专题保持上下文隔离。',
+      evidence: {
+        checks: [{ ok: true, text: '已生成笔记归档，无代码改动' }],
+        diff: { files: 0, add: 0, del: 0, file: '', lines: [] },
+      },
+      relations: [],
+      transcript: [
+        { role: 'user', text: '把今天飞书群里关于多节点认证的问答整理成笔记。' },
+        { role: 'agent', text: '已整理并归档到 Works 笔记，未污染主开发专题上下文。' },
+      ],
+    },
+  ],
+};
+
+function esc(s) {
+  return String(s).replace(/[&<>"']/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+}
+
+let toastTimer;
+function showToast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('show'), 2400);
+}
+
+function toggleTheme() {
+  state.theme = state.theme === 'light' ? 'dark' : 'light';
+  document.documentElement.classList.toggle('dark', state.theme === 'dark');
+  document.getElementById('theme-label').textContent = state.theme === 'dark' ? '浅色外观' : '深色外观';
+}
+
+function getSpace(id) { return state.spaces.find((s) => s.id === id); }
+function getItem(id) { return state.items.find((i) => i.id === id); }
+function worktreeOccupancy(wtId) {
+  return state.items.filter((i) => i.worktree === wtId && i.status !== 'done');
+}
+
+function statusMeta(status) {
+  return {
+    decision: { label: '待决策', dot: 'dot-attn', pill: 'attn', order: 0 },
+    review: { label: '待验收', dot: 'dot-review', pill: 'info', order: 1 },
+    running: { label: '运行中', dot: 'dot-run', pill: 'pos', order: 2 },
+    waiting_dep: { label: '等前置', dot: 'dot-dep', pill: 'ref', order: 3 },
+    done: { label: '已完成', dot: 'dot-done', pill: '', order: 4 },
+  }[status];
+}
+
+function approveDecision(id, allow) {
+  const item = getItem(id);
+  if (!item) return;
+  delete item.decision;
+  if (allow) {
+    item.status = 'running';
+    item.liveStep = '已批准 · 正在 iPhone 16 模拟器执行 14 个 UI 测试…';
+    item.evidence.checks[1] = { ok: null, text: '模拟器测试运行中 (8/14)...' };
+    showToast(`已就地批准「${item.title}」，开始运行验证`);
+    render();
+    setTimeout(() => {
+      const live = getItem(id);
+      if (!live) return;
+      live.status = 'review';
+      live.liveStep = '';
+      live.evidence.checks[1] = { ok: true, text: '模拟器 UI 测试全部通过 (14/14 · 0 白帧)' };
+      live.summary = '模拟器 14/14 用例全部通过，暗色切换闪白已消除，现在可一键验收合并。';
+      live.transcript.push({ role: 'agent', text: '模拟器测试 14/14 通过，随时可以验收并合并 `wt/ios-webview`。' });
+      showToast(`「${live.title}」验证通过，已进入待验收`);
+      render();
+    }, 1400);
+  } else {
+    item.status = 'done';
+    item.summary = '已拒绝该命令执行，任务暂停在工作区。';
+    showToast(`已拒绝「${item.title}」`);
+    render();
+  }
+}
+
+function acceptItem(id, mergeWt = false) {
+  const item = getItem(id);
+  if (!item) return;
+  item.status = 'done';
+  item.updated = '刚刚';
+  if (mergeWt) {
+    const wt = state.worktrees.find((w) => w.id === item.worktree);
+    if (wt && wt.id !== 'main') {
+      wt.dirty = false;
+      wt.ahead = 0;
+    }
+  }
+  // 解锁依赖它的 /after 下游话题！
+  let unlocked = [];
+  for (const child of state.items) {
+    if (child.dependsOn === id && child.status === 'waiting_dep') {
+      child.status = 'running';
+      child.liveStep = `前置「${item.title}」已验收，自动启动执行中…`;
+      child.evidence.checks[0] = { ok: true, text: `已收到前置「${item.title}」最新参数` };
+      unlocked.push(child.title);
+    }
+  }
+  const msg = mergeWt
+    ? `已验收并合并 ${item.worktree}` + (unlocked.length ? `，并自动唤醒下游：${unlocked[0]}` : '')
+    : `已验收通过「${item.title}」` + (unlocked.length ? `，自动唤醒下游：${unlocked[0]}` : '');
+  showToast(msg);
+  // 自动切到下一条待处理/待验收
+  const next = state.items.find((i) => i.status === 'decision' || i.status === 'review');
+  if (next) state.selectedItemId = next.id;
+  render();
+}
+
+function rejectWithFeedback(id) {
+  const item = getItem(id);
+  const input = document.getElementById('reject-feedback');
+  const text = (input ? input.value : state.feedbackText).trim() || '请补充异常断网场景的边界单测后再提交验收。';
+  if (!item) return;
+  item.status = 'running';
+  item.liveStep = `已打回修改 · 正在按反馈重新处理…`;
+  item.transcript.push({ role: 'user', text: `[验收打回] ${text}` });
+  state.feedbackText = '';
+  showToast(`已打回「${item.title}」并原位唤醒继续修改`);
+  render();
+}
+
+function mergeWorktree(wtId) {
+  const wt = state.worktrees.find((w) => w.id === wtId);
+  if (!wt || wt.id === 'main') return;
+  wt.dirty = false;
+  wt.ahead = 0;
+  showToast(`已将 ${wt.branch} 合并回 main 并标记为干净可回收`);
+  render();
+}
+
+function dispatchNewTask() {
+  const input = document.getElementById('dispatch-input');
+  const text = (input ? input.value : state.dispatchText).trim();
+  if (!text) return;
+  const newId = `tp-${Date.now()}`;
+  const title = text.length > 26 ? text.slice(0, 26) + '…' : text;
+  state.items.unshift({
+    id: newId,
+    spaceId: state.dispatchSpace,
+    agentId: 'code',
+    title,
+    status: 'running',
+    worktree: state.dispatchWorktree,
+    model: 'Claude Sonnet 4.5',
+    updated: '刚刚',
+    summary: `已派发到专题「${getSpace(state.dispatchSpace)?.name}」与工作树 ${state.dispatchWorktree}。`,
+    liveStep: `正在 ${state.dispatchWorktree} 分析任务并修改代码…`,
+    evidence: {
+      checks: [{ ok: null, text: '任务执行中，完成后将自动汇总测试与 Diff 证据' }],
+      diff: { files: 0, add: 0, del: 0, file: '', lines: [] },
+    },
+    relations: [
+      { type: 'parent', label: '所属专题共享池', targetId: 'tp-v04-main', detail: `${getSpace(state.dispatchSpace)?.name} (find_chat_context 可互读)` },
+    ],
+    transcript: [{ role: 'user', text }],
+  });
+  state.dispatchText = '';
+  state.selectedItemId = newId;
+  showToast(`已在「${getSpace(state.dispatchSpace)?.name}」下新建话题`);
+  render();
+}
+
+function filteredItems() {
+  return state.items.filter((i) => {
+    if (state.selectedSpace !== 'all' && i.spaceId !== state.selectedSpace) return false;
+    if (state.selectedWorktreeFilter && i.worktree !== state.selectedWorktreeFilter) return false;
+    if (state.filterStatus === 'decision' && i.status !== 'decision') return false;
+    if (state.filterStatus === 'review' && i.status !== 'review') return false;
+    if (state.filterStatus === 'active' && i.status !== 'running' && i.status !== 'waiting_dep') return false;
+    if (state.filterStatus === 'done' && i.status !== 'done') return false;
+    if (state.search.trim()) {
+      const q = state.search.trim().toLowerCase();
+      if (!(i.title + ' ' + i.summary + ' ' + i.worktree).toLowerCase().includes(q)) return false;
+    }
+    return true;
+  });
+}
+
+function renderSidebar() {
+  return `
+    <aside class="secondary-sidebar ${state.sidebarCollapsed ? 'collapsed' : ''}" aria-label="Agents 侧栏">
+      <div class="sidebar-header">
+        <span class="sidebar-title">Agents</span>
+        <button class="icon-btn" type="button" title="收起侧栏" onclick="state.sidebarCollapsed=true; render();">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/></svg>
+        </button>
+      </div>
+      <div class="sidebar-search">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+        <input type="text" placeholder="过滤专题或话题…" value="${esc(state.search)}" oninput="state.search=this.value; render();" />
+      </div>
+      <div class="agent-list">
+        <div>
+          <div class="agent-row ${state.selectedSpace === 'all' ? 'selected' : ''}" onclick="state.selectedSpace='all'; render();">
+            <span class="avatar" style="background:var(--agent-super)">主</span>
+            <span class="agent-row-name truncate">研发主管 (Super)</span>
+            <span class="pill attn tabular">${state.items.filter((i) => i.status === 'decision' || i.status === 'review').length}</span>
+          </div>
+          <ul class="chat-space-list">
+            ${state.spaces.map((sp) => {
+              const items = state.items.filter((i) => i.spaceId === sp.id && i.status !== 'done');
+              const needMe = items.filter((i) => i.status === 'decision' || i.status === 'review').length;
+              return `
+                <li>
+                  <button class="space-btn ${state.selectedSpace === sp.id ? 'active' : ''}" type="button" onclick="state.selectedSpace='${sp.id}'; render();">
+                    <span style="color:var(--muted-fg);">#</span>
+                    <span class="truncate" style="flex:1;">${esc(sp.name)}</span>
+                    ${needMe ? `<span class="status-dot dot-attn" title="需决策或验收"></span>` : ''}
+                    <span class="space-count tabular">${items.length}</span>
+                  </button>
+                </li>
+              `;
+            }).join('')}
+          </ul>
+        </div>
+
+        <div style="margin-top:8px;padding:0 8px;font-size:11px;color:var(--muted-fg);">协作子 Agent（委派池）</div>
+        ${['code', 'ios', 'review'].map((aid) => {
+          const a = state.agents[aid];
+          const count = state.items.filter((i) => i.agentId === aid && i.status !== 'done').length;
+          return `
+            <div class="agent-row" onclick="state.selectedSpace='all'; state.search='${a.name.slice(0,2)}'; showToast('可在台账中查看 ${a.name} 承接的所有委派任务'); state.search=''; render();">
+              <span class="avatar" style="background:${a.color}">${a.initials}</span>
+              <span class="agent-row-name truncate">${esc(a.name)}</span>
+              <span class="space-count tabular">${count} 进行/待审</span>
+            </div>
+          `;
+        }).join('')}
+      </div>
+    </aside>
+  `;
+}
+
+function renderLedgerRow(item) {
+  const sm = statusMeta(item.status);
+  const sp = getSpace(item.spaceId);
+  const ag = state.agents[item.agentId];
+  const isSel = state.selectedItemId === item.id;
+  const wtPeers = worktreeOccupancy(item.worktree);
+  const wtShared = wtPeers.length > 1 && item.worktree !== 'main';
+  const passedChecks = item.evidence.checks.filter((c) => c.ok === true).length;
+
+  return `
+    <div class="ledger-row ${isSel ? 'selected' : ''}" onclick="state.selectedItemId='${item.id}'; render();">
+      <span class="status-dot ${sm.dot}" title="${sm.label}"></span>
+      <span class="avatar" style="background:${ag.color}" title="${esc(ag.name)}">${ag.initials}</span>
+      <div class="ledger-row-main">
+        <div class="ledger-row-top">
+          <span class="ledger-row-title truncate">${esc(item.title)}</span>
+          ${state.groupBy !== 'space' && sp ? `<span class="pill"># ${esc(sp.name)}</span>` : ''}
+        </div>
+        <div class="ledger-row-sub">
+          <span class="mono" style="flex-shrink:0;">${esc(item.worktree)}${wtShared ? ' ⚠共享写' : ''}</span>
+          ${item.relations.length ? `<span class="rel-tag">${esc(item.relations[0].label)}${item.relations.length > 1 ? ` +${item.relations.length - 1}` : ''}</span>` : ''}
+          ${item.decision ? `<span class="truncate" style="color:var(--status-attention);font-weight:500;">待批：${esc(item.decision.risk)}</span>` : ''}
+          ${!item.decision && item.liveStep ? `<span class="truncate" style="color:var(--status-positive);">${esc(item.liveStep)}</span>` : ''}
+          ${!item.decision && !item.liveStep ? `<span class="truncate">${esc(item.summary)}</span>` : ''}
+        </div>
+      </div>
+
+      <div class="ledger-row-actions" onclick="event.stopPropagation()">
+        ${item.evidence.diff.files > 0 ? `
+          <span class="ev-tag tabular">
+            ${passedChecks ? `<span class="add">✓</span>` : ''}
+            <span>${item.evidence.diff.files}f</span>
+            <span class="add">+${item.evidence.diff.add}</span>
+            <span class="del">-${item.evidence.diff.del}</span>
+          </span>
+        ` : ''}
+        ${item.status === 'decision' ? `
+          <button class="btn-primary" type="button" onclick="approveDecision('${item.id}', true)">批准</button>
+        ` : item.status === 'review' ? `
+          <button class="btn-primary" type="button" onclick="acceptItem('${item.id}', true)">验收并合入</button>
+        ` : `<span class="tabular" style="font-size:11.5px;color:var(--muted-fg);min-width:28px;text-align:right;">${item.updated}</span>`}
+      </div>
+    </div>
+  `;
+}
+
+function renderGroupedLedger(items) {
+  if (!items.length) {
+    return `<div style="padding:48px 0;text-align:center;color:var(--muted-fg);font-size:13px;">当前筛选下暂无条目</div>`;
+  }
+  const groups = [];
+  if (state.groupBy === 'status') {
+    const defs = [
+      { key: 'decision', title: '待决策审批', meta: '阻塞中，点击右侧抽屉核验风险或直接批准' },
+      { key: 'review', title: '待验收交付', meta: '附测试与 Diff 证据，验收后自动解锁 /after 下游' },
+      { key: 'running', title: '并发进行中', meta: '含 Super Agent 委派与实时执行' },
+      { key: 'waiting_dep', title: '跨话题依赖排队', meta: '等待前置话题验收后自动触发' },
+      { key: 'done', title: '已完成与归档', meta: '' },
+    ];
+    for (const d of defs) {
+      const rows = items.filter((i) => i.status === d.key);
+      if (rows.length) groups.push({ title: `${d.title} (${rows.length})`, meta: d.meta, rows });
+    }
+  } else if (state.groupBy === 'space') {
+    for (const sp of state.spaces) {
+      const rows = items.filter((i) => i.spaceId === sp.id);
+      if (rows.length) groups.push({ title: `# ${sp.name} (${rows.length})`, meta: sp.desc, rows });
+    }
+  } else {
+    for (const wt of state.worktrees) {
+      const rows = items.filter((i) => i.worktree === wt.id);
+      if (rows.length) {
+        const activeCnt = rows.filter((r) => r.status !== 'done').length;
+        const warn = activeCnt > 1 && wt.id !== 'main' ? '⚠ 多话题共享同一可写目录' : wt.note;
+        groups.push({ title: `Worktree · ${wt.branch} (${rows.length})`, meta: `${warn}${wt.ahead ? ` · ahead ${wt.ahead}` : ''}`, rows, wt });
+      }
+    }
+  }
+
+  return groups.map((g) => `
+    <section class="ledger-group">
+      <div class="ledger-group-head">
+        <span>${esc(g.title)}</span>
+        <span class="ledger-group-meta truncate">${esc(g.meta)}</span>
+        ${g.wt && g.wt.id !== 'main' && g.wt.ahead > 0 ? `<button class="btn-ghost" style="margin-left:auto;height:22px;" type="button" onclick="mergeWorktree('${g.wt.id}')">合并回 main</button>` : ''}
+      </div>
+      <div>${g.rows.map(renderLedgerRow).join('')}</div>
+    </section>
+  `).join('');
+}
+
+function renderInspector() {
+  const item = getItem(state.selectedItemId) || state.items[0];
+  if (!item) return '';
+  const sm = statusMeta(item.status);
+  const sp = getSpace(item.spaceId);
+  const ag = state.agents[item.agentId];
+  const wt = state.worktrees.find((w) => w.id === item.worktree);
+  const wtPeers = worktreeOccupancy(item.worktree);
+
+  let body = '';
+  if (state.inspectorTab === 'evidence') {
+    body = `
+      ${item.decision ? `
+        <div class="ev-card attn-border">
+          <div class="ev-card-title">
+            <span style="color:var(--status-attention);">待拍板决策 · ${esc(item.decision.kind)}</span>
+            <span class="pill attn">${esc(item.decision.risk)}</span>
+          </div>
+          <div style="font-size:12.5px;color:var(--fg-2);">${esc(item.decision.reason)}</div>
+          <div class="cmd-box">${esc(item.decision.cmd)}</div>
+          <div style="display:flex;gap:6px;">
+            <button class="btn-primary" type="button" onclick="approveDecision('${item.id}', true)">批准并继续运行</button>
+            <button class="btn-outline" type="button" onclick="approveDecision('${item.id}', false)">拒绝</button>
+          </div>
+        </div>
+      ` : ''}
+
+      <div class="ev-card">
+        <div class="ev-card-title">
+          <span>验收检查清单与产物证据</span>
+          <span class="tabular">${item.evidence.checks.filter((c) => c.ok === true).length}/${item.evidence.checks.length} 通过</span>
+        </div>
+        <div class="check-list">
+          ${item.evidence.checks.map((c) => `
+            <div class="check-item">
+              <span style="font-weight:700;color:${c.ok === true ? 'var(--status-positive)' : 'var(--status-attention)'};">${c.ok === true ? '✓' : '○'}</span>
+              <span>${esc(c.text)}</span>
+            </div>
+          `).join('')}
+        </div>
+      </div>
+
+      ${item.evidence.diff.files > 0 ? `
+        <div class="ev-card">
+          <div class="ev-card-title">
+            <span>关键代码变更摘要</span>
+            <span class="tabular"><span class="add">+${item.evidence.diff.add}</span> <span class="del">-${item.evidence.diff.del}</span> · ${item.evidence.diff.files} 文件</span>
+          </div>
+          <div class="diff-snippet">
+            <div class="diff-snippet-head">
+              <span class="mono truncate">${esc(item.evidence.diff.file)}</span>
+              <span style="color:var(--muted-fg);">关键片段</span>
+            </div>
+            <div class="diff-snippet-lines">
+              ${item.evidence.diff.lines.map((l) => `<div class="dline ${l.t}">${esc(l.c)}</div>`).join('')}
+            </div>
+          </div>
+        </div>
+      ` : ''}
+
+      <div class="ev-card">
+        <div class="ev-card-title">
+          <span>Worktree 隔离状态</span>
+          <span class="mono">${esc(wt?.branch || item.worktree)}</span>
+        </div>
+        <div style="font-size:12.5px;color:var(--fg-2);display:flex;align-items:center;justify-content:space-between;gap:8px;">
+          <span>${wtPeers.length > 1 && item.worktree !== 'main' ? `⚠ 当前有 ${wtPeers.length} 个活跃话题共享此目录` : `独占工作树 · ${wt?.ahead ? `领先 main ${wt.ahead} 提交` : '与 main 同步'}`}</span>
+          ${wt && wt.id !== 'main' && wt.ahead > 0 ? `<button class="btn-outline" type="button" onclick="mergeWorktree('${wt.id}')">合并回 main</button>` : ''}
+        </div>
+      </div>
+    `;
+  } else if (state.inspectorTab === 'relations') {
+    body = `
+      <div class="ev-card">
+        <div class="ev-card-title"><span>所属专题上下文池（Chat Boundary）</span></div>
+        <div style="font-size:12.5px;color:var(--fg-2);">
+          <strong># ${esc(sp?.name || '')}</strong> — ${esc(sp?.desc || '')}。同专题内话题可通过 <code>find_chat_context</code> 互读决策。
+        </div>
+      </div>
+
+      <div class="ev-card">
+        <div class="ev-card-title"><span>上下游委派、依赖与跨专题引用 (${item.relations.length})</span></div>
+        ${item.relations.length ? item.relations.map((r) => {
+          const target = getItem(r.targetId);
+          return `
+            <button class="rel-node" type="button" onclick="state.selectedItemId='${r.targetId}'; render();">
+              <span class="pill ref">${esc(r.label)}</span>
+              <div style="flex:1;min-width:0;">
+                <div class="truncate" style="font-size:12.5px;font-weight:500;">${esc(target?.title || r.targetId)}</div>
+                <div class="truncate" style="font-size:11px;color:var(--muted-fg);">${esc(r.detail)}</div>
+              </div>
+              <span style="color:var(--muted-fg);">→</span>
+            </button>
+          `;
+        }).join('') : `<div style="font-size:12.5px;color:var(--muted-fg);">此话题当前为独立任务，未挂接跨话题依赖。</div>`}
+      </div>
+    `;
+  } else {
+    body = `
+      <div class="ev-card">
+        <div class="ev-card-title"><span>最近对话记录</span><span style="font-weight:400;">${esc(item.model)}</span></div>
+        <div style="display:flex;flex-direction:column;gap:8px;">
+          ${item.transcript.map((m) => `
+            <div style="padding:8px 10px;border-radius:8px;background:${m.role === 'user' ? 'var(--panel-bg)' : 'var(--bg)'};border:1px solid var(--border-subtle);font-size:12.5px;line-height:1.55;">
+              <div style="font-size:11px;color:var(--muted-fg);margin-bottom:2px;">${m.role === 'user' ? '你 / 上游指令' : esc(ag.name)}</div>
+              <div>${esc(m.text)}</div>
+            </div>
+          `).join('')}
+        </div>
+      </div>
+    `;
+  }
+
+  return `
+    <aside class="inspector" aria-label="证据与关系核验抽屉">
+      <div class="inspector-head">
+        <div class="inspector-title-row">
+          <span class="avatar" style="background:${ag.color};margin-top:2px;">${ag.initials}</span>
+          <div class="inspector-title">${esc(item.title)}</div>
+          <span class="pill ${sm.pill}">${sm.label}</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:11.5px;color:var(--muted-fg);">
+          <span># ${esc(sp?.name || '')}</span>
+          <span>·</span>
+          <span class="mono">${esc(item.worktree)}</span>
+          <span>·</span>
+          <span>${esc(ag.name)}</span>
+        </div>
+        <div class="toggle-group" role="tablist" style="width:100%;">
+          <button class="toggle-opt" style="flex:1;justify-content:center;" aria-pressed="${state.inspectorTab === 'evidence'}" onclick="state.inspectorTab='evidence'; render();">决策与验收证据</button>
+          <button class="toggle-opt" style="flex:1;justify-content:center;" aria-pressed="${state.inspectorTab === 'relations'}" onclick="state.inspectorTab='relations'; render();">关系链 (${item.relations.length})</button>
+          <button class="toggle-opt" style="flex:1;justify-content:center;" aria-pressed="${state.inspectorTab === 'chat'}" onclick="state.inspectorTab='chat'; render();">对话上下文</button>
+        </div>
+      </div>
+
+      <div class="inspector-body">${body}</div>
+
+      ${item.status === 'review' ? `
+        <div class="inspector-footer">
+          <input id="reject-feedback" class="feedback-input" type="text" placeholder="如需打回修改，输入一句反馈直达该话题…" value="${esc(state.feedbackText)}" oninput="state.feedbackText=this.value" />
+          <div style="display:flex;gap:6px;">
+            <button class="btn-primary" style="flex:1;justify-content:center;" type="button" onclick="acceptItem('${item.id}', true)">验收通过并合入 ${esc(item.worktree)}</button>
+            <button class="btn-outline" type="button" onclick="rejectWithFeedback('${item.id}')">打回修改</button>
+          </div>
+        </div>
+      ` : ''}
+    </aside>
+  `;
+}
+
+function render() {
+  const items = filteredItems();
+  const counts = {
+    decision: state.items.filter((i) => i.status === 'decision').length,
+    review: state.items.filter((i) => i.status === 'review').length,
+    active: state.items.filter((i) => i.status === 'running' || i.status === 'waiting_dep').length,
+    done: state.items.filter((i) => i.status === 'done').length,
+  };
+  const currentSpaceObj = state.selectedSpace === 'all' ? null : getSpace(state.selectedSpace);
+
+  document.getElementById('app').innerHTML = `
+    ${renderSidebar()}
+    <div class="main-stage">
+      <div class="tab-bar">
+        ${state.sidebarCollapsed ? `
+          <button class="icon-btn" type="button" onclick="state.sidebarCollapsed=false; render();" title="展开侧栏">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/></svg>
+          </button>
+        ` : ''}
+        <div class="tabs-strip">
+          <button class="tab-item active" type="button">
+            <span>主控台 · ${currentSpaceObj ? esc(currentSpaceObj.name) : '全部专题'}</span>
+          </button>
+        </div>
+        <div class="toggle-group" role="group" aria-label="分组维度">
+          <button class="toggle-opt" type="button" aria-pressed="${state.groupBy === 'status'}" onclick="state.groupBy='status'; render();">按状态</button>
+          <button class="toggle-opt" type="button" aria-pressed="${state.groupBy === 'space'}" onclick="state.groupBy='space'; render();">按专题</button>
+          <button class="toggle-opt" type="button" aria-pressed="${state.groupBy === 'worktree'}" onclick="state.groupBy='worktree'; render();">按 Worktree</button>
+        </div>
+      </div>
+
+      <div class="ledger-body">
+        <section class="ledger-left">
+          <div class="ledger-toolbar">
+            <div class="toolbar-row">
+              <div class="toolbar-title">
+                <span>${currentSpaceObj ? `# ${esc(currentSpaceObj.name)}` : '研发主管 · 跨专题决策验收台账'}</span>
+                ${counts.decision ? `<span class="pill attn tabular">${counts.decision} 待决策</span>` : ''}
+                ${counts.review ? `<span class="pill info tabular">${counts.review} 待验收</span>` : ''}
+              </div>
+              <div style="margin-left:auto;" class="toggle-group tabular">
+                <button class="toggle-opt" aria-pressed="${state.filterStatus === 'all'}" onclick="state.filterStatus='all'; render();">全部 ${state.items.length}</button>
+                <button class="toggle-opt" aria-pressed="${state.filterStatus === 'decision'}" onclick="state.filterStatus='decision'; render();">待决策 ${counts.decision}</button>
+                <button class="toggle-opt" aria-pressed="${state.filterStatus === 'review'}" onclick="state.filterStatus='review'; render();">待验收 ${counts.review}</button>
+                <button class="toggle-opt" aria-pressed="${state.filterStatus === 'active'}" onclick="state.filterStatus='active'; render();">进行中 ${counts.active}</button>
+                <button class="toggle-opt" aria-pressed="${state.filterStatus === 'done'}" onclick="state.filterStatus='done'; render();">已完成 ${counts.done}</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="ledger-scroll">
+            ${renderGroupedLedger(items)}
+          </div>
+
+          <div class="bottom-dock">
+            <div class="wt-strip">
+              <span style="font-size:11.5px;font-weight:600;color:var(--muted-fg);flex-shrink:0;">Worktree 隔离池</span>
+              ${state.worktrees.map((wt) => {
+                const occ = worktreeOccupancy(wt.id).length;
+                const warn = occ > 1 && wt.id !== 'main';
+                const active = state.selectedWorktreeFilter === wt.id;
+                return `
+                  <button class="wt-chip ${active ? 'active' : ''} ${warn ? 'warn' : ''}" type="button" onclick="state.selectedWorktreeFilter = state.selectedWorktreeFilter === '${wt.id}' ? '' : '${wt.id}'; render();">
+                    <span class="mono">${esc(wt.branch)}</span>
+                    <span class="tabular" style="color:var(--muted-fg);">${occ} 活跃</span>
+                    ${wt.ahead ? `<span class="tabular add">↑${wt.ahead}</span>` : ''}
+                    ${warn ? `<span style="color:var(--status-attention);">⚠共享</span>` : ''}
+                  </button>
+                `;
+              }).join('')}
+              ${state.selectedWorktreeFilter ? `<button class="btn-ghost" style="height:22px;" type="button" onclick="state.selectedWorktreeFilter=''; render();">清除过滤</button>` : ''}
+            </div>
+
+            <div class="dispatch-bar">
+              <select class="dispatch-select" aria-label="归属专题" onchange="state.dispatchSpace=this.value">
+                ${state.spaces.map((sp) => `<option value="${sp.id}" ${state.dispatchSpace === sp.id ? 'selected' : ''}># ${esc(sp.name)}</option>`).join('')}
+              </select>
+              <select class="dispatch-select mono" aria-label="目标 Worktree" onchange="state.dispatchWorktree=this.value">
+                ${state.worktrees.map((wt) => `<option value="${wt.id}" ${state.dispatchWorktree === wt.id ? 'selected' : ''}>${esc(wt.branch)}</option>`).join('')}
+              </select>
+              <div class="dispatch-input-wrap">
+                <input id="dispatch-input" type="text" placeholder="在所选专题与 Worktree 下派发新话题…" value="${esc(state.dispatchText)}" oninput="state.dispatchText=this.value" onkeydown="if(event.key==='Enter') dispatchNewTask();" />
+              </div>
+              <button class="btn-primary" style="height:34px;padding:0 13px;" type="button" onclick="dispatchNewTask()">派发话题</button>
+            </div>
+          </div>
+        </section>
+
+        ${renderInspector()}
+      </div>
+    </div>
+  `;
+}
+
+render();
+</script>
+</body>
+</html>

@@ -1,0 +1,1169 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>方案二 · 专题与 Worktree 指挥舱（三视角统筹矩阵）— Lever 主控台原型</title>
+<style>
+  :root {
+    --font-sans: "Geist Variable", "Geist", -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    --font-mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+    --canvas-bg: #ececec;
+    --bg: #ffffff;
+    --sidebar: #fafafa;
+    --panel-bg: #f7f7f7;
+    --muted: #f3f3f4;
+    --fg: #171717;
+    --fg-2: #404040;
+    --muted-fg: #6b6b6b;
+    --faint-fg: #9a9a9a;
+    --primary: #212121;
+    --primary-fg: #fafafa;
+    --border: rgba(23, 23, 23, 0.095);
+    --border-subtle: rgba(23, 23, 23, 0.055);
+    --border-strong: rgba(23, 23, 23, 0.17);
+    --control-bg: #ffffff;
+    --control-hover: rgba(23, 23, 23, 0.055);
+    --control-selected: rgba(23, 23, 23, 0.095);
+    --control-focus: rgba(23, 23, 23, 0.14);
+    --shadow-surface: inset 0 1px 0 rgba(255,255,255,0.9), 0 1px 2px rgba(0,0,0,0.05), 0 4px 12px -6px rgba(0,0,0,0.06);
+    --shadow-overlay: 0 2px 6px rgba(0,0,0,0.07), 0 14px 28px -10px rgba(0,0,0,0.16);
+
+    --status-positive: #1f8a52;
+    --status-positive-bg: rgba(31, 138, 82, 0.10);
+    --status-attention: #9a6700;
+    --status-attention-bg: rgba(154, 103, 0, 0.10);
+    --status-danger: #c62828;
+    --status-danger-bg: rgba(198, 40, 40, 0.09);
+    --status-ref: #5b4d9e;
+    --status-ref-bg: rgba(91, 77, 158, 0.10);
+    --status-info: #2f5fb3;
+    --status-info-bg: rgba(47, 95, 179, 0.10);
+
+    --agent-super: #27272a;
+    --agent-code: #3b63b8;
+    --agent-ios: #765aa6;
+    --agent-review: #ad5d45;
+
+    --radius-sm: 4px;
+    --radius-md: 6px;
+    --radius: 8px;
+    --radius-xl: 12px;
+  }
+
+  .dark {
+    --canvas-bg: #1f1f1f;
+    --bg: #121212;
+    --sidebar: #181818;
+    --panel-bg: #1b1b1b;
+    --muted: #232325;
+    --fg: #fafafa;
+    --fg-2: #d4d4d4;
+    --muted-fg: #9c9c9c;
+    --faint-fg: #6b6b6b;
+    --primary: #ececec;
+    --primary-fg: #141414;
+    --border: rgba(255, 255, 255, 0.10);
+    --border-subtle: rgba(255, 255, 255, 0.06);
+    --border-strong: rgba(255, 255, 255, 0.19);
+    --control-bg: rgba(255, 255, 255, 0.045);
+    --control-hover: rgba(255, 255, 255, 0.065);
+    --control-selected: rgba(255, 255, 255, 0.11);
+    --control-focus: rgba(255, 255, 255, 0.16);
+    --shadow-surface: inset 0 1px 0 rgba(255,255,255,0.04), 0 1px 3px rgba(0,0,0,0.3);
+    --shadow-overlay: 0 4px 10px rgba(0,0,0,0.4), 0 18px 36px -10px rgba(0,0,0,0.6);
+
+    --status-positive: #4cc38a;
+    --status-positive-bg: rgba(76, 195, 138, 0.14);
+    --status-attention: #e5b567;
+    --status-attention-bg: rgba(229, 181, 103, 0.14);
+    --status-danger: #ef767a;
+    --status-danger-bg: rgba(239, 118, 122, 0.14);
+    --status-ref: #b7a8f5;
+    --status-ref-bg: rgba(183, 168, 245, 0.14);
+    --status-info: #84a7f2;
+    --status-info-bg: rgba(132, 167, 242, 0.14);
+
+    --agent-super: #52525b;
+    --agent-code: #84a7f2;
+    --agent-ios: #b59bed;
+    --agent-review: #e3947b;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    height: 100%;
+    font-family: var(--font-sans);
+    font-size: 14px;
+    line-height: 1.5;
+    color: var(--fg);
+    background: var(--canvas-bg);
+    -webkit-font-smoothing: antialiased;
+    overflow: hidden;
+  }
+
+  button, [role="button"], [role="switch"], [role="tab"] {
+    font-family: inherit;
+    color: inherit;
+    background: transparent;
+    border: none;
+    cursor: pointer;
+    outline: none !important;
+    box-shadow: none !important;
+    transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease, opacity 140ms ease;
+  }
+  button:focus-visible, [role="switch"]:focus-visible, [role="tab"]:focus-visible {
+    background: var(--control-focus);
+  }
+  button:disabled { cursor: default; opacity: 0.45; }
+  input, textarea, select {
+    font-family: inherit;
+    color: var(--fg);
+    background: transparent;
+    border: none;
+    outline: none;
+  }
+  .tabular { font-variant-numeric: tabular-nums; }
+  .mono { font-family: var(--font-mono); }
+  .truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  .shell { display: flex; height: 100vh; width: 100vw; padding: 8px 8px 8px 0; }
+
+  /* 一级导航 */
+  .primary-nav {
+    width: 152px;
+    flex-shrink: 0;
+    display: flex;
+    flex-direction: column;
+    padding: 6px 8px 6px 10px;
+    gap: 2px;
+    user-select: none;
+  }
+  .brand { display: flex; align-items: center; gap: 8px; padding: 6px 8px 12px; font-size: 14px; font-weight: 600; letter-spacing: -0.02em; }
+  .brand-mark { width: 20px; height: 20px; border-radius: 5px; background: var(--primary); color: var(--primary-fg); display: grid; place-items: center; font-size: 11px; font-weight: 700; }
+  .nav-btn { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 8px; border-radius: var(--radius); font-size: 13px; font-weight: 500; color: var(--muted-fg); text-align: left; }
+  .nav-btn:hover { background: var(--control-hover); color: var(--fg); }
+  .nav-btn.active { background: var(--control-selected); color: var(--fg); }
+  .nav-spacer { flex: 1; }
+  .proto-note { margin: 4px 2px 8px; padding: 8px 9px; border-radius: var(--radius); background: var(--control-hover); font-size: 11.5px; line-height: 1.48; color: var(--muted-fg); }
+  .proto-note strong { color: var(--fg); display: block; margin-bottom: 2px; font-weight: 600; }
+  .nav-footer { border-top: 1px solid var(--border-subtle); padding-top: 8px; display: flex; flex-direction: column; gap: 2px; }
+
+  /* 公共工作区 */
+  .workspace-frame {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    background: var(--bg);
+    border-radius: var(--radius-xl);
+    border: 1px solid var(--border);
+    overflow: hidden;
+    box-shadow: var(--shadow-surface);
+  }
+
+  /* 二级侧栏 */
+  .secondary-sidebar {
+    width: 236px;
+    flex-shrink: 0;
+    background: var(--sidebar);
+    border-right: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    transition: width 220ms cubic-bezier(0.22, 1, 0.36, 1);
+    overflow: hidden;
+    user-select: none;
+  }
+  .secondary-sidebar.collapsed { width: 0; border-right-color: transparent; }
+  .sidebar-header { height: 36px; padding: 0 8px 0 12px; display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+  .sidebar-title { font-size: 13px; font-weight: 600; flex: 1; }
+  .icon-btn { width: 26px; height: 26px; border-radius: var(--radius-md); display: inline-grid; place-items: center; color: var(--muted-fg); flex-shrink: 0; }
+  .icon-btn:hover { background: var(--control-hover); color: var(--fg); }
+  .agent-list { flex: 1; overflow-y: auto; padding: 6px 8px 14px; display: flex; flex-direction: column; gap: 6px; }
+  .agent-row { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 6px 0 8px; border-radius: var(--radius); cursor: pointer; }
+  .agent-row:hover { background: var(--control-hover); }
+  .agent-row.selected { background: var(--control-selected); }
+  .avatar { width: 20px; height: 20px; border-radius: 5px; color: #fff; font-size: 10.5px; font-weight: 600; display: grid; place-items: center; flex-shrink: 0; }
+  .space-list { list-style: none; display: flex; flex-direction: column; gap: 1px; margin-top: 2px; }
+  .space-btn { width: 100%; height: 28px; padding: 0 8px 0 30px; border-radius: var(--radius-md); display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--fg-2); text-align: left; }
+  .space-btn:hover { background: var(--control-hover); color: var(--fg); }
+  .space-btn.active { background: var(--control-selected); color: var(--fg); font-weight: 500; }
+
+  /* 主工作区 */
+  .main-stage { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  .tab-bar { height: 36px; padding: 0 10px; border-bottom: 1px solid var(--border-subtle); display: flex; align-items: center; gap: 8px; flex-shrink: 0; user-select: none; }
+  .tab-item { height: 26px; padding: 0 10px; border-radius: var(--radius-md); display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 500; color: var(--fg); background: var(--control-selected); }
+
+  .toggle-group { display: inline-flex; align-items: center; padding: 2px; border-radius: var(--radius); background: var(--control-hover); border: 1px solid var(--border-subtle); gap: 1px; flex-shrink: 0; }
+  .toggle-opt { height: 24px; padding: 0 9px; border-radius: calc(var(--radius) - 2px); font-size: 12px; font-weight: 500; color: var(--muted-fg); display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+  .toggle-opt:hover { color: var(--fg); }
+  .toggle-opt[aria-pressed="true"] { background: var(--bg); color: var(--fg); }
+
+  /* 顶部指挥态势条 */
+  .situation-strip {
+    padding: 12px 20px;
+    border-bottom: 1px solid var(--border-subtle);
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    flex-shrink: 0;
+  }
+  .kpi-btn {
+    padding: 7px 12px;
+    border-radius: var(--radius);
+    border: 1px solid var(--border);
+    background: var(--panel-bg);
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    text-align: left;
+  }
+  .kpi-btn:hover { border-color: var(--border-strong); background: var(--control-hover); }
+  .kpi-btn.active { border-color: var(--fg); background: var(--control-selected); }
+  .kpi-num { font-size: 17px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.1; }
+  .kpi-lbl { font-size: 12px; color: var(--muted-fg); }
+
+  .deck-scroll {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 16px 20px 24px;
+  }
+  .deck-inner {
+    max-width: 1080px;
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+  }
+
+  /* 通用徽标与按钮 */
+  .pill { display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 7px; border-radius: 99px; font-size: 11px; font-weight: 500; border: 1px solid var(--border); background: var(--panel-bg); color: var(--fg-2); white-space: nowrap; flex-shrink: 0; }
+  .pill.attn { border-color: transparent; background: var(--status-attention-bg); color: var(--status-attention); }
+  .pill.pos { border-color: transparent; background: var(--status-positive-bg); color: var(--status-positive); }
+  .pill.info { border-color: transparent; background: var(--status-info-bg); color: var(--status-info); }
+  .pill.ref { border-color: transparent; background: var(--status-ref-bg); color: var(--status-ref); }
+  .pill.danger { border-color: transparent; background: var(--status-danger-bg); color: var(--status-danger); }
+
+  .btn-primary { height: 26px; padding: 0 11px; border-radius: var(--radius-md); background: var(--primary); color: var(--primary-fg); font-size: 12px; font-weight: 500; display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+  .btn-primary:hover { opacity: 0.88; }
+  .btn-outline { height: 26px; padding: 0 9px; border-radius: var(--radius-md); border: 1px solid var(--border-strong); background: var(--bg); color: var(--fg-2); font-size: 12px; font-weight: 500; display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+  .btn-outline:hover { background: var(--control-hover); color: var(--fg); }
+  .btn-ghost { height: 26px; padding: 0 8px; border-radius: var(--radius-md); color: var(--muted-fg); font-size: 12px; font-weight: 500; display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+  .btn-ghost:hover { background: var(--control-hover); color: var(--fg); }
+
+  /* 视角 1：专题容器卡片 */
+  .space-section {
+    border: 1px solid var(--border);
+    border-radius: var(--radius-xl);
+    background: var(--panel-bg);
+    overflow: hidden;
+  }
+  .space-head {
+    padding: 11px 14px;
+    border-bottom: 1px solid var(--border-subtle);
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    flex-wrap: wrap;
+    background: var(--bg);
+  }
+  .space-title { font-size: 14px; font-weight: 600; display: flex; align-items: center; gap: 6px; }
+  .space-main-note {
+    padding: 8px 14px;
+    border-bottom: 1px solid var(--border-subtle);
+    font-size: 12.5px;
+    color: var(--fg-2);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    background: color-mix(in srgb, var(--panel-bg) 60%, var(--bg));
+  }
+  .cards-grid {
+    padding: 12px;
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(440px, 1fr));
+    gap: 10px;
+  }
+  .work-card {
+    border: 1px solid var(--border);
+    border-radius: var(--radius-xl);
+    background: var(--bg);
+    padding: 12px 13px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .work-card.attn-card {
+    border-color: color-mix(in srgb, var(--status-attention) 45%, var(--border));
+    background: color-mix(in srgb, var(--status-attention-bg) 32%, var(--bg));
+  }
+  .work-card-head { display: flex; align-items: center; gap: 7px; }
+  .work-card-title { font-size: 13.5px; font-weight: 600; flex: 1; min-width: 0; }
+  .work-card-summary { font-size: 12.5px; color: var(--fg-2); line-height: 1.55; }
+  .evidence-strip {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    padding: 7px 9px;
+    border-radius: var(--radius);
+    background: var(--panel-bg);
+    border: 1px solid var(--border-subtle);
+    font-size: 11.5px;
+  }
+  .cmd-inline {
+    padding: 7px 9px;
+    border-radius: var(--radius-md);
+    background: var(--bg);
+    border: 1px solid var(--border);
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    word-break: break-all;
+  }
+  .diff-drawer {
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    overflow: hidden;
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    line-height: 1.6;
+  }
+  .dline { padding: 1px 9px; white-space: pre; overflow-x: auto; }
+  .dline.a { background: var(--status-positive-bg); color: var(--status-positive); }
+  .dline.d { background: var(--status-danger-bg); color: var(--status-danger); }
+  .work-card-foot { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding-top: 2px; }
+  .add { color: var(--status-positive); }
+  .del { color: var(--status-danger); }
+
+  /* 视角 2：Worktree 总控矩阵 */
+  .wt-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(460px, 1fr));
+    gap: 12px;
+  }
+  .wt-card {
+    border: 1px solid var(--border);
+    border-radius: var(--radius-xl);
+    background: var(--bg);
+    padding: 13px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .wt-card.warn-card {
+    border-color: color-mix(in srgb, var(--status-attention) 55%, var(--border));
+  }
+  .wt-card-head { display: flex; align-items: center; gap: 8px; }
+  .wt-branch { font-family: var(--font-mono); font-size: 13.5px; font-weight: 600; }
+  .wt-path { font-family: var(--font-mono); font-size: 11.5px; color: var(--muted-fg); }
+  .wt-collision-banner {
+    padding: 7px 10px;
+    border-radius: var(--radius);
+    background: var(--status-attention-bg);
+    color: var(--status-attention);
+    font-size: 12px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .wt-topic-list { display: flex; flex-direction: column; gap: 6px; }
+  .wt-topic-row {
+    padding: 7px 9px;
+    border-radius: var(--radius);
+    background: var(--panel-bg);
+    border: 1px solid var(--border-subtle);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12.5px;
+  }
+
+  /* 视角 3：跨专题关系流泳道 */
+  .pipeline-card {
+    border: 1px solid var(--border);
+    border-radius: var(--radius-xl);
+    background: var(--bg);
+    padding: 14px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .pipeline-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .pipeline-lane {
+    display: flex;
+    align-items: stretch;
+    gap: 10px;
+    overflow-x: auto;
+    padding-bottom: 4px;
+  }
+  .stage-node {
+    min-width: 245px;
+    max-width: 270px;
+    flex: 1;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-xl);
+    background: var(--panel-bg);
+    padding: 11px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+  .stage-node.attn { border-color: color-mix(in srgb, var(--status-attention) 55%, var(--border)); background: color-mix(in srgb, var(--status-attention-bg) 35%, var(--bg)); }
+  .stage-node.review { border-color: color-mix(in srgb, var(--status-info) 45%, var(--border)); background: var(--bg); }
+  .stage-arrow {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    flex-shrink: 0;
+    color: var(--muted-fg);
+    font-size: 11px;
+    min-width: 58px;
+  }
+  .arrow-line { width: 42px; height: 2px; background: var(--border-strong); position: relative; }
+  .arrow-line::after { content: ""; position: absolute; right: -1px; top: -3px; border-left: 6px solid var(--border-strong); border-top: 4px solid transparent; border-bottom: 4px solid transparent; }
+  .arrow-line.dashed { background: repeating-linear-gradient(90deg, var(--status-ref) 0 5px, transparent 5px 9px); }
+  .arrow-line.dashed::after { border-left-color: var(--status-ref); }
+
+  /* 底部跨专题派发栏 */
+  .dispatch-dock {
+    border-top: 1px solid var(--border);
+    background: var(--bg);
+    padding: 10px 20px 12px;
+    flex-shrink: 0;
+  }
+  .dispatch-inner {
+    max-width: 1080px;
+    margin: 0 auto;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .select-chip {
+    height: 32px;
+    padding: 0 8px;
+    border-radius: var(--radius);
+    border: 1px solid var(--border);
+    background: var(--panel-bg);
+    font-size: 12px;
+    color: var(--fg-2);
+    cursor: pointer;
+  }
+  .dispatch-input-box {
+    flex: 1;
+    min-width: 240px;
+    height: 32px;
+    padding: 0 11px;
+    border-radius: var(--radius);
+    border: 1px solid var(--border-strong);
+    background: var(--control-bg);
+    display: flex;
+    align-items: center;
+  }
+  .dispatch-input-box:focus-within { border-color: var(--fg); }
+  .dispatch-input-box input { width: 100%; font-size: 13px; }
+
+  .toast {
+    position: fixed;
+    right: 20px;
+    bottom: 20px;
+    padding: 8px 14px;
+    border-radius: var(--radius);
+    background: var(--primary);
+    color: var(--primary-fg);
+    font-size: 12.5px;
+    font-weight: 500;
+    box-shadow: var(--shadow-overlay);
+    opacity: 0;
+    transform: translateY(8px);
+    pointer-events: none;
+    transition: opacity 150ms ease, transform 150ms ease;
+    z-index: 90;
+  }
+  .toast.show { opacity: 1; transform: translateY(0); }
+</style>
+</head>
+<body>
+<div class="shell">
+  <nav class="primary-nav" aria-label="主导航">
+    <div class="brand">
+      <span class="brand-mark">L</span>
+      <span>Lever</span>
+    </div>
+    <button class="nav-btn active" type="button">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="8" r="4"/><path d="M5 20a7 7 0 0 1 14 0"/></svg>
+      <span>Agents</span>
+    </button>
+    <button class="nav-btn" type="button" onclick="showToast('Works 视图不在本次原型范围内')">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M8 9h8M8 13h6"/></svg>
+      <span>Works</span>
+    </button>
+    <button class="nav-btn" type="button" onclick="showToast('Automations 视图不在本次原型范围内')">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg>
+      <span>Automations</span>
+    </button>
+    <button class="nav-btn" type="button" onclick="showToast('Skills 视图不在本次原型范围内')">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l2.5 5 5.5.8-4 3.9.9 5.5L12 15.6 7.1 18.2 8 12.7 4 8.8l5.5-.8z"/></svg>
+      <span>Skills</span>
+    </button>
+
+    <div class="nav-spacer"></div>
+    <div class="proto-note">
+      <strong>方案 2 · 专题与 Worktree 指挥舱</strong>
+      三视角平级切换：「专题统筹」「Worktree 总控」「跨专题关系流」。强突出并发代码隔离与碰撞预警。
+    </div>
+    <div class="nav-footer">
+      <button class="nav-btn" type="button" onclick="toggleTheme()">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2"/></svg>
+        <span id="theme-label">深色外观</span>
+      </button>
+    </div>
+  </nav>
+
+  <main class="workspace-frame" id="app"></main>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+const state = {
+  theme: 'light',
+  sidebarCollapsed: false,
+  deckMode: 'spaces', // 'spaces' | 'worktrees' | 'relations'
+  kpiFilter: 'all',   // 'all' | 'decision' | 'review' | 'running'
+  selectedSpace: 'all',
+  expandedDiffIds: {},
+  dispatchSpace: 'sp-v04',
+  dispatchWorktree: 'wt/v04-release',
+  dispatchAfter: '',
+  dispatchText: '',
+
+  agents: {
+    super: { name: '研发主管', initials: '主', color: 'var(--agent-super)' },
+    code: { name: '代码搭档', initials: '代', color: 'var(--agent-code)' },
+    ios: { name: 'iOS 搭档', initials: 'i', color: 'var(--agent-ios)' },
+    review: { name: '审阅搭档', initials: '审', color: 'var(--agent-review)' },
+  },
+  spaces: [
+    { id: 'sp-v04', name: 'v0.4 发布准备', contextCount: 4, mainNote: 'Super Agent 主线：已委派推送退避重构与 Changelog 审阅，并跨专题盯住 iOS 闪白修复，全部验收后触发打版。' },
+    { id: 'sp-ios', name: 'iOS 性能与暗色专项', contextCount: 2, mainNote: '聚焦 WKWebView 首帧与滚动帧率，结论通过 @ 引用同步给 v0.4 发布准备。' },
+    { id: 'sp-ops', name: '日常杂项与飞书', contextCount: 1, mainNote: '上下文完全独立，不污染主发布专题的 find_chat_context 检索边界。' },
+  ],
+  worktrees: [
+    { id: 'wt/push-backoff', branch: 'feat/push-backoff', path: '~/worktrees/lever-push-backoff', ahead: 2, files: 3, add: 128, del: 41, clean: false },
+    { id: 'wt/ios-webview', branch: 'fix/ios-webview', path: '~/worktrees/lever-ios-webview', ahead: 1, files: 2, add: 31, del: 9, clean: false },
+    { id: 'wt/v04-release', branch: 'release/v0.4', path: '~/worktrees/lever-v04-release', ahead: 3, files: 2, add: 44, del: 18, clean: false },
+    { id: 'main', branch: 'main', path: '~/Code/github/lever', ahead: 0, files: 0, add: 0, del: 0, clean: true },
+  ],
+  items: [
+    {
+      id: 'tp-approval-ios',
+      spaceId: 'sp-ios',
+      agentId: 'ios',
+      title: '排查 iOS WebView 暗色切换闪白',
+      status: 'decision',
+      worktree: 'wt/ios-webview',
+      updated: '3 分钟前',
+      evidencePill: '编译 ✓ · 待批 14 个模拟器测试',
+      diff: { files: 2, add: 31, del: 9, snippet: [
+        { t: 'd', c: '- webView.backgroundColor = .systemBackground' },
+        { t: 'a', c: '+ webView.isOpaque = false' },
+        { t: 'a', c: '+ webView.backgroundColor = .clear' },
+      ]},
+      cmd: "xcodebuild test -scheme Lever -destination 'platform=iOS Simulator,name=iPhone 16'",
+      summary: '已消除首帧白底闪烁并通过编译，等待批准本地模拟器跑完 UI 回归。',
+      relBadge: '被「v0.4 发布准备」@ 引用',
+    },
+    {
+      id: 'tp-review-push',
+      spaceId: 'sp-v04',
+      agentId: 'code',
+      title: '重构推送重连退避逻辑',
+      status: 'review',
+      worktree: 'wt/push-backoff',
+      updated: '6 分钟前',
+      evidencePill: 'go test -race PASS (5x) · 6 新单测',
+      diff: { files: 3, add: 128, del: 41, snippet: [
+        { t: 'd', c: '- return time.Second * time.Duration(1<<attempt)' },
+        { t: 'a', c: '+ base := min(time.Second<<min(attempt, 5), 30*time.Second)' },
+        { t: 'a', c: '+ return applyFullJitter(base, 0.2)' },
+      ]},
+      summary: '指数退避收敛至 30s 上限 + ±20% Full Jitter，并发断线压测全绿，等待验收并合入 main。',
+      relBadge: '委派 · 阻塞 /after',
+    },
+    {
+      id: 'tp-review-changelog',
+      spaceId: 'sp-v04',
+      agentId: 'review',
+      title: '审阅 v0.4 Release Notes',
+      status: 'review',
+      worktree: 'wt/v04-release',
+      updated: '14 分钟前',
+      evidencePill: '已核对 28 提交 · 符合中文日志规范',
+      diff: { files: 1, add: 24, del: 18, snippet: [
+        { t: 'a', c: '+ ## [0.4.0] - 2026-12-04' },
+        { t: 'a', c: '+ 引入 Centrifuge 实时同步与多节点端口转发，优化移动端重连稳定性。' },
+      ]},
+      summary: '已移除内部重构与中间格式条目，保留用户可感知重大更新与迁移提示。',
+      relBadge: '委派自研发主管',
+    },
+    {
+      id: 'tp-v04-release-script',
+      spaceId: 'sp-v04',
+      agentId: 'code',
+      title: '校验多端发版打包脚本与签名配置',
+      status: 'running',
+      worktree: 'wt/v04-release',
+      updated: '刚刚',
+      evidencePill: '正在 dry-run scripts/build-release.sh…',
+      diff: { files: 1, add: 20, del: 0, snippet: [] },
+      summary: '正在检查 macOS 签名与 Hub 镜像健康检查重试逻辑（注意：与 Changelog 同占 wt/v04-release）。',
+      relBadge: '⚠ 共享 wt/v04-release',
+    },
+    {
+      id: 'tp-v04-docs',
+      spaceId: 'sp-v04',
+      agentId: 'code',
+      title: '同步更新 remote-devices.md 参数文档',
+      status: 'waiting_dep',
+      dependsOn: 'tp-review-push',
+      worktree: 'wt/v04-release',
+      updated: '18 分钟前',
+      evidencePill: '等待前置「重构推送重连退避逻辑」验收',
+      diff: { files: 0, add: 0, del: 0, snippet: [] },
+      summary: '挂载 /after 依赖，前置验收后自动读取最终退避参数更新文档。',
+      relBadge: '/after 依赖推送退避重构',
+    },
+    {
+      id: 'tp-ops-daily',
+      spaceId: 'sp-ops',
+      agentId: 'super',
+      title: '飞书群技术问答整理归档',
+      status: 'done',
+      worktree: 'main',
+      updated: '1 小时前',
+      evidencePill: '已写入 Works 笔记 · 无代码改动',
+      diff: { files: 0, add: 0, del: 0, snippet: [] },
+      summary: '已整理今日 3 条咨询结论，上下文隔离在日常杂项专题内。',
+      relBadge: '',
+    },
+  ],
+};
+
+function esc(s) {
+  return String(s).replace(/[&<>"']/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+}
+
+let toastTimer;
+function showToast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('show'), 2500);
+}
+
+function toggleTheme() {
+  state.theme = state.theme === 'light' ? 'dark' : 'light';
+  document.documentElement.classList.toggle('dark', state.theme === 'dark');
+  document.getElementById('theme-label').textContent = state.theme === 'dark' ? '浅色外观' : '深色外观';
+}
+
+function getItem(id) { return state.items.find((i) => i.id === id); }
+function activeInWorktree(wtId) { return state.items.filter((i) => i.worktree === wtId && i.status !== 'done'); }
+
+function approveTask(id, allow) {
+  const t = getItem(id);
+  if (!t) return;
+  delete t.cmd;
+  if (allow) {
+    t.status = 'running';
+    t.evidencePill = '已批准 · 正在执行 14 个模拟器测试…';
+    showToast(`已就地批准「${t.title}」`);
+    render();
+    setTimeout(() => {
+      const live = getItem(id);
+      if (!live) return;
+      live.status = 'review';
+      live.evidencePill = '模拟器 14/14 PASS · 0 白帧';
+      live.summary = '模拟器 14/14 用例全绿，可直接验收并合并 wt/ios-webview。';
+      showToast(`「${live.title}」已通过验证，进入待验收`);
+      render();
+    }, 1200);
+  } else {
+    t.status = 'done';
+    t.evidencePill = '已拒绝执行';
+    showToast(`已拒绝「${t.title}」`);
+    render();
+  }
+}
+
+function acceptTask(id) {
+  const t = getItem(id);
+  if (!t) return;
+  t.status = 'done';
+  t.updated = '刚刚';
+  let unlocked = '';
+  for (const child of state.items) {
+    if (child.dependsOn === id && child.status === 'waiting_dep') {
+      child.status = 'running';
+      child.evidencePill = '前置已验收 · 正在自动更新文档…';
+      child.summary = '已自动读取最新退避参数并写入 docs/remote-devices.md。';
+      unlocked = child.title;
+    }
+  }
+  showToast(`已验收「${t.title}」` + (unlocked ? `，下游「${unlocked}」已自动启动` : ''));
+  render();
+}
+
+function isolateTaskToNewWorktree(taskId) {
+  const t = getItem(taskId);
+  if (!t) return;
+  const newWtId = `wt/iso-${Date.now().toString().slice(-3)}`;
+  const branch = `task/${newWtId.slice(3)}`;
+  state.worktrees.unshift({
+    id: newWtId,
+    branch,
+    path: `~/worktrees/lever-${newWtId.slice(3)}`,
+    ahead: 0,
+    files: t.diff.files,
+    add: t.diff.add,
+    del: t.diff.del,
+    clean: false,
+  });
+  t.worktree = newWtId;
+  t.relBadge = `已隔离至独立工作树 ${branch}`;
+  showToast(`已为「${t.title}」拆出独立 Worktree (${branch})，消除并发写入冲突`);
+  render();
+}
+
+function createWorktree() {
+  const name = `wt/feat-${state.worktrees.length + 1}`;
+  state.worktrees.unshift({
+    id: name,
+    branch: `feat/workspace-${state.worktrees.length + 1}`,
+    path: `~/worktrees/lever-${name.slice(3)}`,
+    ahead: 0,
+    files: 0,
+    add: 0,
+    del: 0,
+    clean: true,
+  });
+  showToast(`已新建空闲 Worktree: ${name}`);
+  render();
+}
+
+function mergeAndCleanWorktree(wtId) {
+  const wt = state.worktrees.find((w) => w.id === wtId);
+  if (!wt || wt.id === 'main') return;
+  wt.ahead = 0;
+  wt.files = 0;
+  wt.add = 0;
+  wt.del = 0;
+  wt.clean = true;
+  for (const i of state.items) {
+    if (i.worktree === wtId && i.status === 'review') acceptTask(i.id);
+  }
+  showToast(`已将 ${wt.branch} 合并回 main，工作树已变为干净可回收状态`);
+  render();
+}
+
+function removeWorktree(wtId) {
+  state.worktrees = state.worktrees.filter((w) => w.id !== wtId);
+  showToast(`已回收空闲 Worktree: ${wtId}`);
+  render();
+}
+
+function dispatchTask() {
+  const input = document.getElementById('dispatch-input');
+  const text = (input ? input.value : state.dispatchText).trim();
+  if (!text) return;
+  const title = text.length > 26 ? text.slice(0, 26) + '…' : text;
+  const hasDep = Boolean(state.dispatchAfter);
+  state.items.unshift({
+    id: `tp-${Date.now()}`,
+    spaceId: state.dispatchSpace,
+    agentId: 'code',
+    title,
+    status: hasDep ? 'waiting_dep' : 'running',
+    dependsOn: hasDep ? state.dispatchAfter : undefined,
+    worktree: state.dispatchWorktree,
+    updated: '刚刚',
+    evidencePill: hasDep ? '等待前置 /after 验收后启动' : `正在 ${state.dispatchWorktree} 执行…`,
+    diff: { files: 0, add: 0, del: 0, snippet: [] },
+    summary: hasDep ? '已挂载跨话题依赖，前置通过验收后自动开始施工。' : '已派发并纳入当前专题上下文边界。',
+    relBadge: hasDep ? '/after 依赖前置任务' : '',
+  });
+  state.dispatchText = '';
+  state.dispatchAfter = '';
+  showToast(`已派发到专题与 ${state.dispatchWorktree}`);
+  render();
+}
+
+function renderSidebar() {
+  return `
+    <aside class="secondary-sidebar ${state.sidebarCollapsed ? 'collapsed' : ''}">
+      <div class="sidebar-header">
+        <span class="sidebar-title">Agents</span>
+        <button class="icon-btn" type="button" onclick="state.sidebarCollapsed=true; render();" title="收起侧栏">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/></svg>
+        </button>
+      </div>
+      <div class="agent-list">
+        <div>
+          <div class="agent-row ${state.selectedSpace === 'all' ? 'selected' : ''}" onclick="state.selectedSpace='all'; state.deckMode='spaces'; render();">
+            <span class="avatar" style="background:var(--agent-super)">主</span>
+            <span class="truncate" style="flex:1;font-size:13px;font-weight:500;">研发主管 (Super)</span>
+          </div>
+          <ul class="space-list">
+            ${state.spaces.map((sp) => {
+              const cnt = state.items.filter((i) => i.spaceId === sp.id && i.status !== 'done').length;
+              return `
+                <li>
+                  <button class="space-btn ${state.selectedSpace === sp.id ? 'active' : ''}" type="button" onclick="state.selectedSpace='${sp.id}'; state.deckMode='spaces'; render();">
+                    <span style="color:var(--muted-fg);">#</span>
+                    <span class="truncate" style="flex:1;">${esc(sp.name)}</span>
+                    <span class="tabular" style="font-size:11px;color:var(--muted-fg);">${cnt}</span>
+                  </button>
+                </li>
+              `;
+            }).join('')}
+          </ul>
+        </div>
+        <div style="margin-top:8px;padding:0 8px;font-size:11px;color:var(--muted-fg);">Worktree 快捷入口</div>
+        ${state.worktrees.map((wt) => {
+          const occ = activeInWorktree(wt.id).length;
+          return `
+            <button class="space-btn" style="padding-left:10px;" type="button" onclick="state.deckMode='worktrees'; render();">
+              <span class="mono truncate" style="flex:1;font-size:12px;">${esc(wt.branch)}</span>
+              ${occ > 1 && wt.id !== 'main' ? `<span style="color:var(--status-attention);font-size:11px;">⚠${occ}</span>` : `<span class="tabular" style="font-size:11px;color:var(--muted-fg);">${occ}</span>`}
+            </button>
+          `;
+        }).join('')}
+      </div>
+    </aside>
+  `;
+}
+
+function renderWorkCard(item) {
+  const ag = state.agents[item.agentId];
+  const isDiffOpen = !!state.expandedDiffIds[item.id];
+  const pillMap = {
+    decision: { cls: 'attn', label: '待审批决策' },
+    review: { cls: 'info', label: '待验收' },
+    running: { cls: 'pos', label: '运行中' },
+    waiting_dep: { cls: 'ref', label: '等前置 /after' },
+    done: { cls: '', label: '已完成' },
+  }[item.status];
+
+  return `
+    <article class="work-card ${item.status === 'decision' ? 'attn-card' : ''}">
+      <div class="work-card-head">
+        <span class="avatar" style="background:${ag.color}" title="${esc(ag.name)}">${ag.initials}</span>
+        <span class="work-card-title truncate">${esc(item.title)}</span>
+        <span class="pill ${pillMap.cls}">${pillMap.label}</span>
+      </div>
+      <p class="work-card-summary">${esc(item.summary)}</p>
+
+      <div class="evidence-strip">
+        <span style="font-weight:600;color:var(--fg);">证据</span>
+        <span class="truncate" style="flex:1;color:var(--fg-2);">${esc(item.evidencePill)}</span>
+        ${item.diff.files > 0 ? `<span class="tabular"><span class="add">+${item.diff.add}</span> <span class="del">-${item.diff.del}</span></span>` : ''}
+      </div>
+
+      ${item.cmd ? `<div class="cmd-inline">${esc(item.cmd)}</div>` : ''}
+
+      ${isDiffOpen && item.diff.snippet.length ? `
+        <div class="diff-drawer">
+          ${item.diff.snippet.map((l) => `<div class="dline ${l.t}">${esc(l.c)}</div>`).join('')}
+        </div>
+      ` : ''}
+
+      <div class="work-card-foot">
+        <span class="pill mono">${esc(item.worktree)}</span>
+        ${item.relBadge ? `<span class="pill ref">${esc(item.relBadge)}</span>` : ''}
+        <span style="margin-left:auto;"></span>
+        ${item.diff.snippet.length ? `<button class="btn-ghost" type="button" onclick="state.expandedDiffIds['${item.id}']=!state.expandedDiffIds['${item.id}']; render();">${isDiffOpen ? '收起 Diff' : '就地看 Diff'}</button>` : ''}
+        ${item.status === 'decision' ? `
+          <button class="btn-primary" type="button" onclick="approveTask('${item.id}', true)">批准执行</button>
+          <button class="btn-outline" type="button" onclick="approveTask('${item.id}', false)">拒绝</button>
+        ` : item.status === 'review' ? `
+          <button class="btn-primary" type="button" onclick="acceptTask('${item.id}')">验收通过</button>
+        ` : `<span class="tabular" style="font-size:11.5px;color:var(--muted-fg);">${item.updated}</span>`}
+      </div>
+    </article>
+  `;
+}
+
+function renderSpacesDeck() {
+  const spacesToShow = state.selectedSpace === 'all' ? state.spaces : state.spaces.filter((s) => s.id === state.selectedSpace);
+  return spacesToShow.map((sp) => {
+    let rows = state.items.filter((i) => i.spaceId === sp.id);
+    if (state.kpiFilter !== 'all') {
+      rows = rows.filter((i) => state.kpiFilter === 'running' ? (i.status === 'running' || i.status === 'waiting_dep') : i.status === state.kpiFilter);
+    }
+    if (!rows.length) return '';
+    return `
+      <section class="space-section">
+        <div class="space-head">
+          <span class="space-title"><span style="color:var(--muted-fg);">#</span> ${esc(sp.name)}</span>
+          <span class="pill">上下文共享池 · ${sp.contextCount} 话题可互读</span>
+          <span style="margin-left:auto;"></span>
+          <button class="btn-ghost" type="button" onclick="state.dispatchSpace='${sp.id}'; document.getElementById('dispatch-input')?.focus(); showToast('已锁定派发目标专题：${sp.name}');">+ 在此专题开话题</button>
+        </div>
+        <div class="space-main-note">
+          <span class="avatar" style="background:var(--agent-super);width:18px;height:18px;font-size:9.5px;">主</span>
+          <span>${esc(sp.mainNote)}</span>
+        </div>
+        <div class="cards-grid">
+          ${rows.map(renderWorkCard).join('')}
+        </div>
+      </section>
+    `;
+  }).join('') || `<div style="padding:48px 0;text-align:center;color:var(--muted-fg);font-size:13px;">当前筛选下暂无条目，可点顶部 KPI 卡复位筛选。</div>`;
+}
+
+function renderWorktreesDeck() {
+  return `
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
+      <div>
+        <h3 style="font-size:15px;font-weight:600;">Worktree 代码隔离总控</h3>
+        <p style="font-size:12.5px;color:var(--muted-fg);">直观掌控每块目录挂载的并发话题与委派、检测共享写入冲突，并就地合并或回收空闲工作树。</p>
+      </div>
+      <button class="btn-primary" type="button" onclick="createWorktree()">+ 新建空闲 Worktree</button>
+    </div>
+    <div class="wt-grid">
+      ${state.worktrees.map((wt) => {
+        const mounted = activeInWorktree(wt.id);
+        const collision = mounted.length > 1 && wt.id !== 'main';
+        const isIdleRemovable = mounted.length === 0 && wt.id !== 'main' && wt.clean;
+        return `
+          <article class="wt-card ${collision ? 'warn-card' : ''}">
+            <div class="wt-card-head">
+              <div style="flex:1;min-width:0;">
+                <div class="wt-branch">${esc(wt.branch)}</div>
+                <div class="wt-path truncate">${esc(wt.path)}</div>
+              </div>
+              ${wt.ahead > 0 ? `<span class="pill pos tabular">领先 main ${wt.ahead} 提交</span>` : `<span class="pill">与 main 同步</span>`}
+              ${wt.files > 0 ? `<span class="pill tabular"><span class="add">+${wt.add}</span> <span class="del">-${wt.del}</span></span>` : ''}
+            </div>
+
+            ${collision ? `
+              <div class="wt-collision-banner">
+                <span>⚠ 共享写入提醒：${mounted.length} 个活跃任务共写此目录，文件改动相互可见</span>
+                <button class="btn-outline" style="height:22px;font-size:11.5px;" type="button" onclick="isolateTaskToNewWorktree('${mounted[0].id}')">拆分隔离</button>
+              </div>
+            ` : ''}
+
+            <div class="wt-topic-list">
+              ${mounted.length ? mounted.map((t) => {
+                const ag = state.agents[t.agentId];
+                return `
+                  <div class="wt-topic-row">
+                    <span class="avatar" style="background:${ag.color}">${ag.initials}</span>
+                    <span class="truncate" style="flex:1;font-weight:500;">${esc(t.title)}</span>
+                    <span class="pill">${t.status === 'decision' ? '待批' : t.status === 'review' ? '待验' : t.status === 'running' ? '运行' : '排队'}</span>
+                  </div>
+                `;
+              }).join('') : `<div style="font-size:12.5px;color:var(--muted-fg);padding:6px 2px;">当前空闲，无活跃话题占用。</div>`}
+            </div>
+
+            <div style="display:flex;align-items:center;gap:6px;margin-top:auto;">
+              ${wt.id !== 'main' && wt.ahead > 0 ? `<button class="btn-primary" type="button" onclick="mergeAndCleanWorktree('${wt.id}')">合并回 main</button>` : ''}
+              ${isIdleRemovable ? `<button class="btn-outline" type="button" onclick="removeWorktree('${wt.id}')">回收 Worktree</button>` : ''}
+              <button class="btn-ghost" style="margin-left:auto;" type="button" onclick="state.dispatchWorktree='${wt.id}'; document.getElementById('dispatch-input')?.focus(); showToast('已选中目标目录：${wt.branch}');">派发到此目录</button>
+            </div>
+          </article>
+        `;
+      }).join('')}
+    </div>
+  `;
+}
+
+function renderRelationsDeck() {
+  const push = getItem('tp-review-push');
+  const docs = getItem('tp-v04-docs');
+  const ios = getItem('tp-approval-ios');
+  const cl = getItem('tp-review-changelog');
+
+  return `
+    <div>
+      <h3 style="font-size:15px;font-weight:600;">跨专题 / 跨话题协作脉络流</h3>
+      <p style="font-size:12.5px;color:var(--muted-fg);">将 Super Agent 委派链、/after 执行依赖与跨专题 @ 引用放在同一条流水线上直接做验收门禁。</p>
+    </div>
+
+    <section class="pipeline-card">
+      <div class="pipeline-head">
+        <div style="display:flex;align-items:center;gap:8px;">
+          <span style="font-weight:600;font-size:13.5px;">链路 1 · 委派施工与 /after 自动衔接</span>
+          <span class="pill"># v0.4 发布准备</span>
+        </div>
+        <span style="font-size:12px;color:var(--muted-fg);">试试在中间节点点「验收通过」，右侧下游文档任务会立刻自动启动</span>
+      </div>
+      <div class="pipeline-lane">
+        <div class="stage-node">
+          <div style="display:flex;align-items:center;gap:6px;">
+            <span class="avatar" style="background:var(--agent-super)">主</span>
+            <span style="font-size:12.5px;font-weight:600;">v0.4 发布总控</span>
+          </div>
+          <div style="font-size:12px;color:var(--muted-fg);">通过 delegate_start 异步委派并开启 autoWake 回执</div>
+          <span class="pill pos" style="align-self:flex-start;">监听回执中</span>
+        </div>
+
+        <div class="stage-arrow">
+          <span>delegate</span>
+          <div class="arrow-line"></div>
+        </div>
+
+        <div class="stage-node ${push.status === 'review' ? 'review' : ''}">
+          <div style="display:flex;align-items:center;gap:6px;">
+            <span class="avatar" style="background:var(--agent-code)">代</span>
+            <span class="truncate" style="font-size:12.5px;font-weight:600;">${esc(push.title)}</span>
+          </div>
+          <div style="font-size:12px;color:var(--fg-2);">${esc(push.evidencePill)}</div>
+          <div style="display:flex;align-items:center;gap:6px;margin-top:auto;">
+            <span class="pill mono">${esc(push.worktree)}</span>
+            ${push.status === 'review' ? `<button class="btn-primary" style="margin-left:auto;" type="button" onclick="acceptTask('${push.id}')">验收通过</button>` : `<span class="pill pos" style="margin-left:auto;">已验收 ✓</span>`}
+          </div>
+        </div>
+
+        <div class="stage-arrow">
+          <span style="color:var(--status-ref);">/after</span>
+          <div class="arrow-line dashed"></div>
+        </div>
+
+        <div class="stage-node">
+          <div style="display:flex;align-items:center;gap:6px;">
+            <span class="avatar" style="background:var(--agent-code)">代</span>
+            <span class="truncate" style="font-size:12.5px;font-weight:600;">${esc(docs.title)}</span>
+          </div>
+          <div style="font-size:12px;color:var(--fg-2);">${esc(docs.evidencePill)}</div>
+          <div style="margin-top:auto;">
+            <span class="pill ${docs.status === 'running' ? 'pos' : 'ref'}">${docs.status === 'running' ? '已自动启动运行' : '等待前置验收'}</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="pipeline-card">
+      <div class="pipeline-head">
+        <div style="display:flex;align-items:center;gap:8px;">
+          <span style="font-weight:600;font-size:13.5px;">链路 2 · 跨专题引用（# iOS 性能专项 → # v0.4 发布准备）</span>
+          <span class="pill ref">@ 跨专题引用</span>
+        </div>
+      </div>
+      <div class="pipeline-lane">
+        <div class="stage-node ${ios.status === 'decision' ? 'attn' : ''}">
+          <div style="display:flex;align-items:center;gap:6px;">
+            <span class="avatar" style="background:var(--agent-ios)">i</span>
+            <span class="truncate" style="font-size:12.5px;font-weight:600;">${esc(ios.title)}</span>
+          </div>
+          <div style="font-size:12px;color:var(--fg-2);">${esc(ios.evidencePill)}</div>
+          <div style="display:flex;align-items:center;gap:6px;margin-top:auto;">
+            <span class="pill"># iOS 性能专项</span>
+            ${ios.status === 'decision' ? `<button class="btn-primary" style="margin-left:auto;" type="button" onclick="approveTask('${ios.id}', true)">批准测试</button>` : ios.status === 'review' ? `<button class="btn-primary" style="margin-left:auto;" type="button" onclick="acceptTask('${ios.id}')">验收</button>` : `<span class="pill pos" style="margin-left:auto;">${ios.status === 'done' ? '已合入 ✓' : '运行中'}</span>`}
+          </div>
+        </div>
+
+        <div class="stage-arrow">
+          <span style="color:var(--status-ref);">@ 引用</span>
+          <div class="arrow-line dashed"></div>
+        </div>
+
+        <div class="stage-node">
+          <div style="display:flex;align-items:center;gap:6px;">
+            <span class="avatar" style="background:var(--agent-review)">审</span>
+            <span class="truncate" style="font-size:12.5px;font-weight:600;">${esc(cl.title)}</span>
+          </div>
+          <div style="font-size:12px;color:var(--fg-2);">${esc(cl.evidencePill)}</div>
+          <div style="display:flex;align-items:center;gap:6px;margin-top:auto;">
+            <span class="pill"># v0.4 发布准备</span>
+            ${cl.status === 'review' ? `<button class="btn-primary" style="margin-left:auto;" type="button" onclick="acceptTask('${cl.id}')">验收</button>` : `<span class="pill pos" style="margin-left:auto;">已验收 ✓</span>`}
+          </div>
+        </div>
+      </div>
+    </section>
+  `;
+}
+
+function render() {
+  const decisionCnt = state.items.filter((i) => i.status === 'decision').length;
+  const reviewCnt = state.items.filter((i) => i.status === 'review').length;
+  const runningCnt = state.items.filter((i) => i.status === 'running' || i.status === 'waiting_dep').length;
+  const collisionCnt = state.worktrees.filter((w) => w.id !== 'main' && activeInWorktree(w.id).length > 1).length;
+
+  let deckHtml = '';
+  if (state.deckMode === 'spaces') deckHtml = renderSpacesDeck();
+  else if (state.deckMode === 'worktrees') deckHtml = renderWorktreesDeck();
+  else deckHtml = renderRelationsDeck();
+
+  document.getElementById('app').innerHTML = `
+    ${renderSidebar()}
+    <div class="main-stage">
+      <div class="tab-bar">
+        ${state.sidebarCollapsed ? `
+          <button class="icon-btn" type="button" onclick="state.sidebarCollapsed=false; render();" title="展开侧栏">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/></svg>
+          </button>
+        ` : ''}
+        <span class="tab-item">研发主管 · 指挥舱</span>
+        <div class="toggle-group" style="margin-left:auto;" role="tablist" aria-label="指挥舱视角">
+          <button class="toggle-opt" type="button" aria-pressed="${state.deckMode === 'spaces'}" onclick="state.deckMode='spaces'; render();">按专题统筹</button>
+          <button class="toggle-opt" type="button" aria-pressed="${state.deckMode === 'worktrees'}" onclick="state.deckMode='worktrees'; render();">Worktree 总控${collisionCnt ? ` (⚠${collisionCnt})` : ''}</button>
+          <button class="toggle-opt" type="button" aria-pressed="${state.deckMode === 'relations'}" onclick="state.deckMode='relations'; render();">跨专题关系流</button>
+        </div>
+      </div>
+
+      <div class="situation-strip">
+        <button class="kpi-btn ${state.deckMode === 'spaces' && state.kpiFilter === 'decision' ? 'active' : ''}" type="button" onclick="state.deckMode='spaces'; state.kpiFilter = state.kpiFilter === 'decision' ? 'all' : 'decision'; render();">
+          <span class="kpi-num tabular" style="color:${decisionCnt ? 'var(--status-attention)' : 'var(--fg)'};">${decisionCnt}</span>
+          <span class="kpi-lbl">待审批决策</span>
+        </button>
+        <button class="kpi-btn ${state.deckMode === 'spaces' && state.kpiFilter === 'review' ? 'active' : ''}" type="button" onclick="state.deckMode='spaces'; state.kpiFilter = state.kpiFilter === 'review' ? 'all' : 'review'; render();">
+          <span class="kpi-num tabular" style="color:${reviewCnt ? 'var(--status-info)' : 'var(--fg)'};">${reviewCnt}</span>
+          <span class="kpi-lbl">待验收交付</span>
+        </button>
+        <button class="kpi-btn ${state.deckMode === 'spaces' && state.kpiFilter === 'running' ? 'active' : ''}" type="button" onclick="state.deckMode='spaces'; state.kpiFilter = state.kpiFilter === 'running' ? 'all' : 'running'; render();">
+          <span class="kpi-num tabular" style="color:var(--status-positive);">${runningCnt}</span>
+          <span class="kpi-lbl">并发执行 / 排队</span>
+        </button>
+        <button class="kpi-btn ${state.deckMode === 'worktrees' ? 'active' : ''}" type="button" onclick="state.deckMode='worktrees'; render();">
+          <span class="kpi-num tabular">${state.worktrees.length}</span>
+          <span class="kpi-lbl">Worktree${collisionCnt ? ` · ${collisionCnt} 共享写入` : ' · 隔离正常'}</span>
+        </button>
+      </div>
+
+      <div class="deck-scroll">
+        <div class="deck-inner">${deckHtml}</div>
+      </div>
+
+      <div class="dispatch-dock">
+        <div class="dispatch-inner">
+          <select class="select-chip" aria-label="归属专题" onchange="state.dispatchSpace=this.value">
+            ${state.spaces.map((sp) => `<option value="${sp.id}" ${state.dispatchSpace === sp.id ? 'selected' : ''}># ${esc(sp.name)}</option>`).join('')}
+          </select>
+          <select class="select-chip mono" aria-label="Worktree" onchange="state.dispatchWorktree=this.value">
+            ${state.worktrees.map((wt) => `<option value="${wt.id}" ${state.dispatchWorktree === wt.id ? 'selected' : ''}>${esc(wt.branch)}</option>`).join('')}
+          </select>
+          <select class="select-chip" aria-label="前置依赖" onchange="state.dispatchAfter=this.value">
+            <option value="">无 /after 依赖</option>
+            ${state.items.filter((i) => i.status !== 'done').map((i) => `<option value="${i.id}" ${state.dispatchAfter === i.id ? 'selected' : ''}>/after ${esc(i.title.slice(0, 14))}</option>`).join('')}
+          </select>
+          <div class="dispatch-input-box">
+            <input id="dispatch-input" type="text" placeholder="派发新话题（明确归属专题、Worktree 与前置依赖）…" value="${esc(state.dispatchText)}" oninput="state.dispatchText=this.value" onkeydown="if(event.key==='Enter') dispatchTask();" />
+          </div>
+          <button class="btn-primary" style="height:32px;padding:0 13px;" type="button" onclick="dispatchTask()">派发任务</button>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+render();
+</script>
+</body>
+</html>
