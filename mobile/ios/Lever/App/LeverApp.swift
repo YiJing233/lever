@@ -1,5 +1,6 @@
 import Darwin
 import Network
+import Observation
 import SwiftUI
 import UIKit
 import UserNotifications
@@ -329,6 +330,17 @@ private enum RootTab: Hashable {
     case settings
 }
 
+/// Isolates safe-area and bottom composer height telemetry so keyboard transitions and
+/// multi-line composer resizing never invalidate `RootContainerView` or its navigation stack.
+@Observable
+@MainActor
+private final class RootToastMetrics {
+    var rootBottomSafeArea: CGFloat = 0
+    var tabBottomSafeArea: CGFloat = 0
+    var chatBottomBarHeight: CGFloat = 0
+    var topicBottomBarHeight: CGFloat = 0
+}
+
 private struct RootContainerView: View {
     @Bindable var store: LeverStore
     @State private var selectedTab: RootTab = .chats
@@ -338,10 +350,7 @@ private struct RootContainerView: View {
     @State private var searchPresentation = SearchPresentationState()
     @State private var worksSearchPresentation = SearchPresentationState()
     @State private var automationsSearchPresentation = SearchPresentationState()
-    @State private var rootBottomSafeArea: CGFloat = 0
-    @State private var tabBottomSafeArea: CGFloat = 0
-    @State private var chatBottomBarHeight: CGFloat = 0
-    @State private var topicBottomBarHeight: CGFloat = 0
+    @State private var toastMetrics = RootToastMetrics()
 
     private func dismissAllSearchesImmediately() {
         searchPresentation.dismissImmediately()
@@ -404,8 +413,8 @@ private struct RootContainerView: View {
                                 navPath = [.settings(settingsDest)]
                             },
                             onTabBottomSafeAreaChange: { inset in
-                                if abs(tabBottomSafeArea - inset) > 0.5 {
-                                    tabBottomSafeArea = inset
+                                if abs(toastMetrics.tabBottomSafeArea - inset) > 0.5 {
+                                    toastMetrics.tabBottomSafeArea = inset
                                 }
                             }
                         )
@@ -475,8 +484,8 @@ private struct RootContainerView: View {
                                     }
                                 },
                                 onBottomBarHeightChange: { height in
-                                    if abs(chatBottomBarHeight - height) > 0.5 {
-                                        chatBottomBarHeight = height
+                                    if abs(toastMetrics.chatBottomBarHeight - height) > 0.5 {
+                                        toastMetrics.chatBottomBarHeight = height
                                     }
                                 }
                             )
@@ -532,8 +541,8 @@ private struct RootContainerView: View {
                                     }
                                 },
                                 onBottomBarHeightChange: { height in
-                                    if abs(topicBottomBarHeight - height) > 0.5 {
-                                        topicBottomBarHeight = height
+                                    if abs(toastMetrics.topicBottomBarHeight - height) > 0.5 {
+                                        toastMetrics.topicBottomBarHeight = height
                                     }
                                 }
                             )
@@ -581,8 +590,8 @@ private struct RootContainerView: View {
             }
         }
         .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.bottom } action: { inset in
-            if abs(rootBottomSafeArea - inset) > 0.5 {
-                rootBottomSafeArea = inset
+            if abs(toastMetrics.rootBottomSafeArea - inset) > 0.5 {
+                toastMetrics.rootBottomSafeArea = inset
             }
         }
         .overlay(alignment: .bottom) {
@@ -592,10 +601,7 @@ private struct RootContainerView: View {
                 worksSearchPresentation: worksSearchPresentation,
                 automationsSearchPresentation: automationsSearchPresentation,
                 navPath: navPath,
-                rootBottomSafeArea: rootBottomSafeArea,
-                tabBottomSafeArea: tabBottomSafeArea,
-                chatBottomBarHeight: chatBottomBarHeight,
-                topicBottomBarHeight: topicBottomBarHeight
+                metrics: toastMetrics
             )
         }
         .sheet(isPresented: Binding(get: { store.isPaired && store.pendingPairLink != nil }, set: { if !$0 { store.pendingPairLink = nil } })) {
@@ -838,10 +844,7 @@ private struct RootToastOverlay: View {
     let worksSearchPresentation: SearchPresentationState
     let automationsSearchPresentation: SearchPresentationState
     let navPath: [NavDestination]
-    let rootBottomSafeArea: CGFloat
-    let tabBottomSafeArea: CGFloat
-    let chatBottomBarHeight: CGFloat
-    let topicBottomBarHeight: CGFloat
+    let metrics: RootToastMetrics
 
     private var bottomPadding: CGFloat {
         if !store.isPaired || store.isBootstrapping {
@@ -855,16 +858,16 @@ private struct RootToastOverlay: View {
                 if #available(iOS 26.0, *) { return 64 }
                 return 49
             }()
-            let measuredTabBar = tabBottomSafeArea > 0
-                ? max(0, tabBottomSafeArea - rootBottomSafeArea)
+            let measuredTabBar = metrics.tabBottomSafeArea > 0
+                ? max(0, metrics.tabBottomSafeArea - metrics.rootBottomSafeArea)
                 : fallbackTabBar
             return measuredTabBar + 12
         }
         switch navPath.last {
         case .chat:
-            return max(chatBottomBarHeight, 0) + 12
+            return max(metrics.chatBottomBarHeight, 0) + 12
         case .topic:
-            return max(topicBottomBarHeight, 0) + 12
+            return max(metrics.topicBottomBarHeight, 0) + 12
         case .automationPlan, .automationRun:
             return 72
         default:

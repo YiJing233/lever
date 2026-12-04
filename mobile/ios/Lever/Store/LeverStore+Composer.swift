@@ -561,8 +561,11 @@ extension LeverStore {
         if skillsByScopeKey[exactKey] != meta.skills {
             skillsByScopeKey[exactKey] = meta.skills
         }
-        if providerId == nil || skillsByScopeKey[composerScopeKey(deviceId: deviceId, agentId: agentId, providerId: nil)] == nil {
-            skillsByScopeKey[composerScopeKey(deviceId: deviceId, agentId: agentId, providerId: nil)] = meta.skills
+        let fallbackKey = composerScopeKey(deviceId: deviceId, agentId: agentId, providerId: nil)
+        if providerId == nil || skillsByScopeKey[fallbackKey] == nil {
+            if skillsByScopeKey[fallbackKey] != meta.skills {
+                skillsByScopeKey[fallbackKey] = meta.skills
+            }
         }
         if providerId == nil && hasNativeOwner(deviceId) {
             Task { [weak self] in

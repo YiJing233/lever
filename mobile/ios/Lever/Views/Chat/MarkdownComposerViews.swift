@@ -709,9 +709,11 @@ final class MarkdownEditorController {
         textView?.isFirstResponder == true
     }
 
-    func requestFocus() {
-        guard let tv = textView, !tv.isFirstResponder, tv.window != nil else { return }
-        tv.becomeFirstResponder()
+    @discardableResult
+    func requestFocus() -> Bool {
+        guard let tv = textView, tv.window != nil else { return false }
+        if tv.isFirstResponder { return true }
+        return tv.becomeFirstResponder()
     }
 
     func resignFocus() {
@@ -948,6 +950,7 @@ struct MarkdownComposerTextView: UIViewRepresentable {
     final class Coordinator: NSObject, UITextViewDelegate {
         var parent: MarkdownComposerTextView
         var isUpdatingFromSwiftUI = false
+        var needsStylingAfterComposition = false
 
         init(parent: MarkdownComposerTextView) {
             self.parent = parent
@@ -960,9 +963,10 @@ struct MarkdownComposerTextView: UIViewRepresentable {
         }
 
         func textViewDidBeginEditing(_ textView: UITextView) {
+            guard !parent.suspendFocusSync else { return }
             if !parent.isFocused {
                 DispatchQueue.main.async {
-                    if textView.isFirstResponder {
+                    if !self.parent.suspendFocusSync && textView.isFirstResponder {
                         self.parent.isFocused = true
                     }
                 }
@@ -970,9 +974,25 @@ struct MarkdownComposerTextView: UIViewRepresentable {
         }
 
         func textViewDidEndEditing(_ textView: UITextView) {
+            // Ensure any IME marked text committed during resignFirstResponder is synced and styled.
+            if let markdownView = textView as? LeverMarkdownUITextView, !isUpdatingFromSwiftUI {
+                let latest = textView.text ?? ""
+                let textChanged = parent.text != latest
+                if textChanged || needsStylingAfterComposition {
+                    markdownView.updatePlaceholderVisibility()
+                    if textView.markedTextRange == nil {
+                        MarkdownSyntaxStyler.apply(to: markdownView, lineSpacing: markdownView.lineSpacing)
+                        needsStylingAfterComposition = false
+                    }
+                    if textChanged {
+                        parent.text = latest
+                    }
+                }
+            }
+            guard !parent.suspendFocusSync else { return }
             if parent.isFocused {
                 DispatchQueue.main.async {
-                    if !textView.isFirstResponder {
+                    if !self.parent.suspendFocusSync && !textView.isFirstResponder {
                         self.parent.isFocused = false
                     }
                 }
@@ -1008,6 +1028,9 @@ struct MarkdownComposerTextView: UIViewRepresentable {
             let latest = textView.text ?? ""
             if textView.markedTextRange == nil {
                 MarkdownSyntaxStyler.apply(to: markdownView, lineSpacing: markdownView.lineSpacing)
+                needsStylingAfterComposition = false
+            } else {
+                needsStylingAfterComposition = true
             }
             markdownView.invalidateIntrinsicContentSize()
 
@@ -1506,25 +1529,34 @@ struct ExpandedComposerSheetView: View {
     }
 
     private func openModelPicker() {
-        restoreFocusAfterModelPicker = editorMode == .edit && (editorFocused || editorController.isFocused)
-        isModelPickerTransitioning = true
+        let shouldRestore = editorMode == .edit && (editorFocused || editorController.isFocused)
+        restoreFocusAfterModelPicker = shouldRestore
+        if shouldRestore {
+            isModelPickerTransitioning = true
+        }
         showModelPicker = true
     }
 
     private func restoreEditorFocusAfterModelPicker() {
         let shouldRestore = restoreFocusAfterModelPicker
         restoreFocusAfterModelPicker = false
-        guard shouldRestore, editorMode == .edit, !showModelPicker else {
-            isModelPickerTransitioning = false
+        guard shouldRestore else {
+            if isModelPickerTransitioning {
+                isModelPickerTransitioning = false
+            }
             return
         }
-        editorFocused = true
-        isModelPickerTransitioning = false
-        if !editorController.isFocused {
-            DispatchQueue.main.async {
-                guard editorFocused, editorMode == .edit, !showModelPicker, !isModelPickerTransitioning else { return }
-                editorController.requestFocus()
-            }
+        guard editorMode == .edit, !showModelPicker else {
+            isModelPickerTransitioning = false
+            editorFocused = editorController.isFocused
+            return
         }
+        if !editorController.isFocused {
+            _ = editorController.requestFocus()
+        }
+        if !editorFocused {
+            editorFocused = true
+        }
+        isModelPickerTransitioning = false
     }
 }

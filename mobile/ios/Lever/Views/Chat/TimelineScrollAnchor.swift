@@ -541,6 +541,24 @@ private struct ForwardedTimelineEnvironment {
     let reduceMotion: Bool
 }
 
+// MARK: - Non-Animating Self-Sizing Collection View
+
+/// `UICollectionView` subclass that suppresses UIKit's implicit ~0.44s spring animation
+/// inside `_recomputePreferredAttributesForInvalidatedElementsIfNeeded` (triggered by
+/// `selfSizingInvalidation = .enabledIncludingConstraints` whenever hosted SwiftUI Markdown,
+/// tables, media, or async content resizes). Without this, UIKit animates `bounds.origin`
+/// and cell `position`/`bounds.size` in lockstep while unclipped `UIHostingContentView`
+/// content is already laid out at its final height, causing earlier turns to overlap the
+/// current viewport and visibly float upward across adjacent messages.
+@MainActor
+private final class TimelineCollectionView: UICollectionView {
+    override func layoutSubviews() {
+        UIView.performWithoutAnimation {
+            super.layoutSubviews()
+        }
+    }
+}
+
 // MARK: - Native UIKit Collection View Controller Engine
 
 @MainActor
@@ -592,7 +610,7 @@ where Item.ID == String {
     init() {
         let layout = TimelineCollectionLayout()
         self.layout = layout
-        self.collectionView = UICollectionView(frame: .zero, collectionViewLayout: layout)
+        self.collectionView = TimelineCollectionView(frame: .zero, collectionViewLayout: layout)
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -1087,16 +1105,19 @@ where Item.ID == String {
         UIView.performWithoutAnimation {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
-            self.items = newItems
-            self.layout.itemIDs = newIDs
-            self.layout.topHeaderHeight = newHeaderHeight
             if isDisjointReplacement {
+                self.items = newItems
+                self.layout.itemIDs = newIDs
+                self.layout.topHeaderHeight = newHeaderHeight
                 self.layout.pendingPrependAnchor = nil
                 self.collectionView.reloadData()
                 self.collectionView.layoutIfNeeded()
             } else {
                 self.layout.pendingPrependAnchor = capturedAnchor
                 self.collectionView.performBatchUpdates({
+                    self.items = newItems
+                    self.layout.itemIDs = newIDs
+                    self.layout.topHeaderHeight = newHeaderHeight
                     if !deletions.isEmpty {
                         self.collectionView.deleteItems(at: deletions)
                     }
@@ -1882,6 +1903,17 @@ where Item.ID == String {
         maybeTriggerAutoLoadOlder()
     }
 
+    private var hasActiveModalPresentation: Bool {
+        var vc: UIViewController? = self
+        while let cur = vc {
+            if cur.presentedViewController != nil {
+                return true
+            }
+            vc = cur.parent
+        }
+        return false
+    }
+
     func scrollViewDidChangeAdjustedContentInset(_ scrollView: UIScrollView) {
         let newTop = scrollView.adjustedContentInset.top
         let newBottom = scrollView.adjustedContentInset.bottom
@@ -1903,7 +1935,10 @@ where Item.ID == String {
         if following && !isUserScrolling && abs(bottomDelta) > 0.5 {
             let targetY = maxOffsetY
             if abs(scrollView.contentOffset.y - targetY) > 1.0 {
+                // Skip competing CADisplayLink scroll animations while a modal sheet is
+                // presenting/dismissing over the timeline so sheet transitions stay 120Hz smooth.
                 let isKeyboardResize = hadPreviousInsets
+                    && !hasActiveModalPresentation
                     && (currentConfig?.animateNewArrivals == true)
                     && abs(bottomDelta) > 60
                 if isKeyboardResize {
@@ -1944,14 +1979,38 @@ where Item.ID == String {
 
     // MARK: - Tap Tracking (Cell Expand Direction + Keyboard Dismiss)
 
+    private func isInteractiveUIKitControl(_ view: UIView?) -> Bool {
+        var current = view
+        while let candidate = current, candidate !== collectionView {
+            if candidate is UIControl || candidate is UITextView {
+                return true
+            }
+            current = candidate.superview
+        }
+        return false
+    }
+
+    private func containsFirstResponder(in view: UIView) -> Bool {
+        if view.isFirstResponder { return true }
+        for subview in view.subviews where containsFirstResponder(in: subview) {
+            return true
+        }
+        return false
+    }
+
     @objc private func handleCollectionTap(_ gesture: UITapGestureRecognizer) {
         guard gesture.state == .ended else { return }
         let point = gesture.location(in: collectionView)
         if let indexPath = collectionView.indexPathForItem(at: point), indexPath.item < items.count {
             layout.markRecentlyTapped(itemID: items[indexPath.item].id)
         }
+        if isInteractiveUIKitControl(collectionView.hitTest(point, with: nil)) {
+            return
+        }
         if currentConfig?.tapDismissKeyboardEnabled == true {
             currentConfig?.onTapDismissKeyboard?()
+        } else if containsFirstResponder(in: collectionView) {
+            collectionView.endEditing(false)
         }
     }
 
@@ -1966,6 +2025,9 @@ where Item.ID == String {
         let point = touch.location(in: collectionView)
         if let indexPath = collectionView.indexPathForItem(at: point), indexPath.item < items.count {
             layout.markRecentlyTapped(itemID: items[indexPath.item].id)
+        }
+        if isInteractiveUIKitControl(touch.view) {
+            return false
         }
         return true
     }

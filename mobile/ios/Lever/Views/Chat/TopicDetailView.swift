@@ -71,11 +71,6 @@ struct TopicDetailView: View {
     @State private var inputFocused = false
     @State private var composerController = MarkdownEditorController()
 
-    private var isComposerEmpty: Bool {
-        replyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && !composerController.hasMarkedText
-    }
-
     init(
         store: LeverStore,
         route: TopicRoute,
@@ -517,7 +512,7 @@ struct TopicDetailView: View {
     }
 
     private var activeTrigger: ComposerTrigger? {
-        guard !suggestionDismissed else { return nil }
+        guard inputFocused, !suggestionDismissed else { return nil }
         return ComposerTrigger.detect(in: replyText)
     }
 
@@ -749,9 +744,9 @@ struct TopicDetailView: View {
             anchorTargetID: unreadAnchorID,
             anchorOffsetFromTop: unreadAnchorOffsetFromTop,
             anchorRequest: unreadAnchorRequest,
-            tapDismissKeyboardEnabled: inputFocused && isComposerEmpty,
+            tapDismissKeyboardEnabled: inputFocused,
             onTapDismissKeyboard: {
-                guard inputFocused, isComposerEmpty else { return }
+                guard inputFocused || composerController.isFocused else { return }
                 dismissComposerKeyboard()
             },
             onUserScrollInteraction: {
@@ -1425,26 +1420,35 @@ struct TopicDetailView: View {
     }
 
     private func openModelPicker() {
-        restoreFocusAfterModelPicker = inputFocused || composerController.isFocused
-        isModelPickerTransitioning = true
+        let shouldRestore = inputFocused || composerController.isFocused
+        restoreFocusAfterModelPicker = shouldRestore
+        if shouldRestore {
+            isModelPickerTransitioning = true
+        }
         showModelPicker = true
     }
 
     private func restoreComposerFocusAfterModelPicker() {
         let shouldRestore = restoreFocusAfterModelPicker
         restoreFocusAfterModelPicker = false
-        guard shouldRestore, isVisible, !drawerController.isOpen, !showExpandedComposer, !showModelPicker else {
-            isModelPickerTransitioning = false
+        guard shouldRestore else {
+            if isModelPickerTransitioning {
+                isModelPickerTransitioning = false
+            }
             return
         }
-        inputFocused = true
-        isModelPickerTransitioning = false
-        if !composerController.isFocused {
-            DispatchQueue.main.async {
-                guard inputFocused, isVisible, !drawerController.isOpen, !showExpandedComposer, !showModelPicker, !isModelPickerTransitioning else { return }
-                composerController.requestFocus()
-            }
+        guard isVisible, !drawerController.isOpen, !showExpandedComposer, !showModelPicker else {
+            isModelPickerTransitioning = false
+            inputFocused = composerController.isFocused
+            return
         }
+        if !composerController.isFocused {
+            _ = composerController.requestFocus()
+        }
+        if !inputFocused {
+            inputFocused = true
+        }
+        isModelPickerTransitioning = false
     }
 
     private func dismissKeyboardOnNavigation() {
@@ -1764,17 +1768,6 @@ struct TopicDetailView: View {
                         action: {
                             Haptics.light()
                             openModelPicker()
-                            let targetChatId = currentChatId
-                            let targetTopicId = currentTopicId
-                            Task {
-                                await store.loadComposerMeta(
-                                    deviceId: route.deviceId,
-                                    agentId: route.agentId,
-                                    chatId: targetChatId,
-                                    sessionId: targetTopicId,
-                                    providerId: effectiveProviderId
-                                )
-                            }
                         }
                     )
 

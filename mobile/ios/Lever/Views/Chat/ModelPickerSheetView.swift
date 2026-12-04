@@ -2,7 +2,7 @@ import SwiftUI
 
 /// Desktop-aligned Multi-Provider Model, Starred Favorites, Reasoning Effort, and Speed Picker.
 struct ModelPickerSheetView: View {
-    @Bindable var store: LeverStore
+    let store: LeverStore
     let deviceId: String
     let agentId: String
     let defaultProviderId: String?
@@ -27,10 +27,76 @@ struct ModelPickerSheetView: View {
     var onToggleAllowApprovals: ((ArchiveRecord, Bool) -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
-    @State private var activeTab: ProviderRailTab = .provider("")
+    @State private var activeTab: ProviderRailTab
     @State private var searchText = ""
-    @State private var didInitTab = false
+    @State private var didPerformInitialScroll = false
+    @State private var suppressDockDuringDismiss = false
     @FocusState private var searchFocused: Bool
+
+    init(
+        store: LeverStore,
+        deviceId: String,
+        agentId: String,
+        defaultProviderId: String?,
+        defaultModelId: String?,
+        defaultEffort: String?,
+        defaultSpeed: String,
+        defaultBadgeText: String,
+        fallbackAgent: ArchiveRecord?,
+        selectedProviderId: Binding<String?>,
+        selectedModelId: Binding<String?>,
+        selectedEffort: Binding<String?>,
+        selectedSpeed: Binding<String?>,
+        showPermissionControl: Bool = false,
+        defaultPermission: String? = nil,
+        agentPermissionPolicy: String? = nil,
+        selectedPermission: Binding<String?> = .constant(nil),
+        activeRun: ArchiveRecord? = nil,
+        isUpdatingPermission: Bool = false,
+        onSelectionChanged: ((String, String, String?, String) -> Void)? = nil,
+        onSelectPermission: ((String, ArchiveRecord?) -> Void)? = nil,
+        onToggleAllowApprovals: ((ArchiveRecord, Bool) -> Void)? = nil
+    ) {
+        self.store = store
+        self.deviceId = deviceId
+        self.agentId = agentId
+        self.defaultProviderId = defaultProviderId
+        self.defaultModelId = defaultModelId
+        self.defaultEffort = defaultEffort
+        self.defaultSpeed = defaultSpeed
+        self.defaultBadgeText = defaultBadgeText
+        self.fallbackAgent = fallbackAgent
+        self._selectedProviderId = selectedProviderId
+        self._selectedModelId = selectedModelId
+        self._selectedEffort = selectedEffort
+        self._selectedSpeed = selectedSpeed
+        self.showPermissionControl = showPermissionControl
+        self.defaultPermission = defaultPermission
+        self.agentPermissionPolicy = agentPermissionPolicy
+        self.selectedPermission = selectedPermission
+        self.activeRun = activeRun
+        self.isUpdatingPermission = isUpdatingPermission
+        self.onSelectionChanged = onSelectionChanged
+        self.onSelectPermission = onSelectPermission
+        self.onToggleAllowApprovals = onToggleAllowApprovals
+
+        let initialProviders = store.providerCatalogs(deviceId: deviceId, fallbackAgent: fallbackAgent)
+        let initProviderId = selectedProviderId.wrappedValue ?? defaultProviderId ?? initialProviders.first?.id ?? ""
+        let initModelId = selectedModelId.wrappedValue ?? defaultModelId ?? ""
+        let starredByProvider = store.starredModelsByDevice[deviceId] ?? [:]
+        let hasStarred = starredByProvider.values.contains { !$0.isEmpty }
+        let isCurrentStarred = starredByProvider[initProviderId]?.contains(initModelId) == true
+
+        if isCurrentStarred && hasStarred {
+            _activeTab = State(initialValue: .favorites)
+        } else if !initProviderId.isEmpty {
+            _activeTab = State(initialValue: .provider(initProviderId))
+        } else if let first = initialProviders.first {
+            _activeTab = State(initialValue: .provider(first.id))
+        } else {
+            _activeTab = State(initialValue: .provider(""))
+        }
+    }
 
     private enum ProviderRailTab: Hashable {
         case favorites
@@ -69,10 +135,6 @@ struct ModelPickerSheetView: View {
         store.starredModels(deviceId: deviceId)
     }
 
-    private var totalStarredCount: Int {
-        starredMap.values.reduce(0) { $0 + $1.count }
-    }
-
     private var activeProvider: ProviderCatalog? {
         providers.first(where: { $0.id == effectiveProviderId }) ?? providers.first
     }
@@ -95,15 +157,17 @@ struct ModelPickerSheetView: View {
         return compactModelDisplayName(effectiveModelId)
     }
 
-    private var activeEntryId: String {
-        "\(effectiveProviderId):\(effectiveModelId)"
-    }
-
     private var hasDockControls: Bool {
         !availableEfforts.isEmpty || !availableSpeeds.isEmpty
     }
 
-    private var visibleEntries: [ModelRowEntry] {
+    private func computeVisibleEntries(
+        providers: [ProviderCatalog],
+        starredMap: [String: Set<String>],
+        effectiveProviderId: String,
+        effectiveModelId: String,
+        activeProvider: ProviderCatalog?
+    ) -> [ModelRowEntry] {
         let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let sourceProviders: [ProviderCatalog]
         let onlyStarred: Bool
@@ -120,7 +184,8 @@ struct ModelPickerSheetView: View {
             onlyStarred = false
         }
 
-        var entries: [ModelRowEntry] = []
+        var starredEntries: [ModelRowEntry] = []
+        var unstarredEntries: [ModelRowEntry] = []
         for prov in sourceProviders {
             let starredSet = starredMap[prov.id] ?? []
             var list = prov.models ?? []
@@ -139,11 +204,16 @@ struct ModelPickerSheetView: View {
                         .lowercased()
                     if !hay.contains(q) { continue }
                 }
-                entries.append(ModelRowEntry(provider: prov, model: m, starred: isStar))
+                let row = ModelRowEntry(provider: prov, model: m, starred: isStar)
+                if isStar {
+                    starredEntries.append(row)
+                } else {
+                    unstarredEntries.append(row)
+                }
             }
         }
 
-        return entries.filter(\.starred) + entries.filter { !$0.starred }
+        return starredEntries + unstarredEntries
     }
 
     private var availableEfforts: [String] {
@@ -240,91 +310,157 @@ struct ModelPickerSheetView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        let currentProviders = providers
+        let currentStarredMap = starredMap
+        let currentEffectiveProviderId = selectedProviderId ?? defaultProviderId ?? currentProviders.first?.id ?? ""
+        let currentEffectiveModelId = selectedModelId ?? defaultModelId ?? ""
+        let currentActiveProvider = currentProviders.first(where: { $0.id == currentEffectiveProviderId }) ?? currentProviders.first
+        let currentStarredCount = currentStarredMap.values.reduce(0) { $0 + $1.count }
+        let entries = computeVisibleEntries(
+            providers: currentProviders,
+            starredMap: currentStarredMap,
+            effectiveProviderId: currentEffectiveProviderId,
+            effectiveModelId: currentEffectiveModelId,
+            activeProvider: currentActiveProvider
+        )
+        let lastEntryId = entries.last?.id
+        let inFavoritesTab = activeTab == .favorites
+        let targetEntryId = "\(currentEffectiveProviderId):\(currentEffectiveModelId)"
+
+        VStack(spacing: 0) {
+            sheetHeader
+            providerRail(providers: currentProviders, totalStarredCount: currentStarredCount)
+            searchBar
+            Rectangle().fill(LeverTheme.hairline).frame(height: 0.5)
+
             ScrollViewReader { proxy in
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 0) {
-                        if visibleEntries.isEmpty {
-                            emptyState
-                        } else {
-                            ForEach(Array(visibleEntries.enumerated()), id: \.element.id) { idx, entry in
-                                modelRow(entry)
+                    VStack(alignment: .leading, spacing: 10) {
+                        if !searchFocused && searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        }
+
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            if entries.isEmpty {
+                                emptyState
+                            } else {
+                                ForEach(entries) { entry in
+                                    let isSelected = entry.provider.id == currentEffectiveProviderId && entry.model.id == currentEffectiveModelId
+                                    let isDefault = entry.provider.id == defaultProviderId && entry.model.id == defaultModelId
+                                    let subtitle = [
+                                        inFavoritesTab ? entry.provider.name : nil,
+                                        entry.model.subtitleText,
+                                    ]
+                                    .compactMap { $0 }
+                                    .filter { !$0.isEmpty }
+                                    .joined(separator: " · ")
+
+                                    ModelPickerRowView(
+                                        title: rowModelTitle(for: entry),
+                                        subtitle: subtitle,
+                                        showProviderIcon: inFavoritesTab,
+                                        providerId: entry.provider.id,
+                                        providerType: entry.provider.type,
+                                        pluginId: entry.provider.pluginId,
+                                        isSelected: isSelected,
+                                        isDefault: isDefault,
+                                        defaultBadgeText: defaultBadgeText,
+                                        starred: entry.starred,
+                                        showDivider: entry.id != lastEntryId,
+                                        onSelect: { selectModel(entry) },
+                                        onToggleStar: {
+                                            store.toggleStarredModel(
+                                                deviceId: deviceId,
+                                                providerId: entry.provider.id,
+                                                modelId: entry.model.id
+                                            )
+                                        }
+                                    )
+                                    .equatable()
                                     .id(entry.id)
-                                if idx < visibleEntries.count - 1 {
-                                    Rectangle()
-                                        .fill(LeverTheme.hairline)
-                                        .frame(height: 0.5)
-                                        .padding(.leading, 16)
                                 }
                             }
                         }
+                        .background(LeverTheme.surface)
+                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .strokeBorder(LeverTheme.hairline, lineWidth: 0.5)
+                        )
                     }
-                    .background(LeverTheme.surface)
-                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .strokeBorder(LeverTheme.hairline, lineWidth: 0.5)
-                    )
                     .padding(.horizontal, 14)
                     .padding(.vertical, 12)
                 }
                 .scrollDismissesKeyboard(.interactively)
                 .background(LeverTheme.canvas)
-                .safeAreaInset(edge: .top, spacing: 0) {
-                    VStack(spacing: 0) {
-                        providerRail
-                        searchBar
-                        Rectangle().fill(LeverTheme.hairline).frame(height: 0.5)
-                    }
-                }
-                .safeAreaInset(edge: .bottom, spacing: 0) {
-                    if !searchFocused && hasDockControls {
-                        pinnedControlsDock
-                            .transition(.move(edge: .bottom).combined(with: .opacity))
-                    }
+                .onAppear {
+                    guard !didPerformInitialScroll else { return }
+                    didPerformInitialScroll = true
+                    scrollToSelectedModelIfNeeded(proxy: proxy, entries: entries, targetId: targetEntryId, skipTopRows: true)
                 }
                 .onChange(of: activeTab) { _, _ in
-                    scrollToSelectedModel(proxy: proxy)
-                }
-                .onChange(of: didInitTab) { _, initialized in
-                    if initialized {
-                        scrollToSelectedModel(proxy: proxy)
-                    }
+                    scrollToSelectedModelIfNeeded(proxy: proxy, entries: entries, targetId: targetEntryId, skipTopRows: false)
                 }
             }
-            .animation(.easeInOut(duration: 0.16), value: searchFocused)
-            .background(LeverTheme.canvas)
-            .navigationTitle("模型与推理强度")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                if showPermissionControl && !activePermissionCatalog.permissions.isEmpty {
-                    ToolbarItem(placement: .topBarLeading) {
-                        permissionToolbarMenu
-                    }
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("完成") { dismiss() }
-                        .fontWeight(.semibold)
-                        .foregroundStyle(LeverTheme.inkPrimary)
-                }
-            }
-            .task {
-                if !didInitTab {
-                    if starredMap[effectiveProviderId]?.contains(effectiveModelId) == true && totalStarredCount > 0 {
-                        activeTab = .favorites
-                    } else if !effectiveProviderId.isEmpty {
-                        activeTab = .provider(effectiveProviderId)
-                    } else if let first = providers.first {
-                        activeTab = .provider(first.id)
-                    }
-                    didInitTab = true
-                }
-                await store.loadComposerMeta(deviceId: deviceId, agentId: agentId)
-                if case .provider(let pid) = activeTab, pid.isEmpty, let first = providers.first {
-                    activeTab = .provider(first.id)
-                }
+
+            if !searchFocused && !suppressDockDuringDismiss && hasDockControls {
+                pinnedControlsDock
+                    .transition(.opacity)
             }
         }
+        .animation(suppressDockDuringDismiss ? nil : .easeInOut(duration: 0.16), value: searchFocused)
+        .background(LeverTheme.canvas)
+        .task {
+            let hasCachedProviders = !store.providerCatalogs(deviceId: deviceId, fallbackAgent: nil).isEmpty
+            if hasCachedProviders {
+                // Defer background refreshes past the sheet presentation spring so network replies
+                // never contend with opening animation frames.
+                try? await Task.sleep(for: .milliseconds(380))
+                guard !Task.isCancelled else { return }
+            }
+            await store.loadComposerMeta(deviceId: deviceId, agentId: agentId)
+            guard !Task.isCancelled else { return }
+            if case .provider(let pid) = activeTab, pid.isEmpty, let first = providers.first {
+                activeTab = .provider(first.id)
+            }
+        }
+    }
+
+    private func closePicker() {
+        if searchFocused {
+            suppressDockDuringDismiss = true
+        }
+        dismiss()
+    }
+
+    private var sheetHeader: some View {
+        ZStack {
+            Text("模型与推理强度")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(LeverTheme.inkPrimary)
+                .lineLimit(1)
+
+            HStack(spacing: 8) {
+                if showPermissionControl && !activePermissionCatalog.permissions.isEmpty {
+                    permissionToolbarMenu
+                }
+                Spacer(minLength: 8)
+                Button {
+                    closePicker()
+                } label: {
+                    Text("完成")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(LeverTheme.inkPrimary)
+                        .padding(.horizontal, 6)
+                        .frame(height: 32)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.top, 16)
+        .padding(.bottom, 6)
+        .background(LeverTheme.surface)
     }
 
     private var permissionToolbarMenu: some View {
@@ -415,9 +551,14 @@ struct ModelPickerSheetView: View {
         .accessibilityLabel("执行权限：\(autoApproving ? "\(currentLabel)，本轮自动批准" : currentLabel)")
     }
 
-    private func scrollToSelectedModel(proxy: ScrollViewProxy) {
-        let targetId = activeEntryId
-        guard visibleEntries.contains(where: { $0.id == targetId }) else { return }
+    private func scrollToSelectedModelIfNeeded(
+        proxy: ScrollViewProxy,
+        entries: [ModelRowEntry],
+        targetId: String,
+        skipTopRows: Bool
+    ) {
+        guard let idx = entries.firstIndex(where: { $0.id == targetId }) else { return }
+        if skipTopRows && idx < 4 { return }
         DispatchQueue.main.async {
             proxy.scrollTo(targetId, anchor: .center)
         }
@@ -425,7 +566,7 @@ struct ModelPickerSheetView: View {
 
     // MARK: - Provider Rail (Favorites + All Enabled Providers with Authentic Icons)
 
-    private var providerRail: some View {
+    private func providerRail(providers: [ProviderCatalog], totalStarredCount: Int) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 7) {
                 railChip(
@@ -527,92 +668,6 @@ struct ModelPickerSheetView: View {
             || type == "antigravity"
             || entry.provider.pluginId == "lever.dsh"
         return isSingleFamily ? entry.model.compactDisplayName : entry.model.displayName
-    }
-
-    private func modelRow(_ entry: ModelRowEntry) -> some View {
-        let isSelected = entry.provider.id == effectiveProviderId && entry.model.id == effectiveModelId
-        let isDefault = entry.provider.id == defaultProviderId && entry.model.id == defaultModelId
-        let inFavoritesTab = activeTab == .favorites
-
-        return HStack(spacing: 10) {
-            Button {
-                selectModel(entry)
-            } label: {
-                HStack(spacing: 10) {
-                    if inFavoritesTab {
-                        ProviderIconView(
-                            providerId: entry.provider.id,
-                            providerType: entry.provider.type,
-                            pluginId: entry.provider.pluginId,
-                            size: 18
-                        )
-                    }
-
-                    VStack(alignment: .leading, spacing: 2.5) {
-                        HStack(spacing: 6) {
-                            Text(rowModelTitle(for: entry))
-                                .font(.system(size: 14.5, weight: isSelected ? .semibold : .regular))
-                                .foregroundStyle(LeverTheme.inkPrimary)
-                                .lineLimit(1)
-
-                            if isDefault {
-                                Text(defaultBadgeText)
-                                    .font(.system(size: 10.5, weight: .medium))
-                                    .foregroundStyle(LeverTheme.inkTertiary)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 1.5)
-                                    .background(LeverTheme.surfaceInset)
-                                    .clipShape(Capsule())
-                            }
-                        }
-
-                        let sub = [
-                            inFavoritesTab ? entry.provider.name : nil,
-                            entry.model.subtitleText,
-                        ]
-                        .compactMap { $0 }
-                        .filter { !$0.isEmpty }
-                        .joined(separator: " · ")
-
-                        if !sub.isEmpty {
-                            Text(sub)
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(LeverTheme.inkTertiary)
-                                .lineLimit(1)
-                        }
-                    }
-
-                    Spacer(minLength: 6)
-
-                    if isSelected {
-                        Image(systemName: "checkmark")
-                            .font(.system(size: 13.5, weight: .semibold))
-                            .foregroundStyle(LeverTheme.inkPrimary)
-                    }
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-
-            // Star / Favorite Toggle (bidirectionally synced with Lever Desktop!)
-            Button {
-                store.toggleStarredModel(
-                    deviceId: deviceId,
-                    providerId: entry.provider.id,
-                    modelId: entry.model.id
-                )
-            } label: {
-                Image(systemName: entry.starred ? "star.fill" : "star")
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(entry.starred ? LeverTheme.approvalAmber : LeverTheme.inkTertiary.opacity(0.65))
-                    .frame(width: 30, height: 30)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(entry.starred ? "取消收藏" : "收藏模型")
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
     }
 
     // MARK: - Pinned Bottom Controls Dock (Always Visible Without Scrolling)
@@ -795,7 +850,17 @@ struct ModelPickerSheetView: View {
         let previousEffort = effectiveEffort
         let previousEfforts = availableEfforts
         let previousSpeed = effectiveSpeed
-        searchFocused = false
+        let efforts = entry.model.efforts ?? []
+        let nextSpeeds = entry.model.availableSpeeds
+        let willDismiss = efforts.isEmpty && nextSpeeds.isEmpty
+
+        if willDismiss {
+            if searchFocused {
+                suppressDockDuringDismiss = true
+            }
+        } else {
+            searchFocused = false
+        }
         selectedProviderId = entry.provider.id
         selectedModelId = entry.model.id
 
@@ -818,7 +883,6 @@ struct ModelPickerSheetView: View {
         }
 
         // Harmonize effort for the newly chosen model while preserving the user's effort habit across scales.
-        let efforts = entry.model.efforts ?? []
         let nextEffort = EffortMapper.harmonize(
             previousEffort: previousEffort,
             previousEfforts: previousEfforts,
@@ -827,18 +891,129 @@ struct ModelPickerSheetView: View {
         )
         selectedEffort = nextEffort
 
-        let nextSpeeds = entry.model.availableSpeeds
         let nextSpeed = (!previousSpeed.isEmpty && nextSpeeds.contains(previousSpeed)) ? previousSpeed : ""
         selectedSpeed = nextSpeed
 
         onSelectionChanged?(entry.provider.id, entry.model.id, nextEffort, nextSpeed)
 
         // Refresh skills for the newly selected provider in background
+        let targetStore = store
+        let targetDeviceId = deviceId
+        let targetAgentId = agentId
+        let targetProviderId = entry.provider.id
         Task {
-            await store.loadComposerMeta(deviceId: deviceId, agentId: agentId, providerId: entry.provider.id)
+            if willDismiss {
+                try? await Task.sleep(for: .milliseconds(320))
+            }
+            await targetStore.loadComposerMeta(deviceId: targetDeviceId, agentId: targetAgentId, providerId: targetProviderId)
         }
-        if efforts.isEmpty && nextSpeeds.isEmpty {
+        if willDismiss {
             dismiss()
+        }
+    }
+}
+
+private struct ModelPickerRowView: View, Equatable {
+    let title: String
+    let subtitle: String
+    let showProviderIcon: Bool
+    let providerId: String
+    let providerType: String
+    let pluginId: String?
+    let isSelected: Bool
+    let isDefault: Bool
+    let defaultBadgeText: String
+    let starred: Bool
+    let showDivider: Bool
+    let onSelect: () -> Void
+    let onToggleStar: () -> Void
+
+    static func == (lhs: ModelPickerRowView, rhs: ModelPickerRowView) -> Bool {
+        lhs.title == rhs.title
+            && lhs.subtitle == rhs.subtitle
+            && lhs.showProviderIcon == rhs.showProviderIcon
+            && lhs.providerId == rhs.providerId
+            && lhs.providerType == rhs.providerType
+            && lhs.pluginId == rhs.pluginId
+            && lhs.isSelected == rhs.isSelected
+            && lhs.isDefault == rhs.isDefault
+            && lhs.defaultBadgeText == rhs.defaultBadgeText
+            && lhs.starred == rhs.starred
+            && lhs.showDivider == rhs.showDivider
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 10) {
+                Button(action: onSelect) {
+                    HStack(spacing: 10) {
+                        if showProviderIcon {
+                            ProviderIconView(
+                                providerId: providerId,
+                                providerType: providerType,
+                                pluginId: pluginId,
+                                size: 18
+                            )
+                        }
+
+                        VStack(alignment: .leading, spacing: 2.5) {
+                            HStack(spacing: 6) {
+                                Text(title)
+                                    .font(.system(size: 14.5, weight: isSelected ? .semibold : .regular))
+                                    .foregroundStyle(LeverTheme.inkPrimary)
+                                    .lineLimit(1)
+
+                                if isDefault {
+                                    Text(defaultBadgeText)
+                                        .font(.system(size: 10.5, weight: .medium))
+                                        .foregroundStyle(LeverTheme.inkTertiary)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 1.5)
+                                        .background(LeverTheme.surfaceInset)
+                                        .clipShape(Capsule())
+                                }
+                            }
+
+                            if !subtitle.isEmpty {
+                                Text(subtitle)
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(LeverTheme.inkTertiary)
+                                    .lineLimit(1)
+                            }
+                        }
+
+                        Spacer(minLength: 6)
+
+                        if isSelected {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .foregroundStyle(LeverTheme.inkPrimary)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                // Star / Favorite Toggle (bidirectionally synced with Lever Desktop!)
+                Button(action: onToggleStar) {
+                    Image(systemName: starred ? "star.fill" : "star")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(starred ? LeverTheme.approvalAmber : LeverTheme.inkTertiary.opacity(0.65))
+                        .frame(width: 30, height: 30)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(starred ? "取消收藏" : "收藏模型")
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+
+            if showDivider {
+                Rectangle()
+                    .fill(LeverTheme.hairline)
+                    .frame(height: 0.5)
+                    .padding(.leading, 16)
+            }
         }
     }
 }
