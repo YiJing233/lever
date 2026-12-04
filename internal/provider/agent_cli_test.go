@@ -1,0 +1,110 @@
+package provider
+
+import (
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestAgentCLIRelayRotatesTokensAndRestrictsRoutes(t *testing.T) {
+	var gotPath, gotAuth, gotOp string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		gotAuth = r.Header.Get("Authorization")
+		gotOp = r.Header.Get("X-Lever-Operator")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"ok":true}`)
+	}))
+	defer upstream.Close()
+
+	relay, err := newAgentCLIRelay(upstream.URL+"/mcp", "turn-1-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer relay.close()
+
+	baseURL, secret := relay.endpoint()
+	do := func(method, path, auth, origin string) int {
+		t.Helper()
+		req, err := http.NewRequest(method, baseURL+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if auth != "" {
+			req.Header.Set("Authorization", "Bearer "+auth)
+		}
+		if origin != "" {
+			req.Header.Set("Origin", origin)
+		}
+		req.Header.Set("X-Lever-Operator", "spoofed")
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		return res.StatusCode
+	}
+
+	if code := do(http.MethodPost, "/topics", secret, ""); code != http.StatusOK {
+		t.Fatalf("expected 200 on POST /topics, got %d", code)
+	}
+	if gotPath != "/agent-cli/topics" || gotAuth != "Bearer turn-1-token" || gotOp != "" {
+		t.Fatalf("unexpected upstream request: path=%q auth=%q op=%q", gotPath, gotAuth, gotOp)
+	}
+	if code := do(http.MethodGet, "/topics", secret, ""); code != http.StatusOK {
+		t.Fatalf("expected 200 on GET /topics, got %d", code)
+	}
+	if code := do(http.MethodGet, "/chats", secret, ""); code != http.StatusForbidden {
+		t.Fatalf("expected 403 on GET /chats, got %d", code)
+	}
+	if code := do(http.MethodPost, "/mcp", secret, ""); code != http.StatusForbidden {
+		t.Fatalf("expected 403 on POST /mcp, got %d", code)
+	}
+	if code := do(http.MethodPost, "/topics", "wrong-secret", ""); code != http.StatusForbidden {
+		t.Fatalf("expected 403 on wrong secret, got %d", code)
+	}
+	if code := do(http.MethodPost, "/topics", secret, "https://example.com"); code != http.StatusForbidden {
+		t.Fatalf("expected 403 on browser Origin, got %d", code)
+	}
+
+	relay.clear()
+	if code := do(http.MethodPost, "/topics", secret, ""); code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 after clear, got %d", code)
+	}
+
+	if err := relay.set(upstream.URL+"/mcp", "turn-2-token"); err != nil {
+		t.Fatal(err)
+	}
+	if code := do(http.MethodPost, "/context/find", secret, ""); code != http.StatusOK {
+		t.Fatalf("expected 200 after set, got %d", code)
+	}
+	if gotPath != "/agent-cli/context/find" || gotAuth != "Bearer turn-2-token" {
+		t.Fatalf("token did not rotate: path=%q auth=%q", gotPath, gotAuth)
+	}
+}
+
+func TestApplyAgentCLIEnvWritesShimAndSetsVars(t *testing.T) {
+	dir := t.TempDir()
+	cmd := exec.Command("true")
+	cmd.Env = []string{"PATH=/usr/bin:/bin"}
+	applyAgentCLIEnv(cmd, agentCLIEnvSpec{
+		dataDir: dir,
+		url:     "http://127.0.0.1:43210",
+		token:   "exec-secret",
+	})
+	if got := envValue(cmd.Env, "LEVER_AGENT_URL"); got != "http://127.0.0.1:43210" {
+		t.Fatalf("unexpected LEVER_AGENT_URL: %q", got)
+	}
+	if got := envValue(cmd.Env, "LEVER_EXECUTION_TOKEN"); got != "exec-secret" {
+		t.Fatalf("unexpected LEVER_EXECUTION_TOKEN: %q", got)
+	}
+	wantBin := filepath.Join(dir, "tools", "bin")
+	pathVal := envValue(cmd.Env, "PATH")
+	if !strings.HasPrefix(pathVal, wantBin) {
+		t.Fatalf("expected PATH to start with %q, got %q", wantBin, pathVal)
+	}
+}

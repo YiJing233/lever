@@ -273,6 +273,7 @@ type codexResident struct {
 	threadID       string
 	fingerprint    string
 	mcpRelay       *claudeMCPRelay
+	cliRelay       *agentCLIRelay
 	cleanupSandbox func()
 	reqSeq         atomic.Int64
 	parkedAt       time.Time
@@ -389,6 +390,9 @@ func (r *codexResident) closeProcess() {
 		if r.mcpRelay != nil {
 			r.mcpRelay.close()
 		}
+		if r.cliRelay != nil {
+			r.cliRelay.close()
+		}
 		if r.cleanupSandbox != nil {
 			r.cleanupSandbox()
 		}
@@ -451,6 +455,7 @@ type acpResident struct {
 	systemPromptAppend string
 	fingerprint        string
 	mcpRelay           *claudeMCPRelay
+	cliRelay           *agentCLIRelay
 	parkedAt           time.Time
 
 	idleStop     chan struct{}
@@ -536,6 +541,9 @@ func (r *acpResident) closeProcess() {
 		}
 		if r.mcpRelay != nil {
 			r.mcpRelay.close()
+		}
+		if r.cliRelay != nil {
+			r.cliRelay.close()
 		}
 	})
 }

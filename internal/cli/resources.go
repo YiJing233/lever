@@ -52,11 +52,7 @@ func runAgent(args []string, dataDir string, in io.Reader, out, errOut io.Writer
 		if encoded := query.Encode(); encoded != "" {
 			path += "?" + encoded
 		}
-		reqToken := ""
-		if full || archived {
-			reqToken = token
-		}
-		return request(dataDir, http.MethodGet, path, reqToken, nil, out)
+		return request(dataDir, http.MethodGet, path, token, nil, out)
 	case "get":
 		flags := flag.NewFlagSet("lever agent get", flag.ContinueOnError)
 		flags.SetOutput(errOut)
@@ -332,7 +328,7 @@ func runWorkItems(args []string, dataDir string, out, errOut io.Writer) error {
 		if agentID == "" || strings.TrimSpace(item.Title) == "" {
 			return errors.New("--agent and --title are required")
 		}
-		return request(dataDir, http.MethodPost, "/agents/"+url.PathEscape(agentID)+"/work-items", "", item, out)
+		return request(dataDir, http.MethodPost, "/agents/"+url.PathEscape(agentID)+"/work-items", token, item, out)
 	case "update":
 		flags := flag.NewFlagSet("lever work-items update", flag.ContinueOnError)
 		flags.SetOutput(errOut)

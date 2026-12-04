@@ -65,7 +65,7 @@ func (a *App) Suggestions(ctx context.Context, chatID, agentID, sessionID, copyI
 	if err != nil {
 		return nil, err
 	}
-	plan, cleanup, err := a.prepareSkillPlan(ctx, scope, agent.Profile, config, assets)
+	plan, cleanup, err := a.prepareSkillPlan(ctx, scope, agent.Profile, config, assets, false)
 	defer cleanup()
 	if err != nil {
 		return nil, err

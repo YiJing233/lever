@@ -4,10 +4,379 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+	"unicode/utf8"
 
 	"lever/internal/model"
 	"lever/internal/store"
 )
+
+const (
+	maxCreatedTopicsPerRun  = 10
+	maxTopicTitleRunes      = 120
+	maxTopicBriefBytes      = 32 << 10
+	maxTopicRequestKeyBytes = 100
+)
+
+type TopicCreateItem struct {
+	ChatID        string `json:"chatId,omitempty"`
+	Title         string `json:"title"`
+	Brief         string `json:"brief,omitempty"`
+	RequestKey    string `json:"requestKey,omitempty"`
+	CarryContext  bool   `json:"carryContext,omitempty"`
+	WorkingCopyID string `json:"workingCopyId,omitempty"`
+}
+
+type TopicCreateResult struct {
+	SessionID string `json:"sessionId"`
+	ChatID    string `json:"chatId"`
+	Title     string `json:"title"`
+	Created   bool   `json:"created"`
+}
+
+type ListTopicsCLIInput struct {
+	ChatID string `json:"chatId,omitempty"`
+	Limit  int    `json:"limit,omitempty"`
+}
+
+func normalizeTopicCreateItem(item TopicCreateItem) (TopicCreateItem, error) {
+	item.ChatID = strings.TrimSpace(item.ChatID)
+	item.Title = strings.TrimSpace(item.Title)
+	item.Brief = strings.TrimSpace(item.Brief)
+	item.RequestKey = strings.TrimSpace(item.RequestKey)
+	item.WorkingCopyID = strings.TrimSpace(item.WorkingCopyID)
+	if item.Title == "" || utf8.RuneCountInString(item.Title) > maxTopicTitleRunes || strings.ContainsAny(item.Title, "\r\n\x00") {
+		return item, invalid(fmt.Sprintf("Enter a single-line title of up to %d characters", maxTopicTitleRunes))
+	}
+	if len(item.Brief) > maxTopicBriefBytes || strings.ContainsRune(item.Brief, 0) {
+		return item, invalid("Enter a brief up to 32 KiB")
+	}
+	if len(item.RequestKey) > maxTopicRequestKeyBytes || strings.ContainsAny(item.RequestKey, "\r\n\x00") {
+		return item, invalid(fmt.Sprintf("Use a request key up to %d bytes", maxTopicRequestKeyBytes))
+	}
+	return item, nil
+}
+
+func (a *App) ListTopicsCLI(ctx context.Context, authHeader string, in ListTopicsCLIInput) ([]model.TopicSummary, error) {
+	limit := in.Limit
+	if limit <= 0 {
+		limit = 20
+	}
+	if limit > 100 {
+		return nil, invalid("limit must be between 1 and 100")
+	}
+	chatID := strings.TrimSpace(in.ChatID)
+	if authHeader != "" {
+		owner := a.activeExecutionByToken(authHeader)
+		if owner == nil {
+			return nil, &Error{Status: http.StatusUnauthorized, Message: "Invalid or expired execution capability"}
+		}
+		if chatID != "" {
+			return nil, invalid("Cannot combine chatId with an execution capability")
+		}
+		owner.mu.Lock()
+		chatID = owner.run.ChatID
+		owner.mu.Unlock()
+	} else {
+		if chatID == "" {
+			return nil, invalid("A Chat ID is required")
+		}
+		if err := a.checkChatExists(ctx, chatID); err != nil {
+			return nil, err
+		}
+	}
+	topics, err := a.Store.ChatTopics(ctx, chatID, limit)
+	if err != nil {
+		return nil, err
+	}
+	if topics == nil {
+		return []model.TopicSummary{}, nil
+	}
+	return topics, nil
+}
+
+func (a *App) CreateTopicsCLI(ctx context.Context, authHeader string, rawItems []TopicCreateItem) ([]TopicCreateResult, error) {
+	if len(rawItems) == 0 {
+		return nil, invalid("Provide at least one topic to create")
+	}
+	if len(rawItems) > maxCreatedTopicsPerRun {
+		return nil, invalid(fmt.Sprintf("At most %d topics can be created at once", maxCreatedTopicsPerRun))
+	}
+	items := make([]TopicCreateItem, len(rawItems))
+	for i, raw := range rawItems {
+		norm, err := normalizeTopicCreateItem(raw)
+		if err != nil {
+			return nil, err
+		}
+		items[i] = norm
+	}
+	if authHeader != "" {
+		return a.createTopicsFromExecution(ctx, authHeader, items)
+	}
+	return a.createTopicsAsOperator(ctx, items)
+}
+
+func (e *execution) canCreateTopicsLocked() bool {
+	return e.acceptsPermissionChanges() &&
+		e.permissionChange == nil &&
+		e.run.Selection.Permission != "read_only" &&
+		!e.run.Quiet &&
+		e.session.ParentRunID == "" &&
+		e.session.DelegatedFrom == nil
+}
+
+func (a *App) createTopicsFromExecution(ctx context.Context, authHeader string, items []TopicCreateItem) ([]TopicCreateResult, error) {
+	owner := a.activeExecutionByToken(authHeader)
+	if owner == nil {
+		return nil, &Error{Status: http.StatusUnauthorized, Message: "Invalid or expired execution capability"}
+	}
+	digests := make([]string, len(items))
+	for i, item := range items {
+		if item.ChatID != "" {
+			return nil, invalid("Cannot combine chatId with an execution capability")
+		}
+		if item.RequestKey == "" {
+			return nil, invalid("A requestKey is required inside an active Lever execution")
+		}
+		digests[i] = hash(item)
+	}
+
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	owner.mu.Lock()
+	defer owner.mu.Unlock()
+	if a.closed || a.active[owner.run.ID] != owner || !owner.canCreateTopicsLocked() {
+		return nil, conflict("Topic creation requires an active interactive run with write or plan permissions")
+	}
+
+	existingByKey := make(map[string]model.CreatedTopic, len(owner.run.CreatedTopics))
+	for _, prev := range owner.run.CreatedTopics {
+		existingByKey[prev.RequestKey] = prev
+	}
+	batchHashByKey := make(map[string]string, len(items))
+	newCount := 0
+	for i, item := range items {
+		if prev, ok := existingByKey[item.RequestKey]; ok {
+			if prev.InputHash != digests[i] {
+				return nil, conflict("This request key already belongs to a different Topic creation")
+			}
+			continue
+		}
+		if prevHash, ok := batchHashByKey[item.RequestKey]; ok {
+			if prevHash != digests[i] {
+				return nil, conflict("This request key already belongs to a different Topic creation")
+			}
+			continue
+		}
+		batchHashByKey[item.RequestKey] = digests[i]
+		newCount++
+	}
+	if len(owner.run.CreatedTopics)+newCount > maxCreatedTopicsPerRun {
+		return nil, conflict(fmt.Sprintf("A single run can create at most %d topics", maxCreatedTopicsPerRun))
+	}
+
+	results := make([]TopicCreateResult, len(items))
+	if newCount == 0 {
+		for i, item := range items {
+			prev := existingByKey[item.RequestKey]
+			results[i] = TopicCreateResult{SessionID: prev.SessionID, ChatID: prev.ChatID, Title: prev.Title, Created: false}
+		}
+		return results, nil
+	}
+
+	next := owner.run
+	next.CreatedTopics = append([]model.CreatedTopic(nil), owner.run.CreatedTopics...)
+	createdInBatch := make(map[string]model.CreatedTopic, newCount)
+	err := a.Store.Write(ctx, func(tx *sql.Tx) error {
+		chat, err := store.Get[model.Chat](ctx, tx, "SELECT data FROM chats WHERE id=?", owner.run.ChatID)
+		if err != nil {
+			return err
+		}
+		if err := checkDesktopChat(chat); err != nil {
+			return err
+		}
+		agent, err := store.Get[model.Agent](ctx, tx, "SELECT data FROM agents WHERE id=?", chat.AgentID)
+		if err != nil {
+			return err
+		}
+		if agent.Archived {
+			return conflict("Agent is archived")
+		}
+		baseSelection := owner.session.Selection
+		if baseSelection.Provider == "" {
+			baseSelection, err = agentDefaultSelection(ctx, tx, agent)
+			if err != nil {
+				return err
+			}
+		}
+		for i, item := range items {
+			if prev, ok := existingByKey[item.RequestKey]; ok {
+				results[i] = TopicCreateResult{SessionID: prev.SessionID, ChatID: prev.ChatID, Title: prev.Title, Created: false}
+				continue
+			}
+			if prev, ok := createdInBatch[item.RequestKey]; ok {
+				results[i] = TopicCreateResult{SessionID: prev.SessionID, ChatID: prev.ChatID, Title: prev.Title, Created: false}
+				continue
+			}
+			session := model.Session{
+				ID:              ID(),
+				ChatID:          chat.ID,
+				AgentID:         agent.ID,
+				Kind:            "topic",
+				Title:           item.Title,
+				ProjectID:       owner.session.ProjectID,
+				Scope:           cloneScope(owner.session.Scope),
+				WorkingCopyID:   owner.session.WorkingCopyID,
+				WorkingCopyName: owner.session.WorkingCopyName,
+				Selection:       baseSelection,
+				CreatedAt:       now(),
+				Opening: &model.TopicOpening{
+					Brief:           item.Brief,
+					OriginRunID:     owner.run.ID,
+					OriginSessionID: owner.session.ID,
+					OriginTopic:     owner.session.Kind == "topic",
+				},
+			}
+			if item.CarryContext {
+				session.HandoffFrom = &model.SessionHandoff{
+					SessionID:    owner.session.ID,
+					Kind:         owner.session.Kind,
+					UpToSequence: owner.run.Sequence,
+					UpToRunID:    owner.run.ID,
+				}
+			}
+			if item.WorkingCopyID != "" {
+				group, err := a.selectGroupForTarget(ctx, tx, agent, session.ProjectID, item.WorkingCopyID)
+				if err != nil {
+					return err
+				}
+				session.WorkingCopyID = group.ID
+				session.WorkingCopyName = group.Name
+				session.Scope = group.Scope
+			}
+			if err := a.checkSessionScope(session); err != nil {
+				return err
+			}
+			if err := store.InsertTopic(tx, session, item.Brief); err != nil {
+				return err
+			}
+			receipt := model.CreatedTopic{
+				SessionID:  session.ID,
+				ChatID:     session.ChatID,
+				Title:      session.Title,
+				RequestKey: item.RequestKey,
+				InputHash:  digests[i],
+			}
+			createdInBatch[item.RequestKey] = receipt
+			next.CreatedTopics = append(next.CreatedTopics, receipt)
+			results[i] = TopicCreateResult{SessionID: session.ID, ChatID: session.ChatID, Title: session.Title, Created: true}
+		}
+		return store.SaveRunSnapshot(tx, &next)
+	})
+	if err != nil {
+		return nil, err
+	}
+	owner.run.CreatedTopics, owner.run.Items = next.CreatedTopics, next.Items
+	owner.syncCheckpointsLocked(time.Now())
+	return results, nil
+}
+
+func (a *App) createTopicsAsOperator(ctx context.Context, items []TopicCreateItem) ([]TopicCreateResult, error) {
+	for _, item := range items {
+		if item.ChatID == "" {
+			return nil, invalid("A Chat ID is required")
+		}
+	}
+	results := make([]TopicCreateResult, len(items))
+	err := a.Store.Write(ctx, func(tx *sql.Tx) error {
+		for i, item := range items {
+			chat, err := store.Get[model.Chat](ctx, tx, "SELECT data FROM chats WHERE id=?", item.ChatID)
+			if err != nil {
+				return err
+			}
+			if err := checkDesktopChat(chat); err != nil {
+				return err
+			}
+			agent, err := store.Get[model.Agent](ctx, tx, "SELECT data FROM agents WHERE id=?", chat.AgentID)
+			if err != nil {
+				return err
+			}
+			if agent.Archived {
+				return conflict("Agent is archived")
+			}
+			defaultSel, err := agentDefaultSelection(ctx, tx, agent)
+			if err != nil {
+				return err
+			}
+			session := model.Session{
+				ID:        ID(),
+				ChatID:    chat.ID,
+				AgentID:   agent.ID,
+				Kind:      "topic",
+				Title:     item.Title,
+				ProjectID: agent.Profile.ProjectID,
+				Scope:     cloneScope(agent.Profile.Scope),
+				Selection: defaultSel,
+				CreatedAt: now(),
+			}
+			if item.Brief != "" {
+				session.Opening = &model.TopicOpening{Brief: item.Brief}
+			}
+			if main, mainErr := store.Get[model.Session](ctx, tx, "SELECT data FROM sessions WHERE chat_id=? AND kind='main'", chat.ID); mainErr == nil {
+				session.ProjectID = main.ProjectID
+				session.Scope = cloneScope(main.Scope)
+				session.WorkingCopyID = main.WorkingCopyID
+				session.WorkingCopyName = main.WorkingCopyName
+				if main.Selection.Provider != "" {
+					session.Selection = main.Selection
+				}
+				if item.CarryContext {
+					var upTo int64
+					var upToRunID string
+					qErr := tx.QueryRowContext(ctx, `SELECT id, position FROM runs
+WHERE session_id=? AND position IS NOT NULL AND status NOT IN ('queued','steering','steered','cancelled','starting','running','waiting_user','cancelling')
+ORDER BY position DESC LIMIT 1`, main.ID).Scan(&upToRunID, &upTo)
+					if qErr == nil {
+						session.HandoffFrom = &model.SessionHandoff{
+							SessionID:    main.ID,
+							Kind:         main.Kind,
+							UpToSequence: upTo,
+							UpToRunID:    upToRunID,
+						}
+					} else if !errors.Is(qErr, sql.ErrNoRows) {
+						return qErr
+					}
+				}
+			} else if !errors.Is(mainErr, sql.ErrNoRows) {
+				return mainErr
+			}
+			if item.WorkingCopyID != "" {
+				group, err := a.selectGroupForTarget(ctx, tx, agent, session.ProjectID, item.WorkingCopyID)
+				if err != nil {
+					return err
+				}
+				session.WorkingCopyID = group.ID
+				session.WorkingCopyName = group.Name
+				session.Scope = group.Scope
+			}
+			if err := a.checkSessionScope(session); err != nil {
+				return err
+			}
+			if err := store.InsertTopic(tx, session, item.Brief); err != nil {
+				return err
+			}
+			results[i] = TopicCreateResult{SessionID: session.ID, ChatID: session.ChatID, Title: session.Title, Created: true}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return results, nil
+}
 
 func (a *App) CreateTopicFromRun(ctx context.Context, chatID, sourceRunID string) (model.SessionView, error) {
 	if sourceRunID == "" {

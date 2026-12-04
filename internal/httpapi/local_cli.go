@@ -1,7 +1,9 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,12 +25,142 @@ type cliRunView struct {
 	PendingRequests []model.Request `json:"pendingRequests,omitempty"`
 }
 
-func requireLocalOperator(w http.ResponseWriter, r *http.Request, message string) bool {
+func (s *Server) requireLocalOperator(w http.ResponseWriter, r *http.Request, message string) bool {
 	if r.Header.Get("Authorization") != "" {
 		respond(w, nil, &app.Error{Status: http.StatusForbidden, Message: message})
 		return false
 	}
+	if s.cliOperatorToken == "" || subtle.ConstantTimeCompare([]byte(r.Header.Get(localipc.OperatorHeader)), []byte(s.cliOperatorToken)) != 1 {
+		respond(w, nil, &app.Error{Status: http.StatusForbidden, Message: message})
+		return false
+	}
 	return true
+}
+
+func decodeTopicCreatePayload(w http.ResponseWriter, r *http.Request) ([]app.TopicCreateItem, bool, error) {
+	var raw json.RawMessage
+	if err := readLimit(w, r, &raw, 512<<10); err != nil {
+		return nil, false, err
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return nil, false, &app.Error{Status: http.StatusBadRequest, Message: "Provide at least one topic to create"}
+	}
+	if trimmed[0] == '[' {
+		var items []app.TopicCreateItem
+		dec := json.NewDecoder(bytes.NewReader(trimmed))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&items); err != nil {
+			return nil, true, &app.Error{Status: http.StatusBadRequest, Message: "Invalid JSON"}
+		}
+		return items, true, nil
+	}
+	var item app.TopicCreateItem
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&item); err != nil {
+		return nil, false, &app.Error{Status: http.StatusBadRequest, Message: "Invalid JSON"}
+	}
+	return []app.TopicCreateItem{item}, false, nil
+}
+
+func (s *Server) handleListTopicsCLI(w http.ResponseWriter, r *http.Request, requireExec bool) {
+	auth := strings.TrimSpace(r.Header.Get("Authorization"))
+	if requireExec {
+		if r.Header.Get("Origin") != "" || auth == "" {
+			respond(w, nil, &app.Error{Status: http.StatusUnauthorized, Message: "Invalid or expired execution capability"})
+			return
+		}
+	} else if auth == "" && !s.requireLocalOperator(w, r, "Topic listing requires a local operator or execution capability") {
+		return
+	}
+	limit := 0
+	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 || n > 100 {
+			respond(w, nil, &app.Error{Status: http.StatusBadRequest, Message: "limit must be between 1 and 100"})
+			return
+		}
+		limit = n
+	}
+	out, err := s.App.ListTopicsCLI(r.Context(), auth, app.ListTopicsCLIInput{
+		ChatID: r.URL.Query().Get("chat"),
+		Limit:  limit,
+	})
+	respond(w, out, err)
+}
+
+func (s *Server) handleCreateTopicsCLI(w http.ResponseWriter, r *http.Request, requireExec bool) {
+	auth := strings.TrimSpace(r.Header.Get("Authorization"))
+	if requireExec {
+		if r.Header.Get("Origin") != "" || auth == "" {
+			respond(w, nil, &app.Error{Status: http.StatusUnauthorized, Message: "Invalid or expired execution capability"})
+			return
+		}
+	} else if auth == "" && !s.requireLocalOperator(w, r, "Topic creation requires a local operator or execution capability") {
+		return
+	}
+	items, batch, err := decodeTopicCreatePayload(w, r)
+	if err != nil {
+		respond(w, nil, err)
+		return
+	}
+	results, err := s.App.CreateTopicsCLI(r.Context(), auth, items)
+	if err != nil {
+		respond(w, nil, err)
+		return
+	}
+	if batch {
+		respond(w, results, nil)
+		return
+	}
+	respond(w, results[0], nil)
+}
+
+func (s *Server) mountAgentCLIRoutes(mux *http.ServeMux) {
+	requireExec := func(w http.ResponseWriter, r *http.Request) (string, bool) {
+		auth := strings.TrimSpace(r.Header.Get("Authorization"))
+		if r.Header.Get("Origin") != "" || auth == "" {
+			respond(w, nil, &app.Error{Status: http.StatusUnauthorized, Message: "Invalid or expired execution capability"})
+			return "", false
+		}
+		return auth, true
+	}
+	mux.HandleFunc("GET /agent-cli/topics", func(w http.ResponseWriter, r *http.Request) {
+		s.handleListTopicsCLI(w, r, true)
+	})
+	mux.HandleFunc("POST /agent-cli/topics", func(w http.ResponseWriter, r *http.Request) {
+		s.handleCreateTopicsCLI(w, r, true)
+	})
+	mux.HandleFunc("POST /agent-cli/context/find", func(w http.ResponseWriter, r *http.Request) {
+		auth, ok := requireExec(w, r)
+		if !ok {
+			return
+		}
+		var input app.FindContextCLIInput
+		if err := readLimit(w, r, &input, 32<<10); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		out, err := s.App.FindChatContextCLI(r.Context(), auth, input)
+		respond(w, out, err)
+	})
+	mux.HandleFunc("POST /agent-cli/context/read", func(w http.ResponseWriter, r *http.Request) {
+		auth, ok := requireExec(w, r)
+		if !ok {
+			return
+		}
+		var input app.ReadContextCLIInput
+		if err := readLimit(w, r, &input, 32<<10); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		out, err := s.App.ReadChatContextCLI(r.Context(), auth, input)
+		respond(w, out, err)
+	})
+	mux.HandleFunc("/agent-cli/", func(w http.ResponseWriter, r *http.Request) {
+		respond(w, nil, &app.Error{Status: http.StatusForbidden, Message: "This command is not available with an execution capability"})
+	})
 }
 
 func isCLIWaitDone(view cliRunView) bool {
@@ -62,17 +194,23 @@ func (s *Server) StartLocalCLI(desktop http.Handler) error {
 	if s.localCLI != nil {
 		return nil
 	}
-	l, err := localipc.Listen(s.App.Store.Dir)
-	if err != nil {
+	opToken := app.ID() + app.ID()
+	if err := localipc.WriteOperatorToken(s.App.Store.Dir, opToken); err != nil {
 		return err
 	}
+	l, err := localipc.Listen(s.App.Store.Dir)
+	if err != nil {
+		localipc.RemoveOperatorToken(s.App.Store.Dir)
+		return err
+	}
+	s.cliOperatorToken = opToken
+	requireLocalOperator := s.requireLocalOperator
 	a := s.App
 	mux := http.NewServeMux()
 	if s.Remote != nil {
 		handler := s.Remote.Handler()
 		mux.HandleFunc("POST /remote", func(w http.ResponseWriter, r *http.Request) {
-			if r.Header.Get("Authorization") != "" {
-				http.Error(w, "device management requires a local operator", 403)
+			if !requireLocalOperator(w, r, "device management requires a local operator") {
 				return
 			}
 			handler.ServeHTTP(w, r)
@@ -204,10 +342,10 @@ func (s *Server) StartLocalCLI(desktop http.Handler) error {
 		mux.Handle("POST /desktop/restart", desktop)
 	}
 	mux.HandleFunc("GET /agents", func(w http.ResponseWriter, r *http.Request) {
+		if !requireLocalOperator(w, r, "Agent management requires a local operator") {
+			return
+		}
 		if r.URL.Query().Get("full") == "true" {
-			if !requireLocalOperator(w, r, "Agent management requires a local operator") {
-				return
-			}
 			where := " WHERE json_extract(data,'$.archived') IS NOT 1"
 			if r.URL.Query().Get("archived") == "true" {
 				where = ""
@@ -275,6 +413,9 @@ FROM agents WHERE json_extract(data,'$.archived') IS NOT 1 ORDER BY json_extract
 		respond(w, catalog, err)
 	})
 	mux.HandleFunc("POST /agents/{id}/work-items", func(w http.ResponseWriter, r *http.Request) {
+		if !requireLocalOperator(w, r, "Work item commands require a local operator") {
+			return
+		}
 		var input model.WorkItemInput
 		if err := readLimit(w, r, &input, 256<<10); err != nil {
 			respond(w, nil, err)
@@ -753,22 +894,36 @@ ORDER BY json_extract(c.data,'$.updatedAt') DESC, c.rowid DESC LIMIT ?`, agentID
 			}
 		}
 	})
+	mux.HandleFunc("GET /topics", func(w http.ResponseWriter, r *http.Request) {
+		s.handleListTopicsCLI(w, r, false)
+	})
+	mux.HandleFunc("POST /topics", func(w http.ResponseWriter, r *http.Request) {
+		s.handleCreateTopicsCLI(w, r, false)
+	})
 	mux.HandleFunc("POST /context/find", func(w http.ResponseWriter, r *http.Request) {
+		auth := strings.TrimSpace(r.Header.Get("Authorization"))
+		if auth == "" && !requireLocalOperator(w, r, "Context lookup requires a local operator or execution capability") {
+			return
+		}
 		var input app.FindContextCLIInput
 		if err := readLimit(w, r, &input, 32<<10); err != nil {
 			respond(w, nil, err)
 			return
 		}
-		out, err := a.FindChatContextCLI(r.Context(), r.Header.Get("Authorization"), input)
+		out, err := a.FindChatContextCLI(r.Context(), auth, input)
 		respond(w, out, err)
 	})
 	mux.HandleFunc("POST /context/read", func(w http.ResponseWriter, r *http.Request) {
+		auth := strings.TrimSpace(r.Header.Get("Authorization"))
+		if auth == "" && !requireLocalOperator(w, r, "Context reading requires a local operator or execution capability") {
+			return
+		}
 		var input app.ReadContextCLIInput
 		if err := readLimit(w, r, &input, 32<<10); err != nil {
 			respond(w, nil, err)
 			return
 		}
-		out, err := a.ReadChatContextCLI(r.Context(), r.Header.Get("Authorization"), input)
+		out, err := a.ReadChatContextCLI(r.Context(), auth, input)
 		respond(w, out, err)
 	})
 	local := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, MaxHeaderBytes: 32 << 10}
@@ -785,6 +940,10 @@ func (s *Server) CloseLocalCLI(ctx context.Context) error {
 	if s.localCLI == nil {
 		return nil
 	}
+	defer func() {
+		localipc.RemoveOperatorToken(s.App.Store.Dir)
+		s.cliOperatorToken = ""
+	}()
 	if err := s.localCLI.Shutdown(ctx); err != nil {
 		_ = s.localCLI.Close()
 		return err

@@ -1650,6 +1650,15 @@ export interface SessionHandoff {
   upToSequence: number /* int64 */;
   upToRunId?: string;
 }
+/**
+ * TopicOpening stores the initial brief and origin for a standalone Topic created without an opening turn.
+ */
+export interface TopicOpening {
+  brief: string;
+  originRunId?: string;
+  originSessionId?: string;
+  originTopic?: boolean;
+}
 export interface Session extends Scope {
   runtime?: SessionRuntime;
   projectId?: string;
@@ -1670,6 +1679,7 @@ export interface Session extends Scope {
   delegationMaxDepth?: number /* int */;
   delegationChain?: string[];
   sourceRunId?: string;
+  opening?: TopicOpening;
   handoffFrom?: SessionHandoff;
   comparison?: ComparisonOrigin;
   queuePaused?: boolean;
@@ -1750,6 +1760,16 @@ export interface CreatedAgent {
   requestKey: string;
   inputHash: string;
 }
+/**
+ * CreatedTopic records the result and idempotency key of a Topic creation in a Run.
+ */
+export interface CreatedTopic {
+  sessionId: string;
+  chatId: string;
+  title: string;
+  requestKey: string;
+  inputHash: string;
+}
 export interface Run {
   id: string;
   sessionId: string;
@@ -1779,6 +1799,7 @@ export interface Run {
   items: Item[];
   stepCount?: number /* int */; // Omitted non-text/non-user steps count when projected lazily.
   createdAgents?: CreatedAgent[];
+  createdTopics?: CreatedTopic[];
   error?: string;
   createdAt: string;
   startedAt?: string;

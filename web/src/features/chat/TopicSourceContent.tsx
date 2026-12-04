@@ -1,5 +1,7 @@
+import { CornerUpLeft, MessagesCircle } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import type { Agent, Session, TopicSource } from "@/api/types.gen";
+import type { Agent, Session, TopicOpening, TopicSource } from "@/api/types.gen";
+import { Button } from "@/components/ui/button";
 import {
   Message,
   MessageContent,
@@ -10,7 +12,72 @@ import { AgentAvatar } from "@/features/agents/AgentAvatar";
 import { ChatResponse, type OpenChatFile } from "./ChatResponse";
 import { stripCitationMarkers } from "./chatCitations";
 import { MessageActions, type MessageActionHandlers } from "./MessageActions";
+import type { OpenRun } from "./DelegatedTasks";
 import { UserMessage } from "./UserMessage";
+
+export function TopicOpeningContent({
+  opening,
+  session,
+  onOpenFile,
+  onOpenRun,
+}: {
+  opening: TopicOpening;
+  session: Session;
+  onOpenFile: OpenChatFile;
+  onOpenRun: OpenRun;
+}) {
+  const { t } = useTranslation();
+  const brief = opening.brief.trim();
+  if (!brief) return null;
+  return (
+    <MessageScrollerItem
+      className="run-content"
+      role="group"
+      aria-label={t("chat.topicOpening")}
+    >
+      <div className="rounded-xl border border-border/70 bg-(--panel-background) px-4 py-3.5">
+        <div className="mb-2 flex items-center justify-between gap-2">
+          <span className="flex min-w-0 items-center gap-1.5 text-xs font-medium text-muted-foreground">
+            <MessagesCircle className="size-3.5 shrink-0" aria-hidden />
+            <span className="truncate">{t("chat.topicOpening")}</span>
+          </span>
+          {opening.originSessionId && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="h-7 shrink-0 px-2 text-xs text-muted-foreground"
+              onClick={() =>
+                onOpenRun(
+                  {
+                    chatId: session.chatId,
+                    sessionId: opening.originSessionId ?? "",
+                    runId: opening.originRunId ?? "",
+                    agentId: session.agentId,
+                    topic: Boolean(opening.originTopic),
+                  },
+                  t("chat.backToTopicOrigin"),
+                )
+              }
+            >
+              <CornerUpLeft data-icon="inline-start" />
+              {t("chat.backToTopicOrigin")}
+            </Button>
+          )}
+        </div>
+        <div className="message-body">
+          <ChatResponse
+            runId={opening.originRunId || session.id}
+            text={brief}
+            running={false}
+            session={session}
+            onOpenFile={onOpenFile}
+          />
+        </div>
+      </div>
+    </MessageScrollerItem>
+  );
+}
 
 export function TopicSourceContent({
   source,

@@ -67,10 +67,22 @@ func TestComparisonSharesSelectedSkillAcrossRuntimes(t *testing.T) {
 				t.Fatalf("Antigravity did not receive the native Skill and complete prompt: %s", prompt)
 			}
 			dirs, _ := receipt["directories"].([]any)
-			if len(dirs) != 1 {
+			var refDir string
+			for _, raw := range dirs {
+				dir, _ := raw.(string)
+				base := filepath.Base(dir)
+				switch {
+				case strings.HasPrefix(base, "skill-refs-") && refDir == "":
+					refDir = dir
+				case base == "agent-skills":
+				default:
+					t.Fatalf("unexpected session Skill directory in %v", dirs)
+				}
+			}
+			if refDir == "" {
 				t.Fatalf("expected a session Skill directory, got %v", dirs)
 			}
-			packageDir := filepath.Join(dirs[0].(string), ".agents", "skills", command[1:])
+			packageDir := filepath.Join(refDir, ".agents", "skills", command[1:])
 			manifest, err := os.ReadFile(filepath.Join(packageDir, model.SkillEntry))
 			if err != nil || !strings.Contains(string(manifest), "# check-ideas") {
 				t.Fatalf("native command resolved the wrong manifest: %q, %v", manifest, err)

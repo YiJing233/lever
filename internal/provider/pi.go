@@ -32,6 +32,10 @@ func startPi(path string, config model.Provider, cwd string, extraEnv []string, 
 		cmd.Env = replaceEnv(cmd.Env, extraEnv)
 	}
 	if sandbox != nil {
+		if cliURL, cliToken := directAgentCLIEndpoint(sandbox.MCPURL, sandbox.ContextToken); cliURL != "" {
+			dataDir := sandbox.LeverDataDir
+			applyAgentCLIEnv(cmd, agentCLIEnvSpec{dataDir: dataDir, url: cliURL, token: cliToken})
+		}
 		cleanup := wrapProviderCommand(cmd, *sandbox)
 		defer cleanup()
 	}

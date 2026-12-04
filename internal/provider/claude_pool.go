@@ -206,6 +206,7 @@ type claudeResident struct {
 	commands       []model.Reference
 	contextWindows map[string]int64
 	mcpRelay       *claudeMCPRelay
+	cliRelay       *agentCLIRelay
 	reqSeq         atomic.Uint64
 	parkedAt       time.Time
 
@@ -311,6 +312,9 @@ func (r *claudeResident) closeProcess() {
 		}
 		if r.mcpRelay != nil {
 			r.mcpRelay.close()
+		}
+		if r.cliRelay != nil {
+			r.cliRelay.close()
 		}
 	})
 }

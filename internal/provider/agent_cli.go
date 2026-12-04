@@ -1,0 +1,279 @@
+package provider
+
+import (
+	"context"
+	"crypto/subtle"
+	"net"
+	"net/http"
+	"net/http/httputil"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+type agentCLIEnvSpec struct {
+	dataDir string
+	url     string
+	token   string
+}
+
+type agentCLIEnvKey struct{}
+
+func withAgentCLIEnv(ctx context.Context, spec agentCLIEnvSpec) context.Context {
+	if spec.url == "" && spec.dataDir == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, agentCLIEnvKey{}, spec)
+}
+
+func agentCLIEnvFromContext(ctx context.Context) (agentCLIEnvSpec, bool) {
+	if ctx == nil {
+		return agentCLIEnvSpec{}, false
+	}
+	spec, ok := ctx.Value(agentCLIEnvKey{}).(agentCLIEnvSpec)
+	return spec, ok
+}
+
+func agentCLIBaseURL(mcpURL string) (*url.URL, error) {
+	parsed, err := url.Parse(strings.TrimSpace(mcpURL))
+	if err != nil || parsed.Scheme != "http" || parsed.Host == "" || parsed.User != nil {
+		return nil, http.ErrNotSupported
+	}
+	base := *parsed
+	base.Path = strings.TrimSuffix(strings.TrimRight(base.Path, "/"), "/mcp") + "/agent-cli"
+	base.RawPath = ""
+	base.RawQuery = ""
+	base.Fragment = ""
+	return &base, nil
+}
+
+func allowedAgentCLIRoute(method, path string) bool {
+	switch path {
+	case "/topics":
+		return method == http.MethodGet || method == http.MethodPost
+	case "/context/find", "/context/read":
+		return method == http.MethodPost
+	default:
+		return false
+	}
+}
+
+// agentCLIRelay gives a resident provider subprocess a stable loopback endpoint
+// and secret whose upstream per-turn execution token rotates across turns.
+type agentCLIRelay struct {
+	addr   string
+	secret string
+	server *http.Server
+
+	mu     sync.RWMutex
+	target *url.URL
+	token  string
+}
+
+func newAgentCLIRelay(mcpURL, contextToken string) (*agentCLIRelay, error) {
+	base, err := agentCLIBaseURL(mcpURL)
+	if err != nil {
+		return nil, err
+	}
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return nil, err
+	}
+	relay := &agentCLIRelay{
+		addr:   l.Addr().String(),
+		secret: uuid.NewString() + uuid.NewString(),
+		target: base,
+		token:  contextToken,
+	}
+	proxy := &httputil.ReverseProxy{
+		Transport: &http.Transport{DisableKeepAlives: true},
+		Rewrite: func(r *httputil.ProxyRequest) {
+			relay.mu.RLock()
+			target, token := relay.target, relay.token
+			relay.mu.RUnlock()
+			if target == nil {
+				return
+			}
+			r.Out.URL.Scheme = target.Scheme
+			r.Out.URL.Host = target.Host
+			r.Out.URL.Path = target.Path + r.In.URL.Path
+			r.Out.URL.RawPath = ""
+			r.Out.URL.RawQuery = r.In.URL.RawQuery
+			r.Out.Host = target.Host
+			r.Out.Header.Set("Authorization", "Bearer "+token)
+			r.Out.Header.Del("X-Lever-Operator")
+		},
+	}
+	relay.server = &http.Server{
+		Addr:              relay.addr,
+		ReadHeaderTimeout: 5 * time.Second,
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Host != relay.addr || r.Header.Get("Origin") != "" ||
+				subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+relay.secret)) != 1 {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte(`{"error":"Invalid execution capability"}`))
+				return
+			}
+			if !allowedAgentCLIRoute(r.Method, r.URL.Path) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte(`{"error":"This CLI command requires a local operator"}`))
+				return
+			}
+			relay.mu.RLock()
+			active := relay.target != nil && relay.token != ""
+			relay.mu.RUnlock()
+			if !active {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = w.Write([]byte(`{"error":"No active execution"}`))
+				return
+			}
+			proxy.ServeHTTP(w, r)
+		}),
+	}
+	go func() { _ = relay.server.Serve(l) }()
+	return relay, nil
+}
+
+func (r *agentCLIRelay) endpoint() (rawURL, token string) {
+	return "http://" + r.addr, r.secret
+}
+
+func hasAgentCLIEndpoint(mcpURL, contextToken string) bool {
+	if strings.TrimSpace(contextToken) == "" {
+		return false
+	}
+	_, err := agentCLIBaseURL(mcpURL)
+	return err == nil
+}
+
+func (r *agentCLIRelay) set(mcpURL, contextToken string) error {
+	if !hasAgentCLIEndpoint(mcpURL, contextToken) {
+		r.clear()
+		return nil
+	}
+	base, err := agentCLIBaseURL(mcpURL)
+	if err != nil {
+		return err
+	}
+	r.mu.Lock()
+	r.target, r.token = base, contextToken
+	r.mu.Unlock()
+	return nil
+}
+
+func (r *agentCLIRelay) clear() {
+	r.mu.Lock()
+	r.target, r.token = nil, ""
+	r.mu.Unlock()
+}
+
+func (r *agentCLIRelay) close() {
+	r.clear()
+	if r.server != nil {
+		_ = r.server.Close()
+	}
+}
+
+func directAgentCLIEndpoint(mcpURL, contextToken string) (string, string) {
+	if mcpURL == "" || contextToken == "" {
+		return "", ""
+	}
+	base, err := agentCLIBaseURL(mcpURL)
+	if err != nil {
+		return "", ""
+	}
+	return base.String(), contextToken
+}
+
+func ensureLeverCLIShim(leverDataDir string) string {
+	if strings.TrimSpace(leverDataDir) == "" {
+		return ""
+	}
+	exe, err := os.Executable()
+	if err != nil || exe == "" {
+		return ""
+	}
+	binDir := filepath.Join(leverDataDir, "tools", "bin")
+	if err := os.MkdirAll(binDir, 0755); err != nil {
+		return ""
+	}
+	name := "lever"
+	var content []byte
+	mode := os.FileMode(0755)
+	if runtime.GOOS == "windows" {
+		name = "lever.cmd"
+		content = []byte("@echo off\r\n\"" + strings.ReplaceAll(exe, "\"", "\"\"") + "\" %*\r\n")
+		mode = 0644
+	} else {
+		escaped := strings.ReplaceAll(exe, "'", `'\''`)
+		content = []byte("#!/bin/sh\nexec '" + escaped + "' \"$@\"\n")
+	}
+	target := filepath.Join(binDir, name)
+	if existing, err := os.ReadFile(target); err == nil && string(existing) == string(content) {
+		return binDir
+	}
+	tmp, err := os.CreateTemp(binDir, ".lever-shim-*")
+	if err != nil {
+		return ""
+	}
+	tmpPath := tmp.Name()
+	if err := tmp.Chmod(mode); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return ""
+	}
+	if _, err := tmp.Write(content); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return ""
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return ""
+	}
+	if err := os.Rename(tmpPath, target); err != nil {
+		_ = os.Remove(tmpPath)
+		return ""
+	}
+	return binDir
+}
+
+func prependPathEnv(env []string, dir string) []string {
+	if dir == "" {
+		return env
+	}
+	cur := envValue(env, "PATH")
+	if cur != "" {
+		if slices.Contains(filepath.SplitList(cur), dir) {
+			return env
+		}
+		return setEnv(env, "PATH="+dir+string(os.PathListSeparator)+cur)
+	}
+	return setEnv(env, "PATH="+dir)
+}
+
+func applyAgentCLIEnv(cmd *exec.Cmd, spec agentCLIEnvSpec) {
+	if spec.url == "" || spec.token == "" {
+		return
+	}
+	env := cmd.Env
+	if len(env) == 0 {
+		env = os.Environ()
+	}
+	env = setEnv(env, "LEVER_AGENT_URL="+spec.url, "LEVER_EXECUTION_TOKEN="+spec.token)
+	if binDir := ensureLeverCLIShim(spec.dataDir); binDir != "" {
+		env = prependPathEnv(env, binDir)
+	}
+	cmd.Env = env
+}

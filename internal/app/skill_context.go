@@ -50,9 +50,11 @@ func prepareSkillContext(plan *provider.SkillPlan, entries []skillCatalogEntry, 
 	root := skillContextDirectory(plan.Assets)
 	const catalog = "index.json"
 	const inlineLimit = 8 << 10
+	prevCatalog, prevErr := os.ReadFile(filepath.Join(root, catalog))
+	hadCatalog := prevErr == nil && len(bytes.TrimSpace(prevCatalog)) > 2
 	if len(entries) == 0 {
 		_, err := os.Lstat(root)
-		if errors.Is(err, os.ErrNotExist) && len(plan.Disabled) == 0 {
+		if errors.Is(err, os.ErrNotExist) && len(plan.Disabled) == 0 && !(antigravity && len(plan.Bundled) != 0) {
 			return nil
 		}
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -116,7 +118,9 @@ func prepareSkillContext(plan *provider.SkillPlan, entries []skillCatalogEntry, 
 	const instructions = "These are the supplemental Skills enabled for this Agent on this turn, replacing previous Lever skill catalogs. When a Skill matches the task, read its SKILL.md at the listed path and use its accompanying files relative to that path."
 	switch {
 	case len(entries) == 0:
-		plan.Context = "No supplemental Lever Skills are enabled for this turn. This replaces previous Lever skill catalogs."
+		if hadCatalog {
+			plan.Context = "No supplemental Lever Skills are enabled for this turn. This replaces previous Lever skill catalogs."
+		}
 	case len(data) <= inlineLimit:
 		plan.Context = instructions + "\n" + string(data)
 	default:

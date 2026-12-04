@@ -336,6 +336,42 @@ export function RunMessages({
               </Button>
             );
           })}
+          {run.createdTopics?.map(({ sessionId, chatId, title }) => (
+            <Button
+              key={sessionId}
+              type="button"
+              variant="outline"
+              className="h-auto min-h-11 w-full justify-start gap-2 bg-(--panel-background) px-3 py-2 text-left whitespace-normal"
+              onClick={() =>
+                onOpenRun(
+                  {
+                    chatId,
+                    sessionId,
+                    runId: "",
+                    agentId: agent.id,
+                    topic: true,
+                  },
+                  title,
+                  {
+                    sourceSessionId:
+                      session.kind === "topic" ? session.id : undefined,
+                  },
+                )
+              }
+            >
+              <MessagesCircle
+                className="size-4 shrink-0 text-muted-foreground"
+                aria-hidden
+              />
+              <span className="min-w-0 flex-1 wrap-break-word">
+                {t("chat.createdTopic", { title })}
+              </span>
+              <span className="flex shrink-0 items-center gap-1 whitespace-nowrap text-xs text-muted-foreground">
+                {t("chat.openCreatedTopic")}
+                <ArrowUpRight className="size-3.5" aria-hidden />
+              </span>
+            </Button>
+          ))}
           <DelegatedTasks
             runs={delegatedRuns}
             approvals={delegateApprovals}

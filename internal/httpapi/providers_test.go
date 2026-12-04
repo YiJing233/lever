@@ -488,7 +488,8 @@ func TestDeepSeekHarnessUsesBuiltInACPProfile(t *testing.T) {
 	args := second["args"].([]any)
 	if len(args) != 4 || !slices.Equal(args[:3], []any{"--profile", "acp", "--patch"}) ||
 		second["native"] != first["native"] || second["model"] != `["deepseek-official","deepseek-flash"]` ||
-		second["images"] != float64(1) || !slices.Equal(second["history"].([]any), []any{"dsh first", second["input"]}) {
+		second["images"] != float64(1) || !strings.HasPrefix(first["input"].(string), "dsh first") ||
+		!slices.Equal(second["history"].([]any), []any{first["input"], second["input"]}) {
 		t.Fatal(first, second)
 	}
 

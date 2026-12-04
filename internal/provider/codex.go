@@ -80,6 +80,17 @@ func codex(ctx context.Context, in Input, sink Sink) (err error) {
 				prev = nil
 			}
 			if prev != nil {
+				if prev.cliRelay != nil {
+					if err := prev.cliRelay.set(in.MCPURL, in.ContextToken); err != nil {
+						prev.close()
+						prev = nil
+					}
+				} else if hasAgentCLIEndpoint(in.MCPURL, in.ContextToken) {
+					prev.close()
+					prev = nil
+				}
+			}
+			if prev != nil {
 				res = prev
 				reused = true
 			}
@@ -102,11 +113,36 @@ func codex(ctx context.Context, in Input, sink Sink) (err error) {
 				return err
 			}
 		}
+		var cliRelay *agentCLIRelay
+		dataDir := in.LeverDataDir
+		if dataDir == "" {
+			dataDir = stateDir
+		}
+		var cliSpec agentCLIEnvSpec
+		if hasAgentCLIEndpoint(in.MCPURL, in.ContextToken) {
+			if poolEnabled {
+				cliRelay, err = newAgentCLIRelay(in.MCPURL, in.ContextToken)
+				if err != nil {
+					if relay != nil {
+						relay.close()
+					}
+					return err
+				}
+				cliURL, cliToken := cliRelay.endpoint()
+				cliSpec = agentCLIEnvSpec{dataDir: dataDir, url: cliURL, token: cliToken}
+			} else if cliURL, cliToken := directAgentCLIEndpoint(in.MCPURL, in.ContextToken); cliURL != "" {
+				cliSpec = agentCLIEnvSpec{dataDir: dataDir, url: cliURL, token: cliToken}
+			}
+		}
+		applyAgentCLIEnv(cmd, cliSpec)
 		cleanupSandbox := wrapProviderCommand(cmd, in)
 		proc, startErr := device.Start(cmd)
 		if startErr != nil {
 			if relay != nil {
 				relay.close()
+			}
+			if cliRelay != nil {
+				cliRelay.close()
 			}
 			cleanupSandbox()
 			return startErr
@@ -118,6 +154,7 @@ func codex(ctx context.Context, in Input, sink Sink) (err error) {
 			roots:          roots,
 			fingerprint:    fp,
 			mcpRelay:       relay,
+			cliRelay:       cliRelay,
 			cleanupSandbox: cleanupSandbox,
 		}
 	}
@@ -145,6 +182,9 @@ func codex(ctx context.Context, in Input, sink Sink) (err error) {
 		if poolEnabled && err == nil && outcome == nil && terminal && !interrupted.Load() && ctx.Err() == nil && !goal.active() && threadID != "" && res.alive() {
 			if res.mcpRelay != nil {
 				res.mcpRelay.clear()
+			}
+			if res.cliRelay != nil {
+				res.cliRelay.clear()
 			}
 			res.threadID = threadID
 			defaultCodexPool.park(stateDir, in.Session.ID, res)

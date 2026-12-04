@@ -136,6 +136,17 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 						return err
 					}
 				}
+				if prev.cliRelay != nil {
+					if err := prev.cliRelay.set(in.MCPURL, in.ContextToken); err != nil {
+						prev.close()
+						return err
+					}
+				} else if hasAgentCLIEndpoint(in.MCPURL, in.ContextToken) {
+					prev.close()
+					prev = nil
+				}
+			}
+			if prev != nil {
 				r, reused = prev, true
 			}
 		} else {
@@ -174,14 +185,35 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 			}
 			args = append(args, "--mcp-config", relay.configPath)
 		}
+		var cliRelay *agentCLIRelay
+		var cliSpec agentCLIEnvSpec
+		if hasAgentCLIEndpoint(in.MCPURL, in.ContextToken) {
+			cliRelay, err = newAgentCLIRelay(in.MCPURL, in.ContextToken)
+			if err != nil {
+				if relay != nil {
+					relay.close()
+				}
+				return err
+			}
+			cliURL, cliToken := cliRelay.endpoint()
+			dataDir := in.LeverDataDir
+			if dataDir == "" {
+				dataDir = stateDir
+			}
+			cliSpec = agentCLIEnvSpec{dataDir: dataDir, url: cliURL, token: cliToken}
+		}
 		cmd := device.Command(path, in.Provider.Args...)
 		cmd.Args = append(cmd.Args, args...)
 		if err := applyProfile(cmd, in.Provider); err != nil {
 			if relay != nil {
 				relay.close()
 			}
+			if cliRelay != nil {
+				cliRelay.close()
+			}
 			return err
 		}
+		applyAgentCLIEnv(cmd, cliSpec)
 		cmd.Dir = cwd
 		cleanupSandbox := wrapProviderCommand(cmd, in)
 		p, err := device.Start(cmd)
@@ -189,6 +221,9 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 		if err != nil {
 			if relay != nil {
 				relay.close()
+			}
+			if cliRelay != nil {
+				cliRelay.close()
 			}
 			return err
 		}
@@ -200,6 +235,7 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 			fingerprint: fingerprint,
 			permission:  nativePermission,
 			mcpRelay:    relay,
+			cliRelay:    cliRelay,
 		}
 	}
 
@@ -222,6 +258,9 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 		stopWatch()
 		if r.mcpRelay != nil {
 			r.mcpRelay.clear()
+		}
+		if r.cliRelay != nil {
+			r.cliRelay.clear()
 		}
 		if canPark && outcome == nil && ctx.Err() == nil && !watchTriggered.Load() &&
 			in.Session.ID != "" && nativeID != "" && r.alive() {

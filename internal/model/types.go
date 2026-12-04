@@ -616,6 +616,14 @@ type SessionHandoff struct {
 	UpToRunID    string `json:"upToRunId,omitempty"`
 }
 
+// TopicOpening stores the initial brief and origin for a standalone Topic created without an opening turn.
+type TopicOpening struct {
+	Brief           string `json:"brief"`
+	OriginRunID     string `json:"originRunId,omitempty"`
+	OriginSessionID string `json:"originSessionId,omitempty"`
+	OriginTopic     bool   `json:"originTopic,omitempty"`
+}
+
 type Session struct {
 	Runtime            *SessionRuntime `json:"runtime,omitempty"`
 	ProjectID          string          `json:"projectId,omitempty"`
@@ -637,6 +645,7 @@ type Session struct {
 	DelegationMaxDepth int                     `json:"delegationMaxDepth,omitempty"`
 	DelegationChain    []string                `json:"delegationChain,omitempty"`
 	SourceRunID        string                  `json:"sourceRunId,omitempty"`
+	Opening            *TopicOpening           `json:"opening,omitempty"`
 	HandoffFrom        *SessionHandoff         `json:"handoffFrom,omitempty"`
 	Comparison         *ComparisonOrigin       `json:"comparison,omitempty"`
 	QueuePaused        bool                    `json:"queuePaused,omitempty"`
@@ -737,6 +746,15 @@ type CreatedAgent struct {
 	InputHash  string `json:"inputHash"`
 }
 
+// CreatedTopic records the result and idempotency key of a Topic creation in a Run.
+type CreatedTopic struct {
+	SessionID  string `json:"sessionId"`
+	ChatID     string `json:"chatId"`
+	Title      string `json:"title"`
+	RequestKey string `json:"requestKey"`
+	InputHash  string `json:"inputHash"`
+}
+
 type Run struct {
 	ID                      string         `json:"id"`
 	SessionID               string         `json:"sessionId"`
@@ -766,6 +784,7 @@ type Run struct {
 	Items                   []Item         `json:"items"`
 	StepCount               int            `json:"stepCount,omitempty"` // Omitted non-text/non-user steps count when projected lazily.
 	CreatedAgents           []CreatedAgent `json:"createdAgents,omitempty"`
+	CreatedTopics           []CreatedTopic `json:"createdTopics,omitempty"`
 	Error                   string         `json:"error,omitempty"`
 	CreatedAt               string         `json:"createdAt"`
 	StartedAt               string         `json:"startedAt,omitempty"`

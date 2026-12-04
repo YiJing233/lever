@@ -11,6 +11,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -19,13 +20,17 @@ import (
 	"lever/internal/model"
 )
 
-const executionTokenEnv = "LEVER_EXECUTION_TOKEN"
+const (
+	executionTokenEnv = "LEVER_EXECUTION_TOKEN"
+	agentURLEnv       = "LEVER_AGENT_URL"
+)
 
 const UsageText = `Usage: lever [server flags]
        lever serve [--listen HOST:PORT] [--advertise HOST:PORT] [--json]
        lever agent list|get|create|update [flags]
        lever providers list|models [flags]
        lever chat list|create|send [flags]
+       lever topic list|create [flags]
        lever run get|wait|stop|pause|resume|answer [flags]
        lever context find|read [flags]
        lever automations list|get|create|update|enable|disable|archive|run|history|emit|import-codex [flags]
@@ -56,6 +61,8 @@ func RunWithInput(args []string, dataDir string, in io.Reader, out, errOut io.Wr
 		return true, runAutomations(args[1:], dataDir, in, out, errOut)
 	case "chat":
 		return true, runChat(args[1:], dataDir, in, out, errOut)
+	case "topic":
+		return true, runTopic(args[1:], dataDir, in, out, errOut)
 	case "run":
 		return true, runRun(args[1:], dataDir, out, errOut)
 	case "context":
@@ -209,17 +216,48 @@ func readJSONArg(raw string, in io.Reader, limit int64, dst any) error {
 	return nil
 }
 
+type operatorRoundTripper struct {
+	base    http.RoundTripper
+	dataDir string
+}
+
+func (t operatorRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Header.Get("Authorization") == "" && strings.TrimSpace(os.Getenv(executionTokenEnv)) == "" {
+		if op := localipc.ReadOperatorToken(t.dataDir); op != "" {
+			clone := req.Clone(req.Context())
+			clone.Header.Set(localipc.OperatorHeader, op)
+			req = clone
+		}
+	}
+	return t.base.RoundTrip(req)
+}
+
 func ipcClient(dataDir string, timeout time.Duration) http.Client {
 	return http.Client{
 		Timeout:       timeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-		Transport: &http.Transport{
-			DisableKeepAlives: true,
-			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-				return localipc.Dial(ctx, dataDir)
+		Transport: operatorRoundTripper{
+			dataDir: dataDir,
+			base: &http.Transport{
+				DisableKeepAlives: true,
+				DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+					return localipc.Dial(ctx, dataDir)
+				},
 			},
 		},
 	}
+}
+
+func agentEndpointURL(rawBase, path string) (string, error) {
+	u, err := url.Parse(rawBase)
+	if err != nil || u.Scheme != "http" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Port() == "" {
+		return "", errors.New("invalid LEVER_AGENT_URL")
+	}
+	host := u.Hostname()
+	if ip := net.ParseIP(host); (ip == nil || !ip.IsLoopback()) && !strings.EqualFold(host, "localhost") {
+		return "", errors.New("LEVER_AGENT_URL must target a loopback address")
+	}
+	return strings.TrimRight(rawBase, "/") + path, nil
 }
 
 func request(dataDir, method, path, token string, input any, out io.Writer) error {
@@ -261,7 +299,29 @@ func requestRaw(ctx context.Context, dataDir, method, path, token string, header
 		}
 		body = bytes.NewReader(data)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, "http://lever"+path, body)
+	targetURL := "http://lever" + path
+	var client http.Client
+	if agentBase := strings.TrimSpace(os.Getenv(agentURLEnv)); agentBase != "" {
+		if token == "" {
+			token = strings.TrimSpace(os.Getenv(executionTokenEnv))
+		}
+		if token == "" {
+			return nil, errors.New("Lever: LEVER_EXECUTION_TOKEN is required when LEVER_AGENT_URL is set")
+		}
+		resolved, err := agentEndpointURL(agentBase, path)
+		if err != nil {
+			return nil, err
+		}
+		targetURL = resolved
+		client = http.Client{
+			Timeout:       timeout,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+			Transport:     &http.Transport{DisableKeepAlives: true},
+		}
+	} else {
+		client = ipcClient(dataDir, timeout)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, targetURL, body)
 	if err != nil {
 		return nil, err
 	}
@@ -274,7 +334,6 @@ func requestRaw(ctx context.Context, dataDir, method, path, token string, header
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}
-	client := ipcClient(dataDir, timeout)
 	res, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("connect to the running Lever instance for %q: %w", dataDir, err)
@@ -296,6 +355,9 @@ func requestRaw(ctx context.Context, dataDir, method, path, token string, header
 }
 
 func requestStream(ctx context.Context, dataDir, path, token string, out io.Writer) error {
+	if strings.TrimSpace(os.Getenv(agentURLEnv)) != "" || token != "" {
+		return errors.New("Lever: Event streaming requires a local operator")
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://lever"+path, nil)
 	if err != nil {
 		return err

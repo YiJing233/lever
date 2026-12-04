@@ -637,7 +637,8 @@ func (e *execution) execute() error {
 		return err
 	}
 	assets := filepath.Join(e.app.Store.Dir, "sessions", e.session.ID)
-	plan, cleanup, err := e.app.prepareSkillPlan(e.ctx, e.session.Scope, e.profile, e.provider, assets)
+	includeBuiltinSkills := !e.run.Quiet && e.session.ParentRunID == "" && e.session.DelegatedFrom == nil && e.run.ChannelPrompt == "" && e.run.Selection.Permission != "read_only"
+	plan, cleanup, err := e.app.prepareSkillPlan(e.ctx, e.session.Scope, e.profile, e.provider, assets, includeBuiltinSkills)
 	defer cleanup()
 	task := e.run.Task
 	if task != nil && task.Record == "" {

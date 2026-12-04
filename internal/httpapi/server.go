@@ -44,8 +44,9 @@ type Server struct {
 	URL, Token string
 	listener    net.Listener
 	renderer    atomic.Pointer[devRenderer]
-	localCLI    *http.Server
-	pluginViews *pluginViewServer
+	localCLI         *http.Server
+	cliOperatorToken string
+	pluginViews      *pluginViewServer
 }
 
 type devRenderer struct {
@@ -162,6 +163,7 @@ func New(a *app.App, address, devOrigin string, assets fs.FS) (*Server, error) {
 	mux.Handle("/api/", s.auth(api))
 	mux.HandleFunc("POST "+automationHook+"{id}", s.receiveAutomationEvent)
 	mux.HandleFunc("/mcp", a.MCP)
+	s.mountAgentCLIRoutes(mux)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		// Keep the desktop's origin, cookies and native bridge stable while
 		// forwarding frontend resources and the HMR WebSocket to Vite.

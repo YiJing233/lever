@@ -37,6 +37,7 @@ import type {
   Session,
   SessionRuns,
   SessionView,
+  TopicOpening,
   TopicSource,
   MessageQuote,
 } from "@/api/types.gen";
@@ -90,7 +91,7 @@ import {
 } from "./ActiveDelegationsBar";
 import { useEventCallback } from "@/hooks/useEventCallback";
 import { useFocusComposer } from "./useFocusComposer";
-import { TopicSourceContent } from "./TopicSourceContent";
+import { TopicOpeningContent, TopicSourceContent } from "./TopicSourceContent";
 import { buildTopicPreview } from "./topicPreview";
 import { WaitingDependencies } from "./WaitingDependencies";
 import { formatChannelOrigin } from "./conversationTitle";
@@ -650,8 +651,10 @@ export const TopicConversation = memo(function TopicConversation(
   );
 });
 
-const topicRowKey = (row: Run | TopicSource) =>
-  "message" in row ? row.message.id : row.id;
+type TopicTimelineRow = Run | TopicSource | { opening: TopicOpening };
+
+const topicRowKey = (row: TopicTimelineRow) =>
+  "opening" in row ? "topic-opening" : "message" in row ? row.message.id : row.id;
 
 function TopicConversationContent({
   query,
@@ -741,10 +744,13 @@ function TopicConversationContent({
       onRead(session.id, readCursor);
   }, [session.id, visible, preview.file, readCursor, onRead]);
   const scroller = useMessageScroller();
-  const rows = useMemo(
-    () => (props.source && !query.hasNextPage ? [props.source, ...runs] : runs),
-    [props.source, query.hasNextPage, runs],
-  );
+  const rows = useMemo<TopicTimelineRow[]>(() => {
+    if (query.hasNextPage) return runs;
+    const head: TopicTimelineRow[] = [];
+    if (props.source) head.push(props.source);
+    if (session.opening?.brief.trim()) head.push({ opening: session.opening });
+    return head.length > 0 ? [...head, ...runs] : runs;
+  }, [props.source, session.opening, query.hasNextPage, runs]);
   const topicQuestions = useMemo(
     () => selectSessionQuestions(overview?.requests, session.id, runs),
     [overview?.requests, session.id, runs],
@@ -809,7 +815,25 @@ function TopicConversationContent({
     (q: string): FindEntryHit[] => {
       const out: FindEntryHit[] = [];
       for (const row of rows) {
-        if ("message" in row) {
+        if ("opening" in row) {
+          const needle = q.trim().toLowerCase();
+          if (needle) {
+            const hay = row.opening.brief.toLowerCase();
+            let count = 0;
+            let pos = 0;
+            while ((pos = hay.indexOf(needle, pos)) !== -1) {
+              count++;
+              pos += needle.length;
+            }
+            if (count > 0) {
+              out.push({
+                entryId: "topic-opening",
+                anchorId: props.root?.id,
+                count,
+              });
+            }
+          }
+        } else if ("message" in row) {
           const count = countLocalTopicSourceMatches(row, q);
           if (count > 0) {
             out.push({
@@ -1129,7 +1153,14 @@ function TopicConversationContent({
             }
           >
             {(run) =>
-              "message" in run ? (
+              "opening" in run ? (
+                <TopicOpeningContent
+                  opening={run.opening}
+                  session={session}
+                  onOpenFile={onOpenFile}
+                  onOpenRun={onOpenRun}
+                />
+              ) : "message" in run ? (
                 <TopicSourceContent
                   source={run}
                   session={session}
@@ -1141,7 +1172,10 @@ function TopicConversationContent({
               ) : (
                 <RunContent
                   showRuntimeHandoff={
-                    run !== runs[0] || (!props.source && !session.handoffFrom)
+                    run !== runs[0] ||
+                    (!props.source &&
+                      !session.handoffFrom &&
+                      !session.opening?.brief.trim())
                   }
                   run={run}
                   agent={agent}

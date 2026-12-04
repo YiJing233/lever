@@ -155,6 +155,9 @@ func openACPOptions(ctx context.Context, config model.Provider, cwd string, sink
 			return nil, false, err
 		}
 	}
+	if spec, ok := agentCLIEnvFromContext(ctx); ok {
+		applyAgentCLIEnv(cmd, spec)
+	}
 	if sb := sandboxInputFromContext(ctx); sb != nil {
 		cleanup := wrapProviderCommand(cmd, *sb)
 		defer cleanup()
@@ -660,6 +663,17 @@ func runACP(ctx context.Context, in Input, sink Sink) (err error) {
 				prev = nil
 			}
 			if prev != nil {
+				if prev.cliRelay != nil {
+					if relayErr := prev.cliRelay.set(in.MCPURL, in.ContextToken); relayErr != nil {
+						prev.close()
+						prev = nil
+					}
+				} else if hasAgentCLIEndpoint(in.MCPURL, in.ContextToken) {
+					prev.close()
+					prev = nil
+				}
+			}
+			if prev != nil {
 				res = prev
 				reused = true
 			}
@@ -676,9 +690,30 @@ func runACP(ctx context.Context, in Input, sink Sink) (err error) {
 		if poolEnabled {
 			openCtx = withSandboxInput(context.WithoutCancel(ctx), in)
 		}
+		var cliRelay *agentCLIRelay
+		dataDir := in.LeverDataDir
+		if dataDir == "" {
+			dataDir = stateDir
+		}
+		if hasAgentCLIEndpoint(in.MCPURL, in.ContextToken) {
+			if poolEnabled {
+				var relayErr error
+				cliRelay, relayErr = newAgentCLIRelay(in.MCPURL, in.ContextToken)
+				if relayErr != nil {
+					return relayErr
+				}
+				cliURL, cliToken := cliRelay.endpoint()
+				openCtx = withAgentCLIEnv(openCtx, agentCLIEnvSpec{dataDir: dataDir, url: cliURL, token: cliToken})
+			} else if cliURL, cliToken := directAgentCLIEndpoint(in.MCPURL, in.ContextToken); cliURL != "" {
+				openCtx = withAgentCLIEnv(openCtx, agentCLIEnvSpec{dataDir: dataDir, url: cliURL, token: cliToken})
+			}
+		}
 		var openErr error
 		c, openErr = openACP(openCtx, in.Provider, cwd, sink, in.Selection.Permission)
 		if openErr != nil {
+			if cliRelay != nil {
+				cliRelay.close()
+			}
 			var timedOut setupTimeoutErr
 			if ctx.Err() == nil && errors.As(openErr, &timedOut) {
 				return formatTimeoutError(in.Provider, timedOut.timeout, setupAction)
@@ -690,6 +725,7 @@ func runACP(ctx context.Context, in Input, sink Sink) (err error) {
 			c:          c,
 			providerID: in.Provider.ID,
 			cwd:        cwd,
+			cliRelay:   cliRelay,
 		}
 	}
 	stopWatch, interrupted := watchTurnCancel(ctx, c.process, c.cancel)
@@ -706,6 +742,9 @@ func runACP(ctx context.Context, in Input, sink Sink) (err error) {
 			c.mu.Unlock()
 			if res.mcpRelay != nil {
 				res.mcpRelay.clear()
+			}
+			if res.cliRelay != nil {
+				res.cliRelay.clear()
 			}
 			defaultACPPool.park(stateDir, in.Session.ID, res)
 			return

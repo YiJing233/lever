@@ -277,7 +277,7 @@ func (a *App) skillSources(ctx context.Context, q store.Queryer, scope model.Sco
 	return results, ctx.Err()
 }
 
-func (a *App) prepareSkillPlan(ctx context.Context, scope model.Scope, profile model.Profile, config model.Provider, assets string) (provider.SkillPlan, func(), error) {
+func (a *App) prepareSkillPlan(ctx context.Context, scope model.Scope, profile model.Profile, config model.Provider, assets string, includeBuiltin bool) (provider.SkillPlan, func(), error) {
 	plan := provider.SkillPlan{Assets: assets, Disabled: slices.Clone(profile.DisabledSkills)}
 	cleanup := func() {}
 	if err := os.MkdirAll(assets, 0700); err != nil {
@@ -328,17 +328,41 @@ func (a *App) prepareSkillPlan(ctx context.Context, scope model.Scope, profile m
 			}
 		}
 	}
+	type bundledSource struct {
+		path    string
+		builtin bool
+	}
+	bundledSources := make([]bundledSource, 0, len(profile.Skills)+len(builtinSkillNames))
 	for _, path := range profile.Skills {
+		bundledSources = append(bundledSources, bundledSource{path: path})
+	}
+	if includeBuiltin {
+		if builtinPaths, bErr := a.ensureBuiltinSkillPaths(); bErr == nil {
+			for _, path := range builtinPaths {
+				bundledSources = append(bundledSources, bundledSource{path: path, builtin: true})
+			}
+		}
+	}
+	bundledBase := map[string]bool{}
+	for _, src := range bundledSources {
+		path := src.path
+		base := filepath.Base(path)
 		skill := withSkillMetadata(skillAt(path, false))
-		if filter(skill) || discovered[path] {
+		if filter(skill) || discovered[path] || bundledBase[base] {
 			continue
 		}
+		discovered[path] = true
+		bundledBase[base] = true
 		plan.Bundled = append(plan.Bundled, path)
 		if caps.SkillContext {
 			if config.Type == "antigravity" && skill.Name != "" && !slices.Contains(plan.NativeSkills, skill.Name) {
 				plan.NativeSkills = append(plan.NativeSkills, skill.Name)
 			}
-			catalog = append(catalog, skillCatalogEntry{skill.Name, skill.Description, filepath.Join(skillContextDirectory(assets), "skills", filepath.Base(path), model.SkillEntry)})
+			// Antigravity natively discovers skills listed in .agents/skills.json
+			// without appending inline supplemental skill text to the user prompt.
+			if config.Type != "antigravity" || !src.builtin {
+				catalog = append(catalog, skillCatalogEntry{skill.Name, skill.Description, filepath.Join(skillContextDirectory(assets), "skills", base, model.SkillEntry)})
+			}
 		}
 	}
 	if err := ctx.Err(); err != nil {
