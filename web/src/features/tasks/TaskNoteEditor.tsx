@@ -711,7 +711,7 @@ export function TaskNoteEditor({
     const view = editor.view;
     if (
       target.closest(
-        ".task-note-block-trigger, .task-note-empty-trigger, .note-table-controls",
+        ".task-note-block-trigger, .task-note-empty-trigger, .note-table-controls, .note-heading-fold",
       )
     )
       return;

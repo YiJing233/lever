@@ -602,12 +602,19 @@
   container-type: inline-size;
 }
 .task-note-article {
-  --note-start-gutter: clamp(48px, 9cqw, 92px);
+  --note-fold-size: 18px;
+  --note-fold-gap: 2px;
+  --note-start-gutter: clamp(70px, 9cqw, 92px);
   --note-end-gutter: clamp(24px, 8cqw, 84px);
   width: min(100%, 1060px);
   min-height: 100%;
   margin-inline: auto;
   padding-block-start: clamp(24px, 5cqw, 44px);
+}
+@media (pointer: coarse) {
+  .task-note-article {
+    --note-start-gutter: clamp(48px, 9cqw, 92px);
+  }
 }
 .task-note-article > .task-save-error {
   margin-inline: var(--note-start-gutter) var(--note-end-gutter);
@@ -653,7 +660,10 @@
 .task-note-block-trigger,
 .task-note-empty-trigger {
   position: absolute;
-  inset-inline-end: calc(100% - var(--note-start-gutter) + 4px);
+  inset-inline-end: calc(
+    100% - var(--note-start-gutter) + var(--note-fold-size) +
+      var(--note-fold-gap) + 2px
+  );
   translate: 0 -50%;
   color: var(--muted-foreground);
 }
@@ -892,6 +902,7 @@
 }
 .task-note-prose {
   --note-list-indent: 24px;
+  --note-ordered-list-indent: 28px;
   min-height: 180px;
   padding-block-end: 64px;
   outline: none;
@@ -931,12 +942,14 @@
   min-height: 24px;
 }
 .task-note-prose :is(ul, ol) {
-  padding-inline-start: var(--note-list-indent);
+  padding-inline-start: var(--note-current-list-indent, var(--note-list-indent));
 }
 .task-note-prose ul {
+  --note-current-list-indent: var(--note-list-indent);
   list-style: disc;
 }
 .task-note-prose ol {
+  --note-current-list-indent: var(--note-ordered-list-indent);
   list-style: decimal;
 }
 .task-note-prose li:has(> p[data-task-checkbox="true"]:first-child) {
@@ -1348,7 +1361,9 @@ button.task-agent-mention:is(:active, [aria-expanded="true"]) {
   padding-inline-start: var(--note-list-indent);
 }
 .task-note-prose li > p[data-task-checkbox="true"]:first-child {
-  margin-inline-start: calc(-1 * var(--note-list-indent));
+  margin-inline-start: calc(
+    -1 * var(--note-current-list-indent, var(--note-list-indent))
+  );
 }
 .task-line-check {
   position: absolute;
@@ -4517,16 +4532,67 @@ button.task-agent-mention:is(:active, [aria-expanded="true"]) {
 .task-note-prose :is(h1, h2, h3, h4, h5, h6, li > p) {
   position: relative;
 }
+.task-note-prose li > p {
+  --note-fold-offset: var(--note-fold-gap, 2px);
+}
+.task-note-prose li > p:not([data-task-checkbox="true"]) {
+  --note-fold-offset: calc(
+    var(--note-current-list-indent, var(--note-list-indent)) +
+      var(--note-fold-gap, 2px)
+  );
+}
+.task-note-prose
+  :is(blockquote, [data-note-callout], th, td, [data-note-column])
+  :is(ul, ol):not(li > :is(ul, ol)):has(> li > p > .note-fold-toggle) {
+  padding-inline-start: calc(
+    var(--note-current-list-indent, var(--note-list-indent)) +
+      var(--note-fold-size, 18px) + var(--note-fold-gap, 2px)
+  );
+}
 .note-fold-toggle {
   position: absolute;
-  right: 100%;
-  width: 17px;
-  top: 0;
+  z-index: 1;
+  inset-inline-end: calc(100% + var(--note-fold-offset, var(--note-fold-gap, 2px)));
+  inset-block-start: calc((1lh - var(--note-fold-size, 18px)) / 2);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--note-fold-size, 18px);
+  height: var(--note-fold-size, 18px);
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
   opacity: 0;
-  font-size: 12px;
-  color: var(--muted-foreground);
-  background: var(--background);
+  font-size: inherit;
   line-height: inherit;
+  color: var(--muted-foreground);
+  background: transparent;
+}
+.note-fold-toggle > svg {
+  width: 12px;
+  height: 12px;
+  flex: none;
+}
+.note-fold-toggle[aria-expanded="false"] > svg {
+  transform: rotate(-90deg);
+}
+.note-fold-toggle:hover {
+  background: var(--control-hover);
+  color: var(--foreground);
+}
+.note-fold-toggle:focus-visible {
+  background: var(--control-focus);
+  color: var(--foreground);
+}
+.task-note-prose
+  li
+  > p:not([data-note-empty-label]):has(> .note-fold-toggle)::before {
+  content: "";
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-end: 100%;
+  width: var(--note-fold-offset);
+  height: 1lh;
 }
 :is(h1, h2, h3, h4, h5, h6, p):hover > .note-fold-toggle,
 .note-fold-toggle:focus-visible,
@@ -4662,11 +4728,30 @@ button.task-agent-mention:is(:active, [aria-expanded="true"]) {
   white-space: pre-wrap !important;
 }
 .note-heading-fold {
+  --note-heading-offset: 24px;
   position: relative;
   float: inline-start;
-  right: auto;
-  margin-inline-start: -16px;
-  top: 2px;
+  inset-inline-end: auto;
+  inset-block-start: calc(var(--note-heading-offset) + 3px);
+  margin-inline-start: calc(
+    -1 * (var(--note-fold-size, 18px) + var(--note-fold-gap, 2px))
+  );
+}
+.task-note-prose > .note-heading-fold:first-child {
+  --note-heading-offset: 0px;
+}
+.note-heading-fold::after {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 100%;
+  width: var(--note-fold-gap, 2px);
+}
+.note-heading-fold:has(+ h1) {
+  inset-block-start: calc(var(--note-heading-offset) + 10px);
+}
+.note-heading-fold:has(+ h2) {
+  inset-block-start: calc(var(--note-heading-offset) + 6px);
 }
 .note-heading-fold:hover,
 .note-heading-fold:has(+ :is(h1, h2, h3, h4, h5, h6):hover) {

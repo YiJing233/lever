@@ -10,6 +10,23 @@ export { changesNoteStructure, changesNoteHeadings };
 type Folds = { anchors: Set<number>; decorations: DecorationSet };
 const folds = new PluginKey<Folds>("note-folds");
 
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+function foldIcon(): SVGSVGElement {
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "2.1");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("aria-hidden", "true");
+  const path = document.createElementNS(SVG_NS, "path");
+  path.setAttribute("d", "m6 9 6 6 6-6");
+  svg.append(path);
+  return svg;
+}
+
 function foldState(doc: PMNode, anchors: Set<number>, reveal?: number): Folds {
   const result: Decoration[] = [];
   function control(pos: number, offset: number) {
@@ -23,7 +40,7 @@ function foldState(doc: PMNode, anchors: Set<number>, reveal?: number): Folds {
           button.className = offset
             ? "note-fold-toggle"
             : "note-fold-toggle note-heading-fold";
-          button.textContent = closed ? "▸" : "▾";
+          button.append(foldIcon());
           button.setAttribute("aria-expanded", String(!closed));
           button.setAttribute(
             "aria-label",
