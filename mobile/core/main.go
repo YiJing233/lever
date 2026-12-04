@@ -1,7 +1,7 @@
-// Package main builds LeverCore.xcframework for the native iOS app.
+// Package main builds LeverCore (XCFramework for iOS and shared library for Android).
 // It reuses Lever's Ed25519 request signing, TLS 1.3 leaf pinning, Bonjour
-// discovery, LAN-first routing, Hub failover, and sealed APNs payloads while
-// delegating secret persistence to the iOS Keychain.
+// discovery, LAN-first routing, Hub failover, and sealed push payloads while
+// delegating secret persistence to the platform keystore (Keychain / Android Keystore).
 package main
 
 /*
@@ -21,6 +21,7 @@ typedef int   (*lever_secret_set_fn)(const char* key, const char* value);
 typedef int   (*lever_secret_del_fn)(const char* key);
 typedef void  (*lever_event_fn)(const char* kind, const char* payload);
 typedef void  (*lever_free_fn)(char* ptr);
+typedef void  (*lever_discover_hook_fn)(void);
 
 static char* lever_call_secret_get(lever_secret_get_fn fn, const char* key) {
     return fn ? fn(key) : NULL;
@@ -37,6 +38,9 @@ static void lever_call_event(lever_event_fn fn, const char* kind, const char* pa
 static void lever_call_free(lever_free_fn fn, char* ptr) {
     if (fn && ptr) fn(ptr);
 }
+static void lever_call_discover_hook(lever_discover_hook_fn fn) {
+    if (fn) fn();
+}
 */
 import "C"
 
@@ -50,12 +54,14 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 	"unsafe"
 
+	"lever/internal/bonjour"
 	"lever/internal/lanclient"
 	"lever/internal/markdownpreview"
 	"lever/internal/model"
@@ -99,13 +105,16 @@ type core struct {
 	reconcileMu    sync.Mutex
 	lastHubDevices []p.Device
 
-	cbMu     sync.RWMutex
-	getFn    C.lever_secret_get_fn
-	setFn    C.lever_secret_set_fn
-	delFn    C.lever_secret_del_fn
-	eventFn  C.lever_event_fn
-	freeFn   C.lever_free_fn
-	memStore map[string]string
+	cbMu         sync.RWMutex
+	getFn        C.lever_secret_get_fn
+	setFn        C.lever_secret_set_fn
+	delFn        C.lever_secret_del_fn
+	eventFn      C.lever_event_fn
+	freeFn       C.lever_free_fn
+	discoverFn   C.lever_discover_hook_fn
+	platformName string
+	defaultName  string
+	memStore     map[string]string
 }
 
 var instance = newCore()
@@ -513,6 +522,41 @@ func (c *core) handleDirectRevoked(st p.ClientState) {
 	}
 }
 
+func (c *core) clientPlatform() string {
+	c.cbMu.RLock()
+	p := strings.TrimSpace(c.platformName)
+	c.cbMu.RUnlock()
+	if p != "" {
+		return p
+	}
+	if runtime.GOOS == "android" {
+		return "android"
+	}
+	return "ios"
+}
+
+func (c *core) clientDefaultName() string {
+	c.cbMu.RLock()
+	name := strings.TrimSpace(c.defaultName)
+	c.cbMu.RUnlock()
+	if name != "" {
+		return name
+	}
+	if c.clientPlatform() == "android" {
+		return "Android"
+	}
+	return "iPhone"
+}
+
+func (c *core) callDiscoveryHook() {
+	c.cbMu.RLock()
+	fn := c.discoverFn
+	c.cbMu.RUnlock()
+	if fn != nil {
+		C.lever_call_discover_hook(fn)
+	}
+}
+
 func (c *core) pair(link, deviceName string) error {
 	c.accountMu.Lock()
 	defer c.accountMu.Unlock()
@@ -526,7 +570,11 @@ func (c *core) pair(link, deviceName string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	if err = a.Pair(ctx, link, name, "ios"); err != nil {
+	discover := c.lan.DiscoverAddrs
+	if discover == nil {
+		discover = bonjour.DiscoverAddrs
+	}
+	if err = a.PairWithDiscover(ctx, link, name, c.clientPlatform(), discover); err != nil {
 		return err
 	}
 	raw, err := json.Marshal(a)
@@ -627,9 +675,9 @@ func (c *core) requestDirect(ctx context.Context, st p.ClientState, method, path
 		selfDev := p.Device{
 			Identity: p.Identity{ID: mb.DeviceID},
 			SpaceID:  mb.SpaceID,
-			Name:     "iPhone",
+			Name:     c.clientDefaultName(),
 			Role:     p.Controller,
-			Platform: "ios",
+			Platform: c.clientPlatform(),
 			Online:   true,
 		}
 		raw, _ := json.Marshal([]p.Device{hostDev, selfDev})
@@ -1534,7 +1582,7 @@ func (c *core) registerPushToken(token string) error {
 	if firstErr != nil {
 		return firstErr
 	}
-	return errors.New("当前没有配置 APNs / Push Relay 推送服务的 Hub 或主机")
+	return errors.New("当前没有配置系统推送服务的 Hub 或主机")
 }
 
 func (c *core) disablePush() error {
@@ -1636,6 +1684,38 @@ func LeverCore_Init(
 	instance.eventFn = eventFn
 	instance.freeFn = freeFn
 	instance.cbMu.Unlock()
+}
+
+//export LeverCore_SetPlatform
+func LeverCore_SetPlatform(platform *C.char, defaultName *C.char) {
+	instance.cbMu.Lock()
+	if platform != nil {
+		instance.platformName = strings.TrimSpace(C.GoString(platform))
+	}
+	if defaultName != nil {
+		instance.defaultName = strings.TrimSpace(C.GoString(defaultName))
+	}
+	instance.cbMu.Unlock()
+}
+
+//export LeverCore_SetDiscoveryHook
+func LeverCore_SetDiscoveryHook(fn C.lever_discover_hook_fn) {
+	instance.cbMu.Lock()
+	instance.discoverFn = fn
+	instance.cbMu.Unlock()
+	if fn != nil {
+		instance.lan.Discover = func(ctx context.Context, host string) (string, error) {
+			instance.callDiscoveryHook()
+			return bonjour.Discover(ctx, host)
+		}
+		instance.lan.DiscoverAddrs = func(ctx context.Context, host string) ([]string, error) {
+			instance.callDiscoveryHook()
+			return bonjour.DiscoverAddrs(ctx, host)
+		}
+	} else {
+		instance.lan.Discover = nil
+		instance.lan.DiscoverAddrs = nil
+	}
 }
 
 //export LeverCore_FetchBinary

@@ -1,0 +1,274 @@
+package app.lever.mobile.ui
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import app.lever.mobile.model.*
+import app.lever.mobile.store.LeverStore
+import app.lever.mobile.theme.LeverHaptics
+import app.lever.mobile.theme.LeverTheme
+import app.lever.mobile.theme.TabularNumberStyle
+import app.lever.mobile.theme.iosPressClickable
+import app.lever.mobile.ui.agents.AgentProfileSheet
+import app.lever.mobile.ui.automations.AutomationsScreen
+import app.lever.mobile.ui.chat.ChatDetailScreen
+import app.lever.mobile.ui.chat.TopicDetailScreen
+import app.lever.mobile.ui.feed.FeedScreen
+import app.lever.mobile.ui.feed.GlobalSearchSheet
+import app.lever.mobile.ui.onboarding.PairingScreen
+import app.lever.mobile.ui.settings.SettingsScreen
+import app.lever.mobile.ui.terminal.TerminalScreen
+import app.lever.mobile.ui.works.NotesEditorScreen
+import app.lever.mobile.ui.works.WorksScreen
+import app.lever.mobile.ui.workspace.WorkspaceSheet
+
+@Composable
+fun RootContainer(store: LeverStore) {
+    val state by store.state.collectAsState()
+    val colors = LeverTheme.colors
+    val view = LocalView.current
+
+    var showGlobalSearch by remember { mutableStateOf(false) }
+    var workspaceModal by remember { mutableStateOf<Triple<DeviceInfo, String, List<WorkspaceRoot>>?>(null) }
+    var terminalTarget by remember { mutableStateOf<Triple<DeviceInfo, String, String?>?>(null) }
+    var profileModal by remember { mutableStateOf<Pair<DeviceInfo, ArchiveRecord>?>(null) }
+    var openedNote by remember { mutableStateOf<Pair<String, String>?>(null) }
+
+    Box(modifier = Modifier.fillMaxSize().background(colors.canvas)) {
+        when {
+            !state.bootstrapped -> {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp, color = colors.inkPrimary)
+                }
+            }
+            !state.isPaired -> {
+                PairingScreen(store = store)
+            }
+            terminalTarget != null -> {
+                val (dev, aid, sid) = terminalTarget!!
+                TerminalScreen(
+                    deviceId = dev.id,
+                    deviceName = dev.name.ifBlank { dev.id },
+                    agentId = aid,
+                    sessionId = sid,
+                    onClose = { terminalTarget = null },
+                )
+            }
+            openedNote != null -> {
+                val (devId, noteId) = openedNote!!
+                NotesEditorScreen(
+                    deviceId = devId,
+                    noteId = noteId,
+                    store = store,
+                    worksStore = store.worksStore,
+                    onClose = { openedNote = null },
+                )
+            }
+            state.activeTopicRoute != null -> {
+                TopicDetailScreen(
+                    route = state.activeTopicRoute!!,
+                    store = store,
+                    state = state,
+                    onOpenWorkspace = { dev, aid, roots -> workspaceModal = Triple(dev, aid, roots) },
+                    onOpenTerminal = { dev, aid, sid -> terminalTarget = Triple(dev, aid, sid) },
+                )
+            }
+            state.activeChatRoute != null -> {
+                ChatDetailScreen(
+                    route = state.activeChatRoute!!,
+                    store = store,
+                    state = state,
+                    onOpenWorkspace = { dev, aid, roots -> workspaceModal = Triple(dev, aid, roots) },
+                    onOpenTerminal = { dev, aid, sid -> terminalTarget = Triple(dev, aid, sid) },
+                    onOpenAgentProfile = { dev, agent -> profileModal = dev to agent },
+                )
+            }
+            else -> {
+                // 4-Tab Monochrome Shell mirroring iOS LeverApp: Chats | Works | Automations | Settings
+                Column(modifier = Modifier.fillMaxSize()) {
+                    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                        when (state.selectedTab) {
+                            MainTab.CHATS -> FeedScreen(
+                                store = store,
+                                state = state,
+                                onOpenSearch = { showGlobalSearch = true },
+                            )
+                            MainTab.WORKS -> WorksScreen(
+                                store = store,
+                                state = state,
+                                worksStore = store.worksStore,
+                                onOpenNote = { devId, noteId -> openedNote = devId to noteId },
+                            )
+                            MainTab.AUTOMATIONS -> AutomationsScreen(
+                                store = store,
+                                state = state,
+                                worksStore = store.worksStore,
+                            )
+                            MainTab.SETTINGS -> SettingsScreen(
+                                store = store,
+                                state = state,
+                            )
+                        }
+                    }
+
+                    MonochromeTabBar(
+                        selectedTab = state.selectedTab,
+                        unreadChats = state.totalUnread + state.totalPending,
+                        onSelect = { tab ->
+                            LeverHaptics.light(view)
+                            store.selectTab(tab)
+                        },
+                    )
+                }
+            }
+        }
+
+        // Floating Monochrome Banner Toast (iOS top pill toast)
+        AnimatedVisibility(
+            visible = state.bannerMessage != null,
+            enter = fadeIn() + slideInVertically { -it },
+            exit = fadeOut() + slideOutVertically { -it },
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(top = 10.dp),
+        ) {
+            state.bannerMessage?.let { msg ->
+                Text(
+                    text = msg,
+                    color = colors.userBubbleInk,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(colors.userBubbleBg)
+                        .padding(horizontal = 16.dp, vertical = 9.dp),
+                )
+            }
+        }
+    }
+
+    if (showGlobalSearch) {
+        GlobalSearchSheet(
+            store = store,
+            spaceId = state.spaceId,
+            onDismiss = { showGlobalSearch = false },
+        )
+    }
+
+    workspaceModal?.let { (dev, aid, roots) ->
+        WorkspaceSheet(
+            device = dev,
+            agentId = aid,
+            initialRoots = roots,
+            store = store,
+            onDismiss = { workspaceModal = null },
+        )
+    }
+
+    profileModal?.let { (dev, agent) ->
+        AgentProfileSheet(
+            device = dev,
+            agent = agent,
+            store = store,
+            onDismiss = { profileModal = null },
+        )
+    }
+}
+
+@Composable
+private fun MonochromeTabBar(
+    selectedTab: MainTab,
+    unreadChats: Int,
+    onSelect: (MainTab) -> Unit,
+) {
+    val colors = LeverTheme.colors
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(colors.surface)
+            .navigationBarsPadding(),
+    ) {
+        HorizontalDivider(color = colors.hairline, thickness = 0.5.dp)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(58.dp)
+                .padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            MainTab.entries.forEach { tab ->
+                val selected = tab == selectedTab
+                val icon = when (tab) {
+                    MainTab.CHATS -> Icons.Outlined.ChatBubbleOutline
+                    MainTab.WORKS -> Icons.Outlined.CheckBox
+                    MainTab.AUTOMATIONS -> Icons.Outlined.Bolt
+                    MainTab.SETTINGS -> Icons.Outlined.Settings
+                }
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .iosPressClickable { onSelect(tab) },
+                ) {
+                    Box {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = tab.label,
+                            tint = if (selected) colors.inkPrimary else colors.inkTertiary,
+                            modifier = Modifier.size(22.dp),
+                        )
+                        if (tab == MainTab.CHATS && unreadChats > 0) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .offset(x = 8.dp, y = (-4).dp)
+                                    .defaultMinSize(minWidth = 15.dp, minHeight = 15.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.unreadRed)
+                                    .padding(horizontal = 4.dp),
+                            ) {
+                                Text(
+                                    text = if (unreadChats > 99) "99" else "$unreadChats",
+                                    color = Color.White,
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    style = TabularNumberStyle,
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = tab.label,
+                        fontSize = 10.5.sp,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (selected) colors.inkPrimary else colors.inkTertiary,
+                    )
+                }
+            }
+        }
+    }
+}

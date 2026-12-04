@@ -1,4 +1,4 @@
-.PHONY: web hub-web hub hub-image hub-deploy mobile-ios-core mobile-ios mobile-ios-install mobile-ios-simulator mobile-android build desktop package dev privacy install-hooks test generate
+.PHONY: web hub-web hub hub-image hub-deploy mobile-ios-core mobile-ios mobile-ios-install mobile-ios-simulator mobile-android-core mobile-android mobile-android-debug mobile-android-test build desktop package dev privacy install-hooks test generate
 VERSION ?= 0.3.0
 TARGETS ?= darwin/arm64
 PACKAGE_FLAGS ?= -skip-dmg -skip-notarize -skip-installer
@@ -48,5 +48,11 @@ mobile-ios-install:
 	bash mobile/ios/build-app.sh install
 mobile-ios-simulator:
 	bash mobile/ios/build-app.sh simulator
+mobile-android-core: hub-web
+	bash mobile/android/build-core.sh
 mobile-android: hub-web
-	go run github.com/egoist/mygo/cmd/mygo@$(MYGO_VERSION) build -platform android mobile
+	VERSION=$(VERSION) bash mobile/android/build-app.sh
+mobile-android-debug: hub-web
+	VERSION=$(VERSION) ANDROID_BUILD_TYPE=debug bash mobile/android/build-app.sh
+mobile-android-test:
+	cd mobile/android && ./gradlew testDebugUnitTest

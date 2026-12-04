@@ -1,0 +1,785 @@
+package app.lever.mobile.ui.chat
+
+import android.content.Intent
+import android.net.Uri
+import android.util.LruCache
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.ClickableText
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.webkit.WebViewAssetLoader
+import app.lever.mobile.core.media.LeverMedia
+import app.lever.mobile.theme.LeverColors
+import app.lever.mobile.theme.LeverHaptics
+import app.lever.mobile.theme.LeverTheme
+import app.lever.mobile.theme.MonoCodeFamily
+import app.lever.mobile.theme.iosPressClickable
+import coil3.ImageLoader
+import coil3.compose.AsyncImage
+
+sealed interface MarkdownBlock {
+    data class Heading(val level: Int, val text: String) : MarkdownBlock
+    data class Paragraph(val text: String) : MarkdownBlock
+    data class CodeBlock(val language: String, val code: String) : MarkdownBlock
+    data class Quote(val text: String) : MarkdownBlock
+    data class ListBlock(val ordered: Boolean, val items: List<String>) : MarkdownBlock
+    data class Table(val headers: List<String>, val rows: List<List<String>>) : MarkdownBlock
+    data class Image(val alt: String, val url: String) : MarkdownBlock
+    data object Divider : MarkdownBlock
+}
+
+/**
+ * Pure Kotlin block-level Markdown parser (JVM-testable).
+ * Keeps completed message parses in a bounded LRU cache while never polluting
+ * the cache with ephemeral streaming frames.
+ */
+object MarkdownBlockParser {
+    private val completeCache = LruCache<String, List<MarkdownBlock>>(250)
+    private val imageRegex = Regex("^!\\[(.*?)]\\(([^)\\s]+)(?:\\s+\"[^\"]*\")?\\)$")
+    private val orderedRegex = Regex("^\\s*\\d+[.)]\\s+(.*)$")
+    private val bulletRegex = Regex("^\\s*[-*+]\\s+(.*)$")
+    private val tableSepRegex = Regex("^\\|?(\\s*:?-+:?\\s*\\|)+\\s*:?-+:?\\s*\\|?$")
+
+    fun parseCached(source: String, isStreaming: Boolean): List<MarkdownBlock> {
+        val text = if (isStreaming) StreamingMarkdownNormalizer.normalize(source.trim()) else source.trim()
+        if (text.isEmpty()) return emptyList()
+        if (!isStreaming) {
+            completeCache.get(text)?.let { return it }
+        }
+        val parsed = parse(text)
+        if (!isStreaming) {
+            completeCache.put(text, parsed)
+        }
+        return parsed
+    }
+
+    fun parse(source: String): List<MarkdownBlock> {
+        val lines = source.lines()
+        val blocks = mutableListOf<MarkdownBlock>()
+        var i = 0
+        val n = lines.size
+
+        while (i < n) {
+            val line = lines[i]
+            val trimmed = line.trim()
+
+            if (trimmed.isEmpty()) {
+                i++
+                continue
+            }
+
+            // Fenced code block
+            if (trimmed.startsWith("```") || trimmed.startsWith("~~~")) {
+                val fenceChar = trimmed[0]
+                var fenceLen = 0
+                while (fenceLen < trimmed.length && trimmed[fenceLen] == fenceChar) fenceLen++
+                val lang = trimmed.substring(fenceLen).trim().lowercase()
+                val codeLines = mutableListOf<String>()
+                i++
+                while (i < n) {
+                    val cur = lines[i].trim()
+                    if (cur.length >= fenceLen && cur.all { it == fenceChar }) {
+                        i++
+                        break
+                    }
+                    codeLines.add(lines[i])
+                    i++
+                }
+                blocks.add(MarkdownBlock.CodeBlock(lang, codeLines.joinToString("\n")))
+                continue
+            }
+
+            // Horizontal rule
+            if (trimmed.length >= 3 && (trimmed.all { it == '-' || it == ' ' } ||
+                    trimmed.all { it == '*' || it == ' ' } || trimmed.all { it == '_' || it == ' ' }) &&
+                trimmed.count { it != ' ' } >= 3
+            ) {
+                blocks.add(MarkdownBlock.Divider)
+                i++
+                continue
+            }
+
+            // Heading
+            if (trimmed.startsWith("#")) {
+                var level = 0
+                while (level < trimmed.length && level < 6 && trimmed[level] == '#') level++
+                if (level < trimmed.length && trimmed[level] == ' ') {
+                    blocks.add(MarkdownBlock.Heading(level, trimmed.substring(level + 1).trim()))
+                    i++
+                    continue
+                }
+            }
+
+            // Standalone image
+            val imgMatch = imageRegex.matchEntire(trimmed)
+            if (imgMatch != null) {
+                blocks.add(MarkdownBlock.Image(imgMatch.groupValues[1], imgMatch.groupValues[2]))
+                i++
+                continue
+            }
+
+            // GFM Table
+            if ('|' in trimmed && i + 1 < n && tableSepRegex.matches(lines[i + 1].trim())) {
+                val headers = splitTableRow(trimmed)
+                i += 2
+                val rows = mutableListOf<List<String>>()
+                while (i < n && lines[i].trim().isNotEmpty() && '|' in lines[i]) {
+                    rows.add(splitTableRow(lines[i].trim()))
+                    i++
+                }
+                blocks.add(MarkdownBlock.Table(headers, rows))
+                continue
+            }
+
+            // Blockquote
+            if (trimmed.startsWith(">")) {
+                val qLines = mutableListOf<String>()
+                while (i < n && lines[i].trim().startsWith(">")) {
+                    qLines.add(lines[i].trim().removePrefix(">").trimStart())
+                    i++
+                }
+                blocks.add(MarkdownBlock.Quote(qLines.joinToString("\n")))
+                continue
+            }
+
+            // Bullet or Ordered List
+            val isBullet = bulletRegex.matches(line)
+            val isOrdered = !isBullet && orderedRegex.matches(line)
+            if (isBullet || isOrdered) {
+                val items = mutableListOf<String>()
+                val regex = if (isBullet) bulletRegex else orderedRegex
+                while (i < n) {
+                    val m = regex.matchEntire(lines[i]) ?: break
+                    items.add(m.groupValues[1].trim())
+                    i++
+                }
+                blocks.add(MarkdownBlock.ListBlock(ordered = isOrdered, items = items))
+                continue
+            }
+
+            // Paragraph
+            val pLines = mutableListOf<String>()
+            while (i < n) {
+                val cur = lines[i]
+                val ct = cur.trim()
+                if (ct.isEmpty() || ct.startsWith("```") || ct.startsWith("~~~") ||
+                    ct.startsWith("#") || ct.startsWith(">") ||
+                    bulletRegex.matches(cur) || orderedRegex.matches(cur) ||
+                    imageRegex.matches(ct) ||
+                    ('|' in ct && i + 1 < n && tableSepRegex.matches(lines[i + 1].trim()))
+                ) break
+                pLines.add(cur)
+                i++
+            }
+            if (pLines.isNotEmpty()) {
+                blocks.add(MarkdownBlock.Paragraph(pLines.joinToString("\n")))
+            } else {
+                i++
+            }
+        }
+        return blocks
+    }
+
+    private fun splitTableRow(line: String): List<String> =
+        line.trim().removePrefix("|").removeSuffix("|").split("|").map { it.trim() }
+}
+
+@Composable
+fun MarkdownContentView(
+    text: String,
+    isStreaming: Boolean = false,
+    inverted: Boolean = false,
+    spaceId: String? = null,
+    deviceId: String? = null,
+    imageLoader: ImageLoader? = null,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LeverTheme.colors
+    val blocks = remember(text, isStreaming) {
+        MarkdownBlockParser.parseCached(text, isStreaming)
+    }
+    if (blocks.isEmpty()) return
+
+    val primaryInk = if (inverted) colors.userBubbleInk else colors.inkPrimary
+    val secondaryInk = if (inverted) colors.userBubbleInk.copy(alpha = 0.78f) else colors.inkSecondary
+    val codeBg = if (inverted) colors.userBubbleCodeBg else colors.surfaceInset
+    val linkColor = if (inverted) colors.userBubbleLink else colors.accentBlue
+
+    SelectionContainer {
+        Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            blocks.forEach { block ->
+                when (block) {
+                    is MarkdownBlock.Heading -> {
+                        val size = when (block.level) {
+                            1 -> 20.sp
+                            2 -> 18.sp
+                            3 -> 16.sp
+                            else -> 15.sp
+                        }
+                        InlineMarkdownText(
+                            raw = block.text,
+                            ink = primaryInk,
+                            codeBg = codeBg,
+                            linkColor = linkColor,
+                            fontSize = size,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    is MarkdownBlock.Paragraph -> {
+                        InlineMarkdownText(
+                            raw = block.text,
+                            ink = primaryInk,
+                            codeBg = codeBg,
+                            linkColor = linkColor,
+                        )
+                    }
+                    is MarkdownBlock.Quote -> {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (inverted) codeBg else colors.surfaceElevated)
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .width(3.dp)
+                                    .heightIn(min = 18.dp)
+                                    .background(secondaryInk.copy(alpha = 0.45f), RoundedCornerShape(2.dp)),
+                            )
+                            Spacer(Modifier.width(9.dp))
+                            InlineMarkdownText(
+                                raw = block.text,
+                                ink = secondaryInk,
+                                codeBg = codeBg,
+                                linkColor = linkColor,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                    is MarkdownBlock.ListBlock -> {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            block.items.forEachIndexed { idx, item ->
+                                Row(modifier = Modifier.fillMaxWidth()) {
+                                    Text(
+                                        text = if (block.ordered) "${idx + 1}." else "•",
+                                        color = secondaryInk,
+                                        fontSize = 14.5.sp,
+                                        modifier = Modifier.width(if (block.ordered) 24.dp else 16.dp),
+                                    )
+                                    InlineMarkdownText(
+                                        raw = item,
+                                        ink = primaryInk,
+                                        codeBg = codeBg,
+                                        linkColor = linkColor,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    is MarkdownBlock.CodeBlock -> {
+                        CodeBlockCard(
+                            language = block.language,
+                            code = block.code,
+                            colors = colors,
+                        )
+                    }
+                    is MarkdownBlock.Table -> {
+                        MarkdownTableCard(
+                            headers = block.headers,
+                            rows = block.rows,
+                            colors = colors,
+                            ink = primaryInk,
+                            codeBg = codeBg,
+                            linkColor = linkColor,
+                        )
+                    }
+                    is MarkdownBlock.Image -> {
+                        SafeMarkdownImageCard(
+                            alt = block.alt,
+                            url = block.url,
+                            spaceId = spaceId,
+                            deviceId = deviceId,
+                            imageLoader = imageLoader,
+                            colors = colors,
+                        )
+                    }
+                    MarkdownBlock.Divider -> {
+                        HorizontalDivider(color = colors.hairlineStrong, thickness = 0.5.dp)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Suppress("DEPRECATION")
+@Composable
+private fun InlineMarkdownText(
+    raw: String,
+    ink: Color,
+    codeBg: Color,
+    linkColor: Color,
+    fontSize: androidx.compose.ui.unit.TextUnit = 15.sp,
+    fontWeight: FontWeight = FontWeight.Normal,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val annotated = remember(raw, ink, codeBg, linkColor) {
+        buildInlineAnnotatedString(raw, codeBg, linkColor)
+    }
+    ClickableText(
+        text = annotated,
+        style = MaterialTheme.typography.bodyLarge.copy(
+            color = ink,
+            fontSize = fontSize,
+            fontWeight = fontWeight,
+            lineHeight = (fontSize.value * 1.48f).sp,
+        ),
+        modifier = modifier,
+        onClick = { offset ->
+            annotated.getStringAnnotations("URL", offset, offset).firstOrNull()?.let { ann ->
+                runCatching {
+                    val uri = Uri.parse(ann.item)
+                    if (uri.scheme == "http" || uri.scheme == "https") {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, uri))
+                    }
+                }
+            }
+        },
+    )
+}
+
+fun buildInlineAnnotatedString(raw: String, codeBg: Color, linkColor: Color): AnnotatedString = buildAnnotatedString {
+    var i = 0
+    val n = raw.length
+    while (i < n) {
+        // Inline code `...`
+        if (raw[i] == '`') {
+            val end = raw.indexOf('`', i + 1)
+            if (end > i + 1) {
+                withStyle(SpanStyle(fontFamily = MonoCodeFamily, background = codeBg, fontSize = 13.5.sp)) {
+                    append(" ${raw.substring(i + 1, end)} ")
+                }
+                i = end + 1
+                continue
+            }
+        }
+        // Bold **...**
+        if (i + 1 < n && raw[i] == '*' && raw[i + 1] == '*') {
+            val end = raw.indexOf("**", i + 2)
+            if (end > i + 2) {
+                withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) {
+                    append(raw.substring(i + 2, end))
+                }
+                i = end + 2
+                continue
+            }
+        }
+        // Strike ~~...~~
+        if (i + 1 < n && raw[i] == '~' && raw[i + 1] == '~') {
+            val end = raw.indexOf("~~", i + 2)
+            if (end > i + 2) {
+                withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough)) {
+                    append(raw.substring(i + 2, end))
+                }
+                i = end + 2
+                continue
+            }
+        }
+        // Italic *...*
+        if (raw[i] == '*' && (i + 1 < n && raw[i + 1] != ' ' && raw[i + 1] != '*')) {
+            val end = raw.indexOf('*', i + 1)
+            if (end > i + 1) {
+                withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
+                    append(raw.substring(i + 1, end))
+                }
+                i = end + 1
+                continue
+            }
+        }
+        // Link [label](url)
+        if (raw[i] == '[') {
+            val closeBracket = raw.indexOf(']', i + 1)
+            if (closeBracket > i + 1 && closeBracket + 1 < n && raw[closeBracket + 1] == '(') {
+                val closeParen = raw.indexOf(')', closeBracket + 2)
+                if (closeParen > closeBracket + 2) {
+                    val label = raw.substring(i + 1, closeBracket)
+                    val url = raw.substring(closeBracket + 2, closeParen)
+                    pushStringAnnotation("URL", url)
+                    withStyle(SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline)) {
+                        append(label)
+                    }
+                    pop()
+                    i = closeParen + 1
+                    continue
+                }
+            }
+        }
+        append(raw[i])
+        i++
+    }
+}
+
+@Composable
+private fun CodeBlockCard(
+    language: String,
+    code: String,
+    colors: LeverColors,
+) {
+    val clipboard = LocalClipboardManager.current
+    val view = LocalView.current
+    var copied by remember { mutableStateOf(false) }
+    var showPreview by remember(language, code) { mutableStateOf(false) }
+    val isMermaid = language == "mermaid"
+    val isHtml = language == "html" || language == "htm" || language == "svg"
+    val canPreview = isMermaid || isHtml
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(colors.surfaceInset)
+            .border(0.5.dp, colors.hairline, RoundedCornerShape(12.dp)),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(colors.surfaceElevated)
+                .padding(horizontal = 11.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = language.ifEmpty { "text" },
+                fontFamily = MonoCodeFamily,
+                fontSize = 11.5.sp,
+                color = colors.inkTertiary,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (canPreview) {
+                    Text(
+                        text = if (showPreview) "源码" else if (isMermaid) "预览图表" else "预览 HTML",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = colors.inkPrimary,
+                        modifier = Modifier.iosPressClickable { showPreview = !showPreview },
+                    )
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    modifier = Modifier.iosPressClickable {
+                        LeverHaptics.light(view)
+                        clipboard.setText(AnnotatedString(code))
+                        copied = true
+                    },
+                ) {
+                    Icon(
+                        imageVector = if (copied) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
+                        contentDescription = "复制代码",
+                        tint = if (copied) colors.runningEmerald else colors.inkSecondary,
+                        modifier = Modifier.size(13.dp),
+                    )
+                    Text(
+                        text = if (copied) "已复制" else "复制",
+                        fontSize = 11.5.sp,
+                        color = if (copied) colors.runningEmerald else colors.inkSecondary,
+                    )
+                }
+            }
+        }
+
+        if (isMermaid && showPreview) {
+            MermaidInlinePreview(source = code, isDark = colors.isDark)
+        } else if (isHtml && showPreview) {
+            InlineHtmlArtifactPreview(htmlSource = code, isDark = colors.isDark)
+        } else {
+            val isDiff = language == "diff" || language == "patch"
+            val highlighted = remember(code, language, colors.isDark) {
+                highlightCodeMonochrome(code, isDiff, colors)
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 11.dp, vertical = 10.dp),
+            ) {
+                Text(
+                    text = highlighted,
+                    fontFamily = MonoCodeFamily,
+                    fontSize = 12.5.sp,
+                    lineHeight = 18.sp,
+                )
+            }
+        }
+    }
+}
+
+private val CODE_KEYWORDS = setOf(
+    "func", "fun", "fn", "def", "class", "struct", "enum", "interface", "protocol",
+    "val", "var", "let", "const", "return", "if", "else", "for", "while", "when", "switch",
+    "case", "break", "continue", "import", "package", "export", "async", "await", "try", "catch",
+    "public", "private", "internal", "override", "suspend", "object", "type", "true", "false", "null", "nil",
+)
+
+private fun highlightCodeMonochrome(code: String, isDiff: Boolean, colors: LeverColors): AnnotatedString =
+    buildAnnotatedString {
+        if (isDiff) {
+            code.lines().forEachIndexed { idx, line ->
+                if (idx > 0) append('\n')
+                val style = when {
+                    line.startsWith("+") && !line.startsWith("+++") ->
+                        SpanStyle(color = colors.runningEmerald, background = colors.runningEmeraldSoft)
+                    line.startsWith("-") && !line.startsWith("---") ->
+                        SpanStyle(color = colors.unreadRed, background = colors.unreadRedSoft)
+                    line.startsWith("@@") -> SpanStyle(color = colors.inkTertiary, fontWeight = FontWeight.Medium)
+                    else -> SpanStyle(color = colors.inkPrimary)
+                }
+                withStyle(style) { append(line) }
+            }
+            return@buildAnnotatedString
+        }
+        val lines = code.lines()
+        lines.forEachIndexed { idx, line ->
+            if (idx > 0) append('\n')
+            val trimmed = line.trimStart()
+            if (trimmed.startsWith("//") || trimmed.startsWith("#")) {
+                withStyle(SpanStyle(color = colors.inkTertiary, fontStyle = FontStyle.Italic)) { append(line) }
+            } else {
+                val tokens = Regex("(\"[^\"]*\"|'[^']*'|\\b[A-Za-z_][A-Za-z0-9_]*\\b|\\b\\d+(?:\\.\\d+)?\\b|.)").findAll(line)
+                for (t in tokens) {
+                    val v = t.value
+                    val style = when {
+                        v.startsWith("\"") || v.startsWith("'") -> SpanStyle(color = colors.inkSecondary)
+                        v in CODE_KEYWORDS -> SpanStyle(color = colors.inkPrimary, fontWeight = FontWeight.SemiBold)
+                        v.firstOrNull()?.isDigit() == true -> SpanStyle(color = colors.inkSecondary)
+                        else -> SpanStyle(color = colors.inkPrimary.copy(alpha = 0.88f))
+                    }
+                    withStyle(style) { append(v) }
+                }
+            }
+        }
+    }
+
+@Composable
+private fun InlineHtmlArtifactPreview(htmlSource: String, isDark: Boolean) {
+    val wrapped = remember(htmlSource, isDark) {
+        val bg = if (isDark) "#141417" else "#FFFFFF"
+        val fg = if (isDark) "#F4F4F6" else "#111114"
+        if (htmlSource.contains("<html", ignoreCase = true)) htmlSource
+        else """<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{margin:0;padding:12px;background:$bg;color:$fg;font-family:system-ui,-apple-system,sans-serif;}</style></head><body>$htmlSource</body></html>"""
+    }
+    AndroidView(
+        modifier = Modifier.fillMaxWidth().height(260.dp),
+        factory = { ctx ->
+            WebView(ctx).apply {
+                settings.javaScriptEnabled = true
+                settings.allowFileAccess = false
+                settings.allowContentAccess = false
+                settings.blockNetworkLoads = true
+                webViewClient = object : WebViewClient() {
+                    override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean = true
+                }
+                loadDataWithBaseURL("about:blank", wrapped, "text/html", "UTF-8", null)
+            }
+        },
+        update = { wv -> wv.loadDataWithBaseURL("about:blank", wrapped, "text/html", "UTF-8", null) },
+    )
+}
+
+@Composable
+private fun MermaidInlinePreview(source: String, isDark: Boolean) {
+    val context = LocalContext.current
+    val assetLoader = remember(context) {
+        WebViewAssetLoader.Builder()
+            .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(context))
+            .build()
+    }
+    val html = remember(source, isDark) {
+        val escaped = source.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        val bg = if (isDark) "#141417" else "#FFFFFF"
+        val theme = if (isDark) "dark" else "neutral"
+        """
+        <!DOCTYPE html>
+        <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+        <style>body{margin:0;padding:12px;background:$bg;overflow-x:auto;display:flex;justify-content:center;}</style>
+        <script src="https://appassets.androidplatform.net/assets/Vendor/mermaid.min.js"></script>
+        </head><body>
+        <pre class="mermaid">$escaped</pre>
+        <script>if(window.mermaid){mermaid.initialize({startOnLoad:true,theme:'$theme',securityLevel:'strict'});}</script>
+        </body></html>
+        """.trimIndent()
+    }
+    AndroidView(
+        modifier = Modifier.fillMaxWidth().height(240.dp),
+        factory = { ctx ->
+            WebView(ctx).apply {
+                settings.javaScriptEnabled = true
+                settings.allowFileAccess = false
+                settings.allowContentAccess = false
+                settings.cacheMode = WebSettings.LOAD_NO_CACHE
+                webViewClient = object : WebViewClient() {
+                    override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
+                        assetLoader.shouldInterceptRequest(request.url)
+
+                    override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean = true
+                }
+                loadDataWithBaseURL("https://appassets.androidplatform.net/", html, "text/html", "UTF-8", null)
+            }
+        },
+        update = { wv ->
+            wv.loadDataWithBaseURL("https://appassets.androidplatform.net/", html, "text/html", "UTF-8", null)
+        },
+    )
+}
+
+@Composable
+private fun MarkdownTableCard(
+    headers: List<String>,
+    rows: List<List<String>>,
+    colors: LeverColors,
+    ink: Color,
+    codeBg: Color,
+    linkColor: Color,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .border(0.5.dp, colors.hairlineStrong, RoundedCornerShape(10.dp))
+            .horizontalScroll(rememberScrollState()),
+    ) {
+        Row(modifier = Modifier.background(colors.surfaceElevated)) {
+            headers.forEach { cell ->
+                Box(modifier = Modifier.widthIn(min = 96.dp, max = 220.dp).padding(horizontal = 10.dp, vertical = 7.dp)) {
+                    InlineMarkdownText(cell, ink, codeBg, linkColor, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+        rows.forEachIndexed { rIdx, row ->
+            HorizontalDivider(color = colors.hairline, thickness = 0.5.dp)
+            Row(modifier = Modifier.background(if (rIdx % 2 == 1) colors.surfaceInset.copy(alpha = 0.45f) else colors.surface)) {
+                headers.indices.forEach { cIdx ->
+                    val cell = row.getOrElse(cIdx) { "" }
+                    Box(modifier = Modifier.widthIn(min = 96.dp, max = 220.dp).padding(horizontal = 10.dp, vertical = 6.dp)) {
+                        InlineMarkdownText(cell, ink, codeBg, linkColor, fontSize = 13.sp)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Security-enforced Markdown image renderer mirroring iOS LeverImageAttachmentLoader:
+ * - Whitelisted Lever attachment paths load via authenticated Coil LeverMedia
+ * - Arbitrary external http(s) URLs NEVER auto-fetch (prevents tracking pixels & SSRF)
+ */
+@Composable
+private fun SafeMarkdownImageCard(
+    alt: String,
+    url: String,
+    spaceId: String?,
+    deviceId: String?,
+    imageLoader: ImageLoader?,
+    colors: LeverColors,
+) {
+    val context = LocalContext.current
+    val attachmentId = remember(url) {
+        Regex("^(?:/api/attachments/|/peer/v1/attachments/|lever-attachment://)([a-zA-Z0-9_-]+)$")
+            .matchEntire(url.trim())?.groupValues?.getOrNull(1)
+    }
+    if (attachmentId != null && !deviceId.isNullOrEmpty() && imageLoader != null) {
+        val media = remember(spaceId, deviceId, attachmentId) {
+            LeverMedia.attachment(spaceId, deviceId, attachmentId)
+        }
+        if (media != null) {
+            AsyncImage(
+                model = media,
+                imageLoader = imageLoader,
+                contentDescription = alt.ifBlank { "附件图片" },
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 260.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(colors.surfaceInset),
+            )
+            return
+        }
+    }
+
+    val host = remember(url) { runCatching { Uri.parse(url).host }.getOrNull().orEmpty() }
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(colors.surfaceInset)
+            .border(0.5.dp, colors.hairline, RoundedCornerShape(10.dp))
+            .iosPressClickable {
+                runCatching {
+                    val uri = Uri.parse(url)
+                    if (uri.scheme == "http" || uri.scheme == "https") {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, uri))
+                    }
+                }
+            }
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+    ) {
+        Icon(Icons.Outlined.Image, contentDescription = null, tint = colors.inkTertiary, modifier = Modifier.size(18.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = alt.ifBlank { "外部图片（已拦截自动加载）" },
+                style = MaterialTheme.typography.labelMedium,
+                color = colors.inkPrimary,
+                maxLines = 1,
+            )
+            Text(
+                text = if (host.isNotEmpty()) "$host · 点击在浏览器查看" else url,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.inkTertiary,
+                maxLines = 1,
+            )
+        }
+        Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = null, tint = colors.inkTertiary, modifier = Modifier.size(15.dp))
+    }
+}

@@ -1,0 +1,258 @@
+package app.lever.mobile.core
+
+import android.content.Context
+import app.lever.mobile.model.CoreStatus
+import app.lever.mobile.model.LeverJson
+import app.lever.mobile.model.PushNotice
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.decodeFromJsonElement
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+
+sealed class LeverCoreException(message: String) : Exception(message) {
+    class Http(val status: Int, message: String) : LeverCoreException(message)
+    class Message(message: String) : LeverCoreException(message)
+    class InvalidResponse : LeverCoreException("无效的内部响应格式")
+}
+
+data class CoreEvent(
+    val kind: String,
+    val payload: String,
+)
+
+data class RequestResult<T>(
+    val value: T,
+    val fromCache: Boolean,
+)
+
+data class BinaryPayload(
+    val data: ByteArray,
+    val contentType: String,
+)
+
+@Serializable
+data class CoreEnvelope(
+    val ok: Boolean = false,
+    val data: JsonElement? = null,
+    val source: String? = null,
+    val error: String? = null,
+    val status: Int? = null,
+)
+
+/**
+ * Async Kotlin coroutine bridge around libLeverCore.so + libLeverCoreJNI.so.
+ * Mirrors iOS LeverBridge.swift: blocking Go CGO calls run on Dispatchers.IO and
+ * propagate coroutine cancellation immediately to Go via LeverCore_CancelRequest.
+ */
+object LeverBridge {
+    private val started = AtomicBoolean(false)
+    private val nextRequestId = AtomicLong(1L)
+    private val watchGen = AtomicLong(0L)
+
+    @Volatile
+    private var secretStore: KeystoreSecretStore? = null
+
+    private val _events = MutableSharedFlow<CoreEvent>(
+        replay = 0,
+        extraBufferCapacity = 256,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+    val events: SharedFlow<CoreEvent> = _events.asSharedFlow()
+
+    fun start(context: Context) {
+        if (!started.compareAndSet(false, true)) return
+        val appCtx = context.applicationContext
+        val store = KeystoreSecretStore(appCtx)
+        secretStore = store
+        val discovery = AndroidMulticastDiscoveryHelper(appCtx)
+        LeverCoreNative.ensureLoaded()
+        LeverCoreNative.nativeSetPlatform("android", AndroidMulticastDiscoveryHelper.defaultDeviceName())
+        LeverCoreNative.nativeInit(
+            object : LeverCoreCallbacks {
+                override fun onSecretGet(key: String): String? = store.get(key)
+                override fun onSecretSet(key: String, value: String): Boolean = store.set(key, value)
+                override fun onSecretDelete(key: String): Boolean = store.delete(key)
+                override fun onEvent(kind: String, payload: String) {
+                    _events.tryEmit(CoreEvent(kind, payload))
+                }
+                override fun onDiscoveryHook() {
+                    discovery.allowDiscovery()
+                }
+            },
+        )
+    }
+
+    fun getSecretStore(): KeystoreSecretStore? = secretStore
+
+    fun isValidPairLink(link: String): Boolean {
+        LeverCoreNative.ensureLoaded()
+        return LeverCoreNative.nativeValidPairLink(link)
+    }
+
+    suspend fun status(): CoreStatus = withContext(Dispatchers.IO) {
+        decodeEnvelope<CoreStatus>(LeverCoreNative.nativeStatus()).value
+    }
+
+    suspend fun pair(link: String, deviceName: String = AndroidMulticastDiscoveryHelper.defaultDeviceName()) =
+        withContext(Dispatchers.IO) {
+            decodeEnvelope<Boolean>(LeverCoreNative.nativePair(link, deviceName))
+            Unit
+        }
+
+    suspend fun unpair() = withContext(Dispatchers.IO) {
+        decodeEnvelope<Boolean>(LeverCoreNative.nativeUnpair())
+        Unit
+    }
+
+    suspend inline fun <reified T> request(
+        method: String,
+        path: String,
+        bodyJson: String = "",
+    ): T = requestWithSource<T>(method, path, bodyJson).value
+
+    suspend inline fun <reified T> requestBody(
+        method: String,
+        path: String,
+        body: Any?,
+    ): T {
+        val rawBody = when (body) {
+            null -> ""
+            is String -> body
+            is JsonElement -> LeverJson.encodeToString(JsonElement.serializer(), body)
+            else -> throw IllegalArgumentException("Use requestSerialized for typed bodies")
+        }
+        return requestWithSource<T>(method, path, rawBody).value
+    }
+
+    suspend inline fun <reified Req, reified Resp> requestTyped(
+        method: String,
+        path: String,
+        body: Req,
+    ): Resp {
+        val rawBody = LeverJson.encodeToString(body)
+        return requestWithSource<Resp>(method, path, rawBody).value
+    }
+
+    suspend inline fun <reified T> requestWithSource(
+        method: String,
+        path: String,
+        bodyJson: String = "",
+    ): RequestResult<T> {
+        val raw = executeRawRequest(method, path, bodyJson)
+        return decodeEnvelope(raw)
+    }
+
+    suspend fun requestVoid(method: String, path: String, bodyJson: String = "") {
+        val raw = executeRawRequest(method, path, bodyJson)
+        val env = parseEnvelope(raw)
+        if (!env.ok) throw envelopeError(env)
+    }
+
+    suspend inline fun <reified Req> requestVoidTyped(method: String, path: String, body: Req) {
+        requestVoid(method, path, LeverJson.encodeToString(body))
+    }
+
+    suspend fun executeRawRequest(method: String, path: String, bodyJson: String = ""): String? {
+        val reqId = nextRequestId.getAndIncrement()
+        return withContext(Dispatchers.IO) {
+            try {
+                LeverCoreNative.nativeRequest(reqId, method, path, bodyJson)
+            } catch (ce: CancellationException) {
+                LeverCoreNative.nativeCancelRequest(reqId)
+                throw ce
+            }
+        }
+    }
+
+    suspend fun fetchBinary(path: String): BinaryPayload {
+        val reqId = nextRequestId.getAndIncrement()
+        return withContext(Dispatchers.IO) {
+            val res = try {
+                LeverCoreNative.nativeFetchBinary(reqId, path)
+            } catch (ce: CancellationException) {
+                LeverCoreNative.nativeCancelRequest(reqId)
+                throw ce
+            } ?: throw LeverCoreException.InvalidResponse()
+            if (!res.error.isNullOrEmpty()) {
+                if (res.status > 0) throw LeverCoreException.Http(res.status, res.error)
+                throw LeverCoreException.Message(res.error)
+            }
+            BinaryPayload(
+                data = res.data ?: ByteArray(0),
+                contentType = res.contentType ?: "application/octet-stream",
+            )
+        }
+    }
+
+    suspend fun setWatch(active: Boolean) = withContext(Dispatchers.IO) {
+        val gen = watchGen.incrementAndGet()
+        val raw = LeverCoreNative.nativeWatch(active, gen)
+        val env = parseEnvelope(raw)
+        if (!env.ok) throw envelopeError(env)
+    }
+
+    fun watchChat(nodeId: String, chatId: String, after: String = "") {
+        LeverCoreNative.nativeWatchChat(nodeId, chatId, after)
+    }
+
+    fun setLANAvailable(available: Boolean) {
+        LeverCoreNative.nativeSetLANAvailable(available)
+    }
+
+    fun networkChanged() {
+        LeverCoreNative.nativeNetworkChanged()
+    }
+
+    suspend fun prepareReconnect(forceRestart: Boolean = false) = withContext(Dispatchers.IO) {
+        LeverCoreNative.nativePrepareReconnect(forceRestart)
+    }
+
+    suspend fun registerPushToken(token: String) = withContext(Dispatchers.IO) {
+        decodeEnvelope<Boolean>(LeverCoreNative.nativeRegisterPushToken(token))
+        Unit
+    }
+
+    suspend fun disablePush() = withContext(Dispatchers.IO) {
+        decodeEnvelope<Boolean>(LeverCoreNative.nativeDisablePush())
+        Unit
+    }
+
+    suspend fun openPush(payload: String): PushNotice = withContext(Dispatchers.IO) {
+        decodeEnvelope<PushNotice>(LeverCoreNative.nativeOpenPush(payload)).value
+    }
+
+    fun parseEnvelope(raw: String?): CoreEnvelope {
+        if (raw.isNullOrEmpty()) throw LeverCoreException.InvalidResponse()
+        return try {
+            LeverJson.decodeFromString(CoreEnvelope.serializer(), raw)
+        } catch (_: Throwable) {
+            throw LeverCoreException.InvalidResponse()
+        }
+    }
+
+    fun envelopeError(env: CoreEnvelope): LeverCoreException {
+        val msg = env.error?.takeIf { it.isNotBlank() } ?: "请求失败"
+        return if (env.status != null && env.status > 0) {
+            LeverCoreException.Http(env.status, msg)
+        } else {
+            LeverCoreException.Message(msg)
+        }
+    }
+
+    inline fun <reified T> decodeEnvelope(raw: String?): RequestResult<T> {
+        val env = parseEnvelope(raw)
+        if (!env.ok) throw envelopeError(env)
+        val data = env.data ?: throw LeverCoreException.InvalidResponse()
+        val decoded = LeverJson.decodeFromJsonElement<T>(data)
+        return RequestResult(decoded, fromCache = env.source == "cache")
+    }
+}

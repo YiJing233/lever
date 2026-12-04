@@ -114,7 +114,7 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: gradle-android-${{ hashFiles('go.sum', 'mobile/mygo.json') }}
+          key: gradle-android-${{ hashFiles('go.sum', 'mobile/android/app/build.gradle.kts') }}
           restore-keys: gradle-android-
       - name: Build Android APK
         if: matrix.target == 'android'

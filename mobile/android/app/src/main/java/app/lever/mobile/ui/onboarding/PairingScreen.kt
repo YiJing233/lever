@@ -1,0 +1,465 @@
+package app.lever.mobile.ui.onboarding
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import android.util.Size
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.ImageProxy
+import androidx.camera.core.Preview
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.view.PreviewView
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
+import app.lever.mobile.core.LeverBridge
+import app.lever.mobile.store.LeverStore
+import app.lever.mobile.theme.LeverHaptics
+import app.lever.mobile.theme.LeverTheme
+import app.lever.mobile.theme.iosPressClickable
+import com.google.zxing.BinaryBitmap
+import com.google.zxing.MultiFormatReader
+import com.google.zxing.PlanarYUVLuminanceSource
+import com.google.zxing.common.HybridBinarizer
+import kotlinx.coroutines.launch
+import java.util.concurrent.Executors
+
+@Composable
+fun PairingScreen(store: LeverStore) {
+    val colors = LeverTheme.colors
+    val context = LocalContext.current
+    val view = LocalView.current
+    val clipboard = LocalClipboardManager.current
+    val scope = rememberCoroutineScope()
+
+    var linkInput by remember { mutableStateOf("") }
+    var deviceName by remember { mutableStateOf(Build.MODEL.orEmpty().ifBlank { "Android" }) }
+    var isPairing by remember { mutableStateOf(false) }
+    var errorText by remember { mutableStateOf<String?>(null) }
+    var showScanner by remember { mutableStateOf(false) }
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) showScanner = true
+        else errorText = "需要相机权限以扫描配对二维码，或直接粘贴配对链接"
+    }
+
+    fun submitPair(rawLink: String) {
+        val trimmed = rawLink.trim()
+        if (trimmed.isEmpty()) {
+            errorText = "请输入或扫描配对链接"
+            return
+        }
+        if (!LeverBridge.isValidPairLink(trimmed)) {
+            errorText = "配对链接格式无效，请在电脑端「设置 → 远程与设备」重新生成"
+            return
+        }
+        errorText = null
+        isPairing = true
+        scope.launch {
+            val res = store.pair(trimmed, deviceName.trim().ifEmpty { "Android" })
+            isPairing = false
+            res.onSuccess { LeverHaptics.confirm(view) }
+                .onFailure {
+                    LeverHaptics.reject(view)
+                    errorText = it.message ?: "配对失败，请确认手机与电脑在同一局域网或 Hub 可访问"
+                }
+        }
+    }
+
+    if (showScanner) {
+        QrScannerFullScreen(
+            onClose = { showScanner = false },
+            onScanned = { code ->
+                showScanner = false
+                linkInput = code
+                LeverHaptics.confirm(view)
+                submitPair(code)
+            },
+        )
+        return
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.canvas)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .imePadding(),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp, vertical = 28.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Spacer(Modifier.height(28.dp))
+
+            // Monochrome Brand Emblem
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(68.dp)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(colors.userBubbleBg)
+                    .border(0.5.dp, colors.hairlineStrong, RoundedCornerShape(18.dp)),
+            ) {
+                Text(
+                    text = "L",
+                    color = colors.userBubbleInk,
+                    fontSize = 32.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+
+            Spacer(Modifier.height(18.dp))
+            Text(
+                text = "连接你的 Lever",
+                style = MaterialTheme.typography.headlineSmall,
+                color = colors.inkPrimary,
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = "支持免 Hub 局域网 TLS 1.3 直连，或接入自托管 Lever Hub 实现公网远程协同与锁屏通知。",
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.inkSecondary,
+                textAlign = TextAlign.Center,
+            )
+
+            Spacer(Modifier.height(28.dp))
+
+            // Primary QR Scan Action
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(colors.userBubbleBg)
+                    .iosPressClickable(enabled = !isPairing) {
+                        LeverHaptics.light(view)
+                        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+                            PackageManager.PERMISSION_GRANTED
+                        if (granted) showScanner = true
+                        else cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                    },
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(
+                        imageVector = Icons.Outlined.QrCodeScanner,
+                        contentDescription = null,
+                        tint = colors.userBubbleInk,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Text(
+                        text = "扫描二维码配对",
+                        color = colors.userBubbleInk,
+                        fontSize = 15.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(20.dp))
+
+            // Manual Link & Device Name Card
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(colors.surface)
+                    .border(0.5.dp, colors.hairline, RoundedCornerShape(16.dp))
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("手动粘贴配对链接", style = MaterialTheme.typography.titleSmall, color = colors.inkPrimary)
+                    Text(
+                        text = "从剪贴板粘贴",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.inkSecondary,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(colors.surfaceInset)
+                            .iosPressClickable {
+                                clipboard.getText()?.text?.let { pasted ->
+                                    linkInput = pasted.trim()
+                                    errorText = null
+                                }
+                            }
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                    )
+                }
+
+                OutlinedTextField(
+                    value = linkInput,
+                    onValueChange = { linkInput = it; errorText = null },
+                    placeholder = { Text("leverdevice://pair?... 或 Hub 配对链接", color = colors.inkTertiary) },
+                    modifier = Modifier.fillMaxWidth(),
+                    minLines = 2,
+                    maxLines = 4,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = colors.inkPrimary,
+                        unfocusedBorderColor = colors.hairlineStrong,
+                        focusedTextColor = colors.inkPrimary,
+                        unfocusedTextColor = colors.inkPrimary,
+                    ),
+                )
+
+                OutlinedTextField(
+                    value = deviceName,
+                    onValueChange = { deviceName = it },
+                    label = { Text("本机显示名称", color = colors.inkSecondary) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = colors.inkPrimary,
+                        unfocusedBorderColor = colors.hairlineStrong,
+                        focusedTextColor = colors.inkPrimary,
+                        unfocusedTextColor = colors.inkPrimary,
+                    ),
+                )
+
+                if (!errorText.isNullOrBlank()) {
+                    Text(
+                        text = errorText!!,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.unreadRed,
+                    )
+                }
+
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(46.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (linkInput.isNotBlank() && !isPairing) colors.surfacePill else colors.surfaceInset)
+                        .border(0.5.dp, colors.hairlineStrong, RoundedCornerShape(12.dp))
+                        .iosPressClickable(enabled = linkInput.isNotBlank() && !isPairing) {
+                            LeverHaptics.light(view)
+                            submitPair(linkInput)
+                        },
+                ) {
+                    if (isPairing) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = colors.inkPrimary,
+                        )
+                    } else {
+                        Text(
+                            text = "连接设备",
+                            fontWeight = FontWeight.Medium,
+                            color = if (linkInput.isNotBlank()) colors.inkPrimary else colors.inkTertiary,
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(20.dp))
+
+            // Quick Guide Steps
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(colors.surfaceElevated)
+                    .border(0.5.dp, colors.hairline, RoundedCornerShape(14.dp))
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text("如何在电脑端获取二维码", style = MaterialTheme.typography.labelMedium, color = colors.inkPrimary)
+                Text(
+                    "1. 打开电脑端 Lever「设置 → 远程与设备」\n2. 选择「局域网直连」或接入自托管 Lever Hub\n3. 点击「配对新设备」并用本机扫描二维码",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.inkSecondary,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun QrScannerFullScreen(
+    onClose: () -> Unit,
+    onScanned: (String) -> Unit,
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val executor = remember { Executors.newSingleThreadExecutor() }
+    var handled by remember { mutableStateOf(false) }
+    var torchOn by remember { mutableStateOf(false) }
+    var cameraRef by remember { mutableStateOf<androidx.camera.core.Camera?>(null) }
+
+    DisposableEffect(Unit) {
+        onDispose { executor.shutdown() }
+    }
+
+    Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
+        AndroidView(
+            modifier = Modifier.fillMaxSize(),
+            factory = { ctx ->
+                val previewView = PreviewView(ctx)
+                val future = ProcessCameraProvider.getInstance(ctx)
+                future.addListener(
+                    {
+                        val provider = future.get()
+                        val preview = Preview.Builder().build().apply {
+                            surfaceProvider = previewView.surfaceProvider
+                        }
+                        val resolutionSelector = ResolutionSelector.Builder()
+                            .setResolutionStrategy(
+                                ResolutionStrategy(
+                                    Size(1280, 720),
+                                    ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER,
+                                ),
+                            )
+                            .build()
+                        val analysis = ImageAnalysis.Builder()
+                            .setResolutionSelector(resolutionSelector)
+                            .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                            .build()
+                        val reader = MultiFormatReader()
+                        analysis.setAnalyzer(executor) { proxy ->
+                            val text = decodeQrProxy(reader, proxy)
+                            proxy.close()
+                            if (text != null && !handled && LeverBridge.isValidPairLink(text)) {
+                                handled = true
+                                ContextCompat.getMainExecutor(ctx).execute { onScanned(text) }
+                            }
+                        }
+                        runCatching {
+                            provider.unbindAll()
+                            cameraRef = provider.bindToLifecycle(
+                                lifecycleOwner,
+                                CameraSelector.DEFAULT_BACK_CAMERA,
+                                preview,
+                                analysis,
+                            )
+                        }
+                    },
+                    ContextCompat.getMainExecutor(ctx),
+                )
+                previewView
+            },
+        )
+
+        // Subtle viewfinder frame
+        Box(
+            modifier = Modifier
+                .align(Alignment.Center)
+                .size(250.dp)
+                .border(2.dp, Color.White.copy(alpha = 0.85f), RoundedCornerShape(24.dp)),
+        )
+
+        // Top Controls
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.55f))
+                    .iosPressClickable { onClose() },
+            ) {
+                Icon(Icons.Outlined.Close, contentDescription = "关闭", tint = Color.White)
+            }
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.55f))
+                    .iosPressClickable {
+                        torchOn = !torchOn
+                        cameraRef?.cameraControl?.enableTorch(torchOn)
+                    },
+            ) {
+                Icon(
+                    imageVector = if (torchOn) Icons.Outlined.FlashOn else Icons.Outlined.FlashOff,
+                    contentDescription = "手电筒",
+                    tint = Color.White,
+                )
+            }
+        }
+
+        Text(
+            text = "将电脑端 Lever 配对二维码置于框内",
+            color = Color.White.copy(alpha = 0.9f),
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(bottom = 52.dp)
+                .clip(RoundedCornerShape(20.dp))
+                .background(Color.Black.copy(alpha = 0.55f))
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+        )
+    }
+}
+
+private fun decodeQrProxy(reader: MultiFormatReader, image: ImageProxy): String? {
+    val plane = image.planes.firstOrNull() ?: return null
+    val buffer = plane.buffer
+    val data = ByteArray(buffer.remaining())
+    buffer.get(data)
+    val source = PlanarYUVLuminanceSource(
+        data,
+        image.width,
+        image.height,
+        0,
+        0,
+        image.width,
+        image.height,
+        false,
+    )
+    return runCatching {
+        reader.decodeWithState(BinaryBitmap(HybridBinarizer(source))).text
+    }.getOrNull().also {
+        reader.reset()
+    }
+}

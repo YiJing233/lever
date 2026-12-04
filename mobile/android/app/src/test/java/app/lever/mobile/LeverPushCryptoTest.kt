@@ -1,0 +1,80 @@
+package app.lever.mobile
+
+import app.lever.mobile.core.push.LeverPushCrypto
+import app.lever.mobile.core.push.PushDisplayMode
+import app.lever.mobile.model.LeverJson
+import app.lever.mobile.model.PushNotice
+import kotlinx.serialization.encodeToString
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Test
+import java.nio.charset.StandardCharsets
+import java.security.SecureRandom
+import java.util.Base64
+import javax.crypto.Cipher
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
+
+class LeverPushCryptoTest {
+    private fun seal(notice: PushNotice, key: ByteArray): String {
+        val iv = ByteArray(12).also { SecureRandom().nextBytes(it) }
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, iv))
+        cipher.updateAAD("lever-push-v1".toByteArray(StandardCharsets.UTF_8))
+        val plaintext = LeverJson.encodeToString(notice).toByteArray(StandardCharsets.UTF_8)
+        val encrypted = cipher.doFinal(plaintext)
+        val combined = iv + encrypted
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(combined)
+    }
+
+    @Test
+    fun decryptsValidSealedPushPayloadAndRejectsWrongKey() {
+        val key = ByteArray(32) { (it + 7).toByte() }
+        val wrongKey = ByteArray(32) { (it + 9).toByte() }
+        val notice = PushNotice(
+            hubId = "hub-1",
+            spaceId = "space-1",
+            deviceId = "dev-1",
+            chatId = "chat-1",
+            sessionId = "sess-1",
+            requestId = "req-1",
+            kind = "request",
+            requestKind = "approval",
+            allowOptionId = "allow",
+            denyOptionId = "deny",
+            agentName = "Coder",
+            sessionTitle = "Refactor Android",
+            summary = "Run gradle test?",
+        )
+
+        val sealed = seal(notice, key)
+        val decrypted = LeverPushCrypto.decryptNotice(sealed, key)
+        assertNotNull(decrypted)
+        assertEquals("req-1", decrypted?.requestId)
+        assertEquals("Coder", decrypted?.agentName)
+        assertNull(LeverPushCrypto.decryptNotice(sealed, wrongKey))
+    }
+
+    @Test
+    fun formatsDetailedVsHiddenPrivacyAlerts() {
+        val notice = PushNotice(
+            deviceId = "dev-1",
+            kind = "request",
+            requestKind = "approval",
+            agentName = "Coder",
+            sessionTitle = "Build",
+            summary = "Execute command",
+        )
+        val detailed = LeverPushCrypto.formatAlert(notice, PushDisplayMode.DETAILED)
+        assertEquals("Coder", detailed.title)
+        assertEquals("Build", detailed.subtitle)
+        assertEquals("Execute command", detailed.body)
+        assertEquals("LEVER_APPROVAL", detailed.category)
+
+        val hidden = LeverPushCrypto.formatAlert(notice, PushDisplayMode.HIDDEN)
+        assertEquals("Lever", hidden.title)
+        assertEquals("", hidden.subtitle)
+        assertEquals("有请求等待你处理", hidden.body)
+    }
+}

@@ -1,0 +1,663 @@
+package app.lever.mobile.ui.feed
+
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import app.lever.mobile.model.*
+import app.lever.mobile.store.LeverStore
+import app.lever.mobile.store.LeverUiState
+import app.lever.mobile.theme.AgentAvatarView
+import app.lever.mobile.theme.LeverHaptics
+import app.lever.mobile.theme.LeverTheme
+import app.lever.mobile.theme.TabularNumberStyle
+import app.lever.mobile.theme.iosPressClickable
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun FeedScreen(
+    store: LeverStore,
+    state: LeverUiState,
+    onOpenSearch: () -> Unit,
+) {
+    val colors = LeverTheme.colors
+    val view = LocalView.current
+    var showSortMenu by remember { mutableStateOf(false) }
+    var showReorderSheet by remember { mutableStateOf(false) }
+
+    val filteredRows = remember(state.feedRows, state.selectedDeviceFilter) {
+        val dev = state.selectedDeviceFilter
+        if (dev == null) state.feedRows else state.feedRows.filter { it.device.id == dev }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.canvas),
+    ) {
+        // Top monochrome IM header
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "对话",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = colors.inkPrimary,
+                )
+                if (state.isSyncing) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(14.dp),
+                        strokeWidth = 1.8.dp,
+                        color = colors.inkTertiary,
+                    )
+                }
+                if (state.totalPending > 0) {
+                    Text(
+                        text = "${state.totalPending} 待审批",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.approvalAmber,
+                        style = TabularNumberStyle,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(colors.approvalAmberSoft)
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                    )
+                }
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(colors.surfaceInset)
+                        .iosPressClickable {
+                            LeverHaptics.light(view)
+                            onOpenSearch()
+                        },
+                ) {
+                    Icon(Icons.Outlined.Search, contentDescription = "全局搜索", tint = colors.inkPrimary, modifier = Modifier.size(19.dp))
+                }
+
+                Box {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(colors.surfaceInset)
+                            .iosPressClickable {
+                                LeverHaptics.light(view)
+                                showSortMenu = true
+                            },
+                    ) {
+                        Icon(Icons.Outlined.SwapVert, contentDescription = "排序方式", tint = colors.inkPrimary, modifier = Modifier.size(19.dp))
+                    }
+                    DropdownMenu(
+                        expanded = showSortMenu,
+                        onDismissRequest = { showSortMenu = false },
+                        containerColor = colors.surfaceElevated,
+                    ) {
+                        AgentSortPreference.entries.forEach { pref ->
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = pref.label,
+                                        color = colors.inkPrimary,
+                                        fontWeight = if (pref == state.agentSortPreference) FontWeight.SemiBold else FontWeight.Normal,
+                                    )
+                                },
+                                trailingIcon = {
+                                    if (pref == state.agentSortPreference) {
+                                        Icon(Icons.Outlined.Check, contentDescription = null, tint = colors.inkPrimary, modifier = Modifier.size(16.dp))
+                                    }
+                                },
+                                onClick = {
+                                    showSortMenu = false
+                                    store.setAgentSortPreference(pref)
+                                },
+                            )
+                        }
+                        HorizontalDivider(color = colors.hairline)
+                        DropdownMenuItem(
+                            text = { Text("调整手动顺序…", color = colors.inkPrimary) },
+                            onClick = {
+                                showSortMenu = false
+                                showReorderSheet = true
+                            },
+                        )
+                    }
+                }
+            }
+        }
+
+        // Device Filter Pills (shown when >1 workstation paired)
+        if (state.hostDevices.size > 1) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                DeviceFilterPill(
+                    label = "全部设备",
+                    online = null,
+                    selected = state.selectedDeviceFilter == null,
+                    onClick = { store.selectDeviceFilter(null) },
+                )
+                state.hostDevices.forEach { dev ->
+                    DeviceFilterPill(
+                        label = dev.name.ifBlank { dev.id },
+                        online = dev.online,
+                        selected = state.selectedDeviceFilter == dev.id,
+                        onClick = { store.selectDeviceFilter(dev.id) },
+                    )
+                }
+            }
+            Spacer(Modifier.height(4.dp))
+        }
+
+        // Offline / Error status strip
+        state.errorMessage?.let { err ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(colors.surfaceInset)
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(err, style = MaterialTheme.typography.bodySmall, color = colors.inkSecondary, modifier = Modifier.weight(1f))
+                Text(
+                    "重试",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.inkPrimary,
+                    modifier = Modifier.iosPressClickable { store.refreshAll(silent = false, forceReconnect = true) },
+                )
+            }
+        }
+
+        // Pull-to-refresh Agent Feed
+        PullToRefreshBox(
+            isRefreshing = state.isSyncing,
+            onRefresh = {
+                LeverHaptics.light(view)
+                store.refreshAll(silent = false, forceReconnect = false)
+            },
+            modifier = Modifier.weight(1f),
+        ) {
+            if (filteredRows.isEmpty()) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(32.dp)) {
+                        Icon(
+                            Icons.Outlined.Forum,
+                            contentDescription = null,
+                            tint = colors.inkTertiary,
+                            modifier = Modifier.size(38.dp),
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            text = if (state.hostDevices.isEmpty()) "等待设备上线" else "暂无已开放的 Agent",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = colors.inkPrimary,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "请在电脑端「设置 → 远程与设备」中开放需要控制的 Agent，下拉即可刷新。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.inkTertiary,
+                        )
+                    }
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(filteredRows, key = { it.id }) { row ->
+                        val isPinned = row.id in state.pinnedAgentKeys
+                        SwipeableAgentRow(
+                            isPinned = isPinned,
+                            hasUnread = row.unreadSessionCount > 0,
+                            canClear = row.clearableCount > 0,
+                            onTogglePin = { store.togglePinAgent(row.id) },
+                            onMarkRead = { store.markSessionsRead(row.device.id, row.unreadSessionMarks) },
+                            onClear = { store.clearSessions(row.device.id, row.clearableMarks, row.clearableReadMarks) },
+                        ) {
+                            AgentFeedCard(
+                                row = row,
+                                spaceId = state.spaceId,
+                                showDeviceTag = state.hostDevices.size > 1,
+                                isPinned = isPinned,
+                                store = store,
+                                onTogglePin = { store.togglePinAgent(row.id) },
+                                onMarkRead = { store.markSessionsRead(row.device.id, row.unreadSessionMarks) },
+                                onClear = { store.clearSessions(row.device.id, row.clearableMarks, row.clearableReadMarks) },
+                                onOpenAgent = {
+                                    LeverHaptics.light(view)
+                                    store.openChat(
+                                        ChatRoute(
+                                            deviceId = row.device.id,
+                                            agentId = row.agentId,
+                                            chatId = row.latestChat?.id,
+                                            isPrivate = row.isPrivate,
+                                        ),
+                                    )
+                                },
+                                onOpenTopic = { topic ->
+                                    LeverHaptics.light(view)
+                                    store.openChat(
+                                        ChatRoute(
+                                            deviceId = row.device.id,
+                                            agentId = row.agentId,
+                                            chatId = topic.chatId.ifEmpty { row.latestChat?.id },
+                                            isPrivate = topic.isPrivate,
+                                            initialTopicId = topic.id,
+                                        ),
+                                    )
+                                },
+                            )
+                        }
+                    }
+                    item { Spacer(Modifier.height(16.dp)) }
+                }
+            }
+        }
+    }
+
+    if (showReorderSheet) {
+        AgentReorderModal(
+            rows = state.feedRows,
+            onDismiss = { showReorderSheet = false },
+            onSave = { newOrder ->
+                store.setManualAgentOrder(newOrder)
+                showReorderSheet = false
+            },
+        )
+    }
+}
+
+@Composable
+private fun DeviceFilterPill(
+    label: String,
+    online: Boolean?,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val colors = LeverTheme.colors
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        modifier = Modifier
+            .clip(RoundedCornerShape(16.dp))
+            .background(if (selected) colors.userBubbleBg else colors.surface)
+            .border(0.5.dp, if (selected) colors.userBubbleBg else colors.hairline, RoundedCornerShape(16.dp))
+            .iosPressClickable { onClick() }
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+    ) {
+        if (online != null) {
+            Box(
+                modifier = Modifier
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(if (online) colors.runningEmerald else colors.inkTertiary),
+            )
+        }
+        Text(
+            text = label,
+            fontSize = 12.5.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            color = if (selected) colors.userBubbleInk else colors.inkSecondary,
+            maxLines = 1,
+        )
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun AgentFeedCard(
+    row: AgentFeedRow,
+    spaceId: String?,
+    showDeviceTag: Boolean,
+    isPinned: Boolean,
+    store: LeverStore,
+    onTogglePin: () -> Unit,
+    onMarkRead: () -> Unit,
+    onClear: () -> Unit,
+    onOpenAgent: () -> Unit,
+    onOpenTopic: (ActiveTopicCue) -> Unit,
+) {
+    val colors = LeverTheme.colors
+    val view = LocalView.current
+    var showContextMenu by remember { mutableStateOf(false) }
+
+    Box {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(colors.surface)
+                .border(0.5.dp, colors.hairline, RoundedCornerShape(14.dp)),
+        ) {
+            // Primary Agent Row (tap opens chat; long-press opens quick context menu matching iOS)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .combinedClickable(
+                        onClick = onOpenAgent,
+                        onLongClick = {
+                            LeverHaptics.longPress(view)
+                            showContextMenu = true
+                        },
+                    )
+                    .padding(horizontal = 13.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+            Box {
+                AgentAvatarView(
+                    name = row.name,
+                    avatar = row.avatar,
+                    avatarSpec = row.avatarSpec,
+                    spaceId = spaceId,
+                    deviceId = row.device.id,
+                    imageLoader = store.imagePipeline.imageLoader,
+                    size = 44.dp,
+                )
+                if (row.isRunning || row.pendingApprovalCount > 0) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .size(12.dp)
+                            .clip(CircleShape)
+                            .background(colors.surface)
+                            .padding(2.dp)
+                            .clip(CircleShape)
+                            .background(if (row.pendingApprovalCount > 0) colors.approvalAmber else colors.runningEmerald),
+                    )
+                }
+            }
+
+            Spacer(Modifier.width(12.dp))
+
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        if (isPinned) {
+                            Icon(
+                                Icons.Outlined.PushPin,
+                                contentDescription = "置顶",
+                                tint = colors.inkTertiary,
+                                modifier = Modifier.size(12.dp),
+                            )
+                        }
+                        Text(
+                            text = row.name,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = colors.inkPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (showDeviceTag) {
+                            Text(
+                                text = row.device.name,
+                                fontSize = 10.5.sp,
+                                color = colors.inkTertiary,
+                                maxLines = 1,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(5.dp))
+                                    .background(colors.surfaceInset)
+                                    .padding(horizontal = 5.dp, vertical = 1.dp),
+                            )
+                        }
+                        if (!row.device.online) {
+                            Text("离线", fontSize = 10.5.sp, color = colors.inkTertiary)
+                        }
+                    }
+
+                    Text(
+                        text = row.timeText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.inkTertiary,
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    val subtitleText = when {
+                        row.chatDraftPreview != null -> "[草稿] ${row.chatDraftPreview}"
+                        row.cleanPreview.isNotBlank() -> row.cleanPreview
+                        !row.model.isNullOrBlank() -> compactModelDisplayName(row.model)
+                        else -> "点击开始对话"
+                    }
+                    Text(
+                        text = subtitleText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (row.chatDraftPreview != null) colors.approvalAmber else colors.inkSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+
+                    Spacer(Modifier.width(8.dp))
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                        if (row.pendingApprovalCount > 0) {
+                            Text(
+                                text = "待审批",
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.approvalAmber,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(colors.approvalAmberSoft)
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                            )
+                        }
+                        if (row.unreadSessionCount > 0) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .defaultMinSize(minWidth = 18.dp, minHeight = 18.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.unreadRed)
+                                    .padding(horizontal = 5.dp),
+                            ) {
+                                Text(
+                                    text = if (row.unreadSessionCount > 99) "99+" else "${row.unreadSessionCount}",
+                                    color = Color.White,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    style = TabularNumberStyle,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Inline Active Topic Cues (up to 3 directly accessible from Feed, matching iOS FeedView)
+        if (row.activeTopics.isNotEmpty()) {
+            HorizontalDivider(color = colors.hairline, thickness = 0.5.dp, modifier = Modifier.padding(start = 69.dp))
+            Column(modifier = Modifier.padding(start = 60.dp, end = 12.dp, top = 4.dp, bottom = 8.dp)) {
+                row.activeTopics.take(3).forEach { topic ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .iosPressClickable { onOpenTopic(topic) }
+                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        val dotColor = when (topic.status) {
+                            "approval" -> colors.approvalAmber
+                            "running" -> colors.runningEmerald
+                            "unread" -> colors.unreadRed
+                            else -> colors.inkTertiary
+                        }
+                        Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(dotColor))
+                        Text(
+                            text = topic.title,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = if (topic.isUnread || topic.status == "approval") FontWeight.Medium else FontWeight.Normal,
+                            color = colors.inkPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (topic.isPinned) {
+                            Icon(Icons.Outlined.PushPin, contentDescription = null, tint = colors.inkTertiary, modifier = Modifier.size(11.dp))
+                        }
+                        if (topic.updatedText.isNotEmpty()) {
+                            Text(topic.updatedText, fontSize = 10.5.sp, color = colors.inkTertiary, style = TabularNumberStyle)
+                        }
+                    }
+                }
+            }
+        }
+        }
+
+        DropdownMenu(
+            expanded = showContextMenu,
+            onDismissRequest = { showContextMenu = false },
+            containerColor = colors.surfaceElevated,
+        ) {
+            DropdownMenuItem(
+                text = { Text(if (isPinned) "取消置顶" else "置顶 Agent", color = colors.inkPrimary) },
+                leadingIcon = { Icon(Icons.Outlined.PushPin, contentDescription = null, tint = colors.inkSecondary, modifier = Modifier.size(18.dp)) },
+                onClick = {
+                    showContextMenu = false
+                    onTogglePin()
+                },
+            )
+            if (row.unreadSessionCount > 0) {
+                DropdownMenuItem(
+                    text = { Text("全部标为已读", color = colors.inkPrimary) },
+                    leadingIcon = { Icon(Icons.Outlined.DoneAll, contentDescription = null, tint = colors.inkSecondary, modifier = Modifier.size(18.dp)) },
+                    onClick = {
+                        showContextMenu = false
+                        onMarkRead()
+                    },
+                )
+            }
+            if (row.clearableCount > 0) {
+                DropdownMenuItem(
+                    text = { Text("清理已读话题", color = colors.inkPrimary) },
+                    leadingIcon = { Icon(Icons.Outlined.CleaningServices, contentDescription = null, tint = colors.inkSecondary, modifier = Modifier.size(18.dp)) },
+                    onClick = {
+                        showContextMenu = false
+                        onClear()
+                    },
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AgentReorderModal(
+    rows: List<AgentFeedRow>,
+    onDismiss: () -> Unit,
+    onSave: (List<String>) -> Unit,
+) {
+    val colors = LeverTheme.colors
+    var ordered by remember(rows) { mutableStateOf(rows) }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = colors.surface,
+    ) {
+        Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("手动调整 Agent 顺序", style = MaterialTheme.typography.titleMedium, color = colors.inkPrimary)
+                TextButton(onClick = { onSave(ordered.map { it.id }) }) {
+                    Text("保存", color = colors.inkPrimary, fontWeight = FontWeight.SemiBold)
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            ordered.forEachIndexed { idx, row ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(row.name, modifier = Modifier.weight(1f), color = colors.inkPrimary)
+                    IconButton(
+                        enabled = idx > 0,
+                        onClick = {
+                            val list = ordered.toMutableList()
+                            val item = list.removeAt(idx)
+                            list.add(idx - 1, item)
+                            ordered = list
+                        },
+                    ) {
+                        Icon(Icons.Outlined.ArrowUpward, contentDescription = "上移", tint = if (idx > 0) colors.inkPrimary else colors.inkTertiary)
+                    }
+                    IconButton(
+                        enabled = idx < ordered.lastIndex,
+                        onClick = {
+                            val list = ordered.toMutableList()
+                            val item = list.removeAt(idx)
+                            list.add(idx + 1, item)
+                            ordered = list
+                        },
+                    ) {
+                        Icon(Icons.Outlined.ArrowDownward, contentDescription = "下移", tint = if (idx < ordered.lastIndex) colors.inkPrimary else colors.inkTertiary)
+                    }
+                }
+            }
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+}

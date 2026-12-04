@@ -1,0 +1,146 @@
+package app.lever.mobile.core.push
+
+import android.content.Context
+import app.lever.mobile.core.KeystoreSecretStore
+import app.lever.mobile.model.LeverJson
+import app.lever.mobile.model.PushNotice
+import kotlinx.serialization.Serializable
+import java.nio.charset.StandardCharsets
+import java.util.Base64
+import javax.crypto.Cipher
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
+
+enum class PushDisplayMode(val rawValue: String, val label: String) {
+    DETAILED("detailed", "详细摘要"),
+    HIDDEN("hidden", "隐私隐藏");
+
+    companion object {
+        fun fromRaw(raw: String?): PushDisplayMode = entries.firstOrNull { it.rawValue == raw } ?: DETAILED
+    }
+}
+
+data class FormattedPushAlert(
+    val title: String,
+    val subtitle: String,
+    val body: String,
+    val threadId: String,
+    val category: String,
+)
+
+/**
+ * Pure Kotlin AES-256-GCM push payload decryption matching iOS LeverPushCrypto.swift
+ * and Go internal/remoteproto.OpenPush (nonce 12B || ciphertext || 16B tag, AAD = "lever-push-v1").
+ */
+object LeverPushCrypto {
+    private const val PUSH_PREF_KEY = "push-controller-v1"
+    private const val DISPLAY_MODE_KEY = "push-display-mode-v1"
+    private val AAD = "lever-push-v1".toByteArray(StandardCharsets.UTF_8)
+
+    @Serializable
+    private data class StoredPushPref(
+        val deviceId: String? = null,
+        val token: String? = null,
+        val key: String? = null, // Go marshals []byte as base64 string
+    )
+
+    fun readDisplayMode(context: Context): PushDisplayMode {
+        val raw = KeystoreSecretStore(context).get(DISPLAY_MODE_KEY)
+        return PushDisplayMode.fromRaw(raw)
+    }
+
+    fun writeDisplayMode(context: Context, mode: PushDisplayMode) {
+        KeystoreSecretStore(context).set(DISPLAY_MODE_KEY, mode.rawValue)
+    }
+
+    fun decryptNotice(context: Context, payload: String): PushNotice? {
+        val sealKey = readSealKey(context) ?: return null
+        return decryptNotice(payload, sealKey)
+    }
+
+    fun decryptNotice(payload: String, key: ByteArray): PushNotice? {
+        if (key.size != 32 || payload.isBlank()) return null
+        val raw = decodeBase64Url(payload) ?: return null
+        if (raw.size < 28) return null
+        return runCatching {
+            val iv = raw.copyOfRange(0, 12)
+            val cipherTextAndTag = raw.copyOfRange(12, raw.size)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, iv))
+            cipher.updateAAD(AAD)
+            val plaintext = cipher.doFinal(cipherTextAndTag)
+            LeverJson.decodeFromString(PushNotice.serializer(), String(plaintext, StandardCharsets.UTF_8))
+        }.getOrNull()
+    }
+
+    fun formatAlert(notice: PushNotice, displayMode: PushDisplayMode): FormattedPushAlert {
+        val (category, fallbackBody) = when (notice.kind) {
+            "request" -> (if (notice.requestKind == "question") "LEVER_REQUEST" else "LEVER_APPROVAL") to "有请求等待你处理"
+            "failure" -> "LEVER_FAILURE" to "有执行需要你查看"
+            "test" -> "LEVER_TEST" to "Lever 推送通道连接正常"
+            else -> "LEVER_RESULT" to "有新的执行结果"
+        }
+
+        val threadScope = notice.agentId ?: notice.chatId ?: notice.kind
+        val threadId = "lever.${notice.deviceId}.$threadScope"
+
+        if (displayMode == PushDisplayMode.HIDDEN) {
+            return FormattedPushAlert(
+                title = "Lever",
+                subtitle = "",
+                body = fallbackBody,
+                threadId = threadId,
+                category = category,
+            )
+        }
+
+        if (notice.kind == "test") {
+            return FormattedPushAlert(
+                title = "Lever · 测试通知",
+                subtitle = notice.deviceName.orEmpty(),
+                body = notice.summary?.takeIf { it.isNotBlank() } ?: "FCM 推送链路工作正常",
+                threadId = "lever.test",
+                category = category,
+            )
+        }
+
+        val agent = notice.agentName.orEmpty().trim()
+        val device = notice.deviceName.orEmpty().trim()
+        val session = notice.sessionTitle.orEmpty().trim()
+        val summary = notice.summary.orEmpty().trim()
+
+        val title = when {
+            agent.isNotEmpty() -> agent
+            device.isNotEmpty() -> "Lever · $device"
+            else -> "Lever"
+        }
+        val subtitle = when {
+            session.isNotEmpty() -> session
+            agent.isNotEmpty() && device.isNotEmpty() -> device
+            else -> ""
+        }
+        val body = summary.ifEmpty { fallbackBody }
+
+        return FormattedPushAlert(
+            title = title,
+            subtitle = subtitle,
+            body = body,
+            threadId = threadId,
+            category = category,
+        )
+    }
+
+    private fun readSealKey(context: Context): ByteArray? {
+        val json = KeystoreSecretStore(context).get(PUSH_PREF_KEY) ?: return null
+        val pref = runCatching { LeverJson.decodeFromString(StoredPushPref.serializer(), json) }.getOrNull()
+        val b64 = pref?.key ?: return null
+        return runCatching { Base64.getDecoder().decode(b64) }.getOrNull()?.takeIf { it.size == 32 }
+    }
+
+    fun decodeBase64Url(input: String): ByteArray? {
+        var b64 = input.trim().replace('-', '+').replace('_', '/')
+        val rem = b64.length % 4
+        if (rem > 0) b64 += "=".repeat(4 - rem)
+        return runCatching { Base64.getDecoder().decode(b64) }.getOrNull()
+    }
+}

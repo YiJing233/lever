@@ -34,6 +34,19 @@ xcrun simctl install booted "mobile/dist/ios-simulator/Lever.app"
 xcrun simctl launch booted app.lever.mobile
 ```
 
-## Android 构建
+## Android 构建（原生 Jetpack Compose + Go Core JNI）
 
-安装 JDK、Android SDK、NDK，并设置 `JAVA_HOME` 和 `ANDROID_HOME`。在仓库根目录运行 `make mobile-android`。APK 和 AAB 输出到 `mobile/dist/android/`。本地构建默认以开发密钥签名，APK 可通过 `adb install -r` 安装。Google Play 发行需要在 MyGo Android 配置中指定上传密钥。
+Android 客户端位于 [`mobile/android/`](android/)，采用与 iOS 架构对称的 **纯原生 Kotlin + Jetpack Compose + 共享 Go Core（[`mobile/core/`](core/) 编译为 `libLeverCore.so` + `libLeverCoreJNI.so`）**：
+
+- **视觉与交互对齐**：复用 iOS 黑白灰阶视觉体系、Edge-to-Edge 透明系统栏、预测性返回手势、4-Tab（对话 / 工作 / 自动化 / 设置）、左滑快捷操作、流式 Markdown + 安全外链图片拦截、非抢滚底部锚定与软键盘联动、原生 Diff / 工作区 / PTY 终端。
+- **数据与离线闭环**：SQLite WAL + FTS4 全文检索（含中文分字检索）、Android Keystore AES-256-GCM 凭证加密、Coil 3 鉴权媒体管道、离线 Outbox 与 Hub 错峰信箱、共享离线 TipTap 富文本笔记内核（`web/src/mobile-note`）、本地离线截止提醒、FCM 加密通知快捷审批与锁屏实时进度卡片。
+
+安装 JDK 17、Android SDK（API 36）与 NDK，并设置 `JAVA_HOME` 和 `ANDROID_HOME` 后，从仓库根目录运行：
+
+```sh
+make mobile-android        # 编译 Go Core + Release APK -> mobile/dist/android/lever-mobile-<VERSION>.apk
+make mobile-android-debug  # 编译 Debug APK
+make mobile-android-test   # 运行 Android JVM 单元测试
+```
+
+APK 默认输出到 `mobile/dist/android/lever-mobile-<VERSION>.apk`，可通过 `adb install -r` 安装。正式发行可通过环境变量 `ANDROID_KEYSTORE_PATH` / `ANDROID_KEYSTORE_PASSWORD` / `ANDROID_KEY_ALIAS` / `ANDROID_KEY_PASSWORD` 或 `scripts/build-release.sh android` 完成签名校验。

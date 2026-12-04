@@ -1,0 +1,2185 @@
+package app.lever.mobile.model
+
+import androidx.compose.runtime.Immutable
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.encodeToJsonElement
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.put
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.floor
+
+val LeverJson: Json = Json {
+    ignoreUnknownKeys = true
+    encodeDefaults = true
+    explicitNulls = false
+    isLenient = true
+    coerceInputValues = true
+}
+
+// MARK: - Core Status & Account
+
+@Immutable
+@Serializable
+data class CoreStatus(
+    val paired: Boolean = false,
+    val direct: Boolean? = null,
+    val hostName: String? = null,
+    val hostPlatform: String? = null,
+    val origin: String? = null,
+    val hubId: String? = null,
+    val spaceId: String? = null,
+    val deviceId: String? = null,
+    val userId: String? = null,
+    val pushEnabled: Boolean? = null,
+    val directPeerIds: List<String>? = null,
+)
+
+@Immutable
+@Serializable
+data class DirectPeerEndpoint(
+    val nodeId: String,
+    val hostName: String = "",
+    val hostPlatform: String = "",
+    val lanAddr: String? = null,
+    val lanAddrs: List<String>? = null,
+) {
+    val savedAddresses: List<String>
+        get() {
+            val out = mutableListOf<String>()
+            lanAddr?.takeIf { it.isNotEmpty() }?.let { out.add(it) }
+            lanAddrs.orEmpty().forEach { if (it.isNotEmpty() && it !in out) out.add(it) }
+            return out
+        }
+}
+
+@Serializable
+data class DirectReconnectResult(
+    val nodeId: String,
+    val lanAddr: String = "",
+    val lanAddrs: List<String> = emptyList(),
+    val device: DeviceInfo,
+)
+
+@Immutable
+@Serializable
+data class RemoteIdentity(
+    val id: String = "",
+    val publicKey: String? = null,
+)
+
+@Immutable
+@Serializable
+data class SpaceInfo(
+    val id: String,
+    val name: String = "",
+    val kind: String = "personal",
+)
+
+@Immutable
+@Serializable
+data class AccountInfo(
+    val hub: RemoteIdentity = RemoteIdentity(),
+    val userId: String = "",
+    val spaces: List<SpaceInfo> = emptyList(),
+    val deviceId: String? = null,
+    val origin: String? = null,
+)
+
+@Immutable
+@Serializable
+data class AdminBrowseRoot(
+    val id: String,
+    val name: String,
+)
+
+@Immutable
+@Serializable
+data class PeerNodeInfo(
+    val protocolVersion: Int = 0,
+    val minCompatibleProtocol: Int = 0,
+    val features: List<String> = emptyList(),
+    val accessLevel: String = "none",
+    val cacheEpoch: String? = null,
+    val draining: Boolean? = null,
+    val readOnlyFs: Boolean? = null,
+    val browseRoots: List<AdminBrowseRoot>? = null,
+    val delegationEnabled: Boolean? = null,
+    val leverVersion: String? = null,
+) {
+    val supportsChat: Boolean get() = minCompatibleProtocol <= 1 && protocolVersion >= 1 && "peer_v1" in features
+    val supportsAgentManage: Boolean get() = supportsChat && "agent_manage_v1" in features && accessLevel == "admin"
+    val supportsDelegation: Boolean get() = supportsChat && "delegation_v1" in features
+    val supportsUsage: Boolean get() = supportsChat && "usage_v1" in features
+    val supportsWorks: Boolean get() = supportsChat && "works_v1" in features
+    val supportsAutomations: Boolean get() = supportsChat && "automations_v1" in features
+    val supportsMailbox: Boolean get() = supportsChat && "mailbox_v1" in features
+}
+
+@Immutable
+@Serializable
+data class DeviceInfo(
+    val id: String,
+    val spaceId: String = "",
+    val name: String = "",
+    val role: String = "",
+    val platform: String = "",
+    val online: Boolean = false,
+    val desktopActive: Boolean? = null,
+    val draining: Boolean = false,
+    val revoked: Boolean = false,
+    val lastSeen: Long = 0L,
+    val version: Long = 0L,
+    val node: PeerNodeInfo? = null,
+) {
+    val isDesktopActive: Boolean get() = online && desktopActive == true
+
+    fun isProjectionEqual(other: DeviceInfo): Boolean =
+        id == other.id &&
+            spaceId == other.spaceId &&
+            name == other.name &&
+            role == other.role &&
+            platform == other.platform &&
+            online == other.online &&
+            desktopActive == other.desktopActive &&
+            draining == other.draining &&
+            revoked == other.revoked &&
+            node == other.node
+}
+
+// MARK: - Archive Wire Contract
+
+@Immutable
+@Serializable
+data class AvatarSpec(
+    val kind: String,
+    val value: String? = null,
+    val color: String? = null,
+)
+
+@Immutable
+@Serializable
+data class ModelOption(
+    val id: String,
+    val name: String? = null,
+    val description: String? = null,
+    val resolvedModel: String? = null,
+    val efforts: List<String>? = null,
+    val defaultEffort: String? = null,
+    val fast: Boolean? = null,
+    val speeds: List<String>? = null,
+) {
+    val availableSpeeds: List<String>
+        get() {
+            val raw = if (!speeds.isNullOrEmpty()) speeds else if (fast == true) listOf("fast") else emptyList()
+            val out = mutableListOf<String>()
+            if ("fast" in raw || "priority" in raw) out.add("fast")
+            if ("ultrafast" in raw) out.add("ultrafast")
+            return out
+        }
+
+    val displayName: String get() = name?.takeIf { it.isNotEmpty() } ?: id
+    val compactDisplayName: String get() = compactModelDisplayName(displayName)
+    val subtitleText: String?
+        get() = when {
+            !resolvedModel.isNullOrEmpty() && !resolvedModel.equals(displayName, ignoreCase = true) -> resolvedModel
+            !description.isNullOrEmpty() -> description
+            else -> null
+        }
+}
+
+@Immutable
+@Serializable
+data class ModelSelection(
+    val provider: String? = null,
+    val model: String? = null,
+    val effort: String? = null,
+    val fast: Boolean? = null,
+    val speed: String? = null,
+    val permission: String? = null,
+)
+
+@Immutable
+@Serializable
+data class AttachmentRef(
+    val id: String,
+    val name: String,
+    val mediaType: String? = null,
+    val size: Long? = null,
+) {
+    val isImage: Boolean get() = mediaType.orEmpty().startsWith("image/")
+}
+
+@Serializable
+data class AttachmentUploadRequest(
+    val chatId: String? = null,
+    val agentId: String? = null,
+    val name: String,
+    val data: String,
+)
+
+@Immutable
+@Serializable
+data class MessageReference(
+    val kind: String,
+    val name: String,
+    @SerialName("id") val refId: String? = null,
+    val path: String? = null,
+    val provider: String? = null,
+    val description: String? = null,
+    val argumentHint: String? = null,
+    val start: Int? = null,
+    val end: Int? = null,
+    val deviceId: String? = null,
+    val deviceName: String? = null,
+) {
+    val stableId: String
+        get() = if (!deviceId.isNullOrEmpty()) "$kind:$deviceId:${refId ?: path ?: name}"
+        else "$kind:${refId ?: path ?: name}"
+}
+
+@Immutable
+@Serializable
+data class PersistedDraftAttachment(
+    val id: String,
+    val fileName: String,
+    val isImage: Boolean,
+    val uploaded: AttachmentRef,
+)
+
+@Immutable
+@Serializable
+data class ComposerDraft(
+    val text: String = "",
+    val composeNewTopic: Boolean = true,
+    val workingCopyId: String? = null,
+    val references: List<MessageReference> = emptyList(),
+    val attachments: List<PersistedDraftAttachment> = emptyList(),
+    val afterRunIds: List<String>? = null,
+    val updatedAt: Double = 0.0,
+) {
+    val hasInput: Boolean
+        get() = text.trim().isNotEmpty() || attachments.isNotEmpty() || references.isNotEmpty()
+
+    val previewText: String
+        get() {
+            val normalized = text.replace(Regex("\\s+"), " ").trim()
+            if (normalized.isNotEmpty()) {
+                return if (normalized.length <= 120) normalized else normalized.take(120) + "…"
+            }
+            if (attachments.isNotEmpty()) {
+                return if (attachments.size == 1) "附件：${attachments[0].fileName}" else "${attachments.size} 个附件"
+            }
+            references.firstOrNull()?.let { ref ->
+                val prefix = if (ref.kind == "skill") "$" else "@"
+                return "$prefix${ref.name}"
+            }
+            return ""
+        }
+}
+
+@Immutable
+@Serializable
+data class SlashCommandOption(
+    val name: String,
+    val description: String? = null,
+    val argumentHint: String? = null,
+)
+
+@Immutable
+@Serializable
+data class ProviderCapabilities(
+    val steering: Boolean? = null,
+    val images: Boolean? = null,
+    val files: Boolean? = null,
+    val mcp: Boolean? = null,
+    val skills: Boolean? = null,
+    val resume: Boolean? = null,
+)
+
+@Immutable
+@Serializable
+data class PermissionOption(
+    val id: String,
+    val name: String? = null,
+    val description: String? = null,
+    val mode: String? = null,
+    val nextTurnOnly: Boolean? = null,
+)
+
+@Immutable
+@Serializable
+data class ProviderCatalog(
+    val id: String,
+    val name: String,
+    val type: String = "",
+    val pluginId: String? = null,
+    val models: List<ModelOption>? = null,
+    val commands: List<SlashCommandOption>? = null,
+    val capabilities: ProviderCapabilities? = null,
+    val permissions: List<PermissionOption>? = null,
+    val legacyPermissions: List<PermissionOption>? = null,
+    val defaultPermission: String? = null,
+    val policyPermissions: Map<String, String>? = null,
+)
+
+@Immutable
+@Serializable
+data class ComposerMeta(
+    val providers: List<ProviderCatalog> = emptyList(),
+    val starredModels: Map<String, List<String>> = emptyMap(),
+    val skills: List<MessageReference> = emptyList(),
+)
+
+@Immutable
+@Serializable
+data class DirectoryGroup(
+    val id: String,
+    val name: String,
+    val state: String? = null,
+)
+
+@Immutable
+@Serializable
+data class WorkspaceRoot(
+    val id: String,
+    val path: String,
+) {
+    val displayName: String
+        get() {
+            val trimmed = path.trim('/')
+            val last = trimmed.substringAfterLast('/', "")
+            return when {
+                last.isNotEmpty() -> last
+                path.isNotEmpty() -> path
+                else -> id
+            }
+        }
+}
+
+@Immutable
+@Serializable
+data class CitationSource(
+    val title: String? = null,
+    val url: String,
+)
+
+@Immutable
+@Serializable
+data class Citation(
+    val offset: Int = 0,
+    val sources: List<CitationSource> = emptyList(),
+)
+
+@Immutable
+@Serializable
+data class RunItemMessage(
+    val id: String = "",
+    val input: String = "",
+    val attachments: List<AttachmentRef>? = null,
+    val references: List<MessageReference>? = null,
+    val createdAt: String? = null,
+)
+
+@Immutable
+@Serializable
+data class SubagentActivity(
+    val prompt: String? = null,
+    val progress: String? = null,
+    val startedAt: String? = null,
+    val finishedAt: String? = null,
+)
+
+@Immutable
+@Serializable
+data class RunItem(
+    val id: String = "",
+    val kind: String = "",
+    val title: String? = null,
+    val text: String? = null,
+    val truncated: Boolean? = null,
+    val status: String? = null,
+    val message: RunItemMessage? = null,
+    val subagent: SubagentActivity? = null,
+    val citations: List<Citation>? = null,
+) {
+    val displayText: String
+        get() = text?.takeIf { it.isNotBlank() } ?: message?.input.orEmpty()
+
+    val displayAttachments: List<AttachmentRef>
+        get() = message?.attachments.orEmpty()
+}
+
+@Immutable
+@Serializable
+data class RunDependency(
+    val runId: String,
+    val sessionId: String = "",
+    val chatId: String = "",
+    val agentId: String = "",
+    val topic: Boolean? = null,
+    val title: String = "",
+    val status: String = "",
+    val blocked: Boolean? = null,
+)
+
+@Immutable
+@Serializable
+data class ComparisonOrigin(
+    val id: String,
+    val chatId: String = "",
+    val modelName: String? = null,
+)
+
+@Immutable
+@Serializable
+data class ComparisonRecord(
+    val id: String,
+    val chatId: String = "",
+    val sequence: Long = 0L,
+    val sessionIds: List<String> = emptyList(),
+    val message: RunItemMessage = RunItemMessage(),
+)
+
+@Immutable
+@Serializable
+data class FileStat(
+    val name: String,
+    val additions: Int = 0,
+    val deletions: Int = 0,
+)
+
+@Immutable
+@Serializable
+data class DiffSummary(
+    val files: Int? = null,
+    val additions: Int? = null,
+    val deletions: Int? = null,
+)
+
+@Immutable
+@Serializable
+data class CreatedAgentRef(
+    val agentId: String,
+    val name: String,
+    val requestKey: String? = null,
+)
+
+@Immutable
+@Serializable
+data class DelegationRuleSpec(
+    val deviceId: String? = null,
+    val agentId: String,
+    val confirm: Boolean = false,
+)
+
+@Immutable
+@Serializable
+data class PermissionSettingsSpec(
+    val defaultMode: String = "auto",
+    val needsSetup: Boolean? = null,
+) {
+    val isYOLO: Boolean get() = defaultMode == "yolo"
+}
+
+@Immutable
+@Serializable
+data class DelegationSettingsSpec(
+    val defaultPolicy: String = "none",
+    val maxDepth: Int? = null,
+    val maxConcurrent: Int? = null,
+    val visibility: String? = null,
+    val chatMode: String? = null,
+    val waitMode: String? = null,
+) {
+    val effectiveVisibility: String
+        get() = when (visibility) {
+            "silent", "running", "always" -> visibility
+            else -> "silent"
+        }
+}
+
+@Immutable
+@Serializable
+data class DelegationSenderSpec(
+    val deviceId: String? = null,
+    val deviceName: String? = null,
+    val agentId: String = "",
+    val agentName: String? = null,
+) {
+    val displayLabel: String
+        get() {
+            val a = agentName?.takeIf { it.isNotEmpty() } ?: "协作 Agent"
+            return if (!deviceName.isNullOrEmpty()) "$a · $deviceName" else a
+        }
+}
+
+@Immutable
+@Serializable
+data class DelegationTargetSpec(
+    val chatId: String = "",
+    val sessionId: String = "",
+    val runId: String = "",
+    val topic: Boolean? = null,
+    val hubId: String? = null,
+    val spaceId: String? = null,
+    val deviceId: String? = null,
+    val deviceName: String? = null,
+    val agentId: String = "",
+    val agentName: String? = null,
+    val title: String = "",
+)
+
+@Immutable
+@Serializable
+data class DelegationReceiptSpec(
+    val delegationId: String = "",
+    val hubId: String? = null,
+    val spaceId: String? = null,
+    val deviceId: String? = null,
+    val deviceName: String? = null,
+    val agentId: String = "",
+    val agentName: String = "",
+    val chatId: String = "",
+    val sessionId: String = "",
+    val topic: Boolean? = null,
+    val runId: String = "",
+    val turn: Int? = null,
+    val status: String = "",
+    val title: String? = null,
+    val summary: String? = null,
+    val error: String? = null,
+)
+
+@Immutable
+@Serializable
+data class AdminFileEntry(
+    val name: String,
+    val path: String,
+    val directory: Boolean = false,
+    val size: Long? = null,
+)
+
+@Immutable
+@Serializable
+data class AdminProviderChoice(
+    val id: String,
+    val name: String,
+    val type: String = "",
+    val available: Boolean = false,
+    val capabilities: ProviderCapabilities? = null,
+)
+
+@Immutable
+@Serializable
+data class AdminSkillChoice(
+    val id: String,
+    val name: String,
+    val title: String? = null,
+    val description: String = "",
+    val selected: Boolean? = null,
+    val disabled: Boolean? = null,
+    val autoLoaded: Boolean? = null,
+    val source: String? = null,
+) {
+    val displayTitle: String get() = title?.takeIf { it.isNotEmpty() } ?: name
+}
+
+@Immutable
+@Serializable
+data class AdminProjectChoice(
+    val id: String,
+    val name: String,
+    val roots: List<WorkspaceRoot>? = null,
+    val primaryRootId: String? = null,
+)
+
+@Serializable
+data class PeerAgentEditBody(
+    val updatedAt: String? = null,
+    val avatar: AvatarSpec? = null,
+    val localOnly: Boolean? = null,
+    val name: String? = null,
+    val description: String? = null,
+    val instructions: String? = null,
+    val provider: String? = null,
+    val model: String? = null,
+    val effort: String? = null,
+    val fast: Boolean? = null,
+    val speed: String? = null,
+    val permission: String? = null,
+    val directory: String? = null,
+    val skillIds: List<String>? = null,
+    val disabledSkills: List<String>? = null,
+    val delegationPolicy: String? = null,
+    val acceptDelegations: Boolean? = null,
+    val allowRemoteDelegation: Boolean? = null,
+    val archived: Boolean? = null,
+)
+
+@Immutable
+@Serializable
+data class RequestOption(
+    val id: String,
+    val name: String? = null,
+    val label: String? = null,
+    val description: String? = null,
+    val preview: String? = null,
+    val recommended: Boolean? = null,
+    val allow: Boolean? = null,
+) {
+    val displayName: String get() = name?.takeIf { it.isNotEmpty() } ?: label.orEmpty().ifEmpty { id }
+}
+
+@Immutable
+@Serializable
+data class RequestQuestion(
+    val id: String,
+    val header: String? = null,
+    val text: String = "",
+    val multiple: Boolean? = null,
+    val allowCustom: Boolean? = null,
+    val required: Boolean? = null,
+    val initialAnswer: String? = null,
+    val placeholder: String? = null,
+    val inputType: String? = null,
+    val secret: Boolean? = null,
+    val options: List<RequestOption>? = null,
+) {
+    val isRequired: Boolean get() = required ?: true
+    val allowsCustom: Boolean get() = allowCustom ?: true
+}
+
+@Immutable
+@Serializable
+data class RequestAnswer(
+    val allow: Boolean = true,
+    val optionId: String? = null,
+    val answers: Map<String, List<String>>? = null,
+)
+
+@Immutable
+@Serializable
+data class ArchiveRecord(
+    val kind: String,
+    val id: String,
+    @SerialName("private") val privateFlag: Boolean? = null,
+    val agentId: String? = null,
+    val chatId: String? = null,
+    val sessionId: String? = null,
+    val runId: String? = null,
+    val taskId: String? = null,
+    val dispatchId: String? = null,
+    val title: String? = null,
+    val status: String? = null,
+    val type: String? = null,
+    val model: String? = null,
+    val effort: String? = null,
+    val fast: Boolean? = null,
+    val speed: String? = null,
+    val provider: String? = null,
+    val models: List<ModelOption>? = null,
+    val avatar: String? = null,
+    val avatarSpec: AvatarSpec? = null,
+    val description: String? = null,
+    val permission: String? = null,
+    val workspaceRoots: List<WorkspaceRoot>? = null,
+    val primaryRootId: String? = null,
+    val groups: List<DirectoryGroup>? = null,
+    val attachments: List<AttachmentRef>? = null,
+    val text: String? = null,
+    val items: List<RunItem>? = null,
+    val stepCount: Int? = null,
+    val files: List<FileStat>? = null,
+    val diff: DiffSummary? = null,
+    val error: String? = null,
+    val truncated: Boolean? = null,
+    val superseded: Boolean? = null,
+    val canSteer: Boolean? = null,
+    val steerPending: Boolean? = null,
+    val canPause: Boolean? = null,
+    val pauseRequested: Boolean? = null,
+    val allowApprovals: Boolean? = null,
+    val permissionMutable: Boolean? = null,
+    val operation: String? = null,
+    val delivery: String? = null,
+    val steerRunId: String? = null,
+    val afterRunIds: List<String>? = null,
+    val waitingOn: List<RunDependency>? = null,
+    val scopePaths: List<String>? = null,
+    val references: List<MessageReference>? = null,
+    val comparisonId: String? = null,
+    val comparison: ComparisonOrigin? = null,
+    val quiet: Boolean? = null,
+    val queuePaused: Boolean? = null,
+    val workingCopyId: String? = null,
+    val workingCopyName: String? = null,
+    val answeredByUserId: String? = null,
+    val unreadSequence: Long? = null,
+    val readSequence: Long? = null,
+    val clearedSequence: Long? = null,
+    val pinnedAt: Long? = null,
+    val preview: String? = null,
+    val messageAt: String? = null,
+    val startedAt: String? = null,
+    val finishedAt: String? = null,
+    val activeStatus: String? = null,
+    val pendingCount: Int? = null,
+    val replyCount: Int? = null,
+    val sourceRunId: String? = null,
+    val sequence: Long? = null,
+    val createdAt: String? = null,
+    val updatedAt: String? = null,
+    val questions: List<RequestQuestion>? = null,
+    val options: List<RequestOption>? = null,
+    val answer: RequestAnswer? = null,
+    val allowOnce: RequestAnswer? = null,
+    val expiresAt: String? = null,
+    val autoAnswered: Boolean? = null,
+    val instructions: String? = null,
+    val projectId: String? = null,
+    val skills: List<String>? = null,
+    val disabledSkills: List<String>? = null,
+    val delegationPolicy: String? = null,
+    val delegations: List<DelegationRuleSpec>? = null,
+    val acceptDelegations: Boolean? = null,
+    val allowRemoteDelegation: Boolean? = null,
+    val maxDelegationDepth: Int? = null,
+    val delegationWaitMode: String? = null,
+    val taskConcurrency: Int? = null,
+    val taskStartIntervalMinutes: Int? = null,
+    val taskQueuePaused: Boolean? = null,
+    val localOnly: Boolean? = null,
+    val archived: Boolean? = null,
+    val source: String? = null,
+    val delegationSender: DelegationSenderSpec? = null,
+    val backgroundOnly: Boolean? = null,
+    val parentRunId: String? = null,
+    val localDelegation: Boolean? = null,
+    val createdAgents: List<CreatedAgentRef>? = null,
+    val delegationReceipts: List<DelegationReceiptSpec>? = null,
+    val delegationAgentId: String? = null,
+    val subagentId: String? = null,
+) {
+    val isPrivate: Boolean get() = privateFlag == true
+
+    val latestSessionActivity: Pair<String?, Double>
+        get() {
+            val msgRaw = messageAt?.takeIf { it.isNotEmpty() }
+            val finRaw = finishedAt?.takeIf { it.isNotEmpty() }
+            val msgTs = LeverDate.timestamp(msgRaw)
+            val finTs = LeverDate.timestamp(finRaw)
+            if (finTs > 0.0 && finTs >= msgTs) return finRaw to finTs
+            if (msgTs > 0.0) return msgRaw to msgTs
+            val createdRaw = createdAt?.takeIf { it.isNotEmpty() }
+            return createdRaw to LeverDate.timestamp(createdRaw)
+        }
+
+    val sessionCreatedTimestamp: Double
+        get() {
+            val ts = LeverDate.timestamp(createdAt)
+            return if (ts > 0.0) ts else latestSessionActivity.second
+        }
+
+    val resolvedSpeed: String
+        get() {
+            val raw = speed.orEmpty().trim().lowercase(Locale.ROOT)
+            return when {
+                raw == "ultrafast" -> "ultrafast"
+                raw == "fast" -> "fast"
+                raw == "standard" || raw == "default" -> ""
+                fast == true -> "fast"
+                else -> ""
+            }
+        }
+
+    val resolvedDiff: Triple<Int, Int, Int>?
+        get() {
+            diff?.let { d ->
+                val f = d.files ?: 0
+                val a = d.additions ?: 0
+                val del = d.deletions ?: 0
+                if (f > 0 || a > 0 || del > 0) return Triple(f, a, del)
+            }
+            val list = files
+            if (!list.isNullOrEmpty()) {
+                val a = list.sumOf { it.additions }
+                val del = list.sumOf { it.deletions }
+                return Triple(list.size, a, del)
+            }
+            return null
+        }
+
+    fun resolvedRunTiming(effectiveStatus: String? = null): RunTiming? {
+        val st = effectiveStatus ?: status
+        if (st == "sending" || st == "queued") return null
+        val startRaw = startedAt?.takeIf { it.isNotEmpty() } ?: createdAt
+        val start = LeverDate.parse(startRaw) ?: return null
+        val endRaw = when {
+            !finishedAt.isNullOrEmpty() -> finishedAt
+            st in setOf("completed", "failed", "interrupted", "cancelled") && !updatedAt.isNullOrEmpty() -> updatedAt
+            else -> null
+        }
+        val end = LeverDate.parse(endRaw)
+        if (end != null) {
+            return if (!end.isBefore(start)) RunTiming(start, end, false) else null
+        }
+        val ticking = st in setOf("starting", "running", "cancelling", "waiting_user")
+        return if (ticking) RunTiming(start, null, true) else null
+    }
+}
+
+@Immutable
+data class RunTiming(
+    val start: Instant,
+    val end: Instant?,
+    val isTicking: Boolean,
+)
+
+// MARK: - Commands, Receipts, Sync & Push
+
+@Serializable
+data class CommandIntent(
+    @SerialName("private") val privateFlag: Boolean? = null,
+    val id: String,
+    val kind: String,
+    val deviceId: String,
+    val agentId: String? = null,
+    val workingCopyId: String? = null,
+    val chatId: String? = null,
+    val sessionId: String? = null,
+    val runId: String? = null,
+    val requestId: String? = null,
+    val operation: String? = null,
+    val delivery: String? = null,
+    val steerRunId: String? = null,
+    val afterRunIds: List<String>? = null,
+    val editRunId: String? = null,
+    val referenceSource: Boolean? = null,
+    val allowApprovals: Boolean? = null,
+    val permission: String? = null,
+    val text: String? = null,
+    val selection: ModelSelection? = null,
+    val attachmentIds: List<String>? = null,
+    val references: List<MessageReference>? = null,
+    val answer: RequestAnswer? = null,
+) {
+    fun toPeerCommandJson(): JsonObject = when (kind) {
+        "send" -> {
+            val base = LeverJson.encodeToJsonElement(this).jsonObject
+            buildJsonObject {
+                base.forEach { (k, v) -> put(k, v) }
+                put("commandId", id)
+            }
+        }
+        "answer" -> {
+            val ans = answer?.let { LeverJson.encodeToJsonElement(it).jsonObject }
+            buildJsonObject {
+                ans?.forEach { (k, v) -> put(k, v) }
+                put("commandId", id)
+            }
+        }
+        "queue_action" -> buildJsonObject {
+            operation?.let { put("action", it) }
+            steerRunId?.let { put("steerRunId", it) }
+            put("commandId", id)
+        }
+        "allow_run" -> buildJsonObject {
+            allowApprovals?.let { put("allow", it) }
+            put("commandId", id)
+        }
+        "set_permission" -> buildJsonObject {
+            permission?.let { put("permission", it) }
+            put("commandId", id)
+        }
+        else -> buildJsonObject { put("commandId", id) }
+    }
+}
+
+@Serializable
+data class CommandReceipt(
+    val id: String = "",
+    val status: String = "",
+    val chatId: String? = null,
+    val sessionId: String? = null,
+    val runId: String? = null,
+    val detail: String? = null,
+)
+
+@Serializable
+data class InboxItem(
+    val intent: CommandIntent,
+    val receipt: CommandReceipt,
+)
+
+@Serializable
+data class ReadMark(
+    val sessionId: String,
+    val sequence: Long,
+)
+
+@Serializable
+data class ReadSyncRequest(
+    val deviceId: String,
+    val items: List<ReadMark>,
+)
+
+@Serializable
+data class ClearMark(
+    val sessionId: String,
+    val sequence: Long,
+)
+
+@Serializable
+data class ClearSyncRequest(
+    val deviceId: String,
+    val items: List<ClearMark>,
+)
+
+@Serializable
+data class PinMark(
+    val sessionId: String,
+    val pinnedAt: Long,
+)
+
+@Serializable
+data class PinSyncRequest(
+    val deviceId: String,
+    val items: List<PinMark>,
+)
+
+@Serializable
+data class LocalPinOverride(
+    val pinnedAt: Long,
+    val baseServerPinnedAt: Long,
+)
+
+enum class LiveProgressMode(val rawValue: String, val label: String, val descriptionText: String) {
+    ALWAYS("always", "运行时常驻", "有任务运行时在锁屏与通知栏持续显示实时进度，出现待审批立即高亮，结束后短暂停留自动收起"),
+    ATTENTION("attention", "仅待处理", "平时不常驻通知栏，仅在需要审批、回答或执行异常时亮起提醒"),
+    OFF("off", "关闭", "关闭锁屏与通知栏实时进度卡片");
+
+    companion object {
+        fun fromRaw(raw: String?): LiveProgressMode = entries.firstOrNull { it.rawValue == raw } ?: ALWAYS
+    }
+}
+
+@Immutable
+@Serializable
+data class FirebaseClientConfig(
+    val projectId: String = "",
+    val appId: String = "",
+    val apiKey: String = "",
+    val senderId: String = "",
+) {
+    val isValid: Boolean get() = projectId.isNotBlank() && appId.isNotBlank() && apiKey.isNotBlank() && senderId.isNotBlank()
+}
+
+@Immutable
+@Serializable
+data class PushSettings(
+    val available: Boolean = false,
+    val enabled: Boolean = false,
+    val silenceWhenDesktopActive: Boolean? = true,
+    val notifyRequests: Boolean? = true,
+    val notifyResults: Boolean? = true,
+    val notifyFailures: Boolean? = true,
+    val liveActivityMode: String? = LiveProgressMode.ALWAYS.rawValue,
+    val liveActivitySilence: Boolean? = false,
+    val firebase: FirebaseClientConfig? = null,
+)
+
+@Serializable
+data class PushPreferencesRequest(
+    val silenceWhenDesktopActive: Boolean? = null,
+    val notifyRequests: Boolean? = null,
+    val notifyResults: Boolean? = null,
+    val notifyFailures: Boolean? = null,
+    val liveActivityMode: String? = null,
+    val liveActivitySilence: Boolean? = null,
+)
+
+@Immutable
+@Serializable
+data class PushTargets(
+    val hub: Boolean = false,
+    val directHostIds: List<String> = emptyList(),
+) {
+    val anyAvailable: Boolean get() = hub || directHostIds.isNotEmpty()
+}
+
+@Immutable
+@Serializable
+data class PushNotice(
+    val hubId: String = "",
+    val spaceId: String = "",
+    val deviceId: String = "",
+    val chatId: String? = null,
+    val sessionId: String? = null,
+    val runId: String? = null,
+    val requestId: String? = null,
+    val kind: String = "",
+    val requestKind: String? = null,
+    val allowOptionId: String? = null,
+    val denyOptionId: String? = null,
+    val deviceName: String? = null,
+    val agentId: String? = null,
+    val agentName: String? = null,
+    val sessionTitle: String? = null,
+    val summary: String? = null,
+)
+
+@Immutable
+@Serializable
+data class SharedTask(
+    val id: String,
+    val title: String = "",
+    val body: String = "",
+    val project: String? = null,
+    val deviceId: String? = null,
+    val version: Long = 0L,
+    val status: String = "",
+    val dispatchId: String? = null,
+)
+
+// MARK: - Native Peer Payloads (PeerIndex / PeerHistory / Events / Usage)
+
+@Serializable
+data class SyncCursor(
+    val epoch: String = "",
+    val sequence: Long = 0L,
+)
+
+@Serializable
+data class PeerIndex(
+    val delegationSettings: DelegationSettingsSpec? = null,
+    val permissionSettings: PermissionSettingsSpec? = null,
+    val agents: List<Agent>? = null,
+    val chats: List<Chat>? = null,
+    val conversations: List<Session>? = null,
+    val activeRuns: List<ArchiveRecord>? = null,
+    val runs: List<PeerHistory.Run>? = null,
+    val cursor: Long? = null,
+    val syncCursor: SyncCursor? = null,
+) {
+    @Serializable
+    data class Agent(
+        val id: String,
+        val name: String = "",
+        val createdAt: String? = null,
+        val updatedAt: String? = null,
+        val localOnly: Boolean? = null,
+        val archived: Boolean? = null,
+        val avatar: AvatarSpec? = null,
+        val profile: Profile = Profile(),
+    ) {
+        @Serializable
+        data class Profile(
+            val projectId: String? = null,
+            val description: String? = null,
+            val instructions: String? = null,
+            val provider: String? = null,
+            val model: String? = null,
+            val effort: String? = null,
+            val speed: String? = null,
+            val permission: String? = null,
+            val fast: Boolean? = null,
+            val roots: List<WorkspaceRoot>? = null,
+            val primaryRootId: String? = null,
+            val skills: List<String>? = null,
+            val disabledSkills: List<String>? = null,
+            val delegationPolicy: String? = null,
+            val delegations: List<DelegationRuleSpec>? = null,
+            val acceptDelegations: Boolean? = null,
+            val allowRemoteDelegation: Boolean? = null,
+            val maxDelegationDepth: Int? = null,
+            val delegationWaitMode: String? = null,
+            val taskConcurrency: Int? = null,
+            val taskStartIntervalMinutes: Int? = null,
+            val taskQueuePaused: Boolean? = null,
+        )
+
+        fun toRecord(): ArchiveRecord = ArchiveRecord(
+            kind = "agent",
+            id = id,
+            title = name,
+            createdAt = createdAt,
+            updatedAt = updatedAt,
+            localOnly = localOnly,
+            archived = archived,
+            avatarSpec = avatar,
+            projectId = profile.projectId,
+            description = profile.description,
+            instructions = profile.instructions,
+            provider = profile.provider,
+            model = profile.model,
+            effort = profile.effort,
+            fast = profile.fast,
+            speed = profile.speed,
+            permission = profile.permission,
+            workspaceRoots = profile.roots,
+            primaryRootId = profile.primaryRootId,
+            skills = profile.skills,
+            disabledSkills = profile.disabledSkills,
+            delegationPolicy = profile.delegationPolicy,
+            delegations = profile.delegations,
+            acceptDelegations = profile.acceptDelegations,
+            allowRemoteDelegation = profile.allowRemoteDelegation,
+            maxDelegationDepth = profile.maxDelegationDepth,
+            delegationWaitMode = profile.delegationWaitMode,
+            taskConcurrency = profile.taskConcurrency,
+            taskStartIntervalMinutes = profile.taskStartIntervalMinutes,
+            taskQueuePaused = profile.taskQueuePaused,
+        )
+    }
+
+    @Serializable
+    data class Chat(
+        val id: String,
+        val agentId: String = "",
+        val title: String = "",
+        val source: String? = null,
+        val delegationSender: DelegationSenderSpec? = null,
+        val createdAt: String? = null,
+        val updatedAt: String? = null,
+    ) {
+        fun toRecord(): ArchiveRecord = ArchiveRecord(
+            kind = "chat",
+            id = id,
+            agentId = agentId,
+            title = title,
+            source = source,
+            delegationSender = delegationSender,
+            createdAt = createdAt,
+            updatedAt = updatedAt,
+        )
+    }
+
+    @Serializable
+    data class Session(
+        val id: String,
+        val chatId: String = "",
+        val agentId: String = "",
+        val kind: String = "main",
+        val title: String? = null,
+        val preview: String? = null,
+        val messageAt: String? = null,
+        val finishedAt: String? = null,
+        val sourceRunId: String? = null,
+        val parentRunId: String? = null,
+        val workingCopyId: String? = null,
+        val workingCopyName: String? = null,
+        val unreadSequence: Long? = null,
+        val readSequence: Long? = null,
+        val clearedSequence: Long? = null,
+        val pinnedAt: Long? = null,
+        val queuePaused: Boolean? = null,
+        val backgroundOnly: Boolean? = null,
+        val createdAt: String? = null,
+        val selection: ModelSelection? = null,
+        val comparison: ComparisonOrigin? = null,
+    ) {
+        fun toRecord(): ArchiveRecord = ArchiveRecord(
+            kind = "session",
+            id = id,
+            agentId = agentId,
+            chatId = chatId,
+            title = title,
+            type = kind,
+            preview = preview,
+            messageAt = messageAt,
+            finishedAt = finishedAt,
+            sourceRunId = sourceRunId,
+            parentRunId = parentRunId,
+            backgroundOnly = backgroundOnly,
+            workingCopyId = workingCopyId,
+            workingCopyName = workingCopyName,
+            unreadSequence = unreadSequence,
+            readSequence = readSequence,
+            clearedSequence = clearedSequence,
+            pinnedAt = pinnedAt,
+            queuePaused = queuePaused,
+            createdAt = createdAt,
+            comparison = comparison,
+            provider = selection?.provider,
+            model = selection?.model,
+            effort = selection?.effort,
+            fast = selection?.fast,
+            speed = selection?.speed,
+            permission = selection?.permission,
+        )
+    }
+
+    fun toRecords(): List<ArchiveRecord> {
+        val visibility = delegationSettings?.effectiveVisibility ?: "silent"
+        val showRunningDelegations = visibility == "running" || visibility == "always"
+        val runMetaById = runs.orEmpty().associate { it.id to ((it.quiet == true) to (it.localDelegation == true)) }
+        val activeBySession = mutableMapOf<String, Pair<String, Int>>()
+        for (run in activeRuns.orEmpty()) {
+            if (run.superseded == true) continue
+            val sid = run.sessionId?.takeIf { it.isNotEmpty() } ?: continue
+            val st = run.status.orEmpty()
+            val pending = run.pendingCount ?: 0
+            val meta = runMetaById[run.id]
+            val isQuiet = run.quiet == true || meta?.first == true
+            val isLocalDel = run.localDelegation == true || meta?.second == true
+            if (isQuiet && st != "waiting_user" && st != "unknown" && pending == 0 &&
+                !(showRunningDelegations && isLocalDel && isActiveRunStatus(st))
+            ) continue
+            val prev = activeBySession[sid]
+            val best = if (prev != null && runStatusPriority(prev.first) > runStatusPriority(st)) prev.first else st
+            activeBySession[sid] = best to ((prev?.second ?: 0) + pending)
+        }
+        val sessions = conversations.orEmpty().map { sess ->
+            val base = sess.toRecord()
+            val active = activeBySession[sess.id]
+            if (active != null) {
+                val alreadyCleared = (sess.clearedSequence ?: 0L) > 0L && (sess.clearedSequence ?: 0L) >= (sess.unreadSequence ?: 0L)
+                base.copy(
+                    activeStatus = if (!(alreadyCleared && active.first == "paused") && active.first.isNotEmpty()) active.first else base.activeStatus,
+                    pendingCount = if (active.second > 0) active.second else base.pendingCount,
+                )
+            } else base
+        }
+        return agents.orEmpty().map { it.toRecord() } + chats.orEmpty().map { it.toRecord() } + sessions
+    }
+}
+
+@Serializable
+data class PeerHistory(
+    val chat: PeerIndex.Chat? = null,
+    val session: PeerIndex.Session? = null,
+    val sessions: List<PeerIndex.Session>? = null,
+    val runs: List<Run>? = null,
+    val queuedRuns: List<Run>? = null,
+    val requests: List<Request>? = null,
+    val comparisons: List<ComparisonRecord>? = null,
+    val hasMore: Boolean? = null,
+    val nextBefore: Long? = null,
+    val cursor: Long? = null,
+    val syncCursor: SyncCursor? = null,
+    val windowRunIds: List<String>? = null,
+    val windowMinSequence: Long? = null,
+) {
+    @Serializable
+    data class Run(
+        val id: String,
+        val sessionId: String = "",
+        val chatId: String = "",
+        val input: String = "",
+        val status: String = "",
+        val agentId: String? = null,
+        val error: String? = null,
+        val createdAt: String? = null,
+        val startedAt: String? = null,
+        val updatedAt: String? = null,
+        val finishedAt: String? = null,
+        val superseded: Boolean? = null,
+        val canSteer: Boolean? = null,
+        val steerPending: Boolean? = null,
+        val canPause: Boolean? = null,
+        val pauseRequested: Boolean? = null,
+        val allowApprovals: Boolean? = null,
+        val permissionMutable: Boolean? = null,
+        val quiet: Boolean? = null,
+        val localDelegation: Boolean? = null,
+        val operation: String? = null,
+        val delivery: String? = null,
+        val steerRunId: String? = null,
+        val comparisonId: String? = null,
+        val afterRunIds: List<String>? = null,
+        val waitingOn: List<RunDependency>? = null,
+        val scopePaths: List<String>? = null,
+        val sequence: Long? = null,
+        val unreadSequence: Long? = null,
+        val attachments: List<AttachmentRef>? = null,
+        val references: List<MessageReference>? = null,
+        val items: List<RunItem>? = null,
+        val stepCount: Int? = null,
+        val files: List<FileStat>? = null,
+        val diff: DiffSummary? = null,
+        val selection: ModelSelection? = null,
+        val createdAgents: List<CreatedAgentRef>? = null,
+        val delegationReceipts: List<DelegationReceiptSpec>? = null,
+    ) {
+        fun toRecord(): ArchiveRecord = ArchiveRecord(
+            kind = "run",
+            id = id,
+            agentId = agentId,
+            chatId = chatId,
+            sessionId = sessionId,
+            status = status,
+            superseded = superseded,
+            canSteer = canSteer,
+            steerPending = steerPending,
+            canPause = canPause,
+            pauseRequested = pauseRequested,
+            allowApprovals = allowApprovals,
+            permissionMutable = permissionMutable,
+            quiet = quiet,
+            localDelegation = localDelegation,
+            operation = operation,
+            delivery = delivery,
+            steerRunId = steerRunId,
+            comparisonId = comparisonId,
+            afterRunIds = afterRunIds,
+            waitingOn = waitingOn,
+            scopePaths = scopePaths,
+            text = input,
+            items = items,
+            stepCount = stepCount,
+            files = files,
+            diff = diff,
+            sequence = sequence,
+            unreadSequence = unreadSequence,
+            attachments = attachments,
+            references = references,
+            createdAgents = createdAgents,
+            delegationReceipts = delegationReceipts,
+            error = error,
+            createdAt = createdAt,
+            startedAt = startedAt,
+            updatedAt = updatedAt,
+            finishedAt = finishedAt,
+            provider = selection?.provider,
+            model = selection?.model,
+            effort = selection?.effort,
+            fast = selection?.fast,
+            speed = selection?.speed,
+            permission = selection?.permission,
+        )
+    }
+
+    @Serializable
+    data class RunEnvelope(
+        val run: Run,
+        val requests: List<Request>? = null,
+    )
+
+    @Serializable
+    data class Request(
+        val id: String,
+        val sessionId: String = "",
+        val chatId: String = "",
+        val runId: String = "",
+        val kind: String = "",
+        val status: String = "",
+        val title: String = "",
+        val detail: String? = null,
+        val delegationAgentId: String? = null,
+        val subagentId: String? = null,
+        val answeredByUserId: String? = null,
+        val options: List<RequestOption>? = null,
+        val questions: List<RequestQuestion>? = null,
+        val answer: RequestAnswer? = null,
+        val allowOnce: RequestAnswer? = null,
+        val expiresAt: String? = null,
+        val autoAnswered: Boolean? = null,
+    ) {
+        fun toRecord(): ArchiveRecord = ArchiveRecord(
+            kind = "request",
+            id = id,
+            chatId = chatId,
+            sessionId = sessionId,
+            runId = runId,
+            title = title,
+            status = status,
+            type = kind,
+            text = detail,
+            questions = questions,
+            options = options,
+            answer = answer,
+            allowOnce = allowOnce,
+            delegationAgentId = delegationAgentId,
+            subagentId = subagentId,
+            answeredByUserId = answeredByUserId,
+            expiresAt = expiresAt,
+            autoAnswered = autoAnswered,
+        )
+    }
+
+    fun toRecords(): List<ArchiveRecord> = buildList {
+        chat?.let { add(it.toRecord()) }
+        session?.let { add(it.toRecord()) }
+        sessions.orEmpty().forEach { add(it.toRecord()) }
+        runs.orEmpty().forEach { add(it.toRecord()) }
+        requests.orEmpty().forEach { add(it.toRecord()) }
+    }
+
+    fun toQueuedRecords(): List<ArchiveRecord> = queuedRuns.orEmpty().map { it.toRecord() }
+}
+
+@Serializable
+data class PeerSignalEvent(
+    val type: String? = null,
+    val epoch: String? = null,
+    val nodeId: String? = null,
+    val chatId: String? = null,
+    val sessionId: String? = null,
+    val runId: String? = null,
+    val requestId: String? = null,
+    val taskNoteId: String? = null,
+    val taskNoteVersion: String? = null,
+    val readSequence: Long? = null,
+    val clearedSequence: Long? = null,
+    val sequence: Long? = null,
+)
+
+@Serializable
+data class PeerTextProgress(
+    val id: String = "",
+    val kind: String = "",
+    val rev: Long? = null,
+    val text: String? = null,
+    val base: String? = null,
+    val append: String? = null,
+)
+
+@Serializable
+data class PeerLiveProgressEvent(
+    val type: String? = null,
+    val epoch: String? = null,
+    val chatId: String? = null,
+    val sessionId: String? = null,
+    val runId: String? = null,
+    val progress: PeerTextProgress? = null,
+)
+
+@Serializable
+data class PeerLiveProgressEnvelope(
+    val nodeId: String = "",
+    val chatId: String = "",
+    val event: PeerLiveProgressEvent = PeerLiveProgressEvent(),
+)
+
+@Serializable
+data class PeerChatStreamEvent(
+    val type: String? = null,
+    val epoch: String? = null,
+    val chatId: String? = null,
+    val sessionId: String? = null,
+    val runId: String? = null,
+    val requestId: String? = null,
+    val readSequence: Long? = null,
+    val clearedSequence: Long? = null,
+    val sequence: Long? = null,
+    val run: PeerHistory.Run? = null,
+    val request: PeerHistory.Request? = null,
+    val conversation: PeerIndex.Session? = null,
+)
+
+@Serializable
+data class PeerChatStreamEnvelope(
+    val nodeId: String = "",
+    val chatId: String = "",
+    val event: PeerChatStreamEvent = PeerChatStreamEvent(),
+)
+
+// MARK: - Usage Overview
+
+@Immutable
+@Serializable
+data class UsageWindow(
+    val id: String,
+    val group: String? = null,
+    val minutes: Int? = null,
+    val usedPercent: Double = 0.0,
+    val resetsAt: String? = null,
+) {
+    fun isLive(now: Instant = Instant.now()): Boolean {
+        val reset = LeverDate.parse(resetsAt) ?: return true
+        return reset.isAfter(now)
+    }
+}
+
+@Immutable
+@Serializable
+data class PeerProviderUsage(
+    val providerId: String,
+    val providerIds: List<String>? = null,
+    val name: String = "",
+    val type: String = "",
+    val pluginId: String? = null,
+    val windows: List<UsageWindow> = emptyList(),
+    val sampledAt: String? = null,
+    val stale: Boolean? = null,
+    val notice: String? = null,
+)
+
+@Immutable
+@Serializable
+data class LocalUsageQuickPeriod(
+    val tokens: Long = 0L,
+    val costUsd: Double = 0.0,
+    val cacheHitRate: Double = 0.0,
+    val sessions: Int = 0,
+    val runs: Int = 0,
+)
+
+@Immutable
+@Serializable
+data class LocalUsageQuickSummary(
+    val today: LocalUsageQuickPeriod = LocalUsageQuickPeriod(),
+    val last7d: LocalUsageQuickPeriod = LocalUsageQuickPeriod(),
+    val readAt: String? = null,
+)
+
+@Immutable
+@Serializable
+data class DeviceUsageOverview(
+    val subscriptions: List<PeerProviderUsage> = emptyList(),
+    val local: LocalUsageQuickSummary? = null,
+    val fetchedAt: String? = null,
+)
+
+// MARK: - Preferences & UI Navigation / Projections
+
+enum class AppThemePreference(val rawValue: String, val label: String) {
+    SYSTEM("system", "跟随系统"),
+    LIGHT("light", "浅色"),
+    DARK("dark", "深色");
+
+    companion object {
+        fun fromRaw(raw: String?): AppThemePreference = entries.firstOrNull { it.rawValue == raw } ?: SYSTEM
+    }
+}
+
+enum class AgentSortPreference(val rawValue: String, val label: String, val descriptionText: String) {
+    RECENT("recent", "最近活跃", "按最新消息、回复及工作任务完成时间自动排序；置顶对话保持在顶部。"),
+    NAME("name", "按名称", "按 Agent 名称顺序排列；置顶对话保持在顶部。"),
+    MANUAL("manual", "手动排序", "按你设定的顺序固定排列，不会因新消息或工作任务完成而变化。");
+
+    companion object {
+        fun fromRaw(raw: String?): AgentSortPreference = entries.firstOrNull { it.rawValue == raw } ?: RECENT
+    }
+}
+
+enum class TopicSortPreference(val rawValue: String, val label: String, val descriptionText: String) {
+    CREATED_ASC("created-asc", "按创建顺序", "默认按创建时间从上往下排列，与对话内话题生长方向一致；置顶话题保持在顶部。"),
+    CREATED_DESC("created-desc", "最新创建在前", "按创建时间将最新话题排在顶部；置顶话题保持在顶部。"),
+    RECENT("recent", "最近活跃上移", "话题有新消息或动态时自动移至顶部；置顶话题保持在顶部。");
+
+    companion object {
+        fun fromRaw(raw: String?): TopicSortPreference = entries.firstOrNull { it.rawValue == raw } ?: CREATED_ASC
+    }
+}
+
+enum class MainTab(val label: String) {
+    CHATS("对话"),
+    WORKS("工作"),
+    AUTOMATIONS("自动化"),
+    SETTINGS("设置"),
+}
+
+@Immutable
+data class ChatRoute(
+    val deviceId: String,
+    val agentId: String,
+    val chatId: String? = null,
+    val isPrivate: Boolean = false,
+    val initialTopicId: String? = null,
+) {
+    val id: String get() = "$deviceId:$agentId:${chatId ?: "new"}:$isPrivate"
+}
+
+@Immutable
+data class TopicRoute(
+    val deviceId: String,
+    val agentId: String,
+    val chatId: String,
+    val isPrivate: Boolean = false,
+    val topicId: String,
+)
+
+@Immutable
+data class ActiveTopicCue(
+    val id: String,
+    val chatId: String,
+    val isPrivate: Boolean,
+    val title: String,
+    val status: String, // "approval" | "running" | "unread" | "idle"
+    val pendingCount: Int,
+    val isUnread: Boolean,
+    val unreadSequence: Long,
+    val canClear: Boolean,
+    val replyCount: Int,
+    val preview: String,
+    val updatedText: String,
+    val isPinned: Boolean = false,
+    val pinnedAt: Long = 0L,
+    val draftPreview: String? = null,
+    val draftKey: String? = null,
+) {
+    val hasDraft: Boolean get() = draftKey != null
+}
+
+@Immutable
+data class AgentFeedRow(
+    val id: String,
+    val device: DeviceInfo,
+    val agentId: String,
+    val name: String,
+    val avatar: String? = null,
+    val avatarSpec: AvatarSpec? = null,
+    val model: String? = null,
+    val provider: String? = null,
+    val models: List<ModelOption> = emptyList(),
+    val latestChat: ArchiveRecord? = null,
+    val chatCount: Int = 0,
+    val unreadSessionCount: Int = 0,
+    val pendingApprovalCount: Int = 0,
+    val isRunning: Boolean = false,
+    val sortTimestamp: Double = 0.0,
+    val createdTimestamp: Double = 0.0,
+    val timeText: String = "",
+    val preview: String = "",
+    val cleanPreview: String = "",
+    val isPrivate: Boolean = false,
+    val activeTopics: List<ActiveTopicCue> = emptyList(),
+    val unreadSessionMarks: List<ReadMark> = emptyList(),
+    val clearableMarks: List<ClearMark> = emptyList(),
+    val clearableReadMarks: List<ReadMark> = emptyList(),
+    val clearableCount: Int = 0,
+    val pinnedTopicCount: Int = 0,
+    val chatDraftPreview: String? = null,
+    val chatDraftKey: String? = null,
+    val topicDraftPreview: String? = null,
+    val draftCount: Int = 0,
+)
+
+@Immutable
+data class AgentDrawerTopicItem(
+    val id: String,
+    val chatId: String,
+    val chatTitle: String,
+    val isPrivate: Boolean,
+    val title: String,
+    val preview: String,
+    val status: String,
+    val isUnread: Boolean,
+    val isCleared: Boolean,
+    val canClear: Boolean,
+    val unreadSequence: Long,
+    val replyCount: Int,
+    val createdTimestamp: Double = 0.0,
+    val sortTimestamp: Double = 0.0,
+    val timeText: String = "",
+    val isPinned: Boolean = false,
+    val pinnedAt: Long = 0L,
+    val draftPreview: String? = null,
+    val draftKey: String? = null,
+)
+
+@Immutable
+data class AgentDrawerChatItem(
+    val id: String,
+    val isPrivate: Boolean,
+    val title: String,
+    val preview: String,
+    val topicCount: Int,
+    val activeTopicCount: Int,
+    val hasMainUnread: Boolean,
+    val mainIsRunning: Boolean,
+    val mainPendingCount: Int,
+    val isHistory: Boolean,
+    val clearMarks: List<ClearMark> = emptyList(),
+    val clearReadMarks: List<ReadMark> = emptyList(),
+    val sortTimestamp: Double = 0.0,
+    val timeText: String = "",
+    val draftPreview: String? = null,
+    val draftKey: String? = null,
+)
+
+@Immutable
+data class AgentDrawerData(
+    val activeTopics: List<AgentDrawerTopicItem> = emptyList(),
+    val activeChats: List<AgentDrawerChatItem> = emptyList(),
+    val clearedTopics: List<AgentDrawerTopicItem> = emptyList(),
+    val historyChats: List<AgentDrawerChatItem> = emptyList(),
+    val clearableMarks: List<ClearMark> = emptyList(),
+    val clearableReadMarks: List<ReadMark> = emptyList(),
+    val hasActiveSessions: Boolean = false,
+)
+
+@Immutable
+data class GlobalSearchHit(
+    val id: String,
+    val kind: Kind,
+    val deviceId: String,
+    val deviceName: String = "",
+    val agentId: String,
+    val agentName: String,
+    val avatar: String? = null,
+    val avatarSpec: AvatarSpec? = null,
+    val chatId: String? = null,
+    val topicId: String? = null,
+    val isPrivate: Boolean = false,
+    val title: String,
+    val subtitle: String,
+    val timeText: String = "",
+) {
+    enum class Kind(val label: String) {
+        AGENT("Agent"),
+        CHAT("对话"),
+        MESSAGE("消息"),
+        TOPIC("话题"),
+    }
+}
+
+@Immutable
+data class TopicPreviewLine(
+    val id: String,
+    val isUser: Boolean,
+    val text: String,
+)
+
+@Immutable
+data class TopicSummary(
+    val id: String,
+    val chatId: String,
+    val title: String,
+    val rootPrompt: String,
+    val latestReplyText: String,
+    val latestReplyIsUser: Boolean,
+    val previewLines: List<TopicPreviewLine> = emptyList(),
+    val pendingRequest: ArchiveRecord? = null,
+    val status: String = "done",
+    val model: String? = null,
+    val effort: String? = null,
+    val fast: Boolean = false,
+    val speed: String = "",
+    val provider: String? = null,
+    val permission: String? = null,
+    val replyCount: Int = 0,
+    val unreadSequence: Long = 0L,
+    val isUnread: Boolean = false,
+    val isCleared: Boolean = false,
+    val canClear: Boolean = false,
+    val isPinned: Boolean = false,
+    val pinnedAt: Long = 0L,
+    val anchorTimestamp: Double = 0.0,
+    val updatedTimestamp: Double = 0.0,
+    val runs: List<ArchiveRecord> = emptyList(),
+    val requestsByRun: Map<String, List<ArchiveRecord>> = emptyMap(),
+    val oldestRunSequence: Long? = null,
+    val queuedRuns: List<ArchiveRecord> = emptyList(),
+    val queuePaused: Boolean = false,
+    val activeRun: ArchiveRecord? = null,
+    val resumableRun: ArchiveRecord? = null,
+    val draftPreview: String? = null,
+    val draftKey: String? = null,
+)
+
+@Immutable
+sealed interface TimelineEntry {
+    val id: String
+    val sortDate: Double
+    val sortSequence: Long?
+
+    @Immutable
+    data class MainRun(
+        val run: ArchiveRecord,
+        val requests: List<ArchiveRecord> = emptyList(),
+    ) : TimelineEntry {
+        override val id: String get() = "run:${run.id}"
+        override val sortDate: Double get() = LeverDate.timestamp(run.createdAt)
+        override val sortSequence: Long? get() = run.sequence
+    }
+
+    @Immutable
+    data class TopicCard(val topic: TopicSummary) : TimelineEntry {
+        override val id: String get() = "topic:${topic.id}"
+        override val sortDate: Double get() = topic.anchorTimestamp
+        override val sortSequence: Long? get() = topic.oldestRunSequence
+    }
+
+    @Immutable
+    data class ComparisonCard(val comparison: ComparisonRecord) : TimelineEntry {
+        override val id: String get() = "comparison:${comparison.id}"
+        override val sortDate: Double get() = LeverDate.timestamp(comparison.message.createdAt)
+        override val sortSequence: Long? get() = comparison.sequence
+    }
+}
+
+@Immutable
+data class TimelineSnapshot(
+    val entries: List<TimelineEntry> = emptyList(),
+    val topics: List<TopicSummary> = emptyList(),
+    val mainSession: ArchiveRecord? = null,
+    val mainHasQueuedRuns: Boolean = false,
+    val mainQueuedRuns: List<ArchiveRecord> = emptyList(),
+    val mainActiveRun: ArchiveRecord? = null,
+    val mainResumableRun: ArchiveRecord? = null,
+    val comparisons: List<ComparisonRecord> = emptyList(),
+    val mainProvider: String? = null,
+    val mainModel: String? = null,
+    val mainEffort: String? = null,
+    val mainFast: Boolean = false,
+    val mainSpeed: String = "",
+    val mainPermission: String? = null,
+    val oldestMainSequence: Long? = null,
+)
+
+sealed interface SendTargetMode {
+    data object Main : SendTargetMode
+    data object NewTopic : SendTargetMode
+    data class TopicReply(val topicId: String) : SendTargetMode
+}
+
+@Immutable
+data class PendingSend(
+    val localId: String,
+    val deviceId: String,
+    val agentId: String,
+    val chatId: String?,
+    val isPrivate: Boolean,
+    val mode: SendTargetMode,
+    val text: String,
+    val attachments: List<AttachmentRef> = emptyList(),
+    val selection: ModelSelection? = null,
+    val createdAt: Double = System.currentTimeMillis() / 1000.0,
+    val createdAtISO: String = LeverDate.isoNow(),
+    val confirmedChatId: String? = null,
+    val confirmedSessionId: String? = null,
+    val confirmedRunId: String? = null,
+) {
+    val effectiveChatId: String? get() = confirmedChatId?.takeIf { it.isNotEmpty() } ?: chatId?.takeIf { it.isNotEmpty() }
+    val promptSummary: String
+        get() {
+            val trimmed = text.trim()
+            if (trimmed.isNotEmpty()) return trimmed
+            val first = attachments.firstOrNull()
+            return when {
+                first == null -> "新话题"
+                attachments.size == 1 -> first.name
+                else -> "${first.name} 等 ${attachments.size} 个附件"
+            }
+        }
+}
+
+// MARK: - Sorting & Helpers
+
+object AgentFeedSorting {
+    fun sortFeedRows(
+        rows: List<AgentFeedRow>,
+        preference: AgentSortPreference,
+        prioritizePendingApprovals: Boolean,
+        pinnedIds: Set<String>,
+        manualOrder: List<String>,
+    ): List<AgentFeedRow> = when (preference) {
+        AgentSortPreference.MANUAL -> {
+            val positions = mutableMapOf<String, Int>()
+            manualOrder.forEachIndexed { idx, id -> positions.putIfAbsent(id, idx) }
+            val fallback = manualOrder.size
+            rows.sortedWith(
+                compareBy<AgentFeedRow> { positions[it.id] ?: fallback }
+                    .thenBy { it.createdTimestamp }
+                    .thenBy { it.name.lowercase(Locale.ROOT) }
+                    .thenBy { it.id },
+            )
+        }
+        AgentSortPreference.NAME -> rows.sortedWith(
+            Comparator { a, b ->
+                val aPin = a.id in pinnedIds
+                val bPin = b.id in pinnedIds
+                if (aPin != bPin) return@Comparator if (aPin) -1 else 1
+                if (prioritizePendingApprovals && a.pendingApprovalCount != b.pendingApprovalCount) {
+                    return@Comparator b.pendingApprovalCount.compareTo(a.pendingApprovalCount)
+                }
+                val nameCmp = a.name.compareTo(b.name, ignoreCase = true)
+                if (nameCmp != 0) return@Comparator nameCmp
+                val devCmp = a.device.name.compareTo(b.device.name, ignoreCase = true)
+                if (devCmp != 0) return@Comparator devCmp
+                a.id.compareTo(b.id)
+            },
+        )
+        AgentSortPreference.RECENT -> rows.sortedWith(
+            Comparator { a, b ->
+                val aPin = a.id in pinnedIds
+                val bPin = b.id in pinnedIds
+                if (aPin != bPin) return@Comparator if (aPin) -1 else 1
+                if (prioritizePendingApprovals && a.pendingApprovalCount != b.pendingApprovalCount) {
+                    return@Comparator b.pendingApprovalCount.compareTo(a.pendingApprovalCount)
+                }
+                if (a.sortTimestamp != b.sortTimestamp) return@Comparator b.sortTimestamp.compareTo(a.sortTimestamp)
+                if (a.unreadSessionCount != b.unreadSessionCount) return@Comparator b.unreadSessionCount.compareTo(a.unreadSessionCount)
+                if (a.device.online != b.device.online) return@Comparator if (a.device.online) -1 else 1
+                val nameCmp = a.name.compareTo(b.name, ignoreCase = true)
+                if (nameCmp != 0) return@Comparator nameCmp
+                a.id.compareTo(b.id)
+            },
+        )
+    }
+
+    fun compareTopics(
+        lhsPinned: Boolean,
+        lhsPinnedAt: Long,
+        lhsCreated: Double,
+        lhsActivity: Double,
+        lhsId: String,
+        rhsPinned: Boolean,
+        rhsPinnedAt: Long,
+        rhsCreated: Double,
+        rhsActivity: Double,
+        rhsId: String,
+        preference: TopicSortPreference,
+    ): Int {
+        if (lhsPinned != rhsPinned) return if (lhsPinned) -1 else 1
+        if (lhsPinned && rhsPinned) {
+            if (lhsPinnedAt != rhsPinnedAt) return rhsPinnedAt.compareTo(lhsPinnedAt)
+            return lhsId.compareTo(rhsId)
+        }
+        return when (preference) {
+            TopicSortPreference.CREATED_ASC -> {
+                if (lhsCreated != rhsCreated) lhsCreated.compareTo(rhsCreated)
+                else if (lhsActivity != rhsActivity) lhsActivity.compareTo(rhsActivity)
+                else lhsId.compareTo(rhsId)
+            }
+            TopicSortPreference.CREATED_DESC -> {
+                if (lhsCreated != rhsCreated) rhsCreated.compareTo(lhsCreated)
+                else if (lhsActivity != rhsActivity) rhsActivity.compareTo(lhsActivity)
+                else lhsId.compareTo(rhsId)
+            }
+            TopicSortPreference.RECENT -> {
+                if (lhsActivity != rhsActivity) rhsActivity.compareTo(lhsActivity)
+                else if (lhsCreated != rhsCreated) rhsCreated.compareTo(lhsCreated)
+                else lhsId.compareTo(rhsId)
+            }
+        }
+    }
+}
+
+enum class NodeAction {
+    CHANGES, WORKSPACE, ATTACHMENT, TERMINAL;
+
+    fun unavailableReason(device: DeviceInfo?): String? {
+        if (device == null || device.revoked) return "设备未配对"
+        if (!device.online) return "设备离线"
+        val node = device.node ?: return "请升级电脑端 Lever"
+        if (!node.supportsChat) return "请升级电脑端 Lever"
+        val feature = when (this) {
+            CHANGES -> "git_v1"
+            WORKSPACE, ATTACHMENT -> "fs_v1"
+            TERMINAL -> "terminal_v1"
+        }
+        if (feature !in node.features) return "请升级电脑端 Lever 以使用此功能"
+        return when (this) {
+            TERMINAL -> when {
+                node.accessLevel != "admin" -> "需要电脑端授予管理员权限"
+                node.readOnlyFs == true -> "设备当前为只读"
+                device.draining || node.draining == true -> "设备正在停止接受新任务"
+                else -> null
+            }
+            WORKSPACE, ATTACHMENT -> if (node.accessLevel in setOf("workspace", "admin")) null else "需要电脑端授予工作区权限"
+            CHANGES -> if (node.accessLevel in setOf("chat", "workspace", "admin")) null else "需要电脑端授予对话权限"
+        }
+    }
+}
+
+object LeverDate {
+    private val tsCache = ConcurrentHashMap<String, Double>()
+    private val timeOnly = DateTimeFormatter.ofPattern("HH:mm", Locale.US)
+    private val monthDay = DateTimeFormatter.ofPattern("M/d", Locale.US)
+
+    fun isoNow(): String = Instant.now().toString()
+
+    fun parse(raw: String?): Instant? {
+        if (raw.isNullOrBlank()) return null
+        return runCatching { Instant.parse(raw.trim()) }.getOrNull()
+    }
+
+    fun timestamp(raw: String?): Double {
+        if (raw.isNullOrBlank()) return 0.0
+        tsCache[raw]?.let { return it }
+        val instant = parse(raw)
+        val ts = instant?.let { it.epochSecond + it.nano / 1_000_000_000.0 } ?: 0.0
+        if (tsCache.size > 4096) tsCache.clear()
+        tsCache[raw] = ts
+        return ts
+    }
+
+    fun compact(raw: String?): String {
+        val instant = parse(raw) ?: return ""
+        val zone = ZoneId.systemDefault()
+        val zdt = instant.atZone(zone)
+        val today = LocalDate.now(zone)
+        return when (zdt.toLocalDate()) {
+            today -> timeOnly.format(zdt)
+            today.minusDays(1) -> "昨天"
+            else -> monthDay.format(zdt)
+        }
+    }
+}
+
+object LeverDuration {
+    fun format(elapsedSeconds: Double): String? {
+        if (!elapsedSeconds.isFinite() || elapsedSeconds < 0.0) return null
+        val total = floor(elapsedSeconds).toInt()
+        val parts = mutableListOf<String>()
+        if (total >= 3600) parts.add("${total / 3600} 小时")
+        if (total >= 60) parts.add("${(total / 60) % 60} 分")
+        parts.add("${total % 60} 秒")
+        return parts.joinToString(" ")
+    }
+}
+
+fun formatByteSize(bytes: Long?): String {
+    if (bytes == null || bytes <= 0L) return ""
+    if (bytes < 1024L) return "$bytes B"
+    val kb = bytes / 1024.0
+    if (kb < 1024.0) return String.format(Locale.US, "%.0f KB", kb)
+    return String.format(Locale.US, "%.1f MB", kb / 1024.0)
+}
+
+fun formatEffortLabel(raw: String): String = when (raw.trim().lowercase(Locale.ROOT)) {
+    "default" -> "Default"
+    "none" -> "None"
+    "off" -> "Off"
+    "minimal" -> "Minimal"
+    "low" -> "Low"
+    "medium", "med" -> "Medium"
+    "high" -> "High"
+    "xhigh", "extra_high", "extra-high", "extra high" -> "XHigh"
+    "max" -> "Max"
+    "ultra" -> "Ultra"
+    else -> raw.replaceFirstChar { it.titlecase(Locale.ROOT) }
+}
+
+private val KNOWN_MODEL_VENDORS = setOf(
+    "openai", "anthropic", "google", "deepseek", "xai", "x-ai",
+    "meta", "meta-llama", "mistral", "mistralai", "qwen", "zhipu", "moonshot", "moonshotai",
+)
+private val MODEL_FAMILY_PREFIXES = listOf("chatgpt", "deepseek", "claude", "gemini", "gpt")
+private val MODEL_ACRONYMS = setOf("ai", "api", "oss", "vl", "hd", "xl", "llm")
+private val LOWER_SLUG_REGEX = Regex("^[a-z0-9][a-z0-9._\\[\\]-]*$")
+
+fun compactModelDisplayName(raw: String): String {
+    var working = raw.trim()
+    if (working.isEmpty()) return working
+
+    val slash = working.lastIndexOf('/')
+    if (slash > 0) {
+        val vendor = working.substring(0, slash).lowercase(Locale.ROOT)
+        val tail = working.substring(slash + 1).trim()
+        if (tail.isNotEmpty() && vendor in KNOWN_MODEL_VENDORS) {
+            working = tail
+        }
+    }
+
+    val lower = working.lowercase(Locale.ROOT)
+    var strippedPrefix = false
+    for (prefix in MODEL_FAMILY_PREFIXES) {
+        if (lower.startsWith(prefix) && working.length > prefix.length) {
+            val sep = working[prefix.length]
+            if (sep == '-' || sep == '_' || sep == ' ') {
+                val remainder = working.substring(prefix.length).trimStart('-', '_', ' ')
+                if (remainder.isNotEmpty()) {
+                    working = remainder
+                    strippedPrefix = true
+                    break
+                }
+            }
+        }
+    }
+
+    val isSlug = !working.contains(' ') && working.contains('-')
+    val isLowerSlug = isSlug && working == working.lowercase(Locale.ROOT)
+    val isLowerSingle = strippedPrefix && !working.contains(' ') && working == working.lowercase(Locale.ROOT)
+    if ((strippedPrefix && isSlug) || isLowerSingle || (isLowerSlug && LOWER_SLUG_REGEX.matches(working))) {
+        val rawTokens = working.split('-').filter { it.isNotEmpty() }
+        val merged = mutableListOf<String>()
+        var i = 0
+        while (i < rawTokens.size) {
+            val cur = rawTokens[i]
+            val prevIsNumber = merged.lastOrNull()?.all { it.isDigit() } == true
+            if (i + 1 < rawTokens.size && !prevIsNumber && cur.length == 1 && cur[0].isDigit()) {
+                val next = rawTokens[i + 1]
+                val bracket = next.indexOf('[')
+                if ((next.length == 1 && next[0].isDigit()) ||
+                    (bracket == 1 && next[0].isDigit())
+                ) {
+                    merged.add("$cur.$next")
+                    i += 2
+                    continue
+                }
+            }
+            merged.add(cur)
+            i++
+        }
+        val formatted = merged.map { token ->
+            val lt = token.lowercase(Locale.ROOT)
+            when {
+                lt in MODEL_ACRONYMS -> lt.uppercase(Locale.ROOT)
+                lt.length >= 2 && lt[0] == 'o' && lt.drop(1).all { it.isDigit() } -> lt
+                token == lt && token.length >= 2 && token[0].isLetter() &&
+                    token[1].isDigit() && token.drop(1).all { it.isDigit() || it == '.' } ->
+                    token[0].uppercaseChar() + token.drop(1)
+                token[0].isDigit() -> token
+                token == lt -> token.replaceFirstChar { it.titlecase(Locale.ROOT) }
+                else -> token
+            }
+        }
+        val joined = formatted.joinToString(" ")
+        if (joined.isNotEmpty()) return joined
+    }
+    return working
+}
+
+fun stripMarkdownPreview(raw: String): String {
+    if (raw.isEmpty()) return ""
+    val cleaned = buildList {
+        raw.lineSequence().forEach { line ->
+            var s = line.trim()
+            while (s.isNotEmpty() && s[0] in charArrayOf('#', '>', '-', '*')) {
+                s = s.drop(1).trimStart()
+            }
+            if (s.isNotEmpty() && !s.startsWith("```")) add(s)
+        }
+    }
+    return cleaned.joinToString(" ").replace("**", "").replace("`", "")
+}
+
+fun isActiveRunStatus(status: String?): Boolean =
+    status in setOf("starting", "running", "waiting_user", "cancelling", "unknown")
+
+fun blocksClearingRunStatus(status: String?): Boolean =
+    status in setOf("starting", "running", "waiting_user", "cancelling", "unknown", "queued")
+
+fun runStatusPriority(status: String?): Int = when (status) {
+    "waiting_user" -> 6
+    "running" -> 5
+    "starting" -> 4
+    "cancelling" -> 3
+    "unknown" -> 2
+    "queued" -> 1
+    "paused" -> 0
+    else -> -1
+}
+
+fun runStatusLabel(status: String?): String = when (status) {
+    "sending" -> "发送中…"
+    "starting" -> "启动中"
+    "running" -> "运行中"
+    "waiting_user" -> "等你审批"
+    "cancelling" -> "停止中"
+    "queued" -> "排队中"
+    "paused" -> "已暂停"
+    "completed" -> "已完成"
+    "failed" -> "执行失败"
+    "interrupted", "cancelled" -> "已停止"
+    "unknown" -> "需确认"
+    "unverifiable" -> "结果待确认"
+    "pending" -> "等待确认"
+    "answered" -> "已处理"
+    else -> status.orEmpty()
+}

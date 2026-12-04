@@ -1,0 +1,706 @@
+package app.lever.mobile.ui.chat
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.HelpOutline
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import app.lever.mobile.model.*
+import app.lever.mobile.store.LeverStore
+import app.lever.mobile.theme.*
+import kotlinx.coroutines.delay
+import java.time.Instant
+
+@Composable
+fun RunTurnView(
+    run: ArchiveRecord,
+    requests: List<ArchiveRecord>,
+    device: DeviceInfo?,
+    agentId: String,
+    spaceId: String?,
+    loadedSteps: List<RunItem>?,
+    isLoadingSteps: Boolean,
+    store: LeverStore,
+    onOpenChanges: (ArchiveRecord) -> Unit,
+) {
+    val colors = LeverTheme.colors
+    val view = LocalView.current
+    val clipboard = LocalClipboardManager.current
+    val isActive = isActiveRunStatus(run.status)
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        // 1. User Prompt Bubble (Inverted Monochrome matching iOS LeverTheme)
+        val userText = run.text.orEmpty().trim()
+        val userAtts = run.attachments.orEmpty()
+        if (userText.isNotEmpty() || userAtts.isNotEmpty()) {
+            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+                Column(
+                    modifier = Modifier
+                        .widthIn(max = 310.dp)
+                        .clip(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 5.dp))
+                        .background(colors.userBubbleBg)
+                        .border(0.5.dp, colors.userBubbleBorder, RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 5.dp))
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (userAtts.isNotEmpty()) {
+                        MessageAttachmentsView(userAtts, device, spaceId, store, inverted = true)
+                    }
+                    if (userText.isNotEmpty()) {
+                        MarkdownContentView(
+                            text = userText,
+                            isStreaming = false,
+                            inverted = true,
+                            spaceId = spaceId,
+                            deviceId = device?.id,
+                            imageLoader = store.imagePipeline.imageLoader,
+                        )
+                    }
+                }
+            }
+        }
+
+        // 2. Assistant Turn Output
+        val allItems = loadedSteps ?: run.items.orEmpty()
+        val stepItems = allItems.filter { it.kind != "text" && it.kind != "user" }
+        val textItems = allItems.filter { it.kind == "text" && !it.text.isNullOrBlank() }
+        val totalStepCount = maxOf(run.stepCount ?: 0, stepItems.size)
+        val diff = run.resolvedDiff
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(end = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            // Status / Model / Live Ticking Timing Header
+            RunStatusHeader(run = run, isActive = isActive)
+
+            // Collapsible Tool & Thinking Steps (Two-stage lazy hydration)
+            if (totalStepCount > 0) {
+                var expanded by remember(run.id) { mutableStateOf(false) }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(colors.surface)
+                        .border(0.5.dp, colors.hairline, RoundedCornerShape(12.dp)),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .iosPressClickable {
+                                LeverHaptics.light(view)
+                                expanded = !expanded
+                                if (expanded && loadedSteps == null && device != null) {
+                                    store.loadRunSteps(device.id, run.id)
+                                }
+                            }
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Icon(
+                                imageVector = Icons.Outlined.Psychology,
+                                contentDescription = null,
+                                tint = colors.inkSecondary,
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Text(
+                                text = if (isActive) "执行步骤 · $totalStepCount 步" else "已执行 $totalStepCount 个步骤",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.inkSecondary,
+                            )
+                        }
+                        if (isLoadingSteps) {
+                            CircularProgressIndicator(modifier = Modifier.size(13.dp), strokeWidth = 1.6.dp, color = colors.inkTertiary)
+                        } else {
+                            Icon(
+                                imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                                contentDescription = null,
+                                tint = colors.inkTertiary,
+                                modifier = Modifier.size(17.dp),
+                            )
+                        }
+                    }
+
+                    AnimatedVisibility(visible = expanded) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            HorizontalDivider(color = colors.hairline, thickness = 0.5.dp)
+                            if (stepItems.isEmpty() && isLoadingSteps) {
+                                Text("正在加载步骤详情…", style = MaterialTheme.typography.bodySmall, color = colors.inkTertiary)
+                            } else {
+                                stepItems.forEach { step ->
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(colors.surfaceInset)
+                                            .padding(horizontal = 9.dp, vertical = 6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    ) {
+                                        Text(
+                                            text = step.title?.takeIf { it.isNotBlank() } ?: step.kind,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = colors.inkPrimary,
+                                        )
+                                        val body = step.displayText.trim()
+                                        if (body.isNotEmpty()) {
+                                            Text(
+                                                text = body.take(400),
+                                                fontFamily = MonoCodeFamily,
+                                                fontSize = 11.5.sp,
+                                                color = colors.inkSecondary,
+                                                maxLines = 6,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Streaming / Completed Markdown Answer Body
+            textItems.forEach { item ->
+                MarkdownContentView(
+                    text = item.text.orEmpty(),
+                    isStreaming = isActive,
+                    inverted = false,
+                    spaceId = spaceId,
+                    deviceId = device?.id,
+                    imageLoader = store.imagePipeline.imageLoader,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+
+            // Error notice
+            run.error?.takeIf { it.isNotBlank() }?.let { err ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(colors.unreadRedSoft)
+                        .border(0.5.dp, colors.unreadRed.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    Icon(Icons.Outlined.ErrorOutline, contentDescription = null, tint = colors.unreadRed, modifier = Modifier.size(16.dp))
+                    Text(err, style = MaterialTheme.typography.bodySmall, color = colors.unreadRed)
+                }
+            }
+
+            // Interactive Pending / Answered Approval & Question Cards
+            requests.forEach { req ->
+                InteractiveRequestCard(
+                    request = req,
+                    onSubmitAnswer = { answer, allowRun ->
+                        val dev = device ?: return@InteractiveRequestCard
+                        store.answerRequest(
+                            deviceId = dev.id,
+                            chatId = run.chatId.orEmpty(),
+                            isPrivate = run.isPrivate,
+                            request = req,
+                            answer = answer,
+                            allowRun = allowRun,
+                        )
+                    },
+                )
+            }
+
+            // Footer: Clickable DiffSummaryBadge + Copy + Run Actions (Stop / Pause / Resume / Retry)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (diff != null) {
+                    val (fileCount, adds, dels) = diff
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(colors.surface)
+                            .border(0.5.dp, colors.hairlineStrong, RoundedCornerShape(9.dp))
+                            .iosPressClickable {
+                                LeverHaptics.light(view)
+                                onOpenChanges(run)
+                            }
+                            .padding(horizontal = 9.dp, vertical = 5.dp),
+                    ) {
+                        Icon(Icons.Outlined.Difference, contentDescription = null, tint = colors.inkSecondary, modifier = Modifier.size(13.dp))
+                        Text("$fileCount 文件", fontSize = 11.5.sp, color = colors.inkSecondary)
+                        if (adds > 0) Text("+$adds", fontSize = 11.5.sp, fontFamily = MonoCodeFamily, color = colors.runningEmerald)
+                        if (dels > 0) Text("-$dels", fontSize = 11.5.sp, fontFamily = MonoCodeFamily, color = colors.unreadRed)
+                    }
+                }
+
+                if (textItems.isNotEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .iosPressClickable {
+                                LeverHaptics.light(view)
+                                clipboard.setText(AnnotatedString(textItems.joinToString("\n\n") { it.text.orEmpty() }))
+                                store.showBanner("已复制回复内容")
+                            }
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                    ) {
+                        Icon(Icons.Outlined.ContentCopy, contentDescription = "复制", tint = colors.inkTertiary, modifier = Modifier.size(14.dp))
+                    }
+                }
+
+                Spacer(Modifier.weight(1f))
+
+                if (device != null && !run.chatId.isNullOrEmpty()) {
+                    if (isActive) {
+                        if (run.canPause == true && run.pauseRequested != true) {
+                            SmallActionPill("暂停", colors.inkSecondary, colors.surfaceInset) {
+                                store.sendRunAction("pause", device.id, run.chatId, run.isPrivate, run.id)
+                            }
+                        }
+                        SmallActionPill("停止", colors.unreadRed, colors.unreadRedSoft) {
+                            LeverHaptics.reject(view)
+                            store.sendRunAction("stop", device.id, run.chatId, run.isPrivate, run.id)
+                        }
+                    } else if (run.status == "paused" || run.status == "interrupted") {
+                        SmallActionPill("继续", colors.inkPrimary, colors.surfacePill) {
+                            store.sendRunAction("resume", device.id, run.chatId, run.isPrivate, run.id)
+                        }
+                    } else if (run.status == "failed") {
+                        SmallActionPill("重试", colors.inkPrimary, colors.surfacePill) {
+                            store.sendRunAction("retry", device.id, run.chatId, run.isPrivate, run.id)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RunStatusHeader(run: ArchiveRecord, isActive: Boolean) {
+    val colors = LeverTheme.colors
+    val timing = remember(run.startedAt, run.createdAt, run.finishedAt, run.updatedAt, run.status) {
+        run.resolvedRunTiming()
+    }
+    var nowSec by remember { mutableLongStateOf(Instant.now().epochSecond) }
+    LaunchedEffect(timing?.isTicking) {
+        if (timing?.isTicking == true) {
+            while (true) {
+                nowSec = Instant.now().epochSecond
+                delay(1000L)
+            }
+        }
+    }
+    val durationLabel = remember(timing, nowSec) {
+        timing?.let {
+            val endSec = it.end?.epochSecond ?: nowSec
+            LeverDuration.format((endSec - it.start.epochSecond).coerceAtLeast(0L).toDouble())
+        }
+    }
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        val statusColor = when (run.status) {
+            "waiting_user" -> colors.approvalAmber
+            "starting", "running" -> colors.runningEmerald
+            "failed" -> colors.unreadRed
+            else -> colors.inkTertiary
+        }
+        if (isActive || run.status == "failed" || run.status == "paused") {
+            Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(statusColor))
+            Text(
+                text = runStatusLabel(run.status),
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Medium,
+                color = statusColor,
+            )
+        }
+        run.model?.takeIf { it.isNotBlank() }?.let { model ->
+            Text(
+                text = compactModelDisplayName(model),
+                fontSize = 11.5.sp,
+                color = colors.inkTertiary,
+            )
+        }
+        if (!durationLabel.isNullOrEmpty()) {
+            Text(
+                text = "· $durationLabel",
+                fontSize = 11.5.sp,
+                color = colors.inkTertiary,
+                style = TabularNumberStyle,
+            )
+        }
+    }
+}
+
+@Composable
+fun InteractiveRequestCard(
+    request: ArchiveRecord,
+    onSubmitAnswer: (answer: RequestAnswer?, allowRun: Boolean) -> Unit,
+) {
+    val colors = LeverTheme.colors
+    val view = LocalView.current
+    val isPending = request.status == "pending"
+    val isQuestion = request.type == "question" || !request.questions.isNullOrEmpty()
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (isPending) colors.surface else colors.surfaceElevated)
+            .border(
+                width = if (isPending) 1.dp else 0.5.dp,
+                color = if (isPending) colors.approvalAmber.copy(alpha = 0.55f) else colors.hairline,
+                shape = RoundedCornerShape(14.dp),
+            )
+            .padding(13.dp),
+        verticalArrangement = Arrangement.spacedBy(9.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Icon(
+                    imageVector = if (isQuestion) Icons.AutoMirrored.Outlined.HelpOutline else Icons.Outlined.VerifiedUser,
+                    contentDescription = null,
+                    tint = if (isPending) colors.approvalAmber else colors.inkTertiary,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(
+                    text = request.title?.takeIf { it.isNotBlank() } ?: if (isQuestion) "等待回答" else "等待审批",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = colors.inkPrimary,
+                )
+            }
+            Text(
+                text = if (isPending) "待处理" else "已处理",
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium,
+                color = if (isPending) colors.approvalAmber else colors.inkTertiary,
+            )
+        }
+
+        request.text?.takeIf { it.isNotBlank() }?.let { detail ->
+            Text(
+                text = detail,
+                fontFamily = MonoCodeFamily,
+                fontSize = 12.sp,
+                color = colors.inkSecondary,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(colors.surfaceInset)
+                    .padding(9.dp),
+            )
+        }
+
+        if (!isPending) return@Column
+
+        if (isQuestion && !request.questions.isNullOrEmpty()) {
+            val answersMap = remember(request.id) { mutableStateMapOf<String, MutableList<String>>() }
+            val customInputs = remember(request.id) { mutableStateMapOf<String, String>() }
+
+            request.questions.forEach { q ->
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(q.text, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = colors.inkPrimary)
+                    q.options.orEmpty().forEach { opt ->
+                        val selectedList = answersMap.getOrPut(q.id) { mutableListOf() }
+                        val selected = opt.displayName in selectedList || opt.id in selectedList
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (selected) colors.userBubbleBg else colors.surfaceInset)
+                                .iosPressClickable {
+                                    LeverHaptics.light(view)
+                                    val list = answersMap.getOrPut(q.id) { mutableListOf() }
+                                    if (q.multiple == true) {
+                                        if (opt.displayName in list) list.remove(opt.displayName) else list.add(opt.displayName)
+                                    } else {
+                                        list.clear()
+                                        list.add(opt.displayName)
+                                    }
+                                    answersMap[q.id] = list.toMutableList()
+                                }
+                                .padding(horizontal = 11.dp, vertical = 9.dp),
+                        ) {
+                            Text(
+                                text = opt.displayName,
+                                fontSize = 13.5.sp,
+                                color = if (selected) colors.userBubbleInk else colors.inkPrimary,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (opt.recommended == true) {
+                                Text(
+                                    text = "推荐",
+                                    fontSize = 10.5.sp,
+                                    color = if (selected) colors.userBubbleInk.copy(alpha = 0.8f) else colors.inkTertiary,
+                                )
+                            }
+                        }
+                    }
+                    if (q.allowsCustom) {
+                        OutlinedTextField(
+                            value = customInputs[q.id].orEmpty(),
+                            onValueChange = { customInputs[q.id] = it },
+                            placeholder = { Text(q.placeholder ?: "或输入自定义回答…", color = colors.inkTertiary) },
+                            singleLine = true,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+            }
+
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(42.dp)
+                    .clip(RoundedCornerShape(11.dp))
+                    .background(colors.userBubbleBg)
+                    .iosPressClickable {
+                        LeverHaptics.confirm(view)
+                        val finalMap = mutableMapOf<String, List<String>>()
+                        request.questions.forEach { q ->
+                            val picked = answersMap[q.id].orEmpty().toMutableList()
+                            customInputs[q.id]?.trim()?.takeIf { it.isNotEmpty() }?.let { picked.add(it) }
+                            if (picked.isNotEmpty()) finalMap[q.id] = picked
+                        }
+                        onSubmitAnswer(RequestAnswer(allow = true, answers = finalMap), false)
+                    },
+            ) {
+                Text("提交回答", color = colors.userBubbleInk, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+            }
+        } else {
+            // Approval request options or standard Allow / Deny
+            val opts = request.options.orEmpty()
+            if (opts.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    opts.forEach { opt ->
+                        val isDeny = opt.allow == false
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(
+                                    when {
+                                        isDeny -> colors.unreadRedSoft
+                                        opt.recommended == true -> colors.userBubbleBg
+                                        else -> colors.surfaceInset
+                                    },
+                                )
+                                .iosPressClickable {
+                                    if (isDeny) LeverHaptics.reject(view) else LeverHaptics.confirm(view)
+                                    onSubmitAnswer(RequestAnswer(allow = opt.allow ?: true, optionId = opt.id), false)
+                                }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                        ) {
+                            Text(
+                                text = opt.displayName,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = when {
+                                    isDeny -> colors.unreadRed
+                                    opt.recommended == true -> colors.userBubbleInk
+                                    else -> colors.inkPrimary
+                                },
+                            )
+                        }
+                    }
+                }
+            } else {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(40.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(colors.unreadRedSoft)
+                            .iosPressClickable {
+                                LeverHaptics.reject(view)
+                                onSubmitAnswer(RequestAnswer(allow = false), false)
+                            },
+                    ) {
+                        Text("拒绝", color = colors.unreadRed, fontWeight = FontWeight.Medium, fontSize = 14.sp)
+                    }
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(40.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(colors.userBubbleBg)
+                            .iosPressClickable {
+                                LeverHaptics.confirm(view)
+                                onSubmitAnswer(RequestAnswer(allow = true), false)
+                            },
+                    ) {
+                        Text("允许", color = colors.userBubbleInk, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                    }
+                }
+            }
+
+            if (!request.runId.isNullOrEmpty()) {
+                Text(
+                    text = "允许本轮所有后续审批",
+                    fontSize = 12.sp,
+                    color = colors.inkSecondary,
+                    modifier = Modifier
+                        .align(Alignment.End)
+                        .iosPressClickable {
+                            LeverHaptics.confirm(view)
+                            onSubmitAnswer(null, true)
+                        }
+                        .padding(vertical = 2.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun TopicTimelineCard(
+    topic: TopicSummary,
+    onClick: () -> Unit,
+) {
+    val colors = LeverTheme.colors
+    val statusColor = when (topic.status) {
+        "approval" -> colors.approvalAmber
+        "running", "sending" -> colors.runningEmerald
+        "failed" -> colors.unreadRed
+        else -> colors.inkTertiary
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(colors.surface)
+            .border(
+                width = if (topic.status == "approval") 1.dp else 0.5.dp,
+                color = if (topic.status == "approval") colors.approvalAmber.copy(alpha = 0.5f) else colors.hairline,
+                shape = RoundedCornerShape(14.dp),
+            )
+            .iosPressClickable { onClick() }
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.weight(1f),
+            ) {
+                Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(statusColor))
+                Text(
+                    text = topic.title,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = colors.inkPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (topic.isPinned) {
+                    Icon(Icons.Outlined.PushPin, contentDescription = null, tint = colors.inkTertiary, modifier = Modifier.size(12.dp))
+                }
+                if (topic.isUnread) {
+                    Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(colors.unreadRed))
+                }
+                Text(
+                    text = "${topic.replyCount} 条",
+                    fontSize = 11.5.sp,
+                    color = colors.inkTertiary,
+                    style = TabularNumberStyle,
+                )
+                Icon(Icons.Outlined.ChevronRight, contentDescription = null, tint = colors.inkTertiary, modifier = Modifier.size(16.dp))
+            }
+        }
+
+        if (topic.previewLines.isNotEmpty()) {
+            topic.previewLines.takeLast(2).forEach { line ->
+                Text(
+                    text = (if (line.isUser) "你：" else "") + line.text,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.inkSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        } else if (topic.latestReplyText.isNotBlank()) {
+            Text(
+                text = topic.latestReplyText,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.inkSecondary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun SmallActionPill(
+    label: String,
+    fg: Color,
+    bg: Color,
+    onClick: () -> Unit,
+) {
+    Text(
+        text = label,
+        fontSize = 12.sp,
+        fontWeight = FontWeight.Medium,
+        color = fg,
+        modifier = Modifier
+            .clip(RoundedCornerShape(9.dp))
+            .background(bg)
+            .iosPressClickable { onClick() }
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+    )
+}

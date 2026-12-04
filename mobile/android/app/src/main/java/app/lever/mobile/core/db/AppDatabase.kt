@@ -1,0 +1,582 @@
+package app.lever.mobile.core.db
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import android.util.Log
+import app.lever.mobile.model.ArchiveRecord
+import app.lever.mobile.model.LeverJson
+import app.lever.mobile.model.RunItem
+import app.lever.mobile.model.TaskNote
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.encodeToString
+import java.io.File
+
+/**
+ * Native SQLite WAL + FTS4 database mirroring iOS GRDB AppDatabase.swift:
+ * - WAL mode enabled for concurrent multi-reader + single serialized writer queue
+ * - Tables: kv, records + record_search (FTS4 unicode61), run_steps, note_docs + note_search (FTS4), outbox
+ * - CJK ideographic character spacing for millisecond unspaced Chinese prefix search
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+class AppDatabase(context: Context) {
+    private val appContext = context.applicationContext
+    private val writerDispatcher = Dispatchers.IO.limitedParallelism(1)
+    private val readerDispatcher = Dispatchers.IO
+
+    private val helper: SQLiteOpenHelper = object : SQLiteOpenHelper(
+        appContext,
+        DB_NAME,
+        null,
+        DB_VERSION,
+    ) {
+        override fun onConfigure(db: SQLiteDatabase) {
+            super.onConfigure(db)
+            db.enableWriteAheadLogging()
+            db.execSQL("PRAGMA synchronous = NORMAL;")
+            db.execSQL("PRAGMA temp_store = MEMORY;")
+        }
+
+        override fun onCreate(db: SQLiteDatabase) {
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS kv(
+                    key TEXT PRIMARY KEY,
+                    payload BLOB NOT NULL,
+                    updated_at INTEGER NOT NULL
+                )
+                """.trimIndent(),
+            )
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS records(
+                    scope TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    id TEXT NOT NULL,
+                    session_id TEXT NOT NULL DEFAULT '',
+                    sequence INTEGER NOT NULL DEFAULT 0,
+                    payload BLOB NOT NULL,
+                    updated_at INTEGER NOT NULL,
+                    PRIMARY KEY(scope, kind, id)
+                )
+                """.trimIndent(),
+            )
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS idx_records_scope_sess_seq ON records(scope, session_id, kind, sequence DESC)",
+            )
+            db.execSQL(
+                "CREATE VIRTUAL TABLE IF NOT EXISTS record_search USING fts4(terms, tokenize=unicode61)",
+            )
+            db.execSQL(
+                """
+                CREATE TRIGGER IF NOT EXISTS remove_record_search AFTER DELETE ON records BEGIN
+                    DELETE FROM record_search WHERE docid = old.rowid;
+                END
+                """.trimIndent(),
+            )
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS run_steps(
+                    device_id TEXT NOT NULL,
+                    run_id TEXT NOT NULL,
+                    payload BLOB NOT NULL,
+                    PRIMARY KEY(device_id, run_id)
+                )
+                """.trimIndent(),
+            )
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS note_docs(
+                    device_id TEXT NOT NULL,
+                    note_id TEXT NOT NULL,
+                    title TEXT NOT NULL DEFAULT '',
+                    project TEXT NOT NULL DEFAULT '',
+                    state TEXT NOT NULL DEFAULT 'active',
+                    version TEXT NOT NULL DEFAULT '',
+                    updated_at INTEGER NOT NULL DEFAULT 0,
+                    plain_text TEXT NOT NULL DEFAULT '',
+                    payload BLOB NOT NULL,
+                    PRIMARY KEY(device_id, note_id)
+                )
+                """.trimIndent(),
+            )
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS idx_note_docs_device_state ON note_docs(device_id, state, updated_at DESC)",
+            )
+            db.execSQL(
+                "CREATE VIRTUAL TABLE IF NOT EXISTS note_search USING fts4(terms, tokenize=unicode61)",
+            )
+            db.execSQL(
+                """
+                CREATE TRIGGER IF NOT EXISTS remove_note_search AFTER DELETE ON note_docs BEGIN
+                    DELETE FROM note_search WHERE docid = old.rowid;
+                END
+                """.trimIndent(),
+            )
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS outbox(
+                    id TEXT PRIMARY KEY,
+                    device_id TEXT NOT NULL,
+                    scope_key TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    payload BLOB NOT NULL,
+                    state TEXT NOT NULL DEFAULT 'queued',
+                    enqueue_started INTEGER NOT NULL DEFAULT 0,
+                    attempts INTEGER NOT NULL DEFAULT 0,
+                    error TEXT NOT NULL DEFAULT '',
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL
+                )
+                """.trimIndent(),
+            )
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS idx_outbox_pending ON outbox(state, created_at ASC)",
+            )
+        }
+
+        override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+            onCreate(db)
+        }
+    }
+
+    data class OutboxRow(
+        val id: String,
+        val deviceId: String,
+        val scopeKey: String,
+        val kind: String,
+        val payload: ByteArray,
+        val state: String,
+        val enqueueStarted: Boolean,
+        val attempts: Int,
+        val error: String,
+        val createdAt: Double,
+        val updatedAt: Double,
+    )
+
+    data class SearchMatch(
+        val scope: String,
+        val record: ArchiveRecord,
+    )
+
+    suspend fun prepare() = withContext(writerDispatcher) {
+        helper.writableDatabase
+        Unit
+    }
+
+    // MARK: - Key-Value Store
+
+    suspend fun saveRawKV(key: String, bytes: ByteArray) = withContext(writerDispatcher) {
+        runCatching {
+            val db = helper.writableDatabase
+            val cv = ContentValues().apply {
+                put("key", key)
+                put("payload", bytes)
+                put("updated_at", System.currentTimeMillis() / 1000L)
+            }
+            db.insertWithOnConflict("kv", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        }.onFailure { Log.e(TAG, "saveKV($key) failed", it) }
+        Unit
+    }
+
+    suspend inline fun <reified T> saveKV(key: String, value: T) {
+        val bytes = LeverJson.encodeToString(value).toByteArray(Charsets.UTF_8)
+        saveRawKV(key, bytes)
+    }
+
+    suspend fun loadRawKV(key: String): ByteArray? = withContext(readerDispatcher) {
+        runCatching {
+            helper.readableDatabase.rawQuery("SELECT payload FROM kv WHERE key = ?", arrayOf(key)).use { c ->
+                if (c.moveToFirst()) c.getBlob(0) else null
+            }
+        }.getOrNull()
+    }
+
+    suspend inline fun <reified T> loadKV(key: String): T? {
+        val bytes = loadRawKV(key) ?: return null
+        return runCatching { LeverJson.decodeFromString<T>(bytes.toString(Charsets.UTF_8)) }.getOrNull()
+    }
+
+    suspend fun deleteKV(key: String) = withContext(writerDispatcher) {
+        runCatching { helper.writableDatabase.delete("kv", "key = ?", arrayOf(key)) }
+        Unit
+    }
+
+    // MARK: - Durable Outbox
+
+    suspend fun upsertOutbox(row: OutboxRow) = withContext(writerDispatcher) {
+        runCatching {
+            val db = helper.writableDatabase
+            db.execSQL(
+                """
+                INSERT INTO outbox(id, device_id, scope_key, kind, payload, state, enqueue_started, attempts, error, created_at, updated_at)
+                VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    state = excluded.state,
+                    enqueue_started = MAX(outbox.enqueue_started, excluded.enqueue_started),
+                    attempts = excluded.attempts,
+                    error = excluded.error,
+                    updated_at = excluded.updated_at
+                """.trimIndent(),
+                arrayOf<Any>(
+                    row.id,
+                    row.deviceId,
+                    row.scopeKey,
+                    row.kind,
+                    row.payload,
+                    row.state,
+                    if (row.enqueueStarted) 1 else 0,
+                    row.attempts,
+                    row.error,
+                    row.createdAt,
+                    row.updatedAt,
+                ),
+            )
+        }.onFailure { Log.e(TAG, "upsertOutbox failed", it) }
+        Unit
+    }
+
+    suspend fun markOutboxEnqueueStarted(id: String) = withContext(writerDispatcher) {
+        runCatching {
+            val now = System.currentTimeMillis() / 1000.0
+            helper.writableDatabase.execSQL(
+                "UPDATE outbox SET enqueue_started = 1, state = 'sending', updated_at = ? WHERE id = ?",
+                arrayOf<Any>(now, id),
+            )
+        }
+        Unit
+    }
+
+    suspend fun updateOutboxState(id: String, state: String, attempts: Int, error: String) =
+        withContext(writerDispatcher) {
+            runCatching {
+                val now = System.currentTimeMillis() / 1000.0
+                helper.writableDatabase.execSQL(
+                    "UPDATE outbox SET state = ?, attempts = ?, error = ?, updated_at = ? WHERE id = ?",
+                    arrayOf<Any>(state, attempts, error, now, id),
+                )
+            }
+            Unit
+        }
+
+    suspend fun deleteOutbox(id: String) = withContext(writerDispatcher) {
+        runCatching { helper.writableDatabase.delete("outbox", "id = ?", arrayOf(id)) }
+        Unit
+    }
+
+    suspend fun loadPendingOutbox(): List<OutboxRow> = withContext(readerDispatcher) {
+        runCatching {
+            val out = mutableListOf<OutboxRow>()
+            helper.readableDatabase.rawQuery(
+                """
+                SELECT id, device_id, scope_key, kind, payload, state, enqueue_started, attempts, error, created_at, updated_at
+                FROM outbox
+                WHERE state IN ('queued', 'sending')
+                ORDER BY created_at ASC, id ASC
+                """.trimIndent(),
+                null,
+            ).use { c ->
+                while (c.moveToNext()) {
+                    out.add(
+                        OutboxRow(
+                            id = c.getString(0),
+                            deviceId = c.getString(1),
+                            scopeKey = c.getString(2),
+                            kind = c.getString(3),
+                            payload = c.getBlob(4),
+                            state = c.getString(5),
+                            enqueueStarted = c.getInt(6) != 0,
+                            attempts = c.getInt(7),
+                            error = c.getString(8) ?: "",
+                            createdAt = c.getDouble(9),
+                            updatedAt = c.getDouble(10),
+                        ),
+                    )
+                }
+            }
+            out
+        }.getOrDefault(emptyList())
+    }
+
+    // MARK: - Run Steps (Lazy Hydration Cache)
+
+    suspend fun saveSteps(deviceId: String, runId: String, steps: List<RunItem>) = withContext(writerDispatcher) {
+        runCatching {
+            val cv = ContentValues().apply {
+                put("device_id", deviceId)
+                put("run_id", runId)
+                put("payload", LeverJson.encodeToString(steps).toByteArray(Charsets.UTF_8))
+            }
+            helper.writableDatabase.insertWithOnConflict("run_steps", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        }
+        Unit
+    }
+
+    suspend fun loadSteps(deviceId: String, runId: String): List<RunItem>? = withContext(readerDispatcher) {
+        runCatching {
+            helper.readableDatabase.rawQuery(
+                "SELECT payload FROM run_steps WHERE device_id = ? AND run_id = ?",
+                arrayOf(deviceId, runId),
+            ).use { c ->
+                if (c.moveToFirst()) {
+                    LeverJson.decodeFromString<List<RunItem>>(c.getBlob(0).toString(Charsets.UTF_8))
+                } else null
+            }
+        }.getOrNull()
+    }
+
+    // MARK: - Archive Records & Full-Text Search
+
+    suspend fun upsertRecords(scope: String, records: List<ArchiveRecord>) = withContext(writerDispatcher) {
+        if (records.isEmpty()) return@withContext
+        val db = helper.writableDatabase
+        db.beginTransaction()
+        try {
+            insertRecordsInTx(db, scope, records)
+            db.setTransactionSuccessful()
+        } catch (t: Throwable) {
+            Log.e(TAG, "upsertRecords($scope) failed", t)
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    suspend fun replaceScopeRecords(scope: String, records: List<ArchiveRecord>) = withContext(writerDispatcher) {
+        val db = helper.writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete("records", "scope = ?", arrayOf(scope))
+            insertRecordsInTx(db, scope, records)
+            db.setTransactionSuccessful()
+        } catch (t: Throwable) {
+            Log.e(TAG, "replaceScopeRecords($scope) failed", t)
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    suspend fun deleteScope(scope: String) = replaceScopeRecords(scope, emptyList())
+
+    private fun insertRecordsInTx(db: SQLiteDatabase, scope: String, records: List<ArchiveRecord>) {
+        val now = System.currentTimeMillis() / 1000L
+        for (rec in records) {
+            val bytes = LeverJson.encodeToString(rec).toByteArray(Charsets.UTF_8)
+            val cv = ContentValues().apply {
+                put("scope", scope)
+                put("kind", rec.kind)
+                put("id", rec.id)
+                put("session_id", rec.sessionId.orEmpty())
+                put("sequence", rec.sequence ?: 0L)
+                put("payload", bytes)
+                put("updated_at", now)
+            }
+            val rowId = db.insertWithOnConflict("records", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+            if (rowId > 0) {
+                db.delete("record_search", "docid = ?", arrayOf(rowId.toString()))
+                if (rec.superseded != true && rec.kind in setOf("agent", "chat", "session", "run")) {
+                    val textParts = buildList {
+                        rec.title?.let { add(it) }
+                        rec.preview?.let { add(it) }
+                        rec.text?.let { add(it) }
+                        rec.items.orEmpty().forEach { item ->
+                            if (item.kind == "text" || item.kind == "user") {
+                                item.text?.let { add(it) }
+                            }
+                        }
+                    }
+                    val terms = searchTerms(textParts.joinToString(" "))
+                    if (terms.isNotBlank()) {
+                        val ftsCv = ContentValues().apply {
+                            put("docid", rowId)
+                            put("terms", terms)
+                        }
+                        db.insert("record_search", null, ftsCv)
+                    }
+                }
+            }
+        }
+    }
+
+    suspend fun loadAllRecords(scope: String): List<ArchiveRecord> = withContext(readerDispatcher) {
+        runCatching {
+            val out = mutableListOf<ArchiveRecord>()
+            helper.readableDatabase.rawQuery(
+                "SELECT payload FROM records WHERE scope = ? ORDER BY kind, id",
+                arrayOf(scope),
+            ).use { c ->
+                while (c.moveToNext()) {
+                    runCatching {
+                        LeverJson.decodeFromString<ArchiveRecord>(c.getBlob(0).toString(Charsets.UTF_8))
+                    }.getOrNull()?.let { out.add(it) }
+                }
+            }
+            out
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun searchRecords(query: String): List<SearchMatch> = withContext(readerDispatcher) {
+        val pattern = buildFtsQuery(query) ?: return@withContext emptyList()
+        runCatching {
+            val out = mutableListOf<SearchMatch>()
+            helper.readableDatabase.rawQuery(
+                """
+                SELECT r.scope, r.payload
+                FROM record_search
+                JOIN records r ON r.rowid = record_search.docid
+                WHERE record_search MATCH ? AND (r.kind != 'run' OR r.scope LIKE 'chat:%')
+                LIMIT 100
+                """.trimIndent(),
+                arrayOf(pattern),
+            ).use { c ->
+                while (c.moveToNext()) {
+                    val scope = c.getString(0)
+                    runCatching {
+                        LeverJson.decodeFromString<ArchiveRecord>(c.getBlob(1).toString(Charsets.UTF_8))
+                    }.getOrNull()?.let { out.add(SearchMatch(scope, it)) }
+                }
+            }
+            out
+        }.getOrDefault(emptyList())
+    }
+
+    // MARK: - Notes Docs & Full-Text Search
+
+    suspend fun saveNoteDoc(deviceId: String, note: TaskNote, plainText: String, updatedAt: Long = System.currentTimeMillis()) =
+        withContext(writerDispatcher) {
+            val db = helper.writableDatabase
+            db.beginTransaction()
+            try {
+                val bytes = LeverJson.encodeToString(note).toByteArray(Charsets.UTF_8)
+                val cv = ContentValues().apply {
+                    put("device_id", deviceId)
+                    put("note_id", note.id)
+                    put("title", note.title)
+                    put("project", note.project.orEmpty())
+                    put("state", note.state ?: "active")
+                    put("version", note.version)
+                    put("updated_at", updatedAt)
+                    put("plain_text", plainText)
+                    put("payload", bytes)
+                }
+                val rowId = db.insertWithOnConflict("note_docs", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+                if (rowId > 0) {
+                    db.delete("note_search", "docid = ?", arrayOf(rowId.toString()))
+                    val terms = searchTerms(listOf(note.title, note.project.orEmpty(), plainText).joinToString(" "))
+                    if (terms.isNotBlank()) {
+                        val ftsCv = ContentValues().apply {
+                            put("docid", rowId)
+                            put("terms", terms)
+                        }
+                        db.insert("note_search", null, ftsCv)
+                    }
+                }
+                db.setTransactionSuccessful()
+            } catch (t: Throwable) {
+                Log.e(TAG, "saveNoteDoc failed", t)
+            } finally {
+                db.endTransaction()
+            }
+        }
+
+    suspend fun loadNoteDoc(deviceId: String, noteId: String): TaskNote? = withContext(readerDispatcher) {
+        runCatching {
+            helper.readableDatabase.rawQuery(
+                "SELECT payload FROM note_docs WHERE device_id = ? AND note_id = ?",
+                arrayOf(deviceId, noteId),
+            ).use { c ->
+                if (c.moveToFirst()) {
+                    LeverJson.decodeFromString<TaskNote>(c.getBlob(0).toString(Charsets.UTF_8))
+                } else null
+            }
+        }.getOrNull()
+    }
+
+    suspend fun searchNotes(query: String): List<Pair<String, String>> = withContext(readerDispatcher) {
+        val pattern = buildFtsQuery(query) ?: return@withContext emptyList()
+        runCatching {
+            val out = mutableListOf<Pair<String, String>>()
+            helper.readableDatabase.rawQuery(
+                """
+                SELECT n.device_id, n.note_id
+                FROM note_search
+                JOIN note_docs n ON n.rowid = note_search.docid
+                WHERE note_search MATCH ?
+                LIMIT 200
+                """.trimIndent(),
+                arrayOf(pattern),
+            ).use { c ->
+                while (c.moveToNext()) {
+                    out.add(c.getString(0) to c.getString(1))
+                }
+            }
+            out
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun deleteNoteDoc(deviceId: String, noteId: String) = withContext(writerDispatcher) {
+        runCatching {
+            helper.writableDatabase.delete("note_docs", "device_id = ? AND note_id = ?", arrayOf(deviceId, noteId))
+        }
+        Unit
+    }
+
+    // MARK: - Governance & Cleanup
+
+    suspend fun clearAll() = withContext(writerDispatcher) {
+        runCatching {
+            val db = helper.writableDatabase
+            db.beginTransaction()
+            try {
+                db.delete("records", null, null)
+                db.delete("kv", null, null)
+                db.delete("run_steps", null, null)
+                db.delete("note_docs", null, null)
+                db.delete("outbox", null, null)
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
+            }
+            db.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null).use { }
+            File(appContext.filesDir, "NoteAssets").deleteRecursively()
+        }
+        Unit
+    }
+
+    companion object {
+        private const val TAG = "LeverAppDatabase"
+        private const val DB_NAME = "lever_mobile_v2.sqlite"
+        private const val DB_VERSION = 1
+
+        /** Separate CJK ideographs so unicode61 matches phrases inside unspaced Chinese text. */
+        fun searchTerms(text: String): String {
+            if (text.isEmpty()) return ""
+            val sb = StringBuilder(text.length * 2)
+            var i = 0
+            while (i < text.length) {
+                val cp = text.codePointAt(i)
+                if (Character.isIdeographic(cp)) {
+                    if (sb.isEmpty() || sb[sb.length - 1] != ' ') sb.append(' ')
+                    sb.appendCodePoint(cp).append(' ')
+                } else {
+                    sb.appendCodePoint(cp)
+                }
+                i += Character.charCount(cp)
+            }
+            return sb.toString()
+        }
+
+        fun buildFtsQuery(query: String): String? {
+            val tokens = query.trim()
+                .split(Regex("\\s+"))
+                .filter { it.isNotEmpty() }
+                .take(12)
+                .map { searchTerms(it.take(100)).trim().replace(Regex("\\s+"), " ").replace("\"", "") }
+                .filter { it.isNotEmpty() }
+            if (tokens.isEmpty()) return null
+            return tokens.joinToString(" ") { "\"$it\"*" }
+        }
+    }
+}

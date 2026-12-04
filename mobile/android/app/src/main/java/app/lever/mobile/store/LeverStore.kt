@@ -1,0 +1,1448 @@
+package app.lever.mobile.store
+
+import android.content.Context
+import android.net.Uri
+import android.util.Base64
+import android.util.Log
+import androidx.compose.runtime.Immutable
+import app.lever.mobile.core.CoreEvent
+import app.lever.mobile.core.LeverBridge
+import app.lever.mobile.core.LeverCoreException
+import app.lever.mobile.core.db.AppDatabase
+import app.lever.mobile.core.media.LeverImagePipeline
+import app.lever.mobile.core.push.LeverFirebaseManager
+import app.lever.mobile.core.push.LeverPushCrypto
+import app.lever.mobile.core.push.LiveProgressNotifier
+import app.lever.mobile.core.push.PushDisplayMode
+import app.lever.mobile.model.*
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import java.net.URLEncoder
+import java.util.UUID
+
+@Immutable
+data class LeverUiState(
+    val bootstrapped: Boolean = false,
+    val coreStatus: CoreStatus = CoreStatus(),
+    val account: AccountInfo? = null,
+    val devices: List<DeviceInfo> = emptyList(),
+    val directPeers: List<DirectPeerEndpoint> = emptyList(),
+    val feedRows: List<AgentFeedRow> = emptyList(),
+    val totalUnread: Int = 0,
+    val totalPending: Int = 0,
+    val totalRunning: Int = 0,
+    val isSyncing: Boolean = false,
+    val errorMessage: String? = null,
+    val bannerMessage: String? = null,
+    val selectedTab: MainTab = MainTab.CHATS,
+    val selectedDeviceFilter: String? = null,
+    val activeChatRoute: ChatRoute? = null,
+    val activeTopicRoute: TopicRoute? = null,
+    val activeTimeline: TimelineSnapshot = TimelineSnapshot(),
+    val activeDrawer: AgentDrawerData = AgentDrawerData(),
+    val loadingChatKeys: Set<String> = emptySet(),
+    val loadingOlderKeys: Set<String> = emptySet(),
+    val hasMoreMainByKey: Map<String, Boolean> = emptyMap(),
+    val hasMoreTopicByKey: Map<String, Boolean> = emptyMap(),
+    val runStepsByKey: Map<String, List<RunItem>> = emptyMap(),
+    val loadingRunStepsKeys: Set<String> = emptySet(),
+    val providersByDevice: Map<String, List<ProviderCatalog>> = emptyMap(),
+    val starredModelsByDevice: Map<String, Map<String, List<String>>> = emptyMap(),
+    val skillsByDevice: Map<String, List<MessageReference>> = emptyMap(),
+    val composerDrafts: Map<String, ComposerDraft> = emptyMap(),
+    val outboxPendingCount: Int = 0,
+    val usageByDevice: Map<String, DeviceUsageOverview> = emptyMap(),
+    val usageLoadingDevices: Set<String> = emptySet(),
+    val usageErrorByDevice: Map<String, String> = emptyMap(),
+    val pushSettings: PushSettings = PushSettings(),
+    val pushTargets: PushTargets = PushTargets(),
+    val pushDisplayMode: PushDisplayMode = PushDisplayMode.DETAILED,
+    val liveProgressMode: LiveProgressMode = LiveProgressMode.ALWAYS,
+    val themePreference: AppThemePreference = AppThemePreference.SYSTEM,
+    val agentSortPreference: AgentSortPreference = AgentSortPreference.RECENT,
+    val topicSortPreference: TopicSortPreference = TopicSortPreference.CREATED_ASC,
+    val prioritizePendingApprovals: Boolean = true,
+    val pinnedAgentKeys: Set<String> = emptySet(),
+    val manualAgentOrder: List<String> = emptyList(),
+    val deadlineRemindersEnabled: Boolean = true,
+    val lastSyncAtMs: Long = 0L,
+) {
+    val isPaired: Boolean get() = coreStatus.paired
+    val isDirectMode: Boolean get() = coreStatus.direct == true
+    val spaceId: String? get() = account?.spaces?.firstOrNull()?.id ?: coreStatus.spaceId
+    val spacePath: String? get() = spaceId?.takeIf { it.isNotEmpty() }?.let { "/api/spaces/$it" }
+    val hostDevices: List<DeviceInfo> get() = devices.filter { it.role == "workstation" && !it.revoked }
+}
+
+/**
+ * Central StateFlow store for Lever Android mirroring iOS LeverStore + Sync + Composer + Outbox + ReadClear.
+ */
+class LeverStore(context: Context) {
+    val appContext: Context = context.applicationContext
+    val db = AppDatabase(appContext)
+    val imagePipeline = LeverImagePipeline(appContext)
+    private val prefs = appContext.getSharedPreferences("lever_prefs_v1", Context.MODE_PRIVATE)
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    private val _state = MutableStateFlow(loadInitialPrefsState())
+    val state: StateFlow<LeverUiState> = _state.asStateFlow()
+
+    val worksStore: WorksStore by lazy { WorksStore(this) }
+
+    // Internal indexed caches
+    private val indexByDevice = mutableMapOf<String, List<ArchiveRecord>>()
+    private val chatRecordsByKey = mutableMapOf<String, List<ArchiveRecord>>()
+    private val queuedRunsByKey = mutableMapOf<String, List<ArchiveRecord>>()
+    private val comparisonsByKey = mutableMapOf<String, List<ComparisonRecord>>()
+    private val nextBeforeMain = mutableMapOf<String, Long>()
+    private val nextBeforeTopic = mutableMapOf<String, Long>()
+    private val hubReadCursors = mutableMapOf<String, Map<String, Long>>()
+    private val localReadCursors = mutableMapOf<String, Long>()
+    private val hubClearedCursors = mutableMapOf<String, Map<String, Long>>()
+    private val localClearedCursors = mutableMapOf<String, Long>()
+    private val localRestoreBase = mutableMapOf<String, Long>()
+    private val localPinOverrides = mutableMapOf<String, LocalPinOverride>()
+    private val pendingSends = mutableListOf<PendingSend>()
+
+    private var eventsJob: Job? = null
+    private var refreshJob: Job? = null
+    private var outboxJob: Job? = null
+    private var bannerJob: Job? = null
+    private var workspaceRevision = 0
+
+    private fun loadInitialPrefsState(): LeverUiState = LeverUiState(
+        themePreference = AppThemePreference.fromRaw(prefs.getString("theme", null)),
+        agentSortPreference = AgentSortPreference.fromRaw(prefs.getString("agent_sort", null)),
+        topicSortPreference = TopicSortPreference.fromRaw(prefs.getString("topic_sort", null)),
+        prioritizePendingApprovals = prefs.getBoolean("prioritize_pending", true),
+        liveProgressMode = LiveProgressMode.fromRaw(prefs.getString("live_progress_mode", null)),
+        pushDisplayMode = LeverPushCrypto.readDisplayMode(appContext),
+        deadlineRemindersEnabled = prefs.getBoolean("deadline_reminders", true),
+        pinnedAgentKeys = prefs.getStringSet("pinned_agents", emptySet()).orEmpty(),
+        manualAgentOrder = prefs.getString("manual_order", "")?.split(",")?.filter { it.isNotEmpty() }.orEmpty(),
+    )
+
+    fun bootstrap() {
+        scope.launch {
+            LeverBridge.start(appContext)
+            LiveProgressNotifier.ensureChannels(appContext)
+            db.prepare()
+            hydrateFromDatabase()
+            val status = runCatching { LeverBridge.status() }.getOrDefault(CoreStatus())
+            _state.update { it.copy(bootstrapped = true, coreStatus = status) }
+            observeCoreEvents()
+            if (status.paired) {
+                runCatching { LeverBridge.setWatch(true) }
+                refreshAll(silent = false)
+                loadPushSettings()
+                worksStore.bootstrap()
+            }
+        }
+    }
+
+    private suspend fun hydrateFromDatabase() {
+        val cachedAccount = db.loadKV<AccountInfo>("account")
+        val cachedDevices = db.loadKV<List<DeviceInfo>>("devices").orEmpty()
+        val cachedRead = db.loadKV<Map<String, Map<String, Long>>>("hub_read_cursors").orEmpty()
+        val cachedLocalRead = db.loadKV<Map<String, Long>>("local_read_cursors").orEmpty()
+        val cachedCleared = db.loadKV<Map<String, Map<String, Long>>>("hub_cleared_cursors").orEmpty()
+        val cachedLocalCleared = db.loadKV<Map<String, Long>>("local_cleared_cursors").orEmpty()
+        val cachedDrafts = db.loadKV<Map<String, ComposerDraft>>("composer_drafts").orEmpty()
+        val cachedUsage = db.loadKV<Map<String, DeviceUsageOverview>>("usage_overview_by_device").orEmpty()
+
+        hubReadCursors.putAll(cachedRead)
+        localReadCursors.putAll(cachedLocalRead)
+        hubClearedCursors.putAll(cachedCleared)
+        localClearedCursors.putAll(cachedLocalCleared)
+
+        for (dev in cachedDevices.filter { it.role == "workstation" && !it.revoked }) {
+            val recs = db.loadAllRecords("index:${dev.id}")
+            if (recs.isNotEmpty()) indexByDevice[dev.id] = recs
+        }
+
+        val pendingOutbox = db.loadPendingOutbox()
+        _state.update {
+            it.copy(
+                account = cachedAccount,
+                devices = cachedDevices,
+                composerDrafts = cachedDrafts,
+                usageByDevice = cachedUsage,
+                outboxPendingCount = pendingOutbox.size,
+            )
+        }
+        rebuildProjections()
+    }
+
+    private fun observeCoreEvents() {
+        eventsJob?.cancel()
+        eventsJob = scope.launch {
+            LeverBridge.events.collect { event ->
+                handleCoreEvent(event)
+            }
+        }
+    }
+
+    private fun handleCoreEvent(event: CoreEvent) {
+        when (event.kind) {
+            "unpaired" -> {
+                scope.launch { resetAfterUnpair("设备连接已撤销") }
+            }
+            "refresh" -> {
+                refreshAll(silent = true)
+            }
+            "peerSignal" -> {
+                val sig = runCatching { LeverJson.decodeFromString(PeerSignalEvent.serializer(), event.payload) }.getOrNull()
+                if (sig != null) {
+                    if (sig.type?.startsWith("task") == true || sig.type?.startsWith("work") == true || sig.type?.startsWith("automation") == true) {
+                        worksStore.refreshAll(silent = true)
+                    } else {
+                        refreshAll(silent = true)
+                    }
+                }
+            }
+            "peerLiveProgress" -> {
+                val env = runCatching {
+                    LeverJson.decodeFromString(PeerLiveProgressEnvelope.serializer(), event.payload)
+                }.getOrNull() ?: return
+                applyLiveTextProgress(env)
+            }
+            "peerChatStream" -> {
+                val env = runCatching {
+                    LeverJson.decodeFromString(PeerChatStreamEnvelope.serializer(), event.payload)
+                }.getOrNull() ?: return
+                applyChatStreamEvent(env)
+            }
+        }
+    }
+
+    private fun applyLiveTextProgress(env: PeerLiveProgressEnvelope) {
+        val progress = env.event.progress ?: return
+        val runId = env.event.runId ?: return
+        val key = chatKey(env.nodeId, env.chatId, false)
+        val list = chatRecordsByKey[key]?.toMutableList() ?: return
+        val idx = list.indexOfFirst { it.kind == "run" && it.id == runId }
+        if (idx < 0) return
+
+        val run = list[idx]
+        val items = run.items.orEmpty().toMutableList()
+        val itemIdx = items.indexOfFirst { it.id == progress.id }
+        val nextText = when {
+            progress.text != null -> progress.text
+            progress.append != null -> {
+                val cur = if (itemIdx >= 0) items[itemIdx].text.orEmpty() else progress.base.orEmpty()
+                cur + progress.append
+            }
+            else -> return
+        }
+        if (itemIdx >= 0) {
+            items[itemIdx] = items[itemIdx].copy(text = nextText)
+        } else {
+            items.add(RunItem(id = progress.id, kind = progress.kind.ifEmpty { "text" }, text = nextText))
+        }
+        list[idx] = run.copy(items = items)
+        chatRecordsByKey[key] = list
+        rebuildActiveTimeline()
+    }
+
+    private fun applyChatStreamEvent(env: PeerChatStreamEnvelope) {
+        val ev = env.event
+        val key = chatKey(env.nodeId, env.chatId, false)
+        val list = chatRecordsByKey[key]?.toMutableList() ?: mutableListOf()
+        var changed = false
+
+        ev.run?.toRecord()?.let { rec ->
+            val i = list.indexOfFirst { it.kind == "run" && it.id == rec.id }
+            if (i >= 0) list[i] = rec else list.add(rec)
+            changed = true
+        }
+        ev.request?.toRecord()?.let { rec ->
+            val i = list.indexOfFirst { it.kind == "request" && it.id == rec.id }
+            if (i >= 0) list[i] = rec else list.add(rec)
+            changed = true
+        }
+        ev.conversation?.toRecord()?.let { rec ->
+            val i = list.indexOfFirst { it.kind == "session" && it.id == rec.id }
+            if (i >= 0) list[i] = rec else list.add(rec)
+            changed = true
+        }
+
+        if (changed) {
+            chatRecordsByKey[key] = list
+            rebuildActiveTimeline()
+        }
+    }
+
+    // MARK: - Pairing & Lifecycle
+
+    suspend fun pair(link: String, deviceName: String = android.os.Build.MODEL.orEmpty().ifBlank { "Android" }): Result<Unit> {
+        return runCatching {
+            LeverBridge.pair(link.trim(), deviceName)
+            workspaceRevision++
+            val status = LeverBridge.status()
+            _state.update { it.copy(coreStatus = status, errorMessage = null) }
+            runCatching { LeverBridge.setWatch(true) }
+            refreshAll(silent = false)
+            loadPushSettings()
+            worksStore.bootstrap()
+            showBanner("设备配对成功")
+        }
+    }
+
+    suspend fun unpair(): Result<Unit> = runCatching {
+        runCatching { LeverBridge.setWatch(false) }
+        LeverBridge.unpair()
+        resetAfterUnpair("已解除设备配对")
+    }
+
+    private suspend fun resetAfterUnpair(banner: String?) {
+        workspaceRevision++
+        indexByDevice.clear()
+        chatRecordsByKey.clear()
+        queuedRunsByKey.clear()
+        comparisonsByKey.clear()
+        hubReadCursors.clear()
+        localReadCursors.clear()
+        hubClearedCursors.clear()
+        localClearedCursors.clear()
+        pendingSends.clear()
+        db.clearAll()
+        imagePipeline.clear()
+        LeverFirebaseManager.clear(appContext)
+        LiveProgressNotifier.dismiss(appContext)
+        val status = runCatching { LeverBridge.status() }.getOrDefault(CoreStatus())
+        _state.update {
+            it.copy(
+                coreStatus = status,
+                account = null,
+                devices = emptyList(),
+                directPeers = emptyList(),
+                feedRows = emptyList(),
+                totalUnread = 0,
+                totalPending = 0,
+                totalRunning = 0,
+                activeChatRoute = null,
+                activeTopicRoute = null,
+                activeTimeline = TimelineSnapshot(),
+                activeDrawer = AgentDrawerData(),
+                composerDrafts = emptyMap(),
+                usageByDevice = emptyMap(),
+                outboxPendingCount = 0,
+            )
+        }
+        banner?.let { showBanner(it) }
+    }
+
+    fun onAppForeground() {
+        if (!_state.value.isPaired) return
+        scope.launch {
+            runCatching { LeverBridge.setWatch(true) }
+            refreshAll(silent = true, forceReconnect = false)
+        }
+    }
+
+    fun onAppBackground() {
+        if (!_state.value.isPaired) return
+        scope.launch {
+            runCatching { LeverBridge.setWatch(false) }
+        }
+    }
+
+    fun onNetworkChanged(connected: Boolean) {
+        if (!_state.value.isPaired) return
+        LeverBridge.networkChanged()
+        if (connected) {
+            refreshAll(silent = true, forceReconnect = true)
+        }
+    }
+
+    // MARK: - Sync Engine
+
+    fun refreshAll(silent: Boolean = false, forceReconnect: Boolean = false) {
+        if (!_state.value.isPaired) return
+        if (refreshJob?.isActive == true && silent) return
+        val rev = workspaceRevision
+        refreshJob = scope.launch {
+            if (!silent) _state.update { it.copy(isSyncing = true) }
+            try {
+                if (forceReconnect) LeverBridge.prepareReconnect(true)
+                val me = LeverBridge.request<AccountInfo>("GET", "/api/me")
+                if (rev != workspaceRevision) return@launch
+                db.saveKV("account", me)
+                val spacePath = me.spaces.firstOrNull()?.id?.let { "/api/spaces/$it" } ?: _state.value.spacePath
+                if (spacePath == null) return@launch
+
+                val fetchedDevices = LeverBridge.request<List<DeviceInfo>>("GET", "$spacePath/devices")
+                if (rev != workspaceRevision) return@launch
+                db.saveKV("devices", fetchedDevices)
+
+                val directList = runCatching {
+                    LeverBridge.request<List<DirectPeerEndpoint>>("GET", "/native/direct-peers")
+                }.getOrDefault(emptyList())
+
+                _state.update { it.copy(account = me, devices = fetchedDevices, directPeers = directList) }
+
+                if (!_state.value.isDirectMode) {
+                    coroutineScope {
+                        val readJob = async { runCatching { LeverBridge.request<Map<String, Map<String, Long>>>("GET", "$spacePath/read") }.getOrNull() }
+                        val clearJob = async { runCatching { LeverBridge.request<Map<String, Map<String, Long>>>("GET", "$spacePath/cleared") }.getOrNull() }
+                        readJob.await()?.let {
+                            hubReadCursors.clear(); hubReadCursors.putAll(it)
+                            db.saveKV("hub_read_cursors", it)
+                        }
+                        clearJob.await()?.let {
+                            hubClearedCursors.clear(); hubClearedCursors.putAll(it)
+                            db.saveKV("hub_cleared_cursors", it)
+                        }
+                    }
+                }
+
+                val hosts = fetchedDevices.filter { it.role == "workstation" && !it.revoked }
+                var anyHostOk = hosts.isEmpty()
+                coroutineScope {
+                    hosts.map { host ->
+                        async {
+                            syncDeviceIndex(host.id, spacePath)
+                        }
+                    }.awaitAll().forEach { ok -> if (ok) anyHostOk = true }
+                }
+
+                if (rev != workspaceRevision) return@launch
+                rebuildProjections()
+                syncActiveChatWatch()
+
+                _state.value.activeTopicRoute?.let { tr ->
+                    refreshTopic(tr.deviceId, tr.chatId, tr.isPrivate, tr.topicId, showLoading = false)
+                } ?: _state.value.activeChatRoute?.let { cr ->
+                    cr.chatId?.let { cid ->
+                        refreshChat(cr.deviceId, cid, cr.isPrivate, showLoading = false)
+                    }
+                }
+
+                scheduleOutboxDrain()
+                updateLiveProgressNotification()
+
+                _state.update {
+                    it.copy(
+                        isSyncing = false,
+                        lastSyncAtMs = System.currentTimeMillis(),
+                        errorMessage = if (anyHostOk) null else if (!silent) "暂时无法连接到设备" else it.errorMessage,
+                    )
+                }
+            } catch (t: Throwable) {
+                if (rev == workspaceRevision) {
+                    _state.update {
+                        it.copy(
+                            isSyncing = false,
+                            errorMessage = if (!silent) t.message else it.errorMessage,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun syncDeviceIndex(deviceId: String, spacePath: String): Boolean {
+        return runCatching {
+            val resp = LeverBridge.requestWithSource<PeerIndex>("GET", "$spacePath/nodes/$deviceId/overview?progress=1")
+            val records = resp.value.toRecords()
+            indexByDevice[deviceId] = records
+            db.replaceScopeRecords("index:$deviceId", records)
+            true
+        }.getOrDefault(false)
+    }
+
+    // MARK: - Navigation & Chat/Topic Loading
+
+    fun selectTab(tab: MainTab) {
+        _state.update { it.copy(selectedTab = tab) }
+        if (tab == MainTab.WORKS || tab == MainTab.AUTOMATIONS) {
+            worksStore.refreshAll(silent = true)
+        }
+    }
+
+    fun selectDeviceFilter(deviceId: String?) {
+        _state.update { it.copy(selectedDeviceFilter = deviceId) }
+    }
+
+    fun openChat(route: ChatRoute) {
+        _state.update {
+            it.copy(
+                selectedTab = MainTab.CHATS,
+                activeChatRoute = route,
+                activeTopicRoute = null,
+            )
+        }
+        rebuildActiveDrawer()
+        rebuildActiveTimeline()
+        syncActiveChatWatch()
+
+        scope.launch {
+            fetchComposerMeta(route.deviceId, route.agentId)
+            val cid = route.chatId
+            if (cid != null) {
+                val key = chatKey(route.deviceId, cid, route.isPrivate)
+                if (chatRecordsByKey[key].isNullOrEmpty()) {
+                    val cached = db.loadAllRecords("chat:$key")
+                    if (cached.isNotEmpty()) {
+                        chatRecordsByKey[key] = cached
+                        rebuildActiveTimeline()
+                    }
+                }
+                refreshChat(route.deviceId, cid, route.isPrivate, showLoading = chatRecordsByKey[key].isNullOrEmpty())
+            }
+            route.initialTopicId?.takeIf { it.isNotEmpty() }?.let { tid ->
+                val targetCid = route.chatId ?: _state.value.activeDrawer.activeTopics.firstOrNull { it.id == tid }?.chatId
+                if (!targetCid.isNullOrEmpty()) {
+                    openTopic(TopicRoute(route.deviceId, route.agentId, targetCid, route.isPrivate, tid))
+                }
+            }
+        }
+    }
+
+    fun closeChat() {
+        _state.update { it.copy(activeChatRoute = null, activeTopicRoute = null) }
+        syncActiveChatWatch()
+    }
+
+    fun openTopic(route: TopicRoute) {
+        _state.update { it.copy(activeTopicRoute = route) }
+        scope.launch {
+            refreshTopic(route.deviceId, route.chatId, route.isPrivate, route.topicId, showLoading = true)
+        }
+    }
+
+    fun closeTopic() {
+        _state.update { it.copy(activeTopicRoute = null) }
+    }
+
+    private fun syncActiveChatWatch() {
+        val route = _state.value.activeChatRoute
+        if (route?.chatId != null) {
+            LeverBridge.watchChat(route.deviceId, route.chatId, "")
+        } else {
+            LeverBridge.watchChat("", "", "")
+        }
+    }
+
+    fun refreshChat(deviceId: String, chatId: String, isPrivate: Boolean, showLoading: Boolean = false) {
+        val space = _state.value.spacePath ?: return
+        val key = chatKey(deviceId, chatId, isPrivate)
+        scope.launch {
+            if (showLoading) _state.update { it.copy(loadingChatKeys = it.loadingChatKeys + key) }
+            runCatching {
+                val path = "$space/nodes/$deviceId/chats/${enc(chatId)}?limit=30&before=0&steps=lazy"
+                val resp = LeverBridge.requestWithSource<PeerHistory>("GET", path)
+                val merged = mergeChatRecords(chatRecordsByKey[key].orEmpty(), resp.value.toRecords())
+                chatRecordsByKey[key] = merged
+                queuedRunsByKey[key] = resp.value.toQueuedRecords()
+                comparisonsByKey[key] = resp.value.comparisons.orEmpty()
+                resp.value.nextBefore?.let { nextBeforeMain[key] = it }
+                _state.update {
+                    it.copy(hasMoreMainByKey = it.hasMoreMainByKey + (key to (resp.value.hasMore == true)))
+                }
+                db.upsertRecords("chat:$key", resp.value.toRecords())
+                rebuildActiveTimeline()
+                markSessionReadIfNeeded(deviceId, merged.firstOrNull { it.kind == "session" && it.type == "main" })
+            }
+            _state.update { it.copy(loadingChatKeys = it.loadingChatKeys - key) }
+        }
+    }
+
+    fun loadOlderMain(deviceId: String, chatId: String, isPrivate: Boolean) {
+        val space = _state.value.spacePath ?: return
+        val key = chatKey(deviceId, chatId, isPrivate)
+        val before = nextBeforeMain[key] ?: _state.value.activeTimeline.oldestMainSequence ?: return
+        if (key in _state.value.loadingOlderKeys) return
+        scope.launch {
+            _state.update { it.copy(loadingOlderKeys = it.loadingOlderKeys + key) }
+            runCatching {
+                val path = "$space/nodes/$deviceId/chats/${enc(chatId)}?limit=30&before=$before&steps=lazy"
+                val resp = LeverBridge.request<PeerHistory>("GET", path)
+                val merged = mergeChatRecords(chatRecordsByKey[key].orEmpty(), resp.valueOrSelf().toRecords())
+                chatRecordsByKey[key] = merged
+                resp.nextBefore?.let { nextBeforeMain[key] = it }
+                _state.update {
+                    it.copy(hasMoreMainByKey = it.hasMoreMainByKey + (key to (resp.hasMore == true)))
+                }
+                db.upsertRecords("chat:$key", resp.toRecords())
+                rebuildActiveTimeline()
+            }
+            _state.update { it.copy(loadingOlderKeys = it.loadingOlderKeys - key) }
+        }
+    }
+
+    fun refreshTopic(deviceId: String, chatId: String, isPrivate: Boolean, topicId: String, showLoading: Boolean = false) {
+        val space = _state.value.spacePath ?: return
+        val cKey = chatKey(deviceId, chatId, isPrivate)
+        val tKey = "$cKey|$topicId"
+        scope.launch {
+            if (showLoading) _state.update { it.copy(loadingChatKeys = it.loadingChatKeys + tKey) }
+            runCatching {
+                val path = "$space/nodes/$deviceId/sessions/${enc(topicId)}/runs?limit=30&before=0&steps=lazy"
+                val resp = LeverBridge.request<PeerHistory>("GET", path)
+                val merged = mergeChatRecords(chatRecordsByKey[cKey].orEmpty(), resp.toRecords())
+                chatRecordsByKey[cKey] = merged
+                resp.nextBefore?.let { nextBeforeTopic[tKey] = it }
+                _state.update {
+                    it.copy(hasMoreTopicByKey = it.hasMoreTopicByKey + (tKey to (resp.hasMore == true)))
+                }
+                db.upsertRecords("chat:$cKey", resp.toRecords())
+                rebuildActiveTimeline()
+                markSessionReadIfNeeded(deviceId, resp.session?.toRecord())
+            }
+            _state.update { it.copy(loadingChatKeys = it.loadingChatKeys - tKey) }
+        }
+    }
+
+    fun loadOlderTopic(deviceId: String, chatId: String, isPrivate: Boolean, topicId: String) {
+        val space = _state.value.spacePath ?: return
+        val cKey = chatKey(deviceId, chatId, isPrivate)
+        val tKey = "$cKey|$topicId"
+        val before = nextBeforeTopic[tKey] ?: return
+        if (tKey in _state.value.loadingOlderKeys) return
+        scope.launch {
+            _state.update { it.copy(loadingOlderKeys = it.loadingOlderKeys + tKey) }
+            runCatching {
+                val path = "$space/nodes/$deviceId/sessions/${enc(topicId)}/runs?limit=30&before=$before&steps=lazy"
+                val resp = LeverBridge.request<PeerHistory>("GET", path)
+                chatRecordsByKey[cKey] = mergeChatRecords(chatRecordsByKey[cKey].orEmpty(), resp.toRecords())
+                resp.nextBefore?.let { nextBeforeTopic[tKey] = it }
+                _state.update { it.copy(hasMoreTopicByKey = it.hasMoreTopicByKey + (tKey to (resp.hasMore == true))) }
+                rebuildActiveTimeline()
+            }
+            _state.update { it.copy(loadingOlderKeys = it.loadingOlderKeys - tKey) }
+        }
+    }
+
+    fun loadRunSteps(deviceId: String, runId: String) {
+        val space = _state.value.spacePath ?: return
+        val key = "$deviceId:$runId"
+        if (key in _state.value.loadingRunStepsKeys || _state.value.runStepsByKey.containsKey(key)) return
+        scope.launch {
+            _state.update { it.copy(loadingRunStepsKeys = it.loadingRunStepsKeys + key) }
+            val cached = db.loadSteps(deviceId, runId)
+            if (cached != null) {
+                _state.update {
+                    it.copy(
+                        runStepsByKey = it.runStepsByKey + (key to cached),
+                        loadingRunStepsKeys = it.loadingRunStepsKeys - key,
+                    )
+                }
+                return@launch
+            }
+            runCatching {
+                val env = LeverBridge.request<PeerHistory.RunEnvelope>("GET", "$space/nodes/$deviceId/runs/${enc(runId)}")
+                val items = env.run.items.orEmpty()
+                db.saveSteps(deviceId, runId, items)
+                _state.update { it.copy(runStepsByKey = it.runStepsByKey + (key to items)) }
+            }
+            _state.update { it.copy(loadingRunStepsKeys = it.loadingRunStepsKeys - key) }
+        }
+    }
+
+    // MARK: - Composer, Send, Approvals & Run Controls (with Durable Outbox)
+
+    suspend fun fetchComposerMeta(deviceId: String, agentId: String) {
+        val space = _state.value.spacePath ?: return
+        runCatching {
+            val meta = LeverBridge.request<ComposerMeta>("GET", "$space/nodes/$deviceId/composer?agent=${enc(agentId)}")
+            _state.update {
+                it.copy(
+                    providersByDevice = it.providersByDevice + (deviceId to meta.providers),
+                    starredModelsByDevice = it.starredModelsByDevice + (deviceId to meta.starredModels),
+                    skillsByDevice = it.skillsByDevice + (deviceId to meta.skills),
+                )
+            }
+        }
+    }
+
+    fun saveDraft(key: String, draft: ComposerDraft) {
+        val next = _state.value.composerDrafts.toMutableMap()
+        if (draft.hasInput) next[key] = draft.copy(updatedAt = System.currentTimeMillis() / 1000.0)
+        else next.remove(key)
+        _state.update { it.copy(composerDrafts = next) }
+        scope.launch { db.saveKV("composer_drafts", next) }
+        rebuildProjections()
+    }
+
+    suspend fun uploadAttachment(deviceId: String, chatId: String?, agentId: String?, fileName: String, bytes: ByteArray): Result<AttachmentRef> {
+        val space = _state.value.spacePath ?: return Result.failure(LeverCoreException.Message("尚未连接工作区"))
+        return runCatching {
+            val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+            val body = AttachmentUploadRequest(chatId = chatId, agentId = agentId, name = fileName, data = b64)
+            LeverBridge.requestTyped<AttachmentUploadRequest, AttachmentRef>(
+                "POST",
+                "$space/nodes/$deviceId/attachments",
+                body,
+            )
+        }
+    }
+
+    fun sendMessage(
+        deviceId: String,
+        agentId: String,
+        chatId: String?,
+        isPrivate: Boolean,
+        mode: SendTargetMode,
+        text: String,
+        attachments: List<AttachmentRef> = emptyList(),
+        references: List<MessageReference> = emptyList(),
+        selection: ModelSelection? = null,
+        delivery: String? = null,
+    ) {
+        val space = _state.value.spacePath ?: return
+        val cmdId = UUID.randomUUID().toString().lowercase()
+        val pending = PendingSend(
+            localId = cmdId,
+            deviceId = deviceId,
+            agentId = agentId,
+            chatId = chatId,
+            isPrivate = isPrivate,
+            mode = mode,
+            text = text,
+            attachments = attachments,
+            selection = selection,
+        )
+        pendingSends.add(pending)
+        rebuildActiveTimeline()
+
+        val operation = when (mode) {
+            SendTargetMode.Main -> "message"
+            SendTargetMode.NewTopic -> "new_topic"
+            is SendTargetMode.TopicReply -> "topic_reply"
+        }
+        val sessionId = when (mode) {
+            is SendTargetMode.TopicReply -> mode.topicId
+            SendTargetMode.Main -> _state.value.activeTimeline.mainSession?.id
+            SendTargetMode.NewTopic -> null
+        }
+
+        val intent = CommandIntent(
+            privateFlag = if (isPrivate) true else null,
+            id = cmdId,
+            kind = "send",
+            deviceId = deviceId,
+            agentId = agentId,
+            chatId = chatId,
+            sessionId = sessionId,
+            operation = operation,
+            delivery = delivery,
+            text = text,
+            selection = selection,
+            attachmentIds = attachments.map { it.id }.takeIf { it.isNotEmpty() },
+            references = references.takeIf { it.isNotEmpty() },
+        )
+
+        scope.launch {
+            runCatching {
+                val item = enqueueDurableCommand(intent, space)
+                val resolvedChatId = item.receipt.chatId ?: chatId
+                pendingSends.removeAll { it.localId == cmdId }
+                if (resolvedChatId != null && _state.value.activeChatRoute?.chatId == null) {
+                    _state.update { st ->
+                        st.copy(activeChatRoute = st.activeChatRoute?.copy(chatId = resolvedChatId))
+                    }
+                    syncActiveChatWatch()
+                }
+                if (mode is SendTargetMode.TopicReply && resolvedChatId != null) {
+                    refreshTopic(deviceId, resolvedChatId, isPrivate, mode.topicId)
+                } else if (resolvedChatId != null) {
+                    refreshChat(deviceId, resolvedChatId, isPrivate)
+                }
+                refreshAll(silent = true)
+            }.onFailure { err ->
+                pendingSends.removeAll { it.localId == cmdId }
+                rebuildActiveTimeline()
+                showBanner(err.message ?: "发送失败")
+            }
+        }
+    }
+
+    fun answerRequest(
+        deviceId: String,
+        chatId: String,
+        isPrivate: Boolean,
+        request: ArchiveRecord,
+        answer: RequestAnswer? = null,
+        allowRun: Boolean = false,
+    ) {
+        val space = _state.value.spacePath ?: return
+        val intent = CommandIntent(
+            privateFlag = if (isPrivate) true else null,
+            id = UUID.randomUUID().toString().lowercase(),
+            kind = if (allowRun) "allow_run" else "answer",
+            deviceId = deviceId,
+            chatId = chatId,
+            sessionId = request.sessionId,
+            runId = if (allowRun) request.runId else null,
+            requestId = if (allowRun) null else request.id,
+            allowApprovals = if (allowRun) true else null,
+            answer = if (allowRun) null else answer,
+        )
+        scope.launch {
+            runCatching {
+                enqueueDurableCommand(intent, space)
+                showBanner(if (allowRun) "已允许本轮后续审批" else "已提交响应")
+                val tid = _state.value.activeTopicRoute?.topicId
+                if (tid != null && tid == request.sessionId) {
+                    refreshTopic(deviceId, chatId, isPrivate, tid)
+                } else {
+                    refreshChat(deviceId, chatId, isPrivate)
+                }
+                refreshAll(silent = true)
+            }.onFailure { showBanner(it.message ?: "提交失败") }
+        }
+    }
+
+    fun sendRunAction(kind: String, deviceId: String, chatId: String, isPrivate: Boolean, runId: String) {
+        val space = _state.value.spacePath ?: return
+        val intent = CommandIntent(
+            privateFlag = if (isPrivate) true else null,
+            id = UUID.randomUUID().toString().lowercase(),
+            kind = kind,
+            deviceId = deviceId,
+            chatId = chatId,
+            runId = runId,
+        )
+        scope.launch {
+            runCatching {
+                enqueueDurableCommand(intent, space)
+                val tid = _state.value.activeTopicRoute?.topicId
+                if (tid != null) refreshTopic(deviceId, chatId, isPrivate, tid)
+                else refreshChat(deviceId, chatId, isPrivate)
+                refreshAll(silent = true)
+            }.onFailure { showBanner(it.message ?: "操作失败") }
+        }
+    }
+
+    fun sendQueueAction(operation: String, deviceId: String, chatId: String, isPrivate: Boolean, runId: String) {
+        val space = _state.value.spacePath ?: return
+        val intent = CommandIntent(
+            privateFlag = if (isPrivate) true else null,
+            id = UUID.randomUUID().toString().lowercase(),
+            kind = "queue_action",
+            deviceId = deviceId,
+            chatId = chatId,
+            runId = runId,
+            operation = operation,
+        )
+        scope.launch {
+            runCatching {
+                enqueueDurableCommand(intent, space)
+                showBanner(if (operation == "steer") "已插队发送" else "已更新排队消息")
+                val tid = _state.value.activeTopicRoute?.topicId
+                if (tid != null) refreshTopic(deviceId, chatId, isPrivate, tid)
+                else refreshChat(deviceId, chatId, isPrivate)
+            }.onFailure { showBanner(it.message ?: "排队操作失败") }
+        }
+    }
+
+    fun resumeSessionQueue(deviceId: String, chatId: String, isPrivate: Boolean, sessionId: String) {
+        val space = _state.value.spacePath ?: return
+        val intent = CommandIntent(
+            privateFlag = if (isPrivate) true else null,
+            id = UUID.randomUUID().toString().lowercase(),
+            kind = "resume_queue",
+            deviceId = deviceId,
+            chatId = chatId,
+            sessionId = sessionId,
+        )
+        scope.launch {
+            runCatching {
+                enqueueDurableCommand(intent, space)
+                showBanner("已恢复队列执行")
+                refreshAll(silent = true)
+            }.onFailure { showBanner(it.message ?: "恢复队列失败") }
+        }
+    }
+
+    private suspend fun enqueueDurableCommand(intent: CommandIntent, space: String): InboxItem {
+        val now = System.currentTimeMillis() / 1000.0
+        val scopeKey = intent.chatId ?: intent.sessionId ?: intent.agentId ?: intent.deviceId
+        val row = AppDatabase.OutboxRow(
+            id = intent.id,
+            deviceId = intent.deviceId,
+            scopeKey = scopeKey,
+            kind = intent.kind,
+            payload = LeverJson.encodeToString(intent).toByteArray(Charsets.UTF_8),
+            state = "queued",
+            enqueueStarted = false,
+            attempts = 0,
+            error = "",
+            createdAt = now,
+            updatedAt = now,
+        )
+        db.upsertOutbox(row)
+        _state.update { it.copy(outboxPendingCount = it.outboxPendingCount + 1) }
+        db.markOutboxEnqueueStarted(intent.id)
+
+        return try {
+            val item = submitCommand(intent, space)
+            db.deleteOutbox(intent.id)
+            _state.update { it.copy(outboxPendingCount = maxOf(0, it.outboxPendingCount - 1)) }
+            item
+        } catch (t: Throwable) {
+            if (isDefinitiveRejection(t)) {
+                db.deleteOutbox(intent.id)
+                _state.update { it.copy(outboxPendingCount = maxOf(0, it.outboxPendingCount - 1)) }
+            } else {
+                db.updateOutboxState(intent.id, "queued", 1, t.message.orEmpty())
+            }
+            throw t
+        }
+    }
+
+    private suspend fun submitCommand(intent: CommandIntent, space: String): InboxItem {
+        val suffix = when (intent.kind) {
+            "send" -> "messages"
+            "answer" -> "requests/${enc(intent.requestId.orEmpty())}/answer"
+            "cancel_request_timeout" -> "requests/${enc(intent.requestId.orEmpty())}/cancel-timeout"
+            "allow_run" -> "runs/${enc(intent.runId.orEmpty())}/approvals"
+            "set_permission" -> "runs/${enc(intent.runId.orEmpty())}/permission"
+            "queue_action" -> "runs/${enc(intent.runId.orEmpty())}/queue"
+            "stop" -> "runs/${enc(intent.runId.orEmpty())}/stop"
+            "pause" -> "runs/${enc(intent.runId.orEmpty())}/pause"
+            "retry" -> "runs/${enc(intent.runId.orEmpty())}/retry"
+            "resume" -> "runs/${enc(intent.runId.orEmpty())}/resume"
+            "resolve_unknown" -> "runs/${enc(intent.runId.orEmpty())}/resolve"
+            "resume_queue" -> "sessions/${enc(intent.sessionId.orEmpty())}/queue/resume"
+            else -> throw LeverCoreException.Message("此设备不支持该操作")
+        }
+        val base = "$space/nodes/${enc(intent.deviceId)}"
+        val body = LeverJson.encodeToString(intent.toPeerCommandJson())
+        return try {
+            val receipt = LeverBridge.request<CommandReceipt>("POST", "$base/$suffix", body)
+            InboxItem(intent, receipt)
+        } catch (t: Throwable) {
+            val existing = runCatching {
+                LeverBridge.request<CommandReceipt>("GET", "$base/commands/${enc(intent.id)}")
+            }.getOrNull()
+            if (existing != null) InboxItem(intent, existing) else throw t
+        }
+    }
+
+    private fun scheduleOutboxDrain() {
+        if (outboxJob?.isActive == true || !_state.value.isPaired) return
+        val space = _state.value.spacePath ?: return
+        outboxJob = scope.launch {
+            val pending = db.loadPendingOutbox()
+            _state.update { it.copy(outboxPendingCount = pending.size) }
+            for (row in pending) {
+                val intent = runCatching {
+                    LeverJson.decodeFromString<CommandIntent>(row.payload.toString(Charsets.UTF_8))
+                }.getOrNull()
+                if (intent == null) {
+                    db.deleteOutbox(row.id)
+                    continue
+                }
+                val devOnline = _state.value.hostDevices.firstOrNull { it.id == intent.deviceId }?.online == true
+                if (!devOnline) continue
+                if (row.attempts >= 12) {
+                    db.updateOutboxState(row.id, "failed", row.attempts, "达到最大重试次数")
+                    continue
+                }
+                val base = "$space/nodes/${enc(intent.deviceId)}"
+                if (row.enqueueStarted) {
+                    val already = runCatching {
+                        LeverBridge.request<CommandReceipt>("GET", "$base/commands/${enc(intent.id)}")
+                    }.getOrNull()
+                    if (already != null) {
+                        db.deleteOutbox(row.id)
+                        continue
+                    }
+                } else {
+                    db.markOutboxEnqueueStarted(row.id)
+                }
+                runCatching { submitCommand(intent, space) }
+                    .onSuccess { db.deleteOutbox(row.id) }
+                    .onFailure { err ->
+                        if (isDefinitiveRejection(err)) db.deleteOutbox(row.id)
+                        else db.updateOutboxState(row.id, "queued", row.attempts + 1, err.message.orEmpty())
+                    }
+            }
+            _state.update { it.copy(outboxPendingCount = db.loadPendingOutbox().size) }
+        }
+    }
+
+    private fun isDefinitiveRejection(t: Throwable): Boolean =
+        t is LeverCoreException.Http && t.status in 400..499 && t.status != 408 && t.status != 429
+
+    // MARK: - Read, Clear, Pin & Agent Preferences
+
+    private fun markSessionReadIfNeeded(deviceId: String, session: ArchiveRecord?) {
+        val sid = session?.id ?: return
+        val seq = session.unreadSequence ?: 0L
+        if (seq <= 0L) return
+        markSessionsRead(deviceId, listOf(ReadMark(sid, seq)))
+    }
+
+    fun markSessionsRead(deviceId: String, marks: List<ReadMark>) {
+        if (marks.isEmpty()) return
+        val space = _state.value.spacePath ?: return
+        for (m in marks) {
+            val key = "$deviceId:${m.sessionId}"
+            localReadCursors[key] = maxOf(localReadCursors[key] ?: 0L, m.sequence)
+        }
+        rebuildProjections()
+        scope.launch {
+            db.saveKV("local_read_cursors", localReadCursors.toMap())
+            runCatching {
+                LeverBridge.requestVoidTyped("POST", "$space/read", ReadSyncRequest(deviceId, marks))
+            }
+        }
+    }
+
+    fun clearSessions(deviceId: String, marks: List<ClearMark>, readMarks: List<ReadMark> = emptyList()) {
+        if (marks.isEmpty()) return
+        val space = _state.value.spacePath ?: return
+        for (m in marks) {
+            localClearedCursors["$deviceId:${m.sessionId}"] = m.sequence
+        }
+        if (readMarks.isNotEmpty()) markSessionsRead(deviceId, readMarks)
+        rebuildProjections()
+        scope.launch {
+            db.saveKV("local_cleared_cursors", localClearedCursors.toMap())
+            runCatching {
+                LeverBridge.requestVoidTyped("POST", "$space/cleared", ClearSyncRequest(deviceId, marks))
+            }
+        }
+    }
+
+    fun restoreClearedSession(deviceId: String, sessionId: String, serverClearedSeq: Long) {
+        val space = _state.value.spacePath ?: return
+        val key = "$deviceId:$sessionId"
+        localClearedCursors[key] = 0L
+        localRestoreBase[key] = serverClearedSeq
+        rebuildProjections()
+        scope.launch {
+            db.saveKV("local_cleared_cursors", localClearedCursors.toMap())
+            runCatching {
+                LeverBridge.requestVoidTyped("POST", "$space/cleared", ClearSyncRequest(deviceId, listOf(ClearMark(sessionId, 0L))))
+            }
+        }
+    }
+
+    fun togglePinTopic(deviceId: String, topicId: String, currentlyPinned: Boolean, serverPinnedAt: Long = 0L) {
+        val space = _state.value.spacePath ?: return
+        val nextPinnedAt = if (currentlyPinned) 0L else System.currentTimeMillis()
+        localPinOverrides["$deviceId:$topicId"] = LocalPinOverride(nextPinnedAt, serverPinnedAt)
+        rebuildProjections()
+        scope.launch {
+            runCatching {
+                LeverBridge.requestVoidTyped("POST", "$space/pins", PinSyncRequest(deviceId, listOf(PinMark(topicId, nextPinnedAt))))
+            }
+        }
+    }
+
+    fun togglePinAgent(agentRowId: String) {
+        val next = _state.value.pinnedAgentKeys.toMutableSet()
+        if (!next.add(agentRowId)) next.remove(agentRowId)
+        prefs.edit().putStringSet("pinned_agents", next).apply()
+        _state.update { it.copy(pinnedAgentKeys = next) }
+        rebuildProjections()
+    }
+
+    fun setManualAgentOrder(order: List<String>) {
+        prefs.edit().putString("manual_order", order.joinToString(",")).apply()
+        _state.update { it.copy(manualAgentOrder = order, agentSortPreference = AgentSortPreference.MANUAL) }
+        prefs.edit().putString("agent_sort", AgentSortPreference.MANUAL.rawValue).apply()
+        rebuildProjections()
+    }
+
+    fun setThemePreference(pref: AppThemePreference) {
+        prefs.edit().putString("theme", pref.rawValue).apply()
+        _state.update { it.copy(themePreference = pref) }
+    }
+
+    fun setAgentSortPreference(pref: AgentSortPreference) {
+        prefs.edit().putString("agent_sort", pref.rawValue).apply()
+        _state.update { it.copy(agentSortPreference = pref) }
+        rebuildProjections()
+    }
+
+    fun setTopicSortPreference(pref: TopicSortPreference) {
+        prefs.edit().putString("topic_sort", pref.rawValue).apply()
+        _state.update { it.copy(topicSortPreference = pref) }
+        rebuildProjections()
+    }
+
+    fun setPrioritizePendingApprovals(enabled: Boolean) {
+        prefs.edit().putBoolean("prioritize_pending", enabled).apply()
+        _state.update { it.copy(prioritizePendingApprovals = enabled) }
+        rebuildProjections()
+    }
+
+    fun setLiveProgressMode(mode: LiveProgressMode) {
+        prefs.edit().putString("live_progress_mode", mode.rawValue).apply()
+        _state.update { it.copy(liveProgressMode = mode) }
+        updateLiveProgressNotification()
+        scope.launch {
+            updatePushPreferences(PushPreferencesRequest(liveActivityMode = mode.rawValue))
+        }
+    }
+
+    fun setPushDisplayMode(mode: PushDisplayMode) {
+        LeverPushCrypto.writeDisplayMode(appContext, mode)
+        _state.update { it.copy(pushDisplayMode = mode) }
+    }
+
+    fun setDeadlineRemindersEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean("deadline_reminders", enabled).apply()
+        _state.update { it.copy(deadlineRemindersEnabled = enabled) }
+        worksStore.rescheduleDeadlines()
+    }
+
+    // MARK: - Push Management & Direct Peers & Usage & Agents
+
+    fun loadPushSettings() {
+        scope.launch {
+            val targets = runCatching { LeverBridge.request<PushTargets>("GET", "/native/push/targets") }.getOrDefault(PushTargets())
+            val settings = runCatching { LeverBridge.request<PushSettings>("GET", "/native/push") }.getOrDefault(PushSettings())
+            settings.firebase?.takeIf { it.isValid }?.let {
+                LeverFirebaseManager.configureAndPersist(appContext, it)
+            }
+            _state.update { it.copy(pushTargets = targets, pushSettings = settings) }
+        }
+    }
+
+    suspend fun setPushEnabled(enabled: Boolean): Result<Unit> = runCatching {
+        if (!enabled) {
+            LeverBridge.disablePush()
+            val status = LeverBridge.status()
+            _state.update { it.copy(coreStatus = status, pushSettings = it.pushSettings.copy(enabled = false)) }
+            showBanner("已关闭系统推送")
+            return@runCatching
+        }
+        val settings = LeverBridge.request<PushSettings>("GET", "/native/push")
+        if (!settings.available) throw LeverCoreException.Message("Hub 尚未配置此平台的系统推送")
+        settings.firebase?.takeIf { it.isValid }?.let {
+            LeverFirebaseManager.configureAndPersist(appContext, it)
+        }
+        val token = LeverFirebaseManager.fetchFcmToken(appContext)
+        LeverBridge.registerPushToken(token)
+        val status = LeverBridge.status()
+        _state.update { it.copy(coreStatus = status, pushSettings = settings.copy(enabled = true)) }
+        showBanner("已开启系统推送通知")
+    }
+
+    suspend fun updatePushPreferences(req: PushPreferencesRequest) {
+        runCatching {
+            val updated = LeverBridge.requestTyped<PushPreferencesRequest, PushSettings>("PATCH", "/native/push", req)
+            _state.update { it.copy(pushSettings = updated) }
+        }
+    }
+
+    suspend fun sendTestPush(): Result<Unit> = runCatching {
+        LeverBridge.requestVoid("POST", "/native/push/test")
+        showBanner("测试推送已发送")
+    }
+
+    suspend fun reconnectDirectPeer(nodeId: String, address: String): Result<DirectReconnectResult> = runCatching {
+        val body = LeverJson.encodeToString(buildJsonObject { put("address", address.trim()) })
+        val res = LeverBridge.request<DirectReconnectResult>("POST", "/native/direct-peers/${enc(nodeId)}/reconnect", body)
+        refreshAll(silent = false)
+        showBanner("已重连到 ${res.device.name}")
+        res
+    }
+
+    suspend fun removeDirectPeer(nodeId: String): Result<Unit> = runCatching {
+        LeverBridge.requestVoid("DELETE", "/native/direct-peers/${enc(nodeId)}")
+        refreshAll(silent = false)
+        showBanner("已移除直连设备")
+    }
+
+    fun fetchUsageOverview(deviceId: String) {
+        val space = _state.value.spacePath ?: return
+        scope.launch {
+            _state.update { it.copy(usageLoadingDevices = it.usageLoadingDevices + deviceId) }
+            runCatching {
+                val overview = LeverBridge.request<DeviceUsageOverview>("GET", "$space/nodes/${enc(deviceId)}/usage")
+                _state.update { st ->
+                    val next = st.usageByDevice + (deviceId to overview)
+                    st.copy(
+                        usageByDevice = next,
+                        usageLoadingDevices = st.usageLoadingDevices - deviceId,
+                        usageErrorByDevice = st.usageErrorByDevice - deviceId,
+                    )
+                }
+                db.saveKV("usage_overview_by_device", _state.value.usageByDevice)
+            }.onFailure { err ->
+                _state.update {
+                    it.copy(
+                        usageLoadingDevices = it.usageLoadingDevices - deviceId,
+                        usageErrorByDevice = it.usageErrorByDevice + (deviceId to (err.message ?: "无法读取用量")),
+                    )
+                }
+            }
+        }
+    }
+
+    suspend fun updateAgentProfile(deviceId: String, agentId: String, body: PeerAgentEditBody): Result<Unit> {
+        val space = _state.value.spacePath ?: return Result.failure(LeverCoreException.Message("尚未连接"))
+        return runCatching {
+            LeverBridge.requestVoidTyped("PATCH", "$space/nodes/${enc(deviceId)}/agents/${enc(agentId)}", body)
+            refreshAll(silent = true)
+            showBanner("已保存 Agent 配置")
+        }
+    }
+
+    fun agentRecord(deviceId: String, agentId: String): ArchiveRecord? =
+        indexByDevice[deviceId].orEmpty().firstOrNull { it.kind == "agent" && it.id == agentId }
+
+    fun deviceById(deviceId: String): DeviceInfo? =
+        _state.value.devices.firstOrNull { it.id == deviceId }
+
+    // MARK: - Global Full-Text Search (FTS4 + In-Memory Merge)
+
+    suspend fun searchGlobal(query: String): List<GlobalSearchHit> {
+        val q = query.trim()
+        if (q.isEmpty()) return emptyList()
+        val hits = mutableListOf<GlobalSearchHit>()
+        val seen = mutableSetOf<String>()
+        val lower = q.lowercase()
+
+        for (row in _state.value.feedRows) {
+            if (row.name.lowercase().contains(lower) || row.cleanPreview.lowercase().contains(lower)) {
+                val id = "agent:${row.id}"
+                if (seen.add(id)) {
+                    hits.add(
+                        GlobalSearchHit(
+                            id = id,
+                            kind = GlobalSearchHit.Kind.AGENT,
+                            deviceId = row.device.id,
+                            deviceName = row.device.name,
+                            agentId = row.agentId,
+                            agentName = row.name,
+                            avatar = row.avatar,
+                            avatarSpec = row.avatarSpec,
+                            chatId = row.latestChat?.id,
+                            title = row.name,
+                            subtitle = row.cleanPreview.ifEmpty { row.device.name },
+                            timeText = row.timeText,
+                        ),
+                    )
+                }
+            }
+        }
+
+        val ftsMatches = db.searchRecords(q)
+        for (match in ftsMatches) {
+            val rec = match.record
+            val devId = when {
+                match.scope.startsWith("index:") -> match.scope.removePrefix("index:")
+                match.scope.startsWith("chat:") -> match.scope.removePrefix("chat:").substringBefore("|")
+                else -> continue
+            }
+            val dev = deviceById(devId)
+            val aid = rec.agentId ?: if (rec.kind == "agent") rec.id else continue
+            val agent = agentRecord(devId, aid)
+            val agentName = agent?.title ?: aid
+            val hitId = "${rec.kind}:$devId:${rec.id}"
+            if (!seen.add(hitId)) continue
+
+            val kind = when (rec.kind) {
+                "agent" -> GlobalSearchHit.Kind.AGENT
+                "chat" -> GlobalSearchHit.Kind.CHAT
+                "session" -> if (rec.type == "topic") GlobalSearchHit.Kind.TOPIC else GlobalSearchHit.Kind.CHAT
+                else -> GlobalSearchHit.Kind.MESSAGE
+            }
+            val rawSnippet = rec.text?.takeIf { it.isNotBlank() }
+                ?: rec.items.orEmpty().firstOrNull { !it.text.isNullOrBlank() }?.text
+                ?: rec.preview
+                ?: rec.title.orEmpty()
+            hits.add(
+                GlobalSearchHit(
+                    id = hitId,
+                    kind = kind,
+                    deviceId = devId,
+                    deviceName = dev?.name.orEmpty(),
+                    agentId = aid,
+                    agentName = agentName,
+                    avatar = agent?.avatar,
+                    avatarSpec = agent?.avatarSpec,
+                    chatId = if (rec.kind == "chat") rec.id else rec.chatId,
+                    topicId = if (rec.kind == "session" && rec.type == "topic") rec.id else null,
+                    isPrivate = rec.isPrivate,
+                    title = rec.title?.takeIf { it.isNotBlank() } ?: agentName,
+                    subtitle = stripMarkdownPreview(rawSnippet).take(140),
+                    timeText = LeverDate.compact(rec.updatedAt ?: rec.createdAt),
+                ),
+            )
+        }
+        return hits
+    }
+
+    // MARK: - Deep Link & Push Navigation
+
+    fun handleIncomingUri(uri: Uri) {
+        val raw = uri.toString()
+        if (LeverBridge.isValidPairLink(raw)) {
+            scope.launch { pair(raw) }
+            return
+        }
+        when (uri.host) {
+            "open" -> {
+                val dev = uri.getQueryParameter("device").orEmpty()
+                val agent = uri.getQueryParameter("agent").orEmpty()
+                val chat = uri.getQueryParameter("chat")
+                val topic = uri.getQueryParameter("topic") ?: uri.getQueryParameter("session")
+                if (dev.isNotEmpty() && agent.isNotEmpty()) {
+                    openChat(ChatRoute(dev, agent, chat, false, topic))
+                }
+            }
+            "works" -> {
+                selectTab(MainTab.WORKS)
+                worksStore.refreshAll(silent = true)
+            }
+        }
+    }
+
+    fun handlePushPayloadOpen(payload: String) {
+        scope.launch {
+            val notice = runCatching { LeverBridge.openPush(payload) }.getOrNull() ?: return@launch
+            val agentId = notice.agentId ?: indexByDevice[notice.deviceId]
+                .orEmpty()
+                .firstOrNull { it.kind == "chat" && it.id == notice.chatId }
+                ?.agentId ?: return@launch
+            val topicId = notice.sessionId?.takeIf { sid ->
+                indexByDevice[notice.deviceId].orEmpty().any { it.kind == "session" && it.id == sid && it.type == "topic" }
+            }
+            openChat(ChatRoute(notice.deviceId, agentId, notice.chatId, false, topicId))
+        }
+    }
+
+    // MARK: - Projections & Live Progress Notification
+
+    fun rebuildProjections() {
+        val st = _state.value
+        val rows = LeverStoreProjections.buildFeedRows(
+            devices = st.devices,
+            indexByDevice = indexByDevice,
+            hubReadCursors = hubReadCursors,
+            localReadCursors = localReadCursors,
+            hubClearedCursors = hubClearedCursors,
+            localClearedCursors = localClearedCursors,
+            localRestoreBase = localRestoreBase,
+            localPinOverrides = localPinOverrides,
+            composerDrafts = st.composerDrafts,
+            sortPreference = st.agentSortPreference,
+            topicSortPreference = st.topicSortPreference,
+            prioritizePendingApprovals = st.prioritizePendingApprovals,
+            pinnedAgentKeys = st.pinnedAgentKeys,
+            manualOrder = st.manualAgentOrder,
+        )
+        _state.update {
+            it.copy(
+                feedRows = rows,
+                totalUnread = rows.sumOf { r -> r.unreadSessionCount },
+                totalPending = rows.sumOf { r -> r.pendingApprovalCount },
+                totalRunning = rows.count { r -> r.isRunning },
+            )
+        }
+        rebuildActiveDrawer()
+        rebuildActiveTimeline()
+    }
+
+    private fun rebuildActiveDrawer() {
+        val route = _state.value.activeChatRoute ?: return
+        val drawer = LeverStoreProjections.buildAgentDrawerData(
+            deviceId = route.deviceId,
+            agentId = route.agentId,
+            indexRecords = indexByDevice[route.deviceId].orEmpty(),
+            hubReadCursors = hubReadCursors,
+            localReadCursors = localReadCursors,
+            hubClearedCursors = hubClearedCursors,
+            localClearedCursors = localClearedCursors,
+            localRestoreBase = localRestoreBase,
+            localPinOverrides = localPinOverrides,
+            composerDrafts = _state.value.composerDrafts,
+            topicSortPreference = _state.value.topicSortPreference,
+        )
+        _state.update { it.copy(activeDrawer = drawer) }
+    }
+
+    private fun rebuildActiveTimeline() {
+        val route = _state.value.activeChatRoute ?: return
+        val key = route.chatId?.let { chatKey(route.deviceId, it, route.isPrivate) }
+        val snap = LeverStoreProjections.buildTimelineSnapshot(
+            deviceId = route.deviceId,
+            chatId = route.chatId,
+            agentId = route.agentId,
+            records = key?.let { chatRecordsByKey[it] }.orEmpty(),
+            queuedRuns = key?.let { queuedRunsByKey[it] }.orEmpty(),
+            comparisons = key?.let { comparisonsByKey[it] }.orEmpty(),
+            pendingSends = pendingSends,
+            hubReadCursors = hubReadCursors,
+            localReadCursors = localReadCursors,
+            hubClearedCursors = hubClearedCursors,
+            localClearedCursors = localClearedCursors,
+            localRestoreBase = localRestoreBase,
+            localPinOverrides = localPinOverrides,
+            composerDrafts = _state.value.composerDrafts,
+        )
+        _state.update { it.copy(activeTimeline = snap) }
+    }
+
+    private fun updateLiveProgressNotification() {
+        val st = _state.value
+        val activeRow = st.feedRows.firstOrNull { it.pendingApprovalCount > 0 }
+            ?: st.feedRows.firstOrNull { it.isRunning }
+        val deepLink = activeRow?.let {
+            "leverdevice://open?device=${enc(it.device.id)}&agent=${enc(it.agentId)}&chat=${enc(it.latestChat?.id.orEmpty())}"
+        }
+        LiveProgressNotifier.update(
+            context = appContext,
+            mode = st.liveProgressMode,
+            runningCount = st.totalRunning,
+            pendingApprovalCount = st.totalPending,
+            primaryAgentName = activeRow?.name,
+            primaryTitle = activeRow?.latestChat?.title ?: activeRow?.cleanPreview,
+            deepLinkUri = deepLink,
+        )
+    }
+
+    fun showBanner(message: String) {
+        bannerJob?.cancel()
+        _state.update { it.copy(bannerMessage = message) }
+        bannerJob = scope.launch {
+            delay(2800L)
+            _state.update { it.copy(bannerMessage = null) }
+        }
+    }
+
+    fun clearMediaCache() {
+        imagePipeline.clear()
+        showBanner("已清理媒体缓存")
+    }
+
+    private fun mergeChatRecords(existing: List<ArchiveRecord>, incoming: List<ArchiveRecord>): List<ArchiveRecord> {
+        val map = LinkedHashMap<String, ArchiveRecord>(existing.size + incoming.size)
+        for (r in existing) map["${r.kind}:${r.id}"] = r
+        for (r in incoming) map["${r.kind}:${r.id}"] = r
+        return map.values.toList()
+    }
+
+    private fun PeerHistory.valueOrSelf(): PeerHistory = this
+
+    companion object {
+        fun chatKey(deviceId: String, chatId: String, isPrivate: Boolean): String =
+            "$deviceId|$chatId|${if (isPrivate) "1" else "0"}"
+
+        fun enc(s: String): String = URLEncoder.encode(s, "UTF-8").replace("+", "%20")
+    }
+}

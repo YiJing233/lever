@@ -98,8 +98,16 @@ if (
   };
 }
 
-const post = (message: unknown) =>
-  window.webkit?.messageHandlers.leverNote.postMessage(message);
+const hasNativeBridge = () =>
+  Boolean(window.webkit?.messageHandlers.leverNote || window.leverNoteAndroid);
+
+const post = (message: unknown) => {
+  if (window.webkit?.messageHandlers.leverNote) {
+    window.webkit.messageHandlers.leverNote.postMessage(message);
+  } else if (window.leverNoteAndroid) {
+    window.leverNoteAndroid.postMessage(JSON.stringify(message));
+  }
+};
 
 if (typeof navigator !== "undefined" && !navigator.clipboard) {
   Object.defineProperty(navigator, "clipboard", {
@@ -165,7 +173,7 @@ if (typeof window !== "undefined" && typeof window.fetch === "function") {
       }
       if (/^\/api\/tasks\/(?:notes\/[^/]+\/assets|note-assets)$/.test(pathname)) {
         const entry = init.body.get("file");
-        if (entry instanceof Blob && window.webkit?.messageHandlers.leverNote) {
+        if (entry instanceof Blob && hasNativeBridge()) {
           const name =
             entry instanceof File && entry.name ? entry.name : "asset";
           const data = arrayBufferToBase64(await entry.arrayBuffer());
@@ -276,6 +284,9 @@ declare global {
     };
     webkit?: {
       messageHandlers: { leverNote: { postMessage(message: unknown): void } };
+    };
+    leverNoteAndroid?: {
+      postMessage(payload: string): void;
     };
   }
 }
