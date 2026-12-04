@@ -77,7 +77,6 @@ func (s *Server) StartLocalCLI(desktop http.Handler) error {
 			}
 			handler.ServeHTTP(w, r)
 		})
-	}
 		mux.HandleFunc("GET /nodes", func(w http.ResponseWriter, r *http.Request) {
 			if !requireLocalOperator(w, r, "node listing requires a local operator") {
 				return
@@ -119,6 +118,22 @@ func (s *Server) StartLocalCLI(desktop http.Handler) error {
 			return
 		}
 		s.saveExposedPorts(w, r)
+	})
+	mux.HandleFunc("POST /remote/transfer", func(w http.ResponseWriter, r *http.Request) {
+		if !requireLocalOperator(w, r, "cross-node file transfer requires a local operator") {
+			return
+		}
+		if s.Remote == nil {
+			respond(w, nil, &app.Error{Status: 503, Message: "Remote networking is unavailable"})
+			return
+		}
+		var in model.FileTransferRequest
+		if err := read(w, r, &in); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		res, err := s.Remote.TransferFile(r.Context(), in)
+		respond(w, res, err)
 	})
 	mux.HandleFunc("POST /script/ask", func(w http.ResponseWriter, r *http.Request) {
 		if !requireLocalOperator(w, r, "script ask requires a local operator") {

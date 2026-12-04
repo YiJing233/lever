@@ -1463,3 +1463,29 @@ type ScriptNotification struct {
 	Severity  string `json:"severity" tstype:"'info' | 'error'"`
 	CreatedAt string `json:"createdAt"`
 }
+
+type FileTransferRequest struct {
+	SourceNode string `json:"sourceNode,omitempty"`
+	SourcePath string `json:"sourcePath"`
+	DestNode   string `json:"destNode,omitempty"`
+	DestPath   string `json:"destPath,omitempty"`
+	Overwrite  bool   `json:"overwrite,omitempty"`
+}
+
+type FileTransferResult struct {
+	SourceNode string `json:"sourceNode,omitempty"`
+	SourcePath string `json:"sourcePath"`
+	DestNode   string `json:"destNode,omitempty"`
+	DestPath   string `json:"destPath"`
+	Bytes      int64  `json:"bytes"`
+	SHA256     string `json:"sha256"`
+	Kind       string `json:"kind" tstype:"'file' | 'dir'"`
+}
+
+type TransferNodeSummary struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Online      bool   `json:"online"`
+	AccessLevel string `json:"accessLevel,omitempty"`
+	ReadOnlyFS  bool   `json:"readOnlyFs,omitempty"`
+}

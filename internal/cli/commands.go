@@ -35,7 +35,7 @@ const UsageText = `Usage: lever [server flags]
        lever ask QUESTION [--options a,b,c] [--timeout 10m] [flags]
        lever notify TITLE [BODY] [--error] [--strict] [flags]
        lever decision raise|get|list|withdraw [flags]
-       lever remote pair|ticket|status|devices|peers|forget-peer|access|agents|browse-roots|lan|inbox|accept|decline|unpair|expose|forward|ssh-proxy [flags]`
+       lever remote pair|ticket|status|devices|peers|forget-peer|access|agents|browse-roots|lan|inbox|accept|decline|unpair|expose|forward|ssh-proxy|cp [flags]`
 
 func Run(args []string, dataDir string, out, errOut io.Writer) (bool, error) {
 	return RunWithInput(args, dataDir, os.Stdin, out, errOut)

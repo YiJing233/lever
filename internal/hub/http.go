@@ -210,7 +210,7 @@ func (h *Hub) Handler(assets fs.FS) http.Handler {
 			return
 		}
 		limit := int64(p.MaxFrame)
-		if strings.Contains(r.URL.Path, "/nodes/") && (strings.HasSuffix(r.URL.Path, "/attachments") || strings.HasSuffix(r.URL.Path, "/file") || strings.HasSuffix(r.URL.Path, "/avatars")) {
+		if strings.Contains(r.URL.Path, "/nodes/") && (strings.HasSuffix(r.URL.Path, "/attachments") || strings.HasSuffix(r.URL.Path, "/file") || strings.HasSuffix(r.URL.Path, "/avatars") || strings.HasSuffix(r.URL.Path, "/transfer/write")) {
 			limit = p.MaxPeerBody
 		}
 		if strings.HasSuffix(r.URL.Path, "/tasks/note-assets") || strings.Contains(r.URL.Path, "/outbox/") && strings.Contains(r.URL.Path, "/assets/") {

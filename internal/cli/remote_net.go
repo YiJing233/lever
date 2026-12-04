@@ -255,3 +255,45 @@ func relayRWToWS(ctx context.Context, r io.Reader, w io.Writer, ws *websocket.Co
 	}
 }
 
+func splitRemoteSpec(spec string) (node, path string) {
+	spec = strings.TrimSpace(spec)
+	if idx := strings.IndexByte(spec, ':'); idx > 0 {
+		prefix := spec[:idx]
+		// Avoid misinterpreting Windows drive letters like C:\foo as node names.
+		if len(prefix) > 1 && !strings.ContainsAny(prefix, `/\`) {
+			return prefix, spec[idx+1:]
+		}
+	}
+	return "", spec
+}
+
+func runRemoteCP(args []string, dir string, out, errOut io.Writer) error {
+	fs := flag.NewFlagSet("remote cp", flag.ContinueOnError)
+	fs.SetOutput(errOut)
+	fs.StringVar(&dir, "data-dir", dir, "Host data directory")
+	overwrite := fs.Bool("overwrite", false, "replace existing file or directory at destination")
+	if err := fs.Parse(reorderFlagsFirst(args, fs, map[string]bool{"overwrite": true})); err != nil {
+		return err
+	}
+	if fs.NArg() < 1 || fs.NArg() > 2 {
+		return errors.New("usage: lever remote cp [NODE:]SRC [NODE:][DST] [--overwrite]")
+	}
+	srcNode, srcPath := splitRemoteSpec(fs.Arg(0))
+	dstNode, dstPath := "", ""
+	if fs.NArg() == 2 {
+		dstNode, dstPath = splitRemoteSpec(fs.Arg(1))
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	var res model.FileTransferResult
+	if err := requestDecode(ctx, dir, "POST", "/remote/transfer", "", nil, model.FileTransferRequest{
+		SourceNode: srcNode,
+		SourcePath: srcPath,
+		DestNode:   dstNode,
+		DestPath:   dstPath,
+		Overwrite:  *overwrite,
+	}, 10*time.Minute, &res); err != nil {
+		return err
+	}
+	return json.NewEncoder(out).Encode(res)
+}

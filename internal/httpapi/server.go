@@ -102,6 +102,7 @@ func New(a *app.App, address, devOrigin string, assets fs.FS) (*Server, error) {
 	s.Works = works
 	s.Remote = remote.Start(a, works)
 	a.SetRemoteCollaborator(s.Remote)
+	a.SetRemoteFileTransferer(s.Remote)
 	s.URL, s.listener = "http://"+l.Addr().String(), l
 	a.URL = s.URL
 	if broker, rtErr := realtime.New(realtime.Config{
@@ -346,6 +347,19 @@ func (s *Server) routes(mux *http.ServeMux) {
 	})
 	mux.HandleFunc("POST /api/script/decisions/{id}/withdraw", func(w http.ResponseWriter, r *http.Request) {
 		v, err := a.WithdrawScriptDecision(r.Context(), r.PathValue("id"))
+		respond(w, v, err)
+	})
+	mux.HandleFunc("POST /api/nodes/transfer", func(w http.ResponseWriter, r *http.Request) {
+		if s.Remote == nil {
+			respond(w, nil, &app.Error{Status: 503, Message: "Remote networking is unavailable"})
+			return
+		}
+		var in model.FileTransferRequest
+		if err := read(w, r, &in); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		v, err := s.Remote.TransferFile(r.Context(), in)
 		respond(w, v, err)
 	})
 	mux.HandleFunc("GET /api/overview", s.overview)

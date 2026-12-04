@@ -85,6 +85,7 @@ type App struct {
 	pluginPreviews           map[string]*packagePreview
 	viewActionSem            map[string]chan struct{}
 	remoteCollab             RemoteCollaborator
+	remoteTransfer           RemoteFileTransferer
 	remoteDelegationWake     chan struct{}
 	remoteDelegationNotify   chan struct{}
 	remoteDelegationStarted  bool

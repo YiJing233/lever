@@ -575,7 +575,7 @@ func (h *Host) ServeLAN(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPost && r.URL.Path == "/attachments" {
 		maxBody = 12 << 20
 	}
-	if peer && (strings.HasSuffix(r.URL.Path, "/attachments") || strings.HasSuffix(r.URL.Path, "/file") || strings.HasSuffix(r.URL.Path, "/avatars") || strings.HasSuffix(r.URL.Path, "/tasks/note-assets")) {
+	if peer && (strings.HasSuffix(r.URL.Path, "/attachments") || strings.HasSuffix(r.URL.Path, "/file") || strings.HasSuffix(r.URL.Path, "/avatars") || strings.HasSuffix(r.URL.Path, "/tasks/note-assets") || strings.HasSuffix(r.URL.Path, "/transfer/write")) {
 		maxBody = p.MaxPeerBody
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))

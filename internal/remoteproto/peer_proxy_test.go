@@ -2,6 +2,7 @@ package remoteproto
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 )
 
@@ -50,3 +51,31 @@ func TestPeerWebSocketRoutesAndHeaderForwarding(t *testing.T) {
 	}
 }
 
+func TestCopyPeerHeadersPreservesValidatedTransferMetadata(t *testing.T) {
+	sum := strings.Repeat("ab", 32)
+	src := http.Header{}
+	src.Set("Content-Type", "application/zip")
+	src.Set("X-Lever-Kind", "dir")
+	src.Set("X-Lever-Name", "bundle")
+	src.Set("X-Lever-Sha256", sum)
+
+	dst := http.Header{}
+	copyPeerHeaders(dst, src, false)
+	if dst.Get("Content-Type") != "application/zip" {
+		t.Fatalf("Content-Type = %q, want application/zip", dst.Get("Content-Type"))
+	}
+	if dst.Get("X-Lever-Kind") != "dir" || dst.Get("X-Lever-Name") != "bundle" || dst.Get("X-Lever-Sha256") != sum {
+		t.Fatalf("transfer headers lost: %v", dst)
+	}
+
+	// Malformed or path-traversing metadata must be dropped.
+	badSrc := http.Header{}
+	badSrc.Set("X-Lever-Kind", "symlink")
+	badSrc.Set("X-Lever-Name", "../evil")
+	badSrc.Set("X-Lever-Sha256", "not-hex")
+	badDst := http.Header{}
+	copyPeerHeaders(badDst, badSrc, false)
+	if badDst.Get("X-Lever-Kind") != "" || badDst.Get("X-Lever-Name") != "" || badDst.Get("X-Lever-Sha256") != "" {
+		t.Fatalf("expected invalid transfer metadata stripped, got %v", badDst)
+	}
+}

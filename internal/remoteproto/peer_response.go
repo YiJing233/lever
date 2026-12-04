@@ -1,9 +1,11 @@
 package remoteproto
 
 import (
+	"encoding/hex"
 	"mime"
 	"net/http"
 	"path/filepath"
+	"strings"
 )
 
 // Documents are only accepted on file and preview routes. The controller owns
@@ -22,6 +24,10 @@ func copyPeerHeaders(dst, src http.Header, asset bool) {
 		if asset {
 			dst.Set("Content-Type", kind)
 		}
+	case "application/zip":
+		if src.Get("X-Lever-Kind") == "dir" {
+			dst.Set("Content-Type", kind)
+		}
 	}
 	if dst.Get("Content-Type") == "" || disposition == "attachment" {
 		dst.Set("Content-Type", "application/octet-stream")
@@ -35,6 +41,17 @@ func copyPeerHeaders(dst, src http.Header, asset bool) {
 	for _, key := range []string{"Content-Range", "Accept-Ranges"} {
 		if value := src.Get(key); value != "" {
 			dst.Set(key, value)
+		}
+	}
+	if xk := src.Get("X-Lever-Kind"); xk == "file" || xk == "dir" {
+		dst.Set("X-Lever-Kind", xk)
+	}
+	if xn := strings.TrimSpace(src.Get("X-Lever-Name")); xn != "" && filepath.IsLocal(xn) && filepath.Base(xn) == xn {
+		dst.Set("X-Lever-Name", xn)
+	}
+	if xs := strings.ToLower(strings.TrimSpace(src.Get("X-Lever-Sha256"))); len(xs) == 64 {
+		if _, err := hex.DecodeString(xs); err == nil {
+			dst.Set("X-Lever-Sha256", xs)
 		}
 	}
 	dst.Set("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none'; frame-ancestors 'self'")

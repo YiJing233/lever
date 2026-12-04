@@ -2364,6 +2364,29 @@ export interface ScriptNotification {
   severity: 'info' | 'error';
   createdAt: string;
 }
+export interface FileTransferRequest {
+  sourceNode?: string;
+  sourcePath: string;
+  destNode?: string;
+  destPath?: string;
+  overwrite?: boolean;
+}
+export interface FileTransferResult {
+  sourceNode?: string;
+  sourcePath: string;
+  destNode?: string;
+  destPath: string;
+  bytes: number /* int64 */;
+  sha256: string;
+  kind: 'file' | 'dir';
+}
+export interface TransferNodeSummary {
+  id: string;
+  name: string;
+  online: boolean;
+  accessLevel?: string;
+  readOnlyFs?: boolean;
+}
 
 //////////
 // source: worktrees.go
