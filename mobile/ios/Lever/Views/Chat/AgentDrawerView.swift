@@ -1,6 +1,7 @@
 import Observation
 import SwiftUI
 import UIKit
+import WebKit
 
 /// Right-edge slide-over drawer inside ChatDetailView & TopicDetailView displaying the current Agent's
 /// un-cleared Topics and Chats, with an interactive toggle to inspect and restore
@@ -1584,6 +1585,9 @@ private final class DrawerPanGestureController: UIViewController, UIGestureRecog
                 if drawerActive {
                     return !scrollView.isDecelerating
                 }
+                if isInsideInteractiveControl(scrollView, drawerActive: false) {
+                    return false
+                }
                 let hostWidth = installedView?.bounds.width ?? 0
                 if touchStartX >= hostWidth - 44 {
                     return true
@@ -1612,7 +1616,7 @@ private final class DrawerPanGestureController: UIViewController, UIGestureRecog
             if v is UISwitch || v is UISlider {
                 return true
             }
-            if !drawerActive, (v is UITextField || v is UITextView) {
+            if !drawerActive, (v is UITextField || v is UITextView || v is WKWebView) {
                 return true
             }
             cur = v.superview

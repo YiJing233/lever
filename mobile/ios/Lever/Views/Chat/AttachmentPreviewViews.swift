@@ -180,16 +180,29 @@ struct AttachmentPreviewViews: View {
 }
 
 private struct AttachmentViewer: View {
+    private static let maxHTMLPreviewBytes = 2 * 1024 * 1024
+
     let file: AttachmentRef
     let media: LeverMedia
     let pipeline: ImagePipeline
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
     @State private var local: URL?
     @State private var image: UIImage?
+    @State private var htmlContent: String?
+    @State private var htmlViewport = HTMLPreviewViewportState()
+    @State private var htmlZoom = HTMLPreviewZoomController()
+    @State private var landscapeToken: UUID?
+    @State private var isLandscape = false
+    @State private var presentedWebURL: PresentedWebURL?
     @State private var message: String?
     @State private var loadingError: String?
     @State private var attempt = 0
     @State private var zoomed = false
+
+    private var canRotateOnPhone: Bool {
+        UIDevice.current.userInterfaceIdiom == .phone
+    }
 
     var body: some View {
         NavigationStack {
@@ -199,14 +212,99 @@ private struct AttachmentViewer: View {
                         .simultaneousGesture(DragGesture().onEnded { value in
                             if !zoomed && value.translation.height > 100 && abs(value.translation.width) < value.translation.height { dismiss() }
                         })
+                } else if let htmlContent {
+                    let mode = htmlViewport.resolvedMode(for: htmlContent)
+                    SandboxedInteractiveHTMLWebView(
+                        html: htmlContent,
+                        isDark: colorScheme == .dark,
+                        currentPath: file.name,
+                        reloadToken: attempt,
+                        isFullScreen: true,
+                        viewportMode: mode,
+                        allowAutoPromoteToDesktop: htmlViewport.isAutoMode,
+                        allowAutoExpandDesktopWidth: htmlViewport.canAutoExpandDesktopWidth,
+                        zoomController: htmlZoom,
+                        onAutoDetectDesktopWidth: { detectedWidth in
+                            htmlViewport.recordRuntimeDesktopWidth(detectedWidth)
+                        },
+                        onOpenWebURL: { url in
+                            if let web = PresentedWebURL(url: url) {
+                                Haptics.light()
+                                presentedWebURL = web
+                            }
+                        }
+                    )
+                    .ignoresSafeArea(.container, edges: .bottom)
                 } else if let local { FileQuickLook(url: local) }
                 else if let loadingError { VStack { Text(loadingError); Button("重试") { attempt += 1 } } }
                 else { ProgressView("正在打开附件") }
             }
             .navigationTitle(file.name).navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
-                if let local {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }
+                        .foregroundStyle(LeverTheme.inkPrimary)
+                }
+                if let htmlContent {
+                    ToolbarItemGroup(placement: .primaryAction) {
+                        let mode = htmlViewport.resolvedMode(for: htmlContent)
+                        Button {
+                            Haptics.light()
+                            htmlViewport.toggleMode(for: htmlContent)
+                        } label: {
+                            Text(mode.shortLabel)
+                                .font(.system(size: 13, weight: .medium))
+                        }
+                        .accessibilityLabel(
+                            mode.isDesktop
+                                ? "当前桌面视图，点按切换为手机视图"
+                                : "当前手机视图，点按切换为桌面视图"
+                        )
+
+                        Button {
+                            Haptics.light()
+                            htmlZoom.toggleZoom()
+                        } label: {
+                            Image(
+                                systemName: htmlZoom.isZoomedIn
+                                    ? "arrow.down.right.and.arrow.up.left"
+                                    : "plus.magnifyingglass"
+                            )
+                        }
+                        .accessibilityLabel(htmlZoom.isZoomedIn ? "适应屏幕宽度" : "放大阅读")
+
+                        if canRotateOnPhone {
+                            Button {
+                                Haptics.light()
+                                AppOrientationLock.shared.setLandscape(!isLandscape)
+                            } label: {
+                                Image(
+                                    systemName: isLandscape
+                                        ? "rectangle.portrait.rotate"
+                                        : "rectangle.landscape.rotate"
+                                )
+                            }
+                            .accessibilityLabel(isLandscape ? "切换为竖屏" : "切换为横屏")
+                        }
+
+                        Menu {
+                            HTMLPreviewViewportMenuItems(
+                                html: htmlContent,
+                                viewport: $htmlViewport,
+                                zoomController: htmlZoom
+                            )
+                            if let local {
+                                Divider()
+                                ShareLink(item: local) {
+                                    Label("分享 HTML 文件", systemImage: "square.and.arrow.up")
+                                }
+                            }
+                        } label: {
+                            Image(systemName: "ellipsis.circle")
+                        }
+                        .accessibilityLabel("更多操作")
+                    }
+                } else if let local {
                     ToolbarItemGroup(placement: .primaryAction) {
                         if file.isImage {
                             Button {
@@ -225,6 +323,21 @@ private struct AttachmentViewer: View {
                 }
             }
         }
+        .tint(LeverTheme.inkPrimary)
+        .inAppWebSheet(url: $presentedWebURL)
+        .onGeometryChange(for: Bool.self) { $0.size.width > $0.size.height } action: { landscape in
+            if isLandscape != landscape {
+                isLandscape = landscape
+            }
+        }
+        .onChange(of: htmlContent != nil, initial: true) { _, showingHTML in
+            if showingHTML, landscapeToken == nil {
+                landscapeToken = AppOrientationLock.shared.acquireLandscape()
+            } else if !showingHTML, let token = landscapeToken {
+                landscapeToken = nil
+                AppOrientationLock.shared.releaseLandscape(token)
+            }
+        }
         .task(id: attempt) {
             loadingError = nil
             do {
@@ -237,13 +350,29 @@ private struct AttachmentViewer: View {
                     let fullImage = try await decoded
                     try Task.checkCancellation()
                     image = fullImage
-                } else { data = try await LeverBridge.shared.fetchBinary(media.path) }
+                } else {
+                    data = try await LeverBridge.shared.fetchBinary(media.path)
+                    try Task.checkCancellation()
+                    if file.isHTML, data.count <= Self.maxHTMLPreviewBytes {
+                        htmlViewport.resetForReload()
+                        htmlContent = String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
+                    } else {
+                        htmlContent = nil
+                    }
+                }
                 let url = try await Task.detached { try Self.temporaryFile(data, named: file.name) }.value
                 guard !Task.isCancelled else { Self.remove(url); return }
+                if let old = local { Self.remove(old) }
                 local = url
             } catch { if !Task.isCancelled { loadingError = error.localizedDescription } }
         }
-        .onDisappear { if let local { Self.remove(local) } }
+        .onDisappear {
+            if let token = landscapeToken {
+                landscapeToken = nil
+                AppOrientationLock.shared.releaseLandscape(token)
+            }
+            if let local { Self.remove(local) }
+        }
         .alert("附件", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
             Button("好") {}
         } message: { Text(message ?? "") }

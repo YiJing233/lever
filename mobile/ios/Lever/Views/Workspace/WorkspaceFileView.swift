@@ -28,6 +28,10 @@ struct WorkspaceFileView: View {
     @State private var markdownPreviewMode = true
     @State private var htmlPreviewMode: Bool
     @State private var svgPreviewMode = true
+    @State private var htmlViewport = HTMLPreviewViewportState()
+    @State private var htmlZoom = HTMLPreviewZoomController()
+    @State private var showFullScreenHTML = false
+    @State private var htmlExportURL: URL?
     @State private var isEditing = false
     @State private var draftText = ""
     @State private var isSaving = false
@@ -187,6 +191,16 @@ struct WorkspaceFileView: View {
                         }
                         .accessibilityLabel(markdownPreviewMode ? "查看源码" : "渲染预览")
                     } else if fileKind == .html, content != nil {
+                        if htmlPreviewMode {
+                            Button {
+                                Haptics.light()
+                                showFullScreenHTML = true
+                            } label: {
+                                Image(systemName: "arrow.up.left.and.arrow.down.right")
+                                    .font(.system(size: 13.5, weight: .medium))
+                            }
+                            .accessibilityLabel("全屏预览 HTML")
+                        }
                         Button {
                             Haptics.light()
                             htmlPreviewMode.toggle()
@@ -231,6 +245,48 @@ struct WorkspaceFileView: View {
         .onDisappear {
             if let tempFileURL {
                 try? FileManager.default.removeItem(at: tempFileURL.deletingLastPathComponent())
+            }
+            HTMLPreviewTempFile.remove(htmlExportURL)
+            htmlExportURL = nil
+        }
+        .task(id: "\(fileKind == .html)|\(content?.content.hashValue ?? 0)") {
+            HTMLPreviewTempFile.remove(htmlExportURL)
+            htmlExportURL = nil
+            guard fileKind == .html, let text = content?.content else { return }
+            let name = fileName
+            let written = await Task.detached(priority: .utility) {
+                HTMLPreviewTempFile.write(text, suggestedName: name)
+            }.value
+            guard !Task.isCancelled else {
+                HTMLPreviewTempFile.remove(written)
+                return
+            }
+            htmlExportURL = written
+        }
+        .fullScreenCover(isPresented: $showFullScreenHTML) {
+            if let current = content {
+                FullScreenHTMLPreviewSheet(
+                    title: fileName,
+                    displayPath: filePath,
+                    currentPath: filePath,
+                    html: current.content,
+                    initialViewport: htmlViewport,
+                    onReload: {
+                        let path = WorkspaceAPI.agentPath(
+                            device: device.id,
+                            agent: agentId,
+                            resource: "file",
+                            query: [("root", root.id), ("path", filePath)]
+                        )
+                        let loaded: WorkspaceFileContent = try await LeverBridge.shared.request("GET", path: path)
+                        content = loaded
+                        draftText = loaded.content
+                        return loaded.content
+                    },
+                    onNavigateHTML: { nextPath, _ in
+                        onOpenFile?(nextPath, nil)
+                    }
+                )
             }
         }
         .alert("放弃未保存的修改？", isPresented: $showDiscardAlert) {
@@ -304,15 +360,33 @@ struct WorkspaceFileView: View {
                         onToast: { msg in showToast(msg) }
                     )
                 } else if fileKind == .html && htmlPreviewMode {
+                    let mode = htmlViewport.resolvedMode(for: content.content)
                     SandboxedInteractiveHTMLWebView(
                         html: content.content,
                         isDark: colorScheme == .dark,
+                        currentPath: filePath,
                         reloadToken: retryToken,
                         isFullScreen: true,
+                        viewportMode: mode,
+                        allowAutoPromoteToDesktop: htmlViewport.isAutoMode,
+                        allowAutoExpandDesktopWidth: htmlViewport.canAutoExpandDesktopWidth,
+                        zoomController: htmlZoom,
+                        onAutoDetectDesktopWidth: { detectedWidth in
+                            htmlViewport.recordRuntimeDesktopWidth(detectedWidth)
+                        },
                         onOpenWebURL: { url in
                             if let web = PresentedWebURL(url: url) {
                                 Haptics.light()
                                 presentedWebURL = web
+                            }
+                        },
+                        onNavigateHTML: { nextPath, _ in
+                            Haptics.light()
+                            if nextPath == filePath {
+                                htmlViewport.resetForReload()
+                                retryToken += 1
+                            } else {
+                                onOpenFile?(nextPath, nil)
                             }
                         }
                     )
@@ -366,6 +440,16 @@ struct WorkspaceFileView: View {
                     Label("复制路径", systemImage: "link")
                 }
 
+                if fileKind == .html && htmlPreviewMode {
+                    HTMLPreviewViewportMenuItems(
+                        html: content.content,
+                        viewport: $htmlViewport,
+                        zoomController: htmlZoom
+                    )
+
+                    Divider()
+                }
+
                 if isShowingCodeSource {
                     Divider()
 
@@ -387,8 +471,8 @@ struct WorkspaceFileView: View {
                 }
             }
 
-            if let tempFileURL {
-                ShareLink(item: tempFileURL) {
+            if let shareURL = tempFileURL ?? htmlExportURL {
+                ShareLink(item: shareURL) {
                     Label("分享文件", systemImage: "square.and.arrow.up")
                 }
             } else if let content {
@@ -402,6 +486,7 @@ struct WorkspaceFileView: View {
             Button {
                 Haptics.light()
                 WorkspaceAssetCache.shared.removeAll()
+                htmlViewport.resetForReload()
                 retryToken &+= 1
             } label: {
                 Label("重新加载", systemImage: "arrow.clockwise")

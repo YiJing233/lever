@@ -268,6 +268,15 @@ struct AttachmentRef: Codable, Sendable, Equatable, Identifiable, Hashable {
     var isImage: Bool {
         (mediaType ?? "").hasPrefix("image/")
     }
+
+    var isHTML: Bool {
+        if let media = mediaType?.lowercased(),
+           media == "text/html" || media.hasPrefix("text/html;") {
+            return true
+        }
+        let ext = (name as NSString).pathExtension.lowercased()
+        return ext == "html" || ext == "htm"
+    }
 }
 
 struct AttachmentUploadRequest: Codable, Sendable, Equatable {

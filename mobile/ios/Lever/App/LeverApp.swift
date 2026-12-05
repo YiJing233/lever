@@ -5,6 +5,67 @@ import SwiftUI
 import UIKit
 import UserNotifications
 
+/// Keeps iPhone locked to portrait everywhere except while a full-screen viewer
+/// (such as `FullScreenHTMLPreviewSheet`) explicitly acquires landscape support.
+@MainActor
+final class AppOrientationLock {
+    static let shared = AppOrientationLock()
+
+    private var landscapeTokens = Set<UUID>()
+
+    var supportedMask: UIInterfaceOrientationMask {
+        if UIDevice.current.userInterfaceIdiom != .phone {
+            return .all
+        }
+        return landscapeTokens.isEmpty ? .portrait : .allButUpsideDown
+    }
+
+    func acquireLandscape() -> UUID {
+        let token = UUID()
+        landscapeTokens.insert(token)
+        notifyOrientationUpdate()
+        return token
+    }
+
+    func releaseLandscape(_ token: UUID) {
+        guard landscapeTokens.remove(token) != nil else { return }
+        if landscapeTokens.isEmpty {
+            notifyOrientationUpdate()
+            requestGeometry(.portrait)
+        }
+    }
+
+    func setLandscape(_ landscape: Bool) {
+        guard UIDevice.current.userInterfaceIdiom == .phone, !landscapeTokens.isEmpty else { return }
+        notifyOrientationUpdate()
+        requestGeometry(landscape ? .landscapeRight : .portrait)
+    }
+
+    private func activeWindowScene() -> UIWindowScene? {
+        UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive }
+            ?? UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+    }
+
+    private func notifyOrientationUpdate() {
+        guard let scene = activeWindowScene() else { return }
+        for window in scene.windows {
+            var vc = window.rootViewController
+            while let current = vc {
+                current.setNeedsUpdateOfSupportedInterfaceOrientations()
+                vc = current.presentedViewController
+            }
+        }
+    }
+
+    private func requestGeometry(_ mask: UIInterfaceOrientationMask) {
+        guard let scene = activeWindowScene() else { return }
+        let preferences = UIWindowScene.GeometryPreferences.iOS(interfaceOrientations: mask)
+        scene.requestGeometryUpdate(preferences) { _ in }
+    }
+}
+
 final class LeverAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     weak var store: LeverStore?
     private var bufferedPushPayload: String?
@@ -30,6 +91,15 @@ final class LeverAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificatio
         if let deadline = bufferedDeadline {
             bufferedDeadline = nil
             store.handleDeadlineNotificationOpened(deviceId: deadline.deviceId, taskId: deadline.taskId)
+        }
+    }
+
+    func application(
+        _ application: UIApplication,
+        supportedInterfaceOrientationsFor window: UIWindow?
+    ) -> UIInterfaceOrientationMask {
+        MainActor.assumeIsolated {
+            AppOrientationLock.shared.supportedMask
         }
     }
 

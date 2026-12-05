@@ -506,15 +506,550 @@ final class InlineHTMLPreviewCache: @unchecked Sendable {
     }
 }
 
+// MARK: - Viewport Adaptation, Zoom Controller & Temp Export
+
+enum HTMLPreviewViewportMode: Equatable, Hashable, Sendable {
+    case mobile
+    case desktop(width: Int)
+
+    static let defaultDesktopWidth = 1280
+    static let desktopWidthPresets = [1024, 1280, 1440]
+    static let minDesktopWidth = 640
+    static let maxAutoDesktopWidth = 1920
+
+    var isDesktop: Bool {
+        if case .desktop = self { return true }
+        return false
+    }
+
+    var desktopWidth: Int {
+        if case .desktop(let width) = self { return Self.clampedDesktopWidth(width) }
+        return Self.defaultDesktopWidth
+    }
+
+    var shortLabel: String {
+        switch self {
+        case .mobile: return "手机"
+        case .desktop: return "桌面"
+        }
+    }
+
+    var detailLabel: String {
+        switch self {
+        case .mobile: return "手机视图"
+        case .desktop(let width): return "桌面 \(Self.clampedDesktopWidth(width)) px"
+        }
+    }
+
+    static func clampedDesktopWidth(_ raw: Int) -> Int {
+        min(max(raw, minDesktopWidth), maxAutoDesktopWidth)
+    }
+
+    static func snappedDesktopWidth(_ measured: Int) -> Int {
+        let clamped = clampedDesktopWidth(measured)
+        if clamped <= 1280 { return 1280 }
+        if clamped <= 1440 { return 1440 }
+        let rounded = ((clamped + 63) / 64) * 64
+        return min(rounded, maxAutoDesktopWidth)
+    }
+}
+
+struct HTMLPreviewViewportState: Equatable, Sendable {
+    var userMode: HTMLPreviewViewportMode? = nil
+    var userPinnedWidth: Bool = false
+    var lastDesktopWidth: Int = HTMLPreviewViewportMode.defaultDesktopWidth
+    var runtimeDesktopWidth: Int? = nil
+
+    var isAutoMode: Bool {
+        userMode == nil
+    }
+
+    var canAutoExpandDesktopWidth: Bool {
+        !userPinnedWidth
+    }
+
+    func resolvedMode(for html: String) -> HTMLPreviewViewportMode {
+        if let userMode {
+            switch userMode {
+            case .mobile:
+                return .mobile
+            case .desktop(let width):
+                if !userPinnedWidth, let expanded = runtimeDesktopWidth, expanded > width {
+                    return .desktop(width: HTMLPreviewViewportMode.clampedDesktopWidth(expanded))
+                }
+                return .desktop(width: HTMLPreviewViewportMode.clampedDesktopWidth(width))
+            }
+        }
+        if let detected = runtimeDesktopWidth {
+            return .desktop(width: HTMLPreviewViewportMode.clampedDesktopWidth(detected))
+        }
+        return HTMLPreviewViewportAnalyzer.suggestedMode(for: html)
+    }
+
+    mutating func toggleMode(for html: String) {
+        let current = resolvedMode(for: html)
+        userPinnedWidth = false
+        if current.isDesktop {
+            userMode = .mobile
+        } else {
+            userMode = .desktop(width: lastDesktopWidth)
+        }
+    }
+
+    mutating func selectAuto() {
+        userMode = nil
+        userPinnedWidth = false
+        runtimeDesktopWidth = nil
+    }
+
+    mutating func selectMobile() {
+        userMode = .mobile
+        userPinnedWidth = false
+    }
+
+    mutating func selectDesktop(width: Int, pinned: Bool = true) {
+        let clamped = HTMLPreviewViewportMode.clampedDesktopWidth(width)
+        lastDesktopWidth = clamped
+        userMode = .desktop(width: clamped)
+        userPinnedWidth = pinned
+    }
+
+    mutating func recordRuntimeDesktopWidth(_ width: Int) {
+        let snapped = HTMLPreviewViewportMode.snappedDesktopWidth(width)
+        if let existing = runtimeDesktopWidth, existing >= snapped {
+            return
+        }
+        runtimeDesktopWidth = snapped
+    }
+
+    mutating func resetForReload() {
+        runtimeDesktopWidth = nil
+    }
+
+    mutating func resetForNewDocument() {
+        userMode = nil
+        userPinnedWidth = false
+        runtimeDesktopWidth = nil
+    }
+}
+
+enum HTMLPreviewViewportAnalyzer {
+    private static let maxStaticScanBytes = 256 * 1024
+    private static let metaTagRegex = try! NSRegularExpression(
+        pattern: #"<meta\b[^>]*>"#,
+        options: [.caseInsensitive, .dotMatchesLineSeparators]
+    )
+    private static let viewportNameRegex = try! NSRegularExpression(
+        pattern: #"\bname\s*=\s*(?:"viewport"|'viewport'|viewport(?=[\s/>]))"#,
+        options: [.caseInsensitive]
+    )
+    private static let contentAttrRegex = try! NSRegularExpression(
+        pattern: #"\bcontent\s*=\s*(?:"([^"]*)"|'([^']*)')"#,
+        options: [.caseInsensitive, .dotMatchesLineSeparators]
+    )
+    private static let numericWidthRegex = try! NSRegularExpression(
+        pattern: #"\bwidth\s*=\s*(\d{3,4})\b"#,
+        options: [.caseInsensitive]
+    )
+    private static let styleBlockRegex = try! NSRegularExpression(
+        pattern: #"<style\b[^>]*>(.*?)</style>"#,
+        options: [.caseInsensitive, .dotMatchesLineSeparators]
+    )
+    private static let headCloseRegex = try! NSRegularExpression(
+        pattern: #"</head\s*>"#,
+        options: [.caseInsensitive]
+    )
+    private static let mediaWidthRegex = try! NSRegularExpression(
+        pattern: #"@media[^{]*?(?:(?:max|min)-width\s*:\s*(\d+)px|width\s*[<>]=?\s*(\d+)px)"#,
+        options: [.caseInsensitive, .dotMatchesLineSeparators]
+    )
+    private static let bodyOverflowHiddenRegex = try! NSRegularExpression(
+        pattern: #"(?:^|[,}\s])(?:html|body)(?:\s*,\s*(?:html|body))*\s*\{[^}]*overflow(?:-x)?\s*:\s*hidden"#,
+        options: [.caseInsensitive, .dotMatchesLineSeparators]
+    )
+    private static let bodyHeightLockedRegex = try! NSRegularExpression(
+        pattern: #"(?:^|[,}\s])(?:html|body)(?:\s*,\s*(?:html|body))*\s*\{[^}]*height\s*:\s*100(?:%|vh|dvh|svh)"#,
+        options: [.caseInsensitive, .dotMatchesLineSeparators]
+    )
+    private static let minWidthPxRegex = try! NSRegularExpression(
+        pattern: #"\bmin-width\s*:\s*(\d{3,4})px"#,
+        options: [.caseInsensitive]
+    )
+    private static let fixedWidthPxRegex = try! NSRegularExpression(
+        pattern: #"(?<![a-zA-Z-])width\s*:\s*(\d{3,4})px"#,
+        options: [.caseInsensitive]
+    )
+    private static let maxWidthPxRegex = try! NSRegularExpression(
+        pattern: #"\bmax-width\s*:\s*(\d{3,4})px"#,
+        options: [.caseInsensitive]
+    )
+
+    /// Fast static heuristic predicting whether an HTML document is a desktop-first prototype
+    /// so wide mockups open in desktop fit-to-width mode on frame 1 without a double-load flash.
+    static func suggestedMode(for raw: String) -> HTMLPreviewViewportMode {
+        let headSlice = headScanSlice(in: raw)
+        let nsHead = headSlice as NSString
+        let headRange = NSRange(location: 0, length: nsHead.length)
+        for match in metaTagRegex.matches(in: headSlice, range: headRange) {
+            let tag = nsHead.substring(with: match.range)
+            let tagRange = NSRange(location: 0, length: (tag as NSString).length)
+            guard viewportNameRegex.firstMatch(in: tag, range: tagRange) != nil,
+                  let contentMatch = contentAttrRegex.firstMatch(in: tag, range: tagRange) else {
+                continue
+            }
+            let contentRange = contentMatch.range(at: 1).location != NSNotFound
+                ? contentMatch.range(at: 1)
+                : contentMatch.range(at: 2)
+            guard contentRange.location != NSNotFound else { continue }
+            let content = (tag as NSString).substring(with: contentRange)
+            if let widthMatch = numericWidthRegex.firstMatch(
+                in: content,
+                range: NSRange(location: 0, length: (content as NSString).length)
+            ),
+               let value = Int((content as NSString).substring(with: widthMatch.range(at: 1))),
+               value >= 600 {
+                return .desktop(width: min(max(value, 960), HTMLPreviewViewportMode.maxAutoDesktopWidth))
+            }
+        }
+
+        let scanSource: String
+        if raw.utf8.count > maxStaticScanBytes {
+            scanSource = String(raw.prefix(maxStaticScanBytes))
+        } else {
+            scanSource = raw
+        }
+        let nsSource = scanSource as NSString
+        let sourceRange = NSRange(location: 0, length: nsSource.length)
+        let styleMatches = styleBlockRegex.matches(in: scanSource, range: sourceRange)
+        guard !styleMatches.isEmpty else { return .mobile }
+
+        var styles = ""
+        styles.reserveCapacity(8192)
+        for m in styleMatches {
+            let r = m.range(at: 1)
+            if r.location != NSNotFound {
+                styles.append(nsSource.substring(with: r))
+                styles.append("\n")
+            }
+        }
+        let nsStyles = styles as NSString
+        let styleRange = NSRange(location: 0, length: nsStyles.length)
+
+        var hasAnyBreakpoint = false
+        var hasMobileBreakpoint = false
+        for m in mediaWidthRegex.matches(in: styles, range: styleRange) {
+            let r = m.range(at: 1).location != NSNotFound ? m.range(at: 1) : m.range(at: 2)
+            if r.location != NSNotFound, let px = Int(nsStyles.substring(with: r)) {
+                hasAnyBreakpoint = true
+                if px <= 640 {
+                    hasMobileBreakpoint = true
+                    break
+                }
+            }
+        }
+        if hasMobileBreakpoint {
+            return .mobile
+        }
+        let hasDesktopOnlyBreakpoint = hasAnyBreakpoint
+
+        let bodyOverflowHidden = bodyOverflowHiddenRegex.firstMatch(in: styles, range: styleRange) != nil
+        let bodyHeightLocked = bodyHeightLockedRegex.firstMatch(in: styles, range: styleRange) != nil
+
+        var maxWideMinWidth = 0
+        for m in minWidthPxRegex.matches(in: styles, range: styleRange) {
+            if let px = Int(nsStyles.substring(with: m.range(at: 1))), px >= 680, px > maxWideMinWidth {
+                maxWideMinWidth = px
+            }
+        }
+
+        var maxFixedWidth = 0
+        var hasFixedSidebar = false
+        for m in fixedWidthPxRegex.matches(in: styles, range: styleRange) {
+            if let px = Int(nsStyles.substring(with: m.range(at: 1))) {
+                if px >= 760, px > maxFixedWidth {
+                    maxFixedWidth = px
+                }
+                if px >= 160 && px <= 420 {
+                    hasFixedSidebar = true
+                }
+            }
+        }
+
+        if bodyOverflowHidden && bodyHeightLocked &&
+            (hasDesktopOnlyBreakpoint || maxWideMinWidth > 0 || maxFixedWidth > 0 || hasFixedSidebar) {
+            let target = max(HTMLPreviewViewportMode.defaultDesktopWidth, max(maxWideMinWidth, maxFixedWidth))
+            return .desktop(width: HTMLPreviewViewportMode.snappedDesktopWidth(target))
+        }
+        if maxWideMinWidth > 0 {
+            return .desktop(width: HTMLPreviewViewportMode.snappedDesktopWidth(maxWideMinWidth))
+        }
+        if maxFixedWidth > 0 {
+            return .desktop(width: HTMLPreviewViewportMode.snappedDesktopWidth(maxFixedWidth))
+        }
+        if hasDesktopOnlyBreakpoint {
+            for m in maxWidthPxRegex.matches(in: styles, range: styleRange) {
+                if let px = Int(nsStyles.substring(with: m.range(at: 1))), px >= 900 {
+                    return .desktop(width: HTMLPreviewViewportMode.defaultDesktopWidth)
+                }
+            }
+        }
+        return .mobile
+    }
+
+    /// Removes existing `<meta name="viewport">` tags inside `<head>` (or leading document bytes)
+    /// without touching `<script>` template strings further down in the body.
+    static func strippingViewportMetas(in raw: String) -> String {
+        let headEndOffset = headBoundaryUTF16Offset(in: raw)
+        let nsRaw = raw as NSString
+        let searchRange = NSRange(location: 0, length: headEndOffset)
+        let matches = metaTagRegex.matches(in: raw, range: searchRange)
+        guard !matches.isEmpty else { return raw }
+
+        var viewportRanges: [NSRange] = []
+        for match in matches {
+            let tag = nsRaw.substring(with: match.range)
+            let tagRange = NSRange(location: 0, length: (tag as NSString).length)
+            if viewportNameRegex.firstMatch(in: tag, range: tagRange) != nil {
+                viewportRanges.append(match.range)
+            }
+        }
+        guard !viewportRanges.isEmpty else { return raw }
+
+        let mutable = NSMutableString(string: raw)
+        for range in viewportRanges.reversed() {
+            mutable.deleteCharacters(in: range)
+        }
+        return mutable as String
+    }
+
+    private static func headBoundaryUTF16Offset(in raw: String) -> Int {
+        let nsRaw = raw as NSString
+        let limit = min(nsRaw.length, 32_768)
+        let searchRange = NSRange(location: 0, length: limit)
+        if let close = headCloseRegex.firstMatch(in: raw, range: searchRange) {
+            return close.range.location
+        }
+        return min(nsRaw.length, 16_384)
+    }
+
+    private static func headScanSlice(in raw: String) -> String {
+        let nsRaw = raw as NSString
+        let end = headBoundaryUTF16Offset(in: raw)
+        return nsRaw.substring(to: end)
+    }
+}
+
+@MainActor
+@Observable
+final class HTMLPreviewZoomController {
+    private(set) var isZoomedIn = false
+    @ObservationIgnored weak var webView: WKWebView?
+    @ObservationIgnored private var activeMode: HTMLPreviewViewportMode = .mobile
+
+    func attach(_ webView: WKWebView, mode: HTMLPreviewViewportMode) {
+        self.webView = webView
+        self.activeMode = mode
+        syncState()
+    }
+
+    func detach(_ webView: WKWebView) {
+        if self.webView === webView {
+            self.webView = nil
+            if isZoomedIn { isZoomedIn = false }
+        }
+    }
+
+    func updateMode(_ mode: HTMLPreviewViewportMode) {
+        activeMode = mode
+        syncState()
+    }
+
+    func fitScale(for webView: WKWebView) -> CGFloat {
+        let sv = webView.scrollView
+        let viewW = webView.bounds.width
+        if case .desktop(let targetW) = activeMode, viewW > 0, targetW > 0 {
+            let expected = viewW / CGFloat(targetW)
+            let minScale = sv.minimumZoomScale
+            if minScale > 0 && minScale <= expected * 1.15 {
+                return minScale
+            }
+            return max(0.1, min(1.0, expected))
+        }
+        return max(sv.minimumZoomScale, 0.1)
+    }
+
+    func syncState() {
+        guard let webView else {
+            if isZoomedIn { isZoomedIn = false }
+            return
+        }
+        let fit = fitScale(for: webView)
+        let zoomed = webView.scrollView.zoomScale > fit * 1.12
+        if isZoomedIn != zoomed {
+            isZoomedIn = zoomed
+        }
+    }
+
+    func toggleZoom() {
+        guard let webView else { return }
+        let sv = webView.scrollView
+        let fit = fitScale(for: webView)
+        let maxScale = max(sv.maximumZoomScale, fit)
+        if sv.zoomScale > fit * 1.12 {
+            sv.setZoomScale(fit, animated: true)
+            isZoomedIn = false
+        } else {
+            let target: CGFloat = activeMode.isDesktop
+                ? min(maxScale, max(1.0, fit * 1.8))
+                : min(maxScale, max(1.8, fit * 1.8))
+            sv.setZoomScale(target, animated: true)
+            isZoomedIn = target > fit * 1.12
+        }
+    }
+
+    func resetToFit(animated: Bool) {
+        guard let webView else { return }
+        let sv = webView.scrollView
+        let fit = fitScale(for: webView)
+        if abs(sv.zoomScale - fit) > 0.01 {
+            sv.setZoomScale(fit, animated: animated)
+        }
+        let minX = -sv.adjustedContentInset.left
+        if sv.contentOffset.x > minX + 1 {
+            sv.setContentOffset(CGPoint(x: minX, y: sv.contentOffset.y), animated: animated)
+        }
+        if isZoomedIn { isZoomedIn = false }
+    }
+}
+
+enum HTMLPreviewTempFile {
+    static func write(_ html: String, suggestedName: String) -> URL? {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lever-html-\(UUID().uuidString)", isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            var base = (suggestedName as NSString).lastPathComponent
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if base.isEmpty || [".", "..", "/"].contains(base) {
+                base = "preview.html"
+            }
+            let ext = (base as NSString).pathExtension.lowercased()
+            if ext != "html" && ext != "htm" {
+                base += ".html"
+            }
+            let url = dir.appendingPathComponent(base)
+            try Data(html.utf8).write(to: url, options: [.atomic, .completeFileProtection])
+            return url
+        } catch {
+            try? FileManager.default.removeItem(at: dir)
+            return nil
+        }
+    }
+
+    static func remove(_ url: URL?) {
+        guard let url else { return }
+        try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
+    }
+}
+
+struct HTMLPreviewViewportMenuItems: View {
+    let html: String
+    @Binding var viewport: HTMLPreviewViewportState
+    var zoomController: HTMLPreviewZoomController? = nil
+
+    private var effectiveMode: HTMLPreviewViewportMode {
+        viewport.resolvedMode(for: html)
+    }
+
+    var body: some View {
+        Section("视图模式") {
+            Button {
+                Haptics.light()
+                viewport.selectAuto()
+            } label: {
+                let label = "自动识别（\(effectiveMode.detailLabel)）"
+                if viewport.isAutoMode {
+                    Label(label, systemImage: "checkmark")
+                } else {
+                    Text("自动识别")
+                }
+            }
+
+            Button {
+                Haptics.light()
+                viewport.selectMobile()
+            } label: {
+                if viewport.userMode == .mobile {
+                    Label("手机视图", systemImage: "checkmark")
+                } else {
+                    Label("手机视图", systemImage: "iphone")
+                }
+            }
+
+            ForEach(HTMLPreviewViewportMode.desktopWidthPresets, id: \.self) { width in
+                let isSelected = viewport.userPinnedWidth && viewport.userMode == .desktop(width: width)
+                Button {
+                    Haptics.light()
+                    viewport.selectDesktop(width: width, pinned: true)
+                } label: {
+                    if isSelected {
+                        Label("桌面 \(width) px", systemImage: "checkmark")
+                    } else {
+                        Label("桌面 \(width) px", systemImage: "desktopcomputer")
+                    }
+                }
+            }
+        }
+
+        if let zoomController {
+            Button {
+                Haptics.light()
+                zoomController.toggleZoom()
+            } label: {
+                Label(
+                    zoomController.isZoomedIn ? "适应屏幕宽度" : "放大阅读 (100%)",
+                    systemImage: zoomController.isZoomedIn
+                        ? "arrow.down.right.and.arrow.up.left"
+                        : "plus.magnifyingglass"
+                )
+            }
+        }
+    }
+}
+
+private final class PreviewWKWebView: WKWebView {
+    var onBoundsWidthChanged: ((CGFloat, CGFloat) -> Void)?
+    private var lastBoundsWidth: CGFloat = 0
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let width = bounds.width
+        if width > 0, abs(width - lastBoundsWidth) > 1 {
+            let previous = lastBoundsWidth
+            lastBoundsWidth = width
+            onBoundsWidthChanged?(previous, width)
+        }
+    }
+}
+
 // MARK: - Sandboxed Interactive HTML WebView (Aligned with Desktop CSP)
 
 struct SandboxedInteractiveHTMLWebView: UIViewRepresentable {
     let html: String
     let isDark: Bool
+    var currentPath: String? = nil
     var reloadToken: Int = 0
     var isFullScreen: Bool = false
+    var viewportMode: HTMLPreviewViewportMode = .mobile
+    var allowAutoPromoteToDesktop: Bool = false
+    var allowAutoExpandDesktopWidth: Bool = false
+    var zoomController: HTMLPreviewZoomController? = nil
+    var onAutoDetectDesktopWidth: ((Int) -> Void)? = nil
     let onOpenWebURL: ((URL) -> Void)?
+    var onNavigateHTML: ((String, String) -> Void)? = nil
 
+    private static let previewScheme = "lever-preview"
+    private static let previewHost = "document"
     private static let headOpenRegex = try! NSRegularExpression(
         pattern: #"<head\b[^>]*>"#,
         options: [.caseInsensitive]
@@ -528,11 +1063,147 @@ struct SandboxedInteractiveHTMLWebView: UIViewRepresentable {
     // self-contained inline scripts/styles/data-URIs allowed; zero network, forms, or frames.
     private static let cspMeta =
         "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; base-uri 'none'; form-action 'none'\">"
-    private static let viewportMeta =
-        "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1, viewport-fit=cover\">"
+
+    private static func viewportMeta(for mode: HTMLPreviewViewportMode) -> String {
+        switch mode {
+        case .mobile:
+            return "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1, minimum-scale=1, maximum-scale=5, user-scalable=yes, viewport-fit=cover\">"
+        case .desktop(let width):
+            let clamped = HTMLPreviewViewportMode.clampedDesktopWidth(width)
+            return "<meta name=\"viewport\" content=\"width=\(clamped), maximum-scale=5, user-scalable=yes, viewport-fit=cover\">"
+        }
+    }
+
+    // Runs in WKContentWorld.defaultClient so it stays isolated from page scripts and CSP.
+    private static let overflowProbeScript = """
+    (() => {
+      const doc = document.documentElement;
+      const body = document.body;
+      const vw = Math.max(window.innerWidth || 0, doc ? doc.clientWidth : 0);
+      if (vw <= 0) return { vw: 0, docW: 0, clippedW: 0 };
+      const docW = Math.max(vw, doc ? doc.scrollWidth : 0, body ? body.scrollWidth : 0);
+      let clippedW = docW;
+      const root = body || doc;
+      if (root) {
+        const queue = [root];
+        let visited = 0;
+        while (queue.length > 0 && visited < 220) {
+          const el = queue.shift();
+          visited += 1;
+          if (!el || el.nodeType !== 1) continue;
+          const cs = window.getComputedStyle(el);
+          if (cs.display === 'none' || cs.visibility === 'hidden' || cs.opacity === '0') continue;
+          if (cs.position === 'fixed') continue;
+          const rect = el.getBoundingClientRect();
+          if (rect.width <= 0 || rect.height <= 0) continue;
+          if (cs.position === 'absolute' && rect.left >= vw) continue;
+          if (rect.right > clippedW && rect.height >= 40) {
+            clippedW = rect.right;
+          }
+          const ovx = cs.overflowX;
+          if ((ovx === 'hidden' || ovx === 'clip') && rect.width >= vw * 0.55 && rect.height >= 120) {
+            const sw = el.scrollWidth;
+            if (sw > el.clientWidth + 48) {
+              const needed = Math.max(0, rect.left) + sw;
+              if (needed > clippedW) clippedW = needed;
+            }
+          }
+          const kids = el.children;
+          for (let i = 0; i < kids.length && queue.length < 220; i++) {
+            queue.push(kids[i]);
+          }
+        }
+      }
+      return { vw: Math.round(vw), docW: Math.round(docW), clippedW: Math.round(clippedW) };
+    })()
+    """
+
+    static func documentBaseURL(for currentPath: String?) -> URL? {
+        var comps = URLComponents()
+        comps.scheme = previewScheme
+        comps.host = previewHost
+        guard let raw = currentPath?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            comps.path = "/preview"
+            return comps.url
+        }
+        let slash = raw.replacingOccurrences(of: "\\", with: "/")
+        let prefix: String
+        let body: String
+        if slash.hasPrefix("~/") {
+            prefix = "/__home__/"
+            body = String(slash.dropFirst(2))
+        } else if slash.hasPrefix("/") {
+            prefix = "/__abs__/"
+            body = String(slash.dropFirst(1))
+        } else {
+            prefix = "/__rel__/"
+            body = slash
+        }
+        let segments = body.split(separator: "/", omittingEmptySubsequences: true)
+            .filter { $0 != "." }
+        guard !segments.isEmpty, !segments.contains("..") else {
+            comps.path = "/preview"
+            return comps.url
+        }
+        comps.path = prefix + segments.joined(separator: "/")
+        return comps.url
+    }
+
+    static func resolvePreviewLink(_ url: URL, baseURL: URL?) -> (path: String, fragment: String)? {
+        guard url.scheme?.lowercased() == previewScheme,
+              url.host?.lowercased() == previewHost else {
+            return nil
+        }
+        let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        let fragment = comps?.percentEncodedFragment.map { $0.isEmpty ? "" : "#\($0)" } ?? ""
+        if let queryPath = comps?.queryItems?.first(where: { $0.name == "path" })?.value {
+            return isValidHTMLPreviewPath(queryPath) ? (queryPath, fragment) : nil
+        }
+        guard let basePath = baseURL?.path else { return nil }
+        let resolvedPath = url.standardized.path
+        let mapped: String
+        if basePath.hasPrefix("/__rel__/") {
+            guard resolvedPath.hasPrefix("/__rel__/") else { return nil }
+            mapped = String(resolvedPath.dropFirst("/__rel__/".count))
+        } else if basePath.hasPrefix("/__abs__/") {
+            guard resolvedPath.hasPrefix("/__abs__/") else { return nil }
+            mapped = "/" + String(resolvedPath.dropFirst("/__abs__/".count))
+        } else if basePath.hasPrefix("/__home__/") {
+            guard resolvedPath.hasPrefix("/__home__/") else { return nil }
+            mapped = "~/" + String(resolvedPath.dropFirst("/__home__/".count))
+        } else {
+            return nil
+        }
+        return isValidHTMLPreviewPath(mapped) ? (mapped, fragment) : nil
+    }
+
+    private static func isValidHTMLPreviewPath(_ value: String) -> Bool {
+        guard !value.isEmpty,
+              value.count <= 4096,
+              !value.hasPrefix("//"),
+              !value.hasSuffix("/"),
+              !value.contains("\\"),
+              !value.contains("\0") else {
+            return false
+        }
+        if value.split(separator: "/").contains("..") {
+            return false
+        }
+        let ext = (value as NSString).pathExtension.lowercased()
+        return ext == "html" || ext == "htm"
+    }
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(onOpenWebURL: onOpenWebURL)
+        Coordinator(
+            baseURL: Self.documentBaseURL(for: currentPath),
+            viewportMode: viewportMode,
+            allowAutoPromoteToDesktop: allowAutoPromoteToDesktop,
+            allowAutoExpandDesktopWidth: allowAutoExpandDesktopWidth,
+            zoomController: zoomController,
+            onAutoDetectDesktopWidth: onAutoDetectDesktopWidth,
+            onOpenWebURL: onOpenWebURL,
+            onNavigateHTML: onNavigateHTML
+        )
     }
 
     func makeUIView(context: Context) -> WKWebView {
@@ -541,69 +1212,268 @@ struct SandboxedInteractiveHTMLWebView: UIViewRepresentable {
         config.websiteDataStore = .nonPersistent()
         config.allowsInlineMediaPlayback = true
 
-        let web = WKWebView(frame: .zero, configuration: config)
-        web.navigationDelegate = context.coordinator
-        web.uiDelegate = context.coordinator
+        let web = PreviewWKWebView(frame: .zero, configuration: config)
+        let coordinator = context.coordinator
+        web.navigationDelegate = coordinator
+        web.uiDelegate = coordinator
         web.isOpaque = false
         web.overrideUserInterfaceStyle = isDark ? .dark : .light
         web.backgroundColor = .systemBackground
         web.scrollView.backgroundColor = .systemBackground
         web.scrollView.bounces = isFullScreen
-        web.scrollView.minimumZoomScale = 0.5
-        web.scrollView.maximumZoomScale = 5.0
+        web.scrollView.bouncesZoom = true
+        web.scrollView.showsHorizontalScrollIndicator = true
+        web.scrollView.showsVerticalScrollIndicator = true
+        web.scrollView.pinchGestureRecognizer?.addTarget(
+            coordinator,
+            action: #selector(Coordinator.handlePinch(_:))
+        )
+        web.onBoundsWidthChanged = { [weak web, weak coordinator] previousWidth, newWidth in
+            guard let web, let coordinator else { return }
+            coordinator.handleBoundsWidthChanged(in: web, from: previousWidth, to: newWidth)
+        }
 
-        context.coordinator.lastHTML = html
-        context.coordinator.lastReloadToken = reloadToken
-        web.loadHTMLString(Self.prepareHTML(html), baseURL: nil)
+        let baseURL = Self.documentBaseURL(for: currentPath)
+        coordinator.baseURL = baseURL
+        coordinator.lastHTML = html
+        coordinator.lastReloadToken = reloadToken
+        coordinator.viewportMode = viewportMode
+        coordinator.loadGeneration &+= 1
+        zoomController?.attach(web, mode: viewportMode)
+        web.loadHTMLString(Self.prepareHTML(html, viewportMode: viewportMode), baseURL: baseURL)
         return web
     }
 
     func updateUIView(_ uiView: WKWebView, context: Context) {
-        context.coordinator.onOpenWebURL = onOpenWebURL
+        let baseURL = Self.documentBaseURL(for: currentPath)
+        let coordinator = context.coordinator
+        coordinator.onOpenWebURL = onOpenWebURL
+        coordinator.onNavigateHTML = onNavigateHTML
+        coordinator.onAutoDetectDesktopWidth = onAutoDetectDesktopWidth
+        coordinator.allowAutoPromoteToDesktop = allowAutoPromoteToDesktop
+        coordinator.allowAutoExpandDesktopWidth = allowAutoExpandDesktopWidth
+        coordinator.zoomController = zoomController
         uiView.overrideUserInterfaceStyle = isDark ? .dark : .light
         uiView.scrollView.bounces = isFullScreen
-        if context.coordinator.lastHTML != html || context.coordinator.lastReloadToken != reloadToken {
-            context.coordinator.lastHTML = html
-            context.coordinator.lastReloadToken = reloadToken
-            uiView.loadHTMLString(Self.prepareHTML(html), baseURL: nil)
+
+        let documentChanged = coordinator.lastHTML != html ||
+            coordinator.lastReloadToken != reloadToken ||
+            coordinator.baseURL != baseURL
+        let modeChanged = coordinator.viewportMode != viewportMode
+
+        if documentChanged {
+            coordinator.didProbePromote = false
+            coordinator.didProbeExpand = false
+        }
+
+        if documentChanged || modeChanged {
+            coordinator.baseURL = baseURL
+            coordinator.lastHTML = html
+            coordinator.lastReloadToken = reloadToken
+            coordinator.viewportMode = viewportMode
+            coordinator.hasFinishedCurrentLoad = false
+            coordinator.loadGeneration &+= 1
+            zoomController?.attach(uiView, mode: viewportMode)
+            uiView.loadHTMLString(Self.prepareHTML(html, viewportMode: viewportMode), baseURL: baseURL)
+        } else {
+            zoomController?.attach(uiView, mode: viewportMode)
         }
     }
 
     static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
+        coordinator.zoomController?.detach(uiView)
+        uiView.scrollView.pinchGestureRecognizer?.removeTarget(
+            coordinator,
+            action: #selector(Coordinator.handlePinch(_:))
+        )
+        if let previewWeb = uiView as? PreviewWKWebView {
+            previewWeb.onBoundsWidthChanged = nil
+        }
         uiView.stopLoading()
         uiView.navigationDelegate = nil
         uiView.uiDelegate = nil
     }
 
-    static func prepareHTML(_ raw: String) -> String {
-        let lower = raw.lowercased()
-        let needsViewport = !lower.contains("name=\"viewport\"") && !lower.contains("name='viewport'")
-        let injected = needsViewport ? "\(cspMeta)\(viewportMeta)" : cspMeta
-        let nsRaw = raw as NSString
-        let fullRange = NSRange(location: 0, length: nsRaw.length)
+    static func prepareHTML(
+        _ raw: String,
+        viewportMode: HTMLPreviewViewportMode = .mobile
+    ) -> String {
+        let cleaned = HTMLPreviewViewportAnalyzer.strippingViewportMetas(in: raw)
+        let injected = "\(cspMeta)\(viewportMeta(for: viewportMode))"
+        let nsCleaned = cleaned as NSString
+        let fullRange = NSRange(location: 0, length: nsCleaned.length)
 
-        if let headMatch = headOpenRegex.firstMatch(in: raw, range: fullRange) {
+        if let headMatch = headOpenRegex.firstMatch(in: cleaned, range: fullRange) {
             let insertLoc = headMatch.range.location + headMatch.range.length
-            let prefix = nsRaw.substring(to: insertLoc)
-            let suffix = nsRaw.substring(from: insertLoc)
+            let prefix = nsCleaned.substring(to: insertLoc)
+            let suffix = nsCleaned.substring(from: insertLoc)
             return "\(prefix)\(injected)\(suffix)"
         }
-        if let htmlMatch = htmlOpenRegex.firstMatch(in: raw, range: fullRange) {
+        if let htmlMatch = htmlOpenRegex.firstMatch(in: cleaned, range: fullRange) {
             let insertLoc = htmlMatch.range.location + htmlMatch.range.length
-            let prefix = nsRaw.substring(to: insertLoc)
-            let suffix = nsRaw.substring(from: insertLoc)
+            let prefix = nsCleaned.substring(to: insertLoc)
+            let suffix = nsCleaned.substring(from: insertLoc)
             return "\(prefix)<head><meta charset=\"utf-8\">\(injected)</head>\(suffix)"
         }
-        return "<!doctype html><html><head><meta charset=\"utf-8\">\(injected)</head><body>\(raw)</body></html>"
+        return "<!doctype html><html><head><meta charset=\"utf-8\">\(injected)</head><body>\(cleaned)</body></html>"
     }
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
+        var baseURL: URL?
+        var viewportMode: HTMLPreviewViewportMode
+        var allowAutoPromoteToDesktop: Bool
+        var allowAutoExpandDesktopWidth: Bool
+        weak var zoomController: HTMLPreviewZoomController?
+        var onAutoDetectDesktopWidth: ((Int) -> Void)?
         var onOpenWebURL: ((URL) -> Void)?
+        var onNavigateHTML: ((String, String) -> Void)?
         var lastHTML: String = ""
         var lastReloadToken: Int = 0
+        var loadGeneration: Int = 0
+        var hasFinishedCurrentLoad = false
+        var didProbePromote = false
+        var didProbeExpand = false
 
-        init(onOpenWebURL: ((URL) -> Void)?) {
+        init(
+            baseURL: URL?,
+            viewportMode: HTMLPreviewViewportMode,
+            allowAutoPromoteToDesktop: Bool,
+            allowAutoExpandDesktopWidth: Bool,
+            zoomController: HTMLPreviewZoomController?,
+            onAutoDetectDesktopWidth: ((Int) -> Void)?,
+            onOpenWebURL: ((URL) -> Void)?,
+            onNavigateHTML: ((String, String) -> Void)?
+        ) {
+            self.baseURL = baseURL
+            self.viewportMode = viewportMode
+            self.allowAutoPromoteToDesktop = allowAutoPromoteToDesktop
+            self.allowAutoExpandDesktopWidth = allowAutoExpandDesktopWidth
+            self.zoomController = zoomController
+            self.onAutoDetectDesktopWidth = onAutoDetectDesktopWidth
             self.onOpenWebURL = onOpenWebURL
+            self.onNavigateHTML = onNavigateHTML
+        }
+
+        @objc func handlePinch(_ recognizer: UIPinchGestureRecognizer) {
+            guard recognizer.state == .changed || recognizer.state == .ended || recognizer.state == .cancelled else {
+                return
+            }
+            Task { @MainActor [weak self] in
+                self?.zoomController?.syncState()
+            }
+        }
+
+        @MainActor
+        func handleBoundsWidthChanged(in webView: WKWebView, from previousWidth: CGFloat, to newWidth: CGFloat) {
+            guard hasFinishedCurrentLoad, newWidth > 0 else { return }
+            if case .desktop(let targetWidth) = viewportMode, targetWidth > 0 {
+                let sv = webView.scrollView
+                let shouldRefit: Bool
+                if previousWidth <= 0 {
+                    shouldRefit = true
+                } else {
+                    let prevFit = previousWidth / CGFloat(targetWidth)
+                    shouldRefit = sv.zoomScale <= max(prevFit * 1.18, sv.minimumZoomScale * 1.18)
+                }
+                if shouldRefit {
+                    DispatchQueue.main.async { [weak self, weak webView] in
+                        guard let self, let webView else { return }
+                        let expectedFit = newWidth / CGFloat(targetWidth)
+                        let targetScale = max(webView.scrollView.minimumZoomScale, min(1.0, expectedFit))
+                        if webView.scrollView.minimumZoomScale <= expectedFit * 1.15 {
+                            webView.scrollView.setZoomScale(webView.scrollView.minimumZoomScale, animated: false)
+                        } else if abs(webView.scrollView.zoomScale - targetScale) > 0.01 {
+                            webView.scrollView.setZoomScale(targetScale, animated: false)
+                        }
+                        self.zoomController?.syncState()
+                    }
+                    return
+                }
+            }
+            zoomController?.syncState()
+        }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            hasFinishedCurrentLoad = true
+            let generation = loadGeneration
+            let mode = viewportMode
+            zoomController?.attach(webView, mode: mode)
+
+            if case .desktop = mode, webView.bounds.width > 0 {
+                DispatchQueue.main.async { [weak self, weak webView] in
+                    guard let self, let webView, self.loadGeneration == generation else { return }
+                    let sv = webView.scrollView
+                    let minScale = sv.minimumZoomScale
+                    if minScale > 0, sv.zoomScale > minScale * 1.05 {
+                        sv.setZoomScale(minScale, animated: false)
+                    }
+                    self.zoomController?.syncState()
+                }
+            }
+
+            scheduleOverflowProbeIfNeeded(for: webView, mode: mode, generation: generation)
+        }
+
+        @MainActor
+        private func scheduleOverflowProbeIfNeeded(
+            for webView: WKWebView,
+            mode: HTMLPreviewViewportMode,
+            generation: Int
+        ) {
+            let shouldCheckPromote = allowAutoPromoteToDesktop && !mode.isDesktop && !didProbePromote
+            let shouldCheckExpand = allowAutoExpandDesktopWidth &&
+                mode.isDesktop &&
+                mode.desktopWidth < HTMLPreviewViewportMode.maxAutoDesktopWidth &&
+                !didProbeExpand
+            guard shouldCheckPromote || shouldCheckExpand else { return }
+
+            if shouldCheckPromote { didProbePromote = true }
+            if shouldCheckExpand { didProbeExpand = true }
+
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self, weak webView] in
+                guard let self, let webView, self.loadGeneration == generation else { return }
+                let containerW = webView.bounds.width
+                guard containerW > 0 else { return }
+                if shouldCheckPromote && containerW >= 640 { return }
+
+                webView.evaluateJavaScript(
+                    SandboxedInteractiveHTMLWebView.overflowProbeScript,
+                    in: nil,
+                    in: .defaultClient
+                ) { [weak self] result in
+                    guard case .success(let value) = result,
+                          let dict = value as? [String: Any],
+                          let vw = (dict["vw"] as? NSNumber)?.doubleValue,
+                          let docW = (dict["docW"] as? NSNumber)?.doubleValue,
+                          let clippedW = (dict["clippedW"] as? NSNumber)?.doubleValue,
+                          vw > 0 else {
+                        return
+                    }
+                    Task { @MainActor [weak self] in
+                        guard let self, self.loadGeneration == generation else { return }
+                        if shouldCheckPromote {
+                            let threshold = vw + max(48.0, vw * 0.16)
+                            if clippedW > threshold {
+                                let target = max(
+                                    HTMLPreviewViewportMode.defaultDesktopWidth,
+                                    Int(ceil(docW))
+                                )
+                                self.onAutoDetectDesktopWidth?(
+                                    HTMLPreviewViewportMode.snappedDesktopWidth(target)
+                                )
+                            }
+                        } else if shouldCheckExpand, case .desktop(let currentW) = mode {
+                            // Only expand past desktop width on true document overflow so hidden
+                            // off-screen slide-over drawers inside overflow:hidden shells don't inflate width.
+                            if docW > Double(currentW) + 32.0 {
+                                self.onAutoDetectDesktopWidth?(
+                                    HTMLPreviewViewportMode.snappedDesktopWidth(Int(ceil(docW)))
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         func webView(
@@ -618,6 +1488,27 @@ struct SandboxedInteractiveHTMLWebView: UIViewRepresentable {
             let scheme = url.scheme?.lowercased() ?? ""
             if scheme == "about" {
                 decisionHandler(.allow)
+                return
+            }
+            if scheme == SandboxedInteractiveHTMLWebView.previewScheme,
+               url.host?.lowercased() == SandboxedInteractiveHTMLWebView.previewHost {
+                let isSameDocument = url.path == baseURL?.path && url.query == nil
+                if navigationAction.navigationType == .other && isSameDocument {
+                    decisionHandler(.allow)
+                    return
+                }
+                if navigationAction.navigationType == .linkActivated {
+                    if isSameDocument, let fragment = url.fragment, !fragment.isEmpty {
+                        decisionHandler(.allow)
+                        return
+                    }
+                    if let resolved = SandboxedInteractiveHTMLWebView.resolvePreviewLink(url, baseURL: baseURL) {
+                        onNavigateHTML?(resolved.path, resolved.fragment)
+                    }
+                    decisionHandler(.cancel)
+                    return
+                }
+                decisionHandler(.cancel)
                 return
             }
             if navigationAction.navigationType == .linkActivated {
@@ -863,6 +1754,8 @@ struct InlineHTMLPreviewCard: View {
 
     @Environment(\.leverMarkdownMedia) private var media
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.openURL) private var openURL
+    @State private var navigatedLink: InlineHTMLPreviewLink?
     @State private var html: String?
     @State private var errorMessage: String?
     @State private var reloadToken = 0
@@ -870,9 +1763,23 @@ struct InlineHTMLPreviewCard: View {
     @State private var showFullScreen = false
     @State private var copiedPath = false
     @State private var presentedWebURL: PresentedWebURL?
+    @State private var viewport = HTMLPreviewViewportState()
+    @State private var zoomController = HTMLPreviewZoomController()
+
+    private var activeLink: InlineHTMLPreviewLink {
+        navigatedLink ?? link
+    }
+
+    private var activeViewportMode: HTMLPreviewViewportMode? {
+        html.map { viewport.resolvedMode(for: $0) }
+    }
+
+    private var cardPreviewHeight: CGFloat {
+        activeViewportMode?.isDesktop == true ? 260 : 340
+    }
 
     private var loadTaskID: String {
-        "\(media.device ?? "")|\(media.runId ?? "")|\(link.target.path)|\(reloadToken)"
+        "\(media.device ?? "")|\(media.runId ?? "")|\(activeLink.target.path)|\(reloadToken)"
     }
 
     var body: some View {
@@ -885,7 +1792,7 @@ struct InlineHTMLPreviewCard: View {
 
             previewBody
                 .frame(maxWidth: .infinity)
-                .frame(height: 340)
+                .frame(height: cardPreviewHeight)
         }
         .background(isUserBubble ? LeverTheme.surfaceElevated : LeverTheme.surface)
         .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
@@ -893,14 +1800,19 @@ struct InlineHTMLPreviewCard: View {
             RoundedRectangle(cornerRadius: 11, style: .continuous)
                 .strokeBorder(LeverTheme.hairlineStrong, lineWidth: 0.5)
         )
+        .onChange(of: link) { _, _ in
+            navigatedLink = nil
+            viewport.resetForNewDocument()
+        }
         .task(id: loadTaskID) {
             await loadHTML()
         }
         .fullScreenCover(isPresented: $showFullScreen) {
             FullScreenHTMLPreviewSheet(
-                link: link,
+                link: activeLink,
                 initialHTML: html,
-                onOpenInFiles: onOpenInFiles
+                initialViewport: viewport,
+                onOpenInFiles: openActiveInFiles
             )
         }
         .inAppWebSheet(url: $presentedWebURL)
@@ -908,15 +1820,40 @@ struct InlineHTMLPreviewCard: View {
 
     private var headerBar: some View {
         HStack(spacing: 2) {
-            Text(link.title)
+            Text(activeLink.title)
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(LeverTheme.inkPrimary)
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .frame(maxWidth: .infinity, alignment: .leading)
 
+            if let html, let mode = activeViewportMode {
+                Button {
+                    Haptics.light()
+                    withAnimation(.easeOut(duration: 0.18)) {
+                        viewport.toggleMode(for: html)
+                    }
+                } label: {
+                    Text(mode.shortLabel)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(LeverTheme.inkSecondary)
+                        .padding(.horizontal, 7)
+                        .frame(height: 22)
+                        .background(LeverTheme.surfacePill, in: Capsule())
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .padding(.trailing, 2)
+                .accessibilityLabel(
+                    mode.isDesktop
+                        ? "当前桌面视图，点按切换为手机视图"
+                        : "当前手机视图，点按切换为桌面视图"
+                )
+            }
+
             toolbarIconButton(systemName: "arrow.clockwise", label: "刷新") {
                 Haptics.light()
+                viewport.resetForReload()
                 forceReloadNext = true
                 reloadToken += 1
             }
@@ -927,14 +1864,22 @@ struct InlineHTMLPreviewCard: View {
             }
 
             Menu {
+                if let html {
+                    HTMLPreviewViewportMenuItems(
+                        html: html,
+                        viewport: $viewport,
+                        zoomController: zoomController
+                    )
+                    Divider()
+                }
                 Button {
                     Haptics.light()
-                    onOpenInFiles()
+                    openActiveInFiles()
                 } label: {
                     Label("在文件中打开", systemImage: "doc.text")
                 }
                 Button {
-                    UIPasteboard.general.string = link.target.rawDisplayPath
+                    UIPasteboard.general.string = activeLink.target.rawDisplayPath
                     Haptics.light()
                     copiedPath = true
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
@@ -963,15 +1908,37 @@ struct InlineHTMLPreviewCard: View {
     @ViewBuilder
     private var previewBody: some View {
         if let html {
+            let mode = viewport.resolvedMode(for: html)
             SandboxedInteractiveHTMLWebView(
                 html: html,
                 isDark: colorScheme == .dark,
+                currentPath: activeLink.target.path,
                 reloadToken: reloadToken,
                 isFullScreen: false,
+                viewportMode: mode,
+                allowAutoPromoteToDesktop: viewport.isAutoMode,
+                allowAutoExpandDesktopWidth: viewport.canAutoExpandDesktopWidth,
+                zoomController: zoomController,
+                onAutoDetectDesktopWidth: { detectedWidth in
+                    viewport.recordRuntimeDesktopWidth(detectedWidth)
+                },
                 onOpenWebURL: { url in
                     if let web = PresentedWebURL(url: url) {
                         Haptics.light()
                         presentedWebURL = web
+                    }
+                },
+                onNavigateHTML: { nextPath, fragment in
+                    Haptics.light()
+                    if nextPath == activeLink.target.path {
+                        viewport.resetForReload()
+                        forceReloadNext = true
+                        reloadToken += 1
+                    } else {
+                        self.html = nil
+                        errorMessage = nil
+                        viewport.resetForNewDocument()
+                        navigatedLink = makeInlineHTMLPreviewLink(path: nextPath, fragment: fragment)
                     }
                 }
             )
@@ -1031,13 +1998,24 @@ struct InlineHTMLPreviewCard: View {
         .accessibilityLabel(label)
     }
 
+    private func openActiveInFiles() {
+        if navigatedLink == nil {
+            onOpenInFiles()
+        } else if let url = activeLink.openableURL {
+            openURL(url)
+        } else {
+            onOpenInFiles()
+        }
+    }
+
     private func loadHTML() async {
+        let currentTarget = activeLink.target
         let shouldForce = forceReloadNext
         forceReloadNext = false
         if !shouldForce,
            let device = media.device,
            let cached = InlineHTMLPreviewCache.shared.cached(
-               for: InlineHTMLPreviewCache.shared.cacheKey(device: device, runId: media.runId, path: link.target.path)
+               for: InlineHTMLPreviewCache.shared.cacheKey(device: device, runId: media.runId, path: currentTarget.path)
            ) {
             html = cached
             errorMessage = nil
@@ -1047,7 +2025,7 @@ struct InlineHTMLPreviewCard: View {
         do {
             let fetched = try await InlineHTMLPreviewCache.shared.fetch(
                 media: media,
-                target: link.target,
+                target: currentTarget,
                 forceReload: shouldForce
             )
             guard !Task.isCancelled else { return }
@@ -1062,35 +2040,165 @@ struct InlineHTMLPreviewCard: View {
     }
 }
 
+private func makeInlineHTMLPreviewLink(path: String, fragment: String) -> InlineHTMLPreviewLink {
+    let target = ChatFileLinkTarget(
+        path: path,
+        line: nil,
+        column: nil,
+        fragment: fragment,
+        isExplicitDirectory: false,
+        rawDisplayPath: path
+    )
+    let name = (path as NSString).lastPathComponent
+    return InlineHTMLPreviewLink(
+        label: name.isEmpty ? path : name,
+        rawURL: "\(path)\(fragment)",
+        target: target
+    )
+}
+
 // MARK: - Full-Screen Interactive HTML Preview Sheet
 
-private struct FullScreenHTMLPreviewSheet: View {
-    let link: InlineHTMLPreviewLink
-    let initialHTML: String?
-    let onOpenInFiles: () -> Void
+struct FullScreenHTMLPreviewSheet: View {
+    private let link: InlineHTMLPreviewLink?
+    private let staticTitle: String
+    private let staticDisplayPath: String?
+    private let staticCurrentPath: String?
+    private let initialHTML: String?
+    private let onOpenInFiles: (() -> Void)?
+    private let onReloadStatic: (() async throws -> String)?
+    private let onNavigateStaticHTML: ((String, String) -> Void)?
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.leverMarkdownMedia) private var media
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.openURL) private var openURL
+    @State private var navigatedLink: InlineHTMLPreviewLink?
     @State private var html: String?
     @State private var errorMessage: String?
     @State private var reloadToken = 0
     @State private var forceReloadNext = false
     @State private var presentedWebURL: PresentedWebURL?
+    @State private var viewport: HTMLPreviewViewportState
+    @State private var zoomController = HTMLPreviewZoomController()
+    @State private var landscapeToken: UUID?
+    @State private var isLandscape = false
+    @State private var exportURL: URL?
+
+    init(
+        link: InlineHTMLPreviewLink,
+        initialHTML: String?,
+        initialViewport: HTMLPreviewViewportState = HTMLPreviewViewportState(),
+        onOpenInFiles: (() -> Void)? = nil
+    ) {
+        self.link = link
+        self.staticTitle = link.title
+        self.staticDisplayPath = link.target.rawDisplayPath
+        self.staticCurrentPath = link.target.path
+        self.initialHTML = initialHTML
+        self.onOpenInFiles = onOpenInFiles
+        self.onReloadStatic = nil
+        self.onNavigateStaticHTML = nil
+        _viewport = State(initialValue: initialViewport)
+    }
+
+    init(
+        title: String,
+        displayPath: String? = nil,
+        currentPath: String? = nil,
+        html: String,
+        initialViewport: HTMLPreviewViewportState = HTMLPreviewViewportState(),
+        onReload: (() async throws -> String)? = nil,
+        onNavigateHTML: ((String, String) -> Void)? = nil
+    ) {
+        self.link = nil
+        self.staticTitle = title
+        self.staticDisplayPath = displayPath
+        self.staticCurrentPath = currentPath
+        self.initialHTML = html
+        self.onOpenInFiles = nil
+        self.onReloadStatic = onReload
+        self.onNavigateStaticHTML = onNavigateHTML
+        _viewport = State(initialValue: initialViewport)
+        _html = State(initialValue: html)
+    }
+
+    private var activeLink: InlineHTMLPreviewLink? {
+        navigatedLink ?? link
+    }
+
+    private var activeTitle: String {
+        activeLink?.title ?? staticTitle
+    }
+
+    private var activeCurrentPath: String? {
+        activeLink?.target.path ?? staticCurrentPath
+    }
+
+    private var activeDisplayPath: String? {
+        activeLink?.target.rawDisplayPath ?? staticDisplayPath
+    }
+
+    private var loadTaskID: String {
+        "\(activeCurrentPath ?? staticTitle)|\(reloadToken)"
+    }
+
+    private var exportTaskID: String {
+        "\(activeTitle)|\(html?.hashValue ?? 0)"
+    }
+
+    private var canRotateOnPhone: Bool {
+        UIDevice.current.userInterfaceIdiom == .phone
+    }
 
     var body: some View {
         NavigationStack {
             Group {
                 if let html {
+                    let mode = viewport.resolvedMode(for: html)
                     SandboxedInteractiveHTMLWebView(
                         html: html,
                         isDark: colorScheme == .dark,
+                        currentPath: activeCurrentPath,
                         reloadToken: reloadToken,
                         isFullScreen: true,
+                        viewportMode: mode,
+                        allowAutoPromoteToDesktop: viewport.isAutoMode,
+                        allowAutoExpandDesktopWidth: viewport.canAutoExpandDesktopWidth,
+                        zoomController: zoomController,
+                        onAutoDetectDesktopWidth: { detectedWidth in
+                            viewport.recordRuntimeDesktopWidth(detectedWidth)
+                        },
                         onOpenWebURL: { url in
                             if let web = PresentedWebURL(url: url) {
                                 Haptics.light()
                                 presentedWebURL = web
+                            }
+                        },
+                        onNavigateHTML: { nextPath, fragment in
+                            Haptics.light()
+                            if let activeLink {
+                                if nextPath == activeLink.target.path {
+                                    viewport.resetForReload()
+                                    forceReloadNext = true
+                                    reloadToken += 1
+                                } else {
+                                    self.html = nil
+                                    errorMessage = nil
+                                    viewport.resetForNewDocument()
+                                    navigatedLink = makeInlineHTMLPreviewLink(path: nextPath, fragment: fragment)
+                                }
+                            } else if let onNavigateStaticHTML {
+                                if nextPath == staticCurrentPath {
+                                    viewport.resetForReload()
+                                    forceReloadNext = true
+                                    reloadToken += 1
+                                } else {
+                                    dismiss()
+                                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) {
+                                        onNavigateStaticHTML(nextPath, fragment)
+                                    }
+                                }
                             }
                         }
                     )
@@ -1103,6 +2211,7 @@ private struct FullScreenHTMLPreviewSheet: View {
                             .multilineTextAlignment(.center)
                             .padding(.horizontal, 24)
                         Button("重试") {
+                            viewport.resetForReload()
                             forceReloadNext = true
                             reloadToken += 1
                         }
@@ -1115,7 +2224,7 @@ private struct FullScreenHTMLPreviewSheet: View {
                         .background(LeverTheme.canvas)
                 }
             }
-            .navigationTitle(link.title)
+            .navigationTitle(activeTitle)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -1123,29 +2232,98 @@ private struct FullScreenHTMLPreviewSheet: View {
                         .foregroundStyle(LeverTheme.inkPrimary)
                 }
                 ToolbarItemGroup(placement: .primaryAction) {
-                    Button {
-                        Haptics.light()
-                        forceReloadNext = true
-                        reloadToken += 1
-                    } label: {
-                        Image(systemName: "arrow.clockwise")
+                    if let html {
+                        let mode = viewport.resolvedMode(for: html)
+                        Button {
+                            Haptics.light()
+                            viewport.toggleMode(for: html)
+                        } label: {
+                            Text(mode.shortLabel)
+                                .font(.system(size: 13, weight: .medium))
+                        }
+                        .accessibilityLabel(
+                            mode.isDesktop
+                                ? "当前桌面视图，点按切换为手机视图"
+                                : "当前手机视图，点按切换为桌面视图"
+                        )
+
+                        Button {
+                            Haptics.light()
+                            zoomController.toggleZoom()
+                        } label: {
+                            Image(
+                                systemName: zoomController.isZoomedIn
+                                    ? "arrow.down.right.and.arrow.up.left"
+                                    : "plus.magnifyingglass"
+                            )
+                        }
+                        .accessibilityLabel(zoomController.isZoomedIn ? "适应屏幕宽度" : "放大阅读")
                     }
-                    .accessibilityLabel("刷新")
+
+                    if canRotateOnPhone {
+                        Button {
+                            Haptics.light()
+                            AppOrientationLock.shared.setLandscape(!isLandscape)
+                        } label: {
+                            Image(
+                                systemName: isLandscape
+                                    ? "rectangle.portrait.rotate"
+                                    : "rectangle.landscape.rotate"
+                            )
+                        }
+                        .accessibilityLabel(isLandscape ? "切换为竖屏" : "切换为横屏")
+                    }
 
                     Menu {
-                        Button {
-                            dismiss()
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                                onOpenInFiles()
-                            }
-                        } label: {
-                            Label("在文件中打开", systemImage: "doc.text")
+                        if let html {
+                            HTMLPreviewViewportMenuItems(
+                                html: html,
+                                viewport: $viewport,
+                                zoomController: zoomController
+                            )
+                            Divider()
                         }
-                        Button {
-                            UIPasteboard.general.string = link.target.rawDisplayPath
-                            Haptics.light()
-                        } label: {
-                            Label("复制路径", systemImage: "doc.on.doc")
+
+                        if activeLink != nil || onReloadStatic != nil {
+                            Button {
+                                Haptics.light()
+                                viewport.resetForReload()
+                                forceReloadNext = true
+                                reloadToken += 1
+                            } label: {
+                                Label("刷新", systemImage: "arrow.clockwise")
+                            }
+                        }
+
+                        if let exportURL {
+                            ShareLink(item: exportURL) {
+                                Label("分享 HTML 文件", systemImage: "square.and.arrow.up")
+                            }
+                        }
+
+                        if let activeLink, onOpenInFiles != nil || activeLink.openableURL != nil {
+                            Button {
+                                let targetURL = navigatedLink != nil ? activeLink.openableURL : nil
+                                dismiss()
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                                    if let targetURL {
+                                        openURL(targetURL)
+                                    } else {
+                                        onOpenInFiles?()
+                                    }
+                                }
+                            } label: {
+                                Label("在文件中打开", systemImage: "doc.text")
+                            }
+                        }
+
+                        if let path = activeDisplayPath, !path.isEmpty {
+                            Button {
+                                UIPasteboard.general.string = path
+                                Haptics.light()
+                            } label: {
+                                Label("复制路径", systemImage: "doc.on.doc")
+                            }
                         }
                     } label: {
                         Image(systemName: "ellipsis.circle")
@@ -1154,25 +2332,62 @@ private struct FullScreenHTMLPreviewSheet: View {
                 }
             }
         }
+        .tint(LeverTheme.inkPrimary)
         .inAppWebSheet(url: $presentedWebURL)
+        .onGeometryChange(for: Bool.self) { $0.size.width > $0.size.height } action: { landscape in
+            if isLandscape != landscape {
+                isLandscape = landscape
+            }
+        }
         .onAppear {
-            if html == nil, let initialHTML {
+            if landscapeToken == nil {
+                landscapeToken = AppOrientationLock.shared.acquireLandscape()
+            }
+            if html == nil, navigatedLink == nil, let initialHTML {
                 html = initialHTML
             }
         }
-        .task(id: reloadToken) {
+        .onDisappear {
+            if let token = landscapeToken {
+                landscapeToken = nil
+                AppOrientationLock.shared.releaseLandscape(token)
+            }
+            HTMLPreviewTempFile.remove(exportURL)
+            exportURL = nil
+        }
+        .task(id: exportTaskID) {
+            HTMLPreviewTempFile.remove(exportURL)
+            exportURL = nil
+            guard let currentHTML = html else { return }
+            let suggestedName = activeTitle
+            let written = await Task.detached(priority: .utility) {
+                HTMLPreviewTempFile.write(currentHTML, suggestedName: suggestedName)
+            }.value
+            guard !Task.isCancelled else {
+                HTMLPreviewTempFile.remove(written)
+                return
+            }
+            exportURL = written
+        }
+        .task(id: loadTaskID) {
             if html != nil && !forceReloadNext { return }
             let shouldForce = forceReloadNext
             forceReloadNext = false
             errorMessage = nil
             do {
-                let fetched = try await InlineHTMLPreviewCache.shared.fetch(
-                    media: media,
-                    target: link.target,
-                    forceReload: shouldForce
-                )
-                guard !Task.isCancelled else { return }
-                html = fetched
+                if let activeLink {
+                    let fetched = try await InlineHTMLPreviewCache.shared.fetch(
+                        media: media,
+                        target: activeLink.target,
+                        forceReload: shouldForce
+                    )
+                    guard !Task.isCancelled else { return }
+                    html = fetched
+                } else if let onReloadStatic {
+                    let fetched = try await onReloadStatic()
+                    guard !Task.isCancelled else { return }
+                    html = fetched
+                }
             } catch {
                 guard !Task.isCancelled else { return }
                 if html == nil {
