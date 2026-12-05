@@ -1553,6 +1553,12 @@ button:focus-visible,
   background: var(--sidebar);
   border-bottom: 1px solid var(--border);
 }
+.workspace-panel-tools {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  flex-shrink: 0;
+}
 .workspace-divider {
   grid-column: 2;
   grid-row: 1 / -1;

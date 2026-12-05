@@ -6,7 +6,7 @@ import {
   PanelRight,
   Plus,
 } from "lucide-react";
-import { useLayoutEffect, useRef, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import {
@@ -31,6 +31,7 @@ import {
   toolbarTools,
   usePreferences,
   workspaceTools,
+  type ToolbarTool,
   type WorkspaceTool,
 } from "@/features/settings/Preferences";
 import { cn } from "@/lib/utils";
@@ -83,18 +84,21 @@ type NewTabActions = {
 
 export function WorkspaceActions({
   compact,
+  configurableTools = false,
   selected,
   gitStatus,
   extraActions,
   ...newTabActions
 }: {
   compact: boolean;
+  configurableTools?: boolean;
   selected?: WorkspaceTab;
   gitStatus?: ReactNode;
   extraActions?: ReactNode;
 } & NewTabActions) {
   const { t } = useTranslation();
   const { archived, onNewChat, onOpen } = newTabActions;
+  const toolVisibility = useToolbarToolVisibility(newTabActions.allowedTools);
   return (
     <>
       {extraActions}
@@ -112,6 +116,16 @@ export function WorkspaceActions({
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="min-w-40">
             <NewTabMenuItems {...newTabActions} />
+            {configurableTools && toolVisibility.supported.length > 0 && (
+              <>
+                <DropdownMenuSeparator />
+                <ToolbarToolsSubmenu
+                  supported={toolVisibility.supported}
+                  hidden={toolVisibility.hidden}
+                  onToggle={toolVisibility.toggle}
+                />
+              </>
+            )}
           </DropdownMenuContent>
         </DropdownMenu>
       ) : (
@@ -142,6 +156,141 @@ export function WorkspaceActions({
   );
 }
 
+const SPLIT_TOOL_BUTTON_WIDTH = 28; // size="icon-sm"
+const SPLIT_TOOL_SLOT_WIDTH = SPLIT_TOOL_BUTTON_WIDTH + 1; // + 1px flex gap
+const MIN_SPLIT_TAB_AREA_WIDTH = 148; // 1 readable tab + "+" trigger
+
+function useToolbarToolVisibility(allowedTools?: readonly WorkspaceTool[]) {
+  const {
+    preferences: { hiddenWorkspaceTools },
+    updatePreferences,
+  } = usePreferences();
+  const supported = allowedTools
+    ? toolbarTools.filter((kind) => allowedTools.includes(kind))
+    : toolbarTools;
+  const hidden = supported.filter((kind) =>
+    hiddenWorkspaceTools.includes(kind),
+  );
+  const visible = supported.filter((kind) => !hidden.includes(kind));
+  const toggle = (kind: ToolbarTool, shown: boolean) =>
+    updatePreferences({
+      hiddenWorkspaceTools: toolbarTools.filter((tool) =>
+        tool === kind ? !shown : hiddenWorkspaceTools.includes(tool),
+      ),
+    });
+  return { supported, visible, hidden, toggle };
+}
+
+function ToolbarToolButtons({
+  tools,
+  selected,
+  onOpen,
+}: {
+  tools: readonly ToolbarTool[];
+  selected?: WorkspaceTab;
+  onOpen: (tab: WorkspaceTab) => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <>
+      {tools.map((kind) => {
+        const Icon = tabIcons[kind];
+        return (
+          <Button
+            key={kind}
+            variant="ghost"
+            size="icon-sm"
+            aria-label={t(`workspace.${kind}`)}
+            title={t(`workspace.${kind}`)}
+            className={cn(
+              selected?.kind === kind && "text-foreground bg-accent",
+            )}
+            onClick={() => onOpen(toolTab(kind))}
+          >
+            <Icon />
+          </Button>
+        );
+      })}
+    </>
+  );
+}
+
+function ToolbarToolsSubmenu({
+  supported,
+  hidden,
+  onToggle,
+}: {
+  supported: readonly ToolbarTool[];
+  hidden: readonly ToolbarTool[];
+  onToggle: (kind: ToolbarTool, shown: boolean) => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <DropdownMenuSub>
+      <DropdownMenuSubTrigger>
+        {t("workspace.toolbarTools")}
+      </DropdownMenuSubTrigger>
+      <DropdownMenuSubContent className="min-w-36">
+        {supported.map((kind) => {
+          const Icon = tabIcons[kind];
+          return (
+            <DropdownMenuCheckboxItem
+              key={kind}
+              checked={!hidden.includes(kind)}
+              // Keep the menu open while arranging several tools.
+              onSelect={(event) => event.preventDefault()}
+              onCheckedChange={(shown) => onToggle(kind, shown)}
+            >
+              <Icon />
+              {t(`workspace.${kind}`)}
+            </DropdownMenuCheckboxItem>
+          );
+        })}
+      </DropdownMenuSubContent>
+    </DropdownMenuSub>
+  );
+}
+
+function measureSplitToolCapacity(
+  controls: HTMLElement,
+  layout: HTMLElement,
+): number {
+  const sideStrip = layout.querySelector<HTMLElement>(
+    ':scope > .tab-strip[data-pane="side"]',
+  );
+  const mainStrip = layout.querySelector<HTMLElement>(
+    ':scope > .tab-strip[data-pane="main"]',
+  );
+  const stacked =
+    layout.dataset.view === "split" &&
+    sideStrip != null &&
+    sideStrip.getBoundingClientRect().top >
+      layout.getBoundingClientRect().top + 1;
+  const hostStrip = stacked ? mainStrip : sideStrip;
+  const hostWidth = hostStrip?.getBoundingClientRect().width ?? 0;
+  if (hostWidth <= 0) return 0;
+
+  let fixedWidth = 6; // matches .workspace-panel-controls horizontal padding (0 3px)
+  let fixedCount = 0;
+  for (const child of controls.children) {
+    if (child instanceof HTMLElement && child.dataset.splitTools !== "true") {
+      fixedWidth += child.getBoundingClientRect().width;
+      fixedCount += 1;
+    }
+  }
+  if (fixedCount > 1) fixedWidth += fixedCount - 1;
+  const available =
+    hostWidth -
+    MIN_SPLIT_TAB_AREA_WIDTH -
+    fixedWidth -
+    (fixedCount > 0 ? 1 : 0);
+  if (available < SPLIT_TOOL_BUTTON_WIDTH) return 0;
+  return (
+    1 +
+    Math.floor((available - SPLIT_TOOL_BUTTON_WIDTH) / SPLIT_TOOL_SLOT_WIDTH)
+  );
+}
+
 function ToolbarTools({
   selected,
   gitStatus,
@@ -156,39 +305,12 @@ function ToolbarTools({
   onOpen: (tab: WorkspaceTab) => void;
 }) {
   const { t } = useTranslation();
-  const {
-    preferences: { hiddenWorkspaceTools },
-    updatePreferences,
-  } = usePreferences();
-  const supportedToolbarTools = allowedTools
-    ? toolbarTools.filter((kind) => allowedTools.includes(kind))
-    : toolbarTools;
-  const hidden = supportedToolbarTools.filter((kind) =>
-    hiddenWorkspaceTools.includes(kind),
-  );
+  const { supported, visible, hidden, toggle } =
+    useToolbarToolVisibility(allowedTools);
   const moreLabel = t("workspace.moreTools");
   return (
     <>
-      {supportedToolbarTools
-        .filter((kind) => !hidden.includes(kind))
-        .map((kind) => {
-          const Icon = tabIcons[kind];
-          return (
-            <Button
-              key={kind}
-              variant="ghost"
-              size="icon-sm"
-              aria-label={t(`workspace.${kind}`)}
-              title={t(`workspace.${kind}`)}
-              className={cn(
-                selected?.kind === kind && "text-foreground bg-accent",
-              )}
-              onClick={() => onOpen(toolTab(kind))}
-            >
-              <Icon />
-            </Button>
-          );
-        })}
+      <ToolbarToolButtons tools={visible} selected={selected} onOpen={onOpen} />
       {gitStatus}
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
@@ -251,36 +373,11 @@ function ToolbarTools({
               <DropdownMenuSeparator />
             </>
           )}
-          <DropdownMenuSub>
-            <DropdownMenuSubTrigger>
-              {t("workspace.toolbarTools")}
-            </DropdownMenuSubTrigger>
-            <DropdownMenuSubContent className="min-w-36">
-              {supportedToolbarTools.map((kind) => {
-                const Icon = tabIcons[kind];
-                return (
-                  <DropdownMenuCheckboxItem
-                    key={kind}
-                    checked={!hiddenWorkspaceTools.includes(kind)}
-                    // Keep the menu open while arranging several tools.
-                    onSelect={(event) => event.preventDefault()}
-                    onCheckedChange={(shown) =>
-                      updatePreferences({
-                        hiddenWorkspaceTools: toolbarTools.filter((tool) =>
-                          tool === kind
-                            ? !shown
-                            : hiddenWorkspaceTools.includes(tool),
-                        ),
-                      })
-                    }
-                  >
-                    <Icon />
-                    {t(`workspace.${kind}`)}
-                  </DropdownMenuCheckboxItem>
-                );
-              })}
-            </DropdownMenuSubContent>
-          </DropdownMenuSub>
+          <ToolbarToolsSubmenu
+            supported={supported}
+            hidden={hidden}
+            onToggle={toggle}
+          />
         </DropdownMenuContent>
       </DropdownMenu>
     </>
@@ -292,6 +389,7 @@ export function WorkspacePanelControls({
   visible,
   hasTabs,
   maximized,
+  selected,
   leading,
   onToggle,
   onMaximize,
@@ -301,30 +399,72 @@ export function WorkspacePanelControls({
   visible: boolean;
   hasTabs: boolean;
   maximized: boolean;
+  selected?: WorkspaceTab;
   leading?: ReactNode;
   onToggle: () => void;
   onMaximize: () => void;
 } & NewTabActions) {
   const { t } = useTranslation();
   const controls = useRef<HTMLDivElement>(null);
+  const { visible: configuredTools } = useToolbarToolVisibility(
+    newTabActions.allowedTools,
+  );
+  const splitToolsEnabled = visible && !compact && configuredTools.length > 0;
+  const [splitToolCapacity, setSplitToolCapacity] = useState(0);
+  const shownSplitTools = splitToolsEnabled
+    ? configuredTools.slice(0, splitToolCapacity)
+    : [];
+
   useLayoutEffect(() => {
     const element = controls.current;
     const layout = element?.parentElement;
     if (!element || !layout) return;
     const sync = () => {
+      if (splitToolsEnabled) {
+        const next = measureSplitToolCapacity(element, layout);
+        setSplitToolCapacity((prev) => (prev === next ? prev : next));
+      }
       layout.style.setProperty(
         "--workspace-controls-width",
         `${Math.ceil(element.getBoundingClientRect().width)}px`,
       );
     };
+    const resizeObserver = new ResizeObserver(sync);
+    const observeStrips = () => {
+      resizeObserver.disconnect();
+      resizeObserver.observe(element);
+      resizeObserver.observe(layout);
+      for (const strip of layout.querySelectorAll<HTMLElement>(
+        ":scope > .tab-strip",
+      )) {
+        resizeObserver.observe(strip);
+      }
+    };
+    // Re-attach when Agent switches replace keyed .tab-strip elements.
+    const mutationObserver = new MutationObserver(() => {
+      observeStrips();
+      sync();
+    });
+    observeStrips();
+    mutationObserver.observe(layout, { childList: true });
     sync();
-    const observer = new ResizeObserver(sync);
-    observer.observe(element);
     return () => {
-      observer.disconnect();
+      mutationObserver.disconnect();
+      resizeObserver.disconnect();
       layout.style.removeProperty("--workspace-controls-width");
     };
-  }, []);
+  }, [splitToolsEnabled, maximized, hasTabs]);
+
+  useLayoutEffect(() => {
+    const element = controls.current;
+    const layout = element?.parentElement;
+    if (!element || !layout) return;
+    layout.style.setProperty(
+      "--workspace-controls-width",
+      `${Math.ceil(element.getBoundingClientRect().width)}px`,
+    );
+  }, [shownSplitTools.length]);
+
   const sideLabel = t(
     visible ? "workspace.hideSidePane" : "workspace.showSidePane",
   );
@@ -346,6 +486,15 @@ export function WorkspacePanelControls({
   );
   return (
     <div className="workspace-panel-controls" ref={controls}>
+      {shownSplitTools.length > 0 && (
+        <div className="workspace-panel-tools" data-split-tools="true">
+          <ToolbarToolButtons
+            tools={shownSplitTools}
+            selected={selected}
+            onOpen={newTabActions.onOpen}
+          />
+        </div>
+      )}
       {leading}
       {visible && !compact && (
         <Button

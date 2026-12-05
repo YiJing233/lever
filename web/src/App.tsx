@@ -3841,6 +3841,7 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
                               agent && (
                                 <WorkspaceActions
                                   compact={split}
+                                  configurableTools={split && !compactTopic}
                                   selected={currentTab}
                                   gitStatus={
                                     !split && pane === "main"
@@ -3925,6 +3926,7 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
                         hasTabs={!!sideTab}
                         maximized={maximized}
                         compact={compactTopic}
+                        selected={sideTab}
                         leading={split ? gitStatus : undefined}
                         onToggle={() =>
                           compactTopic && sideVisible
