@@ -6,10 +6,14 @@ import {
   buildReverseWaitingMap,
   classifyTopicState,
   countTopicFilters,
+  estimateCompactTextWidth,
   extractRelatedReferences,
   matchesTopicFilter,
+  partitionActiveChatChips,
+  resolveChatStripDensity,
   shouldDefaultAggregateTopics,
   summarizeTopicDiff,
+  type ActiveChatSummary,
 } from "../src/features/chat/topicListModel.ts";
 
 test("classifyTopicState aligns active, running, and cleared semantics with AgentSidebar", () => {
@@ -370,4 +374,122 @@ test("buildActiveChatSummaries keeps current and active sibling chats with live 
   assert.equal(c1.waitingCount, 1);
   assert.equal(c1.unreadCount, 1);
   assert.equal(c2.runningCount, 1);
+});
+
+function makeActiveChat(
+  id: string,
+  title: string,
+  opts: { running?: number; activeTopics?: number; totalTopics?: number } = {},
+): ActiveChatSummary {
+  const activeTopics = opts.activeTopics ?? 1;
+  const totalTopics = opts.totalTopics ?? activeTopics;
+  return {
+    entry: {
+      chat: {
+        id,
+        agentId: "a1",
+        title,
+        source: "user",
+        createdAt: "2026-12-05T00:00:00Z",
+        updatedAt: "2026-12-05T00:00:00Z",
+      },
+      title,
+      sourceBadge: "user",
+      sourceLabel: "",
+      preview: "",
+      lastActivityAt: "2026-12-05T00:00:00Z",
+      unread: false,
+      quiet: false,
+      hasDraft: false,
+      tabState: "closed",
+      topicCount: totalTopics,
+      activeTopicCount: activeTopics,
+    },
+    runningCount: opts.running ?? 0,
+    waitingCount: 0,
+    unreadCount: 0,
+  };
+}
+
+test("partitionActiveChatChips splits wide chips cleanly and keeps selected chat visible", () => {
+  assert.ok(estimateCompactTextWidth("全部对话") > estimateCompactTextWidth("Chat"));
+
+  const items = [
+    makeActiveChat("c1", "Chat", { running: 1, activeTopics: 4 }),
+    makeActiveChat("c2", "基于当前项目，深度思考有什么新的想法并调研高 star 仓库"),
+    makeActiveChat("c3", "工作 · AI Task Triage"),
+    makeActiveChat("c4", "飞书个人号 · Larkx", { activeTopics: 2 }),
+    makeActiveChat("c5", "QA Runner 回归验证"),
+  ];
+
+  // Generous budget fits every chip without an overflow bucket.
+  const allFit = partitionActiveChatChips(items, 1200);
+  assert.equal(allFit.visible.length, 5);
+  assert.equal(allFit.hidden.length, 0);
+
+  // Constrained budget spills trailing chats into hidden while reserving +N space.
+  const spilled = partitionActiveChatChips(items, 360);
+  assert.ok(spilled.visible.length >= 1 && spilled.visible.length < items.length);
+  assert.equal(spilled.visible.length + spilled.hidden.length, items.length);
+
+  // Selecting a hidden chat promotes it into the visible slice without losing entries.
+  const hiddenTarget = spilled.hidden.at(-1)!.entry.chat.id;
+  const promoted = partitionActiveChatChips(items, 360, {
+    selectedChatId: hiddenTarget,
+  });
+  assert.ok(
+    promoted.visible.some((item) => item.entry.chat.id === hiddenTarget),
+    "selected chat should be promoted into visible chips",
+  );
+  assert.equal(promoted.visible.length + promoted.hidden.length, items.length);
+
+  // Very narrow budget keeps everything in hidden instead of producing clipped chips.
+  const tiny = partitionActiveChatChips(items, 40);
+  assert.equal(tiny.visible.length, 0);
+  assert.equal(tiny.hidden.length, items.length);
+
+  // Empty list returns empty partitions.
+  assert.deepEqual(partitionActiveChatChips([], 500), { visible: [], hidden: [] });
+});
+
+test("resolveChatStripDensity compacts progressively while staying single-row", () => {
+  const zhFilters = [
+    { label: "全部", count: 52 },
+    { label: "活跃", count: 7 },
+    { label: "运行中", count: 1 },
+    { label: "已清理", count: 45 },
+  ];
+  const base = {
+    showActiveChats: true,
+    showFilters: true,
+    showFold: true,
+    hasHistory: true,
+    hasNewAction: true,
+    filterOptions: zhFilters,
+    foldLabel: "折叠已清理",
+  };
+
+  assert.equal(resolveChatStripDensity({ ...base, headerWidth: 960 }), "chips");
+  assert.equal(resolveChatStripDensity({ ...base, headerWidth: 680 }), "scope-full");
+  assert.equal(resolveChatStripDensity({ ...base, headerWidth: 460 }), "scope-compact");
+  // Standard narrow split pane (~390px) keeps text on all 4 status filters via icon scope trigger.
+  assert.equal(resolveChatStripDensity({ ...base, headerWidth: 390 }), "scope-icon");
+  // Ultra-narrow pane (~320px) switches filters to semantic icons + counts instead of wrapping.
+  assert.equal(resolveChatStripDensity({ ...base, headerWidth: 320 }), "filters-icon");
+  assert.equal(resolveChatStripDensity({ ...base, headerWidth: 240 }), "filters-icon-bare");
+
+  // Without filters (draft / empty), scope always keeps its full readable label.
+  assert.equal(
+    resolveChatStripDensity({ ...base, showFilters: false, headerWidth: 320 }),
+    "scope-full",
+  );
+  // Standalone filter-only pane keeps fold label when wide, drops fold label before dropping filter text.
+  assert.equal(
+    resolveChatStripDensity({ ...base, showActiveChats: false, headerWidth: 420 }),
+    "scope-full",
+  );
+  assert.equal(
+    resolveChatStripDensity({ ...base, showActiveChats: false, headerWidth: 360 }),
+    "scope-compact",
+  );
 });

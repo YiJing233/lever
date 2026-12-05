@@ -445,3 +445,249 @@ export function buildActiveChatSummaries({
     unreadCount: unreadByChat.get(entry.chat.id) ?? 0,
   }));
 }
+
+/**
+ * Estimates inline text width in pixels for compact 11.5px header labels,
+ * distinguishing CJK / wide glyphs from Latin characters without DOM reflow.
+ */
+export function estimateCompactTextWidth(text: string): number {
+  let width = 0;
+  for (const ch of text) {
+    const code = ch.codePointAt(0) ?? 0;
+    width += code > 0x2e7f ? 11.8 : 6.9;
+  }
+  return width;
+}
+
+const CHIP_GAP_PX = 4;
+const OVERFLOW_TRIGGER_PX = 48;
+
+function estimateChatChipWidth(
+  item: ActiveChatSummary,
+  maxChipWidth: number,
+): number {
+  const hasIndicator =
+    item.runningCount > 0 ||
+    item.waitingCount > 0 ||
+    item.entry.status === "waiting_user" ||
+    item.unreadCount > 0 ||
+    Boolean(item.entry.unread);
+  const countWidth =
+    item.entry.topicCount > 0
+      ? 5 + String(item.entry.activeTopicCount).length * 6.8
+      : 0;
+  const chrome = 16 + 12 + 5 + (hasIndicator ? 10 : 0) + countWidth + 4;
+  return Math.min(
+    maxChipWidth,
+    Math.ceil(chrome + estimateCompactTextWidth(item.entry.title)),
+  );
+}
+
+/**
+ * Splits active sibling chats into inline chips that fit within `budgetPx`
+ * and overflow items tucked behind a `+N` menu, keeping the selected single
+ * chat visible whenever at least one chip slot exists.
+ */
+export function partitionActiveChatChips(
+  items: readonly ActiveChatSummary[],
+  budgetPx: number,
+  {
+    selectedChatId,
+    maxChipWidth = 176,
+  }: { selectedChatId?: string; maxChipWidth?: number } = {},
+): { visible: ActiveChatSummary[]; hidden: ActiveChatSummary[] } {
+  if (items.length === 0) return { visible: [], hidden: [] };
+  const budget = Math.max(0, budgetPx);
+  const widths = new Map<string, number>();
+  for (const item of items) {
+    widths.set(item.entry.chat.id, estimateChatChipWidth(item, maxChipWidth));
+  }
+  const widthOf = (item: ActiveChatSummary) =>
+    widths.get(item.entry.chat.id) ?? maxChipWidth;
+
+  const visible: ActiveChatSummary[] = [];
+  const hidden: ActiveChatSummary[] = [];
+  let used = 0;
+
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    const w = widthOf(item);
+    const hasMore = i < items.length - 1;
+    const overflowReserve = hasMore ? OVERFLOW_TRIGGER_PX : 0;
+    const gap = visible.length > 0 ? CHIP_GAP_PX : 0;
+    if (used + gap + w + overflowReserve <= budget) {
+      visible.push(item);
+      used += gap + w;
+    } else {
+      hidden.push(...items.slice(i));
+      break;
+    }
+  }
+
+  if (
+    visible.length === 0 &&
+    hidden.length > 0 &&
+    budget >= (hidden.length > 1 ? 96 + OVERFLOW_TRIGGER_PX : 80)
+  ) {
+    visible.push(hidden.shift()!);
+  }
+
+  if (selectedChatId && visible.length > 0) {
+    const hiddenIdx = hidden.findIndex(
+      (item) => item.entry.chat.id === selectedChatId,
+    );
+    if (hiddenIdx !== -1) {
+      const selected = hidden[hiddenIdx];
+      const displaced = visible.pop()!;
+      visible.push(selected);
+      hidden.splice(hiddenIdx, 1, displaced);
+
+      const totalUsed = () =>
+        visible.reduce(
+          (sum, item, idx) => sum + widthOf(item) + (idx > 0 ? CHIP_GAP_PX : 0),
+          0,
+        ) + (hidden.length > 0 ? CHIP_GAP_PX + OVERFLOW_TRIGGER_PX : 0);
+
+      while (visible.length > 1 && totalUsed() > budget) {
+        const dropIdx = visible.findIndex(
+          (item) => item.entry.chat.id !== selectedChatId,
+        );
+        if (dropIdx === -1) break;
+        hidden.unshift(visible.splice(dropIdx, 1)[0]);
+      }
+    }
+  }
+
+  return { visible, hidden };
+}
+
+export type ChatStripDensity =
+  | "chips"
+  | "scope-full"
+  | "scope-compact"
+  | "scope-icon"
+  | "filters-icon"
+  | "filters-icon-bare";
+
+export const WIDE_CHIPS_BREAKPOINT = 880;
+export const FOLD_LABEL_WIDE_BREAKPOINT = 1080;
+
+/**
+ * Picks the tightest necessary single-row presentation for `ChatActiveStrip`
+ * so all four topic-status filters stay directly clickable without wrapping
+ * onto a second row or collapsing into a dropdown menu.
+ */
+export function resolveChatStripDensity({
+  headerWidth,
+  showActiveChats,
+  showFilters,
+  showFold,
+  hasHistory,
+  hasNewAction,
+  filterOptions,
+  foldLabel,
+}: {
+  headerWidth: number | null;
+  showActiveChats: boolean;
+  showFilters: boolean;
+  showFold: boolean;
+  hasHistory: boolean;
+  hasNewAction: boolean;
+  filterOptions: readonly { label: string; count: number }[];
+  foldLabel: string;
+}): ChatStripDensity {
+  if (headerWidth === null) return "scope-full";
+  if (showActiveChats && headerWidth >= WIDE_CHIPS_BREAKPOINT) return "chips";
+  if (!showFilters) return "scope-full";
+
+  const actionsW = showActiveChats
+    ? (hasHistory ? 24 : 0) +
+      (hasNewAction ? 24 : 0) +
+      (hasHistory && hasNewAction ? 2 : 0)
+    : 0;
+  const foldIconW = showFold ? 24 : 0;
+  const foldLabelW = showFold
+    ? Math.ceil(estimateCompactTextWidth(foldLabel) + 32)
+    : 0;
+
+  const textFiltersNormalW = filterOptions.reduce(
+    (sum, opt) =>
+      sum +
+      Math.ceil(
+        estimateCompactTextWidth(opt.label) +
+          String(opt.count).length * 6.8 +
+          22,
+      ),
+    10,
+  );
+  const textFiltersCompactW = filterOptions.reduce(
+    (sum, opt) =>
+      sum +
+      Math.ceil(
+        estimateCompactTextWidth(opt.label) * 0.94 +
+          String(opt.count).length * 6.4 +
+          15,
+      ),
+    8,
+  );
+  const iconFiltersCountW = filterOptions.reduce(
+    (sum, opt) => sum + Math.ceil(24 + String(opt.count).length * 6.4),
+    8,
+  );
+
+  // Standalone filter-only pane (no scope switcher or history/new buttons).
+  if (!showActiveChats) {
+    const pad = 24;
+    if (textFiltersNormalW + (showFold ? foldLabelW + 8 : 0) + pad <= headerWidth) {
+      return "scope-full";
+    }
+    if (textFiltersCompactW + (showFold ? foldIconW + 6 : 0) + 18 <= headerWidth) {
+      return "scope-compact";
+    }
+    if (iconFiltersCountW + (showFold ? foldIconW + 4 : 0) + 14 <= headerWidth) {
+      return "filters-icon";
+    }
+    return "filters-icon-bare";
+  }
+
+  const sepW = actionsW > 0 ? 15 : 0;
+  // 1) Full scope trigger (readable title + count) + normal text filters.
+  const fullNeed =
+    120 +
+    textFiltersNormalW +
+    (showFold ? foldIconW + 6 : 0) +
+    sepW +
+    actionsW +
+    40;
+  if (headerWidth >= fullNeed) return "scope-full";
+
+  // 2) Compact scope trigger (readable title without redundant count) + tight text filters.
+  const compactNeed =
+    92 +
+    textFiltersCompactW +
+    (showFold ? foldIconW + 4 : 0) +
+    actionsW +
+    28;
+  if (headerWidth >= compactNeed) return "scope-compact";
+
+  // 3) Icon-only scope trigger ([icon · ▾]) while preserving full readable text on all 4 filters.
+  const scopeIconNeed =
+    46 +
+    textFiltersCompactW +
+    (showFold ? foldIconW + 4 : 0) +
+    actionsW +
+    26;
+  if (headerWidth >= scopeIconNeed) return "scope-icon";
+
+  // 4) Icon-only scope trigger + semantic icon + count on all 4 filters.
+  const iconFilterNeed =
+    46 +
+    iconFiltersCountW +
+    (showFold ? foldIconW + 4 : 0) +
+    actionsW +
+    22;
+  if (headerWidth >= iconFilterNeed) return "filters-icon";
+
+  // 5) Extreme narrow fallback: icon-only scope + bare semantic icons for all 4 filters.
+  return "filters-icon-bare";
+}
