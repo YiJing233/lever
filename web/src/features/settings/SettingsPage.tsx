@@ -24,6 +24,7 @@ import {
   Sun,
   TrendingUp,
   X,
+  Zap,
 } from "lucide-react";
 import { toast } from "sonner";
 import { api, queryClient } from "@/api/client";
@@ -139,6 +140,13 @@ import {
 } from "./DesktopTraySettings";
 import type { DesktopUpdatesController } from "./useDesktopUpdates";
 import { UsageStatsPage } from "@/features/usage/UsageStatsPage";
+import {
+  defaultChangeActionSettings,
+  useChangeActionSettings,
+  useResolvedGlobalChangeActions,
+  useSaveChangeActionSettings,
+} from "@/features/diff/changeActions";
+import { ChangeActionsEditor } from "@/features/diff/ChangeActionsEditor";
 
 const sectionGroups = [
   {
@@ -260,6 +268,11 @@ const sectionGroups = [
           "suggestions",
           "chooseSuggestion",
         ],
+      },
+      {
+        id: "changeActions",
+        icon: Zap,
+        fields: ["changeActionsDescription"],
       },
     ],
   },
@@ -394,6 +407,7 @@ export function SettingsPage({
   overview,
   providerTarget,
   generalTarget,
+  changeActionsTarget,
   updatesTarget,
   usageStatsTarget,
   desktopUpdates,
@@ -414,11 +428,13 @@ export function SettingsPage({
       | "permissionSettings"
       | "questionSettings"
       | "autoRetrySettings"
+      | "changeActionSettings"
     >,
     Error
   >;
   providerTarget?: { id?: string; pluginId?: string };
   generalTarget?: number;
+  changeActionsTarget?: number;
   updatesTarget?: number;
   usageStatsTarget?: number;
   desktopUpdates?: DesktopUpdatesController;
@@ -434,11 +450,13 @@ export function SettingsPage({
   const [section, setSection] = useState<Section>(
     providerTarget
       ? "providers"
-      : usageStatsTarget
-        ? "usageStats"
-        : updatesTarget && isMyGo()
-          ? "updates"
-          : "general",
+      : changeActionsTarget
+        ? "changeActions"
+        : usageStatsTarget
+          ? "usageStats"
+          : updatesTarget && isMyGo()
+            ? "updates"
+            : "general",
   );
   const [providerId, setProviderId] = useState(providerTarget?.id);
   const [providerPlugin, setProviderPlugin] = useState(
@@ -476,6 +494,13 @@ export function SettingsPage({
       if (innerWidth < 760) setSidebar(false);
     }
   }, [generalTarget]);
+  useEffect(() => {
+    if (changeActionsTarget) {
+      setSection("changeActions");
+      setSearch("");
+      if (innerWidth < 760) setSidebar(false);
+    }
+  }, [changeActionsTarget]);
   const language = useMutation({ mutationFn: changeLanguage });
   const preference = useMutation({
     mutationFn: async (patch: Parameters<typeof updatePreferences>[0]) =>
@@ -531,6 +556,14 @@ export function SettingsPage({
   const sandboxStatusQuery = useSandboxStatus(visible);
   const saveSandboxSettings = useSaveSandboxSettings();
   const sandboxStatus = sandboxStatusQuery.data ?? defaultSandboxStatus;
+  const changeActionsQuery = useChangeActionSettings(visible);
+  const saveChangeActions = useSaveChangeActionSettings();
+  const changeActionSettings =
+    changeActionsQuery.data ??
+    overview.data?.changeActionSettings ??
+    defaultChangeActionSettings;
+  const resolvedGlobalChangeActions =
+    useResolvedGlobalChangeActions(changeActionSettings);
   const questionTimeoutChoices = questionTimeoutPresets.includes(
     questionSettings.timeoutSeconds as (typeof questionTimeoutPresets)[number],
   )
@@ -1245,6 +1278,37 @@ export function SettingsPage({
                   }
                 />
               </SettingsRow>
+            </SettingsGroup>
+            <p className="settings-note">{t("settings.autoSave")}</p>
+          </>
+        );
+      case "changeActions":
+        return (
+          <>
+            <SettingsGroup title={t("settings.changeActions")}>
+              <div className="space-y-3 p-3.5">
+                <p className="text-xs leading-relaxed text-muted-foreground">
+                  {t("settings.changeActionsDescription")}
+                </p>
+                <ChangeActionsEditor
+                  scope="global"
+                  actions={resolvedGlobalChangeActions}
+                  customized={!!changeActionSettings.customized}
+                  disabled={saveChangeActions.isPending}
+                  onChange={(actions) =>
+                    saveChangeActions.mutate(
+                      { customized: true, actions },
+                      { onError: (error) => toast.error(error.message) },
+                    )
+                  }
+                  onReset={() =>
+                    saveChangeActions.mutate(
+                      { customized: false, actions: [] },
+                      { onError: (error) => toast.error(error.message) },
+                    )
+                  }
+                />
+              </div>
             </SettingsGroup>
             <p className="settings-note">{t("settings.autoSave")}</p>
           </>

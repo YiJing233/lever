@@ -319,6 +319,10 @@ ORDER BY r.sequence`)
 	if err != nil {
 		return o, err
 	}
+	o.ChangeActionSettings, err = changeActionSettings(ctx, tx)
+	if err != nil {
+		return o, err
+	}
 	o.LastSelection, err = lastRuntimeSelection(ctx, tx)
 	if err != nil {
 		return o, err
@@ -474,10 +478,16 @@ func (a *App) saveAgentLocked(ctx context.Context, agent model.Agent, afterSave 
 		}
 		p.Scope = cloneScope(project.Scope)
 		p.WorktreeSetup = cloneSetup(project.WorktreeSetup)
+		p.ChangeActions = cloneChangeActions(project.ChangeActions)
 	} else {
 		if err := a.normalizeScopeAndSetup(&p.Scope, p.WorktreeSetup); err != nil {
 			return agent, err
 		}
+		normalizedActions, err := normalizeScopedChangeActions(p.ChangeActions)
+		if err != nil {
+			return agent, err
+		}
+		p.ChangeActions = normalizedActions
 	}
 	skills := map[string]bool{}
 	for i, path := range p.Skills {

@@ -1490,6 +1490,23 @@ export interface AutoRetrySettings {
   maxTransientRetries: number /* int */;
   waitForUsageReset: boolean;
 }
+export const ChangeActionModeFill = "fill";
+export const ChangeActionModeSend = "send";
+export type ChangeActionMode = typeof ChangeActionModeFill | typeof ChangeActionModeSend;
+export const MaxChangeActions = 30;
+export const MaxChangeActionLabel = 60;
+export const MaxChangeActionPrompt = 16 << 10;
+export interface ChangeAction {
+  id: string;
+  label: string;
+  prompt: string;
+  mode?: '' | 'fill' | 'send';
+  enabled: boolean;
+}
+export interface ChangeActionSettings {
+  customized: boolean;
+  actions: ChangeAction[];
+}
 export interface DelegationRule {
   deviceId?: string;
   agentId: string;
@@ -1507,6 +1524,7 @@ export interface Project extends Scope {
   id: string;
   name: string;
   worktreeSetup?: { [key: string]: string}; // Keyed by the Git common directory.
+  changeActions?: ChangeAction[];
   createdAt: string;
   updatedAt: string;
 }
@@ -1531,6 +1549,7 @@ export interface Profile extends Scope {
   maxDelegationDepth?: number /* int */;
   delegationWaitMode?: '' | 'async' | 'auto';
   worktreeSetup?: { [key: string]: string}; // Keyed by the Git common directory.
+  changeActions?: ChangeAction[];
   taskConcurrency?: number /* int */;
   taskStartIntervalMinutes?: number /* int */;
   taskQueuePaused?: boolean;
@@ -2484,6 +2503,7 @@ export interface Overview {
   permissionSettings: PermissionSettings;
   questionSettings: QuestionSettings;
   autoRetrySettings: AutoRetrySettings;
+  changeActionSettings: ChangeActionSettings;
   lastSelection?: Selection;
   dataDir: string;
   homeDir: string;

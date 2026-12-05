@@ -415,6 +415,13 @@ export function connectEvents(_after: number, onEvent?: (event: Event) => void) 
       void queryClient.invalidateQueries({ queryKey: ["overview"] });
       return;
     }
+    if (event.type === "change-actions-settings") {
+      void queryClient.invalidateQueries({
+        queryKey: ["change-actions-settings"],
+      });
+      void queryClient.invalidateQueries({ queryKey: ["overview"] });
+      return;
+    }
     if (event.type === "task-views") {
       void queryClient.invalidateQueries({ queryKey: ["task-views"] });
       return;

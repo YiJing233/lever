@@ -865,12 +865,31 @@ export function ComposerInput({
       !editor ||
       disabled ||
       !insertion ||
-      (insertion.kind !== "reply" && insertion.kind !== "reference") ||
+      (insertion.kind !== "reply" &&
+        insertion.kind !== "reference" &&
+        !(insertion.kind === "quickAction" && insertion.mode === "fill")) ||
       inserted.current === insertion.id
     )
       return;
     inserted.current = insertion.id;
     const doc = editor.state.doc;
+    if (insertion.kind === "quickAction" && insertion.mode === "fill") {
+      const nodes = textPrompt(insertion.text).content ?? [];
+      const isEmpty =
+        doc.childCount === 1 &&
+        doc.firstChild?.type.name === "paragraph" &&
+        doc.firstChild.content.size === 0;
+      const chain = editor.chain();
+      if (isEmpty) {
+        chain.insertContentAt({ from: 0, to: doc.content.size }, nodes);
+      } else {
+        chain.insertContentAt(doc.content.size, nodes);
+      }
+      chain.focus("end").run();
+      onCommand("chat");
+      composer.inserted(key, insertion.id);
+      return;
+    }
     if (insertion.kind === "reply") {
       editor
         .chain()
@@ -881,6 +900,7 @@ export function ComposerInput({
       composer.inserted(key, insertion.id);
       return;
     }
+    if (insertion.kind !== "reference") return;
     const inline = [
       ...(doc.lastChild?.content.size ? [{ type: "text", text: " " }] : []),
       { type: "reference", attrs: { reference: insertion.reference } },

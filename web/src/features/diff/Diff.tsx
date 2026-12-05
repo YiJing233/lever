@@ -116,6 +116,7 @@ import {
   ReviewControls,
   type ReviewAnnotationMetadata,
 } from "./ReviewAnnotation";
+import { ChangeActionMenu } from "./ChangeActionControls";
 
 const defaults = {
   split: false,
@@ -1188,6 +1189,17 @@ export default function Diff({
             </div>
           )}
           <div className="diff-toolbar-end">
+            {canFeedback && root && (
+              <ChangeActionMenu
+                scopedActions={agent.profile.changeActions}
+                target={feedbackTarget}
+                promptContext={{
+                  multiRoot: agent.profile.roots.length > 1,
+                  repoName: rootName(root),
+                  rootPath: root.path,
+                }}
+              />
+            )}
             <ReviewControls
               comments={sortedComments}
               outdatedIds={outdatedIds}

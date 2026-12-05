@@ -249,6 +249,12 @@ import { GitStatusControl } from "@/features/diff/GitStatusControl";
 import { useGitRoots } from "@/features/diff/useGitRoots";
 import type { DiffTarget } from "@/features/diff/useGitSummary";
 import type { DiffFeedbackTarget } from "@/features/diff/reviewDraft";
+import {
+  ChangeActionsContext,
+  defaultChangeActionSettings,
+  type ChangeActionDispatch,
+} from "@/features/diff/changeActions";
+import { ChangeActionsDialog } from "@/features/diff/ChangeActionsDialog";
 
 import {
   closeTerminals,
@@ -529,6 +535,10 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
     pluginId?: string;
   }>();
   const [generalSettingsTarget, setGeneralSettingsTarget] = useState(0);
+  const [changeActionsDialog, setChangeActionsDialog] = useState<{
+    open: boolean;
+    agentId?: string;
+  }>({ open: false });
   const [updatesTarget, setUpdatesTarget] = useState(0);
   const [usageStatsTarget, setUsageStatsTarget] = useState(0);
   const openGeneralSettings = useCallback(() => {
@@ -2290,93 +2300,92 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
     setPage("agents");
     requestReveal({ tabId: parentTabId, topicId: sessionId });
   }
+  async function openFeedbackComposer(
+    target: DiffFeedbackTarget,
+  ): Promise<string> {
+    if (target.sessionId) {
+      const view = await queryClient.fetchQuery(
+        sessionQuery(target.sessionId),
+      );
+      const { session } = view;
+      choose(session.agentId);
+      if (session.kind === "topic") openTopic(view);
+      else {
+        const chat = overview.data?.chats.find(
+          (item) => item.id === session.chatId,
+        );
+        if (!chat) throw new Error(t("composer.sourceUnavailable"));
+        openChat(session.chatId, session.agentId, displayChatTitle(chat, t));
+      }
+      return session.kind === "topic" ? session.id : session.chatId;
+    }
+
+    const targetWorkspace = workspaceFor(target.agentId);
+    const tabs = targetWorkspace?.tabs ?? [];
+    const openChatForReply = (chatId: string) => {
+      const draftId = draftChatId(target.agentId);
+      if (chatId === draftId) {
+        newChat(target.agentId, "main");
+        return draftId;
+      }
+      const chat = overview.data?.chats.find((item) => item.id === chatId);
+      if (!chat) return undefined;
+      openChat(chat.id, chat.agentId, displayChatTitle(chat, t));
+      return chat.id;
+    };
+
+    let composerKey = target.chatId
+      ? openChatForReply(target.chatId)
+      : undefined;
+    if (!composerKey) {
+      const openConversationTab =
+        tabs.find((tab) => tab.kind === "chats") ??
+        tabs.find(
+          (tab) =>
+            tab.kind === "chat" && tab.id === targetWorkspace?.lastChatId,
+        ) ??
+        tabs.find(
+          (tab) =>
+            tab.kind === "chat" ||
+            tab.kind === "draft" ||
+            tab.kind === "topic",
+        );
+      if (openConversationTab?.kind === "topic") {
+        const view = await queryClient.fetchQuery(
+          sessionQuery(openConversationTab.topic.sessionId),
+        );
+        choose(view.session.agentId);
+        openTopic(view);
+        composerKey = view.session.id;
+      } else if (openConversationTab?.kind === "chats") {
+        const hubChat =
+          openConversationTab.chatMode === "draft"
+            ? draftChatId(target.agentId)
+            : openConversationTab.chatMode === "all"
+              ? (openConversationTab.sendChatId ?? openConversationTab.chatId)
+              : openConversationTab.chatId;
+        if (hubChat) composerKey = openChatForReply(hubChat);
+      } else if (openConversationTab) {
+        composerKey = openChatForReply(openConversationTab.id);
+      }
+    }
+    if (!composerKey) {
+      const preferred = agentActivity
+        ? preferredAgentChat(agentActivity.chats, target.agentId)
+        : undefined;
+      composerKey =
+        (preferred && openChatForReply(preferred.id)) ||
+        openChatForReply(draftChatId(target.agentId));
+    }
+    if (!composerKey) throw new Error(t("composer.sourceUnavailable"));
+    return composerKey;
+  }
   async function replyToDiff(
     target: DiffFeedbackTarget,
     content: JSONContent[],
   ) {
     try {
-      if (target.sessionId) {
-        const view = await queryClient.fetchQuery(
-          sessionQuery(target.sessionId),
-        );
-        const { session } = view;
-        const tabs = workspaceFor(session.agentId)?.tabs ?? [];
-        choose(session.agentId);
-        if (session.kind === "topic") openTopic(view);
-        else {
-          const chat = overview.data?.chats.find(
-            (item) => item.id === session.chatId,
-          );
-          if (!chat) throw new Error(t("composer.sourceUnavailable"));
-          openChat(session.chatId, session.agentId, displayChatTitle(chat, t));
-        }
-        insertIntoComposer({
-          id: crypto.randomUUID(),
-          composer: session.kind === "topic" ? session.id : session.chatId,
-          kind: "reply",
-          content,
-        });
-        return;
-      }
-
-      const targetWorkspace = workspaceFor(target.agentId);
-      const tabs = targetWorkspace?.tabs ?? [];
-      const openChatForReply = (chatId: string) => {
-        const draftId = draftChatId(target.agentId);
-        if (chatId === draftId) {
-          newChat(target.agentId, "main");
-          return draftId;
-        }
-        const chat = overview.data?.chats.find((item) => item.id === chatId);
-        if (!chat) return undefined;
-        openChat(chat.id, chat.agentId, displayChatTitle(chat, t));
-        return chat.id;
-      };
-
-      let composerKey = target.chatId
-        ? openChatForReply(target.chatId)
-        : undefined;
-      if (!composerKey) {
-        const openConversationTab =
-          tabs.find((tab) => tab.kind === "chats") ??
-          tabs.find(
-            (tab) =>
-              tab.kind === "chat" && tab.id === targetWorkspace?.lastChatId,
-          ) ??
-          tabs.find(
-            (tab) =>
-              tab.kind === "chat" ||
-              tab.kind === "draft" ||
-              tab.kind === "topic",
-          );
-        if (openConversationTab?.kind === "topic") {
-          const view = await queryClient.fetchQuery(
-            sessionQuery(openConversationTab.topic.sessionId),
-          );
-          choose(view.session.agentId);
-          openTopic(view);
-          composerKey = view.session.id;
-        } else if (openConversationTab?.kind === "chats") {
-          const hubChat =
-            openConversationTab.chatMode === "draft"
-              ? draftChatId(target.agentId)
-              : openConversationTab.chatMode === "all"
-                ? (openConversationTab.sendChatId ?? openConversationTab.chatId)
-                : openConversationTab.chatId;
-          if (hubChat) composerKey = openChatForReply(hubChat);
-        } else if (openConversationTab) {
-          composerKey = openChatForReply(openConversationTab.id);
-        }
-      }
-      if (!composerKey) {
-        const preferred = agentActivity
-          ? preferredAgentChat(agentActivity.chats, target.agentId)
-          : undefined;
-        composerKey =
-          (preferred && openChatForReply(preferred.id)) ||
-          openChatForReply(draftChatId(target.agentId));
-      }
-      if (!composerKey) throw new Error(t("composer.sourceUnavailable"));
+      const composerKey = await openFeedbackComposer(target);
       insertIntoComposer({
         id: crypto.randomUUID(),
         composer: composerKey,
@@ -2388,6 +2397,52 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
       throw error;
     }
   }
+  const runChangeAction = useEventCallback(
+    async ({ target, text, mode }: ChangeActionDispatch) => {
+      try {
+        const composerKey = await openFeedbackComposer(target);
+        setPage("agents");
+        insertIntoComposer({
+          id: crypto.randomUUID(),
+          composer: composerKey,
+          kind: "quickAction",
+          text,
+          mode,
+        });
+      } catch (error) {
+        toast.error(
+          error instanceof Error ? error.message : String(error),
+        );
+      }
+    },
+  );
+  const openChangeActionsManager = useEventCallback((agentId?: string) => {
+    setChangeActionsDialog({ open: true, agentId });
+  });
+  const changeActionsValue = useMemo(
+    () => ({
+      settings:
+        overview.data?.changeActionSettings ?? defaultChangeActionSettings,
+      runAction: (dispatch: ChangeActionDispatch) => {
+        void runChangeAction(dispatch);
+      },
+      openManager: isHub ? undefined : openChangeActionsManager,
+    }),
+    [
+      isHub,
+      overview.data?.changeActionSettings,
+      openChangeActionsManager,
+      runChangeAction,
+    ],
+  );
+  const changeActionsDialogAgent = changeActionsDialog.agentId
+    ? agents.find((item) => item.id === changeActionsDialog.agentId)
+    : undefined;
+  const changeActionsDialogProject = changeActionsDialogAgent?.profile.projectId
+    ? (overview.data?.projects ?? []).find(
+        (item) => item.id === changeActionsDialogAgent.profile.projectId,
+      )
+    : undefined;
   function closeWorkspaceTabs(
     tabs: WorkspaceTabTarget[],
     restoreFocus = false,
@@ -3004,7 +3059,11 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
       <GitStatusControl
         key={JSON.stringify([gitAgent.id, gitSessionId])}
         agent={gitAgent}
+        chatId={gitConversation?.chatId}
         sessionId={gitSessionId}
+        actionSessionId={
+          activeTab?.kind !== "shared" ? activeSessionId : undefined
+        }
         primaryRootId={
           gitConversation?.primaryRootId || gitAgent.profile.primaryRootId
         }
@@ -3197,7 +3256,8 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
 
   const workbenchContent = (
     <ComposerContext.Provider value={composer}>
-      <DiffNavigation.Provider value={openTurnChanges}>
+        <ChangeActionsContext.Provider value={changeActionsValue}>
+        <DiffNavigation.Provider value={openTurnChanges}>
         <WorkbenchShell
           className={isHub ? "hub-workbench-shell" : undefined}
           customNavigation={hub?.renderNavigation}
@@ -4550,7 +4610,22 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
             </>
           )}
         </WorkbenchShell>
-      </DiffNavigation.Provider>
+        {!isHub && (
+          <ChangeActionsDialog
+            open={changeActionsDialog.open}
+            onOpenChange={(open) =>
+              setChangeActionsDialog((prev) => ({ ...prev, open }))
+            }
+            agent={changeActionsDialogAgent}
+            project={changeActionsDialogProject}
+            settings={
+              overview.data?.changeActionSettings ??
+              defaultChangeActionSettings
+            }
+          />
+        )}
+        </DiffNavigation.Provider>
+      </ChangeActionsContext.Provider>
     </ComposerContext.Provider>
   );
   return (

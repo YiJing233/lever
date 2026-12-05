@@ -82,6 +82,7 @@ import {
 } from "./PendingQuestionPanel";
 import { groupResolvedQuestionsByRun } from "./questionState";
 import { RunContent } from "./RunContent";
+import { findLatestChangeRunId } from "@/features/diff/changeActions";
 import { canContinueRun } from "./runControls";
 import {
   conversationDraftKey,
@@ -1388,6 +1389,10 @@ function ChatContent(props: ChatProps) {
       setAnchor,
     },
   );
+  const latestMainChangeRunId = useMemo(
+    () => findLatestChangeRunId(mainRuns),
+    [mainRuns],
+  );
   if (!overview) {
     return view.error ? (
       <ErrorNotice error={view.error} retry={() => void view.refetch()} />
@@ -1811,6 +1816,9 @@ function ChatContent(props: ChatProps) {
                     resolvedApprovals={resolvedApprovalsByRun?.get(run.id)}
                     dockedRequestIds={dockedMainQuestionIds}
                     sessionBusy={!!activeRun}
+                    showChangeActions={
+                      !botChat && entry.runId === latestMainChangeRunId
+                    }
                     canRecover={entry.runId === latestMainRun?.id}
                     onQuote={botChat ? undefined : quoteMessage}
                     onForward={onForward}

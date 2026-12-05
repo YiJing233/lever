@@ -67,6 +67,7 @@ import {
 import { ChatSourceIcon } from "@/components/workbench/ChatHistoryPopover";
 import { AgentAvatar } from "@/features/agents/AgentAvatar";
 import { useGitRoots } from "@/features/diff/useGitRoots";
+import { findLatestChangeRunId } from "@/features/diff/changeActions";
 import {
   ConversationNoteLinks,
   useLinkedNotes,
@@ -1313,6 +1314,10 @@ function TopicConversationContent({
     (run) => run.sessionId === session.id && active(run.status),
   );
   const latestRun = query.hasPreviousPage ? undefined : runs.at(-1);
+  const latestChangeRunId = useMemo(
+    () => (query.hasPreviousPage ? undefined : findLatestChangeRunId(runs)),
+    [query.hasPreviousPage, runs],
+  );
   const pausedRun = overview?.runs.find(
     (run) => run.sessionId === session.id && run.status === "paused",
   );
@@ -1706,6 +1711,7 @@ function TopicConversationContent({
                   resolvedApprovals={resolvedApprovalsByRun?.get(run.id)}
                   dockedRequestIds={dockedTopicQuestionIds}
                   sessionBusy={!!activeRun}
+                  showChangeActions={run.id === latestChangeRunId}
                   canRecover={run.id === latestRun?.id}
                   onQuote={onQuote}
                   onForward={onForward}

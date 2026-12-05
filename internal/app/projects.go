@@ -173,7 +173,12 @@ func (a *App) SaveProject(ctx context.Context, project model.Project) (model.Pro
 	if len(project.WorktreeSetup) == 0 {
 		project.WorktreeSetup = nil
 	}
-	err := a.Store.Write(ctx, func(tx *sql.Tx) error {
+	normalizedActions, err := normalizeScopedChangeActions(project.ChangeActions)
+	if err != nil {
+		return project, err
+	}
+	project.ChangeActions = normalizedActions
+	err = a.Store.Write(ctx, func(tx *sql.Tx) error {
 		if !creating {
 			old, err := store.Get[model.Project](ctx, tx, "SELECT data FROM projects WHERE id=?", project.ID)
 			if err != nil {
@@ -196,6 +201,7 @@ func (a *App) SaveProject(ctx context.Context, project model.Project) (model.Pro
 			for _, agent := range linked {
 				agent.Profile.Scope = cloneScope(project.Scope)
 				agent.Profile.WorktreeSetup = cloneSetup(project.WorktreeSetup)
+				agent.Profile.ChangeActions = cloneChangeActions(project.ChangeActions)
 				agent.UpdatedAt = now()
 				if _, err := tx.ExecContext(ctx, "UPDATE agents SET data=? WHERE id=?", store.JSON(agent), agent.ID); err != nil {
 					return err

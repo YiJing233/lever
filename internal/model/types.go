@@ -211,6 +211,30 @@ type AutoRetrySettings struct {
 	WaitForUsageReset   bool `json:"waitForUsageReset"`
 }
 
+type ChangeActionMode string
+
+const (
+	ChangeActionModeFill ChangeActionMode = "fill"
+	ChangeActionModeSend ChangeActionMode = "send"
+
+	MaxChangeActions      = 30
+	MaxChangeActionLabel  = 60
+	MaxChangeActionPrompt = 16 << 10
+)
+
+type ChangeAction struct {
+	ID      string           `json:"id"`
+	Label   string           `json:"label"`
+	Prompt  string           `json:"prompt"`
+	Mode    ChangeActionMode `json:"mode,omitempty" tstype:"'' | 'fill' | 'send'"`
+	Enabled bool             `json:"enabled"`
+}
+
+type ChangeActionSettings struct {
+	Customized bool           `json:"customized"`
+	Actions    []ChangeAction `json:"actions"`
+}
+
 type DelegationRule struct {
 	DeviceID string `json:"deviceId,omitempty"`
 	AgentID  string `json:"agentId"`
@@ -229,6 +253,7 @@ type Project struct {
 	Name          string `json:"name"`
 	Scope         `tstype:",extends"`
 	WorktreeSetup map[string]string `json:"worktreeSetup,omitempty"` // Keyed by the Git common directory.
+	ChangeActions []ChangeAction    `json:"changeActions,omitempty"`
 	CreatedAt     string            `json:"createdAt"`
 	UpdatedAt     string            `json:"updatedAt"`
 }
@@ -255,6 +280,7 @@ type Profile struct {
 	MaxDelegationDepth       int                   `json:"maxDelegationDepth,omitempty"`
 	DelegationWaitMode       DelegationWaitMode    `json:"delegationWaitMode,omitempty" tstype:"'' | 'async' | 'auto'"`
 	WorktreeSetup            map[string]string     `json:"worktreeSetup,omitempty"` // Keyed by the Git common directory.
+	ChangeActions            []ChangeAction        `json:"changeActions,omitempty"`
 	TaskConcurrency          int                   `json:"taskConcurrency,omitempty"`
 	TaskStartIntervalMinutes int                   `json:"taskStartIntervalMinutes,omitempty"`
 	TaskQueuePaused          bool                  `json:"taskQueuePaused,omitempty"`
@@ -1331,8 +1357,9 @@ type Overview struct {
 	DelegationSettings DelegationSettings `json:"delegationSettings"`
 	PermissionSettings PermissionSettings `json:"permissionSettings"`
 	QuestionSettings   QuestionSettings   `json:"questionSettings"`
-	AutoRetrySettings  AutoRetrySettings  `json:"autoRetrySettings"`
-	LastSelection      *Selection         `json:"lastSelection,omitempty"`
+	AutoRetrySettings    AutoRetrySettings    `json:"autoRetrySettings"`
+	ChangeActionSettings ChangeActionSettings `json:"changeActionSettings"`
+	LastSelection        *Selection           `json:"lastSelection,omitempty"`
 	DataDir            string             `json:"dataDir"`
 	HomeDir            string             `json:"homeDir"`
 	DeviceID           string             `json:"deviceId"`

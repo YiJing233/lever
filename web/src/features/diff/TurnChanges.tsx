@@ -1,14 +1,24 @@
 import {
   createContext,
   useContext,
+  useEffect,
   useId,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
 import { useTranslation } from "react-i18next";
-import { ChevronDown, FileDiff } from "lucide-react";
-import type { DiffFile, Run, RunChanges } from "@/api/types.gen";
+import { ChevronDown, FileDiff, Folder } from "lucide-react";
+import type {
+  ChangeAction,
+  DiffFile,
+  Run,
+  RunChanges,
+} from "@/api/types.gen";
 import { Button } from "@/components/ui/button";
+import { rootName } from "@/features/files/filePaths";
+import { ChangeActionFooterActions } from "./ChangeActionControls";
+import { useEffectiveChangeActions } from "./changeActions";
 
 const previewFileCount = 3;
 
@@ -35,18 +45,36 @@ export function DiffStats({ files }: { files: DiffFile[] }) {
   );
 }
 
+function visibleFooterActionsForWidth(width: number, hasExpand: boolean) {
+  if (width <= 0) return 4;
+  const reserve = hasExpand ? 40 : 0;
+  if (width < 360 + reserve) return 1;
+  if (width < 470 + reserve) return 2;
+  if (width < 570 + reserve) return 3;
+  return 4;
+}
+
 function TurnChangeCard({
   run,
   change,
   preview,
+  scopedActions,
+  showActions,
+  multiRoot,
 }: {
   run: Run;
   change: Pick<RunChanges, "root" | "files">;
   preview?: ReactNode;
+  scopedActions?: readonly ChangeAction[];
+  showActions?: boolean;
+  multiRoot?: boolean;
 }) {
   const { t } = useTranslation();
   const open = useContext(DiffNavigation);
+  const { actions, context } = useEffectiveChangeActions(scopedActions);
   const [expanded, setExpanded] = useState(false);
+  const [cardWidth, setCardWidth] = useState(0);
+  const cardRef = useRef<HTMLElement>(null);
   const filesId = useId();
   const remaining = change.files.length - previewFileCount;
   const files = expanded
@@ -58,9 +86,28 @@ function TurnChangeCard({
     sessionId: run.sessionId,
   };
   const title = t("diff.fileCount", { count: change.files.length });
+  const repoLabel = rootName(change.root);
+  const mergedFooter = Boolean(
+    showActions && context && (actions.length > 0 || context.openManager),
+  );
+
+  useEffect(() => {
+    if (!mergedFooter) return;
+    const node = cardRef.current;
+    if (!node || typeof ResizeObserver === "undefined") return;
+    setCardWidth(node.clientWidth);
+    const observer = new ResizeObserver((entries) => {
+      const next = Math.round(entries[0]?.contentRect.width ?? 0);
+      setCardWidth((prev) => (prev === next ? prev : next));
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [mergedFooter]);
+
+  const maxVisible = visibleFooterActionsForWidth(cardWidth, remaining > 0);
 
   return (
-    <section className="turn-changes" aria-label={title}>
+    <section ref={cardRef} className="turn-changes" aria-label={title}>
       <div className="turn-changes-summary">
         <span className="turn-changes-icon" aria-hidden="true">
           <FileDiff />
@@ -102,7 +149,47 @@ function TurnChangeCard({
         })}
       </div>
       {preview}
-      {remaining > 0 && (
+      {mergedFooter ? (
+        <div className="turn-changes-footer">
+          {remaining > 0 ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="turn-changes-footer-expand"
+              aria-expanded={expanded}
+              aria-controls={filesId}
+              onClick={() => setExpanded((value) => !value)}
+            >
+              <span>
+                {expanded
+                  ? t("changeActions.collapseFiles")
+                  : t("changeActions.remainingFiles", { count: remaining })}
+              </span>
+              <ChevronDown className="size-3.5" aria-hidden="true" />
+            </Button>
+          ) : (
+            <span className="turn-changes-footer-repo" title={change.root.path}>
+              <Folder className="size-3 shrink-0" aria-hidden="true" />
+              <span className="truncate">{repoLabel}</span>
+            </span>
+          )}
+          <ChangeActionFooterActions
+            scopedActions={scopedActions}
+            maxVisible={maxVisible}
+            target={{
+              agentId: run.agentId,
+              chatId: run.chatId,
+              sessionId: run.sessionId,
+            }}
+            promptContext={{
+              multiRoot,
+              repoName: repoLabel,
+              rootPath: change.root.path,
+            }}
+          />
+        </div>
+      ) : remaining > 0 ? (
         <Button
           variant="ghost"
           className="turn-changes-toggle"
@@ -115,7 +202,7 @@ function TurnChangeCard({
             : t("diff.showMoreFiles", { count: remaining })}
           <ChevronDown data-icon="inline-end" />
         </Button>
-      )}
+      ) : null}
     </section>
   );
 }
@@ -123,9 +210,15 @@ function TurnChangeCard({
 export function TurnChanges({
   run,
   preview,
+  scopedActions,
+  showActions,
+  multiRoot,
 }: {
   run: Run;
   preview?: (rootId: string, file: DiffFile) => ReactNode;
+  scopedActions?: readonly ChangeAction[];
+  showActions?: boolean;
+  multiRoot?: boolean;
 }) {
   const { t } = useTranslation();
   if (!run.finishedAt && run.status !== "paused") return null;
@@ -152,6 +245,9 @@ export function TurnChanges({
             key={change.root.id}
             run={run}
             change={change}
+            scopedActions={scopedActions}
+            showActions={showActions}
+            multiRoot={multiRoot}
             preview={
               change === first && file
                 ? preview?.(change.root.id, file)

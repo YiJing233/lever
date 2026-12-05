@@ -9,6 +9,7 @@ import type {
 import type {
   Agent,
   Catalog,
+  ChangeActionSettings,
   Chat,
   ChatView,
   ComparisonResult,
@@ -40,6 +41,7 @@ type PeerNodeOverview = {
   cursor?: number;
   delegationSettings?: DelegationSettings;
   permissionSettings?: PermissionSettings;
+  changeActionSettings?: ChangeActionSettings;
 };
 
 export type PeerNodeConfig = {
@@ -486,6 +488,10 @@ export async function peerApi<T>(
         maxTransientRetries: 5,
         waitForUsageReset: true,
       },
+      changeActionSettings: raw.changeActionSettings ?? {
+        customized: false,
+        actions: [],
+      },
       dataDir: "",
       homeDir: "",
       deviceId: raw.node?.nodeId ?? peer.nodeId,
@@ -907,6 +913,30 @@ export async function peerApi<T>(
       return fallback as T;
     }
     return null as T;
+  }
+
+  // 13b. Change quick actions settings
+  if (pathname === "/settings/change-actions") {
+    if (httpMethod === "GET") {
+      try {
+        return await rawRequest<T>(
+          nodeSubPath(peer.nodeId, "/settings/change-actions"),
+          undefined,
+          "GET",
+          signal,
+        );
+      } catch {
+        return { customized: false, actions: [] } as T;
+      }
+    }
+    if (httpMethod === "PUT" && isAdmin) {
+      return rawRequest<T>(
+        nodeSubPath(peer.nodeId, "/settings/change-actions"),
+        body,
+        "PUT",
+        signal,
+      );
+    }
   }
 
   // 13c. Text generation routing settings & sanitized generator list

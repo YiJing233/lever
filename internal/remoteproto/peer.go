@@ -76,8 +76,9 @@ func HubPairLinkURL(origin, code, tlsPin string) string {
 
 // NodeOverview contains the same resource types that the local workbench uses.
 type NodeOverview struct {
-	DelegationSettings *model.DelegationSettings `json:"delegationSettings,omitempty"`
-	PermissionSettings *model.PermissionSettings `json:"permissionSettings,omitempty"`
+	DelegationSettings   *model.DelegationSettings   `json:"delegationSettings,omitempty"`
+	PermissionSettings   *model.PermissionSettings   `json:"permissionSettings,omitempty"`
+	ChangeActionSettings *model.ChangeActionSettings `json:"changeActionSettings,omitempty"`
 	ActiveRuns         *[]Record                 `json:"activeRuns,omitempty"` // Present only on a live progress request.
 	Runs               []model.Run               `json:"runs,omitempty"`       // Live, queued, and paused runs on a progress request.
 	Node               NodeDescriptor            `json:"node"`

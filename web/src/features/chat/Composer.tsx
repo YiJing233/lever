@@ -749,11 +749,12 @@ export const Composer = memo(function Composer({
     }: {
       input: SendInput | ComparisonInput;
       launchedFromTopicId?: string;
+      preserveDraft?: boolean;
     }): Promise<Run | Comparison> =>
       "agentIds" in input
         ? api<Comparison>("/comparisons", input)
         : api<Run>("/messages", input),
-    onSuccess: async (result, { input, launchedFromTopicId }) => {
+    onSuccess: async (result, { input, launchedFromTopicId, preserveDraft }) => {
       if (preview.file) preview.close({ restoreFocus: false });
       const isSessionMessage =
         "operation" in input && input.operation !== "topic";
@@ -792,6 +793,11 @@ export const Composer = memo(function Composer({
           queryClient.invalidateQueries({ queryKey: ["session", session.id] }),
         queryClient.invalidateQueries({ queryKey: ["overview"] }),
       ]);
+      if (preserveDraft) {
+        if (draftAgentId) saveComposerDraft(result.chatId, draft);
+        onSent(result, launchedFromTopicId);
+        return;
+      }
       clearSubmission(key);
       setDraft(
         draftAgentId
@@ -1269,6 +1275,77 @@ export const Composer = memo(function Composer({
           : undefined,
     });
   }
+  const dispatchQuickActionSend = useEffectEvent((text: string) => {
+    const trimmed = text.trim();
+    if (!trimmed || archived) return;
+    const canDispatchNow =
+      !unsupported &&
+      !directoryError &&
+      (!copyId || copyAvailable) &&
+      hasModel &&
+      !changeRunPermission.isPending &&
+      !editingSent &&
+      !comparisonAgents &&
+      (!activeRun || activeRun.status !== "unknown");
+    if (!canDispatchNow) {
+      const incoming = textPrompt(trimmed).content ?? [];
+      setDraft((current) => {
+        const existing = current.content.content ?? [];
+        const isEmpty =
+          existing.length === 0 ||
+          (existing.length === 1 &&
+            existing[0]?.type === "paragraph" &&
+            !(existing[0].content?.length ?? 0));
+        return {
+          ...current,
+          content: {
+            type: "doc",
+            content: isEmpty ? incoming : [...existing, ...incoming],
+          },
+        };
+      });
+      toast(t("changeActions.sendFallback"));
+      requestAnimationFrame(() => textbox.current?.focus("end"));
+      return;
+    }
+    const quickOperation = reply ? "reply" : "main";
+    const quickDelivery =
+      !reply && topicMode ? "queue" : defaultDelivery;
+    const nextSelection =
+      nativePermission && nativePermission !== selection.permission
+        ? { ...selection, permission: nativePermission }
+        : selection;
+    const input: SendInput = {
+      sharedScope,
+      commandId: crypto.randomUUID(),
+      chatId: draftAgentId ? "" : chatId,
+      ...(draftAgentId ? { agentId: draftAgentId } : {}),
+      sessionId: quickOperation === "reply" ? session?.id : undefined,
+      operation: quickOperation,
+      delivery: quickDelivery,
+      steerRunId:
+        quickDelivery === "steer" && activeRun ? activeRun.id : undefined,
+      ...(copyId ? { workingCopyId: copyId } : {}),
+      text: trimmed,
+      selection: nextSelection,
+      attachmentIds: [],
+    };
+    send.mutate({ input, preserveDraft: true });
+  });
+  useEffect(() => {
+    if (visible === false) return;
+    const insertion = composer?.insertions.get(key);
+    if (
+      !composer ||
+      !insertion ||
+      insertion.kind !== "quickAction" ||
+      insertion.mode !== "send"
+    )
+      return;
+    if (sending || uploading) return;
+    composer.inserted(key, insertion.id);
+    dispatchQuickActionSend(insertion.text);
+  }, [composer, key, sending, uploading, visible]);
   async function intake(files: File[]): Promise<number> {
     if (!files.length || intakeBusy.current || sending || archived) return 0;
     if (files.length + draft.files.length > MAX_ATTACHMENT_COUNT) {

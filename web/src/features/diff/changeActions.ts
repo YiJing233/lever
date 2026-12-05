@@ -1,0 +1,153 @@
+import { createContext, useContext, useMemo } from "react";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { useTranslation } from "react-i18next";
+import { api, queryClient } from "@/api/client";
+import type {
+  ChangeAction,
+  ChangeActionMode,
+  ChangeActionSettings,
+  Overview,
+} from "@/api/types.gen";
+import type { DiffFeedbackTarget } from "./reviewDraft";
+import {
+  defaultChangeActionSettings,
+  formatChangeActionPrompt,
+  resolveEffectiveChangeActions,
+  resolveGlobalChangeActions,
+  type ChangeActionPromptContext,
+  type ResolvedChangeAction,
+} from "./changeActionsLogic";
+
+export {
+  defaultChangeActionSettings,
+  effectiveChangeActionMode,
+  findLatestChangeRunId,
+  formatChangeActionPrompt,
+  resolveEffectiveChangeActions,
+  resolveGlobalChangeActions,
+  runHasVisibleChanges,
+  type ChangeActionPromptContext,
+  type ResolvedChangeAction,
+} from "./changeActionsLogic";
+
+export interface ChangeActionDispatch {
+  target: DiffFeedbackTarget;
+  text: string;
+  mode: ChangeActionMode;
+}
+
+export interface ChangeActionsContextValue {
+  settings: ChangeActionSettings;
+  runAction: (dispatch: ChangeActionDispatch) => void;
+  openManager?: (agentId?: string) => void;
+}
+
+export const ChangeActionsContext =
+  createContext<ChangeActionsContextValue | null>(null);
+
+export function buildDefaultChangeActions(
+  t: (key: string) => string,
+): ChangeAction[] {
+  return [
+    {
+      id: "builtin-commit",
+      label: t("changeActions.default.commit.label"),
+      prompt: t("changeActions.default.commit.prompt"),
+      mode: "fill",
+      enabled: true,
+    },
+    {
+      id: "builtin-push",
+      label: t("changeActions.default.push.label"),
+      prompt: t("changeActions.default.push.prompt"),
+      mode: "fill",
+      enabled: true,
+    },
+    {
+      id: "builtin-commit-push",
+      label: t("changeActions.default.commitPush.label"),
+      prompt: t("changeActions.default.commitPush.prompt"),
+      mode: "fill",
+      enabled: true,
+    },
+    {
+      id: "builtin-create-pr",
+      label: t("changeActions.default.createPr.label"),
+      prompt: t("changeActions.default.createPr.prompt"),
+      mode: "fill",
+      enabled: true,
+    },
+  ];
+}
+
+export function useDefaultChangeActions(): ChangeAction[] {
+  const { t, i18n } = useTranslation();
+  return useMemo(
+    () => buildDefaultChangeActions(t),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [t, i18n.language],
+  );
+}
+
+export function useChangeActionSettings(enabled = true) {
+  return useQuery({
+    queryKey: ["change-actions-settings"],
+    queryFn: () => api<ChangeActionSettings>("/settings/change-actions"),
+    enabled,
+  });
+}
+
+export function useSaveChangeActionSettings() {
+  return useMutation({
+    mutationFn: (settings: ChangeActionSettings) =>
+      api<ChangeActionSettings>("/settings/change-actions", settings, "PUT"),
+    onSuccess: (saved) => {
+      queryClient.setQueryData(["change-actions-settings"], saved);
+      queryClient.setQueryData<Overview>(["overview"], (current) =>
+        current ? { ...current, changeActionSettings: saved } : current,
+      );
+    },
+  });
+}
+
+export function useResolvedGlobalChangeActions(
+  settings: ChangeActionSettings | undefined,
+): ChangeAction[] {
+  const defaults = useDefaultChangeActions();
+  return useMemo(
+    () => resolveGlobalChangeActions(settings, defaults),
+    [settings, defaults],
+  );
+}
+
+export function useEffectiveChangeActions(
+  scopedActions: readonly ChangeAction[] | undefined,
+  settingsOverride?: ChangeActionSettings,
+): {
+  actions: ResolvedChangeAction[];
+  trigger: (
+    action: ResolvedChangeAction,
+    target: DiffFeedbackTarget,
+    context?: ChangeActionPromptContext,
+  ) => void;
+  context: ChangeActionsContextValue | null;
+} {
+  const ctx = useContext(ChangeActionsContext);
+  const defaults = useDefaultChangeActions();
+  const settings =
+    settingsOverride ?? ctx?.settings ?? defaultChangeActionSettings;
+  const actions = useMemo(
+    () => resolveEffectiveChangeActions(settings, scopedActions, defaults),
+    [settings, scopedActions, defaults],
+  );
+  return {
+    actions,
+    context: ctx,
+    trigger: (action, target, promptContext) => {
+      if (!ctx) return;
+      const text = formatChangeActionPrompt(action.prompt, promptContext);
+      if (!text) return;
+      ctx.runAction({ target, text, mode: action.mode });
+    },
+  };
+}

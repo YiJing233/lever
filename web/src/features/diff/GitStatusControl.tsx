@@ -29,6 +29,7 @@ import {
   useGitSummary,
   type DiffTarget,
 } from "./useGitSummary";
+import { ChangeActionPanelSection } from "./ChangeActionControls";
 
 const previewCommitCount = 5;
 
@@ -77,14 +78,18 @@ function branchLabel(repo: GitRootSummary, detached: string) {
 
 export function GitStatusControl({
   agent,
+  chatId,
   sessionId,
+  actionSessionId,
   primaryRootId,
   enabled,
   active,
   onOpenDiff,
 }: {
   agent: Agent;
+  chatId?: string;
   sessionId?: string;
+  actionSessionId?: string;
   primaryRootId: string;
   enabled: boolean;
   active?: boolean;
@@ -406,6 +411,24 @@ export function GitStatusControl({
                 </button>
               )}
             </div>
+
+            {!activeRepo.error && !agent.archived && (
+              <ChangeActionPanelSection
+                scopedActions={agent.profile.changeActions}
+                target={{
+                  agentId: agent.id,
+                  chatId,
+                  sessionId: actionSessionId ?? sessionId,
+                }}
+                promptContext={{
+                  multiRoot: repos.length > 1,
+                  repoName: rootName(activeRepo.root),
+                  rootPath: activeRepo.root.path,
+                  branch: activeRepo.branch,
+                }}
+                onAfterTrigger={() => setOpen(false)}
+              />
+            )}
 
             {!activeRepo.error && (
               <div className="git-status-commits">

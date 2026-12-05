@@ -726,6 +726,19 @@ func (s *Server) routes(mux *http.ServeMux) {
 		v, err := a.SaveAutoRetrySettings(r.Context(), in)
 		respond(w, v, err)
 	})
+	mux.HandleFunc("GET /api/settings/change-actions", func(w http.ResponseWriter, r *http.Request) {
+		v, err := a.ChangeActionSettings(r.Context())
+		respond(w, v, err)
+	})
+	mux.HandleFunc("PUT /api/settings/change-actions", func(w http.ResponseWriter, r *http.Request) {
+		var in model.ChangeActionSettings
+		if err := read(w, r, &in); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		v, err := a.SaveChangeActionSettings(r.Context(), in)
+		respond(w, v, err)
+	})
 	mux.HandleFunc("GET /api/settings/sandbox", func(w http.ResponseWriter, r *http.Request) {
 		v, err := a.SandboxStatus(r.Context())
 		respond(w, v, err)

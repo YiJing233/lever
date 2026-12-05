@@ -85,6 +85,13 @@ import {
   historyPageSize,
 } from "@/features/chat/queries";
 import { useTranslation } from "react-i18next";
+import { toast } from "sonner";
+import { queryClient } from "@/api/client";
+import {
+  ChangeActionsContext,
+  defaultChangeActionSettings,
+  type ChangeActionDispatch,
+} from "@/features/diff/changeActions";
 import { ChatMarkdown } from "@/features/chat/ChatResponse";
 import {
   ImagePreview,
@@ -694,18 +701,67 @@ export function NodeWorkspace({
         (!canUseFiles(node) || !node.features.includes("git_v1")) ? (
         <NodeChanges node={node} agentId={agentId} sessionId={current?.id} />
       ) : tab === "diff" && node.online && canUseFiles(node) ? (
-        <Suspense fallback={<Loading />}>
-          <Diff
-            nodeId={id}
-            agent={agent}
-            dark={dark}
-            canReview={false}
-            openFile={() => setTab("files")}
-            onFeedback={async () => {
-              throw new Error("请在对话中发送反馈");
-            }}
-          />
-        </Suspense>
+        <ChangeActionsContext.Provider
+          value={{
+            settings:
+              view?.changeActionSettings ?? defaultChangeActionSettings,
+            runAction: ({ text: actionText, mode }: ChangeActionDispatch) => {
+              const fillRemoteDraft = () => {
+                const key = `lever:node:${id}:${agentId}:${selected}:${topic}:draft`;
+                const existing = sessionStorage.getItem(key) ?? "";
+                const next = existing.trim()
+                  ? `${existing}\n${actionText}`
+                  : actionText;
+                sessionStorage.setItem(key, next);
+                setTab("chat");
+              };
+              if (mode === "send" && node.online && !node.draining) {
+                void nodeApi<Receipt>(id, "/messages", {
+                  commandId: crypto.randomUUID(),
+                  agentId,
+                  chatId: selected,
+                  sessionId: topic || undefined,
+                  operation: topic ? "reply" : "main",
+                  text: actionText,
+                  attachmentIds: [],
+                })
+                  .then((receipt) => {
+                    if (!selected && receipt.chatId) {
+                      chooseChat(receipt.chatId, "");
+                    }
+                    void queryClient.invalidateQueries({
+                      queryKey: ["node", id],
+                    });
+                    setTab("chat");
+                  })
+                  .catch((error: unknown) => {
+                    toast.error(
+                      error instanceof Error ? error.message : String(error),
+                    );
+                    fillRemoteDraft();
+                  });
+                return;
+              }
+              if (mode === "send") {
+                toast("当前无法直接发送，已填入输入框。");
+              }
+              fillRemoteDraft();
+            },
+          }}
+        >
+          <Suspense fallback={<Loading />}>
+            <Diff
+              nodeId={id}
+              agent={agent}
+              dark={dark}
+              canReview={false}
+              openFile={() => setTab("files")}
+              onFeedback={async () => {
+                throw new Error("请在对话中发送反馈");
+              }}
+            />
+          </Suspense>
+        </ChangeActionsContext.Provider>
       ) : tab === "files" && node.online && canUseFiles(node) ? (
         <Suspense fallback={<Loading />}>
           <Files

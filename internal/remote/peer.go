@@ -158,6 +158,8 @@ func (h *Host) peerRoutes() http.Handler {
 	handle("PUT /peer/v1/settings/permissions", p.AccessAdmin, "", (*peerRequest).savePermissionSettings)
 	handle("GET /peer/v1/settings/auto-retry", p.AccessChat, "", (*peerRequest).autoRetrySettings)
 	handle("PUT /peer/v1/settings/auto-retry", p.AccessAdmin, "", (*peerRequest).saveAutoRetrySettings)
+	handle("GET /peer/v1/settings/change-actions", p.AccessChat, "", (*peerRequest).changeActionSettings)
+	handle("PUT /peer/v1/settings/change-actions", p.AccessAdmin, "", (*peerRequest).saveChangeActionSettings)
 	handle("GET /peer/v1/settings/sandbox", p.AccessChat, "", (*peerRequest).sandboxStatus)
 	handle("PUT /peer/v1/settings/sandbox", p.AccessAdmin, "", (*peerRequest).saveSandboxSettings)
 	handle("GET /peer/v1/settings/text-generation", p.AccessChat, "", (*peerRequest).textGenerationSettings)
@@ -343,6 +345,9 @@ func (q *peerRequest) overview(_ http.ResponseWriter, r *http.Request) (any, err
 	}
 	if ps, psErr := q.host.App.PermissionSettings(ctx); psErr == nil {
 		out.PermissionSettings = &ps
+	}
+	if cas, casErr := q.host.App.ChangeActionSettings(ctx); casErr == nil {
+		out.ChangeActionSettings = &cas
 	}
 	tx, err := st.ReadDB().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {

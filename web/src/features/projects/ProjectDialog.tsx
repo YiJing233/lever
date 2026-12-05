@@ -12,7 +12,14 @@ import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { api, queryClient } from "@/api/client";
 import { Dialogs } from "@/api/desktop.gen";
-import type { Agent, Overview, Project, Root, Scope } from "@/api/types.gen";
+import type {
+  Agent,
+  ChangeAction,
+  Overview,
+  Project,
+  Root,
+  Scope,
+} from "@/api/types.gen";
 import { ErrorNotice } from "@/components/common";
 import { Button } from "@/components/ui/button";
 import {
@@ -39,6 +46,7 @@ import {
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { AgentAvatar } from "@/features/agents/AgentAvatar";
 import { WorktreeSetupFields } from "@/features/worktrees/WorktreeSetup";
+import { ChangeActionsEditor } from "@/features/diff/ChangeActionsEditor";
 import { directoryName } from "@/lib/paths";
 
 function defaultRoots(homeDir: string, initialScope?: Scope): {
@@ -63,6 +71,7 @@ export function ProjectDialog({
   project,
   initialScope,
   initialWorktreeSetup,
+  initialChangeActions,
   agents,
   homeDir,
   onSaved,
@@ -73,6 +82,7 @@ export function ProjectDialog({
   project?: Project;
   initialScope?: Scope;
   initialWorktreeSetup?: Record<string, string>;
+  initialChangeActions?: ChangeAction[];
   agents: Agent[];
   homeDir: string;
   onSaved?: (project: Project) => void;
@@ -89,6 +99,7 @@ export function ProjectDialog({
   const [roots, setRoots] = useState<Root[]>([]);
   const [primaryRootId, setPrimaryRootId] = useState("");
   const [worktreeSetup, setWorktreeSetup] = useState<Record<string, string>>({});
+  const [changeActions, setChangeActions] = useState<ChangeAction[]>([]);
   const [enteringPath, setEnteringPath] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
 
@@ -100,6 +111,7 @@ export function ProjectDialog({
         roots,
         primaryRootId,
         worktreeSetup: Object.keys(worktreeSetup).length ? worktreeSetup : undefined,
+        changeActions: changeActions.length ? changeActions : undefined,
         createdAt: project?.createdAt ?? "",
         updatedAt: project?.updatedAt ?? "",
       };
@@ -160,6 +172,9 @@ export function ProjectDialog({
       setRoots(project.roots.map((r) => ({ ...r })));
       setPrimaryRootId(project.primaryRootId);
       setWorktreeSetup({ ...(project.worktreeSetup ?? {}) });
+      setChangeActions(
+        (project.changeActions ?? []).map((item) => ({ ...item })),
+      );
     } else {
       const initial = defaultRoots(homeDir, initialScope);
       const primary = initial.roots.find((r) => r.id === initial.primaryRootId);
@@ -171,6 +186,9 @@ export function ProjectDialog({
       setRoots(initial.roots);
       setPrimaryRootId(initial.primaryRootId);
       setWorktreeSetup({ ...(initialWorktreeSetup ?? {}) });
+      setChangeActions(
+        (initialChangeActions ?? []).map((item) => ({ ...item })),
+      );
     }
     setEnteringPath(false);
     setConfirmDelete(false);
@@ -448,6 +466,38 @@ export function ProjectDialog({
               </CollapsibleContent>
             </Collapsible>
           )}
+
+          <Collapsible
+            defaultOpen={changeActions.length > 0}
+            className="border-t pt-2"
+          >
+            <CollapsibleTrigger asChild>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="worktree-setup-toggle w-full justify-between"
+              >
+                <span>
+                  {t("changeActions.projectTitle")}
+                  {changeActions.length > 0 && (
+                    <span className="ml-1.5 text-xs text-muted-foreground tabular-nums">
+                      {changeActions.length}
+                    </span>
+                  )}
+                </span>
+                <ChevronDown />
+              </Button>
+            </CollapsibleTrigger>
+            <CollapsibleContent className="px-1 pt-2">
+              <ChangeActionsEditor
+                scope="project"
+                actions={changeActions}
+                disabled={busy}
+                onChange={setChangeActions}
+              />
+            </CollapsibleContent>
+          </Collapsible>
 
           {(save.error || remove.error) && (
             <ErrorNotice error={save.error ?? remove.error} />

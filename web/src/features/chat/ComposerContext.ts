@@ -15,6 +15,7 @@ export type ComposerInsertion = {
   | { kind: "reference"; reference: Reference }
   | { kind: "files"; files: File[] }
   | { kind: "reply"; content: JSONContent[] }
+  | { kind: "quickAction"; text: string; mode: "fill" | "send" }
   | { kind: "quote"; quote: MessageQuote }
   | { kind: "edit"; run: Run }
 );

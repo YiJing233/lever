@@ -1,10 +1,16 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { api } from "@/api/client";
 import type { NodeDescriptor } from "@/api/hub.gen";
-import type { Agent, Chat, Conversation } from "@/api/types.gen";
+import type {
+  Agent,
+  ChangeActionSettings,
+  Chat,
+  Conversation,
+} from "@/api/types.gen";
 
 export interface NodeOverview {
   node: NodeDescriptor;
+  changeActionSettings?: ChangeActionSettings;
   agents: Agent[];
   chats: Chat[];
   conversations: Conversation[];

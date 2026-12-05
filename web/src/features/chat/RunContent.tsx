@@ -86,6 +86,7 @@ export type RunContentProps = {
   hideUserMessage?: boolean;
   hideAgentHeader?: boolean;
   hideTurnChanges?: boolean;
+  showChangeActions?: boolean;
   canRecover?: boolean;
   afterUserMessage?: ReactNode;
   wrapBody?: (body: ReactNode) => ReactNode;
@@ -131,6 +132,7 @@ export function RunMessages({
   hideUserMessage = false,
   hideAgentHeader = false,
   hideTurnChanges = false,
+  showChangeActions = false,
   canRecover = true,
   afterUserMessage,
   wrapBody,
@@ -510,7 +512,14 @@ export function RunMessages({
             )}
           {retryReply.error && <ErrorNotice error={retryReply.error} />}
           <PortChips text={output} agentId={agent.id} />
-          {!hideTurnChanges && <TurnChanges run={run} />}
+          {!hideTurnChanges && (
+            <TurnChanges
+              run={run}
+              scopedActions={agent.profile.changeActions}
+              showActions={showChangeActions && !agent.archived}
+              multiRoot={agent.profile.roots.length > 1}
+            />
+          )}
           <MessageActions
             message={{
               runId: run.id,
