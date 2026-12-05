@@ -1,0 +1,1318 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>原型 2 · Topic 表面状态与链接钉选 — Lever 交互对比</title>
+  <style>
+    :root {
+      --font-sans: "Geist Variable", "Geist", -apple-system, BlinkMacSystemFont, "Segoe UI",
+        "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", sans-serif;
+      --font-mono: ui-monospace, "SF Mono", Menlo, Monaco, "Cascadia Mono", Consolas, monospace;
+
+      --canvas-background: #ececec;
+      --background: oklch(1 0 0);
+      --panel-background: color-mix(in srgb, var(--foreground) 2.5%, var(--background));
+      --card: oklch(1 0 0);
+      --popover: oklch(1 0 0);
+      --foreground: oklch(0.145 0 0);
+      --primary: oklch(0.205 0 0);
+      --primary-foreground: oklch(0.985 0 0);
+      --muted: oklch(0.958 0 0);
+      --muted-foreground: oklch(0.50 0 0);
+      --subtle-foreground: oklch(0.62 0 0);
+      --surface-border: color-mix(in srgb, var(--foreground) 9%, transparent);
+      --surface-border-strong: color-mix(in srgb, var(--foreground) 16%, transparent);
+      --control-hover: color-mix(in srgb, var(--foreground) 5.5%, transparent);
+      --control-selected: color-mix(in srgb, var(--foreground) 9.5%, transparent);
+      --control-focus: color-mix(in srgb, var(--foreground) 14%, transparent);
+      --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.05);
+      --shadow-overlay: 0 12px 32px -8px rgba(0, 0, 0, 0.16), 0 2px 8px rgba(0, 0, 0, 0.06);
+
+      --status-positive: oklch(0.49 0.14 149);
+      --status-positive-bg: color-mix(in srgb, var(--status-positive) 10%, transparent);
+      --status-positive-bd: color-mix(in srgb, var(--status-positive) 26%, transparent);
+      --status-attention: oklch(0.53 0.12 68);
+      --status-attention-bg: color-mix(in srgb, var(--status-attention) 11%, transparent);
+      --status-attention-bd: color-mix(in srgb, var(--status-attention) 28%, transparent);
+      --status-danger: oklch(0.53 0.19 25);
+      --status-danger-bg: color-mix(in srgb, var(--status-danger) 9%, transparent);
+      --status-danger-bd: color-mix(in srgb, var(--status-danger) 28%, transparent);
+      --diff-add: oklch(0.44 0.13 149);
+      --diff-del: oklch(0.49 0.18 25);
+      --ref-color: oklch(0.48 0.09 282);
+      --ref-bg: color-mix(in srgb, var(--ref-color) 9%, transparent);
+
+      --agent-lever: #2f5fb3;
+      --agent-claude: #755ca8;
+      --agent-ops: #3d7a64;
+
+      --radius-sm: 4px;
+      --radius-md: 6px;
+      --radius-lg: 8px;
+      --radius-xl: 12px;
+    }
+
+    .dark {
+      --canvas-background: #171717;
+      --background: oklch(0.165 0 0);
+      --panel-background: color-mix(in srgb, var(--foreground) 4%, var(--background));
+      --card: oklch(0.20 0 0);
+      --popover: oklch(0.215 0 0);
+      --foreground: oklch(0.95 0 0);
+      --primary: oklch(0.93 0 0);
+      --primary-foreground: oklch(0.17 0 0);
+      --muted: oklch(0.23 0 0);
+      --muted-foreground: oklch(0.68 0 0);
+      --subtle-foreground: oklch(0.54 0 0);
+      --surface-border: oklch(1 0 0 / 10%);
+      --surface-border-strong: oklch(1 0 0 / 18%);
+      --control-hover: oklch(1 0 0 / 6.5%);
+      --control-selected: oklch(1 0 0 / 11%);
+      --control-focus: oklch(1 0 0 / 16%);
+      --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+      --shadow-overlay: 0 16px 40px -10px rgba(0, 0, 0, 0.6), 0 0 0 1px var(--surface-border-strong);
+
+      --status-positive: oklch(0.75 0.15 149);
+      --status-positive-bg: color-mix(in srgb, var(--status-positive) 14%, transparent);
+      --status-positive-bd: color-mix(in srgb, var(--status-positive) 30%, transparent);
+      --status-attention: oklch(0.79 0.12 75);
+      --status-attention-bg: color-mix(in srgb, var(--status-attention) 14%, transparent);
+      --status-attention-bd: color-mix(in srgb, var(--status-attention) 30%, transparent);
+      --status-danger: oklch(0.74 0.17 25);
+      --status-danger-bg: color-mix(in srgb, var(--status-danger) 14%, transparent);
+      --status-danger-bd: color-mix(in srgb, var(--status-danger) 30%, transparent);
+      --diff-add: oklch(0.76 0.14 149);
+      --diff-del: oklch(0.75 0.16 25);
+      --ref-color: oklch(0.77 0.08 282);
+      --ref-bg: color-mix(in srgb, var(--ref-color) 14%, transparent);
+
+      --agent-lever: #82a7f2;
+      --agent-claude: #b99ef0;
+      --agent-ops: #7bc7a9;
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      font-family: var(--font-sans);
+      font-size: 13px;
+      line-height: 1.5;
+      color: var(--foreground);
+      background: var(--canvas-background);
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* Zero focus ring rule */
+    button, a, [role="button"], [role="tab"], [role="switch"] {
+      font-family: inherit;
+      color: inherit;
+      text-decoration: none;
+      outline: none !important;
+      box-shadow: none;
+    }
+    button { border: 0; background: transparent; padding: 0; cursor: pointer; }
+    button:focus, button:focus-visible, a:focus-visible, [role="tab"]:focus-visible {
+      outline: none !important;
+      box-shadow: none !important;
+      background: var(--control-focus);
+    }
+    input:focus, textarea:focus { outline: none; box-shadow: none; }
+    svg { flex-shrink: 0; display: block; }
+    .tnum { font-variant-numeric: tabular-nums; }
+    .mono { font-family: var(--font-mono); }
+
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb {
+      background: color-mix(in srgb, var(--foreground) 15%, transparent);
+      border-radius: 999px;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .spin { animation: spin 1.4s linear infinite; }
+    .theme-switching *, .theme-switching *::before, .theme-switching *::after { transition: none !important; }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { transition: none !important; animation: none !important; }
+    }
+
+    .proto-root { display: flex; flex-direction: column; width: 100%; height: 100%; }
+
+    /* Prototype Bar */
+    .proto-bar {
+      height: 40px;
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 0 12px;
+      font-size: 12px;
+      color: var(--muted-foreground);
+      border-bottom: 1px solid var(--surface-border);
+      background: color-mix(in srgb, var(--foreground) 2%, var(--canvas-background));
+      overflow-x: auto;
+    }
+    .proto-group { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+    .proto-tag { font-size: 11px; font-weight: 600; color: var(--foreground); }
+    .proto-nav {
+      display: inline-flex; align-items: center; gap: 2px; padding: 2px;
+      border-radius: var(--radius-md); border: 1px solid var(--surface-border);
+      background: color-mix(in srgb, var(--background) 60%, transparent);
+    }
+    .proto-nav a {
+      height: 22px; padding: 0 7px; border-radius: var(--radius-sm);
+      display: inline-flex; align-items: center; font-size: 11px;
+      color: var(--muted-foreground); white-space: nowrap;
+    }
+    .proto-nav a:hover { color: var(--foreground); background: var(--control-hover); }
+    .proto-nav a.current { background: var(--background); color: var(--foreground); font-weight: 500; box-shadow: var(--shadow-sm); }
+
+    .seg {
+      display: inline-flex; align-items: center; gap: 2px; padding: 2px;
+      border-radius: var(--radius-md); background: var(--muted);
+      border: 1px solid var(--surface-border);
+    }
+    .seg button {
+      height: 24px; padding: 0 9px; border-radius: var(--radius-sm);
+      font-size: 11.5px; color: var(--muted-foreground);
+      display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;
+      transition: background 120ms ease, color 120ms ease;
+    }
+    .seg button:hover { color: var(--foreground); }
+    .seg button.active { background: var(--background); color: var(--foreground); font-weight: 500; box-shadow: var(--shadow-sm); }
+    .seg-badge {
+      font-size: 10px; padding: 0 4px; height: 15px; line-height: 15px; border-radius: 3px;
+      background: var(--status-positive-bg); color: var(--status-positive); font-weight: 600;
+    }
+
+    .icon-btn {
+      width: 26px; height: 26px; border-radius: var(--radius-md);
+      display: inline-flex; align-items: center; justify-content: center;
+      color: var(--muted-foreground);
+    }
+    .icon-btn:hover { background: var(--control-hover); color: var(--foreground); }
+    .icon-btn.active { background: var(--control-selected); color: var(--foreground); }
+
+    .btn {
+      height: 25px; padding: 0 9px; border-radius: var(--radius-md);
+      font-size: 11.5px; font-weight: 500;
+      display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;
+      transition: background 120ms ease, color 120ms ease;
+    }
+    .btn-ghost { color: var(--muted-foreground); }
+    .btn-ghost:hover { background: var(--control-hover); color: var(--foreground); }
+    .btn-outline { border: 1px solid var(--surface-border-strong); background: var(--background); color: var(--foreground); }
+    .btn-outline:hover { background: var(--control-hover); }
+    .btn-primary { background: var(--primary); color: var(--primary-foreground); }
+    .btn-primary:hover { opacity: 0.9; }
+    .btn-primary:focus-visible { background: var(--primary); opacity: 0.85; }
+    .btn-danger-soft { background: var(--status-danger-bg); color: var(--status-danger); border: 1px solid var(--status-danger-bd); }
+    .btn-danger-soft:hover { opacity: 0.88; }
+
+    .option-strip {
+      flex-shrink: 0; display: flex; align-items: center; justify-content: space-between;
+      gap: 12px; padding: 6px 14px; font-size: 12px; color: var(--muted-foreground);
+      background: var(--canvas-background); flex-wrap: wrap;
+    }
+    .option-strip strong { color: var(--foreground); font-weight: 600; }
+
+    /* Lever Shell */
+    .lever-shell {
+      flex: 1; min-height: 0; display: flex; padding: 0 8px 8px 0;
+      background: var(--canvas-background); justify-content: center;
+    }
+    .primary-rail {
+      width: 52px; flex-shrink: 0; display: flex; flex-direction: column;
+      align-items: center; padding: 10px 0 8px; gap: 4px;
+    }
+    .brand-mark {
+      width: 28px; height: 28px; border-radius: 7px; background: var(--foreground);
+      color: var(--background); display: flex; align-items: center; justify-content: center;
+      font-weight: 700; font-size: 13px; margin-bottom: 10px;
+    }
+    .rail-btn {
+      width: 34px; height: 34px; border-radius: var(--radius-lg);
+      display: flex; align-items: center; justify-content: center; color: var(--muted-foreground);
+    }
+    .rail-btn:hover { background: var(--control-hover); color: var(--foreground); }
+    .rail-btn.active { background: var(--control-selected); color: var(--foreground); }
+
+    .workbench-frame {
+      flex: 1; min-width: 0; display: flex; background: var(--background);
+      border-radius: var(--radius-xl); border: 1px solid var(--surface-border);
+      overflow: hidden; box-shadow: var(--shadow-sm);
+    }
+
+    /* Mobile Frame Mode */
+    .lever-shell.mobile-mode .primary-rail,
+    .lever-shell.mobile-mode .secondary-sidebar,
+    .lever-shell.mobile-mode .detail-pane { display: none; }
+    .lever-shell.mobile-mode .workbench-frame {
+      flex: 0 0 390px;
+      border-radius: 26px;
+      border: 6px solid color-mix(in srgb, var(--foreground) 16%, var(--canvas-background));
+      margin: 4px auto;
+    }
+
+    .secondary-sidebar {
+      width: 192px; flex-shrink: 0; display: flex; flex-direction: column;
+      border-right: 1px solid var(--surface-border); background: var(--panel-background);
+    }
+    .sb-head {
+      height: 36px; display: flex; align-items: center; justify-content: space-between;
+      padding: 0 8px 0 12px; border-bottom: 1px solid var(--surface-border);
+    }
+    .sb-title { font-size: 13px; font-weight: 600; }
+    .sb-list { flex: 1; padding: 8px 6px; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
+    .agent-row {
+      height: 30px; padding: 0 8px; border-radius: var(--radius-md);
+      display: flex; align-items: center; justify-content: space-between;
+      font-size: 12.5px; font-weight: 500; width: 100%;
+    }
+    .agent-row:hover { background: var(--control-hover); }
+    .agent-row.active { background: var(--control-selected); }
+    .avatar {
+      width: 18px; height: 18px; border-radius: 5px; display: inline-flex;
+      align-items: center; justify-content: center; color: #fff;
+      font-size: 10px; font-weight: 700; flex-shrink: 0;
+    }
+    .sb-stat-dots { display: inline-flex; align-items: center; gap: 4px; font-size: 10.5px; }
+    .dot { width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; }
+    .dot-ok { background: var(--status-positive); }
+    .dot-err { background: var(--status-danger); }
+    .dot-warn { background: var(--status-attention); }
+    .dot-muted { background: var(--subtle-foreground); opacity: 0.45; }
+
+    /* Center Topic List Pane */
+    .hub-pane {
+      flex: 1; min-width: 0; display: flex; flex-direction: column;
+      border-right: 1px solid var(--surface-border);
+    }
+    .tab-bar {
+      height: 36px; flex-shrink: 0; display: flex; align-items: center; gap: 4px;
+      padding: 0 10px; border-bottom: 1px solid var(--surface-border);
+    }
+    .ws-tab {
+      height: 26px; padding: 0 9px; border-radius: var(--radius-md);
+      font-size: 12px; color: var(--muted-foreground);
+      display: inline-flex; align-items: center; gap: 6px; white-space: nowrap;
+    }
+    .ws-tab:hover { background: var(--control-hover); color: var(--foreground); }
+    .ws-tab.active { background: var(--control-selected); color: var(--foreground); font-weight: 500; }
+
+    /* Active filter strip */
+    .filter-strip {
+      flex-shrink: 0; display: flex; align-items: center; justify-content: space-between;
+      gap: 8px; padding: 7px 14px; border-bottom: 1px solid var(--surface-border);
+      background: var(--panel-background); overflow-x: auto;
+    }
+    .filter-chips { display: inline-flex; align-items: center; gap: 3px; flex-wrap: wrap; }
+    .f-chip {
+      height: 24px; padding: 0 8px; border-radius: var(--radius-md);
+      font-size: 11.5px; color: var(--muted-foreground);
+      display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;
+    }
+    .f-chip:hover { background: var(--control-hover); color: var(--foreground); }
+    .f-chip.active { background: var(--control-selected); color: var(--foreground); font-weight: 500; }
+    .f-cnt { font-size: 10.5px; color: var(--subtle-foreground); }
+
+    /* Topic cards list */
+    .topic-scroll {
+      flex: 1; overflow-y: auto; padding: 12px 14px;
+      display: flex; flex-direction: column; gap: 8px;
+    }
+    .topic-card {
+      flex-shrink: 0;
+      border: 1px solid var(--surface-border);
+      border-radius: 10px;
+      background: var(--card);
+      transition: border-color 120ms ease;
+      overflow: hidden;
+    }
+    .topic-card:hover { border-color: var(--surface-border-strong); }
+    .topic-card.selected { border-color: var(--foreground); background: var(--background); }
+    .topic-card.killed { opacity: 0.56; }
+    .tc-main {
+      padding: 10px 12px;
+      display: flex; flex-direction: column; gap: 6px;
+      cursor: pointer;
+    }
+    .tc-top {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    }
+    .tc-title-wrap {
+      display: flex; align-items: center; gap: 7px; min-width: 0; flex: 1;
+    }
+    .tc-title {
+      font-size: 13px; font-weight: 600;
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    .topic-card.killed .tc-title { text-decoration: line-through; }
+    .tc-time { font-size: 11px; color: var(--subtle-foreground); white-space: nowrap; flex-shrink: 0; }
+    .tc-excerpt {
+      font-size: 12px; color: var(--muted-foreground);
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    .tc-meta-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      flex-wrap: wrap; padding-top: 2px;
+    }
+    .tc-left-meta { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
+    .run-pill {
+      height: 19px; padding: 0 6px; border-radius: 4px; font-size: 10.5px;
+      background: var(--muted); color: var(--muted-foreground);
+      display: inline-flex; align-items: center; gap: 4px;
+    }
+    .diff-stat { font-family: var(--font-mono); font-size: 10.5px; display: inline-flex; gap: 3px; }
+    .diff-stat .add { color: var(--diff-add); }
+    .diff-stat .del { color: var(--diff-del); }
+
+    /* Evidence Pills (Option A / C) */
+    .ev-pill {
+      height: 20px; padding: 0 7px; border-radius: 999px;
+      font-size: 11px; font-weight: 500;
+      display: inline-flex; align-items: center; gap: 4px;
+      border: 1px solid var(--surface-border-strong);
+      background: var(--panel-background);
+      color: var(--foreground);
+      white-space: nowrap;
+      transition: background 120ms ease;
+    }
+    .ev-pill:hover { background: var(--control-hover); }
+    .ev-pill.passed { background: var(--status-positive-bg); color: var(--status-positive); border-color: var(--status-positive-bd); }
+    .ev-pill.failed { background: var(--status-danger-bg); color: var(--status-danger); border-color: var(--status-danger-bd); }
+    .ev-pill.running { background: var(--status-attention-bg); color: var(--status-attention); border-color: var(--status-attention-bd); }
+    .ev-pill.info { background: var(--panel-background); color: var(--muted-foreground); border-color: var(--surface-border); }
+
+    /* Outcome Badge (Option C) */
+    .verdict-badge {
+      height: 18px; padding: 0 6px; border-radius: 4px; font-size: 10.5px; font-weight: 600;
+      display: inline-flex; align-items: center; gap: 3px; white-space: nowrap;
+    }
+    .verdict-adopted { background: var(--status-positive-bg); color: var(--status-positive); }
+    .verdict-killed { background: var(--muted); color: var(--muted-foreground); }
+    .verdict-parked { background: var(--ref-bg); color: var(--ref-color); }
+
+    /* Option B: Aggregate health badge + expandable drawer */
+    .agg-btn {
+      height: 21px; padding: 0 7px; border-radius: 999px;
+      font-size: 11px; font-weight: 500;
+      display: inline-flex; align-items: center; gap: 5px;
+      border: 1px solid var(--surface-border-strong);
+      background: var(--panel-background);
+    }
+    .agg-btn:hover { background: var(--control-hover); }
+    .agg-btn.has-fail { border-color: var(--status-danger-bd); background: var(--status-danger-bg); color: var(--status-danger); }
+    .agg-btn.has-run { border-color: var(--status-attention-bd); background: var(--status-attention-bg); color: var(--status-attention); }
+    .agg-btn.all-ok { border-color: var(--status-positive-bd); background: var(--status-positive-bg); color: var(--status-positive); }
+
+    .ev-drawer {
+      border-top: 1px solid var(--surface-border);
+      background: var(--panel-background);
+      padding: 8px 12px;
+      display: flex; flex-direction: column; gap: 6px;
+    }
+    .verify-hint {
+      font-size: 11px; color: var(--muted-foreground);
+      padding: 4px 8px; border-radius: var(--radius-md);
+      background: var(--background); border: 1px solid var(--surface-border);
+      display: flex; align-items: center; gap: 6px;
+    }
+    .ev-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 4px 6px; border-radius: var(--radius-md); font-size: 11.5px;
+    }
+    .ev-row:hover { background: var(--control-hover); }
+    .ev-row-left { display: flex; align-items: center; gap: 7px; min-width: 0; flex: 1; }
+    .ev-src {
+      font-size: 10px; font-family: var(--font-mono); color: var(--subtle-foreground);
+      padding: 0 4px; border-radius: 3px; background: var(--muted);
+    }
+
+    /* Right Detail Pane: Topic Session */
+    .detail-pane {
+      width: 39%; min-width: 320px; display: flex; flex-direction: column;
+      background: var(--background);
+    }
+    .detail-head {
+      padding: 10px 14px; border-bottom: 1px solid var(--surface-border);
+      display: flex; flex-direction: column; gap: 6px;
+    }
+    .detail-pins-bar {
+      display: flex; flex-wrap: wrap; gap: 5px; align-items: center;
+    }
+    .detail-scroll {
+      flex: 1; overflow-y: auto; padding: 14px;
+      display: flex; flex-direction: column; gap: 12px; font-size: 12.5px; line-height: 1.6;
+    }
+    .cli-snippet {
+      font-family: var(--font-mono); font-size: 10.5px; line-height: 1.5;
+      padding: 8px 10px; border-radius: var(--radius-md);
+      background: var(--panel-background); border: 1px solid var(--surface-border);
+      color: var(--muted-foreground); overflow-x: auto; white-space: pre;
+    }
+    .pinnable-link {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 4px 8px; border-radius: var(--radius-md);
+      border: 1px solid var(--surface-border); background: var(--panel-background);
+      font-size: 11.5px; margin-top: 4px;
+    }
+    .detail-composer {
+      padding: 10px 12px; border-top: 1px solid var(--surface-border);
+    }
+    .composer-box {
+      border: 1px solid var(--surface-border-strong); border-radius: 10px;
+      padding: 7px 10px; background: var(--card); display: flex; flex-direction: column; gap: 6px;
+    }
+    .composer-box textarea {
+      width: 100%; min-height: 44px; border: 0; resize: none;
+      background: transparent; color: var(--foreground); font-family: inherit; font-size: 12px; line-height: 1.5;
+    }
+
+    /* Evidence Popover */
+    .popover-backdrop {
+      position: fixed; inset: 0; z-index: 60; display: none;
+    }
+    .popover-backdrop.open { display: block; }
+    .ev-popover {
+      position: fixed; z-index: 61; width: 320px; max-width: calc(100vw - 24px);
+      border-radius: var(--radius-xl); border: 1px solid var(--surface-border-strong);
+      background: var(--popover); box-shadow: var(--shadow-overlay);
+      padding: 12px; display: none; flex-direction: column; gap: 9px;
+    }
+    .ev-popover.open { display: flex; }
+
+    /* Verdict Modal */
+    .modal-mask {
+      position: fixed; inset: 0; z-index: 70;
+      background: rgba(0, 0, 0, 0.35);
+      display: none; align-items: center; justify-content: center; padding: 16px;
+    }
+    .modal-mask.open { display: flex; }
+    .modal-card {
+      width: 380px; max-width: 100%; border-radius: var(--radius-xl);
+      background: var(--popover); border: 1px solid var(--surface-border-strong);
+      box-shadow: var(--shadow-overlay); padding: 14px 16px;
+      display: flex; flex-direction: column; gap: 10px;
+    }
+    .modal-card input {
+      width: 100%; height: 32px; padding: 0 10px; border-radius: var(--radius-md);
+      border: 1px solid var(--surface-border-strong); background: var(--background);
+      color: var(--foreground); font-size: 12.5px;
+    }
+
+    /* Zero-plugin simulator banner */
+    .sim-bar {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 6px 12px; border-bottom: 1px solid var(--surface-border);
+      font-size: 11.5px; color: var(--muted-foreground);
+      background: color-mix(in srgb, var(--foreground) 1.5%, var(--background));
+      flex-wrap: wrap;
+    }
+    .mobile-degrade {
+      padding: 5px 8px; border-radius: var(--radius-md); font-size: 11px;
+      background: var(--status-attention-bg); color: var(--status-attention);
+      border: 1px solid var(--status-attention-bd);
+      margin-top: 2px;
+    }
+
+    .toast {
+      position: fixed; bottom: 18px; right: 18px; z-index: 99;
+      padding: 8px 12px; border-radius: var(--radius-lg);
+      background: var(--primary); color: var(--primary-foreground);
+      font-size: 12px; font-weight: 500; box-shadow: var(--shadow-overlay);
+      opacity: 0; transform: translateY(6px); pointer-events: none;
+      transition: opacity 150ms ease, transform 150ms ease;
+    }
+    .toast.show { opacity: 1; transform: translateY(0); }
+  </style>
+</head>
+<body>
+<div class="proto-root">
+  <div class="proto-bar">
+    <div class="proto-group">
+      <span class="proto-tag">Lever 原型对比</span>
+      <nav class="proto-nav" aria-label="原型目录">
+        <a href="./01-html-preview-switcher.html">1. HTML 多文件预览</a>
+        <a href="./02-topic-evidence-pins.html" class="current">2. Topic 状态钉选</a>
+        <a href="./03-worktree-slot-compare.html">3. Worktree 槽位对比</a>
+      </nav>
+    </div>
+    <div class="proto-group">
+      <div class="seg" role="tablist" id="modeSeg">
+        <button role="tab" data-mode="baseline">现状对照</button>
+        <button role="tab" data-mode="optA" class="active">方案 A · 紧凑胶囊 <span class="seg-badge">推荐</span></button>
+        <button role="tab" data-mode="optB">方案 B · 聚合徽章+抽屉</button>
+        <button role="tab" data-mode="optC">方案 C · 状态筛选+裁决态</button>
+      </div>
+      <div class="seg" aria-label="端形态">
+        <button id="deskBtn" class="active">桌面</button>
+        <button id="mobBtn">手机</button>
+      </div>
+      <button class="icon-btn" id="themeToggle" title="切换主题" aria-label="切换主题">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+      </button>
+    </div>
+  </div>
+
+  <div class="option-strip" id="optionStrip"></div>
+
+  <div class="lever-shell" id="leverShell">
+    <aside class="primary-rail">
+      <div class="brand-mark">L</div>
+      <button class="rail-btn active" title="Agents">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+      </button>
+      <button class="rail-btn" title="工作">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect width="7" height="9" x="3" y="3" rx="1"/><rect width="7" height="5" x="14" y="3" rx="1"/><rect width="7" height="9" x="14" y="12" rx="1"/><rect width="7" height="5" x="3" y="16" rx="1"/></svg>
+      </button>
+      <button class="rail-btn" title="自动化">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/></svg>
+      </button>
+      <button class="rail-btn" title="插件">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 2v6M6 8h12v4a6 6 0 0 1-12 0V8Z"/><path d="M12 18v4"/></svg>
+      </button>
+    </aside>
+
+    <div class="workbench-frame">
+      <aside class="secondary-sidebar">
+        <div class="sb-head">
+          <span class="sb-title">Agents</span>
+        </div>
+        <div class="sb-list">
+          <button class="agent-row active">
+            <span style="display:flex;align-items:center;gap:7px;">
+              <span class="avatar" style="background:var(--agent-lever);">L</span>
+              <span>lever</span>
+            </span>
+            <span class="sb-stat-dots tnum" id="sbAgentDots"></span>
+          </button>
+          <button class="agent-row">
+            <span style="display:flex;align-items:center;gap:7px;">
+              <span class="avatar" style="background:var(--agent-claude);">B</span>
+              <span>billing-api</span>
+            </span>
+            <span class="sb-stat-dots tnum"><span class="dot dot-ok"></span></span>
+          </button>
+          <button class="agent-row">
+            <span style="display:flex;align-items:center;gap:7px;">
+              <span class="avatar" style="background:var(--agent-ops);">O</span>
+              <span>release-ops</span>
+            </span>
+            <span class="sb-stat-dots tnum"><span class="dot dot-warn"></span></span>
+          </button>
+        </div>
+      </aside>
+
+      <section class="hub-pane">
+        <div class="tab-bar">
+          <button class="ws-tab active">对话 · 全部话题</button>
+          <button class="ws-tab">文件</button>
+          <button class="ws-tab">变更</button>
+          <button class="ws-tab">终端</button>
+          <div style="flex:1;"></div>
+          <span style="font-size:11px;color:var(--subtle-foreground);" class="tnum" id="hubCountText"></span>
+        </div>
+
+        <div class="sim-bar" id="simBar">
+          <span>零插件模拟：Agent 通过内置 <span class="mono">lever evidence set</span> 上报状态</span>
+          <div style="display:flex;gap:5px;flex-wrap:wrap;">
+            <button class="btn btn-outline" id="simPassBtn" style="height:22px;font-size:11px;">模拟 ByteCycle 构建通过</button>
+            <button class="btn btn-outline" id="simFailBtn" style="height:22px;font-size:11px;">模拟 PPE 回归失败</button>
+            <button class="btn btn-ghost" id="simResetBtn" style="height:22px;font-size:11px;">重置数据</button>
+          </div>
+        </div>
+
+        <div class="filter-strip" id="filterStrip"></div>
+        <div class="topic-scroll" id="topicScroll"></div>
+      </section>
+
+      <aside class="detail-pane" id="detailPane"></aside>
+    </div>
+  </div>
+</div>
+
+<!-- Evidence Popover -->
+<div class="popover-backdrop" id="popBackdrop"></div>
+<div class="ev-popover" id="evPopover"></div>
+
+<!-- Verdict Modal -->
+<div class="modal-mask" id="verdictModal">
+  <div class="modal-card">
+    <div style="font-weight:600;font-size:13.5px;" id="vmTitle"></div>
+    <div style="font-size:12px;color:var(--muted-foreground);" id="vmDesc"></div>
+    <input type="text" id="vmReason" placeholder="可选：留一句原因，方便以后检索或复跑…" />
+    <div style="display:flex;justify-content:flex-end;gap:6px;margin-top:4px;">
+      <button class="btn btn-ghost" id="vmCancel">取消</button>
+      <button class="btn btn-primary" id="vmConfirm">确认</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+function initialTopics() {
+  return [
+    {
+      id: 't1',
+      title: '修复标签页拖拽松手后卡住状态',
+      excerpt: '已补充 guarded pointer sensor 与回归用例，并推送至 PR #412。',
+      runState: 'completed',
+      model: 'Codex · gpt-5.6-sol',
+      updated: '2m 前',
+      diff: { files: 3, add: 84, del: 19 },
+      verifyHint: '连续快速单击标签与跨栏拖拽松手，确认不会残留 dragging 态',
+      verdict: null,
+      verdictNote: '',
+      unpinnedLink: { label: 'Playwright 录屏报告', url: 'https://ci.example.com/artifacts/412-trace.zip' },
+      evidences: [
+        { key: 'ci/e2e', kind: 'check', label: 'E2E · 2 失败', status: 'failed', source: 'agent', updated: '1m 前', url: 'https://github.com/alfredxw/lever/actions/runs/9182', summary: 'drag-sort.spec.ts:48 expected pointer release to reset activeId; mobile-touch.spec.ts:21 timeout 5000ms.' },
+        { key: 'pr', kind: 'link', label: 'PR #412', status: 'info', source: 'agent', updated: '4m 前', url: 'https://github.com/alfredxw/lever/pull/412', summary: 'Fix stuck drag-and-drop sorting with guarded sensors' },
+        { key: 'unit', kind: 'check', label: 'Go/Vitest', status: 'passed', source: 'agent', updated: '5m 前', url: '', summary: '142 passed (0 failed) in 6.4s' }
+      ]
+    },
+    {
+      id: 't2',
+      title: 'AI 任务分诊弹窗与批量入队',
+      excerpt: '已按分诊方案部署到 PPE 泳道，等待界面体验验收。',
+      runState: 'completed',
+      model: 'Claude Code · opus-4.6',
+      updated: '14m 前',
+      diff: { files: 16, add: 412, del: 48 },
+      verifyHint: '批量入队后点撤销，检查已跳过任务与 SSE 刷新是否一致',
+      verdict: null,
+      verdictNote: '',
+      unpinnedLink: { label: 'Meego 需求单 #88321', url: 'https://meego.example.com/item/88321' },
+      evidences: [
+        { key: 'ppe', kind: 'preview', label: 'PPE 预览就绪', status: 'passed', source: 'agent', updated: '12m 前', url: 'https://ppe-triage-04.example.com', summary: '泳道 ppe_triage_04 健康检查通过，版本 19af9108' },
+        { key: 'ci/build', kind: 'check', label: 'CI 5/5', status: 'passed', source: 'agent', updated: '14m 前', url: 'https://bits.example.com/pipeline/7721', summary: 'lint / typecheck / unit / build / image 全部通过' }
+      ]
+    },
+    {
+      id: 't3',
+      title: '远程 Headless 浏览器预览与端口发现',
+      excerpt: '已触发 ByteCycle 构建与移动端联调包打包，等待回调。',
+      runState: 'completed',
+      model: 'Antigravity · gemini-4',
+      updated: '23m 前',
+      diff: { files: 9, add: 318, del: 18 },
+      verifyHint: '验证非 loopback 地址被 SSRF 拦截，手机端显示降级提示',
+      verdict: null,
+      verdictNote: '',
+      watching: false,
+      evidences: [
+        { key: 'bc', kind: 'check', label: 'ByteCycle 构建中', status: 'running', source: 'agent', updated: '3m 前', url: 'https://bytecycle.example.com/run/5501', summary: '正在执行阶段 3/5：macOS arm64 + iOS TestFlight 打包' },
+        { key: 'local', kind: 'preview', label: 'localhost:4778', status: 'info', source: 'local-port', localOnly: true, updated: '20m 前', url: 'http://127.0.0.1:4778', summary: '仅本机监听端口（未开启远程暴露）' }
+      ]
+    },
+    {
+      id: 't4',
+      title: '跨节点消息搜索与指标汇总',
+      excerpt: '全部检查已通过，PR #409 可直接合入主干。',
+      runState: 'completed',
+      model: 'Codex · gpt-5.6-sol',
+      updated: '41m 前',
+      diff: { files: 5, add: 126, del: 14 },
+      verifyHint: '离线节点不阻塞其他在线节点搜索结果返回',
+      verdict: 'adopted',
+      verdictNote: 'PR #409 全绿已合入',
+      evidences: [
+        { key: 'pr', kind: 'link', label: 'PR #409', status: 'passed', source: 'github', updated: '38m 前', url: 'https://github.com/alfredxw/lever/pull/409', summary: '4/4 checks passed · Approved' }
+      ]
+    },
+    {
+      id: 't5',
+      title: '话题列表 3 版 HTML 交互原型',
+      excerpt: '生成 option-1 ~ 3 单文件原型供选型对比。',
+      runState: 'completed',
+      model: 'Claude Code · sonnet-4.6',
+      updated: '1h 前',
+      diff: { files: 3, add: 920, del: 0 },
+      verifyHint: '确认浅深主题对比度与窄栏换行',
+      verdict: null,
+      verdictNote: '',
+      evidences: [
+        { key: 'html', kind: 'artifact', label: '3 份 HTML 原型', status: 'info', source: 'agent', updated: '1h 前', url: 'docs/mockups/chat-topic-list/', summary: 'option-1-evidence-stream / option-2-decision-inbox / option-3-thread-ledger' }
+      ]
+    },
+    {
+      id: 't6',
+      title: '全自动跨仓库 40 模块 protobuf 迁移',
+      excerpt: '多处隐式反射依赖未识别，集成测试仍有 9 处失败。',
+      runState: 'completed',
+      model: 'Codex · gpt-5.3-mini',
+      updated: '3d 前',
+      diff: { files: 28, add: 740, del: 685 },
+      verifyHint: '全量回归与灰度流量回放 0 diff',
+      verdict: 'parked',
+      verdictNote: '当前模型跨仓上下文不足，等下代模型一键复跑',
+      evidences: [
+        { key: 'it', kind: 'check', label: '集成测试 9 失败', status: 'failed', source: 'agent', updated: '3d 前', url: '', summary: 'reflection registry mismatch in legacy rpc codecs' }
+      ]
+    },
+    {
+      id: 't7',
+      title: '用自研同步协议替换 ConnectRPC',
+      excerpt: '原型验证发现维护成本与断线重放边界过于复杂。',
+      runState: 'completed',
+      model: 'Claude Code · opus-4.6',
+      updated: '5d 前',
+      diff: { files: 7, add: 390, del: 210 },
+      verifyHint: '',
+      verdict: 'killed',
+      verdictNote: '收益不如直接复用 ConnectRPC + Centrifuge，放弃避免重复造轮子',
+      evidences: []
+    }
+  ];
+}
+
+const state = {
+  mode: 'optA', // baseline | optA | optB | optC
+  mobile: false,
+  filter: 'all', // all | failed | running | ready | parked | killed
+  selectedId: 't1',
+  expanded: new Set(['t1', 't2']),
+  topics: initialTopics(),
+  pendingVerdict: null
+};
+
+const MODE_META = {
+  baseline: {
+    label: '现状对照（改前）',
+    desc: '所有 Topic 都只显示「已完成」，CI 失败、PPE 就绪、构建中、已放弃混在一起，必须逐条点进聊天翻链接。'
+  },
+  optA: {
+    label: '方案 A · 单行紧凑胶囊（推荐）',
+    desc: '在现有 Topic 卡片底部直接钉出 2–3 个状态胶囊（0 插件，由 Agent 顺手调用 CLI 或用户手动钉选）；点击红/黄胶囊看摘要并一键带回修复。'
+  },
+  optB: {
+    label: '方案 B · 聚合徽章 + 可展开验收抽屉',
+    desc: '卡片平时只露 1 个聚合健康徽章保持极简；点开后原地展开 AI Triage 的「验收要点」与逐条证据，支持「盯守直到完成」。'
+  },
+  optC: {
+    label: '方案 C · 外部状态筛选 + 裁决态（Adopted / Killed / Parked）',
+    desc: '把「Agent 跑完了没」和「人怎么定夺」拆开：顶部按外部状态一键筛选，支持采纳、放弃（留原因）、暂缓（记当时模型，随时换新模型复跑）。'
+  }
+};
+
+function showToast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(showToast._t);
+  showToast._t = setTimeout(() => el.classList.remove('show'), 2300);
+}
+
+function getTopic(id) { return state.topics.find(t => t.id === id) || state.topics[0]; }
+
+function topicHealth(t) {
+  const failed = t.evidences.filter(e => e.status === 'failed').length;
+  const running = t.evidences.filter(e => e.status === 'running').length;
+  const passed = t.evidences.filter(e => e.status === 'passed').length;
+  return { failed, running, passed, total: t.evidences.length };
+}
+
+function statusIcon(status, kind) {
+  if (status === 'failed') return '✗';
+  if (status === 'running') return '⏳';
+  if (status === 'passed' && kind === 'preview') return '↗';
+  if (status === 'passed') return '✓';
+  if (kind === 'link' || kind === 'preview') return '↗';
+  return '◆';
+}
+
+function filteredTopics() {
+  if (state.mode === 'baseline') return state.topics;
+  return state.topics.filter(t => {
+    const h = topicHealth(t);
+    if (state.filter === 'all') return state.mode === 'optC' ? t.verdict !== 'killed' : true;
+    if (state.filter === 'failed') return h.failed > 0 && t.verdict !== 'parked' && t.verdict !== 'killed';
+    if (state.filter === 'running') return h.running > 0;
+    if (state.filter === 'ready') return h.failed === 0 && h.running === 0 && h.passed > 0 && !t.verdict;
+    if (state.filter === 'parked') return t.verdict === 'parked';
+    if (state.filter === 'killed') return t.verdict === 'killed';
+    return true;
+  });
+}
+
+function verdictChip(t) {
+  if (state.mode !== 'optC' || !t.verdict) return '';
+  if (t.verdict === 'adopted') return `<span class="verdict-badge verdict-adopted">✓ 已采纳</span>`;
+  if (t.verdict === 'killed') return `<span class="verdict-badge verdict-killed">已放弃</span>`;
+  if (t.verdict === 'parked') return `<span class="verdict-badge verdict-parked">◷ 已暂缓</span>`;
+  return '';
+}
+
+function sendFixToComposer(topic, ev) {
+  state.selectedId = topic.id;
+  render();
+  const box = document.getElementById('detailInput');
+  if (box) {
+    box.value = `外部检查「${ev.label}」失败，请结合报错修复并重新验证：\n- 摘要：${ev.summary}${ev.url ? '\n- 链接：' + ev.url : ''}`;
+    box.focus();
+  }
+  closePopover();
+  showToast(`已把「${ev.label}」失败摘要带回原 Topic 输入框`);
+}
+
+function openPopover(topicId, evKey, anchorEl) {
+  const t = getTopic(topicId);
+  const ev = t.evidences.find(e => e.key === evKey);
+  if (!ev) return;
+  const pop = document.getElementById('evPopover');
+  const rect = anchorEl.getBoundingClientRect();
+  const top = Math.min(window.innerHeight - 220, rect.bottom + 6);
+  const left = Math.min(window.innerWidth - 332, Math.max(12, rect.left));
+  pop.style.top = top + 'px';
+  pop.style.left = left + 'px';
+
+  const statusText = { failed: '检查失败', passed: '已通过 / 就绪', running: '等待外部完成', info: '已钉选参考' }[ev.status];
+  pop.innerHTML = `
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+      <span class="ev-pill ${ev.status}">${statusIcon(ev.status, ev.kind)} ${ev.label}</span>
+      <span style="font-size:11px;color:var(--subtle-foreground);" class="tnum">${statusText} · ${ev.updated}</span>
+    </div>
+    <div style="font-size:12px;color:var(--foreground);line-height:1.55;background:var(--panel-background);padding:8px 10px;border-radius:7px;border:1px solid var(--surface-border);">
+      ${ev.summary}
+    </div>
+    ${ev.localOnly && state.mobile ? `
+      <div class="mobile-degrade">该预览仅监听本机 127.0.0.1；可在桌面端执行 <span class="mono">lever remote expose 4778</span> 或使用远程无头预览。</div>
+    ` : ''}
+    <div style="display:flex;align-items:center;justify-content:space-between;font-size:11px;color:var(--muted-foreground);">
+      <span>来源：<span class="ev-src">${ev.source}</span> · 键 <span class="mono">${ev.key}</span></span>
+      <button class="btn btn-ghost" style="height:20px;padding:0 5px;font-size:10.5px;" id="popUnpin">取消钉选</button>
+    </div>
+    <div style="display:flex;gap:6px;flex-wrap:wrap;padding-top:4px;border-top:1px solid var(--surface-border);">
+      ${ev.status === 'failed' ? `<button class="btn btn-primary" id="popSendFix">带摘要发回原 Topic 修复</button>` : ''}
+      ${ev.status === 'running' ? `<button class="btn btn-outline" id="popWatch">${t.watching ? '✓ 盯守中' : '让 Agent 盯守直到结束'}</button>` : ''}
+      ${ev.url ? `<button class="btn btn-outline" id="popOpenUrl">${ev.localOnly && state.mobile ? '尝试远程预览' : '打开链接 ↗'}</button>` : ''}
+      <button class="btn btn-ghost" id="popRecheck">让 Agent 复查</button>
+    </div>
+  `;
+  pop.classList.add('open');
+  document.getElementById('popBackdrop').classList.add('open');
+
+  const sf = document.getElementById('popSendFix');
+  if (sf) sf.onclick = () => sendFixToComposer(t, ev);
+  const pw = document.getElementById('popWatch');
+  if (pw) pw.onclick = () => {
+    t.watching = !t.watching;
+    closePopover();
+    showToast(t.watching ? '已开启一次性盯守：完成后自动更新卡片并停止' : '已取消盯守');
+    render();
+  };
+  const pu = document.getElementById('popOpenUrl');
+  if (pu) pu.onclick = () => { closePopover(); showToast(`打开：${ev.url}`); };
+  const pr = document.getElementById('popRecheck');
+  if (pr) pr.onclick = () => {
+    closePopover();
+    state.selectedId = t.id;
+    render();
+    const box = document.getElementById('detailInput');
+    if (box) box.value = `请复查「${ev.label}」最新状态，并用 lever evidence set 更新卡片。`;
+    showToast('已填入复查指令（复用本机 CLI/Skill，无需插件）');
+  };
+  document.getElementById('popUnpin').onclick = () => {
+    t.evidences = t.evidences.filter(e => e.key !== ev.key);
+    closePopover();
+    showToast(`已移除「${ev.label}」`);
+    render();
+  };
+}
+
+function closePopover() {
+  document.getElementById('evPopover').classList.remove('open');
+  document.getElementById('popBackdrop').classList.remove('open');
+}
+
+function openVerdictModal(topicId, verdict) {
+  const t = getTopic(topicId);
+  const labels = {
+    adopted: ['标记为「已采纳」', `确认采用「${t.title}」的交付结果。`],
+    killed: ['标记为「已放弃」', `将「${t.title}」移出默认活跃列表，保留原因避免以后重复踩坑。`],
+    parked: ['暂缓（记入待复跑池）', `记录当前所用模型（${t.model}）与失败证据，等新模型上线后可一键复跑。`]
+  };
+  state.pendingVerdict = { topicId, verdict };
+  document.getElementById('vmTitle').textContent = labels[verdict][0];
+  document.getElementById('vmDesc').textContent = labels[verdict][1];
+  const inp = document.getElementById('vmReason');
+  inp.value = t.verdictNote || '';
+  document.getElementById('verdictModal').classList.add('open');
+  setTimeout(() => inp.focus(), 20);
+}
+
+function render() {
+  const meta = MODE_META[state.mode];
+  document.getElementById('optionStrip').innerHTML = `
+    <div><strong>${meta.label}</strong> — ${meta.desc}</div>
+    <div style="font-size:11px;color:var(--subtle-foreground);">提示：点击任意彩色胶囊可看详情 / 发回修复</div>
+  `;
+  document.querySelectorAll('#modeSeg button').forEach(b => b.classList.toggle('active', b.dataset.mode === state.mode));
+  document.getElementById('deskBtn').classList.toggle('active', !state.mobile);
+  document.getElementById('mobBtn').classList.toggle('active', state.mobile);
+  document.getElementById('leverShell').classList.toggle('mobile-mode', state.mobile);
+  document.getElementById('simBar').style.display = state.mode === 'baseline' ? 'none' : 'flex';
+
+  // Sidebar aggregate dots
+  const failAll = state.topics.filter(t => topicHealth(t).failed > 0 && t.verdict !== 'parked' && t.verdict !== 'killed').length;
+  const runAll = state.topics.filter(t => topicHealth(t).running > 0).length;
+  const readyAll = state.topics.filter(t => { const h = topicHealth(t); return h.failed === 0 && h.running === 0 && h.passed > 0 && !t.verdict; }).length;
+  document.getElementById('sbAgentDots').innerHTML = state.mode === 'baseline'
+    ? `<span style="color:var(--subtle-foreground);">7</span>`
+    : `${failAll ? `<span class="dot dot-err"></span><span style="color:var(--status-danger);">${failAll}</span>` : ''}
+       ${runAll ? `<span class="dot dot-warn"></span>` : ''}`;
+
+  // Filter strip
+  const fs = document.getElementById('filterStrip');
+  const parkedCnt = state.topics.filter(t => t.verdict === 'parked').length;
+  const killedCnt = state.topics.filter(t => t.verdict === 'killed').length;
+  if (state.mode === 'baseline') {
+    fs.innerHTML = `
+      <div class="filter-chips">
+        <button class="f-chip active">全部 <span class="f-cnt tnum">7</span></button>
+        <button class="f-chip">活跃 <span class="f-cnt tnum">7</span></button>
+        <button class="f-chip">运行中 <span class="f-cnt tnum">0</span></button>
+        <button class="f-chip">已清理 <span class="f-cnt tnum">0</span></button>
+      </div>
+      <span style="font-size:11px;color:var(--subtle-foreground);">只能按进程是否运行筛选</span>
+    `;
+  } else {
+    const chips = [
+      { id: 'all', label: '全部', cnt: state.mode === 'optC' ? state.topics.filter(t => t.verdict !== 'killed').length : state.topics.length },
+      { id: 'failed', label: '外部失败', cnt: failAll, dot: 'dot-err' },
+      { id: 'running', label: '等待外部', cnt: runAll, dot: 'dot-warn' },
+      { id: 'ready', label: '预览/绿灯待验', cnt: readyAll, dot: 'dot-ok' }
+    ];
+    if (state.mode === 'optC') {
+      chips.push({ id: 'parked', label: '已暂缓 (待复跑)', cnt: parkedCnt });
+      chips.push({ id: 'killed', label: '已放弃', cnt: killedCnt });
+    }
+    fs.innerHTML = `
+      <div class="filter-chips">
+        ${chips.map(c => `
+          <button class="f-chip ${state.filter === c.id ? 'active' : ''}" data-filter="${c.id}">
+            ${c.dot && c.cnt > 0 ? `<span class="dot ${c.dot}"></span>` : ''}
+            <span>${c.label}</span>
+            <span class="f-cnt tnum">${c.cnt}</span>
+          </button>
+        `).join('')}
+      </div>
+    `;
+  }
+
+  // Topic list
+  const list = filteredTopics();
+  document.getElementById('hubCountText').textContent = `${list.length} / ${state.topics.length} 条`;
+  const scroll = document.getElementById('topicScroll');
+  if (!list.length) {
+    scroll.innerHTML = `<div style="padding:36px 12px;text-align:center;color:var(--muted-foreground);">当前筛选下没有 Topic</div>`;
+  } else {
+    scroll.innerHTML = list.map(t => {
+      const h = topicHealth(t);
+      const isExp = state.expanded.has(t.id);
+      let surfaceHtml = '';
+      if (state.mode === 'optA' || state.mode === 'optC') {
+        const visible = t.evidences.slice(0, 3);
+        const extra = t.evidences.length - visible.length;
+        surfaceHtml = `
+          ${visible.map(e => `
+            <button class="ev-pill ${e.status}" data-pop-t="${t.id}" data-pop-k="${e.key}">
+              <span>${statusIcon(e.status, e.kind)}</span>
+              <span>${e.label}</span>
+              ${e.localOnly && state.mobile ? '<span style="opacity:.65;">·本机</span>' : ''}
+            </button>
+          `).join('')}
+          ${extra > 0 ? `<span class="ev-pill info tnum">+${extra}</span>` : ''}
+        `;
+      } else if (state.mode === 'optB' && h.total > 0) {
+        const cls = h.failed ? 'has-fail' : h.running ? 'has-run' : h.passed ? 'all-ok' : '';
+        const parts = [];
+        if (h.failed) parts.push(`✗ ${h.failed}`);
+        if (h.running) parts.push(`⏳ ${h.running}`);
+        if (h.passed) parts.push(`✓ ${h.passed}`);
+        if (!parts.length) parts.push(`↗ ${h.total}`);
+        surfaceHtml = `
+          <button class="agg-btn ${cls} tnum" data-toggle-exp="${t.id}">
+            <span>${parts.join(' · ')}</span>
+            <span style="font-size:9px;opacity:.75;">${isExp ? '▾' : '▸'}</span>
+          </button>
+        `;
+      }
+
+      const drawerHtml = state.mode === 'optB' && isExp && (h.total > 0 || t.verifyHint) ? `
+        <div class="ev-drawer">
+          ${t.verifyHint ? `<div class="verify-hint"><strong style="color:var(--foreground);font-weight:500;">验收要点：</strong><span>${t.verifyHint}</span></div>` : ''}
+          ${t.evidences.map(e => `
+            <div class="ev-row">
+              <div class="ev-row-left">
+                <span class="ev-pill ${e.status}" style="height:18px;font-size:10.5px;">${statusIcon(e.status, e.kind)} ${e.label}</span>
+                <span style="color:var(--muted-foreground);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${e.summary}</span>
+                <span class="ev-src">${e.source}</span>
+              </div>
+              <div style="display:flex;gap:4px;flex-shrink:0;">
+                ${e.status === 'failed' ? `<button class="btn btn-danger-soft" style="height:21px;font-size:10.5px;padding:0 7px;" data-quick-fix-t="${t.id}" data-quick-fix-k="${e.key}">发回修复</button>` : ''}
+                ${e.status === 'running' ? `<button class="btn btn-outline" style="height:21px;font-size:10.5px;padding:0 7px;" data-quick-watch="${t.id}">${t.watching ? '✓ 盯守中' : '盯守'}</button>` : ''}
+                ${e.url ? `<button class="btn btn-ghost" style="height:21px;font-size:10.5px;padding:0 6px;" data-open-raw="${e.url}">${e.localOnly && state.mobile ? '远程预览' : '打开 ↗'}</button>` : ''}
+              </div>
+            </div>
+          `).join('')}
+        </div>
+      ` : '';
+
+      const verdictRowHtml = state.mode === 'optC' ? `
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:5px 12px;border-top:1px solid var(--surface-border);background:var(--panel-background);font-size:11px;flex-wrap:wrap;">
+          <span style="color:var(--muted-foreground);">
+            ${t.verdictNote ? `结论：${t.verdictNote}${t.verdict === 'parked' ? ` · 原模型 <span class="mono">${t.model}</span>` : ''}` : (t.verifyHint ? `验收：${t.verifyHint}` : '尚未裁决')}
+          </span>
+          <div style="display:flex;gap:4px;">
+            ${t.verdict === 'parked'
+              ? `<button class="btn btn-primary" style="height:21px;font-size:10.5px;" data-rerun-parked="${t.id}">换新模型复跑</button>`
+              : `<button class="btn btn-ghost" style="height:21px;font-size:10.5px;${t.verdict === 'adopted' ? 'color:var(--status-positive);' : ''}" data-verdict-t="${t.id}" data-verdict-v="adopted">采纳</button>
+                 <button class="btn btn-ghost" style="height:21px;font-size:10.5px;" data-verdict-t="${t.id}" data-verdict-v="parked">暂缓</button>
+                 <button class="btn btn-ghost" style="height:21px;font-size:10.5px;" data-verdict-t="${t.id}" data-verdict-v="killed">放弃</button>`
+            }
+          </div>
+        </div>
+      ` : '';
+
+      return `
+        <article class="topic-card ${state.selectedId === t.id ? 'selected' : ''} ${state.mode === 'optC' && t.verdict === 'killed' ? 'killed' : ''}">
+          <div class="tc-main" data-sel-topic="${t.id}">
+            <div class="tc-top">
+              <div class="tc-title-wrap">
+                <span class="dot ${state.mode === 'baseline' ? 'dot-muted' : h.failed ? 'dot-err' : h.running ? 'dot-warn' : h.passed ? 'dot-ok' : 'dot-muted'}"></span>
+                <span class="tc-title">${t.title}</span>
+                ${verdictChip(t)}
+              </div>
+              <span class="tc-time tnum">${t.updated}</span>
+            </div>
+            <div class="tc-excerpt">${t.excerpt}</div>
+            <div class="tc-meta-row">
+              <div class="tc-left-meta">
+                <span class="run-pill">已完成</span>
+                <span class="diff-stat tnum"><span class="add">+${t.diff.add}</span><span class="del">-${t.diff.del}</span></span>
+                ${state.mode === 'optA' || state.mode === 'optC' ? surfaceHtml : ''}
+              </div>
+              ${state.mode === 'optB' ? surfaceHtml : ''}
+            </div>
+          </div>
+          ${drawerHtml}
+          ${verdictRowHtml}
+        </article>
+      `;
+    }).join('');
+  }
+
+  // Right Detail Pane
+  const cur = getTopic(state.selectedId);
+  const dp = document.getElementById('detailPane');
+  dp.innerHTML = `
+    <div class="tab-bar">
+      <span style="font-size:12px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${cur.title}</span>
+      <div style="flex:1;"></div>
+      <span style="font-size:11px;color:var(--subtle-foreground);">${cur.model}</span>
+    </div>
+    ${state.mode !== 'baseline' ? `
+      <div class="detail-head">
+        <div style="font-size:11px;color:var(--muted-foreground);display:flex;justify-content:space-between;align-items:center;">
+          <span>已钉选状态与链接（0 插件）</span>
+          <button class="btn btn-ghost" style="height:20px;font-size:11px;" id="manualPinBtn">+ 手动钉链接</button>
+        </div>
+        <div class="detail-pins-bar">
+          ${cur.evidences.length
+            ? cur.evidences.map(e => `<button class="ev-pill ${e.status}" data-pop-t="${cur.id}" data-pop-k="${e.key}">${statusIcon(e.status, e.kind)} ${e.label}</button>`).join('')
+            : `<span style="font-size:11.5px;color:var(--subtle-foreground);">暂无钉选项</span>`}
+        </div>
+        ${cur.verifyHint ? `<div style="font-size:11px;color:var(--muted-foreground);"><strong style="color:var(--foreground);font-weight:500;">验收要点：</strong>${cur.verifyHint}</div>` : ''}
+      </div>
+    ` : ''}
+    <div class="detail-scroll">
+      <div style="color:var(--muted-foreground);font-size:11.5px;">最近回复</div>
+      <div>${cur.excerpt}</div>
+      ${state.mode !== 'baseline' ? `
+        <div>
+          <div style="font-size:11px;color:var(--muted-foreground);margin-bottom:4px;">Agent 顺手写入的命令（复用本机 CLI，无需开发插件）：</div>
+          <div class="cli-snippet">lever evidence set \\
+  --key "${cur.evidences[0]?.key || 'pr'}" \\
+  --status "${cur.evidences[0]?.status || 'passed'}" \\
+  --label "${cur.evidences[0]?.label || 'PR 就绪'}"${cur.evidences[0]?.url ? ` \\\n  --url "${cur.evidences[0].url}"` : ''}</div>
+        </div>
+      ` : `
+        <div style="padding:10px;border-radius:8px;border:1px dashed var(--surface-border-strong);color:var(--muted-foreground);font-size:11.5px;">
+          现状下，CI 状态和链接混在长对话文本里；列表页全部显示「已完成」，并行 5+ 个 Topic 时必须逐条点进来确认。
+        </div>
+      `}
+      ${cur.unpinnedLink && state.mode !== 'baseline' ? `
+        <div>
+          <div style="font-size:11px;color:var(--muted-foreground);">正文中的普通链接（模拟右键菜单一键钉选）：</div>
+          <div class="pinnable-link">
+            <span>↗ ${cur.unpinnedLink.label}</span>
+            <button class="btn btn-outline" style="height:20px;font-size:10.5px;padding:0 6px;" id="pinInlineBtn">钉到卡片</button>
+          </div>
+        </div>
+      ` : ''}
+    </div>
+    <div class="detail-composer">
+      <div class="composer-box">
+        <textarea id="detailInput" placeholder="在原 Topic 内继续回复，或点失败胶囊自动带入报错…"></textarea>
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <span style="font-size:11px;color:var(--subtle-foreground);">Steer / Queue 原会话</span>
+          <button class="btn btn-primary" id="detailSendBtn">发送</button>
+        </div>
+      </div>
+    </div>
+  `;
+
+  bindEvents();
+}
+
+function bindEvents() {
+  document.querySelectorAll('[data-filter]').forEach(el => {
+    el.onclick = () => { state.filter = el.dataset.filter; render(); };
+  });
+  document.querySelectorAll('[data-sel-topic]').forEach(el => {
+    el.onclick = (e) => {
+      if (e.target.closest('button')) return;
+      state.selectedId = el.dataset.selTopic;
+      render();
+    };
+  });
+  document.querySelectorAll('[data-pop-t]').forEach(el => {
+    el.onclick = (e) => {
+      e.stopPropagation();
+      openPopover(el.dataset.popT, el.dataset.popK, el);
+    };
+  });
+  document.querySelectorAll('[data-toggle-exp]').forEach(el => {
+    el.onclick = (e) => {
+      e.stopPropagation();
+      const id = el.dataset.toggleExp;
+      if (state.expanded.has(id)) state.expanded.delete(id);
+      else state.expanded.add(id);
+      render();
+    };
+  });
+  document.querySelectorAll('[data-quick-fix-t]').forEach(el => {
+    el.onclick = (e) => {
+      e.stopPropagation();
+      const t = getTopic(el.dataset.quickFixT);
+      const ev = t.evidences.find(x => x.key === el.dataset.quickFixK);
+      if (ev) sendFixToComposer(t, ev);
+    };
+  });
+  document.querySelectorAll('[data-quick-watch]').forEach(el => {
+    el.onclick = (e) => {
+      e.stopPropagation();
+      const t = getTopic(el.dataset.quickWatch);
+      t.watching = !t.watching;
+      showToast(t.watching ? '已开启盯守：流水线结束后自动更新卡片' : '已取消盯守');
+      render();
+    };
+  });
+  document.querySelectorAll('[data-open-raw]').forEach(el => {
+    el.onclick = (e) => { e.stopPropagation(); showToast(`打开：${el.dataset.openRaw}`); };
+  });
+  document.querySelectorAll('[data-verdict-t]').forEach(el => {
+    el.onclick = (e) => {
+      e.stopPropagation();
+      openVerdictModal(el.dataset.verdictT, el.dataset.verdictV);
+    };
+  });
+  document.querySelectorAll('[data-rerun-parked]').forEach(el => {
+    el.onclick = (e) => {
+      e.stopPropagation();
+      const t = getTopic(el.dataset.rerunParked);
+      showToast(`已基于「${t.title}」的 Brief Fork 新 Topic（选用最新模型 gpt-5.6-sol）`);
+    };
+  });
+
+  const pinInline = document.getElementById('pinInlineBtn');
+  if (pinInline) pinInline.onclick = () => {
+    const cur = getTopic(state.selectedId);
+    const l = cur.unpinnedLink;
+    cur.evidences.push({ key: 'manual-' + Date.now(), kind: 'link', label: l.label, status: 'info', source: 'manual', updated: '刚刚', url: l.url, summary: '用户从聊天正文手动钉选的验收链接' });
+    cur.unpinnedLink = null;
+    showToast(`已钉选「${l.label}」到 Topic 卡片表面`);
+    render();
+  };
+  const manualPin = document.getElementById('manualPinBtn');
+  if (manualPin) manualPin.onclick = () => {
+    const cur = getTopic(state.selectedId);
+    cur.evidences.push({ key: 'pin-' + (cur.evidences.length + 1), kind: 'preview', label: '预览环境 #' + (cur.evidences.length + 1), status: 'passed', source: 'manual', updated: '刚刚', url: 'https://preview.example.com/custom', summary: '手动添加的外部验收链接' });
+    showToast('已手动钉选一条预览链接');
+    render();
+  };
+  const sendBtn = document.getElementById('detailSendBtn');
+  if (sendBtn) sendBtn.onclick = () => {
+    const inp = document.getElementById('detailInput');
+    if (!inp.value.trim()) { showToast('输入框为空'); return; }
+    inp.value = '';
+    showToast('已发送到原 Topic 执行');
+  };
+}
+
+document.querySelectorAll('#modeSeg button').forEach(b => {
+  b.onclick = () => { state.mode = b.dataset.mode; state.filter = 'all'; closePopover(); render(); };
+});
+document.getElementById('deskBtn').onclick = () => { state.mobile = false; closePopover(); render(); };
+document.getElementById('mobBtn').onclick = () => { state.mobile = true; closePopover(); render(); };
+document.getElementById('themeToggle').onclick = () => {
+  document.documentElement.classList.add('theme-switching');
+  document.documentElement.classList.toggle('dark');
+  requestAnimationFrame(() => requestAnimationFrame(() => document.documentElement.classList.remove('theme-switching')));
+};
+document.getElementById('popBackdrop').onclick = closePopover;
+
+document.getElementById('simPassBtn').onclick = () => {
+  const t3 = getTopic('t3');
+  const bc = t3.evidences.find(e => e.key === 'bc');
+  if (bc) {
+    bc.status = 'passed';
+    bc.label = 'ByteCycle 5/5';
+    bc.updated = '刚刚';
+    bc.summary = '构建与 TestFlight 打包全部完成（已原地覆盖，未新建碎片 Topic）';
+  }
+  t3.watching = false;
+  showToast('模拟上报成功：t3「ByteCycle」原地更新为绿色 ✓');
+  render();
+};
+document.getElementById('simFailBtn').onclick = () => {
+  const t2 = getTopic('t2');
+  const existing = t2.evidences.find(e => e.key === 'ppe-smoke');
+  const item = { key: 'ppe-smoke', kind: 'check', label: 'PPE 冒烟 1 失败', status: 'failed', source: 'script', updated: '刚刚', url: 'https://ppe-triage-04.example.com/report', summary: 'POST /tasks/queue/batch 返回 409 Conflict（幂等键重复测试未通过）' };
+  if (existing) Object.assign(existing, item);
+  else t2.evidences.unshift(item);
+  showToast('模拟上报：t2 收到「PPE 冒烟 1 失败」红灯');
+  render();
+};
+document.getElementById('simResetBtn').onclick = () => {
+  state.topics = initialTopics();
+  state.filter = 'all';
+  closePopover();
+  showToast('已重置演示数据');
+  render();
+};
+
+document.getElementById('vmCancel').onclick = () => document.getElementById('verdictModal').classList.remove('open');
+document.getElementById('vmConfirm').onclick = () => {
+  if (!state.pendingVerdict) return;
+  const t = getTopic(state.pendingVerdict.topicId);
+  t.verdict = state.pendingVerdict.verdict;
+  t.verdictNote = document.getElementById('vmReason').value.trim() || (t.verdict === 'adopted' ? '验收通过' : t.verdict === 'parked' ? '留待新模型复跑' : '主动放弃');
+  document.getElementById('verdictModal').classList.remove('open');
+  showToast(`已更新「${t.title}」的裁决状态`);
+  render();
+};
+document.getElementById('verdictModal').onclick = (e) => {
+  if (e.target.id === 'verdictModal') document.getElementById('verdictModal').classList.remove('open');
+};
+
+render();
+</script>
+</body>
+</html>

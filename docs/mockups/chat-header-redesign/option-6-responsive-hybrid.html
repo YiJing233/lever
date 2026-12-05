@@ -1,0 +1,3401 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Lever · 方案 6：宽栏自动合一 / 窄栏拆为两行</title>
+<style>
+
+:root {
+  --font-sans: "Geist Variable", "Geist", -apple-system, BlinkMacSystemFont, "Segoe UI",
+    "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace;
+
+  /* Exact Lever Light tokens (from web/src/index.css) */
+  --canvas-background: #ececec;
+  --background: oklch(1 0 0);
+  --foreground: oklch(0.145 0 0);
+  --sidebar: oklch(0.985 0 0);
+  --popover: oklch(1 0 0);
+  --muted: oklch(0.965 0 0);
+  --muted-foreground: oklch(0.49 0 0);
+  --subtle-foreground: oklch(0.56 0 0);
+  --border: oklch(0.922 0 0);
+  --panel-background: color-mix(in srgb, var(--foreground) 3%, var(--background));
+  --surface-border: color-mix(in srgb, var(--foreground) 9%, transparent);
+  --surface-border-strong: color-mix(in srgb, var(--foreground) 16%, transparent);
+  --control-hover: color-mix(in srgb, var(--foreground) 6%, transparent);
+  --control-selected: color-mix(in srgb, var(--foreground) 10%, transparent);
+  --control-focus: color-mix(in srgb, var(--foreground) 14%, transparent);
+  --track-bg: color-mix(in srgb, var(--foreground) 5%, transparent);
+  --count-fg: color-mix(in srgb, var(--foreground) 44%, transparent);
+  --count-active-fg: color-mix(in srgb, var(--foreground) 58%, transparent);
+  --surface-highlight: oklch(1 0 0 / 90%);
+  --surface-shadow: oklch(0 0 0 / 6%);
+  --overlay-shadow: oklch(0 0 0 / 16%);
+  --shadow-pill: 0 1px 2px oklch(0 0 0 / 7%), 0 0 0 1px oklch(0 0 0 / 4%);
+  --shadow-pane: 0 1px 2px oklch(0 0 0 / 5%), 0 6px 20px -10px oklch(0 0 0 / 10%);
+  --shadow-overlay:
+    inset 0 1px 0 var(--surface-highlight),
+    0 2px 6px var(--surface-shadow),
+    0 14px 32px -10px var(--overlay-shadow);
+  --status-attention: oklch(0.56 0.13 68);
+  --status-attention-bg: oklch(0.96 0.03 78);
+  --status-positive: oklch(0.53 0.14 149);
+  --status-positive-bg: oklch(0.955 0.035 150);
+  --diff-added: oklch(0.48 0.14 149);
+  --diff-removed: oklch(0.55 0.19 25);
+  --composer-reference: oklch(0.50 0.09 285);
+  --switch-on-bg: oklch(0.145 0 0);
+  --switch-off-bg: color-mix(in srgb, var(--foreground) 18%, transparent);
+  --switch-thumb: oklch(1 0 0);
+
+  --radius-xs: 4px;
+  --radius-sm: 5px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --radius-xl: 12px;
+  --chat-content-width: 740px;
+}
+
+.dark {
+  --canvas-background: #1b1b1b;
+  --background: oklch(0.145 0 0);
+  --foreground: oklch(0.955 0 0);
+  --sidebar: oklch(0.175 0 0);
+  --popover: oklch(0.195 0 0);
+  --muted: oklch(0.23 0 0);
+  --muted-foreground: oklch(0.68 0 0);
+  --subtle-foreground: oklch(0.56 0 0);
+  --border: oklch(1 0 0 / 10%);
+  --panel-background: color-mix(in srgb, var(--foreground) 4.5%, var(--background));
+  --surface-border: color-mix(in srgb, var(--foreground) 10%, transparent);
+  --surface-border-strong: color-mix(in srgb, var(--foreground) 19%, transparent);
+  --control-hover: color-mix(in srgb, var(--foreground) 7%, transparent);
+  --control-selected: color-mix(in srgb, var(--foreground) 12%, transparent);
+  --control-focus: color-mix(in srgb, var(--foreground) 18%, transparent);
+  --track-bg: color-mix(in srgb, var(--foreground) 7%, transparent);
+  --count-fg: color-mix(in srgb, var(--foreground) 44%, transparent);
+  --count-active-fg: color-mix(in srgb, var(--foreground) 66%, transparent);
+  --surface-highlight: oklch(1 0 0 / 6%);
+  --surface-shadow: oklch(0 0 0 / 28%);
+  --overlay-shadow: oklch(0 0 0 / 52%);
+  --shadow-pill: 0 1px 2px oklch(0 0 0 / 35%), 0 0 0 1px oklch(1 0 0 / 7%);
+  --shadow-pane: 0 1px 2px oklch(0 0 0 / 30%), 0 10px 28px -12px oklch(0 0 0 / 55%);
+  --status-attention: oklch(0.78 0.12 75);
+  --status-attention-bg: oklch(0.24 0.04 75);
+  --status-positive: oklch(0.74 0.15 149);
+  --status-positive-bg: oklch(0.23 0.045 150);
+  --diff-added: oklch(0.74 0.15 149);
+  --diff-removed: oklch(0.73 0.18 25);
+  --composer-reference: oklch(0.76 0.08 285);
+  --switch-on-bg: oklch(0.92 0 0);
+  --switch-off-bg: color-mix(in srgb, var(--foreground) 22%, transparent);
+  --switch-thumb: oklch(0.145 0 0);
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html, body {
+  margin: 0;
+  padding: 0;
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--foreground);
+  background: var(--canvas-background);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+button, input, a {
+  font-family: inherit;
+  color: inherit;
+  text-decoration: none;
+}
+button {
+  background: transparent;
+  border: none;
+  padding: 0;
+  margin: 0;
+  cursor: pointer;
+}
+/* Strict Lever rule: ZERO focus ring, outline, or glow box-shadow on ALL buttons */
+button:focus,
+button:focus-visible,
+a:focus,
+a:focus-visible,
+input:focus,
+input:focus-visible,
+[tabindex]:focus,
+[tabindex]:focus-visible {
+  outline: none !important;
+  box-shadow: none !important;
+}
+button:focus-visible,
+a:focus-visible {
+  background-color: var(--control-focus);
+  color: var(--foreground);
+}
+svg { flex-shrink: 0; display: block; }
+.tnum { font-variant-numeric: tabular-nums; }
+.mono { font-family: var(--font-mono); }
+code.ic {
+  font-family: var(--font-mono);
+  font-size: 0.92em;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: var(--track-bg);
+  color: var(--foreground);
+}
+
+@keyframes spin { to { transform: rotate(360deg); } }
+.spin { animation: spin 1.05s linear infinite; }
+@keyframes pulse-dot {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.86); }
+}
+.pulse-dot { animation: pulse-dot 1.9s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) {
+  .spin, .pulse-dot { animation: none !important; }
+  *, *::before, *::after { transition-duration: 0.01ms !important; }
+}
+
+/* =========================================================================
+   Authentic Lever Pane Frame & Workspace Tabs
+   ========================================================================= */
+.lever-pane {
+  container-type: inline-size;
+  container-name: pane;
+  display: flex;
+  flex-direction: column;
+  background: var(--background);
+  border: 1px solid var(--surface-border);
+  border-radius: 10px;
+  overflow: hidden;
+  box-shadow: var(--shadow-pane);
+  position: relative;
+  min-width: 0;
+}
+.lever-pane.is-full {
+  border-radius: 0;
+  border-top: none;
+  border-bottom: none;
+  border-left: none;
+  box-shadow: none;
+  height: 100%;
+}
+
+/* Top Workspace Tab Strip (authentic match to user screenshot) */
+.ws-tabs {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  height: 38px;
+  padding: 5px 8px 5px 8px;
+  background: var(--background);
+  border-bottom: 1px solid var(--surface-border);
+  flex-shrink: 0;
+  min-width: 0;
+}
+.ws-tab-scroll {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+}
+.ws-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 7px 0 9px;
+  border-radius: var(--radius-md);
+  border: 1px solid transparent;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted-foreground);
+  flex: 0 1 136px;
+  min-width: 68px;
+  max-width: 152px;
+  white-space: nowrap;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+.ws-tab:hover { background: var(--control-hover); color: var(--foreground); }
+.ws-tab.is-selected {
+  background: var(--control-selected);
+  border-color: color-mix(in srgb, var(--foreground) 4%, transparent);
+  color: var(--foreground);
+}
+.ws-tab-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex: 1;
+  text-align: left;
+  min-width: 0;
+}
+.ws-tab-close {
+  display: none;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+  color: var(--muted-foreground);
+  flex-shrink: 0;
+}
+.ws-tab:hover .ws-tab-close { display: grid; }
+.ws-tab-close:hover { background: var(--control-hover); color: var(--foreground); }
+.ws-tab-add {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: var(--radius-md);
+  color: var(--muted-foreground);
+  flex-shrink: 0;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+.ws-tab-add:hover { background: var(--control-hover); color: var(--foreground); }
+
+/* Shared micro controls inside headers */
+.hdr-icon-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 26px;
+  min-width: 26px;
+  padding: 0 5px;
+  border-radius: var(--radius-md);
+  color: var(--muted-foreground);
+  font-size: 11.5px;
+  font-weight: 450;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+.hdr-icon-btn:hover { background: var(--control-hover); color: var(--foreground); }
+.hdr-icon-btn.is-active,
+.hdr-icon-btn[aria-expanded="true"],
+.hdr-icon-btn[aria-pressed="true"] {
+  background: var(--control-selected);
+  color: var(--foreground);
+}
+.hdr-icon-btn.is-sm {
+  height: 24px;
+  min-width: 24px;
+  padding: 0 4px;
+}
+.hdr-icon-btn .btn-label {
+  font-size: 11.5px;
+  font-weight: 500;
+}
+.hdr-icon-btn .btn-cnt {
+  font-size: 10.5px;
+  color: var(--count-fg);
+}
+.hdr-icon-btn:hover .btn-cnt,
+.hdr-icon-btn.is-active .btn-cnt {
+  color: var(--count-active-fg);
+}
+.hdr-dot-badge {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 6px;
+  height: 6px;
+  border-radius: 99px;
+  background: var(--status-positive);
+  border: 1.5px solid var(--background);
+}
+.hdr-dot-badge.on-panel { border-color: var(--panel-background); }
+.hdr-dot-badge.is-attention { background: var(--status-attention); }
+
+.status-dot {
+  width: 5.5px;
+  height: 5.5px;
+  border-radius: 99px;
+  background: var(--foreground);
+  flex-shrink: 0;
+}
+.status-dot.is-running { background: var(--status-positive); }
+.status-dot.is-attention { background: var(--status-attention); }
+.status-dot.is-unread { background: var(--foreground); }
+
+.vr {
+  width: 1px;
+  height: 14px;
+  background: var(--surface-border);
+  flex-shrink: 0;
+}
+.vr.is-tall { height: 16px; }
+
+/* Standard Lever Segmented ToggleGroup */
+.seg-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--track-bg);
+  flex-shrink: 0;
+}
+.seg-item {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  font-weight: 450;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+.seg-item:hover { color: var(--foreground); }
+.seg-item.is-on {
+  background: var(--background);
+  color: var(--foreground);
+  font-weight: 500;
+  box-shadow: var(--shadow-pill);
+}
+.seg-item .cnt {
+  font-size: 10.5px;
+  font-weight: 400;
+  color: var(--count-fg);
+}
+.seg-item.is-on .cnt { color: var(--count-active-fg); }
+
+/* Native-feel small Switch (used in baseline & inside popovers) */
+.ui-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 28px;
+  height: 16px;
+  padding: 2px;
+  border-radius: 99px;
+  background: var(--switch-off-bg);
+  flex-shrink: 0;
+  transition: background-color 140ms ease;
+}
+.ui-switch[aria-checked="true"] { background: var(--switch-on-bg); }
+.ui-switch-thumb {
+  width: 12px;
+  height: 12px;
+  border-radius: 99px;
+  background: var(--switch-thumb);
+  transform: translateX(0);
+  transition: transform 150ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+.ui-switch[aria-checked="true"] .ui-switch-thumb { transform: translateX(12px); }
+
+/* Quiet inline fold toggle (demoted replacement for screaming black switch) */
+.quiet-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: var(--radius-md);
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+.quiet-toggle:hover { background: var(--control-hover); color: var(--foreground); }
+.quiet-toggle[aria-pressed="true"] {
+  color: var(--foreground);
+  background: var(--track-bg);
+}
+.quiet-toggle[aria-pressed="true"]:hover {
+  background: var(--control-selected);
+}
+
+/* Scope dropdown trigger */
+.scope-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 7px 0 8px;
+  border-radius: var(--radius-md);
+  border: 1px solid transparent;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--foreground);
+  min-width: 0;
+  max-width: 100%;
+  white-space: nowrap;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+.scope-trigger:hover,
+.scope-trigger[aria-expanded="true"] {
+  background: var(--control-hover);
+}
+.scope-trigger.is-outlined {
+  border-color: var(--surface-border);
+  background: var(--background);
+}
+.scope-trigger.is-outlined:hover,
+.scope-trigger.is-outlined[aria-expanded="true"] {
+  background: var(--panel-background);
+  border-color: var(--surface-border-strong);
+}
+.scope-trigger.is-temp {
+  border: 1px dashed var(--surface-border-strong);
+}
+.scope-trigger-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.scope-trigger-meta {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--count-fg);
+  flex-shrink: 0;
+}
+.scope-trigger-chev {
+  color: var(--subtle-foreground);
+  flex-shrink: 0;
+}
+
+/* Draft pill */
+.draft-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 4px 0 8px;
+  border-radius: var(--radius-md);
+  border: 1px dashed var(--surface-border-strong);
+  background: var(--panel-background);
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--foreground);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.draft-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  color: var(--muted-foreground);
+}
+.draft-close:hover { background: var(--control-hover); color: var(--foreground); }
+
+/* =========================================================================
+   BASELINE (Exact reproduction of user screenshot)
+   ========================================================================= */
+.base-r1 {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 35px;
+  padding: 5px 8px 5px 10px;
+  background: var(--panel-background);
+  border-bottom: 1px solid var(--surface-border);
+  flex-shrink: 0;
+  min-width: 0;
+}
+.base-chips {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  padding-right: 16px;
+  scrollbar-width: none;
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent 100%);
+  mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent 100%);
+}
+.base-chips::-webkit-scrollbar { display: none; }
+.base-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  max-width: 190px;
+  padding: 0 8px;
+  border-radius: var(--radius-md);
+  border: 1px solid transparent;
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.base-chip:hover { background: var(--control-hover); color: var(--foreground); }
+.base-chip.is-current {
+  background: var(--background);
+  border-color: var(--surface-border);
+  color: var(--foreground);
+  font-weight: 500;
+}
+.base-chip.is-temp { border-style: dashed; border-color: var(--surface-border-strong); }
+.base-chip-title { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.base-chip-cnt { font-size: 10.5px; color: var(--count-fg); }
+.base-r2 {
+  display: flex;
+  align-items: center;
+  height: 38px;
+  padding: 6px 16px;
+  background: var(--background);
+  border-bottom: 1px solid var(--surface-border);
+  flex-shrink: 0;
+  min-width: 0;
+}
+.base-r2-inner {
+  width: 100%;
+  max-width: var(--chat-content-width);
+  margin: 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+.base-r2-scroll {
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.base-r2-scroll::-webkit-scrollbar { display: none; }
+.base-fold-lbl {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+/* =========================================================================
+   OPTION 1: Single-Row Scope Picker + Inline Segmented Filters
+   ========================================================================= */
+.o1-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 40px;
+  padding: 0 10px;
+  background: var(--panel-background);
+  border-bottom: 1px solid var(--surface-border);
+  flex-shrink: 0;
+  min-width: 0;
+}
+.o1-left {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 1 1 120px;
+  min-width: 0;
+}
+.o1-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.o1-filter-btn {
+  display: none;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--surface-border);
+  background: var(--background);
+  font-size: 11.5px;
+  font-weight: 450;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+.o1-filter-btn:hover,
+.o1-filter-btn[aria-expanded="true"] {
+  color: var(--foreground);
+  border-color: var(--surface-border-strong);
+}
+.o1-filter-btn.is-filtered {
+  color: var(--foreground);
+  font-weight: 500;
+  background: var(--control-selected);
+  border-color: transparent;
+}
+.o1-filter-btn .cnt { font-size: 10.5px; color: var(--count-fg); }
+.o1-wide-compose-label { display: inline; }
+.o1-fold-text { display: none; }
+
+@container pane (min-width: 960px) {
+  .o1-bar { padding: 0 14px; }
+  .o1-fold-text { display: inline; }
+}
+@container pane (max-width: 740px) {
+  .o1-wide-compose-label { display: none; }
+}
+@container pane (max-width: 639px) {
+  .o1-seg-wrap, .o1-fold-inline, .o1-sep-mid { display: none !important; }
+  .o1-filter-btn { display: inline-flex; }
+}
+@container pane (max-width: 419px) {
+  .o1-bar { padding: 0 8px; gap: 5px; }
+  .o1-hist-separate { display: none !important; }
+  .o1-filter-btn .o1-filter-prefix { display: none; }
+}
+
+/* =========================================================================
+   OPTION 2: Single-Row Typographic Slash Breadcrumb (Ultra-Calm)
+   ========================================================================= */
+.o2-bar {
+  display: flex;
+  align-items: center;
+  height: 38px;
+  padding: 0 16px;
+  background: var(--background);
+  border-bottom: 1px solid var(--surface-border);
+  flex-shrink: 0;
+  min-width: 0;
+}
+.o2-inner {
+  width: 100%;
+  max-width: var(--chat-content-width);
+  margin: 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+.o2-bar.is-full-bleed .o2-inner { max-width: none; }
+.o2-crumb {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 1;
+  min-width: 0;
+}
+.o2-slash {
+  color: color-mix(in srgb, var(--foreground) 22%, transparent);
+  font-size: 13px;
+  font-weight: 300;
+  user-select: none;
+  flex-shrink: 0;
+  padding: 0 1px;
+}
+.o2-text-filters {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+.o2-tf {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: var(--radius-md);
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+.o2-tf:hover { background: var(--control-hover); color: var(--foreground); }
+.o2-tf.is-on {
+  color: var(--foreground);
+  font-weight: 600;
+}
+.o2-tf .cnt {
+  font-size: 10.5px;
+  font-weight: 400;
+  color: var(--count-fg);
+}
+.o2-tf.is-on .cnt { color: var(--count-active-fg); }
+.o2-filter-crumb {
+  display: none;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 6px;
+  border-radius: var(--radius-md);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.o2-filter-crumb:hover,
+.o2-filter-crumb[aria-expanded="true"] {
+  background: var(--control-hover);
+  color: var(--foreground);
+}
+.o2-filter-crumb.is-filtered { color: var(--foreground); font-weight: 600; }
+.o2-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+.o2-lbl-wide { display: inline; }
+@container pane (max-width: 719px) {
+  .o2-bar { padding: 0 10px; }
+  .o2-lbl-wide { display: none; }
+}
+@container pane (max-width: 599px) {
+  .o2-text-filters { display: none; }
+  .o2-filter-crumb { display: inline-flex; }
+}
+@container pane (max-width: 399px) {
+  .o2-hist-btn { display: none !important; }
+}
+
+/* =========================================================================
+   OPTION 3: Single-Row Fluid Active Chips + Filter Popover
+   ========================================================================= */
+.o3-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  height: 40px;
+  padding: 0 10px;
+  background: var(--panel-background);
+  border-bottom: 1px solid var(--surface-border);
+  flex-shrink: 0;
+  min-width: 0;
+}
+.o3-left {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+}
+.o3-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  max-width: 176px;
+  padding: 0 8px;
+  border-radius: var(--radius-md);
+  border: 1px solid transparent;
+  font-size: 11.5px;
+  font-weight: 450;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+.o3-chip:hover { background: var(--control-hover); color: var(--foreground); }
+.o3-chip.is-current {
+  background: var(--background);
+  border-color: var(--surface-border);
+  color: var(--foreground);
+  font-weight: 500;
+  box-shadow: 0 1px 1px oklch(0 0 0 / 3%);
+}
+.o3-chip.is-temp { border-style: dashed; border-color: var(--surface-border-strong); }
+.o3-chip-title { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.o3-chip-cnt { font-size: 10.5px; color: var(--count-fg); }
+.o3-overflow-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 24px;
+  padding: 0 6px;
+  border-radius: var(--radius-md);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted-foreground);
+  background: var(--track-bg);
+  flex-shrink: 0;
+}
+.o3-overflow-btn:hover,
+.o3-overflow-btn[aria-expanded="true"] {
+  background: var(--control-selected);
+  color: var(--foreground);
+}
+.o3-right {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.o3-live-beacon {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 99px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--foreground);
+  background: var(--track-bg);
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background-color 120ms ease;
+}
+.o3-live-beacon:hover { background: var(--control-selected); }
+.o3-live-beacon.is-active {
+  background: var(--foreground);
+  color: var(--background);
+}
+.o3-live-beacon.is-attention {
+  background: var(--status-attention-bg);
+  color: var(--status-attention);
+}
+.o3-filter-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--surface-border);
+  background: var(--background);
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.o3-filter-pill:hover,
+.o3-filter-pill[aria-expanded="true"] {
+  color: var(--foreground);
+  border-color: var(--surface-border-strong);
+}
+.o3-filter-pill.is-filtered {
+  background: var(--control-selected);
+  border-color: transparent;
+  color: var(--foreground);
+  font-weight: 500;
+}
+@container pane (max-width: 440px) {
+  .o3-beacon-text { display: none; }
+  .o3-filter-text { display: none; }
+  .o3-filter-pill { padding: 0 6px; }
+}
+@container pane (max-width: 359px) {
+  .o3-live-beacon { display: none; }
+}
+
+/* =========================================================================
+   OPTION 4: Two-Row Flush Underline Sub-Tabs + Content-Aligned Filter Bar
+   ========================================================================= */
+.o4-r1 {
+  display: flex;
+  align-items: stretch;
+  gap: 4px;
+  height: 34px;
+  padding: 0 10px;
+  background: var(--background);
+  border-bottom: 1px solid var(--surface-border);
+  flex-shrink: 0;
+  min-width: 0;
+}
+.o4-tabs-wrap {
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  padding-right: 14px;
+  scrollbar-width: none;
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent 100%);
+  mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent 100%);
+}
+.o4-tabs-wrap::-webkit-scrollbar { display: none; }
+.o4-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 100%;
+  max-width: 192px;
+  padding: 0 8px;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: color 120ms ease, background-color 120ms ease;
+}
+.o4-tab:hover { color: var(--foreground); }
+.o4-tab.is-current {
+  color: var(--foreground);
+  font-weight: 550;
+}
+.o4-tab.is-current::after {
+  content: "";
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  bottom: 0;
+  height: 1.5px;
+  border-radius: 1.5px 1.5px 0 0;
+  background: var(--foreground);
+}
+.o4-tab.is-temp::after {
+  background: repeating-linear-gradient(to right, var(--foreground) 0 4px, transparent 4px 7px);
+}
+.o4-tab-title { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.o4-tab-cnt { font-size: 10.5px; color: var(--count-fg); }
+.o4-tab.is-current .o4-tab-cnt { color: var(--count-active-fg); }
+.o4-r1-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+  padding-left: 4px;
+}
+.o4-r2 {
+  padding: 6px 16px 2px;
+  background: var(--background);
+  flex-shrink: 0;
+  min-width: 0;
+}
+.o4-r2-inner {
+  width: 100%;
+  max-width: var(--chat-content-width);
+  margin: 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+.o4-new-lbl { display: inline; }
+.o4-fold-lbl { display: inline; }
+@container pane (max-width: 680px) {
+  .o4-new-lbl { display: none; }
+}
+@container pane (max-width: 479px) {
+  .o4-r1 { padding: 0 8px; }
+  .o4-r2 { padding: 5px 10px 2px; }
+  .o4-fold-lbl { display: none; }
+  .o4-r2 .seg-item { padding: 0 6px; font-size: 11px; gap: 3px; }
+  .o4-r2 .seg-item .cnt { font-size: 10px; }
+  .o4-tab { max-width: 138px; padding: 0 6px; font-size: 11.5px; }
+}
+@container pane (max-width: 359px) {
+  .o4-r2 .seg-item { padding: 0 5px; font-size: 10.5px; gap: 2px; }
+  .o4-hist-cnt { display: none; }
+}
+
+/* =========================================================================
+   OPTION 5: Sticky Row 1 Scope Bar + Scroll-Away Inline List Header Row 2
+   ========================================================================= */
+.o5-sticky {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  height: 36px;
+  padding: 0 10px;
+  background: var(--panel-background);
+  border-bottom: 1px solid var(--surface-border);
+  flex-shrink: 0;
+  min-width: 0;
+  transition: box-shadow 160ms ease;
+}
+.o5-sticky.is-scrolled {
+  box-shadow: 0 4px 12px -8px oklch(0 0 0 / 16%);
+}
+.o5-inline-head {
+  width: 100%;
+  max-width: var(--chat-content-width);
+  margin: 0 auto 8px;
+  padding: 2px 0 8px;
+  border-bottom: 1px solid color-mix(in srgb, var(--foreground) 6%, transparent);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+.o5-pill-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-wrap: nowrap;
+  min-width: 0;
+}
+.o5-filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 99px;
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+.o5-filter-chip:hover { background: var(--control-hover); color: var(--foreground); }
+.o5-filter-chip.is-on {
+  background: var(--control-selected);
+  color: var(--foreground);
+  font-weight: 550;
+}
+.o5-filter-chip .cnt { font-size: 10.5px; color: var(--count-fg); }
+.o5-filter-chip.is-on .cnt { color: var(--count-active-fg); }
+.o5-scrolled-badge {
+  display: none;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 99px;
+  background: var(--control-selected);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--foreground);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.o5-sticky.is-scrolled .o5-scrolled-badge.is-show { display: inline-flex; }
+.o5-fold-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 6px;
+  border-radius: var(--radius-md);
+  font-size: 11px;
+  color: var(--subtle-foreground);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.o5-fold-link:hover { background: var(--control-hover); color: var(--foreground); }
+.o5-fold-short { display: none; }
+@container pane (max-width: 499px) {
+  .o5-fold-full { display: none; }
+  .o5-fold-short { display: inline; }
+  .o5-filter-chip { padding: 0 6px; font-size: 11px; gap: 3px; }
+}
+@container pane (max-width: 379px) {
+  .o5-fold-short { display: none; }
+  .o5-filter-chip { padding: 0 5px; font-size: 10.5px; gap: 2px; }
+}
+
+/* =========================================================================
+   OPTION 6: Responsive Hybrid (Wide 1-Row <-> Narrow 2-Row via @container)
+   ========================================================================= */
+.o6-wrap {
+  background: var(--panel-background);
+  border-bottom: 1px solid var(--surface-border);
+  flex-shrink: 0;
+  min-width: 0;
+}
+.o6-grid {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 39px;
+  padding: 0 12px;
+  min-width: 0;
+}
+.o6-scope {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 1 1 140px;
+  min-width: 0;
+  overflow: hidden;
+}
+.o6-filters {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+.o6-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+.o6-fold-txt { display: none; }
+.o6-bp-dot {
+  width: 1px;
+  height: 14px;
+  background: var(--surface-border);
+  flex-shrink: 0;
+}
+@container pane (min-width: 1080px) {
+  .o6-fold-txt { display: inline; }
+}
+/* Narrow mode (<640px): gracefully breaks into 2 balanced rows (64px total) without losing ANY filter! */
+@container pane (max-width: 639px) {
+  .o6-grid {
+    flex-wrap: wrap;
+    height: auto;
+    row-gap: 4px;
+    padding: 4px 10px 5px;
+  }
+  .o6-scope {
+    order: 1;
+    flex: 1 1 calc(100% - 76px);
+    min-width: 0;
+  }
+  .o6-scope .scope-trigger { height: 24px; }
+  .o6-actions {
+    order: 2;
+  }
+  .o6-bp-dot { display: none; }
+  .o6-filters {
+    order: 3;
+    flex: 1 0 100%;
+    justify-content: space-between;
+    padding-top: 4px;
+    border-top: 1px solid color-mix(in srgb, var(--foreground) 5%, transparent);
+  }
+  .o6-filters .seg-item { height: 20px; }
+  .o6-filters .quiet-toggle { height: 22px; }
+  .o6-fold-txt { display: inline; }
+}
+@container pane (max-width: 459px) {
+  .o6-fold-txt { display: none; }
+  .o6-filters .seg-item { padding: 0 6px; font-size: 11px; gap: 3px; }
+  .o6-filters .seg-item .cnt { font-size: 10px; }
+}
+@container pane (max-width: 359px) {
+  .o6-grid { padding: 5px 8px 6px; }
+  .o6-filters .seg-item { padding: 0 5px; font-size: 10.5px; gap: 2px; }
+}
+
+/* =========================================================================
+   Topic Stream / Cards / Folded Cleared Rows / Composer
+   ========================================================================= */
+.chat-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px 16px 14px;
+  background: var(--background);
+}
+@container pane (max-width: 479px) {
+  .chat-scroll { padding: 10px 10px 12px; }
+}
+.chat-scroll.is-micro {
+  overflow: hidden;
+  padding: 8px 16px 0;
+  max-height: 54px;
+  -webkit-mask-image: linear-gradient(to bottom, #000 35%, transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 35%, transparent 100%);
+}
+.chat-stream {
+  width: 100%;
+  max-width: var(--chat-content-width);
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.topic-card {
+  border: 1px solid var(--surface-border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  background: var(--background);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+.topic-card:hover { border-color: var(--surface-border-strong); }
+.topic-card.is-waiting {
+  border-color: color-mix(in srgb, var(--status-attention) 36%, transparent);
+}
+.topic-card.is-cleared {
+  background: var(--panel-background);
+  opacity: 0.72;
+}
+.topic-card.is-cleared:hover { opacity: 0.96; }
+.tc-top {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.tc-avatar {
+  width: 18px;
+  height: 18px;
+  border-radius: 99px;
+  background: color-mix(in srgb, var(--foreground) 10%, transparent);
+  color: var(--muted-foreground);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+.tc-q {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--foreground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+  min-width: 0;
+}
+.tc-time {
+  font-size: 10.5px;
+  color: var(--subtle-foreground);
+  flex-shrink: 0;
+}
+.tc-action {
+  display: none;
+  align-items: center;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  color: var(--muted-foreground);
+  background: var(--control-hover);
+  flex-shrink: 0;
+}
+.topic-card:hover .tc-action { display: inline-flex; }
+.tc-action:hover { background: var(--control-selected); color: var(--foreground); }
+.tc-reply {
+  font-size: 12px;
+  color: var(--muted-foreground);
+  line-height: 1.48;
+  display: -webkit-box;
+  -webkit-line-clamp: 1;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  padding-left: 25px;
+}
+.tc-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding-left: 25px;
+  font-size: 10.5px;
+  color: var(--subtle-foreground);
+}
+.tc-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 4px;
+  background: var(--track-bg);
+  color: var(--muted-foreground);
+  font-size: 10.5px;
+  max-width: 170px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tc-pill.is-running {
+  background: var(--status-positive-bg);
+  color: var(--status-positive);
+}
+.tc-pill.is-waiting {
+  background: var(--status-attention-bg);
+  color: var(--status-attention);
+}
+.tc-diff-add { color: var(--diff-added); }
+.tc-diff-del { color: var(--diff-removed); }
+
+/* Folded cleared divider / compact rows */
+.folded-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px dashed var(--surface-border);
+  background: var(--panel-background);
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+  text-align: left;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+.folded-banner:hover {
+  background: var(--control-hover);
+  color: var(--foreground);
+  border-color: var(--surface-border-strong);
+}
+.folded-banner-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.folded-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 10px;
+  border-radius: 7px;
+  background: var(--panel-background);
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+  min-width: 0;
+}
+.folded-row:hover { background: var(--control-hover); color: var(--foreground); }
+.folded-row-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; }
+
+/* Empty / Draft states */
+.empty-state {
+  padding: 28px 16px;
+  text-align: center;
+  color: var(--muted-foreground);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+.empty-title { font-size: 13px; font-weight: 500; color: var(--foreground); }
+.empty-desc { font-size: 12px; color: var(--muted-foreground); max-width: 280px; }
+.empty-btn {
+  height: 26px;
+  padding: 0 10px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--surface-border);
+  background: var(--background);
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--foreground);
+}
+.empty-btn:hover { background: var(--control-hover); }
+
+/* Authentic bottom composer stub */
+.composer-wrap {
+  padding: 6px 16px 12px;
+  background: var(--background);
+  flex-shrink: 0;
+}
+@container pane (max-width: 479px) {
+  .composer-wrap { padding: 6px 10px 10px; }
+}
+.composer-inner {
+  width: 100%;
+  max-width: var(--chat-content-width);
+  margin: 0 auto;
+}
+.composer-target {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin: 0 0 4px 4px;
+  font-size: 11px;
+  color: var(--subtle-foreground);
+}
+.composer-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px 8px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--surface-border);
+  background: var(--panel-background);
+  color: var(--subtle-foreground);
+  font-size: 12.5px;
+}
+.composer-send {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  background: var(--control-selected);
+  color: var(--muted-foreground);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+/* =========================================================================
+   Floating Popovers & Context Menus (Lever floating-surface)
+   ========================================================================= */
+.popover-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  pointer-events: none;
+}
+.popover-card {
+  position: fixed;
+  pointer-events: auto;
+  border: 1px solid var(--surface-border);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--popover) 95%, transparent);
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
+  box-shadow: var(--shadow-overlay);
+  color: var(--foreground);
+  overflow: hidden;
+  animation: pop-in 140ms cubic-bezier(0.23, 1, 0.32, 1);
+  transform-origin: top left;
+}
+@keyframes pop-in {
+  from { opacity: 0; transform: scale(0.96) translateY(-3px); }
+  to { opacity: 1; transform: scale(1) translateY(0); }
+}
+.hp-head {
+  padding: 8px;
+  border-bottom: 1px solid var(--surface-border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.hp-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 7px;
+  background: var(--panel-background);
+  border: 1px solid var(--surface-border);
+}
+.hp-search input {
+  border: none;
+  background: transparent;
+  width: 100%;
+  font-size: 12px;
+  color: var(--foreground);
+}
+.hp-search input::placeholder { color: var(--subtle-foreground); }
+.hp-list {
+  max-height: 290px;
+  overflow-y: auto;
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.hp-sec-title {
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--subtle-foreground);
+  padding: 6px 8px 3px;
+}
+.hp-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: 8px;
+  text-align: left;
+  transition: background-color 100ms ease;
+}
+.hp-row:hover { background: var(--control-hover); }
+.hp-row.is-current { background: var(--control-selected); }
+.hp-row-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.hp-row-top { display: flex; align-items: center; gap: 5px; min-width: 0; }
+.hp-row-title {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--foreground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+  min-width: 0;
+}
+.hp-row-sub {
+  font-size: 11px;
+  color: var(--subtle-foreground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.hp-row-right {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10.5px;
+  color: var(--subtle-foreground);
+  flex-shrink: 0;
+}
+.hp-foot {
+  padding: 4px;
+  border-top: 1px solid var(--surface-border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.hp-foot-btn {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--foreground);
+}
+.hp-foot-btn:hover { background: var(--control-hover); }
+
+.fp-body {
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 248px;
+}
+.fp-title {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--subtle-foreground);
+  padding: 0 2px;
+}
+.fp-opt {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 5px 8px;
+  border-radius: 7px;
+  font-size: 12px;
+  color: var(--foreground);
+}
+.fp-opt:hover { background: var(--control-hover); }
+.fp-opt.is-on { background: var(--control-selected); font-weight: 500; }
+.fp-opt-left { display: inline-flex; align-items: center; gap: 6px; }
+.fp-sep { height: 1px; background: var(--surface-border); margin: 0 -8px; }
+.fp-switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 4px 2px;
+  font-size: 12px;
+  color: var(--foreground);
+  cursor: pointer;
+}
+.fp-switch-sub {
+  font-size: 10.5px;
+  color: var(--subtle-foreground);
+  display: block;
+}
+
+.ctx-menu {
+  padding: 4px;
+  width: 184px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.ctx-item {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: 7px;
+  font-size: 12px;
+  color: var(--foreground);
+  text-align: left;
+}
+.ctx-item:hover { background: var(--control-hover); }
+.ctx-sep { height: 1px; background: var(--surface-border); margin: 3px 4px; }
+
+/* Subtle Sonner-style toast */
+.toast {
+  position: fixed;
+  bottom: 18px;
+  right: 18px;
+  z-index: 300;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--surface-border);
+  background: var(--popover);
+  box-shadow: var(--shadow-overlay);
+  font-size: 12px;
+  color: var(--foreground);
+  opacity: 0;
+  transform: translateY(8px);
+  pointer-events: none;
+  transition: opacity 150ms ease, transform 180ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+.toast.is-open { opacity: 1; transform: translateY(0); pointer-events: auto; }
+
+
+html, body { height: 100%; overflow: hidden; }
+.shell {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+}
+.proto-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 7px 14px;
+  background: var(--sidebar);
+  border-bottom: 1px solid var(--surface-border);
+  flex-shrink: 0;
+}
+.proto-grp {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.back-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 25px;
+  padding: 0 8px;
+  border-radius: var(--radius-md);
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--muted-foreground);
+  border: 1px solid var(--surface-border);
+  background: var(--background);
+  margin-right: 4px;
+}
+.back-link:hover { color: var(--foreground); background: var(--control-hover); }
+.nav-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 25px;
+  padding: 0 8px;
+  border-radius: var(--radius-md);
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+}
+.nav-pill:hover { background: var(--control-hover); color: var(--foreground); }
+.nav-pill.is-on {
+  background: var(--control-selected);
+  color: var(--foreground);
+  font-weight: 550;
+}
+.w-btn {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: var(--radius-md);
+  font-size: 11px;
+  color: var(--muted-foreground);
+}
+.w-btn:hover { background: var(--control-hover); color: var(--foreground); }
+.w-btn.is-on { background: var(--control-selected); color: var(--foreground); font-weight: 550; }
+.proto-select {
+  height: 25px;
+  padding: 0 8px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--surface-border);
+  background: var(--background);
+  color: var(--foreground);
+  font-size: 11.5px;
+  font-family: inherit;
+}
+
+/* Realistic Lever App Shell */
+.app-frame {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  background: var(--canvas-background);
+  padding: 8px;
+  gap: 8px;
+  overflow: hidden;
+}
+.rail {
+  width: 44px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 0;
+}
+.rail-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  display: grid;
+  place-items: center;
+  color: var(--muted-foreground);
+}
+.rail-btn.is-on { background: var(--control-selected); color: var(--foreground); }
+.rail-btn:hover { background: var(--control-hover); color: var(--foreground); }
+
+.agent-sb {
+  width: 210px;
+  flex-shrink: 0;
+  border-radius: 10px;
+  border: 1px solid var(--surface-border);
+  background: var(--sidebar);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.agent-sb.is-hidden { display: none; }
+@media (max-width: 960px) { .agent-sb { display: none; } }
+.sb-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 12px 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.sb-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 1px 8px;
+  padding: 7px 8px;
+  border-radius: 8px;
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+.sb-item.is-on { background: var(--control-selected); color: var(--foreground); font-weight: 500; }
+.sb-avatar {
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  display: grid;
+  place-items: center;
+  font-size: 10px;
+  font-weight: 600;
+  color: #fff;
+  flex-shrink: 0;
+}
+
+.workspace-area {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: stretch;
+  gap: 0;
+  overflow-x: auto;
+}
+.main-chat-pane {
+  flex-shrink: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+.split-handle {
+  width: 12px;
+  flex-shrink: 0;
+  cursor: ew-resize;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  user-select: none;
+}
+.split-handle::after {
+  content: "";
+  width: 3px;
+  height: 44px;
+  border-radius: 99px;
+  background: color-mix(in srgb, var(--foreground) 16%, transparent);
+  transition: background-color 120ms ease, height 120ms ease;
+}
+.split-handle:hover::after,
+.split-handle.is-dragging::after {
+  background: color-mix(in srgb, var(--foreground) 38%, transparent);
+  height: 64px;
+}
+
+.companion-pane {
+  flex: 1 1 200px;
+  min-width: 180px;
+  height: 100%;
+  border-radius: 10px;
+  border: 1px solid var(--surface-border);
+  background: var(--background);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.companion-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.spec-card {
+  border: 1px solid var(--surface-border);
+  border-radius: 10px;
+  padding: 12px 14px;
+  background: var(--panel-background);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.spec-h { font-size: 12px; font-weight: 600; color: var(--foreground); }
+.spec-ul {
+  margin: 0;
+  padding-left: 16px;
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+  line-height: 1.6;
+}
+.bp-live {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: var(--track-bg);
+  font-size: 11px;
+  color: var(--foreground);
+  width: fit-content;
+}
+.code-preview {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.65;
+  color: var(--muted-foreground);
+  background: var(--panel-background);
+  border: 1px solid var(--surface-border);
+  border-radius: 10px;
+  padding: 12px 14px;
+  overflow-x: auto;
+}
+</style>
+</head>
+<body>
+<div class="shell">
+  <header class="proto-top">
+    <div class="proto-grp">
+      <a class="back-link" href="index.html" id="backLink">← 总览对比</a>
+      <a class="nav-pill " href="option-1-single-scope.html">1 · 范围下拉</a><a class="nav-pill " href="option-2-single-breadcrumb.html">2 · 斜杠面包屑</a><a class="nav-pill " href="option-3-single-fluid-chips.html">3 · 流体芯片</a><a class="nav-pill " href="option-4-two-row-underline.html">4 · 下划线两行</a><a class="nav-pill " href="option-5-two-row-scroll-header.html">5 · 滚动收起头</a><a class="nav-pill is-on" href="option-6-responsive-hybrid.html">6 · 宽窄自适应</a>
+    </div>
+    <div class="proto-grp">
+      <button type="button" class="w-btn" data-w="320">320</button>
+      <button type="button" class="w-btn" data-w="380">380 窄</button>
+      <button type="button" class="w-btn" data-w="520">520 中</button>
+      <button type="button" class="w-btn" data-w="680">680</button>
+      <button type="button" class="w-btn is-on" data-w="860">860 宽</button>
+      <button type="button" class="w-btn" data-w="1040">1040</button>
+      <button type="button" class="w-btn" data-w="full">撑满</button>
+      <span class="vr" style="margin:0 2px"></span>
+      <select class="proto-select" id="scenarioSel" aria-label="切换业务场景"></select>
+      <button type="button" class="hdr-icon-btn is-sm" id="sbToggle" title="显示/隐藏左侧 Agent 侧栏">侧栏</button>
+      <button type="button" class="hdr-icon-btn is-sm" id="themeBtn" title="切换浅色 / 深色主题"></button>
+    </div>
+  </header>
+
+  <div class="app-frame">
+    <nav class="rail" aria-label="一级导航">
+      <span class="rail-btn is-on" title="Agents" id="railChat"></span>
+      <span class="rail-btn" title="Notes" id="railNote"></span>
+      <span class="rail-btn" title="Tasks" id="railTask"></span>
+    </nav>
+    <aside class="agent-sb" id="agentSb">
+      <div class="sb-head">
+        <span>Agents</span>
+        <span style="font-size:11px;font-weight:400;color:var(--subtle-foreground)">3</span>
+      </div>
+      <div class="sb-item is-on">
+        <span class="sb-avatar" style="background:#3a63b8">L</span>
+        <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">Lever 助手</span>
+        <span class="status-dot is-running pulse-dot"></span>
+      </div>
+      <div class="sb-item">
+        <span class="sb-avatar" style="background:#8a5c9e">Q</span>
+        <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">QA Runner</span>
+      </div>
+      <div class="sb-item">
+        <span class="sb-avatar" style="background:#9d5f47">D</span>
+        <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">Design Critic</span>
+      </div>
+      <div style="margin-top:auto;padding:12px;font-size:11px;color:var(--subtle-foreground);border-top:1px solid var(--surface-border)">
+        拖动「对话」面板右侧分隔条，实时测试窄栏 ↔ 宽栏响应行为。
+      </div>
+    </aside>
+
+    <div class="workspace-area" id="wsArea">
+      <div class="main-chat-pane" id="chatPaneHost"></div>
+      <div class="split-handle" id="splitHandle" title="左右拖动调整对话分栏宽度"></div>
+      <aside class="companion-pane" id="companionPane">
+        <div class="ws-tabs">
+          <div class="ws-tab-scroll">
+            <button type="button" class="ws-tab is-selected" style="max-width:190px">
+              <span id="compTabIcon"></span>
+              <span class="ws-tab-label">设计说明 · 方案 6</span>
+            </button>
+          </div>
+        </div>
+        <div class="companion-body">
+          <div style="display:flex;flex-direction:column;gap:5px">
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+              <span style="font-size:11px;font-weight:600;padding:1px 6px;border-radius:5px;background:var(--foreground);color:var(--background)">方案 6 · 推荐</span>
+              <span style="font-size:11px;color:var(--subtle-foreground)">响应式混合 · 宽一行 · 窄两行</span>
+            </div>
+            <h1 style="margin:0;font-size:16px;font-weight:600;letter-spacing:-0.01em">宽栏自动合一 / 窄栏拆为两行</h1>
+            <p style="margin:0;font-size:12px;color:var(--muted-foreground);line-height:1.55">推荐主案：用 CSS Container Query 顺应面板宽度本身。超宽屏直出芯片一行，中宽屏下拉+筛选一行，窄分栏自动拆成两行不藏筛选。</p>
+          </div>
+
+          <div class="bp-live">
+            <span class="mono tnum" id="livePx">860px</span>
+            <span style="opacity:.4">·</span>
+            <span id="liveBp">宽栏</span>
+          </div>
+
+          <div class="spec-card">
+            <div class="spec-h">核心改动亮点</div>
+            <ul class="spec-ul">
+              <li>≥880px 宽栏：1 行 (40px)，左侧活跃对话芯片 + 右侧完整 4 态 ToggleGroup 全直达</li><li>640–879px 中宽栏：1 行 (40px)，左侧范围下拉（长标题舒展）+ 右侧完整 4 态 ToggleGroup</li><li><640px 窄分栏 / 移动端：平滑拆为 2 行 (67px)，Row 1 专注对话标题，Row 2 完整平铺 4 态不溢出</li><li>全宽度零横向滚动条、零隐藏高频筛选、零双 <code class="ic">+</code> 冲突，桌面宽/分栏/App 心智模型统一</li>
+            </ul>
+          </div>
+
+          <div class="spec-card"><div class="spec-h">取舍说明</div><div style="font-size:11.5px;color:var(--muted-foreground);line-height:1.55">拖拽跨越 640px 断点时头部高度会在 40px 与 67px 间切换一次（可配平滑过渡）。</div></div>
+
+          
+
+          
+
+          <div class="code-preview">
+            <div style="color:var(--foreground);font-weight:500;margin-bottom:4px">ChatActiveStrip.tsx 交互测试清单</div>
+            <div>• 点击范围切换 / 历史按钮：搜索 &amp; 按来源筛选</div>
+            <div>• 右键点击活跃对话芯片/标签：重命名 / 加笔记 / 分栏</div>
+            <div>• 点击右上「新对话」：观察草稿态隐藏筛选条</div>
+            <div>• 悬停话题卡点击「清理 / 恢复」：计数实时联动</div>
+            
+            <div>• 按 <code>Tab</code> 移动焦点：无外扩光圈，纯背景反馈</div>
+          </div>
+        </div>
+      </aside>
+    </div>
+  </div>
+</div>
+
+<div class="popover-layer" id="popLayer"></div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script>
+const OPT_ID = "opt6";
+
+const ICONS = {
+  chat: (s = 12) => '<svg width="'+s+'" height="'+s+'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/></svg>',
+  folder: (s = 12) => '<svg width="'+s+'" height="'+s+'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>',
+  layers: (s = 12) => '<svg width="'+s+'" height="'+s+'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/><path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/></svg>',
+  infinity: (s = 12) => '<svg width="'+s+'" height="'+s+'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 12c-2-2.67-4-4-6-4a4 4 0 1 0 0 8c2 0 4-1.33 6-4Zm0 0c2 2.67 4 4 6 4a4 4 0 0 0 0-8c-2 0-4 1.33-6 4Z"/></svg>',
+  kanban: (s = 12) => '<svg width="'+s+'" height="'+s+'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M8 7v7"/><path d="M12 7v4"/><path d="M16 7v9"/></svg>',
+  send: (s = 12) => '<svg width="'+s+'" height="'+s+'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>',
+  branch: (s = 12) => '<svg width="'+s+'" height="'+s+'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 10 20 15 15 20"/><path d="M4 4v7a4 4 0 0 0 4 4h12"/></svg>',
+  compare: (s = 12) => '<svg width="'+s+'" height="'+s+'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M12 3v18"/></svg>',
+  history: (s = 13) => '<svg width="'+s+'" height="'+s+'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></svg>',
+  plus: (s = 14) => '<svg width="'+s+'" height="'+s+'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="M12 5v14"/></svg>',
+  compose: (s = 13) => '<svg width="'+s+'" height="'+s+'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z"/></svg>',
+  spinner: (s = 11) => '<svg class="spin" width="'+s+'" height="'+s+'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>',
+  chevDown: (s = 12) => '<svg width="'+s+'" height="'+s+'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>',
+  chevRight: (s = 12) => '<svg width="'+s+'" height="'+s+'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>',
+  filter: (s = 12) => '<svg width="'+s+'" height="'+s+'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M7 12h10"/><path d="M10 18h4"/></svg>',
+  sliders: (s = 12) => '<svg width="'+s+'" height="'+s+'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><line x1="21" x2="14" y1="4" y2="4"/><line x1="10" x2="3" y1="4" y2="4"/><line x1="21" x2="12" y1="12" y2="12"/><line x1="8" x2="3" y1="12" y2="12"/><line x1="21" x2="16" y1="20" y2="20"/><line x1="12" x2="3" y1="20" y2="20"/><line x1="14" x2="14" y1="2" y2="6"/><line x1="8" x2="8" y1="10" y2="14"/><line x1="16" x2="16" y1="18" y2="22"/></svg>',
+  collapse: (s = 12) => '<svg width="'+s+'" height="'+s+'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m3 10 2.5-2.5L3 5"/><path d="m3 19 2.5-2.5L3 14"/><path d="M10 6h11"/><path d="M10 12h11"/><path d="M10 18h11"/></svg>',
+  expand: (s = 12) => '<svg width="'+s+'" height="'+s+'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m7 15 5 5 5-5"/><path d="m7 9 5-5 5 5"/></svg>',
+  search: (s = 12) => '<svg width="'+s+'" height="'+s+'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>',
+  check: (s = 12) => '<svg width="'+s+'" height="'+s+'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>',
+  x: (s = 11) => '<svg width="'+s+'" height="'+s+'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>',
+  user: (s = 10) => '<svg width="'+s+'" height="'+s+'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M20 21a8 8 0 0 0-16 0"/></svg>',
+  arrowUp: (s = 12) => '<svg width="'+s+'" height="'+s+'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></svg>',
+  sun: (s = 13) => '<svg width="'+s+'" height="'+s+'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>',
+  moon: (s = 13) => '<svg width="'+s+'" height="'+s+'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>',
+  split: (s = 12) => '<svg width="'+s+'" height="'+s+'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M12 3v18"/></svg>',
+  note: (s = 12) => '<svg width="'+s+'" height="'+s+'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/></svg>',
+  pen: (s = 12) => '<svg width="'+s+'" height="'+s+'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/></svg>',
+  external: (s = 11) => '<svg width="'+s+'" height="'+s+'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>',
+  arrowLeft: (s = 12) => '<svg width="'+s+'" height="'+s+'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg>',
+  eyeOff: (s = 12) => '<svg width="'+s+'" height="'+s+'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49"/><path d="M14.084 14.158a3 3 0 0 1-4.242-4.242"/><path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143"/><path d="m2 2 20 20"/></svg>',
+};
+
+function sourceIcon(badge, size = 12) {
+  if (badge === "automation") return ICONS.infinity(size);
+  if (badge === "task") return ICONS.kanban(size);
+  if (badge === "channel") return ICONS.send(size);
+  if (badge === "delegation") return ICONS.branch(size);
+  if (badge === "comparison") return ICONS.compare(size);
+  return ICONS.chat(size);
+}
+
+function esc(s) {
+  return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+// ---------------------------------------------------------------------------
+// Realistic Scenarios (including exact match to the attached screenshot)
+// ---------------------------------------------------------------------------
+function makeScenario(id) {
+  const archivedChats = [
+    { id: "h1", title: "每日仓库技术债巡检", badge: "automation", group: "automation", time: "昨天", preview: "Updated .gitignore and removed unused fixtures", active: false, running: 0, waiting: 0, unread: 0 },
+    { id: "h2", title: "P1 讨论处罚中心对 Shark 强依赖是否合理", badge: "task", group: "task", time: "11月28日", preview: "已整理降级链路与隔离方案", active: false, running: 0, waiting: 0, unread: 0 },
+    { id: "h3", title: "已有聊天消息转为话题并继续对话的方案", badge: "user", group: "user", time: "11月19日", preview: "已在原消息右侧常驻「打开 Topic」入口", active: false, running: 0, waiting: 0, unread: 0 },
+    { id: "h4", title: "Notes 区间三方合并 diff3 边界排查", badge: "user", group: "user", time: "11月12日", preview: "补齐离线并发编辑冲突单测", active: false, running: 0, waiting: 0, unread: 0 },
+  ];
+
+  if (id === "screenshot") {
+    const chats = [
+      { id: "c-chat", title: "Chat", badge: "user", group: "user", time: "16:45", preview: "我觉得方案一比较好，按方案一实现吧", active: true, unread: 0 },
+      { id: "c-auto", title: "基于当前项目，深度思考有什么新的想法，广泛调研高 star 仓库", badge: "automation", group: "automation", time: "16:32", preview: "正在对比 Linear / Zed / Conductors 的会话导航", active: true, unread: 1 },
+      ...archivedChats,
+    ];
+    const topics = [
+      { id: "t1", chatId: "c-chat", q: "我觉得方案一比较好，按方案一实现吧", reply: "好的，正在按方案一更新 WorkspaceTabs 与 ChatActiveStrip 样式并补齐单测…", status: "running", time: "刚刚", add: 128, del: 46, files: 3 },
+      { id: "t2", chatId: "c-chat", q: "排查多标签页并发刷新 Refresh Token 偶发 401", reply: "正在复现 singleflight 缺少 5s 宽限窗口的竞态路径…", status: "running", time: "2分钟前", add: 53, del: 19, files: 1 },
+      { id: "t3", chatId: "c-auto", q: "基于当前项目，深度思考多 Agent 工作台的差异化机会", reply: "已汇总 14 个高 Star 仓库的会话聚合与任务流转模式，提炼 4 条可落地方向。", status: "active", time: "14分钟前", files: 2, add: 210, del: 0, note: "产品灵感笔记" },
+      { id: "t4", chatId: "c-chat", q: "WebSocket 断线重连后的 syncCursor 恢复协议对齐", reply: "已完成帧序号对齐，移动端与桌面端共用同一增量游标。", status: "active", time: "1小时前", add: 69, del: 19, files: 2 },
+      { id: "t5", chatId: "c-chat", q: "给 SettingsRow 补上窄栏自动换行和焦点背景检查", reply: "已调整 breakpoint 并去掉按钮外扩光圈。", status: "active", time: "2小时前", add: 34, del: 11, files: 2 },
+      { id: "t6", chatId: "c-chat", q: "清理旧版 HMAC-SHA1 Cookie 签名逻辑", reply: "已彻底移除 legacy signer，保留回归单测。", status: "cleared", time: "昨天", add: 18, del: 64, files: 1 },
+      { id: "t7", chatId: "c-chat", q: "按 SecondarySidebar 重构插件页侧栏与筛选", reply: "侧栏宽度、标题位置和折叠动画已与 Agents 保持一致。", status: "cleared", time: "昨天", add: 142, del: 89, files: 4 },
+      { id: "t8", chatId: "c-auto", q: "巡检 SQLite runs(agent_id, position) 索引覆盖率", reply: "索引命中正常，WAL 体积稳定在 12MB 以内。", status: "cleared", time: "12月3日", add: 12, del: 4, files: 1 },
+      { id: "t9", chatId: "c-chat", q: "并行化 macOS arm64/amd64 签名与公证步骤", reply: "CI 耗时从 14m 降到 6m40s。", status: "cleared", time: "12月3日", add: 28, del: 17, files: 1 },
+      { id: "t10", chatId: "c-auto", q: "梳理 iOS/Android 侧滑清理话题的手势阈值", reply: "双端统一为 72pt 触发松手清理。", status: "cleared", time: "12月2日", add: 41, del: 22, files: 2 },
+      { id: "t11", chatId: "c-chat", q: "修复 Composer 切换单行/多行草稿时的高度抖动", reply: "改用 100ms ease-out 同步收展。", status: "cleared", time: "12月1日", add: 19, del: 13, files: 1 },
+      { id: "t12", chatId: "c-chat", q: "为 CHANGELOG Unreleased 压缩近期发布摘要", reply: "已按 Keep a Changelog 整理完毕。", status: "cleared", time: "11月30日", add: 14, del: 52, files: 1 },
+      { id: "t13", chatId: "c-auto", q: "对比 Sonner 与自定义 Toast 的键盘可访问性", reply: "保留 Sonner 并补齐撤销快捷键提示。", status: "cleared", time: "11月29日", add: 8, del: 6, files: 1 },
+    ];
+    return { chats, topics, canAggregate: true, aggregateAll: true, currentChatId: "c-chat", temporaryChatId: null, draftActive: false, totalHistoryCount: 15 };
+  }
+
+  if (id === "many") {
+    const chats = [
+      { id: "c-chat", title: "Chat", badge: "user", group: "user", time: "16:45", preview: "更新侧栏折叠过渡动画", active: true, unread: 0 },
+      { id: "c-auto", title: "基于当前项目，深度思考新想法", badge: "automation", group: "automation", time: "16:32", preview: "对比 14 个高 Star 仓库", active: true, unread: 0 },
+      { id: "c-task", title: "工作 · AI Task Triage", badge: "task", group: "task", time: "16:18", preview: "等待确认批量入队权限", active: true, unread: 0 },
+      { id: "c-lark", title: "飞书个人号 · Larkx", badge: "channel", group: "user", time: "15:52", preview: "同步 PR #684 评审意见", active: true, unread: 2 },
+      { id: "c-del", title: "QA Runner 回归验证", badge: "delegation", group: "task", time: "15:20", preview: "Playwright 24/28 通过", active: true, unread: 0 },
+      { id: "c-cmp", title: "头部布局双模型对比", badge: "comparison", group: "user", time: "14:40", preview: "已产出 6 套方案评估", active: true, unread: 0 },
+      ...archivedChats,
+    ];
+    const topics = [
+      { id: "m1", chatId: "c-chat", q: "重构 ChatActiveStrip 的窄栏与宽栏断点", reply: "正在验证 320px / 640px / 920px 三个容器断点…", status: "running", time: "刚刚", add: 184, del: 92, files: 3 },
+      { id: "m2", chatId: "c-task", q: "确认 batch enqueue 是否需要二次弹窗", reply: "等待你审批：超过 10 条任务时是否弹出确认框？", status: "waiting", time: "3分钟前", add: 62, del: 18, files: 2 },
+      { id: "m3", chatId: "c-del", q: "执行 agents.spec.ts 跨端回归套件", reply: "运行中：已完成 24/28 个用例…", status: "running", time: "6分钟前" },
+      { id: "m4", chatId: "c-auto", q: "每日开源项目交互亮点摘要", reply: "提取了 Linear 与 Raycast 的单行工具栏设计规律。", status: "active", time: "18分钟前", note: "设计参考" },
+      { id: "m5", chatId: "c-lark", q: "回复产品群关于移动端折叠已清理的提问", reply: "已起草说明并同步至飞书话题。", status: "active", time: "40分钟前" },
+      { id: "m6", chatId: "c-lark", q: "收集测试反馈：暗黑模式下灰色计数对比度", reply: "已调高至 4.6:1 以上。", status: "active", time: "1小时前", add: 6, del: 6, files: 1 },
+      { id: "m7", chatId: "c-cmp", q: "对比单行方案与两行方案的操作路径长度", reply: "整理完成，建议采用宽一行/窄两行自适应。", status: "active", time: "2小时前" },
+      { id: "m8", chatId: "c-chat", q: "清理废弃的 topic-header CSS 类名", reply: "已移除 96 行未使用样式。", status: "cleared", time: "昨天", add: 0, del: 96, files: 1 },
+      { id: "m9", chatId: "c-task", q: "修复批量入队排序字段丢失问题", reply: "已补充单元测试并合入 main。", status: "cleared", time: "昨天", add: 27, del: 9, files: 2 },
+      { id: "m10", chatId: "c-auto", q: "依赖安全漏洞周检", reply: "无高危漏洞。", status: "cleared", time: "12月2日" },
+    ];
+    return { chats, topics, canAggregate: true, aggregateAll: true, currentChatId: "c-chat", temporaryChatId: null, draftActive: false, totalHistoryCount: 24 };
+  }
+
+  if (id === "long") {
+    const chats = [
+      { id: "l1", title: "基于当前项目，深度思考有什么新的想法，广泛的去调研相似高 star 仓库并输出路线图", badge: "automation", group: "automation", time: "16:40", preview: "正在整理第一阶段优先级", active: true, unread: 0 },
+      { id: "l2", title: "跨设备离线编辑 Notes 区间三方合并 diff3 冲突解决策略与回放测试", badge: "task", group: "task", time: "15:10", preview: "等待确认光标锚点回退规则", active: true, unread: 1 },
+      { id: "l3", title: "生产环境 Hub WebSocket 网关在弱网切换 Wi-Fi 时的心跳超时排查", badge: "user", group: "user", time: "13:22", preview: "已抓取 tcpdump 样本", active: true, unread: 0 },
+      ...archivedChats,
+    ];
+    const topics = [
+      { id: "lt1", chatId: "l1", q: "对比 Zed、Cursor、Linear 在窄分栏下的顶部导航折叠策略", reply: "正在生成响应式对比矩阵与断点建议…", status: "running", time: "刚刚", files: 2, add: 95, del: 12 },
+      { id: "lt2", chatId: "l2", q: "验证两端同时删除相邻段落时的选区偏移", reply: "等待确认是否优先保留远端删除边界。", status: "waiting", time: "12分钟前", files: 3, add: 88, del: 31 },
+      { id: "lt3", chatId: "l3", q: "分析 iOS 切后台 30s 后重连出现重复帧的原因", reply: "确认由 clientSeq 未持久化导致。", status: "active", time: "1小时前", files: 1, add: 24, del: 8 },
+      { id: "lt4", chatId: "l1", q: "归档 11 月份竞品更新观察记录", reply: "已归档到知识库。", status: "cleared", time: "昨天" },
+      { id: "lt5", chatId: "l3", q: "清理旧版长轮询 fallback 代码", reply: "已删除 180 行。", status: "cleared", time: "12月2日", add: 4, del: 180, files: 2 },
+    ];
+    return { chats, topics, canAggregate: true, aggregateAll: false, currentChatId: "l1", temporaryChatId: null, draftActive: false, totalHistoryCount: 18 };
+  }
+
+  if (id === "cleared") {
+    const chats = [
+      { id: "c-chat", title: "Chat", badge: "user", group: "user", time: "昨天", preview: "全部话题已清理完成", active: true, unread: 0 },
+      { id: "c-auto", title: "每日仓库技术债巡检", badge: "automation", group: "automation", time: "昨天", preview: "本周 6 项均已收敛", active: true, unread: 0 },
+      ...archivedChats,
+    ];
+    const topics = Array.from({ length: 12 }, (_, i) => ({
+      id: "cl" + i,
+      chatId: i % 3 === 0 ? "c-auto" : "c-chat",
+      q: [
+        "清理旧版 Cookie 签名逻辑",
+        "重构插件页二级侧栏",
+        "修复深色模式边框透明度",
+        "补充 chatHistoryModel 单测",
+        "优化 Diff 视图滚动性能",
+        "同步移动端已清理文案",
+        "升级 Geist Variable 字体包",
+        "移除未使用的 CSS 变量",
+        "修复快捷键冲突 ⌘⇧P",
+        "合并 Notes 反向链接 PR",
+        "整理 Release v0.18 变更日志",
+        "清理临时 Worktree 残留"
+      ][i],
+      reply: "已完成并归入已清理列表，可随时点击恢复。",
+      status: "cleared",
+      time: i < 4 ? "昨天" : "12月" + (4 - Math.floor(i / 4)) + "日",
+      add: 12 + i * 7,
+      del: 8 + i * 5,
+      files: 1 + (i % 3)
+    }));
+    return { chats, topics, canAggregate: true, aggregateAll: true, currentChatId: "c-chat", temporaryChatId: null, draftActive: false, totalHistoryCount: 15 };
+  }
+
+  if (id === "temp") {
+    const base = makeScenario("screenshot");
+    base.chats[2].active = true; // promote archived h1 temporarily
+    base.temporaryChatId = "h1";
+    base.aggregateAll = false;
+    base.currentChatId = "h1";
+    base.topics.unshift(
+      { id: "ht1", chatId: "h1", q: "检查 web/src/features 下的循环引用", reply: "未发现循环依赖，已输出模块依赖图。", status: "cleared", time: "昨天", files: 1, add: 15, del: 3 },
+      { id: "ht2", chatId: "h1", q: "清理 test fixtures 中过期的 JSON 快照", reply: "已移除 4 个过期文件。", status: "cleared", time: "12月2日", files: 4, add: 0, del: 412 }
+    );
+    return base;
+  }
+
+  if (id === "draft") {
+    const base = makeScenario("screenshot");
+    base.draftActive = true;
+    base.aggregateAll = false;
+    return base;
+  }
+
+  // single chat (no aggregate)
+  const chats = [
+    { id: "c-only", title: "认证与会话重构", badge: "user", group: "user", time: "16:30", preview: "整理 token 刷新策略", active: true, unread: 0 },
+    ...archivedChats,
+  ];
+  const topics = [
+    { id: "s1", chatId: "c-only", q: "重构 JWT 签发与刷新中间件", reply: "已完成 core signer 拆分，正在补测并发刷新…", status: "running", time: "刚刚", add: 112, del: 48, files: 3 },
+    { id: "s2", chatId: "c-only", q: "确认移动端 Keychain 过期重试策略", reply: "等待确认最大重试次数（建议 2 次）。", status: "waiting", time: "15分钟前", add: 22, del: 6, files: 1 },
+    { id: "s3", chatId: "c-only", q: "移除旧版 Session Cookie 兼容分支", reply: "已清理。", status: "cleared", time: "昨天", add: 4, del: 79, files: 2 },
+    { id: "s4", chatId: "c-only", q: "更新 API 认证错误码文档", reply: "已同步。", status: "cleared", time: "12月2日", add: 36, del: 10, files: 1 },
+  ];
+  return { chats, topics, canAggregate: false, aggregateAll: false, currentChatId: "c-only", temporaryChatId: null, draftActive: false, totalHistoryCount: 5 };
+}
+
+const SCENARIO_LIST = [
+  { id: "screenshot", label: "截图同款" },
+  { id: "many", label: "多活跃对话 (6)" },
+  { id: "long", label: "超长标题压测" },
+  { id: "cleared", label: "全已清理 (0/12)" },
+  { id: "temp", label: "临时历史对话" },
+  { id: "draft", label: "新建草稿态" },
+  { id: "single", label: "单对话无聚合" },
+];
+
+// Compute chat & topic stats consistently from actual topics
+function computeModel(st) {
+  const activeChats = st.chats.filter(c => c.active).map(c => {
+    const list = st.topics.filter(t => t.chatId === c.id);
+    const activeCount = list.filter(t => t.status !== "cleared").length;
+    const runningCount = list.filter(t => t.status === "running").length;
+    const waitingCount = list.filter(t => t.status === "waiting").length;
+    return { ...c, totalCount: list.length, activeCount, runningCount, waitingCount };
+  });
+  const archivedChats = st.chats.filter(c => !c.active).map(c => ({
+    ...c, totalCount: 3, activeCount: 0, runningCount: 0, waitingCount: 0
+  }));
+  const totalActive = activeChats.reduce((n, c) => n + c.activeCount, 0);
+  const totalRunning = activeChats.reduce((n, c) => n + c.runningCount, 0);
+  const totalWaiting = activeChats.reduce((n, c) => n + c.waitingCount, 0);
+  const totalUnread = activeChats.reduce((n, c) => n + (c.unread || 0), 0);
+
+  const scopedTopics = st.aggregateAll && st.canAggregate
+    ? st.topics
+    : st.topics.filter(t => t.chatId === st.currentChatId);
+
+  const counts = {
+    all: scopedTopics.length,
+    active: scopedTopics.filter(t => t.status !== "cleared").length,
+    running: scopedTopics.filter(t => t.status === "running" || t.status === "waiting").length,
+    cleared: scopedTopics.filter(t => t.status === "cleared").length,
+  };
+
+  const visibleTopics = scopedTopics.filter(t => {
+    if (st.filter === "active") return t.status !== "cleared";
+    if (st.filter === "running") return t.status === "running" || t.status === "waiting";
+    if (st.filter === "cleared") return t.status === "cleared";
+    return true;
+  });
+
+  const currentChat = activeChats.find(c => c.id === st.currentChatId) || activeChats[0];
+  const chatMap = new Map(st.chats.map(c => [c.id, c]));
+  return { activeChats, archivedChats, totalActive, totalRunning, totalWaiting, totalUnread, counts, visibleTopics, currentChat, chatMap };
+}
+
+const FILTER_DEFS = [
+  { id: "all", label: "全部" },
+  { id: "active", label: "活跃" },
+  { id: "running", label: "运行中" },
+  { id: "cleared", label: "已清理" },
+];
+
+function statusIndicatorHtml(running, waiting, unread, mode = "dot") {
+  if (running > 0) {
+    if (mode === "spin") return ICONS.spinner(10);
+    return '<span class="status-dot is-running pulse-dot" title="'+running+' 个运行中"></span>';
+  }
+  if (waiting > 0) return '<span class="status-dot is-attention" title="'+waiting+' 个等待审批"></span>';
+  if (unread > 0) return '<span class="status-dot is-unread" title="有未读"></span>';
+  return "";
+}
+
+function renderSegGroup(instId, st, m, extraClass = "") {
+  return '<div class="seg-group '+extraClass+'" role="radiogroup" aria-label="按话题状态筛选">' +
+    FILTER_DEFS.map(f => {
+      const on = st.filter === f.id;
+      return '<button type="button" class="seg-item '+(on ? 'is-on' : '')+'" role="radio" aria-checked="'+on+'" data-act="filter" data-inst="'+instId+'" data-val="'+f.id+'">' +
+        '<span>'+f.label+'</span><span class="cnt tnum">'+m.counts[f.id]+'</span>' +
+      '</button>';
+    }).join("") +
+  '</div>';
+}
+
+function scopeDisplay(st, m) {
+  if (st.draftActive) {
+    return { icon: ICONS.chat(12), title: "新对话", count: null, running: 0, waiting: 0, unread: 0, isTemp: false, isDraft: true };
+  }
+  if (st.aggregateAll && st.canAggregate) {
+    return { icon: ICONS.layers(12), title: "全部对话", count: m.totalActive, running: m.totalRunning, waiting: m.totalWaiting, unread: m.totalUnread, isTemp: false, isDraft: false };
+  }
+  const c = m.currentChat;
+  return {
+    icon: sourceIcon(c?.badge || "user", 12),
+    title: c?.title || "Chat",
+    count: c?.activeCount ?? 0,
+    running: c?.runningCount || 0,
+    waiting: c?.waitingCount || 0,
+    unread: c?.unread || 0,
+    isTemp: Boolean(c && c.id === st.temporaryChatId),
+    isDraft: false
+  };
+}
+
+// Measure realistic text width (CJK vs ASCII) so active chips NEVER half-clip beside +N
+function estimateTextPx(str) {
+  let w = 0;
+  for (const ch of String(str)) {
+    const code = ch.codePointAt(0) || 0;
+    w += code > 0x2e7f ? 11.8 : 6.9;
+  }
+  return w;
+}
+
+function sliceChipsForWidth(activeChats, budgetPx, currentId, isAgg, maxChipW = 176) {
+  const chipWidth = (c) => {
+    const hasDot = c.runningCount > 0 || c.waitingCount > 0 || c.unread > 0;
+    const cntDigits = String(c.activeCount).length;
+    const chrome = 16 + 12 + 5 + (hasDot ? 11 : 0) + 5 + cntDigits * 7 + 4;
+    return Math.min(maxChipW, Math.ceil(chrome + estimateTextPx(c.title)));
+  };
+  let used = 0;
+  const visible = [];
+  const hidden = [];
+  for (let i = 0; i < activeChats.length; i++) {
+    const c = activeChats[i];
+    const w = chipWidth(c);
+    const hasMore = i < activeChats.length - 1;
+    const reserveOverflow = hasMore ? 46 : 0;
+    if (used + w + reserveOverflow <= budgetPx) {
+      visible.push(c);
+      used += w + 4;
+    } else {
+      hidden.push(c);
+    }
+  }
+  // Ensure at least 1 chip if budget allows
+  if (visible.length === 0 && hidden.length > 0 && budgetPx >= 96) {
+    visible.push(hidden.shift());
+  }
+  // Keep selected non-aggregate chat visible when possible (rechecking width)
+  if (!isAgg && currentId && hidden.some(c => c.id === currentId) && visible.length > 0) {
+    const picked = hidden.find(c => c.id === currentId);
+    const displaced = visible.pop();
+    visible.push(picked);
+    hidden.splice(hidden.indexOf(picked), 1, displaced);
+    // Drop extra chip if picked is wider than displaced
+    const sumW = () => visible.reduce((n, x) => n + chipWidth(x) + 4, 0) + (hidden.length ? 46 : 0);
+    while (visible.length > 1 && sumW() > budgetPx) {
+      const rem = visible.shift();
+      hidden.unshift(rem);
+    }
+  }
+  return { visible, hidden };
+}
+
+// ---------------------------------------------------------------------------
+// 7 Distinct Header Renderers (Baseline + Option 1..6)
+// ---------------------------------------------------------------------------
+function renderHeader(optId, instId, st, m, paneWidth, openPop) {
+  const showFilters = !st.draftActive && m.counts.all > 0;
+  const showFold = showFilters && st.filter === "all" && m.counts.cleared > 0;
+  const sc = scopeDisplay(st, m);
+  const filterDef = FILTER_DEFS.find(f => f.id === st.filter) || FILTER_DEFS[0];
+  const isFiltered = st.filter !== "all";
+  const hasBgActivity = m.totalRunning > 0 || m.totalWaiting > 0;
+  const popOpen = (kind) => openPop && openPop.instId === instId && openPop.kind === kind;
+
+  // ---- BASELINE (exact screenshot reproduction) ----
+  if (optId === "baseline") {
+    return (
+      '<div class="base-r1">' +
+        (st.canAggregate
+          ? '<button type="button" class="base-chip '+(st.aggregateAll && !st.draftActive ? 'is-current' : '')+'" data-act="agg" data-inst="'+instId+'">' +
+              ICONS.layers(12) +
+              '<span class="base-chip-title">全部对话</span>' +
+              statusIndicatorHtml(m.totalRunning, m.totalWaiting, m.totalUnread, "spin") +
+              '<span class="base-chip-cnt tnum">'+m.totalActive+'</span>' +
+            '</button><span class="vr"></span>'
+          : '') +
+        '<div class="base-chips">' +
+          (st.draftActive
+            ? '<span class="base-chip is-current" style="padding-right:4px">'+ICONS.chat(11)+'<span>新对话</span><button type="button" class="draft-close" data-act="cancel-draft" data-inst="'+instId+'" aria-label="取消新对话">'+ICONS.x(10)+'</button></span>'
+            : '') +
+          m.activeChats.map(c => {
+            const cur = !st.draftActive && !st.aggregateAll && c.id === st.currentChatId;
+            const tmp = cur && c.id === st.temporaryChatId;
+            return '<button type="button" class="base-chip '+(cur ? 'is-current' : '')+' '+(tmp ? 'is-temp' : '')+'" data-act="chat" data-ctx="chat" data-inst="'+instId+'" data-val="'+c.id+'" title="'+esc(c.title)+'">' +
+              sourceIcon(c.badge, 11) +
+              '<span class="base-chip-title">'+esc(c.title)+'</span>' +
+              statusIndicatorHtml(c.runningCount, c.waitingCount, c.unread, "spin") +
+              '<span class="base-chip-cnt tnum">'+c.activeCount+'</span>' +
+            '</button>';
+          }).join("") +
+        '</div>' +
+        '<div style="display:flex;align-items:center;gap:2px;flex-shrink:0">' +
+          '<button type="button" class="hdr-icon-btn is-sm" aria-label="历史对话" aria-expanded="'+popOpen("history")+'" data-act="pop-history" data-inst="'+instId+'">' +
+            ICONS.history(13) +
+            (hasBgActivity ? '<span class="hdr-dot-badge on-panel '+(m.totalRunning === 0 && m.totalWaiting > 0 ? 'is-attention' : '')+'"></span>' : '') +
+          '</button>' +
+          (!st.draftActive
+            ? '<button type="button" class="hdr-icon-btn is-sm" aria-label="新对话" title="新对话（注意：与上方标签栏 + 重复）" data-act="new-chat" data-inst="'+instId+'">'+ICONS.plus(13)+'</button>'
+            : '') +
+        '</div>' +
+      '</div>' +
+      (showFilters
+        ? '<div class="base-r2"><div class="base-r2-inner">' +
+            '<div class="base-r2-scroll">' + renderSegGroup(instId, st, m) + '</div>' +
+            (showFold
+              ? '<label class="base-fold-lbl"><span>折叠已清理</span><button type="button" role="switch" aria-checked="'+st.foldCleared+'" class="ui-switch" data-act="fold" data-inst="'+instId+'"><span class="ui-switch-thumb"></span></button></label>'
+              : '') +
+          '</div></div>'
+        : '')
+    );
+  }
+
+  // ---- OPTION 1: Single-Row Scope Picker + Inline Segmented Filters ----
+  if (optId === "opt1") {
+    return (
+      '<div class="o1-bar">' +
+        '<div class="o1-left">' +
+          (sc.isDraft
+            ? '<span class="draft-pill">'+ICONS.chat(11)+'<span>新对话</span><button type="button" class="draft-close" data-act="cancel-draft" data-inst="'+instId+'" aria-label="取消">'+ICONS.x(10)+'</button></span>'
+            : '<button type="button" class="scope-trigger is-outlined '+(sc.isTemp ? 'is-temp' : '')+'" aria-expanded="'+popOpen("scope")+'" data-act="pop-scope" data-inst="'+instId+'" title="切换对话范围或搜索历史（'+esc(sc.title)+'）">' +
+                sc.icon +
+                '<span class="scope-trigger-title">'+esc(sc.title)+'</span>' +
+                statusIndicatorHtml(sc.running, sc.waiting, sc.unread, "dot") +
+                '<span class="scope-trigger-meta tnum">'+sc.count+'</span>' +
+                '<span class="scope-trigger-chev">'+ICONS.chevDown(11)+'</span>' +
+              '</button>') +
+          (!st.draftActive
+            ? '<button type="button" class="hdr-icon-btn o1-hist-separate" title="搜索全部历史对话（共 '+st.totalHistoryCount+' 个）" aria-label="历史对话" aria-expanded="'+popOpen("history")+'" data-act="pop-history" data-inst="'+instId+'">' +
+                ICONS.history(13) +
+                (hasBgActivity && !st.aggregateAll ? '<span class="hdr-dot-badge on-panel"></span>' : '') +
+              '</button>'
+            : '') +
+        '</div>' +
+        '<div class="o1-right">' +
+          (showFilters
+            ? '<div class="o1-seg-wrap">' + renderSegGroup(instId, st, m) + '</div>' +
+              (showFold
+                ? '<button type="button" class="quiet-toggle o1-fold-inline" aria-pressed="'+st.foldCleared+'" title="'+(st.foldCleared ? '已折叠 '+m.counts.cleared+' 条已清理话题（点击展开）' : '折叠已清理话题')+'" data-act="fold" data-inst="'+instId+'">' +
+                    ICONS.collapse(12) +
+                    '<span class="o1-fold-text">'+(st.foldCleared ? '已折叠' : '折叠已清理')+'</span>' +
+                  '</button>'
+                : '') +
+              '<button type="button" class="o1-filter-btn '+(isFiltered ? 'is-filtered' : '')+'" aria-expanded="'+popOpen("filter")+'" data-act="pop-filter" data-inst="'+instId+'" title="筛选话题状态与显示选项">' +
+                ICONS.filter(11) +
+                '<span><span class="o1-filter-prefix"></span>'+filterDef.label+'</span>' +
+                '<span class="cnt tnum">'+m.counts[st.filter]+'</span>' +
+                (st.filter === "all" && st.foldCleared && m.counts.cleared > 0 ? '<span class="status-dot" style="width:4px;height:4px;opacity:.45" title="已折叠已清理"></span>' : '') +
+              '</button>' +
+              '<span class="vr o1-sep-mid"></span>'
+            : '') +
+          (!st.draftActive
+            ? '<button type="button" class="hdr-icon-btn" title="新建对话" aria-label="新建对话" data-act="new-chat" data-inst="'+instId+'">' +
+                ICONS.compose(13) +
+                '<span class="btn-label o1-wide-compose-label">新对话</span>' +
+              '</button>'
+            : '') +
+        '</div>' +
+      '</div>'
+    );
+  }
+
+  // ---- OPTION 2: Single-Row Slash Breadcrumb + Borderless Text Filters ----
+  if (optId === "opt2") {
+    return (
+      '<div class="o2-bar">' +
+        '<div class="o2-inner">' +
+          '<div class="o2-crumb">' +
+            (sc.isDraft
+              ? '<span class="draft-pill">'+ICONS.chat(11)+'<span>新对话</span><button type="button" class="draft-close" data-act="cancel-draft" data-inst="'+instId+'" aria-label="取消">'+ICONS.x(10)+'</button></span>'
+              : '<button type="button" class="scope-trigger '+(sc.isTemp ? 'is-temp' : '')+'" style="padding-left:4px" aria-expanded="'+popOpen("scope")+'" data-act="pop-scope" data-inst="'+instId+'" title="'+esc(sc.title)+'">' +
+                  sc.icon +
+                  '<span class="scope-trigger-title">'+esc(sc.title)+'</span>' +
+                  statusIndicatorHtml(sc.running, sc.waiting, sc.unread, "dot") +
+                  '<span class="scope-trigger-chev">'+ICONS.chevDown(11)+'</span>' +
+                '</button>') +
+            (showFilters
+              ? '<span class="o2-slash" aria-hidden="true">/</span>' +
+                '<div class="o2-text-filters" role="radiogroup" aria-label="按话题状态筛选">' +
+                  FILTER_DEFS.map(f => {
+                    const on = st.filter === f.id;
+                    return '<button type="button" class="o2-tf '+(on ? 'is-on' : '')+'" role="radio" aria-checked="'+on+'" data-act="filter" data-inst="'+instId+'" data-val="'+f.id+'">' +
+                      '<span>'+f.label+'</span><span class="cnt tnum">'+m.counts[f.id]+'</span>' +
+                    '</button>';
+                  }).join("") +
+                '</div>' +
+                '<button type="button" class="o2-filter-crumb '+(isFiltered ? 'is-filtered' : '')+'" aria-expanded="'+popOpen("filter")+'" data-act="pop-filter" data-inst="'+instId+'">' +
+                  '<span>'+filterDef.label+'</span><span class="scope-trigger-meta tnum">'+m.counts[st.filter]+'</span>' +
+                  '<span class="scope-trigger-chev">'+ICONS.chevDown(10)+'</span>' +
+                '</button>'
+              : '') +
+          '</div>' +
+          '<div class="o2-actions">' +
+            (showFilters
+              ? '<button type="button" class="hdr-icon-btn" aria-expanded="'+popOpen("view")+'" title="显示选项（折叠已清理）" aria-label="显示选项" data-act="pop-view" data-inst="'+instId+'">' +
+                  ICONS.sliders(12) +
+                  '<span class="btn-label o2-lbl-wide">视图</span>' +
+                '</button>'
+              : '') +
+            '<button type="button" class="hdr-icon-btn o2-hist-btn" aria-expanded="'+popOpen("history")+'" title="全部历史对话（'+st.totalHistoryCount+'）" aria-label="历史对话" data-act="pop-history" data-inst="'+instId+'">' +
+              ICONS.history(13) +
+              '<span class="btn-cnt tnum o2-lbl-wide">'+st.totalHistoryCount+'</span>' +
+            '</button>' +
+            (!st.draftActive
+              ? '<button type="button" class="hdr-icon-btn" title="新建对话" aria-label="新建对话" data-act="new-chat" data-inst="'+instId+'">' +
+                  ICONS.compose(13) +
+                  '<span class="btn-label o2-lbl-wide">新对话</span>' +
+                '</button>'
+              : '') +
+          '</div>' +
+        '</div>' +
+      '</div>'
+    );
+  }
+
+  // ---- OPTION 3: Single-Row Fluid Active Chips + Filter Popover ----
+  if (optId === "opt3") {
+    const useDropdown = paneWidth < 540;
+    const hasRunning = m.counts.running > 0;
+    const runningOnlyWaiting = m.totalRunning === 0 && m.totalWaiting > 0;
+    const rightReserve = (showFilters ? (hasRunning ? 196 : 114) : 0) + 74 + (st.canAggregate ? 84 : 0) + 28;
+    const chipBudget = Math.max(70, paneWidth - rightReserve);
+    const { visible, hidden } = sliceChipsForWidth(m.activeChats, chipBudget, st.currentChatId, st.aggregateAll);
+
+    return (
+      '<div class="o3-bar">' +
+        '<div class="o3-left">' +
+          (useDropdown
+            ? (sc.isDraft
+                ? '<span class="draft-pill">'+ICONS.chat(11)+'<span>新对话</span><button type="button" class="draft-close" data-act="cancel-draft" data-inst="'+instId+'">'+ICONS.x(10)+'</button></span>'
+                : '<button type="button" class="scope-trigger is-outlined '+(sc.isTemp ? 'is-temp' : '')+'" aria-expanded="'+popOpen("scope")+'" data-act="pop-scope" data-inst="'+instId+'">' +
+                    sc.icon +
+                    '<span class="scope-trigger-title">'+esc(sc.title)+'</span>' +
+                    statusIndicatorHtml(sc.running, sc.waiting, sc.unread, "dot") +
+                    '<span class="scope-trigger-meta tnum">'+sc.count+'</span>' +
+                    '<span class="scope-trigger-chev">'+ICONS.chevDown(11)+'</span>' +
+                  '</button>')
+            : (st.canAggregate
+                ? '<button type="button" class="o3-chip '+(st.aggregateAll && !st.draftActive ? 'is-current' : '')+'" data-act="agg" data-inst="'+instId+'" title="跨会话合并所有话题">' +
+                    ICONS.layers(11) +
+                    '<span>全部</span>' +
+                    '<span class="o3-chip-cnt tnum">'+m.totalActive+'</span>' +
+                  '</button><span class="vr" style="margin:0 2px"></span>'
+                : '') +
+              (st.draftActive
+                ? '<span class="draft-pill">'+ICONS.chat(11)+'<span>新对话</span><button type="button" class="draft-close" data-act="cancel-draft" data-inst="'+instId+'">'+ICONS.x(10)+'</button></span>'
+                : '') +
+              visible.map(c => {
+                const cur = !st.draftActive && !st.aggregateAll && c.id === st.currentChatId;
+                const tmp = cur && c.id === st.temporaryChatId;
+                return '<button type="button" class="o3-chip '+(cur ? 'is-current' : '')+' '+(tmp ? 'is-temp' : '')+'" data-act="chat" data-ctx="chat" data-inst="'+instId+'" data-val="'+c.id+'" title="'+esc(c.title)+'（右键更多操作）">' +
+                  sourceIcon(c.badge, 11) +
+                  '<span class="o3-chip-title">'+esc(c.title)+'</span>' +
+                  statusIndicatorHtml(c.runningCount, c.waitingCount, c.unread, "dot") +
+                  '<span class="o3-chip-cnt tnum">'+c.activeCount+'</span>' +
+                '</button>';
+              }).join("") +
+              (hidden.length > 0
+                ? '<button type="button" class="o3-overflow-btn tnum" aria-expanded="'+popOpen("overflow")+'" data-act="pop-overflow" data-inst="'+instId+'" data-hidden="'+hidden.map(h=>h.id).join(",")+'" title="还有 '+hidden.length+' 个活跃对话">+'+hidden.length+' '+ICONS.chevDown(10)+'</button>'
+                : '')
+          ) +
+        '</div>' +
+        '<div class="o3-right">' +
+          (showFilters && hasRunning
+            ? '<button type="button" class="o3-live-beacon '+(st.filter === "running" ? 'is-active' : runningOnlyWaiting ? 'is-attention' : '')+'" data-act="toggle-running" data-inst="'+instId+'" title="一键筛选运行中/待审批话题">' +
+                '<span class="status-dot '+(st.filter === "running" ? '' : runningOnlyWaiting ? 'is-attention' : 'is-running pulse-dot')+'" '+(st.filter === "running" ? 'style="background:currentColor"' : '')+'></span>' +
+                '<span class="tnum">'+m.counts.running+'</span>' +
+                '<span class="o3-beacon-text">'+(runningOnlyWaiting ? '待审批' : '运行中')+'</span>' +
+              '</button>'
+            : '') +
+          (showFilters
+            ? '<button type="button" class="o3-filter-pill '+(isFiltered ? 'is-filtered' : '')+'" aria-expanded="'+popOpen("filter")+'" data-act="pop-filter" data-inst="'+instId+'" title="筛选状态与折叠已清理">' +
+                ICONS.filter(11) +
+                '<span class="o3-filter-text">'+filterDef.label+'</span>' +
+                '<span class="tnum" style="font-size:10.5px;opacity:.65">'+m.counts[st.filter]+'</span>' +
+                ICONS.chevDown(10) +
+              '</button>'
+            : '') +
+          '<button type="button" class="hdr-icon-btn" aria-expanded="'+popOpen("history")+'" title="历史对话（'+st.totalHistoryCount+'）" aria-label="历史对话" data-act="pop-history" data-inst="'+instId+'">' +
+            ICONS.history(13) +
+          '</button>' +
+          (!st.draftActive
+            ? '<button type="button" class="hdr-icon-btn" title="新建对话" aria-label="新建对话" data-act="new-chat" data-inst="'+instId+'">'+ICONS.compose(13)+'</button>'
+            : '') +
+        '</div>' +
+      '</div>'
+    );
+  }
+
+  // ---- OPTION 4: Two-Row Flush Underline Sub-Tabs + Content-Aligned Filter Bar ----
+  if (optId === "opt4") {
+    return (
+      '<div class="o4-r1" role="navigation" aria-label="活跃对话">' +
+        (st.canAggregate
+          ? '<button type="button" class="o4-tab '+(st.aggregateAll && !st.draftActive ? 'is-current' : '')+'" data-act="agg" data-inst="'+instId+'" title="跨会话合并所有话题">' +
+              ICONS.layers(12) +
+              '<span>'+(paneWidth < 400 ? '全部' : '全部对话')+'</span>' +
+              '<span class="o4-tab-cnt tnum">'+m.totalActive+'</span>' +
+            '</button>'
+          : '') +
+        '<div class="o4-tabs-wrap">' +
+          (st.draftActive
+            ? '<span class="o4-tab is-current is-temp">'+ICONS.chat(11)+'<span>新对话</span><button type="button" class="draft-close" data-act="cancel-draft" data-inst="'+instId+'">'+ICONS.x(10)+'</button></span>'
+            : '') +
+          m.activeChats.map(c => {
+            const cur = !st.draftActive && !st.aggregateAll && c.id === st.currentChatId;
+            const tmp = cur && c.id === st.temporaryChatId;
+            return '<button type="button" class="o4-tab '+(cur ? 'is-current' : '')+' '+(tmp ? 'is-temp' : '')+'" data-act="chat" data-ctx="chat" data-inst="'+instId+'" data-val="'+c.id+'" title="'+esc(c.title)+'（右键更多操作）">' +
+              sourceIcon(c.badge, 11) +
+              '<span class="o4-tab-title">'+esc(c.title)+'</span>' +
+              statusIndicatorHtml(c.runningCount, c.waitingCount, c.unread, "dot") +
+              '<span class="o4-tab-cnt tnum">'+c.activeCount+'</span>' +
+            '</button>';
+          }).join("") +
+        '</div>' +
+        '<div class="o4-r1-actions">' +
+          '<button type="button" class="hdr-icon-btn is-sm" aria-expanded="'+popOpen("history")+'" title="全部历史对话（'+st.totalHistoryCount+'）" aria-label="历史对话" data-act="pop-history" data-inst="'+instId+'">' +
+            ICONS.history(13) +
+            '<span class="btn-cnt tnum o4-hist-cnt">'+st.totalHistoryCount+'</span>' +
+          '</button>' +
+          (!st.draftActive
+            ? '<button type="button" class="hdr-icon-btn is-sm" title="新建对话" aria-label="新建对话" data-act="new-chat" data-inst="'+instId+'">' +
+                ICONS.compose(12) +
+                '<span class="btn-label o4-new-lbl">新对话</span>' +
+              '</button>'
+            : '') +
+        '</div>' +
+      '</div>' +
+      (showFilters
+        ? '<div class="o4-r2"><div class="o4-r2-inner">' +
+            renderSegGroup(instId, st, m) +
+            (showFold
+              ? '<button type="button" class="quiet-toggle" aria-pressed="'+st.foldCleared+'" title="'+(st.foldCleared ? '已折叠 '+m.counts.cleared+' 条已清理话题（点击展开）' : '折叠已清理话题')+'" data-act="fold" data-inst="'+instId+'">' +
+                  ICONS.collapse(12) +
+                  '<span class="o4-fold-lbl">折叠已清理</span>' +
+                '</button>'
+              : '') +
+          '</div></div>'
+        : '')
+    );
+  }
+
+  // ---- OPTION 5: Sticky Scope Bar + Scroll-Away Inline List Header ----
+  if (optId === "opt5") {
+    const useDropdown = paneWidth < 520;
+    const chipBudget = Math.max(70, paneWidth - (st.canAggregate ? 112 : 0) - 102 - (st.scrolled ? 86 : 0));
+    const { visible, hidden } = sliceChipsForWidth(m.activeChats, chipBudget, st.currentChatId, st.aggregateAll);
+    return (
+      '<div class="o5-sticky '+(st.scrolled ? 'is-scrolled' : '')+'" data-sticky="'+instId+'">' +
+        '<div class="o3-left">' +
+          (useDropdown
+            ? (sc.isDraft
+                ? '<span class="draft-pill">'+ICONS.chat(11)+'<span>新对话</span><button type="button" class="draft-close" data-act="cancel-draft" data-inst="'+instId+'">'+ICONS.x(10)+'</button></span>'
+                : '<button type="button" class="scope-trigger '+(sc.isTemp ? 'is-temp' : '')+'" aria-expanded="'+popOpen("scope")+'" data-act="pop-scope" data-inst="'+instId+'">' +
+                    sc.icon +
+                    '<span class="scope-trigger-title">'+esc(sc.title)+'</span>' +
+                    statusIndicatorHtml(sc.running, sc.waiting, sc.unread, "dot") +
+                    '<span class="scope-trigger-meta tnum">'+sc.count+'</span>' +
+                    '<span class="scope-trigger-chev">'+ICONS.chevDown(11)+'</span>' +
+                  '</button>')
+            : (st.canAggregate
+                ? '<button type="button" class="o3-chip '+(st.aggregateAll && !st.draftActive ? 'is-current' : '')+'" style="height:24px" data-act="agg" data-inst="'+instId+'">' +
+                    ICONS.layers(11) +
+                    '<span>全部对话</span>' +
+                    '<span class="o3-chip-cnt tnum">'+m.totalActive+'</span>' +
+                  '</button><span class="vr" style="margin:0 2px"></span>'
+                : '') +
+              (st.draftActive
+                ? '<span class="draft-pill">'+ICONS.chat(11)+'<span>新对话</span><button type="button" class="draft-close" data-act="cancel-draft" data-inst="'+instId+'">'+ICONS.x(10)+'</button></span>'
+                : '') +
+              visible.map(c => {
+                const cur = !st.draftActive && !st.aggregateAll && c.id === st.currentChatId;
+                const tmp = cur && c.id === st.temporaryChatId;
+                return '<button type="button" class="o3-chip '+(cur ? 'is-current' : '')+' '+(tmp ? 'is-temp' : '')+'" style="height:24px" data-act="chat" data-ctx="chat" data-inst="'+instId+'" data-val="'+c.id+'" title="'+esc(c.title)+'">' +
+                  sourceIcon(c.badge, 11) +
+                  '<span class="o3-chip-title">'+esc(c.title)+'</span>' +
+                  statusIndicatorHtml(c.runningCount, c.waitingCount, c.unread, "dot") +
+                  '<span class="o3-chip-cnt tnum">'+c.activeCount+'</span>' +
+                '</button>';
+              }).join("") +
+              (hidden.length > 0
+                ? '<button type="button" class="o3-overflow-btn tnum" aria-expanded="'+popOpen("overflow")+'" data-act="pop-overflow" data-inst="'+instId+'" data-hidden="'+hidden.map(h=>h.id).join(",")+'">+'+hidden.length+' '+ICONS.chevDown(10)+'</button>'
+                : '')
+          ) +
+        '</div>' +
+        '<div style="display:flex;align-items:center;gap:3px;flex-shrink:0">' +
+          (showFilters
+            ? '<button type="button" class="o5-scrolled-badge '+(st.scrolled ? 'is-show' : '')+'" data-act="pop-filter" data-inst="'+instId+'" title="点击快速切换状态筛选">' +
+                ICONS.filter(10) +
+                '<span>'+filterDef.label+' '+m.counts[st.filter]+'</span>' +
+              '</button>'
+            : '') +
+          '<button type="button" class="hdr-icon-btn is-sm" aria-expanded="'+popOpen("history")+'" title="全部历史对话（'+st.totalHistoryCount+'）" aria-label="历史对话" data-act="pop-history" data-inst="'+instId+'">' +
+            ICONS.history(13) +
+            '<span class="btn-cnt tnum">'+st.totalHistoryCount+'</span>' +
+          '</button>' +
+          (!st.draftActive
+            ? '<button type="button" class="hdr-icon-btn is-sm" title="新建对话" aria-label="新建对话" data-act="new-chat" data-inst="'+instId+'">'+ICONS.compose(12)+'</button>'
+            : '') +
+        '</div>' +
+      '</div>'
+    );
+  }
+
+  // ---- OPTION 6: Responsive Hybrid (≥880 chips 1-row | 640-879 picker 1-row | <640 2-row) ----
+  const showWideChips = paneWidth >= 880 && !st.draftActive;
+  const o6FoldW = showFold ? (paneWidth >= 1080 ? 96 : 30) : 0;
+  const o6FilterW = showFilters ? 260 + o6FoldW + 18 : 0;
+  const o6AggW = st.canAggregate ? 104 : 0;
+  const o6Budget = Math.max(96, paneWidth - o6FilterW - o6AggW - 88);
+  const o6Slice = showWideChips ? sliceChipsForWidth(m.activeChats, o6Budget, st.currentChatId, st.aggregateAll) : null;
+
+  return (
+    '<div class="o6-wrap">' +
+      '<div class="o6-grid">' +
+        '<div class="o6-scope">' +
+          (sc.isDraft
+            ? '<span class="draft-pill">'+ICONS.chat(11)+'<span>新对话</span><button type="button" class="draft-close" data-act="cancel-draft" data-inst="'+instId+'">'+ICONS.x(10)+'</button></span>'
+            : showWideChips
+              ? (st.canAggregate
+                  ? '<button type="button" class="o3-chip '+(st.aggregateAll ? 'is-current' : '')+'" data-act="agg" data-inst="'+instId+'" title="跨会话合并所有话题">' +
+                      ICONS.layers(11) +
+                      '<span>全部对话</span>' +
+                      '<span class="o3-chip-cnt tnum">'+m.totalActive+'</span>' +
+                    '</button><span class="vr" style="margin:0 2px"></span>'
+                  : '') +
+                o6Slice.visible.map(c => {
+                  const cur = !st.aggregateAll && c.id === st.currentChatId;
+                  const tmp = cur && c.id === st.temporaryChatId;
+                  return '<button type="button" class="o3-chip '+(cur ? 'is-current' : '')+' '+(tmp ? 'is-temp' : '')+'" data-act="chat" data-ctx="chat" data-inst="'+instId+'" data-val="'+c.id+'" title="'+esc(c.title)+'（右键更多操作）">' +
+                    sourceIcon(c.badge, 11) +
+                    '<span class="o3-chip-title">'+esc(c.title)+'</span>' +
+                    statusIndicatorHtml(c.runningCount, c.waitingCount, c.unread, "dot") +
+                    '<span class="o3-chip-cnt tnum">'+c.activeCount+'</span>' +
+                  '</button>';
+                }).join("") +
+                (o6Slice.hidden.length > 0
+                  ? '<button type="button" class="o3-overflow-btn tnum" aria-expanded="'+popOpen("overflow")+'" data-act="pop-overflow" data-inst="'+instId+'" data-hidden="'+o6Slice.hidden.map(h=>h.id).join(",")+'">+'+o6Slice.hidden.length+' '+ICONS.chevDown(10)+'</button>'
+                  : '')
+              : '<button type="button" class="scope-trigger is-outlined '+(sc.isTemp ? 'is-temp' : '')+'" aria-expanded="'+popOpen("scope")+'" data-act="pop-scope" data-inst="'+instId+'" title="'+esc(sc.title)+'">' +
+                  sc.icon +
+                  '<span class="scope-trigger-title">'+esc(sc.title)+'</span>' +
+                  statusIndicatorHtml(sc.running, sc.waiting, sc.unread, "dot") +
+                  '<span class="scope-trigger-meta tnum">'+sc.count+'</span>' +
+                  '<span class="scope-trigger-chev">'+ICONS.chevDown(11)+'</span>' +
+                '</button>'
+          ) +
+        '</div>' +
+        (showFilters
+          ? '<div class="o6-filters">' +
+              renderSegGroup(instId, st, m) +
+              (showFold
+                ? '<button type="button" class="quiet-toggle" aria-pressed="'+st.foldCleared+'" title="'+(st.foldCleared ? '已折叠 '+m.counts.cleared+' 条已清理话题（点击展开）' : '折叠已清理话题')+'" data-act="fold" data-inst="'+instId+'">' +
+                    ICONS.collapse(12) +
+                    '<span class="o6-fold-txt">折叠已清理</span>' +
+                  '</button>'
+                : '') +
+            '</div><span class="o6-bp-dot"></span>'
+          : '') +
+        '<div class="o6-actions">' +
+          '<button type="button" class="hdr-icon-btn is-sm" aria-expanded="'+popOpen("history")+'" title="全部历史对话（'+st.totalHistoryCount+'）" aria-label="历史对话" data-act="pop-history" data-inst="'+instId+'">' +
+            ICONS.history(13) +
+            (hasBgActivity && !st.aggregateAll ? '<span class="hdr-dot-badge on-panel"></span>' : '') +
+          '</button>' +
+          (!st.draftActive
+            ? '<button type="button" class="hdr-icon-btn is-sm" title="新建对话" aria-label="新建对话" data-act="new-chat" data-inst="'+instId+'">'+ICONS.compose(12)+'</button>'
+            : '') +
+        '</div>' +
+      '</div>' +
+    '</div>'
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Topic List Stream Renderer (shared across all options; Option 5 injects inline header)
+// ---------------------------------------------------------------------------
+function renderStream(optId, instId, st, m, opts = {}) {
+  const micro = Boolean(opts.micro);
+  const maxCards = opts.maxCards || 20;
+  const showFilters = !st.draftActive && m.counts.all > 0;
+  const showFold = showFilters && st.filter === "all" && m.counts.cleared > 0;
+
+  let inlineHead = "";
+  if (optId === "opt5" && showFilters) {
+    inlineHead =
+      '<div class="o5-inline-head">' +
+        '<div class="o5-pill-row" role="radiogroup" aria-label="按话题状态筛选">' +
+          FILTER_DEFS.map(f => {
+            const on = st.filter === f.id;
+            return '<button type="button" class="o5-filter-chip '+(on ? 'is-on' : '')+'" role="radio" aria-checked="'+on+'" data-act="filter" data-inst="'+instId+'" data-val="'+f.id+'">' +
+              '<span>'+f.label+'</span><span class="cnt tnum">'+m.counts[f.id]+'</span>' +
+            '</button>';
+          }).join("") +
+        '</div>' +
+        (showFold
+          ? '<button type="button" class="o5-fold-link" data-act="fold" data-inst="'+instId+'" title="'+(st.foldCleared ? '展开已清理话题' : '折叠已清理话题')+'">' +
+              ICONS.collapse(11) +
+              '<span class="o5-fold-full">'+(st.foldCleared ? '已折叠 '+m.counts.cleared+' 条 · 展开' : '折叠已清理')+'</span>' +
+              '<span class="o5-fold-short">'+(st.foldCleared ? '展开' : '折叠')+'</span>' +
+            '</button>'
+          : '') +
+      '</div>';
+  }
+
+  if (st.draftActive) {
+    if (micro) return '<div class="chat-scroll is-micro"><div class="chat-stream"><div style="font-size:12px;color:var(--subtle-foreground);padding:8px 4px">开始一条新对话…</div></div></div>';
+    return (
+      '<div class="chat-scroll">' +
+        '<div class="empty-state">' +
+          '<div style="color:var(--subtle-foreground)">'+ICONS.compose(20)+'</div>' +
+          '<div class="empty-title">新对话</div>' +
+          '<div class="empty-desc">草稿态自动隐藏话题状态筛选条，发送第一条消息后创建独立对话。</div>' +
+          '<button type="button" class="empty-btn" data-act="cancel-draft" data-inst="'+instId+'">取消并返回</button>' +
+        '</div>' +
+      '</div>'
+    );
+  }
+
+  if (m.visibleTopics.length === 0) {
+    return (
+      '<div class="chat-scroll '+(micro ? 'is-micro' : '')+'">' +
+        inlineHead +
+        '<div class="empty-state">' +
+          '<div class="empty-title">当前状态下没有话题</div>' +
+          '<div class="empty-desc">切换其他筛选条件，或查看全部话题。</div>' +
+          '<button type="button" class="empty-btn" data-act="filter" data-inst="'+instId+'" data-val="all">查看全部</button>' +
+        '</div>' +
+      '</div>'
+    );
+  }
+
+  const activeItems = m.visibleTopics.filter(t => t.status !== "cleared");
+  const clearedItems = m.visibleTopics.filter(t => t.status === "cleared");
+  const foldNow = st.filter === "all" && st.foldCleared && clearedItems.length > 0;
+
+  const renderCard = (t) => {
+    const src = m.chatMap.get(t.chatId);
+    const showSrc = st.aggregateAll && st.canAggregate && src;
+    const isCleared = t.status === "cleared";
+    return (
+      '<div class="topic-card '+(t.status === "waiting" ? 'is-waiting' : '')+' '+(isCleared ? 'is-cleared' : '')+'">' +
+        '<div class="tc-top">' +
+          '<span class="tc-avatar">'+ICONS.user(10)+'</span>' +
+          '<span class="tc-q">'+esc(t.q)+'</span>' +
+          '<button type="button" class="tc-action" data-act="toggle-clear" data-inst="'+instId+'" data-val="'+t.id+'">'+(isCleared ? '恢复' : '清理')+'</button>' +
+          '<span class="tc-time tnum">'+t.time+'</span>' +
+        '</div>' +
+        (!micro ? '<div class="tc-reply">'+esc(t.reply)+'</div>' : '') +
+        (!micro
+          ? '<div class="tc-meta">' +
+              (t.status === "running" ? '<span class="tc-pill is-running">'+ICONS.spinner(9)+' 运行中</span>' : '') +
+              (t.status === "waiting" ? '<span class="tc-pill is-waiting"><span class="status-dot is-attention"></span> 待审批</span>' : '') +
+              (isCleared ? '<span class="tc-pill">已清理</span>' : '') +
+              (showSrc ? '<span class="tc-pill">'+sourceIcon(src.badge, 10)+' <span style="overflow:hidden;text-overflow:ellipsis">'+esc(src.title)+'</span></span>' : '') +
+              (t.note ? '<span class="tc-pill" style="color:var(--composer-reference)">'+ICONS.note(9)+' '+esc(t.note)+'</span>' : '') +
+              (t.files ? '<span class="mono tnum">'+t.files+' 文件 <span class="tc-diff-add">+'+t.add+'</span> <span class="tc-diff-del">-'+t.del+'</span></span>' : '') +
+            '</div>'
+          : '') +
+      '</div>'
+    );
+  };
+
+  let bodyHtml = "";
+  if (foldNow) {
+    bodyHtml += activeItems.slice(0, maxCards).map(renderCard).join("");
+    if (optId === "opt2") {
+      // Option 2 signature: interactive inline folded cleared banner directly inside the stream
+      bodyHtml +=
+        '<button type="button" class="folded-banner" data-act="fold" data-inst="'+instId+'">' +
+          '<span class="folded-banner-left">'+ICONS.chevRight(12)+'<span>已折叠 <strong class="tnum" style="font-weight:600;color:var(--foreground)">'+clearedItems.length+'</strong> 条已清理话题</span></span>' +
+          '<span style="font-size:11px;flex-shrink:0">展开</span>' +
+        '</button>';
+    } else if (activeItems.length === 0) {
+      // All cleared scenario: show crisp banner + 2 compact previews
+      bodyHtml +=
+        '<button type="button" class="folded-banner" data-act="fold" data-inst="'+instId+'">' +
+          '<span class="folded-banner-left">'+ICONS.chevRight(12)+'<span>当前无活跃话题 · 已折叠 '+clearedItems.length+' 条已清理</span></span>' +
+          '<span style="font-size:11px;flex-shrink:0">展开全部</span>' +
+        '</button>' +
+        clearedItems.slice(0, micro ? 1 : 3).map(t =>
+          '<div class="folded-row">'+ICONS.check(11)+'<span class="folded-row-title">'+esc(t.q)+'</span><span class="tnum" style="font-size:10px;opacity:.7">'+t.time+'</span></div>'
+        ).join("");
+    } else if (!micro) {
+      bodyHtml +=
+        '<button type="button" class="folded-banner" data-act="fold" data-inst="'+instId+'">' +
+          '<span class="folded-banner-left">'+ICONS.chevRight(12)+'<span>已清理 · '+clearedItems.length+' 条已折叠</span></span>' +
+          '<span style="font-size:11px;flex-shrink:0">展开</span>' +
+        '</button>';
+    }
+  } else {
+    const shown = m.visibleTopics.slice(0, maxCards);
+    bodyHtml += shown.map(renderCard).join("");
+    if (optId === "opt2" && st.filter === "all" && clearedItems.length > 0 && !micro) {
+      bodyHtml =
+        activeItems.slice(0, maxCards).map(renderCard).join("") +
+        '<button type="button" class="folded-banner" data-act="fold" data-inst="'+instId+'">' +
+          '<span class="folded-banner-left">'+ICONS.chevDown(12)+'<span>已展开 '+clearedItems.length+' 条已清理话题</span></span>' +
+          '<span style="font-size:11px;flex-shrink:0">收起</span>' +
+        '</button>' +
+        clearedItems.slice(0, Math.max(2, maxCards - activeItems.length)).map(renderCard).join("");
+    }
+  }
+
+  return '<div class="chat-scroll '+(micro ? 'is-micro' : '')+'" data-scroll="'+instId+'"><div class="chat-stream">' + inlineHead + bodyHtml + '</div></div>';
+}
+
+function renderWorkspaceTabs() {
+  return (
+    '<div class="ws-tabs">' +
+      '<div class="ws-tab-scroll">' +
+        '<button type="button" class="ws-tab is-selected">' +
+          ICONS.chat(12) +
+          '<span class="ws-tab-label">对话</span>' +
+          '<span class="ws-tab-close" aria-hidden="true">'+ICONS.x(10)+'</span>' +
+        '</button>' +
+        '<button type="button" class="ws-tab">' +
+          ICONS.folder(12) +
+          '<span class="ws-tab-label">文件</span>' +
+          '<span class="ws-tab-close" aria-hidden="true">'+ICONS.x(10)+'</span>' +
+        '</button>' +
+      '</div>' +
+      '<button type="button" class="ws-tab-add" title="新建工作区标签页（文件 / 终端 / 变更）" aria-label="新建标签页">'+ICONS.plus(13)+'</button>' +
+    '</div>'
+  );
+}
+
+function renderComposer(st, m) {
+  const targetTitle = st.draftActive ? "新对话" : (m.currentChat?.title || "Chat");
+  return (
+    '<div class="composer-wrap">' +
+      '<div class="composer-inner">' +
+        (st.aggregateAll && st.canAggregate && !st.draftActive
+          ? '<div class="composer-target">发送到 <strong>'+esc(targetTitle)+'</strong> '+ICONS.chevDown(10)+'</div>'
+          : '') +
+        '<div class="composer-box">' +
+          '<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+(st.draftActive ? '输入消息以创建新对话…' : '向 Lever 助手发送消息…')+'</span>' +
+          '<span class="composer-send">'+ICONS.arrowUp(12)+'</span>' +
+        '</div>' +
+      '</div>' +
+    '</div>'
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Floating Popover Renderer (Scope, History, Filter, View, Overflow, ContextMenu)
+// ---------------------------------------------------------------------------
+function positionPopover(card, rect, alignRight = false) {
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const w = card.offsetWidth || 280;
+  const h = card.offsetHeight || 220;
+  let left = alignRight ? rect.right - w : rect.left;
+  left = Math.max(8, Math.min(vw - w - 8, left));
+  let top = rect.bottom + 5;
+  if (top + h > vh - 10 && rect.top - h - 5 > 8) {
+    top = rect.top - h - 5;
+    card.style.transformOrigin = alignRight ? "bottom right" : "bottom left";
+  } else {
+    card.style.transformOrigin = alignRight ? "top right" : "top left";
+  }
+  card.style.left = left + "px";
+  card.style.top = top + "px";
+}
+
+function renderPopoverDom(layer, openPop, getState, onMutate, closePop, notify) {
+  layer.innerHTML = "";
+  if (!openPop) return;
+  const st = getState(openPop.instId);
+  if (!st) return;
+  const m = computeModel(st);
+  const card = document.createElement("div");
+  card.className = "popover-card";
+
+  if (openPop.kind === "scope" || openPop.kind === "history") {
+    card.style.width = "min(336px, calc(100vw - 16px))";
+    const q = (openPop.query || "").trim().toLowerCase();
+    const srcF = openPop.srcFilter || "all";
+    const matchChat = (c) => {
+      if (srcF !== "all" && c.group !== srcF) return false;
+      if (!q) return true;
+      return c.title.toLowerCase().includes(q) || (c.preview || "").toLowerCase().includes(q);
+    };
+    const actList = m.activeChats.filter(matchChat);
+    const arcList = m.archivedChats.filter(matchChat);
+    card.innerHTML =
+      '<div class="hp-head">' +
+        '<div class="hp-search">' +
+          ICONS.search(12) +
+          '<input type="text" placeholder="搜索对话标题或最近消息…" value="'+esc(openPop.query || "")+'" data-hp-search />' +
+        '</div>' +
+        '<div class="seg-group" style="width:100%">' +
+          [["all","全部"],["user","对话"],["automation","自动化"],["task","任务"]].map(([k,l]) =>
+            '<button type="button" class="seg-item '+(srcF===k?'is-on':'')+'" style="flex:1" data-hp-src="'+k+'">'+l+'</button>'
+          ).join("") +
+        '</div>' +
+      '</div>' +
+      '<div class="hp-list">' +
+        (st.canAggregate && !q && srcF === "all"
+          ? '<button type="button" class="hp-row '+(st.aggregateAll && !st.draftActive ? 'is-current' : '')+'" data-hp-agg>' +
+              ICONS.layers(14) +
+              '<div class="hp-row-body"><div class="hp-row-top"><span class="hp-row-title">全部对话</span></div><div class="hp-row-sub">跨会话合并所有话题（按创建时间排序）</div></div>' +
+              '<div class="hp-row-right tnum">'+statusIndicatorHtml(m.totalRunning, m.totalWaiting, 0, "dot")+'<span>'+m.totalActive+'</span>'+(st.aggregateAll && !st.draftActive ? ICONS.check(12) : '')+'</div>' +
+            '</button>'
+          : '') +
+        (actList.length ? '<div class="hp-sec-title">活跃对话 · '+actList.length+'</div>' : '') +
+        actList.map(c => {
+          const cur = !st.draftActive && !st.aggregateAll && c.id === st.currentChatId;
+          return '<button type="button" class="hp-row '+(cur ? 'is-current' : '')+'" data-hp-chat="'+c.id+'">' +
+            sourceIcon(c.badge, 14) +
+            '<div class="hp-row-body">' +
+              '<div class="hp-row-top"><span class="hp-row-title">'+esc(c.title)+'</span></div>' +
+              '<div class="hp-row-sub">'+esc(c.preview)+'</div>' +
+            '</div>' +
+            '<div class="hp-row-right tnum">'+statusIndicatorHtml(c.runningCount, c.waitingCount, c.unread, "dot")+'<span>'+c.activeCount+'</span><span>'+c.time+'</span></div>' +
+          '</button>';
+        }).join("") +
+        (arcList.length ? '<div class="hp-sec-title">历史归档 · '+arcList.length+'</div>' : '') +
+        arcList.map(c =>
+          '<button type="button" class="hp-row" data-hp-arc="'+c.id+'">' +
+            sourceIcon(c.badge, 14) +
+            '<div class="hp-row-body">' +
+              '<div class="hp-row-top"><span class="hp-row-title" style="font-weight:450">'+esc(c.title)+'</span></div>' +
+              '<div class="hp-row-sub">'+esc(c.preview)+'</div>' +
+            '</div>' +
+            '<div class="hp-row-right tnum"><span>'+c.time+'</span></div>' +
+          '</button>'
+        ).join("") +
+        (!actList.length && !arcList.length ? '<div style="padding:18px;text-align:center;font-size:12px;color:var(--subtle-foreground)">没有匹配的对话</div>' : '') +
+      '</div>' +
+      '<div class="hp-foot">' +
+        '<button type="button" class="hp-foot-btn" data-hp-new>'+ICONS.compose(13)+'<span>新建对话</span></button>' +
+      '</div>';
+
+    layer.appendChild(card);
+    positionPopover(card, openPop.rect, openPop.kind === "history");
+
+    const inp = card.querySelector("[data-hp-search]");
+    if (inp) {
+      if (openPop.refocus) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
+      inp.addEventListener("input", () => {
+        openPop.query = inp.value;
+        openPop.refocus = true;
+        renderPopoverDom(layer, openPop, getState, onMutate, closePop, notify);
+      });
+    }
+    card.querySelectorAll("[data-hp-src]").forEach(btn => btn.addEventListener("click", () => {
+      openPop.srcFilter = btn.dataset.hpSrc;
+      openPop.refocus = false;
+      renderPopoverDom(layer, openPop, getState, onMutate, closePop, notify);
+    }));
+    const aggBtn = card.querySelector("[data-hp-agg]");
+    if (aggBtn) aggBtn.addEventListener("click", () => {
+      onMutate(openPop.instId, s => { s.aggregateAll = true; s.draftActive = false; });
+      closePop();
+    });
+    card.querySelectorAll("[data-hp-chat]").forEach(btn => btn.addEventListener("click", () => {
+      const cid = btn.dataset.hpChat;
+      onMutate(openPop.instId, s => { s.aggregateAll = false; s.draftActive = false; s.currentChatId = cid; });
+      closePop();
+    }));
+    card.querySelectorAll("[data-hp-arc]").forEach(btn => btn.addEventListener("click", () => {
+      const cid = btn.dataset.hpArc;
+      onMutate(openPop.instId, s => {
+        const found = s.chats.find(c => c.id === cid);
+        if (found) found.active = true;
+        s.temporaryChatId = cid;
+        s.aggregateAll = false;
+        s.draftActive = false;
+        s.currentChatId = cid;
+        if (!s.topics.some(t => t.chatId === cid)) {
+          s.topics.push({ id: "tmp-" + cid, chatId: cid, q: found.title, reply: found.preview, status: "cleared", time: found.time });
+        }
+      });
+      notify("已临时打开历史对话（虚线标记）");
+      closePop();
+    }));
+    card.querySelector("[data-hp-new]")?.addEventListener("click", () => {
+      onMutate(openPop.instId, s => { s.draftActive = true; s.aggregateAll = false; });
+      closePop();
+    });
+    return;
+  }
+
+  if (openPop.kind === "filter" || openPop.kind === "view") {
+    const showStatusList = openPop.kind === "filter";
+    card.innerHTML =
+      '<div class="fp-body">' +
+        (showStatusList
+          ? '<div class="fp-title">话题状态</div>' +
+            '<div style="display:flex;flex-direction:column;gap:2px">' +
+              FILTER_DEFS.map(f => {
+                const on = st.filter === f.id;
+                return '<button type="button" class="fp-opt '+(on?'is-on':'')+'" data-fp-val="'+f.id+'">' +
+                  '<span class="fp-opt-left">' +
+                    (f.id === "running" && m.counts.running > 0 ? '<span class="status-dot is-running"></span>' : '') +
+                    '<span>'+f.label+'</span>' +
+                  '</span>' +
+                  '<span class="tnum" style="display:inline-flex;align-items:center;gap:6px;font-size:11px;color:var(--subtle-foreground)">'+m.counts[f.id]+(on ? ICONS.check(12) : '')+'</span>' +
+                '</button>';
+              }).join("") +
+            '</div><div class="fp-sep"></div>'
+          : '<div class="fp-title">列表显示</div>') +
+        '<div class="fp-switch-row" data-fp-fold>' +
+          '<div><span>折叠已清理话题</span><span class="fp-switch-sub">在「全部」视图中收起 '+m.counts.cleared+' 条已清理</span></div>' +
+          '<button type="button" role="switch" aria-checked="'+st.foldCleared+'" class="ui-switch"><span class="ui-switch-thumb"></span></button>' +
+        '</div>' +
+      '</div>';
+    layer.appendChild(card);
+    positionPopover(card, openPop.rect, true);
+    card.querySelectorAll("[data-fp-val]").forEach(btn => btn.addEventListener("click", () => {
+      onMutate(openPop.instId, s => { s.filter = btn.dataset.fpVal; });
+      closePop();
+    }));
+    card.querySelector("[data-fp-fold]")?.addEventListener("click", () => {
+      onMutate(openPop.instId, s => { s.foldCleared = !s.foldCleared; });
+      renderPopoverDom(layer, openPop, getState, onMutate, closePop, notify);
+    });
+    return;
+  }
+
+  if (openPop.kind === "overflow") {
+    const ids = (openPop.hiddenIds || "").split(",").filter(Boolean);
+    const rows = m.activeChats.filter(c => ids.includes(c.id));
+    card.style.width = "260px";
+    card.innerHTML =
+      '<div class="hp-list">' +
+        '<div class="hp-sec-title">更多活跃对话 · '+rows.length+'</div>' +
+        rows.map(c => {
+          const cur = !st.draftActive && !st.aggregateAll && c.id === st.currentChatId;
+          return '<button type="button" class="hp-row '+(cur?'is-current':'')+'" data-ov-chat="'+c.id+'">' +
+            sourceIcon(c.badge, 13) +
+            '<div class="hp-row-body"><div class="hp-row-top"><span class="hp-row-title">'+esc(c.title)+'</span></div></div>' +
+            '<div class="hp-row-right tnum">'+statusIndicatorHtml(c.runningCount, c.waitingCount, c.unread, "dot")+'<span>'+c.activeCount+'</span></div>' +
+          '</button>';
+        }).join("") +
+      '</div>' +
+      '<div class="hp-foot"><button type="button" class="hp-foot-btn" data-ov-all>'+ICONS.history(12)+'<span>查看全部 '+st.totalHistoryCount+' 个历史对话…</span></button></div>';
+    layer.appendChild(card);
+    positionPopover(card, openPop.rect, false);
+    card.querySelectorAll("[data-ov-chat]").forEach(btn => btn.addEventListener("click", () => {
+      onMutate(openPop.instId, s => { s.aggregateAll = false; s.draftActive = false; s.currentChatId = btn.dataset.ovChat; });
+      closePop();
+    }));
+    card.querySelector("[data-ov-all]")?.addEventListener("click", () => {
+      openPop.kind = "history";
+      renderPopoverDom(layer, openPop, getState, onMutate, closePop, notify);
+    });
+    return;
+  }
+
+  if (openPop.kind === "ctx") {
+    const chat = st.chats.find(c => c.id === openPop.chatId);
+    card.innerHTML =
+      '<div class="ctx-menu">' +
+        '<div class="hp-sec-title" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+esc(chat?.title || "对话")+'</div>' +
+        '<button type="button" class="ctx-item" data-ctx-act="rename">'+ICONS.pen(12)+'<span>重命名对话…</span></button>' +
+        '<button type="button" class="ctx-item" data-ctx-act="note">'+ICONS.note(12)+'<span>添加到笔记…</span></button>' +
+        '<div class="ctx-sep"></div>' +
+        '<button type="button" class="ctx-item" data-ctx-act="split">'+ICONS.split(12)+'<span>在另一栏打开</span></button>' +
+      '</div>';
+    layer.appendChild(card);
+    positionPopover(card, openPop.rect, false);
+    card.querySelectorAll("[data-ctx-act]").forEach(btn => btn.addEventListener("click", () => {
+      const labels = { rename: "打开重命名弹窗", note: "打开「添加到笔记」弹窗", split: "已在右侧分栏打开「"+(chat?.title||"")+"」" };
+      notify(labels[btn.dataset.ctxAct]);
+      closePop();
+    }));
+  }
+}
+
+function makeToast() {
+  const el = document.getElementById("toast");
+  let timer = null;
+  return (msg) => {
+    if (!el) return;
+    el.textContent = msg;
+    el.classList.add("is-open");
+    clearTimeout(timer);
+    timer = setTimeout(() => el.classList.remove("is-open"), 2200);
+  };
+}
+
+
+document.getElementById("railChat").innerHTML = ICONS.chat(16);
+document.getElementById("railNote").innerHTML = ICONS.note(16);
+document.getElementById("railTask").innerHTML = ICONS.kanban(16);
+document.getElementById("compTabIcon").innerHTML = ICONS.folder(12);
+
+const sel = document.getElementById("scenarioSel");
+SCENARIO_LIST.forEach(s => {
+  const o = document.createElement("option");
+  o.value = s.id;
+  o.textContent = "场景：" + s.label;
+  sel.appendChild(o);
+});
+
+const notify = makeToast();
+const popLayer = document.getElementById("popLayer");
+const host = document.getElementById("chatPaneHost");
+const wsArea = document.getElementById("wsArea");
+const companion = document.getElementById("companionPane");
+const splitHandle = document.getElementById("splitHandle");
+
+let st = { ...makeScenario("screenshot"), filter: "all", foldCleared: OPT_ID === "opt5" ? false : true, scrolled: false };
+let paneWidth = 760;
+let isFull = false;
+let dark = false;
+let o2Aligned = true;
+let openPop = null;
+
+function initIdealWidth() {
+  const avail = wsArea.clientWidth || 1000;
+  paneWidth = Math.max(380, Math.min(760, avail - 310));
+}
+
+function bpDesc(w) {
+  if (OPT_ID === "opt6") {
+    if (w >= 880) return "宽栏 · 1 行（直出活跃芯片 + 完整筛选）";
+    if (w >= 640) return "中宽栏 · 1 行（范围下拉 + 完整筛选）";
+    return "窄栏 · 2 行（对话与 4 态筛选全可见）";
+  }
+  if (OPT_ID === "opt3") return w >= 540 ? "宽/中栏 · 1 行（流体芯片 + 筛选弹层）" : "窄栏 · 1 行（范围下拉 + 筛选弹层）";
+  if (OPT_ID === "opt1") return w >= 640 ? "宽栏 · 1 行（下拉 + 内联分段筛选）" : "窄栏 · 1 行（双下拉紧凑态）";
+  if (OPT_ID === "opt2") return w >= 600 ? "宽栏 · 1 行（斜杠 + 无框文字筛选）" : "窄栏 · 1 行（双面包屑下拉）";
+  if (OPT_ID === "opt5") return (w >= 520 ? "宽栏 · 芯片吸顶" : "窄栏 · 下拉吸顶") + (st.scrolled ? "（已滚动收起为 1 行）" : "（顶部展开 2 行）");
+  return w >= 480 ? "宽/中栏 · 2 行（下划线 Tab + 居中筛选）" : "窄栏 · 2 行（紧凑平铺不溢出）";
+}
+
+function render() {
+  const m = computeModel(st);
+  const actualW = isFull ? Math.max(320, wsArea.clientWidth) : paneWidth;
+  host.style.width = actualW + "px";
+  companion.style.display = isFull || (wsArea.clientWidth - actualW < 190) ? "none" : "flex";
+  splitHandle.style.display = isFull ? "none" : "flex";
+
+  host.innerHTML =
+    '<div class="lever-pane" style="height:100%;width:100%">' +
+      renderWorkspaceTabs() +
+      renderHeader(OPT_ID, "main", st, m, actualW, openPop) +
+      renderStream(OPT_ID, "main", st, m, { maxCards: 20 }) +
+      renderComposer(st, m) +
+    '</div>';
+
+  if (OPT_ID === "opt2" && !o2Aligned) {
+    host.querySelector(".o2-bar")?.classList.add("is-full-bleed");
+  }
+
+  document.getElementById("livePx").textContent = Math.round(actualW) + "px";
+  document.getElementById("liveBp").textContent = bpDesc(actualW);
+  document.getElementById("themeBtn").innerHTML = dark ? ICONS.sun(14) : ICONS.moon(14);
+  document.querySelectorAll("[data-w]").forEach(b => {
+    const v = b.dataset.w;
+    b.classList.toggle("is-on", v === "full" ? isFull : (!isFull && Math.abs(Number(v) - actualW) < 4));
+  });
+
+  if (OPT_ID === "opt5") {
+    const sc = host.querySelector('[data-scroll="main"]');
+    if (sc) {
+      if (st.scrolled && sc.scrollTop === 0) sc.scrollTop = 52;
+      sc.addEventListener("scroll", () => {
+        const next = sc.scrollTop > 26;
+        if (next !== st.scrolled) {
+          st.scrolled = next;
+          host.querySelector('[data-sticky="main"]')?.classList.toggle("is-scrolled", next);
+          host.querySelector(".o5-scrolled-badge")?.classList.toggle("is-show", next);
+          document.getElementById("liveBp").textContent = bpDesc(actualW);
+        }
+      }, { passive: true });
+    }
+  }
+
+  if (openPop) {
+    renderPopoverDom(popLayer, openPop, () => st, (_, fn) => { fn(st); render(); }, closePop, notify);
+  }
+}
+
+function closePop() {
+  if (!openPop) return;
+  openPop = null;
+  popLayer.innerHTML = "";
+  render();
+}
+
+host.addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-act]");
+  if (!btn) return;
+  const { act, val } = btn.dataset;
+  if (act === "agg") { openPop = null; st.aggregateAll = true; st.draftActive = false; render(); }
+  else if (act === "chat") { openPop = null; st.aggregateAll = false; st.draftActive = false; st.currentChatId = val; render(); }
+  else if (act === "filter") { openPop = null; st.filter = val; render(); }
+  else if (act === "toggle-running") { openPop = null; st.filter = st.filter === "running" ? "all" : "running"; render(); }
+  else if (act === "fold") { st.foldCleared = !st.foldCleared; render(); }
+  else if (act === "new-chat") { openPop = null; st.draftActive = true; st.aggregateAll = false; render(); }
+  else if (act === "cancel-draft") { openPop = null; st.draftActive = false; if (st.canAggregate) st.aggregateAll = true; render(); }
+  else if (act === "toggle-clear") {
+    const t = st.topics.find(x => x.id === val);
+    if (t) {
+      t.status = t.status === "cleared" ? "active" : "cleared";
+      notify((t.status === "cleared" ? "已清理" : "已恢复") + "话题「" + t.q.slice(0, 16) + "」");
+      render();
+    }
+  } else if (act.startsWith("pop-")) {
+    e.stopPropagation();
+    const kind = act.slice(4);
+    if (openPop && openPop.kind === kind) { closePop(); return; }
+    openPop = {
+      instId: "main",
+      kind,
+      rect: btn.getBoundingClientRect(),
+      hiddenIds: btn.dataset.hidden || "",
+      query: "",
+      srcFilter: "all",
+      refocus: kind === "scope" || kind === "history",
+    };
+    render();
+  }
+});
+
+host.addEventListener("contextmenu", (e) => {
+  const chip = e.target.closest('[data-ctx="chat"]');
+  if (!chip) return;
+  e.preventDefault();
+  openPop = {
+    instId: "main",
+    kind: "ctx",
+    chatId: chip.dataset.val,
+    rect: { left: e.clientX, right: e.clientX, top: e.clientY, bottom: e.clientY },
+  };
+  renderPopoverDom(popLayer, openPop, () => st, (_, fn) => { fn(st); render(); }, closePop, notify);
+});
+
+document.querySelectorAll("[data-w]").forEach(b => b.addEventListener("click", () => {
+  const v = b.dataset.w;
+  openPop = null;
+  if (v === "full") { isFull = true; }
+  else { isFull = false; paneWidth = Number(v); }
+  render();
+}));
+
+sel.addEventListener("change", () => {
+  openPop = null;
+  st = { ...makeScenario(sel.value), filter: "all", foldCleared: true, scrolled: false };
+  render();
+});
+
+document.getElementById("sbToggle").addEventListener("click", () => {
+  document.getElementById("agentSb").classList.toggle("is-hidden");
+  render();
+});
+
+document.getElementById("themeBtn").addEventListener("click", () => {
+  dark = !dark;
+  document.documentElement.classList.toggle("dark", dark);
+  render();
+});
+
+document.getElementById("o2AlignSwitch")?.addEventListener("click", (e) => {
+  o2Aligned = !o2Aligned;
+  e.currentTarget.setAttribute("aria-checked", String(o2Aligned));
+  render();
+});
+document.getElementById("o5DemoScroll")?.addEventListener("click", () => {
+  if (st.foldCleared) { st.foldCleared = false; render(); }
+  const sc = host.querySelector('[data-scroll="main"]');
+  if (sc) sc.scrollTo({ top: 180, behavior: "smooth" });
+});
+document.getElementById("o5DemoTop")?.addEventListener("click", () => {
+  const sc = host.querySelector('[data-scroll="main"]');
+  if (sc) sc.scrollTo({ top: 0, behavior: "smooth" });
+});
+
+splitHandle.addEventListener("pointerdown", (e) => {
+  e.preventDefault();
+  isFull = false;
+  splitHandle.classList.add("is-dragging");
+  const startX = e.clientX;
+  const startW = paneWidth;
+  const onMove = (ev) => {
+    const maxW = Math.max(420, wsArea.clientWidth - 20);
+    paneWidth = Math.max(300, Math.min(maxW, Math.round(startW + (ev.clientX - startX))));
+    render();
+  };
+  const onUp = () => {
+    splitHandle.classList.remove("is-dragging");
+    window.removeEventListener("pointermove", onMove);
+    window.removeEventListener("pointerup", onUp);
+  };
+  window.addEventListener("pointermove", onMove);
+  window.addEventListener("pointerup", onUp);
+});
+
+document.addEventListener("click", (e) => {
+  if (openPop && !e.target.closest(".popover-card") && !e.target.closest('[data-act^="pop-"]')) closePop();
+});
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") closePop(); });
+window.addEventListener("resize", () => { if (openPop) closePop(); render(); });
+
+initIdealWidth();
+render();
+</script>
+</body>
+</html>
