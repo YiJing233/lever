@@ -5,7 +5,6 @@ import {
   CircleHelp,
   CirclePause,
   Clock,
-  Eraser,
   LoaderCircle,
   Pin,
 } from "lucide-react";
@@ -46,6 +45,7 @@ import { useEventCallback } from "@/hooks/useEventCallback";
 import { cn } from "@/lib/utils";
 
 import { pinId, type useRecentState } from "./useRecentState";
+import { EraserFillIcon } from "./sidebarIcons";
 import type { MenuTarget, SidebarNavigation } from "./AgentSidebarMenus";
 import {
   rowMenuHandlers,
@@ -412,11 +412,12 @@ export function RecentConversations({
                     <Button
                       variant="ghost"
                       size="icon-xs"
+                      className="agent-fill-action"
                       aria-label={clearLabel}
                       disabled={!clearable.length}
                       onClick={() => clearConversations(clearable)}
                     >
-                      <Eraser />
+                      <EraserFillIcon />
                     </Button>
                   </span>
                 </TooltipTrigger>

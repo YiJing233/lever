@@ -2510,7 +2510,6 @@ export const enUS = {
   "agents.chooseEmoji": "Choose avatar {{emoji}}",
   "agents.defaultAvatar": "Reset avatar",
   "agents.openChat": "Open {{name}} Chat",
-  "agents.openFiles": "Open {{name}} files",
   "agents.openTerminal": "Open {{name}} terminal",
   "agents.openProfile": "Open {{name}} Profile",
   "agents.moreActions": "More actions for {{name}}",

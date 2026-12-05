@@ -23,19 +23,15 @@ import {
   CirclePause,
   Clock,
   Ellipsis,
-  Eraser,
   EyeOff,
-  Folders,
   History,
   Hourglass,
   LoaderCircle,
-  MessageCircle,
   PencilLine,
   Pin,
   Plus,
   RotateCcw,
   Search,
-  TerminalSquare,
 } from "lucide-react";
 import {
   closestCenter,
@@ -91,6 +87,11 @@ import {
   type MenuTarget,
   type SidebarNavigation,
 } from "./AgentSidebarMenus";
+import {
+  EraserFillIcon,
+  MessageCircleFillIcon,
+  TerminalFillIcon,
+} from "./sidebarIcons";
 import { pinId, type useRecentState } from "./useRecentState";
 import type { AgentSort, useAgentOrder } from "./useAgentOrder";
 import {
@@ -996,7 +997,6 @@ export function AgentSidebar({
                     onPreview={() => onPreview(agent.id)}
                     onProfile={() => onOpen(toolTab("profile"), agent.id)}
                     onChat={() => onChat(agent)}
-                    onFiles={() => onOpen(toolTab("files"), agent.id)}
                     onTerminal={() => onOpen(toolTab("terminal"), agent.id)}
                     onClear={
                       agentClearable.length > 0
@@ -1499,7 +1499,7 @@ const AgentActivityRow = memo(function AgentActivityRow({
           variant="ghost"
           size="icon-xs"
           className={cn(
-            "agent-activity-action text-muted-foreground",
+            "agent-activity-action",
             pinned ? "agent-activity-pin" : "agent-activity-clear",
           )}
           aria-label={actionLabel}
@@ -1508,7 +1508,7 @@ const AgentActivityRow = memo(function AgentActivityRow({
             onAction(conversation, pinned, event.currentTarget)
           }
         >
-          {pinned ? <Pin className="fill-current" /> : <Eraser />}
+          {pinned ? <Pin className="fill-current" /> : <EraserFillIcon />}
         </Button>
       )}
     </li>
@@ -1540,7 +1540,6 @@ const AgentRow = memo(function AgentRow({
   onPreview,
   onProfile,
   onChat,
-  onFiles,
   onTerminal,
   onClear,
   onMenu,
@@ -1561,7 +1560,6 @@ const AgentRow = memo(function AgentRow({
   onPreview: () => void;
   onProfile: () => void;
   onChat: () => void;
-  onFiles: () => void;
   onTerminal: () => void;
   onClear?: () => void;
   onMenu: (anchor: MenuAnchor) => void;
@@ -1571,7 +1569,6 @@ const AgentRow = memo(function AgentRow({
   const draftCountLabel = t("agents.draftCount", { count: draftCount });
   const pendingLabel = `${t("agents.pending")} ${waiting}`;
   const clearLabel = t("agents.clearAgentReadActivity", { name: agent.name });
-  const filesLabel = t("agents.openFiles", { name: agent.name });
   const chatLabel = t("agents.openChat", { name: agent.name });
   const terminalLabel = t("agents.openTerminal", { name: agent.name });
   const moreLabel = t("agents.moreActions", { name: agent.name });
@@ -1745,19 +1742,9 @@ const AgentRow = memo(function AgentRow({
                     title={clearLabel}
                     onClick={onClear}
                   >
-                    <Eraser />
+                    <EraserFillIcon />
                   </Button>
                 )}
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-label={filesLabel}
-                  title={filesLabel}
-                  onClick={onFiles}
-                >
-                  <Folders />
-                </Button>
                 <Button
                   type="button"
                   variant="ghost"
@@ -1766,7 +1753,7 @@ const AgentRow = memo(function AgentRow({
                   title={chatLabel}
                   onClick={onChat}
                 >
-                  <MessageCircle />
+                  <MessageCircleFillIcon />
                 </Button>
               </div>
               {toggleSlot}
@@ -1789,20 +1776,8 @@ const AgentRow = memo(function AgentRow({
                 title={chatLabel}
                 onClick={onChat}
               >
-                <MessageCircle aria-hidden="true" />
+                <MessageCircleFillIcon />
                 <span className="agent-strip-label">{t("agents.chat")}</span>
-              </Button>
-              <Button
-                type="button"
-                variant="ghost"
-                size="xs"
-                className="agent-strip-btn"
-                aria-label={filesLabel}
-                title={filesLabel}
-                onClick={onFiles}
-              >
-                <Folders aria-hidden="true" />
-                <span className="agent-strip-label">{t("workspace.files")}</span>
               </Button>
               <Button
                 type="button"
@@ -1813,7 +1788,7 @@ const AgentRow = memo(function AgentRow({
                 title={terminalLabel}
                 onClick={onTerminal}
               >
-                <TerminalSquare aria-hidden="true" />
+                <TerminalFillIcon />
                 <span className="agent-strip-label">
                   {t("workspace.terminal")}
                 </span>
@@ -1828,7 +1803,7 @@ const AgentRow = memo(function AgentRow({
                   title={clearLabel}
                   onClick={onClear}
                 >
-                  <Eraser aria-hidden="true" />
+                  <EraserFillIcon />
                 </Button>
               )}
               <Button

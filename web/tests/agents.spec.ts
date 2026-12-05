@@ -2871,23 +2871,14 @@ test("Agent activity stays compact, preserves navigation and supports default co
   const contact = group.locator(".agent-contact");
   await expect(contact).toHaveCSS("padding", "4px 6px");
   await expect(contact).toHaveAttribute("data-layout", "single");
-  const filesButton = group.getByRole("button", {
-    name: "打开 活动列表 的文件",
-    exact: true,
-  });
   const chatButton = group.getByRole("button", {
     name: "打开 活动列表 的对话",
     exact: true,
   });
-  await expect(filesButton).toBeVisible();
   await expect(chatButton).toBeVisible();
   const clearBox = (await clear.boundingBox())!;
-  const filesBoxBeforeClear = (await filesButton.boundingBox())!;
   const chatBoxBeforeClear = (await chatButton.boundingBox())!;
   expect(clearBox.x + clearBox.width).toBeLessThanOrEqual(
-    filesBoxBeforeClear.x + 1,
-  );
-  expect(filesBoxBeforeClear.x + filesBoxBeforeClear.width).toBeLessThanOrEqual(
     chatBoxBeforeClear.x + 1,
   );
   await page.reload();
@@ -2933,10 +2924,8 @@ test("Agent activity stays compact, preserves navigation and supports default co
   await expect(group.locator(".agent-activity-item")).toHaveCount(2);
   await expect(toggle).toHaveAttribute("aria-expanded", "true");
   const toggleBox = (await toggle.boundingBox())!;
-  const filesBoxAfterClear = (await filesButton.boundingBox())!;
   const chatActionBox = (await chatButton.boundingBox())!;
   expect(toggleBox.x).toBe(toggleSlotBox.x);
-  expect(filesBoxAfterClear.x).toBeCloseTo(filesBoxBeforeClear.x, 1);
   expect(chatActionBox.x).toBeCloseTo(chatBoxBeforeClear.x, 1);
   expect(chatActionBox.x + chatActionBox.width).toBeLessThanOrEqual(
     toggleBox.x + 1,
@@ -3236,10 +3225,6 @@ test("Agent sidebar supports single-row steady actions, whole-row toggle, steady
     name: "展开或收起 侧栏布局实验 的活动会话",
     exact: true,
   });
-  const filesButton = group.getByRole("button", {
-    name: "打开 侧栏布局实验 的文件",
-    exact: true,
-  });
   const chatButton = group.getByRole("button", {
     name: "打开 侧栏布局实验 的对话",
     exact: true,
@@ -3257,9 +3242,8 @@ test("Agent sidebar supports single-row steady actions, whole-row toggle, steady
   await expect(topicARow.locator(".agent-unread")).toHaveCount(0);
   await expect(clear).toBeVisible();
 
-  // Single-row default: Files & Chat are always visible, Clear sits to their LEFT.
+  // Single-row default: Chat is always visible, Clear sits to its LEFT.
   await expect(contact).toHaveAttribute("data-layout", "single");
-  await expect(filesButton).toBeVisible();
   await expect(chatButton).toBeVisible();
   const listBox = (await sidebar.locator(".agent-list:visible").boundingBox())!;
   const filtersBox = (await sidebar.locator(".sidebar-filters").boundingBox())!;
@@ -3281,13 +3265,9 @@ test("Agent sidebar supports single-row steady actions, whole-row toggle, steady
     ),
   ).toBeLessThanOrEqual(1);
   const clearBox = (await clear.boundingBox())!;
-  const filesBoxBefore = (await filesButton.boundingBox())!;
   const chatBoxBefore = (await chatButton.boundingBox())!;
   const toggleBoxBefore = (await toggle.boundingBox())!;
-  expect(clearBox.x + clearBox.width).toBeLessThanOrEqual(filesBoxBefore.x + 1);
-  expect(filesBoxBefore.x + filesBoxBefore.width).toBeLessThanOrEqual(
-    chatBoxBefore.x + 1,
-  );
+  expect(clearBox.x + clearBox.width).toBeLessThanOrEqual(chatBoxBefore.x + 1);
   expect(chatBoxBefore.x + chatBoxBefore.width).toBeLessThanOrEqual(
     toggleBoxBefore.x + 1,
   );
@@ -3319,7 +3299,7 @@ test("Agent sidebar supports single-row steady actions, whole-row toggle, steady
   await expect(toggle).toHaveAttribute("aria-expanded", "true");
   await expect(contact).not.toHaveAttribute("data-has-status", "true");
   await expect(quickActions).toHaveCSS("opacity", "1");
-  await filesButton.click();
+  await chatButton.click();
   await expect(toggle).toHaveAttribute("aria-expanded", "true");
   const expandedNameWidth = (await contact.locator(".agent-select").boundingBox())!
     .width;
@@ -3337,7 +3317,7 @@ test("Agent sidebar supports single-row steady actions, whole-row toggle, steady
   const collapsedNameWidth = (await contact
     .locator(".agent-select")
     .boundingBox())!.width;
-  expect(collapsedNameWidth).toBeGreaterThan(expandedNameWidth + 20);
+  expect(collapsedNameWidth).toBeGreaterThan(expandedNameWidth + 10);
   await contact.hover();
   await expect(quickActions).toHaveCSS("opacity", "1");
   await expect(quickActions).toHaveCSS("pointer-events", "auto");
@@ -3355,11 +3335,10 @@ test("Agent sidebar supports single-row steady actions, whole-row toggle, steady
   await topicAClear.click();
   await expect(topicARow).toHaveCount(0);
 
-  // Agent-level Clear removes remaining mainRow; Files, Chat, Toggle stay spatially fixed!
+  // Agent-level Clear removes remaining mainRow; Chat and Toggle stay spatially fixed!
   await clear.click();
   await expect(mainRow).toHaveCount(0);
   await expect(clear).toHaveCount(0);
-  expect((await filesButton.boundingBox())!.x).toBeCloseTo(filesBoxBefore.x, 1);
   expect((await chatButton.boundingBox())!.x).toBeCloseTo(chatBoxBefore.x, 1);
   expect((await toggle.boundingBox())!.x).toBeCloseTo(toggleBoxBefore.x, 1);
 
@@ -3381,7 +3360,6 @@ test("Agent sidebar supports single-row steady actions, whole-row toggle, steady
 
   await expect(contact).toHaveAttribute("data-layout", "two-line");
   await expect(chatButton).toBeVisible();
-  await expect(filesButton).toBeVisible();
   await expect(
     group.getByRole("button", { name: "打开 侧栏布局实验 的终端", exact: true }),
   ).toBeVisible();
@@ -12085,10 +12063,8 @@ test("sidebar Chats fill main instead of side and side Topic details open opposi
   const contact = sidebar.locator(
     `[data-agent-id="${agent.id}"] .agent-contact`,
   );
-  await contact.hover();
-  await contact
-    .getByRole("button", { name: `打开 ${agent.name} 的文件`, exact: true })
-    .click();
+  await contact.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "打开文件", exact: true }).click();
   await expect(
     mainStrip.getByRole("tab", { name: "文件", selected: true }),
   ).toBeVisible();

@@ -2408,7 +2408,6 @@ export const zhCN: Record<keyof typeof enUS, string> = {
   "agents.chooseEmoji": "选择头像 {{emoji}}",
   "agents.defaultAvatar": "恢复默认头像",
   "agents.openChat": "打开 {{name}} 的对话",
-  "agents.openFiles": "打开 {{name}} 的文件",
   "agents.openTerminal": "打开 {{name}} 的终端",
   "agents.openProfile": "打开 {{name}} 的配置",
   "agents.moreActions": "{{name}} 的更多操作",

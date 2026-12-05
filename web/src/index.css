@@ -173,6 +173,12 @@
   --subscription-usage-clay: #ad604a;
   --subscription-usage-violet: #7962aa;
   --sidebar-gutter: 12px;
+  --sidebar-fill-icon: color-mix(in srgb, var(--foreground) 43%, var(--sidebar));
+  --sidebar-fill-icon-steady: color-mix(
+    in srgb,
+    var(--foreground) 46%,
+    var(--sidebar)
+  );
   --conversation-gutter: 16px;
   --page-gutter: clamp(16px, 4%, 36px);
   --page-title-size: 1.375rem;
@@ -196,6 +202,12 @@
   --subscription-usage-blue: #87a8f0;
   --subscription-usage-clay: #e69a81;
   --subscription-usage-violet: #b79aee;
+  --sidebar-fill-icon: color-mix(in srgb, var(--foreground) 44%, var(--sidebar));
+  --sidebar-fill-icon-steady: color-mix(
+    in srgb,
+    var(--foreground) 48%,
+    var(--sidebar)
+  );
 }
 @layer components {
   .panel-surface {
@@ -966,6 +978,16 @@ button:focus-visible,
   top: 50%;
   inset-inline-end: 4px;
   translate: 0 -50%;
+  color: var(--sidebar-fill-icon);
+}
+.agent-activity-action:is(:hover, :focus-visible) {
+  color: var(--foreground);
+}
+.agent-fill-action {
+  color: var(--sidebar-fill-icon);
+}
+.agent-fill-action:not(:disabled):is(:hover, :focus-visible) {
+  color: var(--foreground);
 }
 :is(.agent-activity-item, .conversation-contact):has(+ .agent-activity-action) {
   padding-inline-end: 32px;
@@ -1107,14 +1129,19 @@ button:focus-visible,
   width: 22px;
   height: 24px;
   border-radius: 5px;
-  color: var(--muted-foreground);
+  color: var(--sidebar-fill-icon);
 }
 .agent-quick-actions [data-slot="button"] svg {
   width: 13px;
   height: 13px;
 }
+.agent-quick-actions [data-slot="button"].agent-clear-steady,
 .agent-clear-steady {
-  color: color-mix(in srgb, var(--foreground) 62%, var(--sidebar));
+  color: var(--sidebar-fill-icon-steady);
+}
+.agent-quick-actions [data-slot="button"]:not(:disabled):is(:hover, :focus-visible),
+.agent-clear-steady:not(:disabled):is(:hover, :focus-visible) {
+  color: var(--foreground);
 }
 .agent-action-strip {
   display: flex;
@@ -1141,6 +1168,18 @@ button:focus-visible,
 .agent-strip-btn svg {
   width: 11.5px;
   height: 11.5px;
+  color: var(--sidebar-fill-icon);
+  transition: color 150ms;
+}
+.agent-strip-btn.agent-clear-steady svg {
+  color: var(--sidebar-fill-icon-steady);
+}
+.agent-strip-btn.agent-strip-more svg {
+  color: currentColor;
+}
+.agent-strip-btn:is(:hover, :focus-visible),
+.agent-strip-btn:is(:hover, :focus-visible) svg {
+  color: var(--foreground);
 }
 .agent-strip-icon {
   width: 20px;
@@ -1214,6 +1253,7 @@ button:focus-visible,
 }
 @media (prefers-reduced-motion: reduce) {
   .agent-action-strip,
+  .agent-strip-btn svg,
   .agent-contact[data-layout="single"] .agent-quick-actions,
   .agent-contact[data-layout="single"] .agent-contact-status {
     transition: none;
