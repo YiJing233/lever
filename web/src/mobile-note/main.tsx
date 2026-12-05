@@ -992,6 +992,11 @@ function NoteEditor({
           event.stopPropagation();
           flushMeta(true);
           flushEditorContent(editor, true);
+          const runId = conversationLink.dataset.conversationRun || undefined;
+          const rawRole = conversationLink.dataset.conversationRole;
+          const role =
+            rawRole === "user" || rawRole === "assistant" ? rawRole : undefined;
+          const quote = conversationLink.dataset.conversationQuote || undefined;
           post({
             type: "openConversation",
             sessionId,
@@ -1000,6 +1005,9 @@ function NoteEditor({
               conversationLink.dataset.conversationKind === "chat"
                 ? "chat"
                 : "topic",
+            ...(runId ? { runId } : {}),
+            ...(role ? { role } : {}),
+            ...(quote ? { quote } : {}),
           });
         }
         return;

@@ -280,7 +280,13 @@ export function RunMessages({
           })}
         </div>
       )}
-      <Message className="agent-message" aria-label={agent.name}>
+      <Message
+        className="agent-message"
+        aria-label={agent.name}
+        data-clip-session={session.id}
+        data-clip-run={run.id}
+        data-clip-role="assistant"
+      >
         <MessageContent className="gap-4">
           {!hideAgentHeader && (
             <MessageHeader className="agent-author gap-2 px-0">
@@ -521,6 +527,7 @@ export function RunMessages({
             />
           )}
           <MessageActions
+            sessionId={session.id}
             message={{
               runId: run.id,
               role: "assistant",

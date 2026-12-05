@@ -4,6 +4,7 @@ import type { Run, SharedMessage, TopicSource } from "../src/api/types.gen.ts";
 import {
   findTextOffsets,
   matchInlineRuns,
+  pickBestQuoteOffset,
 } from "../src/features/chat/conversationFindDom.ts";
 import {
   countLocalRunMatches,
@@ -233,4 +234,43 @@ test("pickInitialFindIndex prefers visible match, else nearest preceding match, 
     }),
     0,
   );
+});
+
+test("pickBestQuoteOffset disambiguates repeated text and falls back on long drifted quotes", () => {
+  const haystack =
+    "First alpha option: keep it simple for beta release. Second gamma option: keep it simple for delta release.";
+  const second = pickBestQuoteOffset(
+    haystack,
+    "keep   it\nsimple",
+    "gamma option:",
+    "for delta",
+  );
+  assert.ok(second);
+  assert.equal(haystack.slice(second.start, second.end), "keep it simple");
+  assert.ok(second.start > 50);
+
+  const first = pickBestQuoteOffset(
+    haystack,
+    "keep it simple",
+    "alpha option:",
+    "for beta",
+  );
+  assert.ok(first);
+  assert.ok(first.start < 50);
+
+  const longLead =
+    "This is a deliberately long architectural paragraph explaining why local-first XML notes remain authoritative across concurrent edits";
+  const longHaystack = `Intro sentence. ${longLead} with slightly revised ending.`;
+  const fallback = pickBestQuoteOffset(
+    longHaystack,
+    `${longLead} with original ending that changed later.`,
+  );
+  assert.ok(fallback);
+  assert.ok(
+    longHaystack
+      .slice(fallback.start, fallback.end)
+      .startsWith("This is a deliberately long architectural"),
+  );
+
+  assert.equal(pickBestQuoteOffset(haystack, "nonexistent snippet"), null);
 });

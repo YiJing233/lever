@@ -158,6 +158,8 @@ import { prefetchConversation, sessionQuery } from "@/features/chat/queries";
 import type { ConversationLinkAttrs } from "@/features/tasks/ConversationLinkView";
 import type { TaskDestination } from "@/features/tasks/TasksPage";
 import { ForwardMessageDialog } from "@/features/chat/ForwardMessageDialog";
+import { ChatClipProvider } from "@/features/chat/ChatClipContext";
+import type { ClipHighlight } from "@/features/chat/conversationFindDom";
 import { Profile } from "@/features/agents/Profile";
 import {
   hasDesktopNotifications,
@@ -309,9 +311,14 @@ const KeepTabOpenProvider = memo(function KeepTabOpenProvider({
 });
 type WorkspaceTabTarget = { agentId: string; tab: WorkspaceTab };
 type RevealTarget = { tabId: string; focusEntry?: boolean } & (
-  | { topicId: string; runId?: never; comparisonId?: never }
-  | { runId: string; topicId?: never; comparisonId?: never }
-  | { comparisonId: string; runId?: never; topicId?: never }
+  | { topicId: string; runId?: never; comparisonId?: never; highlight?: never }
+  | {
+      runId: string;
+      highlight?: ClipHighlight;
+      topicId?: never;
+      comparisonId?: never;
+    }
+  | { comparisonId: string; runId?: never; topicId?: never; highlight?: never }
 );
 
 function expandedChatPane(
@@ -1716,11 +1723,19 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
       toast.info(t("composer.sourceUnavailable"));
       return;
     }
+    const highlight: ClipHighlight | undefined = target.runId
+      ? {
+          ...(target.role ? { role: target.role } : {}),
+          ...(target.quote ? { quote: target.quote } : {}),
+          ...(target.prefix ? { prefix: target.prefix } : {}),
+          ...(target.suffix ? { suffix: target.suffix } : {}),
+        }
+      : undefined;
     openConversation(
       chat.id,
       session.kind === "topic" ? session.id : undefined,
-      undefined,
-      { mode },
+      target.runId || undefined,
+      { mode, highlight },
     );
   }
   const showPlugin = useCallback((id?: string) => {
@@ -2096,7 +2111,12 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
     {
       mode,
       fromSidebar,
-    }: { mode?: OpenConversationMode; fromSidebar?: boolean } = {},
+      highlight,
+    }: {
+      mode?: OpenConversationMode;
+      fromSidebar?: boolean;
+      highlight?: ClipHighlight;
+    } = {},
   ): string | undefined {
     const data = queryClient.getQueryData<Overview>(["overview"]);
     const chat = data?.chats.find((item) => item.id === chatId);
@@ -2180,7 +2200,9 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
       } else {
         openedTabId = openChatInHub(chat.agentId, chatId, {
           chatMode: "chat",
-          clearExpandedTopic: Boolean(fromSidebar && !mode),
+          clearExpandedTopic: Boolean(
+            (fromSidebar && !mode) || (runId && !topicId),
+          ),
         });
       }
     }
@@ -2188,7 +2210,7 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
     setPage("agents");
     if (runId) {
       requestFocusComposer(undefined);
-      requestReveal({ tabId: openedTabId, runId });
+      requestReveal({ tabId: openedTabId, runId, highlight });
     }
     return openedTabId;
   }
@@ -3264,6 +3286,7 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
 
   const workbenchContent = (
     <ComposerContext.Provider value={composer}>
+      <ChatClipProvider>
         <ChangeActionsContext.Provider value={changeActionsValue}>
         <DiffNavigation.Provider value={openTurnChanges}>
         <WorkbenchShell
@@ -4095,6 +4118,7 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
                                         revealKey={reveal?.key}
                                         revealTopic={reveal?.topicId}
                                         revealRun={reveal?.runId}
+                                        revealHighlight={reveal?.highlight}
                                         revealComparison={reveal?.comparisonId}
                                         focusRevealedEntry={reveal?.focusEntry}
                                         onRevealed={onRevealed}
@@ -4157,6 +4181,7 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
                                         onFocused={onComposerFocused}
                                         revealKey={reveal?.key}
                                         revealRun={reveal?.runId}
+                                        revealHighlight={reveal?.highlight}
                                         onRevealed={onRevealed}
                                       />
                                     );
@@ -4634,6 +4659,7 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
         )}
         </DiffNavigation.Provider>
       </ChangeActionsContext.Provider>
+      </ChatClipProvider>
     </ComposerContext.Provider>
   );
   return (

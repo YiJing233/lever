@@ -5734,3 +5734,30 @@ button:focus-visible,
   background-color: oklch(0.76 0.16 70);
   color: oklch(0.14 0 0);
 }
+::highlight(conversation-clip-reveal) {
+  background-color: oklch(0.86 0 0 / 82%);
+  color: oklch(0.14 0 0);
+}
+.dark ::highlight(conversation-clip-reveal) {
+  background-color: oklch(0.42 0 0 / 85%);
+  color: oklch(0.98 0 0);
+}
+@keyframes conversation-clip-flash {
+  0%,
+  35% {
+    background-color: var(--control-selected);
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+[data-clip-flash="true"] {
+  border-radius: 12px;
+  animation: conversation-clip-flash 1.85s ease-out forwards;
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-clip-flash="true"] {
+    animation: none;
+    background-color: var(--control-selected);
+  }
+}

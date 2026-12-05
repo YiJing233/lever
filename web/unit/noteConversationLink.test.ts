@@ -1,14 +1,21 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  appendBlocksToDoc,
   appendConversationBlock,
+  clipEntryBlocks,
   compareMentionConversations,
   conversationLinkParagraph,
   formatConversationPreviewTime,
+  formatConversationSessionHref,
   isConversationCleared,
   isConversationUnread,
+  normalizeConversationLinkAttrs,
   notesLinkingSession,
+  parseConversationSessionHref,
   plainConversationPreview,
+  prependBlocksToDoc,
+  removeBlocksFromDoc,
   withSessionLink,
 } from "../src/features/tasks/noteConversationLink.ts";
 
@@ -307,4 +314,145 @@ test("isConversationUnread and formatConversationPreviewTime handle boundaries",
   const priorYear = new Date(2025, 4, 12, 10, 0, 0).getTime();
   const priorYearFmt = formatConversationPreviewTime(priorYear, "en-US", now);
   assert.ok(priorYearFmt?.text.includes("2025"));
+});
+
+test("conversation link anchor attrs and lever-session href roundtrip", () => {
+  const runId = "44444444-4444-4444-8444-444444444444";
+  const normalized = normalizeConversationLinkAttrs({
+    ...target,
+    runId,
+    role: "assistant",
+    quote: "  defer schema migration  ",
+    prefix: "before ",
+    suffix: " after",
+  });
+  assert.equal(normalized.runId, runId);
+  assert.equal(normalized.role, "assistant");
+  assert.equal(normalized.quote, "defer schema migration");
+  assert.equal(normalized.prefix, "before ");
+  assert.equal(normalized.suffix, " after");
+
+  const stripped = normalizeConversationLinkAttrs({
+    ...target,
+    runId: "not-a-uuid",
+    prefix: "ignored without quote",
+  });
+  assert.equal("runId" in stripped, false);
+  assert.equal("prefix" in stripped, false);
+
+  const href = formatConversationSessionHref(normalized);
+  assert.equal(
+    href,
+    `lever-session:${target.id}?run=${runId}&role=assistant`,
+  );
+  assert.deepEqual(parseConversationSessionHref(href), {
+    id: target.id,
+    runId,
+    role: "assistant",
+  });
+  assert.deepEqual(parseConversationSessionHref(`lever-session:${target.id}`), {
+    id: target.id,
+  });
+  assert.equal(parseConversationSessionHref("lever-session:bad"), null);
+});
+
+test("clipEntryBlocks, prepend/append, and removeBlocksFromDoc handle plain and task clips", () => {
+  const runId = "55555555-5555-4555-8555-555555555555";
+  const clip = {
+    conversation: {
+      ...target,
+      runId,
+      role: "assistant" as const,
+      quote: "Use local-first XML notes",
+    },
+    blocks: [
+      {
+        type: "blockquote",
+        content: [
+          {
+            type: "paragraph",
+            content: [{ type: "text", text: "Use local-first XML notes" }],
+          },
+        ],
+      },
+    ],
+    previewText: "Use local-first XML notes",
+    dateLabel: "2026-12-05",
+  };
+
+  const entry = clipEntryBlocks(clip, { remark: "after v0.4" });
+  assert.equal(entry.length, 2);
+  assert.equal(entry[0].type, "blockquote");
+  // Nested blockquote is flattened inside the outer blockquote.
+  assert.equal(entry[0].content?.[0].type, "paragraph");
+  assert.equal(entry[1].type, "paragraph");
+  assert.equal(entry[1].content?.[0].type, "conversationLink");
+  assert.equal(entry[1].content?.[0].attrs?.runId, runId);
+  assert.equal(entry[1].content?.[1].text, " · 2026-12-05 — after v0.4");
+
+  const emptyDoc = { type: "doc", content: [{ type: "paragraph" }] };
+  const prepended = prependBlocksToDoc(emptyDoc, entry);
+  assert.equal(prepended.content?.length, 2);
+
+  const older = [{ type: "paragraph", content: [{ type: "text", text: "old" }] }];
+  const prependedExisting = prependBlocksToDoc(
+    { type: "doc", content: older },
+    entry,
+  );
+  assert.equal(prependedExisting.content?.length, 3);
+  assert.equal(prependedExisting.content?.[2].content?.[0].text, "old");
+
+  const appended = appendBlocksToDoc(
+    { type: "doc", content: [...older, { type: "paragraph" }] },
+    entry,
+  );
+  assert.equal(appended.content?.length, 3);
+  assert.equal(appended.content?.[0].content?.[0].text, "old");
+
+  // Removal matches even after TipTap adds null optional attrs / empty attrs objects.
+  const tipTapRoundtripped = {
+    type: "doc",
+    content: [
+      {
+        type: "blockquote",
+        attrs: {},
+        content: [
+          {
+            type: "paragraph",
+            attrs: { taskId: null, done: null },
+            content: [{ type: "text", text: "Use local-first XML notes", marks: [] }],
+          },
+        ],
+      },
+      {
+        type: "paragraph",
+        attrs: { taskId: null },
+        content: [
+          {
+            type: "conversationLink",
+            attrs: {
+              ...entry[1].content?.[0].attrs,
+              itemId: null,
+              prefix: null,
+              suffix: null,
+            },
+          },
+          { type: "text", text: " · 2026-12-05 — after v0.4" },
+        ],
+      },
+    ],
+  };
+  const removed = removeBlocksFromDoc(tipTapRoundtripped, entry);
+  assert.equal(removed.removed, true);
+  assert.deepEqual(removed.doc, { type: "doc", content: [{ type: "paragraph" }] });
+
+  // Task mode wraps in bulletList > listItem > [taskParagraph, blockquote].
+  const taskId = "66666666-6666-4666-8666-666666666666";
+  const taskEntry = clipEntryBlocks(clip, { taskId });
+  assert.equal(taskEntry.length, 1);
+  assert.equal(taskEntry[0].type, "bulletList");
+  const item = taskEntry[0].content?.[0];
+  assert.equal(item?.type, "listItem");
+  assert.equal(item?.content?.[0].attrs?.taskId, taskId);
+  assert.equal(item?.content?.[1].type, "blockquote");
 });

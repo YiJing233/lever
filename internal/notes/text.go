@@ -148,6 +148,17 @@ func TaskBlocks(blocks []Node, id string) []Node {
 // Text renders the saved document without opening links or attachment files.
 // Within a selected task, nested tasks are separate cards.
 func Text(blocks []Node, taskID string) string {
+	return renderText(blocks, taskID, false)
+}
+
+// ReferenceText renders a referenced note or note task for Agents, keeping
+// session/run anchors on conversationLink nodes so read_chat_context can fetch
+// surrounding historical dialogue on demand.
+func ReferenceText(blocks []Node, taskID string) string {
+	return renderText(blocks, taskID, true)
+}
+
+func renderText(blocks []Node, taskID string, includeSessionAnchors bool) string {
 	var out strings.Builder
 	var write func([]Node)
 	write = func(nodes []Node) {
@@ -175,12 +186,24 @@ func Text(blocks []Node, taskID string) string {
 				_ = json.Unmarshal(node.Attrs, &attrs)
 				out.WriteString("[Whiteboard: " + attrs.Title + "]\n")
 			case "agentMention", "noteAsset", "noteLink", "conversationLink":
-				var attrs struct{ Label, Name string }
+				var attrs struct {
+					ID    string `json:"id"`
+					RunID string `json:"runId"`
+					Label string `json:"label"`
+					Name  string `json:"name"`
+				}
 				_ = json.Unmarshal(node.Attrs, &attrs)
 				if node.Type == "noteAsset" {
 					out.WriteString("[" + attrs.Name + "]")
 				} else {
 					out.WriteString("@" + attrs.Label)
+					if includeSessionAnchors && node.Type == "conversationLink" && IDPattern.MatchString(attrs.ID) {
+						if IDPattern.MatchString(attrs.RunID) {
+							out.WriteString(" [session:" + attrs.ID + " run:" + attrs.RunID + "]")
+						} else {
+							out.WriteString(" [session:" + attrs.ID + "]")
+						}
+					}
 				}
 			case "hardBreak":
 				out.WriteByte('\n')

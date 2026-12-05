@@ -112,3 +112,73 @@ func TestSessionLinksAndTextAndTaskTitles(t *testing.T) {
 		t.Fatalf("Text(taskOnlyLink) = %q, want %q", rendered, "@Payment refactor")
 	}
 }
+
+func TestReferenceTextIncludesConversationAnchors(t *testing.T) {
+	sessionA := "11111111-1111-4111-8111-111111111111"
+	runA := "77777777-7777-4777-8777-777777777777"
+	sessionB := "22222222-2222-4222-8222-222222222222"
+
+	mustAttrs := func(v any) Attributes {
+		t.Helper()
+		raw, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return Attributes(raw)
+	}
+
+	blocks := []Node{
+		{
+			Type: "blockquote",
+			Content: []Node{
+				{Type: "paragraph", Content: []Node{{Type: "text", Text: "Defer migration until v2."}}},
+			},
+		},
+		{
+			Type: "paragraph",
+			Content: []Node{
+				{
+					Type: "conversationLink",
+					Attrs: mustAttrs(map[string]any{
+						"id":    sessionA,
+						"runId": runA,
+						"role":  "assistant",
+						"kind":  "topic",
+						"label": "Schema plan",
+					}),
+				},
+				{Type: "text", Text: " and "},
+				{
+					Type: "conversationLink",
+					Attrs: mustAttrs(map[string]any{
+						"id":    sessionB,
+						"runId": "not-a-uuid",
+						"kind":  "chat",
+						"label": "Main chat",
+					}),
+				},
+				{Type: "text", Text: " and "},
+				{
+					Type: "conversationLink",
+					Attrs: mustAttrs(map[string]any{
+						"id":    "invalid",
+						"kind":  "topic",
+						"label": "Broken",
+					}),
+				},
+			},
+		},
+	}
+
+	plain := Text(blocks, "")
+	wantPlain := "Defer migration until v2.\n@Schema plan and @Main chat and @Broken"
+	if plain != wantPlain {
+		t.Fatalf("Text() = %q, want %q", plain, wantPlain)
+	}
+
+	ref := ReferenceText(blocks, "")
+	wantRef := "Defer migration until v2.\n@Schema plan [session:" + sessionA + " run:" + runA + "] and @Main chat [session:" + sessionB + "] and @Broken"
+	if ref != wantRef {
+		t.Fatalf("ReferenceText() = %q, want %q", ref, wantRef)
+	}
+}

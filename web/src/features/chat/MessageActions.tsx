@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Forward, Pencil, Quote } from "lucide-react";
+import { Bookmark, Forward, NotebookPen, Pencil, Quote } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import type { MessageQuote } from "@/api/types.gen";
@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { CodeBlockCopyButton } from "@/components/ui/code-block";
 import { MessageFooter } from "@/components/ui/message";
 import { useLocalDayKey } from "@/hooks/useLocalDayKey";
+import { useChatClip } from "./ChatClipContext";
 import { formatMessageTime } from "./messageTime";
 
 export type MessageActionHandlers = {
@@ -16,6 +17,7 @@ export type MessageActionHandlers = {
 
 export function MessageActions({
   message,
+  sessionId,
   timestamp,
   disabled,
   onQuote,
@@ -26,6 +28,7 @@ export function MessageActions({
   children,
 }: MessageActionHandlers & {
   message: MessageQuote;
+  sessionId?: string;
   timestamp?: string;
   disabled?: boolean;
   onEdit?: () => void;
@@ -34,6 +37,8 @@ export function MessageActions({
   children?: ReactNode;
 }) {
   const { t, i18n } = useTranslation();
+  const clip = useChatClip();
+  const canClip = Boolean(clip && sessionId && message.runId);
   useLocalDayKey();
   const formattedTime = formatMessageTime(timestamp, i18n.language, {
     formatYesterday: (time) => t("chat.yesterdayTime", { time }),
@@ -86,6 +91,36 @@ export function MessageActions({
               >
                 <Forward />
               </Button>
+            )}
+            {canClip && (
+              <>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-label={t("tasks.bookmark")}
+                  title={t("tasks.bookmark")}
+                  onClick={() => clip!.bookmarkMessage(sessionId!, message)}
+                >
+                  <Bookmark />
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-label={t("tasks.addToNote")}
+                  title={t("tasks.addToNote")}
+                  onClick={(event) =>
+                    clip!.addMessageToNote(
+                      sessionId!,
+                      message,
+                      event.currentTarget,
+                    )
+                  }
+                >
+                  <NotebookPen />
+                </Button>
+              </>
             )}
           </>
         )}

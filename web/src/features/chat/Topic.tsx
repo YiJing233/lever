@@ -99,6 +99,7 @@ import {
 import { groupResolvedQuestionsByRun } from "./questionState";
 import { isWorking, RunStatus } from "./RunStatus";
 import { useRevealEntry } from "./useRevealEntry";
+import type { ClipHighlight } from "./conversationFindDom";
 import { useUnreadStart } from "./useUnreadStart";
 import type { OpenRun } from "./DelegatedTasks";
 import {
@@ -1053,6 +1054,7 @@ export type TopicConversationProps = {
   onFocused?: (key?: number) => void;
   revealKey?: number;
   revealRun?: string;
+  revealHighlight?: ClipHighlight;
   onRevealed?: (key?: number) => void;
   visible: boolean;
   enabled: boolean;
@@ -1257,6 +1259,7 @@ function TopicConversationContent({
   onFocused,
   revealKey,
   revealRun,
+  revealHighlight,
   onRevealed,
   visible,
   enabled,
@@ -1472,6 +1475,12 @@ function TopicConversationContent({
     revealKey,
     "start",
     { anchor, target: revealRun, setAnchor },
+    revealHighlight
+      ? {
+          highlight: revealHighlight,
+          missingMessage: t("tasks.sourceMessageUnavailable"),
+        }
+      : undefined,
   );
   useFocusComposer(panel, find.open ? false : focus, onFocused);
   const queuedRuns = useMemo(() => {

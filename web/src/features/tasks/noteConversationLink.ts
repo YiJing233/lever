@@ -194,6 +194,165 @@ export type AppendConversationOptions = {
   taskId?: string;
 };
 
+export type NoteClipPayload = {
+  conversation: ConversationLinkAttrs;
+  blocks: JSONContent[];
+  previewText: string;
+  dateLabel?: string;
+};
+
+export type ClipEntryOptions = {
+  remark?: string;
+  taskId?: string;
+  dateLabel?: string;
+};
+
+const uuidPattern =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const recentClipNotesKey = "lever:recent-clip-notes";
+const maxRecentClipNotes = 10;
+export const MAX_CLIP_QUOTE_CHARS = 1200;
+export const MAX_CLIP_CONTEXT_CHARS = 60;
+
+function trimChars(value: string | undefined, maxChars: number): string {
+  if (!value) return "";
+  const chars = Array.from(value);
+  return chars.length > maxChars ? chars.slice(0, maxChars).join("") : value;
+}
+
+export function normalizeConversationLinkAttrs(
+  target: ConversationLinkAttrs,
+): ConversationLinkAttrs {
+  const attrs: ConversationLinkAttrs = {
+    id: target.id,
+    chatId: target.chatId,
+    kind: target.kind === "chat" ? "chat" : "topic",
+    label: target.label,
+    agentId: target.agentId,
+  };
+  if (target.runId && uuidPattern.test(target.runId)) {
+    attrs.runId = target.runId;
+  }
+  if (target.role === "user" || target.role === "assistant") {
+    attrs.role = target.role;
+  }
+  if (target.itemId) {
+    attrs.itemId = trimChars(target.itemId.trim(), 128);
+  }
+  const quote = trimChars(target.quote?.trim(), MAX_CLIP_QUOTE_CHARS);
+  if (quote) {
+    attrs.quote = quote;
+    const prefix = trimChars(target.prefix, MAX_CLIP_CONTEXT_CHARS);
+    if (prefix) attrs.prefix = prefix;
+    const suffix = trimChars(target.suffix, MAX_CLIP_CONTEXT_CHARS);
+    if (suffix) attrs.suffix = suffix;
+  }
+  return attrs;
+}
+
+export function formatConversationSessionHref(
+  attrs: Partial<ConversationLinkAttrs>,
+): string {
+  const id = String(attrs.id ?? "");
+  const params = new URLSearchParams();
+  if (attrs.runId && uuidPattern.test(attrs.runId)) {
+    params.set("run", attrs.runId);
+  }
+  if (attrs.role === "user" || attrs.role === "assistant") {
+    params.set("role", attrs.role);
+  }
+  const query = params.toString();
+  return `lever-session:${id}${query ? `?${query}` : ""}`;
+}
+
+export function parseConversationSessionHref(href: string): {
+  id: string;
+  runId?: string;
+  role?: "user" | "assistant";
+} | null {
+  if (!href.startsWith("lever-session:")) return null;
+  const body = href.slice("lever-session:".length);
+  const qIndex = body.indexOf("?");
+  const id = qIndex >= 0 ? body.slice(0, qIndex) : body;
+  if (!uuidPattern.test(id)) return null;
+  if (qIndex < 0) return { id };
+  const params = new URLSearchParams(body.slice(qIndex + 1));
+  const rawRun = params.get("run") ?? "";
+  const rawRole = params.get("role") ?? "";
+  return {
+    id,
+    ...(uuidPattern.test(rawRun) ? { runId: rawRun } : {}),
+    ...(rawRole === "user" || rawRole === "assistant"
+      ? { role: rawRole }
+      : {}),
+  };
+}
+
+export function formatClipDate(now: Date = new Date()): string {
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, "0");
+  const day = String(now.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+function isEmptyParagraph(node: JSONContent | undefined): boolean {
+  return (
+    node?.type === "paragraph" &&
+    !node.attrs?.taskId &&
+    (!node.content || node.content.length === 0)
+  );
+}
+
+function existingDocBlocks(doc: unknown): JSONContent[] {
+  return typeof doc === "object" &&
+    doc !== null &&
+    Array.isArray((doc as JSONContent).content)
+    ? ((doc as JSONContent).content as JSONContent[])
+    : [];
+}
+
+function flattenBlockquoteChildren(blocks: readonly JSONContent[]): JSONContent[] {
+  const out: JSONContent[] = [];
+  for (const block of blocks) {
+    if (!block || typeof block.type !== "string") continue;
+    if (block.type === "blockquote" && Array.isArray(block.content)) {
+      out.push(...flattenBlockquoteChildren(block.content));
+      continue;
+    }
+    out.push(block);
+  }
+  return out;
+}
+
+function fallbackClipBlocks(previewText: string): JSONContent[] {
+  const lines = previewText
+    .replace(/\r\n?/g, "\n")
+    .split(/\n{2,}/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (!lines.length) return [{ type: "paragraph" }];
+  return lines.map((line) => {
+    const parts = line.split("\n");
+    const content: JSONContent[] = [];
+    parts.forEach((part, index) => {
+      if (index > 0) content.push({ type: "hardBreak" });
+      if (part) content.push({ type: "text", text: part });
+    });
+    return {
+      type: "paragraph",
+      content: content.length ? content : undefined,
+    };
+  });
+}
+
+function compactTaskSummary(text: string, maxChars = 80): string {
+  const collapsed = text.replace(/\s+/g, " ").trim();
+  if (!collapsed) return "";
+  const chars = Array.from(collapsed);
+  if (chars.length <= maxChars) return collapsed;
+  return chars.slice(0, maxChars - 1).join("").trimEnd() + "…";
+}
+
 export function conversationLinkParagraph(
   target: ConversationLinkAttrs,
   options: AppendConversationOptions = {},
@@ -202,13 +361,7 @@ export function conversationLinkParagraph(
   const content: JSONContent[] = [
     {
       type: "conversationLink",
-      attrs: {
-        id: target.id,
-        chatId: target.chatId,
-        kind: target.kind,
-        label: target.label,
-        agentId: target.agentId,
-      },
+      attrs: normalizeConversationLinkAttrs(target),
     },
     ...(remark ? [{ type: "text", text: " " + remark }] : []),
   ];
@@ -219,29 +372,193 @@ export function conversationLinkParagraph(
   };
 }
 
+export function clipEntryBlocks(
+  clip: NoteClipPayload,
+  options: ClipEntryOptions = {},
+): JSONContent[] {
+  const attrs = normalizeConversationLinkAttrs(clip.conversation);
+  const remark = options.remark?.trim() ?? "";
+  const dateLabel = options.dateLabel ?? clip.dateLabel ?? formatClipDate();
+  const normalized = flattenBlockquoteChildren(clip.blocks);
+  const quoteContent = normalized.length
+    ? normalized
+    : fallbackClipBlocks(clip.previewText);
+  const quoteBlock: JSONContent = {
+    type: "blockquote",
+    content: quoteContent,
+  };
+
+  if (options.taskId) {
+    const summary = remark || compactTaskSummary(clip.previewText);
+    const taskContent: JSONContent[] = [
+      { type: "conversationLink", attrs },
+      ...(summary ? [{ type: "text", text: " " + summary }] : []),
+    ];
+    return [
+      {
+        type: "bulletList",
+        content: [
+          {
+            type: "listItem",
+            content: [
+              {
+                type: "paragraph",
+                attrs: { taskId: options.taskId, done: false },
+                content: taskContent,
+              },
+              quoteBlock,
+            ],
+          },
+        ],
+      },
+    ];
+  }
+
+  const metaParts: string[] = [];
+  if (dateLabel) metaParts.push(dateLabel);
+  const metaSuffix =
+    (metaParts.length ? ` · ${metaParts.join(" · ")}` : "") +
+    (remark ? ` — ${remark}` : "");
+  const sourceParagraph: JSONContent = {
+    type: "paragraph",
+    content: [
+      { type: "conversationLink", attrs },
+      ...(metaSuffix ? [{ type: "text", text: metaSuffix }] : []),
+    ],
+  };
+  return [quoteBlock, sourceParagraph];
+}
+
+export function appendBlocksToDoc(
+  doc: unknown,
+  blocks: readonly JSONContent[],
+): JSONContent {
+  const existing = existingDocBlocks(doc);
+  const last = existing.at(-1);
+  const trimmed = isEmptyParagraph(last) ? existing.slice(0, -1) : existing;
+  const content = [...trimmed, ...blocks];
+  return {
+    type: "doc",
+    content: content.length ? content : [{ type: "paragraph" }],
+  };
+}
+
+export function prependBlocksToDoc(
+  doc: unknown,
+  blocks: readonly JSONContent[],
+): JSONContent {
+  const existing = existingDocBlocks(doc);
+  const onlyEmpty = existing.length === 1 && isEmptyParagraph(existing[0]);
+  const rest = onlyEmpty ? [] : existing;
+  const content = [...blocks, ...rest];
+  return {
+    type: "doc",
+    content: content.length ? content : [{ type: "paragraph" }],
+  };
+}
+
+function stableNodeKey(node: unknown): string {
+  if (node === null || typeof node !== "object") return JSON.stringify(node);
+  if (Array.isArray(node)) {
+    return "[" + node.map((item) => stableNodeKey(item)).join(",") + "]";
+  }
+  const serializedEntries: string[] = [];
+  const entries = Object.entries(node as Record<string, unknown>).sort(
+    ([a], [b]) => (a < b ? -1 : a > b ? 1 : 0),
+  );
+  for (const [key, value] of entries) {
+    if (value === undefined || value === null || value === "") continue;
+    const serialized = stableNodeKey(value);
+    if (key === "attrs" && serialized === "{}") continue;
+    if (key === "marks" && serialized === "[]") continue;
+    serializedEntries.push(`${JSON.stringify(key)}:${serialized}`);
+  }
+  return "{" + serializedEntries.join(",") + "}";
+}
+
+export function removeBlocksFromDoc(
+  doc: unknown,
+  targetBlocks: readonly JSONContent[],
+): { doc: JSONContent; removed: boolean } {
+  const existing = existingDocBlocks(doc);
+  if (!targetBlocks.length || existing.length < targetBlocks.length) {
+    return {
+      doc: {
+        type: "doc",
+        content: existing.length ? existing : [{ type: "paragraph" }],
+      },
+      removed: false,
+    };
+  }
+  const needle = targetBlocks.map(stableNodeKey);
+  for (let i = 0; i <= existing.length - needle.length; i++) {
+    let match = true;
+    for (let j = 0; j < needle.length; j++) {
+      if (stableNodeKey(existing[i + j]) !== needle[j]) {
+        match = false;
+        break;
+      }
+    }
+    if (match) {
+      const next = [
+        ...existing.slice(0, i),
+        ...existing.slice(i + needle.length),
+      ];
+      return {
+        doc: {
+          type: "doc",
+          content: next.length ? next : [{ type: "paragraph" }],
+        },
+        removed: true,
+      };
+    }
+  }
+  return {
+    doc: {
+      type: "doc",
+      content: existing.length ? existing : [{ type: "paragraph" }],
+    },
+    removed: false,
+  };
+}
+
+export function readRecentClipNotes(): string[] {
+  if (typeof localStorage === "undefined") return [];
+  try {
+    const parsed = JSON.parse(
+      localStorage.getItem(recentClipNotesKey) ?? "[]",
+    ) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is string => typeof item === "string" && item.length > 0,
+    );
+  } catch {
+    return [];
+  }
+}
+
+export function rememberRecentClipNote(noteId: string): string[] {
+  if (!noteId) return readRecentClipNotes();
+  const next = [
+    noteId,
+    ...readRecentClipNotes().filter((item) => item !== noteId),
+  ].slice(0, maxRecentClipNotes);
+  if (typeof localStorage !== "undefined") {
+    try {
+      localStorage.setItem(recentClipNotesKey, JSON.stringify(next));
+    } catch {
+      // Ignore storage quota or sandbox errors.
+    }
+  }
+  return next;
+}
+
 export function appendConversationBlock(
   doc: unknown,
   target: ConversationLinkAttrs,
   options: AppendConversationOptions = {},
 ): JSONContent {
-  const paragraph = conversationLinkParagraph(target, options);
-  const existing =
-    typeof doc === "object" &&
-    doc !== null &&
-    Array.isArray((doc as JSONContent).content)
-      ? ((doc as JSONContent).content as JSONContent[])
-      : [];
-  const last = existing.at(-1);
-  const trailingEmpty =
-    last?.type === "paragraph" &&
-    !last.attrs?.taskId &&
-    (!last.content || last.content.length === 0);
-  return {
-    type: "doc",
-    content: trailingEmpty
-      ? [...existing.slice(0, -1), paragraph]
-      : [...existing, paragraph],
-  };
+  return appendBlocksToDoc(doc, [conversationLinkParagraph(target, options)]);
 }
 
 export function withSessionLink(

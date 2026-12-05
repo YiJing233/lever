@@ -1,6 +1,7 @@
 import { queryOptions } from "@tanstack/react-query";
 import { api, queryClient } from "@/api/client";
 import type {
+  BookmarkNoteSettings,
   TaskNote,
   TaskNotesDirectory,
   TaskNoteSummary,
@@ -9,6 +10,13 @@ import type {
 export const selectedTaskNoteKey = "lever:task-note";
 export const taskNotePath = (id: string) => "/tasks/notes/" + id;
 export const taskNotesDirectoryPath = "/tasks/notes-directory";
+export const bookmarkNotePath = "/tasks/notes/bookmark";
+
+export const bookmarkNoteQuery = queryOptions({
+  queryKey: ["task-bookmark-note"],
+  queryFn: ({ signal }) =>
+    api<BookmarkNoteSettings>(bookmarkNotePath, undefined, "GET", signal),
+});
 
 export const taskNotesDirectoryQuery = queryOptions({
   queryKey: ["task-notes-directory"],

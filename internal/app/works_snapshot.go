@@ -72,6 +72,11 @@ func (a *App) WorksSnapshot(ctx context.Context) (model.WorksSnapshot, error) {
 	if out.DispatchSettings, err = a.TaskDispatchSettings(ctx); err != nil {
 		return out, err
 	}
+	bookmark, err := a.BookmarkNote(ctx)
+	if err != nil {
+		return out, err
+	}
+	out.BookmarkNoteID = bookmark.NoteID
 	if out.TriageSnapshot, err = a.LatestTaskTriage(ctx); err != nil {
 		return out, err
 	}

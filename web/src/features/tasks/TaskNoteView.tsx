@@ -19,6 +19,7 @@ import { ShareNote } from "./ShareNote";
 import { useTranslation } from "react-i18next";
 import type { Editor } from "@tiptap/react";
 import {
+  Bookmark,
   ChevronRight,
   Ellipsis,
   Folder,
@@ -84,11 +85,13 @@ import {
   type TaskDispatchOptions,
   useTaskDispatch,
 } from "./useTaskDispatch";
+import { bookmarkNoteQuery } from "./noteQueries";
 import {
   changeTaskNote,
   finishTaskNoteComposition,
   recoverTaskNote,
   saveTaskNote,
+  setBookmarkNote,
   TaskNoteConflict,
 } from "./useTaskNote";
 
@@ -145,6 +148,13 @@ export function TaskNoteView({
     ...noteHandoverQuery(note.id),
     enabled: visible,
   });
+  const bookmarkNote = useQuery({
+    ...bookmarkNoteQuery,
+    enabled: visible,
+    retry: false,
+  });
+  const isDefaultBookmark =
+    note.state === "active" && bookmarkNote.data?.noteId === note.id;
   const [sendingIds, setSendingIds] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
@@ -618,6 +628,32 @@ export function TaskNoteView({
               <Folder />
               {note.project || t("tasks.noteProject")}
             </DropdownMenuItem>
+            {note.state === "active" && (
+              <DropdownMenuItem
+                onSelect={() => {
+                  void setBookmarkNote(isDefaultBookmark ? "" : note.id)
+                    .then((saved) =>
+                      toast.success(
+                        saved.noteId
+                          ? t("tasks.defaultBookmarkNoteSet")
+                          : t("tasks.defaultBookmarkNoteCleared"),
+                      ),
+                    )
+                    .catch((error) =>
+                      toast.error(
+                        error instanceof Error ? error.message : String(error),
+                      ),
+                    );
+                }}
+              >
+                <Bookmark />
+                {t(
+                  isDefaultBookmark
+                    ? "tasks.unsetDefaultBookmarkNote"
+                    : "tasks.setDefaultBookmarkNote",
+                )}
+              </DropdownMenuItem>
+            )}
             <DropdownMenuItem
               disabled={!editor}
               onSelect={() => assetInput.current?.click()}

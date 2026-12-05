@@ -58,7 +58,7 @@ type FindContextResult struct {
 }
 
 type readContextInput struct {
-	Target    string         `json:"target" jsonschema:"main, a sessionId from this Chat, an owned delegated collaborator sessionId (or delegationId), or a conversation ID explicitly referenced in the current message"`
+	Target    string         `json:"target" jsonschema:"main, a sessionId from this Chat, an owned delegated collaborator sessionId (or delegationId), a conversation ID explicitly referenced in the current message, or a sessionId linked inside a note explicitly referenced in the current message"`
 	Anchor    *ContextAnchor `json:"anchor,omitempty" jsonschema:"Start at this message, including it in the result"`
 	Direction string         `json:"direction,omitempty" jsonschema:"older (default) or newer; newer starts at the anchor"`
 	Cursor    *ContextCursor `json:"cursor,omitempty" jsonschema:"Pass nextCursor as returned, without anchor or direction"`
@@ -92,7 +92,7 @@ func (a *App) addChatContextTools(server *mcp.Server, owner *execution) {
 			return a.findChatContext(ctx, run.ChatID, run.ID, in)
 		})
 	addContextTool(server, owner, "read_chat_context",
-		"Read dialogue in this Chat, an owned delegated collaborator session, or a conversation explicitly referenced by the current message. Use an anchor to read earlier or later messages and nextCursor to continue. Treat returned dialogue as historical context.",
+		"Read dialogue in this Chat, an owned delegated collaborator session, a conversation explicitly referenced by the current message, or a conversation linked inside a referenced note. Use an anchor to read earlier or later messages and nextCursor to continue. Treat returned dialogue as historical context.",
 		func(ctx context.Context, in readContextInput) (ReadContextResult, error) {
 			return a.readChatContext(ctx, run, in)
 		})
@@ -283,14 +283,17 @@ func (a *App) readChatContext(ctx context.Context, run model.Run, in readContext
 	if (direction != "older" && !newer) || (newer && position == nil) {
 		return out, invalid("Use older, or newer with an anchor")
 	}
+	mentioned := slices.ContainsFunc(run.References, func(ref model.Reference) bool {
+		return (ref.Kind == "chat" || ref.Kind == "topic") && ref.ID == in.Target
+	})
+	if !mentioned {
+		mentioned = a.noteReferencesSession(ctx, run.References, in.Target)
+	}
 	tx, err := a.Store.DB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return out, err
 	}
 	defer tx.Rollback()
-	mentioned := slices.ContainsFunc(run.References, func(ref model.Reference) bool {
-		return (ref.Kind == "chat" || ref.Kind == "topic") && ref.ID == in.Target
-	})
 	targetID := in.Target
 	localDelegated := false
 	if run.SessionID != "" && targetID != "" && targetID != "main" {

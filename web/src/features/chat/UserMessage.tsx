@@ -34,12 +34,16 @@ export function UserMessage({
   onEdit?: () => void;
 } & MessageActionHandlers) {
   const { t } = useTranslation();
+  const clipSessionId = sessionId;
   return (
     <Message
       align="end"
       className="user-message"
       role="group"
       aria-label={t("chat.you")}
+      data-clip-session={clipSessionId || undefined}
+      data-clip-run={run.id || undefined}
+      data-clip-role="user"
     >
       <MessageContent>
         {showAttachments && (
@@ -69,6 +73,7 @@ export function UserMessage({
           </Bubble>
         )}
         <MessageActions
+          sessionId={clipSessionId}
           message={{
             runId: run.id,
             role: "user",

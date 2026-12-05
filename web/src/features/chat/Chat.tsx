@@ -108,6 +108,7 @@ import {
 } from "./topicListModel";
 import { ChatTopicView } from "./ChatTopicView";
 import { useRevealEntry } from "./useRevealEntry";
+import type { ClipHighlight } from "./conversationFindDom";
 import { useUnreadStart } from "./useUnreadStart";
 import { useFocusComposer } from "./useFocusComposer";
 import { isWorking } from "./RunStatus";
@@ -201,6 +202,7 @@ type ChatProps = {
   revealKey?: number;
   revealTopic?: string;
   revealRun?: string;
+  revealHighlight?: ClipHighlight;
   revealComparison?: string;
   focusRevealedEntry?: boolean;
   onRevealed?: (key?: number) => void;
@@ -295,6 +297,7 @@ function ChatContent(props: ChatProps) {
     revealKey,
     revealTopic,
     revealRun,
+    revealHighlight,
     revealComparison,
     focusRevealedEntry,
     onRevealed,
@@ -1388,6 +1391,12 @@ function ChatContent(props: ChatProps) {
       target: revealComparison || revealRun || topicToReveal,
       setAnchor,
     },
+    externalReveal && revealRun && revealHighlight
+      ? {
+          highlight: revealHighlight,
+          missingMessage: t("tasks.sourceMessageUnavailable"),
+        }
+      : undefined,
   );
   const latestMainChangeRunId = useMemo(
     () => findLatestChangeRunId(mainRuns),

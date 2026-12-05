@@ -38,6 +38,13 @@ import {
   type ConversationLinkAttrs,
 } from "./ConversationLinkView";
 import {
+  formatConversationSessionHref,
+  MAX_CLIP_CONTEXT_CHARS,
+  MAX_CLIP_QUOTE_CHARS,
+  normalizeConversationLinkAttrs,
+  parseConversationSessionHref,
+} from "./noteConversationLink";
+import {
   emptyTaskAttrs,
   hasTaskCheckbox,
   noteTableDepth,
@@ -100,13 +107,7 @@ export function conversationLinkContent(
   return [
     {
       type: "conversationLink",
-      attrs: {
-        id: target.id,
-        chatId: target.chatId,
-        kind: target.kind,
-        label: target.label,
-        agentId: target.agentId,
-      },
+      attrs: normalizeConversationLinkAttrs(target),
     },
     { type: "text", text: " " },
   ];
@@ -461,6 +462,12 @@ export const ConversationLink = Node.create({
       kind: { default: "topic", rendered: false },
       label: { default: "", rendered: false },
       agentId: { default: "", rendered: false },
+      runId: { default: null, rendered: false },
+      role: { default: null, rendered: false },
+      itemId: { default: null, rendered: false },
+      quote: { default: null, rendered: false },
+      prefix: { default: null, rendered: false },
+      suffix: { default: null, rendered: false },
     };
   },
   parseHTML() {
@@ -480,12 +487,34 @@ export const ConversationLink = Node.create({
             element.getAttribute("data-conversation-kind") === "chat"
               ? "chat"
               : "topic";
+          const runId = element.getAttribute("data-conversation-run") ?? "";
+          const rawRole = element.getAttribute("data-conversation-role") ?? "";
+          const itemId = element.getAttribute("data-conversation-item") ?? "";
+          const quote = element.getAttribute("data-conversation-quote") ?? "";
+          const prefix = element.getAttribute("data-conversation-prefix") ?? "";
+          const suffix = element.getAttribute("data-conversation-suffix") ?? "";
+          const trimmedQuote = Array.from(quote.trim())
+            .slice(0, MAX_CLIP_QUOTE_CHARS)
+            .join("");
           return {
             id,
             chatId: taskIdPattern.test(chatId) ? chatId : "",
             kind,
             label,
             agentId: taskIdPattern.test(agentId) ? agentId : "",
+            runId: taskIdPattern.test(runId) ? runId : null,
+            role:
+              rawRole === "user" || rawRole === "assistant" ? rawRole : null,
+            itemId: itemId.trim() ? itemId.trim().slice(0, 128) : null,
+            quote: trimmedQuote || null,
+            prefix:
+              trimmedQuote && prefix
+                ? Array.from(prefix).slice(0, MAX_CLIP_CONTEXT_CHARS).join("")
+                : null,
+            suffix:
+              trimmedQuote && suffix
+                ? Array.from(suffix).slice(0, MAX_CLIP_CONTEXT_CHARS).join("")
+                : null,
           };
         },
       },
@@ -502,13 +531,26 @@ export const ConversationLink = Node.create({
     if (node.attrs.chatId) attrs["data-conversation-chat"] = node.attrs.chatId;
     if (node.attrs.agentId)
       attrs["data-conversation-agent"] = node.attrs.agentId;
+    if (node.attrs.runId) attrs["data-conversation-run"] = node.attrs.runId;
+    if (node.attrs.role === "user" || node.attrs.role === "assistant") {
+      attrs["data-conversation-role"] = node.attrs.role;
+    }
+    if (node.attrs.itemId) attrs["data-conversation-item"] = node.attrs.itemId;
+    if (node.attrs.quote) {
+      attrs["data-conversation-quote"] = node.attrs.quote;
+      if (node.attrs.prefix)
+        attrs["data-conversation-prefix"] = node.attrs.prefix;
+      if (node.attrs.suffix)
+        attrs["data-conversation-suffix"] = node.attrs.suffix;
+    }
     return ["button", attrs, "@" + node.attrs.label];
   },
   renderText({ node }) {
     return "@" + node.attrs.label;
   },
   renderMarkdown(node) {
-    return `[@${String(node.attrs?.label ?? "").replace(/[\\[\]]/g, "\\$&")}](lever-session:${node.attrs?.id})`;
+    const href = formatConversationSessionHref(node.attrs ?? {});
+    return `[@${String(node.attrs?.label ?? "").replace(/[\\[\]]/g, "\\$&")}](${href})`;
   },
   addNodeView() {
     return ReactNodeViewRenderer(ConversationLinkView, {
@@ -1093,20 +1135,21 @@ export function createNoteMarkdownHelpers(extensions: Extensions) {
           type: "noteLink",
           attrs: { id: link.slice(11), label: node.text?.replace(/^@/, "") },
         };
-      if (
-        node.type === "text" &&
-        typeof link === "string" &&
-        link.startsWith("lever-session:") &&
-        taskIdPattern.test(link.slice(14))
-      )
+      const parsedSession =
+        node.type === "text" && typeof link === "string"
+          ? parseConversationSessionHref(link)
+          : null;
+      if (parsedSession)
         return {
           type: "conversationLink",
           attrs: {
-            id: link.slice(14),
+            id: parsedSession.id,
             chatId: "",
             kind: "topic",
             label: node.text?.replace(/^@/, "") || "",
             agentId: "",
+            ...(parsedSession.runId ? { runId: parsedSession.runId } : {}),
+            ...(parsedSession.role ? { role: parsedSession.role } : {}),
           },
         };
       if (!node.content) return node;

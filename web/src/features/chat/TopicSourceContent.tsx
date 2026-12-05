@@ -116,7 +116,13 @@ export function TopicSourceContent({
     >
       {userMessage(message)}
       {items.length > 0 && (
-        <Message className="agent-message" aria-label={agent.name}>
+        <Message
+          className="agent-message"
+          aria-label={agent.name}
+          data-clip-session={session.id}
+          data-clip-run={message.id}
+          data-clip-role="assistant"
+        >
           <MessageContent className="gap-4">
             <MessageHeader className="agent-author gap-2 px-0">
               <AgentAvatar agent={agent} size="sm" />
@@ -140,6 +146,7 @@ export function TopicSourceContent({
               )}
             </div>
             <MessageActions
+              sessionId={session.id}
               message={{
                 runId: message.id,
                 role: "assistant",

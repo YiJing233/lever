@@ -57,6 +57,7 @@ export const queryClient = new QueryClient({
 export function resetTaskNotes() {
   void queryClient.resetQueries({ queryKey: ["task-notes"] });
   void queryClient.resetQueries({ queryKey: ["task-note"] });
+  void queryClient.invalidateQueries({ queryKey: ["task-bookmark-note"] });
   void queryClient.invalidateQueries({ queryKey: ["task-executions"] });
 }
 
@@ -483,6 +484,12 @@ export function connectEvents(_after: number, onEvent?: (event: Event) => void) 
     if (event.type === "note-handover") {
       void queryClient.invalidateQueries({
         queryKey: ["note-handover", event.taskNoteId],
+      });
+      return;
+    }
+    if (event.type === "task-bookmark-note") {
+      void queryClient.invalidateQueries({
+        queryKey: ["task-bookmark-note"],
       });
       return;
     }

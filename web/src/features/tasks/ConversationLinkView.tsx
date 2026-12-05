@@ -28,12 +28,20 @@ import {
 
 export type ConversationLinkKind = "topic" | "chat";
 
+export type ConversationLinkRole = "user" | "assistant";
+
 export type ConversationLinkAttrs = {
   id: string;
   chatId: string;
   kind: ConversationLinkKind;
   label: string;
   agentId: string;
+  runId?: string;
+  role?: ConversationLinkRole;
+  itemId?: string;
+  quote?: string;
+  prefix?: string;
+  suffix?: string;
 };
 
 export type NoteConversationStatus =
@@ -60,12 +68,21 @@ export function ConversationLinkView({ node, editor }: NodeViewProps) {
   const { t, i18n } = useTranslation();
   const ctx = useContext(NoteConversationsContext);
   const [open, setOpen] = useState(false);
+  const rawRole = node.attrs.role;
+  const role: ConversationLinkRole | undefined =
+    rawRole === "user" || rawRole === "assistant" ? rawRole : undefined;
   const attrs: ConversationLinkAttrs = {
     id: String(node.attrs.id ?? ""),
     chatId: String(node.attrs.chatId ?? ""),
     kind: node.attrs.kind === "chat" ? "chat" : "topic",
     label: String(node.attrs.label ?? ""),
     agentId: String(node.attrs.agentId ?? ""),
+    ...(node.attrs.runId ? { runId: String(node.attrs.runId) } : {}),
+    ...(role ? { role } : {}),
+    ...(node.attrs.itemId ? { itemId: String(node.attrs.itemId) } : {}),
+    ...(node.attrs.quote ? { quote: String(node.attrs.quote) } : {}),
+    ...(node.attrs.prefix ? { prefix: String(node.attrs.prefix) } : {}),
+    ...(node.attrs.suffix ? { suffix: String(node.attrs.suffix) } : {}),
   };
 
   const session = ctx?.conversations.get(attrs.id);
@@ -109,6 +126,12 @@ export function ConversationLinkView({ node, editor }: NodeViewProps) {
     kind,
     label: displayTitle,
     agentId: session?.agentId || attrs.agentId,
+    ...(attrs.runId ? { runId: attrs.runId } : {}),
+    ...(attrs.role ? { role: attrs.role } : {}),
+    ...(attrs.itemId ? { itemId: attrs.itemId } : {}),
+    ...(attrs.quote ? { quote: attrs.quote } : {}),
+    ...(attrs.prefix ? { prefix: attrs.prefix } : {}),
+    ...(attrs.suffix ? { suffix: attrs.suffix } : {}),
   };
 
   const inner = (
@@ -211,6 +234,12 @@ export function ConversationLinkView({ node, editor }: NodeViewProps) {
       data-conversation-kind={kind}
       data-conversation-agent={resolvedAttrs.agentId || undefined}
       data-conversation-label={displayTitle}
+      data-conversation-run={attrs.runId || undefined}
+      data-conversation-role={attrs.role || undefined}
+      data-conversation-item={attrs.itemId || undefined}
+      data-conversation-quote={attrs.quote || undefined}
+      data-conversation-prefix={attrs.prefix || undefined}
+      data-conversation-suffix={attrs.suffix || undefined}
     >
       {ctx ? (
         <HoverCard open={effectiveOpen} onOpenChange={handleOpenChange}>

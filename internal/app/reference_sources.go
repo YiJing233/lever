@@ -187,7 +187,44 @@ func (a *App) referenceContent(ctx context.Context, ref model.Reference) (refere
 	if ref.Kind == "noteTask" {
 		blocks := notes.TaskBlocks(doc.Content, ref.ID)
 		task := catalog.tasks[ref.ID]
-		return referencePage{Title: task.Title, Text: notes.Text(blocks, ref.ID), Done: &task.Done}, nil
+		return referencePage{Title: task.Title, Text: notes.ReferenceText(blocks, ref.ID), Done: &task.Done}, nil
 	}
-	return referencePage{Title: note.Title, Text: notes.Text(doc.Content, "")}, nil
+	return referencePage{Title: note.Title, Text: notes.ReferenceText(doc.Content, "")}, nil
+}
+
+// noteReferencesSession reports whether sessionID is linked via a
+// conversationLink node inside any note or noteTask explicitly referenced in
+// refs. Callers must invoke this before opening a SQLite transaction to match
+// Lever's notesMu -> SQLite lock order.
+func (a *App) noteReferencesSession(ctx context.Context, refs []model.Reference, sessionID string) bool {
+	if !notes.IDPattern.MatchString(sessionID) || !slices.ContainsFunc(refs, isNoteReference) {
+		return false
+	}
+	a.notesMu.Lock()
+	defer a.notesMu.Unlock()
+	catalog, err := a.readNotes(ctx)
+	if err != nil {
+		return false
+	}
+	for _, ref := range refs {
+		if !isNoteReference(ref) {
+			continue
+		}
+		note, err := catalog.referencedNote(ref)
+		if err != nil {
+			continue
+		}
+		var doc notes.Node
+		if json.Unmarshal(note.Content, &doc) != nil {
+			continue
+		}
+		blocks := doc.Content
+		if ref.Kind == "noteTask" {
+			blocks = notes.TaskBlocks(doc.Content, ref.ID)
+		}
+		if slices.Contains(notes.SessionLinks(blocks), sessionID) {
+			return true
+		}
+	}
+	return false
 }

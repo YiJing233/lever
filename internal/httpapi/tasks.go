@@ -40,6 +40,19 @@ func (s *Server) taskRoutes(mux *http.ServeMux) {
 		refs, err := s.App.NoteReferences(r.Context())
 		respond(w, refs, err)
 	})
+	mux.HandleFunc("GET /api/tasks/notes/bookmark", func(w http.ResponseWriter, r *http.Request) {
+		settings, err := s.App.BookmarkNote(r.Context())
+		respond(w, settings, err)
+	})
+	mux.HandleFunc("PUT /api/tasks/notes/bookmark", func(w http.ResponseWriter, r *http.Request) {
+		var input model.BookmarkNoteSettings
+		if err := read(w, r, &input); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		settings, err := s.App.SaveBookmarkNote(r.Context(), input)
+		respond(w, settings, err)
+	})
 	mux.HandleFunc("GET /api/tasks/board/references", func(w http.ResponseWriter, r *http.Request) {
 		refs, err := s.App.BoardReferences(r.Context())
 		respond(w, refs, err)

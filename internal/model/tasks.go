@@ -73,6 +73,7 @@ type WorksSnapshot struct {
 	Sources          []TaskSource         `json:"sources"`
 	ReminderSettings TaskReminderSettings              `json:"reminderSettings"`
 	DispatchSettings TaskDispatchSettings              `json:"dispatchSettings"`
+	BookmarkNoteID   string                            `json:"bookmarkNoteId,omitempty"`
 	AgentQueues      map[string]AgentTaskQueueSettings `json:"agentQueues,omitempty"`
 	TriageSnapshot   *TaskTriageSnapshot               `json:"triageSnapshot,omitempty"`
 	NotesError       string                            `json:"notesError,omitempty"`
@@ -82,6 +83,10 @@ type NoteHandover struct {
 	AgentID  string `json:"agentId,omitempty"`
 	ChatID   string `json:"chatId,omitempty"`
 	OneClick bool   `json:"oneClick,omitempty"`
+}
+
+type BookmarkNoteSettings struct {
+	NoteID string `json:"noteId,omitempty"`
 }
 
 type TaskNotesDirectory struct {

@@ -1,15 +1,33 @@
+import type { JSONContent } from "@tiptap/core";
 import type { Node as ProseMirrorNode, Schema } from "@tiptap/pm/model";
 import { Transform } from "@tiptap/pm/transform";
 import { useEffect, useSyncExternalStore } from "react";
 import { api, APIError, queryClient } from "@/api/client";
-import type { TaskNote, TaskNoteState, TaskNoteSummary } from "@/api/types.gen";
+import type {
+  BookmarkNoteSettings,
+  TaskNote,
+  TaskNoteState,
+  TaskNoteSummary,
+} from "@/api/types.gen";
 import i18n from "@/i18n";
-import { taskNotePath, taskNoteQuery, taskNotesQuery } from "./noteQueries";
+import {
+  bookmarkNotePath,
+  bookmarkNoteQuery,
+  taskNotePath,
+  taskNoteQuery,
+  taskNotesQuery,
+} from "./noteQueries";
 import type { ConversationLinkAttrs } from "./ConversationLinkView";
 import {
+  appendBlocksToDoc,
   appendConversationBlock,
+  clipEntryBlocks,
   conversationLinkParagraph,
+  prependBlocksToDoc,
+  rememberRecentClipNote,
+  removeBlocksFromDoc,
   withSessionLink,
+  type NoteClipPayload,
 } from "./noteConversationLink";
 import { mergeTaskDocuments, taskBlocks, taskNoteSchema } from "./taskDocument";
 
@@ -158,21 +176,18 @@ export async function setTaskNoteState(
   void queryClient.invalidateQueries({ queryKey: ["task-executions"] });
 }
 
-export async function appendConversationToNote(
+async function mutateTaskNoteContent(
   noteId: string,
-  target: ConversationLinkAttrs,
-  options: { remark?: string; asTask?: boolean } = {},
-): Promise<TaskNote> {
+  transform: (content: unknown) => JSONContent | null,
+  linkSessionId?: string,
+): Promise<TaskNote | null> {
   await flushNoteEdits(noteId);
   const path = taskNotePath(noteId);
-  const taskId = options.asTask ? crypto.randomUUID() : undefined;
   let retries = 0;
   while (true) {
     const latest = await api<TaskNote>(path);
-    const nextContent = appendConversationBlock(latest.content, target, {
-      remark: options.remark,
-      taskId,
-    });
+    const nextContent = transform(latest.content);
+    if (!nextContent) return null;
     try {
       const saved = await api<TaskNote>(
         path,
@@ -191,22 +206,19 @@ export async function appendConversationToNote(
       queryClient.setQueryData<TaskNoteSummary[]>(
         taskNotesQuery.queryKey,
         (notes) =>
-          notes?.map((item) =>
-            item.id === saved.id
-              ? withSessionLink(
-                  {
-                    ...item,
-                    title: saved.title,
-                    project: saved.project,
-                    version: saved.version,
-                    state: saved.state,
-                    directory: saved.directory,
-                    updatedAt: Date.now(),
-                  },
-                  target.id,
-                )
-              : item,
-          ),
+          notes?.map((item) => {
+            if (item.id !== saved.id) return item;
+            const next: TaskNoteSummary = {
+              ...item,
+              title: saved.title,
+              project: saved.project,
+              version: saved.version,
+              state: saved.state,
+              directory: saved.directory,
+              updatedAt: Date.now(),
+            };
+            return linkSessionId ? withSessionLink(next, linkSessionId) : next;
+          }),
       );
       void queryClient.invalidateQueries({ queryKey: taskNotesQuery.queryKey });
       return saved;
@@ -220,6 +232,153 @@ export async function appendConversationToNote(
       retries++;
     }
   }
+}
+
+export async function setBookmarkNote(
+  noteId: string,
+): Promise<BookmarkNoteSettings> {
+  const saved = await api<BookmarkNoteSettings>(
+    bookmarkNotePath,
+    { noteId },
+    "PUT",
+  );
+  queryClient.setQueryData(bookmarkNoteQuery.queryKey, saved);
+  return saved;
+}
+
+export async function appendConversationToNote(
+  noteId: string,
+  target: ConversationLinkAttrs,
+  options: { remark?: string; asTask?: boolean } = {},
+): Promise<TaskNote> {
+  const taskId = options.asTask ? crypto.randomUUID() : undefined;
+  const saved = await mutateTaskNoteContent(
+    noteId,
+    (content) =>
+      appendConversationBlock(content, target, {
+        remark: options.remark,
+        taskId,
+      }),
+    target.id,
+  );
+  return saved!;
+}
+
+export async function saveClipToNote(
+  noteId: string,
+  clip: NoteClipPayload,
+  options: {
+    remark?: string;
+    asTask?: boolean;
+    position?: "prepend" | "append";
+  } = {},
+): Promise<{ note: TaskNote; insertedBlocks: JSONContent[] }> {
+  const taskId = options.asTask ? crypto.randomUUID() : undefined;
+  const insertedBlocks = clipEntryBlocks(clip, {
+    remark: options.remark,
+    taskId,
+  });
+  const saved = await mutateTaskNoteContent(
+    noteId,
+    (content) =>
+      options.position === "prepend"
+        ? prependBlocksToDoc(content, insertedBlocks)
+        : appendBlocksToDoc(content, insertedBlocks),
+    clip.conversation.id,
+  );
+  rememberRecentClipNote(saved!.id);
+  return { note: saved!, insertedBlocks };
+}
+
+export async function createNoteWithClip(
+  title: string,
+  clip: NoteClipPayload,
+  options: { remark?: string; asTask?: boolean } = {},
+): Promise<{ note: TaskNote; insertedBlocks: JSONContent[] }> {
+  const taskId = options.asTask ? crypto.randomUUID() : undefined;
+  const insertedBlocks = clipEntryBlocks(clip, {
+    remark: options.remark,
+    taskId,
+  });
+  const created = await createTaskNote({
+    id: crypto.randomUUID(),
+    title: title.trim(),
+    content: { type: "doc", content: insertedBlocks },
+  });
+  queryClient.setQueryData<TaskNoteSummary[]>(
+    taskNotesQuery.queryKey,
+    (notes) =>
+      notes?.map((item) =>
+        item.id === created.id
+          ? withSessionLink(
+              { ...item, updatedAt: Date.now() },
+              clip.conversation.id,
+            )
+          : item,
+      ),
+  );
+  void queryClient.invalidateQueries({ queryKey: taskNotesQuery.queryKey });
+  rememberRecentClipNote(created.id);
+  return { note: created, insertedBlocks };
+}
+
+export async function saveClipToDefaultNote(
+  clip: NoteClipPayload,
+  defaultTitle: string,
+): Promise<{ note: TaskNote; insertedBlocks: JSONContent[]; created: boolean }> {
+  const [setting, notes] = await Promise.all([
+    queryClient.fetchQuery({ ...bookmarkNoteQuery, staleTime: 0 }),
+    queryClient.fetchQuery({ ...taskNotesQuery, staleTime: 0 }),
+  ]);
+  const target = setting.noteId
+    ? notes.find(
+        (item) =>
+          item.id === setting.noteId &&
+          item.state === "active" &&
+          !item.markdown &&
+          !item.conflict,
+      )
+    : undefined;
+  if (target) {
+    const { note, insertedBlocks } = await saveClipToNote(target.id, clip, {
+      position: "prepend",
+    });
+    return { note, insertedBlocks, created: false };
+  }
+  const { note, insertedBlocks } = await createNoteWithClip(defaultTitle, clip);
+  await setBookmarkNote(note.id);
+  return { note, insertedBlocks, created: true };
+}
+
+export async function moveClipBetweenNotes(
+  fromNoteId: string,
+  previousBlocks: readonly JSONContent[],
+  destination: { kind: "note"; id: string } | { kind: "create"; title: string },
+  clip: NoteClipPayload,
+  options: { remark?: string; asTask?: boolean } = {},
+): Promise<{ note: TaskNote; insertedBlocks: JSONContent[]; removed: boolean }> {
+  const result =
+    destination.kind === "create"
+      ? await createNoteWithClip(destination.title, clip, options)
+      : await saveClipToNote(destination.id, clip, {
+          ...options,
+          position: "append",
+        });
+  let removed = false;
+  if (result.note.id !== fromNoteId && previousBlocks.length > 0) {
+    try {
+      const updated = await mutateTaskNoteContent(fromNoteId, (content) => {
+        const next = removeBlocksFromDoc(content, previousBlocks);
+        if (!next.removed) return null;
+        removed = true;
+        return next.doc;
+      });
+      if (updated) removed = true;
+    } catch {
+      // Destination already contains the clip; keep best-effort cleanup safe.
+    }
+  }
+  return { ...result, removed };
 }
 
 export async function createNoteWithConversation(

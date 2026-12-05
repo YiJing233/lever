@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import {
   AlertCircle,
   Archive,
+  Bookmark,
   ChevronRight,
   FileText,
   RotateCcw,
@@ -29,8 +30,10 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { TaskSidebarItems, type TaskDragTrigger } from "./TaskSidebar";
+import { bookmarkNoteQuery } from "./noteQueries";
 import {
   renameTaskNote,
+  setBookmarkNote,
   setTaskNoteState,
   useTaskDraftSummaries,
 } from "./useTaskNote";
@@ -81,6 +84,24 @@ export function TaskNoteList({
     if (archiveSelection) setArchiveOpen(true);
   }, [archiveSelection]);
 
+  const bookmarkNote = useQuery({ ...bookmarkNoteQuery, retry: false });
+  const bookmarkNoteId = bookmarkNote.data?.noteId ?? "";
+  const toggleBookmarkNote = useMutation({
+    mutationFn: (noteId: string) => setBookmarkNote(noteId),
+    onSuccess: (saved, requested) => {
+      toast.success(
+        saved.noteId
+          ? t("tasks.defaultBookmarkNoteSet")
+          : requested
+            ? t("tasks.defaultBookmarkNoteSet")
+            : t("tasks.defaultBookmarkNoteCleared"),
+      );
+    },
+    onError: (error) => {
+      toast.error(error instanceof Error ? error.message : String(error));
+    },
+  });
+
   const move = useMutation({
     mutationFn: ({
       note,
@@ -106,9 +127,13 @@ export function TaskNoteList({
         drag={drag}
         title={title}
         current={currentId === note.id}
+        isDefaultBookmark={note.state === "active" && bookmarkNoteId === note.id}
         pending={move.isPending}
         unsaved={!!draft?.error}
         onOpen={() => onOpen(note.id)}
+        onToggleDefaultBookmark={() =>
+          toggleBookmarkNote.mutate(bookmarkNoteId === note.id ? "" : note.id)
+        }
         onMove={(state) => move.mutate({ note, state })}
         onDelete={(trigger) => {
           move.reset();
@@ -220,9 +245,11 @@ function TaskNoteRow({
   drag,
   title,
   current,
+  isDefaultBookmark,
   pending,
   unsaved,
   onOpen,
+  onToggleDefaultBookmark,
   onMove,
   onDelete,
 }: {
@@ -230,9 +257,11 @@ function TaskNoteRow({
   drag?: TaskDragTrigger;
   title: string;
   current: boolean;
+  isDefaultBookmark: boolean;
   pending: boolean;
   unsaved: boolean;
   onOpen: () => void;
+  onToggleDefaultBookmark: () => void;
   onMove: (state: TaskNoteState) => void;
   onDelete: (trigger: HTMLButtonElement | null) => void;
 }) {
@@ -362,9 +391,23 @@ function TaskNoteRow({
               }
               onClick={onOpen}
               onKeyDown={pending ? undefined : openNoteMenu}
-              title={displayTitle}
+              title={
+                isDefaultBookmark
+                  ? `${displayTitle} · ${t("tasks.defaultBookmarkNoteBadge")}`
+                  : displayTitle
+              }
             >
-              <FileText className="task-nav-child-icon" aria-hidden="true" />
+              {isDefaultBookmark ? (
+                <Bookmark
+                  className="task-nav-child-icon"
+                  aria-hidden="true"
+                />
+              ) : (
+                <FileText
+                  className="task-nav-child-icon"
+                  aria-hidden="true"
+                />
+              )}
               {label}
               {unsaved && (
                 <span className="task-unsaved-dot" title={t("tasks.unsaved")} />
@@ -393,6 +436,15 @@ function TaskNoteRow({
               }}
             >
               {t("tasks.renameNote")}
+            </ContextMenu.Item>
+          )}
+          {note.state === "active" && (
+            <ContextMenu.Item onSelect={onToggleDefaultBookmark}>
+              {t(
+                isDefaultBookmark
+                  ? "tasks.unsetDefaultBookmarkNote"
+                  : "tasks.setDefaultBookmarkNote",
+              )}
             </ContextMenu.Item>
           )}
           <ContextMenu.Item

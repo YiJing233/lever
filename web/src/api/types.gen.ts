@@ -765,6 +765,7 @@ export interface WorksSnapshot {
   sources: TaskSource[];
   reminderSettings: TaskReminderSettings;
   dispatchSettings: TaskDispatchSettings;
+  bookmarkNoteId?: string;
   agentQueues?: { [key: string]: AgentTaskQueueSettings};
   triageSnapshot?: TaskTriageSnapshot;
   notesError?: string;
@@ -773,6 +774,9 @@ export interface NoteHandover {
   agentId?: string;
   chatId?: string;
   oneClick?: boolean;
+}
+export interface BookmarkNoteSettings {
+  noteId?: string;
 }
 export interface TaskNotesDirectory {
   path: string;
