@@ -239,6 +239,7 @@ export function ModelPicker({
   onChange,
   open,
   onOpenChange,
+  initialFocus = "search",
   onReturnToComposer,
   onConfigureRuntime,
   disabled,
@@ -254,6 +255,7 @@ export function ModelPicker({
   effortHabit?: EffortSource;
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  initialFocus?: "search" | "effort";
   onReturnToComposer?: () => void;
   onConfigureRuntime?: () => void;
   onChange: (
@@ -551,6 +553,15 @@ export function ModelPicker({
         align="end"
         aria-label={label ?? t("models.choose")}
         onOpenAutoFocus={(event) => {
+          if (initialFocus === "effort" && effortList.current) {
+            event.preventDefault();
+            const target =
+              effortList.current.querySelector<HTMLButtonElement>(
+                '[data-state="on"], [aria-checked="true"]',
+              ) ?? effortList.current.querySelector<HTMLButtonElement>("button");
+            (target ?? effortList.current).focus();
+            return;
+          }
           if (input.current) {
             event.preventDefault();
             input.current.focus();

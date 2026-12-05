@@ -408,6 +408,7 @@ export function SettingsPage({
   providerTarget,
   generalTarget,
   changeActionsTarget,
+  shortcutsTarget,
   updatesTarget,
   usageStatsTarget,
   desktopUpdates,
@@ -435,6 +436,7 @@ export function SettingsPage({
   providerTarget?: { id?: string; pluginId?: string };
   generalTarget?: number;
   changeActionsTarget?: number;
+  shortcutsTarget?: number;
   updatesTarget?: number;
   usageStatsTarget?: number;
   desktopUpdates?: DesktopUpdatesController;
@@ -446,17 +448,22 @@ export function SettingsPage({
   const providers = useProviders();
   const { preferences, updatePreferences } = usePreferences();
   const shortcuts = useComposerShortcuts();
-  const keybindingGroups = shortcutGroups(preferences.shortcutOverrides);
+  const keybindingGroups = shortcutGroups(
+    preferences.shortcutOverrides,
+    preferences.shortcutWhenOverrides,
+  );
   const [section, setSection] = useState<Section>(
     providerTarget
       ? "providers"
-      : changeActionsTarget
-        ? "changeActions"
-        : usageStatsTarget
-          ? "usageStats"
-          : updatesTarget && isMyGo()
-            ? "updates"
-            : "general",
+      : shortcutsTarget
+        ? "shortcuts"
+        : changeActionsTarget
+          ? "changeActions"
+          : usageStatsTarget
+            ? "usageStats"
+            : updatesTarget && isMyGo()
+              ? "updates"
+              : "general",
   );
   const [providerId, setProviderId] = useState(providerTarget?.id);
   const [providerPlugin, setProviderPlugin] = useState(
@@ -473,6 +480,13 @@ export function SettingsPage({
       if (innerWidth < 760) setSidebar(false);
     }
   }, [providerTarget]);
+  useEffect(() => {
+    if (shortcutsTarget) {
+      setSection("shortcuts");
+      setSearch("");
+      if (innerWidth < 760) setSidebar(false);
+    }
+  }, [shortcutsTarget]);
   useEffect(() => {
     if (updatesTarget && isMyGo()) {
       setSection("updates");

@@ -59,7 +59,11 @@ export function DesktopTitlebar({
       focusFrom,
     }: { label?: string; focusFrom?: MenuName } = {},
   ) {
-    const shortcut = binding(preferences.shortcutOverrides, command);
+    const shortcut = binding(
+      preferences.shortcutOverrides,
+      command,
+      preferences.shortcutWhenOverrides,
+    );
     return (
       <Menubar.Item
         className="desktop-menu-item"

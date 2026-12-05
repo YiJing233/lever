@@ -122,7 +122,16 @@ import {
   pasteAsTextShortcut,
 } from "@/features/settings/shortcuts";
 import { ContextMeter } from "./ContextMeter";
+import { modelSelection } from "./useComposerModel";
+import { registerComposerHandle } from "@/components/workbench/commandBridge";
 import { PermissionMenu } from "@/features/runtime/Permissions";
+import {
+  modelSpeeds,
+  resolveModelSpeed,
+  withSpeed,
+  type SpeedTier,
+} from "@/features/runtime/speed";
+import { directoryName } from "@/lib/paths";
 import {
   resolveAgentPermissionForCatalog,
   usePermissionMapping,
@@ -136,7 +145,11 @@ import {
   useRuntimePreferences,
 } from "@/features/runtime/runtimePreferences";
 import { WorkingDirectoryPicker } from "@/features/worktrees/WorkingDirectoryPicker";
-import { availableGroup, useWorkingCopies } from "@/features/worktrees/queries";
+import {
+  availableGroup,
+  groupSummary,
+  useWorkingCopies,
+} from "@/features/worktrees/queries";
 import { primaryDirectory } from "@/features/worktrees/scope";
 import { canPauseReply, interruptReply, recoverRun } from "./runControls";
 
@@ -265,6 +278,8 @@ export const Composer = memo(function Composer({
   const replaceRunId = draft.editing?.sent ? draft.editing.runId : undefined;
   const editingSent = !!replaceRunId;
   const [modelOpen, setModelOpen] = useState(false);
+  const [modelFocus, setModelFocus] = useState<"search" | "effort">("search");
+  const [permissionOpen, setPermissionOpen] = useState(false);
   const [actionMenu, setActionMenu] = useState<ComposerBrowser | null>(null);
   const actionsId = useId();
   const [uploading, setUploading] = useState(false);
@@ -274,6 +289,8 @@ export const Composer = memo(function Composer({
   useEffect(() => {
     setActionMenu(null);
     setModelOpen(false);
+    setModelFocus("search");
+    setPermissionOpen(false);
   }, [key, actionsDisabled]);
   const [dragging, setDragging] = useState(false);
   const dragDepth = useRef(0);
@@ -1520,6 +1537,173 @@ export const Composer = memo(function Composer({
       }));
     }
   }
+  const applyPermissionChoice = (nextPermission: string) => {
+    if (livePermissionRun && !nextTurnOnly(nextPermission)) {
+      changeRunPermission.mutate({
+        run: livePermissionRun,
+        permission: nextPermission,
+      });
+    } else {
+      selectPermission(nextPermission);
+    }
+  };
+  const currentCommandHandle = {
+    snapshot: () => {
+      const availableCopies = choosingDirectory && !archived
+        ? (copies.data?.filter(availableGroup) ?? [])
+        : [];
+      const canPickDirectory =
+        choosingDirectory && !archived && (Boolean(copyId) || availableCopies.length > 0);
+      const originalPath = primaryDirectory(profile);
+      const directories = canPickDirectory
+        ? [
+            {
+              id: undefined as string | undefined,
+              label: t("worktrees.defaultScope"),
+              detail: t("worktrees.startsIn", { name: directoryName(originalPath) }),
+              selected: !copyId,
+            },
+            ...availableCopies.map((item) => ({
+              id: item.id,
+              label: item.name || t("worktrees.group"),
+              detail: groupSummary(item),
+              selected: copyId === item.id,
+            })),
+          ]
+        : [];
+      const efforts =
+        model && !model.requiresVersion ? model.efforts : [];
+      const speeds =
+        model && !model.requiresVersion ? modelSpeeds(model) : [];
+      const effectiveEffort = model
+        ? modelSelection(selection, model).effort
+        : selection.effort;
+      const effectiveSpeed: SpeedTier = model
+        ? resolveModelSpeed(selection, model)
+        : "";
+      const currentPermission =
+        (!deferPermission && livePermissionRun?.selection.permission) ||
+        permission;
+      return {
+        agentId,
+        provider: selection.provider,
+        providerType: runtime?.type,
+        modelId: selection.model,
+        modelName: model?.name || selection.model || t("composer.command.model"),
+        effort: effectiveEffort,
+        efforts,
+        speed: effectiveSpeed,
+        speeds,
+        permission: currentPermission,
+        permissionActiveValue: matchingRun?.selection.permission,
+        permissionNextTurn: running && (!livePermissionRun || !!deferPermission),
+        permissionPending: changeRunPermission.isPending,
+        permissionMutable: Boolean(livePermissionRun),
+        permissions: catalog.data?.permissions ?? [],
+        legacyPermissions: catalog.data?.legacyPermissions ?? [],
+        permissionNextTurnOnly: (permissionId: string) =>
+          Boolean(nextTurnOnly(permissionId)),
+        canPickDirectory,
+        directories,
+        comparisonMode: Boolean(comparisonAgents),
+        canCompare: Boolean(comparisonAgents || canStartComparison),
+        archived: Boolean(archived),
+        sending,
+        empty: effectivePromptEmpty,
+        running: Boolean(running && activeRun && activeRun.status !== "unknown"),
+        canPause,
+        cancelling: interrupt.isPending || activeRun?.status === "cancelling",
+        interruptLabel,
+      };
+    },
+    openModelPicker: (focusEffort = false) => {
+      if (comparisonAgents || sending || changeRunPermission.isPending) return;
+      if (focusEffort && !(model && !model.requiresVersion && model.efforts.length)) {
+        toast.info(
+          t("commands.effortUnsupported", {
+            model: model?.name || selection.model || t("composer.command.model"),
+          }),
+        );
+        return;
+      }
+      setPermissionOpen(false);
+      setModelFocus(focusEffort ? "effort" : "search");
+      setModelOpen(true);
+    },
+    openPermissionMenu: () => {
+      if (comparisonAgents || sending || archived || changeRunPermission.isPending)
+        return;
+      if (!catalog.data?.permissions?.length) {
+        toast.info(t("commands.permissionUnsupported"));
+        return;
+      }
+      setModelOpen(false);
+      setPermissionOpen(true);
+    },
+    setEffort: (effort: string) => {
+      if (!model || model.requiresVersion || !model.efforts.includes(effort)) return;
+      const next = { ...modelSelection(selection, model), effort };
+      setSelection(next, permissionSource);
+      rememberModel(agentId, next, undefined, model.efforts);
+      if (!draft.editing) void persistAgentSelection(agentId, next);
+    },
+    setSpeed: (speed: SpeedTier) => {
+      if (!model || model.requiresVersion) return;
+      const next = withSpeed(selection, speed);
+      setSelection(next, permissionSource);
+      rememberModel(agentId, next, undefined, model.efforts);
+      if (!draft.editing) void persistAgentSelection(agentId, next);
+    },
+    setPermission: (nextPermission: string) => {
+      if (sending || archived || changeRunPermission.isPending) return;
+      applyPermissionChoice(nextPermission);
+    },
+    setDirectory: (workingCopyId: string | undefined) => {
+      if (!choosingDirectory || archived || sending) return;
+      setDraft((current) => ({ ...current, workingCopyId }));
+    },
+    toggleComparison: () => {
+      if (sending || archived) return;
+      chooseCommand("compare");
+      textbox.current?.focus();
+    },
+    stopRun: () => {
+      if (
+        !running ||
+        !activeRun ||
+        activeRun.status === "unknown" ||
+        interrupt.isPending ||
+        activeRun.status === "cancelling"
+      )
+        return;
+      interrupt.mutate(activeRun);
+    },
+    focusInput: () => {
+      textbox.current?.focus();
+    },
+  };
+  const commandHandleRef = useRef(currentCommandHandle);
+  commandHandleRef.current = currentCommandHandle;
+  useEffect(() => {
+    if (visible === false || compact) return;
+    return registerComposerHandle({
+      element: () => composerRoot.current,
+      snapshot: () => commandHandleRef.current.snapshot(),
+      openModelPicker: (focusEffort) =>
+        commandHandleRef.current.openModelPicker(focusEffort),
+      openPermissionMenu: () => commandHandleRef.current.openPermissionMenu(),
+      setEffort: (effort) => commandHandleRef.current.setEffort(effort),
+      setSpeed: (speed) => commandHandleRef.current.setSpeed(speed),
+      setPermission: (nextPermission) =>
+        commandHandleRef.current.setPermission(nextPermission),
+      setDirectory: (workingCopyId) =>
+        commandHandleRef.current.setDirectory(workingCopyId),
+      toggleComparison: () => commandHandleRef.current.toggleComparison(),
+      stopRun: () => commandHandleRef.current.stopRun(),
+      focusInput: () => commandHandleRef.current.focusInput(),
+    });
+  }, [visible, compact]);
+
   return (
     <div
       ref={composerRoot}
@@ -2121,14 +2305,9 @@ export const Composer = memo(function Composer({
                           livePermissionRun?.selection.permission) ||
                         permission
                       }
-                      onChange={(permission) => {
-                        if (livePermissionRun && !nextTurnOnly(permission))
-                          changeRunPermission.mutate({
-                            run: livePermissionRun,
-                            permission,
-                          });
-                        else selectPermission(permission);
-                      }}
+                      open={permissionOpen}
+                      onOpenChange={setPermissionOpen}
+                      onChange={applyPermissionChoice}
                       disabled={sending || archived}
                       pending={changeRunPermission.isPending}
                       nextTurn={
@@ -2143,7 +2322,11 @@ export const Composer = memo(function Composer({
                       catalog={catalog}
                       cwd={cwd}
                       open={modelOpen}
-                      onOpenChange={setModelOpen}
+                      initialFocus={modelFocus}
+                      onOpenChange={(next) => {
+                        setModelOpen(next);
+                        if (!next) setModelFocus("search");
+                      }}
                       onReturnToComposer={() => textbox.current?.focus()}
                       onConfigureRuntime={configureRuntime}
                       value={selection}

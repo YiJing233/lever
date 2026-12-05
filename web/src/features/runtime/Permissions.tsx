@@ -53,7 +53,7 @@ export function permissionLabel(
     : t("permissions.default");
 }
 
-function permissionDetail(
+export function permissionDetail(
   t: TFunction,
   providerType: string | undefined,
   { id, description }: PermissionInfo,
@@ -174,6 +174,8 @@ export function PermissionMenu({
   compact,
   side = "top",
   align = "end",
+  open,
+  onOpenChange,
   className,
   id,
 }: PermissionProps & {
@@ -186,6 +188,8 @@ export function PermissionMenu({
   compact?: boolean;
   side?: "top" | "bottom";
   align?: "start" | "center" | "end";
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
   className?: string;
   id?: string;
 }) {
@@ -205,7 +209,7 @@ export function PermissionMenu({
     ? fullAccess
     : permissionAppearance(selected);
   return (
-    <DropdownMenu>
+    <DropdownMenu open={open} onOpenChange={onOpenChange}>
       <DropdownMenuTrigger asChild>
         {showLabel ? (
           <Button

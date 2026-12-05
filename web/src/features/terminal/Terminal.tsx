@@ -14,6 +14,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { toast } from "sonner";
+import { registerTerminalHandle } from "@/components/workbench/commandBridge";
 import { Button } from "@/components/ui/button";
 import TerminalPane from "./TerminalPane";
 
@@ -165,6 +166,43 @@ export default function Terminal({
       setClosing(false);
     }
   }
+
+  const handleRef = useRef({
+    canSplit: () => !atSplitLimit && !closing && !closingTab,
+    canClose: () => !closing && !closingTab,
+    splitRight: () => split("right"),
+    splitDown: () => split("down"),
+    newTerminal: () => onNew(),
+    closePane: () => {
+      void closePane();
+    },
+    focus: () => focusInput.current?.(),
+  });
+  handleRef.current = {
+    canSplit: () => !atSplitLimit && !closing && !closingTab,
+    canClose: () => !closing && !closingTab,
+    splitRight: () => split("right"),
+    splitDown: () => split("down"),
+    newTerminal: () => onNew(),
+    closePane: () => {
+      void closePane();
+    },
+    focus: () => focusInput.current?.(),
+  };
+  useEffect(
+    () =>
+      registerTerminalHandle({
+        element: () => panel.current,
+        canSplit: () => handleRef.current.canSplit(),
+        canClose: () => handleRef.current.canClose(),
+        splitRight: () => handleRef.current.splitRight(),
+        splitDown: () => handleRef.current.splitDown(),
+        newTerminal: () => handleRef.current.newTerminal(),
+        closePane: () => handleRef.current.closePane(),
+        focus: () => handleRef.current.focus(),
+      }),
+    [],
+  );
 
   const actions = [
     {

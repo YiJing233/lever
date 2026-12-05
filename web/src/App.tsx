@@ -235,12 +235,29 @@ import {
   type WorkspaceTool,
 } from "@/features/settings/Preferences";
 import {
-  availableShortcuts,
+  hasVisibleTerminal,
+  readRecentCommands,
+  recordRecentCommand,
+  resolveComposerHandle,
+  resolveTerminalHandle,
+} from "@/components/workbench/commandBridge";
+import {
+  buildWorkbenchCommands,
+  cycleComposerEffort,
+  cycleComposerPermission,
+} from "@/components/workbench/workbenchCommands";
+import { automationsQuery } from "@/features/automations/automationsQuery";
+import {
   binding,
-  defaultShortcut,
+  isCommandPaletteOpen,
   isDesktop,
+  isMac,
+  isPlainCtrlShortcut,
+  matchShortcutCommand,
+  readDomFocusContext,
   tabNumber,
   useShortcutListener,
+  type ShortcutContext,
 } from "@/features/settings/shortcuts";
 
 import {
@@ -548,6 +565,7 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
   }>({ open: false });
   const [updatesTarget, setUpdatesTarget] = useState(0);
   const [usageStatsTarget, setUsageStatsTarget] = useState(0);
+  const [shortcutsTarget, setShortcutsTarget] = useState(0);
   const openGeneralSettings = useCallback(() => {
     setProviderTarget(undefined);
     setGeneralSettingsTarget((count) => count + 1);
@@ -563,6 +581,11 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
     setUsageStatsTarget((count) => count + 1);
     setPage("settings");
   }, []);
+  const openShortcutSettings = useCallback(() => {
+    setProviderTarget(undefined);
+    setShortcutsTarget((count) => count + 1);
+    setPage("settings");
+  }, []);
   const desktopUpdates = useDesktopUpdates({
     onOpenUpdates: openUpdatesSettings,
     viewingUpdates: page === "settings",
@@ -574,11 +597,22 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
   const onTaskLocated = useCallback(() => setRevealTask(undefined), []);
   const [forward, setForward] = useState<MessageQuote>();
   const [workspaceSearch, setWorkspaceSearch] = useState<{
+    key: number;
     type: SearchType;
     scope?: SearchScope;
+    initialQuery?: string;
+    initialSubViewId?: string;
     fileSource?: AgentFileSource;
     returnFocus: HTMLElement | null;
   }>();
+  const [recentCommandIds, setRecentCommandIds] = useState<string[]>(() =>
+    readRecentCommands(),
+  );
+  const paletteAutomations = useQuery({
+    ...automationsQuery,
+    enabled: !isHub && Boolean(workspaceSearch),
+    retry: false,
+  });
   const [remoteNavTarget, setRemoteNavTarget] = useState<{
     key: string;
     chatId?: string;
@@ -1320,18 +1354,25 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
   function showWorkspaceSearch({
     type = "all",
     scope,
+    initialQuery = "",
+    initialSubViewId,
     trigger = document.activeElement,
   }: {
     type?: SearchType;
     scope?: SearchScope;
+    initialQuery?: string;
+    initialSubViewId?: string;
     trigger?: Element | null;
   } = {}) {
     const sessionId = searchTab
       ? (searchTab.sessionId ?? searchTab.diff?.sessionId ?? selectedSessionId)
       : undefined;
-    setWorkspaceSearch({
+    setWorkspaceSearch((current) => ({
+      key: (current?.key ?? 0) + 1,
       type,
       scope,
+      initialQuery,
+      initialSubViewId,
       fileSource:
         !scope && agent
           ? {
@@ -1342,7 +1383,7 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
             }
           : undefined,
       returnFocus: trigger instanceof HTMLElement ? trigger : null,
-    });
+    }));
   }
   function canPreviewConversation(tab: WorkspaceTab) {
     if (tab.kind === "chats") return false;
@@ -2662,63 +2703,59 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
     return true;
   }
 
-  useShortcutListener((shortcut, event) => {
-    if (
-      event.target instanceof Element &&
-      event.target.closest(".xterm") &&
-      !event.metaKey &&
-      shortcut !== "ctrl+f4"
-    )
+  function openWorkspaceTool(tool: WorkspaceTool, focus = false) {
+    if (!agent) return;
+    if (hubAllowedTools && !hubAllowedTools.includes(tool)) return;
+    if (tool === "diff") {
+      if (!canOpenDiff) return;
+      const baseTab = contextualTool(toolTab("diff"), activeTab);
+      const existing = workspace.tabs.find((tab) => tab.id === baseTab.id);
+      const pane = existing ? paneOf(existing) : companionPane(workspace.tabs);
+      openTab(existing ?? baseTab, agent.id, pane);
+      if (existing) focusWorkspaceTab(existing.id);
       return;
-    const command = availableShortcuts.find(
-      (item) => binding(preferences.shortcutOverrides, item) === shortcut,
-    );
-    if (command === "openSettings") {
-      openSettings();
-      return true;
     }
-    if (!overview.isSuccess) return;
-    if (command === "search" || command === "quickSearch") {
-      showWorkspaceSearch({
-        type: command === "quickSearch" ? quickSearchType(searchTab) : "all",
-      });
-      return true;
-    }
-    if (page !== "agents") return;
-    if (command === "toggleSidebar") {
-      if (
-        shortcut === defaultShortcut("toggleSidebar") &&
-        event.target instanceof Element &&
-        event.target.closest(
-          'input, textarea, [contenteditable="true"], .monaco-editor',
-        )
-      )
+    if (tool === "terminal") {
+      const existing =
+        workspace.tabs.find(
+          (tab) => tab.kind === "terminal" && paneOf(tab) === activePane,
+        ) ?? workspace.tabs.find((tab) => tab.kind === "terminal");
+      if (existing) {
+        selectTab(existing.id);
+        focusPane(paneOf(existing));
+        if (focus) {
+          requestAnimationFrame(() =>
+            resolveTerminalHandle(paneOf(existing))?.focus(),
+          );
+        }
         return;
-      toggleAgentSidebar();
-      return true;
+      }
     }
-    if (command === "reopenTab") {
-      reopenWorkspaceTab();
-      return true;
+    const created = contextualTool(toolTab(tool), activeTab);
+    const existing =
+      tool === "terminal" || tool === "browser"
+        ? undefined
+        : workspace.tabs.find((tab) => tab.id === created.id);
+    const pane = existing ? paneOf(existing) : companionPane(workspace.tabs);
+    openTab(existing ?? created, agent.id, pane);
+    if (tool === "terminal" && focus) {
+      requestAnimationFrame(() => resolveTerminalHandle(pane)?.focus());
     }
-    if (!agent && !sharedWorkspace) return;
-    switch (command) {
-      case "closeTab":
-        if (activeTab) closeWorkspaceTab(activeTab.id);
-        return true;
-      case "newChat":
-        if (!agent) return;
-        if (!agent.archived) openNewWorkspaceChat(agent.id);
-        return true;
-      case "find":
-        return findInCurrentConversation();
-    }
-    const number = isDesktop ? tabNumber(shortcut) : undefined;
-    if (!number && command !== "previousTab" && command !== "nextTab") return;
+  }
+
+  function openNewTerminalTab() {
+    if (!agent) return;
+    if (hubAllowedTools && !hubAllowedTools.includes("terminal")) return;
+    const created = contextualTool(toolTab("terminal"), activeTab);
+    const pane = companionPane(workspace.tabs);
+    openTab(created, agent.id, pane);
+    requestAnimationFrame(() => resolveTerminalHandle(pane)?.focus());
+  }
+
+  function switchPaneTab(offset: -1 | 1, number?: number) {
     const tabs = workspace.tabs.filter((tab) => paneOf(tab) === activePane);
     if (!tabs.length) return true;
     const index = tabs.findIndex((tab) => tab.id === activeTab?.id);
-    const offset = command === "previousTab" ? -1 : 1;
     const next =
       tabs[number ? number - 1 : (index + offset + tabs.length) % tabs.length];
     if (next) {
@@ -2726,7 +2763,294 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
       focusWorkspaceTab(next.id);
     }
     return true;
-  });
+  }
+
+  function focusOtherWorkspacePane() {
+    if (!split || maximized) return;
+    const nextPane: Pane = activePane === "side" ? "main" : "side";
+    focusPane(nextPane);
+    const nextTab = nextPane === "side" ? sideTab : mainTab;
+    if (nextTab) focusWorkspaceTab(nextTab.id);
+  }
+
+  useShortcutListener(
+    (shortcut, event) => {
+      const overrides = preferences.shortcutOverrides;
+      const whenOverrides = preferences.shortcutWhenOverrides;
+
+      if (isCommandPaletteOpen()) {
+        const searchKey = binding(overrides, "search", whenOverrides);
+        const paletteKey = binding(overrides, "commandPalette", whenOverrides);
+        if (shortcut === searchKey) {
+          setWorkspaceSearch(undefined);
+          return true;
+        }
+        if (shortcut === paletteKey) {
+          if (
+            workspaceSearch?.type === "command" &&
+            !workspaceSearch.initialSubViewId
+          ) {
+            setWorkspaceSearch(undefined);
+          } else if (overview.isSuccess) {
+            showWorkspaceSearch({
+              type: "command",
+              trigger: workspaceSearch?.returnFocus ?? null,
+            });
+          }
+          return true;
+        }
+        return false;
+      }
+
+      const focusCtx = readDomFocusContext(event.target);
+      const hasWorkspace = page === "agents" && Boolean(agent || sharedWorkspace);
+      const composerHandle =
+        page === "agents"
+          ? resolveComposerHandle(activePane, event.target)
+          : undefined;
+      const composerSnap = composerHandle?.snapshot();
+      const ctx: ShortcutContext = {
+        ...focusCtx,
+        onAgentsPage: page === "agents",
+        hasWorkspace,
+        sidePaneOpen: hasWorkspace && split,
+        terminalOpen: hasWorkspace && hasVisibleTerminal(),
+        canOpenDiff:
+          hasWorkspace &&
+          canOpenDiff &&
+          (!hubAllowedTools || hubAllowedTools.includes("diff")),
+        hasActiveComposer: Boolean(composerHandle && composerSnap),
+        composerEmpty: Boolean(composerSnap?.empty),
+        turnRunning: Boolean(composerSnap?.running),
+        canPickDirectory: Boolean(composerSnap?.canPickDirectory),
+        comparisonMode: Boolean(composerSnap?.comparisonMode),
+        isDesktop,
+        isWeb: !isDesktop,
+        isMac,
+      };
+
+      const command = matchShortcutCommand(
+        shortcut,
+        overrides,
+        whenOverrides,
+        ctx,
+      );
+      if (command) {
+        switch (command) {
+          case "openSettings":
+            openSettings();
+            return true;
+          case "openShortcutSettings":
+            openShortcutSettings();
+            return true;
+          case "goAgents":
+            setPage("agents");
+            return true;
+          case "goTasks":
+            if (!isHub) {
+              setTasksOpened(true);
+              setPage("tasks");
+            }
+            return true;
+          case "goAutomations":
+            if (!isHub) setPage("automations");
+            return true;
+          case "goSkills":
+            if (!isHub) setPage("skills");
+            return true;
+          case "goPlugins":
+            if (!isHub) setPage("plugins");
+            return true;
+          case "toggleTheme":
+            setTheme(dark ? "light" : "dark");
+            return true;
+          case "toggleContextUsage":
+            updatePreferences({
+              showContextUsage: !preferences.showContextUsage,
+            });
+            return true;
+          case "toggleSendShortcut":
+            updatePreferences({
+              sendShortcut:
+                preferences.sendShortcut === "enter" ? "mod-enter" : "enter",
+            });
+            return true;
+          case "toggleFollowUpBehavior":
+            updatePreferences({
+              followUpBehavior:
+                preferences.followUpBehavior === "steer" ? "queue" : "steer",
+            });
+            return true;
+          case "search":
+          case "quickSearch":
+            if (!overview.isSuccess) return;
+            showWorkspaceSearch({
+              type:
+                command === "quickSearch" ? quickSearchType(searchTab) : "all",
+            });
+            return true;
+          case "commandPalette":
+            if (!overview.isSuccess) return;
+            showWorkspaceSearch({ type: "command" });
+            return true;
+          case "pickSpeed":
+          case "pickDirectory":
+          case "runAutomation":
+          case "pickTheme":
+          case "pickChatWidth":
+          case "pickChatFontSize":
+            if (!overview.isSuccess) return;
+            if (command === "runAutomation" && isHub) return;
+            if (command === "pickSpeed" && !composerSnap?.speeds.length) {
+              toast.info(t("commands.speedUnsupported"));
+              return true;
+            }
+            if (command === "pickDirectory" && !composerSnap?.canPickDirectory)
+              return;
+            showWorkspaceSearch({
+              type: "command",
+              initialSubViewId: command,
+            });
+            return true;
+          case "pickModel":
+            if (!composerHandle) return;
+            composerHandle.openModelPicker(false);
+            return true;
+          case "pickEffort":
+            if (!composerHandle) return;
+            composerHandle.openModelPicker(true);
+            return true;
+          case "cycleEffort":
+            if (!composerHandle) return;
+            cycleComposerEffort(composerHandle, t);
+            return true;
+          case "pickPermission":
+            if (!composerHandle) return;
+            composerHandle.openPermissionMenu();
+            return true;
+          case "cyclePermission":
+            if (!composerHandle) return;
+            cycleComposerPermission(composerHandle, t);
+            return true;
+          case "toggleComparison":
+            if (!composerHandle || !composerSnap?.canCompare) return;
+            composerHandle.toggleComparison();
+            return true;
+          case "stopRun":
+            if (!composerHandle || !composerSnap?.running) return;
+            composerHandle.stopRun();
+            return true;
+          case "focusComposer":
+            if (!composerHandle) return;
+            composerHandle.focusInput();
+            return true;
+          case "toggleSidebar":
+            if (page !== "agents") return;
+            toggleAgentSidebar();
+            return true;
+          case "reopenTab":
+            if (page !== "agents") return;
+            reopenWorkspaceTab();
+            return true;
+          case "closeTab":
+            if (!hasWorkspace) return;
+            if (activeTab) closeWorkspaceTab(activeTab.id);
+            return true;
+          case "newChat":
+            if (!agent || page !== "agents") return;
+            if (!agent.archived) openNewWorkspaceChat(agent.id);
+            return true;
+          case "find":
+            if (!hasWorkspace) return;
+            return findInCurrentConversation();
+          case "previousTab":
+            if (!hasWorkspace) return;
+            return switchPaneTab(-1);
+          case "nextTab":
+            if (!hasWorkspace) return;
+            return switchPaneTab(1);
+          case "openTerminal":
+            if (!agent) return;
+            openWorkspaceTool("terminal", true);
+            return true;
+          case "openDiff":
+            if (!agent || !canOpenDiff) return;
+            openWorkspaceTool("diff");
+            return true;
+          case "openFiles":
+            if (!agent) return;
+            openWorkspaceTool("files");
+            return true;
+          case "openBrowser":
+            if (!agent) return;
+            openWorkspaceTool("browser");
+            return true;
+          case "openNotes":
+            if (!agent) return;
+            openWorkspaceTool("notes");
+            return true;
+          case "openProfile":
+            if (!agent) return;
+            openWorkspaceTool("profile");
+            return true;
+          case "newTerminal":
+            if (!agent) return;
+            openNewTerminalTab();
+            return true;
+          case "terminalSplitRight": {
+            const term = resolveTerminalHandle(activePane, event.target);
+            if (!term) return;
+            if (!term.canSplit()) {
+              toast.info(t("terminal.splitLimit", { count: 4 }));
+              return true;
+            }
+            term.splitRight();
+            return true;
+          }
+          case "terminalSplitDown": {
+            const term = resolveTerminalHandle(activePane, event.target);
+            if (!term) return;
+            if (!term.canSplit()) {
+              toast.info(t("terminal.splitLimit", { count: 4 }));
+              return true;
+            }
+            term.splitDown();
+            return true;
+          }
+          case "terminalClosePane": {
+            const term = resolveTerminalHandle(activePane, event.target);
+            if (!term) return;
+            term.closePane();
+            return true;
+          }
+          case "toggleSidePane":
+            if (!agent) return;
+            if (!sideTab) {
+              toast.info(t("commands.noSideTabs"));
+              return true;
+            }
+            toggleSidePane();
+            return true;
+          case "toggleMaximizeSidePane":
+            if (!agent || !split) return;
+            toggleSideMaximized();
+            return true;
+          case "focusOtherPane":
+            if (!agent || !split || maximized) return;
+            focusOtherWorkspacePane();
+            return true;
+        }
+      }
+
+      if (focusCtx.terminalFocus && isPlainCtrlShortcut(shortcut)) return;
+      if (!overview.isSuccess || !hasWorkspace) return;
+      const number = isDesktop ? tabNumber(shortcut) : undefined;
+      if (!number) return;
+      return switchPaneTab(1, number);
+    },
+    true,
+    { allowWhenPaletteOpen: true },
+  );
 
   function openFile(
     file: FileSelection & { source?: SkillFileSource | HostFileSource },
@@ -4422,8 +4746,103 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
           </MotionConfig>
           {workspaceSearch && overview.data && (
             <WorkspaceSearch
+              key={workspaceSearch.key}
               initialType={workspaceSearch.type}
               initialScope={workspaceSearch.scope}
+              initialQuery={workspaceSearch.initialQuery}
+              initialSubViewId={workspaceSearch.initialSubViewId}
+              commands={buildWorkbenchCommands({
+                t,
+                page,
+                isHub,
+                agent,
+                agents: overview.data.agents,
+                hasWorkspace: Boolean(agent || sharedWorkspace),
+                canOpenDiff,
+                allowedTools: hubAllowedTools,
+                sidebarOpen: sidebar,
+                split,
+                hasSideTab: Boolean(sideTab),
+                maximized,
+                hasActiveTab: Boolean(activeTab),
+                canReopenTab: closedTabs.current.length > 0,
+                pluginWorkspaceTabs: pluginViews.workspaceTabs,
+                pluginPrimaryViews: pluginViews.primary,
+                automations: paletteAutomations.data,
+                automationsLoading: paletteAutomations.isPending,
+                composer:
+                  page === "agents"
+                    ? resolveComposerHandle(
+                        activePane,
+                        workspaceSearch.returnFocus,
+                      )
+                    : undefined,
+                terminal:
+                  page === "agents"
+                    ? resolveTerminalHandle(
+                        activePane,
+                        workspaceSearch.returnFocus,
+                      )
+                    : undefined,
+                theme,
+                dark,
+                chatWidth: preferences.chatWidth,
+                chatFontSize: preferences.chatFontSize,
+                showContextUsage: preferences.showContextUsage,
+                sendShortcut: preferences.sendShortcut,
+                followUpBehavior: preferences.followUpBehavior,
+                shortcutOverrides: preferences.shortcutOverrides,
+                shortcutWhenOverrides: preferences.shortcutWhenOverrides,
+                actions: {
+                  setPage: (nextPage) => {
+                    if (nextPage === "tasks") setTasksOpened(true);
+                    setPage(nextPage);
+                  },
+                  openPluginPrimary: (item) =>
+                    setPage(pluginPrimaryPage(item.pluginId, item.view.id)),
+                  openPluginWorkspace: (item) =>
+                    openPluginWorkspaceTab(item.pluginId, item.view.id),
+                  openSettings,
+                  openShortcutSettings,
+                  openTool: openWorkspaceTool,
+                  openNewTerminal: openNewTerminalTab,
+                  openDiff: () => openWorkspaceTool("diff"),
+                  newChat: () => {
+                    if (agent && !agent.archived) openNewWorkspaceChat(agent.id);
+                  },
+                  find: () => {
+                    findInCurrentConversation();
+                  },
+                  toggleSidebar: toggleAgentSidebar,
+                  toggleSidePane,
+                  toggleMaximizeSidePane: toggleSideMaximized,
+                  focusOtherPane: focusOtherWorkspacePane,
+                  closeTab: () => {
+                    if (activeTab) closeWorkspaceTab(activeTab.id);
+                  },
+                  reopenTab: reopenWorkspaceTab,
+                  previousTab: () => {
+                    switchPaneTab(-1);
+                  },
+                  nextTab: () => {
+                    switchPaneTab(1);
+                  },
+                  setTheme,
+                  setChatWidth: (chatWidth) => updatePreferences({ chatWidth }),
+                  setChatFontSize: (chatFontSize) =>
+                    updatePreferences({ chatFontSize }),
+                  setShowContextUsage: (showContextUsage) =>
+                    updatePreferences({ showContextUsage }),
+                  setSendShortcut: (sendShortcut) =>
+                    updatePreferences({ sendShortcut }),
+                  setFollowUpBehavior: (followUpBehavior) =>
+                    updatePreferences({ followUpBehavior }),
+                },
+              })}
+              recentCommandIds={recentCommandIds}
+              onCommandRun={(id) =>
+                setRecentCommandIds(recordRecentCommand(id))
+              }
               fileSource={workspaceSearch.fileSource}
               overview={overview.data}
               readCursors={readCursors}
@@ -4626,6 +5045,7 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
                   overview={overview}
                   providerTarget={providerTarget}
                   generalTarget={generalSettingsTarget}
+                  shortcutsTarget={shortcutsTarget}
                   updatesTarget={updatesTarget}
                   usageStatsTarget={usageStatsTarget}
                   desktopUpdates={desktopUpdates}

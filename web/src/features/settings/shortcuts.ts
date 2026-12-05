@@ -1,44 +1,67 @@
 import { useEffect, useEffectEvent } from "react";
 import { isMyGo, runtime } from "mygo-runtime";
+import {
+  availableShortcutsForEnv,
+  defaultShortcutForEnv,
+  effectiveWhenExpression,
+  effectiveWhenPreset,
+  findShortcutConflictsForEnv,
+  resolveBindingForEnv,
+  resolveMatchingCommandForEnv,
+  shortcutCatalog,
+  shortcutGroupOrder,
+  shortcutSpecMap,
+  tabShortcuts,
+  webMayInterceptShortcut,
+  type ShortcutCommandSpec,
+  type ShortcutContextTag,
+  type ShortcutEnv,
+  type ShortcutGroupId,
+  type ShortcutOverrides,
+  type ShortcutWhenOverrides,
+  type WorkspaceShortcut,
+} from "./shortcutCatalog";
+import {
+  isCustomWhenPreset,
+  isPlainCtrlShortcut,
+  whenPresets,
+  type CustomWhenPreset,
+  type ShortcutContext,
+  type WhenPreset,
+} from "./shortcutWhen";
+
+export {
+  isCustomWhenPreset,
+  isPlainCtrlShortcut,
+  shortcutCatalog,
+  shortcutGroupOrder,
+  shortcutSpecMap,
+  tabShortcuts,
+  whenPresets,
+  type CustomWhenPreset,
+  type ShortcutCommandSpec,
+  type ShortcutContext,
+  type ShortcutContextTag,
+  type ShortcutGroupId,
+  type ShortcutOverrides,
+  type ShortcutWhenOverrides,
+  type WhenPreset,
+  type WorkspaceShortcut,
+};
 
 export const isDesktop = isMyGo();
 export const isMac = isDesktop
   ? runtime().platform === "darwin"
   : navigator.platform.includes("Mac");
+
+export const shortcutEnv: ShortcutEnv = { isDesktop, isMac };
+
 const mod = isMac ? "meta" : "ctrl";
 const shiftedMod = isMac ? "shift+meta" : "ctrl+shift";
 const modifierOrder = ["ctrl", "alt", "shift", "meta"] as const;
 
-const workspaceShortcuts = {
-  closeTab: isMac ? "meta+w" : "ctrl+f4",
-  reopenTab: `${shiftedMod}+t`,
-  previousTab: isMac ? `${shiftedMod}+[` : "ctrl+pageup",
-  nextTab: isMac ? `${shiftedMod}+]` : "ctrl+pagedown",
-  newChat: `${mod}+n`,
-  search: `${mod}+k`,
-  quickSearch: "meta+p",
-  find: `${mod}+f`,
-  toggleSidebar: `${mod}+b`,
-  openSettings: `${mod}+,`,
-} as const;
-
-export type WorkspaceShortcut = keyof typeof workspaceShortcuts;
-export type ShortcutOverrides = Partial<Record<WorkspaceShortcut, string>>;
-
-export const tabShortcuts = [
-  "closeTab",
-  "reopenTab",
-  "previousTab",
-  "nextTab",
-] as const;
-const desktopOnly = new Set<WorkspaceShortcut>([...tabShortcuts, "newChat"]);
-export const availableShortcuts = (
-  Object.keys(workspaceShortcuts) as WorkspaceShortcut[]
-).filter((command) =>
-  command === "quickSearch"
-    ? isDesktop && isMac
-    : isDesktop || !desktopOnly.has(command),
-);
+export const availableShortcuts: WorkspaceShortcut[] =
+  availableShortcutsForEnv(shortcutEnv);
 
 export const fileSaveShortcut = `${mod}+s`;
 export const fileFindShortcut = `${mod}+f`;
@@ -47,21 +70,118 @@ export const closeWindowShortcut = isMac ? `${shiftedMod}+w` : "alt+f4";
 export const quitShortcut = "meta+q";
 
 export function defaultShortcut(command: WorkspaceShortcut) {
-  return workspaceShortcuts[command];
+  return defaultShortcutForEnv(command, shortcutEnv);
 }
 
 export function binding(
   overrides: ShortcutOverrides,
   command: WorkspaceShortcut,
+  whenOverrides?: ShortcutWhenOverrides,
 ) {
-  const shortcut = defaultShortcut(command);
-  // Existing custom assignments take precedence over newly introduced defaults.
-  return (
-    overrides[command] ??
-    (availableShortcuts.some((other) => overrides[other] === shortcut)
-      ? undefined
-      : shortcut)
+  return resolveBindingForEnv(overrides, command, shortcutEnv, whenOverrides);
+}
+
+export function shortcutWhenPreset(
+  whenOverrides: ShortcutWhenOverrides | undefined,
+  command: WorkspaceShortcut,
+): WhenPreset {
+  return effectiveWhenPreset(whenOverrides, command);
+}
+
+export function shortcutWhen(
+  command: WorkspaceShortcut,
+  whenOverrides?: ShortcutWhenOverrides,
+  presetOverride?: WhenPreset,
+): string {
+  return effectiveWhenExpression(command, whenOverrides, presetOverride);
+}
+
+export function shortcutConflicts(
+  command: WorkspaceShortcut,
+  shortcut: string,
+  whenExpr: string,
+  overrides: ShortcutOverrides,
+  whenOverrides?: ShortcutWhenOverrides,
+) {
+  return findShortcutConflictsForEnv(
+    command,
+    shortcut,
+    whenExpr,
+    overrides,
+    whenOverrides,
+    shortcutEnv,
   );
+}
+
+export function matchShortcutCommand(
+  shortcut: string,
+  overrides: ShortcutOverrides,
+  whenOverrides: ShortcutWhenOverrides | undefined,
+  ctx: ShortcutContext,
+) {
+  return resolveMatchingCommandForEnv(
+    shortcut,
+    overrides,
+    whenOverrides,
+    ctx,
+    shortcutEnv,
+  );
+}
+
+export function webInterceptWarning(shortcut: string | undefined): boolean {
+  return webMayInterceptShortcut(shortcut, shortcutEnv);
+}
+
+export function readDomFocusContext(
+  target: EventTarget | null,
+): Pick<
+  ShortcutContext,
+  | "terminalFocus"
+  | "composerFocus"
+  | "editorFocus"
+  | "editableFocus"
+  | "browserFocus"
+> {
+  const el =
+    target instanceof Element
+      ? target
+      : document.activeElement instanceof Element
+        ? document.activeElement
+        : null;
+  const terminalFocus = Boolean(el?.closest(".xterm"));
+  const editorFocus = !terminalFocus && Boolean(el?.closest(".monaco-editor"));
+  const composerFocus =
+    !terminalFocus &&
+    !editorFocus &&
+    Boolean(
+      el?.closest(".composer") &&
+        el.closest('input, textarea, [contenteditable="true"], .ProseMirror'),
+    );
+  const browserFocus =
+    !terminalFocus &&
+    !editorFocus &&
+    !composerFocus &&
+    Boolean(
+      el?.closest(
+        ".browser-panel, .browser-frame, .hosted-browser-panel, .remote-preview-panel",
+      ),
+    );
+  const editableFocus =
+    !terminalFocus &&
+    (editorFocus ||
+      composerFocus ||
+      Boolean(
+        el?.closest(
+          'input, textarea, [contenteditable="true"], .ProseMirror',
+        ),
+      ));
+  return {
+    terminalFocus,
+    composerFocus,
+    editorFocus,
+    editableFocus,
+    browserFocus,
+  };
 }
 
 const modifierLabels: Record<string, string> = isMac
@@ -105,6 +225,7 @@ export function pressedShortcut(event: KeyboardEvent) {
   if (event.shiftKey && key === "{") key = "[";
   if (event.shiftKey && key === "}") key = "]";
   if (event.shiftKey && key === "+") key = "=";
+  if (event.shiftKey && key === "|") key = "\\";
   if (isMac && event.altKey && !/^[a-z0-9]$/.test(key)) {
     const letter = /^(?:Key|Digit)([A-Z0-9])$/.exec(event.code);
     if (letter) key = letter[1].toLowerCase();
@@ -125,6 +246,9 @@ export function tabNumber(shortcut: string) {
 }
 
 export const tabNumberRange = `${formatShortcut(`${mod}+1`)}–${formatShortcut(`${mod}+9`)}`;
+
+const previousTabDefault = defaultShortcutForEnv("previousTab", shortcutEnv)!;
+const nextTabDefault = defaultShortcutForEnv("nextTab", shortcutEnv)!;
 
 const reservedKeys = new Set([
   fileSaveShortcut,
@@ -150,14 +274,13 @@ const reservedKeys = new Set([
     : ["w", "n", "t", "l", "p", "o"].map((key) => `${mod}+${key}`)),
   ...(isDesktop
     ? []
-    : [
-        `${shiftedMod}+t`,
-        workspaceShortcuts.previousTab,
-        workspaceShortcuts.nextTab,
-      ]),
+    : [`${shiftedMod}+t`, previousTabDefault, nextTabDefault]),
 ]);
 
-export function reservedShortcut(shortcut: string, command: WorkspaceShortcut) {
+export function reservedShortcut(
+  shortcut: string,
+  command: WorkspaceShortcut,
+) {
   return (
     !!tabNumber(shortcut) ||
     reservedKeys.has(shortcut) ||
@@ -165,25 +288,51 @@ export function reservedShortcut(shortcut: string, command: WorkspaceShortcut) {
   );
 }
 
+export function isModalDialogOpen() {
+  return Boolean(
+    document.querySelector(
+      ':is([role="dialog"], [role="alertdialog"])[data-state="open"]',
+    ),
+  );
+}
+
+export function isCommandPaletteOpen() {
+  return Boolean(
+    document.querySelector('[data-workspace-search="open"][data-state="open"]'),
+  );
+}
+
 export function useShortcutListener(
   run: (shortcut: string, event: KeyboardEvent) => boolean | void,
   enabled = true,
+  options?: { allowWhenPaletteOpen?: boolean },
 ) {
   const dispatch = useEffectEvent(run);
+  const allowWhenPaletteOpen = options?.allowWhenPaletteOpen === true;
   useEffect(() => {
     if (!enabled) return;
     function onKeyDown(event: KeyboardEvent) {
       const shortcut = pressedShortcut(event);
-      if (
-        !shortcut ||
-        event.defaultPrevented ||
-        document.querySelector(
-          ':is([role="dialog"], [role="alertdialog"])[data-state="open"]',
-        ) ||
-        (event.target instanceof Element &&
-          event.target.closest('[role="menu"], [role="listbox"]'))
-      )
+      if (!shortcut || event.defaultPrevented) return;
+      const openDialog = document.querySelector(
+        ':is([role="dialog"], [role="alertdialog"])[data-state="open"]',
+      );
+      if (openDialog) {
+        const onlyPalette =
+          allowWhenPaletteOpen &&
+          openDialog.getAttribute("data-workspace-search") === "open" &&
+          document.querySelectorAll(
+            ':is([role="dialog"], [role="alertdialog"])[data-state="open"]',
+          ).length === 1;
+        if (!onlyPalette) return;
+      } else if (
+        event.target instanceof Element &&
+        event.target.closest(
+          '[role="menu"]:not([data-state="closed"]), [role="listbox"]:not([data-state="closed"])',
+        )
+      ) {
         return;
+      }
       if (dispatch(shortcut, event)) {
         event.preventDefault();
         event.stopPropagation();
@@ -191,5 +340,5 @@ export function useShortcutListener(
     }
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [enabled]);
+  }, [enabled, allowWhenPaletteOpen]);
 }

@@ -7,9 +7,11 @@ import {
 } from "react";
 import {
   availableShortcuts,
+  isCustomWhenPreset,
   isMac,
   reservedShortcut,
   type ShortcutOverrides,
+  type ShortcutWhenOverrides,
 } from "./shortcuts";
 import {
   defaultSidebarAutoClearDays,
@@ -66,6 +68,7 @@ type Preferences = {
   secondarySidebarWidth: number | null;
   maxWorkspaceTabs: number | null;
   shortcutOverrides: ShortcutOverrides;
+  shortcutWhenOverrides: ShortcutWhenOverrides;
   // Tools kept in the workspace overflow menu instead of the toolbar.
   hiddenWorkspaceTools: ToolbarTool[];
   // User-defined ordering for pinned plugin primary navigation views (`<pluginId>:<viewId>`).
@@ -90,6 +93,7 @@ const defaults: Preferences = {
   secondarySidebarWidth: null,
   maxWorkspaceTabs: 5,
   shortcutOverrides: {},
+  shortcutWhenOverrides: {},
   hiddenWorkspaceTools: ["browser", "profile"],
   pluginViewOrder: [],
   unpinnedPluginViews: [],
@@ -104,14 +108,22 @@ function readPreferences(): Preferences {
   try {
     const saved = JSON.parse(localStorage.getItem(storageKey) ?? "null");
     const shortcutOverrides: ShortcutOverrides = {};
+    const shortcutWhenOverrides: ShortcutWhenOverrides = {};
     for (const command of availableShortcuts) {
       const value = saved?.shortcutOverrides?.[command];
-      if (
+      if (value === null) {
+        shortcutOverrides[command] = null;
+      } else if (
         typeof value === "string" &&
         value &&
         !reservedShortcut(value, command)
-      )
+      ) {
         shortcutOverrides[command] = value;
+      }
+      const preset = saved?.shortcutWhenOverrides?.[command];
+      if (isCustomWhenPreset(preset)) {
+        shortcutWhenOverrides[command] = preset;
+      }
     }
     return {
       chatFontSize: chatFontSizes.includes(saved?.chatFontSize)
@@ -164,6 +176,7 @@ function readPreferences(): Preferences {
             ? saved.maxWorkspaceTabs
             : defaults.maxWorkspaceTabs,
       shortcutOverrides,
+      shortcutWhenOverrides,
       hiddenWorkspaceTools: Array.isArray(saved?.hiddenWorkspaceTools)
         ? toolbarTools.filter((tool) =>
             saved.hiddenWorkspaceTools.includes(tool),

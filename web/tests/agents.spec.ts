@@ -1947,14 +1947,16 @@ test("desktop shortcuts follow the active pane and saved bindings", async ({
   await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "键盘快捷键", exact: true }).click();
   const searchBinding = page.getByRole("button", {
-    name: /修改「搜索 Lever」/,
+    name: /修改「打开搜索与命令面板」/,
   });
   await searchBinding.click();
+  const editDialog = page.getByRole("dialog", { name: "打开搜索与命令面板" });
   await page.keyboard.press("Meta+n");
-  await expect(page.getByRole("alert")).toContainText("新建对话");
+  await expect(editDialog.getByRole("alert")).toContainText("新建对话");
   await page.keyboard.press("Meta+s");
-  await expect(page.getByRole("alert")).toContainText("已被保留");
+  await expect(editDialog.getByRole("alert")).toContainText("已被保留");
   await page.keyboard.press("Meta+Shift+k");
+  await editDialog.getByRole("button", { name: "保存", exact: true }).click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(searchBinding).toContainText("⇧⌘K");
 
@@ -1970,7 +1972,8 @@ test("desktop shortcuts follow the active pane and saved bindings", async ({
   await page.keyboard.press("Meta+,");
   await page.getByRole("button", { name: "键盘快捷键", exact: true }).click();
   await searchBinding.click();
-  await page.getByRole("button", { name: "恢复默认", exact: true }).click();
+  await editDialog.getByRole("button", { name: "恢复默认", exact: true }).click();
+  await editDialog.getByRole("button", { name: "保存", exact: true }).click();
   await expect(searchBinding).toContainText("⌘K");
 
   await page.evaluate(() => {

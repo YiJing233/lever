@@ -11,18 +11,38 @@ import {
 import { useQuery } from "@tanstack/react-query";
 import { Command } from "cmdk";
 import {
+  ArrowRight,
   Check,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  Clock,
   Columns2,
   FileCode,
   Folder,
+  GitBranch,
+  Globe,
+  Keyboard,
   MessageCircle,
   MessagesCircle,
+  PanelRight,
+  Pause,
+  Plus,
+  Puzzle,
   Search,
+  Settings,
+  Shield,
+  SlidersHorizontal,
+  Sparkles,
+  Square,
+  StickyNote,
+  SunMoon,
+  Terminal as TerminalIcon,
   TextSearch,
   UsersRound,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { toast } from "sonner";
 import type {
   Conversation,
   MessageMatch,
@@ -72,6 +92,7 @@ type ScopeOption = { value: string; label: string };
 export type SearchScope = `agent:${string}` | `chat:${string}`;
 const resultTypes = [
   "all",
+  "command",
   "agent",
   "chat",
   "topic",
@@ -266,15 +287,60 @@ function FileScopePicker({
   );
 }
 
+export type PaletteSubItem = {
+  id: string;
+  title: string;
+  subtitle?: string;
+  badge?: string;
+  badgeTone?: "default" | "attention";
+  active?: boolean;
+  disabled?: boolean;
+  disabledReason?: string;
+  restoreFocus?: boolean;
+  run: () => void;
+};
+
+export type PaletteSubView = {
+  id: string;
+  title: string;
+  description?: string;
+  emptyText?: string;
+  items: () => readonly PaletteSubItem[];
+};
+
+export type PaletteCommand = {
+  id: string;
+  title: string;
+  group: string;
+  keywords?: string;
+  icon: EntryIcon;
+  badge?: string;
+  badgeTone?: "default" | "attention";
+  shortcut?: string;
+  disabled?: boolean;
+  disabledReason?: string;
+  restoreFocus?: boolean;
+  subView?: PaletteSubView;
+  run?: () => void;
+};
+
 type SearchEntry = {
   id: string;
   title: string;
   icon?: EntryIcon;
   badge?: string;
+  badgeTone?: "default" | "attention";
   path?: string;
   timestamp?: string;
   preview?: string | MessageMatchPart[];
   activity?: Conversation;
+  shortcut?: string;
+  hasSub?: boolean;
+  active?: boolean;
+  disabled?: boolean;
+  disabledReason?: string;
+  restoreFocus?: boolean;
+  keepOpen?: boolean;
   open: () => void;
 };
 
@@ -316,28 +382,67 @@ const icons = {
   comparison: Columns2,
   message: TextSearch,
   file: FileCode,
+  command: TerminalIcon,
+  spark: Sparkles,
+  shield: Shield,
+  layout: PanelRight,
+  diff: GitBranch,
+  theme: SunMoon,
+  clock: Clock,
+  stop: Square,
+  pause: Pause,
+  nav: ArrowRight,
+  folder: Folder,
+  globe: Globe,
+  note: StickyNote,
+  settings: Settings,
+  keyboard: Keyboard,
+  plugin: Puzzle,
+  sliders: SlidersHorizontal,
+  plus: Plus,
 };
-type EntryIcon = keyof typeof icons;
+export type EntryIcon = keyof typeof icons;
+
+function scoreCommand(command: PaletteCommand, needle: string): number {
+  const title = command.title.toLocaleLowerCase();
+  if (title === needle) return 400;
+  if (title.startsWith(needle)) return 300;
+  if (title.includes(needle)) return 200;
+  if (command.group.toLocaleLowerCase().includes(needle)) return 120;
+  if (command.id.toLocaleLowerCase().includes(needle)) return 100;
+  if (command.keywords?.toLocaleLowerCase().includes(needle)) return 80;
+  return 0;
+}
 
 export function WorkspaceSearch({
   initialScope = "all",
   initialType,
+  initialQuery = "",
+  initialSubViewId,
+  commands = [],
+  recentCommandIds = [],
   fileSource,
   overview,
   readCursors,
   returnFocus,
   onClose,
+  onCommandRun,
   onSelect,
   onAgent,
   onFile,
 }: {
   initialScope?: SearchScope | "all";
   initialType: SearchType;
+  initialQuery?: string;
+  initialSubViewId?: string;
+  commands?: readonly PaletteCommand[];
+  recentCommandIds?: readonly string[];
   fileSource?: AgentFileSource;
   overview: WorkbenchOverview;
   readCursors: Record<string, number>;
   returnFocus: HTMLElement | null;
   onClose: () => void;
+  onCommandRun?: (id: string) => void;
   onSelect: (chatId: string, topicId?: string, runId?: string) => void;
   onAgent: (agentId: string) => void;
   onFile: (root: Root, path: string, source: AgentFileSource) => void;
@@ -347,17 +452,33 @@ export function WorkspaceSearch({
   const [type, setType] = useState<string>(initialType);
   const [messageKind, setMessageKind] = useState<MessageKind>("all");
   const [rootId, setRootId] = useState<string>();
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useState(initialQuery);
+  const [subViewId, setSubViewId] = useState<string | undefined>(
+    initialSubViewId,
+  );
+  const [parentQuery, setParentQuery] = useState(initialQuery);
   const [selected, setSelected] = useState("");
   const [debounced, setDebounced] = useState("");
+  const inputRef = useRef<HTMLInputElement>(null);
   const opened = useRef(false);
-  const term = query.trim();
+  const hasCommands = commands.length > 0;
+  const activeSubView = subViewId
+    ? commands.find((item) => item.subView?.id === subViewId)?.subView
+    : undefined;
+  const isPrefixCommand =
+    hasCommands && !activeSubView && query.startsWith(">");
+  const effectiveType = isPrefixCommand ? "command" : type;
+  const term = (isPrefixCommand ? query.slice(1) : query).trim();
   useEffect(() => {
     const timer = window.setTimeout(() => setDebounced(term), 180);
     return () => window.clearTimeout(timer);
   }, [term]);
-  const searchMessages = !!term && (type === "all" || type === "message");
-  const kind = type === "message" && messageKind !== "all" ? messageKind : "";
+  const searchMessages =
+    !activeSubView &&
+    !!term &&
+    (effectiveType === "all" || effectiveType === "message");
+  const kind =
+    effectiveType === "message" && messageKind !== "all" ? messageKind : "";
   const messages = useQuery({
     queryKey: ["message-search", scope, kind, debounced],
     queryFn: ({ signal }) => {
@@ -380,7 +501,9 @@ export function WorkspaceSearch({
   const matches =
     searchMessages && term === debounced ? messages.data : undefined;
   const showFiles =
-    !!fileSource && (type === "file" || (type === "all" && scope === "all"));
+    !activeSubView &&
+    !!fileSource &&
+    (effectiveType === "file" || (effectiveType === "all" && scope === "all"));
   const session = useQuery({
     ...sessionQuery(fileSource?.sessionId ?? ""),
     enabled: showFiles && !!fileSource?.sessionId,
@@ -469,7 +592,7 @@ export function WorkspaceSearch({
     chatId: string,
     activity?: Conversation,
   ) => {
-    if (type !== "unread") return matchesTitle(title);
+    if (effectiveType !== "unread") return matchesTitle(title);
     const chat = chats.get(chatId);
     return (
       isUnread(activity) &&
@@ -526,7 +649,7 @@ export function WorkspaceSearch({
         id: `chat:${chat.id}`,
         title: displayChatTitle(chat, t),
         path: agents.get(chat.agentId)?.name,
-        preview: type === "unread" ? main.get(chat.id)?.preview : undefined,
+        preview: effectiveType === "unread" ? main.get(chat.id)?.preview : undefined,
         activity: main.get(chat.id),
         open: () => onSelect(chat.id),
       }),
@@ -556,7 +679,7 @@ export function WorkspaceSearch({
               ? undefined
               : `${agents.get(chat.agentId)?.name} › ${displayChatTitle(chat, t)}`,
           preview:
-            (scope === `chat:${chat.id}` || type === "unread") &&
+            (scope === `chat:${chat.id}` || effectiveType === "unread") &&
             topic.preview !== topic.title
               ? topic.preview
               : undefined,
@@ -578,7 +701,7 @@ export function WorkspaceSearch({
     return true;
   };
   const recentMessageEntries =
-    type === "message" && !term
+    !activeSubView && effectiveType === "message" && !term
       ? [...main.values(), ...topics.values()]
           .filter(
             (conversation) =>
@@ -697,7 +820,7 @@ export function WorkspaceSearch({
         title: match.topicId ? topic?.title || t("chat.topic") : chatTitle,
         icon: lane === "main" ? "chat" : lane,
         badge:
-          type === "message" && messageKind === "all"
+          effectiveType === "message" && messageKind === "all"
             ? t(`conversationSearch.messageKind.${lane}`)
             : undefined,
         path,
@@ -724,6 +847,85 @@ export function WorkspaceSearch({
         ];
       })
     : [];
+  const enterSubView = (nextSubView: PaletteSubView) => {
+    setParentQuery(query);
+    setSubViewId(nextSubView.id);
+    setQuery("");
+    setSelected("");
+    requestAnimationFrame(() => inputRef.current?.focus());
+  };
+  const exitSubView = () => {
+    setSubViewId(undefined);
+    setQuery(parentQuery);
+    setSelected("");
+    requestAnimationFrame(() => inputRef.current?.focus());
+  };
+  const commandEntry = (
+    command: PaletteCommand,
+    idPrefix = "cmd",
+  ): SearchEntry => ({
+    id: `${idPrefix}:${command.id}`,
+    title: command.title,
+    icon: command.icon,
+    badge: command.badge,
+    badgeTone: command.badgeTone,
+    shortcut: command.shortcut,
+    hasSub: Boolean(command.subView),
+    disabled: command.disabled,
+    disabledReason: command.disabledReason,
+    restoreFocus: command.restoreFocus,
+    keepOpen: Boolean(command.subView),
+    open: () => {
+      if (command.subView) {
+        enterSubView(command.subView);
+        return;
+      }
+      onCommandRun?.(command.id);
+      if (command.restoreFocus) {
+        command.run?.();
+      } else {
+        requestAnimationFrame(() => command.run?.());
+      }
+    },
+  });
+  const commandById = new Map(commands.map((item) => [item.id, item]));
+  const recentCommands = recentCommandIds
+    .map((id) => commandById.get(id))
+    .filter((item): item is PaletteCommand => Boolean(item));
+  const matchedCommands = needle
+    ? commands
+        .map((command, index) => ({
+          command,
+          score: scoreCommand(command, needle),
+          index,
+        }))
+        .filter((item) => item.score > 0)
+        .sort((a, b) => b.score - a.score || a.index - b.index)
+        .map((item) => item.command)
+    : commands;
+  const featuredIds = [
+    "pickModel",
+    "pickEffort",
+    "openTerminal",
+    "openDiff",
+    "pickPermission",
+    "pickTheme",
+  ];
+  const featuredCommands = featuredIds
+    .map((id) => commandById.get(id))
+    .filter((item): item is PaletteCommand => Boolean(item && !item.disabled));
+  const quickCommands: PaletteCommand[] = [];
+  for (const item of [
+    ...recentCommands,
+    ...featuredCommands,
+    ...commands.filter((c) => !c.disabled),
+  ]) {
+    if (quickCommands.length >= 4) break;
+    if (!quickCommands.some((existing) => existing.id === item.id)) {
+      quickCommands.push(item);
+    }
+  }
+
   const prioritizeChats = !term && scope.startsWith("agent:");
   const groups = (
     prioritizeChats
@@ -745,52 +947,170 @@ export function WorkspaceSearch({
     kind: "topic" | "chat" | "agent" | "file" | "message";
     entries: SearchEntry[];
   }[];
-  const showRecent = type === "all" && scope === "all" && !term;
-  const showRecentMessages = type === "message" && !term;
+  const showRecent = effectiveType === "all" && scope === "all" && !term;
+  const showRecentMessages = !activeSubView && effectiveType === "message" && !term;
   type VisibleGroup = {
     key: string;
     defaultIcon: EntryIcon;
     heading: ReactNode;
     rows: SearchEntry[];
   };
-  const visibleGroups: VisibleGroup[] = showRecentMessages
-    ? recentMessageEntries.length
-      ? [
-          {
-            key: `recent-message:${messageKind}`,
-            defaultIcon: "message",
-            heading: (
-              <>
-                <span className="flex items-center gap-1.5">
-                  <span>{t(`conversationSearch.recent.${messageKind}`)}</span>
-                  <span className="tabular-nums opacity-70">
-                    {recentMessageEntries.length}
-                  </span>
-                </span>
-                <span className="truncate font-normal opacity-80">
-                  {t(`conversationSearch.recentHint.${messageKind}`)}
-                </span>
-              </>
+  const visibleGroups: VisibleGroup[] = (() => {
+    if (activeSubView) {
+      const subRows = activeSubView
+        .items()
+        .filter(
+          (item) =>
+            !needle ||
+            [item.title, item.subtitle, item.badge].some(
+              (value) => value && value.toLocaleLowerCase().includes(needle),
             ),
-            rows: recentMessageEntries,
-          },
-        ]
-      : []
-    : groups.flatMap(({ kind, entries }): VisibleGroup[] => {
-        const visible =
-          type === "all" ||
-          type === kind ||
-          (type === "unread" && (kind === "chat" || kind === "topic"));
-        if (!visible || !entries.length) return [];
-        return [
-          {
-            key: kind,
-            defaultIcon: kind,
-            heading: t(`conversationSearch.group.${kind}`),
-            rows: showRecent ? entries.slice(0, 5) : entries,
-          },
-        ];
-      });
+        )
+        .map(
+          (item): SearchEntry => ({
+            id: `sub:${activeSubView.id}:${item.id}`,
+            title: item.title,
+            path: item.subtitle,
+            badge: item.badge,
+            badgeTone: item.badgeTone,
+            active: item.active,
+            disabled: item.disabled,
+            disabledReason: item.disabledReason,
+            restoreFocus: item.restoreFocus,
+            open: () => {
+              onCommandRun?.(activeSubView.id);
+              if (item.restoreFocus) {
+                item.run();
+              } else {
+                requestAnimationFrame(() => item.run());
+              }
+            },
+          }),
+        );
+      return subRows.length
+        ? [
+            {
+              key: `sub:${activeSubView.id}`,
+              defaultIcon: "command",
+              heading: activeSubView.title,
+              rows: subRows,
+            },
+          ]
+        : [];
+    }
+    if (effectiveType === "command") {
+      if (!hasCommands) return [];
+      if (needle) {
+        return matchedCommands.length
+          ? [
+              {
+                key: "command:matched",
+                defaultIcon: "command",
+                heading: (
+                  <span className="flex items-center gap-1.5">
+                    <span>{t("conversationSearch.group.command")}</span>
+                    <span className="tabular-nums opacity-70">
+                      {matchedCommands.length}
+                    </span>
+                  </span>
+                ),
+                rows: matchedCommands.map((item) => commandEntry(item)),
+              },
+            ]
+          : [];
+      }
+      const out: VisibleGroup[] = [];
+      if (recentCommands.length) {
+        out.push({
+          key: "command:recent",
+          defaultIcon: "command",
+          heading: t("commands.recentGroup"),
+          rows: recentCommands
+            .slice(0, 5)
+            .map((item) => commandEntry(item, "recent-cmd")),
+        });
+      }
+      const byGroup = new Map<string, PaletteCommand[]>();
+      for (const item of commands) {
+        const list = byGroup.get(item.group) ?? [];
+        list.push(item);
+        byGroup.set(item.group, list);
+      }
+      for (const [groupName, items] of byGroup) {
+        out.push({
+          key: `command:group:${groupName}`,
+          defaultIcon: "command",
+          heading: groupName,
+          rows: items.map((item) => commandEntry(item)),
+        });
+      }
+      return out;
+    }
+    if (showRecentMessages) {
+      return recentMessageEntries.length
+        ? [
+            {
+              key: `recent-message:${messageKind}`,
+              defaultIcon: "message",
+              heading: (
+                <>
+                  <span className="flex items-center gap-1.5">
+                    <span>{t(`conversationSearch.recent.${messageKind}`)}</span>
+                    <span className="tabular-nums opacity-70">
+                      {recentMessageEntries.length}
+                    </span>
+                  </span>
+                  <span className="truncate font-normal opacity-80">
+                    {t(`conversationSearch.recentHint.${messageKind}`)}
+                  </span>
+                </>
+              ),
+              rows: recentMessageEntries,
+            },
+          ]
+        : [];
+    }
+    const baseGroups = groups.flatMap(({ kind, entries }): VisibleGroup[] => {
+      const visible =
+        effectiveType === "all" ||
+        effectiveType === kind ||
+        (effectiveType === "unread" && (kind === "chat" || kind === "topic"));
+      if (!visible || !entries.length) return [];
+      return [
+        {
+          key: kind,
+          defaultIcon: kind,
+          heading: t(`conversationSearch.group.${kind}`),
+          rows: showRecent ? entries.slice(0, 5) : entries,
+        },
+      ];
+    });
+    if (effectiveType === "all" && hasCommands) {
+      if (!term && scope === "all" && quickCommands.length) {
+        baseGroups.push({
+          key: "command:quick",
+          defaultIcon: "command",
+          heading: (
+            <>
+              <span>{t("commands.quickGroup")}</span>
+              <span className="truncate font-normal opacity-80">
+                {t("commands.prefixHintLong")}
+              </span>
+            </>
+          ),
+          rows: quickCommands.map((item) => commandEntry(item, "quick-cmd")),
+        });
+      } else if (term && matchedCommands.length) {
+        baseGroups.unshift({
+          key: "command:search",
+          defaultIcon: "command",
+          heading: t("conversationSearch.group.command"),
+          rows: matchedCommands.slice(0, 6).map((item) => commandEntry(item)),
+        });
+      }
+    }
+    return baseGroups;
+  })();
   const activeResult = visibleGroups.some(({ rows }) =>
     rows.some(({ id }) => id === selected),
   )
@@ -799,14 +1119,18 @@ export function WorkspaceSearch({
   const messageError =
     searchMessages && term === debounced ? messages.error : null;
   const searchLabel = t("conversationSearch.title");
-  const placeholder =
-    type === "message"
-      ? t(`conversationSearch.searchMessages.${messageKind}`)
-      : ({
-          file: t("conversationSearch.searchFiles"),
-          chat: t("conversationSearch.searchChats"),
-          topic: t("conversationSearch.searchTopics"),
-        }[type] ?? searchLabel);
+  const placeholder = activeSubView
+    ? t("commands.filterSubView", { title: activeSubView.title })
+    : effectiveType === "command"
+      ? t("conversationSearch.searchCommands")
+      : effectiveType === "message"
+        ? t(`conversationSearch.searchMessages.${messageKind}`)
+        : ({
+            file: t("conversationSearch.searchFiles"),
+            chat: t("conversationSearch.searchChats"),
+            topic: t("conversationSearch.searchTopics"),
+          }[effectiveType] ??
+          (hasCommands ? t("conversationSearch.placeholderWithCommands") : searchLabel));
   const scopeAgentOptions = overview.agents.map((agent) => ({
     value: `agent:${agent.id}`,
     label: agent.name,
@@ -820,15 +1144,19 @@ export function WorkspaceSearch({
       (option) => option.value === scope,
     )?.label ?? t("conversationSearch.allScopes");
   const isEmptyRecentMessages = showRecentMessages && !loading;
-  const emptyLabel = loading
-    ? "common.loading"
-    : type === "file" && !roots.length
-      ? "conversationSearch.noDirectories"
-      : type === "file" && !term
-        ? "conversationSearch.enterFileQuery"
-        : isEmptyRecentMessages
-          ? `conversationSearch.emptyRecent.${messageKind}`
-          : "conversationSearch.empty";
+  const emptyText = activeSubView
+    ? (activeSubView.emptyText ?? t("conversationSearch.empty"))
+    : t(
+        loading
+          ? "common.loading"
+          : effectiveType === "file" && !roots.length
+            ? "conversationSearch.noDirectories"
+            : effectiveType === "file" && !term
+              ? "conversationSearch.enterFileQuery"
+              : isEmptyRecentMessages
+                ? `conversationSearch.emptyRecent.${messageKind}`
+                : "conversationSearch.empty",
+      );
   const stopNavKeys = (event: KeyboardEvent) => {
     if (event.key !== "Escape") event.stopPropagation();
   };
@@ -836,8 +1164,15 @@ export function WorkspaceSearch({
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent
+        data-workspace-search="open"
         aria-describedby={undefined}
         className="top-[min(14dvh,8rem)] translate-y-0 gap-0 overflow-hidden rounded-2xl p-0 sm:max-w-[42rem]"
+        onEscapeKeyDown={(event) => {
+          if (activeSubView && !initialSubViewId) {
+            event.preventDefault();
+            exitSubView();
+          }
+        }}
         onCloseAutoFocus={(event) => {
           event.preventDefault();
           if (!opened.current) returnFocus?.focus();
@@ -854,40 +1189,100 @@ export function WorkspaceSearch({
           loop
           className="min-w-0"
         >
-          <div className="flex items-center gap-3 px-4 pr-12">
-            <Search
-              className="size-4 shrink-0 text-muted-foreground"
-              aria-hidden
-            />
+          <div className="flex items-center gap-2.5 px-4 pr-12">
+            {activeSubView ? (
+              <button
+                type="button"
+                className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md bg-control-hover px-2 pl-1.5 text-xs font-medium text-foreground transition-colors hover:bg-control-selected focus:outline-none focus-visible:bg-control-focus"
+                onClick={() => {
+                  if (initialSubViewId) onClose();
+                  else exitSubView();
+                }}
+                aria-label={t("commands.back")}
+              >
+                <ChevronLeft className="size-3.5" aria-hidden />
+                <span className="max-w-44 truncate">{activeSubView.title}</span>
+              </button>
+            ) : effectiveType === "command" ? (
+              <ChevronRight
+                className="size-4 shrink-0 text-foreground"
+                aria-hidden
+              />
+            ) : (
+              <Search
+                className="size-4 shrink-0 text-muted-foreground"
+                aria-hidden
+              />
+            )}
             <Command.Input
+              ref={inputRef}
               className="h-12 w-full min-w-0 bg-transparent text-base outline-none placeholder:text-muted-foreground"
               placeholder={placeholder}
               value={query}
               maxLength={256}
+              onKeyDown={(event) => {
+                if (
+                  event.key === "Backspace" &&
+                  !query &&
+                  activeSubView &&
+                  !initialSubViewId
+                ) {
+                  event.preventDefault();
+                  exitSubView();
+                }
+              }}
               onValueChange={(value) => {
                 setQuery(value);
                 setSelected("");
               }}
             />
           </div>
-          <div className="border-b px-4" onKeyDown={stopNavKeys}>
-            <ToggleGroup
-              type="single"
-              value={type}
-              onValueChange={(value) => value && setType(value)}
-              spacing={1}
-              className="workspace-search-tabs"
-              aria-label={t("conversationSearch.type")}
-            >
-              {resultTypes
-                .filter((item) => item !== "file" || fileSource)
-                .map((item) => (
-                  <ToggleGroupItem key={item} value={item}>
-                    {t(`conversationSearch.type.${item}`)}
-                  </ToggleGroupItem>
-                ))}
-            </ToggleGroup>
-          </div>
+          {activeSubView ? (
+            <div className="flex items-center justify-between gap-3 border-y bg-(--panel-background) px-4 py-1.5 text-xs text-muted-foreground">
+              <span className="truncate">
+                {activeSubView.description ?? t("commands.selectToApply")}
+              </span>
+              {!initialSubViewId && (
+                <span className="hidden shrink-0 items-center gap-1 sm:inline-flex">
+                  <kbd className="inline-flex h-4.5 min-w-4.5 items-center justify-center rounded border bg-background px-1 font-sans text-[10.5px] text-muted-foreground">
+                    Backspace
+                  </kbd>
+                  <span>{t("commands.back")}</span>
+                </span>
+              )}
+            </div>
+          ) : (
+            <div className="border-b px-4" onKeyDown={stopNavKeys}>
+              <ToggleGroup
+                type="single"
+                value={effectiveType}
+                onValueChange={(value) => {
+                  if (!value) return;
+                  setType(value);
+                  if (value !== "command" && query.startsWith(">")) {
+                    setQuery(query.slice(1).trimStart());
+                  }
+                  setSelected("");
+                  requestAnimationFrame(() => inputRef.current?.focus());
+                }}
+                spacing={1}
+                className="workspace-search-tabs"
+                aria-label={t("conversationSearch.type")}
+              >
+                {resultTypes
+                  .filter(
+                    (item) =>
+                      (item !== "file" || fileSource) &&
+                      (item !== "command" || hasCommands),
+                  )
+                  .map((item) => (
+                    <ToggleGroupItem key={item} value={item}>
+                      {t(`conversationSearch.type.${item}`)}
+                    </ToggleGroupItem>
+                  ))}
+              </ToggleGroup>
+            </div>
+          )}
           <Command.List className="min-h-44 max-h-[min(26rem,55dvh)] overflow-auto p-2">
             {!visibleGroups.length &&
               !messageError &&
@@ -895,7 +1290,7 @@ export function WorkspaceSearch({
               !fileError && (
                 <Empty className="gap-3 py-8" aria-live="polite">
                   <EmptyHeader>
-                    <EmptyTitle>{t(emptyLabel)}</EmptyTitle>
+                    <EmptyTitle>{emptyText}</EmptyTitle>
                     {isEmptyRecentMessages && scope !== "all" && (
                       <EmptyDescription>
                         {t("conversationSearch.emptyRecentScope", {
@@ -946,10 +1341,18 @@ export function WorkspaceSearch({
                     title,
                     icon,
                     badge,
+                    badgeTone,
                     path,
                     timestamp,
                     preview,
                     activity,
+                    shortcut,
+                    hasSub,
+                    active,
+                    disabled,
+                    disabledReason,
+                    restoreFocus,
+                    keepOpen,
                     open,
                   }) => {
                     const Icon = icons[icon ?? defaultIcon];
@@ -960,27 +1363,45 @@ export function WorkspaceSearch({
                       <Command.Item
                         key={id}
                         value={id}
+                        aria-disabled={disabled || undefined}
                         className={
                           optionStyle +
-                          " flex min-w-0 items-start gap-2.5 px-2.5 py-2 [&_mark]:rounded-[3px] [&_mark]:bg-foreground/10 [&_mark]:px-0.5 [&_mark]:font-medium [&_mark]:text-foreground dark:[&_mark]:bg-foreground/15"
+                          " flex min-w-0 items-start gap-2.5 px-2.5 py-2 [&_mark]:rounded-[3px] [&_mark]:bg-foreground/10 [&_mark]:px-0.5 [&_mark]:font-medium [&_mark]:text-foreground dark:[&_mark]:bg-foreground/15" +
+                          (disabled ? " opacity-45" : "")
                         }
                         onSelect={() => {
-                          opened.current = true;
+                          if (disabled) {
+                            if (disabledReason) toast.info(disabledReason);
+                            return;
+                          }
+                          if (keepOpen) {
+                            open();
+                            return;
+                          }
+                          opened.current = !restoreFocus;
                           onClose();
                           open();
                         }}
                       >
-                        <Icon
-                          className="mt-0.5 size-4 shrink-0 text-muted-foreground"
-                          aria-hidden
-                        />
+                        {!activeSubView && (
+                          <Icon
+                            className="mt-0.5 size-4 shrink-0 text-muted-foreground"
+                            aria-hidden
+                          />
+                        )}
                         <div className="min-w-0 flex-1">
                           <div className="flex min-w-0 items-center gap-2">
                             <span className="truncate font-medium">
                               <SearchHighlight text={title} query={term} />
                             </span>
                             {badge && (
-                              <span className="inline-flex h-4.5 shrink-0 items-center rounded-[5px] bg-control-hover px-1.5 text-[11px] font-medium text-muted-foreground">
+                              <span
+                                className={
+                                  badgeTone === "attention"
+                                    ? "inline-flex h-4.5 shrink-0 items-center rounded-[5px] bg-(--status-attention)/12 px-1.5 text-[11px] font-medium text-(--status-attention)"
+                                    : "inline-flex h-4.5 shrink-0 items-center rounded-[5px] bg-control-hover px-1.5 text-[11px] font-medium text-muted-foreground"
+                                }
+                              >
                                 {badge}
                               </span>
                             )}
@@ -992,8 +1413,8 @@ export function WorkspaceSearch({
                               />
                             )}
                             {status && <RunStatus status={status} />}
-                            {(path || time) && (
-                              <span className="ml-auto flex min-w-0 max-w-[45%] shrink-0 items-center gap-2 text-xs text-muted-foreground">
+                            {(path || time || shortcut || hasSub || active) && (
+                              <span className="ml-auto flex min-w-0 max-w-[48%] shrink-0 items-center gap-2 text-xs text-muted-foreground">
                                 {path && (
                                   <span className="truncate" title={path}>
                                     {path}
@@ -1007,6 +1428,23 @@ export function WorkspaceSearch({
                                   >
                                     {time.text}
                                   </time>
+                                )}
+                                {shortcut && (
+                                  <kbd className="inline-flex h-4.5 min-w-4.5 shrink-0 items-center justify-center rounded border bg-background px-1 font-sans text-[10.5px] font-medium text-muted-foreground">
+                                    {shortcut}
+                                  </kbd>
+                                )}
+                                {hasSub && (
+                                  <ChevronRight
+                                    className="size-3.5 shrink-0 opacity-60"
+                                    aria-hidden
+                                  />
+                                )}
+                                {active && (
+                                  <Check
+                                    className="size-3.5 shrink-0 text-foreground"
+                                    aria-hidden
+                                  />
                                 )}
                               </span>
                             )}
@@ -1054,7 +1492,7 @@ export function WorkspaceSearch({
             className="flex min-h-11 flex-wrap items-center justify-between gap-2 border-t bg-(--panel-background) px-3 py-1.5"
             onKeyDown={stopNavKeys}
           >
-            {type === "message" ? (
+            {!activeSubView && effectiveType === "message" ? (
               <ToggleGroup
                 type="single"
                 value={messageKind}
@@ -1086,30 +1524,52 @@ export function WorkspaceSearch({
                   <kbd className="inline-flex h-4.5 min-w-4.5 items-center justify-center rounded border bg-background px-1 font-sans text-[10.5px] text-muted-foreground">
                     ↵
                   </kbd>
-                  <span>{t("conversationSearch.shortcutOpen")}</span>
+                  <span>
+                    {hasCommands
+                      ? t("conversationSearch.shortcutOpenOrRun")
+                      : t("conversationSearch.shortcutOpen")}
+                  </span>
                 </span>
+                {hasCommands && !activeSubView && effectiveType !== "command" && (
+                  <span className="inline-flex items-center gap-1">
+                    <kbd className="inline-flex h-4.5 min-w-4.5 items-center justify-center rounded border bg-background px-1 font-sans text-[10.5px] text-muted-foreground">
+                      &gt;
+                    </kbd>
+                    <span>{t("commands.prefixHintShort")}</span>
+                  </span>
+                )}
+                {activeSubView && !initialSubViewId && (
+                  <span className="inline-flex items-center gap-1">
+                    <kbd className="inline-flex h-4.5 min-w-4.5 items-center justify-center rounded border bg-background px-1 font-sans text-[10.5px] text-muted-foreground">
+                      Esc
+                    </kbd>
+                    <span>{t("commands.back")}</span>
+                  </span>
+                )}
               </div>
             )}
-            <div className="ml-auto flex min-w-0 items-center">
-              {type === "file" ? (
-                <FileScopePicker
-                  roots={roots}
-                  selected={root}
-                  onChange={setRootId}
-                />
-              ) : (
-                <ScopePicker
-                  value={scope}
-                  all={{
-                    value: "all",
-                    label: t("conversationSearch.allScopes"),
-                  }}
-                  agents={scopeAgentOptions}
-                  chats={scopeChatOptions}
-                  onChange={setScope}
-                />
-              )}
-            </div>
+            {!activeSubView && effectiveType !== "command" && (
+              <div className="ml-auto flex min-w-0 items-center">
+                {effectiveType === "file" ? (
+                  <FileScopePicker
+                    roots={roots}
+                    selected={root}
+                    onChange={setRootId}
+                  />
+                ) : (
+                  <ScopePicker
+                    value={scope}
+                    all={{
+                      value: "all",
+                      label: t("conversationSearch.allScopes"),
+                    }}
+                    agents={scopeAgentOptions}
+                    chats={scopeChatOptions}
+                    onChange={setScope}
+                  />
+                )}
+              </div>
+            )}
           </div>
         </Command>
       </DialogContent>

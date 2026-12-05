@@ -37,7 +37,7 @@ export function SettingsRow({
   id?: string;
   labelId?: string;
   title: ReactNode;
-  description?: string;
+  description?: ReactNode;
   children: ReactNode;
 }) {
   const descriptionId = id ?? labelId;
