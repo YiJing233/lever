@@ -60,7 +60,16 @@ function VisualizationPreview({
 }) {
   const { t } = useTranslation();
   const actions = useContext(HtmlPreviewContext);
-  const preview = { src, title };
+  const [navigated, setNavigated] = useState<{
+    base: string;
+    src: string;
+    title: string;
+  }>();
+  const [revision, setRevision] = useState(0);
+  const preview =
+    navigated?.base === src
+      ? { src: navigated.src, title: navigated.title }
+      : { src, title };
   const frame = useRef<HTMLIFrameElement>(null);
   const [height, setHeight] = useState(260);
   useLayoutEffect(() => {
@@ -87,8 +96,11 @@ function VisualizationPreview({
       data-wide={wide}
     >
       <HtmlPreviewHeader className="border-b border-border py-1 pr-1 pl-3 text-xs text-muted-foreground">
-        <span className="min-w-0 flex-[1_1_6ch] truncate" title={title}>
-          {title}
+        <span
+          className="min-w-0 flex-[1_1_6ch] truncate"
+          title={preview.title}
+        >
+          {preview.title}
         </span>
         {actions ? (
           <HtmlPreviewActions preview={preview} />
@@ -97,7 +109,11 @@ function VisualizationPreview({
             type="button"
             label={t("chat.htmlPreviewQuick")}
             onClick={() =>
-              window.open(htmlViewerURL(src), "_blank", "noopener,noreferrer")
+              window.open(
+                htmlViewerURL(preview.src),
+                "_blank",
+                "noopener,noreferrer",
+              )
             }
           >
             <Maximize2 />
@@ -105,12 +121,20 @@ function VisualizationPreview({
         )}
       </HtmlPreviewHeader>
       <HtmlFrame
+        key={revision}
         ref={frame}
         className="chat-visualization-frame block w-full border-0"
-        title={title}
-        src={src}
+        title={preview.title}
+        src={preview.src}
         style={{ height }}
         loading="lazy"
+        onNavigate={(next) => {
+          if (next.src === preview.src) {
+            setRevision((value) => value + 1);
+            return;
+          }
+          setNavigated({ base: src, src: next.src, title: next.title });
+        }}
       />
     </div>
   );

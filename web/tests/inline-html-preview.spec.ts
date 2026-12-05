@@ -369,3 +369,151 @@ test("HTML previews expand in place by default across standalone links, list ite
     }),
   ).toBe(true);
 });
+
+test("relative HTML links switch options cleanly including the active option without 404", async ({
+  page,
+}) => {
+  const { scope } = context();
+  const realScope = realpathSync(scope);
+  const protoDir = join(realScope, "docs", "mockups", "agent-profile");
+  mkdirSync(protoDir, { recursive: true });
+  const nav = [
+    `<a href="option-1-linear-sheet.html">方案一 · 单栏清单流</a>`,
+    `<a href="option-2-layered-blueprint.html">方案二 · 双栏所有权蓝图</a>`,
+    `<a href="./option-3-workbench-tabs.html#tab=2">方案三 · 分页工作台</a>`,
+  ].join("");
+  writeFileSync(
+    join(protoDir, "option-1-linear-sheet.html"),
+    `<!doctype html><html><body><nav>${nav}</nav><h1>方案一内容</h1></body></html>`,
+  );
+  writeFileSync(
+    join(protoDir, "option-2-layered-blueprint.html"),
+    `<!doctype html><html><body><nav>${nav}</nav><h1>方案二内容</h1></body></html>`,
+  );
+  writeFileSync(
+    join(protoDir, "option-3-workbench-tabs.html"),
+    `<!doctype html><html><body><nav>${nav}</nav><h1>方案三内容</h1><div id="tab=2">分区二</div></body></html>`,
+  );
+
+  await createAgent(page, "原型切换 Agent", scope);
+  const replyMarkdown =
+    "[option-1-linear-sheet.html](docs/mockups/agent-profile/option-1-linear-sheet.html)";
+  await page.route(
+    "**/api/messages",
+    async (route) => {
+      const response = await route.fetch({
+        postData: {
+          ...route.request().postDataJSON(),
+          text: replyMarkdown,
+        },
+      });
+      await route.fulfill({ response });
+    },
+    { times: 1 },
+  );
+
+  await send(page, "查看原型方案");
+
+  const response = page.locator(".run-content").last().locator(".chat-response");
+  const inlineRegion = response.getByRole("region", {
+    name: "option-1-linear-sheet.html",
+    exact: true,
+  });
+  await expect(inlineRegion).toBeVisible();
+  const inlineFrame = inlineRegion.frameLocator("iframe");
+  await expect(
+    inlineFrame.getByRole("heading", { name: "方案一内容" }),
+  ).toBeVisible();
+
+  // Clicking the current option reloads cleanly without 404.
+  await inlineFrame
+    .getByRole("link", { name: "方案一 · 单栏清单流" })
+    .click();
+  await expect(
+    inlineFrame.getByRole("heading", { name: "方案一内容" }),
+  ).toBeVisible();
+
+  // Clicking another option switches content and updates the inline preview title.
+  await inlineFrame
+    .getByRole("link", { name: "方案二 · 双栏所有权蓝图" })
+    .click();
+  const switchedInline = response.getByRole("region", {
+    name: "option-2-layered-blueprint.html",
+    exact: true,
+  });
+  await expect(switchedInline).toBeVisible();
+  await expect(
+    switchedInline
+      .frameLocator("iframe")
+      .getByRole("heading", { name: "方案二内容" }),
+  ).toBeVisible();
+
+  // Opening Quick Preview inherits the active option and supports switching & self-click.
+  await switchedInline.getByRole("button", { name: "快速预览" }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(
+    dialog.getByRole("heading", { name: "option-2-layered-blueprint.html" }),
+  ).toBeVisible();
+  const dialogFrame = dialog.frameLocator("iframe");
+  await expect(
+    dialogFrame.getByRole("heading", { name: "方案二内容" }),
+  ).toBeVisible();
+
+  await dialogFrame
+    .getByRole("link", { name: "方案二 · 双栏所有权蓝图" })
+    .click();
+  await expect(
+    dialogFrame.getByRole("heading", { name: "方案二内容" }),
+  ).toBeVisible();
+
+  await dialogFrame
+    .getByRole("link", { name: "方案三 · 分页工作台" })
+    .click();
+  await expect(
+    dialog.getByRole("heading", { name: "option-3-workbench-tabs.html" }),
+  ).toBeVisible();
+  await expect(
+    dialogFrame.getByRole("heading", { name: "方案三内容" }),
+  ).toBeVisible();
+  await expect(dialog.locator("iframe")).toHaveAttribute("src", /#tab=2$/);
+  await dialog.locator('[data-slot="dialog-close"]').click();
+  await expect(dialog).not.toBeVisible();
+
+  // Opening in a side tab switches content and updates the side tab title.
+  await switchedInline.getByRole("button", { name: "在网页标签中打开" }).click();
+  const sideTab = page.getByRole("tab", {
+    name: "option-2-layered-blueprint.html",
+  });
+  await expect(sideTab).toBeVisible();
+  const sideRegion = page
+    .getByRole("tabpanel", { name: "option-2-layered-blueprint.html" })
+    .getByRole("region", { name: "option-2-layered-blueprint.html", exact: true });
+  await sideRegion
+    .frameLocator("iframe")
+    .getByRole("link", { name: "方案三 · 分页工作台" })
+    .click();
+  await expect(
+    page.getByRole("tab", { name: "option-3-workbench-tabs.html" }),
+  ).toBeVisible();
+  await expect(
+    page
+      .getByRole("tabpanel", { name: "option-3-workbench-tabs.html" })
+      .frameLocator("iframe")
+      .getByRole("heading", { name: "方案三内容" }),
+  ).toBeVisible();
+
+  // Standalone /view/* route also updates URL/title and navigates cleanly.
+  const frameSrc = await switchedInline.locator("iframe").getAttribute("src");
+  expect(frameSrc).toBeTruthy();
+  await page.goto(frameSrc!.replace(/^\/api\//, "/view/"));
+  await expect(page).toHaveTitle("option-2-layered-blueprint.html");
+  const standaloneFrame = page.frameLocator("iframe");
+  await standaloneFrame
+    .getByRole("link", { name: "方案一 · 单栏清单流" })
+    .click();
+  await expect(page).toHaveTitle("option-1-linear-sheet.html");
+  await expect(page).toHaveURL(/option-1-linear-sheet\.html/);
+  await expect(
+    standaloneFrame.getByRole("heading", { name: "方案一内容" }),
+  ).toBeVisible();
+});

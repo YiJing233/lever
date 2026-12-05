@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"io"
 	"mime"
 	"net/http"
 	"os"
@@ -111,7 +110,14 @@ func fileRoutes(mux *http.ServeMux, base string, resolve fileScopeResolver, prot
 			defer file.Close()
 			if htmlPreview && !download && mediaType == "text/html" {
 				htmlPreviewHeaders(w, r, false)
-				http.ServeContent(w, r, "", time.Time{}, file)
+				serveHTMLPreview(w, r, file, workspace.HTMLPreviewOptions{
+					Root:            root,
+					Relative:        path,
+					RawPath:         path,
+					Query:           workspace.PreviewLinkQuery(query, "preview", "root", "rootPath", "sessionId", "workingCopyId"),
+					InlineImages:    true,
+					InjectNavScript: r.Header.Get("Sec-Fetch-Dest") == "iframe",
+				})
 				return
 			}
 			w.Header().Set("Content-Type", mediaType)
@@ -238,13 +244,15 @@ func hostFileRoute(mux *http.ServeMux, a *app.App) {
 			defer file.Close()
 			if htmlPreview && !download && mediaType == "text/html" {
 				htmlPreviewHeaders(w, r, false)
-				if info, err := file.Stat(); err == nil && info.Size() <= workspace.MaxFileBytes {
-					if data, err := io.ReadAll(io.LimitReader(file, workspace.MaxFileBytes+1)); err == nil && len(data) <= workspace.MaxFileBytes {
-						http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(previewImages(data, filepath.Dir(canonical), filepath.Base(canonical))))
-						return
-					}
-				}
-				http.ServeContent(w, r, "", time.Time{}, file)
+				serveHTMLPreview(w, r, file, workspace.HTMLPreviewOptions{
+					Root:            filepath.Dir(canonical),
+					Relative:        filepath.Base(canonical),
+					RawPath:         query.Get("path"),
+					Query:           workspace.PreviewLinkQuery(query, "preview"),
+					PreserveAbsPath: true,
+					InlineImages:    true,
+					InjectNavScript: r.Header.Get("Sec-Fetch-Dest") == "iframe",
+				})
 				return
 			}
 			w.Header().Set("Content-Type", mediaType)

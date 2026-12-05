@@ -3714,6 +3714,17 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
                                       src: t.htmlPreview,
                                       title: t.title,
                                     }}
+                                    onNavigate={(next) =>
+                                      replaceTab(
+                                        t.id,
+                                        {
+                                          ...t,
+                                          htmlPreview: next.src,
+                                          title: next.title,
+                                        },
+                                        owner,
+                                      )
+                                    }
                                   />
                                 ) : t.kind === "browser" && agent ? (
                                   <BrowserPanel

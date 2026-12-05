@@ -141,4 +141,30 @@ func TestPeerRunPreviewHostGeneratedImages(t *testing.T) {
 	if _, err := call("html", outsideHTML); err == nil {
 		t.Fatal("expected non-workspace html to be rejected")
 	}
+
+	// Workspace HTML preview rewrites relative HTML links without injecting scripts,
+	// while download and raw reads return the original document unchanged.
+	mockupDir := filepath.Join(workspaceDir, "docs", "mockups")
+	if err := os.MkdirAll(mockupDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const opt1 = `<a href="option-1.html">1</a><a href="./option-2.html#s2">2</a>`
+	if err := os.WriteFile(filepath.Join(mockupDir, "option-1.html"), []byte(opt1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w, err = call("html", "docs/mockups/option-1.html")
+	if err != nil || w.Code != http.StatusOK {
+		t.Fatalf("peer html preview failed: err=%v status=%d", err, w.Code)
+	}
+	if body := w.Body.String(); !bytes.Contains(w.Body.Bytes(), []byte(`path=docs%2Fmockups%2Foption-2.html#s2`)) ||
+		!bytes.Contains(w.Body.Bytes(), []byte(`path=docs%2Fmockups%2Foption-1.html`)) ||
+		bytes.Contains(w.Body.Bytes(), []byte("<script>")) {
+		t.Fatalf("unexpected peer html preview body: %s", body)
+	}
+	dlReq := httptest.NewRequest(http.MethodGet, "/peer/v1/runs/run-1/preview?kind=html&download=true&path="+url.QueryEscape("docs/mockups/option-1.html"), nil)
+	dlReq.SetPathValue("id", "run-1")
+	dlW := httptest.NewRecorder()
+	if _, err := q.runPreview(dlW, dlReq); err != nil || dlW.Body.String() != opt1 {
+		t.Fatalf("peer html download altered body: err=%v body=%q", err, dlW.Body.String())
+	}
 }

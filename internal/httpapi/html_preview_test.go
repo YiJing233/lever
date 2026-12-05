@@ -392,3 +392,105 @@ func TestGeneratedImagePreview(t *testing.T) {
 	check(run1.ID, itemOnlyImage, http.StatusOK)
 	check(run1.ID, unreferencedImage, http.StatusNotFound)
 }
+
+func TestHTMLPreviewRelativeLinks(t *testing.T) {
+	f := newFixture(t)
+	dir := filepath.Join(f.root, "docs", "mockups")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const opt1 = `<!doctype html><html><body><a href="option-1.html">一</a><a href="./option-2.html#s2">二</a><a href="../../../outside.html">外</a></body></html>`
+	const opt2 = `<!doctype html><html><body><h1>方案二</h1></body></html>`
+	if err := os.WriteFile(filepath.Join(dir, "option-1.html"), []byte(opt1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "option-2.html"), []byte(opt2), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	agent := f.agent("codex")
+	chat := f.chat(agent)
+	run := f.send(chat.ID, "main", "", "[option-1](docs/mockups/option-1.html)")
+	f.wait(run.ID, "completed")
+
+	fetch := func(rawURL, dest string) (int, string) {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodGet, rawURL, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+f.s.Token)
+		if dest != "" {
+			req.Header.Set("Sec-Fetch-Dest", dest)
+		}
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(res.Body)
+		res.Body.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res.StatusCode, string(body)
+	}
+
+	base := f.s.URL + "/api/runs/" + run.ID + "/preview"
+	status, body := fetch(base+"?kind=html&path="+url.QueryEscape("docs/mockups/option-1.html"), "iframe")
+	if status != http.StatusOK {
+		t.Fatalf("status = %d", status)
+	}
+	for _, want := range []string{
+		`href="?kind=html&amp;path=docs%2Fmockups%2Foption-1.html" data-lever-preview-link=""`,
+		`href="?kind=html&amp;path=docs%2Fmockups%2Foption-2.html#s2" data-lever-preview-link=""`,
+		`<a href="../../../outside.html">外</a>`,
+		`lever:html-preview-navigate`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("missing %q in run preview body:\n%s", want, body)
+		}
+	}
+
+	// Document destination rewrites hrefs without injecting inline script.
+	status, docBody := fetch(base+"?kind=html&path="+url.QueryEscape("docs/mockups/option-1.html"), "document")
+	if status != http.StatusOK || !strings.Contains(docBody, `path=docs%2Fmockups%2Foption-2.html#s2`) || strings.Contains(docBody, "lever:html-preview-navigate") {
+		t.Fatalf("unexpected document preview: status=%d body=%s", status, docBody)
+	}
+
+	// Download preserves exact original HTML bytes.
+	status, downloadBody := fetch(base+"?kind=html&download=true&path="+url.QueryEscape("docs/mockups/option-1.html"), "")
+	if status != http.StatusOK || downloadBody != opt1 {
+		t.Fatalf("download altered HTML: status=%d body=%q", status, downloadBody)
+	}
+
+	// Following the rewritten query-relative link reaches option-2.html cleanly.
+	status, body2 := fetch(base+"?kind=html&path=docs%2Fmockups%2Foption-2.html", "iframe")
+	if status != http.StatusOK || body2 != opt2 {
+		t.Fatalf("option-2 preview failed: status=%d body=%q", status, body2)
+	}
+
+	// Workspace file preview endpoint also rewrites links and strips revision/version.
+	fileURL := f.s.URL + "/api/agents/" + agent.ID + "/file?root=root&preview=html&revision=2&version=v1&path=" + url.QueryEscape("docs/mockups/option-1.html")
+	status, fileBody := fetch(fileURL, "iframe")
+	if status != http.StatusOK || !strings.Contains(fileBody, `href="?path=docs%2Fmockups%2Foption-2.html&amp;preview=html&amp;root=root#s2"`) || strings.Contains(fileBody, "revision=") || strings.Contains(fileBody, "version=") {
+		t.Fatalf("unexpected workspace file preview: status=%d body=%s", status, fileBody)
+	}
+
+	// Host file preview rewrites sibling link preserving the requested directory prefix.
+	hostDir := t.TempDir()
+	hostOpt1 := filepath.Join(hostDir, "option-1.html")
+	if err := os.WriteFile(hostOpt1, []byte(opt1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wantHostOpt2 := url.Values{"path": {filepath.ToSlash(filepath.Join(hostDir, "option-2.html"))}, "preview": {"html"}}.Encode()
+	status, hostBody := fetch(f.s.URL+"/api/host-file?preview=html&path="+url.QueryEscape(hostOpt1), "iframe")
+	if status != http.StatusOK || !strings.Contains(hostBody, strings.ReplaceAll(wantHostOpt2, "&", "&amp;")+"#s2") {
+		t.Fatalf("unexpected host file preview: status=%d want=%q body=%s", status, wantHostOpt2, hostBody)
+	}
+
+	// Attachment preview rewrites only self-links.
+	att := f.upload(chat.ID, "option-1.html", []byte(opt1))
+	status, attBody := fetch(f.s.URL+"/api/attachments/"+att.ID+"/preview?kind=html&path=option-1.html", "iframe")
+	if status != http.StatusOK || !strings.Contains(attBody, `path=option-1.html`) || !strings.Contains(attBody, `<a href="./option-2.html#s2">二</a>`) {
+		t.Fatalf("unexpected attachment preview: status=%d body=%s", status, attBody)
+	}
+}

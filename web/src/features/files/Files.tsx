@@ -69,6 +69,9 @@ import { FileSidebar } from "./FileSidebar";
 import { FileTree } from "./FileTree";
 import {
   absoluteFilePath,
+  hostFileSelection,
+  resolveWorkspaceFile,
+  workspaceFilePath,
   type FileSelection,
   type DirectorySelection,
 } from "./filePaths";
@@ -377,6 +380,13 @@ function FilePreview({
   const writable = editable && !fileReadOnly(source);
   const richText = editable && kind !== "text";
   const [revision, setRevision] = useState(0);
+  const [previewHash, setPreviewHash] = useState<{
+    key: string;
+    hash: string;
+  }>();
+  const previewKey = `${root.id}:${root.path}:${path}`;
+  const activePreviewHash =
+    previewHash?.key === previewKey ? previewHash.hash : "";
   const resource = apiUrl(fileURL(target));
   const content = useQuery({
     ...fileContentQuery(target),
@@ -700,7 +710,57 @@ function FilePreview({
                 <HtmlFrame
                   className="file-document-frame"
                   title={path}
-                  src={`${resource}&preview=html&revision=${revision}&version=${data.version ?? ""}`}
+                  src={`${resource}&preview=html&revision=${revision}&version=${data.version ?? ""}${activePreviewHash}`}
+                  navigationBasePath={
+                    host ? absoluteFilePath({ root, path }) : undefined
+                  }
+                  onNavigate={(next) => {
+                    if (host) {
+                      const currentAbs = workspaceFilePath(
+                        absoluteFilePath({ root, path }),
+                      );
+                      const nextAbs = workspaceFilePath(next.path);
+                      if (nextAbs && nextAbs === currentAbs) {
+                        if (next.hash !== activePreviewHash) {
+                          setPreviewHash({ key: previewKey, hash: next.hash });
+                        } else {
+                          setRevision((value) => value + 1);
+                        }
+                        return;
+                      }
+                      const nextFile =
+                        resolveWorkspaceFile(next.path, undefined, [root]) ??
+                        hostFileSelection(next.path);
+                      if (!nextFile || nextFile.path === ".") return;
+                      setPreviewHash(
+                        next.hash
+                          ? {
+                              key: `${nextFile.root.id}:${nextFile.root.path}:${nextFile.path}`,
+                              hash: next.hash,
+                            }
+                          : undefined,
+                      );
+                      onFile(nextFile);
+                      return;
+                    }
+                    if (next.path === path) {
+                      if (next.hash !== activePreviewHash) {
+                        setPreviewHash({ key: previewKey, hash: next.hash });
+                      } else {
+                        setRevision((value) => value + 1);
+                      }
+                      return;
+                    }
+                    setPreviewHash(
+                      next.hash
+                        ? {
+                            key: `${root.id}:${root.path}:${next.path}`,
+                            hash: next.hash,
+                          }
+                        : undefined,
+                    );
+                    onFile({ root, path: next.path });
+                  }}
                 />
               ) : (
                 showPreview &&

@@ -6,6 +6,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -102,10 +103,7 @@ func (s *Server) serveChatPreview(w http.ResponseWriter, r *http.Request, run, k
 					NeedsImages bool   `json:"needsImages,omitempty"`
 				}{Path: filepath.Join(root, filepath.FromSlash(relative))}
 				if r.PathValue("attachment") != "" {
-					for range previewRasters(io.LimitReader(file, workspace.MaxFileBytes)) {
-						info.NeedsImages = true
-						break
-					}
+					info.NeedsImages = workspace.HasRelativePreviewRasters(io.LimitReader(file, workspace.MaxFileBytes))
 				}
 				respond(w, info, nil)
 				return
@@ -117,11 +115,28 @@ func (s *Server) serveChatPreview(w http.ResponseWriter, r *http.Request, run, k
 	htmlPreviewHeaders(w, r, visualization)
 	status := http.StatusNotFound
 	if err == nil {
+		attachment := r.PathValue("attachment") != ""
+		var linkQuery url.Values
+		if r.PathValue("run") == "" && r.PathValue("provider") == "" && !attachment {
+			linkQuery = workspace.PreviewLinkQuery(r.URL.Query(), "kind", "run")
+		} else {
+			linkQuery = workspace.PreviewLinkQuery(r.URL.Query(), "kind")
+		}
+		opts := workspace.HTMLPreviewOptions{
+			Root:            root,
+			Relative:        relative,
+			RawPath:         path,
+			Query:           linkQuery,
+			PreserveAbsPath: !attachment,
+			OnlySelfLink:    attachment,
+			InlineImages:    !attachment,
+			InjectNavScript: r.Header.Get("Sec-Fetch-Dest") == "iframe",
+		}
 		if visualization {
 			file, err := workspace.Read(root, relative)
 			if err == nil && !file.Truncated {
 				_, _ = io.WriteString(w, visualizationHead)
-				_, _ = w.Write(previewImages([]byte(file.Content), root, relative))
+				_, _ = w.Write(workspace.RewriteHTMLPreview([]byte(file.Content), opts))
 				return
 			}
 			if file.Truncated {
@@ -129,20 +144,21 @@ func (s *Server) serveChatPreview(w http.ResponseWriter, r *http.Request, run, k
 			}
 		} else if file, _, err := workspace.OpenAsset(root, relative); err == nil {
 			defer file.Close()
-			if r.PathValue("attachment") != "" {
-				http.ServeContent(w, r, "", time.Time{}, file)
-				return
-			}
-			if info, err := file.Stat(); err == nil && info.Size() <= workspace.MaxFileBytes {
-				if data, err := io.ReadAll(io.LimitReader(file, workspace.MaxFileBytes+1)); err == nil && len(data) <= workspace.MaxFileBytes {
-					http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(previewImages(data, root, relative)))
-					return
-				}
-			}
-			http.ServeContent(w, r, "", time.Time{}, file)
+			serveHTMLPreview(w, r, file, opts)
 			return
 		}
 	}
 	w.WriteHeader(status)
 	_, _ = io.WriteString(w, `<p role="alert">HTML preview is unavailable.</p>`)
+}
+
+func serveHTMLPreview(w http.ResponseWriter, r *http.Request, file *os.File, opts workspace.HTMLPreviewOptions) {
+	if info, err := file.Stat(); err == nil && info.Size() <= workspace.MaxFileBytes {
+		if data, err := io.ReadAll(io.LimitReader(file, workspace.MaxFileBytes+1)); err == nil && len(data) <= workspace.MaxFileBytes {
+			http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(workspace.RewriteHTMLPreview(data, opts)))
+			return
+		}
+		_, _ = file.Seek(0, io.SeekStart)
+	}
+	http.ServeContent(w, r, "", time.Time{}, file)
 }

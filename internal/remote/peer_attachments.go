@@ -1,6 +1,7 @@
 package remote
 
 import (
+	"bytes"
 	"errors"
 	"io"
 	"mime"
@@ -8,9 +9,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"lever/internal/app"
 	"lever/internal/model"
+	"lever/internal/workspace"
 )
 
 func (q *peerRequest) upload(w http.ResponseWriter, r *http.Request) (any, error) {
@@ -66,6 +69,26 @@ func (q *peerRequest) attachment(w http.ResponseWriter, r *http.Request) (any, e
 			w.Header().Set("Content-Type", "text/html")
 			w.Header().Del("Content-Disposition")
 			w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:")
+			attachmentPath := q.host.App.AttachmentPath(file)
+			if f, openErr := os.Open(attachmentPath); openErr == nil {
+				defer f.Close()
+				if info, statErr := f.Stat(); statErr == nil && info.Size() <= workspace.MaxFileBytes {
+					if data, readErr := io.ReadAll(io.LimitReader(f, workspace.MaxFileBytes+1)); readErr == nil && len(data) <= workspace.MaxFileBytes {
+						rewritten := workspace.RewriteHTMLPreview(data, workspace.HTMLPreviewOptions{
+							Root:         filepath.Dir(attachmentPath),
+							Relative:     file.Name,
+							RawPath:      file.Name,
+							Query:        workspace.PreviewLinkQuery(query, "kind"),
+							OnlySelfLink: true,
+						})
+						http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(rewritten))
+						return nil, nil
+					}
+					_, _ = f.Seek(0, io.SeekStart)
+				}
+				http.ServeContent(w, r, "", time.Time{}, f)
+				return nil, nil
+			}
 		}
 	}
 	http.ServeFile(w, r, q.host.App.AttachmentPath(file))

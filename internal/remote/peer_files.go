@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"mime"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -136,9 +138,31 @@ func servePeerAsset(w http.ResponseWriter, r *http.Request, root, path, dataDir,
 	w.Header().Set("Content-Type", mediaType)
 	w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	if r.URL.Query().Get("download") == "true" || mediaType == "application/octet-stream" {
+	query := r.URL.Query()
+	if query.Get("download") == "true" || mediaType == "application/octet-stream" {
 		w.Header().Set("Content-Type", "application/octet-stream")
 		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": filepath.Base(path)}))
+	} else if mediaType == "text/html" && query.Get("raw") != "true" && (kind == "html" || kind == "visualization" || query.Get("preview") == "html") {
+		var linkQuery url.Values
+		if kind != "" {
+			linkQuery = workspace.PreviewLinkQuery(query, "kind")
+		} else {
+			linkQuery = workspace.PreviewLinkQuery(query, "preview", "root", "rootPath")
+		}
+		if info, err := file.Stat(); err == nil && info.Size() <= workspace.MaxFileBytes {
+			if data, err := io.ReadAll(io.LimitReader(file, workspace.MaxFileBytes+1)); err == nil && len(data) <= workspace.MaxFileBytes {
+				rewritten := workspace.RewriteHTMLPreview(data, workspace.HTMLPreviewOptions{
+					Root:            root,
+					Relative:        path,
+					RawPath:         query.Get("path"),
+					Query:           linkQuery,
+					PreserveAbsPath: kind != "",
+				})
+				http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(rewritten))
+				return nil
+			}
+			_, _ = file.Seek(0, io.SeekStart)
+		}
 	}
 	http.ServeContent(w, r, "", time.Time{}, file)
 	return nil

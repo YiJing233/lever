@@ -36,8 +36,13 @@ import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { ToolbarButton } from "@/components/ui/toolbar-button";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { HtmlFrame } from "@/features/files/preview/HtmlFrame";
+import type { HtmlPreviewNavigation } from "@/features/files/preview/htmlPreviewNavigation";
 import { useEventCallback } from "@/hooks/useEventCallback";
-import { parseHtmlPreviewURL, type HtmlPreview } from "./chatFileLinks";
+import {
+  htmlViewerURL,
+  parseHtmlPreviewURL,
+  type HtmlPreview,
+} from "./chatFileLinks";
 
 function previewFile(src: string) {
   const url = new URL(src, location.origin);
@@ -88,7 +93,12 @@ function PreviewFrame({
   title,
   className,
   loading,
-}: HtmlPreview & { className: string; loading?: "lazy" }) {
+  onNavigate,
+}: HtmlPreview & {
+  className: string;
+  loading?: "lazy";
+  onNavigate?: (target: HtmlPreviewNavigation) => void;
+}) {
   return (
     <>
       {src.includes("/attachments/") && (
@@ -99,6 +109,7 @@ function PreviewFrame({
         title={title}
         className={className}
         loading={loading}
+        onNavigate={onNavigate}
       />
     </>
   );
@@ -248,6 +259,7 @@ export function HtmlPreviewHost({
   const { t } = useTranslation();
   const [menu, setMenu] = useState<PreviewMenu & { preview: HtmlPreview }>();
   const [quick, setQuick] = useState<HtmlPreview>();
+  const [quickRevision, setQuickRevision] = useState(0);
   const quickTitle = useRef<HTMLHeadingElement>(null);
   const returnFocus = useRef<HTMLElement | null>(null);
   const open = useEventCallback(async (preview: HtmlPreview) => {
@@ -271,6 +283,7 @@ export function HtmlPreviewHost({
         setMenu({ preview, anchor, inline }),
       quick: (preview: HtmlPreview, trigger: HTMLElement) => {
         returnFocus.current = trigger;
+        setQuickRevision(0);
         setQuick(preview);
       },
       openTab,
@@ -323,8 +336,16 @@ export function HtmlPreviewHost({
               <HtmlPreviewActions preview={quick} expanded />
             </HtmlPreviewHeader>
             <PreviewFrame
+              key={quickRevision}
               className="chat-visualization-frame min-h-0 w-full flex-1 rounded-md border"
               {...quick}
+              onNavigate={(next) => {
+                if (next.src === quick.src) {
+                  setQuickRevision((value) => value + 1);
+                  return;
+                }
+                setQuick({ src: next.src, title: next.title });
+              }}
             />
             {popup}
           </DialogContent>
@@ -339,23 +360,30 @@ export function HtmlPreviewHost({
 export function HtmlPreviewPanel({
   preview,
   onCollapse,
+  onNavigate,
 }: {
   preview: HtmlPreview;
   onCollapse?: () => void;
+  onNavigate?: (preview: HtmlPreview) => void;
 }) {
   const { t } = useTranslation();
   const [revision, setRevision] = useState(0);
+  const [navigated, setNavigated] = useState<{
+    base: string;
+    preview: HtmlPreview;
+  }>();
+  const active = navigated?.base === preview.src ? navigated.preview : preview;
   return (
     <section
       className="flex h-full min-h-0 flex-col"
-      aria-label={preview.title}
+      aria-label={active.title}
     >
       <HtmlPreviewHeader className="border-b py-1 pr-2 pl-3">
         <span
           className="min-w-0 flex-[1_1_6ch] truncate text-sm"
-          title={preview.title}
+          title={active.title}
         >
-          {preview.title}
+          {active.title}
         </span>
         <ToolbarButton
           type="button"
@@ -364,7 +392,7 @@ export function HtmlPreviewPanel({
         >
           <RotateCw />
         </ToolbarButton>
-        <HtmlPreviewActions preview={preview} />
+        <HtmlPreviewActions preview={active} />
         {onCollapse && (
           <ToolbarButton
             type="button"
@@ -379,7 +407,16 @@ export function HtmlPreviewPanel({
         key={revision}
         loading={onCollapse ? "lazy" : undefined}
         className="chat-visualization-frame min-h-0 w-full flex-1 border-0"
-        {...preview}
+        {...active}
+        onNavigate={(next) => {
+          if (next.src === active.src) {
+            setRevision((value) => value + 1);
+            return;
+          }
+          const updated = { src: next.src, title: next.title };
+          setNavigated({ base: preview.src, preview: updated });
+          onNavigate?.(updated);
+        }}
       />
     </section>
   );
@@ -387,7 +424,17 @@ export function HtmlPreviewPanel({
 
 export function StandaloneHtmlPreview() {
   const { t } = useTranslation();
-  const preview = parseHtmlPreviewURL(location.href, location.origin);
+  const [href, setHref] = useState(() => location.href);
+  const [revision, setRevision] = useState(0);
+  useEffect(() => {
+    const onPopState = () => setHref(location.href);
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
+  const preview = useMemo(
+    () => parseHtmlPreviewURL(href, location.origin),
+    [href],
+  );
   const title = preview?.title;
   useEffect(() => {
     if (title) document.title = title;
@@ -413,8 +460,18 @@ export function StandaloneHtmlPreview() {
   return (
     <main className="flex h-dvh flex-col">
       <PreviewFrame
+        key={revision}
         className="chat-visualization-frame min-h-0 w-full flex-1 border-0"
         {...preview}
+        onNavigate={(next) => {
+          if (next.src === preview.src) {
+            setRevision((value) => value + 1);
+            return;
+          }
+          const viewer = htmlViewerURL(next.src);
+          history.pushState(null, "", viewer);
+          setHref(new URL(viewer, location.origin).href);
+        }}
       />
     </main>
   );
