@@ -1616,6 +1616,7 @@ export interface Conversation {
   backgroundOnly?: boolean; // No foreground activity in this session yet.
   comparison?: ComparisonOrigin;
   workingCopyId?: string;
+  workingCopyName?: string;
   usesAgentScope?: boolean;
   primaryRootId?: string;
   id: string;

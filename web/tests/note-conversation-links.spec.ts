@@ -223,8 +223,25 @@ test("notes link topics via @ mention, add-to-note clears from sidebar, backlink
   expect(renameRes2.ok()).toBeTruthy();
   await expect(pill.first()).toContainText("Billing Migration v2");
 
-  // Clicking the pill jumps straight back into the cleared topic conversation.
-  await pill.first().locator("button.task-conversation-link").click();
+  // Hovering the pill opens the preview HoverCard with live title, status, agent, preview text, time, and open action.
+  const pillButton = pill.first().locator("button.task-conversation-link");
+  await expect(pillButton).not.toHaveAttribute("title");
+  await pillButton.hover();
+  const previewCard = page.locator(
+    `[data-conversation-preview="${topicRun.sessionId}"]`,
+  );
+  await expect(previewCard).toBeVisible();
+  await expect(previewCard).toContainText("Billing Migration v2");
+  await expect(previewCard).toContainText("已从列表清除");
+  await expect(previewCard).toContainText("Note Link Agent");
+  await expect(previewCard.locator("time")).toBeVisible();
+  await expect(
+    previewCard.locator(".task-conversation-preview-body"),
+  ).not.toBeEmpty();
+
+  // Clicking Open inside the preview card closes it and jumps into the cleared topic.
+  await previewCard.getByRole("button", { name: "打开", exact: true }).click();
+  await expect(previewCard).toBeHidden();
   await expect(
     page.getByRole("navigation", { name: "关联笔记" }),
   ).toBeVisible();

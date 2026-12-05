@@ -4,8 +4,11 @@ import {
   appendConversationBlock,
   compareMentionConversations,
   conversationLinkParagraph,
+  formatConversationPreviewTime,
   isConversationCleared,
+  isConversationUnread,
   notesLinkingSession,
+  plainConversationPreview,
   withSessionLink,
 } from "../src/features/tasks/noteConversationLink.ts";
 
@@ -229,4 +232,79 @@ test("compareMentionConversations ranks uncleared (pinned then recent) ahead of 
     "newer-cleared",
     "archived-agent",
   ]);
+});
+
+test("plainConversationPreview strips Markdown while preserving identifiers and math", () => {
+  assert.equal(plainConversationPreview(undefined), "");
+  assert.equal(plainConversationPreview("   \n\t "), "");
+  assert.equal(
+    plainConversationPreview(
+      "## 方案结论 - **优点**：支持 [FTS5](https://sqlite.org) 与 `trigram`",
+    ),
+    "方案结论 - 优点：支持 FTS5 与 trigram",
+  );
+  assert.equal(
+    plainConversationPreview("```ts\nconst x = 1\n```\n结论：**可行**"),
+    "const x = 1 结论：可行",
+  );
+  assert.equal(
+    plainConversationPreview("| 方案 | P95 | | --- | :---: | | FTS5 | 24ms |"),
+    "方案 P95 FTS5 24ms",
+  );
+  assert.equal(
+    plainConversationPreview(
+      "![架构图](.assets/abc) 参考 [设计文档](lever-note:123)",
+    ),
+    "架构图 参考 设计文档",
+  );
+  assert.equal(
+    plainConversationPreview(
+      "保留 snake_case_name、foo__bar__baz、2 * 3 = 6 与 #123",
+    ),
+    "保留 snake_case_name、foo__bar__baz、2 * 3 = 6 与 #123",
+  );
+  assert.equal(
+    plainConversationPreview("### 小结\n> 引用 _斜体_ 和 ~~删除线~~"),
+    "小结 引用 斜体 和 删除线",
+  );
+  assert.equal(
+    plainConversationPreview("- [x] 已完成压测\n- [ ] 待补边界测试"),
+    "已完成压测 待补边界测试",
+  );
+  assert.equal(
+    plainConversationPreview("**截断在加粗中间的摘要…"),
+    "截断在加粗中间的摘要…",
+  );
+  assert.equal(
+    plainConversationPreview("查看 `very_long_identifier…"),
+    "查看 very_long_identifier…",
+  );
+  assert.equal(
+    plainConversationPreview("参考 [未完结链接](https://example.com/long…"),
+    "参考 未完结链接…",
+  );
+});
+
+test("isConversationUnread and formatConversationPreviewTime handle boundaries", () => {
+  assert.equal(isConversationUnread({ unreadSequence: 0 }), false);
+  assert.equal(
+    isConversationUnread({ unreadSequence: 5, readSequence: 5 }),
+    false,
+  );
+  assert.equal(
+    isConversationUnread({ unreadSequence: 6, readSequence: 5 }),
+    true,
+  );
+  assert.equal(formatConversationPreviewTime(0, "zh-CN"), undefined);
+  assert.equal(formatConversationPreviewTime(Number.NaN, "zh-CN"), undefined);
+
+  const now = new Date(2026, 11, 5, 15, 0, 0).getTime();
+  const sameDay = new Date(2026, 11, 5, 9, 30, 0).getTime();
+  const sameDayFmt = formatConversationPreviewTime(sameDay, "en-US", now);
+  assert.ok(sameDayFmt?.text.includes("9:30"));
+  assert.equal(sameDayFmt?.iso, new Date(sameDay).toISOString());
+
+  const priorYear = new Date(2025, 4, 12, 10, 0, 0).getTime();
+  const priorYearFmt = formatConversationPreviewTime(priorYear, "en-US", now);
+  assert.ok(priorYearFmt?.text.includes("2025"));
 });

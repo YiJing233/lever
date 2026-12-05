@@ -1,5 +1,6 @@
 import type { JSONContent } from "@tiptap/core";
 import type { Conversation, TaskNoteSummary } from "@/api/types.gen";
+import { formatTopicPreviewText } from "../chat/topicPreview.ts";
 import type { ConversationLinkAttrs } from "./ConversationLinkView";
 
 const recentStorageKey = "lever:recent-conversations";
@@ -129,6 +130,63 @@ export function conversationActivityMs(
     parse(session.messageAt),
     parse(chatUpdatedAt),
   );
+}
+
+export function isConversationUnread(
+  session: Pick<Conversation, "unreadSequence" | "readSequence">,
+): boolean {
+  return (
+    session.unreadSequence > 0 &&
+    session.unreadSequence > (session.readSequence ?? 0)
+  );
+}
+
+/**
+ * Reuse topic preview formatting (Markdown, citation, and visualize markers)
+ * plus cleanup for single-line whitespace-collapsed and 160-rune truncated
+ * Conversation.preview strings.
+ */
+export function plainConversationPreview(text: string | undefined): string {
+  if (!text || !text.trim()) return "";
+
+  const normalized = text
+    .replace(/```[a-zA-Z0-9_+#.-]*\s*/g, " ")
+    .replace(/(?:^|\s)\|(?:\s*:?-{2,}:?\s*\|)+(?=\s|$)/g, " ")
+    .replace(/(^|\s)\|(?=\s|$)/g, "$1 ")
+    .replace(/([ \t])#{2,6}[ \t]+/g, "$1")
+    .replace(/\[([^\]]+)\]\([^\s)]*…$/g, "$1…")
+    .replace(/\[([^\]]+)\]\[[^\]]*\]/g, "$1");
+
+  return formatTopicPreviewText(normalized)
+    .replace(/(^|[\s(（[【])`([^`]+)…$/g, "$1$2…")
+    .replace(/(^|[\s(（[【])(?:\*\*|~~)([^\s].*…)$/g, "$1$2")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function formatConversationPreviewTime(
+  timestampMs: number,
+  locale: string,
+  nowMs = Date.now(),
+): { text: string; full: string; iso: string } | undefined {
+  if (!Number.isFinite(timestampMs) || timestampMs <= 0) return undefined;
+  const date = new Date(timestampMs);
+  if (Number.isNaN(date.getTime())) return undefined;
+  const now = new Date(nowMs);
+  const text =
+    date.toDateString() === now.toDateString()
+      ? date.toLocaleTimeString(locale, { hour: "numeric", minute: "2-digit" })
+      : date.toLocaleDateString(locale, {
+          month: "short",
+          day: "numeric",
+          year:
+            date.getFullYear() !== now.getFullYear() ? "numeric" : undefined,
+        });
+  const full = date.toLocaleString(locale, {
+    dateStyle: "medium",
+    timeStyle: "short",
+  });
+  return { text, full, iso: date.toISOString() };
 }
 
 export type AppendConversationOptions = {

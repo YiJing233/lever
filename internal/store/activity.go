@@ -33,6 +33,7 @@ const ConversationQuery = `SELECT COALESCE(CASE
       ELSE s.activity
     END,
     '$.createdAt', COALESCE(NULLIF(json_extract(s.data,'$.createdAt'),''), CASE WHEN s.kind='main' THEN NULLIF(json_extract(c.data,'$.createdAt'),'') END, ''),
+    '$.workingCopyName', CASE WHEN COALESCE(s.data->>'$.workingCopyId','')<>'' THEN NULLIF(s.data->>'$.workingCopyName','') END,
     '$.primaryRootId', s.data->>'$.primaryRootId',
     '$.usesAgentScope', json(CASE WHEN s.data->>'$.primaryRootId'=a.data->>'$.profile.primaryRootId'
       AND s.data->'$.roots'=a.data->'$.profile.roots' THEN 'true' ELSE 'false' END),
@@ -117,11 +118,11 @@ WHERE id=? AND activity IS NOT NULL AND NOT EXISTS (
 	message := lastMessage(run)
 	messageChanged := previous.Sequence == 0 || previous.Status == "queued" || message != lastMessage(previous)
 	finished := run.Status != previous.Status && (!model.Active(run.Status) || run.Status == "unknown")
-	if run.Quiet && finished {
+	if finished && run.Error != "" && (run.Quiet || (run.Status == "failed" && !strings.HasPrefix(message.key, "assistant:"))) {
 		messageChanged = true
-		if run.Error != "" {
-			message.preview = messagePreview(run.Error)
-		}
+		message.preview = messagePreview(run.Error)
+	} else if run.Quiet && finished {
+		messageChanged = true
 	}
 	if !messageChanged && !finished {
 		return nil
@@ -243,7 +244,11 @@ func (s *Store) backfillActivity() error {
 				}
 				stamp := run.CreatedAt
 				message := lastMessage(run)
-				if message.key != "user" && run.FinishedAt != "" {
+				failedWithoutReply := run.Status == "failed" && run.Error != "" && !strings.HasPrefix(message.key, "assistant:")
+				if failedWithoutReply {
+					message.preview = messagePreview(run.Error)
+				}
+				if (message.key != "user" || failedWithoutReply) && run.FinishedAt != "" {
 					stamp = run.FinishedAt
 				}
 				parsed, err := time.Parse(time.RFC3339Nano, stamp)

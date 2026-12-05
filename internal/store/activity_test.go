@@ -441,3 +441,59 @@ func TestConversationQueryProjectsCreatedAt(t *testing.T) {
 		t.Fatalf("topic-2 createdAt = %q, want %q", got, topic2Created)
 	}
 }
+
+func TestConversationQueryProjectsWorkingCopyNameAndFailedRunError(t *testing.T) {
+	s := activityStore(t)
+	ctx := context.Background()
+	if err := s.Write(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.Exec(`INSERT INTO sessions(id,chat_id,kind,data,activity) VALUES
+			('wt-topic','chat','topic',?,?),
+			('plain-topic','chat','topic',?,?)`,
+			JSON(model.Session{ID: "wt-topic", ChatID: "chat", AgentID: "agent", Kind: "topic", Title: "Proto A", WorkingCopyID: "wc-1", WorkingCopyName: "proto-a"}),
+			JSON(model.Conversation{ID: "wt-topic", ChatID: "chat", AgentID: "agent", Kind: "topic", Title: "Proto A", MessageAt: "2026-11-29T11:00:00Z"}),
+			JSON(model.Session{ID: "plain-topic", ChatID: "chat", AgentID: "agent", Kind: "topic", Title: "Plain", WorkingCopyName: "stale-name"}),
+			JSON(model.Conversation{ID: "plain-topic", ChatID: "chat", AgentID: "agent", Kind: "topic", Title: "Plain", MessageAt: "2026-11-29T11:00:00Z"}),
+		); err != nil {
+			return err
+		}
+		noReply := model.Run{ID: "fail-no-reply", AgentID: "agent", ChatID: "chat", SessionID: "wt-topic", Status: "running", Input: "Run benchmark", CreatedAt: "2026-11-29T11:01:00Z"}
+		if err := InsertRun(tx, &noReply, noReply.ID, noReply.ID); err != nil {
+			return err
+		}
+		noReply.Status, noReply.Error, noReply.FinishedAt = "failed", "provider timed out", "2026-11-29T11:02:00Z"
+		if err := SaveRun(tx, noReply); err != nil {
+			return err
+		}
+		withReply := model.Run{ID: "fail-with-reply", AgentID: "agent", ChatID: "chat", SessionID: "plain-topic", Status: "running", Input: "Draft plan", CreatedAt: "2026-11-29T11:01:00Z"}
+		if err := InsertRun(tx, &withReply, withReply.ID, withReply.ID); err != nil {
+			return err
+		}
+		withReply.Items = []model.Item{{ID: "ans", Kind: "text", Text: "Partial progress saved"}}
+		withReply.Status, withReply.Error, withReply.FinishedAt = "failed", "stream reset", "2026-11-29T11:02:00Z"
+		return SaveRun(tx, withReply)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	list, err := List[model.Conversation](ctx, s.DB, ConversationQuery+" WHERE s.id IN ('wt-topic','plain-topic')")
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID := map[string]model.Conversation{}
+	for _, item := range list {
+		byID[item.ID] = item
+	}
+	wt := byID["wt-topic"]
+	if wt.WorkingCopyID != "wc-1" || wt.WorkingCopyName != "proto-a" {
+		t.Fatalf("wt-topic workingCopy = (%q, %q), want (wc-1, proto-a)", wt.WorkingCopyID, wt.WorkingCopyName)
+	}
+	if wt.Preview != "provider timed out" {
+		t.Fatalf("wt-topic preview = %q, want %q", wt.Preview, "provider timed out")
+	}
+	plain := byID["plain-topic"]
+	if plain.WorkingCopyName != "" {
+		t.Fatalf("plain-topic workingCopyName = %q, want empty without workingCopyId", plain.WorkingCopyName)
+	}
+	if plain.Preview != "Partial progress saved" {
+		t.Fatalf("plain-topic preview = %q, want assistant reply preserved", plain.Preview)
+	}
+}

@@ -394,6 +394,7 @@ type Conversation struct {
 	BackgroundOnly  bool              `json:"backgroundOnly,omitempty"` // No foreground activity in this session yet.
 	Comparison      *ComparisonOrigin `json:"comparison,omitempty"`
 	WorkingCopyID   string            `json:"workingCopyId,omitempty"`
+	WorkingCopyName string            `json:"workingCopyName,omitempty"`
 	UsesAgentScope  bool              `json:"usesAgentScope,omitempty"`
 	PrimaryRootID   string            `json:"primaryRootId,omitempty"`
 	ID              string            `json:"id"`

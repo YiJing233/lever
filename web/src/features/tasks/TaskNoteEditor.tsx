@@ -319,19 +319,32 @@ export function TaskNoteEditor({
     [overviewData?.conversations],
   );
   const conversationStatuses = useMemo(() => {
+    const rank: Record<NoteConversationStatus, number> = {
+      paused: 1,
+      queued: 2,
+      running: 3,
+      attention: 4,
+    };
     const map = new Map<string, NoteConversationStatus>();
+    const put = (sessionId: string, next: NoteConversationStatus) => {
+      const prev = map.get(sessionId);
+      if (!prev || rank[next] > rank[prev]) map.set(sessionId, next);
+    };
     for (const request of overviewData?.requests ?? []) {
-      map.set(request.sessionId, "attention");
+      put(request.sessionId, "attention");
     }
     for (const run of overviewData?.runs ?? []) {
       if (run.status === "waiting_user" || run.status === "unknown") {
-        map.set(run.sessionId, "attention");
-      } else if (runningStatuses.has(run.status) && !map.has(run.sessionId)) {
-        map.set(run.sessionId, "running");
+        put(run.sessionId, "attention");
+      } else if (runningStatuses.has(run.status)) {
+        put(run.sessionId, "running");
+      } else if (run.status === "queued" || run.status === "paused") {
+        put(run.sessionId, run.status);
       }
     }
     return map;
   }, [overviewData?.requests, overviewData?.runs]);
+  const previewDisabled = Boolean(suggestion);
   const noteConversations = useMemo(
     () => ({
       loaded: Boolean(overviewData),
@@ -340,6 +353,7 @@ export function TaskNoteEditor({
       agents: noteAgents,
       statuses: conversationStatuses,
       canSplit: canOpenOtherPane,
+      previewDisabled,
       onOpen: onOpenConversation,
     }),
     [
@@ -349,6 +363,7 @@ export function TaskNoteEditor({
       noteAgents,
       conversationStatuses,
       canOpenOtherPane,
+      previewDisabled,
       onOpenConversation,
     ],
   );
@@ -436,9 +451,13 @@ export function TaskNoteEditor({
           (isTopic ? session.title : chatTitle) ||
           t(isTopic ? "chat.topic" : "workspace.newChat");
         const pinned = isConversationPinned(session, localRecent);
+        const convStatus = conversationStatuses.get(session.id);
         const cleared = isConversationCleared(session, {
           local: localRecent,
-          active: conversationStatuses.has(session.id),
+          active:
+            convStatus === "running" ||
+            convStatus === "attention" ||
+            convStatus === "queued",
         });
         const description = [
           t(isTopic ? "chat.topic" : "workspace.chat"),

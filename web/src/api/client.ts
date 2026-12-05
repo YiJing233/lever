@@ -205,6 +205,7 @@ function sameConversation(a: Conversation, b: Conversation) {
     a.pinnedAt === b.pinnedAt &&
     Boolean(a.backgroundOnly) === Boolean(b.backgroundOnly) &&
     a.workingCopyId === b.workingCopyId &&
+    a.workingCopyName === b.workingCopyName &&
     a.comparison?.id === b.comparison?.id
   );
 }
