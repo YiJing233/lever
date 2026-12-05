@@ -246,6 +246,7 @@ type Profile struct {
 	Permission               AgentPermissionPolicy `json:"permission" tstype:"'' | 'ask' | 'auto' | 'full_access' | 'read_only'"`
 	Skills                   []string              `json:"skills"`
 	DisabledSkills           []string              `json:"disabledSkills,omitempty"`
+	BrowserUse               bool                  `json:"browserUse,omitempty"`
 	DelegationPolicy         DelegationPolicy      `json:"delegationPolicy,omitempty" tstype:"'' | 'none' | 'all' | 'selected'"`
 	Delegations              []DelegationRule      `json:"delegations"`
 	AcceptDelegations        *bool                 `json:"acceptDelegations,omitempty"`
@@ -506,6 +507,29 @@ type ProviderType struct {
 	IdleCompactionModes []string `json:"idleCompactionModes,omitempty"`
 	NativeTitles        bool     `json:"nativeTitles,omitempty"`
 	AuthMethods         []string `json:"authMethods,omitempty"`
+}
+
+// BrowserUseTab describes one open page tab in Lever's shared host Chromium instance.
+type BrowserUseTab struct {
+	ID    string `json:"id"`
+	URL   string `json:"url"`
+	Title string `json:"title"`
+}
+
+// BrowserUseSettings persists the host-level toggle for Lever's shared browser.
+type BrowserUseSettings struct {
+	Enabled bool `json:"enabled"`
+}
+
+// BrowserUseStatus summarizes Lever's shared host browser runtime state.
+type BrowserUseStatus struct {
+	Enabled     bool            `json:"enabled"`
+	Available   bool            `json:"available"`
+	BrowserPath string          `json:"browserPath,omitempty"`
+	Running     bool            `json:"running"`
+	Owner       string          `json:"owner" tstype:"'agent' | 'human'"`
+	Epoch       uint64          `json:"epoch"`
+	Tabs        []BrowserUseTab `json:"tabs"`
 }
 
 // ProviderCandidate is a local launch source offered by an enabled plugin.

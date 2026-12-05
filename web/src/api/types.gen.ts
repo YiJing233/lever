@@ -1432,6 +1432,7 @@ export interface Profile extends Scope {
   permission: '' | 'ask' | 'auto' | 'full_access' | 'read_only';
   skills: string[];
   disabledSkills?: string[];
+  browserUse?: boolean;
   delegationPolicy?: '' | 'none' | 'all' | 'selected';
   delegations: DelegationRule[];
   acceptDelegations?: boolean;
@@ -1641,6 +1642,32 @@ export interface ProviderType {
   idleCompactionModes?: string[];
   nativeTitles?: boolean;
   authMethods?: string[];
+}
+/**
+ * BrowserUseTab describes one open page tab in Lever's shared host Chromium instance.
+ */
+export interface BrowserUseTab {
+  id: string;
+  url: string;
+  title: string;
+}
+/**
+ * BrowserUseSettings persists the host-level toggle for Lever's shared browser.
+ */
+export interface BrowserUseSettings {
+  enabled: boolean;
+}
+/**
+ * BrowserUseStatus summarizes Lever's shared host browser runtime state.
+ */
+export interface BrowserUseStatus {
+  enabled: boolean;
+  available: boolean;
+  browserPath?: string;
+  running: boolean;
+  owner: 'agent' | 'human';
+  epoch: number /* uint64 */;
+  tabs: BrowserUseTab[];
 }
 /**
  * ProviderCandidate is a local launch source offered by an enabled plugin.

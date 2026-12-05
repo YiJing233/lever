@@ -68,6 +68,7 @@ func (a *App) MCP(w http.ResponseWriter, r *http.Request) {
 	a.addWorkItemTool(server, owner)
 	a.addAgentCreationTool(server, owner)
 	a.addFileTransferTool(server, owner)
+	a.addBrowserUseTools(server, owner)
 	owner.addTaskCompletionTool(server)
 	if owner.canDelegate() {
 		a.addDelegationTools(server, owner)

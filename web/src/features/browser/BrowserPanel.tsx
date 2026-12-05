@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   ArrowRight,
   Camera,
+  Compass,
   ExternalLink,
   Globe,
   Maximize2,
@@ -17,6 +18,7 @@ import {
   Smartphone,
   X,
 } from "lucide-react";
+import { useQuery } from "@tanstack/react-query";
 import { isMyGo } from "mygo-runtime";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
@@ -29,6 +31,7 @@ import {
 import type { WorkspaceTab } from "@/components/workbench/useWorkspaces";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import {
   Dialog,
   DialogContent,
@@ -54,6 +57,8 @@ import { isPeerMode } from "@/api/client";
 import { useEventCallback } from "@/hooks/useEventCallback";
 import { browserAddress } from "./browserAddress";
 import { trackBrowserSurface } from "./browserSurface";
+import { browserUseQueryOptions } from "./browserUseQuery";
+import HostedBrowserPanel from "./HostedBrowserPanel";
 import RemotePreviewPanel from "./RemotePreviewPanel";
 import "./browser.css";
 
@@ -116,6 +121,11 @@ function DesktopBrowserPanel({
   const menuGeneration = useRef(0);
   const captureGeneration = useRef(0);
   const shown = visible || floating;
+  const [sharedMode, setSharedMode] = useState(false);
+  const browserUseStatus = useQuery(browserUseQueryOptions()).data;
+  const showSharedToggle =
+    sharedMode ||
+    (browserUseStatus?.enabled === true && browserUseStatus?.available === true);
   const [retry, setRetry] = useState(0);
   const address = state?.url || tab.url || "";
   const loaded = !!state?.url && !state.error;
@@ -173,9 +183,9 @@ function DesktopBrowserPanel({
     [shown, tab.id],
   );
   useLayoutEffect(() => {
-    if (!shown || !desktop || !loaded || !slot.current || menu || clear) return;
+    if (!shown || !desktop || !loaded || !slot.current || menu || clear || sharedMode) return;
     return trackBrowserSurface(tab.id, slot.current, device ? size : undefined);
-  }, [desktop, shown, loaded, tab.id, menu, clear, floating, device, size]);
+  }, [desktop, shown, loaded, tab.id, menu, clear, sharedMode, floating, device, size]);
   useEffect(() => {
     if (!shown || !desktop) return;
     return () => {
@@ -271,6 +281,50 @@ function DesktopBrowserPanel({
     );
   }
   const zoom = state?.zoom ?? 1;
+  const modeToggle = showSharedToggle ? (
+    <ToggleGroup
+      type="single"
+      variant="outline"
+      size="sm"
+      spacing={0}
+      value={sharedMode ? "shared" : "preview"}
+      onValueChange={(value) => {
+        if (value === "preview") setSharedMode(false);
+        if (value === "shared") setSharedMode(true);
+      }}
+      aria-label={t("browser.mode")}
+    >
+      <ToggleGroupItem
+        value="preview"
+        className="h-7 gap-1 px-2 text-xs"
+        title={t("browser.modePreview")}
+      >
+        <Globe size={13} />
+        <span className="hidden sm:inline">{t("browser.modePreview")}</span>
+      </ToggleGroupItem>
+      <ToggleGroupItem
+        value="shared"
+        className="h-7 gap-1 px-2 text-xs"
+        title={t("browser.modeShared")}
+      >
+        <Compass size={13} />
+        <span className="hidden sm:inline">{t("browser.modeShared")}</span>
+      </ToggleGroupItem>
+    </ToggleGroup>
+  ) : null;
+  if (sharedMode) {
+    const sharedScreen = (
+      <div className={floating ? "browser-panel browser-float" : "browser-panel h-full min-h-0"}>
+        <HostedBrowserPanel
+          visible={shown}
+          headerStart={modeToggle}
+          onFocus={onFocus}
+          onLocation={onLocation}
+        />
+      </div>
+    );
+    return floating ? createPortal(sharedScreen, document.body) : sharedScreen;
+  }
   const screen = (
     <section
       className={floating ? "browser-panel browser-float" : "browser-panel"}
@@ -283,6 +337,7 @@ function DesktopBrowserPanel({
           navigate();
         }}
       >
+        {modeToggle}
         {desktop && (
           <>
             {icon(

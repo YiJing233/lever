@@ -21,6 +21,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"lever/internal/browseruse"
 	"lever/internal/localstats"
 	"lever/internal/model"
 	"lever/internal/plugin"
@@ -50,6 +51,7 @@ type App struct {
 	Version                  string // Packaged application version. Set at bootstrap.
 	Store                    *store.Store
 	Terminals                terminal.Manager
+	BrowserUse               *browseruse.Manager
 	URL                      string
 	ctx                      context.Context
 	cancel                   context.CancelFunc
@@ -128,6 +130,7 @@ func Open(dir string) (*App, error) {
 		scriptWaiters:            make(map[string][]chan model.ScriptDecision),
 		delegationCoalesceWindow: 1500 * time.Millisecond,
 	}
+	a.BrowserUse = browseruse.New(filepath.Join(dir, "browser", "profile"), a.InternalPorts, nil)
 	if err = migrateAgentPermissionPolicies(ctx, s); err != nil {
 		cancel()
 		s.Close()
@@ -206,6 +209,9 @@ func (a *App) Shutdown() {
 	}
 	a.mu.Unlock()
 	a.Terminals.Close()
+	if a.BrowserUse != nil {
+		a.BrowserUse.Close()
+	}
 	a.wg.Wait()
 	a.localStats.Close()
 	provider.CloseRuntimeSessions(a.Store.Dir)

@@ -1,0 +1,308 @@
+package app
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/coder/websocket"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"lever/internal/browseruse"
+	"lever/internal/model"
+	"lever/internal/provider"
+	"lever/internal/store"
+)
+
+const browserUseSettingsKey = "browser_use_settings"
+
+func (a *App) BrowserUseSettings(ctx context.Context) (model.BrowserUseSettings, error) {
+	var raw string
+	err := a.Store.ReadDB().QueryRowContext(ctx, "SELECT value FROM settings WHERE key=?", browserUseSettingsKey).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return model.BrowserUseSettings{Enabled: false}, nil
+	}
+	if err != nil {
+		return model.BrowserUseSettings{}, err
+	}
+	var cfg model.BrowserUseSettings
+	if json.Unmarshal([]byte(raw), &cfg) != nil {
+		return model.BrowserUseSettings{Enabled: false}, nil
+	}
+	return cfg, nil
+}
+
+func (a *App) isBrowserUseEnabled(ctx context.Context) bool {
+	cfg, err := a.BrowserUseSettings(ctx)
+	return err == nil && cfg.Enabled
+}
+
+func (a *App) emitBrowserUseEvent(ctx context.Context) {
+	_ = a.Store.Write(ctx, func(tx *sql.Tx) error {
+		return store.Event(tx, model.Event{Type: "browser-use"})
+	})
+}
+
+func (a *App) BrowserUseStatus(ctx context.Context) (model.BrowserUseStatus, error) {
+	cfg, err := a.BrowserUseSettings(ctx)
+	if err != nil {
+		return model.BrowserUseStatus{}, err
+	}
+	return a.BrowserUse.Status(ctx, cfg.Enabled), nil
+}
+
+func (a *App) SaveBrowserUseSettings(ctx context.Context, cfg model.BrowserUseSettings) (model.BrowserUseStatus, error) {
+	encoded, err := json.Marshal(cfg)
+	if err != nil {
+		return model.BrowserUseStatus{}, err
+	}
+	if err := a.Store.Write(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO settings(key,value) VALUES(?,?)
+			ON CONFLICT(key) DO UPDATE SET value=excluded.value`, browserUseSettingsKey, string(encoded)); err != nil {
+			return err
+		}
+		return store.Event(tx, model.Event{Type: "browser-use"})
+	}); err != nil {
+		return model.BrowserUseStatus{}, err
+	}
+	if !cfg.Enabled {
+		a.BrowserUse.Stop()
+	}
+	a.evictRuntimeSessions(provider.EvictFilter{All: true})
+	return a.BrowserUse.Status(ctx, cfg.Enabled), nil
+}
+
+func (a *App) StartBrowserUse(ctx context.Context) (model.BrowserUseStatus, error) {
+	if !a.isBrowserUseEnabled(ctx) {
+		return model.BrowserUseStatus{}, invalid("Shared host browser is disabled")
+	}
+	if err := a.BrowserUse.EnsureStarted(ctx); err != nil {
+		return model.BrowserUseStatus{}, err
+	}
+	a.emitBrowserUseEvent(ctx)
+	return a.BrowserUse.Status(ctx, true), nil
+}
+
+func (a *App) StopBrowserUse(ctx context.Context) (model.BrowserUseStatus, error) {
+	a.BrowserUse.Stop()
+	a.emitBrowserUseEvent(ctx)
+	return a.BrowserUseStatus(ctx)
+}
+
+func (a *App) SetBrowserUseOwner(ctx context.Context, owner string) (model.BrowserUseStatus, error) {
+	if _, _, err := a.BrowserUse.SetOwner(owner); err != nil {
+		return model.BrowserUseStatus{}, invalid(err.Error())
+	}
+	a.emitBrowserUseEvent(ctx)
+	return a.BrowserUseStatus(ctx)
+}
+
+func (a *App) CreateBrowserUseTab(ctx context.Context, rawURL string) (model.BrowserUseTab, error) {
+	if !a.isBrowserUseEnabled(ctx) {
+		return model.BrowserUseTab{}, invalid("Shared host browser is disabled")
+	}
+	tab, err := a.BrowserUse.CreateTab(ctx, rawURL)
+	if err != nil {
+		return model.BrowserUseTab{}, invalid(err.Error())
+	}
+	a.emitBrowserUseEvent(ctx)
+	return tab, nil
+}
+
+func (a *App) CloseBrowserUseTab(ctx context.Context, tabID string) error {
+	if err := a.BrowserUse.CloseTab(ctx, tabID); err != nil {
+		return invalid(err.Error())
+	}
+	a.emitBrowserUseEvent(ctx)
+	return nil
+}
+
+func (a *App) ServeBrowserUseStream(ctx context.Context, ws *websocket.Conn, tabID string, width, height int) error {
+	if !a.isBrowserUseEnabled(ctx) {
+		return invalid("Shared host browser is disabled")
+	}
+	return a.BrowserUse.ServeStream(ctx, ws, tabID, width, height)
+}
+
+// --- Built-in Lever MCP tools: browser_look and browser_act ---
+
+type browserLookInput struct {
+	TabID       string `json:"tabId,omitempty" jsonschema:"Optional tab ID from a previous browser_look or tabs call. Defaults to this conversation's dedicated tab in the shared host browser."`
+	Screenshot  bool   `json:"screenshot,omitempty" jsonschema:"When true, also attach a JPEG screenshot of the current viewport."`
+	MaxElements int    `json:"maxElements,omitempty" jsonschema:"Maximum interactive elements to list (default 120, max 250)."`
+	IncludeText *bool  `json:"includeText,omitempty" jsonschema:"Whether to include a visible page text excerpt (default true)."`
+}
+
+type browserActInput struct {
+	Action string   `json:"action" jsonschema:"One of: open, navigate, back, forward, reload, click, fill, type, press, select, scroll, wait, eval, new_tab, close_tab, tabs."`
+	TabID  string   `json:"tabId,omitempty" jsonschema:"Optional target tab ID. Defaults to this conversation's dedicated tab."`
+	URL    string   `json:"url,omitempty" jsonschema:"Target http(s) URL for open, navigate, or new_tab."`
+	Ref    string   `json:"ref,omitempty" jsonschema:"Element ref from browser_look (e.g. e1) for click, fill, type, or select."`
+	X      *float64 `json:"x,omitempty" jsonschema:"Viewport X coordinate for click when ref is omitted."`
+	Y      *float64 `json:"y,omitempty" jsonschema:"Viewport Y coordinate for click when ref is omitted."`
+	Text   string   `json:"text,omitempty" jsonschema:"Text to fill/type, or text to wait for when action is wait."`
+	Key    string   `json:"key,omitempty" jsonschema:"Key name for press (e.g. Enter, Tab, Escape, Backspace, ArrowDown)."`
+	Value  string   `json:"value,omitempty" jsonschema:"Option value or label for select."`
+	DeltaY *float64 `json:"deltaY,omitempty" jsonschema:"Vertical scroll delta in pixels for scroll (positive scrolls down, default 600)."`
+	Script string   `json:"script,omitempty" jsonschema:"JavaScript expression to evaluate when action is eval (result capped at 16 KiB)."`
+	WaitMs int      `json:"waitMs,omitempty" jsonschema:"Wait duration or timeout in milliseconds for wait (max 15000)."`
+}
+
+func (a *App) addBrowserUseTools(server *mcp.Server, owner *execution) {
+	if a.BrowserUse == nil || owner == nil || !owner.profile.BrowserUse || !a.isBrowserUseEnabled(owner.ctx) {
+		return
+	}
+
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "browser_look",
+		Description: "Inspect the current page in Lever's shared persistent host browser (logins persist across turns and runtimes; each conversation uses its own tab). Returns open tabs, URL, title, control owner (agent/human), interactive elements with refs (e1, e2, …; password inputs masked), console errors, visible text excerpt, and an optional JPEG screenshot.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, input browserLookInput) (*mcp.CallToolResult, any, error) {
+		if !a.isBrowserUseEnabled(ctx) {
+			return nil, nil, errors.New("shared host browser is disabled")
+		}
+		owner.mu.Lock()
+		writeDisabled := owner.run.DisableWriteTools
+		owner.mu.Unlock()
+		if writeDisabled {
+			return nil, nil, errors.New("shared host browser tools are disabled for this turn")
+		}
+		res, err := a.BrowserUse.Look(ctx, browseruse.LookOptions{
+			SessionID:   owner.session.ID,
+			TabID:       input.TabID,
+			Screenshot:  input.Screenshot,
+			MaxElements: input.MaxElements,
+			IncludeText: input.IncludeText,
+		})
+		if err != nil {
+			return nil, nil, err
+		}
+		summary := formatBrowserLookText(res)
+		content := []mcp.Content{&mcp.TextContent{Text: summary}}
+		if len(res.ScreenshotJPEG) > 0 {
+			content = append(content, &mcp.ImageContent{
+				Data:     res.ScreenshotJPEG,
+				MIMEType: "image/jpeg",
+			})
+		}
+		return &mcp.CallToolResult{Content: content}, nil, nil
+	})
+
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "browser_act",
+		Description: "Perform an action in Lever's shared persistent host browser (open/navigate, back, forward, reload, click, fill, type, press, select, scroll, wait, eval, new_tab, close_tab, tabs). Use refs returned by browser_look (e.g. e1). Fails cleanly if the user has taken manual control (e.g. to sign in or pass 2FA/captcha) — pause and ask the user to hand control back.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, input browserActInput) (*mcp.CallToolResult, any, error) {
+		if !a.isBrowserUseEnabled(ctx) {
+			return nil, nil, errors.New("shared host browser is disabled")
+		}
+		owner.mu.Lock()
+		writeDisabled := owner.run.DisableWriteTools
+		owner.mu.Unlock()
+		if writeDisabled {
+			return nil, nil, errors.New("shared host browser tools are disabled for this turn")
+		}
+		action := strings.ToLower(strings.TrimSpace(input.Action))
+		if action != "tabs" {
+			owner.mu.Lock()
+			ro := a.isReadOnlyExecutionLocked(ctx, owner)
+			owner.mu.Unlock()
+			if ro {
+				return nil, nil, errors.New("browser_act mutations are disabled in read-only mode (use browser_look or action=tabs)")
+			}
+		}
+		res, err := a.BrowserUse.Act(ctx, browseruse.ActOptions{
+			SessionID: owner.session.ID,
+			TabID:     input.TabID,
+			Action:    input.Action,
+			URL:       input.URL,
+			Ref:       input.Ref,
+			X:         input.X,
+			Y:         input.Y,
+			Text:      input.Text,
+			Key:       input.Key,
+			Value:     input.Value,
+			DeltaY:    input.DeltaY,
+			Script:    input.Script,
+			WaitMs:    input.WaitMs,
+		})
+		if err != nil {
+			return nil, nil, err
+		}
+		raw, _ := json.MarshalIndent(res, "", "  ")
+		return &mcp.CallToolResult{
+			Content: []mcp.Content{&mcp.TextContent{Text: string(raw)}},
+		}, nil, nil
+	})
+}
+
+func formatBrowserLookText(res browseruse.LookResult) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "tabId: %s\nurl: %s\ntitle: %s\nowner: %s (epoch %d)\n", res.TabID, res.URL, res.Title, res.Owner, res.Epoch)
+	if res.Owner == browseruse.OwnerHuman {
+		b.WriteString("notice: The user currently holds manual control of the browser. Wait until they hand control back before calling browser_act.\n")
+	}
+	if len(res.Tabs) > 1 {
+		b.WriteString("\ntabs:\n")
+		for _, t := range res.Tabs {
+			mark := " "
+			if t.ID == res.TabID {
+				mark = "*"
+			}
+			fmt.Fprintf(&b, "%s [%s] %s (%s)\n", mark, t.ID, t.Title, t.URL)
+		}
+	}
+	if res.LastDialog != "" {
+		fmt.Fprintf(&b, "\nlastDialog (auto-dismissed): %s\n", res.LastDialog)
+	}
+	if len(res.ConsoleErrors) > 0 {
+		b.WriteString("\nconsole:\n")
+		for _, line := range res.ConsoleErrors {
+			fmt.Fprintf(&b, "- %s\n", line)
+		}
+	}
+	b.WriteString("\nelements:\n")
+	if len(res.Elements) == 0 {
+		b.WriteString("(none)\n")
+	}
+	for _, el := range res.Elements {
+		fmt.Fprintf(&b, "- %s [%s]", el.Ref, el.Role)
+		if el.Type != "" {
+			fmt.Fprintf(&b, " type=%s", el.Type)
+		}
+		if el.Name != "" {
+			fmt.Fprintf(&b, " %q", el.Name)
+		}
+		if el.Value != "" {
+			fmt.Fprintf(&b, " value=%q", el.Value)
+		}
+		if el.Placeholder != "" && el.Value == "" {
+			fmt.Fprintf(&b, " placeholder=%q", el.Placeholder)
+		}
+		if el.Checked != nil {
+			fmt.Fprintf(&b, " checked=%t", *el.Checked)
+		}
+		if el.Disabled {
+			b.WriteString(" disabled")
+		}
+		if el.Href != "" {
+			fmt.Fprintf(&b, " href=%q", el.Href)
+		}
+		if len(el.Options) > 0 {
+			fmt.Fprintf(&b, " options=%q", strings.Join(el.Options, " | "))
+		}
+		if !el.InViewport {
+			b.WriteString(" (offscreen)")
+		}
+		b.WriteByte('\n')
+	}
+	if res.Truncated {
+		b.WriteString("(element list truncated; pass a higher maxElements or scroll)\n")
+	}
+	if res.TextExcerpt != "" {
+		b.WriteString("\ntext:\n")
+		b.WriteString(res.TextExcerpt)
+		b.WriteByte('\n')
+	}
+	return b.String()
+}

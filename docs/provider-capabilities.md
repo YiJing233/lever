@@ -23,5 +23,6 @@ Lever 有五种驱动、六类用户可选连接：DeepSeek Harness 与自定义
 | 技能策略 | ACP 没有统一的技能目录注入及逐项禁用契约。AGY 的项目清单可发现工作区内的包，不能借 `inherits`、绝对路径或符号链接授权读取其他目录。独立配置的用户清单可以显式指定外部包。 |
 | 权限、推理与 Fast | Pi 提供询问、自动接受内置编辑、完全访问三种工具策略，下一轮生效；这不是操作系统沙箱或 AI 审核。监督模式加载失败不会发送提示。Pi 按模型声明的 `serviceTiers` 提供对应速度档位（`priority` / `fast` 对应 Fast，`ultrafast` 对应 Ultrafast），普通请求不改写档位。AGY 权限预设下轮生效；其他 ACP 按会话声明暴露模式，不能等价映射就不展示。 |
 | Lever 工具 | ACP 按握手走 HTTP 或 stdio。Pi 有原生 MCP 注册时用原生服务，否则将**本轮授权**的 MCP 工具注册为 Pi 工具。显式禁用 MCP 或工具时不提供依赖它们的操作；独立的历史 CLI 凭据不能拿来调用这些工具。 |
+| 内置共享浏览器 | 宿主级默认关闭，仅依赖本机已安装的 Chrome / Chromium，无需额外二进制；整台宿主共用一份持久化配置目录（`<stateDir>/browser/profile`），按会话分配独立标签页。仅当宿主与 Agent 同时开启时，通过 Lever 内置 MCP 暴露 `browser_look` 与 `browser_act`（跨全部 5 种支持 MCP 的驱动可用，且绕过 Codex shell 沙箱的环回网络限制）。密码框值自动脱敏为 `••••`，屏蔽内部回环端口，支持跨桌面端、Web 与配对节点的实时 CDP 画面旁观及人工/Agent 互斥接管锁（接管后递增 `epoch` 使旧 ref 失效）。只读执行仅允许 `browser_act(action="tabs")` 与 `browser_look`。 |
 
 原生契约：[Google Antigravity ACP](https://antigravity.google/docs/ide/extensions/acp/)、[Pi RPC](https://docs.pi.dev/latest/rpc-commands)、[ACP Prompt Turn](https://agentclientprotocol.com/protocol/prompt-turn)、[Codex ACP steering](https://github.com/agentclientprotocol/codex-acp/blob/main/docs/steering.md)。

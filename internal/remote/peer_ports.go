@@ -1,6 +1,7 @@
 package remote
 
 import (
+	"encoding/json"
 	"net/http"
 	"os"
 	"strconv"
@@ -82,5 +83,64 @@ func (q *peerRequest) connectPreview(w http.ResponseWriter, r *http.Request) (an
 	}
 	defer ws.CloseNow()
 	_ = workspace.ServeRemotePreview(r.Context(), ws, initialURL, width, height, q.host.App.InternalPorts())
+	return nil, nil
+}
+
+func (q *peerRequest) browserUseStatus(_ http.ResponseWriter, r *http.Request) (any, error) {
+	return q.host.App.BrowserUseStatus(r.Context())
+}
+
+func (q *peerRequest) startBrowserUse(_ http.ResponseWriter, r *http.Request) (any, error) {
+	return q.host.App.StartBrowserUse(r.Context())
+}
+
+func (q *peerRequest) stopBrowserUse(_ http.ResponseWriter, r *http.Request) (any, error) {
+	return q.host.App.StopBrowserUse(r.Context())
+}
+
+func (q *peerRequest) setBrowserUseOwner(w http.ResponseWriter, r *http.Request) (any, error) {
+	var in struct {
+		Owner string `json:"owner"`
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 4<<10)
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		return nil, &app.Error{Status: 400, Message: err.Error()}
+	}
+	return q.host.App.SetBrowserUseOwner(r.Context(), in.Owner)
+}
+
+func (q *peerRequest) createBrowserUseTab(w http.ResponseWriter, r *http.Request) (any, error) {
+	var in struct {
+		URL string `json:"url,omitempty"`
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		return nil, &app.Error{Status: 400, Message: err.Error()}
+	}
+	return q.host.App.CreateBrowserUseTab(r.Context(), in.URL)
+}
+
+func (q *peerRequest) closeBrowserUseTab(_ http.ResponseWriter, r *http.Request) (any, error) {
+	if err := q.host.App.CloseBrowserUseTab(r.Context(), r.PathValue("id")); err != nil {
+		return nil, err
+	}
+	return map[string]bool{"closed": true}, nil
+}
+
+func (q *peerRequest) connectBrowserUse(w http.ResponseWriter, r *http.Request) (any, error) {
+	if r.Header.Get("Origin") != "" {
+		return nil, os.ErrPermission
+	}
+	qp := r.URL.Query()
+	tabID := qp.Get("tabId")
+	width, _ := strconv.Atoi(qp.Get("width"))
+	height, _ := strconv.Atoi(qp.Get("height"))
+	clearPeerSocketDeadlines(w)
+	ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+	if err != nil {
+		return nil, nil
+	}
+	defer ws.CloseNow()
+	_ = q.host.App.ServeBrowserUseStream(r.Context(), ws, tabID, width, height)
 	return nil, nil
 }

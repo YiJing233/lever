@@ -327,6 +327,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/shared-conversations/{provider}/{id}/preview", s.chatPreview)
 	mux.HandleFunc("GET /api/attachments/{attachment}/preview", s.chatPreview)
 	s.pluginRoutes(mux)
+	s.browserUseRoutes(mux)
 	mux.HandleFunc("GET /api/agents/{id}/terminal", s.terminal)
 	mux.HandleFunc("DELETE /api/agents/{id}/terminal", s.closeTerminal)
 	mux.HandleFunc("GET /api/ports", s.listPorts)

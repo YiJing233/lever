@@ -717,6 +717,9 @@ export function connectEvents(_after: number, onEvent?: (event: Event) => void) 
         void queryClient.invalidateQueries({ queryKey: ["providers"] });
         void queryClient.invalidateQueries({ queryKey: ["models"] });
       }
+      if (event.type === "browser-use") {
+        void queryClient.invalidateQueries({ queryKey: ["browser-use"] });
+      }
       if (event.type === "plugins") {
         void queryClient.invalidateQueries({ queryKey: ["task-sources"] });
         void queryClient.invalidateQueries({ queryKey: ["automations"] });

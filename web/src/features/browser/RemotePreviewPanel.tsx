@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   ArrowRight,
   Camera,
+  Compass,
   Globe,
   Monitor,
   MousePointer2,
@@ -31,6 +32,8 @@ import {
 import { useEventCallback } from "@/hooks/useEventCallback";
 import { browserAddress } from "./browserAddress";
 import type { BrowserContext } from "./BrowserPanel";
+import { browserUseQueryOptions } from "./browserUseQuery";
+import HostedBrowserPanel from "./HostedBrowserPanel";
 import ScreenSharePanel from "./ScreenSharePanel";
 
 function toWebSocketURL(path: string, params: Record<string, string>) {
@@ -79,7 +82,11 @@ export default function RemotePreviewPanel({
   const [picked, setPicked] = useState<BrowserElement | null>(null);
   const [sessionKey, setSessionKey] = useState(0);
   const [hasShown, setHasShown] = useState(visible);
-  const [mode, setMode] = useState<"preview" | "screen">("preview");
+  const [mode, setMode] = useState<"preview" | "shared" | "screen">("preview");
+  const browserUseStatus = useQuery(browserUseQueryOptions(peerNodeId)).data;
+  const showSharedTab =
+    mode === "shared" ||
+    (browserUseStatus?.enabled === true && browserUseStatus?.available === true);
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const wsRef = useRef<WebSocket | null>(null);
@@ -293,7 +300,9 @@ export default function RemotePreviewPanel({
       spacing={0}
       value={mode}
       onValueChange={(value) => {
-        if (value === "preview" || value === "screen") setMode(value);
+        if (value === "preview" || value === "shared" || value === "screen") {
+          setMode(value);
+        }
       }}
       aria-label={t("browser.mode")}
     >
@@ -305,6 +314,16 @@ export default function RemotePreviewPanel({
         <Globe size={13} />
         <span className="hidden sm:inline">{t("browser.modePreview")}</span>
       </ToggleGroupItem>
+      {showSharedTab && (
+        <ToggleGroupItem
+          value="shared"
+          className="h-7 gap-1 px-2 text-xs"
+          title={t("browser.modeShared")}
+        >
+          <Compass size={13} />
+          <span className="hidden sm:inline">{t("browser.modeShared")}</span>
+        </ToggleGroupItem>
+      )}
       <ToggleGroupItem
         value="screen"
         className="h-7 gap-1 px-2 text-xs"
@@ -315,6 +334,17 @@ export default function RemotePreviewPanel({
       </ToggleGroupItem>
     </ToggleGroup>
   );
+
+  if (mode === "shared") {
+    return (
+      <HostedBrowserPanel
+        visible={visible}
+        onFocus={onFocus}
+        onLocation={onLocation}
+        headerStart={modeToggle}
+      />
+    );
+  }
 
   if (mode === "screen") {
     return (
