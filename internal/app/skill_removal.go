@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"lever/internal/model"
+	"lever/internal/provider"
 	"lever/internal/store"
 	"lever/internal/workspace"
 )
@@ -170,5 +171,6 @@ func (a *App) removeSkillDirectory(ctx context.Context, removal skillRemoval) (m
 			result.RemainingDirectory = filepath.Join(root, staged)
 		}
 	}
+	a.evictRuntimeSessions(provider.EvictFilter{All: true})
 	return result, nil
 }

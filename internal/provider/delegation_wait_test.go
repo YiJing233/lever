@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 
@@ -42,10 +43,23 @@ func TestDelegationAllowWaitPropagatesToProviders(t *testing.T) {
 		t.Fatalf("auto @agent message missing balanced wait guidance: %q", autoMsg)
 	}
 
-	fpAsync := claudeLaunchFingerprint(base, "/usr/bin/claude", "/tmp", "", nil)
-	fpAuto := claudeLaunchFingerprint(autoInput, "/usr/bin/claude", "/tmp", "", nil)
-	if fpAsync == fpAuto {
-		t.Fatal("claude launch fingerprint must differ when DelegationAllowWait changes")
+	if reflect.DeepEqual(
+		newClaudeLaunchSpec(base, "/usr/bin/claude", "/tmp", "", nil),
+		newClaudeLaunchSpec(autoInput, "/usr/bin/claude", "/tmp", "", nil),
+	) {
+		t.Fatal("claude launch spec must differ when DelegationAllowWait changes")
+	}
+	if reflect.DeepEqual(
+		newCodexLaunchSpec(base, "/usr/bin/codex", "/tmp", nil),
+		newCodexLaunchSpec(autoInput, "/usr/bin/codex", "/tmp", nil),
+	) {
+		t.Fatal("codex launch spec must differ when DelegationAllowWait changes")
+	}
+	if reflect.DeepEqual(
+		newACPLaunchSpec(base, "/usr/bin/agy", "/tmp", nil, true),
+		newACPLaunchSpec(autoInput, "/usr/bin/agy", "/tmp", nil, true),
+	) {
+		t.Fatal("acp launch spec must differ when DelegationAllowWait changes")
 	}
 
 	dirAsync, envAsync, err := preparePiMCP(base)

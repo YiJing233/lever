@@ -52,14 +52,10 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 		return errors.New("Claude Code does not support Ultrafast mode")
 	}
 	stateDir, _ := ctx.Value(stateDirKey{}).(string)
-	prev := defaultClaudePool.take(stateDir, in.Session.ID)
 
 	messageID := in.RunID
 	if in.Recovery != nil {
-		if prev != nil {
-			prev.close()
-			prev = nil
-		}
+		defaultRuntimePool.evict(stateDir, EvictFilter{SessionID: in.Session.ID})
 		if err := checkClaudeContinuation(ctx, in); err != nil {
 			return err
 		}
@@ -69,9 +65,6 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 	}
 	path, err := Executable(ctx, in.Provider)
 	if err != nil {
-		if prev != nil {
-			prev.close()
-		}
 		return err
 	}
 	in.prepareSlashPrompt()
@@ -93,31 +86,23 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 			addDirs = append(addDirs, filepath.Dir(file.Path))
 		}
 	}
-	fingerprint := claudeLaunchFingerprint(in, path, cwd, entrypoint, addDirs)
+	spec := newClaudeLaunchSpec(in, path, cwd, entrypoint, addDirs)
 
 	content := []object{}
 	if in.Recovery == nil {
 		content, err = claudeContent(in)
 		if err != nil {
-			if prev != nil {
-				if prev.stopIdle() {
-					defaultClaudePool.park(stateDir, in.Session.ID, prev)
-				} else {
-					prev.close()
-				}
-			}
 			return err
 		}
 	}
 
 	var r *claudeResident
 	var reused bool
-	if prev != nil {
-		if in.Recovery == nil && in.Session.ID != "" && in.Session.NativeID != "" &&
-			prev.nativeID == in.Session.NativeID && prev.fingerprint == fingerprint &&
-			prev.stopIdle() {
+	if in.Recovery == nil && !in.Skills.Changed && runtimePoolEnabled("claude") {
+		if raw, ok := defaultRuntimePool.takeMatch(stateDir, in.Session.ID, "claude", in.Session.NativeID, spec); ok {
+			prev := raw.(*claudeResident)
 			if err := validateClaudeCommandAndSkills(command, in.Skills, prev.commands); err != nil {
-				defaultClaudePool.park(stateDir, in.Session.ID, prev)
+				defaultRuntimePool.park(stateDir, in.Session.ID, prev)
 				return err
 			}
 			if prev.permission != nativePermission {
@@ -149,9 +134,9 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 			if prev != nil {
 				r, reused = prev, true
 			}
-		} else {
-			prev.close()
 		}
+	} else {
+		defaultRuntimePool.evict(stateDir, EvictFilter{SessionID: in.Session.ID})
 	}
 
 	if r == nil {
@@ -229,13 +214,14 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 		}
 		r = &claudeResident{
 			p:           p,
-			providerID:  in.Provider.ID,
-			cwd:         cwd,
-			addDirs:     slices.Clone(addDirs),
-			fingerprint: fingerprint,
-			permission:  nativePermission,
-			mcpRelay:    relay,
-			cliRelay:    cliRelay,
+			agentID:    in.Session.AgentID,
+			providerID: in.Provider.ID,
+			cwd:        cwd,
+			addDirs:    slices.Clone(addDirs),
+			spec:       spec,
+			permission: nativePermission,
+			mcpRelay:   relay,
+			cliRelay:   cliRelay,
 		}
 	}
 
@@ -248,7 +234,9 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 
 	p := r.p
 	interruptReqID := r.nextRequestID("interrupt")
-	stopWatch, watchTriggered := watchClaudeTurn(ctx, p, interruptReqID)
+	stopWatch, watchTriggered := watchTurnCancel(ctx, p, func() {
+		_ = p.Send(object{"type": "control_request", "request_id": interruptReqID, "request": object{"subtype": "interrupt"}})
+	})
 	approvalCtx, stopApprovals := context.WithCancel(ctx)
 	var approvals sync.WaitGroup
 	var nativeID string
@@ -267,7 +255,7 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 			approvals.Wait()
 			r.nativeID = nativeID
 			r.cacheTTL = cacheTTL
-			defaultClaudePool.park(stateDir, in.Session.ID, r)
+			defaultRuntimePool.park(stateDir, in.Session.ID, r)
 			return
 		}
 		r.close()

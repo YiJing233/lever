@@ -214,7 +214,13 @@ func finishClaude(ctx context.Context, r *claudeResident, sink Sink, checkGoal, 
 							threshold = claudeAutoCompactThreshold(autoCompactWindow, window)
 						}
 						if err := sink.UpdateRuntime(func(s *model.SessionRuntime) {
-							s.Context = &model.ContextUsage{Used: used, Window: window, AutoCompactThreshold: threshold}
+							next := model.ContextUsage{Used: used, Window: window, AutoCompactThreshold: threshold}
+							if s.Context != nil {
+								next.PromptCacheExpiresAt = s.Context.PromptCacheExpiresAt
+								next.PromptCacheTTLSeconds = s.Context.PromptCacheTTLSeconds
+								next.CacheRunID = s.Context.CacheRunID
+							}
+							s.Context = &next
 						}); err != nil {
 							return false, err
 						}

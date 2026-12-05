@@ -7,6 +7,7 @@ import (
 	"errors"
 
 	"lever/internal/model"
+	"lever/internal/provider"
 	"lever/internal/store"
 )
 
@@ -81,5 +82,8 @@ ON CONFLICT(key) DO UPDATE SET value=excluded.value`, delegationSettingsKey, sto
 		}
 		return store.Event(tx, model.Event{Type: "delegation-settings"})
 	})
+	if err == nil {
+		a.evictRuntimeSessions(provider.EvictFilter{All: true})
+	}
 	return input, err
 }

@@ -66,7 +66,7 @@ func (a *App) SaveSandboxSettings(ctx context.Context, cfg model.SandboxSettings
 		return model.SandboxStatus{}, err
 	}
 	// Evict pooled resident provider processes so the new sandbox setting applies immediately.
-	a.evictClaudeSessions(provider.EvictFilter{All: true})
+	a.evictRuntimeSessions(provider.EvictFilter{All: true})
 	return a.SandboxStatus(ctx)
 }
 

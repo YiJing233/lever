@@ -232,28 +232,35 @@ func TestInsertCodexShadowArgs(t *testing.T) {
 }
 
 type fakePoolEntry struct {
+	entryKind  string
+	agentID    string
 	providerID string
+	native     string
 	cwd        string
+	spec       string
 	parked     time.Time
 	closed     bool
 	isAlive    bool
 }
 
-func (f *fakePoolEntry) alive() bool                               { return f.isAlive && !f.closed }
-func (f *fakePoolEntry) matches(filter EvictFilter) bool           { return matchesEvictScope(filter, f.providerID, f.cwd, nil) }
-func (f *fakePoolEntry) parkedTime() time.Time                     { return f.parked }
-func (f *fakePoolEntry) setParkedTime(ts time.Time)                { f.parked = ts }
-func (f *fakePoolEntry) startIdle(_ func(), _ time.Duration)       {}
-func (f *fakePoolEntry) stopIdle() bool                            { return true }
-func (f *fakePoolEntry) close()                                    { f.closed = true }
+func (f *fakePoolEntry) kind() string                      { return f.entryKind }
+func (f *fakePoolEntry) boundNativeID() string             { return f.native }
+func (f *fakePoolEntry) matchesSpec(spec any) bool         { return f.spec == spec }
+func (f *fakePoolEntry) alive() bool                       { return f.isAlive && !f.closed }
+func (f *fakePoolEntry) matches(filter EvictFilter) bool   { return matchesEvictScope(filter, f.agentID, f.providerID, f.cwd, nil) }
+func (f *fakePoolEntry) parkedTime() time.Time             { return f.parked }
+func (f *fakePoolEntry) setParkedTime(ts time.Time)        { f.parked = ts }
+func (f *fakePoolEntry) startIdle(_ func(), _ time.Duration) {}
+func (f *fakePoolEntry) stopIdle() bool                    { return true }
+func (f *fakePoolEntry) close()                            { f.closed = true }
 
 func TestResidentPoolReuseCapacityAndEviction(t *testing.T) {
-	t.Setenv("LEVER_TEST_POOL_MAX", "2")
-	pool := newResidentPool[*fakePoolEntry]("LEVER_TEST_POOL_MAX", "LEVER_TEST_POOL_TIMEOUT")
+	t.Setenv("LEVER_RUNTIME_MAX_IDLE", "2")
+	pool := &runtimePool{entries: map[runtimePoolKey]resident{}}
 
-	e1 := &fakePoolEntry{providerID: "codex", cwd: "/a", isAlive: true}
-	e2 := &fakePoolEntry{providerID: "codex", cwd: "/b", isAlive: true}
-	e3 := &fakePoolEntry{providerID: "antigravity", cwd: "/c", isAlive: true}
+	e1 := &fakePoolEntry{entryKind: "codex", agentID: "a1", providerID: "codex", native: "t1", cwd: "/a", spec: "s1", isAlive: true}
+	e2 := &fakePoolEntry{entryKind: "codex", agentID: "a1", providerID: "codex", native: "t2", cwd: "/b", spec: "s2", isAlive: true}
+	e3 := &fakePoolEntry{entryKind: "antigravity", agentID: "a2", providerID: "antigravity", native: "t3", cwd: "/c", spec: "s3", isAlive: true}
 
 	pool.park("/state", "s1", e1)
 	time.Sleep(2 * time.Millisecond)
@@ -262,19 +269,42 @@ func TestResidentPoolReuseCapacityAndEviction(t *testing.T) {
 	pool.park("/state", "s3", e3)
 
 	if !e1.closed {
-		t.Fatal("expected oldest entry s1 to be evicted and closed when maxIdle=2")
+		t.Fatal("expected oldest entry s1 to be evicted and closed when global maxIdle=2")
 	}
-	got, ok := pool.take("/state", "s2")
+	// Empty nativeID must close and reject reuse (prevents thread poisoning on ReplaceRunID / handoff).
+	if got, ok := pool.takeMatch("/state", "s2", "codex", "", "s2"); ok || got != nil || !e2.closed {
+		t.Fatalf("expected empty nativeID to reject and close s2, ok=%v closed=%v", ok, e2.closed)
+	}
+	// Re-park a fresh s2 and verify switching kind closes previous resident.
+	e2 = &fakePoolEntry{entryKind: "codex", agentID: "a1", providerID: "codex", native: "t2", cwd: "/b", spec: "s2", isAlive: true}
+	pool.park("/state", "s2", e2)
+	if got, ok := pool.takeMatch("/state", "s2", "claude", "t2", "s2"); ok || got != nil || !e2.closed {
+		t.Fatalf("expected provider kind switch to reject and close s2, ok=%v closed=%v", ok, e2.closed)
+	}
+	e2 = &fakePoolEntry{entryKind: "codex", agentID: "a1", providerID: "codex", native: "t2", cwd: "/b", spec: "s2", isAlive: true}
+	pool.park("/state", "s2", e2)
+	got, ok := pool.takeMatch("/state", "s2", "codex", "t2", "s2")
 	if !ok || got != e2 {
 		t.Fatalf("expected to reuse s2, got ok=%v", ok)
 	}
 	pool.park("/state", "s2", e2)
 
-	if n := pool.evict("/state", EvictFilter{ProviderID: "antigravity"}); n != 1 || !e3.closed || e2.closed {
-		t.Fatalf("expected only antigravity entry evicted, n=%d e3.closed=%v e2.closed=%v", n, e3.closed, e2.closed)
+	if n := pool.evict("/state", EvictFilter{AgentID: "a2"}); n != 1 || !e3.closed || e2.closed {
+		t.Fatalf("expected only agent a2 entry evicted, n=%d e3.closed=%v e2.closed=%v", n, e3.closed, e2.closed)
 	}
 	if n := pool.evict("/state", EvictFilter{All: true}); n != 1 || !e2.closed {
 		t.Fatalf("expected All eviction to close s2, n=%d e2.closed=%v", n, e2.closed)
+	}
+
+	// LEVER_CLAUDE_MAX_IDLE=0 must disable Claude pooling instead of falling back to default.
+	t.Setenv("LEVER_CLAUDE_MAX_IDLE", "0")
+	if runtimePoolEnabled("claude") {
+		t.Fatal("expected LEVER_CLAUDE_MAX_IDLE=0 to disable Claude pooling")
+	}
+	ec := &fakePoolEntry{entryKind: "claude", providerID: "claude", native: "c1", isAlive: true}
+	pool.park("/state", "sc", ec)
+	if !ec.closed || pool.has("/state", "sc", "claude") {
+		t.Fatal("expected parked Claude resident to close immediately when LEVER_CLAUDE_MAX_IDLE=0")
 	}
 }
 

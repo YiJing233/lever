@@ -373,8 +373,12 @@ func (a *App) prepareSkillPlan(ctx context.Context, scope model.Scope, profile m
 		err = prepareSkillContext(&plan, catalog, config.Type == "antigravity")
 		return plan, cleanup, err
 	}
-	if err := prepareSkills(assets, plan.Bundled); err != nil {
+	changed, err := prepareSkills(assets, plan.Bundled)
+	if err != nil {
 		return plan, cleanup, err
+	}
+	if changed {
+		plan.Changed = true
 	}
 	if config.Type != "claude" {
 		return plan, cleanup, ctx.Err()

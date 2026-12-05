@@ -705,7 +705,7 @@ func main() {
 				}
 				cwd, _ := os.Getwd()
 				available := fixtureVisibleSkills(fixtureCodexSkills(cwd, extraRoots, disabledSkills))
-				b, _ := json.Marshal(object{"native": native, "model": p["model"], "effort": p["effort"], "tier": p["serviceTier"], "images": images, "input": input, "skills": skills, "approval": approval, "sandbox": sandbox, "reviewer": reviewer, "instructions": prompt, "cwd": cwd, "availableSkills": available})
+				b, _ := json.Marshal(object{"native": native, "pid": os.Getpid(), "model": p["model"], "effort": p["effort"], "tier": p["serviceTier"], "images": images, "input": input, "skills": skills, "approval": approval, "sandbox": sandbox, "reviewer": reviewer, "instructions": prompt, "cwd": cwd, "availableSkills": available})
 				complete("wire:" + string(b))
 			case strings.HasPrefix(commands, "[chat-context]"):
 				result, err := chatContextReceipt(fixtureMCP(config), input, strings.TrimSpace(strings.TrimPrefix(commands, "[chat-context]")))

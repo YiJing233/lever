@@ -62,14 +62,13 @@ func codex(ctx context.Context, in Input, sink Sink) (err error) {
 	if compacting && in.Session.NativeID == "" {
 		return commandResult(sink, "compaction", "There is no conversation to compact yet.")
 	}
-	poolEnabled := stateDir != "" && in.Session.ID != "" && in.Recovery == nil && defaultCodexPool.maxIdle() > 0
-	fp := codexLaunchFingerprint(in, path, cwd, roots)
+	poolEnabled := stateDir != "" && in.Session.ID != "" && in.Recovery == nil && runtimePoolEnabled("codex")
+	spec := newCodexLaunchSpec(in, path, cwd, roots)
 	var res *codexResident
 	reused := false
-	if prev, ok := defaultCodexPool.take(stateDir, in.Session.ID); ok {
-		if poolEnabled && prev.fingerprint == fp && prev.threadID != "" &&
-			(in.Session.NativeID == "" || prev.threadID == in.Session.NativeID) &&
-			prev.stopIdle() {
+	if poolEnabled && !in.Skills.Changed {
+		if raw, ok := defaultRuntimePool.takeMatch(stateDir, in.Session.ID, "codex", in.Session.NativeID, spec); ok {
+			prev := raw.(*codexResident)
 			if prev.mcpRelay != nil {
 				if err := prev.mcpRelay.set(in.MCPURL, in.MCPToken); err != nil {
 					prev.close()
@@ -94,9 +93,9 @@ func codex(ctx context.Context, in Input, sink Sink) (err error) {
 				res = prev
 				reused = true
 			}
-		} else {
-			prev.close()
 		}
+	} else {
+		defaultRuntimePool.evict(stateDir, EvictFilter{SessionID: in.Session.ID})
 	}
 	if !reused {
 		cmd := codexCommand(path, in.Provider)
@@ -149,10 +148,11 @@ func codex(ctx context.Context, in Input, sink Sink) (err error) {
 		}
 		res = &codexResident{
 			p:              proc,
+			agentID:        in.Session.AgentID,
 			providerID:     in.Provider.ID,
 			cwd:            cwd,
 			roots:          roots,
-			fingerprint:    fp,
+			spec:           spec,
 			mcpRelay:       relay,
 			cliRelay:       cliRelay,
 			cleanupSandbox: cleanupSandbox,
@@ -187,7 +187,7 @@ func codex(ctx context.Context, in Input, sink Sink) (err error) {
 				res.cliRelay.clear()
 			}
 			res.threadID = threadID
-			defaultCodexPool.park(stateDir, in.Session.ID, res)
+			defaultRuntimePool.park(stateDir, in.Session.ID, res)
 			return
 		}
 		res.close()

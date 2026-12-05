@@ -211,7 +211,7 @@ func (a *App) Shutdown() {
 	provider.CloseRuntimeSessions(a.Store.Dir)
 }
 
-func (a *App) evictClaudeSessions(filter provider.EvictFilter) {
+func (a *App) evictRuntimeSessions(filter provider.EvictFilter) {
 	provider.EvictRuntimeSessions(a.Store.Dir, filter)
 }
 
@@ -477,6 +477,7 @@ func (a *App) saveAgentLocked(ctx context.Context, agent model.Agent, afterSave 
 		skills[name] = true
 		p.Skills[i] = canonical
 	}
+	var profileChanged bool
 	err = a.Store.Write(ctx, func(tx *sql.Tx) error {
 		checkAvatarImage := agent.Avatar != nil && agent.Avatar.Kind == "image"
 		if !creating {
@@ -487,6 +488,7 @@ func (a *App) saveAgentLocked(ctx context.Context, agent model.Agent, afterSave 
 			if agent.UpdatedAt != old.UpdatedAt {
 				return conflict("Profile changed elsewhere. Reload before saving.")
 			}
+			profileChanged = store.JSON(old.Profile) != store.JSON(agent.Profile) || old.Archived != agent.Archived
 			if !available && old.Profile.Provider != p.Provider {
 				return invalid("Runtime is disabled")
 			}
@@ -549,6 +551,9 @@ func (a *App) saveAgentLocked(ctx context.Context, agent model.Agent, afterSave 
 		return nil
 	})
 	if err == nil {
+		if profileChanged {
+			a.evictRuntimeSessions(provider.EvictFilter{AgentID: agent.ID})
+		}
 		a.wakeTaskQueue()
 	}
 	return agent, err

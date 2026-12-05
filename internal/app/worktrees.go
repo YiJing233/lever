@@ -289,7 +289,7 @@ func (a *App) deleteWorktreeForOwner(ctx context.Context, owner worktreeOwner, i
 			a.removingCheckout = ""
 			a.mu.Unlock()
 		}()
-		a.evictClaudeSessions(provider.EvictFilter{PathPrefix: checkout.Path})
+		a.evictRuntimeSessions(provider.EvictFilter{PathPrefix: checkout.Path})
 		if err := workspace.RemoveCheckout(ctx, checkout); err != nil {
 			return conflict(err.Error())
 		}

@@ -16,6 +16,7 @@ import (
 
 	"lever/internal/model"
 	"lever/internal/plugin"
+	"lever/internal/provider"
 	"lever/internal/store"
 	"lever/internal/workspace"
 )
@@ -328,6 +329,7 @@ func (a *App) CreateSkillSubscription(ctx context.Context, input model.SkillSubs
 		_ = os.RemoveAll(destRoot)
 		return model.SkillSubscription{}, err
 	}
+	a.evictRuntimeSessions(provider.EvictFilter{All: true})
 	return a.hydrateSkillSubscription(rec, nil), nil
 }
 
@@ -417,6 +419,7 @@ func (a *App) CheckSkillSubscription(ctx context.Context, id string) (model.Skil
 	if err != nil {
 		return model.SkillSubscription{}, err
 	}
+	a.evictRuntimeSessions(provider.EvictFilter{All: true})
 	return a.skillSubscriptionDetails(ctx, rec)
 }
 
@@ -567,6 +570,7 @@ func (a *App) SyncSkillSubscription(ctx context.Context, id string) (model.Skill
 	if err != nil {
 		return model.SkillSubscriptionSyncResult{}, err
 	}
+	a.evictRuntimeSessions(provider.EvictFilter{All: true})
 	result.Subscription = a.hydrateSkillSubscription(rec, removed)
 	return result, nil
 }
@@ -686,6 +690,7 @@ func (a *App) ResolveSkillUpdate(ctx context.Context, skillID, strategy string) 
 	if err != nil {
 		return model.Skill{}, err
 	}
+	a.evictRuntimeSessions(provider.EvictFilter{All: true})
 	if forkedSkill != nil {
 		return *forkedSkill, nil
 	}

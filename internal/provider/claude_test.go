@@ -198,18 +198,13 @@ func startSleepingProcess(t *testing.T) *device.Process {
 }
 
 func TestClaudePoolEvictsIdleTimeoutAndLRU(t *testing.T) {
-	origTimeout, origMax := claudeIdleTimeout, claudeMaxIdle
-	t.Cleanup(func() {
-		claudeIdleTimeout, claudeMaxIdle = origTimeout, origMax
-	})
-
 	t.Run("idle timeout", func(t *testing.T) {
-		claudeIdleTimeout = 80 * time.Millisecond
-		claudeMaxIdle = 4
-		pool := &claudePool{entries: map[claudePoolKey]*claudeResident{}}
+		t.Setenv("LEVER_CLAUDE_IDLE_TIMEOUT", "80ms")
+		t.Setenv("LEVER_CLAUDE_MAX_IDLE", "4")
+		pool := &runtimePool{entries: map[runtimePoolKey]resident{}}
 		r := &claudeResident{p: startSleepingProcess(t), nativeID: "n1"}
 		pool.park("dir", "s1", r)
-		if !pool.has("dir", "s1") {
+		if !pool.has("dir", "s1", "claude") {
 			t.Fatal("expected resident entry right after park")
 		}
 		select {
@@ -217,16 +212,16 @@ func TestClaudePoolEvictsIdleTimeoutAndLRU(t *testing.T) {
 		case <-time.After(2 * time.Second):
 			t.Fatal("idle resident process was not closed after idle timeout")
 		}
-		if pool.has("dir", "s1") {
+		if pool.has("dir", "s1", "") {
 			t.Fatal("expired entry remained in pool")
 		}
 	})
 
 	t.Run("lru cap", func(t *testing.T) {
-		claudeIdleTimeout = time.Minute
-		claudeMaxIdle = 2
-		pool := &claudePool{entries: map[claudePoolKey]*claudeResident{}}
-		defer pool.closeStateDir("dir")
+		t.Setenv("LEVER_CLAUDE_IDLE_TIMEOUT", "1m")
+		t.Setenv("LEVER_CLAUDE_MAX_IDLE", "2")
+		pool := &runtimePool{entries: map[runtimePoolKey]resident{}}
+		defer pool.evict("dir", EvictFilter{All: true})
 		r1 := &claudeResident{p: startSleepingProcess(t), nativeID: "n1"}
 		r2 := &claudeResident{p: startSleepingProcess(t), nativeID: "n2"}
 		r3 := &claudeResident{p: startSleepingProcess(t), nativeID: "n3"}
@@ -235,8 +230,8 @@ func TestClaudePoolEvictsIdleTimeoutAndLRU(t *testing.T) {
 		pool.park("dir", "s2", r2)
 		time.Sleep(5 * time.Millisecond)
 		pool.park("dir", "s3", r3)
-		if pool.has("dir", "s1") || !pool.has("dir", "s2") || !pool.has("dir", "s3") {
-			t.Fatalf("unexpected LRU eviction state: s1=%t s2=%t s3=%t", pool.has("dir", "s1"), pool.has("dir", "s2"), pool.has("dir", "s3"))
+		if pool.has("dir", "s1", "") || !pool.has("dir", "s2", "claude") || !pool.has("dir", "s3", "claude") {
+			t.Fatalf("unexpected LRU eviction state: s1=%t s2=%t s3=%t", pool.has("dir", "s1", ""), pool.has("dir", "s2", "claude"), pool.has("dir", "s3", "claude"))
 		}
 		select {
 		case <-r1.p.Done:

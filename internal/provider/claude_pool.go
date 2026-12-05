@@ -2,10 +2,7 @@ package provider
 
 import (
 	"context"
-	"crypto/sha256"
 	"crypto/subtle"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -14,8 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"slices"
-	"strconv"
+	"reflect"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -23,212 +19,70 @@ import (
 	"github.com/google/uuid"
 	"lever/internal/device"
 	"lever/internal/model"
-	"lever/internal/workspace"
 )
 
-var (
-	claudeIdleTimeout = 30 * time.Minute
-	claudeMaxIdle     = 8
-)
+type claudeLaunchSpec struct {
+	commonLaunchSpec
+	ManagedProfile    bool
+	AutoCompactWindow int
+	IdleCompaction    string
+	Entrypoint        string
+	Model             string
+	Effort            string
+	Fast              bool
+	Instructions      string
+	SkillsAssets      string
+	SkillsBundled     []string
+	SkillsClaudeDirs  []string
+	AddDirs           []string
+}
 
-func effectiveClaudeMaxIdle() int {
-	if raw := os.Getenv("LEVER_CLAUDE_MAX_IDLE"); raw != "" {
-		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
-			return n
-		}
+func newClaudeLaunchSpec(in Input, executablePath, cwd, entrypoint string, addDirs []string) claudeLaunchSpec {
+	return claudeLaunchSpec{
+		commonLaunchSpec:  newCommonLaunchSpec(in, executablePath, cwd),
+		ManagedProfile:    in.Provider.ManagedProfile,
+		AutoCompactWindow: in.Provider.AutoCompactWindow,
+		IdleCompaction:    in.Provider.IdleCompaction,
+		Entrypoint:        entrypoint,
+		Model:             in.Selection.Model,
+		Effort:            in.Selection.Effort,
+		Fast:              in.Selection.EffectiveSpeed() == model.SpeedFast,
+		Instructions:      in.Profile.Instructions,
+		SkillsAssets:      in.Skills.Assets,
+		SkillsBundled:     normStrings(in.Skills.Bundled),
+		SkillsClaudeDirs:  normStrings(in.Skills.ClaudeDirectories),
+		AddDirs:           normStrings(addDirs),
 	}
-	return claudeMaxIdle
-}
-
-func effectiveClaudeIdleTimeout() time.Duration {
-	if raw := os.Getenv("LEVER_CLAUDE_IDLE_TIMEOUT"); raw != "" {
-		if d, err := time.ParseDuration(raw); err == nil && d > 0 {
-			return d
-		}
-	}
-	return claudeIdleTimeout
-}
-
-// EvictFilter selects idle resident Claude processes to close. At least one
-// criterion must be set; an empty filter matches nothing.
-type EvictFilter struct {
-	All        bool   `json:"all,omitempty"`
-	ProviderID string `json:"providerId,omitempty"`
-	SessionID  string `json:"sessionId,omitempty"`
-	PathPrefix string `json:"pathPrefix,omitempty"`
-}
-
-func (f EvictFilter) empty() bool {
-	return !f.All && f.ProviderID == "" && f.SessionID == "" && f.PathPrefix == ""
-}
-
-type claudePoolKey struct {
-	stateDir  string
-	sessionID string
-}
-
-type claudePool struct {
-	mu      sync.Mutex
-	entries map[claudePoolKey]*claudeResident
-}
-
-var defaultClaudePool = &claudePool{entries: map[claudePoolKey]*claudeResident{}}
-
-// CloseClaudeSessions closes all idle resident Claude processes owned by stateDir.
-func CloseClaudeSessions(stateDir string) {
-	defaultClaudePool.evict(stateDir, EvictFilter{All: true})
-}
-
-// EvictClaudeSessions closes idle resident Claude processes matching filter.
-func EvictClaudeSessions(stateDir string, filter EvictFilter) int {
-	return defaultClaudePool.evict(stateDir, filter)
-}
-
-// HasResidentClaude reports whether an idle resident Claude process is currently
-// parked for (stateDir, sessionID).
-func HasResidentClaude(stateDir, sessionID string) bool {
-	return defaultClaudePool.has(stateDir, sessionID)
-}
-
-func (p *claudePool) take(stateDir, sessionID string) *claudeResident {
-	if sessionID == "" {
-		return nil
-	}
-	key := claudePoolKey{stateDir: stateDir, sessionID: sessionID}
-	p.mu.Lock()
-	r := p.entries[key]
-	delete(p.entries, key)
-	p.mu.Unlock()
-	return r
-}
-
-func (p *claudePool) park(stateDir, sessionID string, r *claudeResident) {
-	if sessionID == "" || r == nil || !r.alive() {
-		if r != nil {
-			r.close()
-		}
-		return
-	}
-	maxIdle := effectiveClaudeMaxIdle()
-	idleTimeout := effectiveClaudeIdleTimeout()
-	key := claudePoolKey{stateDir: stateDir, sessionID: sessionID}
-	var evicted []*claudeResident
-	p.mu.Lock()
-	if prev := p.entries[key]; prev != nil && prev != r {
-		delete(p.entries, key)
-		evicted = append(evicted, prev)
-	}
-	for maxIdle > 0 {
-		count := 0
-		var oldestKey claudePoolKey
-		var oldest *claudeResident
-		for k, candidate := range p.entries {
-			if k.stateDir != stateDir {
-				continue
-			}
-			count++
-			if oldest == nil || candidate.parkedAt.Before(oldest.parkedAt) {
-				oldestKey, oldest = k, candidate
-			}
-		}
-		if count < maxIdle || oldest == nil {
-			break
-		}
-		delete(p.entries, oldestKey)
-		evicted = append(evicted, oldest)
-	}
-	r.parkedAt = time.Now()
-	r.startIdleLocked(p, key, idleTimeout)
-	p.entries[key] = r
-	p.mu.Unlock()
-	for _, old := range evicted {
-		old.close()
-	}
-}
-
-func (p *claudePool) removeIf(key claudePoolKey, r *claudeResident) {
-	p.mu.Lock()
-	if p.entries[key] == r {
-		delete(p.entries, key)
-	}
-	p.mu.Unlock()
-}
-
-func (p *claudePool) has(stateDir, sessionID string) bool {
-	if sessionID == "" {
-		return false
-	}
-	p.mu.Lock()
-	r := p.entries[claudePoolKey{stateDir: stateDir, sessionID: sessionID}]
-	p.mu.Unlock()
-	return r != nil && r.alive()
-}
-
-func (p *claudePool) closeStateDir(stateDir string) {
-	p.evict(stateDir, EvictFilter{All: true})
-}
-
-func (p *claudePool) evict(stateDir string, filter EvictFilter) int {
-	if filter.empty() {
-		return 0
-	}
-	var victims []*claudeResident
-	p.mu.Lock()
-	for key, r := range p.entries {
-		if key.stateDir != stateDir {
-			continue
-		}
-		if filter.SessionID != "" && key.sessionID != filter.SessionID {
-			continue
-		}
-		if !r.matches(filter) {
-			continue
-		}
-		delete(p.entries, key)
-		victims = append(victims, r)
-	}
-	p.mu.Unlock()
-	for _, r := range victims {
-		r.close()
-	}
-	return len(victims)
 }
 
 type claudeResident struct {
-	p              *device.Process
-	providerID     string
-	cwd            string
-	addDirs        []string
-	nativeID       string
-	fingerprint    string
-	permission     string
-	cacheTTL       time.Duration
-	commands       []model.Reference
-	contextWindows map[string]int64
-	mcpRelay       *claudeMCPRelay
-	cliRelay       *agentCLIRelay
-	reqSeq         atomic.Uint64
-	parkedAt       time.Time
+	idleWatcher
+	p                 *device.Process
+	agentID           string
+	providerID        string
+	cwd               string
+	addDirs           []string
+	nativeID          string
+	spec              claudeLaunchSpec
+	permission        string
+	cacheTTL          time.Duration
+	commands          []model.Reference
+	contextWindows    map[string]int64
+	mcpRelay          *claudeMCPRelay
+	cliRelay          *agentCLIRelay
+	reqSeq            atomic.Uint64
+	closeOnce         sync.Once
+}
 
-	idleStop     chan struct{}
-	idleDone     chan struct{}
-	idleStopOnce sync.Once
-	idleClean    bool
-	closeOnce    sync.Once
+func (r *claudeResident) kind() string          { return "claude" }
+func (r *claudeResident) boundNativeID() string { return r.nativeID }
+func (r *claudeResident) matchesSpec(spec any) bool {
+	want, ok := spec.(claudeLaunchSpec)
+	return ok && reflect.DeepEqual(r.spec, want)
 }
 
 func (r *claudeResident) matches(filter EvictFilter) bool {
-	if filter.ProviderID != "" && r.providerID != filter.ProviderID {
-		return false
-	}
-	if filter.PathPrefix != "" {
-		matched := workspace.Contains(filter.PathPrefix, r.cwd) ||
-			slices.ContainsFunc(r.addDirs, func(dir string) bool { return workspace.Contains(filter.PathPrefix, dir) })
-		if !matched {
-			return false
-		}
-	}
-	return true
+	return matchesEvictScope(filter, r.agentID, r.providerID, r.cwd, r.addDirs)
 }
 
 func (r *claudeResident) nextRequestID(kind string) string {
@@ -247,54 +101,33 @@ func (r *claudeResident) alive() bool {
 	}
 }
 
-func (r *claudeResident) startIdleLocked(pool *claudePool, key claudePoolKey, timeout time.Duration) {
-	r.idleStop = make(chan struct{})
-	r.idleDone = make(chan struct{})
-	r.idleStopOnce = sync.Once{}
-	r.idleClean = false
-	stop, done := r.idleStop, r.idleDone
-	go func() {
-		defer close(done)
-		timer := time.NewTimer(timeout)
-		defer timer.Stop()
+func (r *claudeResident) startIdle(onExpire func(), timeout time.Duration) {
+	r.idleWatcher.start(func(stop <-chan struct{}, timer <-chan time.Time) bool {
 		for {
 			select {
 			case <-stop:
-				r.idleClean = r.alive()
-				return
+				return r.alive()
 			case <-r.p.Done:
-				pool.removeIf(key, r)
-				r.closeProcess()
-				return
-			case <-timer.C:
-				pool.removeIf(key, r)
-				r.closeProcess()
-				return
+				return false
+			case <-timer:
+				return false
 			case frame, ok := <-r.p.Frames:
 				if !ok || !claudeIdleFrameBenign(frame) {
-					pool.removeIf(key, r)
-					r.closeProcess()
-					return
+					return false
 				}
 			}
 		}
-	}()
+	}, func() {
+		onExpire()
+		r.closeProcess()
+	}, timeout)
 }
 
-// stopIdle detaches the resident process from idle monitoring and reports
-// whether it is still alive and clean for reuse.
 func (r *claudeResident) stopIdle() bool {
 	if r == nil {
 		return false
 	}
-	if r.idleDone == nil {
-		return r.alive()
-	}
-	r.idleStopOnce.Do(func() { close(r.idleStop) })
-	<-r.idleDone
-	clean := r.idleClean && r.alive()
-	r.idleStop, r.idleDone, r.idleClean = nil, nil, false
-	return clean
+	return r.idleWatcher.stop(r.alive)
 }
 
 func (r *claudeResident) close() {
@@ -339,7 +172,7 @@ func claudeIdleFrameBenign(raw []byte) bool {
 	}
 }
 
-// claudeMCPRelay gives a long-lived Claude process a single stable loopback
+// claudeMCPRelay gives a long-lived resident process a single stable loopback
 // MCP endpoint while swapping the per-turn upstream URL and bearer token.
 type claudeMCPRelay struct {
 	addr       string
@@ -461,110 +294,6 @@ func (r *claudeMCPRelay) close() {
 	if r.configPath != "" {
 		_ = os.Remove(r.configPath)
 	}
-}
-
-func claudeLaunchFingerprint(in Input, executablePath, cwd, entrypoint string, addDirs []string) string {
-	disabled := slices.Clone(in.Skills.Disabled)
-	slices.Sort(disabled)
-	var bundledDigest []string
-	for _, src := range in.Skills.Bundled {
-		entry := src
-		if info, err := os.Stat(filepath.Join(in.Skills.Assets, "skills", filepath.Base(src), model.SkillEntry)); err == nil {
-			entry = fmt.Sprintf("%s:%d:%d", src, info.Size(), info.ModTime().UnixNano())
-		}
-		bundledDigest = append(bundledDigest, entry)
-	}
-	payload := struct {
-		Executable          string
-		ProviderID          string
-		ProviderArgs        []string
-		ProviderEnv         map[string]string
-		ConfigDir           string
-		ManagedProfile      bool
-		AutoCompactWindow   int
-		IdleCompaction      string
-		Entrypoint          string
-		CWD                 string
-		Model               string
-		Effort              string
-		Fast                bool
-		Instructions        string
-		DelegationEnabled   bool
-		DelegationAllowWait bool
-		SkillsAssets        string
-		SkillsBundled       []string
-		SkillsDisabled      []string
-		SkillsClaudeDirs    []string
-		AddDirs             []string
-		HasMCP              bool
-		AgentSandbox        bool
-	}{
-		Executable:          executablePath,
-		ProviderID:          in.Provider.ID,
-		ProviderArgs:        in.Provider.Args,
-		ProviderEnv:         in.Provider.Env,
-		ConfigDir:           ConfigurationDirectory(in.Provider),
-		ManagedProfile:      in.Provider.ManagedProfile,
-		AutoCompactWindow:   in.Provider.AutoCompactWindow,
-		IdleCompaction:      in.Provider.IdleCompaction,
-		Entrypoint:          entrypoint,
-		CWD:                 cwd,
-		Model:               in.Selection.Model,
-		Effort:              in.Selection.Effort,
-		Fast:                in.Selection.EffectiveSpeed() == model.SpeedFast,
-		Instructions:        in.Profile.Instructions,
-		DelegationEnabled:   in.DelegationEnabled,
-		DelegationAllowWait: in.DelegationAllowWait,
-		SkillsAssets:        in.Skills.Assets,
-		SkillsBundled:       bundledDigest,
-		SkillsDisabled:      disabled,
-		SkillsClaudeDirs:    in.Skills.ClaudeDirectories,
-		AddDirs:             addDirs,
-		HasMCP:              in.MCPURL != "",
-		AgentSandbox:        in.AgentSandbox,
-	}
-	raw, _ := json.Marshal(payload)
-	sum := sha256.Sum256(raw)
-	return hex.EncodeToString(sum[:])
-}
-
-// watchClaudeTurn attaches a turn-scoped cancellation watcher to a live Claude
-// process so cancelling one turn interrupts it without poisoning later turns on
-// a reused process.
-func watchClaudeTurn(ctx context.Context, p *device.Process, interruptReqID string) (stop func(), triggered *atomic.Bool) {
-	watchStop := make(chan struct{})
-	watchDone := make(chan struct{})
-	triggered = &atomic.Bool{}
-	var once sync.Once
-	go func() {
-		defer close(watchDone)
-		select {
-		case <-watchStop:
-			return
-		case <-p.Done:
-			return
-		case <-ctx.Done():
-			select {
-			case <-watchStop:
-				return
-			default:
-			}
-			triggered.Store(true)
-			go func() {
-				_ = p.Send(object{"type": "control_request", "request_id": interruptReqID, "request": object{"subtype": "interrupt"}})
-			}()
-		}
-		select {
-		case <-watchStop:
-		case <-p.Done:
-		case <-time.After(4 * time.Second):
-			p.Terminate()
-		}
-	}()
-	return func() {
-		once.Do(func() { close(watchStop) })
-		<-watchDone
-	}, triggered
 }
 
 func setClaudePermissionMode(ctx context.Context, r *claudeResident, mode string) error {

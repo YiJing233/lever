@@ -172,7 +172,7 @@ func (a *App) SetupProvider(ctx context.Context, id, action string) (model.Provi
 		}
 		a.mu.Unlock()
 		if evictInstalled {
-			a.evictClaudeSessions(provider.EvictFilter{ProviderID: id})
+			a.evictRuntimeSessions(provider.EvictFilter{ProviderID: id})
 		}
 		if notifyUsage {
 			a.notifyProviderUsage()

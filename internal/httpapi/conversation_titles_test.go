@@ -9,6 +9,7 @@ import (
 
 	"lever/internal/app"
 	"lever/internal/model"
+	"lever/internal/provider"
 	"lever/internal/store"
 )
 
@@ -228,6 +229,8 @@ func TestAntigravityNativeConversationTitles(t *testing.T) {
 			if chatView.Chat.Title != store.ChatTitle(first) {
 				t.Fatalf("unexpected title before resume: %q", chatView.Chat.Title)
 			}
+			// Evict the parked resident so turn 2 exercises cold session/resume title backfill.
+			provider.CloseRuntimeSessions(f.a.Store.Dir)
 			f.wait(f.send(resumedChat.ID, "main", "", "Follow up on resumed session").ID, "completed")
 			f.request("GET", "/chats/"+resumedChat.ID, nil, 200, &chatView)
 			if chatView.Chat.Title != "恢复补全标题" {
@@ -243,6 +246,7 @@ func TestAntigravityNativeConversationTitles(t *testing.T) {
 			if chatView.Chat.Title != store.ChatTitle(firstTopic) {
 				t.Fatalf("main turn hijacked topic-owned chat title: %q", chatView.Chat.Title)
 			}
+			provider.CloseRuntimeSessions(f.a.Store.Dir)
 			f.wait(f.send(topicFirstChat.ID, "reply", firstTopic.SessionID, "Continue topic").ID, "completed")
 			f.request("GET", "/chats/"+topicFirstChat.ID, nil, 200, &chatView)
 			f.request("GET", "/sessions/"+firstTopic.SessionID, nil, 200, &sessionView)
@@ -333,6 +337,9 @@ func TestAntigravityNativeConversationTitlesToggle(t *testing.T) {
 
 			resumedChat := f.chat(agent)
 			resumedFirst := f.wait(f.send(resumedChat.ID, "main", "", "Resume title fixture: English Resume").ID, "completed")
+			// Force cold session/resume while native titles are disabled; re-enabling below
+			// must then backfill on the warm resident without restarting.
+			provider.CloseRuntimeSessions(f.a.Store.Dir)
 			followUpDisabled := f.wait(f.send(resumedChat.ID, "main", "", "Continue while disabled").ID, "completed")
 			if followUpDisabled.Handoff {
 				t.Fatalf("unexpected handoff while disabled: %+v", followUpDisabled)
@@ -348,6 +355,7 @@ func TestAntigravityNativeConversationTitlesToggle(t *testing.T) {
 			if !agy.UsesNativeTitles() {
 				t.Fatalf("antigravity nativeTitles did not re-enable: %+v", agy)
 			}
+			provider.CloseRuntimeSessions(f.a.Store.Dir)
 			followUpEnabled := f.wait(f.send(resumedChat.ID, "main", "", "Continue after re-enabling").ID, "completed")
 			if followUpEnabled.Handoff {
 				t.Fatalf("toggling nativeTitles broke native session binding: %+v", followUpEnabled)

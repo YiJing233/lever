@@ -240,6 +240,9 @@ func Run(ctx context.Context, in Input, sink Sink) error {
 	} else if ctx.Err() == nil {
 		slog.Warn("could not prevent idle sleep during provider run", "run", in.RunID, "error", err)
 	}
+	if !d.pooled {
+		evictSessionResident(ctx, in.Session.ID)
+	}
 	return d.run(ctx, in, sink)
 }
 

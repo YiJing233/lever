@@ -2,10 +2,9 @@ package provider
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
+	"maps"
 	"os"
+	"reflect"
 	"slices"
 	"strconv"
 	"sync"
@@ -17,19 +16,36 @@ import (
 )
 
 const (
+	defaultRuntimeMaxIdle     = 8
+	defaultClaudeIdleTimeout  = 30 * time.Minute
 	defaultRuntimeIdleTimeout = 20 * time.Minute
-	defaultRuntimeMaxIdle     = 6
 )
+
+// EvictFilter selects idle resident provider processes to close. At least one
+// criterion must be set; an empty filter matches nothing.
+type EvictFilter struct {
+	All        bool   `json:"all,omitempty"`
+	AgentID    string `json:"agentId,omitempty"`
+	ProviderID string `json:"providerId,omitempty"`
+	SessionID  string `json:"sessionId,omitempty"`
+	PathPrefix string `json:"pathPrefix,omitempty"`
+}
+
+func (f EvictFilter) empty() bool {
+	return !f.All && f.AgentID == "" && f.ProviderID == "" && f.SessionID == "" && f.PathPrefix == ""
+}
 
 type runtimePoolKey struct {
 	stateDir  string
 	sessionID string
 }
 
-type poolEntry interface {
-	comparable
-	alive() bool
+type resident interface {
+	kind() string
+	boundNativeID() string
+	matchesSpec(spec any) bool
 	matches(EvictFilter) bool
+	alive() bool
 	parkedTime() time.Time
 	setParkedTime(time.Time)
 	startIdle(onExpire func(), timeout time.Duration)
@@ -37,87 +53,177 @@ type poolEntry interface {
 	close()
 }
 
-type residentPool[T poolEntry] struct {
-	maxEnv     string
-	timeoutEnv string
-
-	mu      sync.Mutex
-	entries map[runtimePoolKey]T
+type idleWatcher struct {
+	parkedAt     time.Time
+	idleStop     chan struct{}
+	idleDone     chan struct{}
+	idleStopOnce sync.Once
+	idleClean    bool
 }
 
-func newResidentPool[T poolEntry](maxEnv, timeoutEnv string) *residentPool[T] {
-	return &residentPool[T]{
-		maxEnv:     maxEnv,
-		timeoutEnv: timeoutEnv,
-		entries:    map[runtimePoolKey]T{},
+func (w *idleWatcher) parkedTime() time.Time     { return w.parkedAt }
+func (w *idleWatcher) setParkedTime(t time.Time) { w.parkedAt = t }
+
+func (w *idleWatcher) start(wait func(stop <-chan struct{}, timer <-chan time.Time) bool, onExpire func(), timeout time.Duration) {
+	w.idleStop = make(chan struct{})
+	w.idleDone = make(chan struct{})
+	w.idleStopOnce = sync.Once{}
+	w.idleClean = false
+	stop, done := w.idleStop, w.idleDone
+	go func() {
+		defer close(done)
+		timer := time.NewTimer(timeout)
+		defer timer.Stop()
+		if wait(stop, timer.C) {
+			w.idleClean = true
+			return
+		}
+		onExpire()
+	}()
+}
+
+func (w *idleWatcher) stop(alive func() bool) bool {
+	if w.idleDone == nil {
+		return alive()
+	}
+	w.idleStopOnce.Do(func() { close(w.idleStop) })
+	<-w.idleDone
+	clean := w.idleClean && alive()
+	w.idleStop, w.idleDone, w.idleClean = nil, nil, false
+	return clean
+}
+
+func runtimeKindPolicy(kind string) (maxEnv, timeoutEnv string, defaultTimeout time.Duration) {
+	switch kind {
+	case "claude":
+		return "LEVER_CLAUDE_MAX_IDLE", "LEVER_CLAUDE_IDLE_TIMEOUT", defaultClaudeIdleTimeout
+	case "codex":
+		return "LEVER_CODEX_MAX_IDLE", "LEVER_CODEX_IDLE_TIMEOUT", defaultRuntimeIdleTimeout
+	case "antigravity":
+		return "LEVER_ACP_MAX_IDLE", "LEVER_ACP_IDLE_TIMEOUT", defaultRuntimeIdleTimeout
+	default:
+		return "", "", defaultRuntimeIdleTimeout
 	}
 }
 
-func (p *residentPool[T]) maxIdle() int {
-	if raw := os.Getenv(p.maxEnv); raw != "" {
-		if n, err := strconv.Atoi(raw); err == nil && n >= 0 {
-			return n
-		}
+func parseNonNegativeEnv(name string) (int, bool) {
+	if name == "" {
+		return 0, false
+	}
+	raw := os.Getenv(name)
+	if raw == "" {
+		return 0, false
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 0 {
+		return 0, false
+	}
+	return n, true
+}
+
+func effectiveGlobalMaxIdle() int {
+	if n, ok := parseNonNegativeEnv("LEVER_RUNTIME_MAX_IDLE"); ok {
+		return n
 	}
 	return defaultRuntimeMaxIdle
 }
 
-func (p *residentPool[T]) idleTimeout() time.Duration {
-	if raw := os.Getenv(p.timeoutEnv); raw != "" {
+func effectiveKindIdleTimeout(kind string) time.Duration {
+	_, timeoutEnv, def := runtimeKindPolicy(kind)
+	if timeoutEnv != "" {
+		if raw := os.Getenv(timeoutEnv); raw != "" {
+			if d, err := time.ParseDuration(raw); err == nil && d > 0 {
+				return d
+			}
+		}
+	}
+	if raw := os.Getenv("LEVER_RUNTIME_IDLE_TIMEOUT"); raw != "" {
 		if d, err := time.ParseDuration(raw); err == nil && d > 0 {
 			return d
 		}
 	}
-	return defaultRuntimeIdleTimeout
+	return def
 }
 
-func (p *residentPool[T]) take(stateDir, sessionID string) (T, bool) {
-	var zero T
+func runtimePoolEnabled(kind string) bool {
+	if effectiveGlobalMaxIdle() == 0 {
+		return false
+	}
+	maxEnv, _, _ := runtimeKindPolicy(kind)
+	if n, ok := parseNonNegativeEnv(maxEnv); ok {
+		return n > 0
+	}
+	return true
+}
+
+// runtimePool holds at most one idle resident process per (stateDir, sessionID)
+// across all pooled provider types, preventing stale processes from leaking
+// when a session switches runtimes.
+type runtimePool struct {
+	mu      sync.Mutex
+	entries map[runtimePoolKey]resident
+}
+
+var defaultRuntimePool = &runtimePool{entries: map[runtimePoolKey]resident{}}
+
+func (p *runtimePool) take(stateDir, sessionID string) resident {
 	if stateDir == "" || sessionID == "" {
-		return zero, false
+		return nil
 	}
 	key := runtimePoolKey{stateDir: stateDir, sessionID: sessionID}
 	p.mu.Lock()
-	r, ok := p.entries[key]
+	r := p.entries[key]
 	delete(p.entries, key)
 	p.mu.Unlock()
-	return r, ok
+	return r
 }
 
-func (p *residentPool[T]) park(stateDir, sessionID string, r T) {
-	maxIdle := p.maxIdle()
-	if stateDir == "" || sessionID == "" || maxIdle == 0 || !r.alive() {
+// takeIf pops any parked resident for (stateDir, sessionID). When it matches
+// kind, a non-empty bound nativeID, caller predicate match, and stops idle
+// cleanly, it is returned for reuse; otherwise it is closed immediately.
+func (p *runtimePool) takeIf(stateDir, sessionID, kind, nativeID string, match func(resident) bool) (resident, bool) {
+	prev := p.take(stateDir, sessionID)
+	if prev == nil {
+		return nil, false
+	}
+	if nativeID != "" && prev.kind() == kind && prev.boundNativeID() == nativeID &&
+		(match == nil || match(prev)) && prev.stopIdle() {
+		return prev, true
+	}
+	prev.close()
+	return nil, false
+}
+
+func (p *runtimePool) takeMatch(stateDir, sessionID, kind, nativeID string, spec any) (resident, bool) {
+	return p.takeIf(stateDir, sessionID, kind, nativeID, func(r resident) bool {
+		return r.matchesSpec(spec)
+	})
+}
+
+func (p *runtimePool) park(stateDir, sessionID string, r resident) {
+	if r == nil {
+		return
+	}
+	kind := r.kind()
+	globalMax := effectiveGlobalMaxIdle()
+	maxEnv, _, _ := runtimeKindPolicy(kind)
+	kindMax, hasKindMax := parseNonNegativeEnv(maxEnv)
+	if stateDir == "" || sessionID == "" || !r.alive() || globalMax == 0 || (hasKindMax && kindMax == 0) {
 		r.close()
 		return
 	}
-	timeout := p.idleTimeout()
+	timeout := effectiveKindIdleTimeout(kind)
 	key := runtimePoolKey{stateDir: stateDir, sessionID: sessionID}
-	var evicted []T
+	var evicted []resident
 	p.mu.Lock()
 	if prev, ok := p.entries[key]; ok && prev != r {
 		delete(p.entries, key)
 		evicted = append(evicted, prev)
 	}
-	for {
-		count := 0
-		var oldestKey runtimePoolKey
-		var oldest T
-		var hasOldest bool
-		for k, candidate := range p.entries {
-			if k.stateDir != stateDir {
-				continue
-			}
-			count++
-			if !hasOldest || candidate.parkedTime().Before(oldest.parkedTime()) {
-				oldestKey, oldest, hasOldest = k, candidate, true
-			}
-		}
-		if count < maxIdle || !hasOldest {
-			break
-		}
-		delete(p.entries, oldestKey)
-		evicted = append(evicted, oldest)
+	if hasKindMax {
+		evicted = append(evicted, p.evictOldestLocked(stateDir, kind, kindMax)...)
 	}
+	evicted = append(evicted, p.evictOldestLocked(stateDir, "", globalMax)...)
 	r.setParkedTime(time.Now())
 	r.startIdle(func() {
 		p.removeIf(key, r)
@@ -129,7 +235,31 @@ func (p *residentPool[T]) park(stateDir, sessionID string, r T) {
 	}
 }
 
-func (p *residentPool[T]) removeIf(key runtimePoolKey, r T) {
+func (p *runtimePool) evictOldestLocked(stateDir, kind string, limit int) []resident {
+	var evicted []resident
+	for {
+		count := 0
+		var oldestKey runtimePoolKey
+		var oldest resident
+		for k, candidate := range p.entries {
+			if k.stateDir != stateDir || (kind != "" && candidate.kind() != kind) {
+				continue
+			}
+			count++
+			if oldest == nil || candidate.parkedTime().Before(oldest.parkedTime()) {
+				oldestKey, oldest = k, candidate
+			}
+		}
+		if count < limit || oldest == nil {
+			break
+		}
+		delete(p.entries, oldestKey)
+		evicted = append(evicted, oldest)
+	}
+	return evicted
+}
+
+func (p *runtimePool) removeIf(key runtimePoolKey, r resident) {
 	p.mu.Lock()
 	if cur, ok := p.entries[key]; ok && cur == r {
 		delete(p.entries, key)
@@ -137,21 +267,24 @@ func (p *residentPool[T]) removeIf(key runtimePoolKey, r T) {
 	p.mu.Unlock()
 }
 
-func (p *residentPool[T]) has(stateDir, sessionID string) bool {
+func (p *runtimePool) has(stateDir, sessionID, kind string) bool {
 	if stateDir == "" || sessionID == "" {
 		return false
 	}
 	p.mu.Lock()
-	r, ok := p.entries[runtimePoolKey{stateDir: stateDir, sessionID: sessionID}]
+	r := p.entries[runtimePoolKey{stateDir: stateDir, sessionID: sessionID}]
 	p.mu.Unlock()
-	return ok && r.alive()
+	if r == nil || !r.alive() {
+		return false
+	}
+	return kind == "" || r.kind() == kind
 }
 
-func (p *residentPool[T]) evict(stateDir string, filter EvictFilter) int {
-	if filter.empty() {
+func (p *runtimePool) evict(stateDir string, filter EvictFilter) int {
+	if stateDir == "" || filter.empty() {
 		return 0
 	}
-	var victims []T
+	var victims []resident
 	p.mu.Lock()
 	for key, r := range p.entries {
 		if key.stateDir != stateDir {
@@ -173,7 +306,10 @@ func (p *residentPool[T]) evict(stateDir string, filter EvictFilter) int {
 	return len(victims)
 }
 
-func matchesEvictScope(filter EvictFilter, providerID, cwd string, dirs []string) bool {
+func matchesEvictScope(filter EvictFilter, agentID, providerID, cwd string, dirs []string) bool {
+	if filter.AgentID != "" && agentID != filter.AgentID {
+		return false
+	}
 	if filter.ProviderID != "" && providerID != filter.ProviderID {
 		return false
 	}
@@ -187,10 +323,57 @@ func matchesEvictScope(filter EvictFilter, providerID, cwd string, dirs []string
 	return true
 }
 
-func hashFingerprint(payload any) string {
-	raw, _ := json.Marshal(payload)
-	sum := sha256.Sum256(raw)
-	return hex.EncodeToString(sum[:])
+func normStrings(items []string) []string {
+	if len(items) == 0 {
+		return nil
+	}
+	return slices.Clone(items)
+}
+
+func sortedStrings(items []string) []string {
+	if len(items) == 0 {
+		return nil
+	}
+	out := slices.Clone(items)
+	slices.Sort(out)
+	return out
+}
+
+func normStringMap(m map[string]string) map[string]string {
+	if len(m) == 0 {
+		return nil
+	}
+	return maps.Clone(m)
+}
+
+type commonLaunchSpec struct {
+	Executable          string
+	ProviderID          string
+	ProviderArgs        []string
+	ProviderEnv         map[string]string
+	ConfigDir           string
+	CWD                 string
+	HasMCP              bool
+	DelegationEnabled   bool
+	DelegationAllowWait bool
+	AgentSandbox        bool
+	SkillDisabled       []string
+}
+
+func newCommonLaunchSpec(in Input, executablePath, cwd string) commonLaunchSpec {
+	return commonLaunchSpec{
+		Executable:          executablePath,
+		ProviderID:          in.Provider.ID,
+		ProviderArgs:        normStrings(in.Provider.Args),
+		ProviderEnv:         normStringMap(in.Provider.Env),
+		ConfigDir:           ConfigurationDirectory(in.Provider),
+		CWD:                 cwd,
+		HasMCP:              in.MCPURL != "",
+		DelegationEnabled:   in.DelegationEnabled,
+		DelegationAllowWait: in.DelegationAllowWait,
+		AgentSandbox:        in.AgentSandbox,
+		SkillDisabled:       sortedStrings(in.Skills.Disabled),
+	}
 }
 
 // watchTurnCancel binds a single turn's cancellation context to a potentially
@@ -231,58 +414,80 @@ func watchTurnCancel(ctx context.Context, p *device.Process, interrupt func()) (
 	}, triggered
 }
 
-var (
-	defaultCodexPool = newResidentPool[*codexResident]("LEVER_CODEX_MAX_IDLE", "LEVER_CODEX_IDLE_TIMEOUT")
-	defaultACPPool   = newResidentPool[*acpResident]("LEVER_ACP_MAX_IDLE", "LEVER_ACP_IDLE_TIMEOUT")
-)
-
-// CloseRuntimeSessions closes all idle resident provider processes (Claude,
-// Codex, and ACP/Antigravity) owned by stateDir.
+// CloseRuntimeSessions closes all idle resident provider processes owned by stateDir.
 func CloseRuntimeSessions(stateDir string) {
-	CloseClaudeSessions(stateDir)
-	defaultCodexPool.evict(stateDir, EvictFilter{All: true})
-	defaultACPPool.evict(stateDir, EvictFilter{All: true})
+	defaultRuntimePool.evict(stateDir, EvictFilter{All: true})
 }
 
 // EvictRuntimeSessions closes idle resident provider processes matching filter.
 func EvictRuntimeSessions(stateDir string, filter EvictFilter) int {
-	return EvictClaudeSessions(stateDir, filter) +
-		defaultCodexPool.evict(stateDir, filter) +
-		defaultACPPool.evict(stateDir, filter)
+	return defaultRuntimePool.evict(stateDir, filter)
 }
 
-// HasResidentCodex reports whether an idle resident Codex app-server is parked
-// for (stateDir, sessionID).
-func HasResidentCodex(stateDir, sessionID string) bool {
-	return defaultCodexPool.has(stateDir, sessionID)
+// HasResidentSession reports whether an idle resident process is parked for
+// (stateDir, sessionID). When kind is non-empty, it must match that provider type.
+func HasResidentSession(stateDir, sessionID, kind string) bool {
+	return defaultRuntimePool.has(stateDir, sessionID, kind)
 }
 
-// HasResidentACP reports whether an idle resident ACP/Antigravity runtime is
-// parked for (stateDir, sessionID).
-func HasResidentACP(stateDir, sessionID string) bool {
-	return defaultACPPool.has(stateDir, sessionID)
+func evictSessionResident(ctx context.Context, sessionID string) {
+	if sessionID == "" {
+		return
+	}
+	if stateDir, _ := ctx.Value(stateDirKey{}).(string); stateDir != "" {
+		defaultRuntimePool.evict(stateDir, EvictFilter{SessionID: sessionID})
+	}
 }
 
 // --- Codex resident ---
 
+type codexLaunchSpec struct {
+	commonLaunchSpec
+	ShadowHome     string
+	ManagedProfile bool
+	Roots          []string
+	Permission     string
+	SkillArgs      []string
+	SkillAssets    string
+	SkillRoots     []string
+	SkillBundled   []string
+}
+
+func newCodexLaunchSpec(in Input, executablePath, cwd string, roots []string) codexLaunchSpec {
+	return codexLaunchSpec{
+		commonLaunchSpec: newCommonLaunchSpec(in, executablePath, cwd),
+		ShadowHome:       in.Provider.ShadowHome,
+		ManagedProfile:   in.Provider.ManagedProfile,
+		Roots:            sortedStrings(roots),
+		Permission:       in.Selection.Permission,
+		SkillArgs:        normStrings(codexSkillArguments(in.Skills)),
+		SkillAssets:      in.Skills.Assets,
+		SkillRoots:       normStrings(in.Skills.Roots),
+		SkillBundled:     normStrings(in.Skills.Bundled),
+	}
+}
+
 type codexResident struct {
+	idleWatcher
 	p              *device.Process
+	agentID        string
 	providerID     string
 	cwd            string
 	roots          []string
 	threadID       string
-	fingerprint    string
+	spec           codexLaunchSpec
 	mcpRelay       *claudeMCPRelay
 	cliRelay       *agentCLIRelay
 	cleanupSandbox func()
 	reqSeq         atomic.Int64
-	parkedAt       time.Time
+	closeOnce      sync.Once
+}
 
-	idleStop     chan struct{}
-	idleDone     chan struct{}
-	idleStopOnce sync.Once
-	idleClean    bool
-	closeOnce    sync.Once
+func (r *codexResident) kind() string          { return "codex" }
+func (r *codexResident) boundNativeID() string { return r.threadID }
+func (r *codexResident) matchesSpec(spec any) bool {
+	want, ok := spec.(codexLaunchSpec)
+	return ok && reflect.DeepEqual(r.spec, want)
 }
 
 func (r *codexResident) alive() bool {
@@ -298,11 +503,8 @@ func (r *codexResident) alive() bool {
 }
 
 func (r *codexResident) matches(filter EvictFilter) bool {
-	return matchesEvictScope(filter, r.providerID, r.cwd, r.roots)
+	return matchesEvictScope(filter, r.agentID, r.providerID, r.cwd, r.roots)
 }
-
-func (r *codexResident) parkedTime() time.Time     { return r.parkedAt }
-func (r *codexResident) setParkedTime(t time.Time) { r.parkedAt = t }
 
 func codexIdleFrameBenign(raw []byte) bool {
 	f, err := decode(raw)
@@ -327,51 +529,32 @@ func codexIdleFrameBenign(raw []byte) bool {
 }
 
 func (r *codexResident) startIdle(onExpire func(), timeout time.Duration) {
-	r.idleStop = make(chan struct{})
-	r.idleDone = make(chan struct{})
-	r.idleStopOnce = sync.Once{}
-	r.idleClean = false
-	stop, done := r.idleStop, r.idleDone
-	go func() {
-		defer close(done)
-		timer := time.NewTimer(timeout)
-		defer timer.Stop()
+	r.idleWatcher.start(func(stop <-chan struct{}, timer <-chan time.Time) bool {
 		for {
 			select {
 			case <-stop:
-				r.idleClean = r.alive()
-				return
+				return r.alive()
 			case <-r.p.Done:
-				onExpire()
-				r.closeProcess()
-				return
-			case <-timer.C:
-				onExpire()
-				r.closeProcess()
-				return
+				return false
+			case <-timer:
+				return false
 			case frame, ok := <-r.p.Frames:
 				if !ok || !codexIdleFrameBenign(frame) {
-					onExpire()
-					r.closeProcess()
-					return
+					return false
 				}
 			}
 		}
-	}()
+	}, func() {
+		onExpire()
+		r.closeProcess()
+	}, timeout)
 }
 
 func (r *codexResident) stopIdle() bool {
 	if r == nil {
 		return false
 	}
-	if r.idleDone == nil {
-		return r.alive()
-	}
-	r.idleStopOnce.Do(func() { close(r.idleStop) })
-	<-r.idleDone
-	clean := r.idleClean && r.alive()
-	r.idleStop, r.idleDone, r.idleClean = nil, nil, false
-	return clean
+	return r.idleWatcher.stop(r.alive)
 }
 
 func (r *codexResident) close() {
@@ -399,70 +582,68 @@ func (r *codexResident) closeProcess() {
 	})
 }
 
-func codexLaunchFingerprint(in Input, executablePath, cwd string, roots []string) string {
-	disabled := slices.Clone(in.Skills.Disabled)
-	slices.Sort(disabled)
-	sortedRoots := slices.Clone(roots)
-	slices.Sort(sortedRoots)
-	return hashFingerprint(struct {
-		Executable     string
-		ProviderID     string
-		ProviderArgs   []string
-		ProviderEnv    map[string]string
-		ConfigDir      string
-		ShadowHome     string
-		ManagedProfile bool
-		CWD            string
-		Roots          []string
-		Permission     string
-		SkillArgs      []string
-		SkillAssets    string
-		SkillRoots     []string
-		SkillBundled   []string
-		SkillDisabled  []string
-		HasMCP         bool
-		AgentSandbox   bool
-	}{
-		Executable:     executablePath,
-		ProviderID:     in.Provider.ID,
-		ProviderArgs:   in.Provider.Args,
-		ProviderEnv:    in.Provider.Env,
-		ConfigDir:      ConfigurationDirectory(in.Provider),
-		ShadowHome:     in.Provider.ShadowHome,
-		ManagedProfile: in.Provider.ManagedProfile,
-		CWD:            cwd,
-		Roots:          sortedRoots,
-		Permission:     in.Selection.Permission,
-		SkillArgs:      codexSkillArguments(in.Skills),
-		SkillAssets:    in.Skills.Assets,
-		SkillRoots:     in.Skills.Roots,
-		SkillBundled:   in.Skills.Bundled,
-		SkillDisabled:  disabled,
-		HasMCP:         in.MCPURL != "",
-		AgentSandbox:   in.AgentSandbox,
-	})
-}
-
 // --- ACP / Antigravity resident ---
 
+type acpLaunchSpec struct {
+	commonLaunchSpec
+	ProviderType           string
+	Command                string
+	AuthMethod             string
+	GCPProject             string
+	GCPLocation            string
+	Directories            []string
+	Permission             string
+	Instructions           string
+	NativeSkills           []string
+	SkillBundled           []string
+	AntigravityCatalogRoot string
+	AntigravityRoot        string
+}
+
+func newACPLaunchSpec(in Input, executablePath, cwd string, directories []string, hasSystemPromptAppend bool) acpLaunchSpec {
+	instructions := ""
+	if hasSystemPromptAppend {
+		instructions = in.Profile.Instructions
+	}
+	return acpLaunchSpec{
+		commonLaunchSpec:       newCommonLaunchSpec(in, executablePath, cwd),
+		ProviderType:           in.Provider.Type,
+		Command:                in.Provider.Command,
+		AuthMethod:             in.Provider.AuthMethod,
+		GCPProject:             in.Provider.GCPProject,
+		GCPLocation:            in.Provider.GCPLocation,
+		Directories:            normStrings(directories),
+		Permission:             in.Selection.Permission,
+		Instructions:           instructions,
+		NativeSkills:           sortedStrings(in.Skills.NativeSkills),
+		SkillBundled:           normStrings(in.Skills.Bundled),
+		AntigravityCatalogRoot: in.Skills.AntigravityCatalogRoot,
+		AntigravityRoot:        in.Skills.AntigravityRoot,
+	}
+}
+
 type acpResident struct {
+	idleWatcher
 	c                  *acpRuntime
 	state              acpState
+	agentID            string
 	providerID         string
 	cwd                string
 	dirs               []string
 	nativeID           string
 	systemPromptAppend string
-	fingerprint        string
+	spec               acpLaunchSpec
 	mcpRelay           *claudeMCPRelay
 	cliRelay           *agentCLIRelay
-	parkedAt           time.Time
+	cancelBase         context.CancelFunc
+	closeOnce          sync.Once
+}
 
-	idleStop     chan struct{}
-	idleDone     chan struct{}
-	idleStopOnce sync.Once
-	idleClean    bool
-	closeOnce    sync.Once
+func (r *acpResident) kind() string          { return "antigravity" }
+func (r *acpResident) boundNativeID() string { return r.nativeID }
+func (r *acpResident) matchesSpec(spec any) bool {
+	want, ok := spec.(acpLaunchSpec)
+	return ok && reflect.DeepEqual(r.spec, want)
 }
 
 func (r *acpResident) alive() bool {
@@ -482,48 +663,31 @@ func (r *acpResident) alive() bool {
 }
 
 func (r *acpResident) matches(filter EvictFilter) bool {
-	return matchesEvictScope(filter, r.providerID, r.cwd, r.dirs)
+	return matchesEvictScope(filter, r.agentID, r.providerID, r.cwd, r.dirs)
 }
 
-func (r *acpResident) parkedTime() time.Time     { return r.parkedAt }
-func (r *acpResident) setParkedTime(t time.Time) { r.parkedAt = t }
-
 func (r *acpResident) startIdle(onExpire func(), timeout time.Duration) {
-	r.idleStop = make(chan struct{})
-	r.idleDone = make(chan struct{})
-	r.idleStopOnce = sync.Once{}
-	r.idleClean = false
-	stop, done := r.idleStop, r.idleDone
-	go func() {
-		defer close(done)
-		timer := time.NewTimer(timeout)
-		defer timer.Stop()
+	r.idleWatcher.start(func(stop <-chan struct{}, timer <-chan time.Time) bool {
 		select {
 		case <-stop:
-			r.idleClean = r.alive()
-			return
+			return r.alive()
 		case <-r.c.process.Done:
 		case <-r.c.conn.Done():
 		case <-r.c.ctx.Done():
-		case <-timer.C:
+		case <-timer:
 		}
+		return false
+	}, func() {
 		onExpire()
 		r.closeProcess()
-	}()
+	}, timeout)
 }
 
 func (r *acpResident) stopIdle() bool {
 	if r == nil {
 		return false
 	}
-	if r.idleDone == nil {
-		return r.alive()
-	}
-	r.idleStopOnce.Do(func() { close(r.idleStop) })
-	<-r.idleDone
-	clean := r.idleClean && r.alive()
-	r.idleStop, r.idleDone, r.idleClean = nil, nil, false
-	return clean
+	return r.idleWatcher.stop(r.alive)
 }
 
 func (r *acpResident) close() {
@@ -539,61 +703,14 @@ func (r *acpResident) closeProcess() {
 		if r.c != nil {
 			r.c.close()
 		}
+		if r.cancelBase != nil {
+			r.cancelBase()
+		}
 		if r.mcpRelay != nil {
 			r.mcpRelay.close()
 		}
 		if r.cliRelay != nil {
 			r.cliRelay.close()
 		}
-	})
-}
-
-func acpLaunchFingerprint(in Input, executablePath, cwd string, directories []string, hasSystemPromptAppend bool) string {
-	nativeSkills := slices.Clone(in.Skills.NativeSkills)
-	slices.Sort(nativeSkills)
-	disabled := slices.Clone(in.Skills.Disabled)
-	slices.Sort(disabled)
-	instructions := ""
-	if hasSystemPromptAppend {
-		instructions = in.Profile.Instructions
-	}
-	return hashFingerprint(struct {
-		Executable        string
-		ProviderID        string
-		ProviderType      string
-		Command           string
-		ProviderArgs      []string
-		ProviderEnv       map[string]string
-		AuthMethod        string
-		GCPProject        string
-		GCPLocation       string
-		CWD               string
-		Directories       []string
-		Permission        string
-		Instructions      string
-		NativeSkills      []string
-		DisabledSkills    []string
-		AntigravitySkills map[string]string
-		HasMCP            bool
-		AgentSandbox      bool
-	}{
-		Executable:        executablePath,
-		ProviderID:        in.Provider.ID,
-		ProviderType:      in.Provider.Type,
-		Command:           in.Provider.Command,
-		ProviderArgs:      in.Provider.Args,
-		ProviderEnv:       in.Provider.Env,
-		AuthMethod:        in.Provider.AuthMethod,
-		GCPProject:        in.Provider.GCPProject,
-		GCPLocation:       in.Provider.GCPLocation,
-		CWD:               cwd,
-		Directories:       directories,
-		Permission:        in.Selection.Permission,
-		Instructions:      instructions,
-		NativeSkills:      nativeSkills,
-		DisabledSkills:    disabled,
-		AntigravitySkills: in.Skills.AntigravitySkills,
-		HasMCP:            in.MCPURL != "",
-		AgentSandbox:      in.AgentSandbox,
 	})
 }

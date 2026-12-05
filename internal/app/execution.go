@@ -632,14 +632,31 @@ func (e *execution) resolvePendingPermission() error {
 	return err
 }
 
+func (e *execution) isChannelChat() bool {
+	if e.session.Channel != nil {
+		return true
+	}
+	var channel string
+	if err := e.app.Store.ReadDB().QueryRowContext(e.ctx, "SELECT COALESCE(json_extract(data,'$.channel'),'') FROM chats WHERE id=?", e.session.ChatID).Scan(&channel); err != nil {
+		return false
+	}
+	return channel != ""
+}
+
 func (e *execution) execute() error {
 	if err := e.resolvePendingPermission(); err != nil {
 		return err
 	}
 	assets := filepath.Join(e.app.Store.Dir, "sessions", e.session.ID)
-	includeBuiltinSkills := !e.run.Quiet && e.session.ParentRunID == "" && e.session.DelegatedFrom == nil && e.run.ChannelPrompt == "" && e.run.Selection.Permission != "read_only"
+	// Keep builtin skill bundling strictly session-scoped so turn-level flags
+	// (such as quiet beforeCacheExpires /compact runs or read_only toggles) do
+	// not restart warm residents or invalidate prompt caches.
+	includeBuiltinSkills := e.session.ParentRunID == "" && e.session.DelegatedFrom == nil && !e.isChannelChat()
 	plan, cleanup, err := e.app.prepareSkillPlan(e.ctx, e.session.Scope, e.profile, e.provider, assets, includeBuiltinSkills)
 	defer cleanup()
+	if plan.Changed && e.session.ID != "" {
+		e.app.evictRuntimeSessions(provider.EvictFilter{SessionID: e.session.ID})
+	}
 	task := e.run.Task
 	if task != nil && task.Record == "" {
 		task = e.app.followupTask(e.ctx, task.ID)
@@ -698,11 +715,11 @@ func (e *execution) execute() error {
 		}
 		if err == nil && input.Provider.Type == "antigravity" {
 			err = e.app.prepareAntigravitySkillReferences(e.ctx, &input)
+			if input.Skills.Changed && e.session.ID != "" {
+				e.app.evictRuntimeSessions(provider.EvictFilter{SessionID: e.session.ID})
+			}
 		}
 		if err == nil {
-			if input.Provider.Type != "claude" && e.session.ID != "" {
-				e.app.evictClaudeSessions(provider.EvictFilter{SessionID: e.session.ID})
-			}
 			err = e.runEmbedded(input)
 		}
 	}
@@ -1000,34 +1017,37 @@ const skillBundlePluginName = "lever-session-skills"
 // Each session executes serially. Refresh its native skill bundle before the
 // next run; the active run and its steers keep using the same files. os.Root
 // prevents symlinks inside a skill from escaping the selected bundle.
-func prepareSkills(assets string, sources []string) error {
+func prepareSkills(assets string, sources []string) (bool, error) {
 	pluginDir := filepath.Join(assets, ".claude-plugin")
 	pluginManifest := []byte(`{"name":"` + skillBundlePluginName + `","version":"1.0.0"}`)
 	manifestPath := filepath.Join(pluginDir, "plugin.json")
 	if existing, err := os.ReadFile(manifestPath); err != nil || !bytes.Equal(existing, pluginManifest) {
 		if err := os.MkdirAll(pluginDir, 0700); err != nil {
-			return err
+			return false, err
 		}
 		if err := os.WriteFile(manifestPath, pluginManifest, 0600); err != nil {
-			return err
+			return false, err
 		}
 	}
 	target := filepath.Join(assets, "skills")
 	if skillPackagesMatch(target, sources) {
-		return nil
+		return false, nil
 	}
 	tmp, err := os.MkdirTemp(assets, ".skills-")
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer os.RemoveAll(tmp)
 	if err := copySkillPackages(tmp, sources); err != nil {
-		return err
+		return false, err
 	}
 	if err = os.RemoveAll(target); err != nil {
-		return err
+		return false, err
 	}
-	return os.Rename(tmp, target)
+	if err = os.Rename(tmp, target); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 type skillFileMeta struct {

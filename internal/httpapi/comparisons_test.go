@@ -72,7 +72,7 @@ func TestComparisonSharesSelectedSkillAcrossRuntimes(t *testing.T) {
 				dir, _ := raw.(string)
 				base := filepath.Base(dir)
 				switch {
-				case strings.HasPrefix(base, "skill-refs-") && refDir == "":
+				case base == "skill-refs" && refDir == "":
 					refDir = dir
 				case base == "agent-skills":
 				default:

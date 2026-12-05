@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -247,13 +248,13 @@ func TestApplyProfileEnvironmentPrecedence(t *testing.T) {
 	})
 }
 
-func TestClaudeLaunchFingerprintIncludesEnv(t *testing.T) {
+func TestClaudeLaunchSpecIncludesEnv(t *testing.T) {
 	base := Input{Provider: model.Provider{ID: "claude", Type: "claude"}}
 	withEnv := Input{Provider: model.Provider{ID: "claude", Type: "claude", Env: map[string]string{"HTTPS_PROXY": "http://proxy.example:8118"}}}
-	fp1 := claudeLaunchFingerprint(base, "/bin/claude", "/tmp", "lever", nil)
-	fp2 := claudeLaunchFingerprint(withEnv, "/bin/claude", "/tmp", "lever", nil)
-	if fp1 == fp2 {
-		t.Fatal("expected claudeLaunchFingerprint to change when Provider.Env changes")
+	s1 := newClaudeLaunchSpec(base, "/bin/claude", "/tmp", "lever", nil)
+	s2 := newClaudeLaunchSpec(withEnv, "/bin/claude", "/tmp", "lever", nil)
+	if reflect.DeepEqual(s1, s2) {
+		t.Fatal("expected claude launch spec to change when Provider.Env changes")
 	}
 }
 

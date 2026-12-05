@@ -586,9 +586,10 @@ func (c *acpRuntime) applySelection(ctx context.Context, state *acpState, select
 	return nil
 }
 
-func (c *acpRuntime) resetTurnState(sink Sink, assets, runID string) {
+func (c *acpRuntime) resetTurnState(config model.Provider, sink Sink, assets, runID string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.provider = config
 	c.sink = sink
 	c.assets = assets
 	c.runID = runID
@@ -627,7 +628,7 @@ func runACP(ctx context.Context, in Input, sink Sink) (err error) {
 		in.Provider.Args = traeSkillArguments(in.Provider.Args, in.Skills)
 	}
 	stateDir, _ := ctx.Value(stateDirKey{}).(string)
-	poolEnabled := in.Provider.Type == "antigravity" && stateDir != "" && in.Session.ID != "" && in.Recovery == nil && defaultACPPool.maxIdle() > 0
+	poolEnabled := in.Provider.Type == "antigravity" && stateDir != "" && in.Session.ID != "" && in.Recovery == nil && runtimePoolEnabled("antigravity")
 	setupAction := sessionSetupAction(in.Session.NativeID != "")
 	execPath, execErr := Executable(ctx, in.Provider)
 	computeDirs := func(caps model.ProviderCapabilities, agyCLI bool) (dirs, contextDirs []string) {
@@ -645,14 +646,15 @@ func runACP(ctx context.Context, in Input, sink Sink) (err error) {
 	}
 	var res *acpResident
 	reused := false
-	if prev, ok := defaultACPPool.take(stateDir, in.Session.ID); ok {
-		prevCaps := prev.c.capabilities()
-		prevDirs, _ := computeDirs(prevCaps, prev.c.agyCLI)
-		prevHasSP := prev.c.antigravity && acpSupportsSystemPromptAppend(prev.c.initial)
-		if poolEnabled && execErr == nil && prev.nativeID != "" &&
-			(in.Session.NativeID == "" || prev.nativeID == in.Session.NativeID) &&
-			prev.fingerprint == acpLaunchFingerprint(in, execPath, cwd, prevDirs, prevHasSP) &&
-			prev.stopIdle() {
+	if poolEnabled && execErr == nil && !in.Skills.Changed {
+		if raw, ok := defaultRuntimePool.takeIf(stateDir, in.Session.ID, "antigravity", in.Session.NativeID, func(raw resident) bool {
+			prev := raw.(*acpResident)
+			prevCaps := prev.c.capabilities()
+			prevDirs, _ := computeDirs(prevCaps, prev.c.agyCLI)
+			prevHasSP := prev.c.antigravity && acpSupportsSystemPromptAppend(prev.c.initial)
+			return prev.matchesSpec(newACPLaunchSpec(in, execPath, cwd, prevDirs, prevHasSP))
+		}); ok {
+			prev := raw.(*acpResident)
 			if prev.mcpRelay != nil {
 				if relayErr := prev.mcpRelay.set(in.MCPURL, in.MCPToken); relayErr != nil {
 					prev.close()
@@ -677,20 +679,17 @@ func runACP(ctx context.Context, in Input, sink Sink) (err error) {
 				res = prev
 				reused = true
 			}
-		} else {
-			prev.close()
 		}
+	} else {
+		defaultRuntimePool.evict(stateDir, EvictFilter{SessionID: in.Session.ID})
 	}
 	var c *acpRuntime
 	if reused {
 		c = res.c
-		c.resetTurnState(sink, in.Assets, in.RunID)
+		c.resetTurnState(in.Provider, sink, in.Assets, in.RunID)
 	} else {
-		openCtx := withSandboxInput(ctx, in)
-		if poolEnabled {
-			openCtx = withSandboxInput(context.WithoutCancel(ctx), in)
-		}
 		var cliRelay *agentCLIRelay
+		var cliSpec *agentCLIEnvSpec
 		dataDir := in.LeverDataDir
 		if dataDir == "" {
 			dataDir = stateDir
@@ -703,14 +702,39 @@ func runACP(ctx context.Context, in Input, sink Sink) (err error) {
 					return relayErr
 				}
 				cliURL, cliToken := cliRelay.endpoint()
-				openCtx = withAgentCLIEnv(openCtx, agentCLIEnvSpec{dataDir: dataDir, url: cliURL, token: cliToken})
+				cliSpec = &agentCLIEnvSpec{dataDir: dataDir, url: cliURL, token: cliToken}
 			} else if cliURL, cliToken := directAgentCLIEndpoint(in.MCPURL, in.ContextToken); cliURL != "" {
-				openCtx = withAgentCLIEnv(openCtx, agentCLIEnvSpec{dataDir: dataDir, url: cliURL, token: cliToken})
+				cliSpec = &agentCLIEnvSpec{dataDir: dataDir, url: cliURL, token: cliToken}
 			}
+		}
+		openCtx := withSandboxInput(ctx, in)
+		var cancelBase context.CancelFunc
+		var detachStartCancel func() bool
+		if poolEnabled {
+			var startBase context.Context
+			startBase, cancelBase = context.WithCancel(context.WithoutCancel(ctx))
+			detachStartCancel = context.AfterFunc(ctx, cancelBase)
+			openCtx = withSandboxInput(startBase, in)
+		}
+		if cliSpec != nil {
+			openCtx = withAgentCLIEnv(openCtx, *cliSpec)
 		}
 		var openErr error
 		c, openErr = openACP(openCtx, in.Provider, cwd, sink, in.Selection.Permission)
+		if detachStartCancel != nil && !detachStartCancel() {
+			if c != nil {
+				c.close()
+			}
+			cancelBase()
+			if cliRelay != nil {
+				cliRelay.close()
+			}
+			return ctx.Err()
+		}
 		if openErr != nil {
+			if cancelBase != nil {
+				cancelBase()
+			}
 			if cliRelay != nil {
 				cliRelay.close()
 			}
@@ -723,9 +747,11 @@ func runACP(ctx context.Context, in Input, sink Sink) (err error) {
 		c.assets, c.runID = in.Assets, in.RunID
 		res = &acpResident{
 			c:          c,
+			agentID:    in.Session.AgentID,
 			providerID: in.Provider.ID,
 			cwd:        cwd,
 			cliRelay:   cliRelay,
+			cancelBase: cancelBase,
 		}
 	}
 	stopWatch, interrupted := watchTurnCancel(ctx, c.process, c.cancel)
@@ -746,7 +772,7 @@ func runACP(ctx context.Context, in Input, sink Sink) (err error) {
 			if res.cliRelay != nil {
 				res.cliRelay.clear()
 			}
-			defaultACPPool.park(stateDir, in.Session.ID, res)
+			defaultRuntimePool.park(stateDir, in.Session.ID, res)
 			return
 		}
 		res.close()
@@ -837,7 +863,7 @@ func runACP(ctx context.Context, in Input, sink Sink) (err error) {
 		res.nativeID = native
 		res.systemPromptAppend = systemPromptAppend
 		if execErr == nil && caps.Resume && (in.MCPURL == "" || httpMCP) {
-			res.fingerprint = acpLaunchFingerprint(in, execPath, cwd, directories, c.antigravity && acpSupportsSystemPromptAppend(c.initial))
+			res.spec = newACPLaunchSpec(in, execPath, cwd, directories, c.antigravity && acpSupportsSystemPromptAppend(c.initial))
 			canPark = true
 		}
 	}
@@ -1184,8 +1210,9 @@ func (c *acpRuntime) handle(ctx context.Context, method string, raw json.RawMess
 			sameSession = c.sessionDB.ownsChildSession(string(c.session), string(params.SessionId))
 		}
 		active := c.active && sameSession
+		sink := c.sink
 		var finishErr error
-		if active && c.sink != nil && len(params.Options) > 0 {
+		if active && sink != nil && len(params.Options) > 0 {
 			finishErr = c.finishMessage()
 			if finishErr == nil && c.background != nil {
 				c.background.startRequest()
@@ -1201,7 +1228,7 @@ func (c *acpRuntime) handle(ctx context.Context, method string, raw json.RawMess
 			c.cancel()
 			return cancelled, nil
 		}
-		if !active || c.sink == nil || len(params.Options) == 0 {
+		if !active || sink == nil || len(params.Options) == 0 {
 			return cancelled, nil
 		}
 		interaction := (c.antigravity || c.output != nil) && strings.HasPrefix(string(params.ToolCall.ToolCallId), "interaction_")
@@ -1244,7 +1271,7 @@ func (c *acpRuntime) handle(ctx context.Context, method string, raw json.RawMess
 				}
 			}
 		}
-		answer, err := c.sink.Ask(ctx, request)
+		answer, err := sink.Ask(ctx, request)
 		if err != nil {
 			if c.ctx.Err() != nil {
 				return cancelled, nil
@@ -1421,8 +1448,9 @@ func (c *acpRuntime) handleElicitation(ctx context.Context, raw json.RawMessage)
 		sameSession = c.sessionDB.ownsChildSession(string(c.session), string(params.SessionID))
 	}
 	active := c.active && sameSession
+	sink := c.sink
 	var finishErr error
-	if active && c.sink != nil {
+	if active && sink != nil {
 		finishErr = c.finishMessage()
 		if finishErr == nil && c.background != nil {
 			c.background.startRequest()
@@ -1437,7 +1465,7 @@ func (c *acpRuntime) handleElicitation(ctx context.Context, raw json.RawMessage)
 		c.cancel()
 		return cancelled, nil
 	}
-	if !active || c.sink == nil {
+	if !active || sink == nil {
 		return cancelled, nil
 	}
 	if !isFormElicitationMode(params.Mode) {
@@ -1497,7 +1525,7 @@ func (c *acpRuntime) handleElicitation(ctx context.Context, raw json.RawMessage)
 			Questions: form.questions,
 		}
 	}
-	answer, err := c.sink.Ask(ctx, request)
+	answer, err := sink.Ask(ctx, request)
 	if err != nil {
 		if c.ctx.Err() != nil {
 			return cancelled, nil

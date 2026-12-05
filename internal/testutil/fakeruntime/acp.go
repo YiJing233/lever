@@ -388,7 +388,7 @@ func acpFixture() {
 				notify(object{"sessionUpdate": "available_commands_update", "availableCommands": []object{}})
 				notify(object{"sessionUpdate": "usage_update", "used": 32, "size": 4096})
 			}
-			receipt = object{"native": native, "input": input, "mode": mode, "model": model, "effort": effort, "cwd": cwd, "directories": directories, "servers": servers, "images": images, "resources": resources, "args": os.Args[1:], "clientCapabilities": clientCapabilities}
+			receipt = object{"native": native, "pid": os.Getpid(), "input": input, "mode": mode, "model": model, "effort": effort, "cwd": cwd, "directories": directories, "servers": servers, "images": images, "resources": resources, "args": os.Args[1:], "clientCapabilities": clientCapabilities}
 			if strings.Contains(input, "[skill-policy]") {
 				for _, directory := range directories {
 					data, err := os.ReadFile(filepath.Join(str(directory), ".agents", "skills.json"))
