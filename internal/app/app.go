@@ -31,6 +31,7 @@ import (
 	p "lever/internal/remoteproto"
 	"lever/internal/store"
 	"lever/internal/terminal"
+	"lever/internal/textgen"
 	"lever/internal/workspace"
 )
 
@@ -105,6 +106,10 @@ type App struct {
 	desktopSeenAt            time.Time
 	screenLockCheckedAt      time.Time
 	screenLocked             bool
+	textGenClient            *textgen.Client
+	textGenMu                sync.Mutex
+	textGenModelCache        map[string]cachedTextGenModels
+	textGenTitleSem          chan struct{}
 }
 
 // Open opens the application state directory and manages provider executions in-process.
@@ -129,6 +134,9 @@ func Open(dir string) (*App, error) {
 		autoRetryTimers:          make(map[string]*autoRetryTimer),
 		scriptWaiters:            make(map[string][]chan model.ScriptDecision),
 		delegationCoalesceWindow: 1500 * time.Millisecond,
+		textGenClient:            textgen.NewClient(nil),
+		textGenModelCache:        make(map[string]cachedTextGenModels),
+		textGenTitleSem:          make(chan struct{}, maxConcurrentTitleGens),
 	}
 	a.BrowserUse = browseruse.New(filepath.Join(dir, "browser", "profile"), a.InternalPorts, nil)
 	if err = migrateAgentPermissionPolicies(ctx, s); err != nil {
@@ -1779,8 +1787,15 @@ func (a *App) launchLocked(run model.Run, session model.Session, profile model.P
 	var updatedAt string
 	_ = a.Store.DB.QueryRowContext(a.ctx, "SELECT COALESCE(json_extract(data,'$.updatedAt'),'') FROM agents WHERE id=?", run.AgentID).Scan(&updatedAt)
 	e := a.newExecution(run, session, profile, updatedAt, config, recovery)
-	if recovery == nil && session.NativeID == "" && (config.Type == "codex" || config.Type == "claude") {
-		a.wg.Go(func() { a.nameConversation(run, session, config) })
+	if recovery == nil && session.NativeID == "" {
+		launchNow, deferAfterTurn, holdNative := a.planConversationTitle(config)
+		e.deferTitleAfterTurn = deferAfterTurn
+		if launchNow {
+			if holdNative {
+				e.titleGenActive = true
+			}
+			a.wg.Go(func() { a.nameConversation(run, session, config, e) })
+		}
 	}
 	a.trackLocked(e, e.execute)
 }
@@ -1828,6 +1843,10 @@ func (a *App) completeExecutionLocked(e *execution, completeNote bool) {
 	}
 	if e.session.ParentRunID != "" && !scheduledAutoRetry {
 		a.onDelegatedChildFinishedLocked(run)
+	}
+	if e.deferTitleAfterTurn && run.Status == "completed" && !a.closed {
+		e.deferTitleAfterTurn = false
+		a.wg.Go(func() { a.nameConversation(run, e.session, e.provider, nil) })
 	}
 	if run.Status == "completed" {
 		a.scheduleDelegationReceiptsLocked(sessionID, false)

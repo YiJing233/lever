@@ -71,8 +71,11 @@ type execution struct {
 	suspendForRestart  bool
 	dirty              bool
 	itemsChanged       bool
-	checkpointAt       time.Time
-	checkpointSeq      int64
+	checkpointAt        time.Time
+	checkpointSeq       int64
+	titleGenActive      bool
+	deferredNativeTitle string
+	deferTitleAfterTurn bool
 	checkpoints        map[string]itemCheckpoint
 	delegationMu       sync.Mutex
 	historyMu          sync.Mutex
@@ -181,22 +184,6 @@ func (e *execution) Bind(id string) error {
 		_, err := tx.Exec("UPDATE sessions SET data=json_set(data,'$.nativeId',?) WHERE id=?", id, e.session.ID)
 		return err
 	})
-}
-
-func (a *App) nameConversation(run model.Run, session model.Session, config model.Provider) {
-	needed, err := a.Store.NeedsConversationTitle(a.ctx, run)
-	if err == nil && needed {
-		if prompt := store.TitlePrompt(run); prompt != "" {
-			var title string
-			title, err = provider.GenerateConversationTitle(a.ctx, config, session, prompt)
-			if err == nil && title != "" {
-				err = a.Store.SaveConversationTitle(a.ctx, run, title)
-			}
-		}
-	}
-	if err != nil && a.ctx.Err() == nil {
-		slog.Debug("conversation title unavailable", "session", session.ID, "provider", config.ID, "error", err)
-	}
 }
 
 func (e *execution) BindTurn(id string) error {
@@ -363,9 +350,21 @@ func (e *execution) Usage(windows []model.UsageWindow) error {
 func (e *execution) Title(title string) error {
 	e.mu.Lock()
 	run, providerConfig := e.run, e.provider
+	if e.titleGenActive {
+		if trimmed := strings.TrimSpace(title); trimmed != "" {
+			e.deferredNativeTitle = trimmed
+		}
+		e.mu.Unlock()
+		return nil
+	}
 	e.mu.Unlock()
 	ctx, cancel := context.WithTimeout(e.app.ctx, 2*time.Second)
 	defer cancel()
+	if settings, err := loadTextGenerationSettings(ctx, e.app.Store.ReadDB()); err == nil {
+		if settings.EffectiveTitleRoute().Mode == "off" {
+			return nil
+		}
+	}
 	if current, err := store.Get[model.Provider](ctx, e.app.Store.DB, "SELECT data FROM providers WHERE id=?", providerConfig.ID); err == nil {
 		providerConfig = current
 	}

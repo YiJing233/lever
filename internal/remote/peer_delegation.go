@@ -457,3 +457,15 @@ func (q *peerRequest) savePermissionSettings(w http.ResponseWriter, r *http.Requ
 	}
 	return q.host.App.SavePermissionSettings(r.Context(), in)
 }
+
+func (q *peerRequest) textGenerationSettings(_ http.ResponseWriter, r *http.Request) (any, error) {
+	return q.host.App.TextGenerationSettings(r.Context())
+}
+
+func (q *peerRequest) saveTextGenerationSettings(w http.ResponseWriter, r *http.Request) (any, error) {
+	var in model.TextGenerationSettings
+	if err := peerBody(w, r, &in); err != nil {
+		return nil, err
+	}
+	return q.host.App.SaveTextGenerationSettings(r.Context(), in)
+}

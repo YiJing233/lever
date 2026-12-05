@@ -723,6 +723,14 @@ export function connectEvents(_after: number, onEvent?: (event: Event) => void) 
       if (event.type === "browser-use") {
         void queryClient.invalidateQueries({ queryKey: ["browser-use"] });
       }
+      if (event.type === "text-generators") {
+        void queryClient.invalidateQueries({ queryKey: ["text-generators"] });
+      }
+      if (event.type === "text-generation-settings") {
+        void queryClient.invalidateQueries({
+          queryKey: ["text-generation-settings"],
+        });
+      }
       if (event.type === "plugins") {
         void queryClient.invalidateQueries({ queryKey: ["task-sources"] });
         void queryClient.invalidateQueries({ queryKey: ["automations"] });

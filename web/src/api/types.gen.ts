@@ -1265,6 +1265,96 @@ export interface TaskReminderNotice {
 }
 
 //////////
+// source: text_generation.go
+
+/**
+ * TextGeneratorProbe records the latest connectivity check or background status
+ * update for a configured lightweight text generator.
+ */
+export interface TextGeneratorProbe {
+  ok: boolean;
+  probedAt: string;
+  testedModel?: string;
+  latencyMs?: number /* int64 */;
+  error?: string;
+}
+/**
+ * TextGeneratorModel describes one model reported by a text generator's /models endpoint.
+ */
+export interface TextGeneratorModel {
+  id: string;
+  name?: string;
+}
+/**
+ * TextGenerator is a host-scoped lightweight HTTP model endpoint dedicated to
+ * stateless text tasks (such as conversation titles). It cannot run Coding Agents.
+ * Its API key is stored in a private 0600 file outside SQLite and is never returned.
+ */
+export interface TextGenerator {
+  id: string;
+  name: string;
+  preset?: '' | 'openrouter' | 'openai' | 'anthropic' | 'deepseek' | 'ollama' | 'custom';
+  protocol: 'openai_compatible' | 'anthropic';
+  baseUrl: string;
+  hasApiKey: boolean;
+  defaultModel?: string;
+  enabled: boolean;
+  probe?: TextGeneratorProbe;
+  createdAt: string;
+  updatedAt: string;
+}
+/**
+ * TextGeneratorInput creates or updates a lightweight text generator.
+ * Omitting or passing an empty APIKey preserves the previously saved key only when
+ * BaseURL is unchanged and ClearAPIKey is false.
+ */
+export interface TextGeneratorInput {
+  id?: string;
+  name: string;
+  preset?: '' | 'openrouter' | 'openai' | 'anthropic' | 'deepseek' | 'ollama' | 'custom';
+  protocol: 'openai_compatible' | 'anthropic';
+  baseUrl: string;
+  apiKey?: string;
+  clearApiKey?: boolean;
+  defaultModel?: string;
+  enabled: boolean;
+}
+/**
+ * TextGeneratorTestInput validates a saved text generator (by ID) or an unsaved draft
+ * Config without persisting credentials. Saved keys are only reused when BaseURL matches.
+ */
+export interface TextGeneratorTestInput {
+  id?: string;
+  config?: TextGeneratorInput;
+  model?: string;
+}
+/**
+ * TextGeneratorTestResult returns the outcome of a live connectivity check.
+ * Generator is included when testing a saved connection whose probe status was persisted.
+ */
+export interface TextGeneratorTestResult {
+  probe: TextGeneratorProbe;
+  generator?: TextGenerator;
+}
+/**
+ * TextModelRoute selects how a lightweight text task is fulfilled.
+ */
+export interface TextModelRoute {
+  mode: 'auto' | 'generator' | 'off';
+  generatorId?: string;
+  model?: string;
+}
+/**
+ * TextGenerationSettings stores host-level routing preferences for lightweight text tasks.
+ */
+export interface TextGenerationSettings {
+  default: TextModelRoute;
+  title?: TextModelRoute;
+  nativeTitlePriority?: 'generator_first' | 'native_first';
+  fallbackToRuntime?: boolean;
+}
+
+//////////
 // source: text_progress.go
 
 /**

@@ -329,6 +329,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 	s.pluginRoutes(mux)
 	s.mcpServerRoutes(mux)
 	s.browserUseRoutes(mux)
+	s.textGenerationRoutes(mux)
 	mux.HandleFunc("GET /api/agents/{id}/terminal", s.terminal)
 	mux.HandleFunc("DELETE /api/agents/{id}/terminal", s.closeTerminal)
 	mux.HandleFunc("GET /api/ports", s.listPorts)

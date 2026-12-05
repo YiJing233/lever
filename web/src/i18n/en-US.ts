@@ -4256,4 +4256,162 @@ export const enUS = {
   "tray.todayUsage": "Today’s usage",
   "tray.updateReady": "Lever {{version}} ready — restart to update",
   "tray.updateAvailable": "Lever {{version}} available",
+  "settings.textModels": "Text models",
+  "settings.textModelsDescription":
+    "Assign a fast, inexpensive API or local model for stateless text tasks like conversation titles—without spawning a Coding Agent or spending primary quota.",
+  "settings.textModelsRouting": "Default model & policy",
+  "settings.textModelsConnections": "Connections",
+  "settings.textModelsFallback": "Fall back to primary runtime on failure",
+  "settings.textModelsNativePriority": "Native title priority",
+  "settings.textModelsTitleOverride": "Per-task overrides",
+  "textModels.host.local": "{{name}} · This host",
+  "textModels.host.remote": "{{name}} · Remote host",
+  "textModels.host.unnamed": "Host",
+  "textModels.remoteAdminNotice":
+    "As an admin, you can switch routing between connections already configured on {{name}}. Adding connections or editing API keys is restricted to that machine.",
+  "textModels.remoteReadOnlyNotice":
+    "Viewing text model status on {{name}} in read-only mode. Admin permission is required to change routing; API keys can only be edited locally on that host.",
+  "textModels.hostOnlyManage": "Edit on host only",
+  "textModels.addConnection": "Add connection",
+  "textModels.test": "Test",
+  "textModels.testing": "Testing…",
+  "textModels.testConnection": "Test connection",
+  "textModels.testLatency": "Test latency",
+  "textModels.retryTest": "Retry test",
+  "textModels.testPassed": "Connected · {{ms}} ms ({{model}})",
+  "textModels.testFailed": "Connection test failed",
+  "textModels.refreshModels": "Refresh model list",
+  "textModels.modelsLoaded": "Loaded {{count}} models",
+  "textModels.modelsEmptyHint":
+    "This endpoint returned no models. Enter a model ID manually instead.",
+  "textModels.searchModelPlaceholder": "Search or type a model ID…",
+  "textModels.manualModelGroup": "Custom model",
+  "textModels.useCustomModel": "Use {{model}}",
+  "textModels.noModelsAvailable":
+    "No models available. Add and enable a connection first.",
+  "textModels.followDefault": "Follow default",
+  "textModels.listSeparator": ", ",
+  "textModels.preset.openrouter.hint": "Multi-provider",
+  "textModels.preset.openai.hint": "GPT-4.1 mini",
+  "textModels.preset.anthropic.hint": "Claude Haiku",
+  "textModels.preset.deepseek.hint": "Low cost",
+  "textModels.preset.ollama.hint": "Local, no key",
+  "textModels.preset.custom": "Custom",
+  "textModels.preset.custom.hint": "OpenAI-compatible",
+  "textModels.protocol.openaiCompatible": "OpenAI-compatible",
+  "textModels.protocol.anthropic": "Anthropic",
+  "textModels.mode.label": "Mode",
+  "textModels.mode.description":
+    "Lightweight text tasks follow this setting unless overridden below.",
+  "textModels.mode.auto": "Auto",
+  "textModels.mode.generator": "Dedicated model",
+  "textModels.mode.off": "Off",
+  "textModels.defaultModel.label": "Default model",
+  "textModels.defaultModel.description":
+    "Pick from discovered models or type any model ID directly.",
+  "textModels.nativePriority.description":
+    "Applies to runtimes like Antigravity and ACP that push native session titles.",
+  "textModels.nativePriority.generatorFirst": "Text model first",
+  "textModels.nativePriority.nativeFirst": "Native title first",
+  "textModels.fallback.description":
+    "Off by default so a stopped local model never silently sends text to cloud runtimes or spends primary quota.",
+  "textModels.strip.autoTitle": "Auto · Following runtime defaults",
+  "textModels.strip.zeroConfig": "Zero config",
+  "textModels.strip.autoSub":
+    "Codex and Claude spawn a separate CLI process per title and Pi has no auto-title. Add a lightweight API for sub-second titles across all 6 runtimes.",
+  "textModels.strip.offTitle": "Automatic text generation is off",
+  "textModels.strip.offSub":
+    "Conversation titles stay as truncated opening messages until you re-enable them.",
+  "textModels.strip.restoreAuto": "Restore Auto",
+  "textModels.strip.errorTitle": "{{name}} connection failed",
+  "textModels.strip.errorNoFallback":
+    "Runtime fallback is off, so primary cloud runtimes will not be used.",
+  "textModels.strip.readyLatency": "{{ms}} ms · Ready",
+  "textModels.strip.activeSubPrefix": "Default",
+  "textModels.strip.activeSubSuffix":
+    "Active across all 6 runtimes without spending primary quota.",
+  "textModels.status.unreachable": "Unreachable",
+  "textModels.status.untested": "Untested",
+  "textModels.status.errorShort": "Error",
+  "textModels.quickStart.title": "Quick setup",
+  "textModels.quickStart.heading": "Choose a text model source",
+  "textModels.quickStart.description":
+    "Supports OpenAI-compatible APIs (OpenRouter, DeepSeek, Ollama, custom gateways) and Anthropic Messages. Does not affect Agent runtimes.",
+  "textModels.overrides.optional": "Optional",
+  "textModels.overrides.triggerTitle": "Task overrides",
+  "textModels.overrideSummary.allDefault": "All tasks follow default",
+  "textModels.overrideSummary.titleOff":
+    "Overridden: Conversation & Topic titles (Off)",
+  "textModels.overrideSummary.titleGenerator":
+    "Overridden: Conversation & Topic titles → {{target}}",
+  "textModels.task.title.name": "Conversation & Topic titles",
+  "textModels.task.title.description":
+    "Generated in the background after the first message using only visible user text (up to 2,048 chars)—no system prompts or history.",
+  "textModels.connectionsEmpty": "No saved model connections yet.",
+  "textModels.badge.default": "Default",
+  "textModels.badge.hasKey": "Key saved",
+  "textModels.badge.noKey": "No key",
+  "textModels.editAction": "Edit {{name}}",
+  "textModels.deleteAction": "Delete {{name}}",
+  "textModels.toggleAction": "Enable {{name}}",
+  "textModels.ref.default": "Global default",
+  "textModels.securityFootnote":
+    "API keys are stored only in private 0600 files on this host—never in SQLite or synced to Hub—and HTTP redirects are blocked.",
+  "textModels.dialog.addTitle": "Add text model connection",
+  "textModels.dialog.editTitle": "Edit · {{name}}",
+  "textModels.dialog.description":
+    "Used only for stateless text generation. Never shown as an Agent runtime.",
+  "textModels.dialog.preset": "Preset",
+  "textModels.dialog.name": "Name",
+  "textModels.dialog.namePlaceholder": "e.g. OpenRouter, Gateway, Ollama",
+  "textModels.dialog.protocol": "Protocol",
+  "textModels.dialog.baseUrl": "Base URL",
+  "textModels.dialog.localhostNote": "localhost resolves on this host",
+  "textModels.dialog.apiKey": "API key",
+  "textModels.dialog.apiKeyStoredNote": "Write-only · 0600 file",
+  "textModels.dialog.apiKeyOptionalNote": "Optional for local models",
+  "textModels.dialog.apiKeyPreservedPlaceholder":
+    "Saved (leave blank to keep)",
+  "textModels.dialog.clearKey": "Clear",
+  "textModels.dialog.clearKeyPending":
+    "The saved key file will be removed when you save.",
+  "textModels.dialog.defaultModel": "Default model",
+  "textModels.dialog.defaultModelNote": "Fetch or type any model ID",
+  "textModels.dialog.fetchModels": "Fetch",
+  "textModels.dialog.saveBeforeFetchModels":
+    "Save connection changes before fetching models.",
+  "textModels.dialog.modelsOptionalHint":
+    "Does not require /models; Test sends a tiny request directly to the entered model.",
+  "textModels.warning.insecureHttp":
+    "Using plaintext HTTP for a non-local host may expose API keys and text.",
+  "textModels.warning.baseUrlChangedKey":
+    "Security: Base URL changed. The previously saved key will not be sent—re-enter it before testing or saving.",
+  "textModels.error.nameRequired": "Enter a connection name.",
+  "textModels.error.invalidBaseUrl":
+    "Enter a valid http:// or https:// URL without embedded credentials, query strings, or fragments.",
+  "textModels.error.modelRequired": "Enter a default model ID.",
+  "textModels.error.reenterKeyForNewUrl":
+    "Base URL changed. Re-enter the API key before testing.",
+  "textModels.deleteDialog.title": "Delete “{{name}}”?",
+  "textModels.deleteDialog.description":
+    "Its private 0600 key file will also be removed. This cannot be undone.",
+  "textModels.deleteDialog.descriptionReferenced":
+    "Its private 0600 key file will also be removed. Referenced routes ({{routes}}) will automatically reset to Auto / Follow default.",
+  "textModels.deleteDialog.confirm": "Delete",
+  "textModels.toast.created": "Added connection {{name}}",
+  "textModels.toast.createdAndActivated":
+    "Added {{name}} and set as global default",
+  "textModels.toast.updated": "Updated connection {{name}}",
+  "textModels.toast.deleted": "Deleted {{name}}",
+  "textModels.toast.enabled": "Enabled {{name}}",
+  "textModels.toast.disabled": "Disabled {{name}}; references reset",
+  "textModels.toast.modeAuto": "Switched to Auto mode",
+  "textModels.toast.modeGenerator": "Switched to dedicated text model",
+  "textModels.toast.modeOff": "Automatic text generation turned off",
+  "textModels.toast.modelUpdated": "Default text model set to {{model}}",
+  "textModels.toast.overrideUpdated": "Task override updated",
+  "textModels.toast.priorityGenerator": "Text model takes priority",
+  "textModels.toast.priorityNative": "Native title takes priority",
+  "textModels.toast.fallbackOn": "Runtime fallback enabled",
+  "textModels.toast.fallbackOff": "Runtime fallback disabled",
 } as const;

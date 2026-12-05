@@ -160,6 +160,8 @@ func (h *Host) peerRoutes() http.Handler {
 	handle("PUT /peer/v1/settings/auto-retry", p.AccessAdmin, "", (*peerRequest).saveAutoRetrySettings)
 	handle("GET /peer/v1/settings/sandbox", p.AccessChat, "", (*peerRequest).sandboxStatus)
 	handle("PUT /peer/v1/settings/sandbox", p.AccessAdmin, "", (*peerRequest).saveSandboxSettings)
+	handle("GET /peer/v1/settings/text-generation", p.AccessChat, "", (*peerRequest).textGenerationSettings)
+	handle("PUT /peer/v1/settings/text-generation", p.AccessAdmin, "", (*peerRequest).saveTextGenerationSettings)
 	handle("GET /peer/v1/cache/index", p.AccessChat, "", (*peerRequest).cacheIndex)
 	handle("GET /peer/v1/health", p.AccessChat, "", func(*peerRequest, http.ResponseWriter, *http.Request) (any, error) { return true, nil })
 	handle("GET /peer/v1/realtime", p.AccessChat, "", (*peerRequest).serveRealtime)
@@ -222,7 +224,7 @@ func (h *Host) peerRoutes() http.Handler {
 	handle("POST /peer/v1/agents/{id}/files/operation", p.AccessWorkspace, "agent", (*peerRequest).changeFile)
 	handle("GET /peer/v1/agents/{id}/file", p.AccessWorkspace, "agent", (*peerRequest).file)
 	handle("PUT /peer/v1/agents/{id}/file", p.AccessWorkspace, "agent", (*peerRequest).file)
-	for _, route := range []string{"providers", "providers/{id}/models", "projects", "skills", "mcp-servers", "fs/browse"} {
+	for _, route := range []string{"providers", "providers/{id}/models", "projects", "skills", "mcp-servers", "text-generators", "fs/browse"} {
 		handle("GET /peer/v1/"+route, p.AccessAdmin, "", (*peerRequest).adminInfo)
 	}
 	handle("GET /peer/v1/agents/archived", p.AccessAdmin, "", (*peerRequest).archivedAgents)

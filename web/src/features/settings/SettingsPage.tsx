@@ -20,6 +20,7 @@ import {
   RotateCcw,
   Search,
   Settings2,
+  Sparkles,
   Sun,
   TrendingUp,
   X,
@@ -127,6 +128,10 @@ import {
 import { RemoteDevices } from "./RemoteDevices";
 import { NotesDirectorySetting } from "./NotesDirectorySetting";
 import { SettingsProviders } from "./SettingsProviders";
+import {
+  SettingsTextModels,
+  textModelsSearchFields,
+} from "./SettingsTextModels";
 import { UpdatesSettings } from "./UpdatesSettings";
 import {
   DesktopTraySettings,
@@ -236,6 +241,11 @@ const sectionGroups = [
         ],
       },
       { id: "providers", icon: Plug, fields: [] },
+      {
+        id: "textModels",
+        icon: Sparkles,
+        fields: [...textModelsSearchFields],
+      },
  { id: "remoteDevices", icon: Monitor, fields: [] },
       {
         id: "shortcuts",
@@ -398,6 +408,7 @@ export function SettingsPage({
     Pick<
       Overview,
       | "dataDir"
+      | "deviceName"
       | "agents"
       | "chats"
       | "permissionSettings"
@@ -574,6 +585,14 @@ export function SettingsPage({
             {t("providers.openSettings")}
             <ArrowRight data-icon="inline-end" />
           </Button>
+        );
+      case "textModels":
+        return (
+          <SettingsTextModels
+            visible={visible}
+            deviceName={overview.data?.deviceName}
+            headingId="settings-section-textModels"
+          />
         );
       case "general":
         return (
@@ -1567,9 +1586,11 @@ export function SettingsPage({
                   className="settings-category"
                   aria-labelledby={`settings-section-${id}`}
                 >
-                  {id !== "remoteDevices" && id !== "usageStats" && (
-                    <h2 id={`settings-section-${id}`}>{t(`settings.${id}`)}</h2>
-                  )}
+                  {id !== "remoteDevices" &&
+                    id !== "usageStats" &&
+                    id !== "textModels" && (
+                      <h2 id={`settings-section-${id}`}>{t(`settings.${id}`)}</h2>
+                    )}
                   {content(id)}
                 </section>
               ))

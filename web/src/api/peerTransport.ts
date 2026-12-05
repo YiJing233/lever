@@ -909,6 +909,47 @@ export async function peerApi<T>(
     return null as T;
   }
 
+  // 13c. Text generation routing settings & sanitized generator list
+  if (pathname === "/settings/text-generation") {
+    if (httpMethod === "GET") {
+      try {
+        return await rawRequest<T>(
+          nodeSubPath(peer.nodeId, "/settings/text-generation"),
+          undefined,
+          "GET",
+          signal,
+        );
+      } catch {
+        return {
+          default: { mode: "auto" },
+          nativeTitlePriority: "generator_first",
+          fallbackToRuntime: false,
+        } as T;
+      }
+    }
+    if (httpMethod === "PUT" && isAdmin) {
+      return rawRequest<T>(
+        nodeSubPath(peer.nodeId, "/settings/text-generation"),
+        body,
+        "PUT",
+        signal,
+      );
+    }
+  }
+  if (pathname === "/text-generators" && httpMethod === "GET") {
+    if (!isAdmin) return [] as T;
+    try {
+      return await rawRequest<T>(
+        nodeSubPath(peer.nodeId, "/text-generators"),
+        undefined,
+        "GET",
+        signal,
+      );
+    } catch {
+      return [] as T;
+    }
+  }
+
   // 14. Starred models
   if (pathname === "/settings/starred-models") {
     if (httpMethod === "GET") {
