@@ -605,7 +605,7 @@ private enum DirectMarkdownBuilder {
         return extractBlocks(in: fullSlice, parent: nil, listDepth: 0)
     }
 
-    private static func blockIntent(
+    fileprivate static func blockIntent(
         in presentationIntent: PresentationIntent?,
         before parent: PresentationIntent.IntentType?
     ) -> PresentationIntent.IntentType? {
@@ -621,7 +621,7 @@ private enum DirectMarkdownBuilder {
         return components[components.index(before: idx)]
     }
 
-    private static func splitBlockRuns(
+    fileprivate static func splitBlockRuns(
         in content: AttributedSubstring,
         parent: PresentationIntent.IntentType?
     ) -> [(intent: PresentationIntent.IntentType?, range: Range<AttributedString.Index>)] {
@@ -1557,8 +1557,8 @@ struct MarkdownContentView: View, Equatable {
     var isUserBubble: Bool = false
     var isStreaming = false
     var citations: [Citation]? = nil
-
-    @State private var showSelectSheet = false
+    var fullTurnText: String? = nil
+    var enableTextMenu: Bool = true
 
     static func == (lhs: MarkdownContentView, rhs: MarkdownContentView) -> Bool {
         lhs.text == rhs.text
@@ -1566,6 +1566,8 @@ struct MarkdownContentView: View, Equatable {
             && lhs.isStreaming == rhs.isStreaming
             && lhs.foreground == rhs.foreground
             && lhs.citations == rhs.citations
+            && lhs.fullTurnText == rhs.fullTurnText
+            && lhs.enableTextMenu == rhs.enableTextMenu
     }
 
     var body: some View {
@@ -1582,6 +1584,13 @@ struct MarkdownContentView: View, Equatable {
                         .font(.system(size: 15))
                         .foregroundStyle(foreground)
                         .textual.structuredTextStyle(LeverStructuredTextStyle(isUserBubble: isUserBubble))
+                        .leverTextEditMenu(
+                            text: trimmed,
+                            fullTurnText: fullTurnText,
+                            isUserBubble: isUserBubble,
+                            isStreaming: isStreaming,
+                            enabled: enableTextMenu
+                        )
                 } else {
                     VStack(alignment: .leading, spacing: 10) {
                         ForEach(segments) { segment in
@@ -1591,6 +1600,13 @@ struct MarkdownContentView: View, Equatable {
                                     .font(.system(size: 15))
                                     .foregroundStyle(foreground)
                                     .textual.structuredTextStyle(LeverStructuredTextStyle(isUserBubble: isUserBubble))
+                                    .leverTextEditMenu(
+                                        text: trimmed,
+                                        fullTurnText: fullTurnText,
+                                        isUserBubble: isUserBubble,
+                                        isStreaming: isStreaming,
+                                        enabled: enableTextMenu
+                                    )
                             case .mermaid(_, let code, let isIncomplete):
                                 MermaidDiagramCard(
                                     code: code,
@@ -1614,86 +1630,1014 @@ struct MarkdownContentView: View, Equatable {
                                     isUserBubble: isUserBubble,
                                     isStreaming: isStreaming
                                 )
+                                .leverTextEditMenu(
+                                    text: trimmed,
+                                    fullTurnText: fullTurnText,
+                                    isUserBubble: isUserBubble,
+                                    isStreaming: isStreaming,
+                                    enabled: enableTextMenu
+                                )
                             }
                         }
                     }
                 }
             }
-            .contextMenu {
-                Button {
-                    UIPasteboard.general.string = trimmed
-                    Haptics.light()
-                } label: {
-                    Label("复制全文", systemImage: "doc.on.doc")
-                }
-                if !isUserBubble {
-                    Button {
-                        Haptics.light()
-                        showSelectSheet = true
-                    } label: {
-                        Label("自由选择文本", systemImage: "text.cursor")
+        }
+    }
+}
+
+// MARK: - Non-Floating Native Long-Press Edit Menu & Free Text Selection
+
+extension View {
+    /// Presents a stationary native iOS `UIEditMenuInteraction` bar right at the long-press point
+    /// without lifting or floating transparent text blocks over surrounding messages.
+    func leverTextEditMenu(
+        text: String,
+        fullTurnText: String? = nil,
+        isUserBubble: Bool = false,
+        isStreaming: Bool = false,
+        enabled: Bool = true
+    ) -> some View {
+        modifier(
+            LeverTextEditMenuModifier(
+                text: text,
+                fullTurnText: fullTurnText,
+                isUserBubble: isUserBubble,
+                isStreaming: isStreaming,
+                enabled: enabled
+            )
+        )
+    }
+}
+
+private struct TextSelectionRequest: Identifiable {
+    let id = UUID()
+    let selectAll: Bool
+    let scrollFraction: CGFloat
+}
+
+private struct LeverTextEditMenuModifier: ViewModifier {
+    let text: String
+    let fullTurnText: String?
+    let isUserBubble: Bool
+    let isStreaming: Bool
+    let enabled: Bool
+
+    @State private var isMenuVisible = false
+    @State private var selectionRequest: TextSelectionRequest?
+
+    func body(content: Content) -> some View {
+        if enabled && !text.isEmpty {
+            content
+                .opacity(isUserBubble && isMenuVisible ? 0.86 : 1.0)
+                .background {
+                    if !isUserBubble {
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(isMenuVisible ? LeverTheme.surfaceInset.opacity(0.65) : .clear)
+                            .padding(.horizontal, -6)
+                            .padding(.vertical, -3)
+                            .allowsHitTesting(false)
                     }
                 }
+                .animation(.easeOut(duration: 0.14), value: isMenuVisible)
+                .background(
+                    EditMenuAnchorView(
+                        text: text,
+                        fullTurnText: fullTurnText,
+                        onMenuVisibilityChange: { visible in
+                            if isMenuVisible != visible {
+                                isMenuVisible = visible
+                            }
+                        },
+                        onOpenSelection: { selectAll, scrollFraction in
+                            selectionRequest = TextSelectionRequest(
+                                selectAll: selectAll,
+                                scrollFraction: scrollFraction
+                            )
+                        }
+                    )
+                )
+                .sheet(item: $selectionRequest) { request in
+                    SelectableMarkdownSheet(
+                        markdown: text,
+                        streaming: isStreaming,
+                        initialSelectAll: request.selectAll,
+                        initialScrollFraction: request.scrollFraction
+                    )
+                }
+        } else {
+            content
+        }
+    }
+}
+
+private struct EditMenuAnchorView: UIViewRepresentable {
+    let text: String
+    let fullTurnText: String?
+    let onMenuVisibilityChange: (Bool) -> Void
+    let onOpenSelection: (Bool, CGFloat) -> Void
+
+    func makeUIView(context: Context) -> EditMenuAnchorUIView {
+        let view = EditMenuAnchorUIView()
+        view.update(
+            text: text,
+            fullTurnText: fullTurnText,
+            onMenuVisibilityChange: onMenuVisibilityChange,
+            onOpenSelection: onOpenSelection
+        )
+        return view
+    }
+
+    func updateUIView(_ uiView: EditMenuAnchorUIView, context: Context) {
+        uiView.update(
+            text: text,
+            fullTurnText: fullTurnText,
+            onMenuVisibilityChange: onMenuVisibilityChange,
+            onOpenSelection: onOpenSelection
+        )
+        uiView.attachGestureIfNeeded()
+    }
+
+    static func dismantleUIView(_ uiView: EditMenuAnchorUIView, coordinator: ()) {
+        uiView.dismissAndDetach()
+    }
+}
+
+private final class EditMenuAnchorUIView: UIView, UIGestureRecognizerDelegate, UIEditMenuInteractionDelegate {
+    private static weak var activePresenter: EditMenuAnchorUIView?
+
+    private var text: String = ""
+    private var fullTurnText: String?
+    private var onMenuVisibilityChange: ((Bool) -> Void)?
+    private var onOpenSelection: ((Bool, CGFloat) -> Void)?
+
+    private var editMenuInteraction: UIEditMenuInteraction?
+    private lazy var longPressGesture: UILongPressGestureRecognizer = {
+        let gesture = UILongPressGestureRecognizer(target: self, action: #selector(handleLongPress(_:)))
+        gesture.minimumPressDuration = 0.38
+        gesture.allowableMovement = 10
+        gesture.cancelsTouchesInView = true
+        gesture.delaysTouchesBegan = false
+        gesture.delegate = self
+        return gesture
+    }()
+
+    private weak var attachedContainer: UIView?
+    private var lastSourcePoint: CGPoint = .zero
+    private var lastScrollFraction: CGFloat = 0
+    private var menuPresented = false
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        isOpaque = false
+        isUserInteractionEnabled = true
+        let interaction = UIEditMenuInteraction(delegate: self)
+        addInteraction(interaction)
+        editMenuInteraction = interaction
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    /// Pass all touches through so taps, Markdown links, copy buttons, and scroll gestures
+    /// run with zero interception until a stationary long-press fires.
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        nil
+    }
+
+    override func willMove(toWindow newWindow: UIWindow?) {
+        super.willMove(toWindow: newWindow)
+        if newWindow == nil {
+            dismissAndDetach()
+        }
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil {
+            attachGestureIfNeeded()
+        }
+    }
+
+    func update(
+        text: String,
+        fullTurnText: String?,
+        onMenuVisibilityChange: @escaping (Bool) -> Void,
+        onOpenSelection: @escaping (Bool, CGFloat) -> Void
+    ) {
+        self.text = text
+        self.fullTurnText = fullTurnText
+        self.onMenuVisibilityChange = onMenuVisibilityChange
+        self.onOpenSelection = onOpenSelection
+    }
+
+    func attachGestureIfNeeded() {
+        guard window != nil, let target = resolveGestureContainer() else { return }
+        if attachedContainer === target { return }
+        detachGesture()
+        target.addGestureRecognizer(longPressGesture)
+        attachedContainer = target
+    }
+
+    func dismissAndDetach() {
+        if menuPresented {
+            menuPresented = false
+            editMenuInteraction?.dismissMenu()
+            if Self.activePresenter === self {
+                Self.activePresenter = nil
             }
-            .sheet(isPresented: $showSelectSheet) {
-                SelectableMarkdownSheet(markdown: trimmed, streaming: isStreaming)
-                    .presentationDetents([.medium, .large])
-                    .presentationDragIndicator(.visible)
+            let notify = onMenuVisibilityChange
+            DispatchQueue.main.async { notify?(false) }
+        }
+        detachGesture()
+    }
+
+    private func detachGesture() {
+        if let container = attachedContainer {
+            container.removeGestureRecognizer(longPressGesture)
+            attachedContainer = nil
+        }
+    }
+
+    private func resolveGestureContainer() -> UIView? {
+        var current = superview
+        var lastInteractive: UIView?
+        while let view = current, !(view is UIWindow) {
+            if view is UICollectionViewCell || view is UITableViewCell || view is UIScrollView {
+                return view
+            }
+            if view.isUserInteractionEnabled {
+                lastInteractive = view
+            }
+            current = view.superview
+        }
+        return lastInteractive ?? superview
+    }
+
+    private func isExcludedInteractiveView(_ view: UIView) -> Bool {
+        var current: UIView? = view
+        while let candidate = current {
+            if candidate === attachedContainer { break }
+            if candidate is UIControl || candidate is UITextView || candidate is UITextField {
+                return true
+            }
+            if NSStringFromClass(type(of: candidate)).hasPrefix("WK") {
+                return true
+            }
+            current = candidate.superview
+        }
+        return false
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        guard window != nil, !isHidden, alpha > 0.01, bounds.width > 1, bounds.height > 1 else {
+            return false
+        }
+        guard let touchView = touch.view, !isExcludedInteractiveView(touchView) else {
+            return false
+        }
+        let point = touch.location(in: self)
+        return bounds.contains(point)
+    }
+
+    @objc private func handleLongPress(_ gesture: UILongPressGestureRecognizer) {
+        guard gesture.state == .began, window != nil, let interaction = editMenuInteraction else { return }
+        if let previous = Self.activePresenter, previous !== self {
+            previous.editMenuInteraction?.dismissMenu()
+        }
+        let point = gesture.location(in: self)
+        let clampedX = min(max(point.x, 12), max(12, bounds.width - 12))
+        let clampedY = min(max(point.y, 12), max(12, bounds.height - 12))
+        lastSourcePoint = CGPoint(x: clampedX, y: clampedY)
+        lastScrollFraction = bounds.height > 1 ? min(max(point.y / bounds.height, 0), 1) : 0
+        Haptics.light()
+        Self.activePresenter = self
+        menuPresented = true
+        onMenuVisibilityChange?(true)
+
+        let config = UIEditMenuConfiguration(identifier: nil, sourcePoint: lastSourcePoint)
+        config.preferredArrowDirection = .automatic
+        interaction.presentEditMenu(with: config)
+    }
+
+    func editMenuInteraction(
+        _ interaction: UIEditMenuInteraction,
+        menuFor configuration: UIEditMenuConfiguration,
+        suggestedActions: [UIMenuElement]
+    ) -> UIMenu? {
+        var actions: [UIAction] = []
+        if let full = fullTurnText, !full.isEmpty, full != text {
+            actions.append(
+                UIAction(title: "复制本段", image: UIImage(systemName: "doc.on.doc")) { [weak self] _ in
+                    guard let self else { return }
+                    UIPasteboard.general.string = self.text
+                    Haptics.light()
+                }
+            )
+            actions.append(
+                UIAction(title: "复制整轮", image: UIImage(systemName: "doc.on.doc.fill")) { _ in
+                    UIPasteboard.general.string = full
+                    Haptics.light()
+                }
+            )
+        } else {
+            actions.append(
+                UIAction(title: "复制", image: UIImage(systemName: "doc.on.doc")) { [weak self] _ in
+                    guard let self else { return }
+                    UIPasteboard.general.string = self.text
+                    Haptics.light()
+                }
+            )
+        }
+
+        let fraction = lastScrollFraction
+        actions.append(
+            UIAction(title: "自由选择", image: UIImage(systemName: "text.cursor")) { [weak self] _ in
+                guard let self else { return }
+                Haptics.light()
+                let open = self.onOpenSelection
+                interaction.dismissMenu()
+                DispatchQueue.main.async {
+                    open?(false, fraction)
+                }
+            }
+        )
+        actions.append(
+            UIAction(title: "全选", image: UIImage(systemName: "selection.pin.in.out")) { [weak self] _ in
+                guard let self else { return }
+                Haptics.light()
+                let open = self.onOpenSelection
+                interaction.dismissMenu()
+                DispatchQueue.main.async {
+                    open?(true, 0)
+                }
+            }
+        )
+        return UIMenu(children: actions)
+    }
+
+    func editMenuInteraction(
+        _ interaction: UIEditMenuInteraction,
+        targetRectFor configuration: UIEditMenuConfiguration
+    ) -> CGRect {
+        let height: CGFloat = 18
+        let y = min(max(0, lastSourcePoint.y - height * 0.5), max(0, bounds.height - height))
+        return CGRect(x: lastSourcePoint.x - 1, y: y, width: 2, height: height)
+    }
+
+    func editMenuInteraction(
+        _ interaction: UIEditMenuInteraction,
+        willDismissMenuFor configuration: UIEditMenuConfiguration,
+        animator: any UIEditMenuInteractionAnimating
+    ) {
+        animator.addCompletion { [weak self] in
+            guard let self else { return }
+            self.menuPresented = false
+            if Self.activePresenter === self {
+                Self.activePresenter = nil
+            }
+            self.onMenuVisibilityChange?(false)
+        }
+    }
+}
+
+/// Converts parsed Markdown into a dynamic Light/Dark `NSAttributedString` suitable for native
+/// `UITextView` selection (draggable handles, magnifier loupe, native Copy / Select All / Share).
+private enum SelectableMarkdownAttributedBuilder {
+    private static let headingScales: [CGFloat] = [1.24, 1.14, 1.06, 1.0, 0.95, 0.92]
+    private static let bullets = ["•", "◦", "▪"]
+
+    private static let primaryColor = UIColor(LeverTheme.inkPrimary)
+    private static let secondaryColor = UIColor(LeverTheme.inkSecondary)
+    private static let tertiaryColor = UIColor(LeverTheme.inkTertiary)
+    private static let linkColor = UIColor(LeverTheme.syncBlue)
+    private static let codeBlockBg = UIColor(LeverTheme.surfaceInset)
+    private static let inlineCodeBg = UIColor { tc in
+        tc.userInterfaceStyle == .dark
+            ? UIColor.white.withAlphaComponent(0.11)
+            : UIColor.black.withAlphaComponent(0.07)
+    }
+
+    static func build(markdown: String, prepared: PreparedMarkdown?) -> NSAttributedString {
+        guard let source = prepared?.value, !source.runs.isEmpty else {
+            return plainAttributed(markdown)
+        }
+        // Preserve selectable raw LaTeX/image text instead of emitting opaque U+FFFC attachments.
+        for run in source.runs where run.textual.attachment != nil {
+            return plainAttributed(markdown)
+        }
+        let result = NSMutableAttributedString()
+        let fullSlice = source[source.startIndex..<source.endIndex]
+        appendBlocks(
+            from: fullSlice,
+            parent: nil,
+            into: result,
+            baseIndent: 0,
+            listDepth: 0,
+            textColor: primaryColor,
+            compactSpacing: false
+        )
+        if result.length == 0 {
+            return plainAttributed(markdown)
+        }
+        return result
+    }
+
+    private static func plainAttributed(_ text: String) -> NSAttributedString {
+        let style = NSMutableParagraphStyle()
+        style.lineSpacing = 15 * 0.28
+        style.paragraphSpacing = 8
+        return NSAttributedString(
+            string: text,
+            attributes: [
+                .font: UIFont.systemFont(ofSize: 15, weight: .regular),
+                .foregroundColor: primaryColor,
+                .paragraphStyle: style,
+            ]
+        )
+    }
+
+    private static func makeFont(
+        size: CGFloat,
+        weight: UIFont.Weight,
+        monospaced: Bool,
+        italic: Bool
+    ) -> UIFont {
+        let base: UIFont = monospaced
+            ? .monospacedSystemFont(ofSize: size, weight: weight)
+            : .systemFont(ofSize: size, weight: weight)
+        guard italic else { return base }
+        var traits = base.fontDescriptor.symbolicTraits
+        traits.insert(.traitItalic)
+        if let descriptor = base.fontDescriptor.withSymbolicTraits(traits) {
+            return UIFont(descriptor: descriptor, size: size)
+        }
+        return base
+    }
+
+    private static func appendNewlineIfNeeded(to output: NSMutableAttributedString) {
+        if output.length > 0 && !output.string.hasSuffix("\n") {
+            output.append(NSAttributedString(string: "\n"))
+        }
+    }
+
+    private static func appendInline(
+        _ slice: AttributedSubstring,
+        into output: NSMutableAttributedString,
+        baseSize: CGFloat,
+        baseWeight: UIFont.Weight,
+        defaultColor: UIColor,
+        paragraphStyle: NSParagraphStyle
+    ) {
+        for run in slice.runs {
+            let chunk = String(slice[run.range].characters)
+            guard !chunk.isEmpty else { continue }
+            var size = baseSize
+            var weight = baseWeight
+            var isMonospaced = false
+            var isItalic = false
+            var attrs: [NSAttributedString.Key: Any] = [
+                .foregroundColor: defaultColor,
+                .paragraphStyle: paragraphStyle,
+            ]
+
+            if let intent = run.inlinePresentationIntent {
+                if intent.contains(.code) {
+                    size = baseSize * 0.88
+                    isMonospaced = true
+                    attrs[.backgroundColor] = inlineCodeBg
+                }
+                if intent.contains(.stronglyEmphasized) {
+                    weight = .semibold
+                }
+                if intent.contains(.emphasized) {
+                    isItalic = true
+                }
+                if intent.contains(.strikethrough) {
+                    attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
+                }
+            }
+
+            attrs[.font] = makeFont(size: size, weight: weight, monospaced: isMonospaced, italic: isItalic)
+
+            if let url = run.link {
+                attrs[.link] = url
+                attrs[.foregroundColor] = linkColor
+            }
+
+            output.append(NSAttributedString(string: chunk, attributes: attrs))
+        }
+    }
+
+    private static func appendBlocks(
+        from content: AttributedSubstring,
+        parent: PresentationIntent.IntentType?,
+        into output: NSMutableAttributedString,
+        baseIndent: CGFloat,
+        listDepth: Int,
+        textColor: UIColor,
+        compactSpacing: Bool,
+        leadingMarker: (text: String, font: UIFont, markerIndent: CGFloat)? = nil
+    ) {
+        let groups = DirectMarkdownBuilder.splitBlockRuns(in: content, parent: parent)
+        var pendingMarker = leadingMarker
+
+        for (intent, range) in groups {
+            let slice = content[range]
+            switch intent?.kind {
+            case .paragraph, nil:
+                appendNewlineIfNeeded(to: output)
+                let style = NSMutableParagraphStyle()
+                style.lineSpacing = 15 * 0.28
+                style.paragraphSpacing = compactSpacing ? 6 : 10
+                style.headIndent = baseIndent
+                if let marker = pendingMarker {
+                    pendingMarker = nil
+                    style.firstLineHeadIndent = marker.markerIndent
+                    style.tabStops = [NSTextTab(textAlignment: .left, location: baseIndent)]
+                    output.append(
+                        NSAttributedString(
+                            string: "\(marker.text)\t",
+                            attributes: [
+                                .font: marker.font,
+                                .foregroundColor: textColor,
+                                .paragraphStyle: style,
+                            ]
+                        )
+                    )
+                } else {
+                    style.firstLineHeadIndent = baseIndent
+                }
+                appendInline(slice, into: output, baseSize: 15, baseWeight: .regular, defaultColor: textColor, paragraphStyle: style)
+
+            case .header(let level):
+                appendNewlineIfNeeded(to: output)
+                let idx = max(0, min(level - 1, headingScales.count - 1))
+                let size = 15 * headingScales[idx]
+                let style = NSMutableParagraphStyle()
+                style.lineSpacing = size * 0.18
+                style.paragraphSpacingBefore = output.length == 0 ? 0 : (level <= 2 ? 10 : 6)
+                style.paragraphSpacing = 6
+                style.firstLineHeadIndent = baseIndent
+                style.headIndent = baseIndent
+                pendingMarker = nil
+                appendInline(slice, into: output, baseSize: size, baseWeight: .semibold, defaultColor: textColor, paragraphStyle: style)
+
+            case .codeBlock:
+                appendNewlineIfNeeded(to: output)
+                var code = String(slice.characters)
+                if code.hasSuffix("\n") { code.removeLast() }
+                let style = NSMutableParagraphStyle()
+                style.lineSpacing = 13 * 0.24
+                style.paragraphSpacing = 10
+                style.firstLineHeadIndent = baseIndent + 10
+                style.headIndent = baseIndent + 10
+                style.tailIndent = -10
+                pendingMarker = nil
+                output.append(
+                    NSAttributedString(
+                        string: code,
+                        attributes: [
+                            .font: UIFont.monospacedSystemFont(ofSize: 13, weight: .regular),
+                            .foregroundColor: primaryColor,
+                            .backgroundColor: codeBlockBg,
+                            .paragraphStyle: style,
+                        ]
+                    )
+                )
+
+            case .blockQuote:
+                appendBlocks(
+                    from: slice,
+                    parent: intent,
+                    into: output,
+                    baseIndent: baseIndent + 14,
+                    listDepth: listDepth,
+                    textColor: secondaryColor,
+                    compactSpacing: true
+                )
+
+            case .unorderedList:
+                let bullet = bullets[max(0, listDepth) % bullets.count]
+                let itemGroups = DirectMarkdownBuilder.splitBlockRuns(in: slice, parent: intent)
+                let contentIndent = baseIndent + 18
+                for (itemIntent, itemRange) in itemGroups {
+                    appendBlocks(
+                        from: slice[itemRange],
+                        parent: itemIntent,
+                        into: output,
+                        baseIndent: contentIndent,
+                        listDepth: listDepth + 1,
+                        textColor: textColor,
+                        compactSpacing: true,
+                        leadingMarker: (bullet, UIFont.systemFont(ofSize: 15, weight: .regular), baseIndent)
+                    )
+                }
+
+            case .orderedList:
+                let itemGroups = DirectMarkdownBuilder.splitBlockRuns(in: slice, parent: intent)
+                let maxOrd = itemGroups.enumerated().map { idx, pair -> Int in
+                    if case .listItem(let ord) = pair.intent?.kind { return ord }
+                    return idx + 1
+                }.max() ?? 1
+                let digits = max(1, String(maxOrd).count)
+                let contentIndent = baseIndent + max(24, CGFloat(digits) * 9 + 14)
+                let markerFont = UIFont.monospacedDigitSystemFont(ofSize: 15, weight: .regular)
+                for (idx, (itemIntent, itemRange)) in itemGroups.enumerated() {
+                    let ord: Int = {
+                        if case .listItem(let value) = itemIntent?.kind { return value }
+                        return idx + 1
+                    }()
+                    appendBlocks(
+                        from: slice[itemRange],
+                        parent: itemIntent,
+                        into: output,
+                        baseIndent: contentIndent,
+                        listDepth: listDepth + 1,
+                        textColor: textColor,
+                        compactSpacing: true,
+                        leadingMarker: ("\(ord).", markerFont, baseIndent)
+                    )
+                }
+
+            case .table:
+                let rows = DirectMarkdownBuilder.splitBlockRuns(in: slice, parent: intent)
+                for (rowIntent, rowRange) in rows {
+                    appendNewlineIfNeeded(to: output)
+                    let isHeader: Bool = {
+                        if case .tableHeaderRow = rowIntent?.kind { return true }
+                        return false
+                    }()
+                    let style = NSMutableParagraphStyle()
+                    style.lineSpacing = 13.5 * 0.24
+                    style.paragraphSpacing = isHeader ? 6 : 4
+                    style.firstLineHeadIndent = baseIndent
+                    style.headIndent = baseIndent
+                    let rowSlice = slice[rowRange]
+                    let cells = DirectMarkdownBuilder.splitBlockRuns(in: rowSlice, parent: rowIntent)
+                    for (cellIdx, (_, cellRange)) in cells.enumerated() {
+                        if cellIdx > 0 {
+                            output.append(
+                                NSAttributedString(
+                                    string: "  |  ",
+                                    attributes: [
+                                        .font: UIFont.systemFont(ofSize: 13.5, weight: .regular),
+                                        .foregroundColor: tertiaryColor,
+                                        .paragraphStyle: style,
+                                    ]
+                                )
+                            )
+                        }
+                        appendInline(
+                            rowSlice[cellRange],
+                            into: output,
+                            baseSize: 13.5,
+                            baseWeight: isHeader ? .semibold : .regular,
+                            defaultColor: textColor,
+                            paragraphStyle: style
+                        )
+                    }
+                }
+
+            case .thematicBreak:
+                appendNewlineIfNeeded(to: output)
+                let style = NSMutableParagraphStyle()
+                style.paragraphSpacingBefore = 4
+                style.paragraphSpacing = 8
+                style.firstLineHeadIndent = baseIndent
+                output.append(
+                    NSAttributedString(
+                        string: "──────────",
+                        attributes: [
+                            .font: UIFont.systemFont(ofSize: 13),
+                            .foregroundColor: tertiaryColor,
+                            .paragraphStyle: style,
+                        ]
+                    )
+                )
+
+            default:
+                appendNewlineIfNeeded(to: output)
+                let style = NSMutableParagraphStyle()
+                style.lineSpacing = 15 * 0.28
+                style.paragraphSpacing = compactSpacing ? 6 : 10
+                style.firstLineHeadIndent = baseIndent
+                style.headIndent = baseIndent
+                appendInline(slice, into: output, baseSize: 15, baseWeight: .regular, defaultColor: textColor, paragraphStyle: style)
             }
         }
     }
 }
 
-/// Dedicated sheet enabling full cross-block native iOS text selection without attaching heavy
-/// `UITextInteraction` gesture overlays to every cell inside the main scrolling timeline.
+private final class SelectableUITextView: UITextView {
+    var onMoveToWindow: (() -> Void)?
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil {
+            onMoveToWindow?()
+        }
+    }
+}
+
+private struct SelectableMarkdownTextView: UIViewRepresentable {
+    let attributedText: NSAttributedString
+    let initialSelectAll: Bool
+    let initialScrollFraction: CGFloat
+    let selectAllCommandID: Int
+    let clearSelectionCommandID: Int
+    let onSelectionChange: (String, Bool) -> Void
+    let onOpenURL: (URL) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onSelectionChange: onSelectionChange, onOpenURL: onOpenURL)
+    }
+
+    func makeUIView(context: Context) -> SelectableUITextView {
+        let textView = SelectableUITextView()
+        textView.isEditable = false
+        textView.isSelectable = true
+        textView.isScrollEnabled = true
+        textView.alwaysBounceVertical = true
+        textView.backgroundColor = .clear
+        textView.textContainerInset = UIEdgeInsets(top: 22, left: 16, bottom: 28, right: 16)
+        textView.textContainer.lineFragmentPadding = 0
+        textView.adjustsFontForContentSizeCategory = false
+        textView.dataDetectorTypes = []
+        textView.linkTextAttributes = [.foregroundColor: UIColor(LeverTheme.syncBlue)]
+        textView.delegate = context.coordinator
+        textView.attributedText = attributedText
+        let coordinator = context.coordinator
+        coordinator.lastRenderedText = attributedText
+        coordinator.lastSelectAllCommandID = selectAllCommandID
+        coordinator.lastClearSelectionCommandID = clearSelectionCommandID
+        coordinator.initialSelectAll = initialSelectAll
+        coordinator.initialScrollFraction = initialScrollFraction
+        textView.onMoveToWindow = { [weak textView, weak coordinator] in
+            guard let textView, let coordinator else { return }
+            coordinator.applyInitialStateIfNeeded(on: textView)
+        }
+        return textView
+    }
+
+    func updateUIView(_ textView: SelectableUITextView, context: Context) {
+        context.coordinator.onSelectionChange = onSelectionChange
+        context.coordinator.onOpenURL = onOpenURL
+        context.coordinator.initialSelectAll = initialSelectAll
+        context.coordinator.initialScrollFraction = initialScrollFraction
+
+        if !context.coordinator.lastRenderedText.isEqual(to: attributedText) {
+            let previousSelection = textView.selectedRange
+            let wasAllSelected = context.coordinator.lastRenderedText.length > 0
+                && previousSelection.location == 0
+                && previousSelection.length == context.coordinator.lastRenderedText.length
+            textView.attributedText = attributedText
+            context.coordinator.lastRenderedText = attributedText
+            if wasAllSelected {
+                textView.selectedRange = NSRange(location: 0, length: attributedText.length)
+                context.coordinator.emitSelection(from: textView)
+            }
+        }
+
+        context.coordinator.applyInitialStateIfNeeded(on: textView)
+
+        if context.coordinator.lastSelectAllCommandID != selectAllCommandID {
+            context.coordinator.lastSelectAllCommandID = selectAllCommandID
+            if textView.attributedText.length > 0 {
+                textView.becomeFirstResponder()
+                textView.selectAll(nil)
+                context.coordinator.emitSelection(from: textView)
+            }
+        }
+
+        if context.coordinator.lastClearSelectionCommandID != clearSelectionCommandID {
+            context.coordinator.lastClearSelectionCommandID = clearSelectionCommandID
+            textView.selectedRange = NSRange(location: 0, length: 0)
+            textView.resignFirstResponder()
+            context.coordinator.emitSelection(from: textView)
+        }
+    }
+
+    final class Coordinator: NSObject, UITextViewDelegate {
+        var onSelectionChange: (String, Bool) -> Void
+        var onOpenURL: (URL) -> Void
+        var lastRenderedText = NSAttributedString()
+        var didApplyInitialState = false
+        var initialSelectAll = false
+        var initialScrollFraction: CGFloat = 0
+        var lastSelectAllCommandID = 0
+        var lastClearSelectionCommandID = 0
+        private var lastReportedText = ""
+        private var lastReportedAll = false
+
+        init(
+            onSelectionChange: @escaping (String, Bool) -> Void,
+            onOpenURL: @escaping (URL) -> Void
+        ) {
+            self.onSelectionChange = onSelectionChange
+            self.onOpenURL = onOpenURL
+        }
+
+        func applyInitialStateIfNeeded(on textView: UITextView) {
+            guard !didApplyInitialState, textView.window != nil else { return }
+            didApplyInitialState = true
+            let length = textView.attributedText?.length ?? 0
+            if initialSelectAll && length > 0 {
+                textView.selectedRange = NSRange(location: 0, length: length)
+                emitSelection(from: textView)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) { [weak textView, weak self] in
+                    guard let textView, textView.window != nil, textView.attributedText.length > 0 else { return }
+                    textView.becomeFirstResponder()
+                    textView.selectAll(nil)
+                    self?.emitSelection(from: textView)
+                }
+            } else if initialScrollFraction > 0.05 {
+                let fraction = initialScrollFraction
+                DispatchQueue.main.async { [weak textView] in
+                    guard let textView, textView.window != nil else { return }
+                    textView.layoutIfNeeded()
+                    let maxOffset = max(0, textView.contentSize.height - textView.bounds.height + textView.adjustedContentInset.bottom)
+                    guard maxOffset > 20 else { return }
+                    let targetY = min(max(0, fraction * textView.contentSize.height - textView.bounds.height * 0.35), maxOffset)
+                    textView.setContentOffset(CGPoint(x: 0, y: targetY), animated: false)
+                }
+            }
+        }
+
+        func emitSelection(from textView: UITextView) {
+            let fullNSString = (textView.attributedText?.string ?? "") as NSString
+            let range = textView.selectedRange
+            let validLength = range.location != NSNotFound
+                && range.length > 0
+                && range.location + range.length <= fullNSString.length
+            let selected = validLength ? fullNSString.substring(with: range) : ""
+            let isAll = fullNSString.length > 0 && validLength && range.location == 0 && range.length == fullNSString.length
+            guard selected != lastReportedText || isAll != lastReportedAll else { return }
+            lastReportedText = selected
+            lastReportedAll = isAll
+            let callback = onSelectionChange
+            DispatchQueue.main.async {
+                callback(selected, isAll)
+            }
+        }
+
+        func textViewDidChangeSelection(_ textView: UITextView) {
+            emitSelection(from: textView)
+        }
+
+        func textView(
+            _ textView: UITextView,
+            primaryActionFor textItem: UITextItem,
+            defaultAction: UIAction
+        ) -> UIAction? {
+            if case .link(let url) = textItem.content {
+                return UIAction { [weak self] _ in
+                    self?.onOpenURL(url)
+                }
+            }
+            return defaultAction
+        }
+    }
+}
+
+/// Dedicated sheet backed by native `UITextView` for smooth cross-block text selection,
+/// draggable handles, magnifier loupe, and full native + toolbar `全选` support without
+/// attaching `UITextInteraction` overlays to every cell inside the main scrolling timeline.
 private struct SelectableMarkdownSheet: View {
     let markdown: String
     let streaming: Bool
+    var initialSelectAll: Bool = false
+    var initialScrollFraction: CGFloat = 0
+
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var parentOpenURL
+    @State private var prepared: PreparedMarkdown?
+    @State private var selectedText = ""
+    @State private var isAllSelected = false
+    @State private var selectAllCommandID = 0
+    @State private var clearSelectionCommandID = 0
     @State private var copied = false
+    @State private var copyResetTask: Task<Void, Never>?
     @State private var webURL: PresentedWebURL?
+    @State private var selectedDetent: PresentationDetent
+
+    init(
+        markdown: String,
+        streaming: Bool,
+        initialSelectAll: Bool = false,
+        initialScrollFraction: CGFloat = 0
+    ) {
+        self.markdown = markdown
+        self.streaming = streaming
+        self.initialSelectAll = initialSelectAll
+        self.initialScrollFraction = initialScrollFraction
+        let cached = streaming
+            ? CachedMarkdownParser.shared.cachedStreaming(for: markdown)
+            : CachedMarkdownParser.shared.cached(markdown)
+        _prepared = State(initialValue: cached)
+        let isLong = markdown.count >= 400 || markdown.reduce(0) { $0 + ($1 == "\n" ? 1 : 0) } >= 8
+        _selectedDetent = State(initialValue: isLong ? .large : .medium)
+    }
+
+    private var hasPartialOrFullSelection: Bool {
+        !selectedText.isEmpty
+    }
+
+    private var copyButtonTitle: String {
+        if copied { return "已复制" }
+        return "复制"
+    }
+
+    private var copyAccessibilityLabel: String {
+        if copied { return "已复制" }
+        return hasPartialOrFullSelection ? "复制所选文本" : "复制全文"
+    }
+
+    private var sheetTitle: String {
+        if hasPartialOrFullSelection {
+            return "已选 \(selectedText.count) 字"
+        }
+        return "选择文本"
+    }
 
     var body: some View {
+        let attributed = SelectableMarkdownAttributedBuilder.build(
+            markdown: markdown,
+            prepared: prepared
+        )
         NavigationStack {
-            ScrollView {
-                LeverMarkdown(text: markdown, streaming: streaming, forceStructuredText: true)
-                    .font(.system(size: 15))
-                    .foregroundStyle(LeverTheme.inkPrimary)
-                    .textual.structuredTextStyle(LeverStructuredTextStyle(isUserBubble: false))
-                    .textual.textSelection(.enabled)
-                    .padding(16)
-            }
+            SelectableMarkdownTextView(
+                attributedText: attributed,
+                initialSelectAll: initialSelectAll,
+                initialScrollFraction: initialScrollFraction,
+                selectAllCommandID: selectAllCommandID,
+                clearSelectionCommandID: clearSelectionCommandID,
+                onSelectionChange: { selected, all in
+                    selectedText = selected
+                    isAllSelected = all
+                },
+                onOpenURL: { url in
+                    if case .web(let validURL) = ChatLinkResolver.classify(url),
+                       let presented = PresentedWebURL(url: validURL) {
+                        webURL = presented
+                        return
+                    }
+                    dismiss()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.32) {
+                        parentOpenURL(url)
+                    }
+                }
+            )
             .background(LeverTheme.canvas)
-            .navigationTitle("选择文本")
+            .navigationTitle(sheetTitle)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button(copied ? "已复制" : "复制全文") {
-                        UIPasteboard.general.string = markdown
+                    Button(isAllSelected ? "取消" : "全选") {
+                        Haptics.light()
+                        if isAllSelected {
+                            clearSelectionCommandID += 1
+                        } else {
+                            selectAllCommandID += 1
+                        }
+                    }
+                    .foregroundStyle(LeverTheme.inkPrimary)
+                    .accessibilityLabel(isAllSelected ? "取消全选" : "全选文本")
+                }
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button(copyButtonTitle) {
+                        UIPasteboard.general.string = hasPartialOrFullSelection ? selectedText : markdown
                         Haptics.light()
                         copied = true
+                        copyResetTask?.cancel()
+                        copyResetTask = Task { @MainActor in
+                            try? await Task.sleep(for: .seconds(1.5))
+                            guard !Task.isCancelled else { return }
+                            copied = false
+                        }
                     }
                     .foregroundStyle(copied ? LeverTheme.runningEmerald : LeverTheme.inkPrimary)
-                }
-                ToolbarItem(placement: .topBarTrailing) {
+                    .accessibilityLabel(copyAccessibilityLabel)
+
                     Button("完成") { dismiss() }
                         .foregroundStyle(LeverTheme.inkPrimary)
                 }
             }
         }
-        .environment(\.openURL, OpenURLAction { url in
-            if case .web(let validURL) = ChatLinkResolver.classify(url),
-               let presented = PresentedWebURL(url: validURL) {
-                webURL = presented
-                return .handled
+        .presentationDetents([.medium, .large], selection: $selectedDetent)
+        .presentationDragIndicator(.visible)
+        .task(id: markdown) {
+            guard prepared == nil else { return }
+            if let result = try? await CachedMarkdownParser.shared.prepare(markdown, streaming: streaming),
+               !Task.isCancelled {
+                prepared = result
             }
-            dismiss()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.32) {
-                parentOpenURL(url)
-            }
-            return .handled
-        })
+        }
+        .onDisappear {
+            copyResetTask?.cancel()
+        }
         .inAppWebSheet(url: $webURL)
     }
 }

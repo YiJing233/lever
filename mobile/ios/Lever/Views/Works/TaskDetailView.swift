@@ -171,7 +171,6 @@ struct TaskDetailView: View {
                 if !current.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     Divider().overlay(LeverTheme.hairline)
                     MarkdownContentView(text: current.body, foreground: LeverTheme.inkSecondary)
-                        .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                 }
 

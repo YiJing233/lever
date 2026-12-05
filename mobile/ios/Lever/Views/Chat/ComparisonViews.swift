@@ -318,7 +318,12 @@ struct ComparisonCardView: View {
                             AttachmentPreviewViews(attachments: attachments, device: device, store: store)
                         }
                         if !userText.isEmpty {
-                            MarkdownTextView(text: userText, foreground: LeverTheme.userBubbleInk, isUserBubble: true)
+                            MarkdownTextView(
+                                text: userText,
+                                foreground: LeverTheme.userBubbleInk,
+                                isUserBubble: true,
+                                enableTextMenu: false
+                            )
                                 .padding(.horizontal, 14)
                                 .padding(.vertical, 10)
                                 .background(LeverTheme.userBubbleBg)
@@ -341,14 +346,7 @@ struct ComparisonCardView: View {
                                     )
                                     .strokeBorder(LeverTheme.userBubbleBorder, lineWidth: 0.5)
                                 )
-                                .contextMenu {
-                                    Button {
-                                        UIPasteboard.general.string = userText
-                                        Haptics.light()
-                                    } label: {
-                                        Label("复制消息", systemImage: "doc.on.doc")
-                                    }
-                                }
+                                .leverTextEditMenu(text: userText, isUserBubble: true)
                         }
                     }
                 }

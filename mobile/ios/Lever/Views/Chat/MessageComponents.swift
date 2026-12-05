@@ -382,7 +382,12 @@ struct RunTurnView: View, Equatable {
                         }
 
                         if !userText.isEmpty {
-                            MarkdownTextView(text: userText, foreground: LeverTheme.userBubbleInk, isUserBubble: true)
+                            MarkdownTextView(
+                                text: userText,
+                                foreground: LeverTheme.userBubbleInk,
+                                isUserBubble: true,
+                                enableTextMenu: false
+                            )
                                 .padding(.horizontal, 14)
                                 .padding(.vertical, 10)
                                 .background(LeverTheme.userBubbleBg)
@@ -405,14 +410,7 @@ struct RunTurnView: View, Equatable {
                                     )
                                     .strokeBorder(LeverTheme.userBubbleBorder, lineWidth: 0.5)
                                 )
-                                .contextMenu {
-                                    Button {
-                                        UIPasteboard.general.string = userText
-                                        Haptics.light()
-                                    } label: {
-                                        Label("复制消息", systemImage: "doc.on.doc")
-                                    }
-                                }
+                                .leverTextEditMenu(text: userText, isUserBubble: true)
                         }
                     }
                 }
@@ -548,7 +546,12 @@ struct RunTurnView: View, Equatable {
                                             AttachmentPreviewViews(attachments: steerAtts, device: device, store: store, alignment: .leading)
                                         }
                                         if !steerText.isEmpty {
-                                            MarkdownTextView(text: steerText, foreground: LeverTheme.userBubbleInk, isUserBubble: true)
+                                            MarkdownTextView(
+                                                text: steerText,
+                                                foreground: LeverTheme.userBubbleInk,
+                                                isUserBubble: true,
+                                                enableTextMenu: false
+                                            )
                                                 .padding(.horizontal, 12)
                                                 .padding(.vertical, 8)
                                                 .background(LeverTheme.userBubbleBg)
@@ -557,41 +560,20 @@ struct RunTurnView: View, Equatable {
                                                     RoundedRectangle(cornerRadius: 12, style: .continuous)
                                                         .strokeBorder(LeverTheme.userBubbleBorder, lineWidth: 0.5)
                                                 )
-                                                .contextMenu {
-                                                    Button {
-                                                        UIPasteboard.general.string = steerText
-                                                        Haptics.light()
-                                                    } label: {
-                                                        Label("复制消息", systemImage: "doc.on.doc")
-                                                    }
-                                                }
+                                                .leverTextEditMenu(text: steerText, isUserBubble: true)
                                         }
                                     }
                                     .padding(.vertical, 2)
                                 } else {
                                     let itemText = item.displayText
+                                    let turnText = visibleAssistantText != itemText && !visibleAssistantText.isEmpty ? visibleAssistantText : nil
                                     MarkdownTextView(
                                         text: itemText,
                                         foreground: LeverTheme.inkPrimary,
                                         isStreaming: isActive && item.id == lastTextItemId,
-                                        citations: item.citations
+                                        citations: item.citations,
+                                        fullTurnText: turnText
                                     )
-                                    .contextMenu {
-                                        Button {
-                                            UIPasteboard.general.string = itemText
-                                            Haptics.light()
-                                        } label: {
-                                            Label("复制本段", systemImage: "doc.on.doc")
-                                        }
-                                        if visibleAssistantText != itemText && !visibleAssistantText.isEmpty {
-                                            Button {
-                                                UIPasteboard.general.string = visibleAssistantText
-                                                Haptics.light()
-                                            } label: {
-                                                Label("复制整轮回复", systemImage: "doc.on.doc.fill")
-                                            }
-                                        }
-                                    }
                                 }
                             }
                             .transition(.opacity.combined(with: .offset(y: 6)))
@@ -2078,6 +2060,8 @@ struct MarkdownTextView: View, Equatable {
     var isUserBubble: Bool = false
     var isStreaming = false
     var citations: [Citation]? = nil
+    var fullTurnText: String? = nil
+    var enableTextMenu: Bool = true
 
     static func == (lhs: MarkdownTextView, rhs: MarkdownTextView) -> Bool {
         lhs.text == rhs.text
@@ -2085,6 +2069,8 @@ struct MarkdownTextView: View, Equatable {
             && lhs.isStreaming == rhs.isStreaming
             && lhs.foreground == rhs.foreground
             && lhs.citations == rhs.citations
+            && lhs.fullTurnText == rhs.fullTurnText
+            && lhs.enableTextMenu == rhs.enableTextMenu
     }
 
     var body: some View {
@@ -2095,7 +2081,9 @@ struct MarkdownTextView: View, Equatable {
                 foreground: foreground,
                 isUserBubble: isUserBubble,
                 isStreaming: isStreaming,
-                citations: citations
+                citations: citations,
+                fullTurnText: fullTurnText,
+                enableTextMenu: enableTextMenu
             )
             .equatable()
         }
