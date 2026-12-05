@@ -147,6 +147,9 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 		if in.Selection.Effort != "" {
 			args = append(args, "--effort", in.Selection.Effort)
 		}
+		if in.Provider.Chrome && !slices.Contains(in.Provider.Args, "--chrome") {
+			args = append(args, "--chrome")
+		}
 		fastMode := in.Selection.EffectiveSpeed() == model.SpeedFast
 		settings := object{"fastMode": fastMode}
 		if in.Provider.IdleCompaction == "off" {
@@ -163,8 +166,8 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 			}
 		}
 		var relay *claudeMCPRelay
-		if in.MCPURL != "" {
-			relay, err = newClaudeMCPRelay(in.Assets, in.MCPURL, in.MCPToken)
+		if in.MCPURL != "" || len(in.MCPServers) > 0 {
+			relay, err = newClaudeMCPRelay(in.Assets, in.MCPURL, in.MCPToken, in.MCPServers...)
 			if err != nil {
 				return err
 			}
@@ -565,7 +568,7 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 				// Keep reading control responses while a tool waits for the user.
 				subagentID := subagents.approvalSource(f)
 				approvals.Go(func() {
-					if err := claudeApproval(approvalCtx, p, sink, f, subagentID, allowResumeDialog); err != nil {
+					if err := claudeApproval(approvalCtx, p, sink, f, subagentID, allowResumeDialog, r); err != nil {
 						select {
 						case approvalErr <- err:
 						case <-approvalCtx.Done():
@@ -869,7 +872,7 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 	}
 }
 
-func claudeApproval(ctx context.Context, p *device.Process, sink Sink, frame object, subagentID string, allowResumeDialog bool) error {
+func claudeApproval(ctx context.Context, p *device.Process, sink Sink, frame object, subagentID string, allowResumeDialog bool, resident *claudeResident) error {
 	r := obj(frame["request"])
 	if str(r["subtype"]) == "request_user_dialog" {
 		response := object{"behavior": "cancelled"}
@@ -905,10 +908,12 @@ func claudeApproval(ctx context.Context, p *device.Process, sink Sink, frame obj
 		if meta == nil {
 			meta = obj(r["meta"])
 		}
+		serverName := str(r["server_name"])
+		message := str(r["message"])
 		req, state, immediate, ok := buildMCPElicitationRequest(
 			str(r["mode"]),
-			str(r["message"]),
-			str(r["server_name"]),
+			message,
+			serverName,
 			str(r["title"]),
 			schemaVal,
 			meta,
@@ -921,9 +926,19 @@ func claudeApproval(ctx context.Context, p *device.Process, sink Sink, frame obj
 		if immediate != nil {
 			return p.Send(object{"type": "control_response", "response": object{"subtype": "success", "request_id": frame["request_id"], "response": immediate}})
 		}
+		grantKey, cacheable := claudeElicitationGrantKey(serverName, message, meta, state)
+		if cacheable && resident.hasElicitationGrant(grantKey) {
+			return p.Send(object{"type": "control_response", "response": object{"subtype": "success", "request_id": frame["request_id"], "response": object{"action": "accept", "content": object{}}}})
+		}
+		if cacheable {
+			ensureElicitationSessionOption(&req)
+		}
 		answer, err := sink.Ask(ctx, req)
 		if err != nil {
 			return err
+		}
+		if cacheable && answer.Allow && (answer.OptionID == elicitOptAcceptSession || answer.OptionID == elicitOptAcceptAlways) {
+			resident.grantElicitation(grantKey)
 		}
 		return p.Send(object{"type": "control_response", "response": object{"subtype": "success", "request_id": frame["request_id"], "response": state.response(answer)}})
 	}

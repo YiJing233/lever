@@ -705,6 +705,9 @@ func (e *execution) execute() error {
 		input.MCPURL = e.app.URL + "/mcp"
 		input.MCPToken = e.token
 		input.ContextToken = e.contextToken
+		if err == nil && !run.DisableWriteTools && len(e.profile.MCPServers) > 0 && provider.ConfiguredCapabilities(e.provider).MCP {
+			input.MCPServers, err = e.app.resolveAgentMCPServers(e.ctx, e.profile.MCPServers)
+		}
 		input.DelegationEnabled = e.canDelegate()
 		input.DelegationAllowWait = e.allowsDelegationWait()
 		input.RequireMCP = slices.ContainsFunc(run.References, model.Reference.RequiresMCP)

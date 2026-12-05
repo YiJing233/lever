@@ -75,6 +75,7 @@ type MutablePatch = {
   env?: Record<string, string>;
   autoCompactWindow?: number;
   idleCompaction?: string;
+  chrome?: boolean;
   nativeTitles?: boolean;
 };
 
@@ -93,6 +94,7 @@ function mutableSignature(patch: MutablePatch) {
     canonicalEnvSignature(patch.env),
     patch.autoCompactWindow ?? 0,
     patch.idleCompaction ?? "",
+    patch.chrome === true,
     patch.nativeTitles !== false,
   ]);
 }
@@ -154,6 +156,7 @@ function ConnectionForm({
     existing?.autoCompactWindow?.toString() ?? "",
   );
   const [idle, setIdle] = useState(existing?.idleCompaction || "default");
+  const [chrome, setChrome] = useState(existing?.chrome === true);
   const [nativeTitles, setNativeTitles] = useState(
     existing?.nativeTitles !== false,
   );
@@ -230,6 +233,7 @@ function ConnectionForm({
         env: existing.env,
         autoCompactWindow: existing.autoCompactWindow,
         idleCompaction: existing.idleCompaction,
+        chrome: existing.chrome,
         nativeTitles: existing.nativeTitles,
       })
     : undefined;
@@ -251,6 +255,7 @@ function ConnectionForm({
         env: saved.env,
         autoCompactWindow: saved.autoCompactWindow,
         idleCompaction: saved.idleCompaction,
+        chrome: saved.chrome,
         nativeTitles: saved.nativeTitles,
       });
       if (sig !== prevExistingSig.current) pendingOwnEchoes.current.push(sig);
@@ -263,6 +268,7 @@ function ConnectionForm({
                 env: saved.env,
                 autoCompactWindow: saved.autoCompactWindow,
                 idleCompaction: saved.idleCompaction,
+                chrome: saved.chrome,
                 nativeTitles: saved.nativeTitles,
               }
             : row,
@@ -298,6 +304,7 @@ function ConnectionForm({
       setEnvRows(toEnvRows(existing.env));
       setCompact(existing.autoCompactWindow?.toString() ?? "");
       setIdle(existing.idleCompaction || "default");
+      setChrome(existing.chrome === true);
       setNativeTitles(existing.nativeTitles !== false);
     }
   }, [
@@ -316,7 +323,7 @@ function ConnectionForm({
       autoSave.cancelPending();
     } else if (prevCopy.current) {
       scheduleMutable(
-        { name, envRows, compact, idle, nativeTitles },
+        { name, envRows, compact, idle, chrome, nativeTitles },
         "debounced",
       );
     }
@@ -353,6 +360,7 @@ function ConnectionForm({
       envRows: readonly EnvRow[];
       compact: string;
       idle: string;
+      chrome: boolean;
       nativeTitles: boolean;
     },
     mode: AutoSaveMode,
@@ -377,6 +385,9 @@ function ConnectionForm({
       env: envResult.env,
       autoCompactWindow: compactResult.value,
       idleCompaction: next.idle === "default" ? undefined : next.idle,
+      ...(definition?.chrome
+        ? { chrome: next.chrome || undefined }
+        : {}),
       ...(definition?.nativeTitles
         ? { nativeTitles: next.nativeTitles ? undefined : false }
         : {}),
@@ -406,6 +417,7 @@ function ConnectionForm({
     setName(existing.name);
     setCompact(existing.autoCompactWindow?.toString() ?? "");
     setIdle(existing.idleCompaction || "default");
+    setChrome(existing.chrome === true);
     setNativeTitles(existing.nativeTitles !== false);
     save.reset();
     autoSave.cancelPending();
@@ -429,7 +441,7 @@ function ConnectionForm({
     );
     setEnvRows(nextRows);
     scheduleMutable(
-      { name, envRows: nextRows, compact, idle, nativeTitles },
+      { name, envRows: nextRows, compact, idle, chrome, nativeTitles },
       "debounced",
     );
   }
@@ -438,7 +450,7 @@ function ConnectionForm({
     const nextRows = envRows.filter((row) => row.id !== rowId);
     setEnvRows(nextRows);
     scheduleMutable(
-      { name, envRows: nextRows, compact, idle, nativeTitles },
+      { name, envRows: nextRows, compact, idle, chrome, nativeTitles },
       "immediate",
     );
   }
@@ -460,6 +472,7 @@ function ConnectionForm({
         shadowHome: shadowHome || undefined,
         autoCompactWindow: Number(compact) || undefined,
         idleCompaction: idle === "default" ? undefined : idle,
+        chrome: definition?.chrome && chrome ? true : undefined,
         nativeTitles:
           definition?.nativeTitles && !nativeTitles ? false : undefined,
         authMethod: authMethod || undefined,
@@ -514,7 +527,7 @@ function ConnectionForm({
                 const nextName = e.target.value;
                 setName(nextName);
                 scheduleMutable(
-                  { name: nextName, envRows, compact, idle, nativeTitles },
+                  { name: nextName, envRows, compact, idle, chrome, nativeTitles },
                   "debounced",
                 );
               }}
@@ -661,7 +674,7 @@ function ConnectionForm({
                   const nextCompact = e.target.value;
                   setCompact(nextCompact);
                   scheduleMutable(
-                    { name, envRows, compact: nextCompact, idle, nativeTitles },
+                    { name, envRows, compact: nextCompact, idle, chrome, nativeTitles },
                     "debounced",
                   );
                 }}
@@ -684,7 +697,7 @@ function ConnectionForm({
             onChange={(nextIdle) => {
               setIdle(nextIdle);
               scheduleMutable(
-                { name, envRows, compact, idle: nextIdle, nativeTitles },
+                { name, envRows, compact, idle: nextIdle, chrome, nativeTitles },
                 "immediate",
               );
             }}
@@ -693,6 +706,27 @@ function ConnectionForm({
               (value) => ({ value, label: t("providers.idle." + value) }),
             )}
           />
+        )}
+        {definition?.chrome && (
+          <SettingsRow
+            id={id + "-chrome"}
+            title={t("providers.chrome")}
+            description={t("providers.chromeHint")}
+          >
+            <Switch
+              id={id + "-chrome"}
+              aria-describedby={id + "-chrome-description"}
+              checked={chrome}
+              disabled={disabled}
+              onCheckedChange={(nextChrome) => {
+                setChrome(nextChrome);
+                scheduleMutable(
+                  { name, envRows, compact, idle, chrome: nextChrome, nativeTitles },
+                  "immediate",
+                );
+              }}
+            />
+          </SettingsRow>
         )}
         {definition?.nativeTitles && (
           <SettingsRow
@@ -713,6 +747,7 @@ function ConnectionForm({
                     envRows,
                     compact,
                     idle,
+                    chrome,
                     nativeTitles: nextNativeTitles,
                   },
                   "immediate",
@@ -889,6 +924,7 @@ function ConnectionForm({
                             envRows: nextRows,
                             compact,
                             idle,
+                            chrome,
                             nativeTitles,
                           },
                           "immediate",

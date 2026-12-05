@@ -32,6 +32,19 @@ var ErrPaused = errors.New("execution paused")
 // A native rejection confirms this input was not accepted, so it may be queued.
 var ErrSteerRejected = errors.New("runtime rejected steering message")
 
+// ManagedMCPServer is a resolved Lever-managed MCP server (including secrets)
+// injected into provider runtimes for a single execution.
+type ManagedMCPServer struct {
+	ID        string            `json:"id"`
+	Name      string            `json:"name,omitempty"`
+	Transport string            `json:"transport"`
+	Command   string            `json:"command,omitempty"`
+	Args      []string          `json:"args,omitempty"`
+	Env       map[string]string `json:"env,omitempty"`
+	URL       string            `json:"url,omitempty"`
+	Headers   map[string]string `json:"headers,omitempty"`
+}
+
 type Input struct {
 	Provider                                       model.Provider
 	Session                                        model.Session
@@ -41,7 +54,8 @@ type Input struct {
 	Attachments                                    []Attachment
 	References                                     []model.Reference
 	Skills                                         SkillPlan
-	Steers                                         <-chan struct{} `json:"-"`
+	MCPServers                                     []ManagedMCPServer `json:"-"`
+	Steers                                         <-chan struct{}    `json:"-"`
 	RunID, Text, Assets, MCPURL, MCPToken, History string
 	ContextToken                                   string `json:",omitempty"`
 	ChannelPrompt                                  string `json:",omitempty"`

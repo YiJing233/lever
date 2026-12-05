@@ -354,6 +354,7 @@ type commonLaunchSpec struct {
 	ConfigDir           string
 	CWD                 string
 	HasMCP              bool
+	MCPServers          []ManagedMCPServer
 	DelegationEnabled   bool
 	DelegationAllowWait bool
 	BrowserUse          bool
@@ -370,6 +371,7 @@ func newCommonLaunchSpec(in Input, executablePath, cwd string) commonLaunchSpec 
 		ConfigDir:           ConfigurationDirectory(in.Provider),
 		CWD:                 cwd,
 		HasMCP:              in.MCPURL != "",
+		MCPServers:          normalizeManagedMCPServers(in.MCPServers),
 		DelegationEnabled:   in.DelegationEnabled,
 		DelegationAllowWait: in.DelegationAllowWait,
 		BrowserUse:          in.Profile.BrowserUse,

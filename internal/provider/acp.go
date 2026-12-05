@@ -839,6 +839,13 @@ func runACP(ctx context.Context, in Input, sink Sink) (err error) {
 		} else if in.RequireMCP {
 			return errors.New("This ACP runtime does not support the MCP connection required by this message")
 		}
+		if len(in.MCPServers) > 0 {
+			managed, err := acpManagedMCPServers(in.MCPServers, httpMCP)
+			if err != nil {
+				return err
+			}
+			servers = append(servers, managed...)
+		}
 		if in.Provider.Type == "antigravity" && in.Profile.Instructions != "" && acpSupportsSystemPromptAppend(c.initial) {
 			systemPromptAppend = in.Profile.Instructions
 		}

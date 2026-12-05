@@ -1432,6 +1432,7 @@ export interface Profile extends Scope {
   permission: '' | 'ask' | 'auto' | 'full_access' | 'read_only';
   skills: string[];
   disabledSkills?: string[];
+  mcpServers?: string[];
   browserUse?: boolean;
   delegationPolicy?: '' | 'none' | 'all' | 'selected';
   delegations: DelegationRule[];
@@ -1625,6 +1626,7 @@ export interface Provider {
   shadowHome?: string;
   autoCompactWindow?: number /* int */;
   idleCompaction?: string;
+  chrome?: boolean;
   nativeTitles?: boolean;
   authMethod?: string;
   gcpProject?: string;
@@ -1640,8 +1642,67 @@ export interface ProviderType {
   shadowHome?: boolean;
   autoCompactWindow?: boolean;
   idleCompactionModes?: string[];
+  chrome?: boolean;
   nativeTitles?: boolean;
   authMethods?: string[];
+}
+/**
+ * MCPToolSummary summarizes one tool discovered during an on-demand MCP probe.
+ */
+export interface MCPToolSummary {
+  name: string;
+  description?: string;
+  tokens?: number /* int */;
+}
+/**
+ * MCPProbeResult records the latest on-demand tool discovery attempt for a managed MCP server.
+ */
+export interface MCPProbeResult {
+  ok: boolean;
+  probedAt: string;
+  error?: string;
+  toolCount: number /* int */;
+  estimatedTokens: number /* int */;
+  tools?: MCPToolSummary[];
+}
+/**
+ * MCPServer is a Lever-managed external MCP server definition. Secret values are
+ * stored in private 0600 files outside SQLite and are never returned to clients.
+ */
+export interface MCPServer {
+  id: string;
+  name: string;
+  transport: 'stdio' | 'http';
+  enabled: boolean;
+  command?: string;
+  args?: string[];
+  env?: { [key: string]: string};
+  secretEnvKeys?: string[];
+  url?: string;
+  headers?: { [key: string]: string};
+  secretHeaderKeys?: string[];
+  probe?: MCPProbeResult;
+  createdAt: string;
+  updatedAt: string;
+}
+/**
+ * MCPServerInput creates or updates a Lever-managed MCP server. Omitted or empty
+ * values in SecretEnv/SecretHeaders preserve previously saved secrets unless the
+ * key is listed in ClearSecrets.
+ */
+export interface MCPServerInput {
+  id: string;
+  name: string;
+  transport: 'stdio' | 'http';
+  enabled: boolean;
+  command?: string;
+  args?: string[];
+  env?: { [key: string]: string};
+  secretEnv?: { [key: string]: string};
+  clearSecrets?: string[];
+  url?: string;
+  headers?: { [key: string]: string};
+  secretHeaders?: { [key: string]: string};
 }
 /**
  * BrowserUseTab describes one open page tab in Lever's shared host Chromium instance.

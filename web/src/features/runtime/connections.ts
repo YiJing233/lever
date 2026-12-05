@@ -55,6 +55,7 @@ export const providerConfiguration = (p: ProviderInfo): Provider => ({
   shadowHome: p.shadowHome,
   autoCompactWindow: p.autoCompactWindow,
   idleCompaction: p.idleCompaction,
+  chrome: p.chrome,
   nativeTitles: p.nativeTitles,
   authMethod: p.authMethod,
   gcpProject: p.gcpProject,

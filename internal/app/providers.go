@@ -229,6 +229,9 @@ func validateProvider(config model.Provider) error {
 	if config.IdleCompaction != "" && !slices.Contains(definition[index].IdleCompactionModes, config.IdleCompaction) {
 		return invalid("Unsupported idle compaction setting")
 	}
+	if config.Chrome && !definition[index].Chrome {
+		return invalid("Only Claude Code supports the native Chrome flag")
+	}
 	if config.NativeTitles != nil && !definition[index].NativeTitles {
 		return invalid("This runtime does not support native session titles")
 	}
@@ -334,7 +337,7 @@ func (a *App) saveProviderLocked(ctx context.Context, input ProviderInput, creat
 			return config, err
 		}
 	}
-	var envChanged bool
+	var envChanged, chromeChanged bool
 	err = a.Store.Write(ctx, func(tx *sql.Tx) error {
 		if !creating {
 			old, err := store.Get[model.Provider](ctx, tx, "SELECT data FROM providers WHERE id=?", config.ID)
@@ -348,6 +351,7 @@ func (a *App) saveProviderLocked(ctx context.Context, input ProviderInput, creat
 			config.HiddenModels = old.HiddenModels
 			config.ManagedProfile = old.ManagedProfile
 			envChanged = !maps.Equal(old.Env, config.Env)
+			chromeChanged = old.Chrome != config.Chrome
 			if old.Enabled && !config.Enabled {
 				var count int
 				if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM runs WHERE json_extract(data,'$.selection.provider')=? AND status IN ('starting','running','waiting_user','cancelling','unknown','queued','steering')", config.ID).Scan(&count); err != nil {
@@ -381,9 +385,11 @@ func (a *App) saveProviderLocked(ctx context.Context, input ProviderInput, creat
 			slog.Warn("initialize starter Agent after connecting runtime", "error", starterErr)
 		}
 	}
-	if err == nil && envChanged {
-		a.invalidateProviderCatalogsLocked(config.ID, false)
-		a.invalidateProviderUsageLocked(config.ID, false)
+	if err == nil && (envChanged || chromeChanged) {
+		if envChanged {
+			a.invalidateProviderCatalogsLocked(config.ID, false)
+			a.invalidateProviderUsageLocked(config.ID, false)
+		}
 		a.evictRuntimeSessions(provider.EvictFilter{ProviderID: config.ID})
 	}
 	if err == nil && !config.Enabled {

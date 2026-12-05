@@ -193,6 +193,54 @@ func buildMCPElicitationRequest(mode, message, serverName, explicitTitle string,
 	return req, &mcpElicitationState{form: form, hasPersistence: allowSession || allowAlways}, nil, true
 }
 
+// claudeElicitationGrantKey builds a scoped cache key for empty, non-Lever
+// consent elicitations on Claude Code. Returns ("", false) when the request
+// must not be cached across calls.
+func claudeElicitationGrantKey(serverName, message string, meta object, state *mcpElicitationState) (string, bool) {
+	server := strings.TrimSpace(serverName)
+	msg := strings.TrimSpace(message)
+	if state == nil || state.form == nil || !state.form.empty {
+		return "", false
+	}
+	if server == "" || strings.EqualFold(server, "lever") || msg == "" {
+		return "", false
+	}
+	if meta["codex_requires_user_input"] == true {
+		return "", false
+	}
+	return server + "\x00" + msg, true
+}
+
+// ensureElicitationSessionOption ensures an approval-style elicitation offers
+// "Allow this session" even when the CLI/server omits _meta.persist (Claude CLI
+// drops _meta.persist in replies, so Lever remembers session grants per resident).
+func ensureElicitationSessionOption(req *model.Request) {
+	if req == nil || req.Kind != "approval" {
+		return
+	}
+	if len(req.Options) == 0 {
+		req.Options = []model.RequestOption{
+			{ID: elicitOptAccept, Name: "Allow once", Allow: true},
+			{ID: elicitOptAcceptSession, Name: "Allow this session", Allow: true},
+			{ID: elicitOptDecline, Name: "Decline", Allow: false},
+			{ID: elicitOptCancel, Name: "Cancel", Allow: false},
+		}
+		return
+	}
+	if slices.ContainsFunc(req.Options, func(opt model.RequestOption) bool { return opt.ID == elicitOptAcceptSession }) {
+		return
+	}
+	insertAt := 1
+	if idx := slices.IndexFunc(req.Options, func(opt model.RequestOption) bool { return opt.ID == elicitOptAccept }); idx >= 0 {
+		insertAt = idx + 1
+	} else {
+		insertAt = 0
+	}
+	req.Options = slices.Insert(req.Options, insertAt, model.RequestOption{
+		ID: elicitOptAcceptSession, Name: "Allow this session", Allow: true,
+	})
+}
+
 func (s *mcpElicitationState) response(answer model.Answer) object {
 	if s == nil || s.form == nil {
 		return object{"action": "cancel"}

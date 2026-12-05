@@ -1,0 +1,80 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  formatArgsLine,
+  looksLikeSecretKey,
+  parseMcpServersJson,
+  sanitizeMcpId,
+  splitArgsLine,
+} from "../src/features/plugins/mcpPresets.ts";
+
+test("parseMcpServersJson parses stdio and http entries and separates secret keys", () => {
+  const res = parseMcpServersJson(
+    JSON.stringify({
+      mcpServers: {
+        "Chrome DevTools": {
+          command: "npx",
+          args: ["-y", "chrome-devtools-mcp@latest", "--autoConnect"],
+          env: {
+            LOG_LEVEL: "info",
+            API_TOKEN: "tok-123",
+          },
+        },
+        github: {
+          url: "https://api.githubcopilot.com/mcp/",
+          headers: {
+            "X-MCP-Readonly": "true",
+            Authorization: "Bearer ghp_xxx",
+          },
+        },
+      },
+    }),
+  );
+  assert.ok(res.entries);
+  assert.equal(res.entries.length, 2);
+  const [chrome, github] = res.entries;
+  assert.equal(chrome.input.id, "chrome-devtools");
+  assert.equal(chrome.input.transport, "stdio");
+  assert.deepEqual(chrome.input.env, { LOG_LEVEL: "info" });
+  assert.deepEqual(chrome.input.secretEnv, { API_TOKEN: "tok-123" });
+  assert.deepEqual(chrome.secretKeys, ["API_TOKEN"]);
+
+  assert.equal(github.input.id, "github");
+  assert.equal(github.input.transport, "http");
+  assert.deepEqual(github.input.headers, { "X-MCP-Readonly": "true" });
+  assert.deepEqual(github.input.secretHeaders, {
+    Authorization: "Bearer ghp_xxx",
+  });
+  assert.deepEqual(github.secretKeys, ["Authorization"]);
+});
+
+test("parseMcpServersJson supports Codex mcp_servers key and rejects reserved lever ID", () => {
+  const ok = parseMcpServersJson(
+    JSON.stringify({
+      mcp_servers: {
+        cua: {
+          url: "http://127.0.0.1:9000/mcp",
+          http_headers: { "X-API-Key": "k" },
+        },
+      },
+    }),
+  );
+  assert.ok(ok.entries);
+  assert.equal(ok.entries[0].input.id, "cua");
+  assert.deepEqual(ok.entries[0].secretKeys, ["X-API-Key"]);
+
+  const reserved = parseMcpServersJson(
+    JSON.stringify({ mcpServers: { Lever: { command: "echo" } } }),
+  );
+  assert.equal(reserved.error, "reserved_id");
+});
+
+test("looksLikeSecretKey, sanitizeMcpId, and args line helpers handle edge cases", () => {
+  assert.equal(looksLikeSecretKey("DATABASE_URI"), true);
+  assert.equal(looksLikeSecretKey("Authorization"), true);
+  assert.equal(looksLikeSecretKey("PGAPPNAME"), false);
+  assert.equal(sanitizeMcpId("  --My Server! 2 "), "my-server-2");
+
+  const args = ["-y", "pkg", "--dir", "/path with spaces/dir", 'a"b'];
+  assert.deepEqual(splitArgsLine(formatArgsLine(args)), args);
+});

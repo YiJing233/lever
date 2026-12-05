@@ -173,6 +173,8 @@ func (q *peerRequest) adminInfo(_ http.ResponseWriter, r *http.Request) (any, er
 			return []model.ModelInfo{}, nil
 		}
 		return c.Models, nil
+	case "GET /peer/v1/mcp-servers":
+		return a.MCPServers(ctx)
 	case "GET /peer/v1/skills":
 		agentID := r.URL.Query().Get("agent")
 		var agentObj *model.Agent

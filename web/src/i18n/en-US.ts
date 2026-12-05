@@ -1874,6 +1874,9 @@ export const enUS = {
   "providers.autoCompact": "Auto-compact after",
   "providers.autoCompactHint":
     "100,000–1,000,000 tokens. Leave empty to use Claude’s default.",
+  "providers.chrome": "Chrome integration (--chrome)",
+  "providers.chromeHint":
+    "Pass --chrome when launching Claude Code so it can connect to the official Claude in Chrome extension. Takes effect on the next turn.",
   "providers.nativeTitles": "Native session titles",
   "providers.nativeTitlesHint":
     "Use session summaries reported by this runtime as conversation titles. When off, keep the opening message.",
@@ -3806,6 +3809,148 @@ export const enUS = {
   "plugins.openWorks": "Open Works",
   "plugins.openAutomations": "Open Loops",
   "plugins.subscriptions": "Subscriptions & updates",
+  "mcp.title": "MCP servers",
+  "mcp.subtitle":
+    "Configure external MCP servers once and inject them across Codex, Claude Code, ACP, and Pi per Agent.",
+  "mcp.count": "{{count}} server(s)",
+  "mcp.add": "Add server",
+  "mcp.addFirst": "Add MCP server",
+  "mcp.searchPlaceholder": "Search MCP servers…",
+  "mcp.emptyTitle": "No managed MCP servers yet",
+  "mcp.emptyDesc":
+    "Add Chrome DevTools, Agent Browser, Playwright, Cua Driver, or any custom Stdio / HTTP MCP server.",
+  "mcp.emptyFilteredTitle": "No matching MCP servers",
+  "mcp.emptyFilteredDesc": "Try adjusting your search query or status filter.",
+  "mcp.probe": "Probe tools",
+  "mcp.probing": "Probing…",
+  "mcp.probeNow": "Probe now",
+  "mcp.probeSummary": "{{count}} tools · {{tokens}} tokens · probed {{time}}",
+  "mcp.probeFailedAt": "Last probe failed · {{time}}",
+  "mcp.probeErrorBadge": "Probe failed",
+  "mcp.toolCountTokens": "{{count}} tools · {{tokens}} tokens",
+  "mcp.agentCount": "{{count}} Agent(s)",
+  "mcp.toggleServer": "Toggle MCP server {{name}}",
+  "mcp.toggleAgent": "Toggle {{server}} for {{agent}}",
+  "mcp.openDetail": "Open {{name}} details",
+  "mcp.runtimeUnsupported": "MCP disabled on runtime",
+  "mcp.transport.stdio": "Stdio (local command)",
+  "mcp.transport.http": "Streamable HTTP",
+  "mcp.category.browser": "Browser",
+  "mcp.category.computer": "Computer",
+  "mcp.category.dev": "Dev",
+  "mcp.preset.chromeDevtoolsDesc":
+    "Connect to your running Chrome browser via Chrome’s native remote debugging approval.",
+  "mcp.preset.chromeDevtoolsHint":
+    "Enable remote debugging in chrome://inspect/#remote-debugging before first use.",
+  "mcp.preset.agentBrowserDesc":
+    "Fast Rust CDP browser automation CLI by Vercel Labs with accessibility refs.",
+  "mcp.preset.agentBrowserHint":
+    "Requires `agent-browser` installed locally (`npm i -g agent-browser`).",
+  "mcp.preset.playwrightDesc":
+    "Official Playwright MCP server for cross-platform headless or headed browser control.",
+  "mcp.preset.cuaDriverDesc":
+    "Open-source native desktop computer-use driver from trycua/cua (MIT).",
+  "mcp.preset.cuaDriverHint":
+    "Install `cua-driver` externally and grant Accessibility & Screen Recording permissions to its own daemon.",
+  "mcp.preset.context7Desc":
+    "Fetch up-to-date library documentation and code snippets.",
+  "mcp.preset.githubDesc":
+    "Remote GitHub MCP endpoint over Streamable HTTP (requires Authorization token).",
+  "mcp.preset.added": "Added",
+  "mcp.preset.add": "Add",
+  "mcp.preset.addCopy": "Add copy",
+  "mcp.preset.configure": "Configure",
+  "mcp.preset.customize": "Customize",
+  "mcp.dialog.addTitle": "Add MCP server",
+  "mcp.dialog.addDesc":
+    "Start from a preset, paste a standard mcpServers JSON snippet, or fill in the connection form.",
+  "mcp.dialog.editTitle": "Edit MCP server",
+  "mcp.dialog.editDesc":
+    "Existing secrets are preserved unless replaced or deleted. Changes take effect on the next turn.",
+  "mcp.dialog.mode": "Add method",
+  "mcp.dialog.modePresets": "Presets",
+  "mcp.dialog.modeJson": "Paste JSON",
+  "mcp.dialog.modeForm": "Form",
+  "mcp.json.label": "Standard mcpServers JSON",
+  "mcp.json.preview": "Preview ({{count}} server(s))",
+  "mcp.json.exists": "ID already exists",
+  "mcp.json.detectedSecrets": "Stored in private 0600 file: {{keys}}",
+  "mcp.json.import": "Import ({{count}})",
+  "mcp.json.err.empty": "Paste a JSON object containing one or more MCP servers.",
+  "mcp.json.err.invalid_json": "Invalid JSON syntax.",
+  "mcp.json.err.invalid_shape": "Expected a JSON object.",
+  "mcp.json.err.invalid_entry": "Each server entry must be a JSON object.",
+  "mcp.json.err.invalid_id": "Each server key must produce a unique alphanumeric ID.",
+  "mcp.json.err.reserved_id": "\"lever\" is reserved for Lever’s built-in MCP server.",
+  "mcp.json.err.missing_transport": "Each entry needs either `command` (stdio) or `url` (http).",
+  "mcp.json.err.invalid_url": "HTTP server `url` must start with http:// or https://.",
+  "mcp.form.name": "Display name",
+  "mcp.form.id": "Server ID (a-z, 0-9, -, _)",
+  "mcp.form.transport": "Transport",
+  "mcp.form.command": "Command",
+  "mcp.form.args": "Arguments",
+  "mcp.form.url": "Endpoint URL",
+  "mcp.form.env": "Environment variables",
+  "mcp.form.headers": "HTTP headers",
+  "mcp.form.addPair": "Add row",
+  "mcp.form.noPairs": "No variables or headers configured.",
+  "mcp.form.key": "Key",
+  "mcp.form.value": "Value",
+  "mcp.form.secret": "Secret",
+  "mcp.form.valuePlaceholder": "Value",
+  "mcp.form.secretPlaceholder": "Secret value (0600 file)",
+  "mcp.form.secretSavedPlaceholder": "Saved — leave blank to keep",
+  "mcp.form.secretStorageHint":
+    "Secret values are stored in private 0600 files outside SQLite and never sent back to the UI.",
+  "mcp.form.create": "Create server",
+  "mcp.detail.connection": "Connection & credentials",
+  "mcp.detail.secretStored": "Saved (hidden)",
+  "mcp.detail.bridgeNote":
+    "Runtimes without native HTTP MCP support automatically connect through `lever --mcp-http-bridge`.",
+  "mcp.detail.tools": "Tools & context overhead",
+  "mcp.detail.notProbed": "Not probed yet. Run a probe on demand to inspect tools and estimate prompt tokens.",
+  "mcp.detail.searchTools": "Filter tools…",
+  "mcp.detail.noTools": "No tools found.",
+  "mcp.detail.tokenBudgetHint":
+    "Large tool schemas increase per-turn context usage and may exceed tight ACP inline budgets (such as Antigravity). Enable only on Agents that need this server.",
+  "mcp.detail.agents": "Enabled Agents",
+  "mcp.detail.noAgents": "No active Agents yet.",
+  "mcp.detail.nextTurnHint":
+    "Enabling or editing an MCP server rotates idle resident processes so changes apply cleanly on the next turn.",
+  "mcp.delete.title": "Delete {{name}}?",
+  "mcp.delete.desc": "This removes the server definition and its private secret file.",
+  "mcp.delete.descWithAgents":
+    "This removes the server definition, its private secret file, and detaches it from {{count}} Agent(s).",
+  "mcp.toast.created": "Added MCP server {{name}}",
+  "mcp.toast.updated": "Updated MCP server {{name}}",
+  "mcp.toast.imported": "Imported {{count}} MCP server(s)",
+  "mcp.toast.deleted": "Deleted MCP server",
+  "mcp.toast.probeOk": "{{name}}: {{count}} tool(s) discovered",
+  "mcp.error.nameRequired": "Enter a display name.",
+  "mcp.error.invalidId": "Enter a valid ID starting with a-z or 0-9.",
+  "mcp.error.reservedId": "\"lever\" is reserved for Lever’s built-in MCP server.",
+  "mcp.error.duplicateId": "An MCP server with ID \"{{id}}\" already exists.",
+  "mcp.error.commandRequired": "Enter an executable command.",
+  "mcp.error.invalidUrl": "Enter a valid http:// or https:// URL.",
+  "mcp.error.keyRequired": "Key name cannot be empty.",
+  "mcp.error.duplicateKey": "Duplicate key \"{{key}}\".",
+  "mcp.profile.title": "MCP tools (Lever-managed)",
+  "mcp.profile.totalTokens": "{{tokens}} tokens",
+  "mcp.profile.empty":
+    "No managed MCP servers configured yet. Add them in Plugins → MCP servers.",
+  "mcp.profile.globallyOff": "Globally off",
+  "mcp.profile.hintCodex":
+    "Codex injects enabled servers via per-thread `mcp_servers.<id>` overrides (native stdio and HTTP). Changes apply on the next turn.",
+  "mcp.profile.hintClaude":
+    "Claude Code loads enabled servers via `--mcp-config` and caches non-Lever elicitation session grants while resident. Changes rotate the resident process on the next turn.",
+  "mcp.profile.hintAntigravity":
+    "Antigravity receives enabled servers via ACP `session/new` (native stdio and HTTP). Keep enabled servers focused to stay within Antigravity’s tool schema budget.",
+  "mcp.profile.hintPi":
+    "Pi registers enabled servers via `pi.registerMcpServer` (or `--pi-mcp-tool` bridge on older builds); HTTP servers bridge over `lever --mcp-http-bridge`.",
+  "mcp.profile.hintAcp":
+    "ACP runtimes receive enabled servers via `session/new`. When HTTP MCP is unadvertised, HTTP servers bridge automatically over `lever --mcp-http-bridge`.",
+  "mcp.profile.hintUnsupported":
+    "MCP is disabled on the selected runtime (for example `--no-mcp` or `--no-tools`).",
   "plugins.subscriptionsSubtitle":
     "Manage auto/manual update policies and rollbacks for Git plugins; command changes always require review.",
   "plugins.gitTracked": "Git-tracked plugins",

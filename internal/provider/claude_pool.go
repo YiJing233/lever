@@ -26,6 +26,7 @@ type claudeLaunchSpec struct {
 	ManagedProfile    bool
 	AutoCompactWindow int
 	IdleCompaction    string
+	Chrome            bool
 	Entrypoint        string
 	Model             string
 	Effort            string
@@ -43,6 +44,7 @@ func newClaudeLaunchSpec(in Input, executablePath, cwd, entrypoint string, addDi
 		ManagedProfile:    in.Provider.ManagedProfile,
 		AutoCompactWindow: in.Provider.AutoCompactWindow,
 		IdleCompaction:    in.Provider.IdleCompaction,
+		Chrome:            in.Provider.Chrome,
 		Entrypoint:        entrypoint,
 		Model:             in.Selection.Model,
 		Effort:            in.Selection.Effort,
@@ -71,6 +73,8 @@ type claudeResident struct {
 	mcpRelay          *claudeMCPRelay
 	cliRelay          *agentCLIRelay
 	reqSeq            atomic.Uint64
+	grantsMu          sync.Mutex
+	elicitationGrants map[string]bool
 	closeOnce         sync.Once
 }
 
@@ -83,6 +87,27 @@ func (r *claudeResident) matchesSpec(spec any) bool {
 
 func (r *claudeResident) matches(filter EvictFilter) bool {
 	return matchesEvictScope(filter, r.agentID, r.providerID, r.cwd, r.addDirs)
+}
+
+func (r *claudeResident) hasElicitationGrant(key string) bool {
+	if r == nil || key == "" {
+		return false
+	}
+	r.grantsMu.Lock()
+	defer r.grantsMu.Unlock()
+	return r.elicitationGrants[key]
+}
+
+func (r *claudeResident) grantElicitation(key string) {
+	if r == nil || key == "" {
+		return
+	}
+	r.grantsMu.Lock()
+	if r.elicitationGrants == nil {
+		r.elicitationGrants = map[string]bool{}
+	}
+	r.elicitationGrants[key] = true
+	r.grantsMu.Unlock()
 }
 
 func (r *claudeResident) nextRequestID(kind string) string {
@@ -245,22 +270,30 @@ func (r *claudeMCPRelay) endpoint() (rawURL, token string) {
 	return "http://" + r.addr + "/mcp", r.secret
 }
 
-func newClaudeMCPRelay(assets, upstreamURL, upstreamToken string) (*claudeMCPRelay, error) {
+func newClaudeMCPRelay(assets, upstreamURL, upstreamToken string, servers ...ManagedMCPServer) (*claudeMCPRelay, error) {
 	if assets != "" {
 		if err := os.MkdirAll(assets, 0700); err != nil {
 			return nil, err
 		}
 	}
-	relay, err := newHTTPMCPRelay(upstreamURL, upstreamToken)
-	if err != nil {
-		return nil, err
+	var relay *claudeMCPRelay
+	var leverEntry object
+	if upstreamURL != "" {
+		var err error
+		relay, err = newHTTPMCPRelay(upstreamURL, upstreamToken)
+		if err != nil {
+			return nil, err
+		}
+		rawURL, secret := relay.endpoint()
+		leverEntry = object{
+			"type":    "http",
+			"url":     rawURL,
+			"headers": object{"Authorization": "Bearer " + secret},
+		}
+	} else {
+		relay = &claudeMCPRelay{}
 	}
-	rawURL, secret := relay.endpoint()
-	config := object{"mcpServers": object{"lever": object{
-		"type":    "http",
-		"url":     rawURL,
-		"headers": object{"Authorization": "Bearer " + secret},
-	}}}
+	config := object{"mcpServers": claudeMCPServersConfig(leverEntry, servers)}
 	relay.configPath = filepath.Join(assets, "mcp-relay-"+uuid.NewString()+".json")
 	if err := os.WriteFile(relay.configPath, []byte(pretty(config)), 0600); err != nil {
 		relay.close()
@@ -270,6 +303,9 @@ func newClaudeMCPRelay(assets, upstreamURL, upstreamToken string) (*claudeMCPRel
 }
 
 func (r *claudeMCPRelay) set(upstreamURL, upstreamToken string) error {
+	if r.server == nil {
+		return nil
+	}
 	parsed, err := url.Parse(upstreamURL)
 	if err != nil {
 		return err

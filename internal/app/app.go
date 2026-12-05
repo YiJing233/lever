@@ -449,6 +449,10 @@ func (a *App) saveAgentLocked(ctx context.Context, agent model.Agent, afterSave 
 	if err != nil {
 		return agent, err
 	}
+	p.MCPServers, err = normalizeProfileMCPServers(p.MCPServers)
+	if err != nil {
+		return agent, err
+	}
 	if len(p.Skills) > 0 && !provider.ConfiguredCapabilities(config).Skills {
 		return agent, invalid("This runtime does not support Agent skill directories")
 	}

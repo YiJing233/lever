@@ -727,6 +727,7 @@ func codex(ctx context.Context, in Input, sink Sink) (err error) {
 		} else if in.MCPURL != "" {
 			config["mcp_servers.lever"] = object{"url": in.MCPURL, "http_headers": object{"Authorization": "Bearer " + in.MCPToken}}
 		}
+		applyCodexMCPServers(config, in.MCPServers)
 		params := object{"cwd": cwd, "approvalPolicy": approval, "approvalsReviewer": reviewer, "sandbox": sandbox, "config": config}
 		if in.Selection.Model != "" {
 			params["model"] = in.Selection.Model

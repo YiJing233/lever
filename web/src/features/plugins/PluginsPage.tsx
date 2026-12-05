@@ -73,6 +73,8 @@ import { PluginTaskSourcesPanel } from "./PluginTaskSourcesPanel";
 import { PluginEventSourcesPanel } from "./PluginEventSourcesPanel";
 import { PluginViewsPanel } from "./PluginViewsPanel";
 import { PluginSubscriptionsView } from "./PluginSubscriptionsView";
+import { McpServersView } from "./McpServersView";
+import { mcpServersQuery } from "./mcpQuery";
 import { groupPlugins, pluginKindLabel } from "./pluginGroups";
 import "./plugins.css";
 import "@/components/workbench/catalog.css";
@@ -89,6 +91,7 @@ const filterOptionClass =
 
 const policyValues = ["inherit", "auto", "notify", "manual"] as const;
 const SUBSCRIPTIONS_VIEW = "__subscriptions__";
+const MCP_VIEW = "__mcp__";
 const defaultUpdateSettings: UpdateSettings = {
   mode: "notify",
   interval: "6h",
@@ -146,10 +149,13 @@ export default function PluginsPage({
   );
 
   const subscriptionsActive = selected === SUBSCRIPTIONS_VIEW;
-  const plugin = subscriptionsActive
-    ? undefined
-    : plugins.data?.find((item) => item.id === selected);
-  const inOverview = !plugin && !subscriptionsActive;
+  const mcpActive = selected === MCP_VIEW;
+  const mcpServers = useQuery(mcpServersQuery);
+  const plugin =
+    subscriptionsActive || mcpActive
+      ? undefined
+      : plugins.data?.find((item) => item.id === selected);
+  const inOverview = !plugin && !subscriptionsActive && !mcpActive;
 
   const taskSources = useTaskSources(inOverview);
   const automations = useQuery({ ...automationsQuery, enabled: inOverview });
@@ -407,6 +413,16 @@ export default function PluginsPage({
     if (compact) setSidebar(false);
   }
 
+  function showMcp() {
+    if (inOverview) {
+      listReturn.current = { top: scroll.current?.scrollTop ?? 0 };
+      setDetailSearch(overviewSearch);
+    }
+    scroll.current?.scrollTo({ top: 0 });
+    setSelected(MCP_VIEW);
+    if (compact) setSidebar(false);
+  }
+
   const checkAllUpdates = () => {
     checks.forEach((c) => void c.refetch());
   };
@@ -448,6 +464,8 @@ export default function PluginsPage({
           groups={indexGroups}
           selected={plugin?.id}
           subscriptionsActive={subscriptionsActive}
+          mcpActive={mcpActive}
+          mcpCount={mcpServers.data?.length ?? 0}
           updateCount={updatesCount}
           updateSettings={updateSettings}
           signalFor={signalFor}
@@ -464,6 +482,7 @@ export default function PluginsPage({
           onSelect={openPlugin}
           onOverview={showOverview}
           onSubscriptions={showSubscriptions}
+          onMcp={showMcp}
           open={sidebar}
           onOpenChange={setSidebar}
           compact={compact}
@@ -720,6 +739,14 @@ export default function PluginsPage({
             </Empty>
           )}
         </section>
+
+        {mcpActive && (
+          <McpServersView
+            agents={agents}
+            providers={providers.data ?? []}
+            onBack={showOverview}
+          />
+        )}
 
         {subscriptionsActive && (
           <PluginSubscriptionsView

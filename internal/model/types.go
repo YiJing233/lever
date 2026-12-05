@@ -246,6 +246,7 @@ type Profile struct {
 	Permission               AgentPermissionPolicy `json:"permission" tstype:"'' | 'ask' | 'auto' | 'full_access' | 'read_only'"`
 	Skills                   []string              `json:"skills"`
 	DisabledSkills           []string              `json:"disabledSkills,omitempty"`
+	MCPServers               []string              `json:"mcpServers,omitempty"`
 	BrowserUse               bool                  `json:"browserUse,omitempty"`
 	DelegationPolicy         DelegationPolicy      `json:"delegationPolicy,omitempty" tstype:"'' | 'none' | 'all' | 'selected'"`
 	Delegations              []DelegationRule      `json:"delegations"`
@@ -485,6 +486,7 @@ type Provider struct {
 	ShadowHome        string            `json:"shadowHome,omitempty"`
 	AutoCompactWindow int               `json:"autoCompactWindow,omitempty"`
 	IdleCompaction    string            `json:"idleCompaction,omitempty"`
+	Chrome            bool              `json:"chrome,omitempty"`
 	NativeTitles      *bool             `json:"nativeTitles,omitempty"`
 	AuthMethod        string            `json:"authMethod,omitempty"`
 	GCPProject        string            `json:"gcpProject,omitempty"`
@@ -505,8 +507,63 @@ type ProviderType struct {
 	ShadowHome          bool     `json:"shadowHome,omitempty"`
 	AutoCompactWindow   bool     `json:"autoCompactWindow,omitempty"`
 	IdleCompactionModes []string `json:"idleCompactionModes,omitempty"`
+	Chrome              bool     `json:"chrome,omitempty"`
 	NativeTitles        bool     `json:"nativeTitles,omitempty"`
 	AuthMethods         []string `json:"authMethods,omitempty"`
+}
+
+// MCPToolSummary summarizes one tool discovered during an on-demand MCP probe.
+type MCPToolSummary struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	Tokens      int    `json:"tokens,omitempty"`
+}
+
+// MCPProbeResult records the latest on-demand tool discovery attempt for a managed MCP server.
+type MCPProbeResult struct {
+	OK              bool             `json:"ok"`
+	ProbedAt        string           `json:"probedAt"`
+	Error           string           `json:"error,omitempty"`
+	ToolCount       int              `json:"toolCount"`
+	EstimatedTokens int              `json:"estimatedTokens"`
+	Tools           []MCPToolSummary `json:"tools,omitempty"`
+}
+
+// MCPServer is a Lever-managed external MCP server definition. Secret values are
+// stored in private 0600 files outside SQLite and are never returned to clients.
+type MCPServer struct {
+	ID               string            `json:"id"`
+	Name             string            `json:"name"`
+	Transport        string            `json:"transport" tstype:"'stdio' | 'http'"`
+	Enabled          bool              `json:"enabled"`
+	Command          string            `json:"command,omitempty"`
+	Args             []string          `json:"args,omitempty"`
+	Env              map[string]string `json:"env,omitempty"`
+	SecretEnvKeys    []string          `json:"secretEnvKeys,omitempty"`
+	URL              string            `json:"url,omitempty"`
+	Headers          map[string]string `json:"headers,omitempty"`
+	SecretHeaderKeys []string          `json:"secretHeaderKeys,omitempty"`
+	Probe            *MCPProbeResult   `json:"probe,omitempty"`
+	CreatedAt        string            `json:"createdAt"`
+	UpdatedAt        string            `json:"updatedAt"`
+}
+
+// MCPServerInput creates or updates a Lever-managed MCP server. Omitted or empty
+// values in SecretEnv/SecretHeaders preserve previously saved secrets unless the
+// key is listed in ClearSecrets.
+type MCPServerInput struct {
+	ID            string            `json:"id"`
+	Name          string            `json:"name"`
+	Transport     string            `json:"transport" tstype:"'stdio' | 'http'"`
+	Enabled       bool              `json:"enabled"`
+	Command       string            `json:"command,omitempty"`
+	Args          []string          `json:"args,omitempty"`
+	Env           map[string]string `json:"env,omitempty"`
+	SecretEnv     map[string]string `json:"secretEnv,omitempty"`
+	ClearSecrets  []string          `json:"clearSecrets,omitempty"`
+	URL           string            `json:"url,omitempty"`
+	Headers       map[string]string `json:"headers,omitempty"`
+	SecretHeaders map[string]string `json:"secretHeaders,omitempty"`
 }
 
 // BrowserUseTab describes one open page tab in Lever's shared host Chromium instance.

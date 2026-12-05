@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"strings"
 	"sync"
 	"syscall"
 
@@ -25,18 +26,32 @@ const (
 	mcpTokenEnv  = "LEVER_MCP_TOKEN"
 )
 
-// MCPStdioHelper bridges an ACP runtime's baseline stdio MCP transport to
-// Lever's per-execution loopback Streamable HTTP MCP endpoint.
+// MCPStdioHelper bridges an ACP/Pi runtime's stdio MCP transport to either
+// Lever's per-execution loopback Streamable HTTP MCP endpoint or a managed
+// external Streamable HTTP MCP server.
 func MCPStdioHelper() bool {
-	if len(os.Args) != 2 || (os.Args[1] != mcpStdioFlag && os.Args[1] != piToolFlag) {
+	if len(os.Args) != 2 || (os.Args[1] != mcpStdioFlag && os.Args[1] != mcpHTTPBridgeFlag && os.Args[1] != piToolFlag) {
 		return false
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	var err error
-	if os.Args[1] == piToolFlag {
+	switch os.Args[1] {
+	case piToolFlag:
 		err = piMCPTool(ctx, os.Getenv(mcpURLEnv), os.Getenv(mcpTokenEnv), os.Stdin, os.Stdout)
-	} else {
+	case mcpHTTPBridgeFlag:
+		rawURL := os.Getenv(mcpBridgeURLEnv)
+		rawHeaders := os.Getenv(mcpBridgeHeadersEnv)
+		_ = os.Unsetenv(mcpBridgeURLEnv)
+		_ = os.Unsetenv(mcpBridgeHeadersEnv)
+		var headers map[string]string
+		if strings.TrimSpace(rawHeaders) != "" {
+			if err = json.Unmarshal([]byte(rawHeaders), &headers); err != nil {
+				break
+			}
+		}
+		err = bridgeRemoteHTTPMCPStdio(ctx, rawURL, headers, &mcp.StdioTransport{})
+	default:
 		err = bridgeMCPStdio(ctx, os.Getenv(mcpURLEnv), os.Getenv(mcpTokenEnv), &mcp.StdioTransport{})
 	}
 	if err != nil {
@@ -82,7 +97,7 @@ func validateLoopbackMCPURL(rawURL string) error {
 
 type mcpBridgeRoundTripper struct {
 	base            http.RoundTripper
-	token           string
+	headers         map[string]string
 	mu              sync.Mutex
 	protocolVersion string
 }
@@ -95,7 +110,9 @@ func (t *mcpBridgeRoundTripper) setProtocolVersion(version string) {
 
 func (t *mcpBridgeRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	out := req.Clone(req.Context())
-	out.Header.Set("Authorization", "Bearer "+t.token)
+	for k, v := range t.headers {
+		out.Header.Set(k, v)
+	}
 	if out.Header.Get("MCP-Protocol-Version") == "" {
 		t.mu.Lock()
 		version := t.protocolVersion
@@ -114,13 +131,28 @@ func loopbackMCPTransport(rawURL, token string) (*mcp.StreamableClientTransport,
 	if token == "" {
 		return nil, nil, errors.New("MCP bridge requires an execution capability token")
 	}
-	rt := &mcpBridgeRoundTripper{
-		base:  &http.Transport{DisableKeepAlives: true},
-		token: token,
+	return newHTTPMCPTransport(rawURL, map[string]string{"Authorization": "Bearer " + token}, true)
+}
+
+func remoteHTTPMCPTransport(rawURL string, headers map[string]string) (*mcp.StreamableClientTransport, *mcpBridgeRoundTripper, error) {
+	if err := validateBridgeHTTPURL(rawURL); err != nil {
+		return nil, nil, err
 	}
-	httpClient := &http.Client{
-		Transport:     rt,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	return newHTTPMCPTransport(rawURL, headers, false)
+}
+
+func newHTTPMCPTransport(rawURL string, headers map[string]string, blockRedirects bool) (*mcp.StreamableClientTransport, *mcpBridgeRoundTripper, error) {
+	copied := make(map[string]string, len(headers))
+	for k, v := range headers {
+		copied[k] = v
+	}
+	rt := &mcpBridgeRoundTripper{
+		base:    &http.Transport{DisableKeepAlives: true},
+		headers: copied,
+	}
+	httpClient := &http.Client{Transport: rt}
+	if blockRedirects {
+		httpClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	}
 	return &mcp.StreamableClientTransport{
 		Endpoint:             rawURL,
@@ -135,6 +167,18 @@ func bridgeMCPStdio(ctx context.Context, rawURL, token string, local mcp.Transpo
 	if err != nil {
 		return err
 	}
+	return bridgeTransportStdio(ctx, transport, rt, local)
+}
+
+func bridgeRemoteHTTPMCPStdio(ctx context.Context, rawURL string, headers map[string]string, local mcp.Transport) error {
+	transport, rt, err := remoteHTTPMCPTransport(rawURL, headers)
+	if err != nil {
+		return err
+	}
+	return bridgeTransportStdio(ctx, transport, rt, local)
+}
+
+func bridgeTransportStdio(ctx context.Context, transport *mcp.StreamableClientTransport, rt *mcpBridgeRoundTripper, local mcp.Transport) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	stdioConn, err := local.Connect(ctx)

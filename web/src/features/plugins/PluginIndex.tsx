@@ -6,7 +6,7 @@ import {
   type KeyboardEvent,
 } from "react";
 import { useTranslation } from "react-i18next";
-import { ChevronRight, Rss, Search, X } from "lucide-react";
+import { ChevronRight, Plug, Rss, Search, X } from "lucide-react";
 import type { Plugin, UpdateSettings } from "@/api/types.gen";
 import { Button } from "@/components/ui/button";
 import {
@@ -49,6 +49,8 @@ export function PluginIndex({
   groups,
   selected,
   subscriptionsActive,
+  mcpActive,
+  mcpCount,
   updateCount,
   updateSettings,
   signalFor,
@@ -59,6 +61,7 @@ export function PluginIndex({
   onSelect,
   onOverview,
   onSubscriptions,
+  onMcp,
   open,
   onOpenChange,
   compact,
@@ -67,6 +70,8 @@ export function PluginIndex({
   groups: PluginGroup[];
   selected?: string;
   subscriptionsActive?: boolean;
+  mcpActive?: boolean;
+  mcpCount: number;
   updateCount: number;
   updateSettings: UpdateSettings;
   signalFor: (plugin: Plugin) => PluginSignal;
@@ -77,6 +82,7 @@ export function PluginIndex({
   onSelect: (id: string, trigger: HTMLElement) => void;
   onOverview: () => void;
   onSubscriptions: () => void;
+  onMcp: () => void;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   compact: boolean;
@@ -234,35 +240,54 @@ export function PluginIndex({
       label={t("nav.plugins")}
       overviewLabel={t("plugins.allPlugins")}
       count={total}
-      current={!selected && !subscriptionsActive}
+      current={!selected && !subscriptionsActive && !mcpActive}
       onOverview={onOverview}
       topItems={
-        <Button
-          variant="ghost"
-          className="sidebar-nav-item"
-          aria-current={subscriptionsActive ? "page" : undefined}
-          onClick={onSubscriptions}
-        >
-          <Rss data-icon="inline-start" className="text-muted-foreground" />
-          <span className="min-w-0 flex-1 truncate text-start">
-            {t("plugins.subscriptions")}
-          </span>
-          {updateCount > 0 ? (
-            <span
-              className="plugins-sidebar-badge tabular-nums"
-              aria-hidden="true"
-            >
-              {updateCount}
+        <>
+          <Button
+            variant="ghost"
+            className="sidebar-nav-item"
+            aria-current={mcpActive ? "page" : undefined}
+            onClick={onMcp}
+          >
+            <Plug data-icon="inline-start" className="text-muted-foreground" />
+            <span className="min-w-0 flex-1 truncate text-start">
+              {t("mcp.title")}
             </span>
-          ) : (
             <span
               className="text-[11px] text-muted-foreground tabular-nums"
               aria-hidden="true"
             >
-              {subscriptionCount}
+              {mcpCount}
             </span>
-          )}
-        </Button>
+          </Button>
+          <Button
+            variant="ghost"
+            className="sidebar-nav-item"
+            aria-current={subscriptionsActive ? "page" : undefined}
+            onClick={onSubscriptions}
+          >
+            <Rss data-icon="inline-start" className="text-muted-foreground" />
+            <span className="min-w-0 flex-1 truncate text-start">
+              {t("plugins.subscriptions")}
+            </span>
+            {updateCount > 0 ? (
+              <span
+                className="plugins-sidebar-badge tabular-nums"
+                aria-hidden="true"
+              >
+                {updateCount}
+              </span>
+            ) : (
+              <span
+                className="text-[11px] text-muted-foreground tabular-nums"
+                aria-hidden="true"
+              >
+                {subscriptionCount}
+              </span>
+            )}
+          </Button>
+        </>
       }
       search={
         <InputGroup className="sidebar-search-control mb-2 shrink-0">
