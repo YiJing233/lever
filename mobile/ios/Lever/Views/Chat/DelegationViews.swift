@@ -769,11 +769,15 @@ struct DelegationPeekSheetView: View {
                                     lazySteps: store.runSteps(deviceId: data.effectiveDeviceId, runId: run.id),
                                     isLoadingSteps: store.isLoadingRunSteps(deviceId: data.effectiveDeviceId, runId: run.id),
                                     onLoadSteps: { runId in
+                                        let wantFull = run.status == "completed" && run.continued != true && RunResponseBreakdown.hasMultipleTextItems(in: run)
+                                        let textIds = RunResponseBreakdown.visibleTextItemIDs(in: run)
                                         Task {
                                             await store.loadRunSteps(
                                                 deviceId: data.effectiveDeviceId,
                                                 runId: runId,
-                                                expectedCount: run.stepCount ?? 0
+                                                expectedCount: run.stepCount ?? 0,
+                                                requireFullTimeline: wantFull,
+                                                requiredTextIds: textIds
                                             )
                                         }
                                     },

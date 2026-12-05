@@ -1781,19 +1781,37 @@ extension LeverStore {
         loadingRunStepsKeys.contains(runStepsKey(deviceId: deviceId, runId: runId))
     }
 
-    /// Lazily fetches intermediate tool/reasoning steps for a single run when the user taps
-    /// `> N 个执行步骤`, caching the result in memory and SQLite WAL for 0ms re-expansion.
-    func loadRunSteps(deviceId: String, runId: String, expectedCount: Int = 0) async {
+    /// Lazily fetches intermediate tool/reasoning/text timeline items for a single run when the user
+    /// expands the collapsed work pill, caching the result in memory and SQLite WAL for 0ms re-expansion.
+    func loadRunSteps(
+        deviceId: String,
+        runId: String,
+        expectedCount: Int = 0,
+        requireFullTimeline: Bool = false,
+        requiredTextIds: Set<String> = []
+    ) async {
         let revision = workspaceRevision
         let key = runStepsKey(deviceId: deviceId, runId: runId)
-        let target = max(1, expectedCount)
-        if let existing = runStepsByKey[key], existing.count >= target {
+        let nativeOwner = hasNativeOwner(deviceId)
+        let wantFullTimeline = requireFullTimeline && nativeOwner
+        if let existing = runStepsByKey[key],
+           RunResponseBreakdown.satisfiesExpectedSteps(
+               existing,
+               expectedCount: expectedCount,
+               requireFullTimeline: wantFullTimeline,
+               requiredTextIds: requiredTextIds
+           ) {
             return
         }
         if let cached = await db.steps(device: deviceId, run: runId), !cached.isEmpty {
             guard revision == workspaceRevision else { return }
             runStepsByKey[key] = cached
-            if cached.count >= target {
+            if RunResponseBreakdown.satisfiesExpectedSteps(
+                cached,
+                expectedCount: expectedCount,
+                requireFullTimeline: wantFullTimeline,
+                requiredTextIds: requiredTextIds
+            ) {
                 return
             }
         }
@@ -1802,12 +1820,12 @@ extension LeverStore {
         defer { loadingRunStepsKeys.remove(key) }
 
         var fetched: [RunItem]?
-        if hasNativeOwner(deviceId) {
+        if nativeOwner {
             if let envelope: PeerHistory.RunEnvelope = try? await bridge.request(
                 "GET",
                 path: "\(sPath)/nodes/\(deviceId)/runs/\(urlEncode(runId))"
             ) {
-                fetched = (envelope.run.items ?? []).filter { $0.kind != "text" && $0.kind != "user" }
+                fetched = envelope.run.items ?? []
             }
         }
         if fetched == nil {

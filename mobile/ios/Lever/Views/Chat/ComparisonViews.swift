@@ -537,8 +537,16 @@ struct ComparisonCardView: View {
                                 lazySteps: store.runSteps(deviceId: deviceId, runId: item.run.id),
                                 isLoadingSteps: store.isLoadingRunSteps(deviceId: deviceId, runId: item.run.id),
                                 onLoadSteps: { rid in
+                                    let wantFull = item.run.status == "completed" && item.run.continued != true && RunResponseBreakdown.hasMultipleTextItems(in: item.run)
+                                    let textIds = RunResponseBreakdown.visibleTextItemIDs(in: item.run)
                                     Task {
-                                        await store.loadRunSteps(deviceId: deviceId, runId: rid, expectedCount: item.run.stepCount ?? 0)
+                                        await store.loadRunSteps(
+                                            deviceId: deviceId,
+                                            runId: rid,
+                                            expectedCount: item.run.stepCount ?? 0,
+                                            requireFullTimeline: wantFull,
+                                            requiredTextIds: textIds
+                                        )
                                     }
                                 },
                                 onAnswer: { req, ans, allowRun in

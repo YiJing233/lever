@@ -1454,8 +1454,16 @@ struct ChatDetailView: View {
                 isLoadingSteps: item.isLoadingSteps,
                 onLoadSteps: { runId in
                     let expected = run.stepCount ?? 0
+                    let wantFull = run.status == "completed" && run.continued != true && RunResponseBreakdown.hasMultipleTextItems(in: run)
+                    let textIds = RunResponseBreakdown.visibleTextItemIDs(in: run)
                     Task {
-                        await store.loadRunSteps(deviceId: route.deviceId, runId: runId, expectedCount: expected)
+                        await store.loadRunSteps(
+                            deviceId: route.deviceId,
+                            runId: runId,
+                            expectedCount: expected,
+                            requireFullTimeline: wantFull,
+                            requiredTextIds: textIds
+                        )
                     }
                 },
                 onAnswer: { req, ans, allowRun in

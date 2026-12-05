@@ -1548,7 +1548,8 @@ extension LeverStore {
                 if idx > 0, let inp = run.text?.trimmingCharacters(in: .whitespacesAndNewlines), !inp.isEmpty {
                     previewLines.append(TopicPreviewLine(id: "u:\(run.id)", isUser: true, text: inp))
                 }
-                for item in run.items ?? [] {
+                let reqsById = Dictionary(reqs.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+                for item in RunResponseBreakdown.visibleContentItems(for: run, requestsById: reqsById) {
                     if item.kind == "user" {
                         let txt = item.displayText.trimmingCharacters(in: .whitespacesAndNewlines)
                         if !txt.isEmpty {

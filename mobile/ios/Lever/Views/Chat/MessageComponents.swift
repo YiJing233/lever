@@ -96,37 +96,36 @@ struct RunTurnView: View, Equatable {
         Dictionary(requests.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
     }
 
-    private var contentItems: [RunItem] {
-        let reqs = requestsById
-        return (run.items ?? []).filter { item in
-            if item.kind == "question" {
-                return reqs[item.id] != nil
-            }
-            return (item.kind == "text" || item.kind == "user")
-                && (!item.displayText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !item.displayAttachments.isEmpty)
-        }
-    }
-
-    private var lastTextItemId: String? {
-        contentItems.last(where: { $0.kind == "text" })?.id
-    }
-
-    private var anchoredRequestIds: Set<String> {
-        Set(contentItems.filter { $0.kind == "question" }.map(\.id))
+    private var breakdown: RunResponseBreakdown {
+        RunResponseBreakdown.build(
+            run: run,
+            effectiveStatus: effectiveStatus,
+            requestsById: requestsById,
+            hasDelegatedRuns: !delegatedRuns.isEmpty,
+            lazySteps: lazySteps
+        )
     }
 
     private static func isResolvedQuestion(_ req: ArchiveRecord) -> Bool {
         req.status != "pending" && req.type == "question" && !(req.questions ?? []).isEmpty
     }
 
-    private var unanchoredResolvedQuestions: [ArchiveRecord] {
-        let anchored = anchoredRequestIds
-        return requests.filter { !anchored.contains($0.id) && Self.isResolvedQuestion($0) }
+    private func unanchoredResolvedQuestions(anchored: Set<String>) -> [ArchiveRecord] {
+        requests.filter { !anchored.contains($0.id) && Self.isResolvedQuestion($0) }
     }
 
-    private var unanchoredTrailingRequests: [ArchiveRecord] {
-        let anchored = anchoredRequestIds
-        return requests.filter { !anchored.contains($0.id) && !Self.isResolvedQuestion($0) }
+    private func unanchoredTrailingRequests(anchored: Set<String>) -> [ArchiveRecord] {
+        requests.filter { !anchored.contains($0.id) && !Self.isResolvedQuestion($0) }
+    }
+
+    private static func workSummaryLabel(toolCount: Int, textCount: Int) -> String {
+        if toolCount > 0 && textCount > 0 {
+            return "\(toolCount) 个步骤 · \(textCount) 条输出"
+        }
+        if toolCount > 0 {
+            return "\(toolCount) 个执行步骤"
+        }
+        return "\(textCount) 条中间输出"
     }
 
     private func requestSourceLabel(for req: ArchiveRecord) -> String? {
@@ -158,38 +157,138 @@ struct RunTurnView: View, Equatable {
         .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .top)))
     }
 
-    private var fullAssistantText: String {
-        contentItems
-            .filter { $0.kind == "text" }
-            .map(\.displayText)
-            .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-            .joined(separator: "\n\n")
-    }
-
-    private static func isRedundantDelegationTool(_ item: RunItem) -> Bool {
-        let k = item.kind.lowercased()
-        let t = (item.title ?? "").lowercased()
-        return k == "delegate_start" || k == "delegate_wait" || k == "delegate_cancel"
-            || t.contains("delegate_start") || t.contains("delegate_wait") || t.contains("delegate_cancel")
-    }
-
-    private var embeddedToolItems: [RunItem] {
-        let raw = (run.items ?? []).filter { $0.kind != "text" && $0.kind != "user" && $0.kind != "question" }
-        guard !delegatedRuns.isEmpty else { return raw }
-        return raw.filter { !Self.isRedundantDelegationTool($0) }
-    }
-
-    private var effectiveToolItems: [RunItem] {
-        let base = !embeddedToolItems.isEmpty ? embeddedToolItems : (lazySteps ?? [])
-        guard !delegatedRuns.isEmpty else { return base }
-        return base.filter { !Self.isRedundantDelegationTool($0) }
-    }
-
-    private var displayedStepCount: Int {
-        if !delegatedRuns.isEmpty && (!embeddedToolItems.isEmpty || lazySteps != nil) {
-            return effectiveToolItems.count
+    @ViewBuilder
+    private func collapsedTextRow(_ item: RunItem) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            RoundedRectangle(cornerRadius: 1, style: .continuous)
+                .fill(LeverTheme.hairlineStrong)
+                .frame(width: 2)
+            MarkdownTextView(
+                text: item.displayText,
+                foreground: LeverTheme.inkSecondary,
+                isStreaming: false,
+                citations: item.citations
+            )
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        return max(effectiveToolItems.count, run.stepCount ?? 0)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.horizontal, 4)
+        .padding(.vertical, 3)
+    }
+
+    @ViewBuilder
+    private func toolStepCard(_ item: RunItem) -> some View {
+        let isExpanded = expandedToolIds.contains(item.id)
+        let detail = item.text ?? ""
+        let canExpand = detail.count > 160 || detail.contains("\n")
+        let subagentTiming: RunTiming? = {
+            guard let sub = item.subagent,
+                  let subStart = LeverDate.parse(sub.startedAt) else { return nil }
+            if let subEnd = LeverDate.parse(sub.finishedAt) {
+                return subEnd >= subStart ? RunTiming(start: subStart, end: subEnd, isTicking: false) : nil
+            }
+            let ticking = item.status == "running" || item.status == "waiting_user"
+            return ticking ? RunTiming(start: subStart, end: nil, isTicking: true) : nil
+        }()
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Text(item.title?.isEmpty == false ? item.title! : item.kind)
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(LeverTheme.inkSecondary)
+                    .lineLimit(isExpanded ? nil : 2)
+                Spacer(minLength: 4)
+                if let subagentTiming {
+                    RunElapsedDurationView(timing: subagentTiming, prefix: "")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(LeverTheme.inkTertiary)
+                }
+                if !detail.isEmpty {
+                    Button {
+                        UIPasteboard.general.string = detail
+                        Haptics.light()
+                    } label: {
+                        Image(systemName: "doc.on.doc")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(LeverTheme.inkTertiary)
+                            .frame(width: 22, height: 20)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("复制步骤内容")
+                }
+                if canExpand {
+                    Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(LeverTheme.inkTertiary)
+                }
+            }
+            if !detail.isEmpty {
+                Text(detail)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(LeverTheme.inkTertiary)
+                    .lineLimit(isExpanded ? nil : 4)
+                    .textSelection(.enabled)
+            }
+            if let imageFiles = item.imageFiles, !imageFiles.isEmpty,
+               let deviceId, !deviceId.isEmpty,
+               NodeAction.workspace.unavailable(on: device) == nil {
+                RunItemImagesStrip(
+                    deviceId: deviceId,
+                    runId: run.id,
+                    files: imageFiles
+                )
+            }
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(LeverTheme.surfaceInset)
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .contentShape(Rectangle())
+        .onTapGesture {
+            guard canExpand else { return }
+            Haptics.light()
+            withAnimation(.easeInOut(duration: 0.16)) {
+                if isExpanded {
+                    expandedToolIds.remove(item.id)
+                } else {
+                    expandedToolIds.insert(item.id)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var loadingStepsRow: some View {
+        HStack(spacing: 8) {
+            ProgressView()
+                .scaleEffect(0.68)
+                .tint(LeverTheme.inkTertiary)
+            Text("正在按需加载执行步骤…")
+                .font(.system(size: 11.5))
+                .foregroundStyle(LeverTheme.inkTertiary)
+            Spacer()
+        }
+        .padding(10)
+        .background(LeverTheme.surfaceInset)
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
+
+    @ViewBuilder
+    private var retryStepsRow: some View {
+        HStack(spacing: 8) {
+            Text("未能加载执行步骤")
+                .font(.system(size: 11.5))
+                .foregroundStyle(LeverTheme.inkTertiary)
+            Spacer()
+            Button("重试") {
+                onLoadSteps?(run.id)
+            }
+            .font(.system(size: 11.5, weight: .medium))
+            .foregroundStyle(LeverTheme.inkSecondary)
+            .buttonStyle(.plain)
+        }
+        .padding(10)
+        .background(LeverTheme.surfaceInset)
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 
     private var effectiveStatus: String? {
@@ -225,7 +324,9 @@ struct RunTurnView: View, Equatable {
 
     private struct StructuralMotionKey: Equatable {
         let contentCount: Int
-        let hasSteps: Bool
+        let hasWork: Bool
+        let isWorkCollapsed: Bool
+        let collapsedTextCount: Int
         let hasTiming: Bool
         let isSendingPending: Bool
         let isActive: Bool
@@ -236,10 +337,12 @@ struct RunTurnView: View, Equatable {
         let requestCount: Int
     }
 
-    private var structuralMotionKey: StructuralMotionKey {
+    private func structuralMotionKey(for breakdown: RunResponseBreakdown) -> StructuralMotionKey {
         StructuralMotionKey(
-            contentCount: contentItems.count,
-            hasSteps: displayedStepCount > 0,
+            contentCount: breakdown.visibleContentItems.count,
+            hasWork: breakdown.hasCollapsibleWork,
+            isWorkCollapsed: breakdown.isWorkCollapsed,
+            collapsedTextCount: breakdown.collapsedTextItems.count,
             hasTiming: runTiming != nil,
             isSendingPending: isSendingPending,
             isActive: isActive,
@@ -252,6 +355,12 @@ struct RunTurnView: View, Equatable {
     }
 
     var body: some View {
+        let breakdown = self.breakdown
+        let visibleContentItems = breakdown.visibleContentItems
+        let lastTextItemId = visibleContentItems.last(where: { $0.kind == "text" })?.id
+        let visibleAssistantText = breakdown.allVisibleAssistantText
+        let resolvedUnanchored = unanchoredResolvedQuestions(anchored: breakdown.anchoredQuestionIds)
+        let trailingUnanchored = unanchoredTrailingRequests(anchored: breakdown.anchoredQuestionIds)
         VStack(alignment: .leading, spacing: 11) {
             let runAttachments = run.attachments ?? []
             let receipts = run.delegationReceipts ?? []
@@ -318,7 +427,7 @@ struct RunTurnView: View, Equatable {
                 )
             }
 
-            if !contentItems.isEmpty || !unanchoredResolvedQuestions.isEmpty || displayedStepCount > 0 || runTiming != nil || isActive || isSendingPending || isPaused || isUnverifiable || diffSummary != nil || !(run.error ?? "").isEmpty {
+            if !visibleContentItems.isEmpty || !resolvedUnanchored.isEmpty || breakdown.hasCollapsibleWork || runTiming != nil || isActive || isSendingPending || isPaused || isUnverifiable || diffSummary != nil || !(run.error ?? "").isEmpty {
                 HStack(alignment: .top, spacing: 9) {
                     AgentAvatarView(
                         name: agentName,
@@ -332,15 +441,13 @@ struct RunTurnView: View, Equatable {
                     .padding(.top, 2)
 
                     VStack(alignment: .leading, spacing: 8) {
-                        if displayedStepCount > 0 {
+                        if breakdown.hasCollapsibleWork {
                             Button {
                                 let nextOpen = !showTools
                                 withAnimation(.easeInOut(duration: 0.18)) {
                                     showTools = nextOpen
                                 }
-                                if nextOpen
-                                    && embeddedToolItems.isEmpty
-                                    && (effectiveToolItems.isEmpty || displayedStepCount > effectiveToolItems.count) {
+                                if nextOpen && breakdown.needsLazyStepsLoad {
                                     onLoadSteps?(run.id)
                                 }
                             } label: {
@@ -355,7 +462,10 @@ struct RunTurnView: View, Equatable {
                                         Text("·")
                                             .font(.system(size: 12, weight: .medium))
                                     }
-                                    Text("\(displayedStepCount) 个执行步骤")
+                                    Text(Self.workSummaryLabel(
+                                        toolCount: breakdown.displayedToolStepCount,
+                                        textCount: breakdown.collapsedTextItems.count
+                                    ))
                                         .font(.system(size: 12, weight: .medium))
                                         .lineLimit(1)
                                     Spacer(minLength: 4)
@@ -374,113 +484,34 @@ struct RunTurnView: View, Equatable {
                             .buttonStyle(.plain)
 
                             if showTools {
-                                if effectiveToolItems.isEmpty && isLoadingSteps {
-                                    HStack(spacing: 8) {
-                                        ProgressView()
-                                            .scaleEffect(0.68)
-                                            .tint(LeverTheme.inkTertiary)
-                                        Text("正在按需加载执行步骤…")
-                                            .font(.system(size: 11.5))
-                                            .foregroundStyle(LeverTheme.inkTertiary)
-                                        Spacer()
-                                    }
-                                    .padding(10)
-                                    .background(LeverTheme.surfaceInset)
-                                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                                } else if effectiveToolItems.isEmpty {
-                                    HStack(spacing: 8) {
-                                        Text("未能加载执行步骤")
-                                            .font(.system(size: 11.5))
-                                            .foregroundStyle(LeverTheme.inkTertiary)
-                                        Spacer()
-                                        Button("重试") {
-                                            onLoadSteps?(run.id)
-                                        }
-                                        .font(.system(size: 11.5, weight: .medium))
-                                        .foregroundStyle(LeverTheme.inkSecondary)
-                                        .buttonStyle(.plain)
-                                    }
-                                    .padding(10)
-                                    .background(LeverTheme.surfaceInset)
-                                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                                } else {
-                                    VStack(alignment: .leading, spacing: 6) {
-                                        ForEach(effectiveToolItems) { item in
-                                            let isExpanded = expandedToolIds.contains(item.id)
-                                            let detail = item.text ?? ""
-                                            let canExpand = detail.count > 160 || detail.contains("\n")
-                                            let subagentTiming: RunTiming? = {
-                                                guard let sub = item.subagent,
-                                                      let subStart = LeverDate.parse(sub.startedAt) else { return nil }
-                                                if let subEnd = LeverDate.parse(sub.finishedAt) {
-                                                    return subEnd >= subStart ? RunTiming(start: subStart, end: subEnd, isTicking: false) : nil
-                                                }
-                                                let ticking = item.status == "running" || item.status == "waiting_user"
-                                                return ticking ? RunTiming(start: subStart, end: nil, isTicking: true) : nil
-                                            }()
-                                            VStack(alignment: .leading, spacing: 4) {
-                                                HStack(spacing: 6) {
-                                                    Text(item.title?.isEmpty == false ? item.title! : item.kind)
-                                                        .font(.system(size: 11.5, weight: .semibold))
-                                                        .foregroundStyle(LeverTheme.inkSecondary)
-                                                        .lineLimit(isExpanded ? nil : 2)
-                                                    Spacer(minLength: 4)
-                                                    if let subagentTiming {
-                                                        RunElapsedDurationView(timing: subagentTiming, prefix: "")
-                                                            .font(.system(size: 10.5, weight: .medium))
-                                                            .foregroundStyle(LeverTheme.inkTertiary)
-                                                    }
-                                                    if !detail.isEmpty {
-                                                        Button {
-                                                            UIPasteboard.general.string = detail
-                                                            Haptics.light()
-                                                        } label: {
-                                                            Image(systemName: "doc.on.doc")
-                                                                .font(.system(size: 10, weight: .medium))
-                                                                .foregroundStyle(LeverTheme.inkTertiary)
-                                                                .frame(width: 22, height: 20)
-                                                        }
-                                                        .buttonStyle(.plain)
-                                                        .accessibilityLabel("复制步骤内容")
-                                                    }
-                                                    if canExpand {
-                                                        Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
-                                                            .font(.system(size: 9.5, weight: .semibold))
-                                                            .foregroundStyle(LeverTheme.inkTertiary)
-                                                    }
-                                                }
-                                                if !detail.isEmpty {
-                                                    Text(detail)
-                                                        .font(.system(size: 11, design: .monospaced))
-                                                        .foregroundStyle(LeverTheme.inkTertiary)
-                                                        .lineLimit(isExpanded ? nil : 4)
-                                                        .textSelection(.enabled)
-                                                }
-                                                if let imageFiles = item.imageFiles, !imageFiles.isEmpty,
-                                                   let deviceId, !deviceId.isEmpty,
-                                                   NodeAction.workspace.unavailable(on: device) == nil {
-                                                    RunItemImagesStrip(
-                                                        deviceId: deviceId,
-                                                        runId: run.id,
-                                                        files: imageFiles
-                                                    )
+                                if breakdown.hasChronologicalInterleaving {
+                                    if breakdown.expandedWorkItems.isEmpty && isLoadingSteps {
+                                        loadingStepsRow
+                                    } else if breakdown.expandedWorkItems.isEmpty {
+                                        retryStepsRow
+                                    } else {
+                                        VStack(alignment: .leading, spacing: 6) {
+                                            ForEach(breakdown.expandedWorkItems) { item in
+                                                if item.kind == "text" {
+                                                    collapsedTextRow(item)
+                                                } else {
+                                                    toolStepCard(item)
                                                 }
                                             }
-                                            .padding(8)
-                                            .frame(maxWidth: .infinity, alignment: .leading)
-                                            .background(LeverTheme.surfaceInset)
-                                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                                            .contentShape(Rectangle())
-                                            .onTapGesture {
-                                                guard canExpand else { return }
-                                                Haptics.light()
-                                                withAnimation(.easeInOut(duration: 0.16)) {
-                                                    if isExpanded {
-                                                        expandedToolIds.remove(item.id)
-                                                    } else {
-                                                        expandedToolIds.insert(item.id)
-                                                    }
-                                                }
+                                        }
+                                    }
+                                } else {
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        ForEach(breakdown.collapsedTextItems) { item in
+                                            collapsedTextRow(item)
+                                        }
+                                        if breakdown.effectiveToolItems.isEmpty && isLoadingSteps {
+                                            loadingStepsRow
+                                        } else if breakdown.effectiveToolItems.isEmpty && breakdown.displayedToolStepCount > 0 {
+                                            retryStepsRow
+                                        } else {
+                                            ForEach(breakdown.effectiveToolItems) { item in
+                                                toolStepCard(item)
                                             }
                                         }
                                     }
@@ -493,11 +524,11 @@ struct RunTurnView: View, Equatable {
                                 .padding(.top, 3)
                         }
 
-                        ForEach(unanchoredResolvedQuestions) { req in
+                        ForEach(resolvedUnanchored) { req in
                             requestCardView(for: req)
                         }
 
-                        ForEach(contentItems) { item in
+                        ForEach(visibleContentItems) { item in
                             Group {
                                 if item.kind == "question", let req = requestsById[item.id] {
                                     requestCardView(for: req)
@@ -552,9 +583,9 @@ struct RunTurnView: View, Equatable {
                                         } label: {
                                             Label("复制本段", systemImage: "doc.on.doc")
                                         }
-                                        if fullAssistantText != itemText && !fullAssistantText.isEmpty {
+                                        if visibleAssistantText != itemText && !visibleAssistantText.isEmpty {
                                             Button {
-                                                UIPasteboard.general.string = fullAssistantText
+                                                UIPasteboard.general.string = visibleAssistantText
                                                 Haptics.light()
                                             } label: {
                                                 Label("复制整轮回复", systemImage: "doc.on.doc.fill")
@@ -724,7 +755,7 @@ struct RunTurnView: View, Equatable {
                                   run.superseded != true,
                                   canRetry,
                                   let onRetry {
-                            let hasPartial = !contentItems.isEmpty || displayedStepCount > 0
+                            let hasPartial = !visibleContentItems.isEmpty || breakdown.hasCollapsibleWork
                             HStack(spacing: 8) {
                                 Text(runStatusLabel(effectiveStatus))
                                     .font(.system(size: 12, weight: .medium))
@@ -783,11 +814,11 @@ struct RunTurnView: View, Equatable {
                 )
             }
 
-            ForEach(unanchoredTrailingRequests) { req in
+            ForEach(trailingUnanchored) { req in
                 requestCardView(for: req)
             }
         }
-        .animation(.easeOut(duration: 0.22), value: structuralMotionKey)
+        .animation(.easeOut(duration: 0.22), value: structuralMotionKey(for: breakdown))
         .environment(
             \.leverMarkdownMedia,
             MarkdownMediaLoader(

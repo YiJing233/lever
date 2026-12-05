@@ -945,6 +945,7 @@ struct ArchiveRecord: Codable, Sendable, Equatable, Identifiable {
     var error: String?
     var truncated: Bool?
     var superseded: Bool?
+    var continued: Bool?
     var canSteer: Bool?
     var steerPending: Bool?
     var canPause: Bool?
@@ -1016,7 +1017,7 @@ struct ArchiveRecord: Codable, Sendable, Equatable, Identifiable {
         case kind, id, agentId, chatId, sessionId, runId, taskId, dispatchId
         case title, status, type, model, effort, fast, speed, provider, models, avatar, avatarSpec, description, permission
         case workspaceRoots, primaryRootId
-        case groups, attachments, text, items, stepCount, files, diff, error, truncated, superseded, canSteer, steerPending, canPause, pauseRequested
+        case groups, attachments, text, items, stepCount, files, diff, error, truncated, superseded, continued, canSteer, steerPending, canPause, pauseRequested
         case allowApprovals, permissionMutable, operation, delivery, steerRunId, afterRunIds, waitingOn, scopePaths, references, comparisonId, comparison, quiet
         case queuePaused, workingCopyId, workingCopyName, answeredByUserId
         case unreadSequence, readSequence, clearedSequence, pinnedAt, preview, messageAt, startedAt, finishedAt, activeStatus
@@ -2048,6 +2049,324 @@ extension ArchiveRecord {
     }
 }
 
+/// Mirrors Desktop `web/src/features/chat/useRunResponse.tsx` item grouping and
+/// completed-run folding so iOS automatically folds intermediate text outputs alongside
+/// tool/reasoning steps once a run completes with a final text response.
+struct RunResponseBreakdown: Equatable, Sendable {
+    let visibleContentItems: [RunItem]
+    let collapsedTextItems: [RunItem]
+    let embeddedToolItems: [RunItem]
+    let effectiveToolItems: [RunItem]
+    let expandedWorkItems: [RunItem]
+    let hasChronologicalInterleaving: Bool
+    let displayedToolStepCount: Int
+    let isWorkCollapsed: Bool
+    let needsLazyStepsLoad: Bool
+    let anchoredQuestionIds: Set<String>
+
+    var hasCollapsibleWork: Bool {
+        displayedToolStepCount > 0 || !collapsedTextItems.isEmpty
+    }
+
+    var allVisibleAssistantText: String {
+        visibleContentItems
+            .filter { $0.kind == "text" }
+            .map(\.displayText)
+            .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            .joined(separator: "\n\n")
+    }
+
+    static func isRedundantDelegationTool(_ item: RunItem) -> Bool {
+        let k = item.kind.lowercased()
+        let t = (item.title ?? "").lowercased()
+        return k == "delegate_start" || k == "delegate_wait" || k == "delegate_cancel"
+            || t.contains("delegate_start") || t.contains("delegate_wait") || t.contains("delegate_cancel")
+    }
+
+    static func hasVisibleContent(_ item: RunItem) -> Bool {
+        !item.displayText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !item.displayAttachments.isEmpty
+    }
+
+    static func isEmptyReasoning(_ item: RunItem) -> Bool {
+        item.kind == "reasoning"
+            && item.displayText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && (item.imageFiles ?? []).isEmpty
+    }
+
+    static func isActivityItem(_ item: RunItem) -> Bool {
+        item.kind != "text" && item.kind != "user" && item.kind != "question"
+    }
+
+    static func hasMultipleTextItems(in run: ArchiveRecord) -> Bool {
+        var count = 0
+        for item in run.items ?? [] where item.kind == "text" && hasVisibleContent(item) {
+            count += 1
+            if count > 1 { return true }
+        }
+        return false
+    }
+
+    static func visibleTextItemIDs(in run: ArchiveRecord) -> Set<String> {
+        Set((run.items ?? []).compactMap { item in
+            item.kind == "text" && hasVisibleContent(item) ? item.id : nil
+        })
+    }
+
+    static func satisfiesExpectedSteps(
+        _ items: [RunItem],
+        expectedCount: Int,
+        requireFullTimeline: Bool,
+        requiredTextIds: Set<String> = []
+    ) -> Bool {
+        let target = max(1, expectedCount)
+        let hasText = items.contains { $0.kind == "text" && hasVisibleContent($0) }
+        if requireFullTimeline && !hasText {
+            return false
+        }
+        if hasText {
+            if !requiredTextIds.isEmpty {
+                let present = Set(items.filter { $0.kind == "text" }.map(\.id))
+                if !requiredTextIds.isSubset(of: present) {
+                    return false
+                }
+            }
+            let rawTools = items.filter(isActivityItem).count
+            if rawTools >= target {
+                return true
+            }
+            let collapsedCandidates = items.filter { item in
+                if item.kind == "subagent" || item.kind == "user" || item.kind == "question" {
+                    return false
+                }
+                if item.kind == "text" { return hasVisibleContent(item) }
+                if item.kind == "reasoning" { return !isEmptyReasoning(item) }
+                return true
+            }
+            return max(0, collapsedCandidates.count - 1) >= target
+        }
+        return items.filter(isActivityItem).count >= target
+    }
+
+    static func visibleContentItems(
+        for run: ArchiveRecord,
+        effectiveStatus: String? = nil,
+        requestsById: [String: ArchiveRecord] = [:]
+    ) -> [RunItem] {
+        build(
+            run: run,
+            effectiveStatus: effectiveStatus ?? run.status,
+            requestsById: requestsById,
+            hasDelegatedRuns: false,
+            lazySteps: nil
+        ).visibleContentItems
+    }
+
+    static func build(
+        run: ArchiveRecord,
+        effectiveStatus: String?,
+        requestsById: [String: ArchiveRecord],
+        hasDelegatedRuns: Bool,
+        lazySteps: [RunItem]?
+    ) -> RunResponseBreakdown {
+        let rawItems = run.items ?? []
+        let lazyItems = lazySteps ?? []
+        let expectedSteps = run.stepCount ?? 0
+        let isCompleted = effectiveStatus == "completed"
+        let isContinued = run.continued == true
+
+        func filterActivity(_ items: [RunItem]) -> [RunItem] {
+            items.filter { item in
+                guard isActivityItem(item) else { return false }
+                if isEmptyReasoning(item) { return false }
+                if hasDelegatedRuns && isRedundantDelegationTool(item) { return false }
+                return true
+            }
+        }
+
+        let rawEmbeddedActivity = rawItems.filter(isActivityItem)
+        let embeddedTools = filterActivity(rawItems)
+        let hasNonSubagentEmbedded = rawEmbeddedActivity.contains { $0.kind != "subagent" }
+        let hasEmbeddedTools = hasNonSubagentEmbedded || (!rawEmbeddedActivity.isEmpty && expectedSteps == 0)
+
+        let lazyRawActivity = lazyItems.filter(isActivityItem)
+        let lazyHasText = lazyItems.contains { $0.kind == "text" && hasVisibleContent($0) }
+        let lazyMatchesRawTexts: Bool = {
+            guard lazyHasText else { return false }
+            let lazyById = Dictionary(lazyItems.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+            for item in rawItems where item.kind == "text" && hasVisibleContent(item) {
+                guard lazyById[item.id]?.displayText == item.displayText else { return false }
+            }
+            return true
+        }()
+
+        let canUseFullLazyTimeline = !hasEmbeddedTools
+            && isCompleted
+            && !lazyItems.isEmpty
+            && lazyMatchesRawTexts
+        let hasNoRemoteSteps = !hasEmbeddedTools && expectedSteps == 0 && lazyItems.isEmpty
+
+        if hasEmbeddedTools || canUseFullLazyTimeline || hasNoRemoteSteps {
+            let source = canUseFullLazyTimeline ? lazyItems : rawItems
+            var ordinaryCount = 0
+            var lastOrdinaryIndex: Int?
+            var contentItems: [RunItem] = []
+            var anchoredQuestionIds = Set<String>()
+            var hasInteractiveItem = false
+
+            for (idx, item) in source.enumerated() {
+                if item.kind == "subagent" {
+                    continue
+                }
+                if item.kind == "question" {
+                    if requestsById[item.id] != nil {
+                        ordinaryCount += 1
+                        lastOrdinaryIndex = idx
+                        contentItems.append(item)
+                        anchoredQuestionIds.insert(item.id)
+                        hasInteractiveItem = true
+                    }
+                    continue
+                }
+                if item.kind == "user" {
+                    hasInteractiveItem = true
+                    if hasVisibleContent(item) {
+                        ordinaryCount += 1
+                        lastOrdinaryIndex = idx
+                        contentItems.append(item)
+                    }
+                    continue
+                }
+                if item.kind == "text" {
+                    if hasVisibleContent(item) {
+                        ordinaryCount += 1
+                        lastOrdinaryIndex = idx
+                        contentItems.append(item)
+                    }
+                    continue
+                }
+                if isEmptyReasoning(item) {
+                    continue
+                }
+                ordinaryCount += 1
+                lastOrdinaryIndex = idx
+            }
+
+            let lastOrdinary = lastOrdinaryIndex.map { source[$0] }
+            let shouldCollapse = isCompleted
+                && !hasInteractiveItem
+                && (ordinaryCount > 1 || (!canUseFullLazyTimeline && expectedSteps > 0))
+                && lastOrdinary?.kind == "text"
+            let foldIntermediateText = shouldCollapse && !isContinued
+
+            let visibleContent: [RunItem]
+            let collapsedTexts: [RunItem]
+            var expandedWork: [RunItem] = []
+
+            if foldIntermediateText, let finalIdx = lastOrdinaryIndex {
+                visibleContent = [source[finalIdx]]
+                var earlierTexts: [RunItem] = []
+                for (idx, item) in source.enumerated() {
+                    if idx == finalIdx { continue }
+                    if item.kind == "text" {
+                        if hasVisibleContent(item) {
+                            earlierTexts.append(item)
+                            expandedWork.append(item)
+                        }
+                    } else if isActivityItem(item) {
+                        if isEmptyReasoning(item) { continue }
+                        if hasDelegatedRuns && isRedundantDelegationTool(item) { continue }
+                        expandedWork.append(item)
+                    }
+                }
+                collapsedTexts = earlierTexts
+            } else {
+                visibleContent = contentItems
+                collapsedTexts = []
+                expandedWork = filterActivity(source)
+            }
+
+            let effectiveTools = filterActivity(source)
+            let toolCount = effectiveTools.count
+            return RunResponseBreakdown(
+                visibleContentItems: visibleContent,
+                collapsedTextItems: collapsedTexts,
+                embeddedToolItems: embeddedTools,
+                effectiveToolItems: effectiveTools,
+                expandedWorkItems: expandedWork,
+                hasChronologicalInterleaving: true,
+                displayedToolStepCount: toolCount,
+                isWorkCollapsed: shouldCollapse,
+                needsLazyStepsLoad: false,
+                anchoredQuestionIds: anchoredQuestionIds
+            )
+        }
+
+        // Lazy / partial run (`steps=lazy` or `steps=collapsed` before full hydration,
+        // or tool-only cache / legacy `/steps` payload).
+        var contentItems: [RunItem] = []
+        var anchoredQuestionIds = Set<String>()
+        var hasInteractiveItem = false
+
+        for item in rawItems {
+            if item.kind == "question" {
+                if requestsById[item.id] != nil {
+                    contentItems.append(item)
+                    anchoredQuestionIds.insert(item.id)
+                    hasInteractiveItem = true
+                }
+            } else if item.kind == "user" {
+                hasInteractiveItem = true
+                if hasVisibleContent(item) {
+                    contentItems.append(item)
+                }
+            } else if item.kind == "text" && hasVisibleContent(item) {
+                contentItems.append(item)
+            }
+        }
+
+        let lastContent = contentItems.last
+        let shouldCollapse = isCompleted
+            && !hasInteractiveItem
+            && (contentItems.count > 1 || expectedSteps > 0)
+            && lastContent?.kind == "text"
+        let foldIntermediateText = shouldCollapse && !isContinued
+
+        let visibleContent: [RunItem]
+        let collapsedTexts: [RunItem]
+        if foldIntermediateText, let finalItem = lastContent {
+            visibleContent = [finalItem]
+            collapsedTexts = Array(contentItems.dropLast())
+        } else {
+            visibleContent = contentItems
+            collapsedTexts = []
+        }
+
+        let effectiveTools = lazyItems.isEmpty ? embeddedTools : filterActivity(lazyItems)
+        let displayedTools: Int = {
+            if hasDelegatedRuns && lazySteps != nil {
+                return effectiveTools.count
+            }
+            return max(effectiveTools.count, expectedSteps)
+        }()
+        let needsTextInterleaving = !collapsedTexts.isEmpty && !lazyMatchesRawTexts && expectedSteps > 0
+        let needsMoreTools = expectedSteps > 0 && (lazySteps == nil || lazyRawActivity.count < expectedSteps)
+        let needsLoad = needsMoreTools || needsTextInterleaving
+
+        return RunResponseBreakdown(
+            visibleContentItems: visibleContent,
+            collapsedTextItems: collapsedTexts,
+            embeddedToolItems: embeddedTools,
+            effectiveToolItems: effectiveTools,
+            expandedWorkItems: collapsedTexts + effectiveTools,
+            hasChronologicalInterleaving: collapsedTexts.isEmpty,
+            displayedToolStepCount: displayedTools,
+            isWorkCollapsed: shouldCollapse,
+            needsLazyStepsLoad: needsLoad,
+            anchoredQuestionIds: anchoredQuestionIds
+        )
+    }
+}
+
 func formatEffortLabel(_ raw: String) -> String {
     switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
     case "default": return "Default"
@@ -2492,6 +2811,7 @@ struct PeerHistory: Decodable {
         let agentId: String?
         let error, createdAt, startedAt, updatedAt, finishedAt: String?
         let superseded: Bool?
+        let continued: Bool?
         let canSteer: Bool?
         let steerPending: Bool?
         let canPause: Bool?
@@ -2515,6 +2835,7 @@ struct PeerHistory: Decodable {
         var record: ArchiveRecord {
             var r = ArchiveRecord(kind: "run", id: id, agentId: agentId, chatId: chatId, sessionId: sessionId, status: status)
             r.superseded = superseded
+            r.continued = continued
             r.canSteer = canSteer
             r.steerPending = steerPending
             r.canPause = canPause
