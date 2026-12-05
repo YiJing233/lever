@@ -1500,6 +1500,9 @@ EXISTS(SELECT 1 FROM runs WHERE session_id=? AND status='queued')`, session.ID, 
 		run.DisableWriteTools = origin.disableWriteTools
 		if origin.delegationWake != nil {
 			run.DelegationReceipts = origin.delegationWake.receipts
+			if origin.delegationWake.channel != nil && origin.delegationWake.channel.prompt != "" {
+				run.ChannelPrompt = origin.delegationWake.channel.prompt
+			}
 		}
 		if turn := origin.personal; turn != nil {
 			run.ChannelPrompt = turn.prompt

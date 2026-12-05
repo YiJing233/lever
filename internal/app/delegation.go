@@ -111,6 +111,7 @@ type delegationWorkspace struct {
 type delegationWakeChannel struct {
 	bindingID    string
 	messageID    string
+	prompt       string
 	feishuMeta   *feishuDeliveryMeta
 	personalTurn *personalTurn
 }
@@ -1442,6 +1443,7 @@ ORDER BY r.sequence DESC LIMIT 1`, parentSessionID).Scan(&runID, &bindingID, &me
 		bindingID: bindingID,
 		messageID: messageID,
 	}
+	_ = a.Store.DB.QueryRowContext(a.ctx, "SELECT COALESCE(json_extract(data,'$.channelPrompt'),'') FROM runs WHERE id=?", runID).Scan(&out.prompt)
 	if parentChat.Channel == larkbot.ChannelID {
 		if meta, err := store.Get[feishuDeliveryMeta](a.ctx, a.Store.DB, "SELECT data FROM feishu_delivery_meta WHERE run_id=?", runID); err == nil {
 			meta.ReactionAck = false
