@@ -32,7 +32,7 @@ type Action =
   | { kind: "archive" | "prepareGroup" | "deleteGroup"; group: WorkingCopy }
   | { kind: "prepareWorktree" | "deleteWorktree"; checkout: CopyCheckout };
 
-export type ScopeTab = "directories" | ScopeEdit["kind"];
+export type ScopeTab = "directories" | "setup" | ScopeEdit["kind"];
 
 export function WorkingCopies({
   agentId,
@@ -53,7 +53,12 @@ export function WorkingCopies({
 }) {
   const { t } = useTranslation();
   const client = useQueryClient();
-  const groups = useWorkingCopies(agentId, tab !== "directories", false, owner);
+  const groups = useWorkingCopies(
+    agentId,
+    tab === "group" || tab === "worktree",
+    false,
+    owner,
+  );
   const worktrees = useQuery({
     queryKey: worktreeKey(agentId, owner),
     queryFn: () => api<CopyCheckout[]>(worktreePath(agentId, owner)),

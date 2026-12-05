@@ -105,26 +105,23 @@ test("Shared Project scope is managed inside Agent Profile without Projects tab 
   ).toBeVisible();
 
   await page.getByRole("button", { name: "存为共享项目", exact: true }).click();
-  let dialog = page.getByRole("dialog");
-  await expect(
-    dialog.getByRole("heading", { name: "新建共享项目", exact: true }),
-  ).toBeVisible();
-  await expect(dialog.getByLabel("名称", { exact: true })).toHaveValue(
-    "lever-core",
-  );
-  await dialog.getByRole("button", { name: "创建项目", exact: true }).click();
-  await expect(dialog).not.toBeVisible();
+  const createPopover = page.getByRole("dialog", { name: "新建共享项目", exact: true });
+  await expect(createPopover).toBeVisible();
+  const newProjInput = createPopover.getByRole("textbox");
+  await expect(newProjInput).toHaveValue("lever-core");
+  await createPopover.getByRole("button", { name: "创建项目", exact: true }).click();
+  await expect(createPopover).not.toBeVisible();
 
   await expect(
     page.getByRole("combobox", { name: "共享项目", exact: true }),
   ).toContainText("lever-core");
 
   // Create a shared worktree directory group under the project pool inside Profile.
+  await page.getByRole("button", { name: /Worktree 副本与初始化命令/ }).click();
   const scopeTabs = page.getByRole("tablist", { name: "工作范围", exact: true });
-  await scopeTabs.getByRole("tab", { name: "目录组", exact: true }).click();
+  await scopeTabs.getByRole("tab", { name: /^目录组/ }).click();
   const groupsPanel = page.getByRole("tabpanel", {
-    name: "目录组",
-    exact: true,
+    name: /^目录组/,
   });
   await groupsPanel
     .getByRole("button", { name: "新建目录组", exact: true })
@@ -166,7 +163,7 @@ test("Shared Project scope is managed inside Agent Profile without Projects tab 
   ).toBeVisible();
   await page.keyboard.press("Escape");
 
-  // 4. Open Codex 后端 Profile, set role description, and edit shared Project inline.
+  // 4. Open Codex 后端 Profile, set role description, and edit shared Project directly in place.
   await sidebar
     .getByRole("button", { name: "打开 Codex 后端 的配置", exact: true })
     .click();
@@ -175,18 +172,37 @@ test("Shared Project scope is managed inside Agent Profile without Projects tab 
     .fill("负责 Go 后端实现与单元测试");
   await page.getByLabel("职责简介", { exact: true }).blur();
 
-  await page.getByRole("button", { name: "编辑项目", exact: true }).click();
-  dialog = page.getByRole("dialog");
-  await expect(dialog.getByText("已关联 Agent（2）")).toBeVisible();
-  await expect(dialog.getByText("Claude 主控")).toBeVisible();
-  await expect(dialog.getByText("Codex 后端")).toBeVisible();
+  // Shared teammate cluster shows both linked Agents right inside the scope panel.
+  await expect(page.locator(".profile-shared-cluster")).toContainText("Claude 主控");
+  await expect(page.locator(".profile-shared-cluster")).toContainText("Codex 后端");
 
-  await dialog.getByLabel("名称", { exact: true }).fill("lever-platform");
-  await dialog.getByRole("button", { name: "添加目录", exact: true }).click();
-  const dirInputs = dialog.getByRole("textbox", { name: "工作范围目录" });
-  await dirInputs.last().fill(repoMobile);
-  await dialog.getByRole("button", { name: "保存", exact: true }).click();
-  await expect(dialog).not.toBeVisible();
+  // Add second directory inline without opening a modal.
+  const dirSaved = page.waitForResponse(
+    (res) =>
+      /\/api\/projects\/[^/]+$/.test(res.url()) &&
+      res.request().method() === "PUT" &&
+      res.ok(),
+  );
+  await page.getByRole("button", { name: "添加目录", exact: true }).click();
+  const pathInput = page.getByRole("textbox", { name: "输入目录路径", exact: true });
+  await pathInput.fill(repoMobile);
+  await pathInput.press("Enter");
+  await dirSaved;
+
+  // Rename shared project via lightweight inline settings popover.
+  await page.getByRole("button", { name: "项目设置", exact: true }).click();
+  const settingsPopover = page.getByRole("dialog", { name: "项目设置", exact: true });
+  const renameInput = settingsPopover.getByLabel("重命名共享项目", { exact: true });
+  await renameInput.fill("lever-platform");
+  const renamed = page.waitForResponse(
+    (res) =>
+      /\/api\/projects\/[^/]+$/.test(res.url()) &&
+      res.request().method() === "PUT" &&
+      res.ok(),
+  );
+  await settingsPopover.getByRole("button", { name: "保存", exact: true }).click();
+  await renamed;
+  await expect(settingsPopover).not.toBeVisible();
 
   // Both linked Agents automatically sync the renamed project & updated roots.
   await expect(

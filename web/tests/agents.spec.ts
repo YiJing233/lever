@@ -157,15 +157,25 @@ async function openMoreTool(
 }
 
 async function openProfileScope(page: Page) {
-  const tabs = page.getByRole("tablist", { name: "工作范围", exact: true });
-  if (!(await tabs.isVisible())) await openMoreTool(page);
+  let tabs = page.getByRole("tablist", { name: "工作范围", exact: true });
+  if (!(await tabs.isVisible())) {
+    const disclosure = page.getByRole("button", {
+      name: /Worktree 副本与初始化命令/,
+    });
+    if (!(await disclosure.isVisible())) await openMoreTool(page);
+    if ((await disclosure.getAttribute("aria-expanded")) === "false") {
+      await disclosure.click();
+    }
+    tabs = page.getByRole("tablist", { name: "工作范围", exact: true });
+  }
   return tabs;
 }
 
 async function openScopeTab(page: Page, name: string) {
   const tabs = await openProfileScope(page);
-  await tabs.getByRole("tab", { name, exact: true }).click();
-  return page.getByRole("tabpanel", { name, exact: true });
+  const pattern = new RegExp(`^${name}(?:\\s*\\(\\d+\\))?$`);
+  await tabs.getByRole("tab", { name: pattern }).click();
+  return page.getByRole("tabpanel", { name: pattern });
 }
 
 test("Agent creation needs only a name and uses the device home and an installed runtime", async ({
@@ -10530,12 +10540,7 @@ test("Worktree setup reconnects on reload and retries only the failed repository
   });
   expect(saveScope.ok(), await saveScope.text()).toBeTruthy();
   await page.reload();
-  const worktreePanel = await openScopeTab(page, "Worktree");
-  const setupToggle = worktreePanel.getByRole("button", {
-    name: "Worktree 初始化命令",
-  });
-  await setupToggle.press("Enter");
-  await expect(setupToggle).toHaveAttribute("aria-expanded", "true");
+  await openScopeTab(page, "初始化命令");
   const first = String.raw`printf '%s\n' "$$" >> setup-pids; echo SETUP_WAITING; until [ -f setup-release ]; do sleep 0.05; done; printf from-browser > setup-marker`;
   const second =
     "echo attempt >> setup-attempts; if [ ! -f setup-failed ]; then touch setup-failed; echo RETRY_REQUIRED; exit 7; fi";
@@ -11671,8 +11676,7 @@ test("Profile shows default Skill sources and disables a Skill by name", async (
   );
   await page
     .getByRole("button", {
-      name: "默认技能 · 用户目录和全部工作范围目录",
-      exact: true,
+      name: /^发现目录（\d+）$/,
     })
     .click();
   await expect(
@@ -11691,11 +11695,14 @@ test("Profile shows default Skill sources and disables a Skill by name", async (
         /\/api\/agents\/[^/]+$/.test(response.url()) &&
         response.request().method() === "PUT",
     );
-  await page.getByRole("button", { name: "禁用技能", exact: true }).click();
-  await page.getByRole("combobox", { name: "搜索技能" }).fill(userSkill);
+  await page.getByRole("textbox", { name: "搜索技能" }).fill(userSkill);
+  const disable = page.getByRole("switch", {
+    name: "启停技能 " + userSkill,
+    exact: true,
+  });
   const disabledSaved = waitProfileSave();
-  await page.getByRole("option", { name: userSkill, exact: true }).click();
-  const enable = page.getByRole("button", {
+  await disable.click();
+  const enable = page.getByRole("switch", {
     name: "重新启用 " + userSkill,
     exact: true,
   });
