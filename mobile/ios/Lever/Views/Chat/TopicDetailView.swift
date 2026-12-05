@@ -39,6 +39,8 @@ struct TopicDetailView: View {
     @State private var showExpandedComposer = false
     @State private var activePeekItem: DelegationPeekItem? = nil
     @State private var inspectingAgentRef: CreatedAgentRef? = nil
+    @State private var inspectingEvidence: SessionEvidence? = nil
+    @State private var showPinEvidenceSheet = false
     @State private var visibleRunLimit = TopicDetailView.initialVisibleRunLimit
     @State private var isSending = false
     @State private var inlineError: String?
@@ -1088,6 +1090,41 @@ struct TopicDetailView: View {
             .presentationDragIndicator(.visible)
             .presentationContentInteraction(.scrolls)
         }
+        .sheet(item: $inspectingEvidence) { item in
+            SessionEvidenceDetailSheet(
+                item: item,
+                canEdit: agentRecord?.archived != true,
+                onFillPrompt: { prompt in
+                    replyText = prompt
+                    inputFocused = true
+                    _ = composerController.requestFocus()
+                },
+                onRemove: {
+                    try await store.removeSessionEvidence(
+                        deviceId: route.deviceId,
+                        chatId: currentChatId,
+                        isPrivate: currentIsPrivate,
+                        sessionId: currentTopicId,
+                        key: item.key
+                    )
+                }
+            )
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+        }
+        .sheet(isPresented: $showPinEvidenceSheet) {
+            PinSessionEvidenceSheet { input in
+                try await store.upsertSessionEvidence(
+                    deviceId: route.deviceId,
+                    chatId: currentChatId,
+                    isPrivate: currentIsPrivate,
+                    sessionId: currentTopicId,
+                    input: input
+                )
+            }
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+        }
         .sheet(isPresented: $showExpandedComposer) {
             let defs = composerDefaults
             let hasUploading = draftAttachments.contains(where: \.isUploading)
@@ -1385,6 +1422,9 @@ struct TopicDetailView: View {
                         title: topicTitle
                     )
                 },
+                onPinEvidence: (agentRecord?.archived != true && (topic?.evidences.isEmpty ?? true)) ? {
+                    showPinEvidenceSheet = true
+                } : nil,
                 onBack: {
                     dismissKeyboardOnNavigation()
                     dismiss()
@@ -1393,6 +1433,15 @@ struct TopicDetailView: View {
                     openDrawer()
                 }
             )
+
+            if let evidences = topic?.evidences, !evidences.isEmpty {
+                SessionEvidenceBarView(
+                    evidences: evidences,
+                    canEdit: agentRecord?.archived != true,
+                    onSelect: { inspectingEvidence = $0 },
+                    onAdd: { showPinEvidenceSheet = true }
+                )
+            }
 
             if let source = delSource {
                 let targetDev = (source.deviceId?.isEmpty == false) ? source.deviceId! : route.deviceId

@@ -613,6 +613,7 @@ export async function peerApi<T>(
         nativeId: "",
         selection: { provider: "", model: "", effort: "", fast: false },
         createdAt: conv?.createdAt ?? "",
+        evidences: conv?.evidences,
         roots: [],
         primaryRootId: conv?.primaryRootId ?? "",
       };

@@ -930,6 +930,9 @@ LEFT JOIN channel_deliveries d ON d.run_id=r.id AND d.part='answer' WHERE r.id=?
 			e.Request = requests[e.RequestID]
 			sessionID = e.Request.SessionID
 		}
+		if sessionID == "" && e.SessionID != "" && e.Type == "session-evidences" {
+			sessionID = e.SessionID
+		}
 		if sessionID != "" {
 			if conversations[sessionID] == nil {
 				v, err := Get[model.Conversation](ctx, tx, ConversationQuery+" WHERE s.id=?", sessionID)

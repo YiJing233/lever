@@ -3326,6 +3326,10 @@ extension LeverStore {
         }
         if let conv = ev.conversation {
             incoming.append(conv.record)
+            if evType == "session-evidences" {
+                applySessionEvidencesInPlace(deviceId: env.nodeId, chatId: env.chatId, isPrivate: isPrivate, sessionId: conv.id, evidences: conv.evidences ?? [])
+                scheduleTargetedIndexSync(deviceId: env.nodeId)
+            }
         }
 
         if !incoming.isEmpty {

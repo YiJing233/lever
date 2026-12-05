@@ -44,6 +44,7 @@ fun ComposerBar(
     draftKey: String,
     isChatComposer: Boolean,
     initialDraft: ComposerDraft?,
+    externalPrompt: Pair<Long, String>? = null,
     providers: List<ProviderCatalog>,
     skills: List<MessageReference>,
     defaultProviderId: String?,
@@ -67,6 +68,17 @@ fun ComposerBar(
     val scope = rememberCoroutineScope()
 
     var text by remember(draftKey) { mutableStateOf(initialDraft?.text.orEmpty()) }
+    LaunchedEffect(externalPrompt?.first) {
+        val next = externalPrompt?.second ?: return@LaunchedEffect
+        text = next
+        store.saveDraft(
+            draftKey,
+            ComposerDraft(
+                text = next,
+                composeNewTopic = false,
+            ),
+        )
+    }
     var composeNewTopic by remember(draftKey) { mutableStateOf(initialDraft?.composeNewTopic ?: true) }
     var attachments by remember(draftKey) {
         mutableStateOf(initialDraft?.attachments.orEmpty().map { it.uploaded })

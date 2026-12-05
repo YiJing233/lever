@@ -333,6 +333,7 @@ fun ConversationTopBar(
     showDrawerUnreadDot: Boolean,
     isPinned: Boolean?,
     onTogglePin: (() -> Unit)? = null,
+    onPinEvidence: (() -> Unit)? = null,
     onBack: () -> Unit,
     onOpenDrawer: () -> Unit,
     onOpenWorkspace: () -> Unit,
@@ -414,6 +415,25 @@ fun ConversationTopBar(
                     contentDescription = "远程终端",
                     tint = if (NodeAction.TERMINAL.unavailableReason(device) == null) colors.inkPrimary else colors.inkTertiary,
                     modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+
+        if (onPinEvidence != null) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .background(colors.surface)
+                    .border(0.5.dp, colors.hairline, CircleShape)
+                    .iosPressClickable { onPinEvidence() },
+            ) {
+                Icon(
+                    Icons.Outlined.BookmarkBorder,
+                    contentDescription = "钉选状态或链接",
+                    tint = colors.inkSecondary,
+                    modifier = Modifier.size(17.dp),
                 )
             }
         }

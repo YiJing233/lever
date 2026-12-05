@@ -278,6 +278,16 @@ class LeverStore(context: Context) {
         ev.conversation?.toRecord()?.let { rec ->
             val i = list.indexOfFirst { it.kind == "session" && it.id == rec.id }
             if (i >= 0) list[i] = rec else list.add(rec)
+            if (ev.type == "session-evidences") {
+                val idxList = indexByDevice[env.nodeId]?.toMutableList()
+                if (idxList != null) {
+                    val idxPos = idxList.indexOfFirst { it.kind == "session" && it.id == rec.id }
+                    if (idxPos >= 0) {
+                        idxList[idxPos] = idxList[idxPos].copy(evidences = rec.evidences)
+                        indexByDevice[env.nodeId] = idxList
+                    }
+                }
+            }
             changed = true
         }
 
@@ -285,6 +295,67 @@ class LeverStore(context: Context) {
             chatRecordsByKey[key] = list
             rebuildActiveTimeline()
         }
+    }
+
+    private fun applySessionEvidencesInPlace(
+        deviceId: String,
+        chatId: String,
+        isPrivate: Boolean,
+        sessionId: String,
+        evidences: List<SessionEvidence>,
+    ) {
+        val normalized = evidences.takeIf { it.isNotEmpty() }
+        indexByDevice[deviceId]?.let { existing ->
+            val pos = existing.indexOfFirst { it.kind == "session" && it.id == sessionId }
+            if (pos >= 0) {
+                val next = existing.toMutableList()
+                next[pos] = next[pos].copy(evidences = normalized)
+                indexByDevice[deviceId] = next
+            }
+        }
+        val key = chatKey(deviceId, chatId, isPrivate)
+        chatRecordsByKey[key]?.let { existing ->
+            val pos = existing.indexOfFirst { it.kind == "session" && it.id == sessionId }
+            if (pos >= 0) {
+                val next = existing.toMutableList()
+                next[pos] = next[pos].copy(evidences = normalized)
+                chatRecordsByKey[key] = next
+            }
+        }
+        rebuildActiveTimeline()
+    }
+
+    suspend fun upsertSessionEvidence(
+        deviceId: String,
+        chatId: String,
+        isPrivate: Boolean,
+        sessionId: String,
+        input: SessionEvidenceInput,
+    ): Result<List<SessionEvidence>> = runCatching {
+        val space = _state.value.spacePath ?: error("当前未连接空间")
+        val updated = LeverBridge.requestTyped<SessionEvidenceInput, List<SessionEvidence>>(
+            "PUT",
+            "$space/nodes/$deviceId/sessions/${enc(sessionId)}/evidences",
+            input,
+        )
+        applySessionEvidencesInPlace(deviceId, chatId, isPrivate, sessionId, updated)
+        updated
+    }
+
+    suspend fun removeSessionEvidence(
+        deviceId: String,
+        chatId: String,
+        isPrivate: Boolean,
+        sessionId: String,
+        evidenceKey: String,
+    ): Result<List<SessionEvidence>> = runCatching {
+        val space = _state.value.spacePath ?: error("当前未连接空间")
+        val updated = LeverBridge.request<List<SessionEvidence>>(
+            "DELETE",
+            "$space/nodes/$deviceId/sessions/${enc(sessionId)}/evidences?key=${enc(evidenceKey)}",
+        )
+        applySessionEvidencesInPlace(deviceId, chatId, isPrivate, sessionId, updated)
+        updated
     }
 
     // MARK: - Pairing & Lifecycle

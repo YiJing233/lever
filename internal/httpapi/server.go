@@ -1037,6 +1037,19 @@ func (s *Server) routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/sessions/{id}/queue/resume", func(w http.ResponseWriter, r *http.Request) {
 		respond(w, map[string]bool{"accepted": true}, a.ResumeQueue(r.Context(), r.PathValue("id")))
 	})
+	mux.HandleFunc("PUT /api/sessions/{id}/evidences", func(w http.ResponseWriter, r *http.Request) {
+		var in model.SessionEvidenceInput
+		if err := readLimit(w, r, &in, 32<<10); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		out, err := a.UpsertSessionEvidence(r.Context(), r.PathValue("id"), in, "manual", true)
+		respond(w, out, err)
+	})
+	mux.HandleFunc("DELETE /api/sessions/{id}/evidences", func(w http.ResponseWriter, r *http.Request) {
+		out, err := a.RemoveSessionEvidence(r.Context(), r.PathValue("id"), r.URL.Query().Get("key"))
+		respond(w, out, err)
+	})
 	mux.HandleFunc("POST /api/sessions/{id}/delegations/stop", func(w http.ResponseWriter, r *http.Request) {
 		respond(w, map[string]bool{"accepted": true}, a.StopSessionDelegations(r.Context(), r.PathValue("id")))
 	})

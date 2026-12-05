@@ -842,6 +842,65 @@ struct RequestAnswer: Codable, Sendable, Equatable {
     let answers: [String: [String]]?
 }
 
+struct SessionEvidence: Codable, Sendable, Equatable, Identifiable {
+    let key: String
+    var kind: String?
+    var label: String
+    var status: String?
+    var summary: String?
+    var url: String?
+    var source: String?
+    var updatedAt: String?
+
+    var id: String { key }
+    var effectiveStatus: String { status?.isEmpty == false ? status! : "info" }
+    var effectiveKind: String { kind?.isEmpty == false ? kind! : "link" }
+
+    var httpURL: URL? {
+        guard let raw = url?.trimmingCharacters(in: .whitespacesAndNewlines),
+              let parsed = URL(string: raw),
+              let scheme = parsed.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              parsed.host?.isEmpty == false else {
+            return nil
+        }
+        return parsed
+    }
+
+    var isLocalhostURL: Bool {
+        guard let host = httpURL?.host?.lowercased() else { return false }
+        return host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "[::1]"
+    }
+
+    static func sorted(_ items: [SessionEvidence]?) -> [SessionEvidence] {
+        guard let items, !items.isEmpty else { return [] }
+        func rank(_ status: String) -> Int {
+            switch status {
+            case "failed": return 0
+            case "running": return 1
+            case "pending": return 2
+            case "passed": return 3
+            default: return 4
+            }
+        }
+        return items.sorted { a, b in
+            let ra = rank(a.effectiveStatus)
+            let rb = rank(b.effectiveStatus)
+            if ra != rb { return ra < rb }
+            return (a.updatedAt ?? "") > (b.updatedAt ?? "")
+        }
+    }
+}
+
+struct SessionEvidenceInput: Encodable, Sendable {
+    var key: String?
+    var kind: String?
+    var label: String
+    var status: String?
+    var summary: String?
+    var url: String?
+}
+
 struct ArchiveRecord: Codable, Sendable, Equatable, Identifiable {
     let kind: String
     let id: String
@@ -942,6 +1001,7 @@ struct ArchiveRecord: Codable, Sendable, Equatable, Identifiable {
     var delegationReceipts: [DelegationReceiptSpec]?
     var delegationAgentId: String?
     var subagentId: String?
+    var evidences: [SessionEvidence]? = nil
 
     enum CodingKeys: String, CodingKey {
         case kind, id, agentId, chatId, sessionId, runId, taskId, dispatchId
@@ -957,7 +1017,7 @@ struct ArchiveRecord: Codable, Sendable, Equatable, Identifiable {
         case delegationPolicy, delegations, acceptDelegations, allowRemoteDelegation, maxDelegationDepth, delegationWaitMode
         case taskConcurrency, taskStartIntervalMinutes, taskQueuePaused, localOnly, archived
         case source, delegationSender, backgroundOnly, parentRunId
-        case localDelegation, createdAgents, delegationReceipts, delegationAgentId, subagentId
+        case localDelegation, createdAgents, delegationReceipts, delegationAgentId, subagentId, evidences
         case privateFlag = "private"
     }
 
@@ -1794,6 +1854,7 @@ struct TopicSummary: Identifiable, Equatable {
     var activeRun: ArchiveRecord? = nil
     var resumableRun: ArchiveRecord? = nil
     var comparison: ComparisonOrigin? = nil
+    var evidences: [SessionEvidence] = []
     var delegationSource: DelegationTargetSpec? = nil
     var draftPreview: String? = nil
     var draftKey: String? = nil
@@ -2346,13 +2407,14 @@ struct PeerIndex: Decodable {
         let createdAt: String?
         let selection: ModelSelection?
         let comparison: ComparisonOrigin?
+        let evidences: [SessionEvidence]?
         var record: ArchiveRecord {
             var r = ArchiveRecord(kind: "session", id: id, agentId: agentId, chatId: chatId, title: title, type: kind)
             r.preview = preview; r.messageAt = messageAt; r.finishedAt = finishedAt; r.sourceRunId = sourceRunId
             r.parentRunId = parentRunId; r.backgroundOnly = backgroundOnly
             r.workingCopyId = workingCopyId; r.workingCopyName = workingCopyName
             r.unreadSequence = unreadSequence; r.readSequence = readSequence; r.clearedSequence = clearedSequence; r.pinnedAt = pinnedAt
-            r.queuePaused = queuePaused; r.createdAt = createdAt; r.comparison = comparison
+            r.queuePaused = queuePaused; r.createdAt = createdAt; r.comparison = comparison; r.evidences = evidences
             r.provider = selection?.provider; r.model = selection?.model; r.effort = selection?.effort
             r.fast = selection?.fast; r.speed = selection?.speed; r.permission = selection?.permission
             return r

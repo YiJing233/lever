@@ -31,6 +31,7 @@ const UsageText = `Usage: lever [server flags]
        lever providers list|models [flags]
        lever chat list|create|send [flags]
        lever topic list|create [flags]
+       lever evidence list|set|remove [flags]
        lever run get|wait|stop|pause|resume|answer [flags]
        lever context find|read [flags]
        lever automations list|get|create|update|enable|disable|archive|run|history|emit|import-codex [flags]
@@ -63,6 +64,8 @@ func RunWithInput(args []string, dataDir string, in io.Reader, out, errOut io.Wr
 		return true, runChat(args[1:], dataDir, in, out, errOut)
 	case "topic":
 		return true, runTopic(args[1:], dataDir, in, out, errOut)
+	case "evidence":
+		return true, runEvidence(args[1:], dataDir, out, errOut)
 	case "run":
 		return true, runRun(args[1:], dataDir, out, errOut)
 	case "context":

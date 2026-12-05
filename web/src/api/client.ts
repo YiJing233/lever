@@ -295,13 +295,20 @@ export function connectEvents(_after: number, onEvent?: (event: Event) => void) 
       void queryClient.invalidateQueries({ queryKey: ["board-references"] });
     if (
       event.type === "conversation-title" ||
-      event.type === "session-runtime"
+      event.type === "session-runtime" ||
+      event.type === "session-evidences"
     ) {
-      if (event.type === "conversation-title") {
+      if (
+        event.type === "conversation-title" ||
+        event.type === "session-evidences"
+      ) {
         void queryClient.invalidateQueries({ queryKey: ["overview"] });
-        void queryClient.invalidateQueries({ queryKey: ["working-copies"] });
+        if (event.type === "conversation-title") {
+          void queryClient.invalidateQueries({ queryKey: ["working-copies"] });
+        }
       }
-      void queryClient.invalidateQueries({ queryKey: ["chat", event.chatId] });
+      if (event.chatId)
+        void queryClient.invalidateQueries({ queryKey: ["chat", event.chatId] });
       void queryClient.invalidateQueries({ queryKey: ["agent-topics"] });
       if (event.sessionId)
         void queryClient.invalidateQueries({

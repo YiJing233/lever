@@ -1,0 +1,129 @@
+package httpapi_test
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"lever/internal/cli"
+	"lever/internal/model"
+)
+
+func TestSessionEvidencesHTTPAndCLI(t *testing.T) {
+	t.Setenv("LEVER_EXECUTION_TOKEN", "")
+	t.Setenv("LEVER_AGENT_URL", "")
+	f := newFixture(t)
+	f.startLocalCLI()
+	agent := f.agent("pi")
+	chat := f.chat(agent)
+
+	waiting := f.wait(f.send(chat.ID, "topic", "", "[pi-question]").ID, "waiting_user")
+	rawToken, err := os.ReadFile(filepath.Join(f.root, "pi-execution-token"))
+	token := strings.TrimSpace(string(rawToken))
+	if err != nil || token == "" {
+		t.Fatalf("Pi runtime did not receive execution token: %v", err)
+	}
+
+	runExecCLI := func(out any, args ...string) error {
+		t.Helper()
+		t.Setenv("LEVER_AGENT_URL", f.s.URL+"/agent-cli")
+		t.Setenv("LEVER_EXECUTION_TOKEN", token)
+		var stdout, stderr bytes.Buffer
+		handled, err := cli.RunWithInput(args, f.a.Store.Dir, strings.NewReader(""), &stdout, &stderr)
+		if !handled {
+			t.Fatalf("CLI did not handle %v", args)
+		}
+		if err == nil && out != nil {
+			if uErr := json.Unmarshal(stdout.Bytes(), out); uErr != nil {
+				t.Fatalf("decode %v output %q: %v", args, stdout.String(), uErr)
+			}
+		}
+		return err
+	}
+
+	// Execution token must not override --session or pin unsafe URL schemes.
+	if err := runExecCLI(nil, "evidence", "set", "--session", waiting.SessionID, "--key", "pr", "--label", "PR #1"); err == nil {
+		t.Fatal("expected error when --session is passed with execution token")
+	}
+	if err := runExecCLI(nil, "evidence", "set", "--key", "xss", "--label", "Bad", "--url", "javascript:alert(1)"); err == nil {
+		t.Fatal("expected error for javascript: evidence URL")
+	}
+	if err := runExecCLI(nil, "evidence", "set", "--key", "esc", "--label", "Escape", "--url", "../secret.txt"); err == nil {
+		t.Fatal("expected error for escaping relative path")
+	}
+
+	// Agent upserts status pill on its own session, then updates in place.
+	var list []model.SessionEvidence
+	if err := runExecCLI(&list, "evidence", "set", "--key", "ci/e2e", "--kind", "check", "--status", "running", "--label", "E2E running", "--url", "https://ci.example.com/1"); err != nil {
+		t.Fatalf("agent evidence set: %v", err)
+	}
+	if len(list) != 1 || list[0].Key != "ci/e2e" || list[0].Status != "running" || list[0].Source != "agent" {
+		t.Fatalf("unexpected evidence list: %+v", list)
+	}
+	if err := runExecCLI(&list, "evidence", "set", "--key", "ci/e2e", "--kind", "check", "--status", "failed", "--label", "E2E 2 failed", "--summary", "drag-sort timeout", "--url", "https://ci.example.com/1"); err != nil {
+		t.Fatalf("agent evidence update: %v", err)
+	}
+	if len(list) != 1 || list[0].Status != "failed" || list[0].Summary != "drag-sort timeout" {
+		t.Fatalf("expected in-place upsert, got %+v", list)
+	}
+
+	// Verify projection into overview conversations and session view.
+	var ov model.Overview
+	f.request(http.MethodGet, "/overview", nil, http.StatusOK, &ov)
+	var found *model.Conversation
+	for i := range ov.Conversations {
+		if ov.Conversations[i].ID == waiting.SessionID {
+			found = &ov.Conversations[i]
+			break
+		}
+	}
+	if found == nil || len(found.Evidences) != 1 || found.Evidences[0].Label != "E2E 2 failed" {
+		t.Fatalf("overview conversation missing evidence projection: %+v", found)
+	}
+
+	// Manual UI HTTP pin with auto-generated key and default source "manual".
+	var httpList []model.SessionEvidence
+	f.request(http.MethodPut, "/sessions/"+url.PathEscape(waiting.SessionID)+"/evidences", model.SessionEvidenceInput{
+		Label: "PPE ready",
+		Kind:  "preview",
+		Status: "passed",
+		URL:   "https://ppe.example.com",
+	}, http.StatusOK, &httpList)
+	if len(httpList) != 2 || httpList[1].Source != "manual" || !strings.HasPrefix(httpList[1].Key, "pin-") {
+		t.Fatalf("unexpected manual pin result: %+v", httpList)
+	}
+
+	// Remove agent key via HTTP query parameter (supports slashes in keys like ci/e2e).
+	f.request(http.MethodDelete, "/sessions/"+url.PathEscape(waiting.SessionID)+"/evidences?key="+url.QueryEscape("ci/e2e"), nil, http.StatusOK, &httpList)
+	if len(httpList) != 1 || httpList[0].Label != "PPE ready" {
+		t.Fatalf("expected ci/e2e removed, got %+v", httpList)
+	}
+
+	// Local operator CLI lists & removes remaining evidence using explicit --session.
+	t.Setenv("LEVER_AGENT_URL", "")
+	t.Setenv("LEVER_EXECUTION_TOKEN", "")
+	var stdout, stderr bytes.Buffer
+	handled, err := cli.RunWithInput([]string{"evidence", "remove", "--session", waiting.SessionID, "--key", httpList[0].Key}, f.a.Store.Dir, strings.NewReader(""), &stdout, &stderr)
+	if !handled || err != nil {
+		t.Fatalf("operator evidence remove failed (handled=%v): %v %s", handled, err, stderr.String())
+	}
+	var remaining []model.SessionEvidence
+	if err := json.Unmarshal(stdout.Bytes(), &remaining); err != nil || len(remaining) != 0 {
+		t.Fatalf("expected empty evidences after remove, got %q (%v)", stdout.String(), err)
+	}
+
+	// Builtin lever-evidence skill should be bundled alongside lever-topics.
+	skillPath := filepath.Join(f.a.Store.Dir, "sessions", waiting.SessionID, "skills", "lever-evidence", model.SkillEntry)
+	if _, err := os.Stat(skillPath); err != nil {
+		t.Fatalf("expected builtin lever-evidence skill bundled: %v", err)
+	}
+
+	// Cleanly cancel waiting run before teardown.
+	f.request(http.MethodPost, "/runs/"+url.PathEscape(waiting.ID)+"/stop", nil, http.StatusOK, nil)
+	f.wait(waiting.ID, "interrupted")
+}

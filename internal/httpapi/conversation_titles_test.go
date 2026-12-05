@@ -3,6 +3,7 @@ package httpapi_test
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -52,7 +53,7 @@ func TestConversationTitleReachesListsAfterReply(t *testing.T) {
 				}
 				want := before.Conversations[0]
 				want.Title = "会话命名"
-				if after.Conversations[0] != want {
+				if !reflect.DeepEqual(after.Conversations[0], want) {
 					t.Fatalf("title altered message activity: got %+v, want %+v", after.Conversations[0], want)
 				}
 				return true
@@ -156,7 +157,7 @@ func TestRenameChatAndTopicAcrossLateTitleAndRootEdit(t *testing.T) {
 		} else {
 			want.Title = "New chat"
 		}
-		if got[want.ID] != want {
+		if !reflect.DeepEqual(got[want.ID], want) {
 			t.Fatalf("rename changed activity: got %+v, want %+v", got[want.ID], want)
 		}
 	}

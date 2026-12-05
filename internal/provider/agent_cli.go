@@ -59,6 +59,8 @@ func allowedAgentCLIRoute(method, path string) bool {
 	switch path {
 	case "/topics":
 		return method == http.MethodGet || method == http.MethodPost
+	case "/evidences":
+		return method == http.MethodGet || method == http.MethodPut || method == http.MethodDelete
 	case "/context/find", "/context/read":
 		return method == http.MethodPost
 	default:

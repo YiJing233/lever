@@ -27,6 +27,7 @@ export const ComposerContext = createContext<{
   openRuntimeSettings: (providerId?: string) => void;
   quote: (composer: string, message: MessageQuote) => void;
   edit: (composer: string, run: Run) => void;
+  fillText?: (composer: string, text: string) => void;
   insertions: ReadonlyMap<string, ComposerInsertion>;
   inserted: (composer: string, id: string) => void;
 } | null>(null);

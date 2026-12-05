@@ -1631,6 +1631,7 @@ export interface Conversation {
   readSequence?: number /* int64 */;
   clearedSequence?: number /* int64 */;
   pinnedAt?: number /* int64 */;
+  evidences?: SessionEvidence[];
 }
 export interface ReadMark {
   sessionId: string;
@@ -1936,6 +1937,32 @@ export interface TopicOpening {
   originSessionId?: string;
   originTopic?: boolean;
 }
+/**
+ * SessionEvidence stores a lightweight pinned verification status, preview link, or artifact on a Session.
+ */
+export interface SessionEvidence {
+  key: string;
+  kind?: 'check' | 'preview' | 'link' | 'artifact';
+  label: string;
+  status?: 'pending' | 'running' | 'passed' | 'failed' | 'info';
+  summary?: string;
+  url?: string;
+  source?: string;
+  updatedAt?: string;
+}
+/**
+ * SessionEvidenceInput upserts a pinned status or link on a Session.
+ */
+export interface SessionEvidenceInput {
+  sessionId?: string;
+  key?: string;
+  kind?: 'check' | 'preview' | 'link' | 'artifact';
+  label: string;
+  status?: 'pending' | 'running' | 'passed' | 'failed' | 'info';
+  summary?: string;
+  url?: string;
+  source?: string;
+}
 export interface Session extends Scope {
   runtime?: SessionRuntime;
   projectId?: string;
@@ -1959,6 +1986,7 @@ export interface Session extends Scope {
   opening?: TopicOpening;
   handoffFrom?: SessionHandoff;
   comparison?: ComparisonOrigin;
+  evidences?: SessionEvidence[];
   queuePaused?: boolean;
   createdAt: string;
 }

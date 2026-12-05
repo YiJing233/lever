@@ -314,6 +314,66 @@ extension LeverStore {
         }
     }
 
+    func applySessionEvidencesInPlace(
+        deviceId: String,
+        chatId: String,
+        isPrivate: Bool,
+        sessionId: String,
+        evidences: [SessionEvidence]
+    ) {
+        let normalized: [SessionEvidence]? = evidences.isEmpty ? nil : evidences
+        if var records = indexByDevice[deviceId],
+           let idx = records.firstIndex(where: { $0.kind == "session" && $0.id == sessionId }) {
+            records[idx].evidences = normalized
+            indexByDevice[deviceId] = records
+            db.upsertRecords(scope: "index:\(deviceId)", records: [records[idx]])
+            invalidateDerivedProjections(deviceId: deviceId)
+        }
+        let key = chatKey(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate)
+        if var records = chatRecordsByKey[key],
+           let idx = records.firstIndex(where: { $0.kind == "session" && $0.id == sessionId }) {
+            records[idx].evidences = normalized
+            chatRecordsByKey[key] = records
+            db.upsertRecords(scope: "chat:\(key)", records: [records[idx]])
+            invalidateChatCache(forKey: key)
+        }
+    }
+
+    func upsertSessionEvidence(
+        deviceId: String,
+        chatId: String,
+        isPrivate: Bool,
+        sessionId: String,
+        input: SessionEvidenceInput
+    ) async throws {
+        guard let sPath = spacePath, hasNativeOwner(deviceId), !sessionId.isEmpty else {
+            throw NSError(domain: "Lever", code: 1, userInfo: [NSLocalizedDescriptionKey: "当前设备离线或不可写"])
+        }
+        let updated: [SessionEvidence] = try await bridge.request(
+            "PUT",
+            path: "\(sPath)/nodes/\(deviceId)/sessions/\(urlEncode(sessionId))/evidences",
+            body: input
+        )
+        applySessionEvidencesInPlace(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate, sessionId: sessionId, evidences: updated)
+    }
+
+    func removeSessionEvidence(
+        deviceId: String,
+        chatId: String,
+        isPrivate: Bool,
+        sessionId: String,
+        key evidenceKey: String
+    ) async throws {
+        guard let sPath = spacePath, hasNativeOwner(deviceId), !sessionId.isEmpty else {
+            throw NSError(domain: "Lever", code: 1, userInfo: [NSLocalizedDescriptionKey: "当前设备离线或不可写"])
+        }
+        let updated: [SessionEvidence] = try await bridge.request(
+            "DELETE",
+            path: "\(sPath)/nodes/\(deviceId)/sessions/\(urlEncode(sessionId))/evidences?key=\(urlEncode(evidenceKey))"
+        )
+        applySessionEvidencesInPlace(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate, sessionId: sessionId, evidences: updated)
+    }
+
     func answerRemoteDelegationRequest(
         parentDeviceId: String,
         chatId: String,

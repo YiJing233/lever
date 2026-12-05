@@ -45,6 +45,11 @@ fun TopicDetailScreen(
     val listState = rememberLazyListState()
     val anchor = remember(listState) { TimelineScrollAnchorState(listState) }
     var changesRun by remember { mutableStateOf<ArchiveRecord?>(null) }
+    var inspectingEvidence by remember { mutableStateOf<SessionEvidence?>(null) }
+    var showPinEvidence by remember { mutableStateOf(false) }
+    var externalPrompt by remember { mutableStateOf<Pair<Long, String>?>(null) }
+    val evidences = topic?.evidences.orEmpty()
+    val canEditEvidences = agent?.archived != true
 
     BackHandler { store.closeTopic() }
 
@@ -82,6 +87,11 @@ fun TopicDetailScreen(
                     store.togglePinTopic(route.deviceId, topic.id, topic.isPinned, topic.pinnedAt)
                 }
             },
+            onPinEvidence = if (canEditEvidences && evidences.isEmpty()) {
+                { showPinEvidence = true }
+            } else {
+                null
+            },
             onBack = { store.closeTopic() },
             onOpenDrawer = { store.closeTopic() },
             onOpenWorkspace = {
@@ -95,6 +105,15 @@ fun TopicDetailScreen(
                 else onOpenTerminal(device, route.agentId, route.topicId)
             },
         )
+
+        if (evidences.isNotEmpty()) {
+            SessionEvidenceBar(
+                evidences = evidences,
+                canEdit = canEditEvidences,
+                onSelect = { inspectingEvidence = it },
+                onAdd = { showPinEvidence = true },
+            )
+        }
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             LazyColumn(
@@ -172,6 +191,7 @@ fun TopicDetailScreen(
             draftKey = draftKey,
             isChatComposer = false,
             initialDraft = state.composerDrafts[draftKey],
+            externalPrompt = externalPrompt,
             providers = state.providersByDevice[route.deviceId].orEmpty(),
             skills = state.skillsByDevice[route.deviceId].orEmpty(),
             defaultProviderId = topic?.provider ?: agent?.provider,
@@ -196,6 +216,41 @@ fun TopicDetailScreen(
             },
             onStopActiveRun = topic?.activeRun?.let { active ->
                 { store.sendRunAction("stop", route.deviceId, route.chatId, route.isPrivate, active.id) }
+            },
+        )
+    }
+
+    inspectingEvidence?.let { item ->
+        SessionEvidenceDetailDialog(
+            item = item,
+            canEdit = canEditEvidences,
+            onDismiss = { inspectingEvidence = null },
+            onFillPrompt = { prompt ->
+                externalPrompt = System.currentTimeMillis() to prompt
+            },
+            onRemove = {
+                store.removeSessionEvidence(
+                    deviceId = route.deviceId,
+                    chatId = route.chatId,
+                    isPrivate = route.isPrivate,
+                    sessionId = route.topicId,
+                    evidenceKey = item.key,
+                )
+            },
+        )
+    }
+
+    if (showPinEvidence) {
+        PinSessionEvidenceDialog(
+            onDismiss = { showPinEvidence = false },
+            onSave = { input ->
+                store.upsertSessionEvidence(
+                    deviceId = route.deviceId,
+                    chatId = route.chatId,
+                    isPrivate = route.isPrivate,
+                    sessionId = route.topicId,
+                    input = input,
+                )
             },
         )
     }

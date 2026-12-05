@@ -1694,6 +1694,7 @@ extension LeverStore {
                 activeRun: tActiveRun,
                 resumableRun: tResumableRun,
                 comparison: effectiveSess.comparison,
+                evidences: SessionEvidence.sorted(effectiveSess.evidences),
                 delegationSource: chatDelegationsByKey[key]?.sources?[effectiveSess.id],
                 draftPreview: tDraftPreview,
                 draftKey: hasTopicDraft ? tDraftKey : nil
@@ -1788,6 +1789,11 @@ extension LeverStore {
         if let v = incoming.speed, !v.isEmpty, detailIsFresh || (merged.speed?.isEmpty ?? true) { merged.speed = v }
         if let v = incoming.permission, !v.isEmpty, detailIsFresh || (merged.permission?.isEmpty ?? true) { merged.permission = v }
         if let v = incoming.comparison, detailIsFresh || merged.comparison == nil { merged.comparison = v }
+        if detailIsFresh {
+            merged.evidences = incoming.evidences
+        } else if merged.evidences == nil, let v = incoming.evidences {
+            merged.evidences = v
+        }
         if let v = incoming.queuePaused, detailIsFresh || merged.queuePaused == nil { merged.queuePaused = v }
         if let v = incoming.backgroundOnly, detailIsFresh || merged.backgroundOnly == nil { merged.backgroundOnly = v }
         if let v = incoming.parentRunId, !v.isEmpty, (merged.parentRunId?.isEmpty ?? true) { merged.parentRunId = v }

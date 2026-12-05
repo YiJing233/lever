@@ -206,6 +206,8 @@ func (h *Host) peerRoutes() http.Handler {
 	handle("POST /peer/v1/requests/{id}/cancel-timeout", p.AccessChat, "request", (*peerRequest).cancelRequestTimeout)
 	handle("POST /peer/v1/requests/{id}/clarify", p.AccessChat, "request", (*peerRequest).clarifyRequest)
 	handle("POST /peer/v1/sessions/{id}/queue/resume", p.AccessChat, "session", (*peerRequest).resumeQueue)
+	handle("PUT /peer/v1/sessions/{id}/evidences", p.AccessChat, "session", (*peerRequest).upsertSessionEvidence)
+	handle("DELETE /peer/v1/sessions/{id}/evidences", p.AccessChat, "session", (*peerRequest).removeSessionEvidence)
 	handle("POST /peer/v1/read", p.AccessChat, "", (*peerRequest).read)
 	handle("POST /peer/v1/cleared", p.AccessChat, "", (*peerRequest).cleared)
 	handle("POST /peer/v1/pinned", p.AccessChat, "", (*peerRequest).pinned)
@@ -1040,6 +1042,22 @@ func (q *peerRequest) clarifyRequest(w http.ResponseWriter, r *http.Request) (an
 }
 func (q *peerRequest) resumeQueue(w http.ResponseWriter, r *http.Request) (any, error) {
 	return q.command(w, r, "session", "resume_queue")
+}
+func (q *peerRequest) upsertSessionEvidence(w http.ResponseWriter, r *http.Request) (any, error) {
+	if q.actor.draining || q.policy.readOnly {
+		return nil, os.ErrPermission
+	}
+	var in model.SessionEvidenceInput
+	if err := peerBody(w, r, &in); err != nil {
+		return nil, err
+	}
+	return q.host.App.UpsertSessionEvidence(r.Context(), r.PathValue("id"), in, "manual", true)
+}
+func (q *peerRequest) removeSessionEvidence(w http.ResponseWriter, r *http.Request) (any, error) {
+	if q.actor.draining || q.policy.readOnly {
+		return nil, os.ErrPermission
+	}
+	return q.host.App.RemoveSessionEvidence(r.Context(), r.PathValue("id"), r.URL.Query().Get("key"))
 }
 func (q *peerRequest) read(w http.ResponseWriter, r *http.Request) (any, error) {
 	var in struct {

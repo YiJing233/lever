@@ -682,6 +682,10 @@ fun TopicTimelineCard(
                 overflow = TextOverflow.Ellipsis,
             )
         }
+
+        if (topic.evidences.isNotEmpty()) {
+            SessionEvidenceCompactRow(evidences = topic.evidences, maxVisible = 3)
+        }
     }
 }
 

@@ -117,6 +117,53 @@ func (s *Server) handleCreateTopicsCLI(w http.ResponseWriter, r *http.Request, r
 	respond(w, results[0], nil)
 }
 
+func (s *Server) handleListEvidencesCLI(w http.ResponseWriter, r *http.Request, requireExec bool) {
+	auth := strings.TrimSpace(r.Header.Get("Authorization"))
+	if requireExec {
+		if r.Header.Get("Origin") != "" || auth == "" {
+			respond(w, nil, &app.Error{Status: http.StatusUnauthorized, Message: "Invalid or expired execution capability"})
+			return
+		}
+	} else if auth == "" && !s.requireLocalOperator(w, r, "Listing evidences requires a local operator or execution capability") {
+		return
+	}
+	out, err := s.App.ListSessionEvidencesCLI(r.Context(), auth, r.URL.Query().Get("session"))
+	respond(w, out, err)
+}
+
+func (s *Server) handleUpsertEvidenceCLI(w http.ResponseWriter, r *http.Request, requireExec bool) {
+	auth := strings.TrimSpace(r.Header.Get("Authorization"))
+	if requireExec {
+		if r.Header.Get("Origin") != "" || auth == "" {
+			respond(w, nil, &app.Error{Status: http.StatusUnauthorized, Message: "Invalid or expired execution capability"})
+			return
+		}
+	} else if auth == "" && !s.requireLocalOperator(w, r, "Updating evidences requires a local operator or execution capability") {
+		return
+	}
+	var input model.SessionEvidenceInput
+	if err := readLimit(w, r, &input, 32<<10); err != nil {
+		respond(w, nil, err)
+		return
+	}
+	out, err := s.App.UpsertSessionEvidenceCLI(r.Context(), auth, input)
+	respond(w, out, err)
+}
+
+func (s *Server) handleRemoveEvidenceCLI(w http.ResponseWriter, r *http.Request, requireExec bool) {
+	auth := strings.TrimSpace(r.Header.Get("Authorization"))
+	if requireExec {
+		if r.Header.Get("Origin") != "" || auth == "" {
+			respond(w, nil, &app.Error{Status: http.StatusUnauthorized, Message: "Invalid or expired execution capability"})
+			return
+		}
+	} else if auth == "" && !s.requireLocalOperator(w, r, "Removing evidences requires a local operator or execution capability") {
+		return
+	}
+	out, err := s.App.RemoveSessionEvidenceCLI(r.Context(), auth, r.URL.Query().Get("session"), r.URL.Query().Get("key"))
+	respond(w, out, err)
+}
+
 func (s *Server) mountAgentCLIRoutes(mux *http.ServeMux) {
 	requireExec := func(w http.ResponseWriter, r *http.Request) (string, bool) {
 		auth := strings.TrimSpace(r.Header.Get("Authorization"))
@@ -131,6 +178,15 @@ func (s *Server) mountAgentCLIRoutes(mux *http.ServeMux) {
 	})
 	mux.HandleFunc("POST /agent-cli/topics", func(w http.ResponseWriter, r *http.Request) {
 		s.handleCreateTopicsCLI(w, r, true)
+	})
+	mux.HandleFunc("GET /agent-cli/evidences", func(w http.ResponseWriter, r *http.Request) {
+		s.handleListEvidencesCLI(w, r, true)
+	})
+	mux.HandleFunc("PUT /agent-cli/evidences", func(w http.ResponseWriter, r *http.Request) {
+		s.handleUpsertEvidenceCLI(w, r, true)
+	})
+	mux.HandleFunc("DELETE /agent-cli/evidences", func(w http.ResponseWriter, r *http.Request) {
+		s.handleRemoveEvidenceCLI(w, r, true)
 	})
 	mux.HandleFunc("POST /agent-cli/context/find", func(w http.ResponseWriter, r *http.Request) {
 		auth, ok := requireExec(w, r)
@@ -899,6 +955,15 @@ ORDER BY json_extract(c.data,'$.updatedAt') DESC, c.rowid DESC LIMIT ?`, agentID
 	})
 	mux.HandleFunc("POST /topics", func(w http.ResponseWriter, r *http.Request) {
 		s.handleCreateTopicsCLI(w, r, false)
+	})
+	mux.HandleFunc("GET /evidences", func(w http.ResponseWriter, r *http.Request) {
+		s.handleListEvidencesCLI(w, r, false)
+	})
+	mux.HandleFunc("PUT /evidences", func(w http.ResponseWriter, r *http.Request) {
+		s.handleUpsertEvidenceCLI(w, r, false)
+	})
+	mux.HandleFunc("DELETE /evidences", func(w http.ResponseWriter, r *http.Request) {
+		s.handleRemoveEvidenceCLI(w, r, false)
 	})
 	mux.HandleFunc("POST /context/find", func(w http.ResponseWriter, r *http.Request) {
 		auth := strings.TrimSpace(r.Header.Get("Authorization"))

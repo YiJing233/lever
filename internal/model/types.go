@@ -409,6 +409,7 @@ type Conversation struct {
 	ReadSequence    int64             `json:"readSequence,omitempty"`
 	ClearedSequence int64             `json:"clearedSequence,omitempty"`
 	PinnedAt        int64             `json:"pinnedAt,omitempty"`
+	Evidences       []SessionEvidence `json:"evidences,omitempty"`
 }
 
 type ReadMark struct {
@@ -731,6 +732,30 @@ type TopicOpening struct {
 	OriginTopic     bool   `json:"originTopic,omitempty"`
 }
 
+// SessionEvidence stores a lightweight pinned verification status, preview link, or artifact on a Session.
+type SessionEvidence struct {
+	Key       string `json:"key"`
+	Kind      string `json:"kind,omitempty" tstype:"'check' | 'preview' | 'link' | 'artifact'"`
+	Label     string `json:"label"`
+	Status    string `json:"status,omitempty" tstype:"'pending' | 'running' | 'passed' | 'failed' | 'info'"`
+	Summary   string `json:"summary,omitempty"`
+	URL       string `json:"url,omitempty"`
+	Source    string `json:"source,omitempty"`
+	UpdatedAt string `json:"updatedAt,omitempty"`
+}
+
+// SessionEvidenceInput upserts a pinned status or link on a Session.
+type SessionEvidenceInput struct {
+	SessionID string `json:"sessionId,omitempty"`
+	Key       string `json:"key,omitempty"`
+	Kind      string `json:"kind,omitempty" tstype:"'check' | 'preview' | 'link' | 'artifact'"`
+	Label     string `json:"label"`
+	Status    string `json:"status,omitempty" tstype:"'pending' | 'running' | 'passed' | 'failed' | 'info'"`
+	Summary   string `json:"summary,omitempty"`
+	URL       string `json:"url,omitempty"`
+	Source    string `json:"source,omitempty"`
+}
+
 type Session struct {
 	Runtime            *SessionRuntime `json:"runtime,omitempty"`
 	ProjectID          string          `json:"projectId,omitempty"`
@@ -755,6 +780,7 @@ type Session struct {
 	Opening            *TopicOpening           `json:"opening,omitempty"`
 	HandoffFrom        *SessionHandoff         `json:"handoffFrom,omitempty"`
 	Comparison         *ComparisonOrigin       `json:"comparison,omitempty"`
+	Evidences          []SessionEvidence       `json:"evidences,omitempty"`
 	QueuePaused        bool                    `json:"queuePaused,omitempty"`
 	CreatedAt          string                  `json:"createdAt"`
 }

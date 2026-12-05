@@ -1100,6 +1100,10 @@ struct InlineTopicCardView: View, Equatable {
                                 .lineLimit(1)
                         }
                     }
+
+                    if !topic.evidences.isEmpty {
+                        SessionEvidenceCompactRow(evidences: topic.evidences, maxVisible: 3)
+                    }
                 }
 
                 // Quiet Footer
@@ -2339,5 +2343,392 @@ extension View {
             anchor: anchor,
             highlightCornerRadius: highlightCornerRadius
         ))
+    }
+}
+
+
+// MARK: - Session Evidences (Compact Status & Link Pins)
+
+private func sessionEvidencePalette(for status: String) -> (fg: Color, bg: Color, border: Color) {
+    switch status {
+    case "failed":
+        return (LeverTheme.unreadRed, LeverTheme.unreadRed.opacity(0.10), LeverTheme.unreadRed.opacity(0.28))
+    case "running", "pending":
+        return (LeverTheme.approvalAmber, LeverTheme.approvalAmber.opacity(0.11), LeverTheme.approvalAmber.opacity(0.28))
+    case "passed":
+        let green = Color(UIColor.systemGreen)
+        return (green, green.opacity(0.11), green.opacity(0.28))
+    default:
+        return (LeverTheme.inkSecondary, LeverTheme.surfaceInset, LeverTheme.hairline)
+    }
+}
+
+private func sessionEvidenceIconName(status: String, kind: String) -> String {
+    switch status {
+    case "failed": return "xmark"
+    case "running": return "arrow.triangle.2.circlepath"
+    case "pending": return "clock"
+    case "passed": return kind == "preview" ? "arrow.up.right" : "checkmark"
+    default:
+        switch kind {
+        case "artifact": return "doc.text"
+        case "preview", "link": return "arrow.up.right"
+        default: return "link"
+        }
+    }
+}
+
+private func sessionEvidenceStatusTitle(_ status: String) -> String {
+    switch status {
+    case "failed": return "失败"
+    case "running": return "进行中"
+    case "pending": return "等待中"
+    case "passed": return "通过"
+    default: return "信息"
+    }
+}
+
+struct SessionEvidencePillView: View {
+    let item: SessionEvidence
+    var compact: Bool = true
+
+    var body: some View {
+        let palette = sessionEvidencePalette(for: item.effectiveStatus)
+        HStack(spacing: 4) {
+            Image(systemName: sessionEvidenceIconName(status: item.effectiveStatus, kind: item.effectiveKind))
+                .font(.system(size: compact ? 9.5 : 10.5, weight: .semibold))
+            Text(item.label)
+                .font(.system(size: compact ? 11 : 12, weight: .medium))
+                .lineLimit(1)
+        }
+        .foregroundStyle(palette.fg)
+        .padding(.horizontal, compact ? 7 : 8.5)
+        .frame(height: compact ? 21 : 25)
+        .background(palette.bg, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .strokeBorder(palette.border, lineWidth: 0.6)
+        )
+    }
+}
+
+struct SessionEvidenceCompactRow: View {
+    let evidences: [SessionEvidence]
+    var maxVisible: Int = 3
+
+    var body: some View {
+        let sorted = SessionEvidence.sorted(evidences)
+        let visible = Array(sorted.prefix(maxVisible))
+        let overflow = max(0, sorted.count - visible.count)
+        HStack(spacing: 5) {
+            ForEach(visible) { item in
+                SessionEvidencePillView(item: item, compact: true)
+            }
+            if overflow > 0 {
+                Text("+\(overflow)")
+                    .font(.system(size: 11, weight: .medium).monospacedDigit())
+                    .foregroundStyle(LeverTheme.inkSecondary)
+                    .padding(.horizontal, 6)
+                    .frame(height: 21)
+                    .background(LeverTheme.surfaceInset, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .strokeBorder(LeverTheme.hairline, lineWidth: 0.6)
+                    )
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .clipped()
+    }
+}
+
+struct SessionEvidenceBarView: View {
+    let evidences: [SessionEvidence]
+    var canEdit: Bool = true
+    let onSelect: (SessionEvidence) -> Void
+    let onAdd: () -> Void
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(SessionEvidence.sorted(evidences)) { item in
+                    Button {
+                        onSelect(item)
+                    } label: {
+                        SessionEvidencePillView(item: item, compact: false)
+                    }
+                    .buttonStyle(.plain)
+                }
+                if canEdit {
+                    Button {
+                        onAdd()
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "plus")
+                                .font(.system(size: 10, weight: .semibold))
+                            Text("钉选")
+                                .font(.system(size: 11.5, weight: .medium))
+                        }
+                        .foregroundStyle(LeverTheme.inkSecondary)
+                        .padding(.horizontal, 8)
+                        .frame(height: 25)
+                        .background(LeverTheme.surfaceInset, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .strokeBorder(LeverTheme.hairline, lineWidth: 0.6)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.bottom, 6)
+        }
+    }
+}
+
+struct SessionEvidenceDetailSheet: View {
+    let item: SessionEvidence
+    var canEdit: Bool = true
+    let onFillPrompt: (String) -> Void
+    let onRemove: () async throws -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
+    @State private var isRemoving = false
+    @State private var errorText: String?
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack {
+                    SessionEvidencePillView(item: item, compact: false)
+                    Spacer()
+                    Text(sessionEvidenceStatusTitle(item.effectiveStatus))
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(LeverTheme.inkSecondary)
+                }
+
+                if let summary = item.summary, !summary.isEmpty {
+                    Text(summary)
+                        .font(.system(size: 13.5))
+                        .foregroundStyle(LeverTheme.inkPrimary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(11)
+                        .background(LeverTheme.surfaceInset, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .strokeBorder(LeverTheme.hairline, lineWidth: 0.6)
+                        )
+                        .textSelection(.enabled)
+                }
+
+                if item.isLocalhostURL {
+                    Text("该地址仅监听执行设备本机，手机端可能无法直接访问。")
+                        .font(.system(size: 12))
+                        .foregroundStyle(LeverTheme.approvalAmber)
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(LeverTheme.approvalAmber.opacity(0.11), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
+
+                if let rawURL = item.url, !rawURL.isEmpty {
+                    Text(rawURL)
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .foregroundStyle(LeverTheme.inkSecondary)
+                        .lineLimit(2)
+                        .textSelection(.enabled)
+                }
+
+                HStack(spacing: 6) {
+                    if let source = item.source, !source.isEmpty {
+                        Text(source)
+                            .font(.system(size: 11, design: .monospaced))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(LeverTheme.surfaceInset, in: RoundedRectangle(cornerRadius: 4))
+                    }
+                    Text("key: \(item.key)")
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(LeverTheme.inkTertiary)
+                }
+
+                if let errorText {
+                    Text(errorText)
+                        .font(.system(size: 12))
+                        .foregroundStyle(LeverTheme.unreadRed)
+                }
+
+                VStack(spacing: 8) {
+                    if canEdit && item.effectiveStatus == "failed" {
+                        Button {
+                            var lines = ["外部检查「\(item.label)」失败，请排查修复并更新状态："]
+                            if let summary = item.summary, !summary.isEmpty { lines.append("- \(summary)") }
+                            if let url = item.url, !url.isEmpty { lines.append("- \(url)") }
+                            onFillPrompt(lines.joined(separator: "\n"))
+                            dismiss()
+                        } label: {
+                            Label("带摘要发回修复", systemImage: "wrench.and.screwdriver")
+                                .font(.system(size: 14, weight: .semibold))
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 40)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(LeverTheme.inkPrimary)
+                    }
+
+                    if let target = item.httpURL {
+                        Button {
+                            openURL(target)
+                            dismiss()
+                        } label: {
+                            Label("打开链接", systemImage: "arrow.up.right")
+                                .font(.system(size: 14, weight: .medium))
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 38)
+                        }
+                        .buttonStyle(.bordered)
+                    }
+
+                    if canEdit {
+                        HStack(spacing: 8) {
+                            Button {
+                                var lines = ["请复查「\(item.label)」（key: \(item.key)）的最新状态，并用 lever evidence set 更新。"]
+                                if let url = item.url, !url.isEmpty { lines.append("- \(url)") }
+                                onFillPrompt(lines.joined(separator: "\n"))
+                                dismiss()
+                            } label: {
+                                Label("让 Agent 复查", systemImage: "arrow.clockwise")
+                                    .font(.system(size: 13.5, weight: .medium))
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 36)
+                            }
+                            .buttonStyle(.bordered)
+
+                            Button(role: .destructive) {
+                                isRemoving = true
+                                errorText = nil
+                                Task {
+                                    do {
+                                        try await onRemove()
+                                        dismiss()
+                                    } catch {
+                                        errorText = error.localizedDescription
+                                    }
+                                    isRemoving = false
+                                }
+                            } label: {
+                                Label("取消钉选", systemImage: "trash")
+                                    .font(.system(size: 13.5, weight: .medium))
+                                    .frame(height: 36)
+                                    .padding(.horizontal, 10)
+                            }
+                            .buttonStyle(.bordered)
+                            .disabled(isRemoving)
+                        }
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(16)
+            .navigationTitle("已钉选内容")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }
+                }
+            }
+        }
+    }
+}
+
+struct PinSessionEvidenceSheet: View {
+    let onSave: (SessionEvidenceInput) async throws -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var label = ""
+    @State private var url = ""
+    @State private var status = "info"
+    @State private var kind = "link"
+    @State private var summary = ""
+    @State private var isSaving = false
+    @State private var errorText: String?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("标签（如 PR #412、PPE 就绪）", text: $label)
+                    TextField("链接或工作区相对路径（可选）", text: $url)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(.URL)
+                }
+                Section("状态") {
+                    Picker("状态", selection: $status) {
+                        Text("信息").tag("info")
+                        Text("进行中").tag("running")
+                        Text("通过").tag("passed")
+                        Text("失败").tag("failed")
+                    }
+                    .pickerStyle(.segmented)
+                }
+                Section("类型") {
+                    Picker("类型", selection: $kind) {
+                        Text("链接").tag("link")
+                        Text("预览").tag("preview")
+                        Text("检查").tag("check")
+                        Text("产物").tag("artifact")
+                    }
+                    .pickerStyle(.segmented)
+                }
+                Section("摘要（可选）") {
+                    TextField("补充说明或报错摘要", text: $summary, axis: .vertical)
+                        .lineLimit(2...4)
+                }
+                if let errorText {
+                    Section {
+                        Text(errorText)
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(LeverTheme.unreadRed)
+                    }
+                }
+            }
+            .navigationTitle("钉选状态或链接")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(isSaving ? "保存中…" : "钉选") {
+                        let trimmedLabel = label.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !trimmedLabel.isEmpty else { return }
+                        isSaving = true
+                        errorText = nil
+                        let trimmedURL = url.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let trimmedSummary = summary.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let input = SessionEvidenceInput(
+                            key: nil,
+                            kind: kind,
+                            label: trimmedLabel,
+                            status: status,
+                            summary: trimmedSummary.isEmpty ? nil : trimmedSummary,
+                            url: trimmedURL.isEmpty ? nil : trimmedURL
+                        )
+                        Task {
+                            do {
+                                try await onSave(input)
+                                dismiss()
+                            } catch {
+                                errorText = error.localizedDescription
+                            }
+                            isSaving = false
+                        }
+                    }
+                    .disabled(isSaving || label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+        }
     }
 }

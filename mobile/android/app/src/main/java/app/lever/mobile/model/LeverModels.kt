@@ -670,6 +670,58 @@ data class RequestAnswer(
 
 @Immutable
 @Serializable
+data class SessionEvidence(
+    val key: String,
+    val kind: String? = null,
+    val label: String,
+    val status: String? = null,
+    val summary: String? = null,
+    val url: String? = null,
+    val source: String? = null,
+    val updatedAt: String? = null,
+) {
+    val effectiveStatus: String get() = status?.takeIf { it.isNotEmpty() } ?: "info"
+    val effectiveKind: String get() = kind?.takeIf { it.isNotEmpty() } ?: "link"
+    val isHttpUrl: Boolean
+        get() {
+            val raw = url?.trim().orEmpty()
+            return raw.startsWith("http://", ignoreCase = true) || raw.startsWith("https://", ignoreCase = true)
+        }
+    val isLocalhostUrl: Boolean
+        get() {
+            if (!isHttpUrl) return false
+            val host = runCatching { java.net.URI(url!!.trim()).host?.lowercase().orEmpty() }.getOrDefault("")
+            return host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "[::1]"
+        }
+}
+
+@Serializable
+data class SessionEvidenceInput(
+    val key: String? = null,
+    val kind: String? = null,
+    val label: String,
+    val status: String? = null,
+    val summary: String? = null,
+    val url: String? = null,
+)
+
+fun sortSessionEvidences(items: List<SessionEvidence>?): List<SessionEvidence> {
+    if (items.isNullOrEmpty()) return emptyList()
+    fun rank(status: String): Int = when (status) {
+        "failed" -> 0
+        "running" -> 1
+        "pending" -> 2
+        "passed" -> 3
+        else -> 4
+    }
+    return items.sortedWith(
+        compareBy<SessionEvidence> { rank(it.effectiveStatus) }
+            .thenByDescending { it.updatedAt.orEmpty() },
+    )
+}
+
+@Immutable
+@Serializable
 data class ArchiveRecord(
     val kind: String,
     val id: String,
@@ -770,6 +822,7 @@ data class ArchiveRecord(
     val delegationReceipts: List<DelegationReceiptSpec>? = null,
     val delegationAgentId: String? = null,
     val subagentId: String? = null,
+    val evidences: List<SessionEvidence>? = null,
 ) {
     val isPrivate: Boolean get() = privateFlag == true
 
@@ -1188,6 +1241,7 @@ data class PeerIndex(
         val createdAt: String? = null,
         val selection: ModelSelection? = null,
         val comparison: ComparisonOrigin? = null,
+        val evidences: List<SessionEvidence>? = null,
     ) {
         fun toRecord(): ArchiveRecord = ArchiveRecord(
             kind = "session",
@@ -1211,6 +1265,7 @@ data class PeerIndex(
             queuePaused = queuePaused,
             createdAt = createdAt,
             comparison = comparison,
+            evidences = evidences,
             provider = selection?.provider,
             model = selection?.model,
             effort = selection?.effort,
@@ -1778,6 +1833,7 @@ data class TopicSummary(
     val resumableRun: ArchiveRecord? = null,
     val draftPreview: String? = null,
     val draftKey: String? = null,
+    val evidences: List<SessionEvidence> = emptyList(),
 )
 
 @Immutable

@@ -125,6 +125,7 @@ struct ConversationTopBar: View {
     let showDrawerUnreadDot: Bool
     var isPinned: Bool? = nil
     var onTogglePin: (() -> Void)? = nil
+    var onPinEvidence: (() -> Void)? = nil
     let onBack: () -> Void
     let onOpenDrawer: () -> Void
 
@@ -207,6 +208,20 @@ struct ConversationTopBar: View {
     private func trailingPinAndDrawerControls(isPinned: Bool, onTogglePin: @escaping () -> Void) -> some View {
         if #available(iOS 26.0, *) {
             HStack(spacing: 0) {
+                if let onPinEvidence {
+                    Button {
+                        onPinEvidence()
+                    } label: {
+                        Image(systemName: "bookmark")
+                            .font(.system(size: 13.5, weight: .medium))
+                            .foregroundStyle(LeverTheme.inkSecondary)
+                            .frame(width: 32, height: 38)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("钉选状态或链接")
+                }
+
                 Button {
                     onTogglePin()
                 } label: {
@@ -244,6 +259,22 @@ struct ConversationTopBar: View {
             .glassEffect(.regular.interactive(), in: Capsule())
         } else {
             HStack(spacing: 6) {
+                if let onPinEvidence {
+                    Button {
+                        onPinEvidence()
+                    } label: {
+                        Image(systemName: "bookmark")
+                            .font(.system(size: 13.5, weight: .medium))
+                            .foregroundStyle(LeverTheme.inkSecondary)
+                            .frame(width: 38, height: 38)
+                            .background(LeverTheme.surfaceInset, in: Circle())
+                            .overlay(Circle().strokeBorder(LeverTheme.hairline, lineWidth: 0.5))
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("钉选状态或链接")
+                }
+
                 Button {
                     onTogglePin()
                 } label: {

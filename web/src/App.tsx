@@ -3004,6 +3004,14 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
           kind: "edit",
           run,
         }),
+      fillText: (composer, text) =>
+        insertIntoComposer({
+          id: crypto.randomUUID(),
+          composer,
+          kind: "quickAction",
+          text,
+          mode: "fill",
+        }),
       insertions: composerInsertions,
       inserted: (composer, id) =>
         setComposerInsertions((current) => {

@@ -346,6 +346,7 @@ object LeverStoreProjections {
                 resumableRun = resumableRun,
                 draftPreview = draft?.previewText,
                 draftKey = if (draft != null) draftKey else null,
+                evidences = sortSessionEvidences(topic.evidences),
             )
             topicSummaries.add(summary)
             entries.add(TimelineEntry.TopicCard(summary))

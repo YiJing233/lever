@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -97,14 +98,14 @@ func TestActivityTracksMessagesAcrossConcurrentSessions(t *testing.T) {
 		t.Fatalf("finished run unreadSequence = %+v, want %d", view.Runs, finished.UnreadSequence)
 	}
 	save(&main)
-	if got := activity(t, s, "main"); got != finished {
+	if got := activity(t, s, "main"); !reflect.DeepEqual(got, finished) {
 		t.Fatalf("repeated terminal snapshot generated new activity: %+v", got)
 	}
 	if savedRun, err := Get[model.Run](ctx, s.DB, "SELECT data FROM runs WHERE id=?", main.ID); err != nil || savedRun.UnreadSequence != finished.UnreadSequence {
 		t.Fatalf("repeated terminal snapshot lost run unreadSequence: %+v, %v", savedRun, err)
 	}
 	events, _, err := s.Events(ctx, before)
-	if err != nil || len(events) == 0 || events[0].Conversation == nil || *events[0].Conversation != finished {
+	if err != nil || len(events) == 0 || events[0].Conversation == nil || !reflect.DeepEqual(*events[0].Conversation, finished) {
 		t.Fatalf("replay omitted durable activity: %+v, %v", events, err)
 	}
 	topic.Status, topic.FinishedAt = "failed", time.Now().UTC().Format(time.RFC3339Nano)
@@ -140,7 +141,7 @@ func TestQuietActivityPreservesMixedSessionsAndSurfacesAttention(t *testing.T) {
 	mixed := model.Run{ID: "mixed", ChatID: "chat", SessionID: "main", AgentID: "agent", Input: "Daily check", Quiet: true}
 	save(&mixed, "running")
 	save(&mixed, "completed")
-	if got := activity(t, s, "main"); got != before {
+	if got := activity(t, s, "main"); !reflect.DeepEqual(got, before) {
 		t.Fatalf("quiet run overwrote a human conversation: %+v", got)
 	}
 	background := model.Run{ID: "background", ChatID: "chat", SessionID: "topic", AgentID: "agent", Input: "Check", Quiet: true}
@@ -209,7 +210,7 @@ func TestActivityBackfillsExistingHistoryOnce(t *testing.T) {
 	if err := reopened.backfillActivity(); err != nil {
 		t.Fatal(err)
 	}
-	if again := activity(t, reopened, "main"); again != got {
+	if again := activity(t, reopened, "main"); !reflect.DeepEqual(again, got) {
 		t.Fatalf("backfill changed existing projection: %+v", again)
 	}
 }
@@ -255,7 +256,7 @@ func TestActivityStabilizesOnceStreamedPreviewIsFull(t *testing.T) {
 	time.Sleep(time.Millisecond)
 	run.Items[0].Text = prefix + " more streamed tokens"
 	save(&run)
-	if got := activity(t, s, "main"); got != first {
+	if got := activity(t, s, "main"); !reflect.DeepEqual(got, first) {
 		t.Fatalf("streamed delta past 160 runes churned sidebar activity: got %+v, want %+v", got, first)
 	}
 }
@@ -300,7 +301,7 @@ func TestActivityRepairsLegacyMessageTitles(t *testing.T) {
 		t.Fatalf("legacy Chat title = %q (%v), want %q", chat.Title, err, label)
 	}
 	before.Title = label
-	if got := activity(t, reopened, "topic"); got != before {
+	if got := activity(t, reopened, "topic"); !reflect.DeepEqual(got, before) {
 		t.Fatalf("Topic activity after title repair = %+v, want %+v", got, before)
 	}
 	if got := activity(t, reopened, "main").Title; got != label {
