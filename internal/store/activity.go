@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"strings"
 	"time"
 
@@ -103,10 +104,39 @@ WHERE id=? AND activity IS NULL`, run.AgentID, run.SessionID)
 		return nil
 	}
 	if run.Status == "cancelled" {
-		_, err := tx.Exec(`UPDATE sessions SET activity=NULL, title_run_id=NULL
-WHERE id=? AND activity IS NOT NULL AND NOT EXISTS (
+		var hasRuns bool
+		if err := tx.QueryRow(`SELECT EXISTS(
   SELECT 1 FROM runs WHERE session_id=? AND status NOT IN ('steering','steered','cancelled')
-)`, run.SessionID, run.SessionID)
+)`, run.SessionID).Scan(&hasRuns); err != nil {
+			return err
+		}
+		if hasRuns {
+			return nil
+		}
+		session, err := Get[model.Session](context.Background(), tx, "SELECT data FROM sessions WHERE id=? AND activity IS NOT NULL", run.SessionID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if session.Opening != nil || session.SourceRunID != "" {
+			preview := ""
+			if session.Opening != nil {
+				preview = messagePreview(session.Opening.Brief)
+			} else if source, srcErr := ReadTopicSource(context.Background(), tx, session); srcErr == nil {
+				preview = lastMessage(model.Run{
+					Input: source.Message.Input, Attachments: source.Message.Attachments,
+					References: source.Message.References, Quote: source.Message.Quote,
+					Items: source.Items,
+				}).preview
+			}
+			_, err := tx.Exec(`UPDATE sessions
+SET activity=json_set(activity,'$.title',COALESCE(NULLIF(?,''),json_extract(activity,'$.title'),''),'$.preview',?), title_run_id=''
+WHERE id=?`, session.Title, preview, run.SessionID)
+			return err
+		}
+		_, err = tx.Exec("UPDATE sessions SET activity=NULL, title_run_id=NULL WHERE id=?", run.SessionID)
 		return err
 	}
 	if run.Status == "queued" {

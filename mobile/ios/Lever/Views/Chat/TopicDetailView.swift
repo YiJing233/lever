@@ -256,7 +256,8 @@ struct TopicDetailView: View {
         guard !hasFullTopicTail && !initialLoadFinished else { return false }
         guard let topic else { return false }
         let count = contiguousRuns.count
-        return count == 0 || (count <= 3 && count < topic.replyCount)
+        let hasOpening = topic.opening?.trimmedBrief.isEmpty == false
+        return (count == 0 && !hasOpening) || (count <= 3 && count < topic.replyCount)
     }
 
     private var topicLoadError: String? {
@@ -307,6 +308,20 @@ struct TopicDetailView: View {
         let runs = contiguousRuns
         let maxUnread = runs.compactMap(\.unreadSequence).max() ?? 0
         return "\(currentChatId)|\(currentTopicId)|\(runs.count)|\(runs.first?.id ?? "")|\(runs.last?.id ?? "")|\(maxUnread)|\(hasFullTopicTail)|\(awaitingFreshUnreadFetch)|\(hasMoreRemote)|\(isLoadingOlder)|\(topicLoadError ?? "")"
+    }
+
+    private enum TopicTimelineItem: Identifiable, Equatable {
+        case opening(TopicOpening)
+        case run(DisplayRun)
+
+        var id: String {
+            switch self {
+            case .opening:
+                return "topic-opening"
+            case .run(let item):
+                return item.id
+            }
+        }
     }
 
     private struct DisplayRun: Identifiable, Equatable {
@@ -594,30 +609,80 @@ struct TopicDetailView: View {
 
     @ViewBuilder
     private func emptyTimeline(for topic: TopicSummary) -> some View {
-        if isLoadingTopic || !initialLoadFinished {
+        let openingBrief = topic.opening?.trimmedBrief ?? ""
+        let previewFallback = topic.latestReplyText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let opening = topic.opening, !openingBrief.isEmpty {
+            VStack(alignment: .leading, spacing: 14) {
+                if let loadErr = topicLoadError {
+                    topicSyncRetryBanner(loadErr)
+                }
+                topicOpeningRow(opening: opening)
+                if topic.queuedRuns.isEmpty {
+                    Text("在下方输入内容即可继续讨论此话题")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(LeverTheme.inkTertiary)
+                        .frame(maxWidth: .infinity, alignment: .center)
+                        .padding(.top, 2)
+                }
+            }
+            .padding(.top, 12)
+            .padding(.bottom, 28)
+        } else if isLoadingTopic || !initialLoadFinished {
             ConversationLoadingSkeleton(message: "正在从电脑同步话题消息…")
         } else if let loadErr = topicLoadError {
-            VStack(spacing: 12) {
-                Text("加载话题失败")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(LeverTheme.inkPrimary)
-                Text(loadErr)
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(LeverTheme.inkTertiary)
-                    .multilineTextAlignment(.center)
-                Button(action: retryTopicLoad) {
-                    Text("重试")
-                        .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundStyle(LeverTheme.surface)
-                        .padding(.horizontal, 18)
-                        .frame(height: 34)
-                        .background(LeverTheme.inkPrimary)
-                        .clipShape(Capsule())
+            VStack(spacing: 14) {
+                if !previewFallback.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 6) {
+                            ConversationIconView(kind: .topic, size: 13.5)
+                                .foregroundStyle(LeverTheme.inkSecondary)
+                            Text("摘要预览")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(LeverTheme.inkSecondary)
+                            Spacer()
+                            Text("电脑在线后查看完整内容")
+                                .font(.system(size: 11))
+                                .foregroundStyle(LeverTheme.inkTertiary)
+                        }
+                        Text(previewFallback)
+                            .font(.system(size: 14))
+                            .foregroundStyle(LeverTheme.inkPrimary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
+                    .background(LeverTheme.surfaceElevated)
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .strokeBorder(LeverTheme.hairlineStrong, lineWidth: 0.5)
+                    )
                 }
-                .buttonStyle(.plain)
+                VStack(spacing: 10) {
+                    Text(previewFallback.isEmpty ? "加载话题失败" : "未能同步完整话题内容")
+                        .font(.system(size: 14.5, weight: .semibold))
+                        .foregroundStyle(LeverTheme.inkPrimary)
+                    Text(loadErr)
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(LeverTheme.inkTertiary)
+                        .multilineTextAlignment(.center)
+                    Button(action: retryTopicLoad) {
+                        Text("重试")
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(LeverTheme.surface)
+                            .padding(.horizontal, 18)
+                            .frame(height: 34)
+                            .background(LeverTheme.inkPrimary)
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.top, previewFallback.isEmpty ? 42 : 4)
             }
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 56)
+            .padding(.top, previewFallback.isEmpty ? 14 : 12)
+            .padding(.bottom, 40)
         } else if !(topic.queuedRuns.isEmpty) {
             VStack(spacing: 8) {
                 Image(systemName: "clock")
@@ -725,8 +790,17 @@ struct TopicDetailView: View {
     }
 
     private var topicScrollView: some View {
-        let items = displayRuns
+        let runs = displayRuns
         let canLoadOlder = remainingOlderCount > 0 || hasMoreRemote
+        let items: [TopicTimelineItem] = {
+            guard !runs.isEmpty else { return [] }
+            var out: [TopicTimelineItem] = []
+            if !canLoadOlder, let opening = topic?.opening, !opening.trimmedBrief.isEmpty {
+                out.append(.opening(opening))
+            }
+            out.append(contentsOf: runs.map(TopicTimelineItem.run))
+            return out
+        }()
         return TimelineScaffold(
             conversationKey: activeTopicTaskKey,
             items: items,
@@ -765,7 +839,12 @@ struct TopicDetailView: View {
                 store.saveScrollState(state, forKey: key)
             }
         ) { _, item in
-            topicRunRow(item: item)
+            switch item {
+            case .opening(let opening):
+                topicOpeningRow(opening: opening)
+            case .run(let displayRun):
+                topicRunRow(item: displayRun)
+            }
         } emptyContent: {
             topicEmptyContent
         } topBar: {
@@ -1241,6 +1320,22 @@ struct TopicDetailView: View {
 
     // MARK: - Subviews
 
+    private func topicOpeningRow(opening: TopicOpening) -> some View {
+        TopicOpeningCardView(
+            opening: opening,
+            sessionId: currentTopicId,
+            deviceId: route.deviceId,
+            store: store,
+            agentId: route.agentId,
+            agentRoots: agentRecord?.workspaceRoots ?? [],
+            primaryRootId: agentRecord?.primaryRootId,
+            onOpenOrigin: { item in
+                openTopicOrigin(item)
+            }
+        )
+        .equatable()
+    }
+
     @ViewBuilder
     private func topicRunRow(item: DisplayRun) -> some View {
         let run = item.run
@@ -1342,6 +1437,23 @@ struct TopicDetailView: View {
             },
             onInspectCreatedAgent: { ref in
                 inspectingAgentRef = ref
+            },
+            onOpenCreatedTopic: { ref in
+                let targetChatId = !ref.chatId.isEmpty ? ref.chatId : currentChatId
+                guard ref.sessionId != currentTopicId || targetChatId != currentChatId else { return }
+                dismissKeyboardOnNavigation()
+                persistCurrentDraft(immediate: true)
+                store.prepareTopicForOpen(
+                    deviceId: route.deviceId,
+                    chatId: targetChatId,
+                    isPrivate: currentIsPrivate,
+                    topicId: ref.sessionId
+                )
+                applyInPlaceTopicSwitch(
+                    chatId: targetChatId,
+                    isPrivate: currentIsPrivate,
+                    topicId: ref.sessionId
+                )
             }
         )
         .equatable()
@@ -2440,6 +2552,39 @@ struct TopicDetailView: View {
             draftReferences = []
             draftAttachments = []
             afterRunIds = nil
+        }
+    }
+
+    private func openTopicOrigin(_ opening: TopicOpening) {
+        guard let originSessionId = opening.originSessionId, !originSessionId.isEmpty else { return }
+        dismissKeyboardOnNavigation()
+        persistCurrentDraft(immediate: true)
+        if opening.originTopic == true {
+            guard originSessionId != currentTopicId else { return }
+            store.prepareTopicForOpen(
+                deviceId: route.deviceId,
+                chatId: currentChatId,
+                isPrivate: currentIsPrivate,
+                topicId: originSessionId
+            )
+            applyInPlaceTopicSwitch(
+                chatId: currentChatId,
+                isPrivate: currentIsPrivate,
+                topicId: originSessionId
+            )
+        } else {
+            store.prepareChatForOpen(
+                deviceId: route.deviceId,
+                chatId: currentChatId,
+                isPrivate: currentIsPrivate
+            )
+            onSelectChat(ChatRoute(
+                deviceId: route.deviceId,
+                agentId: route.agentId,
+                chatId: currentChatId,
+                isPrivate: currentIsPrivate,
+                initialTopicId: nil
+            ))
         }
     }
 

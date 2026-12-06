@@ -62,6 +62,7 @@ struct RunTurnView: View, Equatable {
     var onAnswerRemoteDelegation: ((DelegatedRunSpec, ArchiveRecord, RequestAnswer?, Bool) -> Void)? = nil
     var onOpenCreatedAgent: ((CreatedAgentRef) -> Void)? = nil
     var onInspectCreatedAgent: ((CreatedAgentRef) -> Void)? = nil
+    var onOpenCreatedTopic: ((CreatedTopicRef) -> Void)? = nil
 
     @State private var showChanges = false
     @State private var showTools = false
@@ -777,6 +778,13 @@ struct RunTurnView: View, Equatable {
                     store: store,
                     onOpenAgentChat: onOpenCreatedAgent,
                     onInspectAgent: onInspectCreatedAgent
+                )
+            }
+
+            if !(run.createdTopics ?? []).isEmpty {
+                CreatedTopicsListView(
+                    items: run.createdTopics ?? [],
+                    onOpenTopic: onOpenCreatedTopic
                 )
             }
 

@@ -2486,15 +2486,28 @@ extension LeverStore {
         var changed: [ArchiveRecord] = []
         for r in incoming {
             let k = "\(r.kind):\(r.id)"
+            var candidate = r
             if let prev = map[k] {
                 if insertMissingOnly { continue }
                 if prev == r { continue }
                 if shouldPreserveExistingRecord(existing: prev, incoming: r, fromCache: fromCache, isOlderPage: isOlderPage) {
+                    // Detail responses from /sessions/{id}/runs omit activity timestamps/unreadSequence
+                    // while carrying immutable metadata like opening brief; carry it onto the fresher record.
+                    if prev.kind == "session", prev.opening == nil, let opening = r.opening {
+                        var patched = prev
+                        patched.opening = opening
+                        map[k] = patched
+                        changed.append(patched)
+                    }
                     continue
                 }
+                if prev.kind == "session", candidate.opening == nil, let opening = prev.opening {
+                    candidate.opening = opening
+                    if prev == candidate { continue }
+                }
             }
-            map[k] = r
-            changed.append(r)
+            map[k] = candidate
+            changed.append(candidate)
         }
         if changed.isEmpty {
             return (existing, [])
@@ -3304,7 +3317,10 @@ extension LeverStore {
             return
         }
 
-        if evType == "reset" || evType == "queued" || evType == "comparison" {
+        if evType == "reset" || evType == "queued" || evType == "comparison" || evType == "topic-created" {
+            if evType == "topic-created" {
+                scheduleTargetedIndexSync(deviceId: env.nodeId)
+            }
             scheduleTargetedChatRefresh(chatKey: cKey, topicId: activeTopicId)
             return
         }

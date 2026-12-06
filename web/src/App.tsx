@@ -173,6 +173,7 @@ import {
   collectOpenSessionIds,
   conversationAutoClearBaseMs,
   evaluateAutoClear,
+  hasSidebarActivity,
   type AutoClearEvaluation,
 } from "@/features/agents/autoClear";
 import {
@@ -1133,6 +1134,7 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
           id: conversation.id,
           unreadSequence: conversation.unreadSequence,
           clearedSequence,
+          hasForegroundActivity: hasSidebarActivity(conversation),
           unread,
           hasActiveOrWaitingRun,
           hasPausedOrQueuedRun,

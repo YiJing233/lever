@@ -1539,6 +1539,25 @@ struct ChatDetailView: View {
                 },
                 onInspectCreatedAgent: { ref in
                     inspectingAgentRef = ref
+                },
+                onOpenCreatedTopic: { ref in
+                    let targetChatId = !ref.chatId.isEmpty ? ref.chatId : (currentChatId ?? "")
+                    guard !targetChatId.isEmpty else { return }
+                    dismissKeyboardOnNavigation()
+                    persistCurrentDraft(immediate: false)
+                    store.prepareTopicForOpen(
+                        deviceId: route.deviceId,
+                        chatId: targetChatId,
+                        isPrivate: currentIsPrivate,
+                        topicId: ref.sessionId
+                    )
+                    onOpenTopic(TopicRoute(
+                        deviceId: route.deviceId,
+                        agentId: route.agentId,
+                        chatId: targetChatId,
+                        isPrivate: currentIsPrivate,
+                        topicId: ref.sessionId
+                    ))
                 }
             )
             .equatable()

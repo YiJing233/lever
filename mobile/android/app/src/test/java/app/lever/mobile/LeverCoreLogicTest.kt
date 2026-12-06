@@ -216,4 +216,119 @@ class LeverCoreLogicTest {
         assertEquals(1, rows[0].activeTopics.size)
         assertEquals("Android Refactor", rows[0].activeTopics[0].title)
     }
+
+    @Test
+    fun decodesAndPreservesOpeningBriefAndClearableZeroUnreadTopic() {
+        val rawHistory = """
+            {
+              "session": {
+                "id": "topic-open-1",
+                "chatId": "chat-1",
+                "agentId": "ag-1",
+                "kind": "topic",
+                "title": "Split Proposal",
+                "opening": {
+                  "brief": "Explore **Option A** first.",
+                  "originRunId": "run-origin",
+                  "originSessionId": "sess-main",
+                  "originTopic": false
+                }
+              },
+              "runs": [
+                {
+                  "id": "run-origin",
+                  "sessionId": "sess-main",
+                  "chatId": "chat-1",
+                  "input": "split ideas",
+                  "status": "completed",
+                  "createdTopics": [
+                    {
+                      "sessionId": "topic-open-1",
+                      "chatId": "chat-1",
+                      "title": "Split Proposal",
+                      "requestKey": "idea-1"
+                    }
+                  ]
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val history = LeverJson.decodeFromString(PeerHistory.serializer(), rawHistory)
+        val detailSession = history.session!!.toRecord()
+        assertEquals("Explore **Option A** first.", detailSession.opening?.trimmedBrief)
+        assertEquals(1, history.runs!!.first().toRecord().createdTopics?.size)
+        assertEquals("topic-open-1", history.runs!!.first().toRecord().createdTopics?.first()?.sessionId)
+
+        val indexSession = ArchiveRecord(
+            kind = "session",
+            id = "topic-open-1",
+            agentId = "ag-1",
+            chatId = "chat-1",
+            type = "topic",
+            title = "Split Proposal",
+            preview = "Explore Option A first.",
+            messageAt = "2026-12-06T09:00:00Z",
+            unreadSequence = 0L,
+        )
+        // Sparse detail response adds opening without wiping overview preview/messageAt.
+        val mergedWithDetail = app.lever.mobile.store.LeverStore.mergeSessionRecord(indexSession, detailSession)
+        assertEquals("Explore **Option A** first.", mergedWithDetail.opening?.trimmedBrief)
+        assertEquals("Explore Option A first.", mergedWithDetail.preview)
+        assertEquals("2026-12-06T09:00:00Z", mergedWithDetail.messageAt)
+
+        // Subsequent realtime conversation update omitting opening keeps existing opening.
+        val realtimeUpdate = indexSession.copy(unreadSequence = 42L, messageAt = "2026-12-06T09:05:00Z", preview = "Looks good")
+        val mergedAfterRealtime = app.lever.mobile.store.LeverStore.mergeSessionRecord(mergedWithDetail, realtimeUpdate)
+        assertEquals("Explore **Option A** first.", mergedAfterRealtime.opening?.trimmedBrief)
+        assertEquals(42L, mergedAfterRealtime.unreadSequence)
+        assertEquals("Looks good", mergedAfterRealtime.preview)
+
+        // UnreadSequence=0 standalone topic stays visible without unread dot and clears with floor 1.
+        val dev = DeviceInfo(id = "mac-1", name = "Studio", role = "workstation", online = true)
+        val feed = LeverStoreProjections.buildFeedRows(
+            devices = listOf(dev),
+            indexByDevice = mapOf(
+                "mac-1" to listOf(
+                    ArchiveRecord(kind = "agent", id = "ag-1", title = "Coder"),
+                    ArchiveRecord(kind = "chat", id = "chat-1", agentId = "ag-1"),
+                    indexSession,
+                ),
+            ),
+            hubReadCursors = emptyMap(),
+            localReadCursors = emptyMap(),
+            hubClearedCursors = emptyMap(),
+            localClearedCursors = emptyMap(),
+            localRestoreBase = emptyMap(),
+            localPinOverrides = emptyMap(),
+            composerDrafts = emptyMap(),
+            sortPreference = AgentSortPreference.RECENT,
+            topicSortPreference = TopicSortPreference.RECENT,
+            prioritizePendingApprovals = true,
+            pinnedAgentKeys = emptySet(),
+            manualOrder = emptyList(),
+        )
+        assertEquals(0, feed[0].unreadSessionCount)
+        assertEquals(1, feed[0].activeTopics.size)
+        assertEquals(false, feed[0].activeTopics[0].isUnread)
+        assertEquals(listOf(ClearMark("topic-open-1", 1L)), feed[0].clearableMarks)
+
+        val snap = LeverStoreProjections.buildTimelineSnapshot(
+            deviceId = "mac-1",
+            chatId = "chat-1",
+            agentId = "ag-1",
+            records = listOf(mergedWithDetail),
+            queuedRuns = emptyList(),
+            comparisons = emptyList(),
+            pendingSends = emptyList(),
+            hubReadCursors = emptyMap(),
+            localReadCursors = emptyMap(),
+            hubClearedCursors = emptyMap(),
+            localClearedCursors = emptyMap(),
+            localRestoreBase = emptyMap(),
+            localPinOverrides = emptyMap(),
+            composerDrafts = emptyMap(),
+        )
+        assertEquals("Explore **Option A** first.", snap.topics.first().opening?.trimmedBrief)
+    }
 }

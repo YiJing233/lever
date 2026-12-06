@@ -541,6 +541,26 @@ struct CreatedAgentRef: Codable, Sendable, Equatable, Hashable, Identifiable {
     var id: String { "\(agentId):\(requestKey ?? name)" }
 }
 
+struct CreatedTopicRef: Codable, Sendable, Equatable, Hashable, Identifiable {
+    let sessionId: String
+    let chatId: String
+    let title: String
+    let requestKey: String?
+
+    var id: String { "\(sessionId):\(requestKey ?? title)" }
+}
+
+struct TopicOpening: Codable, Sendable, Equatable, Hashable {
+    let brief: String
+    let originRunId: String?
+    let originSessionId: String?
+    let originTopic: Bool?
+
+    var trimmedBrief: String {
+        brief.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
 struct DelegationRuleSpec: Codable, Sendable, Equatable, Hashable, Identifiable {
     var deviceId: String? = nil
     var agentId: String
@@ -1076,6 +1096,8 @@ struct ArchiveRecord: Codable, Sendable, Equatable, Identifiable {
     var parentRunId: String?
     var localDelegation: Bool?
     var createdAgents: [CreatedAgentRef]?
+    var createdTopics: [CreatedTopicRef]? = nil
+    var opening: TopicOpening? = nil
     var delegationReceipts: [DelegationReceiptSpec]?
     var delegationAgentId: String?
     var subagentId: String?
@@ -1096,7 +1118,7 @@ struct ArchiveRecord: Codable, Sendable, Equatable, Identifiable {
         case taskConcurrency, taskStartIntervalMinutes, taskQueuePaused, localOnly, archived
         case memoryEnabled, memoryIsolateExternal, disableNativeMemory
         case source, delegationSender, backgroundOnly, parentRunId
-        case localDelegation, createdAgents, delegationReceipts, delegationAgentId, subagentId, evidences
+        case localDelegation, createdAgents, createdTopics, opening, delegationReceipts, delegationAgentId, subagentId, evidences
         case privateFlag = "private"
     }
 
@@ -1939,6 +1961,7 @@ struct TopicSummary: Identifiable, Equatable {
     var activeRun: ArchiveRecord? = nil
     var resumableRun: ArchiveRecord? = nil
     var comparison: ComparisonOrigin? = nil
+    var opening: TopicOpening? = nil
     var evidences: [SessionEvidence] = []
     var delegationSource: DelegationTargetSpec? = nil
     var draftPreview: String? = nil
@@ -2814,6 +2837,7 @@ struct PeerIndex: Decodable {
         let createdAt: String?
         let selection: ModelSelection?
         let comparison: ComparisonOrigin?
+        let opening: TopicOpening?
         let evidences: [SessionEvidence]?
         var record: ArchiveRecord {
             var r = ArchiveRecord(kind: "session", id: id, agentId: agentId, chatId: chatId, title: title, type: kind)
@@ -2821,7 +2845,7 @@ struct PeerIndex: Decodable {
             r.parentRunId = parentRunId; r.backgroundOnly = backgroundOnly
             r.workingCopyId = workingCopyId; r.workingCopyName = workingCopyName
             r.unreadSequence = unreadSequence; r.readSequence = readSequence; r.clearedSequence = clearedSequence; r.pinnedAt = pinnedAt
-            r.queuePaused = queuePaused; r.createdAt = createdAt; r.comparison = comparison; r.evidences = evidences
+            r.queuePaused = queuePaused; r.createdAt = createdAt; r.comparison = comparison; r.opening = opening; r.evidences = evidences
             r.provider = selection?.provider; r.model = selection?.model; r.effort = selection?.effort
             r.fast = selection?.fast; r.speed = selection?.speed; r.permission = selection?.permission
             return r
@@ -2911,6 +2935,7 @@ struct PeerHistory: Decodable {
         let stepCount: Int?
         let selection: ModelSelection?
         let createdAgents: [CreatedAgentRef]?
+        let createdTopics: [CreatedTopicRef]?
         let delegationReceipts: [DelegationReceiptSpec]?
         var record: ArchiveRecord {
             var r = ArchiveRecord(kind: "run", id: id, agentId: agentId, chatId: chatId, sessionId: sessionId, status: status)
@@ -2939,6 +2964,7 @@ struct PeerHistory: Decodable {
             r.attachments = attachments
             r.references = references
             r.createdAgents = createdAgents
+            r.createdTopics = createdTopics
             r.delegationReceipts = delegationReceipts
             r.error = error
             r.createdAt = createdAt

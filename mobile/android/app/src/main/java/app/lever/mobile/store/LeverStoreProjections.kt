@@ -107,7 +107,8 @@ object LeverStoreProjections {
                     val activeSt = sess.activeStatus
                     val sessPending = sess.pendingCount ?: 0
                     val sessRunning = isActiveRunStatus(activeSt)
-                    val canClear = !isCleared && !blocksClearingRunStatus(activeSt) && sessPending == 0 && !isPinned && unreadSeq > 0L
+                    val hasActivity = unreadSeq > 0L || !sess.messageAt.isNullOrBlank()
+                    val canClear = !isCleared && !blocksClearingRunStatus(activeSt) && sessPending == 0 && !isPinned && hasActivity
 
                     if (isUnread) {
                         unreadCount++
@@ -116,7 +117,7 @@ object LeverStoreProjections {
                     if (sessPending > 0) pendingCount += sessPending
                     if (sessRunning) isRunning = true
                     if (canClear) {
-                        clearMarks.add(ClearMark(sess.id, unreadSeq))
+                        clearMarks.add(ClearMark(sess.id, maxOf(unreadSeq, 1L)))
                         if (isUnread) clearReadMarks.add(ReadMark(sess.id, unreadSeq))
                     }
 
@@ -346,6 +347,7 @@ object LeverStoreProjections {
                 resumableRun = resumableRun,
                 draftPreview = draft?.previewText,
                 draftKey = if (draft != null) draftKey else null,
+                opening = topic.opening,
                 evidences = sortSessionEvidences(topic.evidences),
             )
             topicSummaries.add(summary)
@@ -460,7 +462,8 @@ object LeverStoreProjections {
             val isUnread = unreadSeq > readSeq && !isCleared
             val pending = sess.pendingCount ?: 0
             val running = isActiveRunStatus(sess.activeStatus)
-            val canClear = !isCleared && !blocksClearingRunStatus(sess.activeStatus) && pending == 0 && pinnedAt == 0L && unreadSeq > 0L
+            val hasActivity = unreadSeq > 0L || !sess.messageAt.isNullOrBlank()
+            val canClear = !isCleared && !blocksClearingRunStatus(sess.activeStatus) && pending == 0 && pinnedAt == 0L && hasActivity
             val (rawTime, ts) = sess.latestSessionActivity
             val draftKey = "$deviceId|topic|${sess.id}"
             val draft = composerDrafts[draftKey]?.takeIf { it.hasInput }
@@ -497,7 +500,7 @@ object LeverStoreProjections {
             } else {
                 activeTopics.add(item)
                 if (canClear) {
-                    clearableMarks.add(ClearMark(sess.id, unreadSeq))
+                    clearableMarks.add(ClearMark(sess.id, maxOf(unreadSeq, 1L)))
                     if (isUnread) clearableReadMarks.add(ReadMark(sess.id, unreadSeq))
                 }
             }

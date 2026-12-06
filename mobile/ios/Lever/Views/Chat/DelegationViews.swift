@@ -247,6 +247,151 @@ struct CreatedAgentsListView: View {
     }
 }
 
+// MARK: - Created Topic Inline Result Card (`lever topic create`)
+
+struct CreatedTopicsListView: View {
+    let items: [CreatedTopicRef]
+    var onOpenTopic: ((CreatedTopicRef) -> Void)? = nil
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(items) { item in
+                Button {
+                    Haptics.light()
+                    onOpenTopic?(item)
+                } label: {
+                    HStack(spacing: 10) {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(LeverTheme.surfaceInset)
+                                .frame(width: 30, height: 30)
+                            ConversationIconView(kind: .topic, size: 15)
+                                .foregroundStyle(LeverTheme.inkSecondary)
+                        }
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(item.title)
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .foregroundStyle(LeverTheme.inkPrimary)
+                                .lineLimit(2)
+                                .multilineTextAlignment(.leading)
+                            Text("已创建话题")
+                                .font(.system(size: 11))
+                                .foregroundStyle(LeverTheme.inkTertiary)
+                        }
+                        Spacer(minLength: 6)
+                        Text("打开")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(LeverTheme.inkSecondary)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(LeverTheme.inkTertiary)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .background(LeverTheme.surface)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(LeverTheme.hairlineStrong, lineWidth: 0.5)
+                    )
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+}
+
+// MARK: - Standalone Topic Opening Brief Card
+
+struct TopicOpeningCardView: View, Equatable {
+    let opening: TopicOpening
+    let sessionId: String
+    var deviceId: String? = nil
+    var store: LeverStore? = nil
+    var agentId: String = ""
+    var agentRoots: [WorkspaceRoot] = []
+    var primaryRootId: String? = nil
+    var onOpenOrigin: ((TopicOpening) -> Void)? = nil
+
+    static func == (lhs: TopicOpeningCardView, rhs: TopicOpeningCardView) -> Bool {
+        lhs.opening == rhs.opening
+            && lhs.sessionId == rhs.sessionId
+            && lhs.deviceId == rhs.deviceId
+            && lhs.agentId == rhs.agentId
+            && lhs.agentRoots == rhs.agentRoots
+            && lhs.primaryRootId == rhs.primaryRootId
+    }
+
+    private var device: DeviceInfo? {
+        guard let deviceId else { return nil }
+        return store?.devices.first { $0.id == deviceId }
+    }
+
+    var body: some View {
+        let brief = opening.trimmedBrief
+        if !brief.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 6) {
+                    ConversationIconView(kind: .topic, size: 13.5)
+                        .foregroundStyle(LeverTheme.inkSecondary)
+                    Text("话题摘要")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(LeverTheme.inkSecondary)
+                    Spacer(minLength: 8)
+                    if let originSessionId = opening.originSessionId, !originSessionId.isEmpty, let onOpenOrigin {
+                        Button {
+                            Haptics.light()
+                            onOpenOrigin(opening)
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "arrow.uturn.backward")
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                Text("回到来源")
+                                    .font(.system(size: 11.5, weight: .medium))
+                            }
+                            .foregroundStyle(LeverTheme.inkSecondary)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(LeverTheme.surfaceInset, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+
+                MarkdownTextView(
+                    text: brief,
+                    foreground: LeverTheme.inkPrimary,
+                    fullTurnText: brief,
+                    enableTextMenu: true
+                )
+                .equatable()
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            .background(LeverTheme.surfaceElevated)
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(LeverTheme.hairlineStrong, lineWidth: 0.5)
+            )
+            .environment(
+                \.leverMarkdownMedia,
+                MarkdownMediaLoader(
+                    space: store?.activeSpace?.id,
+                    device: deviceId,
+                    agentId: agentId.isEmpty ? nil : agentId,
+                    roots: agentRoots,
+                    primaryRootId: primaryRootId,
+                    runId: (opening.originRunId?.isEmpty == false ? opening.originRunId : nil) ?? sessionId,
+                    canAccessWorkspace: NodeAction.workspace.unavailable(on: device) == nil,
+                    pipeline: ["workspace", "admin"].contains(device?.node?.accessLevel ?? "") ? store?.media.pipeline : nil
+                )
+            )
+        }
+    }
+}
+
 // MARK: - Inline Outgoing Delegated Collaborator Cards + Forwarded Approvals
 
 struct InlineDelegatedTasksView: View {

@@ -477,6 +477,28 @@ data class CreatedAgentRef(
 
 @Immutable
 @Serializable
+data class CreatedTopicRef(
+    val sessionId: String,
+    val chatId: String = "",
+    val title: String,
+    val requestKey: String? = null,
+) {
+    val stableId: String get() = "$sessionId:${requestKey ?: title}"
+}
+
+@Immutable
+@Serializable
+data class TopicOpening(
+    val brief: String = "",
+    val originRunId: String? = null,
+    val originSessionId: String? = null,
+    val originTopic: Boolean? = null,
+) {
+    val trimmedBrief: String get() = brief.trim()
+}
+
+@Immutable
+@Serializable
 data class DelegationRuleSpec(
     val deviceId: String? = null,
     val agentId: String,
@@ -889,6 +911,8 @@ data class ArchiveRecord(
     val parentRunId: String? = null,
     val localDelegation: Boolean? = null,
     val createdAgents: List<CreatedAgentRef>? = null,
+    val createdTopics: List<CreatedTopicRef>? = null,
+    val opening: TopicOpening? = null,
     val delegationReceipts: List<DelegationReceiptSpec>? = null,
     val delegationAgentId: String? = null,
     val subagentId: String? = null,
@@ -1327,6 +1351,7 @@ data class PeerIndex(
         val createdAt: String? = null,
         val selection: ModelSelection? = null,
         val comparison: ComparisonOrigin? = null,
+        val opening: TopicOpening? = null,
         val evidences: List<SessionEvidence>? = null,
     ) {
         fun toRecord(): ArchiveRecord = ArchiveRecord(
@@ -1351,6 +1376,7 @@ data class PeerIndex(
             queuePaused = queuePaused,
             createdAt = createdAt,
             comparison = comparison,
+            opening = opening,
             evidences = evidences,
             provider = selection?.provider,
             model = selection?.model,
@@ -1451,6 +1477,7 @@ data class PeerHistory(
         val diff: DiffSummary? = null,
         val selection: ModelSelection? = null,
         val createdAgents: List<CreatedAgentRef>? = null,
+        val createdTopics: List<CreatedTopicRef>? = null,
         val delegationReceipts: List<DelegationReceiptSpec>? = null,
     ) {
         fun toRecord(): ArchiveRecord = ArchiveRecord(
@@ -1486,6 +1513,7 @@ data class PeerHistory(
             attachments = attachments,
             references = references,
             createdAgents = createdAgents,
+            createdTopics = createdTopics,
             delegationReceipts = delegationReceipts,
             error = error,
             createdAt = createdAt,
@@ -1913,6 +1941,7 @@ data class TopicSummary(
     val resumableRun: ArchiveRecord? = null,
     val draftPreview: String? = null,
     val draftKey: String? = null,
+    val opening: TopicOpening? = null,
     val evidences: List<SessionEvidence> = emptyList(),
 )
 

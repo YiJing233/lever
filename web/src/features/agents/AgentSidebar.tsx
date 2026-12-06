@@ -102,6 +102,8 @@ import {
 } from "./topicOrder";
 import {
   autoClearRemainingDisplay,
+  hasSidebarActivity,
+  isConversationCleared,
   type AutoClearEvaluation,
 } from "./autoClear";
 import { isWorking } from "@/features/chat/RunStatus";
@@ -360,17 +362,17 @@ export function AgentSidebar({
         run ||
         pending ||
         hasDraft ||
-        conversation.unreadSequence >
-          (recent.cleared[conversation.id] ?? 0),
+        (hasSidebarActivity(conversation) &&
+          !isConversationCleared(conversation, recent.cleared[conversation.id])),
     );
     const itemsByAgent = groupBy(activityItems, ({ agent }) => agent.id);
     // Clear records cover the activity seen at the time, until new work arrives.
     const cleared = conversationItems
       .filter(
-        ({ readAndIdle, pinIndex, conversation: { id, unreadSequence } }) =>
+        ({ readAndIdle, pinIndex, conversation }) =>
           readAndIdle &&
           pinIndex === undefined &&
-          unreadSequence <= (recent.cleared[id] ?? -1),
+          isConversationCleared(conversation, recent.cleared[conversation.id]),
       )
       .map((item) => ({
         ...item,

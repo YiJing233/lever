@@ -170,10 +170,39 @@ export function collectOpenSessionIds(
   return open;
 }
 
+/**
+ * Returns whether a conversation carries visible foreground sidebar activity,
+ * including standalone Topics created with an opening brief or source turn
+ * (`unreadSequence === 0` with a creation `messageAt` timestamp).
+ */
+export function hasSidebarActivity(
+  conversation: Pick<
+    Conversation,
+    "unreadSequence" | "messageAt" | "backgroundOnly"
+  >,
+): boolean {
+  if (conversation.backgroundOnly) return false;
+  return conversation.unreadSequence > 0 || Boolean(conversation.messageAt);
+}
+
+/**
+ * Matches backend `MarkSessionsCleared` and mobile `isSessionCleared`:
+ * cleared cursors have a floor of `1` so idle `unreadSequence === 0` sessions
+ * remain distinguishable from explicitly cleared sessions.
+ */
+export function isConversationCleared(
+  conversation: Pick<Conversation, "unreadSequence">,
+  clearedSequence?: number,
+): boolean {
+  const cleared = clearedSequence ?? 0;
+  return cleared > 0 && conversation.unreadSequence <= cleared;
+}
+
 export type AutoClearCandidate = {
   id: string;
   unreadSequence: number;
   clearedSequence: number;
+  hasForegroundActivity?: boolean;
   unread: boolean;
   hasActiveOrWaitingRun: boolean;
   hasPausedOrQueuedRun: boolean;
@@ -207,8 +236,11 @@ export function evaluateAutoClear(
 
   // Only sessions visible in the active activity list that are fully idle, read,
   // unpinned, draft-free, not paused/queued, and closed in tabs can auto-clear.
+  const hasActivity =
+    candidate.hasForegroundActivity ?? candidate.unreadSequence > 0;
   const alreadyClearedOrInactive =
-    candidate.unreadSequence <= candidate.clearedSequence;
+    !hasActivity ||
+    isConversationCleared(candidate, candidate.clearedSequence);
   if (
     alreadyClearedOrInactive ||
     candidate.unread ||

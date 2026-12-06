@@ -57,6 +57,7 @@ data class LeverUiState(
     val activeDrawer: AgentDrawerData = AgentDrawerData(),
     val loadingChatKeys: Set<String> = emptySet(),
     val loadingOlderKeys: Set<String> = emptySet(),
+    val topicErrorByKey: Map<String, String> = emptyMap(),
     val hasMoreMainByKey: Map<String, Boolean> = emptyMap(),
     val hasMoreTopicByKey: Map<String, Boolean> = emptyMap(),
     val runStepsByKey: Map<String, List<RunItem>> = emptyMap(),
@@ -265,6 +266,12 @@ class LeverStore(context: Context) {
         val list = chatRecordsByKey[key]?.toMutableList() ?: mutableListOf()
         var changed = false
 
+        if (ev.type == "topic-created") {
+            refreshAll(silent = true)
+            refreshChat(env.nodeId, env.chatId, false, showLoading = false)
+            return
+        }
+
         ev.run?.toRecord()?.let { rec ->
             val i = list.indexOfFirst { it.kind == "run" && it.id == rec.id }
             if (i >= 0) list[i] = rec else list.add(rec)
@@ -277,7 +284,12 @@ class LeverStore(context: Context) {
         }
         ev.conversation?.toRecord()?.let { rec ->
             val i = list.indexOfFirst { it.kind == "session" && it.id == rec.id }
-            if (i >= 0) list[i] = rec else list.add(rec)
+            if (i >= 0) {
+                val merged = mergeSessionRecord(list[i], rec)
+                list[i] = if (ev.type == "session-evidences") merged.copy(evidences = rec.evidences) else merged
+            } else {
+                list.add(rec)
+            }
             if (ev.type == "session-evidences") {
                 val idxList = indexByDevice[env.nodeId]?.toMutableList()
                 if (idxList != null) {
@@ -618,7 +630,9 @@ class LeverStore(context: Context) {
             runCatching {
                 val path = "$space/nodes/$deviceId/chats/${enc(chatId)}?limit=30&before=0&steps=lazy"
                 val resp = LeverBridge.requestWithSource<PeerHistory>("GET", path)
-                val merged = mergeChatRecords(chatRecordsByKey[key].orEmpty(), resp.value.toRecords())
+                val incoming = resp.value.toRecords()
+                val existing = chatRecordsByKey[key].orEmpty()
+                val merged = mergeChatRecords(existing, incoming)
                 chatRecordsByKey[key] = merged
                 queuedRunsByKey[key] = resp.value.toQueuedRecords()
                 comparisonsByKey[key] = resp.value.comparisons.orEmpty()
@@ -626,7 +640,8 @@ class LeverStore(context: Context) {
                 _state.update {
                     it.copy(hasMoreMainByKey = it.hasMoreMainByKey + (key to (resp.value.hasMore == true)))
                 }
-                db.upsertRecords("chat:$key", resp.value.toRecords())
+                val incomingKeys = incoming.mapTo(HashSet(incoming.size)) { "${it.kind}:${it.id}" }
+                db.upsertRecords("chat:$key", merged.filter { "${it.kind}:${it.id}" in incomingKeys })
                 rebuildActiveTimeline()
                 markSessionReadIfNeeded(deviceId, merged.firstOrNull { it.kind == "session" && it.type == "main" })
             }
@@ -662,19 +677,29 @@ class LeverStore(context: Context) {
         val cKey = chatKey(deviceId, chatId, isPrivate)
         val tKey = "$cKey|$topicId"
         scope.launch {
-            if (showLoading) _state.update { it.copy(loadingChatKeys = it.loadingChatKeys + tKey) }
+            _state.update {
+                it.copy(
+                    loadingChatKeys = if (showLoading) it.loadingChatKeys + tKey else it.loadingChatKeys,
+                    topicErrorByKey = it.topicErrorByKey - tKey,
+                )
+            }
             runCatching {
                 val path = "$space/nodes/$deviceId/sessions/${enc(topicId)}/runs?limit=30&before=0&steps=lazy"
                 val resp = LeverBridge.request<PeerHistory>("GET", path)
-                val merged = mergeChatRecords(chatRecordsByKey[cKey].orEmpty(), resp.toRecords())
+                val incoming = resp.toRecords()
+                val merged = mergeChatRecords(chatRecordsByKey[cKey].orEmpty(), incoming)
                 chatRecordsByKey[cKey] = merged
                 resp.nextBefore?.let { nextBeforeTopic[tKey] = it }
                 _state.update {
                     it.copy(hasMoreTopicByKey = it.hasMoreTopicByKey + (tKey to (resp.hasMore == true)))
                 }
-                db.upsertRecords("chat:$cKey", resp.toRecords())
+                val incomingKeys = incoming.mapTo(HashSet(incoming.size)) { "${it.kind}:${it.id}" }
+                db.upsertRecords("chat:$cKey", merged.filter { "${it.kind}:${it.id}" in incomingKeys })
                 rebuildActiveTimeline()
                 markSessionReadIfNeeded(deviceId, resp.session?.toRecord())
+            }.onFailure { err ->
+                val message = err.message?.takeIf { it.isNotBlank() } ?: "连接失败"
+                _state.update { it.copy(topicErrorByKey = it.topicErrorByKey + (tKey to message)) }
             }
             _state.update { it.copy(loadingChatKeys = it.loadingChatKeys - tKey) }
         }
@@ -1527,11 +1552,16 @@ class LeverStore(context: Context) {
     private fun rebuildActiveTimeline() {
         val route = _state.value.activeChatRoute ?: return
         val key = route.chatId?.let { chatKey(route.deviceId, it, route.isPrivate) }
+        val indexSessions = route.chatId?.let { cid ->
+            indexByDevice[route.deviceId].orEmpty().filter { it.kind == "session" && it.chatId == cid }
+        }.orEmpty()
+        val detailRecords = key?.let { chatRecordsByKey[it] }.orEmpty()
+        val combinedRecords = if (indexSessions.isEmpty()) detailRecords else mergeChatRecords(indexSessions, detailRecords)
         val snap = LeverStoreProjections.buildTimelineSnapshot(
             deviceId = route.deviceId,
             chatId = route.chatId,
             agentId = route.agentId,
-            records = key?.let { chatRecordsByKey[it] }.orEmpty(),
+            records = combinedRecords,
             queuedRuns = key?.let { queuedRunsByKey[it] }.orEmpty(),
             comparisons = key?.let { comparisonsByKey[it] }.orEmpty(),
             pendingSends = pendingSends,
@@ -1581,13 +1611,68 @@ class LeverStore(context: Context) {
     private fun mergeChatRecords(existing: List<ArchiveRecord>, incoming: List<ArchiveRecord>): List<ArchiveRecord> {
         val map = LinkedHashMap<String, ArchiveRecord>(existing.size + incoming.size)
         for (r in existing) map["${r.kind}:${r.id}"] = r
-        for (r in incoming) map["${r.kind}:${r.id}"] = r
+        for (r in incoming) {
+            val key = "${r.kind}:${r.id}"
+            val prev = map[key]
+            map[key] = if (prev != null && r.kind == "session") {
+                mergeSessionRecord(prev, r)
+            } else {
+                r
+            }
+        }
         return map.values.toList()
     }
 
     private fun PeerHistory.valueOrSelf(): PeerHistory = this
 
     companion object {
+        internal fun mergeSessionRecord(existing: ArchiveRecord, incoming: ArchiveRecord): ArchiveRecord {
+            val inUnread = incoming.unreadSequence ?: 0L
+            val exUnread = existing.unreadSequence ?: 0L
+            val inMsgTs = LeverDate.timestamp(incoming.messageAt)
+            val exMsgTs = LeverDate.timestamp(existing.messageAt)
+            val inFinTs = LeverDate.timestamp(incoming.finishedAt)
+            val exFinTs = LeverDate.timestamp(existing.finishedAt)
+            val inUpdTs = LeverDate.timestamp(incoming.updatedAt)
+            val exUpdTs = LeverDate.timestamp(existing.updatedAt)
+            val incomingHasActivity = inUnread > 0L || inMsgTs > 0.0 || inFinTs > 0.0 || !incoming.preview.isNullOrBlank()
+            val incomingFresher = inUnread >= exUnread && inMsgTs >= exMsgTs && inUpdTs >= exUpdTs
+
+            return existing.copy(
+                title = incoming.title?.takeIf { it.isNotBlank() }?.takeIf { existing.title.isNullOrBlank() || incomingFresher || !incomingHasActivity }
+                    ?: existing.title,
+                type = incoming.type?.takeIf { it.isNotBlank() } ?: existing.type,
+                provider = incoming.provider?.takeIf { it.isNotBlank() } ?: existing.provider,
+                model = incoming.model?.takeIf { it.isNotBlank() } ?: existing.model,
+                effort = incoming.effort?.takeIf { it.isNotBlank() } ?: existing.effort,
+                fast = incoming.fast ?: existing.fast,
+                speed = incoming.speed?.takeIf { it.isNotBlank() } ?: existing.speed,
+                permission = incoming.permission?.takeIf { it.isNotBlank() } ?: existing.permission,
+                comparison = incoming.comparison ?: existing.comparison,
+                opening = incoming.opening ?: existing.opening,
+                evidences = if (incomingFresher && incoming.evidences != null) incoming.evidences else (incoming.evidences ?: existing.evidences),
+                queuePaused = incoming.queuePaused ?: existing.queuePaused,
+                backgroundOnly = incoming.backgroundOnly ?: existing.backgroundOnly,
+                parentRunId = incoming.parentRunId?.takeIf { it.isNotBlank() } ?: existing.parentRunId,
+                workingCopyId = incoming.workingCopyId?.takeIf { it.isNotBlank() } ?: existing.workingCopyId,
+                workingCopyName = incoming.workingCopyName?.takeIf { it.isNotBlank() } ?: existing.workingCopyName,
+                sourceRunId = incoming.sourceRunId?.takeIf { it.isNotBlank() } ?: existing.sourceRunId,
+                createdAt = incoming.createdAt?.takeIf { it.isNotBlank() } ?: existing.createdAt,
+                updatedAt = if (inUpdTs > exUpdTs || existing.updatedAt.isNullOrBlank()) (incoming.updatedAt ?: existing.updatedAt) else existing.updatedAt,
+                preview = incoming.preview?.takeIf { it.isNotBlank() }?.takeIf { existing.preview.isNullOrBlank() || inMsgTs >= exMsgTs }
+                    ?: existing.preview,
+                messageAt = if (inMsgTs > exMsgTs) incoming.messageAt else (existing.messageAt ?: incoming.messageAt),
+                finishedAt = if (inFinTs > exFinTs) incoming.finishedAt else (existing.finishedAt ?: incoming.finishedAt),
+                activeStatus = incoming.activeStatus ?: existing.activeStatus,
+                pendingCount = incoming.pendingCount ?: existing.pendingCount,
+                replyCount = maxOf(existing.replyCount ?: 0, incoming.replyCount ?: 0).takeIf { it > 0 } ?: (existing.replyCount ?: incoming.replyCount),
+                unreadSequence = maxOf(exUnread, inUnread).takeIf { it > 0L } ?: (existing.unreadSequence ?: incoming.unreadSequence),
+                readSequence = maxOf(existing.readSequence ?: 0L, incoming.readSequence ?: 0L).takeIf { it > 0L } ?: (existing.readSequence ?: incoming.readSequence),
+                clearedSequence = maxOf(existing.clearedSequence ?: 0L, incoming.clearedSequence ?: 0L).takeIf { it > 0L } ?: (existing.clearedSequence ?: incoming.clearedSequence),
+                pinnedAt = existing.pinnedAt ?: incoming.pinnedAt,
+            )
+        }
+
         fun chatKey(deviceId: String, chatId: String, isPrivate: Boolean): String =
             "$deviceId|$chatId|${if (isPrivate) "1" else "0"}"
 

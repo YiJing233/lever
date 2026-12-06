@@ -7,6 +7,8 @@ import {
   collectOpenSessionIds,
   conversationAutoClearBaseMs,
   evaluateAutoClear,
+  hasSidebarActivity,
+  isConversationCleared,
   noticeHourOptionsForDays,
   resolveAutoClearNoticeHours,
   type AutoClearCandidate,
@@ -218,4 +220,57 @@ test("autoClearRemainingDisplay formats soon, hours, and days cleanly", () => {
     unit: "days",
     count: 3,
   });
+});
+
+test("hasSidebarActivity and isConversationCleared keep unreadSequence=0 standalone topics visible until cleared with floor 1", () => {
+  const splitTopic = {
+    unreadSequence: 0,
+    messageAt: "2026-12-01T10:00:00Z",
+    backgroundOnly: false,
+  };
+  const quietTopic = {
+    unreadSequence: 0,
+    messageAt: "",
+    backgroundOnly: true,
+  };
+  const emptyLegacy = {
+    unreadSequence: 0,
+    messageAt: "",
+  };
+
+  assert.equal(hasSidebarActivity(splitTopic), true);
+  assert.equal(hasSidebarActivity(quietTopic), false);
+  assert.equal(hasSidebarActivity(emptyLegacy), false);
+
+  assert.equal(isConversationCleared(splitTopic, undefined), false);
+  assert.equal(isConversationCleared(splitTopic, 0), false);
+  assert.equal(isConversationCleared(splitTopic, 1), true);
+  assert.equal(isConversationCleared({ unreadSequence: 5 }, 5), true);
+  assert.equal(isConversationCleared({ unreadSequence: 6 }, 5), false);
+
+  const opts = { autoClearDays: 3 as const, noticeHours: 24 as const, nowMs: NOW };
+  assert.equal(
+    evaluateAutoClear(
+      makeCandidate({
+        unreadSequence: 0,
+        clearedSequence: 0,
+        hasForegroundActivity: true,
+        lastActiveAtMs: NOW - 4 * DAY_MS,
+      }),
+      opts,
+    ).phase,
+    "due",
+  );
+  assert.equal(
+    evaluateAutoClear(
+      makeCandidate({
+        unreadSequence: 0,
+        clearedSequence: 1,
+        hasForegroundActivity: true,
+        lastActiveAtMs: NOW - 4 * DAY_MS,
+      }),
+      opts,
+    ).phase,
+    "protected",
+  );
 });

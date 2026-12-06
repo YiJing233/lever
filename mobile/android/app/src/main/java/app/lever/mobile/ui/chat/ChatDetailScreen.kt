@@ -173,6 +173,32 @@ fun ChatDetailScreen(
                                     isLoadingSteps = stepKey in state.loadingRunStepsKeys,
                                     store = store,
                                     onOpenChanges = { changesRun = it },
+                                    onOpenCreatedTopic = { ref ->
+                                        val targetCid = ref.chatId.ifBlank { route.chatId.orEmpty() }
+                                        if (targetCid.isNotEmpty()) {
+                                            if (targetCid == route.chatId) {
+                                                store.openTopic(
+                                                    TopicRoute(
+                                                        deviceId = route.deviceId,
+                                                        agentId = route.agentId,
+                                                        chatId = targetCid,
+                                                        isPrivate = route.isPrivate,
+                                                        topicId = ref.sessionId,
+                                                    ),
+                                                )
+                                            } else {
+                                                store.openChat(
+                                                    ChatRoute(
+                                                        deviceId = route.deviceId,
+                                                        agentId = route.agentId,
+                                                        chatId = targetCid,
+                                                        isPrivate = route.isPrivate,
+                                                        initialTopicId = ref.sessionId,
+                                                    ),
+                                                )
+                                            }
+                                        }
+                                    },
                                 )
                             }
                             is TimelineEntry.TopicCard -> {

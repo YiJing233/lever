@@ -8,6 +8,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.HelpOutline
+import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -39,6 +40,7 @@ fun RunTurnView(
     isLoadingSteps: Boolean,
     store: LeverStore,
     onOpenChanges: (ArchiveRecord) -> Unit,
+    onOpenCreatedTopic: ((CreatedTopicRef) -> Unit)? = null,
 ) {
     val colors = LeverTheme.colors
     val view = LocalView.current
@@ -218,6 +220,14 @@ fun RunTurnView(
                     Icon(Icons.Outlined.ErrorOutline, contentDescription = null, tint = colors.unreadRed, modifier = Modifier.size(16.dp))
                     Text(err, style = MaterialTheme.typography.bodySmall, color = colors.unreadRed)
                 }
+            }
+
+            val createdTopics = run.createdTopics.orEmpty()
+            if (createdTopics.isNotEmpty()) {
+                CreatedTopicsListView(
+                    items = createdTopics,
+                    onOpenTopic = onOpenCreatedTopic,
+                )
             }
 
             // Interactive Pending / Answered Approval & Question Cards
@@ -686,6 +696,172 @@ fun TopicTimelineCard(
         if (topic.evidences.isNotEmpty()) {
             SessionEvidenceCompactRow(evidences = topic.evidences, maxVisible = 3)
         }
+    }
+}
+
+@Composable
+fun CreatedTopicsListView(
+    items: List<CreatedTopicRef>,
+    onOpenTopic: ((CreatedTopicRef) -> Unit)? = null,
+) {
+    val colors = LeverTheme.colors
+    val view = LocalView.current
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        items.forEach { item ->
+            key(item.stableId) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(colors.surface)
+                        .border(0.5.dp, colors.hairlineStrong, RoundedCornerShape(12.dp))
+                        .iosPressClickable {
+                            LeverHaptics.light(view)
+                            onOpenTopic?.invoke(item)
+                        }
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(colors.surfaceInset),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Forum,
+                            contentDescription = null,
+                            tint = colors.inkSecondary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = item.title,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.inkPrimary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = "已创建话题",
+                            fontSize = 11.sp,
+                            color = colors.inkTertiary,
+                        )
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = "打开",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = colors.inkSecondary,
+                        )
+                        Icon(
+                            imageVector = Icons.Outlined.ChevronRight,
+                            contentDescription = null,
+                            tint = colors.inkTertiary,
+                            modifier = Modifier.size(15.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun TopicOpeningCardView(
+    opening: TopicOpening,
+    spaceId: String?,
+    deviceId: String?,
+    store: LeverStore,
+    onOpenOrigin: ((TopicOpening) -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
+    val brief = opening.trimmedBrief
+    if (brief.isEmpty()) return
+    val colors = LeverTheme.colors
+    val view = LocalView.current
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(colors.surfaceElevated)
+            .border(0.5.dp, colors.hairlineStrong, RoundedCornerShape(14.dp))
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Forum,
+                    contentDescription = null,
+                    tint = colors.inkSecondary,
+                    modifier = Modifier.size(14.dp),
+                )
+                Text(
+                    text = "话题摘要",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.inkSecondary,
+                )
+            }
+            if (!opening.originSessionId.isNullOrBlank() && onOpenOrigin != null) {
+                Row(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(colors.surfaceInset)
+                        .iosPressClickable {
+                            LeverHaptics.light(view)
+                            onOpenOrigin(opening)
+                        }
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Outlined.Undo,
+                        contentDescription = null,
+                        tint = colors.inkSecondary,
+                        modifier = Modifier.size(12.dp),
+                    )
+                    Text(
+                        text = "回到来源",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = colors.inkSecondary,
+                    )
+                }
+            }
+        }
+        MarkdownContentView(
+            text = brief,
+            isStreaming = false,
+            inverted = false,
+            spaceId = spaceId,
+            deviceId = deviceId,
+            imageLoader = store.imagePipeline.imageLoader,
+            modifier = Modifier.fillMaxWidth(),
+        )
     }
 }
 

@@ -497,3 +497,52 @@ func TestConversationQueryProjectsWorkingCopyNameAndFailedRunError(t *testing.T)
 		t.Fatalf("plain-topic preview = %q, want assistant reply preserved", plain.Preview)
 	}
 }
+
+func TestCancelFirstRunPreservesOpeningTopicActivity(t *testing.T) {
+	s := activityStore(t)
+	ctx := t.Context()
+	openingTopic := model.Session{
+		ID:      "opening-topic",
+		ChatID:  "chat",
+		AgentID: "agent",
+		Kind:    "topic",
+		Title:   "Option A",
+		Opening: &model.TopicOpening{Brief: "Explore **Option A** tradeoffs."},
+	}
+	if err := s.Write(ctx, func(tx *sql.Tx) error {
+		if err := InsertTopic(tx, openingTopic, openingTopic.Opening.Brief); err != nil {
+			return err
+		}
+		run := model.Run{ID: "r-open", AgentID: "agent", ChatID: "chat", SessionID: openingTopic.ID, Status: "running", Input: "Start working"}
+		if err := InsertRun(tx, &run, run.ID, run.ID); err != nil {
+			return err
+		}
+		run.Status = "cancelled"
+		if err := SaveRun(tx, run); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`INSERT INTO sessions(id,chat_id,kind,data) VALUES ('plain-cancel','chat','topic',?)`, JSON(model.Session{ID: "plain-cancel", ChatID: "chat", AgentID: "agent", Kind: "topic"})); err != nil {
+			return err
+		}
+		plainRun := model.Run{ID: "r-plain", AgentID: "agent", ChatID: "chat", SessionID: "plain-cancel", Status: "running", Input: "Draft"}
+		if err := InsertRun(tx, &plainRun, plainRun.ID, plainRun.ID); err != nil {
+			return err
+		}
+		plainRun.Status = "cancelled"
+		return SaveRun(tx, plainRun)
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	got := activity(t, s, openingTopic.ID)
+	if got.ID != openingTopic.ID || got.Title != "Option A" || got.Preview != "Explore **Option A** tradeoffs." || got.UnreadSequence != 0 {
+		t.Fatalf("opening topic activity after cancel = %+v, want preserved title and brief preview", got)
+	}
+	var plainActivity sql.NullString
+	if err := s.DB.QueryRowContext(ctx, "SELECT activity FROM sessions WHERE id='plain-cancel'").Scan(&plainActivity); err != nil {
+		t.Fatal(err)
+	}
+	if plainActivity.Valid {
+		t.Fatalf("plain topic activity after cancel = %q, want NULL", plainActivity.String)
+	}
+}

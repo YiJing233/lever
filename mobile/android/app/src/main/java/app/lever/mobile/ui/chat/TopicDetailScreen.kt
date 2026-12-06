@@ -2,23 +2,34 @@ package app.lever.mobile.ui.chat
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Forum
+import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.lever.mobile.model.*
 import app.lever.mobile.store.LeverStore
 import app.lever.mobile.store.LeverUiState
 import app.lever.mobile.theme.LeverTheme
+import app.lever.mobile.theme.iosPressClickable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -39,8 +50,24 @@ fun TopicDetailScreen(
     val cKey = LeverStore.chatKey(route.deviceId, route.chatId, route.isPrivate)
     val tKey = "$cKey|${route.topicId}"
     val isLoading = tKey in state.loadingChatKeys
+    val topicError = state.topicErrorByKey[tKey]
     val hasMore = state.hasMoreTopicByKey[tKey] == true
     val isLoadingOlder = tKey in state.loadingOlderKeys
+    val opening = topic?.opening?.takeIf { it.trimmedBrief.isNotEmpty() }
+    val previewFallback = topic?.latestReplyText?.trim().orEmpty()
+    val queued = topic?.queuedRuns.orEmpty()
+    val openOrigin: (TopicOpening) -> Unit = { item ->
+        val originSessionId = item.originSessionId.orEmpty()
+        if (originSessionId.isNotEmpty()) {
+            if (item.originTopic == true) {
+                if (originSessionId != route.topicId) {
+                    store.openTopic(route.copy(topicId = originSessionId))
+                }
+            } else {
+                store.closeTopic()
+            }
+        }
+    }
 
     val listState = rememberLazyListState()
     val anchor = remember(listState) { TimelineScrollAnchorState(listState) }
@@ -142,6 +169,237 @@ fun TopicDetailScreen(
                     }
                 }
 
+                if (!hasMore && opening != null && runs.isNotEmpty()) {
+                    item(key = "topic-opening") {
+                        TopicOpeningCardView(
+                            opening = opening,
+                            spaceId = state.spaceId,
+                            deviceId = device?.id,
+                            store = store,
+                            onOpenOrigin = openOrigin,
+                        )
+                    }
+                }
+
+                if (runs.isEmpty()) {
+                    item(key = "topic-empty") {
+                        when {
+                            opening != null -> {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 4.dp, bottom = 20.dp),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    if (topicError != null) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(colors.surface)
+                                                .border(0.5.dp, colors.hairline, RoundedCornerShape(10.dp))
+                                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                        ) {
+                                            Text(
+                                                text = "刷新失败：$topicError",
+                                                fontSize = 12.sp,
+                                                color = colors.inkSecondary,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            TextButton(
+                                                onClick = {
+                                                    store.refreshTopic(route.deviceId, route.chatId, route.isPrivate, route.topicId, showLoading = true)
+                                                },
+                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                            ) {
+                                                Text("重试", fontSize = 12.sp, color = colors.inkPrimary)
+                                            }
+                                        }
+                                    }
+                                    TopicOpeningCardView(
+                                        opening = opening,
+                                        spaceId = state.spaceId,
+                                        deviceId = device?.id,
+                                        store = store,
+                                        onOpenOrigin = openOrigin,
+                                    )
+                                    if (queued.isEmpty()) {
+                                        Text(
+                                            text = "在下方输入内容即可继续讨论此话题",
+                                            fontSize = 12.5.sp,
+                                            color = colors.inkTertiary,
+                                            textAlign = TextAlign.Center,
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                    }
+                                }
+                            }
+                            isLoading -> {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 64.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(22.dp),
+                                        strokeWidth = 2.dp,
+                                        color = colors.inkSecondary,
+                                    )
+                                    Text(
+                                        text = "正在从电脑同步话题消息…",
+                                        fontSize = 13.sp,
+                                        color = colors.inkTertiary,
+                                    )
+                                }
+                            }
+                            topicError != null -> {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = if (previewFallback.isNotEmpty()) 4.dp else 56.dp, bottom = 32.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                                ) {
+                                    if (previewFallback.isNotEmpty()) {
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(14.dp))
+                                                .background(colors.surfaceElevated)
+                                                .border(0.5.dp, colors.hairlineStrong, RoundedCornerShape(14.dp))
+                                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                            ) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Outlined.Forum,
+                                                        contentDescription = null,
+                                                        tint = colors.inkSecondary,
+                                                        modifier = Modifier.size(14.dp),
+                                                    )
+                                                    Text(
+                                                        text = "摘要预览",
+                                                        fontSize = 12.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = colors.inkSecondary,
+                                                    )
+                                                }
+                                                Text(
+                                                    text = "电脑在线后查看完整内容",
+                                                    fontSize = 11.sp,
+                                                    color = colors.inkTertiary,
+                                                )
+                                            }
+                                            Text(
+                                                text = previewFallback,
+                                                fontSize = 14.sp,
+                                                color = colors.inkPrimary,
+                                                lineHeight = 20.sp,
+                                            )
+                                        }
+                                    }
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Text(
+                                            text = if (previewFallback.isEmpty()) "加载话题失败" else "未能同步完整话题内容",
+                                            fontSize = 14.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = colors.inkPrimary,
+                                        )
+                                        Text(
+                                            text = topicError,
+                                            fontSize = 12.5.sp,
+                                            color = colors.inkTertiary,
+                                            textAlign = TextAlign.Center,
+                                        )
+                                        Text(
+                                            text = "重试",
+                                            fontSize = 13.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = colors.surface,
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .background(colors.inkPrimary)
+                                                .iosPressClickable {
+                                                    store.refreshTopic(route.deviceId, route.chatId, route.isPrivate, route.topicId, showLoading = true)
+                                                }
+                                                .padding(horizontal = 18.dp, vertical = 7.dp),
+                                        )
+                                    }
+                                }
+                            }
+                            queued.isNotEmpty() -> {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 56.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Schedule,
+                                        contentDescription = null,
+                                        tint = colors.inkTertiary,
+                                        modifier = Modifier.size(26.dp),
+                                    )
+                                    Text(
+                                        text = "话题消息排队等待中",
+                                        fontSize = 14.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = colors.inkSecondary,
+                                    )
+                                    Text(
+                                        text = "可在下方队列栏查看或立即运行",
+                                        fontSize = 12.5.sp,
+                                        color = colors.inkTertiary,
+                                    )
+                                }
+                            }
+                            else -> {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 64.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Forum,
+                                        contentDescription = null,
+                                        tint = colors.inkTertiary,
+                                        modifier = Modifier.size(26.dp),
+                                    )
+                                    Text(
+                                        text = "暂无话题消息",
+                                        fontSize = 14.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = colors.inkSecondary,
+                                    )
+                                    Text(
+                                        text = "在下方输入内容即可继续此话题",
+                                        fontSize = 12.5.sp,
+                                        color = colors.inkTertiary,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 items(runs, key = { it.id }) { run ->
                     val stepKey = "${route.deviceId}:${run.id}"
                     RunTurnView(
@@ -154,6 +412,24 @@ fun TopicDetailScreen(
                         isLoadingSteps = stepKey in state.loadingRunStepsKeys,
                         store = store,
                         onOpenChanges = { changesRun = it },
+                        onOpenCreatedTopic = { ref ->
+                            val targetCid = ref.chatId.ifBlank { route.chatId }
+                            if (ref.sessionId != route.topicId || targetCid != route.chatId) {
+                                if (targetCid == route.chatId) {
+                                    store.openTopic(route.copy(chatId = targetCid, topicId = ref.sessionId))
+                                } else {
+                                    store.openChat(
+                                        ChatRoute(
+                                            deviceId = route.deviceId,
+                                            agentId = route.agentId,
+                                            chatId = targetCid,
+                                            isPrivate = route.isPrivate,
+                                            initialTopicId = ref.sessionId,
+                                        ),
+                                    )
+                                }
+                            }
+                        },
                     )
                 }
                 item(key = "topic-bottom") { Spacer(Modifier.height(8.dp)) }
@@ -169,7 +445,6 @@ fun TopicDetailScreen(
             )
         }
 
-        val queued = topic?.queuedRuns.orEmpty()
         if (queued.isNotEmpty()) {
             QueuedRunsBanner(
                 queuedRuns = queued,
