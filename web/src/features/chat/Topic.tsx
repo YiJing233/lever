@@ -680,6 +680,7 @@ export const Topic = memo(function Topic({
               sessionId={session.id}
               chatId={session.chatId}
               maxVisible={3}
+              compact
               readOnly={agent.archived}
               onFillPrompt={
                 composer?.fillText
@@ -713,6 +714,7 @@ export const Topic = memo(function Topic({
               sessionId={session.id}
               chatId={session.chatId}
               maxVisible={3}
+              compact
               readOnly={agent.archived}
               onFillPrompt={
                 composer?.fillText
@@ -1331,6 +1333,10 @@ function TopicConversationContent({
       onRead(session.id, readCursor);
   }, [session.id, visible, preview.file, readCursor, onRead]);
   const scroller = useMessageScroller();
+  const [timelineScrolled, setTimelineScrolled] = useState(false);
+  useEffect(() => {
+    setTimelineScrolled(false);
+  }, [session.id]);
   const rows = useMemo<TopicTimelineRow[]>(() => {
     if (query.hasNextPage) return runs;
     const head: TopicTimelineRow[] = [];
@@ -1564,6 +1570,31 @@ function TopicConversationContent({
     delegationSource && !delegationSource.deviceId
       ? overview.agents.find((item) => item.id === delegationSource.agentId)
       : undefined;
+  const evidences = session.evidences ?? [];
+  const hasToolbar = Boolean(
+    handoffFrom ||
+      session.workingCopyId ||
+      session.comparison ||
+      linkedNotes.length > 0,
+  );
+  const handleFillEvidencePrompt = composer?.fillText
+    ? (text: string) => composer.fillText?.(session.id, text)
+    : undefined;
+  const handleOpenEvidencePath = composer?.openFileReference
+    ? (path: string) =>
+        void composer.openFileReference?.(
+          {
+            kind: "file",
+            id: path,
+            name: path.split("/").at(-1) ?? path,
+            path,
+          },
+          { sessionId: session.id },
+        )
+    : undefined;
+  const hasFloatingEvidences = !hasToolbar && evidences.length > 0;
+  const showFloatingQuietPin =
+    !hasToolbar && !agent.archived && evidences.length === 0;
   return (
     <section
       ref={panel}
@@ -1625,149 +1656,140 @@ function TopicConversationContent({
           )}
         </div>
       )}
-      {(() => {
-        const evidences = session.evidences ?? [];
-        const hasToolbar = Boolean(
-          handoffFrom ||
-            session.workingCopyId ||
-            session.comparison ||
-            linkedNotes.length > 0 ||
-            evidences.length > 0,
-        );
-        if (!hasToolbar) return null;
-        return (
-          <div className="topic-toolbar">
-            <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-              {handoffFrom && (
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="min-w-0 max-w-64 text-muted-foreground"
-                  title={t("context.handoffFrom", { title: handoffLabelTitle })}
-                  onClick={() =>
-                    onOpenRun(
-                      {
-                        chatId: session.chatId,
-                        sessionId: handoffFrom.sessionId,
-                        runId: handoffFrom.upToRunId ?? "",
-                        agentId: session.agentId,
-                        topic: handoffFrom.kind === "topic",
-                      },
-                      handoffLabelTitle,
-                    )
-                  }
-                >
-                  <CornerUpLeft data-icon="inline-start" />
-                  <span className="truncate">
-                    {t("context.handoffFrom", { title: handoffLabelTitle })}
-                  </span>
-                </Button>
-              )}
-              <ConversationNoteLinks notes={linkedNotes} />
-              <SessionEvidencePills
-                evidences={evidences}
+      {hasToolbar && (
+        <div className="topic-toolbar">
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+            {handoffFrom && (
+              <Button
+                variant="ghost"
+                size="sm"
+                className="min-w-0 max-w-64 text-muted-foreground"
+                title={t("context.handoffFrom", {
+                  title: handoffLabelTitle,
+                })}
+                onClick={() =>
+                  onOpenRun(
+                    {
+                      chatId: session.chatId,
+                      sessionId: handoffFrom.sessionId,
+                      runId: handoffFrom.upToRunId ?? "",
+                      agentId: session.agentId,
+                      topic: handoffFrom.kind === "topic",
+                    },
+                    handoffLabelTitle,
+                  )
+                }
+              >
+                <CornerUpLeft data-icon="inline-start" />
+                <span className="truncate">
+                  {t("context.handoffFrom", { title: handoffLabelTitle })}
+                </span>
+              </Button>
+            )}
+            <ConversationNoteLinks notes={linkedNotes} />
+            <SessionEvidencePills
+              evidences={evidences}
+              sessionId={session.id}
+              chatId={session.chatId}
+              maxVisible={3}
+              readOnly={agent.archived}
+              onFillPrompt={handleFillEvidencePrompt}
+              onOpenPath={handleOpenEvidencePath}
+            />
+            {!agent.archived && (
+              <PinEvidencePopover
                 sessionId={session.id}
                 chatId={session.chatId}
-                maxVisible={0}
-                readOnly={agent.archived}
-                onFillPrompt={
-                  composer?.fillText
-                    ? (text) => composer.fillText?.(session.id, text)
-                    : undefined
-                }
-                onOpenPath={
-                  composer?.openFileReference
-                    ? (path) =>
-                        void composer.openFileReference?.(
-                          {
-                            kind: "file",
-                            id: path,
-                            name: path.split("/").at(-1) ?? path,
-                            path,
-                          },
-                          { sessionId: session.id },
-                        )
-                    : undefined
-                }
               />
-            </div>
+            )}
+          </div>
+          {(session.workingCopyId || session.comparison) && (
             <div className="flex min-w-0 flex-wrap items-center gap-1">
-              {(session.workingCopyId || session.comparison) && (
-                <>
-                  <span
-                    className="max-w-48 truncate px-1 text-xs text-muted-foreground"
-                    title={cwd}
+              <span
+                className="max-w-48 truncate px-1 text-xs text-muted-foreground"
+                title={cwd}
+              >
+                {session.workingCopyName || cwd?.split(/[/\\]/).at(-1)}
+              </span>
+              {(["files", "diff", "terminal"] as const)
+                .filter((kind) => kind !== "diff" || !!gitRoots.data?.length)
+                .map((kind) => (
+                  <Button
+                    key={kind}
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => onOpenTool(kind, session.id, agent.id)}
                   >
-                    {session.workingCopyName || cwd?.split(/[/\\]/).at(-1)}
-                  </span>
-                  {(["files", "diff", "terminal"] as const)
-                    .filter((kind) => kind !== "diff" || !!gitRoots.data?.length)
-                    .map((kind) => (
-                      <Button
-                        key={kind}
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => onOpenTool(kind, session.id, agent.id)}
-                      >
-                        {t(`workspace.${kind}`)}
-                      </Button>
-                    ))}
-                </>
+                    {t(`workspace.${kind}`)}
+                  </Button>
+                ))}
+            </div>
+          )}
+        </div>
+      )}
+      <div
+        className={cn(
+          "topic-timeline-wrap",
+          hasFloatingEvidences && timelineScrolled && "is-scrolled",
+        )}
+        onScrollCapture={(event) => {
+          if (!hasFloatingEvidences) return;
+          const target = event.target as HTMLElement | null;
+          if (!target || !target.classList.contains("chat-scroll")) return;
+          const next = target.scrollTop > 12;
+          setTimelineScrolled((prev) => (prev === next ? prev : next));
+        }}
+      >
+        {!preview.file &&
+          (cornerAction || hasFloatingEvidences || showFloatingQuietPin) && (
+            <div className="topic-floating-actions gap-1">
+              {cornerAction}
+              {hasFloatingEvidences && cornerAction && (
+                <span className="topic-evidence-divider" aria-hidden="true" />
               )}
-              {!agent.archived && (
+              {hasFloatingEvidences && (
+                <div className="topic-evidence-rail">
+                  <SessionEvidencePills
+                    evidences={evidences}
+                    sessionId={session.id}
+                    chatId={session.chatId}
+                    maxVisible={3}
+                    readOnly={agent.archived}
+                    onFillPrompt={handleFillEvidencePrompt}
+                    onOpenPath={handleOpenEvidencePath}
+                  />
+                  {!agent.archived && (
+                    <PinEvidencePopover
+                      sessionId={session.id}
+                      chatId={session.chatId}
+                    />
+                  )}
+                </div>
+              )}
+              {showFloatingQuietPin && (
                 <PinEvidencePopover
                   sessionId={session.id}
                   chatId={session.chatId}
+                  align="start"
+                  trigger={
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="topic-corner-action topic-corner-action-quiet"
+                      aria-label={t("chat.evidence.pinTitle")}
+                      title={t("chat.evidence.pinTitle")}
+                    >
+                      <span
+                        className="topic-corner-action-icon"
+                        aria-hidden="true"
+                      >
+                        <BookmarkPlus className="size-3.5" />
+                      </span>
+                    </Button>
+                  }
                 />
               )}
-            </div>
-          </div>
-        );
-      })()}
-      <div className="topic-timeline-wrap">
-        {!preview.file &&
-          (cornerAction ||
-            (!agent.archived &&
-              !(
-                handoffFrom ||
-                session.workingCopyId ||
-                session.comparison ||
-                linkedNotes.length > 0 ||
-                (session.evidences?.length ?? 0) > 0
-              ))) && (
-            <div className="topic-floating-actions gap-1">
-              {cornerAction}
-              {!agent.archived &&
-                !(
-                  handoffFrom ||
-                  session.workingCopyId ||
-                  session.comparison ||
-                  linkedNotes.length > 0 ||
-                  (session.evidences?.length ?? 0) > 0
-                ) && (
-                  <PinEvidencePopover
-                    sessionId={session.id}
-                    chatId={session.chatId}
-                    align="start"
-                    trigger={
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        className="topic-corner-action"
-                        aria-label={t("chat.evidence.pinTitle")}
-                        title={t("chat.evidence.pinTitle")}
-                      >
-                        <span
-                          className="topic-corner-action-icon"
-                          aria-hidden="true"
-                        >
-                          <BookmarkPlus className="size-3.5" />
-                        </span>
-                      </Button>
-                    }
-                  />
-                )}
             </div>
           )}
         {!preview.file && (

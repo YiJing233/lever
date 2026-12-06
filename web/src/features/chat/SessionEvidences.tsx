@@ -6,7 +6,6 @@ import {
   Check,
   Clock,
   FileCode2,
-  Link2,
   LoaderCircle,
   Plus,
   RefreshCw,
@@ -29,7 +28,8 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { cn } from "@/lib/utils";
 
 type EvidenceStatus = NonNullable<SessionEvidence["status"]>;
-type EvidenceKind = NonNullable<SessionEvidence["kind"]>;
+
+const EDITABLE_STATUSES = ["info", "running", "passed", "failed"] as const;
 
 const STATUS_RANK: Record<string, number> = {
   failed: 0,
@@ -60,10 +60,67 @@ export function isLocalhostEvidenceUrl(raw?: string): boolean {
   if (!isHttpEvidenceUrl(raw)) return false;
   try {
     const host = new URL(raw!.trim()).hostname.toLowerCase();
-    return host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]";
+    return (
+      host === "localhost" ||
+      host === "127.0.0.1" ||
+      host === "::1" ||
+      host === "[::1]"
+    );
   } catch {
     return false;
   }
+}
+
+function truncateLabel(value: string, max = 36): string {
+  const chars = Array.from(value);
+  if (chars.length <= max) return value;
+  return `${chars.slice(0, max - 1).join("")}…`;
+}
+
+export function deriveEvidenceLabel(raw?: string): string {
+  const v = (raw ?? "").trim();
+  if (!v) return "";
+  if (isHttpEvidenceUrl(v)) {
+    try {
+      const parsed = new URL(v);
+      const pr = parsed.pathname.match(
+        /\/(?:pull|pulls|merge_requests)\/(\d+)(?:\/|$)/i,
+      );
+      if (pr) return `PR #${pr[1]}`;
+      const issue = parsed.pathname.match(/\/issues\/(\d+)(?:\/|$)/i);
+      if (issue) return `Issue #${issue[1]}`;
+      const run = parsed.pathname.match(/\/actions\/runs\/(\d+)(?:\/|$)/i);
+      if (run) {
+        const id = run[1].length > 4 ? run[1].slice(-4) : run[1];
+        return `CI #${id}`;
+      }
+      const rawHost = parsed.hostname.toLowerCase().replace(/^www\./, "");
+      const isIpOrLocal =
+        rawHost === "localhost" ||
+        /^(\d{1,3}\.){3}\d{1,3}$/.test(rawHost) ||
+        rawHost.includes(":");
+      const host = parsed.port && isIpOrLocal ? `${rawHost}:${parsed.port}` : rawHost;
+      const lastRaw = parsed.pathname.split("/").filter(Boolean).pop() ?? "";
+      let lastSeg = lastRaw;
+      try {
+        const decoded = decodeURIComponent(lastRaw);
+        if (!/[\r\n\0]/.test(decoded)) lastSeg = decoded;
+      } catch {
+        // Keep raw segment if percent-decoding fails.
+      }
+      if (lastSeg && Array.from(lastSeg).length <= 20) {
+        const shortHost =
+          !isIpOrLocal && host.includes(".") ? host.slice(0, host.indexOf(".")) : host;
+        return truncateLabel(`${shortHost} / ${lastSeg}`);
+      }
+      return truncateLabel(host || v);
+    } catch {
+      return truncateLabel(v);
+    }
+  }
+  const normalized = v.replace(/\\/g, "/").replace(/\/+$/, "");
+  const base = normalized.split("/").pop() ?? normalized;
+  return truncateLabel(base === "." ? normalized : base);
 }
 
 async function invalidateSessionEvidenceQueries(
@@ -126,37 +183,52 @@ function statusClass(status?: string): string {
 function EvidenceIcon({
   status,
   kind,
+  url,
+  compact,
 }: {
   status?: string;
   kind?: string;
+  url?: string;
+  compact?: boolean;
 }) {
+  const iconCls = compact ? "size-2.5 shrink-0" : "size-3 shrink-0";
   if (status === "failed") {
-    return <X className="size-2.5 shrink-0" aria-hidden="true" />;
+    return <X className={iconCls} strokeWidth={2.25} aria-hidden="true" />;
   }
   if (status === "running") {
     return (
       <LoaderCircle
-        className="size-2.5 shrink-0 animate-spin motion-reduce:animate-none"
+        className={cn(iconCls, "animate-spin motion-reduce:animate-none")}
+        strokeWidth={2}
         aria-hidden="true"
       />
     );
   }
   if (status === "pending") {
-    return <Clock className="size-2.5 shrink-0" aria-hidden="true" />;
+    return <Clock className={iconCls} strokeWidth={2} aria-hidden="true" />;
   }
   if (status === "passed" && kind === "preview") {
-    return <ArrowUpRight className="size-2.5 shrink-0" aria-hidden="true" />;
+    return (
+      <ArrowUpRight className={iconCls} strokeWidth={2.1} aria-hidden="true" />
+    );
   }
   if (status === "passed") {
-    return <Check className="size-2.5 shrink-0" aria-hidden="true" />;
+    return <Check className={iconCls} strokeWidth={2.3} aria-hidden="true" />;
   }
-  if (kind === "artifact") {
-    return <FileCode2 className="size-2.5 shrink-0" aria-hidden="true" />;
+  if (kind === "artifact" || (url && !isHttpEvidenceUrl(url))) {
+    return <FileCode2 className={iconCls} strokeWidth={1.9} aria-hidden="true" />;
   }
-  if (kind === "preview" || kind === "link") {
-    return <ArrowUpRight className="size-2.5 shrink-0" aria-hidden="true" />;
+  if (url && isHttpEvidenceUrl(url)) {
+    return (
+      <ArrowUpRight className={iconCls} strokeWidth={2} aria-hidden="true" />
+    );
   }
-  return <Link2 className="size-2.5 shrink-0" aria-hidden="true" />;
+  if (kind === "preview") {
+    return (
+      <ArrowUpRight className={iconCls} strokeWidth={2} aria-hidden="true" />
+    );
+  }
+  return <span className="evidence-status-dot" aria-hidden="true" />;
 }
 
 function formatUpdatedAt(raw: string | undefined, justNow: string): string {
@@ -189,10 +261,31 @@ function EvidenceDetailBody({
 }) {
   const { t } = useTranslation();
   const [removing, setRemoving] = useState(false);
+  const [updatingStatus, setUpdatingStatus] = useState(false);
   const status = item.status ?? "info";
   const httpUrl = isHttpEvidenceUrl(item.url);
   const remoteLocalhost = isPeerMode() && isLocalhostEvidenceUrl(item.url);
   const age = formatUpdatedAt(item.updatedAt, t("chat.evidence.justNow"));
+
+  const handleStatusChange = async (next: string) => {
+    if (!next || next === status || updatingStatus) return;
+    setUpdatingStatus(true);
+    try {
+      await upsertSessionEvidence(sessionId, chatId, {
+        key: item.key,
+        kind: item.kind,
+        label: item.label,
+        status: next as EvidenceStatus,
+        summary: item.summary,
+        url: item.url,
+        source: item.source,
+      });
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : String(error));
+    } finally {
+      setUpdatingStatus(false);
+    }
+  };
 
   const handleRemove = async () => {
     setRemoving(true);
@@ -228,13 +321,8 @@ function EvidenceDetailBody({
   return (
     <div className="flex flex-col gap-2.5 text-xs">
       <div className="flex items-center justify-between gap-2">
-        <span
-          className={cn(
-            "topic-meta-tag max-w-48 font-medium",
-            statusClass(status),
-          )}
-        >
-          <EvidenceIcon status={status} kind={item.kind} />
+        <span className={cn("evidence-pill max-w-48", statusClass(status))}>
+          <EvidenceIcon status={status} kind={item.kind} url={item.url} />
           <span className="truncate">{item.label}</span>
         </span>
         <span className="shrink-0 text-[11px] text-muted-foreground tabular-nums">
@@ -242,6 +330,15 @@ function EvidenceDetailBody({
           {age ? ` · ${age}` : ""}
         </span>
       </div>
+
+      {item.url && (
+        <div
+          className="truncate font-mono text-[10.5px] text-muted-foreground"
+          title={item.url}
+        >
+          {item.url}
+        </div>
+      )}
 
       {item.summary && (
         <div className="max-h-36 overflow-y-auto whitespace-pre-wrap break-words rounded-md border border-border bg-muted/50 px-2.5 py-2 text-[11.5px] leading-relaxed text-foreground">
@@ -253,6 +350,36 @@ function EvidenceDetailBody({
         <div className="rounded-md border border-(--status-attention)/30 bg-(--status-attention)/10 px-2.5 py-1.5 text-[11px] leading-snug text-(--status-attention)">
           {t("chat.evidence.remoteLocalhostNotice")}
         </div>
+      )}
+
+      {!readOnly && (
+        <ToggleGroup
+          type="single"
+          size="sm"
+          variant="outline"
+          value={status === "pending" ? "running" : status}
+          onValueChange={(next) => void handleStatusChange(next)}
+          disabled={updatingStatus || removing}
+          className="w-full"
+          aria-label={t("chat.evidence.statusLabel")}
+        >
+          {EDITABLE_STATUSES.map((entry) => (
+            <ToggleGroupItem
+              key={entry}
+              value={entry}
+              className={cn(
+                "evidence-status-toggle h-6 flex-1 gap-1 px-1.5 text-[11px]",
+                statusClass(entry),
+              )}
+            >
+              <span
+                className={cn("evidence-status-dot", statusClass(entry))}
+                aria-hidden="true"
+              />
+              <span>{t(`chat.evidence.status.${entry}`)}</span>
+            </ToggleGroupItem>
+          ))}
+        </ToggleGroup>
       )}
 
       <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
@@ -269,7 +396,7 @@ function EvidenceDetailBody({
             type="button"
             variant="ghost"
             size="xs"
-            disabled={removing}
+            disabled={removing || updatingStatus}
             className="h-5 px-1.5 text-[11px] text-muted-foreground hover:text-destructive"
             onClick={() => void handleRemove()}
           >
@@ -347,6 +474,7 @@ function EvidencePill({
   item,
   sessionId,
   chatId,
+  compact,
   readOnly,
   onFillPrompt,
   onOpenPath,
@@ -354,6 +482,7 @@ function EvidencePill({
   item: SessionEvidence;
   sessionId: string;
   chatId?: string;
+  compact?: boolean;
   readOnly?: boolean;
   onFillPrompt?: (text: string) => void;
   onOpenPath?: (path: string) => void;
@@ -365,14 +494,22 @@ function EvidencePill({
         <button
           type="button"
           className={cn(
-            "topic-meta-tag is-interactive",
+            "evidence-pill is-interactive",
+            compact && "is-compact",
             statusClass(item.status),
           )}
           title={item.summary ? `${item.label} · ${item.summary}` : item.label}
           onClick={(e) => e.stopPropagation()}
         >
-          <EvidenceIcon status={item.status} kind={item.kind} />
-          <span className="max-w-36 truncate">{item.label}</span>
+          <EvidenceIcon
+            status={item.status}
+            kind={item.kind}
+            url={item.url}
+            compact={compact}
+          />
+          <span className={cn("truncate", compact ? "max-w-28" : "max-w-36")}>
+            {item.label}
+          </span>
         </button>
       </PopoverTrigger>
       <PopoverContent
@@ -400,6 +537,7 @@ export function SessionEvidencePills({
   sessionId,
   chatId,
   maxVisible = 3,
+  compact = false,
   readOnly,
   onFillPrompt,
   onOpenPath,
@@ -408,6 +546,7 @@ export function SessionEvidencePills({
   sessionId: string;
   chatId?: string;
   maxVisible?: number;
+  compact?: boolean;
   readOnly?: boolean;
   onFillPrompt?: (text: string) => void;
   onOpenPath?: (path: string) => void;
@@ -418,8 +557,7 @@ export function SessionEvidencePills({
   const sorted = useMemo(() => sortSessionEvidences(evidences), [evidences]);
   if (sorted.length === 0) return null;
 
-  const visible =
-    maxVisible > 0 ? sorted.slice(0, maxVisible) : sorted;
+  const visible = maxVisible > 0 ? sorted.slice(0, maxVisible) : sorted;
   const hiddenCount = sorted.length - visible.length;
   const selectedItem =
     sorted.find((item) => item.key === selectedKey) ?? sorted[visible.length];
@@ -432,6 +570,7 @@ export function SessionEvidencePills({
           item={item}
           sessionId={sessionId}
           chatId={chatId}
+          compact={compact}
           readOnly={readOnly}
           onFillPrompt={onFillPrompt}
           onOpenPath={onOpenPath}
@@ -448,7 +587,10 @@ export function SessionEvidencePills({
           <PopoverTrigger asChild>
             <button
               type="button"
-              className="topic-meta-tag is-interactive tabular-nums"
+              className={cn(
+                "evidence-pill is-interactive tabular-nums",
+                compact && "is-compact",
+              )}
               title={t("chat.evidence.more", { count: hiddenCount })}
               onClick={(e) => e.stopPropagation()}
             >
@@ -467,13 +609,18 @@ export function SessionEvidencePills({
                   key={item.key}
                   type="button"
                   className={cn(
-                    "topic-meta-tag is-interactive",
+                    "evidence-pill is-interactive is-compact",
                     statusClass(item.status),
-                    selectedItem?.key === item.key && "border-foreground/45",
+                    selectedItem?.key === item.key && "is-selected",
                   )}
                   onClick={() => setSelectedKey(item.key)}
                 >
-                  <EvidenceIcon status={item.status} kind={item.kind} />
+                  <EvidenceIcon
+                    status={item.status}
+                    kind={item.kind}
+                    url={item.url}
+                    compact
+                  />
                   <span className="max-w-32 truncate">{item.label}</span>
                 </button>
               ))}
@@ -500,7 +647,7 @@ export function PinEvidencePopover({
   sessionId,
   chatId,
   trigger,
-  align = "end",
+  align = "start",
 }: {
   sessionId: string;
   chatId?: string;
@@ -509,27 +656,33 @@ export function PinEvidencePopover({
 }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
-  const [label, setLabel] = useState("");
   const [url, setUrl] = useState("");
-  const [kind, setKind] = useState<EvidenceKind>("link");
+  const [label, setLabel] = useState("");
   const [status, setStatus] = useState<EvidenceStatus>("info");
   const [summary, setSummary] = useState("");
+  const [showSummary, setShowSummary] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
 
+  const derivedLabel = useMemo(() => deriveEvidenceLabel(url), [url]);
+  const summaryVisible =
+    showSummary || status === "failed" || summary.trim().length > 0;
+  const canSubmit = Boolean(label.trim() || url.trim());
+
   const reset = () => {
-    setLabel("");
     setUrl("");
-    setKind("link");
+    setLabel("");
     setStatus("info");
     setSummary("");
+    setShowSummary(false);
     setError("");
   };
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
     const trimmedLabel = label.trim();
-    if (!trimmedLabel) {
+    const trimmedUrl = url.trim();
+    if (!trimmedLabel && !trimmedUrl) {
       setError(t("chat.evidence.labelRequired"));
       return;
     }
@@ -538,8 +691,7 @@ export function PinEvidencePopover({
     try {
       await upsertSessionEvidence(sessionId, chatId, {
         label: trimmedLabel,
-        url: url.trim() || undefined,
-        kind,
+        url: trimmedUrl || undefined,
         status,
         summary: summary.trim() || undefined,
       });
@@ -564,98 +716,103 @@ export function PinEvidencePopover({
         {trigger ?? (
           <button
             type="button"
-            className="topic-meta-tag is-interactive"
+            className="evidence-pill-add"
             title={t("chat.evidence.pinTitle")}
             aria-label={t("chat.evidence.pinTitle")}
           >
-            <Plus className="size-2.5 shrink-0" aria-hidden="true" />
-            <span>{t("chat.evidence.pinButton")}</span>
+            <Plus className="size-3.5 shrink-0" aria-hidden="true" />
           </button>
         )}
       </PopoverTrigger>
       <PopoverContent align={align} sideOffset={6} className="w-80 p-3">
-        <form onSubmit={(e) => void handleSubmit(e)} className="flex flex-col gap-2.5">
-          <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
-            <BookmarkPlus className="size-3.5 text-muted-foreground" />
-            <span>{t("chat.evidence.pinTitle")}</span>
+        <form
+          onSubmit={(e) => void handleSubmit(e)}
+          className="flex flex-col gap-2.5"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="flex items-center gap-1.5 text-xs font-medium text-foreground">
+              <BookmarkPlus className="size-3.5 text-muted-foreground" />
+              <span>{t("chat.evidence.pinButton")}</span>
+            </span>
+            <span className="text-[11px] text-muted-foreground">
+              {t("chat.evidence.eitherRequiredHint")}
+            </span>
           </div>
-
-          <Input
-            value={label}
-            onChange={(e) => setLabel(e.target.value)}
-            placeholder={t("chat.evidence.labelPlaceholder")}
-            maxLength={80}
-            autoFocus
-            className="h-8 text-xs"
-          />
 
           <Input
             value={url}
             onChange={(e) => setUrl(e.target.value)}
             placeholder={t("chat.evidence.urlPlaceholder")}
+            autoFocus
             className="h-8 font-mono text-xs"
           />
 
-          <div className="flex flex-col gap-1.5">
-            <span className="text-[11px] text-muted-foreground">
-              {t("chat.evidence.statusLabel")}
-            </span>
-            <ToggleGroup
-              type="single"
-              size="sm"
-              variant="outline"
-              value={status}
-              onValueChange={(next) => {
-                if (next) setStatus(next as EvidenceStatus);
-              }}
-              className="w-full"
-            >
-              {(["info", "running", "passed", "failed"] as const).map((item) => (
-                <ToggleGroupItem
-                  key={item}
-                  value={item}
-                  className="h-6 flex-1 px-1.5 text-[11px]"
-                >
-                  {t(`chat.evidence.status.${item}`)}
-                </ToggleGroupItem>
-              ))}
-            </ToggleGroup>
-          </div>
-
-          <div className="flex flex-col gap-1.5">
-            <span className="text-[11px] text-muted-foreground">
-              {t("chat.evidence.kindLabel")}
-            </span>
-            <ToggleGroup
-              type="single"
-              size="sm"
-              variant="outline"
-              value={kind}
-              onValueChange={(next) => {
-                if (next) setKind(next as EvidenceKind);
-              }}
-              className="w-full"
-            >
-              {(["link", "preview", "check", "artifact"] as const).map((item) => (
-                <ToggleGroupItem
-                  key={item}
-                  value={item}
-                  className="h-6 flex-1 px-1.5 text-[11px]"
-                >
-                  {t(`chat.evidence.kind.${item}`)}
-                </ToggleGroupItem>
-              ))}
-            </ToggleGroup>
-          </div>
-
-          <Textarea
-            value={summary}
-            onChange={(e) => setSummary(e.target.value)}
-            placeholder={t("chat.evidence.summaryPlaceholder")}
-            rows={2}
-            maxLength={1000}
-            className="min-h-14 resize-none text-xs"
+          <Input
+            value={label}
+            onChange={(e) => setLabel(e.target.value)}
+            placeholder={
+              derivedLabel
+                ? t("chat.evidence.labelAutoPlaceholder", {
+                    label: derivedLabel,
+                  })
+                : t("chat.evidence.labelPlaceholder")
+            }
+            maxLength={80}
+            className="h-8 text-xs"
           />
+
+          <ToggleGroup
+            type="single"
+            size="sm"
+            variant="outline"
+            value={status}
+            onValueChange={(next) => {
+              if (next) setStatus(next as EvidenceStatus);
+            }}
+            className="w-full"
+            aria-label={t("chat.evidence.statusLabel")}
+          >
+            {EDITABLE_STATUSES.map((entry) => (
+              <ToggleGroupItem
+                key={entry}
+                value={entry}
+                className={cn(
+                  "evidence-status-toggle h-6.5 flex-1 gap-1 px-1.5 text-[11px]",
+                  statusClass(entry),
+                )}
+              >
+                <span
+                  className={cn("evidence-status-dot", statusClass(entry))}
+                  aria-hidden="true"
+                />
+                <span>{t(`chat.evidence.status.${entry}`)}</span>
+              </ToggleGroupItem>
+            ))}
+          </ToggleGroup>
+
+          {summaryVisible ? (
+            <Textarea
+              value={summary}
+              onChange={(e) => setSummary(e.target.value)}
+              placeholder={
+                status === "failed"
+                  ? t("chat.evidence.failedSummaryPlaceholder")
+                  : t("chat.evidence.summaryPlaceholder")
+              }
+              rows={2}
+              maxLength={1000}
+              className="min-h-14 resize-none text-xs"
+            />
+          ) : (
+            <button
+              type="button"
+              className="inline-flex w-fit items-center gap-1 rounded px-1 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-(--control-hover) hover:text-foreground focus-visible:bg-(--control-focus) focus-visible:text-foreground"
+              onClick={() => setShowSummary(true)}
+            >
+              <Plus className="size-3" aria-hidden="true" />
+              <span>{t("chat.evidence.addSummary")}</span>
+            </button>
+          )}
 
           {error && (
             <p className="text-[11px] text-destructive" role="alert">
@@ -672,7 +829,7 @@ export function PinEvidencePopover({
             >
               {t("common.cancel")}
             </Button>
-            <Button type="submit" size="xs" disabled={saving || !label.trim()}>
+            <Button type="submit" size="xs" disabled={saving || !canSubmit}>
               {saving ? t("common.saving") : t("chat.evidence.save")}
             </Button>
           </div>

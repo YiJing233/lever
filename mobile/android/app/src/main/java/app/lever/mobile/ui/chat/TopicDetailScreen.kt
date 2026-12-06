@@ -490,6 +490,27 @@ fun TopicDetailScreen(
             onFillPrompt = { prompt ->
                 externalPrompt = System.currentTimeMillis() to prompt
             },
+            onUpdateStatus = { nextStatus ->
+                store.upsertSessionEvidence(
+                    deviceId = route.deviceId,
+                    chatId = route.chatId,
+                    isPrivate = route.isPrivate,
+                    sessionId = route.topicId,
+                    input = SessionEvidenceInput(
+                        key = item.key,
+                        kind = item.kind,
+                        label = item.label,
+                        status = nextStatus,
+                        summary = item.summary,
+                        url = item.url,
+                        source = item.source,
+                    ),
+                ).also { result ->
+                    result.onSuccess { updated ->
+                        inspectingEvidence = updated.firstOrNull { it.key == item.key } ?: item.copy(status = nextStatus)
+                    }
+                }
+            },
             onRemove = {
                 store.removeSessionEvidence(
                     deviceId = route.deviceId,

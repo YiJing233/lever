@@ -89,13 +89,46 @@ func TestSessionEvidencesHTTPAndCLI(t *testing.T) {
 	// Manual UI HTTP pin with auto-generated key and default source "manual".
 	var httpList []model.SessionEvidence
 	f.request(http.MethodPut, "/sessions/"+url.PathEscape(waiting.SessionID)+"/evidences", model.SessionEvidenceInput{
-		Label: "PPE ready",
-		Kind:  "preview",
+		Label:  "PPE ready",
+		Kind:   "preview",
 		Status: "passed",
-		URL:   "https://ppe.example.com",
+		URL:    "https://ppe.example.com",
 	}, http.StatusOK, &httpList)
 	if len(httpList) != 2 || httpList[1].Source != "manual" || !strings.HasPrefix(httpList[1].Key, "pin-") {
 		t.Fatalf("unexpected manual pin result: %+v", httpList)
+	}
+
+	// Manual UI HTTP pin with URL only auto-derives label and kind.
+	f.request(http.MethodPut, "/sessions/"+url.PathEscape(waiting.SessionID)+"/evidences", model.SessionEvidenceInput{
+		URL: "https://github.com/org/lever/pull/412",
+	}, http.StatusOK, &httpList)
+	if len(httpList) != 3 || httpList[2].Label != "PR #412" || httpList[2].Kind != "link" || httpList[2].Status != "info" {
+		t.Fatalf("expected auto-derived PR label, got %+v", httpList)
+	}
+	derivedKey := httpList[2].Key
+
+	// Reject manual pin when both label and url are empty.
+	f.request(http.MethodPut, "/sessions/"+url.PathEscape(waiting.SessionID)+"/evidences", model.SessionEvidenceInput{
+		Status: "info",
+	}, http.StatusBadRequest, nil)
+
+	// Manual status toggle on an agent-pinned key preserves its agent source.
+	f.request(http.MethodPut, "/sessions/"+url.PathEscape(waiting.SessionID)+"/evidences", model.SessionEvidenceInput{
+		Key:     "ci/e2e",
+		Kind:    "check",
+		Label:   "E2E 2 failed",
+		Status:  "passed",
+		Summary: "drag-sort timeout",
+		URL:     "https://ci.example.com/1",
+	}, http.StatusOK, &httpList)
+	if len(httpList) != 3 || httpList[0].Key != "ci/e2e" || httpList[0].Status != "passed" || httpList[0].Source != "agent" {
+		t.Fatalf("expected manual update to preserve agent source, got %+v", httpList)
+	}
+
+	// Remove derived pin via HTTP so remaining count assertions stay tight.
+	f.request(http.MethodDelete, "/sessions/"+url.PathEscape(waiting.SessionID)+"/evidences?key="+url.QueryEscape(derivedKey), nil, http.StatusOK, &httpList)
+	if len(httpList) != 2 {
+		t.Fatalf("expected derived pin removed, got %+v", httpList)
 	}
 
 	// Remove agent key via HTTP query parameter (supports slashes in keys like ci/e2e).

@@ -2387,32 +2387,57 @@ extension View {
 
 // MARK: - Session Evidences (Compact Status & Link Pins)
 
-private func sessionEvidencePalette(for status: String) -> (fg: Color, bg: Color, border: Color) {
-    switch status {
-    case "failed":
-        return (LeverTheme.unreadRed, LeverTheme.unreadRed.opacity(0.10), LeverTheme.unreadRed.opacity(0.28))
-    case "running", "pending":
-        return (LeverTheme.approvalAmber, LeverTheme.approvalAmber.opacity(0.11), LeverTheme.approvalAmber.opacity(0.28))
-    case "passed":
-        let green = Color(UIColor.systemGreen)
-        return (green, green.opacity(0.11), green.opacity(0.28))
-    default:
-        return (LeverTheme.inkSecondary, LeverTheme.surfaceInset, LeverTheme.hairline)
-    }
+private struct SessionEvidencePalette {
+    let fg: Color
+    let accent: Color?
+    let topFill: Color
+    let bottomFill: Color
+    let border: Color
+    let shadow: Color
 }
 
-private func sessionEvidenceIconName(status: String, kind: String) -> String {
+private func sessionEvidencePalette(for status: String, colorScheme: ColorScheme) -> SessionEvidencePalette {
+    let isDark = colorScheme == .dark
     switch status {
-    case "failed": return "xmark"
-    case "running": return "arrow.triangle.2.circlepath"
-    case "pending": return "clock"
-    case "passed": return kind == "preview" ? "arrow.up.right" : "checkmark"
+    case "failed":
+        let accent = LeverTheme.unreadRed
+        return SessionEvidencePalette(
+            fg: accent,
+            accent: accent,
+            topFill: accent.opacity(isDark ? 0.19 : 0.08),
+            bottomFill: accent.opacity(isDark ? 0.12 : 0.14),
+            border: accent.opacity(isDark ? 0.38 : 0.28),
+            shadow: accent.opacity(isDark ? 0.0 : 0.10)
+        )
+    case "running", "pending":
+        let accent = LeverTheme.approvalAmber
+        return SessionEvidencePalette(
+            fg: accent,
+            accent: accent,
+            topFill: accent.opacity(isDark ? 0.18 : 0.085),
+            bottomFill: accent.opacity(isDark ? 0.11 : 0.145),
+            border: accent.opacity(isDark ? 0.36 : 0.28),
+            shadow: accent.opacity(isDark ? 0.0 : 0.10)
+        )
+    case "passed":
+        let accent = LeverTheme.runningEmerald
+        return SessionEvidencePalette(
+            fg: accent,
+            accent: accent,
+            topFill: accent.opacity(isDark ? 0.18 : 0.075),
+            bottomFill: accent.opacity(isDark ? 0.11 : 0.135),
+            border: accent.opacity(isDark ? 0.36 : 0.27),
+            shadow: accent.opacity(isDark ? 0.0 : 0.09)
+        )
     default:
-        switch kind {
-        case "artifact": return "doc.text"
-        case "preview", "link": return "arrow.up.right"
-        default: return "link"
-        }
+        return SessionEvidencePalette(
+            fg: isDark ? LeverTheme.inkPrimary.opacity(0.86) : LeverTheme.inkPrimary.opacity(0.76),
+            accent: nil,
+            topFill: isDark ? Color.white.opacity(0.095) : Color.white.opacity(0.96),
+            bottomFill: isDark ? Color.white.opacity(0.055) : Color.black.opacity(0.032),
+            border: isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.10),
+            shadow: Color.black.opacity(isDark ? 0.26 : 0.055)
+        )
     }
 }
 
@@ -2426,27 +2451,130 @@ private func sessionEvidenceStatusTitle(_ status: String) -> String {
     }
 }
 
+private struct SessionEvidenceGlyph: View {
+    let status: String
+    let kind: String
+    let url: String?
+    let color: Color
+    let compact: Bool
+
+    var body: some View {
+        switch status {
+        case "failed":
+            Image(systemName: "xmark")
+                .font(.system(size: compact ? 8.5 : 9.5, weight: .bold))
+                .foregroundStyle(color)
+        case "running":
+            ProgressView()
+                .controlSize(.mini)
+                .tint(color)
+                .scaleEffect(compact ? 0.62 : 0.72)
+                .frame(width: compact ? 10 : 12, height: compact ? 10 : 12)
+        case "pending":
+            Image(systemName: "clock")
+                .font(.system(size: compact ? 9 : 10, weight: .semibold))
+                .foregroundStyle(color)
+        case "passed":
+            Image(systemName: kind == "preview" ? "arrow.up.right" : "checkmark")
+                .font(.system(size: compact ? 8.5 : 9.5, weight: .bold))
+                .foregroundStyle(color)
+        default:
+            let trimmed = url?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let isHttp = trimmed.lowercased().hasPrefix("http://") || trimmed.lowercased().hasPrefix("https://")
+            if kind == "artifact" || (!trimmed.isEmpty && !isHttp) {
+                Image(systemName: "doc.text")
+                    .font(.system(size: compact ? 9 : 10, weight: .medium))
+                    .foregroundStyle(color.opacity(0.85))
+            } else if isHttp || kind == "preview" {
+                Image(systemName: "arrow.up.right")
+                    .font(.system(size: compact ? 8.5 : 9.5, weight: .semibold))
+                    .foregroundStyle(color.opacity(0.85))
+            } else {
+                Circle()
+                    .fill(color.opacity(0.45))
+                    .frame(width: compact ? 5 : 5.5, height: compact ? 5 : 5.5)
+            }
+        }
+    }
+}
+
 struct SessionEvidencePillView: View {
     let item: SessionEvidence
     var compact: Bool = true
+    var floating: Bool = false
+
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        let palette = sessionEvidencePalette(for: item.effectiveStatus)
-        HStack(spacing: 4) {
-            Image(systemName: sessionEvidenceIconName(status: item.effectiveStatus, kind: item.effectiveKind))
-                .font(.system(size: compact ? 9.5 : 10.5, weight: .semibold))
+        let palette = sessionEvidencePalette(for: item.effectiveStatus, colorScheme: colorScheme)
+        let label = HStack(spacing: compact ? 4.5 : 5.5) {
+            SessionEvidenceGlyph(
+                status: item.effectiveStatus,
+                kind: item.effectiveKind,
+                url: item.url,
+                color: palette.fg,
+                compact: compact
+            )
             Text(item.label)
                 .font(.system(size: compact ? 11 : 12, weight: .medium))
+                .tracking(-0.08)
                 .lineLimit(1)
         }
         .foregroundStyle(palette.fg)
-        .padding(.horizontal, compact ? 7 : 8.5)
-        .frame(height: compact ? 21 : 25)
-        .background(palette.bg, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .strokeBorder(palette.border, lineWidth: 0.6)
-        )
+        .padding(.horizontal, compact ? 8.5 : 11)
+        .frame(height: compact ? 22 : (floating ? 28 : 26))
+        .frame(maxWidth: compact ? 138 : 176)
+
+        if floating, #available(iOS 26.0, *) {
+            if let accent = palette.accent {
+                label
+                    .glassEffect(
+                        .regular.tint(accent.opacity(colorScheme == .dark ? 0.22 : 0.13)).interactive(),
+                        in: Capsule()
+                    )
+            } else {
+                label
+                    .glassEffect(.regular.interactive(), in: Capsule())
+            }
+        } else {
+            let fill = LinearGradient(
+                colors: [palette.topFill, palette.bottomFill],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            let sheen = LinearGradient(
+                colors: [
+                    Color.white.opacity(colorScheme == .dark ? 0.16 : 0.78),
+                    Color.clear,
+                ],
+                startPoint: .top,
+                endPoint: .center
+            )
+            label
+                .background {
+                    if floating {
+                        Capsule().fill(.ultraThinMaterial)
+                    } else if palette.accent != nil {
+                        Capsule().fill(colorScheme == .dark ? Color(white: 0.11) : Color.white)
+                    }
+                    Capsule().fill(fill)
+                }
+                .overlay(
+                    Capsule()
+                        .strokeBorder(sheen, lineWidth: 0.6)
+                        .padding(0.5)
+                )
+                .overlay(
+                    Capsule()
+                        .strokeBorder(palette.border, lineWidth: 0.65)
+                )
+                .shadow(
+                    color: palette.shadow,
+                    radius: compact ? 1.5 : (floating ? 5 : 2.5),
+                    x: 0,
+                    y: compact ? 0.5 : (floating ? 2 : 1)
+                )
+        }
     }
 }
 
@@ -2454,24 +2582,37 @@ struct SessionEvidenceCompactRow: View {
     let evidences: [SessionEvidence]
     var maxVisible: Int = 3
 
+    @Environment(\.colorScheme) private var colorScheme
+
     var body: some View {
         let sorted = SessionEvidence.sorted(evidences)
         let visible = Array(sorted.prefix(maxVisible))
         let overflow = max(0, sorted.count - visible.count)
-        HStack(spacing: 5) {
+        let isDark = colorScheme == .dark
+        HStack(spacing: 5.5) {
             ForEach(visible) { item in
                 SessionEvidencePillView(item: item, compact: true)
             }
             if overflow > 0 {
                 Text("+\(overflow)")
-                    .font(.system(size: 11, weight: .medium).monospacedDigit())
+                    .font(.system(size: 10.5, weight: .medium).monospacedDigit())
                     .foregroundStyle(LeverTheme.inkSecondary)
-                    .padding(.horizontal, 6)
-                    .frame(height: 21)
-                    .background(LeverTheme.surfaceInset, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .padding(.horizontal, 7.5)
+                    .frame(height: 22)
+                    .background(
+                        LinearGradient(
+                            colors: [
+                                isDark ? Color.white.opacity(0.09) : Color.white.opacity(0.95),
+                                isDark ? Color.white.opacity(0.05) : Color.black.opacity(0.03),
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        ),
+                        in: Capsule()
+                    )
                     .overlay(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .strokeBorder(LeverTheme.hairline, lineWidth: 0.6)
+                        Capsule()
+                            .strokeBorder(isDark ? Color.white.opacity(0.13) : Color.black.opacity(0.09), lineWidth: 0.65)
                     )
             }
         }
@@ -2486,14 +2627,16 @@ struct SessionEvidenceBarView: View {
     let onSelect: (SessionEvidence) -> Void
     let onAdd: () -> Void
 
+    @Environment(\.colorScheme) private var colorScheme
+
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
+            HStack(spacing: 6.5) {
                 ForEach(SessionEvidence.sorted(evidences)) { item in
                     Button {
                         onSelect(item)
                     } label: {
-                        SessionEvidencePillView(item: item, compact: false)
+                        SessionEvidencePillView(item: item, compact: false, floating: true)
                     }
                     .buttonStyle(.plain)
                 }
@@ -2501,26 +2644,38 @@ struct SessionEvidenceBarView: View {
                     Button {
                         onAdd()
                     } label: {
-                        HStack(spacing: 3) {
-                            Image(systemName: "plus")
-                                .font(.system(size: 10, weight: .semibold))
-                            Text("钉选")
-                                .font(.system(size: 11.5, weight: .medium))
-                        }
-                        .foregroundStyle(LeverTheme.inkSecondary)
-                        .padding(.horizontal, 8)
-                        .frame(height: 25)
-                        .background(LeverTheme.surfaceInset, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .strokeBorder(LeverTheme.hairline, lineWidth: 0.6)
-                        )
+                        addButtonLabel
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel("钉选状态或链接")
                 }
             }
             .padding(.horizontal, 14)
+            .padding(.top, 2)
             .padding(.bottom, 6)
+        }
+        .scrollClipDisabled()
+    }
+
+    @ViewBuilder
+    private var addButtonLabel: some View {
+        let icon = Image(systemName: "plus")
+            .font(.system(size: 11.5, weight: .semibold))
+            .foregroundStyle(LeverTheme.inkSecondary)
+            .frame(width: 28, height: 28)
+        if #available(iOS 26.0, *) {
+            icon.glassEffect(.regular.interactive(), in: Circle())
+        } else {
+            let isDark = colorScheme == .dark
+            icon
+                .background(.ultraThinMaterial, in: Circle())
+                .overlay(
+                    Circle().strokeBorder(
+                        isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.10),
+                        lineWidth: 0.65
+                    )
+                )
+                .shadow(color: Color.black.opacity(isDark ? 0.24 : 0.05), radius: 4, x: 0, y: 1.5)
         }
     }
 }
@@ -2529,20 +2684,44 @@ struct SessionEvidenceDetailSheet: View {
     let item: SessionEvidence
     var canEdit: Bool = true
     let onFillPrompt: (String) -> Void
+    var onUpdateStatus: ((String) async throws -> Void)? = nil
     let onRemove: () async throws -> Void
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
+    @State private var currentStatus: String
+    @State private var isUpdatingStatus = false
     @State private var isRemoving = false
     @State private var errorText: String?
+
+    init(
+        item: SessionEvidence,
+        canEdit: Bool = true,
+        onFillPrompt: @escaping (String) -> Void,
+        onUpdateStatus: ((String) async throws -> Void)? = nil,
+        onRemove: @escaping () async throws -> Void
+    ) {
+        self.item = item
+        self.canEdit = canEdit
+        self.onFillPrompt = onFillPrompt
+        self.onUpdateStatus = onUpdateStatus
+        self.onRemove = onRemove
+        _currentStatus = State(initialValue: item.effectiveStatus)
+    }
+
+    private var displayItem: SessionEvidence {
+        var copy = item
+        copy.status = currentStatus
+        return copy
+    }
 
     var body: some View {
         NavigationStack {
             VStack(alignment: .leading, spacing: 14) {
                 HStack {
-                    SessionEvidencePillView(item: item, compact: false)
+                    SessionEvidencePillView(item: displayItem, compact: false)
                     Spacer()
-                    Text(sessionEvidenceStatusTitle(item.effectiveStatus))
+                    Text(sessionEvidenceStatusTitle(currentStatus))
                         .font(.system(size: 12.5))
                         .foregroundStyle(LeverTheme.inkSecondary)
                 }
@@ -2578,13 +2757,42 @@ struct SessionEvidenceDetailSheet: View {
                         .textSelection(.enabled)
                 }
 
+                if canEdit, let onUpdateStatus {
+                    Picker("状态", selection: Binding(
+                        get: { currentStatus == "pending" ? "running" : currentStatus },
+                        set: { next in
+                            guard next != currentStatus, !isUpdatingStatus else { return }
+                            let previous = currentStatus
+                            currentStatus = next
+                            isUpdatingStatus = true
+                            errorText = nil
+                            Task {
+                                do {
+                                    try await onUpdateStatus(next)
+                                } catch {
+                                    currentStatus = previous
+                                    errorText = error.localizedDescription
+                                }
+                                isUpdatingStatus = false
+                            }
+                        }
+                    )) {
+                        Text("信息").tag("info")
+                        Text("进行中").tag("running")
+                        Text("通过").tag("passed")
+                        Text("失败").tag("failed")
+                    }
+                    .pickerStyle(.segmented)
+                    .disabled(isUpdatingStatus || isRemoving)
+                }
+
                 HStack(spacing: 6) {
                     if let source = item.source, !source.isEmpty {
                         Text(source)
                             .font(.system(size: 11, design: .monospaced))
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
-                            .background(LeverTheme.surfaceInset, in: RoundedRectangle(cornerRadius: 4))
+                            .background(LeverTheme.surfaceInset, in: Capsule())
                     }
                     Text("key: \(item.key)")
                         .font(.system(size: 11, design: .monospaced))
@@ -2598,7 +2806,7 @@ struct SessionEvidenceDetailSheet: View {
                 }
 
                 VStack(spacing: 8) {
-                    if canEdit && item.effectiveStatus == "failed" {
+                    if canEdit && currentStatus == "failed" {
                         Button {
                             var lines = ["外部检查「\(item.label)」失败，请排查修复并更新状态："]
                             if let summary = item.summary, !summary.isEmpty { lines.append("- \(summary)") }
@@ -2662,7 +2870,7 @@ struct SessionEvidenceDetailSheet: View {
                                     .padding(.horizontal, 10)
                             }
                             .buttonStyle(.bordered)
-                            .disabled(isRemoving)
+                            .disabled(isRemoving || isUpdatingStatus)
                         }
                     }
                 }
@@ -2684,23 +2892,46 @@ struct PinSessionEvidenceSheet: View {
     let onSave: (SessionEvidenceInput) async throws -> Void
 
     @Environment(\.dismiss) private var dismiss
-    @State private var label = ""
     @State private var url = ""
+    @State private var label = ""
     @State private var status = "info"
-    @State private var kind = "link"
     @State private var summary = ""
+    @State private var showSummary = false
     @State private var isSaving = false
     @State private var errorText: String?
+
+    private var derivedLabel: String {
+        SessionEvidence.deriveLabel(from: url)
+    }
+
+    private var canSubmit: Bool {
+        !label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || !url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var summaryVisible: Bool {
+        showSummary
+            || status == "failed"
+            || !summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
 
     var body: some View {
         NavigationStack {
             Form {
                 Section {
-                    TextField("标签（如 PR #412、PPE 就绪）", text: $label)
-                    TextField("链接或工作区相对路径（可选）", text: $url)
+                    TextField("粘贴链接或工作区路径（可选）", text: $url)
+                        .font(.system(size: 14, design: .monospaced))
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .keyboardType(.URL)
+                    TextField(
+                        derivedLabel.isEmpty
+                            ? "标签（如 PPE 就绪、待 QA 回归）"
+                            : "标签（留空自动显示「\(derivedLabel)」）",
+                        text: $label
+                    )
+                } footer: {
+                    Text("链接或标签填一项即可。")
                 }
                 Section("状态") {
                     Picker("状态", selection: $status) {
@@ -2711,18 +2942,27 @@ struct PinSessionEvidenceSheet: View {
                     }
                     .pickerStyle(.segmented)
                 }
-                Section("类型") {
-                    Picker("类型", selection: $kind) {
-                        Text("链接").tag("link")
-                        Text("预览").tag("preview")
-                        Text("检查").tag("check")
-                        Text("产物").tag("artifact")
-                    }
-                    .pickerStyle(.segmented)
-                }
-                Section("摘要（可选）") {
-                    TextField("补充说明或报错摘要", text: $summary, axis: .vertical)
+                if summaryVisible {
+                    Section(status == "failed" ? "报错摘要（可选）" : "备注（可选）") {
+                        TextField(
+                            status == "failed"
+                                ? "粘贴报错摘要，方便一键发回修复"
+                                : "补充备注说明",
+                            text: $summary,
+                            axis: .vertical
+                        )
                         .lineLimit(2...4)
+                    }
+                } else {
+                    Section {
+                        Button {
+                            showSummary = true
+                        } label: {
+                            Label("添加备注或报错", systemImage: "plus")
+                                .font(.system(size: 14))
+                                .foregroundStyle(LeverTheme.inkSecondary)
+                        }
+                    }
                 }
                 if let errorText {
                     Section {
@@ -2741,14 +2981,14 @@ struct PinSessionEvidenceSheet: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button(isSaving ? "保存中…" : "钉选") {
                         let trimmedLabel = label.trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !trimmedLabel.isEmpty else { return }
+                        let trimmedURL = url.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !trimmedLabel.isEmpty || !trimmedURL.isEmpty else { return }
                         isSaving = true
                         errorText = nil
-                        let trimmedURL = url.trimmingCharacters(in: .whitespacesAndNewlines)
                         let trimmedSummary = summary.trimmingCharacters(in: .whitespacesAndNewlines)
                         let input = SessionEvidenceInput(
                             key: nil,
-                            kind: kind,
+                            kind: nil,
                             label: trimmedLabel,
                             status: status,
                             summary: trimmedSummary.isEmpty ? nil : trimmedSummary,
@@ -2764,7 +3004,7 @@ struct PinSessionEvidenceSheet: View {
                             isSaving = false
                         }
                     }
-                    .disabled(isSaving || label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(isSaving || !canSubmit)
                 }
             }
         }

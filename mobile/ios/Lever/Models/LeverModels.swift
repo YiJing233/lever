@@ -984,6 +984,61 @@ struct SessionEvidence: Codable, Sendable, Equatable, Identifiable {
             return (a.updatedAt ?? "") > (b.updatedAt ?? "")
         }
     }
+
+    static func deriveLabel(from raw: String) -> String {
+        func truncate(_ s: String, max: Int = 36) -> String {
+            guard s.count > max else { return s }
+            return String(s.prefix(max - 1)) + "…"
+        }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        let lower = trimmed.lowercased()
+        if lower.hasPrefix("http://") || lower.hasPrefix("https://"),
+           let parsed = URL(string: trimmed) {
+            let path = parsed.path
+            let patterns: [(String, (String) -> String)] = [
+                (#"(?i)/(?:pull|pulls|merge_requests)/(\d+)(?:/|$)"#, { "PR #\($0)" }),
+                (#"(?i)/issues/(\d+)(?:/|$)"#, { "Issue #\($0)" }),
+                (#"(?i)/actions/runs/(\d+)(?:/|$)"#, { id in
+                    "CI #\(id.count > 4 ? String(id.suffix(4)) : id)"
+                }),
+            ]
+            for (pattern, format) in patterns {
+                if let regex = try? NSRegularExpression(pattern: pattern),
+                   let match = regex.firstMatch(in: path, range: NSRange(path.startIndex..., in: path)),
+                   match.numberOfRanges > 1,
+                   let range = Range(match.range(at: 1), in: path) {
+                    return format(String(path[range]))
+                }
+            }
+            let rawHost = (parsed.host ?? "").lowercased().replacingOccurrences(of: #"^www\."#, with: "", options: .regularExpression)
+            let isLocalOrIP = rawHost == "localhost"
+                || rawHost.range(of: #"^(\d{1,3}\.){3}\d{1,3}$"#, options: .regularExpression) != nil
+                || rawHost.contains(":")
+            let host = (isLocalOrIP && parsed.port != nil) ? "\(rawHost):\(parsed.port!)" : rawHost
+            let lastSeg = path.split(separator: "/").last.map(String.init) ?? ""
+            let decodedSeg = lastSeg.removingPercentEncoding.flatMap { seg in
+                seg.contains(where: { $0 == "\r" || $0 == "\n" || $0 == "\0" }) ? nil : seg
+            } ?? lastSeg
+            if !decodedSeg.isEmpty && decodedSeg.count <= 20 {
+                let shortHost: String
+                if !isLocalOrIP, let dot = host.firstIndex(of: ".") {
+                    shortHost = String(host[..<dot])
+                } else {
+                    shortHost = host
+                }
+                if !shortHost.isEmpty {
+                    return truncate("\(shortHost) / \(decodedSeg)")
+                }
+            }
+            return truncate(host.isEmpty ? trimmed : host)
+        }
+        let normalized = trimmed
+            .replacingOccurrences(of: "\\", with: "/")
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let base = normalized.split(separator: "/").last.map(String.init) ?? normalized
+        return truncate(base == "." ? normalized : base)
+    }
 }
 
 struct SessionEvidenceInput: Encodable, Sendable {
@@ -993,6 +1048,7 @@ struct SessionEvidenceInput: Encodable, Sendable {
     var status: String?
     var summary: String?
     var url: String?
+    var source: String? = nil
 }
 
 struct ArchiveRecord: Codable, Sendable, Equatable, Identifiable {

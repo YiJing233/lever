@@ -792,7 +792,46 @@ data class SessionEvidenceInput(
     val status: String? = null,
     val summary: String? = null,
     val url: String? = null,
+    val source: String? = null,
 )
+
+private val evidencePrRegex = Regex("/(?:pull|pulls|merge_requests)/(\\d+)(?:/|$)", RegexOption.IGNORE_CASE)
+private val evidenceIssueRegex = Regex("/issues/(\\d+)(?:/|$)", RegexOption.IGNORE_CASE)
+private val evidenceRunRegex = Regex("/actions/runs/(\\d+)(?:/|$)", RegexOption.IGNORE_CASE)
+private val evidenceIpv4Regex = Regex("^(\\d{1,3}\\.){3}\\d{1,3}$")
+
+fun deriveSessionEvidenceLabel(raw: String): String {
+    fun truncate(s: String, max: Int = 36): String =
+        if (s.length <= max) s else s.take(max - 1) + "…"
+
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return ""
+    if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) {
+        val parsed = runCatching { java.net.URI(trimmed) }.getOrNull() ?: return truncate(trimmed)
+        val path = parsed.rawPath.orEmpty()
+        evidencePrRegex.find(path)?.groupValues?.getOrNull(1)?.let { return "PR #$it" }
+        evidenceIssueRegex.find(path)?.groupValues?.getOrNull(1)?.let { return "Issue #$it" }
+        evidenceRunRegex.find(path)?.groupValues?.getOrNull(1)?.let { id ->
+            return "CI #${if (id.length > 4) id.takeLast(4) else id}"
+        }
+        val rawHost = parsed.host?.lowercase()?.removePrefix("www.").orEmpty()
+        val isLocalOrIp = rawHost == "localhost" || evidenceIpv4Regex.matches(rawHost) || rawHost.contains(':')
+        val host = if (isLocalOrIp && parsed.port > 0) "$rawHost:${parsed.port}" else rawHost
+        val lastRaw = path.split('/').lastOrNull { it.isNotEmpty() }.orEmpty()
+        val lastSeg = runCatching {
+            val decoded = java.net.URLDecoder.decode(lastRaw, "UTF-8")
+            if (decoded.any { it == '\r' || it == '\n' || it == '\u0000' }) lastRaw else decoded
+        }.getOrDefault(lastRaw)
+        if (lastSeg.isNotEmpty() && lastSeg.length <= 20 && host.isNotEmpty()) {
+            val shortHost = if (!isLocalOrIp && '.' in host) host.substringBefore('.') else host
+            return truncate("$shortHost / $lastSeg")
+        }
+        return truncate(host.ifEmpty { trimmed })
+    }
+    val normalized = trimmed.replace('\\', '/').trimEnd('/')
+    val base = normalized.substringAfterLast('/')
+    return truncate(if (base.isEmpty() || base == ".") normalized else base)
+}
 
 fun sortSessionEvidences(items: List<SessionEvidence>?): List<SessionEvidence> {
     if (items.isNullOrEmpty()) return emptyList()

@@ -4,9 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"path"
+	"regexp"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -79,18 +81,88 @@ func normalizeEvidenceURL(raw string) (string, error) {
 	return norm, nil
 }
 
+var (
+	evidencePRPattern    = regexp.MustCompile(`(?i)/(?:pull|pulls|merge_requests)/(\d+)(?:/|$)`)
+	evidenceIssuePattern = regexp.MustCompile(`(?i)/issues/(\d+)(?:/|$)`)
+	evidenceRunPattern   = regexp.MustCompile(`(?i)/actions/runs/(\d+)(?:/|$)`)
+)
+
+func deriveEvidenceLabel(rawURL string) string {
+	v := strings.TrimSpace(rawURL)
+	if v == "" {
+		return ""
+	}
+	lower := strings.ToLower(v)
+	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
+		parsed, err := url.Parse(v)
+		if err != nil {
+			return truncateRunes(v, 36)
+		}
+		if m := evidencePRPattern.FindStringSubmatch(parsed.Path); len(m) == 2 {
+			return "PR #" + m[1]
+		}
+		if m := evidenceIssuePattern.FindStringSubmatch(parsed.Path); len(m) == 2 {
+			return "Issue #" + m[1]
+		}
+		if m := evidenceRunPattern.FindStringSubmatch(parsed.Path); len(m) == 2 {
+			id := m[1]
+			if len(id) > 4 {
+				id = id[len(id)-4:]
+			}
+			return "CI #" + id
+		}
+		host := strings.TrimPrefix(strings.ToLower(parsed.Hostname()), "www.")
+		if port := parsed.Port(); port != "" && (host == "localhost" || net.ParseIP(host) != nil) {
+			host += ":" + port
+		}
+		var lastSeg string
+		for _, seg := range strings.Split(parsed.Path, "/") {
+			if seg != "" {
+				lastSeg = seg
+			}
+		}
+		if decoded, err := url.PathUnescape(lastSeg); err == nil && !strings.ContainsAny(decoded, "\r\n\x00") {
+			lastSeg = decoded
+		}
+		if lastSeg != "" && utf8.RuneCountInString(lastSeg) <= 20 {
+			shortHost := host
+			if net.ParseIP(parsed.Hostname()) == nil && !strings.HasPrefix(host, "localhost") {
+				if dot := strings.IndexByte(host, '.'); dot > 0 {
+					shortHost = host[:dot]
+				}
+			}
+			return truncateRunes(shortHost+" / "+lastSeg, 36)
+		}
+		if host != "" {
+			return truncateRunes(host, 36)
+		}
+		return truncateRunes(v, 36)
+	}
+	base := path.Base(v)
+	if base == "" || base == "." || base == "/" {
+		return truncateRunes(v, 36)
+	}
+	return truncateRunes(base, 36)
+}
+
 func normalizeEvidenceInput(in model.SessionEvidenceInput, defaultSource string, allowAutoKey bool) (model.SessionEvidence, error) {
 	key, err := normalizeEvidenceKey(in.Key, allowAutoKey)
 	if err != nil {
 		return model.SessionEvidence{}, err
 	}
-	label := strings.TrimSpace(in.Label)
-	if label == "" || utf8.RuneCountInString(label) > maxEvidenceLabelRunes || strings.ContainsAny(label, "\r\n\x00") {
-		return model.SessionEvidence{}, invalid(fmt.Sprintf("Enter a single-line label of up to %d characters", maxEvidenceLabelRunes))
-	}
 	rawURL, err := normalizeEvidenceURL(in.URL)
 	if err != nil {
 		return model.SessionEvidence{}, err
+	}
+	label := strings.TrimSpace(in.Label)
+	if label == "" && rawURL != "" {
+		label = deriveEvidenceLabel(rawURL)
+	}
+	if label == "" {
+		return model.SessionEvidence{}, invalid("Enter a label or a URL / relative workspace path")
+	}
+	if utf8.RuneCountInString(label) > maxEvidenceLabelRunes || strings.ContainsAny(label, "\r\n\x00") {
+		return model.SessionEvidence{}, invalid(fmt.Sprintf("Enter a single-line label of up to %d characters", maxEvidenceLabelRunes))
 	}
 	kind := strings.ToLower(strings.TrimSpace(in.Kind))
 	if kind == "" {
@@ -210,6 +282,9 @@ func (a *App) UpsertSessionEvidence(ctx context.Context, sessionID string, input
 		replaced := false
 		for i := range next {
 			if next[i].Key == item.Key {
+				if strings.TrimSpace(input.Source) == "" && defaultSource == "manual" && next[i].Source != "" {
+					item.Source = next[i].Source
+				}
 				next[i] = item
 				replaced = true
 				break

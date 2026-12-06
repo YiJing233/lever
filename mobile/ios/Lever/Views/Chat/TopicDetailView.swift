@@ -1178,6 +1178,27 @@ struct TopicDetailView: View {
                     inputFocused = true
                     _ = composerController.requestFocus()
                 },
+                onUpdateStatus: { nextStatus in
+                    try await store.upsertSessionEvidence(
+                        deviceId: route.deviceId,
+                        chatId: currentChatId,
+                        isPrivate: currentIsPrivate,
+                        sessionId: currentTopicId,
+                        input: SessionEvidenceInput(
+                            key: item.key,
+                            kind: item.kind,
+                            label: item.label,
+                            status: nextStatus,
+                            summary: item.summary,
+                            url: item.url,
+                            source: item.source
+                        )
+                    )
+                    if var current = inspectingEvidence, current.key == item.key {
+                        current.status = nextStatus
+                        inspectingEvidence = current
+                    }
+                },
                 onRemove: {
                     try await store.removeSessionEvidence(
                         deviceId: route.deviceId,

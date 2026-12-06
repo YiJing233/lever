@@ -16,7 +16,7 @@ import (
 func runEvidence(args []string, dataDir string, out, errOut io.Writer) error {
 	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" {
 		fmt.Fprintln(out, "Usage: lever evidence list [--session <id>] [flags]")
-		fmt.Fprintln(out, "       lever evidence set --key <key> --label <label> [--kind check|preview|link|artifact] [--status pending|running|passed|failed|info] [--summary <text>] [--url <url>] [--source <src>] [--session <id>] [flags]")
+		fmt.Fprintln(out, "       lever evidence set --key <key> [--label <label>] [--url <url>] [--kind check|preview|link|artifact] [--status pending|running|passed|failed|info] [--summary <text>] [--source <src>] [--session <id>] [flags]")
 		fmt.Fprintln(out, "       lever evidence remove --key <key> [--session <id>] [flags]")
 		return nil
 	}
@@ -67,11 +67,12 @@ func runEvidence(args []string, dataDir string, out, errOut io.Writer) error {
 		in.SessionID = strings.TrimSpace(in.SessionID)
 		in.Key = strings.TrimSpace(in.Key)
 		in.Label = strings.TrimSpace(in.Label)
+		in.URL = strings.TrimSpace(in.URL)
 		if in.Key == "" {
 			return errors.New("--key is required")
 		}
-		if in.Label == "" {
-			return errors.New("--label is required")
+		if in.Label == "" && in.URL == "" {
+			return errors.New("--label or --url is required")
 		}
 		if token == "" && in.SessionID == "" {
 			return errors.New("--session is required outside an active Lever execution")
