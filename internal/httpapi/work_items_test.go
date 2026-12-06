@@ -260,7 +260,7 @@ func TestWorkItemDispatchUsesDedicatedChatTopicAndOriginReference(t *testing.T) 
 		if err := json.Unmarshal([]byte(strings.TrimPrefix(run.Items[0].Text, "context:")), &receipt); err != nil {
 			t.Fatalf("runtime did not return a history receipt: %s", run.Items[0].Text)
 		}
-		if !strings.Contains(receipt.Input, "read_chat_context") || len(receipt.Results) != 2 {
+		if !strings.Contains(receipt.Input, "lever context read --target") || len(receipt.Results) != 2 {
 			t.Fatalf("unexpected receipt: %+v", receipt)
 		}
 		if len(receipt.Results[0].Body.Messages) == 0 || !strings.Contains(receipt.Results[0].Body.Messages[0].Text, wantText) {

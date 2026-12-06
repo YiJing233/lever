@@ -214,6 +214,121 @@ func (s *Server) mountAgentCLIRoutes(mux *http.ServeMux) {
 		out, err := s.App.ReadChatContextCLI(r.Context(), auth, input)
 		respond(w, out, err)
 	})
+	mux.HandleFunc("POST /agent-cli/context/reference", func(w http.ResponseWriter, r *http.Request) {
+		auth, ok := requireExec(w, r)
+		if !ok {
+			return
+		}
+		var input app.ReadReferenceInput
+		if err := readLimit(w, r, &input, 16<<10); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		out, err := s.App.ReadReferenceCLI(r.Context(), auth, input)
+		respond(w, out, err)
+	})
+	mux.HandleFunc("GET /agent-cli/memory", func(w http.ResponseWriter, r *http.Request) {
+		auth, ok := requireExec(w, r)
+		if !ok {
+			return
+		}
+		out, err := s.App.MemoryReadCLI(r.Context(), auth, r.URL.Query().Get("agent"))
+		respond(w, out, err)
+	})
+	mux.HandleFunc("POST /agent-cli/memory/write", func(w http.ResponseWriter, r *http.Request) {
+		auth, ok := requireExec(w, r)
+		if !ok {
+			return
+		}
+		var input app.MemoryWriteInput
+		if err := readLimit(w, r, &input, 64<<10); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		out, err := s.App.MemoryWriteCLI(r.Context(), auth, input)
+		respond(w, out, err)
+	})
+	mux.HandleFunc("POST /agent-cli/memory/review/utterances", func(w http.ResponseWriter, r *http.Request) {
+		auth, ok := requireExec(w, r)
+		if !ok {
+			return
+		}
+		var input app.MemoryReviewUtterancesInput
+		if err := readLimit(w, r, &input, 16<<10); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		out, err := s.App.MemoryReviewUtterancesCLI(r.Context(), auth, input)
+		respond(w, out, err)
+	})
+	mux.HandleFunc("POST /agent-cli/memory/review/suggest", func(w http.ResponseWriter, r *http.Request) {
+		auth, ok := requireExec(w, r)
+		if !ok {
+			return
+		}
+		var input app.MemorySuggestInput
+		if err := readLimit(w, r, &input, 32<<10); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		out, err := s.App.MemorySuggestCLI(r.Context(), auth, input)
+		respond(w, out, err)
+	})
+	mux.HandleFunc("POST /agent-cli/work-items", func(w http.ResponseWriter, r *http.Request) {
+		auth, ok := requireExec(w, r)
+		if !ok {
+			return
+		}
+		var input model.WorkItemInput
+		if err := readLimit(w, r, &input, 64<<10); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		out, err := s.App.CreateWorkItemCLI(r.Context(), auth, input)
+		respond(w, out, err)
+	})
+	mux.HandleFunc("POST /agent-cli/task/complete", func(w http.ResponseWriter, r *http.Request) {
+		auth, ok := requireExec(w, r)
+		if !ok {
+			return
+		}
+		out, err := s.App.CompleteCurrentTaskCLI(r.Context(), auth)
+		respond(w, out, err)
+	})
+	mux.HandleFunc("POST /agent-cli/agents", func(w http.ResponseWriter, r *http.Request) {
+		auth, ok := requireExec(w, r)
+		if !ok {
+			return
+		}
+		var input app.AgentCreateInput
+		if err := readLimit(w, r, &input, 64<<10); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		out, err := s.App.CreateAgentCLI(r.Context(), auth, input)
+		respond(w, out, err)
+	})
+	mux.HandleFunc("GET /agent-cli/transfer/nodes", func(w http.ResponseWriter, r *http.Request) {
+		auth, ok := requireExec(w, r)
+		if !ok {
+			return
+		}
+		out, err := s.App.FileTransferCLI(r.Context(), auth, app.FileTransferInput{Action: "list"})
+		respond(w, out, err)
+	})
+	mux.HandleFunc("POST /agent-cli/transfer", func(w http.ResponseWriter, r *http.Request) {
+		auth, ok := requireExec(w, r)
+		if !ok {
+			return
+		}
+		var input app.FileTransferInput
+		if err := readLimit(w, r, &input, 32<<10); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		out, err := s.App.FileTransferCLI(r.Context(), auth, input)
+		respond(w, out, err)
+	})
 	mux.HandleFunc("GET /agent-cli/resources", func(w http.ResponseWriter, r *http.Request) {
 		auth, ok := requireExec(w, r)
 		if !ok {
@@ -1107,6 +1222,115 @@ ORDER BY json_extract(c.data,'$.updatedAt') DESC, c.rowid DESC LIMIT ?`, agentID
 			return
 		}
 		out, err := a.ReadChatContextCLI(r.Context(), auth, input)
+		respond(w, out, err)
+	})
+	mux.HandleFunc("POST /context/reference", func(w http.ResponseWriter, r *http.Request) {
+		auth := strings.TrimSpace(r.Header.Get("Authorization"))
+		if auth == "" {
+			respond(w, nil, &app.Error{Status: http.StatusUnauthorized, Message: "Reading references requires an active execution capability"})
+			return
+		}
+		var input app.ReadReferenceInput
+		if err := readLimit(w, r, &input, 16<<10); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		out, err := a.ReadReferenceCLI(r.Context(), auth, input)
+		respond(w, out, err)
+	})
+	mux.HandleFunc("GET /memory", func(w http.ResponseWriter, r *http.Request) {
+		auth := strings.TrimSpace(r.Header.Get("Authorization"))
+		if auth == "" && !requireLocalOperator(w, r, "Memory reading requires a local operator or execution capability") {
+			return
+		}
+		out, err := a.MemoryReadCLI(r.Context(), auth, r.URL.Query().Get("agent"))
+		respond(w, out, err)
+	})
+	mux.HandleFunc("POST /memory/write", func(w http.ResponseWriter, r *http.Request) {
+		auth := strings.TrimSpace(r.Header.Get("Authorization"))
+		if auth == "" && !requireLocalOperator(w, r, "Memory writing requires a local operator or execution capability") {
+			return
+		}
+		var input app.MemoryWriteInput
+		if err := readLimit(w, r, &input, 64<<10); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		out, err := a.MemoryWriteCLI(r.Context(), auth, input)
+		respond(w, out, err)
+	})
+	mux.HandleFunc("POST /memory/review/utterances", func(w http.ResponseWriter, r *http.Request) {
+		auth := strings.TrimSpace(r.Header.Get("Authorization"))
+		if auth == "" {
+			respond(w, nil, &app.Error{Status: http.StatusUnauthorized, Message: "Memory review requires an active execution capability"})
+			return
+		}
+		var input app.MemoryReviewUtterancesInput
+		if err := readLimit(w, r, &input, 16<<10); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		out, err := a.MemoryReviewUtterancesCLI(r.Context(), auth, input)
+		respond(w, out, err)
+	})
+	mux.HandleFunc("POST /memory/review/suggest", func(w http.ResponseWriter, r *http.Request) {
+		auth := strings.TrimSpace(r.Header.Get("Authorization"))
+		if auth == "" {
+			respond(w, nil, &app.Error{Status: http.StatusUnauthorized, Message: "Memory suggestions require an active execution capability"})
+			return
+		}
+		var input app.MemorySuggestInput
+		if err := readLimit(w, r, &input, 32<<10); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		out, err := a.MemorySuggestCLI(r.Context(), auth, input)
+		respond(w, out, err)
+	})
+	mux.HandleFunc("POST /work-items", func(w http.ResponseWriter, r *http.Request) {
+		auth := strings.TrimSpace(r.Header.Get("Authorization"))
+		if auth == "" {
+			respond(w, nil, &app.Error{Status: http.StatusUnauthorized, Message: "Scoped work item creation requires an active execution capability"})
+			return
+		}
+		var input model.WorkItemInput
+		if err := readLimit(w, r, &input, 64<<10); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		out, err := a.CreateWorkItemCLI(r.Context(), auth, input)
+		respond(w, out, err)
+	})
+	mux.HandleFunc("POST /task/complete", func(w http.ResponseWriter, r *http.Request) {
+		auth := strings.TrimSpace(r.Header.Get("Authorization"))
+		if auth == "" {
+			respond(w, nil, &app.Error{Status: http.StatusUnauthorized, Message: "Completing a task requires an active execution capability"})
+			return
+		}
+		out, err := a.CompleteCurrentTaskCLI(r.Context(), auth)
+		respond(w, out, err)
+	})
+	mux.HandleFunc("GET /transfer/nodes", func(w http.ResponseWriter, r *http.Request) {
+		auth := strings.TrimSpace(r.Header.Get("Authorization"))
+		if auth == "" {
+			respond(w, nil, &app.Error{Status: http.StatusUnauthorized, Message: "Listing transfer nodes requires an active execution capability"})
+			return
+		}
+		out, err := a.FileTransferCLI(r.Context(), auth, app.FileTransferInput{Action: "list"})
+		respond(w, out, err)
+	})
+	mux.HandleFunc("POST /transfer", func(w http.ResponseWriter, r *http.Request) {
+		auth := strings.TrimSpace(r.Header.Get("Authorization"))
+		if auth == "" {
+			respond(w, nil, &app.Error{Status: http.StatusUnauthorized, Message: "File transfer requires an active execution capability"})
+			return
+		}
+		var input app.FileTransferInput
+		if err := readLimit(w, r, &input, 32<<10); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		out, err := a.FileTransferCLI(r.Context(), auth, input)
 		respond(w, out, err)
 	})
 	local := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, MaxHeaderBytes: 32 << 10}

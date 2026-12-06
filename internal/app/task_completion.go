@@ -5,9 +5,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"time"
-
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"lever/internal/model"
 	"lever/internal/notes"
@@ -51,30 +50,29 @@ func (a *App) followupTask(ctx context.Context, id string) *model.RunTask {
 	return nil
 }
 
-func (e *execution) addTaskCompletionTool(server *mcp.Server) {
-	mcp.AddTool(server, &mcp.Tool{
-		Name:        "complete_current_task",
-		Description: "Report that the Lever task assigned to this run has been delivered (only valid when this run is assigned a Lever task with write permissions). Lever marks it complete after this run succeeds. Leave it open when input, work or human review is still needed.",
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, map[string]bool, error) {
-		e.mu.Lock()
-		defer e.mu.Unlock()
-		if err := e.ctx.Err(); err != nil {
-			return nil, nil, err
+func (a *App) CompleteCurrentTaskCLI(ctx context.Context, authHeader string) (map[string]bool, error) {
+	e := a.activeExecutionByToken(authHeader)
+	if e == nil {
+		return nil, &Error{Status: http.StatusUnauthorized, Message: "Invalid or expired execution capability"}
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if err := e.ctx.Err(); err != nil {
+		return nil, err
+	}
+	if e.app.isReadOnlyExecutionLocked(ctx, e) || e.permissionChange != nil || e.run.Status != "running" || e.run.Task == nil || e.run.Task.Record == "" {
+		return nil, conflict("This run cannot complete the task")
+	}
+	if !e.run.TaskCompletionRequested {
+		run := e.run
+		run.TaskCompletionRequested = true
+		if err := e.write(ctx, func(tx *sql.Tx) error { return store.SaveRunSnapshot(tx, &run) }); err != nil {
+			return nil, err
 		}
-		if e.app.isReadOnlyExecutionLocked(ctx, e) || e.permissionChange != nil || e.run.Status != "running" || e.run.Task == nil || e.run.Task.Record == "" {
-			return nil, nil, conflict("This run cannot complete the task")
-		}
-		if !e.run.TaskCompletionRequested {
-			run := e.run
-			run.TaskCompletionRequested = true
-			if err := e.write(ctx, func(tx *sql.Tx) error { return store.SaveRunSnapshot(tx, &run) }); err != nil {
-				return nil, nil, err
-			}
-			e.run.TaskCompletionRequested, e.run.Items = true, run.Items
-			e.syncCheckpointsLocked(time.Now())
-		}
-		return nil, map[string]bool{"requested": true}, nil
-	})
+		e.run.TaskCompletionRequested, e.run.Items = true, run.Items
+		e.syncCheckpointsLocked(time.Now())
+	}
+	return map[string]bool{"requested": true}, nil
 }
 
 func (a *App) completeNoteTask(ctx context.Context, task model.RunTask) error {

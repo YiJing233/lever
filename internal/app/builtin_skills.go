@@ -9,10 +9,10 @@ import (
 	"lever/internal/model"
 )
 
-//go:embed builtin_skills/lever-topics/SKILL.md builtin_skills/lever-evidence/SKILL.md
+//go:embed builtin_skills/lever-cli/SKILL.md builtin_skills/lever-topics/SKILL.md builtin_skills/lever-evidence/SKILL.md
 var builtinSkillFiles embed.FS
 
-var builtinSkillNames = []string{"lever-topics", "lever-evidence"}
+var builtinSkillNames = []string{"lever-cli", "lever-topics", "lever-evidence"}
 
 func (a *App) ensureBuiltinSkillPaths() ([]string, error) {
 	baseDir := filepath.Join(a.Store.Dir, "tools", "builtin-skills")

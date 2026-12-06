@@ -50,7 +50,7 @@ func TestLivePiSteerAndLeverTools(t *testing.T) {
 		}
 		tool, steered := false, false
 		for _, message := range request.Messages {
-			tool = tool || message.Role == "tool" && strings.Contains(string(message.Content), `messages`)
+			tool = tool || message.Role == "tool" && strings.Contains(string(message.Content), `targets`)
 			steered = steered || message.Role == "user" && strings.Contains(string(message.Content), "ORCHID-427")
 		}
 		if !tool && !steered {
@@ -63,7 +63,7 @@ func TestLivePiSteerAndLeverTools(t *testing.T) {
 			case <-r.Context().Done():
 				return
 			}
-			chunk(map[string]any{"tool_calls": []any{map[string]any{"index": 0, "id": "call_context", "type": "function", "function": map[string]any{"name": "mcp__lever__read_chat_context", "arguments": `{"target":"main"}`}}}}, "tool_calls")
+			chunk(map[string]any{"tool_calls": []any{map[string]any{"index": 0, "id": "call_delegate", "type": "function", "function": map[string]any{"name": "mcp__lever__delegate_targets", "arguments": `{}`}}}}, "tool_calls")
 		} else {
 			chunk(map[string]any{"content": fmt.Sprintf("tool=%t steer=%t", tool, steered)}, "stop")
 		}
@@ -86,7 +86,7 @@ func TestLivePiSteerAndLeverTools(t *testing.T) {
 	f.startLocalCLI()
 	p := model.Provider{PluginID: "lever.pi", ContributionID: "pi", Type: "pi", Name: "Pi loopback", Command: binary, Args: []string{"--offline"}, Enabled: true, ConfigDir: configDir}
 	f.request("POST", "/providers", p, 200, &p)
-	agent := model.Agent{Name: "Pi loopback", Profile: model.Profile{Provider: p.ID, Model: "local-test/parity", Scope: model.Scope{PrimaryRootID: "root", Roots: []model.Root{{ID: "root", Path: f.root}}}}}
+	agent := model.Agent{Name: "Pi loopback", Profile: model.Profile{Provider: p.ID, Model: "local-test/parity", DelegationPolicy: model.DelegationPolicyAll, Scope: model.Scope{PrimaryRootID: "root", Roots: []model.Root{{ID: "root", Path: f.root}}}}}
 	f.request("POST", "/agents", agent, 200, &agent)
 	chat := f.chat(agent)
 	prior := f.wait(f.send(f.chat(f.agent("codex")).ID, "main", "", "context marker").ID, "completed")
@@ -127,7 +127,7 @@ func TestLivePiSteerAndLeverTools(t *testing.T) {
 	f.wait(first.ID, "waiting_user")
 	var overview model.Overview
 	f.request("GET", "/overview", nil, 200, &overview)
-	if len(overview.Requests) != 1 || !strings.Contains(overview.Requests[0].Title, "read_chat_context") {
+	if len(overview.Requests) != 1 || !strings.Contains(overview.Requests[0].Title, "delegate_targets") {
 		t.Fatal("expected a Pi tool approval", overview.Requests)
 	}
 	f.request("POST", "/requests/"+overview.Requests[0].ID+"/answer", model.Answer{Allow: true}, 200, nil)

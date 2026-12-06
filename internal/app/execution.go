@@ -165,7 +165,7 @@ func (e *execution) providerInput(run model.Run) provider.Input {
 		AgentSandbox: sb.AgentSandbox, LeverDataDir: e.app.Store.Dir,
 	}
 	if run.Task != nil && !e.app.isReadOnlyRun(e.ctx, e.provider, e.session.Scope, run) {
-		input.TaskPrompt = "This turn is assigned a Lever task. Call complete_current_task if available when you have delivered the original assigned task. Leave it open for progress updates, unrelated follow-ups, outstanding input or work, or a review requested by the user."
+		input.TaskPrompt = "This turn is assigned a Lever task. Run `lever task complete` when you have delivered the original assigned task. Leave it open for progress updates, unrelated follow-ups, outstanding input or work, or a review requested by the user."
 	}
 	for _, file := range run.Attachments {
 		input.Attachments = append(input.Attachments, provider.Attachment{Attachment: file, Path: e.app.AttachmentPath(file)})

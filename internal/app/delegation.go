@@ -536,9 +536,9 @@ func (a *App) addDelegationTools(server *mcp.Server, owner *execution) {
 	startDesc := "Start a task on another collaborator Agent (child permissions are capped to this turn's permission level; delegation depth and cycles are enforced by session policy). Call delegate_targets first to inspect collaborator IDs, remote deviceIds, descriptions, models, busy status, and available workingCopies—or pass the agentId (and deviceId for remote Agents) directly when already provided in the conversation. Omit deviceId for a local Agent (defaults to workspace='inherit' to share the current checkout for tight same-task collaboration; pass workspace='agent' for its own scope—auto-picking an idle pre-created worktree if its default checkout is busy—or pass workingCopyId to target a specific worktree), or pass deviceId (and optional workingCopyId) for a remote device Agent. "
 	replyDesc := "Send a follow-up message to an existing delegated conversation (local or remote) owned by this session. Preserves the collaborator's conversation memory and workspace."
 	if allowWait {
-		startDesc += "You may start multiple tasks in parallel, continue an existing delegation with delegate_reply, or inspect child transcripts via read_chat_context. Defaults to autoWake=true: prefer ending your turn after starting delegated work so the user can continue chatting and receive an automatic receipt when collaborator(s) finish; only call delegate_wait when a task is expected to finish very quickly or this reply strictly requires its result."
+		startDesc += "You may start multiple tasks in parallel, continue an existing delegation with delegate_reply, or inspect child transcripts via `lever context read --target <sessionId>`. Defaults to autoWake=true: prefer ending your turn after starting delegated work so the user can continue chatting and receive an automatic receipt when collaborator(s) finish; only call delegate_wait when a task is expected to finish very quickly or this reply strictly requires its result."
 	} else {
-		startDesc += "Delegation runs asynchronously in the background (autoWake defaults to true): start one or more tasks in parallel and finish your turn immediately so the user can continue chatting—Lever will automatically wake this conversation with a receipt when collaborator(s) finish. Use delegate_reply to follow up, delegate_list to check status, delegate_cancel to stop, or read_chat_context to inspect child transcripts."
+		startDesc += "Delegation runs asynchronously in the background (autoWake defaults to true): start one or more tasks in parallel and finish your turn immediately so the user can continue chatting—Lever will automatically wake this conversation with a receipt when collaborator(s) finish. Use delegate_reply to follow up, delegate_list to check status, delegate_cancel to stop, or `lever context read --target <sessionId>` to inspect child transcripts."
 		replyDesc += " Runs asynchronously (autoWake defaults to true): finish your turn after sending so the user can keep chatting and Lever will wake this conversation when the collaborator replies."
 	}
 	mcp.AddTool(server, &mcp.Tool{
@@ -1575,7 +1575,7 @@ ORDER BY dr.created_at`, parentSessionID)
 	}
 	receipts := make([]model.DelegationReceipt, 0, len(pendingLocal)+len(pendingRemote))
 	var prompt strings.Builder
-	prompt.WriteString("[Delegation receipt]\nThe following delegated collaborator task(s) finished. Review the result(s) and continue the workflow. Use delegate_reply to follow up in the same collaborator conversation or read_chat_context(target=<sessionId>) if you need full transcript details.\n")
+	prompt.WriteString("[Delegation receipt]\nThe following delegated collaborator task(s) finished. Review the result(s) and continue the workflow. Use delegate_reply to follow up in the same collaborator conversation or `lever context read --target <sessionId>` if you need full transcript details.\n")
 	localIDs := make([]string, 0, len(pendingLocal))
 	remoteIDs := make([]string, 0, len(pendingRemote))
 	parentRunIDs := make([]string, 0, len(pendingLocal)+len(pendingRemote))
@@ -1616,7 +1616,7 @@ ORDER BY dr.created_at`, parentSessionID)
 		if output != "" {
 			trimmed := output
 			if len(trimmed) > maxOutputBytes {
-				trimmed = trimmed[:maxOutputBytes] + "\n...[truncated; inspect child session via read_chat_context for full output]"
+				trimmed = trimmed[:maxOutputBytes] + "\n...[truncated; inspect child session via `lever context read --target <sessionId>` for full output]"
 			}
 			fmt.Fprintf(&prompt, "  Output:\n%s\n", trimmed)
 		}
@@ -1659,7 +1659,7 @@ ORDER BY dr.created_at`, parentSessionID)
 		if row.output != "" {
 			trimmed := row.output
 			if len(trimmed) > maxOutputBytes {
-				trimmed = trimmed[:maxOutputBytes] + "\n...[truncated; inspect remote session via read_chat_context for full output]"
+				trimmed = trimmed[:maxOutputBytes] + "\n...[truncated; inspect remote session via `lever context read --target <sessionId>` for full output]"
 			}
 			fmt.Fprintf(&prompt, "  Output:\n%s\n", trimmed)
 		}
@@ -1948,9 +1948,9 @@ ORDER BY dr.created_at DESC`, sessionID)
 	const maxBytes = 1800
 	var b strings.Builder
 	if allowWait {
-		b.WriteString("<delegation-context>\nBackground delegations owned by this conversation (use delegate_list, delegate_wait, delegate_reply, delegate_cancel, or read_chat_context(target=<sessionId>)):\n")
+		b.WriteString("<delegation-context>\nBackground delegations owned by this conversation (use delegate_list, delegate_wait, delegate_reply, delegate_cancel, or `lever context read --target <sessionId>`):\n")
 	} else {
-		b.WriteString("<delegation-context>\nBackground delegations owned by this conversation (use delegate_list, delegate_reply, delegate_cancel, or read_chat_context(target=<sessionId>); finished tasks wake this conversation automatically):\n")
+		b.WriteString("<delegation-context>\nBackground delegations owned by this conversation (use delegate_list, delegate_reply, delegate_cancel, or `lever context read --target <sessionId>`; finished tasks wake this conversation automatically):\n")
 	}
 	writeItem := func(it snapItem) bool {
 		var line strings.Builder

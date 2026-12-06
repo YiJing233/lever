@@ -949,9 +949,14 @@ func TestMCPToolSchemasRemainByteStableAcrossTurns(t *testing.T) {
 		if err := json.Unmarshal([]byte(strings.TrimPrefix(run.Items[0].Text, "context:")), &receipt); err != nil {
 			t.Fatalf("bad context receipt: %v (%s)", err, run.Items[0].Text)
 		}
-		for _, want := range []string{"read_reference", "work_item_create", "agent_create", "complete_current_task", "delegate_targets", "delegate_start"} {
+		for _, want := range []string{"delegate_targets", "delegate_start"} {
 			if !slices.Contains(receipt.Tools, want) {
 				t.Fatalf("missing static MCP tool %q in %v", want, receipt.Tools)
+			}
+		}
+		for _, removed := range []string{"find_chat_context", "read_chat_context", "read_reference", "memory_read", "memory_write", "memory_review_utterances", "memory_suggest", "work_item_create", "agent_create", "complete_current_task", "file_transfer"} {
+			if slices.Contains(receipt.Tools, removed) {
+				t.Fatalf("migrated CLI tool %q should not be exposed via MCP: %v", removed, receipt.Tools)
 			}
 		}
 		return string(receipt.ToolSchemas)

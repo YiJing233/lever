@@ -1,0 +1,138 @@
+package httpapi_test
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"lever/internal/app"
+	"lever/internal/cli"
+	"lever/internal/model"
+)
+
+func runAgentCLICmd(t *testing.T, stdin string, args ...string) (string, error) {
+	t.Helper()
+	var out, errOut bytes.Buffer
+	handled, err := cli.RunWithInput(args, "", strings.NewReader(stdin), &out, &errOut)
+	if !handled {
+		t.Fatalf("cli did not handle args %v", args)
+	}
+	return out.String(), err
+}
+
+func TestMigratedAgentCLISubcommandsRoundTrip(t *testing.T) {
+	t.Setenv("LEVER_EXECUTION_TOKEN", "")
+	t.Setenv("LEVER_AGENT_URL", "")
+	f := newFixture(t)
+	f.startLocalCLI()
+	agent := f.agent("pi")
+	chat := f.chat(agent)
+
+	var note model.TaskNote
+	noteDoc := json.RawMessage(`{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"alpha-beta-content"}]}]}`)
+	f.request("POST", "/tasks/notes", model.TaskNote{ID: app.ID(), Title: "Spec Note", Content: noteDoc}, 200, &note)
+	var sent model.Run
+	f.request("POST", "/messages", model.SendInput{
+		CommandID:  app.ID(),
+		ChatID:     chat.ID,
+		Operation:  "main",
+		Text:       "[pi-question]",
+		References: []model.Reference{{Kind: "note", ID: note.ID, Name: note.Title}},
+	}, 200, &sent)
+	activeRun := f.wait(sent.ID, "waiting_user")
+	defer func() {
+		f.request("POST", "/runs/"+activeRun.ID+"/stop", nil, 200, nil)
+		f.wait(activeRun.ID, "interrupted")
+	}()
+
+	// Bundled lever-cli builtin skill should exist alongside lever-topics and lever-evidence.
+	skillPath := filepath.Join(f.a.Store.Dir, "sessions", activeRun.SessionID, "skills", "lever-cli", model.SkillEntry)
+	if _, err := os.Stat(skillPath); err != nil {
+		t.Fatalf("expected builtin lever-cli skill bundled: %v", err)
+	}
+
+	rawToken, err := os.ReadFile(filepath.Join(f.root, "pi-execution-token"))
+	token := strings.TrimSpace(string(rawToken))
+	if err != nil || token == "" {
+		t.Fatalf("Pi runtime did not receive execution token: %v", err)
+	}
+	t.Setenv("LEVER_AGENT_URL", f.s.URL+"/agent-cli")
+	t.Setenv("LEVER_EXECUTION_TOKEN", token)
+
+	// 1. lever context ref reads the referenced note.
+	refOut, err := runAgentCLICmd(t, "", "context", "ref", "--kind", "note", "--id", note.ID)
+	if err != nil || !strings.Contains(refOut, "alpha-beta-content") {
+		t.Fatalf("lever context ref failed: out=%q err=%v", refOut, err)
+	}
+
+	// 2. lever memory append / read / replace round-trip (stdin supported).
+	if out, err := runAgentCLICmd(t, "- Prefer t.TempDir()", "memory", "append", "--text", "-"); err != nil || !strings.Contains(out, "MEMORY.md") {
+		t.Fatalf("lever memory append failed: out=%q err=%v", out, err)
+	}
+	memOut, err := runAgentCLICmd(t, "", "memory", "read")
+	if err != nil || !strings.Contains(memOut, "Prefer t.TempDir()") {
+		t.Fatalf("lever memory read failed: out=%q err=%v", memOut, err)
+	}
+	if _, err := runAgentCLICmd(t, "", "memory", "replace", "--old", "Prefer t.TempDir()", "--new", "Always use t.TempDir()"); err != nil {
+		t.Fatalf("lever memory replace failed: %v", err)
+	}
+	if _, err := runAgentCLICmd(t, "", "memory", "read", "--agent", agent.ID); err == nil {
+		t.Fatal("expected execution capability to reject explicit --agent on memory read")
+	}
+
+	// 3. lever work-items create scopes to current run's agent without --agent.
+	wiOut, err := runAgentCLICmd(t, "", "work-items", "create", "--title", "Follow-up task", "--request-key", "wi-cli-1", "--body", "Check edge cases")
+	if err != nil || !strings.Contains(wiOut, "Follow-up task") {
+		t.Fatalf("lever work-items create failed: out=%q err=%v", wiOut, err)
+	}
+	if _, err := runAgentCLICmd(t, "", "work-items", "create", "--agent", agent.ID, "--title", "Denied", "--request-key", "wi-cli-2"); err == nil {
+		t.Fatal("expected explicit --agent rejected inside execution")
+	}
+
+	// 4. lever agent create inherits conversation scope and is idempotent by --request-key.
+	agOut1, err := runAgentCLICmd(t, "", "agent", "create", "--name", "Helper CLI Agent", "--request-key", "ag-cli-1", "--instructions", "Assist reviews")
+	if err != nil {
+		t.Fatalf("lever agent create failed: out=%q err=%v", agOut1, err)
+	}
+	agOut2, err := runAgentCLICmd(t, "", "agent", "create", "--name", "Helper CLI Agent", "--request-key", "ag-cli-1", "--instructions", "Assist reviews")
+	if err != nil || strings.TrimSpace(agOut1) != strings.TrimSpace(agOut2) {
+		t.Fatalf("expected idempotent agent create, got %q vs %q err=%v", agOut1, agOut2, err)
+	}
+	var created struct {
+		AgentID string `json:"agentId"`
+		Name    string `json:"name"`
+	}
+	if err := json.Unmarshal([]byte(agOut1), &created); err != nil || created.AgentID == "" || created.Name != "Helper CLI Agent" {
+		t.Fatalf("unexpected agent create output: %q err=%v", agOut1, err)
+	}
+
+	// 5. lever task complete fails cleanly on a non-task run.
+	if _, err := runAgentCLICmd(t, "", "task", "complete"); err == nil {
+		t.Fatal("expected lever task complete to reject non-task run")
+	}
+
+	// 6. lever memory utterances / suggest reject non-review runs.
+	if _, err := runAgentCLICmd(t, "", "memory", "utterances"); err == nil {
+		t.Fatal("expected lever memory utterances rejected outside memory review run")
+	}
+	if _, err := runAgentCLICmd(t, "", "memory", "suggest", "--text", "nope"); err == nil {
+		t.Fatal("expected lever memory suggest rejected outside memory review run")
+	}
+
+	// 7. lever transfer list succeeds and returns JSON over /agent-cli/transfer/nodes.
+	trOut, err := runAgentCLICmd(t, "", "transfer", "list")
+	if err != nil {
+		t.Fatalf("lever transfer list failed: %v", err)
+	}
+	var trResp app.FileTransferOutput
+	if err := json.Unmarshal([]byte(trOut), &trResp); err != nil {
+		t.Fatalf("unexpected transfer list output %q: %v", trOut, err)
+	}
+	// 8. lever transfer send rejects missing/outside-workspace paths.
+	if _, err := runAgentCLICmd(t, "", "transfer", "send", "--node", "peer-1", "--src", "/etc/hosts"); err == nil {
+		t.Fatal("expected transfer send outside workspace rejected")
+	}
+}

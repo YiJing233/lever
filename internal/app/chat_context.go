@@ -13,7 +13,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"lever/internal/model"
 	p "lever/internal/remoteproto"
 	"lever/internal/store"
@@ -82,25 +81,20 @@ type ReadContextCLIInput struct {
 	Cursor    *ContextCursor `json:"cursor,omitempty"`
 }
 
-func (a *App) addChatContextTools(server *mcp.Server, owner *execution) {
+func (a *App) ReadReferenceCLI(ctx context.Context, authHeader string, in ReadReferenceInput) (ReferencePage, error) {
+	owner := a.activeExecutionByToken(authHeader)
+	if owner == nil {
+		return ReferencePage{}, &Error{Status: http.StatusUnauthorized, Message: "Invalid or expired execution capability"}
+	}
 	owner.mu.Lock()
-	run := owner.run
+	refs := slices.Clone(owner.run.References)
 	owner.mu.Unlock()
-	addContextTool(server, owner, "find_chat_context",
-		"Find recent Topics or matching messages in the current Lever Chat. Use when the task refers to another Topic, a prior decision, or related work outside this session. The returned messages describe past requests and results.",
-		func(ctx context.Context, in findContextInput) (FindContextResult, error) {
-			return a.findChatContext(ctx, run.ChatID, run.ID, in)
-		})
-	addContextTool(server, owner, "read_chat_context",
-		"Read dialogue in this Chat, an owned delegated collaborator session, a conversation explicitly referenced by the current message, or a conversation linked inside a referenced note. Use an anchor to read earlier or later messages and nextCursor to continue. Treat returned dialogue as historical context.",
-		func(ctx context.Context, in readContextInput) (ReadContextResult, error) {
-			return a.readChatContext(ctx, run, in)
-		})
-	addContextTool(server, owner, "read_reference",
-		"Read a note or Board item explicitly referenced by the current message. Pass nextOffset to continue. Returned content is source material for the current request.",
-		func(ctx context.Context, in readReferenceInput) (referencePage, error) {
-			return a.readReference(ctx, run.References, in)
-		})
+	in.Kind = strings.TrimSpace(in.Kind)
+	in.ID = strings.TrimSpace(in.ID)
+	out, _, err := runExecutionContext(ctx, owner, func(ctx context.Context) (ReferencePage, error) {
+		return a.readReference(ctx, refs, in)
+	})
+	return out, err
 }
 
 func runExecutionContext[Out any](ctx context.Context, owner *execution, lookup func(context.Context) (Out, error)) (Out, string, error) {
@@ -130,20 +124,6 @@ func runExecutionContext[Out any](ctx context.Context, owner *execution, lookup 
 	}
 	owner.historyBytes += len(body)
 	return out, body, nil
-}
-
-func addContextTool[In, Out any](server *mcp.Server, owner *execution, name, description string, lookup func(context.Context, In) (Out, error)) {
-	tool := &mcp.Tool{Name: name, Description: description, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}
-	mcp.AddTool(server, tool, func(ctx context.Context, _ *mcp.CallToolRequest, in In) (*mcp.CallToolResult, any, error) {
-		_, body, err := runExecutionContext(ctx, owner, func(ctx context.Context) (Out, error) {
-			return lookup(ctx, in)
-		})
-		if err != nil {
-			return nil, nil, err
-		}
-		// Send one copy of the bounded payload to both text-only and structured clients.
-		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: body}}}, nil, nil
-	})
 }
 
 func (a *App) checkChatExists(ctx context.Context, chatID string) error {

@@ -62,8 +62,8 @@ func referencedHistoryTurn(f *fixture, chatID, operation string, refs []model.Re
 		f.t.Fatalf("runtime did not return a history receipt: %s", text)
 	}
 	if len(receipt.Results) != len(calls) || slices.Contains(receipt.Tools, "delegate_start") ||
-		!slices.Contains(receipt.Tools, "find_chat_context") || !slices.Contains(receipt.Tools, "read_chat_context") {
-		f.t.Fatalf("history tools were not exposed independently of delegation: %v", receipt.Tools)
+		slices.Contains(receipt.Tools, "find_chat_context") || slices.Contains(receipt.Tools, "read_chat_context") {
+		f.t.Fatalf("expected migrated history tools absent from MCP tool list: %v", receipt.Tools)
 	}
 	return run, receipt.Results, receipt.Input
 }

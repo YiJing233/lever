@@ -45,7 +45,7 @@ func TestMentionedConversationReadsOnlySelectedDialogueForOneTurn(t *testing.T) 
 		got[0].Body.Messages[0].SessionID != topic.Session.ID || got[1].Error == "" || got[2].Error == "" || got[3].Error == "" || len(got[4].Body.Matches) != 0 {
 		t.Fatalf("unexpected conversation access: %+v", got)
 	}
-	if !strings.Contains(prompt, "read_chat_context") || strings.Contains(prompt, opening.Input) {
+	if !strings.Contains(prompt, "lever context read --target") || strings.Contains(prompt, opening.Input) {
 		t.Fatalf("expected a lazy conversation reference in %q", prompt)
 	}
 	_, got, _ = referencedHistoryTurn(f, dest.ID, "main", []model.Reference{{Kind: "chat", ID: main.SessionID, Name: "Main"}},

@@ -33,8 +33,11 @@ const UsageText = `Usage: lever [server flags]
        lever topic list|create [flags]
        lever evidence list|set|remove [flags]
        lever run get|wait|stop|pause|resume|answer [flags]
-       lever context find|read [flags]
+       lever context find|read|ref [flags]
+       lever memory read|append|replace|utterances|suggest [flags]
        lever resources list|query|read [flags]
+       lever task complete [flags]
+       lever transfer list|send|fetch [flags]
        lever automations list|get|create|update|enable|disable|archive|run|history|emit|import-codex [flags]
        lever work-items list|get|create|update|dispatch [flags]
        lever notes list|get|create|update|append [flags]
@@ -71,8 +74,14 @@ func RunWithInput(args []string, dataDir string, in io.Reader, out, errOut io.Wr
 		return true, runRun(args[1:], dataDir, out, errOut)
 	case "context":
 		return true, runContext(args[1:], dataDir, out, errOut)
+	case "memory":
+		return true, runMemory(args[1:], dataDir, in, out, errOut)
 	case "resources":
 		return true, runPluginResources(args[1:], dataDir, in, out, errOut)
+	case "task":
+		return true, runTask(args[1:], dataDir, out, errOut)
+	case "transfer":
+		return true, runTransfer(args[1:], dataDir, out, errOut)
 	case "work-items":
 		return true, runWorkItems(args[1:], dataDir, out, errOut)
 	case "notes":

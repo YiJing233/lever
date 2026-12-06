@@ -63,13 +63,9 @@ func (a *App) MCP(w http.ResponseWriter, r *http.Request) {
 	server := mcp.NewServer(&mcp.Implementation{Name: "lever", Version: "0.3.0"}, nil)
 	// Keep the MCP tool surface session-stable across turns so prompt caches
 	// stay intact and resident runtimes never observe drifted tool lists.
-	// Per-turn permission, reference, and task checks are enforced at call time.
-	a.addChatContextTools(server, owner)
-	a.addWorkItemTool(server, owner)
-	a.addAgentCreationTool(server, owner)
-	a.addFileTransferTool(server, owner)
+	// Only browser and delegation tools stay on MCP; other Agent capabilities
+	// are exposed through the scoped `lever` CLI (/agent-cli/*).
 	a.addBrowserUseTools(server, owner)
-	owner.addTaskCompletionTool(server)
 	if owner.canDelegate() {
 		a.addDelegationTools(server, owner)
 	}

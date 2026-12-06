@@ -3,22 +3,21 @@ package app
 import (
 	"context"
 	"database/sql"
+	"net/http"
 	"strings"
 	"time"
-
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"lever/internal/model"
 	"lever/internal/store"
 )
 
-type agentCreateInput struct {
-	Name         string `json:"name" jsonschema:"Name of the new Agent"`
-	Instructions string `json:"instructions,omitempty" jsonschema:"Instructions for the Agent's ongoing responsibilities"`
-	RequestKey   string `json:"requestKey" jsonschema:"Stable key for this creation; reuse it when retrying"`
+type AgentCreateInput struct {
+	Name         string `json:"name"`
+	Instructions string `json:"instructions,omitempty"`
+	RequestKey   string `json:"requestKey"`
 }
 
-type agentCreateResult struct {
+type AgentCreateResult struct {
 	AgentID string `json:"agentId"`
 	Name    string `json:"name"`
 }
@@ -27,22 +26,19 @@ func (e *execution) canCreateAgentLocked(ctx context.Context) bool {
 	return e.acceptsPermissionChanges() && e.permissionChange == nil && !e.app.isReadOnlyExecutionLocked(ctx, e)
 }
 
-func (a *App) addAgentCreationTool(server *mcp.Server, owner *execution) {
-	mcp.AddTool(server, &mcp.Tool{
-		Name: "agent_create",
-		Description: "Create a persistent Lever Agent when the user asks for one. " +
-			"It uses this conversation's directories, the current runtime, and that runtime's default permissions. " +
-			"Creating the Agent leaves it ready for the user to open and chat with.",
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, input agentCreateInput) (*mcp.CallToolResult, *agentCreateResult, error) {
-		created, err := a.createAgentFromRun(ctx, owner, input)
-		if err != nil {
-			return nil, nil, err
-		}
-		return nil, &agentCreateResult{AgentID: created.AgentID, Name: created.Name}, nil
-	})
+func (a *App) CreateAgentCLI(ctx context.Context, authHeader string, input AgentCreateInput) (AgentCreateResult, error) {
+	owner := a.activeExecutionByToken(authHeader)
+	if owner == nil {
+		return AgentCreateResult{}, &Error{Status: http.StatusUnauthorized, Message: "Invalid or expired execution capability"}
+	}
+	created, err := a.createAgentFromRun(ctx, owner, input)
+	if err != nil {
+		return AgentCreateResult{}, err
+	}
+	return AgentCreateResult{AgentID: created.AgentID, Name: created.Name}, nil
 }
 
-func (a *App) createAgentFromRun(ctx context.Context, owner *execution, input agentCreateInput) (model.CreatedAgent, error) {
+func (a *App) createAgentFromRun(ctx context.Context, owner *execution, input AgentCreateInput) (model.CreatedAgent, error) {
 	input.Name = strings.TrimSpace(input.Name)
 	input.Instructions = strings.TrimSpace(input.Instructions)
 	input.RequestKey = strings.TrimSpace(input.RequestKey)

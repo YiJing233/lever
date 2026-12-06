@@ -116,13 +116,13 @@ func (a *App) validateNoteReferences(ctx context.Context, refs []model.Reference
 	return a.validateExternalReferences(ctx, refs)
 }
 
-type readReferenceInput struct {
+type ReadReferenceInput struct {
 	Kind   string `json:"kind" jsonschema:"Reference kind supplied in the current message"`
 	ID     string `json:"id" jsonschema:"Reference ID supplied in the current message"`
 	Offset int    `json:"offset,omitempty" jsonschema:"UTF-8 byte offset returned as nextOffset"`
 }
 
-type referencePage struct {
+type ReferencePage struct {
 	Title           string `json:"title"`
 	Text            string `json:"text"`
 	Done            *bool  `json:"done,omitempty"`
@@ -131,23 +131,23 @@ type referencePage struct {
 	NextOffset      int    `json:"nextOffset,omitempty"`
 }
 
-func (a *App) readReference(ctx context.Context, refs []model.Reference, in readReferenceInput) (referencePage, error) {
+func (a *App) readReference(ctx context.Context, refs []model.Reference, in ReadReferenceInput) (ReferencePage, error) {
 	i := slices.IndexFunc(refs, func(ref model.Reference) bool {
 		return ref.ID == in.ID && ref.Kind == in.Kind && isDocumentReference(ref)
 	})
 	if i < 0 {
-		return referencePage{}, invalid("This source was not referenced in the current message")
+		return ReferencePage{}, invalid("This source was not referenced in the current message")
 	}
 	page, err := a.referenceContent(ctx, refs[i])
 	if errors.Is(err, sql.ErrNoRows) {
-		return referencePage{}, invalid("The referenced source is unavailable")
+		return ReferencePage{}, invalid("The referenced source is unavailable")
 	}
 	if err != nil {
-		return referencePage{}, err
+		return ReferencePage{}, err
 	}
 	body := page.Text
 	if in.Offset < 0 || in.Offset > len(body) || (in.Offset < len(body) && !utf8.RuneStart(body[in.Offset])) {
-		return referencePage{}, invalid("Invalid reference offset")
+		return ReferencePage{}, invalid("Invalid reference offset")
 	}
 	end := contextTextEnd(body, in.Offset, contextTextBytes)
 	page.Title = referenceTitle(page.Title)
@@ -158,42 +158,42 @@ func (a *App) readReference(ctx context.Context, refs []model.Reference, in read
 	return page, nil
 }
 
-func (a *App) referenceContent(ctx context.Context, ref model.Reference) (referencePage, error) {
+func (a *App) referenceContent(ctx context.Context, ref model.Reference) (ReferencePage, error) {
 	switch ref.Kind {
 	case "workItem":
 		item, err := a.WorkItem(ctx, ref.ID)
-		return referencePage{Title: item.Title, Text: item.Body, Done: &item.Done, AssigneeAgentID: item.AssigneeAgentID}, err
+		return ReferencePage{Title: item.Title, Text: item.Body, Done: &item.Done, AssigneeAgentID: item.AssigneeAgentID}, err
 	case "externalTask":
 		item, err := a.ExternalTask(ctx, ref.ID)
-		return referencePage{Title: item.Title, Text: taskMessage(item.Body, item.URL), Done: &item.Done, State: item.State}, err
+		return ReferencePage{Title: item.Title, Text: taskMessage(item.Body, item.URL), Done: &item.Done, State: item.State}, err
 	case "automationTask":
-		var page referencePage
+		var page ReferencePage
 		err := a.Store.DB.QueryRowContext(ctx, "SELECT ar.name,r.status,ar.done,r.agent_id"+automationRunJoin+" WHERE ar.id=? AND ar.work_item=1 AND r.id IS NOT NULL", ref.ID).Scan(&page.Title, &page.State, &page.Done, &page.AssigneeAgentID)
 		return page, err
 	case "externalContext":
 		doc, err := a.ReadResourceDocument(ctx, model.ResourceReadInput{ID: ref.ID, Limit: 128 << 10})
-		return referencePage{Title: doc.Title, Text: doc.Text}, err
+		return ReferencePage{Title: doc.Title, Text: doc.Text}, err
 	}
 	a.notesMu.Lock()
 	defer a.notesMu.Unlock()
 	catalog, err := a.readNotes(ctx)
 	if err != nil {
-		return referencePage{}, err
+		return ReferencePage{}, err
 	}
 	note, err := catalog.referencedNote(ref)
 	if err != nil {
-		return referencePage{}, err
+		return ReferencePage{}, err
 	}
 	var doc notes.Node
 	if err := json.Unmarshal(note.Content, &doc); err != nil {
-		return referencePage{}, err
+		return ReferencePage{}, err
 	}
 	if ref.Kind == "noteTask" {
 		blocks := notes.TaskBlocks(doc.Content, ref.ID)
 		task := catalog.tasks[ref.ID]
-		return referencePage{Title: task.Title, Text: notes.ReferenceText(blocks, ref.ID), Done: &task.Done}, nil
+		return ReferencePage{Title: task.Title, Text: notes.ReferenceText(blocks, ref.ID), Done: &task.Done}, nil
 	}
-	return referencePage{Title: note.Title, Text: notes.ReferenceText(doc.Content, "")}, nil
+	return ReferencePage{Title: note.Title, Text: notes.ReferenceText(doc.Content, "")}, nil
 }
 
 // noteReferencesSession reports whether sessionID is linked via a

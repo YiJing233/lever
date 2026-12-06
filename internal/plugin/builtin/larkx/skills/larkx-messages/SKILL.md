@@ -63,7 +63,7 @@ lever resources read --id "lever.larkx/messages/<threadKey>"
 
 If `nextOffset` is non-zero, pass `--offset <nextOffset>` to read the next chunk.
 
-When a user explicitly `@` references a thread in their prompt, you may also read it via the `read_reference` MCP tool with `kind: "externalContext"` and the supplied `id`.
+When a user explicitly `@` references a thread in their prompt, you may also read it via `lever context ref --kind externalContext --id <id>`.
 
 ## 5. Safety & scope
 

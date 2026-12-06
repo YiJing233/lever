@@ -74,20 +74,34 @@ func runAgent(args []string, dataDir string, in io.Reader, out, errOut io.Writer
 		flags := flag.NewFlagSet("lever agent create", flag.ContinueOnError)
 		flags.SetOutput(errOut)
 		flags.StringVar(&dataDir, "data-dir", dataDir, "Lever data directory (or LEVER_DATA_DIR)")
-		var jsonRaw, name, providerID, modelID, permission, instructions string
+		var jsonRaw, name, providerID, modelID, permission, instructions, requestKey string
 		var roots stringList
 		flags.StringVar(&jsonRaw, "json", "", "Full model.Agent JSON payload, or '-' to read stdin")
 		flags.StringVar(&name, "name", "", "Agent name (required without --json)")
-		flags.StringVar(&providerID, "provider", "", "Provider ID, e.g. codex, claude, pi, antigravity (required without --json)")
-		flags.Var(&roots, "root", "Scope directory path (repeatable; at least one required without --json)")
+		flags.StringVar(&providerID, "provider", "", "Provider ID, e.g. codex, claude, pi, antigravity (required outside an active Lever execution)")
+		flags.Var(&roots, "root", "Scope directory path (repeatable; at least one required outside an active Lever execution)")
 		flags.StringVar(&modelID, "model", "", "Default model ID")
 		flags.StringVar(&permission, "permission", "", "Agent policy: ask, auto, full_access, or empty to follow global")
 		flags.StringVar(&instructions, "instructions", "", "Agent instructions")
+		flags.StringVar(&requestKey, "request-key", "", "Stable idempotency key (required inside an active Lever execution)")
 		if err := parseFlags(flags, args[1:]); err != nil {
 			if errors.Is(err, flag.ErrHelp) {
 				return nil
 			}
 			return err
+		}
+		if token != "" {
+			if strings.TrimSpace(jsonRaw) != "" || strings.TrimSpace(providerID) != "" || len(roots) > 0 || strings.TrimSpace(modelID) != "" || strings.TrimSpace(permission) != "" {
+				return errors.New("inside an active Lever execution only --name, --instructions, and --request-key are supported")
+			}
+			if strings.TrimSpace(name) == "" || strings.TrimSpace(requestKey) == "" {
+				return errors.New("--name and --request-key are required inside an active Lever execution")
+			}
+			return request(dataDir, http.MethodPost, "/agents", token, app.AgentCreateInput{
+				Name:         strings.TrimSpace(name),
+				Instructions: instructions,
+				RequestKey:   strings.TrimSpace(requestKey),
+			}, out)
 		}
 		var agent model.Agent
 		if strings.TrimSpace(jsonRaw) != "" {
@@ -325,7 +339,19 @@ func runWorkItems(args []string, dataDir string, out, errOut io.Writer) error {
 			return err
 		}
 		agentID = strings.TrimSpace(agentID)
-		if agentID == "" || strings.TrimSpace(item.Title) == "" {
+		if strings.TrimSpace(item.Title) == "" {
+			return errors.New("--title is required")
+		}
+		if token != "" {
+			if agentID != "" {
+				return errors.New("cannot combine --agent with an execution capability")
+			}
+			if strings.TrimSpace(item.RequestKey) == "" {
+				return errors.New("--request-key is required inside an active Lever execution")
+			}
+			return request(dataDir, http.MethodPost, "/work-items", token, item, out)
+		}
+		if agentID == "" {
 			return errors.New("--agent and --title are required")
 		}
 		return request(dataDir, http.MethodPost, "/agents/"+url.PathEscape(agentID)+"/work-items", token, item, out)

@@ -5,11 +5,10 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"net/http"
 	"strings"
 	"time"
 	"unicode/utf8"
-
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"lever/internal/model"
 	"lever/internal/store"
@@ -351,30 +350,27 @@ func setWorkItemDone(ctx context.Context, tx *sql.Tx, id string, done bool) erro
 	return store.Event(tx, model.Event{Type: "work-items"})
 }
 
-func (a *App) addWorkItemTool(server *mcp.Server, owner *execution) {
-	mcp.AddTool(server, &mcp.Tool{
-		Name: "work_item_create",
-		Description: "Propose a follow-up task for the user to confirm in Lever's Board (requires write permissions). " +
-			"Supply a stable requestKey and reuse it if you retry.",
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, input model.WorkItemInput) (*mcp.CallToolResult, *model.WorkItem, error) {
-		owner.mu.Lock()
-		defer owner.mu.Unlock()
-		if err := owner.ctx.Err(); err != nil {
-			return nil, nil, err
-		}
-		if a.isReadOnlyExecutionLocked(ctx, owner) {
-			return nil, nil, invalid("This run is read-only")
-		}
-		if owner.permissionChange != nil {
-			return nil, nil, conflict("Wait for the permission change to finish")
-		}
-		if strings.TrimSpace(input.RequestKey) == "" {
-			return nil, nil, invalid("A requestKey is required")
-		}
-		origin := model.RunLocation{
-			ChatID: owner.run.ChatID, SessionID: owner.run.SessionID, RunID: owner.run.ID, Topic: owner.session.Kind == "topic",
-		}
-		item, err := a.CreateWorkItem(ctx, owner.session.AgentID, &origin, input)
-		return nil, &item, err
-	})
+func (a *App) CreateWorkItemCLI(ctx context.Context, authHeader string, input model.WorkItemInput) (model.WorkItem, error) {
+	owner := a.activeExecutionByToken(authHeader)
+	if owner == nil {
+		return model.WorkItem{}, &Error{Status: http.StatusUnauthorized, Message: "Invalid or expired execution capability"}
+	}
+	owner.mu.Lock()
+	defer owner.mu.Unlock()
+	if err := owner.ctx.Err(); err != nil {
+		return model.WorkItem{}, err
+	}
+	if a.isReadOnlyExecutionLocked(ctx, owner) {
+		return model.WorkItem{}, invalid("This run is read-only")
+	}
+	if owner.permissionChange != nil {
+		return model.WorkItem{}, conflict("Wait for the permission change to finish")
+	}
+	if strings.TrimSpace(input.RequestKey) == "" {
+		return model.WorkItem{}, invalid("A requestKey is required")
+	}
+	origin := model.RunLocation{
+		ChatID: owner.run.ChatID, SessionID: owner.run.SessionID, RunID: owner.run.ID, Topic: owner.session.Kind == "topic",
+	}
+	return a.CreateWorkItem(ctx, owner.session.AgentID, &origin, input)
 }

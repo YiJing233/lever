@@ -578,7 +578,7 @@ func TestQueuedTopicReplyCanBranchIntoNewTopicWithSourceReference(t *testing.T) 
 	if err := json.Unmarshal([]byte(strings.TrimPrefix(done.Items[0].Text, "wire:")), &wire); err != nil {
 		t.Fatalf("failed to decode wire receipt: %v", err)
 	}
-	if !strings.Contains(wire.Input, "use read_chat_context with target \""+topic.SessionID+"\"") {
+	if !strings.Contains(wire.Input, "run `lever context read --target "+topic.SessionID+"`") {
 		t.Fatalf("provider input missing source topic reference instruction: %q", wire.Input)
 	}
 
@@ -667,7 +667,7 @@ func TestQueuedMainCanBranchIntoNewTopicWithChatReference(t *testing.T) {
 	if err := json.Unmarshal([]byte(strings.TrimPrefix(done.Items[0].Text, "wire:")), &wire); err != nil {
 		t.Fatalf("failed to decode wire receipt: %v", err)
 	}
-	if !strings.Contains(wire.Input, "use read_chat_context with target \""+main.SessionID+"\"") {
+	if !strings.Contains(wire.Input, "run `lever context read --target "+main.SessionID+"`") {
 		t.Fatalf("provider input missing source chat reference instruction: %q", wire.Input)
 	}
 

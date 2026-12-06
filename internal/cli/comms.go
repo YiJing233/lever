@@ -356,6 +356,7 @@ func runContext(args []string, dataDir string, out, errOut io.Writer) error {
 	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" {
 		fmt.Fprintln(out, "Usage: lever context find [--chat <id>] [--query <text>] [flags]")
 		fmt.Fprintln(out, "       lever context read [--chat <id>] --target <main|sessionId> [flags]")
+		fmt.Fprintln(out, "       lever context ref --kind <kind> --id <id> [--offset <bytes>] [flags]")
 		return nil
 	}
 	token := strings.TrimSpace(os.Getenv(executionTokenEnv))
@@ -424,6 +425,29 @@ func runContext(args []string, dataDir string, out, errOut io.Writer) error {
 			return errors.New("--chat is required when --target is main outside an active Lever execution")
 		}
 		return request(dataDir, http.MethodPost, "/context/read", token, input, out)
+	case "ref":
+		flags := flag.NewFlagSet("lever context ref", flag.ContinueOnError)
+		flags.SetOutput(errOut)
+		flags.StringVar(&dataDir, "data-dir", dataDir, "Lever data directory (or LEVER_DATA_DIR)")
+		var input app.ReadReferenceInput
+		flags.StringVar(&input.Kind, "kind", "", "Reference kind supplied in the current message (required)")
+		flags.StringVar(&input.ID, "id", "", "Reference ID supplied in the current message (required)")
+		flags.IntVar(&input.Offset, "offset", 0, "UTF-8 byte offset returned as nextOffset")
+		if err := parseFlags(flags, args[1:]); err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				return nil
+			}
+			return err
+		}
+		input.Kind = strings.TrimSpace(input.Kind)
+		input.ID = strings.TrimSpace(input.ID)
+		if input.Kind == "" || input.ID == "" {
+			return errors.New("--kind and --id are required")
+		}
+		if input.Offset < 0 {
+			return errors.New("--offset must be non-negative")
+		}
+		return request(dataDir, http.MethodPost, "/context/reference", token, input, out)
 	default:
 		return fmt.Errorf("unknown context command %q", args[0])
 	}
