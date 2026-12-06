@@ -1215,7 +1215,7 @@ def download_feishu_image(auth, chat_id, msg_id, key, *, max_bytes=MAX_IMAGE_BYT
 
 
 class Channel:
-    def __init__(self, client, owner, decoders, compose=None, gateway=None, media_dir=None, downloader=None):
+    def __init__(self, client, owner, decoders, compose=None, gateway=None, media_dir=None, downloader=None, archive=None):
         self.client = client
         self.owner = owner
         self.decoders = decoders
@@ -1223,6 +1223,7 @@ class Channel:
         self.gateway = gateway
         self.media_dir = Path(media_dir) if media_dir is not None else None
         self.downloader = downloader
+        self.archive = archive
         self._cached_image_prop_cls = False
         self.started = int(time.time())
         self.recent_commands = OrderedDict()
@@ -1405,6 +1406,8 @@ class Channel:
         return raw, origin
 
     async def incoming(self, pushed):
+        if self.archive is not None:
+            self.archive.enqueue_push(pushed)
         if (str(pushed.get("from_id")) != self.owner or pushed.get("msg_type") not in (2, 4)
                 or int(pushed.get("create_time") or 0) < self.started
                 or not self.command_text(pushed).startswith("/")):
@@ -1582,6 +1585,14 @@ class Channel:
 
     def handle(self, req):
         method = req["method"]
+        if method == "configure_archive":
+            if self.archive is not None:
+                self.archive.configure(req.get("archive") or {}, persist=True)
+            return {"status": "ok"}
+        if method == "clear_archive":
+            if self.archive is not None:
+                self.archive.clear()
+            return {"status": "ok"}
         chat, message = identifier(req.get("chat")), identifier(req.get("message"))
         if not chat or not message:
             return {"status": "failed"}
@@ -1637,7 +1648,10 @@ class Channel:
                     answer = self._send_managed_text(chat, message, root_id, thread, thread_chat, text)
         except Exception:
             return {"status": "unknown"}
-        return {"status": "ok", "remoteId": str(answer)} if identifier(answer) else {"status": "unknown"}
+        remote_id = identifier(answer)
+        if remote_id and self.archive is not None:
+            self.archive.record_sent(remote_id)
+        return {"status": "ok", "remoteId": remote_id} if remote_id else {"status": "unknown"}
 
 
 output_lock = threading.Lock()
@@ -1659,14 +1673,37 @@ def commands(channel):
     with ThreadPoolExecutor(max_workers=4) as reads, ThreadPoolExecutor(max_workers=2) as reactions, ThreadPoolExecutor(max_workers=1) as sends:
         for line in sys.stdin:
             req = json.loads(line)
-            executor = {"context": reads, "react": reactions}.get(req.get("method"), sends)
+            executor = {
+                "context": reads,
+                "configure_archive": reads,
+                "clear_archive": reads,
+                "react": reactions,
+            }.get(req.get("method"), sends)
             executor.submit(respond, req)
 
 
+def _load_archive_module():
+    path = Path(__file__).resolve().with_name("archive.py")
+    if not path.is_file():
+        return None
+    spec = importlib.util.spec_from_file_location("larkx_archive", str(path))
+    if spec is None or spec.loader is None:
+        return None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
 async def listen(channel, region, expired):
+    def on_open():
+        emit(event="online", account=channel.owner, region=region)
+        if channel.archive is not None:
+            channel.archive.schedule_backfill()
+
     while True:
         try:
-            await channel.client.connect_websocket(channel.incoming, lambda: emit(event="online", account=channel.owner, region=region))
+            await channel.client.connect_websocket(channel.incoming, on_open)
         except expired:
             emit(event="expired")
             return
@@ -1715,9 +1752,27 @@ def main():
         install_gateway_http(client, gateway)
         cache_chat_info(client)
         install_full_push_decoder(decoders, gateway)
-        channel = Channel(client, owner, decoders, compose, gateway=gateway, media_dir=home / "media")
+        archive = None
+        archive_dir = os.environ.get("LEVER_CHANNEL_ARCHIVE", "").strip()
+        if archive_dir:
+            archive_mod = _load_archive_module()
+            if archive_mod is not None:
+                archive = archive_mod.MessageArchive(
+                    archive_dir,
+                    client,
+                    owner,
+                    decoders,
+                    region=region,
+                )
+        channel = Channel(client, owner, decoders, compose, gateway=gateway, media_dir=home / "media", archive=archive)
+        if archive is not None:
+            archive.chat_name_lookup = channel.remember_chat_name
         threading.Thread(target=commands, args=(channel,), daemon=True).start()
-        asyncio.run(listen(channel, region, AuthExpired))
+        try:
+            asyncio.run(listen(channel, region, AuthExpired))
+        finally:
+            if archive is not None:
+                archive.close()
     except AuthExpired:
         emit(event="expired")
 

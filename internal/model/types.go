@@ -698,7 +698,7 @@ func (ref Reference) MCPTool() string {
 	switch ref.Kind {
 	case "chat", "topic":
 		return "read_chat_context"
-	case "note", "workItem", "noteTask", "externalTask", "automationTask":
+	case "note", "workItem", "noteTask", "externalTask", "automationTask", "externalContext":
 		return "read_reference"
 	case "agent":
 		return "delegate_start"
@@ -1324,11 +1324,12 @@ type PluginManifest struct {
 }
 
 type PluginContributions struct {
-	Providers    []ProviderContribution    `json:"providers"`
-	TaskSources  []TaskSourceContribution  `json:"taskSources,omitempty"`
-	Channels     []ChannelContribution     `json:"channels,omitempty"`
-	EventSources []EventSourceContribution `json:"eventSources,omitempty"`
-	Views        []ViewContribution        `json:"views,omitempty"`
+	Providers       []ProviderContribution       `json:"providers"`
+	TaskSources     []TaskSourceContribution     `json:"taskSources,omitempty"`
+	Channels        []ChannelContribution        `json:"channels,omitempty"`
+	EventSources    []EventSourceContribution    `json:"eventSources,omitempty"`
+	ResourceSources []ResourceSourceContribution `json:"resourceSources,omitempty"`
+	Views           []ViewContribution           `json:"views,omitempty"`
 }
 
 type EventSourceContribution struct {

@@ -74,6 +74,16 @@ func readDirectory(directory string, managed bool) (model.PluginManifest, string
 			return manifest, "", err
 		}
 	}
+	for _, source := range manifest.Contributes.ResourceSources {
+		if _, err := PackageExecutable(directory, source.Command); err != nil {
+			return manifest, "", err
+		}
+		if source.Skill != "" {
+			if _, err := PackageSkillDir(directory, source.Skill); err != nil {
+				return manifest, "", err
+			}
+		}
+	}
 	for _, source := range manifest.Contributes.TaskSources {
 		if _, err := PackageExecutable(directory, source.Command); err != nil {
 			return manifest, "", err
@@ -141,6 +151,29 @@ func PackageExecutable(directory, command string) (string, error) {
 	return path, nil
 }
 
+func PackageSkillDir(directory, skill string) (string, error) {
+	if directory == "" || !filepath.IsLocal(skill) {
+		return "", errors.New("Select a skill directory inside the plugin package")
+	}
+	dirPath, err := filepath.EvalSymlinks(filepath.Join(directory, skill))
+	if err != nil {
+		return "", err
+	}
+	info, err := os.Stat(dirPath)
+	if err != nil || !info.IsDir() || !workspace.Contains(directory, dirPath) {
+		return "", errors.New("The skill path must be a directory inside the plugin package")
+	}
+	entryPath, err := filepath.EvalSymlinks(filepath.Join(dirPath, model.SkillEntry))
+	if err != nil {
+		return "", err
+	}
+	entryInfo, err := os.Stat(entryPath)
+	if err != nil || !entryInfo.Mode().IsRegular() || !workspace.Contains(dirPath, entryPath) {
+		return "", errors.New("The skill directory must contain SKILL.md inside the plugin package")
+	}
+	return dirPath, nil
+}
+
 func Validate(manifest model.PluginManifest) error {
 	if manifest.ManifestVersion != 1 {
 		return errors.New("Unsupported plugin manifest version")
@@ -154,21 +187,23 @@ func Validate(manifest model.PluginManifest) error {
 	if len(manifest.Description) > 1000 {
 		return errors.New("Plugin description can be up to 1000 characters")
 	}
-	if channels := manifest.Contributes.Channels; len(channels) != 0 {
-		if len(channels) != 1 || len(manifest.Contributes.Providers) != 0 || len(manifest.Contributes.EventSources) != 0 || len(manifest.Contributes.TaskSources) != 0 || len(manifest.Contributes.Views) != 0 ||
+	channels := manifest.Contributes.Channels
+	providers := manifest.Contributes.Providers
+	eventSources := manifest.Contributes.EventSources
+	resourceSources := manifest.Contributes.ResourceSources
+	taskSources := manifest.Contributes.TaskSources
+	views := manifest.Contributes.Views
+	if len(channels) != 0 {
+		if len(channels) != 1 || len(providers) != 0 || len(taskSources) != 0 || len(views) != 0 ||
 			channels[0].Driver != PersonalChannelDriver ||
 			!identifier.MatchString(channels[0].ID) || strings.TrimSpace(channels[0].Name) == "" || len(channels[0].Name) > 100 ||
 			!filepath.IsLocal(channels[0].Command) {
-			return errors.New("Declare one personal-stdio-v1 channel with a package-relative command")
+			return errors.New("Declare one personal-stdio-v1 channel (optionally paired with event or resource sources)")
 		}
-		return nil
 	}
-	providers := manifest.Contributes.Providers
-	eventSources := manifest.Contributes.EventSources
-	taskSources := manifest.Contributes.TaskSources
-	views := manifest.Contributes.Views
-	if (len(providers) == 0 && len(eventSources) == 0 && len(taskSources) == 0 && len(views) == 0) || len(providers) > 32 || len(eventSources) > 32 || len(taskSources) > 32 || len(views) > 16 {
-		return errors.New("Declare 1–32 providers, event sources, or task sources, 1–16 views, or one local personal channel")
+	if (len(channels) == 0 && len(providers) == 0 && len(eventSources) == 0 && len(resourceSources) == 0 && len(taskSources) == 0 && len(views) == 0) ||
+		len(providers) > 32 || len(eventSources) > 32 || len(resourceSources) > 32 || len(taskSources) > 32 || len(views) > 16 {
+		return errors.New("Declare 1–32 providers, event sources, resource sources, or task sources, 1–16 views, or one local personal channel")
 	}
 	seenProviders := map[string]bool{}
 	for _, item := range providers {
@@ -220,6 +255,28 @@ func Validate(manifest model.PluginManifest) error {
 			if len(field.Placeholder) > 200 || strings.ContainsAny(field.Placeholder, "\x00\r\n") {
 				return fmt.Errorf("Invalid placeholder for event source field %s", field.ID)
 			}
+		}
+	}
+	seenResourceSources := map[string]bool{}
+	for _, item := range resourceSources {
+		if !identifier.MatchString(item.ID) || seenResourceSources[item.ID] || strings.TrimSpace(item.Name) == "" || len(item.Name) > 100 {
+			return errors.New("Resource source contributions require unique IDs and names")
+		}
+		seenResourceSources[item.ID] = true
+		if len(item.Description) > 500 || strings.ContainsAny(item.Description, "\x00\r\n") {
+			return errors.New("Resource source descriptions can be up to 500 single-line characters")
+		}
+		if len(item.GroupLabel) > 60 || strings.ContainsAny(item.GroupLabel, "\x00\r\n") {
+			return errors.New("Resource source group labels can be up to 60 single-line characters")
+		}
+		if item.Driver != ResourceSourceStdioDriver {
+			return fmt.Errorf("Unsupported resource source driver: %s", item.Driver)
+		}
+		if strings.TrimSpace(item.Command) == "" || !filepath.IsLocal(item.Command) {
+			return errors.New("Resource source contributions require a package-relative command")
+		}
+		if item.Skill != "" && !filepath.IsLocal(item.Skill) {
+			return errors.New("Resource source skill path must stay inside the plugin package")
 		}
 	}
 	seenTaskSources := map[string]bool{}

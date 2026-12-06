@@ -199,24 +199,63 @@ type PersonalChannelRoute struct {
 	Selection *Selection `json:"selection,omitempty"` // nil follows the Agent's current profile.
 }
 
+type PersonalChannelArchiveSettings struct {
+	Enabled        bool     `json:"enabled"`
+	Mentions       bool     `json:"mentions"`
+	IncludeAll     bool     `json:"includeAll"`
+	DirectMessages bool     `json:"directMessages"`
+	MyReplies      bool     `json:"myReplies"`
+	WatchedChats   []string `json:"watchedChats,omitempty"`
+	ExcludedChats  []string `json:"excludedChats,omitempty"`
+	RetentionDays  int      `json:"retentionDays,omitempty"`
+	ContextBefore  int      `json:"contextBefore,omitempty"`
+	ContextAfter   int      `json:"contextAfter,omitempty"`
+}
+
+func DefaultPersonalChannelArchiveSettings() PersonalChannelArchiveSettings {
+	return PersonalChannelArchiveSettings{
+		Enabled:        false,
+		Mentions:       true,
+		IncludeAll:     false,
+		DirectMessages: true,
+		MyReplies:      true,
+		WatchedChats:   []string{},
+		ExcludedChats:  []string{},
+		RetentionDays:  30,
+		ContextBefore:  12,
+		ContextAfter:   6,
+	}
+}
+
+type PersonalChannelArchiveStats struct {
+	Enabled         bool  `json:"enabled"`
+	Messages        int64 `json:"messages"`
+	Threads         int64 `json:"threads"`
+	WatchedThreads  int64 `json:"watchedThreads"`
+	LatestMessageAt int64 `json:"latestMessageAt,omitempty"`
+	SizeBytes       int64 `json:"sizeBytes,omitempty"`
+}
+
 type PersonalChannelSettings struct {
-	Routes       []PersonalChannelRoute  `json:"routes"`
-	ChatIDs      []string                `json:"chatIds"`
-	ChatMode     PersonalChannelChatMode `json:"chatMode"`
-	ThreadReply  bool                    `json:"threadReply"`
-	Reaction     string                  `json:"reaction"`
-	Prompt       string                  `json:"prompt"`
-	Signature    string                  `json:"signature"`
-	ContextLimit int                     `json:"contextLimit"`
+	Routes       []PersonalChannelRoute          `json:"routes"`
+	ChatIDs      []string                        `json:"chatIds"`
+	ChatMode     PersonalChannelChatMode         `json:"chatMode"`
+	ThreadReply  bool                            `json:"threadReply"`
+	Reaction     string                          `json:"reaction"`
+	Prompt       string                          `json:"prompt"`
+	Signature    string                          `json:"signature"`
+	ContextLimit int                             `json:"contextLimit"`
+	Archive      *PersonalChannelArchiveSettings `json:"archive,omitempty"`
 }
 
 type PersonalChannelView struct {
-	Settings PersonalChannelSettings `json:"settings"`
-	State    string                  `json:"state"`
-	Region   string                  `json:"region"`
-	Account  string                  `json:"account,omitempty"`
-	QR       string                  `json:"qr,omitempty"`
-	Last     *PersonalChannelReceipt `json:"last,omitempty"`
+	Settings     PersonalChannelSettings      `json:"settings"`
+	State        string                       `json:"state"`
+	Region       string                       `json:"region"`
+	Account      string                       `json:"account,omitempty"`
+	QR           string                       `json:"qr,omitempty"`
+	Last         *PersonalChannelReceipt      `json:"last,omitempty"`
+	ArchiveStats *PersonalChannelArchiveStats `json:"archiveStats,omitempty"`
 }
 
 type PersonalChannelReceipt struct {

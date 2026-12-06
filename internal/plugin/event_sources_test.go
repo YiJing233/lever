@@ -61,9 +61,15 @@ func TestValidateEventSourceManifest(t *testing.T) {
 		}},
 		{"invalid field kind", func(m *model.PluginManifest) { m.Contributes.EventSources[0].Fields[0].Kind = "number" }},
 		{"secret default", func(m *model.PluginManifest) { m.Contributes.EventSources[0].Fields[1].Default = "leaked" }},
-		{"mixed channel", func(m *model.PluginManifest) {
+		{"mixed channel with provider", func(m *model.PluginManifest) {
 			m.Contributes.Channels = []model.ChannelContribution{{ID: "ch", Name: "Channel", Driver: PersonalChannelDriver, Command: "bin/ch"}}
+			m.Contributes.Providers = []model.ProviderContribution{{ID: "p", Name: "P", Driver: "acp", Command: "bin/p"}}
 		}},
+	}
+	channelWithEvent := base()
+	channelWithEvent.Contributes.Channels = []model.ChannelContribution{{ID: "ch", Name: "Channel", Driver: PersonalChannelDriver, Command: "bin/ch"}}
+	if err := Validate(channelWithEvent); err != nil {
+		t.Fatalf("expected personal channel + event source manifest to validate, got: %v", err)
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

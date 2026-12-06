@@ -2,11 +2,61 @@
   "manifestVersion": 1,
   "id": "lever.larkx",
   "name": "Larkx",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "contributes": {
     "providers": [],
     "channels": [
       { "id": "larkx", "name": "Feishu / Lark", "driver": "personal-stdio-v1", "command": "bridge" }
+    ],
+    "eventSources": [
+      {
+        "id": "messages",
+        "name": "Feishu / Lark messages",
+        "fields": [
+          {
+            "id": "triggers",
+            "label": "Triggers",
+            "kind": "text",
+            "default": "mention,dm,my_reply",
+            "placeholder": "mention,mention_all,dm,my_reply,watched_thread,watched_chat"
+          },
+          {
+            "id": "chatIds",
+            "label": "Only chat IDs",
+            "kind": "text",
+            "placeholder": "Optional numeric chat IDs"
+          },
+          {
+            "id": "excludeChatIds",
+            "label": "Exclude chat IDs",
+            "kind": "text",
+            "placeholder": "Optional numeric chat IDs"
+          },
+          {
+            "id": "quietSeconds",
+            "label": "Debounce seconds",
+            "kind": "text",
+            "default": "45",
+            "placeholder": "45"
+          },
+          {
+            "id": "ignoreMineOnly",
+            "label": "Ignore when last message is mine",
+            "kind": "text",
+            "default": "false",
+            "placeholder": "true or false"
+          }
+        ]
+      }
+    ],
+    "resourceSources": [
+      {
+        "id": "messages",
+        "name": "Feishu / Lark messages",
+        "description": "High-signal Feishu / Lark threads archived locally by Larkx",
+        "groupLabel": "Feishu / Lark",
+        "skill": "skills/larkx-messages"
+      }
     ]
   }
 }
