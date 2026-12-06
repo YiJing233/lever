@@ -12,6 +12,7 @@ import {
   MoreVertical,
   PictureInPicture2,
   Plus,
+  RefreshCw,
   RotateCcw,
   RotateCw,
   MousePointer2,
@@ -53,7 +54,8 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { isPeerMode } from "@/api/client";
+import { api, isPeerMode } from "@/api/client";
+import type { DiscoveredPort } from "@/api/types.gen";
 import { useEventCallback } from "@/hooks/useEventCallback";
 import { browserAddress } from "./browserAddress";
 import { trackBrowserSurface } from "./browserSurface";
@@ -129,6 +131,14 @@ function DesktopBrowserPanel({
   const [retry, setRetry] = useState(0);
   const address = state?.url || tab.url || "";
   const loaded = !!state?.url && !state.error;
+  const ports = useQuery({
+    queryKey: ["discovered-ports", "local"],
+    queryFn: () => api<DiscoveredPort[]>("/ports"),
+    enabled: shown && desktop && !sharedMode && (menu || !address),
+    staleTime: 10_000,
+    retry: false,
+  });
+  const httpPorts = (ports.data ?? []).filter((p) => p.http).slice(0, 6);
   const update = useEventCallback((next: BrowserState) => {
     setState(next);
     if (next.url)
@@ -198,8 +208,8 @@ function DesktopBrowserPanel({
   const error = (reason: unknown) => toast.error(String(reason));
   const command = (action: string, value = "") =>
     Browser.command(tab.id, action, value).catch(error);
-  function navigate() {
-    const url = browserAddress(draft ?? address);
+  function navigate(target?: string) {
+    const url = browserAddress(target ?? draft ?? address);
     if (!url) {
       toast.error(t("browser.invalid"));
       input.current?.focus();
@@ -248,6 +258,7 @@ function DesktopBrowserPanel({
     const generation = ++menuGeneration.current;
     setMenuImage("");
     setMenu(open);
+    if (open) void ports.refetch();
     if (open && loaded)
       void Browser.screenshot(tab.id)
         .then((data) => {
@@ -478,6 +489,63 @@ function DesktopBrowserPanel({
                   </DropdownMenuItem>
                   <DropdownMenuSeparator />
                 </div>
+                <DropdownMenuSub>
+                  <DropdownMenuSubTrigger>
+                    <span>{t("browser.ports")}</span>
+                    {ports.data && ports.data.length > 0 && (
+                      <span className="ml-auto pl-2 text-xs text-muted-foreground tabular-nums">
+                        {ports.data.length}
+                      </span>
+                    )}
+                  </DropdownMenuSubTrigger>
+                  <DropdownMenuSubContent className="w-64">
+                    <DropdownMenuLabel className="flex items-center justify-between text-xs">
+                      <span>{t("browser.discoveredPorts")}</span>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-xs"
+                        aria-label={t("browser.reload")}
+                        onClick={(event) => {
+                          event.preventDefault();
+                          event.stopPropagation();
+                          void ports.refetch();
+                        }}
+                      >
+                        <RefreshCw
+                          size={12}
+                          className={
+                            ports.isFetching
+                              ? "motion-safe:animate-spin"
+                              : undefined
+                          }
+                        />
+                      </Button>
+                    </DropdownMenuLabel>
+                    <DropdownMenuSeparator />
+                    {!ports.data?.length ? (
+                      <div className="px-2 py-3 text-center text-xs text-muted-foreground">
+                        {t("browser.noPorts")}
+                      </div>
+                    ) : (
+                      ports.data.map((p) => (
+                        <DropdownMenuItem
+                          key={p.port}
+                          onSelect={() => navigate(p.url)}
+                          className="flex items-center justify-between gap-2 text-xs"
+                        >
+                          <span className="truncate font-medium tabular-nums">
+                            :{p.port} {p.title || p.process || "HTTP"}
+                          </span>
+                          <span className="shrink-0 text-[11px] text-muted-foreground">
+                            {p.http ? "HTTP" : "TCP"}
+                          </span>
+                        </DropdownMenuItem>
+                      ))
+                    )}
+                  </DropdownMenuSubContent>
+                </DropdownMenuSub>
+                <DropdownMenuSeparator />
                 <DropdownMenuItem
                   disabled={!address}
                   onSelect={() => void command("hardReload")}
@@ -658,6 +726,25 @@ function DesktopBrowserPanel({
                   state?.error ||
                   t(desktop ? "browser.address" : "browser.webHint")}
               </p>
+              {desktop && !address && !fault && !state?.error && httpPorts.length > 0 && (
+                <div className="mt-1 flex max-w-md flex-wrap justify-center gap-1.5">
+                  {httpPorts.map((p) => (
+                    <Button
+                      key={p.port}
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="h-7 max-w-[220px] gap-1.5 px-2.5 text-xs font-normal tabular-nums"
+                      onClick={() => navigate(p.url)}
+                      title={p.url}
+                    >
+                      <span className="truncate">
+                        :{p.port} {p.title || p.process || "HTTP"}
+                      </span>
+                    </Button>
+                  ))}
+                </div>
+              )}
               {(fault || state?.error) && (
                 <Button
                   variant="outline"
