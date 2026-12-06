@@ -30,7 +30,6 @@ import app.lever.mobile.store.LeverUiState
 import app.lever.mobile.theme.LeverHaptics
 import app.lever.mobile.theme.LeverTheme
 import app.lever.mobile.theme.iosPressClickable
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -57,36 +56,14 @@ fun ChatDetailScreen(
     val isLoadingOlder = chatKey != null && chatKey in state.loadingOlderKeys
 
     val listState = rememberLazyListState()
-    val anchor = remember(listState) { TimelineScrollAnchorState(listState) }
+    val anchor = rememberTimelineScrollAnchorState(listState)
 
     var showDrawer by remember { mutableStateOf(false) }
     var changesRun by remember { mutableStateOf<ArchiveRecord?>(null) }
 
     BackHandler { store.closeChat() }
 
-    // Update bottom-pin state as user scrolls
-    LaunchedEffect(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset, listState.isScrollInProgress) {
-        anchor.updateFromScrollPosition()
-    }
-
-    // Auto-follow bottom ONLY when pinned (streaming height growth or new entry)
-    val lastEntrySignature = remember(timeline.entries) {
-        val last = timeline.entries.lastOrNull()
-        val textLen = when (last) {
-            is TimelineEntry.MainRun -> last.run.items.orEmpty().sumOf { it.text?.length ?: 0 }
-            is TimelineEntry.TopicCard -> last.topic.latestReplyText.length
-            else -> 0
-        }
-        "${timeline.entries.size}:${last?.id}:$textLen"
-    }
-    LaunchedEffect(lastEntrySignature) {
-        if (anchor.isPinnedToBottom && timeline.entries.isNotEmpty()) {
-            delay(65L)
-            if (anchor.isPinnedToBottom) {
-                anchor.scrollToBottom(animated = false)
-            }
-        }
-    }
+    ObserveTimelineScrollAnchor(anchor)
 
     val draftKey = route.chatId?.let { "${route.deviceId}|chat|$it" } ?: "${route.deviceId}|draft|${route.agentId}"
 
@@ -284,7 +261,7 @@ fun ChatDetailScreen(
             activeRun = timeline.mainActiveRun,
             store = store,
             onSend = { text, newTopic, attachments, selection ->
-                anchor.pinToBottom()
+                scope.launch { anchor.scrollToBottom(animated = true) }
                 store.sendMessage(
                     deviceId = route.deviceId,
                     agentId = route.agentId,

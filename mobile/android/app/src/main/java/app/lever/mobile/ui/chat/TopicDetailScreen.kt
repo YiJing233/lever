@@ -30,7 +30,6 @@ import app.lever.mobile.store.LeverStore
 import app.lever.mobile.store.LeverUiState
 import app.lever.mobile.theme.LeverTheme
 import app.lever.mobile.theme.iosPressClickable
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -70,7 +69,7 @@ fun TopicDetailScreen(
     }
 
     val listState = rememberLazyListState()
-    val anchor = remember(listState) { TimelineScrollAnchorState(listState) }
+    val anchor = rememberTimelineScrollAnchorState(listState)
     var changesRun by remember { mutableStateOf<ArchiveRecord?>(null) }
     var inspectingEvidence by remember { mutableStateOf<SessionEvidence?>(null) }
     var showPinEvidence by remember { mutableStateOf(false) }
@@ -80,21 +79,9 @@ fun TopicDetailScreen(
 
     BackHandler { store.closeTopic() }
 
-    LaunchedEffect(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset, listState.isScrollInProgress) {
-        anchor.updateFromScrollPosition()
-    }
+    ObserveTimelineScrollAnchor(anchor)
 
     val runs = topic?.runs.orEmpty()
-    val lastSig = remember(runs) {
-        val last = runs.lastOrNull()
-        "${runs.size}:${last?.id}:${last?.items.orEmpty().sumOf { it.text?.length ?: 0 }}"
-    }
-    LaunchedEffect(lastSig) {
-        if (anchor.isPinnedToBottom && runs.isNotEmpty()) {
-            delay(65L)
-            if (anchor.isPinnedToBottom) anchor.scrollToBottom(animated = false)
-        }
-    }
 
     val draftKey = "${route.deviceId}|topic|${route.topicId}"
 
@@ -477,7 +464,7 @@ fun TopicDetailScreen(
             activeRun = topic?.activeRun,
             store = store,
             onSend = { text, _, attachments, selection ->
-                anchor.pinToBottom()
+                scope.launch { anchor.scrollToBottom(animated = true) }
                 store.sendMessage(
                     deviceId = route.deviceId,
                     agentId = route.agentId,
