@@ -66,6 +66,7 @@ import {
   useRecentConversations,
 } from "@/components/workbench/useRecentConversations";
 import { SecondarySidebar } from "@/components/workbench/SecondarySidebar";
+import { ExternalResourceDialog } from "@/features/chat/ExternalResourceDialog";
 import { useProviders } from "@/features/runtime/queries";
 import {
   lazy,
@@ -3312,10 +3313,16 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
   );
   const openFileReference =
     agent || page === "automations" ? revealFileReference : undefined;
+  const [externalResourceRef, setExternalResourceRef] =
+    useState<Reference | null>(null);
   const openReference = useEventCallback(
     async (ref: Reference, scope: ReferenceScope) => {
       if (ref.kind === "skill") return openSkill(ref, scope);
       if (!ref.id) return;
+      if (ref.kind === "externalContext") {
+        setExternalResourceRef(ref);
+        return;
+      }
       if (ref.kind === "chat" || ref.kind === "topic") {
         const session = overview.data?.conversations.find(
           ({ id }) => id === ref.id,
@@ -5077,6 +5084,12 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
               overview.data?.changeActionSettings ??
               defaultChangeActionSettings
             }
+          />
+        )}
+        {externalResourceRef && (
+          <ExternalResourceDialog
+            reference={externalResourceRef}
+            onClose={() => setExternalResourceRef(null)}
           />
         )}
         </DiffNavigation.Provider>

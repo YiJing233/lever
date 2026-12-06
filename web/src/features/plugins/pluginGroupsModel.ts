@@ -17,6 +17,7 @@ export const PLUGIN_KIND_ORDER = [
   "views",
   "taskSources",
   "eventSources",
+  "resourceSources",
   "providers",
 ] as const satisfies readonly (keyof PluginContributions)[];
 

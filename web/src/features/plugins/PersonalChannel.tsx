@@ -14,6 +14,8 @@ import { useTranslation } from "react-i18next";
 import { api, queryClient } from "@/api/client";
 import type {
   Agent,
+  PersonalChannelArchiveSettings,
+  PersonalChannelArchiveStats,
   PersonalChannelChatMode,
   PersonalChannelReceipt,
   PersonalChannelRoute,
@@ -47,6 +49,7 @@ import {
   FEISHU_REACTION_PATTERN as reactionPattern,
   feishuReactionOption as reactionOption,
 } from "./feishuReactions";
+import { LarkxArchiveSection } from "./LarkxArchiveSection";
 
 const commandPattern = /^\/[\p{L}\p{N}_-]{1,48}$/u;
 const chatIdPattern = /^[1-9][0-9]{0,30}$/;
@@ -87,7 +90,42 @@ type PersonalDraft = {
   chats: string;
   contextLimit: string;
   customReaction: boolean;
+  archiveWatched: string;
+  archiveExcluded: string;
 };
+
+function defaultArchiveSettings(): PersonalChannelArchiveSettings {
+  return {
+    enabled: false,
+    mentions: true,
+    includeAll: false,
+    directMessages: true,
+    myReplies: true,
+    watchedChats: [],
+    excludedChats: [],
+    retentionDays: 30,
+    contextBefore: 12,
+    contextAfter: 6,
+  };
+}
+
+function normalizeArchivePayload(
+  archive?: PersonalChannelArchiveSettings,
+): PersonalChannelArchiveSettings | undefined {
+  if (!archive) return undefined;
+  return {
+    enabled: !!archive.enabled,
+    mentions: !!archive.mentions,
+    includeAll: !!archive.includeAll,
+    directMessages: !!archive.directMessages,
+    myReplies: !!archive.myReplies,
+    watchedChats: archive.watchedChats ?? [],
+    excludedChats: archive.excludedChats ?? [],
+    retentionDays: archive.retentionDays || 30,
+    contextBefore: archive.contextBefore ?? 12,
+    contextAfter: archive.contextAfter ?? 6,
+  };
+}
 
 function draftFromSettings(initial: PersonalChannelSettings): PersonalDraft {
   return {
@@ -101,6 +139,8 @@ function draftFromSettings(initial: PersonalChannelSettings): PersonalDraft {
     chats: initial.chatIds?.join(" ") ?? "",
     contextLimit: String(initial.contextLimit || 20),
     customReaction: !!initial.reaction && !reactionIcons.has(initial.reaction),
+    archiveWatched: initial.archive?.watchedChats?.join(" ") ?? "",
+    archiveExcluded: initial.archive?.excludedChats?.join(" ") ?? "",
   };
 }
 
@@ -108,8 +148,9 @@ function normalizePayload(
   settings: PersonalChannelPayload,
   supportsChannelModel: boolean,
   supportsChatMode: boolean,
+  supportsArchive: boolean,
 ): PersonalChannelPayload {
-  const { prompt, chatMode, ...rest } = settings;
+  const { prompt, chatMode, archive, ...rest } = settings;
   return {
     threadReply: !!rest.threadReply,
     signature: rest.signature ?? "",
@@ -126,6 +167,9 @@ function normalizePayload(
     ),
     ...(supportsChannelModel ? { prompt: (prompt ?? "").trim() } : {}),
     ...(supportsChatMode ? { chatMode: chatMode || "single" } : {}),
+    ...(supportsArchive && archive
+      ? { archive: normalizeArchivePayload(archive) }
+      : {}),
   };
 }
 
@@ -133,9 +177,15 @@ function settingsSignature(
   settings: PersonalChannelPayload,
   supportsChannelModel: boolean,
   supportsChatMode: boolean,
+  supportsArchive: boolean,
 ) {
   return JSON.stringify(
-    normalizePayload(settings, supportsChannelModel, supportsChatMode),
+    normalizePayload(
+      settings,
+      supportsChannelModel,
+      supportsChatMode,
+      supportsArchive,
+    ),
   );
 }
 
@@ -193,8 +243,20 @@ function validateDraft(draft: PersonalDraft) {
   const limitInvalid =
     !!draft.settings.contextLimit &&
     (!/^\d+$/.test(limitText) || limitNum < 1 || limitNum > 50);
+  const watchedIds = words(draft.archiveWatched);
+  const archiveWatchedInvalid =
+    watchedIds.length > 256 || watchedIds.some((id) => !chatIdPattern.test(id));
+  const excludedIds = words(draft.archiveExcluded);
+  const archiveExcludedInvalid =
+    excludedIds.length > 256 ||
+    excludedIds.some((id) => !chatIdPattern.test(id));
   const valid =
-    routeIssues.size === 0 && !emojiInvalid && !chatsInvalid && !limitInvalid;
+    routeIssues.size === 0 &&
+    !emojiInvalid &&
+    !chatsInvalid &&
+    !limitInvalid &&
+    !archiveWatchedInvalid &&
+    !archiveExcludedInvalid;
   return {
     valid,
     routeIssues,
@@ -203,6 +265,8 @@ function validateDraft(draft: PersonalDraft) {
     chatsEmpty,
     chatsInvalid,
     limitInvalid,
+    archiveWatchedInvalid,
+    archiveExcludedInvalid,
   };
 }
 
@@ -210,13 +274,23 @@ function buildPayload(
   draft: PersonalDraft,
   supportsChannelModel: boolean,
   supportsChatMode: boolean,
+  supportsArchive: boolean,
 ): PersonalChannelPayload {
-  const { prompt, chatMode, ...replySettings } = draft.settings;
+  const { prompt, chatMode, archive, ...replySettings } = draft.settings;
   return normalizePayload(
     {
       ...replySettings,
       ...(supportsChannelModel ? { prompt } : {}),
       ...(supportsChatMode ? { chatMode } : {}),
+      ...(supportsArchive
+        ? {
+            archive: {
+              ...(archive ?? defaultArchiveSettings()),
+              watchedChats: words(draft.archiveWatched),
+              excludedChats: words(draft.archiveExcluded),
+            },
+          }
+        : {}),
       chatIds: draft.restricted ? words(draft.chats) : [],
       contextLimit: draft.settings.contextLimit
         ? Number(draft.contextLimit.trim())
@@ -231,6 +305,7 @@ function buildPayload(
     },
     supportsChannelModel,
     supportsChatMode,
+    supportsArchive,
   );
 }
 
@@ -505,6 +580,7 @@ export function PersonalChannel({
         pluginId={plugin.id}
         builtinLarkx={builtinLarkx}
         initial={view.settings}
+        archiveStats={view.archiveStats}
         path={path}
         agents={agents}
         refresh={() => query.refetch()}
@@ -517,6 +593,7 @@ function PersonalSettings({
   pluginId,
   builtinLarkx,
   initial,
+  archiveStats,
   path,
   agents,
   refresh,
@@ -524,6 +601,7 @@ function PersonalSettings({
   pluginId: string;
   builtinLarkx: boolean;
   initial: PersonalChannelSettings;
+  archiveStats?: PersonalChannelArchiveStats;
   path: string;
   agents: Agent[];
   refresh: () => Promise<unknown>;
@@ -537,6 +615,7 @@ function PersonalSettings({
   const supportsChannelModel = typeof initial.prompt === "string";
   const supportsChatMode =
     typeof initial.chatMode === "string" && initial.chatMode !== "";
+  const supportsArchive = builtinLarkx && initial.archive !== undefined;
   const [draft, setDraft] = useState<PersonalDraft>(() =>
     draftFromSettings(initial),
   );
@@ -546,6 +625,7 @@ function PersonalSettings({
     initial,
     supportsChannelModel,
     supportsChatMode,
+    supportsArchive,
   );
   const prevInitialSig = useRef(initialSig);
   const pendingOwnEchoes = useRef<string[]>([]);
@@ -602,7 +682,12 @@ function PersonalSettings({
       autoSave.cancelPending();
       return;
     }
-    const payload = buildPayload(next, supportsChannelModel, supportsChatMode);
+    const payload = buildPayload(
+      next,
+      supportsChannelModel,
+      supportsChatMode,
+      supportsArchive,
+    );
     autoSave.schedule(payload, JSON.stringify(payload), mode);
   }
 
@@ -1142,6 +1227,38 @@ function PersonalSettings({
           </SettingsRow>
         )}
       </SettingsGroup>
+      {supportsArchive && (
+        <LarkxArchiveSection
+          pluginId={pluginId}
+          archive={settings.archive ?? defaultArchiveSettings()}
+          stats={archiveStats}
+          watchedText={draft.archiveWatched}
+          excludedText={draft.archiveExcluded}
+          watchedInvalid={validation.archiveWatchedInvalid}
+          excludedInvalid={validation.archiveExcludedInvalid}
+          agents={agents}
+          onChangeArchive={(patch, mode) =>
+            set(
+              {
+                archive: {
+                  ...(settings.archive ?? defaultArchiveSettings()),
+                  ...patch,
+                },
+              },
+              mode,
+            )
+          }
+          onChangeWatched={(archiveWatched) =>
+            updateDraft({ ...draft, archiveWatched }, "debounced")
+          }
+          onChangeExcluded={(archiveExcluded) =>
+            updateDraft({ ...draft, archiveExcluded }, "debounced")
+          }
+          onFlush={() => autoSave.flush()}
+          onKeyDown={flushOnEnter}
+          onCleared={refresh}
+        />
+      )}
       {autoSave.saving && (
         <p role="status" className="text-xs text-muted-foreground">
           {t("common.saving")}

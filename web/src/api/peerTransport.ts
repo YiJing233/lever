@@ -1083,6 +1083,7 @@ export async function peerApi<T>(
       pathname === "/skills/scope" ||
       pathname === "/tasks/board/references" ||
       pathname === "/tasks/notes/references" ||
+      pathname === "/references/resources" ||
       pathname === "/remote" ||
       /^\/(agents|projects)\/[^/]+\/(working-copies|worktrees)/.test(pathname) ||
       pathname.startsWith("/channels/feishu/"))

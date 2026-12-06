@@ -132,6 +132,7 @@ const leverSources = new Set([
   "noteTask",
   "externalTask",
   "automationTask",
+  "externalContext",
   "agent",
 ]);
 

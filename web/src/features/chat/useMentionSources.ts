@@ -1,8 +1,13 @@
 import { useMemo } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { api, fetchLocalOverview } from "@/api/client";
-import type { Overview, Reference, RemoteAgentTarget } from "@/api/types.gen";
+import type {
+  Overview,
+  Reference,
+  RemoteAgentTarget,
+  ResourceReferenceGroup,
+} from "@/api/types.gen";
 import { displayChatTitle } from "./conversationTitle";
 import { searchComposerOptions } from "./composerSearch";
 
@@ -41,6 +46,24 @@ export function useMentionSources(
       api<Reference[]>("/tasks/board/references", undefined, "GET", signal),
     enabled,
     subscribed: enabled,
+    retry: false,
+  });
+  const trimmedQuery = query.trim();
+  const resources = useQuery({
+    queryKey: ["resource-references", trimmedQuery],
+    queryFn: ({ signal }) => {
+      const qs = new URLSearchParams({ limit: "25" });
+      if (trimmedQuery) qs.set("q", trimmedQuery);
+      return api<ResourceReferenceGroup[]>(
+        `/references/resources?${qs.toString()}`,
+        undefined,
+        "GET",
+        signal,
+      );
+    },
+    enabled,
+    subscribed: enabled,
+    placeholderData: keepPreviousData,
     retry: false,
   });
   const groups = useMemo(() => {
@@ -112,6 +135,22 @@ export function useMentionSources(
       return { label, options: searchComposerOptions(options, query) };
     }
     const noteRefs = notes.data ?? [];
+    const resourceGroups = (resources.data ?? [])
+      .filter((entry) => entry.references?.length > 0)
+      .map((entry) => ({
+        label: entry.label || t("composer.externalContextGroup"),
+        options: entry.references.map((reference) => ({
+          id: `${reference.kind}:${reference.id}`,
+          name: reference.name || entry.label || t("composer.externalContextTitle"),
+          description: reference.description || "",
+          reference: reference.name
+            ? reference
+            : {
+                ...reference,
+                name: entry.label || t("composer.externalContextTitle"),
+              },
+        })),
+      }));
     return [
       group(t("composer.conversationsGroup"), conversations),
       group(t("composer.workItemsGroup"), [
@@ -122,6 +161,7 @@ export function useMentionSources(
         t("composer.notesGroup"),
         noteRefs.filter((ref) => ref.kind === "note"),
       ),
+      ...resourceGroups,
       group(t("composer.collaboratorsGroup"), collaborators),
     ];
   }, [
@@ -133,7 +173,8 @@ export function useMentionSources(
     overview.data,
     board.data,
     notes.data,
+    resources.data,
     t,
   ]);
-  return { groups, queries: [overview, board, notes] };
+  return { groups, queries: [overview, board, notes, resources] };
 }

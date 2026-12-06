@@ -330,6 +330,26 @@ export interface PersonalChannelRoute {
   enabled: boolean;
   selection?: Selection; // nil follows the Agent's current profile.
 }
+export interface PersonalChannelArchiveSettings {
+  enabled: boolean;
+  mentions: boolean;
+  includeAll: boolean;
+  directMessages: boolean;
+  myReplies: boolean;
+  watchedChats?: string[];
+  excludedChats?: string[];
+  retentionDays?: number /* int */;
+  contextBefore?: number /* int */;
+  contextAfter?: number /* int */;
+}
+export interface PersonalChannelArchiveStats {
+  enabled: boolean;
+  messages: number /* int64 */;
+  threads: number /* int64 */;
+  watchedThreads: number /* int64 */;
+  latestMessageAt?: number /* int64 */;
+  sizeBytes?: number /* int64 */;
+}
 export interface PersonalChannelSettings {
   routes: PersonalChannelRoute[];
   chatIds: string[];
@@ -339,6 +359,7 @@ export interface PersonalChannelSettings {
   prompt: string;
   signature: string;
   contextLimit: number /* int */;
+  archive?: PersonalChannelArchiveSettings;
 }
 export interface PersonalChannelView {
   settings: PersonalChannelSettings;
@@ -347,6 +368,7 @@ export interface PersonalChannelView {
   account?: string;
   qr?: string;
   last?: PersonalChannelReceipt;
+  archiveStats?: PersonalChannelArchiveStats;
 }
 export interface PersonalChannelReceipt {
   command: string;
@@ -635,6 +657,102 @@ export interface PluginStorageEntry {
   key: string;
   value: string;
   updatedAt: number /* int64 */;
+}
+
+//////////
+// source: resources.go
+
+/**
+ * ResourceSourceContribution declares a read-only plugin resource source that
+ * powers composer @ references and scoped `lever resources` CLI queries.
+ */
+export interface ResourceSourceContribution {
+  id: string;
+  name: string;
+  description?: string;
+  groupLabel?: string;
+  driver?: string;
+  command?: string;
+  skill?: string;
+}
+/**
+ * ResourceSourceInfo describes an enabled plugin resource source and its readiness.
+ */
+export interface ResourceSourceInfo {
+  id: string;
+  pluginId: string;
+  contributionId: string;
+  name: string;
+  description?: string;
+  groupLabel?: string;
+  ready: boolean;
+  reason?: string;
+  stats?: { [key: string]: unknown };
+}
+/**
+ * ResourceQueryInput requests a bounded read-only listing or search from a resource source.
+ */
+export interface ResourceQueryInput {
+  source: string;
+  query?: string;
+  params?: { [key: string]: unknown };
+  limit?: number /* int */;
+  offset?: number /* int */;
+}
+/**
+ * ResourceItem is a compact match returned by a resource source query.
+ */
+export interface ResourceItem {
+  id: string;
+  itemId: string;
+  source: string;
+  title: string;
+  description?: string;
+  summary?: string;
+  url?: string;
+  updatedAt?: number /* int64 */;
+  meta?: { [key: string]: unknown };
+}
+/**
+ * ResourceQueryResult returns paginated matches from a resource source.
+ */
+export interface ResourceQueryResult {
+  source: string;
+  items: ResourceItem[];
+  total?: number /* int */;
+  hasMore?: boolean;
+  untrusted?: boolean;
+  note?: string;
+}
+/**
+ * ResourceReadInput requests the paged text content of a single resource item.
+ */
+export interface ResourceReadInput {
+  id: string;
+  offset?: number /* int */;
+  limit?: number /* int */;
+}
+/**
+ * ResourceDocument contains read-only content of a referenced or queried resource item.
+ */
+export interface ResourceDocument {
+  id: string;
+  source: string;
+  title: string;
+  text: string;
+  url?: string;
+  updatedAt?: number /* int64 */;
+  nextOffset?: number /* int */;
+  untrusted?: boolean;
+  meta?: { [key: string]: unknown };
+}
+/**
+ * ResourceReferenceGroup groups composer @ reference suggestions from one resource source.
+ */
+export interface ResourceReferenceGroup {
+  source: string;
+  label: string;
+  references: Reference[];
 }
 
 //////////
@@ -2485,6 +2603,7 @@ export interface PluginContributions {
   taskSources?: TaskSourceContribution[];
   channels?: ChannelContribution[];
   eventSources?: EventSourceContribution[];
+  resourceSources?: ResourceSourceContribution[];
   views?: ViewContribution[];
 }
 export interface EventSourceContribution {

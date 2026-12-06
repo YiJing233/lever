@@ -41,6 +41,7 @@ test("PLUGIN_KIND_ORDER places channels first and providers last", () => {
     "views",
     "taskSources",
     "eventSources",
+    "resourceSources",
     "providers",
   ]);
 });
