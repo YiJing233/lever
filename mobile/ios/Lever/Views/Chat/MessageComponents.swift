@@ -64,6 +64,9 @@ struct RunTurnView: View, Equatable {
     var onInspectCreatedAgent: ((CreatedAgentRef) -> Void)? = nil
     var onOpenCreatedTopic: ((CreatedTopicRef) -> Void)? = nil
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.leverTimelineBeginInlineResize) private var beginInlineResize
+
     @State private var showChanges = false
     @State private var showTools = false
     @State private var expandedToolIds: Set<String> = []
@@ -217,9 +220,11 @@ struct RunTurnView: View, Equatable {
                     .accessibilityLabel("复制步骤内容")
                 }
                 if canExpand {
-                    Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                    Image(systemName: "chevron.down")
                         .font(.system(size: 9.5, weight: .semibold))
                         .foregroundStyle(LeverTheme.inkTertiary)
+                        .rotationEffect(.degrees(isExpanded ? 180 : 0))
+                        .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: isExpanded)
                 }
             }
             if !detail.isEmpty {
@@ -247,12 +252,11 @@ struct RunTurnView: View, Equatable {
         .onTapGesture {
             guard canExpand else { return }
             Haptics.light()
-            withAnimation(.easeInOut(duration: 0.16)) {
-                if isExpanded {
-                    expandedToolIds.remove(item.id)
-                } else {
-                    expandedToolIds.insert(item.id)
-                }
+            beginInlineResize()
+            if isExpanded {
+                expandedToolIds.remove(item.id)
+            } else {
+                expandedToolIds.insert(item.id)
             }
         }
     }
@@ -281,6 +285,7 @@ struct RunTurnView: View, Equatable {
                 .foregroundStyle(LeverTheme.inkTertiary)
             Spacer()
             Button("重试") {
+                beginInlineResize(awaitsAsyncContent: true)
                 onLoadSteps?(run.id)
             }
             .font(.system(size: 11.5, weight: .medium))
@@ -443,16 +448,19 @@ struct RunTurnView: View, Equatable {
                         if breakdown.hasCollapsibleWork {
                             Button {
                                 let nextOpen = !showTools
-                                withAnimation(.easeInOut(duration: 0.18)) {
-                                    showTools = nextOpen
-                                }
-                                if nextOpen && breakdown.needsLazyStepsLoad {
+                                let needsLazy = nextOpen && breakdown.needsLazyStepsLoad
+                                beginInlineResize(awaitsAsyncContent: needsLazy)
+                                showTools = nextOpen
+                                if needsLazy {
                                     onLoadSteps?(run.id)
                                 }
                             } label: {
                                 HStack(spacing: 6) {
-                                    Image(systemName: showTools ? "chevron.down" : "chevron.right")
+                                    Image(systemName: "chevron.right")
                                         .font(.system(size: 10, weight: .semibold))
+                                        .frame(width: 10, height: 10)
+                                        .rotationEffect(.degrees(showTools ? 90 : 0))
+                                        .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: showTools)
                                     if let timing = runTiming {
                                         RunElapsedDurationView(timing: timing)
                                             .font(.system(size: 12, weight: .medium))
@@ -808,7 +816,7 @@ struct RunTurnView: View, Equatable {
                 requestCardView(for: req)
             }
         }
-        .animation(.easeOut(duration: 0.22), value: structuralMotionKey(for: breakdown))
+        .animation(showTools ? nil : .easeOut(duration: 0.22), value: structuralMotionKey(for: breakdown))
         .environment(
             \.leverMarkdownMedia,
             MarkdownMediaLoader(
@@ -1277,6 +1285,9 @@ struct RequestActionCard: View {
     let onSubmit: (RequestAnswer?, Bool) -> Void
     var onCancelTimeout: (() -> Void)? = nil
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.leverTimelineBeginInlineResize) private var beginInlineResize
+
     @State private var selectedOptions: [String: [String]] = [:]
     @State private var customAnswers: [String: String] = [:]
     @State private var initializedDefaults = false
@@ -1424,9 +1435,8 @@ struct RequestActionCard: View {
         return VStack(alignment: .leading, spacing: 0) {
             Button {
                 Haptics.light()
-                withAnimation(.easeOut(duration: 0.18)) {
-                    expandedResolved.toggle()
-                }
+                beginInlineResize()
+                expandedResolved.toggle()
             } label: {
                 VStack(alignment: .leading, spacing: 5) {
                     HStack(spacing: 6) {
@@ -1471,6 +1481,7 @@ struct RequestActionCard: View {
                             .font(.system(size: 10.5, weight: .semibold))
                             .foregroundStyle(LeverTheme.inkTertiary)
                             .rotationEffect(.degrees(expandedResolved ? 180 : 0))
+                            .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: expandedResolved)
                     }
 
                     if !expandedResolved {

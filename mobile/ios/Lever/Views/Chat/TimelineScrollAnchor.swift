@@ -57,6 +57,182 @@ final class TimelineHeightStore {
     }
 }
 
+// MARK: - Streaming Scroll Anchor & Bottom-Follow Policy
+
+/// Pure, UIKit-independent scroll anchoring and bottom-follow state machine shared by
+/// `TimelineCollectionLayout` and `TimelineCollectionViewController`.
+///
+/// Design invariants (aligned with Lever Web's TanStack Virtual `anchorTo: "end"` / #1218
+/// and `use-stick-to-bottom`):
+/// 1. **Bottom-follow only when pinned & idle**: auto-follow tracks content height growth
+///    exclusively when `following == true` and the user is neither touching nor scrolling.
+/// 2. **First-measure vs. re-measure anchor rule when unpinned**:
+///    - First measurement (`wasUnmeasured == true`, estimate -> actual) compensates items
+///      whose top is above the viewport edge (or crossed upward above an already-measured
+///      visible turn during a fast flick), preventing history jumps when scrolling up.
+///    - Subsequent re-measurement (`wasUnmeasured == false`, e.g. streaming text growth,
+///      async Markdown completion, expanding tool steps) compensates **only** items strictly
+///      above the viewport (`maxY <= visibleTop + 1`). Items straddling `visibleTop`
+///      (`minY < visibleTop < maxY`) keep their top origin fixed so bottom growth never
+///      drags the user's reading line downward.
+/// 3. **Intent-driven hysteresis**:
+///    - Any upward user drag beyond `upwardUnpinTravel` (accumulated across frames so slow
+///      120Hz drags unpin reliably) immediately breaks bottom-follow, ignoring rebound from
+///      bottom rubber-band overscroll.
+///    - Re-pinning requires scrolling back **down** within `bottomPinThreshold`, landing
+///      flush at the bottom edge (`flushBottomTolerance`), fitting within one viewport, or
+///      an explicit jump/send action.
+enum TimelineScrollPolicy {
+    static let bottomPinThreshold: CGFloat = 20
+    static let flushBottomTolerance: CGFloat = 2
+    static let upwardUnpinTravel: CGFloat = 4
+    static let downwardIntentTravel: CGFloat = 4
+    static let velocityIntentThreshold: CGFloat = 60
+
+    static func effectiveUpwardDeltaY(
+        userDeltaY: CGFloat,
+        offsetY: CGFloat,
+        maxOffsetY: CGFloat
+    ) -> CGFloat {
+        guard userDeltaY < 0, offsetY < maxOffsetY else { return 0 }
+        let previousOffsetY = offsetY - userDeltaY
+        if previousOffsetY > maxOffsetY {
+            return offsetY - maxOffsetY
+        }
+        return userDeltaY
+    }
+
+    enum SelfSizingCompensationMode: Equatable {
+        case anchoredItem(itemIndex: Int, anchorIndex: Int)
+        case programmaticBottomGlide
+        case preserveReadingPosition(isScrollingUp: Bool, isRecentlyTapped: Bool, hasMeasuredVisibleItemBelow: Bool)
+        case followingBottom
+    }
+
+    static func shouldCompensateAboveResize(
+        originalMinY: CGFloat,
+        originalMaxY: CGFloat,
+        visibleTop: CGFloat,
+        wasUnmeasured: Bool,
+        mode: SelfSizingCompensationMode
+    ) -> Bool {
+        let topEdge = visibleTop + 1
+        let strictlyAbove = originalMaxY <= topEdge
+        let startsAbove = originalMinY < topEdge
+
+        switch mode {
+        case .anchoredItem(let itemIndex, let anchorIndex):
+            return itemIndex < anchorIndex
+
+        case .programmaticBottomGlide:
+            return strictlyAbove || (wasUnmeasured && startsAbove)
+
+        case .preserveReadingPosition(let isScrollingUp, let isRecentlyTapped, let hasMeasuredVisibleItemBelow):
+            if isRecentlyTapped && !strictlyAbove {
+                return false
+            }
+            if strictlyAbove {
+                return true
+            }
+            if wasUnmeasured {
+                return startsAbove || (isScrollingUp && visibleTop > 1.0 && hasMeasuredVisibleItemBelow)
+            }
+            return false
+
+        case .followingBottom:
+            return false
+        }
+    }
+}
+
+struct TimelineFollowTracker: Equatable {
+    enum UserScrollIntent: Equatable {
+        case neutral
+        case awayFromBottom
+        case towardBottom
+    }
+
+    private(set) var intent: UserScrollIntent = .neutral
+    private(set) var directionalTravelY: CGFloat = 0
+
+    mutating func beginGesture() {
+        reset()
+    }
+
+    mutating func reset() {
+        intent = .neutral
+        directionalTravelY = 0
+    }
+
+    mutating func recordUserScroll(
+        userDeltaY: CGFloat,
+        offsetY: CGFloat,
+        minOffsetY: CGFloat,
+        maxOffsetY: CGFloat,
+        panVelocityY: CGFloat?,
+        currentlyFollowing: Bool
+    ) -> Bool {
+        guard maxOffsetY > minOffsetY + 0.5 else {
+            return true
+        }
+        let distanceFromBottom = max(0, maxOffsetY - offsetY)
+        let effectiveUpwardDelta = TimelineScrollPolicy.effectiveUpwardDeltaY(
+            userDeltaY: userDeltaY,
+            offsetY: offsetY,
+            maxOffsetY: maxOffsetY
+        )
+
+        if effectiveUpwardDelta < -0.05 {
+            directionalTravelY = min(0, directionalTravelY) + effectiveUpwardDelta
+            if directionalTravelY <= -TimelineScrollPolicy.upwardUnpinTravel
+                || (panVelocityY ?? 0) > TimelineScrollPolicy.velocityIntentThreshold {
+                intent = .awayFromBottom
+            }
+        } else if userDeltaY > 0.05 {
+            directionalTravelY = max(0, directionalTravelY) + userDeltaY
+            if directionalTravelY >= TimelineScrollPolicy.downwardIntentTravel
+                || (panVelocityY ?? 0) < -TimelineScrollPolicy.velocityIntentThreshold {
+                intent = .towardBottom
+            }
+        }
+
+        if intent == .awayFromBottom {
+            return false
+        }
+        if distanceFromBottom <= TimelineScrollPolicy.flushBottomTolerance {
+            return true
+        }
+        if distanceFromBottom <= TimelineScrollPolicy.bottomPinThreshold {
+            return intent == .towardBottom ? true : currentlyFollowing
+        }
+        return false
+    }
+
+    mutating func settle(
+        minOffsetY: CGFloat,
+        maxOffsetY: CGFloat,
+        offsetY: CGFloat,
+        currentlyFollowing: Bool
+    ) -> Bool {
+        let previousIntent = intent
+        reset()
+        guard maxOffsetY > minOffsetY + 0.5 else {
+            return true
+        }
+        let distanceFromBottom = max(0, maxOffsetY - offsetY)
+        if distanceFromBottom <= TimelineScrollPolicy.flushBottomTolerance {
+            return true
+        }
+        if previousIntent == .awayFromBottom {
+            return false
+        }
+        if distanceFromBottom <= TimelineScrollPolicy.bottomPinThreshold {
+            return previousIntent == .towardBottom ? true : currentlyFollowing
+        }
+        return false
+    }
+}
+
 // MARK: - Anchor-Locked Single-Column Timeline Layout
 
 /// Single-column upright chat timeline layout engineered for zero-jump scrolling:
@@ -93,13 +269,20 @@ final class TimelineCollectionLayout: UICollectionViewLayout {
 
     private var recentlyTappedID: String? = nil
     private var recentlyTappedUntil: ContinuousClock.Instant? = nil
+    private var inlineResizeID: String? = nil
+    private var inlineResizeUntil: ContinuousClock.Instant? = nil
 
     private(set) var headerFrame: CGRect = .zero
     private(set) var frames: [CGRect] = []
     private(set) var indexByID: [String: Int] = [:]
     private(set) var totalHeight: CGFloat = 0
     private var lastPreparedWidth: CGFloat = 0
+    private var lastPreparedBucketKey: String = ""
+    private var measuredItemIDs: Set<String> = []
+    private var fallbackHeights: [String: CGFloat] = [:]
     private var unconsumedOffsetAdjustmentY: CGFloat = 0
+    private var pendingBottomPinVerification: Bool = false
+    private var pendingInlineResizeFollowSync: Bool = false
 
     var onLayoutMetricsUpdated: (() -> Void)?
     var onProgrammaticAboveHeightShift: ((CGFloat) -> Void)?
@@ -114,9 +297,61 @@ final class TimelineCollectionLayout: UICollectionViewLayout {
         return value
     }
 
+    func consumeBottomPinVerification() -> Bool {
+        let value = pendingBottomPinVerification
+        pendingBottomPinVerification = false
+        return value
+    }
+
+    func consumeInlineResizeFollowSync() -> Bool {
+        let value = pendingInlineResizeFollowSync
+        pendingInlineResizeFollowSync = false
+        return value
+    }
+
+    func resetTransientAdjustments() {
+        unconsumedOffsetAdjustmentY = 0
+        pendingBottomPinVerification = false
+        pendingInlineResizeFollowSync = false
+        clearInlineResize()
+    }
+
+    private func hasMeasuredVisibleItemBelow(index: Int, visibleBottom: CGFloat) -> Bool {
+        let next = index + 1
+        guard next < frames.count, frames.count == itemIDs.count else { return false }
+        for i in next..<frames.count {
+            if frames[i].minY >= visibleBottom {
+                break
+            }
+            if measuredItemIDs.contains(itemIDs[i]) {
+                return true
+            }
+        }
+        return false
+    }
+
     func markRecentlyTapped(itemID: String) {
         recentlyTappedID = itemID
         recentlyTappedUntil = ContinuousClock.now.advanced(by: .milliseconds(650))
+    }
+
+    func markInlineResize(itemID: String, duration: Duration) {
+        inlineResizeID = itemID
+        inlineResizeUntil = ContinuousClock.now.advanced(by: duration)
+        markRecentlyTapped(itemID: itemID)
+    }
+
+    func clearInlineResize() {
+        inlineResizeID = nil
+        inlineResizeUntil = nil
+    }
+
+    private func isInlineResizing(itemID: String) -> Bool {
+        guard inlineResizeID == itemID, let until = inlineResizeUntil else { return false }
+        if ContinuousClock.now < until { return true }
+        inlineResizeID = nil
+        inlineResizeUntil = nil
+        return false
     }
 
     private func isRecentlyTapped(itemID: String) -> Bool {
@@ -187,8 +422,19 @@ final class TimelineCollectionLayout: UICollectionViewLayout {
         }
 
         let heightStore = TimelineHeightStore.shared
+        let bucketKey = "\(conversationKey)|\(Int(width.rounded()))"
+        if bucketKey != lastPreparedBucketKey {
+            lastPreparedBucketKey = bucketKey
+            measuredItemIDs.removeAll(keepingCapacity: true)
+            fallbackHeights.removeAll(keepingCapacity: true)
+        }
         for (idx, id) in itemIDs.enumerated() {
-            let h = heightStore.height(for: id, conversationKey: conversationKey, width: width) ?? defaultEstimatedHeight
+            let cached = heightStore.height(for: id, conversationKey: conversationKey, width: width)
+                ?? fallbackHeights[id]
+            if cached != nil {
+                measuredItemIDs.insert(id)
+            }
+            let h = cached ?? defaultEstimatedHeight
             frames.append(CGRect(x: horizontalInset, y: y, width: width, height: h))
             indexByID[id] = idx
             y += h + interItemSpacing
@@ -298,12 +544,24 @@ final class TimelineCollectionLayout: UICollectionViewLayout {
         guard newHeight > 1, abs(delta) > 0.5 else { return context }
 
         let heightStore = TimelineHeightStore.shared
-        let wasUnmeasured = heightStore.height(for: id, conversationKey: conversationKey, width: width) == nil
+        let storedHeight = heightStore.height(for: id, conversationKey: conversationKey, width: width)
+        let wasUnmeasured = (storedHeight == nil) && !measuredItemIDs.contains(id)
         heightStore.setHeight(newHeight, for: id, conversationKey: conversationKey, width: width)
+        measuredItemIDs.insert(id)
+        if conversationKey.isEmpty {
+            fallbackHeights[id] = newHeight
+        }
 
         // Update cached frames and total height immediately so multiple self-sizing passes
         // within a single layout cycle never compound stale deltas.
+        let insetTop = cv.adjustedContentInset.top
+        let insetBottom = cv.adjustedContentInset.bottom
+        let minOffsetY = -insetTop
+        let currentOffsetY = cv.contentOffset.y
+        let visibleTop = currentOffsetY + insetTop
+        let visibleBottom = currentOffsetY + cv.bounds.height - insetBottom
         let originalFrame = frames[idx]
+        let hasMeasuredBelow = hasMeasuredVisibleItemBelow(index: idx, visibleBottom: visibleBottom)
         frames[idx].size.height = newHeight
         if idx + 1 < frames.count {
             for i in (idx + 1)..<frames.count {
@@ -312,40 +570,35 @@ final class TimelineCollectionLayout: UICollectionViewLayout {
         }
         totalHeight = max(0, totalHeight + delta)
 
-        let insetTop = cv.adjustedContentInset.top
-        let insetBottom = cv.adjustedContentInset.bottom
-        let minOffsetY = -insetTop
-        let currentOffsetY = cv.contentOffset.y
-        let visibleTop = currentOffsetY + insetTop
         let newMaxOffsetY = max(minOffsetY, totalHeight - cv.bounds.height + insetBottom)
+        let isActivelyInteracting = isUserInteracting || cv.isTracking || cv.isDragging || cv.isDecelerating
 
-        var shouldCompensateAbove = false
-        var shouldShiftProgrammaticStart = false
+        let isInlineResize = isInlineResizing(itemID: id) && originalFrame.maxY > visibleTop + 1
+        let isTapped = isInlineResize || isRecentlyTapped(itemID: id)
+
+        let compensationMode: TimelineScrollPolicy.SelfSizingCompensationMode
         if let anchorID = activeAnchorID, let anchorIdx = indexByID[anchorID] {
-            shouldCompensateAbove = idx < anchorIdx
+            compensationMode = .anchoredItem(itemIndex: idx, anchorIndex: anchorIdx)
         } else if isProgrammaticAnimating && isFollowingBottom {
-            if originalFrame.minY < visibleTop + 1 {
-                shouldCompensateAbove = true
-                shouldShiftProgrammaticStart = true
-            }
-        } else if !isFollowingBottom || isUserInteracting {
-            if isRecentlyTapped(itemID: id) && originalFrame.maxY > visibleTop + 1 {
-                // User explicitly tapped inside a visible cell (e.g. expanding tool steps):
-                // grow naturally downward from the tap point.
-                shouldCompensateAbove = false
-            } else if originalFrame.maxY <= visibleTop + 1 {
-                // Completely above the readable viewport: always compensate.
-                shouldCompensateAbove = true
-            } else if originalFrame.minY < visibleTop + 1 {
-                // Straddling the top edge (entering from top while scrolling up): keep bottom locked.
-                shouldCompensateAbove = true
-            } else if wasUnmeasured && isScrollingUp && visibleTop > 1.0 {
-                // High-velocity upward scroll crossed an unmeasured cell's top in one frame:
-                // anchor its bottom so already-measured visible messages below never jump,
-                // unless we have already arrived at the very top of the timeline (e.g. status-bar scroll-to-top).
-                shouldCompensateAbove = true
-            }
+            compensationMode = .programmaticBottomGlide
+        } else if !isFollowingBottom || isActivelyInteracting || isInlineResize {
+            compensationMode = .preserveReadingPosition(
+                isScrollingUp: isScrollingUp,
+                isRecentlyTapped: isTapped,
+                hasMeasuredVisibleItemBelow: hasMeasuredBelow
+            )
+        } else {
+            compensationMode = .followingBottom
         }
+
+        let shouldCompensateAbove = TimelineScrollPolicy.shouldCompensateAboveResize(
+            originalMinY: originalFrame.minY,
+            originalMaxY: originalFrame.maxY,
+            visibleTop: visibleTop,
+            wasUnmeasured: wasUnmeasured,
+            mode: compensationMode
+        )
+        let shouldShiftProgrammaticStart = (compensationMode == .programmaticBottomGlide) && shouldCompensateAbove
 
         if shouldCompensateAbove {
             let desiredOffsetY = max(minOffsetY, currentOffsetY + delta)
@@ -357,13 +610,29 @@ final class TimelineCollectionLayout: UICollectionViewLayout {
                     onProgrammaticAboveHeightShift?(adjustment)
                 }
             }
-        } else if isFollowingBottom && !isUserInteracting && !isProgrammaticAnimating {
+        } else if compensationMode == .followingBottom {
+            pendingBottomPinVerification = true
             if newMaxOffsetY > minOffsetY + 0.5 || currentOffsetY > newMaxOffsetY + 0.5 {
                 let adjustment = newMaxOffsetY - currentOffsetY
                 if abs(adjustment) > 0.5 {
                     context.contentOffsetAdjustment = CGPoint(x: 0, y: adjustment)
                     unconsumedOffsetAdjustmentY += adjustment
                 }
+            }
+        } else {
+            if isInlineResize {
+                pendingInlineResizeFollowSync = true
+                if delta > 0 && newMaxOffsetY - currentOffsetY > TimelineScrollPolicy.flushBottomTolerance {
+                    isFollowingBottom = false
+                    pendingBottomPinVerification = false
+                }
+            }
+            if !isActivelyInteracting && currentOffsetY > newMaxOffsetY + 0.5 {
+                let adjustment = newMaxOffsetY - currentOffsetY
+                context.contentOffsetAdjustment = CGPoint(x: 0, y: adjustment)
+                unconsumedOffsetAdjustmentY += adjustment
+            } else {
+                context.contentOffsetAdjustment = .zero
             }
         }
 
@@ -533,6 +802,24 @@ final class TimelineTopHeaderView: UICollectionReusableView {
     }
 }
 
+// MARK: - Inline Row Resize Anchoring Action
+
+/// Notifies the enclosing timeline collection view that a visible row is about to expand or
+/// collapse inline (e.g. execution steps, tool detail cards, resolved question cards) so the
+/// layout keeps the tapped row's top edge pinned in place instead of sticking to the bottom edge,
+/// and avoids treating the button tap as a blank-area keyboard dismissal.
+struct TimelineInlineResizeAction: Sendable {
+    let handler: @MainActor @Sendable (_ awaitsAsyncContent: Bool) -> Void
+
+    @MainActor func callAsFunction(awaitsAsyncContent: Bool = false) {
+        handler(awaitsAsyncContent)
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var leverTimelineBeginInlineResize = TimelineInlineResizeAction { _ in }
+}
+
 // MARK: - SwiftUI Environment Snapshot Forwarded into UIHostingConfiguration
 
 private struct ForwardedTimelineEnvironment {
@@ -552,9 +839,23 @@ private struct ForwardedTimelineEnvironment {
 /// current viewport and visibly float upward across adjacent messages.
 @MainActor
 private final class TimelineCollectionView: UICollectionView {
+    private(set) var isInLayoutSubviews = false
+    private(set) var isRunningAfterLayout = false
+    var onAfterLayoutSubviews: (() -> Void)?
+
     override func layoutSubviews() {
         UIView.performWithoutAnimation {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            isInLayoutSubviews = true
             super.layoutSubviews()
+            isInLayoutSubviews = false
+            CATransaction.commit()
+        }
+        if !isRunningAfterLayout {
+            isRunningAfterLayout = true
+            onAfterLayoutSubviews?()
+            isRunningAfterLayout = false
         }
     }
 }
@@ -599,7 +900,7 @@ where Item.ID == String {
     }
 
     let layout: TimelineCollectionLayout
-    let collectionView: UICollectionView
+    let collectionView: TimelineCollectionView
 
     private var currentConfig: Configuration?
     private var items: [Item] = []
@@ -635,6 +936,7 @@ where Item.ID == String {
     private var lastEmittedChrome: ChromeState? = nil
 
     // Tracking & coalescing
+    private var followTracker = TimelineFollowTracker()
     private var hasUserScrolled = false
     private var needsInitialPositioning = true
     private var lastOffsetY: CGFloat = 0
@@ -646,6 +948,7 @@ where Item.ID == String {
     private var lastAnchorRequest: Int? = nil
     private var lastAutoLoadFirstID: String? = nil
     private var lastAutoLoadAt: ContinuousClock.Instant? = nil
+    private var lastInlineResizeTriggeredAt: ContinuousClock.Instant? = nil
     private var preferAnimatedFollowUntil: ContinuousClock.Instant? = nil
     private var deferredPrependConfig: Configuration? = nil
 
@@ -717,6 +1020,9 @@ where Item.ID == String {
         layout.onProgrammaticAboveHeightShift = { [weak self] delta in
             self?.bottomScrollStartOffsetY += delta
         }
+        collectionView.onAfterLayoutSubviews = { [weak self] in
+            self?.reconcileAfterSelfSizingIfNeeded()
+        }
         applySafeAreaInsetsIfNeeded()
     }
 
@@ -778,7 +1084,7 @@ where Item.ID == String {
             )
             return
         }
-        if following || distanceFromBottom <= 40 || items.isEmpty {
+        if following || distanceFromBottom <= TimelineScrollPolicy.flushBottomTolerance || items.isEmpty {
             onSave(conversationKey, SavedTimelineScrollState(isAtBottom: true, anchorViewID: nil, anchorOffsetFromTop: 0))
             return
         }
@@ -911,6 +1217,8 @@ where Item.ID == String {
         layout.isUserInteracting = false
         layout.isProgrammaticAnimating = false
         layout.isScrollingUp = false
+        layout.resetTransientAdjustments()
+        followTracker.reset()
 
         hasUserScrolled = false
         lastLatestToken = config.latestToken
@@ -919,6 +1227,7 @@ where Item.ID == String {
         lastAnchorRequest = config.anchorRequest
         lastAutoLoadFirstID = nil
         lastAutoLoadAt = nil
+        lastInlineResizeTriggeredAt = nil
         preferAnimatedFollowUntil = nil
         farFromBottom = false
         unseen = false
@@ -981,7 +1290,7 @@ where Item.ID == String {
             }
             CATransaction.commit()
         }
-        lastOffsetY = collectionView.contentOffset.y
+        syncObservedOffset()
         syncFarFromBottomIfNeeded()
     }
 
@@ -1142,7 +1451,7 @@ where Item.ID == String {
             CATransaction.commit()
         }
 
-        lastOffsetY = collectionView.contentOffset.y
+        syncObservedOffset()
         refreshVisibleTopHeader(config: config)
         reconfigureChangedVisibleCells(oldByID: oldByID, newItems: newItems, config: config)
         TimelineHeightStore.shared.prune(conversationKey: conversationKey, retaining: newIDSet)
@@ -1219,7 +1528,7 @@ where Item.ID == String {
         if let cfg = currentConfig {
             refreshVisibleTopHeader(config: cfg)
         }
-        lastOffsetY = collectionView.contentOffset.y
+        syncObservedOffset()
     }
 
     private func reconfigureChangedVisibleCells(oldItems: [Item], newItems: [Item], config: Configuration) {
@@ -1263,7 +1572,7 @@ where Item.ID == String {
             collectionView.layoutIfNeeded()
             CATransaction.commit()
         }
-        lastOffsetY = collectionView.contentOffset.y
+        syncObservedOffset()
     }
 
     private func configureCell(_ cell: TimelineRowCell, at index: Int, item: Item, config: Configuration) {
@@ -1271,15 +1580,27 @@ where Item.ID == String {
         cell.lastRenderedSnapshot = item
         cell.lastEnvVersion = envVersion
         let env = config.environment
+        let itemID = item.id
         let rowView = config.rowContent(index, item)
+        let beginResize = TimelineInlineResizeAction { [weak self] awaitsAsync in
+            self?.beginInlineResize(for: itemID, awaitsAsyncContent: awaitsAsync)
+        }
         cell.contentConfiguration = UIHostingConfiguration {
             rowView
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .id(item.id)
+                .frame(maxWidth: .infinity, alignment: .topLeading)
+                .id(itemID)
                 .environment(\.openURL, env.openURL)
                 .environment(\.leverPreviewImage, env.leverPreviewImage)
+                .environment(\.leverTimelineBeginInlineResize, beginResize)
         }
         .margins(.all, 0)
+    }
+
+    private func beginInlineResize(for itemID: String, awaitsAsyncContent: Bool) {
+        lastInlineResizeTriggeredAt = ContinuousClock.now
+        let ttl: Duration = awaitsAsyncContent ? .seconds(12) : .milliseconds(750)
+        layout.markInlineResize(itemID: itemID, duration: ttl)
+        cancelProgrammaticAnimation()
     }
 
     private func refreshVisibleTopHeader(config: Configuration) {
@@ -1369,6 +1690,67 @@ where Item.ID == String {
         }
     }
 
+    private func syncObservedOffset() {
+        _ = layout.consumeOffsetAdjustmentY()
+        lastOffsetY = collectionView.contentOffset.y
+    }
+
+    private func reconcileAfterSelfSizingIfNeeded() {
+        let shouldSyncInlineResize = layout.consumeInlineResizeFollowSync()
+        let shouldVerifyBottomPin = layout.consumeBottomPinVerification()
+
+        if shouldSyncInlineResize {
+            let clampedY = max(minOffsetY, min(maxOffsetY, collectionView.contentOffset.y))
+            if !isUserScrolling && abs(collectionView.contentOffset.y - clampedY) > 0.5 {
+                UIView.performWithoutAnimation {
+                    CATransaction.begin()
+                    CATransaction.setDisableActions(true)
+                    collectionView.contentOffset = CGPoint(x: collectionView.contentOffset.x, y: clampedY)
+                    CATransaction.commit()
+                }
+            }
+            if !isUserScrolling,
+               !layout.isProgrammaticAnimating,
+               !needsInitialPositioning,
+               layout.activeAnchorID == nil,
+               currentConfig?.holdBottomFollow != true,
+               !items.isEmpty {
+                let nextFollowing = distanceFromBottom <= TimelineScrollPolicy.flushBottomTolerance
+                if following != nextFollowing || layout.isFollowingBottom != nextFollowing {
+                    following = nextFollowing
+                    layout.isFollowingBottom = nextFollowing
+                    if nextFollowing && unseen {
+                        unseen = false
+                    }
+                    emitChromeState()
+                }
+            }
+            syncObservedOffset()
+            syncFarFromBottomIfNeeded()
+        }
+
+        guard shouldVerifyBottomPin,
+              following,
+              !isUserScrolling,
+              !layout.isProgrammaticAnimating,
+              !needsInitialPositioning,
+              layout.activeAnchorID == nil,
+              currentConfig?.holdBottomFollow != true,
+              !items.isEmpty else {
+            return
+        }
+        let targetY = maxOffsetY > minOffsetY + 0.5 ? maxOffsetY : minOffsetY
+        guard abs(collectionView.contentOffset.y - targetY) > 0.5 else { return }
+        UIView.performWithoutAnimation {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            collectionView.contentOffset = CGPoint(x: collectionView.contentOffset.x, y: targetY)
+            CATransaction.commit()
+        }
+        syncObservedOffset()
+        syncFarFromBottomIfNeeded()
+    }
+
     private func emitChromeState() {
         let state = ChromeState(
             following: following,
@@ -1380,7 +1762,7 @@ where Item.ID == String {
         guard lastEmittedChrome != state else { return }
         lastEmittedChrome = state
         guard let callback = currentConfig?.onScrollChromeChange else { return }
-        if isApplyingConfiguration {
+        if isApplyingConfiguration || collectionView.isInLayoutSubviews || collectionView.isRunningAfterLayout {
             guard !hasScheduledChromeEmit else { return }
             hasScheduledChromeEmit = true
             DispatchQueue.main.async { [weak self] in
@@ -1410,7 +1792,7 @@ where Item.ID == String {
         suppressDecelerationSettle = true
         collectionView.setContentOffset(CGPoint(x: collectionView.contentOffset.x, y: clampedY), animated: false)
         suppressDecelerationSettle = false
-        lastOffsetY = collectionView.contentOffset.y
+        syncObservedOffset()
     }
 
     private func convergeBottomOffsetWithoutAnimation(maxPasses: Int = 8) {
@@ -1430,7 +1812,7 @@ where Item.ID == String {
             }
             CATransaction.commit()
         }
-        lastOffsetY = collectionView.contentOffset.y
+        syncObservedOffset()
     }
 
     private func hasUnmeasuredTailItems(tailCount: Int = 3) -> Bool {
@@ -1450,8 +1832,10 @@ where Item.ID == String {
         cancelAnchor(notifyFinished: true)
         cancelProgrammaticAnimation()
         stopDecelerationIfNeeded()
+        layout.clearInlineResize()
         layout.isUserInteracting = false
         layout.isScrollingUp = false
+        followTracker.reset()
         following = true
         layout.isFollowingBottom = true
         unseen = false
@@ -1589,9 +1973,11 @@ where Item.ID == String {
     private func armAnchor(targetID: String, offsetFromTop: CGFloat) {
         cancelProgrammaticAnimation()
         stopDecelerationIfNeeded()
+        layout.clearInlineResize()
         anchorVerifyTask?.cancel()
         anchorVerifyTask = nil
         layout.activeAnchorID = targetID
+        followTracker.reset()
         following = false
         layout.isFollowingBottom = false
         unseen = false
@@ -1617,7 +2003,7 @@ where Item.ID == String {
             collectionView.contentOffset = CGPoint(x: 0, y: clampedY)
             collectionView.layoutIfNeeded()
         }
-        lastOffsetY = collectionView.contentOffset.y
+        syncObservedOffset()
         syncFarFromBottomIfNeeded()
     }
 
@@ -1652,7 +2038,7 @@ where Item.ID == String {
         anchorVerifyTask = nil
         layout.activeAnchorID = nil
         revealContentIfHidden()
-        let atBottom = distanceFromBottom <= 28
+        let atBottom = distanceFromBottom <= TimelineScrollPolicy.bottomPinThreshold
         if following != atBottom {
             following = atBottom
             layout.isFollowingBottom = atBottom
@@ -1825,14 +2211,17 @@ where Item.ID == String {
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
         hasUserScrolled = true
+        layout.clearInlineResize()
         layout.isUserInteracting = true
+        syncObservedOffset()
+        followTracker.beginGesture()
         cancelProgrammaticAnimation()
         preferAnimatedFollowUntil = nil
         revealContentIfHidden()
         cancelAnchor(notifyFinished: true)
         flushDeferredPrependIfNeeded(force: true)
 
-        if distanceFromBottom > 36 && following {
+        if distanceFromBottom > TimelineScrollPolicy.bottomPinThreshold && following {
             following = false
             layout.isFollowingBottom = false
             emitChromeState()
@@ -1847,29 +2236,52 @@ where Item.ID == String {
         let userDeltaY = rawDeltaY - layoutAdjustmentY
         lastOffsetY = offsetY
 
-        if scrollView.isDragging {
-            let panVelY = scrollView.panGestureRecognizer.velocity(in: scrollView).y
-            if abs(panVelY) > 10 {
-                layout.isScrollingUp = panVelY > 0
-            } else if abs(userDeltaY) > 0.25 {
-                layout.isScrollingUp = userDeltaY < 0
-            }
-        } else if abs(userDeltaY) > 0.25 {
-            layout.isScrollingUp = userDeltaY < 0
-        }
+        let isProgrammaticPass = isApplyingConfiguration
+            || collectionView.isInLayoutSubviews
+            || suppressDecelerationSettle
+            || layout.isProgrammaticAnimating
 
-        if isUserScrolling && !suppressDecelerationSettle && !layout.isProgrammaticAnimating {
-            hasUserScrolled = true
-            if distanceFromBottom <= 28 && userDeltaY >= -2 {
-                if !following {
-                    following = true
-                    layout.isFollowingBottom = true
+        if !isProgrammaticPass {
+            let effectiveUpward = TimelineScrollPolicy.effectiveUpwardDeltaY(
+                userDeltaY: userDeltaY,
+                offsetY: offsetY,
+                maxOffsetY: maxOffsetY
+            )
+            let isInBottomOverscroll = offsetY > maxOffsetY + 0.25
+            if scrollView.isDragging {
+                let panVelY = scrollView.panGestureRecognizer.velocity(in: scrollView).y
+                if abs(panVelY) > 10 {
+                    layout.isScrollingUp = panVelY > 0 && !isInBottomOverscroll
+                } else if effectiveUpward < -0.25 {
+                    layout.isScrollingUp = true
+                } else if userDeltaY > 0.25 {
+                    layout.isScrollingUp = false
                 }
-                if unseen { unseen = false }
-            } else if userDeltaY < -2 || distanceFromBottom > 36 {
-                if following {
-                    following = false
-                    layout.isFollowingBottom = false
+            } else if effectiveUpward < -0.25 {
+                layout.isScrollingUp = true
+            } else if userDeltaY > 0.25 {
+                layout.isScrollingUp = false
+            }
+
+            if isUserScrolling {
+                hasUserScrolled = true
+                let panVelY: CGFloat? = scrollView.isDragging
+                    ? scrollView.panGestureRecognizer.velocity(in: scrollView).y
+                    : nil
+                let nextFollowing = followTracker.recordUserScroll(
+                    userDeltaY: userDeltaY,
+                    offsetY: offsetY,
+                    minOffsetY: minOffsetY,
+                    maxOffsetY: maxOffsetY,
+                    panVelocityY: panVelY,
+                    currentlyFollowing: following
+                )
+                if following != nextFollowing {
+                    following = nextFollowing
+                    layout.isFollowingBottom = nextFollowing
+                }
+                if nextFollowing && unseen {
+                    unseen = false
                 }
             }
         }
@@ -1893,6 +2305,22 @@ where Item.ID == String {
     func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
         guard !suppressDecelerationSettle, !layout.isProgrammaticAnimating else { return }
         handleScrollSettled()
+    }
+
+    func scrollViewShouldScrollToTop(_ scrollView: UIScrollView) -> Bool {
+        guard maxOffsetY > minOffsetY + 0.5 else { return true }
+        cancelProgrammaticAnimation()
+        cancelAnchor(notifyFinished: true)
+        layout.clearInlineResize()
+        hasUserScrolled = true
+        followTracker.reset()
+        layout.isScrollingUp = true
+        if following {
+            following = false
+            layout.isFollowingBottom = false
+            emitChromeState()
+        }
+        return true
     }
 
     func scrollViewDidScrollToTop(_ scrollView: UIScrollView) {
@@ -1953,7 +2381,7 @@ where Item.ID == String {
                 UIView.performWithoutAnimation {
                     scrollView.contentOffset = CGPoint(x: 0, y: targetY)
                 }
-                lastOffsetY = scrollView.contentOffset.y
+                syncObservedOffset()
             }
         }
     }
@@ -1963,14 +2391,20 @@ where Item.ID == String {
         layout.isScrollingUp = false
         flushDeferredPrependIfNeeded(force: true)
 
-        let atBottom = distanceFromBottom <= 28
-        if following != atBottom {
-            following = atBottom
-            layout.isFollowingBottom = atBottom
+        let nextFollowing = followTracker.settle(
+            minOffsetY: minOffsetY,
+            maxOffsetY: maxOffsetY,
+            offsetY: collectionView.contentOffset.y,
+            currentlyFollowing: following
+        )
+        if following != nextFollowing {
+            following = nextFollowing
+            layout.isFollowingBottom = nextFollowing
         }
-        if atBottom && unseen {
+        if nextFollowing && unseen {
             unseen = false
         }
+        syncObservedOffset()
         syncFarFromBottomIfNeeded()
         emitChromeState()
         persistCurrentScrollState()
@@ -1998,19 +2432,32 @@ where Item.ID == String {
         return false
     }
 
+    private func hasRecentInlineResizeTap() -> Bool {
+        guard let triggeredAt = lastInlineResizeTriggeredAt else { return false }
+        return ContinuousClock.now < triggeredAt.advanced(by: .milliseconds(150))
+    }
+
     @objc private func handleCollectionTap(_ gesture: UITapGestureRecognizer) {
         guard gesture.state == .ended else { return }
         let point = gesture.location(in: collectionView)
         if let indexPath = collectionView.indexPathForItem(at: point), indexPath.item < items.count {
             layout.markRecentlyTapped(itemID: items[indexPath.item].id)
         }
-        if isInteractiveUIKitControl(collectionView.hitTest(point, with: nil)) {
+        if isInteractiveUIKitControl(collectionView.hitTest(point, with: nil)) || hasRecentInlineResizeTap() {
             return
         }
-        if currentConfig?.tapDismissKeyboardEnabled == true {
-            currentConfig?.onTapDismissKeyboard?()
-        } else if containsFirstResponder(in: collectionView) {
-            collectionView.endEditing(false)
+        let shouldDismissKeyboard = currentConfig?.tapDismissKeyboardEnabled == true
+        let hasFirstResponder = !shouldDismissKeyboard && containsFirstResponder(in: collectionView)
+        guard shouldDismissKeyboard || hasFirstResponder else { return }
+        // Defer one runloop turn so simultaneous SwiftUI Button actions inside
+        // UIHostingConfiguration fire first and suppress unwanted keyboard dismissal.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, !self.hasRecentInlineResizeTap() else { return }
+            if self.currentConfig?.tapDismissKeyboardEnabled == true {
+                self.currentConfig?.onTapDismissKeyboard?()
+            } else if self.containsFirstResponder(in: self.collectionView) {
+                self.collectionView.endEditing(false)
+            }
         }
     }
 

@@ -49,6 +49,9 @@ struct DelegationReceiptsBannerView: View {
     let store: LeverStore?
     var onPeekReceipt: ((DelegationReceiptSpec) -> Void)? = nil
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.leverTimelineBeginInlineResize) private var beginInlineResize
+
     @State private var expanded = false
 
     var body: some View {
@@ -63,15 +66,16 @@ struct DelegationReceiptsBannerView: View {
             if receipts.count > 2 {
                 Button {
                     Haptics.light()
-                    withAnimation(.easeInOut(duration: 0.18)) {
-                        expanded.toggle()
-                    }
+                    beginInlineResize()
+                    expanded.toggle()
                 } label: {
                     HStack(spacing: 4) {
                         Text(expanded ? "收起其余回传结果" : "展开全部 \(receipts.count) 条协作回传")
                             .font(.system(size: 11.5, weight: .medium))
-                        Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                        Image(systemName: "chevron.down")
                             .font(.system(size: 9.5, weight: .semibold))
+                            .rotationEffect(.degrees(expanded ? 180 : 0))
+                            .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: expanded)
                     }
                     .foregroundStyle(LeverTheme.inkSecondary)
                     .padding(.leading, 4)
