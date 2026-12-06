@@ -30,6 +30,14 @@ type Manager struct {
 	sessions map[Key]*Session
 	closed   bool
 	ended    map[Key]time.Time
+	grace    time.Duration // zero uses reconnectGrace
+}
+
+func (m *Manager) reconnectGrace() time.Duration {
+	if m.grace > 0 {
+		return m.grace
+	}
+	return reconnectGrace
 }
 
 // Attach reuses an existing PTY, or starts one when explicitly requested.
@@ -71,7 +79,7 @@ func (m *Manager) Attach(key Key, cwd string, cols, rows int, start bool, lease 
 	s.mu.Lock()
 	viewer := s.attachLocked()
 	s.mu.Unlock()
-	go s.readOutput()
+	go s.readOutput(nil)
 	go s.writeInput()
 	return s, viewer, true, nil
 }
@@ -83,11 +91,17 @@ func (m *Manager) Knows(key Key) bool {
 	return m.sessions[key] != nil || time.Now().Before(m.ended[key])
 }
 
+// StartCommand runs a setup command to completion even without an attached
+// viewer, only starting the cleanup timer after the process exits and detaches.
 func (m *Manager) StartCommand(key Key, command, cwd string, lease func()) (bool, error) {
-	return m.StartProcess(key, setupCommand(command), cwd, lease)
+	return m.startProcess(key, setupCommand(command), cwd, lease, true)
 }
 
 func (m *Manager) StartProcess(key Key, cmd *exec.Cmd, cwd string, lease func()) (bool, error) {
+	return m.startProcess(key, cmd, cwd, lease, false)
+}
+
+func (m *Manager) startProcess(key Key, cmd *exec.Cmd, cwd string, lease func(), runToExit bool) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.closed {
@@ -100,10 +114,37 @@ func (m *Manager) StartProcess(key Key, cmd *exec.Cmd, cwd string, lease func())
 	if err != nil {
 		return false, err
 	}
-	s.expiry = time.AfterFunc(reconnectGrace, func() { m.terminate(key, s, nil) })
-	go s.readOutput()
+	s.runToExit = runToExit
+	if !runToExit {
+		s.expiry = time.AfterFunc(m.reconnectGrace(), func() { m.terminate(key, s, nil) })
+	}
+	var onExit func()
+	if runToExit {
+		onExit = func() { m.scheduleExitExpiry(key, s) }
+	}
+	go s.readOutput(onExit)
 	go s.writeInput()
 	return true, nil
+}
+
+func (m *Manager) scheduleExitExpiry(key Key, s *Session) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.sessions[key] != s {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.viewer != nil || s.expiry != nil {
+		return
+	}
+	select {
+	case <-s.Closing:
+		return
+	default:
+	}
+	s.detached = nil
+	s.expiry = time.AfterFunc(m.reconnectGrace(), func() { m.terminate(key, s, nil) })
 }
 
 func (m *Manager) startLocked(key Key, cmd *exec.Cmd, cwd string, cols, rows int, lease func()) (*Session, error) {
@@ -139,8 +180,11 @@ func (m *Manager) Detach(key Key, s *Session, viewer *Viewer) {
 		return
 	default:
 	}
+	if s.runToExit && !s.exited {
+		return
+	}
 	// Run under the manager lock in terminate, which also orders reattach.
-	s.expiry = time.AfterFunc(reconnectGrace, func() { m.terminate(key, s, viewer) })
+	s.expiry = time.AfterFunc(m.reconnectGrace(), func() { m.terminate(key, s, viewer) })
 	s.detached = viewer
 }
 
@@ -163,7 +207,7 @@ func (m *Manager) terminate(key Key, expected *Session, viewer *Viewer) {
 			delete(m.ended, k)
 		}
 	}
-	m.ended[key] = now.Add(reconnectGrace)
+	m.ended[key] = now.Add(m.reconnectGrace())
 	if s == nil {
 		m.mu.Unlock()
 		return
@@ -205,9 +249,10 @@ type Session struct {
 	settled chan struct{}
 	Closing chan struct{}
 	cmd     *exec.Cmd
-	stop    func()
-	release func()
-	closing sync.Once
+	stop      func()
+	release   func()
+	runToExit bool
+	closing   sync.Once
 	once    sync.Once
 	ptyOnce sync.Once
 

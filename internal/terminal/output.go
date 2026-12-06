@@ -59,7 +59,7 @@ func (s *Session) signalLocked() {
 	s.changed = make(chan struct{})
 }
 
-func (s *Session) readOutput() {
+func (s *Session) readOutput(onExit func()) {
 	var buffer [OutputFrameBytes]byte
 	for {
 		n, err := s.Pty.Read(buffer[:])
@@ -73,6 +73,9 @@ func (s *Session) readOutput() {
 			s.exited = true
 			s.signalLocked()
 			s.mu.Unlock()
+			if onExit != nil {
+				onExit()
+			}
 			return
 		}
 	}
