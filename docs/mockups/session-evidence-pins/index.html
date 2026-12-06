@@ -1,0 +1,3050 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Lever · 话题钉选（Session Evidence）交互与样式原型</title>
+<style>
+  :root {
+    --font-sans: "Geist Variable", "Geist", -apple-system, BlinkMacSystemFont, "Segoe UI",
+      "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", sans-serif;
+    --font-mono: ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace;
+
+    /* Lever Light Tokens (aligned with web/src/index.css) */
+    --canvas-background: #ececec;
+    --background: oklch(1 0 0);
+    --foreground: oklch(0.145 0 0);
+    --sidebar: oklch(0.985 0 0);
+    --popover: oklch(1 0 0);
+    --primary: oklch(0.205 0 0);
+    --primary-foreground: oklch(0.985 0 0);
+    --muted: oklch(0.968 0 0);
+    --muted-foreground: oklch(0.5 0 0);
+    --subtle-foreground: oklch(0.58 0 0);
+    --border: oklch(0.916 0 0);
+    --input: oklch(0.9 0 0);
+    --destructive: oklch(0.577 0.245 27.325);
+    --status-attention: oklch(0.5 0.1 65);
+    --status-positive: oklch(0.53 0.14 149);
+
+    --panel-background: color-mix(in srgb, var(--foreground) 2.6%, var(--background));
+    --surface-border: color-mix(in srgb, var(--foreground) 9%, transparent);
+    --surface-border-strong: color-mix(in srgb, var(--foreground) 17%, transparent);
+    --control-hover: color-mix(in srgb, var(--foreground) 5.5%, transparent);
+    --control-selected: color-mix(in srgb, var(--foreground) 10%, transparent);
+    --control-focus: color-mix(in srgb, var(--foreground) 14%, transparent);
+    --veil-bg: color-mix(in srgb, var(--background) 84%, transparent);
+    --surface-highlight: oklch(1 0 0 / 90%);
+    --surface-shadow: oklch(0 0 0 / 6%);
+    --overlay-shadow: oklch(0 0 0 / 16%);
+
+    --shadow-pane:
+      0 0 0 1px var(--surface-border),
+      0 2px 6px oklch(0 0 0 / 4%),
+      0 14px 32px -16px oklch(0 0 0 / 12%);
+    --shadow-overlay:
+      inset 0 1px 0 var(--surface-highlight),
+      0 2px 6px var(--surface-shadow),
+      0 14px 30px -10px var(--overlay-shadow);
+    --shadow-float:
+      0 1px 2px oklch(0 0 0 / 6%),
+      0 4px 14px -6px oklch(0 0 0 / 10%);
+
+    --radius-sm: 4px;
+    --radius-md: 6px;
+    --radius-lg: 8px;
+    --radius-xl: 12px;
+    --radius-2xl: 16px;
+    --ease: cubic-bezier(0.23, 1, 0.32, 1);
+  }
+
+  .dark {
+    --canvas-background: #1a1a1a;
+    --background: oklch(0.145 0 0);
+    --foreground: oklch(0.955 0 0);
+    --sidebar: oklch(0.175 0 0);
+    --popover: oklch(0.205 0 0);
+    --primary: oklch(0.922 0 0);
+    --primary-foreground: oklch(0.155 0 0);
+    --muted: oklch(0.235 0 0);
+    --muted-foreground: oklch(0.68 0 0);
+    --subtle-foreground: oklch(0.56 0 0);
+    --border: oklch(1 0 0 / 10%);
+    --input: oklch(1 0 0 / 14%);
+    --destructive: oklch(0.704 0.191 22.216);
+    --status-attention: oklch(0.78 0.12 77);
+    --status-positive: oklch(0.75 0.16 149);
+
+    --panel-background: color-mix(in srgb, var(--foreground) 4.5%, var(--background));
+    --surface-border: color-mix(in srgb, var(--foreground) 10%, transparent);
+    --surface-border-strong: color-mix(in srgb, var(--foreground) 20%, transparent);
+    --control-hover: color-mix(in srgb, var(--foreground) 7%, transparent);
+    --control-selected: color-mix(in srgb, var(--foreground) 13%, transparent);
+    --control-focus: color-mix(in srgb, var(--foreground) 19%, transparent);
+    --veil-bg: color-mix(in srgb, var(--background) 84%, transparent);
+    --surface-highlight: oklch(1 0 0 / 6%);
+    --surface-shadow: oklch(0 0 0 / 28%);
+    --overlay-shadow: oklch(0 0 0 / 52%);
+
+    --shadow-pane:
+      0 0 0 1px var(--surface-border),
+      0 10px 30px -12px oklch(0 0 0 / 55%);
+    --shadow-float:
+      0 1px 2px oklch(0 0 0 / 32%),
+      0 8px 20px -8px oklch(0 0 0 / 48%);
+  }
+
+  *, *::before, *::after { box-sizing: border-box; }
+
+  html, body {
+    margin: 0;
+    height: 100%;
+    font-family: var(--font-sans);
+    font-size: 13px;
+    color: var(--foreground);
+    background: var(--canvas-background);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* Strictly no focus ring glow on any button (Lever AGENTS.md rule) */
+  button, input, textarea {
+    font-family: inherit;
+    color: inherit;
+  }
+  button {
+    border: 0;
+    background: transparent;
+    padding: 0;
+    cursor: pointer;
+    outline: none;
+    box-shadow: none;
+  }
+  button:focus, button:focus-visible {
+    outline: none;
+    box-shadow: none;
+  }
+  button:disabled {
+    cursor: not-allowed;
+    opacity: 0.45;
+  }
+  a { color: inherit; text-decoration: none; }
+
+  @keyframes spin {
+    to { transform: rotate(360deg); }
+  }
+  .spin {
+    animation: spin 1s linear infinite;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .spin { animation: none; }
+    * { transition: none !important; }
+  }
+
+  /* ── Showcase Chrome ── */
+  .shell {
+    min-height: 100%;
+    display: flex;
+    flex-direction: column;
+    padding: 12px 16px 18px;
+    gap: 10px;
+  }
+
+  .bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    max-width: 1260px;
+    width: 100%;
+    margin: 0 auto;
+  }
+
+  .seg {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 3px;
+    border-radius: 9px;
+    background: color-mix(in srgb, var(--foreground) 5.5%, var(--canvas-background));
+    border: 1px solid var(--surface-border);
+    max-width: 100%;
+    overflow-x: auto;
+  }
+  .seg-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 27px;
+    padding: 0 10px;
+    border-radius: 6px;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--muted-foreground);
+    white-space: nowrap;
+    transition: background-color 120ms var(--ease), color 120ms var(--ease);
+  }
+  .seg-btn:hover { color: var(--foreground); background: var(--control-hover); }
+  .seg-btn:focus-visible { background: var(--control-focus); color: var(--foreground); }
+  .seg-btn.active {
+    background: var(--background);
+    color: var(--foreground);
+    box-shadow: 0 1px 2px oklch(0 0 0 / 7%);
+  }
+  .rec-dot {
+    font-size: 10px;
+    font-weight: 600;
+    padding: 0 5px;
+    height: 15px;
+    line-height: 15px;
+    border-radius: 99px;
+    background: color-mix(in srgb, var(--status-positive) 13%, transparent);
+    color: var(--status-positive);
+  }
+
+  .controls-right {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+  .icon-toggle {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 33px;
+    height: 33px;
+    border-radius: 9px;
+    border: 1px solid var(--surface-border);
+    background: color-mix(in srgb, var(--foreground) 4%, var(--canvas-background));
+    color: var(--muted-foreground);
+    transition: background-color 120ms var(--ease), color 120ms var(--ease);
+  }
+  .icon-toggle:hover { background: var(--background); color: var(--foreground); }
+  .icon-toggle:focus-visible { background: var(--control-focus); color: var(--foreground); }
+
+  /* ── Stage & Lever Window ── */
+  .stage-wrap {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    max-width: 1260px;
+    margin: 0 auto;
+    min-height: 0;
+  }
+
+  .window {
+    width: 100%;
+    height: min(670px, calc(100vh - 152px));
+    min-height: 500px;
+    display: flex;
+    border-radius: var(--radius-2xl);
+    background: var(--background);
+    box-shadow: var(--shadow-pane);
+    overflow: hidden;
+    transition: width 240ms var(--ease), border-radius 240ms var(--ease);
+    position: relative;
+  }
+  .window.w-narrow { width: 540px; max-width: 100%; }
+  .window.w-mobile {
+    width: 390px;
+    max-width: 100%;
+    height: min(740px, calc(100vh - 140px));
+    border-radius: 30px;
+    border: 5px solid color-mix(in srgb, var(--foreground) 12%, var(--canvas-background));
+  }
+
+  /* Mini Sidebar (desktop wide only) */
+  .mini-sidebar {
+    width: 212px;
+    flex-shrink: 0;
+    background: var(--sidebar);
+    border-right: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    padding: 12px 10px;
+    gap: 8px;
+  }
+  .window.w-narrow .mini-sidebar,
+  .window.w-mobile .mini-sidebar { display: none; }
+
+  .sidebar-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 2px 6px 6px;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--foreground);
+  }
+  .sidebar-section-label {
+    font-size: 11px;
+    color: var(--subtle-foreground);
+    padding: 4px 8px 0;
+  }
+  .agent-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 8px;
+    border-radius: 7px;
+    font-size: 12.5px;
+    color: var(--muted-foreground);
+  }
+  .agent-item.active {
+    background: var(--control-selected);
+    color: var(--foreground);
+    font-weight: 500;
+  }
+  .agent-avatar {
+    width: 18px;
+    height: 18px;
+    border-radius: 5px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 10px;
+    font-weight: 600;
+    color: #fff;
+    flex-shrink: 0;
+  }
+
+  .sidebar-topic-preview {
+    margin-top: auto;
+    padding: 9px 10px;
+    border-radius: 10px;
+    background: var(--background);
+    border: 1px solid var(--surface-border);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .sidebar-topic-title {
+    font-size: 11.5px;
+    font-weight: 500;
+    color: var(--foreground);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .sidebar-topic-sub {
+    font-size: 10.5px;
+    color: var(--subtle-foreground);
+  }
+  .sidebar-topic-pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+
+  /* Main Chat Pane */
+  .pane {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    background: var(--background);
+    position: relative;
+  }
+
+  /* Top App Bar (matches user screenshot's header right above toolbar) */
+  .pane-header {
+    height: 44px;
+    flex-shrink: 0;
+    border-bottom: 1px solid var(--border);
+    padding: 0 12px;
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
+    align-items: center;
+    gap: 8px;
+    background: var(--background);
+    position: relative;
+    z-index: 20;
+  }
+  .window.w-mobile .pane-header {
+    height: 48px;
+    grid-template-columns: auto 1fr auto;
+    padding: 0 10px;
+  }
+  .pane-header-left {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+  .pane-header-title {
+    font-size: 13px;
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .pane-header-sub {
+    font-size: 11.5px;
+    color: var(--subtle-foreground);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .window.w-narrow .pane-header-sub,
+  .window.w-mobile .pane-header-sub { display: none; }
+
+  .pane-header-center {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .header-mode-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 2px;
+    border-radius: 8px;
+    background: var(--muted);
+    border: 1px solid var(--surface-border);
+    font-size: 11.5px;
+  }
+  .header-mode-item {
+    padding: 2px 10px;
+    height: 22px;
+    display: inline-flex;
+    align-items: center;
+    border-radius: 6px;
+    color: var(--muted-foreground);
+    font-weight: 500;
+  }
+  .header-mode-item.active {
+    background: var(--control-selected);
+    color: var(--foreground);
+  }
+  .window.w-mobile .header-mode-pill { display: none; }
+
+  .pane-header-right {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 4px;
+    min-width: 0;
+  }
+
+  .hdr-icon-btn {
+    width: 28px;
+    height: 28px;
+    border-radius: 6px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--muted-foreground);
+    flex-shrink: 0;
+    transition: background-color 120ms var(--ease), color 120ms var(--ease);
+  }
+  .hdr-icon-btn:hover { background: var(--control-hover); color: var(--foreground); }
+  .hdr-icon-btn:focus-visible { background: var(--control-focus); color: var(--foreground); }
+  .hdr-icon-btn.is-active { background: var(--control-selected); color: var(--foreground); }
+
+  /* ── Shared Evidence Tag / Pill Styles ── */
+  .ev-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 21px;
+    padding: 0 7px;
+    border-radius: 5.5px;
+    border: 1px solid var(--surface-border);
+    background: color-mix(in srgb, var(--background) 80%, transparent);
+    color: var(--muted-foreground);
+    font-size: 11.5px;
+    line-height: 1;
+    white-space: nowrap;
+    flex-shrink: 0;
+    max-width: 168px;
+    transition: background-color 120ms var(--ease), color 120ms var(--ease), border-color 120ms var(--ease);
+  }
+  .ev-pill .lbl {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .ev-pill:hover {
+    background: var(--control-hover);
+    color: var(--foreground);
+    border-color: var(--surface-border-strong);
+  }
+  .ev-pill:focus-visible {
+    background: var(--control-focus);
+    color: var(--foreground);
+  }
+  .ev-pill.is-attention {
+    color: var(--status-attention);
+    background: color-mix(in srgb, var(--status-attention) 9%, var(--background));
+    border-color: color-mix(in srgb, var(--status-attention) 25%, transparent);
+  }
+  .ev-pill.is-attention:hover {
+    background: color-mix(in srgb, var(--status-attention) 14%, var(--background));
+  }
+  .ev-pill.is-danger {
+    color: var(--destructive);
+    background: color-mix(in srgb, var(--destructive) 8.5%, var(--background));
+    border-color: color-mix(in srgb, var(--destructive) 25%, transparent);
+  }
+  .ev-pill.is-danger:hover {
+    background: color-mix(in srgb, var(--destructive) 14%, var(--background));
+  }
+  .ev-pill.is-positive {
+    color: var(--status-positive);
+    background: color-mix(in srgb, var(--status-positive) 9.5%, var(--background));
+    border-color: color-mix(in srgb, var(--status-positive) 26%, transparent);
+  }
+  .ev-pill.is-positive:hover {
+    background: color-mix(in srgb, var(--status-positive) 15%, var(--background));
+  }
+  .ev-pill.is-sm {
+    height: 18px;
+    padding: 0 5px;
+    font-size: 10.5px;
+    border-radius: 4px;
+    max-width: 112px;
+  }
+
+  /* Quiet borderless chip for Option B */
+  .ev-quiet {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 24px;
+    padding: 0 7px;
+    border-radius: 6px;
+    font-size: 12px;
+    color: var(--muted-foreground);
+    background: transparent;
+    white-space: nowrap;
+    max-width: 190px;
+    transition: background-color 120ms var(--ease), color 120ms var(--ease);
+  }
+  .ev-quiet:hover { background: var(--control-hover); color: var(--foreground); }
+  .ev-quiet:focus-visible { background: var(--control-focus); color: var(--foreground); }
+  .ev-quiet .lbl { overflow: hidden; text-overflow: ellipsis; }
+  .ev-quiet.is-danger {
+    color: var(--destructive);
+    background: color-mix(in srgb, var(--destructive) 7.5%, transparent);
+  }
+  .ev-quiet.is-danger:hover {
+    background: color-mix(in srgb, var(--destructive) 13%, transparent);
+  }
+  .ev-quiet.is-attention { color: var(--status-attention); }
+  .ev-quiet.is-positive { color: var(--status-positive); }
+
+  /* Subtle text/ghost pill button for floating add */
+  .ev-add-ghost {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    height: 22px;
+    min-width: 22px;
+    padding: 0 5px;
+    border-radius: 5.5px;
+    font-size: 11.5px;
+    color: var(--subtle-foreground);
+    transition: background-color 120ms var(--ease), color 120ms var(--ease), opacity 140ms var(--ease);
+  }
+  .ev-add-ghost:hover { background: var(--control-hover); color: var(--foreground); }
+  .ev-add-ghost:focus-visible { background: var(--control-focus); color: var(--foreground); }
+
+  /* Status dot */
+  .s-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    flex-shrink: 0;
+    background: var(--subtle-foreground);
+  }
+  .s-dot.is-danger { background: var(--destructive); }
+  .s-dot.is-attention { background: var(--status-attention); }
+  .s-dot.is-positive { background: var(--status-positive); }
+
+  /* ── Current (Baseline) Full-Width Bar ── */
+  .legacy-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-shrink: 0;
+    padding: 5px 12px;
+    border-bottom: 1px solid var(--border);
+    background: var(--background);
+  }
+  .legacy-group {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  /* ── Worktree inline controls ── */
+  .wt-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    font-size: 11.5px;
+    color: var(--subtle-foreground);
+    font-family: var(--font-mono);
+    padding: 0 4px;
+    white-space: nowrap;
+  }
+  .wt-btn {
+    height: 22px;
+    padding: 0 6px;
+    border-radius: 5px;
+    font-size: 11.5px;
+    color: var(--muted-foreground);
+    white-space: nowrap;
+  }
+  .wt-btn:hover { background: var(--control-hover); color: var(--foreground); }
+  .wt-btn:focus-visible { background: var(--control-focus); color: var(--foreground); }
+
+  .note-tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 21px;
+    padding: 0 7px;
+    border-radius: 5.5px;
+    border: 1px solid var(--surface-border);
+    background: var(--panel-background);
+    color: var(--muted-foreground);
+    font-size: 11.5px;
+    white-space: nowrap;
+  }
+  .note-tag:hover { color: var(--foreground); border-color: var(--surface-border-strong); }
+
+  /* ── Timeline Area ── */
+  .timeline-wrap {
+    flex: 1;
+    min-height: 0;
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  /* Floating rail (used by Baseline corner, Option A, Option B, Option C) */
+  .float-row {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    z-index: 10;
+    padding: 8px 10px 14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    pointer-events: none;
+    transition: background 180ms var(--ease);
+  }
+  .float-row.has-veil {
+    background: linear-gradient(
+      to bottom,
+      var(--background) 0%,
+      color-mix(in srgb, var(--background) 92%, transparent) 62%,
+      transparent 100%
+    );
+  }
+  .float-left, .float-right {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+    pointer-events: none;
+  }
+  .float-left > *, .float-right > * {
+    pointer-events: auto;
+  }
+  .float-left-scroll {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+    flex-wrap: nowrap;
+    overflow: hidden;
+  }
+  .v-sep {
+    width: 1px;
+    height: 13px;
+    background: var(--surface-border-strong);
+    margin: 0 2px;
+    flex-shrink: 0;
+  }
+
+  .corner-btn {
+    width: 28px;
+    height: 28px;
+    border-radius: 6px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--muted-foreground);
+    background: color-mix(in srgb, var(--background) 85%, transparent);
+    backdrop-filter: blur(6px);
+    flex-shrink: 0;
+    transition: background-color 120ms var(--ease), color 120ms var(--ease), opacity 150ms var(--ease);
+  }
+  .corner-btn:hover { background: var(--control-hover); color: var(--foreground); }
+  .corner-btn:focus-visible { background: var(--control-focus); color: var(--foreground); }
+  .corner-btn.quiet-pin { opacity: 0.42; }
+  .pane:hover .corner-btn.quiet-pin,
+  .corner-btn.quiet-pin:hover,
+  .corner-btn.quiet-pin:focus-visible,
+  .corner-btn.quiet-pin.is-open { opacity: 1; }
+
+  /* Floating cluster capsule for Option A (subtle frosted surface when scrolled) */
+  .a-rail {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px;
+    border-radius: 8px;
+    min-width: 0;
+    background: transparent;
+    transition: background-color 180ms var(--ease), box-shadow 180ms var(--ease);
+  }
+  .is-scrolled .a-rail {
+    background: var(--veil-bg);
+    backdrop-filter: blur(10px);
+    box-shadow: 0 0 0 1px var(--surface-border), var(--shadow-float);
+    padding: 3px 4px;
+  }
+
+  /* Summary pill for Option C */
+  .c-summary-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 28px;
+    padding: 0 10px;
+    border-radius: 99px;
+    border: 1px solid var(--surface-border);
+    background: var(--veil-bg);
+    backdrop-filter: blur(10px);
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--foreground);
+    box-shadow: var(--shadow-float);
+    white-space: nowrap;
+    max-width: 240px;
+    transition: background-color 120ms var(--ease), border-color 120ms var(--ease);
+  }
+  .c-summary-pill:hover { border-color: var(--surface-border-strong); background: var(--background); }
+  .c-summary-pill:focus-visible { background: var(--control-focus); }
+  .c-summary-pill .lbl { overflow: hidden; text-overflow: ellipsis; }
+  .c-summary-pill .cnt {
+    font-size: 11px;
+    color: var(--muted-foreground);
+    font-variant-numeric: tabular-nums;
+    font-weight: 400;
+  }
+  .c-summary-pill.is-danger {
+    border-color: color-mix(in srgb, var(--destructive) 30%, transparent);
+    background: color-mix(in srgb, var(--destructive) 7%, var(--background));
+    color: var(--destructive);
+  }
+  .c-summary-pill.is-attention {
+    border-color: color-mix(in srgb, var(--status-attention) 28%, transparent);
+    background: color-mix(in srgb, var(--status-attention) 7%, var(--background));
+    color: var(--status-attention);
+  }
+  .c-summary-pill.is-positive {
+    border-color: color-mix(in srgb, var(--status-positive) 28%, transparent);
+    background: color-mix(in srgb, var(--status-positive) 7%, var(--background));
+    color: var(--status-positive);
+  }
+
+  /* Header slot pill for Option D */
+  .d-header-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 26px;
+    padding: 0 8px;
+    border-radius: 6px;
+    border: 1px solid var(--surface-border);
+    background: var(--panel-background);
+    font-size: 11.5px;
+    font-weight: 500;
+    color: var(--foreground);
+    white-space: nowrap;
+    max-width: 185px;
+    transition: background-color 120ms var(--ease), border-color 120ms var(--ease);
+  }
+  .d-header-pill:hover { background: var(--control-hover); border-color: var(--surface-border-strong); }
+  .d-header-pill:focus-visible { background: var(--control-focus); }
+  .d-header-pill .lbl { overflow: hidden; text-overflow: ellipsis; }
+  .d-header-pill .cnt {
+    font-size: 11px;
+    color: var(--muted-foreground);
+    font-variant-numeric: tabular-nums;
+    font-weight: 400;
+  }
+  .d-header-pill.is-danger {
+    color: var(--destructive);
+    border-color: color-mix(in srgb, var(--destructive) 28%, transparent);
+    background: color-mix(in srgb, var(--destructive) 8%, transparent);
+  }
+  .d-header-pill.is-attention {
+    color: var(--status-attention);
+    border-color: color-mix(in srgb, var(--status-attention) 25%, transparent);
+    background: color-mix(in srgb, var(--status-attention) 8%, transparent);
+  }
+  .d-header-pill.is-positive {
+    color: var(--status-positive);
+    border-color: color-mix(in srgb, var(--status-positive) 26%, transparent);
+    background: color-mix(in srgb, var(--status-positive) 8%, transparent);
+  }
+
+  /* ── Chat Scroll & Messages ── */
+  .timeline-scroll {
+    flex: 1;
+    overflow-y: auto;
+    padding: 44px 20px 28px;
+  }
+  .timeline-scroll.pad-legacy { padding-top: 40px; }
+  .timeline-scroll.pad-b { padding-top: 14px; }
+  .timeline-scroll.pad-d { padding-top: 38px; }
+  .window.w-mobile .timeline-scroll { padding-left: 14px; padding-right: 14px; }
+
+  .chat-col {
+    max-width: 680px;
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+  }
+
+  /* Option B content-aligned sticky header */
+  .b-meta-wrap {
+    position: sticky;
+    top: 0;
+    z-index: 6;
+    margin: 0 -7px -4px;
+    padding: 6px 7px 8px;
+    border-radius: 10px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 2px 4px;
+    transition: background-color 160ms var(--ease), box-shadow 160ms var(--ease);
+  }
+  .window.w-narrow .b-meta-wrap,
+  .window.w-mobile .b-meta-wrap {
+    padding-left: 34px;
+  }
+  .is-scrolled .b-meta-wrap {
+    background: var(--veil-bg);
+    backdrop-filter: blur(10px);
+    box-shadow: 0 1px 0 var(--surface-border);
+    border-radius: 0;
+  }
+  .b-topic-title {
+    font-size: 16px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    color: var(--foreground);
+    padding: 18px 0 0;
+  }
+  .b-topic-title.no-meta { padding-bottom: 0; }
+  .window.w-narrow .b-topic-title,
+  .window.w-mobile .b-topic-title { padding-top: 28px; }
+  .b-divider {
+    height: 1px;
+    background: var(--surface-border);
+    margin: 2px 0 4px;
+  }
+
+  .msg-user {
+    align-self: flex-end;
+    max-width: 82%;
+    background: var(--muted);
+    color: var(--foreground);
+    padding: 9px 13px;
+    border-radius: 14px;
+    font-size: 13.5px;
+    line-height: 1.65;
+  }
+  .msg-agent {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    font-size: 13.5px;
+    line-height: 1.78;
+    color: var(--foreground);
+  }
+  .msg-agent p { margin: 0; }
+  .msg-agent ul { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; }
+  .msg-agent code {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: var(--muted);
+  }
+  .msg-meta {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11.5px;
+    color: var(--subtle-foreground);
+  }
+  .msg-step {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    color: var(--muted-foreground);
+    padding: 3px 0;
+  }
+
+  /* ── Composer ── */
+  .composer-wrap {
+    flex-shrink: 0;
+    padding: 8px 20px 14px;
+    background: var(--background);
+  }
+  .window.w-mobile .composer-wrap { padding: 8px 12px 12px; }
+  .composer-box {
+    max-width: 680px;
+    margin: 0 auto;
+    border: 1px solid color-mix(in srgb, var(--foreground) 14%, transparent);
+    border-radius: 14px;
+    background: var(--background);
+    padding: 8px 10px 7px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    transition: border-color 140ms var(--ease), background-color 240ms var(--ease);
+  }
+  .composer-box.flash {
+    border-color: var(--foreground);
+    background: color-mix(in srgb, var(--foreground) 3%, var(--background));
+  }
+  .composer-input {
+    width: 100%;
+    border: 0;
+    outline: none;
+    background: transparent;
+    resize: none;
+    font-size: 13px;
+    line-height: 1.5;
+    min-height: 22px;
+    max-height: 84px;
+  }
+  .composer-input::placeholder { color: var(--subtle-foreground); }
+  .composer-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11.5px;
+    color: var(--subtle-foreground);
+  }
+  .composer-send {
+    width: 26px;
+    height: 26px;
+    border-radius: 50%;
+    background: var(--primary);
+    color: var(--primary-foreground);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .composer-send:disabled { background: var(--muted); color: var(--subtle-foreground); opacity: 1; }
+
+  /* ── Popover / Floating Surface ── */
+  .pop-backdrop {
+    position: absolute;
+    inset: 0;
+    z-index: 40;
+    background: transparent;
+  }
+  .window.w-mobile .pop-backdrop {
+    background: oklch(0 0 0 / 26%);
+  }
+  .popover {
+    position: absolute;
+    z-index: 50;
+    width: 316px;
+    max-width: calc(100% - 20px);
+    background: var(--popover);
+    border: 1px solid var(--surface-border);
+    border-radius: var(--radius-xl);
+    box-shadow: var(--shadow-overlay);
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    animation: popIn 130ms var(--ease);
+  }
+  .popover.is-wide { width: 348px; }
+  .window.w-mobile .popover {
+    left: 10px !important;
+    right: 10px !important;
+    top: auto !important;
+    bottom: 10px !important;
+    width: auto !important;
+    max-width: none;
+    border-radius: 18px;
+    padding: 14px;
+    animation: sheetIn 180ms var(--ease);
+  }
+  @keyframes popIn {
+    from { opacity: 0; transform: translateY(-4px) scale(0.985); }
+    to { opacity: 1; transform: translateY(0) scale(1); }
+  }
+  @keyframes sheetIn {
+    from { opacity: 0; transform: translateY(14px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+
+  .pop-title {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--foreground);
+  }
+  .pop-title-left {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .field-label {
+    font-size: 11px;
+    color: var(--muted-foreground);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 4px;
+  }
+  .in-text, .in-area {
+    width: 100%;
+    border: 1px solid var(--input);
+    background: var(--background);
+    border-radius: 7px;
+    padding: 0 9px;
+    font-size: 12px;
+    color: var(--foreground);
+    outline: none;
+    transition: border-color 120ms var(--ease);
+  }
+  .in-text { height: 31px; }
+  .in-text.mono { font-family: var(--font-mono); font-size: 11.5px; }
+  .in-area { padding: 7px 9px; resize: none; line-height: 1.5; min-height: 54px; }
+  .in-text:focus, .in-area:focus { border-color: color-mix(in srgb, var(--foreground) 38%, transparent); }
+  .in-text::placeholder, .in-area::placeholder { color: var(--subtle-foreground); }
+
+  .tg-row {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 4px;
+  }
+  .tg-item {
+    height: 26px;
+    border-radius: 6px;
+    border: 1px solid var(--surface-border);
+    background: var(--background);
+    color: var(--muted-foreground);
+    font-size: 11.5px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    transition: background-color 110ms var(--ease), color 110ms var(--ease), border-color 110ms var(--ease);
+  }
+  .tg-item:hover { background: var(--control-hover); color: var(--foreground); }
+  .tg-item:focus-visible { background: var(--control-focus); color: var(--foreground); }
+  .tg-item.active {
+    background: var(--control-selected);
+    color: var(--foreground);
+    border-color: var(--surface-border-strong);
+    font-weight: 500;
+  }
+  .tg-item.active.is-danger {
+    color: var(--destructive);
+    background: color-mix(in srgb, var(--destructive) 10%, transparent);
+    border-color: color-mix(in srgb, var(--destructive) 30%, transparent);
+  }
+  .tg-item.active.is-attention {
+    color: var(--status-attention);
+    background: color-mix(in srgb, var(--status-attention) 10%, transparent);
+    border-color: color-mix(in srgb, var(--status-attention) 30%, transparent);
+  }
+  .tg-item.active.is-positive {
+    color: var(--status-positive);
+    background: color-mix(in srgb, var(--status-positive) 11%, transparent);
+    border-color: color-mix(in srgb, var(--status-positive) 30%, transparent);
+  }
+
+  .btn-row {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 6px;
+    padding-top: 2px;
+  }
+  .btn-row.spread { justify-content: space-between; }
+  .btn {
+    height: 27px;
+    padding: 0 10px;
+    border-radius: 6px;
+    font-size: 12px;
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    white-space: nowrap;
+    transition: background-color 110ms var(--ease), color 110ms var(--ease);
+  }
+  .btn-ghost { color: var(--muted-foreground); }
+  .btn-ghost:hover { background: var(--control-hover); color: var(--foreground); }
+  .btn-ghost:focus-visible { background: var(--control-focus); color: var(--foreground); }
+  .btn-ghost.danger:hover { color: var(--destructive); background: color-mix(in srgb, var(--destructive) 8%, transparent); }
+  .btn-outline {
+    border: 1px solid var(--surface-border);
+    color: var(--foreground);
+    background: var(--background);
+  }
+  .btn-outline:hover { background: var(--control-hover); border-color: var(--surface-border-strong); }
+  .btn-outline:focus-visible { background: var(--control-focus); }
+  .btn-primary {
+    background: var(--primary);
+    color: var(--primary-foreground);
+  }
+  .btn-primary:hover:not(:disabled) { opacity: 0.9; }
+  .btn-primary:focus-visible { opacity: 0.85; }
+  .btn-xs { height: 24px; padding: 0 8px; font-size: 11.5px; }
+
+  .auto-hint {
+    font-size: 11px;
+    color: var(--subtle-foreground);
+    display: flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .auto-hint strong { color: var(--foreground); font-weight: 500; }
+
+  .link-toggle {
+    align-self: flex-start;
+    font-size: 11.5px;
+    color: var(--muted-foreground);
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 4px;
+    margin: -2px -4px;
+    border-radius: 5px;
+  }
+  .link-toggle:hover { background: var(--control-hover); color: var(--foreground); }
+  .link-toggle:focus-visible { background: var(--control-focus); color: var(--foreground); }
+
+  .summary-box {
+    border: 1px solid var(--surface-border);
+    background: var(--panel-background);
+    border-radius: 7px;
+    padding: 7px 9px;
+    font-size: 11.5px;
+    line-height: 1.55;
+    color: var(--foreground);
+    word-break: break-word;
+    white-space: pre-wrap;
+    max-height: 110px;
+    overflow-y: auto;
+  }
+
+  .meta-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    font-size: 10.5px;
+    color: var(--subtle-foreground);
+  }
+  .src-badge {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: var(--muted);
+    color: var(--muted-foreground);
+    margin-right: 5px;
+  }
+
+  /* Drawer list for Options C & D */
+  .pin-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-height: 340px;
+    overflow-y: auto;
+    margin: 0 -4px;
+    padding: 0 4px;
+  }
+  .pin-row {
+    border: 1px solid var(--surface-border);
+    border-radius: 8px;
+    padding: 8px 9px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    background: var(--background);
+    transition: border-color 120ms var(--ease);
+  }
+  .pin-row:hover { border-color: var(--surface-border-strong); }
+  .pin-row-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .pin-row-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12.5px;
+    font-weight: 500;
+    min-width: 0;
+  }
+  .pin-row-title .lbl { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pin-row-url {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    color: var(--subtle-foreground);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .pin-row-sum {
+    font-size: 11.5px;
+    color: var(--muted-foreground);
+    line-height: 1.45;
+  }
+  .pin-row-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px;
+  }
+  .pin-row-actions-left {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+  }
+  .mini-dots {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 2px;
+    border-radius: 99px;
+    background: var(--panel-background);
+    border: 1px solid var(--surface-border);
+  }
+  .mini-dot-btn {
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .mini-dot-btn:hover { background: var(--control-hover); }
+  .mini-dot-btn.active { background: var(--control-selected); }
+
+  .quick-add-bar {
+    border-top: 1px solid var(--border);
+    padding-top: 9px;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+  .quick-line {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+  }
+
+  /* More menu in Option D */
+  .menu-list {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .menu-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: 30px;
+    padding: 0 8px;
+    border-radius: 6px;
+    font-size: 12px;
+    color: var(--foreground);
+    text-align: left;
+  }
+  .menu-item:hover { background: var(--control-hover); }
+  .menu-item:focus-visible { background: var(--control-focus); }
+  .menu-item .hint { margin-left: auto; font-size: 11px; color: var(--subtle-foreground); }
+
+  /* Inline status toast inside window */
+  .toast {
+    position: absolute;
+    bottom: 78px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 60;
+    background: var(--primary);
+    color: var(--primary-foreground);
+    padding: 6px 12px;
+    border-radius: 99px;
+    font-size: 11.5px;
+    font-weight: 500;
+    pointer-events: none;
+    box-shadow: var(--shadow-overlay);
+    white-space: nowrap;
+    opacity: 0;
+    transition: opacity 150ms var(--ease), transform 150ms var(--ease);
+  }
+  .toast.show { opacity: 1; transform: translateX(-50%) translateY(-4px); }
+
+  /* ── Rationale Strip Below Window ── */
+  .note-strip {
+    width: 100%;
+    background: var(--background);
+    border: 1px solid var(--surface-border);
+    border-radius: var(--radius-xl);
+    padding: 10px 14px;
+    display: grid;
+    grid-template-columns: 1.2fr 1.1fr 0.9fr;
+    gap: 14px;
+    font-size: 12px;
+    line-height: 1.55;
+  }
+  @media (max-width: 860px) {
+    .note-strip { grid-template-columns: 1fr; gap: 8px; }
+  }
+  .note-strip h4 {
+    margin: 0 0 2px;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--foreground);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .note-strip p { margin: 0; color: var(--muted-foreground); }
+
+  /* ── Overview Comparison Grid ── */
+  .compare-wrap {
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .compare-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+    gap: 12px;
+  }
+  .cmp-card {
+    background: var(--background);
+    border: 1px solid var(--surface-border);
+    border-radius: var(--radius-xl);
+    padding: 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    transition: border-color 120ms var(--ease);
+  }
+  .cmp-card:hover { border-color: var(--surface-border-strong); }
+  .cmp-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .cmp-head strong { font-size: 13px; font-weight: 600; display: inline-flex; align-items: center; gap: 6px; }
+  .cmp-mock {
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    overflow: hidden;
+    background: var(--background);
+    font-size: 11px;
+  }
+  .cmp-bar {
+    height: 30px;
+    padding: 0 10px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    color: var(--muted-foreground);
+  }
+  .cmp-body {
+    padding: 10px;
+    min-height: 76px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    position: relative;
+  }
+  .cmp-line {
+    height: 7px;
+    border-radius: 99px;
+    background: var(--muted);
+  }
+  .cmp-bullets {
+    margin: 0;
+    padding-left: 16px;
+    font-size: 12px;
+    line-height: 1.6;
+    color: var(--muted-foreground);
+  }
+  .cmp-table-wrap {
+    background: var(--background);
+    border: 1px solid var(--surface-border);
+    border-radius: var(--radius-xl);
+    overflow-x: auto;
+  }
+  .cmp-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12px;
+    text-align: left;
+  }
+  .cmp-table th, .cmp-table td {
+    padding: 9px 12px;
+    border-bottom: 1px solid var(--surface-border);
+    white-space: nowrap;
+  }
+  .cmp-table th {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--muted-foreground);
+    background: var(--panel-background);
+  }
+  .cmp-table tr:last-child td { border-bottom: 0; }
+  .cmp-table td { color: var(--foreground); }
+  .cmp-table td.dim { color: var(--muted-foreground); }
+
+  .empty-state {
+    padding: 18px 8px;
+    text-align: center;
+    font-size: 12px;
+    color: var(--subtle-foreground);
+    line-height: 1.6;
+  }
+
+  .legacy-warn {
+    font-size: 11px;
+    color: var(--status-attention);
+    background: color-mix(in srgb, var(--status-attention) 8%, transparent);
+    border: 1px solid color-mix(in srgb, var(--status-attention) 22%, transparent);
+    border-radius: 6px;
+    padding: 5px 8px;
+    line-height: 1.45;
+  }
+
+  .sample-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+  .sample-chip {
+    font-size: 10.5px;
+    color: var(--muted-foreground);
+    background: var(--panel-background);
+    border: 1px solid var(--surface-border);
+    border-radius: 4px;
+    padding: 2px 6px;
+  }
+  .sample-chip:hover { color: var(--foreground); background: var(--control-hover); }
+</style>
+</head>
+<body>
+<div class="shell">
+  <!-- Top Prototype Switcher Bar -->
+  <header class="bar">
+    <nav class="seg" id="optionTabs" aria-label="方案切换"></nav>
+    <div class="controls-right">
+      <div class="seg" id="scenarioTabs" aria-label="数据场景"></div>
+      <div class="seg" id="widthTabs" aria-label="视口宽度"></div>
+      <button type="button" class="icon-toggle" id="themeBtn" title="切换浅色 / 深色主题" aria-label="切换主题"></button>
+    </div>
+  </header>
+
+  <main class="stage-wrap" id="stageWrap"></main>
+</div>
+
+<script>
+(() => {
+  // ── SVG Icons (Lucide-style, 1.75px stroke) ──
+  const svg = (inner, size = 14, cls = "") =>
+    `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" class="${cls}" aria-hidden="true">${inner}</svg>`;
+
+  const ICONS = {
+    back: (s = 15) => svg('<path d="m12 19-7-7 7-7"/><path d="M19 12H5"/>', s),
+    bookmarkPlus: (s = 14) => svg('<path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/><line x1="12" x2="12" y1="7" y2="13"/><line x1="15" x2="9" y1="10" y2="10"/>', s),
+    bookmark: (s = 13) => svg('<path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/>', s),
+    plus: (s = 12) => svg('<path d="M5 12h14"/><path d="M12 5v14"/>', s),
+    x: (s = 11) => svg('<path d="M18 6 6 18"/><path d="m6 6 12 12"/>', s),
+    check: (s = 11) => svg('<path d="M20 6 9 17l-5-5"/>', s),
+    loader: (s = 11) => svg('<path d="M21 12a9 9 0 1 1-6.219-8.56"/>', s, 'spin'),
+    arrowUpRight: (s = 11) => svg('<path d="M7 7h10v10"/><path d="M7 17 17 7"/>', s),
+    file: (s = 11) => svg('<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/>', s),
+    link: (s = 11) => svg('<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>', s),
+    trash: (s = 12) => svg('<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/>', s),
+    wrench: (s = 12) => svg('<path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/>', s),
+    refresh: (s = 12) => svg('<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>', s),
+    more: (s = 15) => svg('<circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/>', s),
+    chevronDown: (s = 12) => svg('<path d="m6 9 6 6 6-6"/>', s),
+    send: (s = 13) => svg('<path d="m5 12 7-7 7 7"/><path d="M12 19V5"/>', s),
+    sun: (s = 14) => svg('<circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/>', s),
+    moon: (s = 14) => svg('<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>', s),
+    note: (s = 11) => svg('<path d="M13.4 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7.4"/><path d="M2 6h4"/><path d="M2 10h4"/><path d="M2 14h4"/><path d="M2 18h4"/><path d="M21.378 5.626a1 1 0 1 0-3.004-3.004l-5.01 5.012a2 2 0 0 0-.506.854l-.837 2.87a.5.5 0 0 0 .62.62l2.87-.837a2 2 0 0 0 .854-.506z"/>', s),
+    gitBranch: (s = 11) => svg('<line x1="6" x2="6" y1="3" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/>', s),
+    split: (s = 14) => svg('<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M12 3v18"/>', s),
+  };
+
+  // ── Options Metadata ──
+  const OPTIONS = [
+    {
+      id: "legacy",
+      short: "现状",
+      title: "现状（对照）",
+      beforeAfter: "只要有 1 条钉选，就多出一条通栏带底线的横栏，把 ← 返回键顶到第二行，中间大面积留白、右侧孤零零挂着「+ 钉选」。",
+      formSummary: "5 个字段全摊开（标签必填 + 链接 + 状态 4 选 + 类型 4 选 + 摘要），贴完链接还得先想标题；钉完后无法直接改状态。",
+      bestFor: "对照参考：直观感受通栏割裂感与表单冗余。",
+    },
+    {
+      id: "a",
+      short: "A · 同行浮层",
+      rec: true,
+      title: "A · 同行浮层（并入 ← 返回行）",
+      beforeAfter: "取消独立通栏和横线。钉选胶囊紧跟在 ← 返回键右侧，+ 号紧贴最后一颗胶囊；滚动后自动浮起极轻毛玻璃托底，零多余高度。",
+      formSummary: "砍掉「类型」；「链接/路径」和「标签」二选一即可提交（自动推导标题）；备注默认折叠，选「失败」自动展开；点开胶囊可直接改状态。",
+      bestFor: "最平衡：改动最小、保留一眼扫读状态的能力，又彻底消除整行留白。",
+    },
+    {
+      id: "b",
+      short: "B · 正文对齐",
+      title: "B · 正文对齐（无框元信息 + 一行快贴）",
+      beforeAfter: "← 留在左上角，钉选改为与消息正文左对齐的极简无框标签（仅失败保留淡红底强调），像文档/Issue 头部属性一样自然融入阅读流。",
+      formSummary: "极致单行快贴：打开先只有一个框「粘贴链接、路径或输入状态」，回车 1 秒钉选；状态点与自定义标题/备注按需微调。",
+      bestFor: "阅读感最好：适合注重聊天画面清爽、不想看到满屏边框胶囊的体验。",
+    },
+    {
+      id: "c",
+      short: "C · 聚合清单",
+      title: "C · 聚合单胶囊 + 清单面板",
+      beforeAfter: "无论 1 条还是 6 条，右上角永远只占一颗聚合状态胶囊（显示最高优先级状态 + 总数），正上方不再铺开一整排标签。",
+      formSummary: "点开即「钉选清单」（看 + 改状态 + 发回修复 + 取消钉选），底部自带一行快速添加栏，看和加合二为一。",
+      bestFor: "钉选多时最整齐：像 PR Checks 下拉框，尤其适合窄分栏和移动端。",
+    },
+    {
+      id: "d",
+      short: "D · 顶栏微标",
+      title: "D · 顶栏微标（Agent 主导 · 零画布打扰）",
+      beforeAfter: "聊天画布内完全不放钉选条，也不常驻书签按钮。有钉选时在原本就有的对话顶栏右侧显示一枚克制微标；空状态完全隐形。",
+      formSummary: "默认由 Agent 通过 CLI 写入；人需要手动补录时，从顶栏「···」菜单或清单底部单行快贴进入，去掉所有重表单。",
+      bestFor: "最克制：认可“主要是 Agent 自动写、人偶尔看/补一条”的定位。",
+    },
+    {
+      id: "compare",
+      short: "对比一览",
+      title: "方案总览对比",
+    },
+  ];
+
+  const SCENARIOS = [
+    { id: "empty", label: "0 条", worktree: false, items: [] },
+    {
+      id: "single",
+      label: "1 条",
+      worktree: false,
+      items: [
+        { key: "pin-8f12a0c1", label: "PPE 部署中", status: "running", kind: "preview", url: "https://ppe-412.lever.dev", summary: "正在构建镜像并滚动更新 2 个实例…", source: "manual", age: "刚刚" },
+      ],
+    },
+    {
+      id: "three",
+      label: "3 条",
+      worktree: false,
+      items: [
+        { key: "ci/e2e", label: "E2E · 2 failed", status: "failed", kind: "check", url: "https://github.com/org/lever/actions/runs/9821", summary: "drag-sort.spec.ts:48 pointer release timeout\ncomposer-toggle.spec.ts:91 expected focus in topic input", source: "agent", age: "3m" },
+        { key: "ppe", label: "PPE 就绪", status: "passed", kind: "preview", url: "https://ppe-412.lever.dev", summary: "已部署 commit 315b20ba，健康检查通过", source: "agent", age: "8m" },
+        { key: "pr", label: "PR #412", status: "info", kind: "link", url: "https://github.com/org/lever/pull/412", summary: "Simplify session evidence pins across web and mobile", source: "agent", age: "14m" },
+      ],
+    },
+    {
+      id: "six",
+      label: "6 条",
+      worktree: false,
+      items: [
+        { key: "ci/e2e", label: "E2E · 2 failed", status: "failed", kind: "check", url: "https://github.com/org/lever/actions/runs/9821", summary: "drag-sort.spec.ts:48 pointer release timeout", source: "agent", age: "2m" },
+        { key: "ci/ios", label: "iOS Build", status: "running", kind: "check", url: "https://github.com/org/lever/actions/runs/9824", summary: "Compiling LeverTests (arm64)", source: "agent", age: "1m" },
+        { key: "ci/unit", label: "Unit 148/148", status: "passed", kind: "check", url: "https://github.com/org/lever/actions/runs/9820", summary: "Go + Vitest 全部通过", source: "agent", age: "5m" },
+        { key: "ppe", label: "PPE 就绪", status: "passed", kind: "preview", url: "https://ppe-412.lever.dev", summary: "", source: "agent", age: "8m" },
+        { key: "pr", label: "PR #412", status: "info", kind: "link", url: "https://github.com/org/lever/pull/412", summary: "", source: "agent", age: "14m" },
+        { key: "mockup", label: "index.html", status: "info", kind: "artifact", url: "docs/mockups/session-evidence-pins/index.html", summary: "交互原型稿", source: "manual", age: "22m" },
+      ],
+    },
+    {
+      id: "worktree",
+      label: "Worktree",
+      worktree: true,
+      items: [
+        { key: "ci/e2e", label: "E2E · 2 failed", status: "failed", kind: "check", url: "https://github.com/org/lever/actions/runs/9821", summary: "drag-sort.spec.ts:48 pointer release timeout", source: "agent", age: "2m" },
+        { key: "pr", label: "PR #412", status: "info", kind: "link", url: "https://github.com/org/lever/pull/412", summary: "", source: "agent", age: "14m" },
+      ],
+    },
+  ];
+
+  const WIDTHS = [
+    { id: "wide", label: "桌面" },
+    { id: "narrow", label: "窄栏" },
+    { id: "mobile", label: "手机" },
+  ];
+
+  const STATUS_META = {
+    info: { label: "信息", cls: "", rank: 4 },
+    running: { label: "进行中", cls: "is-attention", rank: 1 },
+    passed: { label: "通过", cls: "is-positive", rank: 3 },
+    failed: { label: "失败", cls: "is-danger", rank: 0 },
+  };
+  const STATUS_LIST = ["info", "running", "passed", "failed"];
+  const KIND_LIST = [
+    { id: "link", label: "链接" },
+    { id: "preview", label: "预览" },
+    { id: "check", label: "检查" },
+    { id: "artifact", label: "产物" },
+  ];
+
+  // ── App State ──
+  const state = {
+    option: "a",
+    scenario: "single",
+    width: "wide",
+    dark: false,
+    items: structuredClone(SCENARIOS[1].items),
+    hasWorktree: false,
+    scrolled: false,
+    composerText: "",
+    composerFlash: false,
+    toast: "",
+    toastTimer: null,
+    // popover state: null | { type: 'pin' | 'detail' | 'overflow' | 'drawer' | 'more', key?, anchor? }
+    pop: null,
+    // form draft
+    draft: {
+      url: "",
+      label: "",
+      quick: "",
+      status: "info",
+      kind: "link",
+      summary: "",
+      showNote: false,
+      showMore: false,
+    },
+  };
+
+  // ── Helpers ──
+  const esc = (s) => String(s ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+
+  const isHttp = (v) => /^https?:\/\/.+/i.test((v || "").trim());
+  const looksLikePath = (v) => {
+    const t = (v || "").trim();
+    if (!t || /\s/.test(t) || isHttp(t)) return false;
+    return t.includes("/") || /\.[a-z0-9]{1,8}$/i.test(t);
+  };
+
+  function inferKind(url) {
+    const t = (url || "").trim();
+    if (!t) return "check";
+    return isHttp(t) ? "link" : "artifact";
+  }
+
+  function deriveLabelFromUrl(raw) {
+    const t = (raw || "").trim();
+    if (!t) return "";
+    if (isHttp(t)) {
+      try {
+        const u = new URL(t);
+        const pr = u.pathname.match(/\/(?:pull|pulls|merge_requests)\/(\d+)/i);
+        if (pr) return `PR #${pr[1]}`;
+        const issue = u.pathname.match(/\/issues\/(\d+)/i);
+        if (issue) return `Issue #${issue[1]}`;
+        const run = u.pathname.match(/\/actions\/runs\/(\d+)/i);
+        if (run) return `CI #${run[1].slice(-4)}`;
+        const host = u.hostname.replace(/^www\./, "");
+        const seg = u.pathname.split("/").filter(Boolean).pop();
+        if (seg && seg.length <= 20) return `${host.split(".")[0]} / ${seg}`;
+        return host.length > 28 ? host.slice(0, 27) + "…" : host;
+      } catch {
+        return t.slice(0, 28);
+      }
+    }
+    const clean = t.replace(/\\/g, "/").replace(/\/+$/, "");
+    const base = clean.split("/").pop() || clean;
+    return base.length > 32 ? base.slice(0, 31) + "…" : base;
+  }
+
+  function sortItems(items) {
+    return [...items].sort((a, b) => {
+      const ra = STATUS_META[a.status]?.rank ?? 4;
+      const rb = STATUS_META[b.status]?.rank ?? 4;
+      return ra - rb;
+    });
+  }
+
+  function statusIcon(item, size = 11) {
+    if (item.status === "failed") return ICONS.x(size);
+    if (item.status === "running") return ICONS.loader(size);
+    if (item.status === "passed") return item.kind === "preview" ? ICONS.arrowUpRight(size) : ICONS.check(size);
+    if (item.url && !isHttp(item.url)) return ICONS.file(size);
+    if (item.url && isHttp(item.url)) return ICONS.arrowUpRight(size);
+    return ICONS.link(size);
+  }
+
+  function showToast(msg) {
+    state.toast = msg;
+    clearTimeout(state.toastTimer);
+    renderToast();
+    state.toastTimer = setTimeout(() => {
+      state.toast = "";
+      renderToast();
+    }, 2000);
+  }
+
+  function renderToast() {
+    const el = document.getElementById("liveToast");
+    if (!el) return;
+    el.textContent = state.toast;
+    el.classList.toggle("show", Boolean(state.toast));
+  }
+
+  function resetDraft() {
+    state.draft = {
+      url: "",
+      label: "",
+      quick: "",
+      status: "info",
+      kind: "link",
+      summary: "",
+      showNote: false,
+      showMore: false,
+    };
+  }
+
+  function fillComposer(text) {
+    state.composerText = text;
+    state.composerFlash = true;
+    state.pop = null;
+    render();
+    const ta = document.getElementById("composerInput");
+    if (ta) { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); }
+    setTimeout(() => {
+      state.composerFlash = false;
+      const box = document.getElementById("composerBox");
+      if (box) box.classList.remove("flash");
+    }, 650);
+  }
+
+  function addItem({ label, url, status, kind, summary }) {
+    const cleanUrl = (url || "").trim();
+    const cleanLabel = (label || "").trim() || deriveLabelFromUrl(cleanUrl);
+    if (!cleanLabel) return false;
+    const item = {
+      key: "pin-" + Math.random().toString(16).slice(2, 10),
+      label: cleanLabel.slice(0, 80),
+      url: cleanUrl,
+      status: status || "info",
+      kind: kind || inferKind(cleanUrl),
+      summary: (summary || "").trim(),
+      source: "manual",
+      age: "刚刚",
+    };
+    state.items.unshift(item);
+    resetDraft();
+    showToast(`已钉选「${item.label}」`);
+    return true;
+  }
+
+  function removeItem(key) {
+    const target = state.items.find((x) => x.key === key);
+    state.items = state.items.filter((x) => x.key !== key);
+    if (state.pop?.type === "detail" && state.pop.key === key) state.pop = null;
+    if (state.pop?.type === "overflow" && state.items.length <= 3) state.pop = null;
+    render();
+    if (target) showToast(`已取消钉选「${target.label}」`);
+  }
+
+  function updateItemStatus(key, nextStatus) {
+    const target = state.items.find((x) => x.key === key);
+    if (!target) return;
+    target.status = nextStatus;
+    target.age = "刚刚";
+    render();
+    showToast(`「${target.label}」→ ${STATUS_META[nextStatus].label}`);
+  }
+
+  function renderPill(item, { small = false, quiet = false, active = false } = {}) {
+    const cls = STATUS_META[item.status]?.cls || "";
+    if (quiet) {
+      return `<button type="button" class="ev-quiet ${cls}" data-action="open-detail" data-key="${esc(item.key)}" title="${esc(item.summary ? `${item.label} · ${item.summary}` : item.label)}">
+        ${item.status === "running"
+          ? ICONS.loader(12)
+          : item.status === "failed"
+          ? ICONS.x(12)
+          : item.status === "passed"
+          ? ICONS.check(12)
+          : item.url && !isHttp(item.url)
+          ? ICONS.file(12)
+          : item.url
+          ? ICONS.arrowUpRight(12)
+          : '<span class="s-dot"></span>'}
+        <span class="lbl">${esc(item.label)}</span>
+      </button>`;
+    }
+    return `<button type="button" class="ev-pill ${cls} ${small ? "is-sm" : ""}" ${active ? 'style="border-color: var(--foreground)"' : ""} data-action="open-detail" data-key="${esc(item.key)}" title="${esc(item.summary ? `${item.label} · ${item.summary}` : item.label)}">
+      ${statusIcon(item, small ? 10 : 11)}
+      <span class="lbl">${esc(item.label)}</span>
+    </button>`;
+  }
+
+  function summaryText(sorted) {
+    const top = sorted[0];
+    if (!top) return null;
+    const cls = STATUS_META[top.status]?.cls || "";
+    if (sorted.length === 1) {
+      return { text: top.label, count: "", cls, icon: statusIcon(top, 12) };
+    }
+    const failCount = sorted.filter((x) => x.status === "failed").length;
+    const runCount = sorted.filter((x) => x.status === "running").length;
+    const passCount = sorted.filter((x) => x.status === "passed").length;
+    if (failCount > 0) {
+      return {
+        text: failCount === 1 ? top.label : `${failCount} 项失败`,
+        count: `· ${sorted.length}`,
+        cls: "is-danger",
+        icon: ICONS.x(12),
+      };
+    }
+    if (runCount > 0) {
+      return {
+        text: runCount === 1 ? top.label : `${runCount} 项进行中`,
+        count: `· ${sorted.length}`,
+        cls: "is-attention",
+        icon: ICONS.loader(12),
+      };
+    }
+    if (passCount === sorted.length) {
+      return { text: `${sorted.length} 项通过`, count: "", cls: "is-positive", icon: ICONS.check(12) };
+    }
+    return { text: `${sorted.length} 项钉选`, count: "", cls: "", icon: ICONS.bookmark(12) };
+  }
+
+  // ── Top Bar Render ──
+  function renderTopControls() {
+    document.documentElement.classList.toggle("dark", state.dark);
+    document.getElementById("themeBtn").innerHTML = state.dark ? ICONS.sun(15) : ICONS.moon(15);
+
+    document.getElementById("optionTabs").innerHTML = OPTIONS.map((opt) => `
+      <button type="button" class="seg-btn ${state.option === opt.id ? "active" : ""}" data-opt="${opt.id}">
+        <span>${opt.short}</span>
+        ${opt.rec ? '<span class="rec-dot">推荐</span>' : ""}
+      </button>
+    `).join("");
+
+    const hideSim = state.option === "compare";
+    document.getElementById("scenarioTabs").style.display = hideSim ? "none" : "inline-flex";
+    document.getElementById("widthTabs").style.display = hideSim ? "none" : "inline-flex";
+
+    document.getElementById("scenarioTabs").innerHTML = SCENARIOS.map((sc) => `
+      <button type="button" class="seg-btn ${state.scenario === sc.id ? "active" : ""}" data-scenario="${sc.id}">
+        ${sc.label}
+      </button>
+    `).join("");
+
+    document.getElementById("widthTabs").innerHTML = WIDTHS.map((w) => `
+      <button type="button" class="seg-btn ${state.width === w.id ? "active" : ""}" data-width="${w.id}">
+        ${w.label}
+      </button>
+    `).join("");
+  }
+
+  // ── Popover Builders ──
+  function renderPopover(sorted) {
+    if (!state.pop) return "";
+    const opt = state.option;
+    const pop = state.pop;
+    let posStyle = "top: 84px; left: 12px;";
+    if (pop.pos) {
+      posStyle = `top: ${pop.pos.top}px; ${pop.pos.right != null ? `right: ${pop.pos.right}px;` : `left: ${pop.pos.left}px;`}`;
+    } else {
+      if (pop.anchor === "right") posStyle = "top: 82px; right: 12px;";
+      if (pop.anchor === "header-right") posStyle = "top: 48px; right: 12px;";
+      if (pop.anchor === "float-left") posStyle = "top: 84px; left: 42px;";
+      if (pop.anchor === "corner-left") posStyle = "top: 84px; left: 12px;";
+      if (pop.anchor === "float-right") posStyle = "top: 84px; right: 12px;";
+      if (pop.anchor === "center-meta") posStyle = "top: 126px; left: 50%; transform: translateX(-50%);";
+    }
+
+    // 1) Detail popover (single pin)
+    if (pop.type === "detail") {
+      const item = state.items.find((x) => x.key === pop.key);
+      if (!item) return "";
+      const meta = STATUS_META[item.status] || STATUS_META.info;
+      const canEditStatus = opt !== "legacy";
+      const http = isHttp(item.url);
+
+      return `<div class="pop-backdrop" data-action="close-pop"></div>
+      <div class="popover" style="${posStyle}" role="dialog" aria-label="${esc(item.label)}">
+        <div class="pop-title">
+          <span class="ev-pill ${meta.cls}" style="cursor:default; pointer-events:none; font-weight:500;">
+            ${statusIcon(item, 11)}
+            <span class="lbl">${esc(item.label)}</span>
+          </span>
+          <span style="font-size:11px; color:var(--subtle-foreground); font-weight:400; font-variant-numeric:tabular-nums;">
+            ${meta.label} · ${esc(item.age)}
+          </span>
+        </div>
+
+        ${item.url ? `<div class="pin-row-url" title="${esc(item.url)}">${esc(item.url)}</div>` : ""}
+        ${item.summary ? `<div class="summary-box">${esc(item.summary)}</div>` : ""}
+
+        ${canEditStatus ? `
+          <div>
+            <div class="field-label"><span>切换状态</span><span style="font-size:10.5px; color:var(--subtle-foreground);">改前需删除重加</span></div>
+            <div class="tg-row">
+              ${STATUS_LIST.map((st) => `
+                <button type="button" class="tg-item ${item.status === st ? `active ${STATUS_META[st].cls}` : ""}" data-action="set-item-status" data-key="${esc(item.key)}" data-status="${st}">
+                  <span class="s-dot ${STATUS_META[st].cls}"></span>${STATUS_META[st].label}
+                </button>
+              `).join("")}
+            </div>
+          </div>
+        ` : ""}
+
+        <div class="meta-foot">
+          <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">
+            <span class="src-badge">${esc(item.source)}</span>
+            <span style="font-family:var(--font-mono);">${esc(item.key)}</span>
+          </span>
+          <button type="button" class="btn btn-ghost btn-xs danger" data-action="remove-item" data-key="${esc(item.key)}">
+            ${ICONS.trash(11)} 取消钉选
+          </button>
+        </div>
+
+        <div class="btn-row spread" style="border-top:1px solid var(--border); padding-top:8px;">
+          <div style="display:flex; flex-wrap:wrap; gap:4px;">
+            ${item.status === "failed" ? `
+              <button type="button" class="btn btn-primary btn-xs" data-action="send-fix" data-key="${esc(item.key)}">
+                ${ICONS.wrench(11)} 带摘要发回修复
+              </button>
+            ` : ""}
+            ${item.url ? `
+              <button type="button" class="btn btn-outline btn-xs" data-action="open-target" data-key="${esc(item.key)}">
+                ${http ? ICONS.arrowUpRight(11) : ICONS.file(11)} ${http ? "打开链接" : "打开文件"}
+              </button>
+            ` : ""}
+          </div>
+          <button type="button" class="btn btn-ghost btn-xs" data-action="recheck" data-key="${esc(item.key)}">
+            ${ICONS.refresh(11)} 复查
+          </button>
+        </div>
+      </div>`;
+    }
+
+    // 2) Overflow popover (for Option A / B when > maxVisible)
+    if (pop.type === "overflow") {
+      return renderDrawerPopover(sorted, posStyle, false);
+    }
+
+    // 3) Full checklist drawer (for Option C & Option D)
+    if (pop.type === "drawer") {
+      return renderDrawerPopover(sorted, posStyle, true);
+    }
+
+    // 4) More menu (Option D)
+    if (pop.type === "more") {
+      return `<div class="pop-backdrop" data-action="close-pop"></div>
+      <div class="popover" style="top:48px; right:12px; width:220px; padding:6px;" role="menu">
+        <div class="menu-list">
+          <button type="button" class="menu-item" data-action="open-pin-from-more">
+            ${ICONS.bookmarkPlus(14)} <span>钉选链接或状态</span>
+            <span class="hint">${sorted.length ? sorted.length : ""}</span>
+          </button>
+          <button type="button" class="menu-item" data-action="fake-menu" data-msg="已复制话题链接">
+            ${ICONS.link(14)} <span>复制话题链接</span>
+          </button>
+          <button type="button" class="menu-item" data-action="fake-menu" data-msg="已切换工作区文件面板">
+            ${ICONS.file(14)} <span>打开工作区文件</span>
+          </button>
+        </div>
+      </div>`;
+    }
+
+    // 5) Legacy 5-field Pin Popover
+    if (pop.type === "pin" && opt === "legacy") {
+      const d = state.draft;
+      const canSave = d.label.trim().length > 0;
+      return `<div class="pop-backdrop" data-action="close-pop"></div>
+      <div class="popover" style="${posStyle}" role="dialog" aria-label="钉选状态或链接">
+        <div class="pop-title">
+          <span class="pop-title-left">${ICONS.bookmarkPlus(14)} 钉选状态或链接</span>
+        </div>
+        <form id="pinForm" style="display:flex; flex-direction:column; gap:9px;">
+          <input class="in-text" id="fLabel" value="${esc(d.label)}" placeholder="标签（如 PR #412、PPE 就绪、E2E 失败）" maxlength="80" autofocus />
+          <input class="in-text mono" id="fUrl" value="${esc(d.url)}" placeholder="链接或工作区相对路径（可选）" />
+          <div>
+            <div class="field-label"><span>状态</span></div>
+            <div class="tg-row">
+              ${STATUS_LIST.map((st) => `
+                <button type="button" class="tg-item ${d.status === st ? "active" : ""}" data-draft-status="${st}">${STATUS_META[st].label}</button>
+              `).join("")}
+            </div>
+          </div>
+          <div>
+            <div class="field-label"><span>类型</span></div>
+            <div class="tg-row">
+              ${KIND_LIST.map((k) => `
+                <button type="button" class="tg-item ${d.kind === k.id ? "active" : ""}" data-draft-kind="${k.id}">${k.label}</button>
+              `).join("")}
+            </div>
+          </div>
+          <textarea class="in-area" id="fSummary" rows="2" placeholder="补充摘要或报错信息（可选）">${esc(d.summary)}</textarea>
+          ${!canSave && d.url.trim() ? `<div class="legacy-warn">现状痛点：已填链接，但没填「标签」按钮仍是灰的。</div>` : ""}
+          <div class="btn-row">
+            <button type="button" class="btn btn-ghost" data-action="close-pop">取消</button>
+            <button type="submit" class="btn btn-primary" ${canSave ? "" : "disabled"}>钉选</button>
+          </div>
+        </form>
+      </div>`;
+    }
+
+    // 6) Option B Ultra-light Single-line Quick-Pin Popover
+    if (pop.type === "pin" && opt === "b") {
+      const d = state.draft;
+      const raw = d.quick.trim();
+      const detectedUrl = isHttp(raw) || looksLikePath(raw);
+      const autoTitle = detectedUrl ? deriveLabelFromUrl(raw) : "";
+      const canSave = raw.length > 0 || d.label.trim().length > 0;
+      const expandNote = d.showMore || d.status === "failed";
+
+      return `<div class="pop-backdrop" data-action="close-pop"></div>
+      <div class="popover is-wide" style="${posStyle}" role="dialog" aria-label="快速钉选">
+        <div class="pop-title">
+          <span class="pop-title-left">${ICONS.bookmarkPlus(14)} 快速钉选</span>
+          <span style="font-size:11px; font-weight:400; color:var(--subtle-foreground);">回车即添加</span>
+        </div>
+        <form id="quickPinForm" style="display:flex; flex-direction:column; gap:8px;">
+          <input class="in-text ${detectedUrl ? "mono" : ""}" id="fQuick" value="${esc(d.quick)}" placeholder="粘贴链接、文件路径，或直接写一条状态…" autofocus />
+          <div class="sample-chips">
+            <span style="font-size:10.5px; color:var(--subtle-foreground); line-height:20px;">试试：</span>
+            <button type="button" class="sample-chip" data-fill-quick="https://github.com/org/lever/pull/518">PR 链接</button>
+            <button type="button" class="sample-chip" data-fill-quick="docs/design.md">工作区文件</button>
+            <button type="button" class="sample-chip" data-fill-quick="待 QA 回归">纯状态便签</button>
+          </div>
+          ${detectedUrl && !d.label.trim() ? `
+            <div class="auto-hint">自动识别为${isHttp(raw) ? "外部链接" : "工作区文件"}，显示标签：<strong>${esc(autoTitle)}</strong></div>
+          ` : ""}
+          <div class="tg-row">
+            ${STATUS_LIST.map((st) => `
+              <button type="button" class="tg-item ${d.status === st ? `active ${STATUS_META[st].cls}` : ""}" data-draft-status="${st}">
+                <span class="s-dot ${STATUS_META[st].cls}"></span>${STATUS_META[st].label}
+              </button>
+            `).join("")}
+          </div>
+          ${expandNote ? `
+            ${detectedUrl ? `<input class="in-text" id="fLabel" value="${esc(d.label)}" placeholder="自定义显示标签（留空则用「${esc(autoTitle)}」）" maxlength="80" />` : ""}
+            <textarea class="in-area" id="fSummary" rows="2" placeholder="${d.status === "failed" ? "粘贴报错摘要，方便一键发回 Agent 修复（可选）" : "补充备注（可选）"}">${esc(d.summary)}</textarea>
+          ` : `
+            <button type="button" class="link-toggle" data-action="toggle-more">
+              ${ICONS.plus(11)} ${detectedUrl ? "自定义标签或备注" : "添加备注"}
+            </button>
+          `}
+          <div class="btn-row">
+            <button type="button" class="btn btn-ghost" data-action="close-pop">取消</button>
+            <button type="submit" class="btn btn-primary" ${canSave ? "" : "disabled"}>钉选</button>
+          </div>
+        </form>
+      </div>`;
+    }
+
+    // 7) Option A (also fallback for D manual modal) Simplified 2+1 Pin Popover
+    if (pop.type === "pin") {
+      const d = state.draft;
+      const derived = deriveLabelFromUrl(d.url);
+      const canSave = d.label.trim().length > 0 || d.url.trim().length > 0;
+      const showNote = d.showNote || d.status === "failed" || d.summary.trim().length > 0;
+
+      return `<div class="pop-backdrop" data-action="close-pop"></div>
+      <div class="popover" style="${posStyle}" role="dialog" aria-label="钉选">
+        <div class="pop-title">
+          <span class="pop-title-left">${ICONS.bookmarkPlus(14)} 钉选</span>
+          <span style="font-size:11px; font-weight:400; color:var(--subtle-foreground);">链接或标签填一项即可</span>
+        </div>
+        <form id="simplePinForm" style="display:flex; flex-direction:column; gap:8px;">
+          <input class="in-text mono" id="fUrl" value="${esc(d.url)}" placeholder="粘贴链接或工作区路径（可选）" autofocus />
+          <div class="sample-chips">
+            <span style="font-size:10.5px; color:var(--subtle-foreground); line-height:20px;">试试：</span>
+            <button type="button" class="sample-chip" data-fill-url="https://github.com/org/lever/pull/518">PR 链接</button>
+            <button type="button" class="sample-chip" data-fill-url="https://ppe-feat.lever.dev">PPE 地址</button>
+            <button type="button" class="sample-chip" data-fill-url="docs/design.md">相对路径</button>
+          </div>
+          <input class="in-text" id="fLabel" value="${esc(d.label)}" placeholder="${derived ? `标签（留空自动显示「${esc(derived)}」）` : "标签（如 PPE 就绪、待 QA 回归）"}" maxlength="80" />
+          <div class="tg-row">
+            ${STATUS_LIST.map((st) => `
+              <button type="button" class="tg-item ${d.status === st ? `active ${STATUS_META[st].cls}` : ""}" data-draft-status="${st}">
+                <span class="s-dot ${STATUS_META[st].cls}"></span>${STATUS_META[st].label}
+              </button>
+            `).join("")}
+          </div>
+          ${showNote ? `
+            <textarea class="in-area" id="fSummary" rows="2" placeholder="${d.status === "failed" ? "粘贴报错摘要，点胶囊可一键发回修复（可选）" : "补充备注（可选）"}">${esc(d.summary)}</textarea>
+          ` : `
+            <button type="button" class="link-toggle" data-action="toggle-note">
+              ${ICONS.plus(11)} 添加备注或报错
+            </button>
+          `}
+          <div class="btn-row">
+            <button type="button" class="btn btn-ghost" data-action="close-pop">取消</button>
+            <button type="submit" class="btn btn-primary" ${canSave ? "" : "disabled"}>钉选</button>
+          </div>
+        </form>
+      </div>`;
+    }
+
+    return "";
+  }
+
+  function renderDrawerPopover(sorted, posStyle, includeQuickAdd) {
+    const d = state.draft;
+    const raw = d.quick.trim();
+    const detectedUrl = isHttp(raw) || looksLikePath(raw);
+    const autoTitle = detectedUrl ? deriveLabelFromUrl(raw) : "";
+
+    return `<div class="pop-backdrop" data-action="close-pop"></div>
+    <div class="popover is-wide" style="${posStyle}" role="dialog" aria-label="已钉选内容">
+      <div class="pop-title">
+        <span class="pop-title-left">
+          ${ICONS.bookmark(13)}
+          <span>钉选${sorted.length ? ` · ${sorted.length}` : ""}</span>
+        </span>
+        ${state.option === "d" ? `<span style="font-size:10.5px; color:var(--subtle-foreground); font-weight:400;">Agent 自动更新</span>` : ""}
+      </div>
+
+      ${sorted.length === 0 ? `
+        <div class="empty-state">
+          暂无钉选内容。<br/>
+          ${state.option === "d"
+            ? "Agent 提 PR、部署 PPE 或跑完 CI 后会自动出现在这里；你也可以在下方手动贴一条。"
+            : "在下方粘贴链接、文件路径或状态即可钉选。"}
+        </div>
+      ` : `
+        <div class="pin-list">
+          ${sorted.map((item) => {
+            const meta = STATUS_META[item.status] || STATUS_META.info;
+            const http = isHttp(item.url);
+            return `<div class="pin-row">
+              <div class="pin-row-top">
+                <span class="pin-row-title" style="color:${item.status === "failed" ? "var(--destructive)" : item.status === "running" ? "var(--status-attention)" : item.status === "passed" ? "var(--status-positive)" : "var(--foreground)"};">
+                  ${statusIcon(item, 12)}
+                  <span class="lbl">${esc(item.label)}</span>
+                </span>
+                <div class="mini-dots" title="点击快速切换状态">
+                  ${STATUS_LIST.map((st) => `
+                    <button type="button" class="mini-dot-btn ${item.status === st ? "active" : ""}" data-action="set-item-status" data-key="${esc(item.key)}" data-status="${st}" title="设为「${STATUS_META[st].label}」">
+                      <span class="s-dot ${STATUS_META[st].cls}"></span>
+                    </button>
+                  `).join("")}
+                </div>
+              </div>
+              ${item.url ? `<div class="pin-row-url">${esc(item.url)}</div>` : ""}
+              ${item.summary ? `<div class="pin-row-sum">${esc(item.summary)}</div>` : ""}
+              <div class="pin-row-actions">
+                <div class="pin-row-actions-left">
+                  ${item.status === "failed" ? `
+                    <button type="button" class="btn btn-primary btn-xs" data-action="send-fix" data-key="${esc(item.key)}">
+                      ${ICONS.wrench(10)} 发回修复
+                    </button>
+                  ` : ""}
+                  ${item.url ? `
+                    <button type="button" class="btn btn-outline btn-xs" data-action="open-target" data-key="${esc(item.key)}">
+                      ${http ? ICONS.arrowUpRight(10) : ICONS.file(10)} ${http ? "打开" : "文件"}
+                    </button>
+                  ` : ""}
+                  <button type="button" class="btn btn-ghost btn-xs" data-action="recheck" data-key="${esc(item.key)}">
+                    ${ICONS.refresh(10)} 复查
+                  </button>
+                </div>
+                <button type="button" class="btn btn-ghost btn-xs danger" data-action="remove-item" data-key="${esc(item.key)}" title="取消钉选">
+                  ${ICONS.trash(11)}
+                </button>
+              </div>
+            </div>`;
+          }).join("")}
+        </div>
+      `}
+
+      ${includeQuickAdd ? `
+        <form id="quickPinForm" class="quick-add-bar">
+          <div class="quick-line">
+            <input class="in-text ${detectedUrl ? "mono" : ""}" id="fQuick" value="${esc(d.quick)}" placeholder="粘贴链接、路径，或输入状态回车…" style="flex:1; height:29px;" />
+            <button type="submit" class="btn btn-primary" style="height:29px;" ${raw ? "" : "disabled"}>钉选</button>
+          </div>
+          ${detectedUrl ? `<div class="auto-hint">自动标签：<strong>${esc(autoTitle)}</strong></div>` : ""}
+          <div style="display:flex; align-items:center; justify-content:space-between; gap:6px;">
+            <div style="display:inline-flex; gap:3px;">
+              ${STATUS_LIST.map((st) => `
+                <button type="button" class="ev-pill ${d.status === st ? STATUS_META[st].cls : ""}" style="height:20px; padding:0 6px; font-size:10.5px; ${d.status === st ? "font-weight:600; border-color:var(--surface-border-strong);" : "opacity:0.65;"}" data-draft-status="${st}">
+                  <span class="s-dot ${STATUS_META[st].cls}"></span>${STATUS_META[st].label}
+                </button>
+              `).join("")}
+            </div>
+            <button type="button" class="sample-chip" data-fill-quick="https://github.com/org/lever/pull/518">填入示例</button>
+          </div>
+          ${d.status === "failed" ? `
+            <textarea class="in-area" id="fSummary" rows="2" placeholder="粘贴报错摘要（可选）">${esc(d.summary)}</textarea>
+          ` : ""}
+        </form>
+      ` : ""}
+    </div>`;
+  }
+
+  // ── Pane Header & Topic Bar per Option ──
+  function renderWindow(sorted) {
+    const opt = state.option;
+    const isNarrow = state.width !== "wide";
+    const isMobile = state.width === "mobile";
+    const maxVis = isMobile ? 1 : isNarrow ? 2 : 3;
+    const vis = sorted.slice(0, maxVis);
+    const hiddenCount = Math.max(0, sorted.length - vis.length);
+    const sum = summaryText(sorted);
+    const showLegacyBar = opt === "legacy" && (sorted.length > 0 || state.hasWorktree);
+
+    // Header right slot
+    let headerRight = "";
+    if (opt === "d") {
+      if (sum) {
+        headerRight += `<button type="button" class="d-header-pill ${sum.cls}" data-action="open-drawer" data-anchor="header-right" title="查看已钉选内容">
+          ${sum.icon}
+          <span class="lbl">${esc(sum.text)}</span>
+          ${sum.count ? `<span class="cnt">${esc(sum.count)}</span>` : ""}
+        </button>`;
+      }
+      headerRight += `<button type="button" class="hdr-icon-btn ${state.pop?.type === "more" ? "is-active" : ""}" data-action="open-more" title="更多操作" aria-label="更多操作">${ICONS.more(15)}</button>`;
+    } else if (isMobile && (opt === "c" || opt === "a")) {
+      if (sum && opt === "c") {
+        headerRight += `<button type="button" class="d-header-pill ${sum.cls}" data-action="open-drawer" data-anchor="header-right">
+          ${sum.icon}<span class="lbl">${esc(sum.text)}</span>${sum.count ? `<span class="cnt">${esc(sum.count)}</span>` : ""}
+        </button>`;
+      } else if (opt === "c") {
+        headerRight += `<button type="button" class="hdr-icon-btn" data-action="open-drawer" data-anchor="header-right" title="钉选">${ICONS.bookmarkPlus(15)}</button>`;
+      }
+    }
+    if (opt !== "d" && !isMobile) {
+      headerRight += `<button type="button" class="hdr-icon-btn" data-action="fake-menu" data-msg="分栏视图切换">${ICONS.split(14)}</button>`;
+      headerRight += `<button type="button" class="hdr-icon-btn" data-action="fake-menu" data-msg="更多操作">${ICONS.more(15)}</button>`;
+    } else if (isMobile && opt === "legacy") {
+      headerRight += `<button type="button" class="hdr-icon-btn" data-action="open-pin" data-anchor="header-right" title="钉选状态或链接">${ICONS.bookmarkPlus(15)}</button>`;
+    }
+
+    // Legacy full-width toolbar
+    const legacyToolbarHtml = showLegacyBar ? `
+      <div class="legacy-toolbar">
+        <div class="legacy-group">
+          ${state.hasWorktree ? `<button type="button" class="note-tag" data-action="fake-menu" data-msg="打开关联笔记">${ICONS.note(11)} 设计笔记</button>` : ""}
+          ${sorted.map((it) => renderPill(it)).join("")}
+        </div>
+        <div class="legacy-group">
+          ${state.hasWorktree ? `
+            <span class="wt-label">feat/pin-ui</span>
+            <button type="button" class="wt-btn" data-action="fake-menu" data-msg="打开文件">文件</button>
+            <button type="button" class="wt-btn" data-action="fake-menu" data-msg="打开变更">变更</button>
+            <button type="button" class="wt-btn" data-action="fake-menu" data-msg="打开终端">终端</button>
+          ` : ""}
+          <button type="button" class="ev-pill" data-action="open-pin" data-anchor="right">
+            ${ICONS.plus(10)} <span>钉选</span>
+          </button>
+        </div>
+      </div>
+    ` : "";
+
+    // Floating row inside timeline-wrap
+    let floatRowHtml = "";
+    if (opt === "legacy") {
+      if (!isMobile) {
+        floatRowHtml = `<div class="float-row">
+          <div class="float-left">
+            <button type="button" class="corner-btn" data-action="fake-menu" data-msg="返回话题列表" title="返回">${ICONS.back(15)}</button>
+            ${!showLegacyBar ? `<button type="button" class="corner-btn" data-action="open-pin" data-anchor="float-left" title="钉选状态或链接">${ICONS.bookmarkPlus(14)}</button>` : ""}
+          </div>
+        </div>`;
+      }
+    } else if (opt === "a") {
+      const hasInline = sorted.length > 0 || state.hasWorktree;
+      floatRowHtml = `<div class="float-row ${hasInline && state.scrolled ? "has-veil" : ""}">
+        <div class="float-left" style="flex:1; min-width:0;">
+          ${!isMobile ? `<button type="button" class="corner-btn" data-action="fake-menu" data-msg="返回话题列表" title="返回">${ICONS.back(15)}</button>` : ""}
+          ${hasInline ? `
+            ${!isMobile ? '<span class="v-sep"></span>' : ""}
+            <div class="a-rail">
+              ${state.hasWorktree && !isMobile ? `<button type="button" class="note-tag" data-action="fake-menu" data-msg="打开关联笔记">${ICONS.note(11)} 设计笔记</button>` : ""}
+              ${vis.map((it) => renderPill(it)).join("")}
+              ${hiddenCount > 0 ? `<button type="button" class="ev-pill" data-action="open-overflow" data-anchor="float-left">+${hiddenCount}</button>` : ""}
+              <button type="button" class="ev-add-ghost" data-action="open-pin" data-anchor="float-left" title="钉选链接或状态">${ICONS.plus(12)}</button>
+            </div>
+          ` : `
+            <button type="button" class="corner-btn quiet-pin ${state.pop?.type === "pin" ? "is-open" : ""}" data-action="open-pin" data-anchor="${isMobile ? "corner-left" : "float-left"}" title="钉选链接或状态">
+              ${ICONS.bookmarkPlus(14)}
+            </button>
+          `}
+        </div>
+        ${state.hasWorktree && !isMobile ? `
+          <div class="float-right">
+            <div class="a-rail">
+              ${!isNarrow ? `<span class="wt-label">${ICONS.gitBranch(10)} feat/pin-ui</span>` : ""}
+              <button type="button" class="wt-btn" data-action="fake-menu" data-msg="打开文件">文件</button>
+              <button type="button" class="wt-btn" data-action="fake-menu" data-msg="打开变更">变更</button>
+              <button type="button" class="wt-btn" data-action="fake-menu" data-msg="打开终端">终端</button>
+            </div>
+          </div>
+        ` : ""}
+      </div>`;
+    } else if (opt === "b") {
+      floatRowHtml = `<div class="float-row">
+        <div class="float-left">
+          ${!isMobile ? `<button type="button" class="corner-btn" data-action="fake-menu" data-msg="返回话题列表" title="返回">${ICONS.back(15)}</button>` : ""}
+        </div>
+        ${state.hasWorktree && !isMobile ? `
+          <div class="float-right">
+            <div class="a-rail">
+              ${!isNarrow ? `<span class="wt-label">feat/pin-ui</span>` : ""}
+              <button type="button" class="wt-btn" data-action="fake-menu" data-msg="打开文件">文件</button>
+              <button type="button" class="wt-btn" data-action="fake-menu" data-msg="打开变更">变更</button>
+            </div>
+          </div>
+        ` : ""}
+      </div>`;
+    } else if (opt === "c") {
+      floatRowHtml = `<div class="float-row">
+        <div class="float-left">
+          ${!isMobile ? `<button type="button" class="corner-btn" data-action="fake-menu" data-msg="返回话题列表" title="返回">${ICONS.back(15)}</button>` : ""}
+          ${state.hasWorktree && !isMobile ? `
+            <span class="v-sep"></span>
+            <button type="button" class="note-tag" data-action="fake-menu" data-msg="打开关联笔记">${ICONS.note(11)} 设计笔记</button>
+            ${!isNarrow ? `<span class="wt-label">feat/pin-ui</span>` : ""}
+          ` : ""}
+        </div>
+        ${!isMobile ? `
+          <div class="float-right">
+            ${sum ? `
+              <button type="button" class="c-summary-pill ${sum.cls}" data-action="open-drawer" data-anchor="float-right">
+                ${sum.icon}
+                <span class="lbl">${esc(sum.text)}</span>
+                ${sum.count ? `<span class="cnt">${esc(sum.count)}</span>` : ""}
+                ${ICONS.chevronDown(11)}
+              </button>
+            ` : `
+              <button type="button" class="corner-btn quiet-pin ${state.pop?.type === "drawer" ? "is-open" : ""}" data-action="open-drawer" data-anchor="float-right" title="钉选链接或状态">
+                ${ICONS.bookmarkPlus(14)}
+              </button>
+            `}
+          </div>
+        ` : ""}
+      </div>`;
+    } else if (opt === "d") {
+      floatRowHtml = !isMobile ? `<div class="float-row">
+        <div class="float-left">
+          <button type="button" class="corner-btn" data-action="fake-menu" data-msg="返回话题列表" title="返回">${ICONS.back(15)}</button>
+          ${state.hasWorktree ? `
+            <span class="v-sep"></span>
+            <span class="wt-label">feat/pin-ui</span>
+            <button type="button" class="wt-btn" data-action="fake-menu" data-msg="打开文件">文件</button>
+            <button type="button" class="wt-btn" data-action="fake-menu" data-msg="打开变更">变更</button>
+          ` : ""}
+        </div>
+      </div>` : "";
+    }
+
+    // Option B inline meta strip aligned with messages
+    const optionBHeader = opt === "b" ? `
+      <div class="b-topic-title ${sorted.length === 0 && !state.hasWorktree ? "no-meta" : ""}">优化话题钉选交互与字段</div>
+      <div class="b-meta-wrap">
+        ${state.hasWorktree ? `<button type="button" class="ev-quiet" data-action="fake-menu" data-msg="打开关联笔记">${ICONS.note(12)} 设计笔记</button>` : ""}
+        ${sorted.slice(0, isMobile ? 2 : 4).map((it) => renderPill(it, { quiet: true })).join("")}
+        ${sorted.length > (isMobile ? 2 : 4) ? `<button type="button" class="ev-quiet" data-action="open-overflow" data-anchor="center-meta">+${sorted.length - (isMobile ? 2 : 4)} 项</button>` : ""}
+        <button type="button" class="ev-add-ghost" style="height:24px; padding:0 7px;" data-action="open-pin" data-anchor="center-meta">
+          ${ICONS.plus(11)} <span>${sorted.length === 0 ? "钉选链接或状态" : "添加"}</span>
+        </button>
+      </div>
+      <div class="b-divider"></div>
+    ` : "";
+
+    const scrollPadCls = opt === "legacy" ? "pad-legacy" : opt === "b" ? "pad-b" : opt === "d" ? "pad-d" : "";
+    const sidebarPills = sorted.slice(0, 3);
+
+    return `
+      <section class="window w-${state.width} ${state.scrolled ? "is-scrolled" : ""}" id="leverWindow">
+        <!-- Mini Sidebar (shows live Topic Card sync!) -->
+        <aside class="mini-sidebar">
+          <div class="sidebar-head">
+            <span>Agents</span>
+            <span style="color:var(--subtle-foreground);">${ICONS.plus(14)}</span>
+          </div>
+          <div class="agent-item active">
+            <span class="agent-avatar" style="background:#3f6ad8;">L</span>
+            <span>lever</span>
+          </div>
+          <div class="agent-item">
+            <span class="agent-avatar" style="background:#9d5c46;">R</span>
+            <span>release-bot</span>
+          </div>
+          <div class="agent-item">
+            <span class="agent-avatar" style="background:#6f5aa8;">D</span>
+            <span>design-review</span>
+          </div>
+
+          <div class="sidebar-topic-preview">
+            <div class="sidebar-topic-sub">话题列表卡片同步预览</div>
+            <div class="sidebar-topic-title">优化话题钉选交互与字段</div>
+            ${sorted.length > 0 ? `
+              <div class="sidebar-topic-pills">
+                ${sidebarPills.map((it) => renderPill(it, { small: true })).join("")}
+                ${sorted.length > 3 ? `<span class="ev-pill is-sm" style="cursor:default;">+${sorted.length - 3}</span>` : ""}
+              </div>
+            ` : `<div class="sidebar-topic-sub" style="opacity:.7;">无钉选标签</div>`}
+          </div>
+        </aside>
+
+        <!-- Active Chat Pane -->
+        <div class="pane">
+          <header class="pane-header">
+            <div class="pane-header-left">
+              ${isMobile ? `<button type="button" class="hdr-icon-btn" data-action="fake-menu" data-msg="返回话题列表">${ICONS.back(16)}</button>` : ""}
+              <span class="pane-header-title">lever</span>
+              <span class="pane-header-sub">~/Code/github/lever</span>
+            </div>
+            <div class="pane-header-center">
+              <div class="header-mode-pill">
+                <span class="header-mode-item">主对话</span>
+                <span class="header-mode-item active">话题</span>
+              </div>
+            </div>
+            <div class="pane-header-right">
+              ${headerRight}
+            </div>
+          </header>
+
+          ${legacyToolbarHtml}
+
+          <div class="timeline-wrap">
+            ${floatRowHtml}
+            <div class="timeline-scroll ${scrollPadCls}" id="timelineScroll">
+              <div class="chat-col">
+                ${optionBHeader}
+                <div class="msg-user">这个钉选是干什么用的？感觉字段有点多，而且顶部独占一行有点丑。</div>
+                <div class="msg-agent">
+                  <div class="msg-meta"><span>lever</span><span>·</span><span>刚刚</span></div>
+                  <p>这是 <strong>Session Evidence</strong>，主要用来在话题顶部和话题卡片上挂紧凑的外部状态（PR、PPE、CI 检查、产物文件）。目前主力由 Agent 通过 <code>lever evidence set</code> 自动写入。</p>
+                  <p>现在体验偏重主要有两个原因：</p>
+                  <ul>
+                    <li><strong>顶部通栏割裂</strong>：只要有 1 条钉选就插一整行带底线的 <code>.topic-toolbar</code>，把返回箭头顶到下面，左右拉得很开。</li>
+                    <li><strong>弹窗字段冗余</strong>：「类型」在三端几乎不参与交互，却占了一整排按钮；只贴链接也强制手填「标签」。</li>
+                  </ul>
+                  <div class="msg-step">${ICONS.check(12)} 已检查 Web / iOS / Android 与 <code>session_evidence.go</code></div>
+                  <p style="color:var(--muted-foreground); font-size:12.5px;">提示：可在窗口内<strong>向下滚动</strong>测试吸顶/浮层效果；点击胶囊可<strong>切换状态、发回修复</strong>；点击添加按钮可测试<strong>只贴链接不填标题</strong>。</p>
+                </div>
+                <div class="msg-user">试一下滚动后的效果，顺便如果 E2E 失败了我点一下应该能直接发回修复吧？</div>
+                <div class="msg-agent">
+                  <div class="msg-meta"><span>lever</span><span>·</span><span>1 分钟前</span></div>
+                  <p>可以。切换到顶部 <strong>3 条</strong> 或 <strong>6 条</strong> 场景，点开红色的 <code>E2E · 2 failed</code>，再点「带摘要发回修复」，报错内容会自动填入下方输入框。</p>
+                  <p>同时在 A / B / C / D 四个方案里，手动钉选的条目都补上了<strong>原地切换状态</strong>，不用再像现在这样删掉重加。</p>
+                  <p>继续向下滚一点用来验证长对话时的顶部遮挡关系：在 A 方案中浮层胶囊会收拢出柔和的毛玻璃底；B 方案的元信息行会贴齐阅读栏吸顶；C 方案右上角始终只保留一颗聚合胶囊；D 方案正文上方则完全零遮挡。</p>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="composer-wrap">
+            <div class="composer-box ${state.composerFlash ? "flash" : ""}" id="composerBox">
+              <textarea id="composerInput" class="composer-input" rows="${state.composerText.includes("\n") ? 3 : 1}" placeholder="向 lever 回复当前话题…">${esc(state.composerText)}</textarea>
+              <div class="composer-foot">
+                <span>${state.option === "d" ? "提示：也可以直接说「帮我钉选这个 PR 链接」" : "⌘K 命令 · /pin 快速钉选"}</span>
+                <button type="button" class="composer-send" id="composerSend" ${state.composerText.trim() ? "" : "disabled"} title="发送">${ICONS.send(13)}</button>
+              </div>
+            </div>
+          </div>
+
+          ${renderPopover(sorted)}
+          <div class="toast" id="liveToast"></div>
+        </div>
+      </section>
+    `;
+  }
+
+  function renderRationale() {
+    const opt = OPTIONS.find((o) => o.id === state.option);
+    if (!opt || opt.id === "compare") return "";
+    return `
+      <section class="note-strip">
+        <div>
+          <h4>${opt.title} ${opt.rec ? '<span class="rec-dot">推荐</span>' : ""}</h4>
+          <p>${opt.beforeAfter}</p>
+        </div>
+        <div>
+          <h4>弹窗与字段变化</h4>
+          <p>${opt.formSummary}</p>
+        </div>
+        <div>
+          <h4>适用取舍</h4>
+          <p>${opt.bestFor}</p>
+        </div>
+      </section>
+    `;
+  }
+
+  // ── Overview Comparison Grid ──
+  function renderCompare() {
+    const miniCard = (id, name, badge, mockHtml, bullets) => `
+      <article class="cmp-card">
+        <div class="cmp-head">
+          <strong>${name} ${badge ? `<span class="rec-dot">${badge}</span>` : ""}</strong>
+          <button type="button" class="btn btn-outline btn-xs" data-opt="${id}">进去体验 →</button>
+        </div>
+        <div class="cmp-mock">${mockHtml}</div>
+        <ul class="cmp-bullets">${bullets.map((b) => `<li>${b}</li>`).join("")}</ul>
+      </article>
+    `;
+
+    return `<section class="compare-wrap">
+      <div class="compare-grid">
+        ${miniCard(
+          "legacy",
+          "现状（对照）",
+          "",
+          `<div class="cmp-bar"><span>lever</span><span style="background:var(--muted);padding:1px 8px;border-radius:4px;">话题</span><span>···</span></div>
+           <div class="cmp-bar" style="height:26px;">
+             <span class="ev-pill is-sm is-attention">${ICONS.loader(9)} PPE 部署中</span>
+             <span class="ev-pill is-sm">+ 钉选</span>
+           </div>
+           <div class="cmp-body" style="min-height:58px;">
+             <div style="color:var(--muted-foreground);">←</div>
+             <div class="cmp-line" style="width:62%; margin:0 auto;"></div>
+           </div>`,
+          [
+            "单条钉选强行撑出整行横栏 + 横线，中间大面积空白",
+            "把 ← 顶到第二行；弹窗 5 字段全摊开，标签强制必填",
+          ]
+        )}
+
+        ${miniCard(
+          "a",
+          "A · 同行浮层（并入 ← 返回行）",
+          "推荐",
+          `<div class="cmp-bar"><span>lever</span><span style="background:var(--muted);padding:1px 8px;border-radius:4px;">话题</span><span>···</span></div>
+           <div class="cmp-body">
+             <div style="display:flex; align-items:center; gap:4px;">
+               <span style="color:var(--muted-foreground);">←</span>
+               <span class="v-sep"></span>
+               <span class="ev-pill is-sm is-danger">${ICONS.x(9)} E2E 失败</span>
+               <span class="ev-pill is-sm is-positive">${ICONS.check(9)} PPE</span>
+               <span style="color:var(--subtle-foreground); padding:0 3px;">+</span>
+             </div>
+             <div class="cmp-line" style="width:68%; margin:6px auto 0;"></div>
+             <div class="cmp-line" style="width:52%; margin:0 auto;"></div>
+           </div>`,
+          [
+            "零新增横线、零垂直高度浪费，+ 紧贴胶囊不再甩到最右",
+            "砍掉「类型」，链接与标签二选一，备注按需/失败自动展开",
+          ]
+        )}
+
+        ${miniCard(
+          "b",
+          "B · 正文对齐（无框元信息）",
+          "",
+          `<div class="cmp-bar"><span>lever</span><span style="background:var(--muted);padding:1px 8px;border-radius:4px;">话题</span><span>···</span></div>
+           <div class="cmp-body">
+             <span style="position:absolute; left:10px; top:10px; color:var(--muted-foreground);">←</span>
+             <div style="width:74%; margin:0 auto; display:flex; flex-direction:column; gap:5px;">
+               <div style="font-weight:600; font-size:11.5px;">优化话题钉选交互</div>
+               <div style="display:flex; align-items:center; gap:6px; font-size:10.5px; color:var(--muted-foreground);">
+                 <span style="color:var(--destructive); background:color-mix(in srgb,var(--destructive) 8%,transparent); padding:1px 5px; border-radius:4px;">✕ E2E</span>
+                 <span style="color:var(--status-positive);">✓ PPE</span>
+                 <span style="opacity:.6;">+ 添加</span>
+               </div>
+               <div class="cmp-line" style="width:92%; margin-top:2px;"></div>
+             </div>
+           </div>`,
+          [
+            "贴齐阅读栏宽、去掉多余边框，视觉最柔和",
+            "单行快贴弹窗：粘贴链接直接回车 1 秒完成",
+          ]
+        )}
+
+        ${miniCard(
+          "c",
+          "C · 聚合单胶囊 + 清单面板",
+          "",
+          `<div class="cmp-bar"><span>lever</span><span style="background:var(--muted);padding:1px 8px;border-radius:4px;">话题</span><span>···</span></div>
+           <div class="cmp-body">
+             <div style="display:flex; align-items:center; justify-content:space-between;">
+               <span style="color:var(--muted-foreground);">←</span>
+               <span class="ev-pill is-sm is-danger" style="border-radius:99px;">${ICONS.x(9)} E2E 失败 · 3 ▾</span>
+             </div>
+             <div class="cmp-line" style="width:68%; margin:6px auto 0;"></div>
+             <div class="cmp-line" style="width:52%; margin:0 auto;"></div>
+           </div>`,
+          [
+            "无论多少条永远只占右上角一颗胶囊，窄栏/手机最友好",
+            "点开统一查看、改状态、发回修复，底部自带一行快添",
+          ]
+        )}
+
+        ${miniCard(
+          "d",
+          "D · 顶栏微标（Agent 主导）",
+          "",
+          `<div class="cmp-bar">
+             <span>lever</span>
+             <span style="background:var(--muted);padding:1px 8px;border-radius:4px;">话题</span>
+             <span style="display:inline-flex; align-items:center; gap:4px;">
+               <span class="ev-pill is-sm is-danger">${ICONS.x(9)} E2E · 3</span>
+               <span>···</span>
+             </span>
+           </div>
+           <div class="cmp-body">
+             <div style="color:var(--muted-foreground);">←</div>
+             <div class="cmp-line" style="width:68%; margin:4px auto 0;"></div>
+             <div class="cmp-line" style="width:52%; margin:0 auto;"></div>
+           </div>`,
+          [
+            "聊天画布 100% 纯净；空状态时完全隐形",
+            "定位最明确：Agent 自动上报为主，人从 ··· 或清单底补录",
+          ]
+        )}
+      </div>
+
+      <div class="cmp-table-wrap">
+        <table class="cmp-table">
+          <thead>
+            <tr>
+              <th>维度</th>
+              <th>现状</th>
+              <th>A · 同行浮层（推荐）</th>
+              <th>B · 正文对齐</th>
+              <th>C · 聚合清单</th>
+              <th>D · 顶栏微标</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td class="dim">额外垂直高度</td>
+              <td>占一整行 + 分隔线</td>
+              <td>0 px（复用 ← 行）</td>
+              <td>内嵌于话题标题下</td>
+              <td>0 px（右上角单胶囊）</td>
+              <td>0 px（复用对话顶栏）</td>
+            </tr>
+            <tr>
+              <td class="dim">多条状态一眼可见</td>
+              <td>全部铺开（易换行）</td>
+              <td>直接看前 3 条 + 折叠</td>
+              <td>直接看前 4 条（无框）</td>
+              <td>需点开（仅显最紧急）</td>
+              <td>需点开（仅显最紧急）</td>
+            </tr>
+            <tr>
+              <td class="dim">空状态打扰度</td>
+              <td>常驻书签图标</td>
+              <td>极淡书签（hover 显）</td>
+              <td>弱文本「+ 钉选」</td>
+              <td>极淡书签（hover 显）</td>
+              <td>完全隐形（收进 ···）</td>
+            </tr>
+            <tr>
+              <td class="dim">默认露出表单字段</td>
+              <td>5 项（标签必填）</td>
+              <td>2 框 + 1 排状态</td>
+              <td>1 框 + 1 排状态</td>
+              <td>清单底 1 行快添</td>
+              <td>清单底 1 行快添</td>
+            </tr>
+            <tr>
+              <td class="dim">改造范围（含三端）</td>
+              <td class="dim">—</td>
+              <td>小（主要改 Topic 布局与弹窗）</td>
+              <td>中（需配合话题标题行）</td>
+              <td>小（三端体验最统一）</td>
+              <td>中（需接 Chat 顶栏插槽）</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>`;
+  }
+
+  // ── Master Render ──
+  function render() {
+    renderTopControls();
+    const wrap = document.getElementById("stageWrap");
+    if (state.option === "compare") {
+      wrap.innerHTML = renderCompare();
+      return;
+    }
+    const prevScroll = document.getElementById("timelineScroll")?.scrollTop ?? 0;
+    const sorted = sortItems(state.items);
+    wrap.innerHTML = renderWindow(sorted) + renderRationale();
+
+    const sc = document.getElementById("timelineScroll");
+    if (sc) {
+      sc.scrollTop = prevScroll;
+      sc.addEventListener("scroll", () => {
+        const next = sc.scrollTop > 14;
+        if (next !== state.scrolled) {
+          state.scrolled = next;
+          const win = document.getElementById("leverWindow");
+          if (win) win.classList.toggle("is-scrolled", next);
+          const fr = win?.querySelector(".float-row");
+          if (fr && state.option === "a" && (state.items.length > 0 || state.hasWorktree)) {
+            fr.classList.toggle("has-veil", next);
+          }
+        }
+      }, { passive: true });
+    }
+
+    const comp = document.getElementById("composerInput");
+    if (comp) {
+      comp.addEventListener("input", (e) => {
+        state.composerText = e.target.value;
+        const btn = document.getElementById("composerSend");
+        if (btn) btn.disabled = !state.composerText.trim();
+      });
+    }
+
+    bindFormInputs();
+    renderToast();
+  }
+
+  function bindFormInputs() {
+    const fLabel = document.getElementById("fLabel");
+    const fUrl = document.getElementById("fUrl");
+    const fQuick = document.getElementById("fQuick");
+    const fSummary = document.getElementById("fSummary");
+
+    const syncButtons = () => {
+      const form = document.getElementById("pinForm") || document.getElementById("simplePinForm") || document.getElementById("quickPinForm");
+      const sub = form?.querySelector('button[type="submit"]');
+      if (!sub) return;
+      if (form.id === "pinForm") {
+        sub.disabled = !state.draft.label.trim();
+      } else if (form.id === "simplePinForm") {
+        sub.disabled = !(state.draft.label.trim() || state.draft.url.trim());
+      } else {
+        sub.disabled = !(state.draft.quick.trim() || state.draft.label.trim());
+      }
+    };
+
+    if (fLabel) {
+      fLabel.addEventListener("input", (e) => {
+        state.draft.label = e.target.value;
+        syncButtons();
+      });
+    }
+    const fUrlSync = (e) => {
+      if (e.isComposing) return;
+      const pos = e.target.selectionStart;
+      state.draft.url = e.target.value;
+      if (state.option === "legacy") {
+        render();
+        const el = document.getElementById("fUrl");
+        if (el) { el.focus(); el.setSelectionRange(pos, pos); }
+      } else {
+        const derived = deriveLabelFromUrl(state.draft.url);
+        if (fLabel) {
+          fLabel.placeholder = derived
+            ? `标签（留空自动显示「${derived}」）`
+            : "标签（如 PPE 就绪、待 QA 回归）";
+        }
+        syncButtons();
+      }
+    };
+    if (fUrl) {
+      fUrl.addEventListener("input", fUrlSync);
+      fUrl.addEventListener("compositionend", fUrlSync);
+    }
+    const fQuickSync = (e) => {
+      if (e.isComposing) return;
+      const pos = e.target.selectionStart;
+      state.draft.quick = e.target.value;
+      render();
+      const el = document.getElementById("fQuick");
+      if (el) { el.focus(); el.setSelectionRange(pos, pos); }
+    };
+    if (fQuick) {
+      fQuick.addEventListener("input", fQuickSync);
+      fQuick.addEventListener("compositionend", fQuickSync);
+    }
+    if (fSummary) {
+      fSummary.addEventListener("input", (e) => {
+        state.draft.summary = e.target.value;
+      });
+    }
+
+    const legacyForm = document.getElementById("pinForm");
+    if (legacyForm) {
+      legacyForm.addEventListener("submit", (e) => {
+        e.preventDefault();
+        if (!state.draft.label.trim()) return;
+        addItem({
+          label: state.draft.label,
+          url: state.draft.url,
+          status: state.draft.status,
+          kind: state.draft.kind,
+          summary: state.draft.summary,
+        });
+        state.pop = null;
+        render();
+      });
+    }
+
+    const simpleForm = document.getElementById("simplePinForm");
+    if (simpleForm) {
+      simpleForm.addEventListener("submit", (e) => {
+        e.preventDefault();
+        if (!addItem({
+          label: state.draft.label,
+          url: state.draft.url,
+          status: state.draft.status,
+          summary: state.draft.summary,
+        })) return;
+        state.pop = null;
+        render();
+      });
+    }
+
+    const quickForm = document.getElementById("quickPinForm");
+    if (quickForm) {
+      quickForm.addEventListener("submit", (e) => {
+        e.preventDefault();
+        const raw = state.draft.quick.trim();
+        const asUrl = isHttp(raw) || looksLikePath(raw);
+        if (!addItem({
+          label: state.draft.label.trim() || (asUrl ? deriveLabelFromUrl(raw) : raw),
+          url: asUrl ? raw : "",
+          status: state.draft.status,
+          summary: state.draft.summary,
+        })) return;
+        if (state.pop?.type === "pin") state.pop = null;
+        render();
+      });
+    }
+  }
+
+  // ── Global Delegated Click Events ──
+  document.addEventListener("click", (e) => {
+    const optBtn = e.target.closest("[data-opt]");
+    if (optBtn) {
+      state.option = optBtn.dataset.opt;
+      state.pop = null;
+      state.scrolled = false;
+      render();
+      return;
+    }
+    const scBtn = e.target.closest("[data-scenario]");
+    if (scBtn) {
+      const sc = SCENARIOS.find((x) => x.id === scBtn.dataset.scenario);
+      if (sc) {
+        state.scenario = sc.id;
+        state.items = structuredClone(sc.items);
+        state.hasWorktree = sc.worktree;
+        state.pop = null;
+        render();
+      }
+      return;
+    }
+    const wBtn = e.target.closest("[data-width]");
+    if (wBtn) {
+      state.width = wBtn.dataset.width;
+      state.pop = null;
+      render();
+      return;
+    }
+    if (e.target.closest("#themeBtn")) {
+      state.dark = !state.dark;
+      render();
+      return;
+    }
+    if (e.target.closest("#composerSend")) {
+      if (!state.composerText.trim()) return;
+      state.composerText = "";
+      render();
+      showToast("已模拟发送给 Agent");
+      return;
+    }
+
+    const ds = e.target.closest("[data-draft-status]");
+    if (ds) {
+      state.draft.status = ds.dataset.draftStatus;
+      render();
+      return;
+    }
+    const dk = e.target.closest("[data-draft-kind]");
+    if (dk) {
+      state.draft.kind = dk.dataset.draftKind;
+      render();
+      return;
+    }
+    const fillUrl = e.target.closest("[data-fill-url]");
+    if (fillUrl) {
+      state.draft.url = fillUrl.dataset.fillUrl;
+      render();
+      document.getElementById("fUrl")?.focus();
+      return;
+    }
+    const fillQuick = e.target.closest("[data-fill-quick]");
+    if (fillQuick) {
+      state.draft.quick = fillQuick.dataset.fillQuick;
+      render();
+      document.getElementById("fQuick")?.focus();
+      return;
+    }
+
+    const act = e.target.closest("[data-action]");
+    if (!act) return;
+    const type = act.dataset.action;
+
+    const computePos = (el, width = 316, alignRight = false) => {
+      const pane = document.querySelector(".pane");
+      if (!pane || !el || !pane.contains(el)) return null;
+      const pr = pane.getBoundingClientRect();
+      const er = el.getBoundingClientRect();
+      const top = Math.min(Math.max(48, Math.round(er.bottom - pr.top + 6)), Math.max(48, Math.round(pr.height - 260)));
+      if (alignRight || (er.left - pr.left + width > pr.width - 12 && er.right - pr.left > width / 2)) {
+        const right = Math.max(10, Math.round(pr.right - er.right));
+        return { top, right };
+      }
+      const left = Math.max(10, Math.min(Math.round(er.left - pr.left), Math.max(10, Math.round(pr.width - width - 10))));
+      return { top, left };
+    };
+
+    if (type === "close-pop") {
+      state.pop = null;
+      render();
+    } else if (type === "open-pin") {
+      resetDraft();
+      const w = state.option === "b" ? 348 : 316;
+      const alignRight = act.dataset.anchor === "right" || act.dataset.anchor === "header-right";
+      state.pop = { type: "pin", anchor: act.dataset.anchor || "float-left", pos: computePos(act, w, alignRight) };
+      render();
+      (document.getElementById("fQuick") || (state.option === "legacy" ? document.getElementById("fLabel") : document.getElementById("fUrl")))?.focus();
+    } else if (type === "open-pin-from-more") {
+      resetDraft();
+      state.pop = { type: "drawer", anchor: "header-right" };
+      render();
+      document.getElementById("fQuick")?.focus();
+    } else if (type === "open-drawer") {
+      resetDraft();
+      state.pop = { type: "drawer", anchor: act.dataset.anchor || "float-right", pos: computePos(act, 348, true) };
+      render();
+    } else if (type === "open-overflow") {
+      state.pop = { type: "overflow", anchor: act.dataset.anchor || "float-left", pos: computePos(act, 348, false) };
+      render();
+    } else if (type === "open-more") {
+      state.pop = state.pop?.type === "more" ? null : { type: "more" };
+      render();
+    } else if (type === "open-detail") {
+      const anchor = state.option === "legacy" ? "left" : state.option === "b" ? "center-meta" : "float-left";
+      state.pop = { type: "detail", key: act.dataset.key, anchor, pos: computePos(act, 316, false) };
+      render();
+    } else if (type === "set-item-status") {
+      updateItemStatus(act.dataset.key, act.dataset.status);
+    } else if (type === "remove-item") {
+      removeItem(act.dataset.key);
+    } else if (type === "send-fix") {
+      const it = state.items.find((x) => x.key === act.dataset.key);
+      if (!it) return;
+      const lines = [
+        `外部检查「${it.label}」失败，请排查修复并更新状态：`,
+        ...(it.summary ? [`- ${it.summary}`] : []),
+        ...(it.url ? [`- ${it.url}`] : []),
+      ];
+      fillComposer(lines.join("\n"));
+      showToast("已将报错摘要填入输入框");
+    } else if (type === "recheck") {
+      const it = state.items.find((x) => x.key === act.dataset.key);
+      if (!it) return;
+      const lines = [
+        `请复查「${it.label}」（key: ${it.key}）的最新状态，并用 lever evidence set 更新。`,
+        ...(it.url ? [`- ${it.url}`] : []),
+      ];
+      fillComposer(lines.join("\n"));
+      showToast("已将复查指令填入输入框");
+    } else if (type === "open-target") {
+      const it = state.items.find((x) => x.key === act.dataset.key);
+      if (!it) return;
+      showToast(isHttp(it.url) ? `打开外部链接：${it.url}` : `打开工作区文件：${it.url}`);
+    } else if (type === "toggle-note") {
+      state.draft.showNote = !state.draft.showNote;
+      render();
+      document.getElementById("fSummary")?.focus();
+    } else if (type === "toggle-more") {
+      state.draft.showMore = !state.draft.showMore;
+      render();
+    } else if (type === "fake-menu") {
+      if (state.pop?.type === "more") { state.pop = null; render(); }
+      showToast(act.dataset.msg || "演示操作");
+    }
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && state.pop) {
+      state.pop = null;
+      render();
+    }
+  });
+
+  const params = new URLSearchParams(location.search);
+  if (params.get("opt") && OPTIONS.some((o) => o.id === params.get("opt"))) {
+    state.option = params.get("opt");
+  }
+  if (params.get("sc")) {
+    const sc = SCENARIOS.find((s) => s.id === params.get("sc"));
+    if (sc) {
+      state.scenario = sc.id;
+      state.items = structuredClone(sc.items);
+      state.hasWorktree = sc.worktree;
+    }
+  }
+  if (params.get("w") && WIDTHS.some((w) => w.id === params.get("w"))) {
+    state.width = params.get("w");
+  }
+  if (params.get("dark") === "1") state.dark = true;
+  if (params.get("pop") === "pin") state.pop = { type: "pin", anchor: state.option === "b" ? "center-meta" : "float-left" };
+  if (params.get("pop") === "drawer") state.pop = { type: "drawer", anchor: state.option === "d" ? "header-right" : "float-right" };
+
+  render();
+})();
+</script>
+</body>
+</html>
