@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   ArrowDown,
@@ -97,6 +97,7 @@ export function GitStatusControl({
 }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
+  const suppressCloseFocus = useRef(false);
   const [selectedRootId, setSelectedRootId] = useState<string>();
   const [expandedCommits, setExpandedCommits] = useState(false);
 
@@ -149,6 +150,7 @@ export function GitStatusControl({
   }
 
   function handleOpenChange(nextOpen: boolean) {
+    if (nextOpen) suppressCloseFocus.current = false;
     setOpen(nextOpen);
     if (nextOpen) {
       setExpandedCommits(false);
@@ -221,6 +223,11 @@ export function GitStatusControl({
         sideOffset={6}
         className="git-status-popover"
         aria-label={t("git.status")}
+        onCloseAutoFocus={(event) => {
+          if (!suppressCloseFocus.current) return;
+          suppressCloseFocus.current = false;
+          event.preventDefault();
+        }}
       >
         <div className="git-status-header">
           <div className="min-w-0 flex-1">
@@ -426,7 +433,10 @@ export function GitStatusControl({
                   rootPath: activeRepo.root.path,
                   branch: activeRepo.branch,
                 }}
-                onAfterTrigger={() => setOpen(false)}
+                onAfterTrigger={() => {
+                  suppressCloseFocus.current = true;
+                  setOpen(false);
+                }}
               />
             )}
 

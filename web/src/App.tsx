@@ -34,6 +34,7 @@ import {
   locateChatPane,
   oppositePane,
   primaryTabPane,
+  resolveOpenTopicTab,
   resolveTopicPanes,
 } from "@/components/workbench/workspacePanes";
 import {
@@ -2366,16 +2367,68 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
     setPage("agents");
     requestReveal({ tabId: parentTabId, topicId: sessionId });
   }
+  function findInlineTopicTab(
+    agentId: string,
+    sessionId: string,
+  ): Extract<WorkspaceTab, { kind: "chat" | "chats" }> | undefined {
+    const targetWorkspace = workspaceFor(agentId);
+    if (!targetWorkspace) return undefined;
+    const view = workspaceView(targetWorkspace, compactWorkbench);
+    const hasAgentChats =
+      overview.data?.chats.some((item) => item.agentId === agentId) ?? false;
+    const matched = resolveOpenTopicTab({
+      tabs: targetWorkspace.tabs,
+      sessionId,
+      activeTab: view.activeTab,
+      mainTab: view.mainTab,
+      sideTab: view.sideTab,
+      split: view.split,
+      maximized: view.maximized,
+      hasAgentChats,
+    });
+    return matched && (matched.kind === "chat" || matched.kind === "chats")
+      ? matched
+      : undefined;
+  }
+  function focusInlineTopicTab(
+    tab: Extract<WorkspaceTab, { kind: "chat" | "chats" }>,
+    agentId: string,
+  ) {
+    openTab(tab, agentId, paneOf(tab), { mode: "keep" });
+    if (revealEntry?.tabId === tab.id) requestReveal(undefined);
+    requestFocusComposer(tab.id);
+  }
+  function focusTopicComposer(view: SessionView) {
+    const { session } = view;
+    const inlineTab = findInlineTopicTab(session.agentId, session.id);
+    if (inlineTab) {
+      queryClient.setQueryData(["session", session.id, "info"], view);
+      focusInlineTopicTab(inlineTab, session.agentId);
+      return;
+    }
+    openTopic(view);
+  }
   async function openFeedbackComposer(
     target: DiffFeedbackTarget,
   ): Promise<string> {
     if (target.sessionId) {
+      const known = overview.data?.conversations.find(
+        (item) => item.id === target.sessionId,
+      );
+      if (known?.kind === "topic") {
+        const inlineTab = findInlineTopicTab(known.agentId, known.id);
+        if (inlineTab) {
+          choose(known.agentId);
+          focusInlineTopicTab(inlineTab, known.agentId);
+          return known.id;
+        }
+      }
       const view = await queryClient.fetchQuery(
         sessionQuery(target.sessionId),
       );
       const { session } = view;
       choose(session.agentId);
-      if (session.kind === "topic") openTopic(view);
+      if (session.kind === "topic") focusTopicComposer(view);
       else {
         const chat = overview.data?.chats.find(
           (item) => item.id === session.chatId,
@@ -2424,13 +2477,33 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
         openTopic(view);
         composerKey = view.session.id;
       } else if (openConversationTab?.kind === "chats") {
-        const hubChat =
-          openConversationTab.chatMode === "draft"
-            ? draftChatId(target.agentId)
-            : openConversationTab.chatMode === "all"
-              ? (openConversationTab.sendChatId ?? openConversationTab.chatId)
-              : openConversationTab.chatId;
-        if (hubChat) composerKey = openChatForReply(hubChat);
+        const hasAgentChats =
+          overview.data?.chats.some((item) => item.agentId === target.agentId) ??
+          false;
+        if (
+          openConversationTab.chatMode !== "draft" &&
+          openConversationTab.expandedTopicId &&
+          hasAgentChats
+        ) {
+          choose(target.agentId);
+          focusInlineTopicTab(openConversationTab, target.agentId);
+          composerKey = openConversationTab.expandedTopicId;
+        } else {
+          const hubChat =
+            openConversationTab.chatMode === "draft"
+              ? draftChatId(target.agentId)
+              : openConversationTab.chatMode === "all"
+                ? (openConversationTab.sendChatId ?? openConversationTab.chatId)
+                : openConversationTab.chatId;
+          if (hubChat) composerKey = openChatForReply(hubChat);
+        }
+      } else if (
+        openConversationTab?.kind === "chat" &&
+        openConversationTab.expandedTopicId
+      ) {
+        choose(target.agentId);
+        focusInlineTopicTab(openConversationTab, target.agentId);
+        composerKey = openConversationTab.expandedTopicId;
       } else if (openConversationTab) {
         composerKey = openChatForReply(openConversationTab.id);
       }
@@ -3256,7 +3329,7 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
   const toolReference = useEventCallback(
     (view: SessionView, reference: Reference) => {
       if (!view.root) return;
-      openTopic(view);
+      focusTopicComposer(view);
       insertIntoComposer({
         id: crypto.randomUUID(),
         composer: view.session.id,

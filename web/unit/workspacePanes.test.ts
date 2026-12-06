@@ -6,8 +6,10 @@ import {
   locateChatPane,
   moveWorkspaceTab,
   primaryTabPane,
+  resolveOpenTopicTab,
   resolveTopicPanes,
   type PaneTab,
+  type TopicHostTab,
 } from "../src/components/workbench/workspacePanes.ts";
 
 test("defaultOpenPane fills an empty main pane even when activePane is side", () => {
@@ -232,4 +234,169 @@ test("moveWorkspaceTab reorders within a pane and inserts before targetId across
   assert.equal(moveWorkspaceTab(threeMain, "a", "main", "a"), undefined);
   assert.equal(moveWorkspaceTab(split, "m1", "side", "m2"), undefined);
   assert.equal(moveWorkspaceTab(split, "missing", "side"), undefined);
+});
+
+test("resolveOpenTopicTab reuses active, visible, and background inline Topic views", () => {
+  const hubInline: TopicHostTab = {
+    id: "chats:agent-1",
+    kind: "chats",
+    pane: "main",
+    chatMode: "chat",
+    expandedTopicId: "topic-1",
+  };
+  const detachedInline: TopicHostTab = {
+    id: "chat-2",
+    kind: "chat",
+    pane: "side",
+    expandedTopicId: "topic-1",
+  };
+  const standalone: TopicHostTab = {
+    id: "topic:topic-1",
+    kind: "topic",
+    pane: "side",
+    topic: { sessionId: "topic-1" },
+  };
+  const diffSide: TopicHostTab = {
+    id: "diff:topic-1",
+    kind: "diff",
+    pane: "side",
+  };
+  const filesMain: TopicHostTab = {
+    id: "files",
+    kind: "files",
+    pane: "main",
+  };
+
+  // Active inline Topic view in main stays in place instead of opening a side Topic tab.
+  assert.equal(
+    resolveOpenTopicTab({
+      tabs: [hubInline],
+      sessionId: "topic-1",
+      activeTab: hubInline,
+      mainTab: hubInline,
+    })?.id,
+    "chats:agent-1",
+  );
+
+  // Active Diff in side reuses visible inline Topic in main (keeping Diff open).
+  assert.equal(
+    resolveOpenTopicTab({
+      tabs: [hubInline, diffSide],
+      sessionId: "topic-1",
+      activeTab: diffSide,
+      mainTab: hubInline,
+      sideTab: diffSide,
+      split: true,
+      maximized: false,
+    })?.id,
+    "chats:agent-1",
+  );
+
+  // Detached inline Topic in visible side pane is reused when main holds a tool tab.
+  assert.equal(
+    resolveOpenTopicTab({
+      tabs: [filesMain, detachedInline],
+      sessionId: "topic-1",
+      activeTab: filesMain,
+      mainTab: filesMain,
+      sideTab: detachedInline,
+      split: true,
+    })?.id,
+    "chat-2",
+  );
+
+  // When both inline and standalone Topic tabs are open, keep whichever pane is active.
+  assert.equal(
+    resolveOpenTopicTab({
+      tabs: [hubInline, standalone],
+      sessionId: "topic-1",
+      activeTab: hubInline,
+      mainTab: hubInline,
+      sideTab: standalone,
+      split: true,
+    })?.id,
+    "chats:agent-1",
+  );
+  assert.equal(
+    resolveOpenTopicTab({
+      tabs: [hubInline, standalone],
+      sessionId: "topic-1",
+      activeTab: standalone,
+      mainTab: hubInline,
+      sideTab: standalone,
+      split: true,
+    })?.id,
+    "topic:topic-1",
+  );
+
+  // Hidden inline Topic tab (e.g. behind maximized side pane) is still reused if no standalone tab exists.
+  assert.equal(
+    resolveOpenTopicTab({
+      tabs: [hubInline, diffSide],
+      sessionId: "topic-1",
+      activeTab: diffSide,
+      mainTab: hubInline,
+      sideTab: diffSide,
+      split: true,
+      maximized: true,
+    })?.id,
+    "chats:agent-1",
+  );
+
+  // When neither is visible, prefer an already-open standalone Topic tab over a background inline tab.
+  assert.equal(
+    resolveOpenTopicTab({
+      tabs: [hubInline, standalone, filesMain],
+      sessionId: "topic-1",
+      activeTab: filesMain,
+      mainTab: filesMain,
+    })?.id,
+    "topic:topic-1",
+  );
+
+  // Ignore draft chat hub, empty agent chats, and mismatched/cleared expandedTopicId.
+  const draftHub: TopicHostTab = { ...hubInline, chatMode: "draft" };
+  assert.equal(
+    resolveOpenTopicTab({
+      tabs: [draftHub],
+      sessionId: "topic-1",
+      activeTab: draftHub,
+      mainTab: draftHub,
+    }),
+    undefined,
+  );
+  assert.equal(
+    resolveOpenTopicTab({
+      tabs: [hubInline],
+      sessionId: "topic-1",
+      activeTab: hubInline,
+      mainTab: hubInline,
+      hasAgentChats: false,
+    }),
+    undefined,
+  );
+  assert.equal(
+    resolveOpenTopicTab({
+      tabs: [hubInline],
+      sessionId: "topic-2",
+      activeTab: hubInline,
+      mainTab: hubInline,
+    }),
+    undefined,
+  );
+  const listHub: TopicHostTab = {
+    id: "chats:agent-1",
+    kind: "chats",
+    pane: "main",
+    chatMode: "all",
+  };
+  assert.equal(
+    resolveOpenTopicTab({
+      tabs: [listHub],
+      sessionId: "topic-1",
+      activeTab: listHub,
+      mainTab: listHub,
+    }),
+    undefined,
+  );
 });

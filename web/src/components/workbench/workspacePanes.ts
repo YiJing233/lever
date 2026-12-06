@@ -1,5 +1,11 @@
 export type Pane = "main" | "side";
 export type PaneTab = { id: string; pane?: Pane };
+export type TopicHostTab = PaneTab & {
+  kind: string;
+  chatMode?: string;
+  expandedTopicId?: string;
+  topic?: { sessionId: string };
+};
 
 export const tabPane = (tab: PaneTab): Pane => tab.pane ?? "main";
 export const oppositePane = (pane: Pane): Pane =>
@@ -116,6 +122,45 @@ export function locateChatPane({
     return oppositePane(sourcePane);
   }
   return existing ? tabPane(existing) : "main";
+}
+
+/**
+ * Pick an already-open tab that hosts a Topic's composer, preferring active
+ * and visible panes over background tabs so inline Topic views are reused
+ * instead of spawning a duplicate Topic tab in the companion pane.
+ */
+export function resolveOpenTopicTab<T extends TopicHostTab>({
+  tabs,
+  sessionId,
+  activeTab,
+  mainTab,
+  sideTab,
+  split,
+  maximized,
+  hasAgentChats = true,
+}: {
+  tabs: readonly T[];
+  sessionId: string;
+  activeTab?: T;
+  mainTab?: T;
+  sideTab?: T;
+  split?: boolean;
+  maximized?: boolean;
+  hasAgentChats?: boolean;
+}): T | undefined {
+  const isStandalone = (tab?: T): tab is T =>
+    tab?.kind === "topic" && tab.topic?.sessionId === sessionId;
+  const isInline = (tab?: T): tab is T =>
+    !!tab &&
+    tab.expandedTopicId === sessionId &&
+    (tab.kind === "chat" ||
+      (tab.kind === "chats" && tab.chatMode !== "draft" && hasAgentChats));
+  const matches = (tab?: T): tab is T => isStandalone(tab) || isInline(tab);
+
+  if (matches(activeTab)) return activeTab;
+  if (!maximized && matches(mainTab)) return mainTab;
+  if (split && matches(sideTab)) return sideTab;
+  return tabs.find(isStandalone) ?? tabs.find(isInline);
 }
 
 /**
