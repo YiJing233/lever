@@ -424,8 +424,8 @@ extension LeverStore {
                         .filter { $0.deviceId == deviceId && !activeIDs.contains($0.runId) }
                         .prefix(3)
                     for meta in vanished where index.chats?.contains(where: { $0.id == meta.chatId }) == true {
-                        if let detail: PeerHistory.RunEnvelope = try? await bridge.request("GET", path: "\(spacePath)/nodes/\(deviceId)/runs/\(urlEncode(meta.runId))") {
-                            active.append(detail.run.record)
+                        if let detail: PeerHistory.Run = try? await bridge.request("GET", path: "\(spacePath)/nodes/\(deviceId)/runs/\(urlEncode(meta.runId))") {
+                            active.append(detail.record)
                         }
                     }
                     for idx in active.indices {
@@ -1821,11 +1821,11 @@ extension LeverStore {
 
         var fetched: [RunItem]?
         if nativeOwner {
-            if let envelope: PeerHistory.RunEnvelope = try? await bridge.request(
+            if let run: PeerHistory.Run = try? await bridge.request(
                 "GET",
                 path: "\(sPath)/nodes/\(deviceId)/runs/\(urlEncode(runId))"
             ) {
-                fetched = envelope.run.items ?? []
+                fetched = run.items ?? []
             }
         }
         if fetched == nil {

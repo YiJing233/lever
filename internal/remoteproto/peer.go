@@ -74,19 +74,23 @@ func HubPairLinkURL(origin, code, tlsPin string) string {
 	return "leverdevice://pair?" + q.Encode()
 }
 
+// MaxHistoryPageSize is the shared upper bound for paginated peer and cached history queries.
+const MaxHistoryPageSize = 40
+
 // NodeOverview contains the same resource types that the local workbench uses.
 type NodeOverview struct {
 	DelegationSettings   *model.DelegationSettings   `json:"delegationSettings,omitempty"`
 	PermissionSettings   *model.PermissionSettings   `json:"permissionSettings,omitempty"`
 	ChangeActionSettings *model.ChangeActionSettings `json:"changeActionSettings,omitempty"`
-	ActiveRuns         *[]Record                 `json:"activeRuns,omitempty"` // Present only on a live progress request.
-	Runs               []model.Run               `json:"runs,omitempty"`       // Live, queued, and paused runs on a progress request.
-	Node               NodeDescriptor            `json:"node"`
-	Agents             []model.Agent             `json:"agents"`
-	Chats              []model.Chat              `json:"chats"`
-	Conversations      []model.Conversation      `json:"conversations"`
-	Cursor             int64                     `json:"cursor"`
-	SyncCursor         *model.SyncCursor         `json:"syncCursor,omitempty"`
+	ActiveRuns           *[]Record                   `json:"activeRuns,omitempty"` // Present only on a live progress request.
+	Runs                 []model.Run                 `json:"runs,omitempty"`       // Live, queued, and paused runs on a progress request.
+	Requests             []model.Request             `json:"requests,omitempty"`   // Pending approval/question requests on a progress request.
+	Node                 NodeDescriptor              `json:"node"`
+	Agents               []model.Agent               `json:"agents"`
+	Chats                []model.Chat                `json:"chats"`
+	Conversations        []model.Conversation        `json:"conversations"`
+	Cursor               int64                       `json:"cursor"`
+	SyncCursor           *model.SyncCursor           `json:"syncCursor,omitempty"`
 }
 type CacheIndex struct {
 	NodeOverview
@@ -104,11 +108,6 @@ func (v *NodeOverview) TagResources() {
 	for i := range v.Conversations {
 		v.Conversations[i].NodeID = v.Node.NodeID
 	}
-}
-
-type PeerRun struct {
-	Run      model.Run       `json:"run"`
-	Requests []model.Request `json:"requests"`
 }
 
 type PeerComparison struct {

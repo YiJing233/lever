@@ -199,29 +199,42 @@ func TestPersonalNodeTunnel(t *testing.T) {
 		manage(remote.Management{Action: "access", AccessLevel: p.AccessAdmin})
 		defer manage(remote.Management{Action: "access", AccessLevel: p.AccessWorkspace})
 		manage(remote.Management{Action: "add_browse_root", Path: f.root})
-		var roots []p.BrowseRootInfo
+		var roots []struct {
+			ID   string `json:"id"`
+			Name string `json:"name"`
+			Path string `json:"path"`
+		}
 		expect("GET", base+"fs/browse", nil, &roots)
-		if len(roots) != 1 || roots[0].ID == "" {
+		if len(roots) != 1 || roots[0].ID == "" || roots[0].Path == "" {
 			t.Fatal(roots)
 		}
 		skill, err := f.a.CreateSkill("peer-test")
 		if err != nil {
 			t.Fatal(err)
 		}
-		creation := map[string]any{"name": "Remote agent", "provider": "codex", "rootId": roots[0].ID, "skillIds": []string{skill.ID}}
+		creation := map[string]any{
+			"name": "Remote agent",
+			"profile": map[string]any{
+				"provider":      "codex",
+				"roots":         []map[string]any{{"id": "root", "path": roots[0].Path}},
+				"primaryRootId": "root",
+				"skills":        []string{skill.Path},
+			},
+		}
 		var created model.Agent
 		expect("POST", base+"agents", creation, &created)
 		if created.ID == "" || created.Name != "Remote agent" {
 			t.Fatal(created)
 		}
 		var choices []struct {
-			ID       string
-			Selected bool
+			ID       string `json:"id"`
+			Path     string `json:"path"`
+			Selected bool   `json:"selected"`
 		}
 		expect("GET", base+"skills?agent="+created.ID, nil, &choices)
 		selected := false
 		for _, c := range choices {
-			if c.ID == skill.ID && c.Selected {
+			if c.ID == skill.ID && c.Path == skill.Path && c.Selected {
 				selected = true
 			}
 		}
@@ -229,14 +242,14 @@ func TestPersonalNodeTunnel(t *testing.T) {
 			t.Fatal("saved skill missing from remote configuration")
 		}
 		resource := base + "agents/" + created.ID
-		if status, _ := call("PUT", resource, map[string]any{"updatedAt": created.UpdatedAt, "skillIds": []string{p.NewID()}}); status != 400 {
+		if status, _ := call("PATCH", resource, map[string]any{"updatedAt": created.UpdatedAt, "profile": map[string]any{"skills": []string{p.NewID()}}}); status != 400 {
 			t.Fatalf("unknown skill returned %d", status)
 		}
-		if status, _ := call("PUT", resource, map[string]string{"updatedAt": "stale", "name": "Lost edit"}); status != 409 {
+		if status, _ := call("PATCH", resource, map[string]string{"updatedAt": "stale", "name": "Lost edit"}); status != 409 {
 			t.Fatalf("stale profile returned %d", status)
 		}
 		var archived model.Agent
-		expect("PUT", resource, map[string]any{"updatedAt": created.UpdatedAt, "name": "Renamed", "archived": true}, &archived)
+		expect("PATCH", resource, map[string]any{"updatedAt": created.UpdatedAt, "name": "Renamed", "archived": true}, &archived)
 		if !archived.Archived || archived.Name != "Renamed" {
 			t.Fatal(archived)
 		}
@@ -293,7 +306,7 @@ func TestPersonalNodeTunnel(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer stream.Body.Close()
-		expect("POST", base+"read", map[string]any{"items": []model.ReadMark{mark}}, nil)
+		expect("POST", base+"sessions/read", map[string]any{"items": []model.ReadMark{mark}}, nil)
 		seen := false
 		_ = eventstream.Consume(t.Context(), stream.Body, func(record eventstream.Record) error {
 			var event model.Event
@@ -322,7 +335,7 @@ func TestPersonalNodeTunnel(t *testing.T) {
 		}
 		defer pinStream.Body.Close()
 		const pinTs int64 = 1700000123456
-		expect("POST", base+"pinned", map[string]any{"items": []model.PinMark{{SessionID: pinTarget, PinnedAt: pinTs}}}, nil)
+		expect("POST", base+"sessions/pinned", map[string]any{"items": []model.PinMark{{SessionID: pinTarget, PinnedAt: pinTs}}}, nil)
 		pinSeen := false
 		_ = eventstream.Consume(t.Context(), pinStream.Body, func(record eventstream.Record) error {
 			var event model.Event
@@ -346,7 +359,7 @@ func TestPersonalNodeTunnel(t *testing.T) {
 		if gotPin != pinTs {
 			t.Fatalf("expected overview pinnedAt=%d, got %d", pinTs, gotPin)
 		}
-		expect("POST", base+"pinned", map[string]any{"items": []model.PinMark{{SessionID: pinTarget, PinnedAt: 0}}}, nil)
+		expect("POST", base+"sessions/pinned", map[string]any{"items": []model.PinMark{{SessionID: pinTarget, PinnedAt: 0}}}, nil)
 		var afterUnpin p.NodeOverview
 		expect("GET", base+"overview", nil, &afterUnpin)
 		for _, c := range afterUnpin.Conversations {
@@ -464,8 +477,8 @@ func TestTwoWorkstationsWithoutHub(t *testing.T) {
 	if err != nil || item.Receipt.RunID == "" {
 		t.Fatalf("LAN delegation: %+v %v", item, err)
 	}
-	turn, used, err := controller.s.Remote.ReadRemoteRun(t.Context(), dscope, owner.a.Store.DeviceID, item.Receipt.RunID)
-	if !used || err != nil || turn.Run.Input != intent.Text {
+	turn, _, used, err := controller.s.Remote.ReadRemoteRun(t.Context(), dscope, owner.a.Store.DeviceID, item.Receipt.RunID)
+	if !used || err != nil || turn.Input != intent.Text {
 		t.Fatalf("native delegate result: %+v %v", turn, err)
 	}
 	var view model.ChatView

@@ -229,7 +229,7 @@ struct AgentSkillsPickerView: View {
                         if isAutoGroup {
                             return !disabledSkillNames.contains { $0.caseInsensitiveCompare(skill.name) == .orderedSame }
                         }
-                        return selectedSkillIds.contains(skill.id) && !disabledSkillNames.contains { $0.caseInsensitiveCompare(skill.name) == .orderedSame }
+                        return selectedSkillIds.contains(skill.selectionKey) && !disabledSkillNames.contains { $0.caseInsensitiveCompare(skill.name) == .orderedSame }
                     }()
 
                     HStack(alignment: .center, spacing: 12) {
@@ -269,10 +269,10 @@ struct AgentSkillsPickerView: View {
                                     }
                                 } else {
                                     if on {
-                                        selectedSkillIds.insert(skill.id)
+                                        selectedSkillIds.insert(skill.selectionKey)
                                         disabledSkillNames = Set(disabledSkillNames.filter { $0.caseInsensitiveCompare(skill.name) != .orderedSame })
                                     } else {
-                                        selectedSkillIds.remove(skill.id)
+                                        selectedSkillIds.remove(skill.selectionKey)
                                     }
                                 }
                             }
@@ -310,7 +310,7 @@ struct AgentSkillsPickerView: View {
             let list = try await store.fetchAdminSkills(deviceId: deviceId, agentId: agentId)
             allSkills = list
             if !hasModifiedSkills {
-                selectedSkillIds = Set(list.filter { $0.selected == true && $0.autoLoaded != true }.map(\.id))
+                selectedSkillIds = Set(list.filter { $0.selected == true && $0.autoLoaded != true }.map(\.selectionKey))
                 disabledSkillNames = Set(list.filter { $0.disabled == true }.map(\.name))
             }
         } catch {

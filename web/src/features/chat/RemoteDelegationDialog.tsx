@@ -4,6 +4,7 @@ import { FileDiff, LoaderCircle, Monitor, Square } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { active, api, queryClient } from "@/api/client";
+import { MaxHistoryPageSize } from "@/api/hub.gen";
 import type { Answer, ChatView } from "@/api/types.gen";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -53,8 +54,8 @@ export function RemoteDelegationDialog({
     enabled: canPoll,
     queryFn: ({ signal }) => {
       const path = target!.sessionId
-        ? `/api/spaces/${encodeURIComponent(target!.spaceId)}/nodes/${encodeURIComponent(target!.deviceId)}/sessions/${encodeURIComponent(target!.sessionId)}/runs?limit=50&steps=lazy`
-        : `/api/spaces/${encodeURIComponent(target!.spaceId)}/nodes/${encodeURIComponent(target!.deviceId)}/chats/${encodeURIComponent(target!.chatId)}?limit=50&steps=lazy`;
+        ? `/api/spaces/${encodeURIComponent(target!.spaceId)}/nodes/${encodeURIComponent(target!.deviceId)}/sessions/${encodeURIComponent(target!.sessionId)}/runs?limit=${MaxHistoryPageSize}&steps=lazy`
+        : `/api/spaces/${encodeURIComponent(target!.spaceId)}/nodes/${encodeURIComponent(target!.deviceId)}/chats/${encodeURIComponent(target!.chatId)}?limit=${MaxHistoryPageSize}&steps=lazy`;
       return api<Pick<ChatView, "runs" | "requests">>(
         "/remote",
         {

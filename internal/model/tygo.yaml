@@ -5,5 +5,29 @@ packages:
     enum_style: "union"
   - path: "lever/internal/remoteproto"
     output_path: "web/src/api/hub.gen.ts"
-    include_files: ["types.go"]
+    include_files: ["types.go", "peer.go"]
     enum_style: "union"
+    frontmatter: |
+      import type {
+        Agent,
+        ChangeActionSettings,
+        Chat,
+        ComparisonResult,
+        Conversation,
+        DelegationSettings,
+        PermissionSettings,
+        Request,
+        Run,
+        SyncCursor,
+      } from "./types.gen";
+    type_mappings:
+      model.Agent: "Agent"
+      model.ChangeActionSettings: "ChangeActionSettings"
+      model.Chat: "Chat"
+      model.ComparisonResult: "ComparisonResult"
+      model.Conversation: "Conversation"
+      model.DelegationSettings: "DelegationSettings"
+      model.PermissionSettings: "PermissionSettings"
+      model.Request: "Request"
+      model.Run: "Run"
+      model.SyncCursor: "SyncCursor"

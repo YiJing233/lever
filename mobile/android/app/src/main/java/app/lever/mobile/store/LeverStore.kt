@@ -717,8 +717,8 @@ class LeverStore(context: Context) {
                 return@launch
             }
             runCatching {
-                val env = LeverBridge.request<PeerHistory.RunEnvelope>("GET", "$space/nodes/$deviceId/runs/${enc(runId)}")
-                val items = env.run.items.orEmpty()
+                val run = LeverBridge.request<PeerHistory.Run>("GET", "$space/nodes/$deviceId/runs/${enc(runId)}")
+                val items = run.items.orEmpty()
                 db.saveSteps(deviceId, runId, items)
                 _state.update { it.copy(runStepsByKey = it.runStepsByKey + (key to items)) }
             }

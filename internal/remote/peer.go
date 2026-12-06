@@ -187,8 +187,9 @@ func (h *Host) peerRoutes() http.Handler {
 	handle("GET /peer/v1/sessions/{id}/runs", p.AccessChat, "session", (*peerRequest).runs)
 	handle("POST /peer/v1/sessions/{id}/delegations/stop", p.AccessChat, "session", (*peerRequest).stopSessionDelegations)
 	handle("GET /peer/v1/runs/{id}", p.AccessChat, "run", (*peerRequest).run)
-	handle("GET /peer/v1/runs/{id}/details", p.AccessChat, "run", func(q *peerRequest, _ http.ResponseWriter, r *http.Request) (any, error) {
-		return q.host.App.Store.LookupRunToolOutput(r.Context(), r.PathValue("id"), r.URL.Query().Get("item"))
+	handle("GET /peer/v1/runs/{id}/requests", p.AccessChat, "run", (*peerRequest).runRequests)
+	handle("GET /peer/v1/runs/{id}/details/{entry}", p.AccessChat, "run", func(q *peerRequest, _ http.ResponseWriter, r *http.Request) (any, error) {
+		return q.host.App.Store.LookupRunToolOutput(r.Context(), r.PathValue("id"), r.PathValue("entry"))
 	})
 	handle("POST /peer/v1/delegations", p.AccessChat, "", (*peerRequest).delegate)
 	handle("POST /peer/v1/delegations/{id}/stop", p.AccessChat, "delegation", (*peerRequest).stopDelegation)
@@ -209,10 +210,10 @@ func (h *Host) peerRoutes() http.Handler {
 	handle("POST /peer/v1/sessions/{id}/queue/resume", p.AccessChat, "session", (*peerRequest).resumeQueue)
 	handle("PUT /peer/v1/sessions/{id}/evidences", p.AccessChat, "session", (*peerRequest).upsertSessionEvidence)
 	handle("DELETE /peer/v1/sessions/{id}/evidences", p.AccessChat, "session", (*peerRequest).removeSessionEvidence)
-	handle("POST /peer/v1/read", p.AccessChat, "", (*peerRequest).read)
-	handle("POST /peer/v1/cleared", p.AccessChat, "", (*peerRequest).cleared)
-	handle("POST /peer/v1/pinned", p.AccessChat, "", (*peerRequest).pinned)
-	handle("PUT /peer/v1/starred-models", p.AccessChat, "", (*peerRequest).saveStarredModels)
+	handle("POST /peer/v1/sessions/read", p.AccessChat, "", (*peerRequest).read)
+	handle("POST /peer/v1/sessions/cleared", p.AccessChat, "", (*peerRequest).cleared)
+	handle("POST /peer/v1/sessions/pinned", p.AccessChat, "", (*peerRequest).pinned)
+	handle("PUT /peer/v1/settings/starred-models", p.AccessChat, "", (*peerRequest).saveStarredModels)
 	handle("GET /peer/v1/avatars/{id}", p.AccessChat, "", (*peerRequest).openAvatar)
 	handle("POST /peer/v1/avatars", p.AccessAdmin, "", (*peerRequest).uploadAvatar)
 	handle("POST /peer/v1/chats/{id}/attachments", p.AccessWorkspace, "chat", (*peerRequest).upload)
@@ -261,6 +262,7 @@ func (h *Host) peerRoutes() http.Handler {
 	handle("POST /peer/v1/transfer/write", p.AccessAdmin, "", (*peerRequest).transferWrite)
 	handle("POST /peer/v1/agents", p.AccessAdmin, "", (*peerRequest).saveAgent)
 	handle("PUT /peer/v1/agents/{id}", p.AccessAdmin, "", (*peerRequest).saveAgent)
+	handle("PATCH /peer/v1/agents/{id}", p.AccessAdmin, "", (*peerRequest).saveAgent)
 	handle("/peer/v1/tasks/", p.AccessWorkspace, "", (*peerRequest).works)
 	handle("POST /peer/v1/tasks/note-assets", p.AccessWorkspace, "", (*peerRequest).noteAsset)
 	handle("/peer/v1/settings/task-reminders", p.AccessWorkspace, "", (*peerRequest).works)
@@ -422,6 +424,14 @@ func (q *peerRequest) overview(_ http.ResponseWriter, r *http.Request) (any, err
 			runs[i].Items = nil
 		}
 		out.Runs = runs
+		requests, err := store.List[model.Request](ctx, tx, "SELECT data FROM requests WHERE status='pending' AND chat_id IN "+visible+" ORDER BY rowid", args...)
+		if err != nil {
+			return nil, err
+		}
+		if requests == nil {
+			requests = []model.Request{}
+		}
+		out.Requests = requests
 	}
 	cursor, err := st.CurrentCursorTx(ctx, tx)
 	out.Cursor = cursor.Sequence
@@ -487,8 +497,8 @@ func peerPage(r *http.Request) (int64, int, error) {
 	}
 	if q.Has("limit") {
 		limit, err = strconv.Atoi(q.Get("limit"))
-		if err != nil || limit < 1 || limit > 40 {
-			return 0, 0, &app.Error{Status: 400, Message: "page size must be between 1 and 40"}
+		if err != nil || limit < 1 || limit > p.MaxHistoryPageSize {
+			return 0, 0, &app.Error{Status: 400, Message: "page size must be between 1 and " + strconv.Itoa(p.MaxHistoryPageSize)}
 		}
 	}
 	return before, limit, nil
@@ -516,28 +526,8 @@ func filterRunsAfter(runs []model.Run, afterSeq int64) []model.Run {
 	}
 	return out
 }
-func stripLazySteps(r *model.Run) {
-	if len(r.Items) == 0 {
-		return
-	}
-	kept := make([]model.Item, 0, 4)
-	steps := 0
-	for _, it := range r.Items {
-		if it.Kind == "text" || it.Kind == "user" || it.Kind == "question" {
-			kept = append(kept, it)
-		} else {
-			steps++
-		}
-	}
-	r.Items = kept
-	r.StepCount = steps
-}
-
 func projectPeerSteps(run *model.Run, mode string) {
-	switch mode {
-	case "lazy":
-		stripLazySteps(run)
-	case "collapsed":
+	if mode == "lazy" || mode == "collapsed" {
 		run.DeferCompletedSteps()
 	}
 }
@@ -549,13 +539,14 @@ func (q *peerRequest) agentTopics(_ http.ResponseWriter, r *http.Request) (any, 
 	}
 	afterSeq, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
 	steps := r.URL.Query().Get("steps")
-	lazy := steps == "lazy" || r.URL.Query().Get("toolOutput") == "lazy"
+	lazySteps := steps == "lazy" || steps == "collapsed"
+	lazy := lazySteps || r.URL.Query().Get("toolOutput") == "lazy"
 	allowWorkspace := q.policy.level.Allows(p.AccessWorkspace)
 	page, e := q.host.App.Store.AgentTopicsPageWithOptions(r.Context(), r.PathValue("id"), b, l, store.PageOptions{
 		ThroughID:            r.URL.Query().Get("through"),
 		After:                afterSeq,
 		LazyToolOutputs:      lazy,
-		LazySteps:            steps == "lazy",
+		LazySteps:            lazySteps,
 		IncludeTopicPreviews: true,
 	})
 	if e != nil {
@@ -591,7 +582,8 @@ func (q *peerRequest) chat(_ http.ResponseWriter, r *http.Request) (any, error) 
 	afterSeq, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
 	steps := r.URL.Query().Get("steps")
 	allowWorkspace := q.policy.level.Allows(p.AccessWorkspace)
-	page, e := q.host.App.Store.ChatPageWithOptions(r.Context(), r.PathValue("id"), b, l, store.PageOptions{LazyToolOutputs: steps == "lazy" || r.URL.Query().Get("toolOutput") == "lazy"})
+	lazySteps := steps == "lazy" || steps == "collapsed"
+	page, e := q.host.App.Store.ChatPageWithOptions(r.Context(), r.PathValue("id"), b, l, store.PageOptions{LazyToolOutputs: lazySteps || r.URL.Query().Get("toolOutput") == "lazy", LazySteps: lazySteps})
 	if e != nil {
 		return nil, e
 	}
@@ -665,7 +657,8 @@ func (q *peerRequest) runs(_ http.ResponseWriter, r *http.Request) (any, error) 
 	steps := r.URL.Query().Get("steps")
 	allowWorkspace := q.policy.level.Allows(p.AccessWorkspace)
 	sessionID := r.PathValue("id")
-	page, e := q.host.App.Store.SessionRunPageWithOptions(r.Context(), sessionID, b, l, store.PageOptions{LazyToolOutputs: steps == "lazy" || r.URL.Query().Get("toolOutput") == "lazy"})
+	lazySteps := steps == "lazy" || steps == "collapsed"
+	page, e := q.host.App.Store.SessionRunPageWithOptions(r.Context(), sessionID, b, l, store.PageOptions{LazyToolOutputs: lazySteps || r.URL.Query().Get("toolOutput") == "lazy", LazySteps: lazySteps})
 	if e != nil {
 		return nil, e
 	}
@@ -723,8 +716,9 @@ func peerBody(w http.ResponseWriter, r *http.Request, v any) error {
 		limit = p.MaxPeerBody
 	}
 	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
+	d.DisallowUnknownFields()
 	if err := d.Decode(v); err != nil {
-		return &app.Error{Status: 400, Message: "invalid request body"}
+		return &app.Error{Status: 400, Message: err.Error()}
 	}
 	if err := d.Decode(new(any)); err != io.EOF {
 		return &app.Error{Status: 400, Message: "unexpected trailing JSON"}
@@ -792,28 +786,42 @@ func (q *peerRequest) apply(r *http.Request, i p.Intent) (p.Receipt, error) {
 	return q.host.App.ApplyPeer(r.Context(), q.actor.scope, i)
 }
 func (q *peerRequest) message(w http.ResponseWriter, r *http.Request) (any, error) {
-	var in struct {
-		References      []p.Reference     `json:"references"`
-		WorkingCopyID   string            `json:"workingCopyId"`
-		CommandID       string            `json:"commandId"`
-		AgentID         string            `json:"agentId"`
-		ChatID          string            `json:"chatId"`
-		SessionID       string            `json:"sessionId"`
-		Operation       string            `json:"operation"`
-		Delivery        string            `json:"delivery"`
-		SteerRunID      string            `json:"steerRunId"`
-		AfterRunIDs     []string          `json:"afterRunIds"`
-		EditRunID       string            `json:"editRunId"`
-		ReferenceSource bool              `json:"referenceSource"`
-		Text            string            `json:"text"`
-		Selection       *p.ModelSelection `json:"selection"`
-		AttachmentIDs   []string          `json:"attachmentIds"`
-	}
+	var in model.SendInput
 	if err := peerBody(w, r, &in); err != nil {
 		return nil, err
 	}
 	if cmdName, _ := provider.Command(in.Text, len(in.AttachmentIDs) != 0, len(in.References) != 0); strings.EqualFold(cmdName, "remember") && !q.policy.level.Allows(p.AccessAdmin) {
 		return nil, os.ErrPermission
+	}
+	var refs []p.Reference
+	if len(in.References) > 0 {
+		refs = make([]p.Reference, 0, len(in.References))
+		for _, ref := range in.References {
+			refs = append(refs, p.Reference{
+				Kind:         ref.Kind,
+				Name:         ref.Name,
+				ID:           ref.ID,
+				DeviceID:     ref.DeviceID,
+				DeviceName:   ref.DeviceName,
+				Path:         ref.Path,
+				Provider:     ref.Provider,
+				Description:  ref.Description,
+				ArgumentHint: ref.ArgumentHint,
+				Start:        ref.Start,
+				End:          ref.End,
+			})
+		}
+	}
+	var sel *p.ModelSelection
+	if in.Selection != nil {
+		sel = &p.ModelSelection{
+			Provider:   in.Selection.Provider,
+			Model:      in.Selection.Model,
+			Effort:     in.Selection.Effort,
+			Fast:       in.Selection.Fast,
+			Speed:      in.Selection.Speed,
+			Permission: in.Selection.Permission,
+		}
 	}
 	return q.apply(r, p.Intent{
 		ID:              in.CommandID,
@@ -828,9 +836,9 @@ func (q *peerRequest) message(w http.ResponseWriter, r *http.Request) (any, erro
 		EditRunID:       in.EditRunID,
 		ReferenceSource: in.ReferenceSource,
 		Text:            in.Text,
-		Selection:       in.Selection,
+		Selection:       sel,
 		AttachmentIDs:   in.AttachmentIDs,
-		References:      in.References,
+		References:      refs,
 		WorkingCopyID:   in.WorkingCopyID,
 	})
 }
@@ -886,7 +894,7 @@ func (q *peerRequest) comparison(_ http.ResponseWriter, r *http.Request) (any, e
 		}
 		peerRun(&item.Run, allowWorkspace)
 		if lazySteps {
-			stripLazySteps(&item.Run)
+			item.Run.DeferCompletedSteps()
 		}
 		runIDs = append(runIDs, item.Run.ID)
 		visible = append(visible, item)
@@ -911,11 +919,12 @@ func (q *peerRequest) receipt(_ http.ResponseWriter, r *http.Request) (any, erro
 }
 func (q *peerRequest) command(w http.ResponseWriter, r *http.Request, resource, kind string) (any, error) {
 	var in struct {
-		CommandID  string              `json:"commandId"`
-		Allow      *bool               `json:"allow"`
-		Permission string              `json:"permission"`
-		OptionID   string              `json:"optionId"`
-		Answers    map[string][]string `json:"answers"`
+		CommandID    string              `json:"commandId"`
+		Allow        *bool               `json:"allow"`
+		Permission   string              `json:"permission"`
+		OptionID     string              `json:"optionId"`
+		Answers      map[string][]string `json:"answers"`
+		NativeTurnID string              `json:"nativeTurnId"`
 	}
 	if err := peerBody(w, r, &in); err != nil {
 		return nil, err

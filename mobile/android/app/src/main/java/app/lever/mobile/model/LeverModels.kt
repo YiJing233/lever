@@ -605,11 +605,7 @@ data class AdminProjectChoice(
 )
 
 @Serializable
-data class PeerAgentEditBody(
-    val updatedAt: String? = null,
-    val avatar: AvatarSpec? = null,
-    val localOnly: Boolean? = null,
-    val name: String? = null,
+data class PeerAgentProfilePatch(
     val description: String? = null,
     val instructions: String? = null,
     val provider: String? = null,
@@ -618,8 +614,7 @@ data class PeerAgentEditBody(
     val fast: Boolean? = null,
     val speed: String? = null,
     val permission: String? = null,
-    val directory: String? = null,
-    val skillIds: List<String>? = null,
+    val skills: List<String>? = null,
     val disabledSkills: List<String>? = null,
     val delegationPolicy: String? = null,
     val acceptDelegations: Boolean? = null,
@@ -627,7 +622,6 @@ data class PeerAgentEditBody(
     val memoryEnabled: Boolean? = null,
     val memoryIsolateExternal: Boolean? = null,
     val disableNativeMemory: Boolean? = null,
-    val archived: Boolean? = null,
 )
 
 @Serializable
@@ -688,6 +682,16 @@ data class MemoryAutoUpdateActionBody(
     val action: String,
     val line: String? = null,
     val ignore: Boolean? = null,
+)
+
+@Serializable
+data class PeerAgentEditBody(
+    val updatedAt: String? = null,
+    val avatar: AvatarSpec? = null,
+    val localOnly: Boolean? = null,
+    val name: String? = null,
+    val archived: Boolean? = null,
+    val profile: PeerAgentProfilePatch? = null,
 )
 
 @Immutable
@@ -994,12 +998,22 @@ data class CommandIntent(
     val answer: RequestAnswer? = null,
 ) {
     fun toPeerCommandJson(): JsonObject = when (kind) {
-        "send" -> {
-            val base = LeverJson.encodeToJsonElement(this).jsonObject
-            buildJsonObject {
-                base.forEach { (k, v) -> put(k, v) }
-                put("commandId", id)
-            }
+        "send" -> buildJsonObject {
+            agentId?.let { put("agentId", it) }
+            workingCopyId?.let { put("workingCopyId", it) }
+            chatId?.let { put("chatId", it) }
+            sessionId?.let { put("sessionId", it) }
+            operation?.let { put("operation", it) }
+            delivery?.let { put("delivery", it) }
+            steerRunId?.let { put("steerRunId", it) }
+            afterRunIds?.let { put("afterRunIds", LeverJson.encodeToJsonElement(it)) }
+            editRunId?.let { put("editRunId", it) }
+            referenceSource?.let { put("referenceSource", it) }
+            text?.let { put("text", it) }
+            selection?.let { put("selection", LeverJson.encodeToJsonElement(it)) }
+            attachmentIds?.let { put("attachmentIds", LeverJson.encodeToJsonElement(it)) }
+            references?.let { put("references", LeverJson.encodeToJsonElement(it)) }
+            put("commandId", id)
         }
         "answer" -> {
             val ans = answer?.let { LeverJson.encodeToJsonElement(it).jsonObject }
@@ -1486,12 +1500,6 @@ data class PeerHistory(
             permission = selection?.permission,
         )
     }
-
-    @Serializable
-    data class RunEnvelope(
-        val run: Run,
-        val requests: List<Request>? = null,
-    )
 
     @Serializable
     data class Request(

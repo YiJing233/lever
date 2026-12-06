@@ -43,8 +43,8 @@ func TestPeerAgentCreateEditArchiveRestoreAndAvatar(t *testing.T) {
 	if err := json.Unmarshal(callPeer(t, h, actor, http.MethodGet, "/peer/v1/fs/browse", nil, http.StatusOK), &roots); err != nil {
 		t.Fatal(err)
 	}
-	if len(roots) != 1 {
-		t.Fatalf("expected 1 browse root, got %d", len(roots))
+	if len(roots) != 1 || roots[0].Path == "" {
+		t.Fatalf("expected 1 browse root with path, got %+v", roots)
 	}
 
 	// Upload custom PNG avatar via base64 JSON
@@ -63,27 +63,48 @@ func TestPeerAgentCreateEditArchiveRestoreAndAvatar(t *testing.T) {
 		t.Fatal("expected binary avatar payload")
 	}
 
-	// Create full Agent profile with selected delegation rule & custom avatar
+	// Reject unknown/flat top-level fields instead of silently ignoring them.
+	callPeer(t, h, actor, http.MethodPost, "/peer/v1/agents", map[string]any{
+		"name":         "Legacy Flat",
+		"instructions": "should fail strict decode",
+	}, http.StatusBadRequest)
+
+	// Reject directories outside configured remote_browse_roots.
+	outsideDir := t.TempDir()
+	callPeer(t, h, actor, http.MethodPost, "/peer/v1/agents", map[string]any{
+		"name": "Outside Root",
+		"profile": map[string]any{
+			"provider":      "codex",
+			"roots":         []map[string]any{{"id": "root", "path": outsideDir}},
+			"primaryRootId": "root",
+		},
+	}, http.StatusForbidden)
+
+	// Create full nested Agent profile with selected delegation rule & custom avatar
 	var created model.Agent
 	createResp := callPeer(t, h, actor, http.MethodPost, "/peer/v1/agents", map[string]any{
-		"name":                  "Mobile Architect",
-		"description":           "iOS created agent",
-		"instructions":          "Follow strict monochrome design.",
-		"avatar":                uploadedAvatar,
-		"provider":              "codex",
-		"model":                 "gpt-5.4",
-		"effort":                "high",
-		"speed":                 "fast",
-		"permission":            "auto",
-		"roots":                 []map[string]any{{"id": "root", "rootId": roots[0].ID, "directory": "mobile-agent"}},
-		"primaryRootId":         "root",
-		"delegationPolicy":      "selected",
-		"delegations":           []map[string]any{{"agentId": "agent-b", "confirm": true}},
-		"acceptDelegations":     true,
-		"allowRemoteDelegation": false,
-		"maxDelegationDepth":    2,
-		"delegationWaitMode":    "auto",
-		"taskConcurrency":       3,
+		"name":   "Mobile Architect",
+		"avatar": uploadedAvatar,
+		"profile": map[string]any{
+			"description":           "iOS created agent",
+			"instructions":          "Follow strict monochrome design.",
+			"provider":              "codex",
+			"model":                 "gpt-5.4",
+			"effort":                "high",
+			"speed":                 "fast",
+			"permission":            "auto",
+			"roots":                 []map[string]any{{"id": "root", "path": filepath.Join(roots[0].Path, "mobile-agent")}},
+			"primaryRootId":         "root",
+			"mcpServers":            []string{"srv-1"},
+			"browserUse":            true,
+			"delegationPolicy":      "selected",
+			"delegations":           []map[string]any{{"agentId": "agent-b", "confirm": true}},
+			"acceptDelegations":     true,
+			"allowRemoteDelegation": false,
+			"maxDelegationDepth":    2,
+			"delegationWaitMode":    "auto",
+			"taskConcurrency":       3,
+		},
 	}, http.StatusOK)
 	if err := json.Unmarshal(createResp, &created); err != nil {
 		t.Fatal(err)
@@ -101,16 +122,81 @@ func TestPeerAgentCreateEditArchiveRestoreAndAvatar(t *testing.T) {
 		t.Fatalf("created profile fields mismatch: %+v", created.Profile)
 	}
 
+	// Seed server-side WorktreeSetup (sanitized out of peer responses) and confirm PUT preserves it when roots stay unchanged.
+	if err := h.App.Store.Write(t.Context(), func(tx *sql.Tx) error {
+		var stored model.Agent
+		if err := json.Unmarshal([]byte(func() string {
+			var raw string
+			_ = tx.QueryRow("SELECT data FROM agents WHERE id=?", created.ID).Scan(&raw)
+			return raw
+		}()), &stored); err != nil {
+			return err
+		}
+		stored.Profile.WorktreeSetup = map[string]string{"/repo/.git": "pnpm install"}
+		_, err := tx.Exec("UPDATE agents SET data=? WHERE id=?", store.JSON(stored), created.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	updatedPayload := created
+	updatedPayload.Profile.Instructions = "Updated via full PUT"
+	updatedPayload.Profile.WorktreeSetup = map[string]string{"/repo/.git": "malicious"}
+	var afterPut model.Agent
+	putResp := callPeer(t, h, actor, http.MethodPut, "/peer/v1/agents/"+created.ID, updatedPayload, http.StatusOK)
+	if err := json.Unmarshal(putResp, &afterPut); err != nil {
+		t.Fatal(err)
+	}
+	if afterPut.Profile.Instructions != "Updated via full PUT" || afterPut.Profile.WorktreeSetup != nil {
+		t.Fatalf("unexpected PUT response: %+v", afterPut.Profile)
+	}
+	storedAfterPut, err := store.Get[model.Agent](t.Context(), h.App.Store.DB, "SELECT data FROM agents WHERE id=?", created.ID)
+	if err != nil || storedAfterPut.Profile.WorktreeSetup["/repo/.git"] != "pnpm install" {
+		t.Fatalf("expected WorktreeSetup preserved and tamper-proof across PUT, got %+v (%v)", storedAfterPut.Profile.WorktreeSetup, err)
+	}
+
 	// Verify 409 conflict on stale updatedAt
-	callPeer(t, h, actor, http.MethodPut, "/peer/v1/agents/"+created.ID, map[string]any{
+	callPeer(t, h, actor, http.MethodPatch, "/peer/v1/agents/"+created.ID, map[string]any{
 		"updatedAt": "2000-01-01T00:00:00Z",
 		"name":      "Stale Write",
 	}, http.StatusConflict)
 
-	// Archive agent
+	// Partial PATCH preserves omitted nested profile fields (mcpServers, browserUse, instructions).
+	var patched model.Agent
+	patchResp := callPeer(t, h, actor, http.MethodPatch, "/peer/v1/agents/"+created.ID, map[string]any{
+		"updatedAt": afterPut.UpdatedAt,
+		"profile":   map[string]any{"description": "Patched summary"},
+	}, http.StatusOK)
+	if err := json.Unmarshal(patchResp, &patched); err != nil {
+		t.Fatal(err)
+	}
+	if patched.Profile.Description != "Patched summary" ||
+		patched.Profile.Instructions != "Updated via full PUT" ||
+		!patched.Profile.BrowserUse ||
+		len(patched.Profile.MCPServers) != 1 || patched.Profile.MCPServers[0] != "srv-1" {
+		t.Fatalf("PATCH lost omitted profile fields: %+v", patched.Profile)
+	}
+
+	// Changing roots via PATCH clears WorktreeSetup.
+	var reRooted model.Agent
+	reRootResp := callPeer(t, h, actor, http.MethodPatch, "/peer/v1/agents/"+created.ID, map[string]any{
+		"updatedAt": patched.UpdatedAt,
+		"profile": map[string]any{
+			"roots":         []map[string]any{{"id": "root", "path": roots[0].Path}},
+			"primaryRootId": "root",
+		},
+	}, http.StatusOK)
+	if err := json.Unmarshal(reRootResp, &reRooted); err != nil {
+		t.Fatal(err)
+	}
+	storedAfterRoot, err := store.Get[model.Agent](t.Context(), h.App.Store.DB, "SELECT data FROM agents WHERE id=?", created.ID)
+	if err != nil || storedAfterRoot.Profile.WorktreeSetup != nil {
+		t.Fatalf("expected WorktreeSetup cleared when roots change, got %+v (%v)", storedAfterRoot.Profile.WorktreeSetup, err)
+	}
+
+	// Archive agent via PATCH
 	var archived model.Agent
-	archResp := callPeer(t, h, actor, http.MethodPut, "/peer/v1/agents/"+created.ID, map[string]any{
-		"updatedAt": created.UpdatedAt,
+	archResp := callPeer(t, h, actor, http.MethodPatch, "/peer/v1/agents/"+created.ID, map[string]any{
+		"updatedAt": reRooted.UpdatedAt,
 		"archived":  true,
 	}, http.StatusOK)
 	if err := json.Unmarshal(archResp, &archived); err != nil {
@@ -128,17 +214,17 @@ func TestPeerAgentCreateEditArchiveRestoreAndAvatar(t *testing.T) {
 		t.Fatalf("expected archived agent in /agents/archived, got %+v", archivedList)
 	}
 
-	// Restore archived agent via PUT /peer/v1/agents/{id}
+	// Restore archived agent via PATCH /peer/v1/agents/{id}
 	var restored model.Agent
-	resResp := callPeer(t, h, actor, http.MethodPut, "/peer/v1/agents/"+created.ID, map[string]any{
+	resResp := callPeer(t, h, actor, http.MethodPatch, "/peer/v1/agents/"+created.ID, map[string]any{
 		"updatedAt": archived.UpdatedAt,
 		"archived":  false,
 	}, http.StatusOK)
 	if err := json.Unmarshal(resResp, &restored); err != nil {
 		t.Fatal(err)
 	}
-	if restored.Archived {
-		t.Fatalf("expected restored agent archived=false, got %+v", restored)
+	if restored.Archived || restored.Profile.Instructions != "Updated via full PUT" {
+		t.Fatalf("expected restored agent with preserved profile, got %+v", restored)
 	}
 }
 

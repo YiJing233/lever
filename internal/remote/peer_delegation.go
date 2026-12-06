@@ -52,14 +52,24 @@ func (q *peerRequest) delegate(w http.ResponseWriter, r *http.Request) (any, err
 func (q *peerRequest) run(_ http.ResponseWriter, r *http.Request) (any, error) {
 	ctx := r.Context()
 	id := r.PathValue("id")
-	db := q.host.App.Store.ReadDB()
 	run, err := q.host.App.Store.ReadRun(ctx, id, r.URL.Query().Get("toolOutput") == "lazy")
 	if err != nil {
 		return nil, err
 	}
 	peerRun(&run, q.policy.level.Allows(p.AccessWorkspace))
-	requests, err := store.List[model.Request](ctx, db, "SELECT data FROM requests WHERE run_id=? AND status='pending' ORDER BY rowid", id)
-	return p.PeerRun{Run: run, Requests: requests}, err
+	return run, nil
+}
+
+func (q *peerRequest) runRequests(_ http.ResponseWriter, r *http.Request) (any, error) {
+	id := r.PathValue("id")
+	requests, err := store.List[model.Request](r.Context(), q.host.App.Store.ReadDB(), "SELECT data FROM requests WHERE run_id=? AND status='pending' ORDER BY rowid", id)
+	if err != nil {
+		return nil, err
+	}
+	if requests == nil {
+		requests = []model.Request{}
+	}
+	return requests, nil
 }
 
 func (h *Host) delegationNode(scope *model.SharedScope, id string) (*multinode.Node, bool) {
@@ -103,10 +113,19 @@ func (h *Host) peerDelegationCall(ctx context.Context, scope model.SharedScope, 
 	return true, st.Do(ctx, method, st.SpacePath()+"/nodes/"+url.PathEscape(deviceID)+path, in, out)
 }
 
-func (h *Host) ReadRemoteRun(ctx context.Context, scope model.SharedScope, nodeID, id string) (p.PeerRun, bool, error) {
-	var out p.PeerRun
-	ok, err := h.peerDelegationCall(ctx, scope, nodeID, "", http.MethodGet, "/runs/"+url.PathEscape(id), nil, &out)
-	return out, ok, err
+func (h *Host) ReadRemoteRun(ctx context.Context, scope model.SharedScope, nodeID, id string) (model.Run, []model.Request, bool, error) {
+	var run model.Run
+	ok, err := h.peerDelegationCall(ctx, scope, nodeID, "", http.MethodGet, "/runs/"+url.PathEscape(id), nil, &run)
+	if err != nil || !ok {
+		return run, nil, ok, err
+	}
+	requests := []model.Request{}
+	if run.Status == "waiting_user" || run.Status == "running" || run.Status == "starting" {
+		if _, reqErr := h.peerDelegationCall(ctx, scope, nodeID, "", http.MethodGet, "/runs/"+url.PathEscape(id)+"/requests", nil, &requests); reqErr != nil {
+			return run, nil, true, reqErr
+		}
+	}
+	return run, requests, true, nil
 }
 func peerJSON(ctx context.Context, node *multinode.Node, method, path string, in, out any) error {
 	var body []byte

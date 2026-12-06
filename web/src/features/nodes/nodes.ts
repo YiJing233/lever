@@ -1,20 +1,11 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { api } from "@/api/client";
-import type { NodeDescriptor } from "@/api/hub.gen";
 import type {
-  Agent,
-  ChangeActionSettings,
-  Chat,
-  Conversation,
-} from "@/api/types.gen";
+  NodeDescriptor,
+  NodeOverview as PeerNodeOverview,
+} from "@/api/hub.gen";
 
-export interface NodeOverview {
-  node: NodeDescriptor;
-  changeActionSettings?: ChangeActionSettings;
-  agents: Agent[];
-  chats: Chat[];
-  conversations: Conversation[];
-  cursor: number;
+export interface NodeOverview extends PeerNodeOverview {
   route?: string;
   rttMs?: number;
 }

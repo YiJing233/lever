@@ -1027,7 +1027,7 @@ function NodeChat({
   useEffect(() => {
     if (!node.online || !pages.isSuccess || !sessionId || unread <= read)
       return;
-    void nodeApi(id, "/read", {
+    void nodeApi(id, "/sessions/read", {
       items: [{ sessionId, sequence: unread }],
     }).catch(() => {});
   }, [id, node.online, pages.isSuccess, sessionId, unread, read]);
@@ -1585,7 +1585,7 @@ function NodeRunResponse({
   const detail = useQuery({
     queryKey: ["node", nodeId, "run", run.id, run.status],
     queryFn: ({ signal }) =>
-      nodeApi<{ run: Run }>(
+      nodeApi<Run>(
         nodeId,
         `${path}?toolOutput=lazy`,
         undefined,
@@ -1595,7 +1595,7 @@ function NodeRunResponse({
     enabled: open && hasSteps,
     staleTime: 60_000,
   });
-  const full = hasSteps && open ? detail.data?.run : undefined;
+  const full = hasSteps && open ? detail.data : undefined;
   const requestById = new Map(requests.map((request) => [request.id, request]));
   const visibleItems = full?.items ?? run.items ?? [];
   const anchoredQuestionIds = new Set<string>();

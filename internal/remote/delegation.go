@@ -3,6 +3,7 @@ package remote
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"slices"
@@ -82,7 +83,7 @@ func (h *Host) LookupRemoteCommand(ctx context.Context, scope model.SharedScope,
 
 func (h *Host) ReadRemoteChat(ctx context.Context, scope model.SharedScope, deviceID, chatID string) ([]p.Record, error) {
 	var view model.ChatView
-	ok, err := h.peerDelegationCall(ctx, scope, deviceID, "", http.MethodGet, "/chats/"+url.PathEscape(chatID)+"?limit=50&steps=lazy", nil, &view)
+	ok, err := h.peerDelegationCall(ctx, scope, deviceID, "", http.MethodGet, fmt.Sprintf("/chats/%s?limit=%d&steps=lazy", url.PathEscape(chatID), p.MaxHistoryPageSize), nil, &view)
 	if !ok {
 		return nil, errors.New("target device is offline")
 	}

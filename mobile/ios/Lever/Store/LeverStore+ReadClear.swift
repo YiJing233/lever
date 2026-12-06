@@ -257,7 +257,7 @@ extension LeverStore {
             }
             guard !Task.isCancelled, let self, self.workspaceRevision == revision else { return }
             do {
-                try await self.bridge.requestVoid("POST", path: "\(sPath)/nodes/\(deviceId)/pinned", body: payload)
+                try await self.bridge.requestVoid("POST", path: "\(sPath)/nodes/\(deviceId)/sessions/pinned", body: SessionItemsRequest(items: payload.items))
                 if self.pendingPinSyncByDevice[deviceId]?[topicId] == nextPinnedAt {
                     self.pendingPinSyncByDevice[deviceId]?.removeValue(forKey: topicId)
                     if self.pendingPinSyncByDevice[deviceId]?.isEmpty == true {
@@ -746,7 +746,7 @@ extension LeverStore {
         for (deviceId, pinsMap) in pinSnapshot where !pinsMap.isEmpty && hasNativeOwner(deviceId) {
             let items = pinsMap.map { PinMark(sessionId: $0.key, pinnedAt: $0.value) }
             do {
-                try await bridge.requestVoid("POST", path: "\(sPath)/nodes/\(deviceId)/pinned", body: PinSyncRequest(deviceId: deviceId, items: items))
+                try await bridge.requestVoid("POST", path: "\(sPath)/nodes/\(deviceId)/sessions/pinned", body: SessionItemsRequest(items: items))
                 for item in items {
                     if pendingPinSyncByDevice[deviceId]?[item.sessionId] == item.pinnedAt {
                         pendingPinSyncByDevice[deviceId]?.removeValue(forKey: item.sessionId)
@@ -767,7 +767,7 @@ extension LeverStore {
         var hubSynced = false
         if hasNativeOwner(deviceId) {
             do {
-                try await bridge.requestVoid("POST", path: "\(sPath)/nodes/\(deviceId)/read", body: payload)
+                try await bridge.requestVoid("POST", path: "\(sPath)/nodes/\(deviceId)/sessions/read", body: SessionItemsRequest(items: payload.items))
                 peerSynced = true
             } catch {
                 if isDirectMode { return }
@@ -793,7 +793,7 @@ extension LeverStore {
         var hubSynced = false
         if hasNativeOwner(deviceId) {
             do {
-                try await bridge.requestVoid("POST", path: "\(sPath)/nodes/\(deviceId)/cleared", body: payload)
+                try await bridge.requestVoid("POST", path: "\(sPath)/nodes/\(deviceId)/sessions/cleared", body: SessionItemsRequest(items: payload.items))
                 peerSynced = true
             } catch {
                 if isDirectMode { return }

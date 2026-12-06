@@ -33,24 +33,125 @@ func TestPeerHistoryExpandsStepsAndOpaqueToolIDs(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, path := range []string{"/chats/" + chat.ID, "/sessions/" + session.ID + "/runs"} {
-		var page model.SessionRuns
-		body := callPeer(t, host, actor, http.MethodGet, "/peer/v1"+path+"?limit=12&steps=collapsed&toolOutput=lazy", nil, 200)
-		if err := json.Unmarshal(body, &page); err != nil || len(body) >= 4096 || len(page.Runs) != 1 || page.Runs[0].StepCount != 1 || len(page.Runs[0].Items) != 1 || page.Runs[0].Items[0].Text != "Done" {
-			t.Fatalf("unexpected collapsed %s: %d bytes, %v", path, len(body), err)
+		for _, mode := range []string{"lazy", "collapsed"} {
+			var page model.SessionRuns
+			body := callPeer(t, host, actor, http.MethodGet, "/peer/v1"+path+"?limit=12&steps="+mode+"&toolOutput=lazy", nil, 200)
+			if err := json.Unmarshal(body, &page); err != nil || len(body) >= 4096 || len(page.Runs) != 1 || page.Runs[0].StepCount != 1 || len(page.Runs[0].Items) != 1 || page.Runs[0].Items[0].Text != "Done" {
+				t.Fatalf("unexpected %s %s: %d bytes, %+v, %v", mode, path, len(body), page.Runs, err)
+			}
 		}
 	}
 	path := "/peer/v1/runs/" + run.ID
-	var detail p.PeerRun
+	var detail model.Run
 	body := callPeer(t, host, actor, http.MethodGet, path+"?toolOutput=lazy", nil, 200)
-	if err := json.Unmarshal(body, &detail); err != nil || len(body) >= 4096 || len(detail.Run.Items) != 2 || !slices.Equal(detail.Run.Items[0].DetailIDs, []string{tool.ID}) {
+	if err := json.Unmarshal(body, &detail); err != nil || len(body) >= 4096 || detail.ID != run.ID || len(detail.Items) != 2 || !slices.Equal(detail.Items[0].DetailIDs, []string{tool.ID}) {
 		t.Fatal("expanding steps fetched or lost the tool output", err)
 	}
-	body = callPeer(t, host, actor, http.MethodGet, path+"/details?item="+url.QueryEscape(tool.ID), nil, 200)
+	var reqs []model.Request
+	body = callPeer(t, host, actor, http.MethodGet, path+"/requests", nil, 200)
+	if err := json.Unmarshal(body, &reqs); err != nil || len(reqs) != 0 {
+		t.Fatalf("unexpected run requests: %s (%v)", body, err)
+	}
+	body = callPeer(t, host, actor, http.MethodGet, path+"/details/"+url.PathEscape(tool.ID), nil, 200)
 	var text string
 	if err := json.Unmarshal(body, &text); err != nil || text != tool.Text {
 		t.Fatal("expanded output differs", err)
 	}
-	callPeer(t, host, actor, http.MethodGet, path+"/details?item=answer", nil, 404)
+	callPeer(t, host, actor, http.MethodGet, path+"/details/answer", nil, 404)
+	callPeer(t, host, actor, http.MethodGet, "/peer/v1/chats/"+chat.ID+"?limit=41", nil, 400)
+}
+
+func TestPeerAgentTopicsLazyStepsAndOverviewRequests(t *testing.T) {
+	host, actor, _ := setupPeerTestHost(t, p.AccessChat)
+	chat := model.Chat{ID: "topics-chat", AgentID: "agent-a", Source: "user"}
+	topic := model.Session{ID: "topics-sess", ChatID: chat.ID, AgentID: chat.AgentID, Kind: "topic", Title: "Topic A"}
+	hiddenChat := model.Chat{ID: "hidden-chat", AgentID: "agent-hidden", Source: "user"}
+	hiddenSess := model.Session{ID: "hidden-sess", ChatID: hiddenChat.ID, AgentID: hiddenChat.AgentID, Kind: "main"}
+	completed := model.Run{
+		ID: "run-topic-done", AgentID: chat.AgentID, ChatID: chat.ID, SessionID: topic.ID, Status: "completed",
+		Input: "Check build",
+		Items: []model.Item{
+			{ID: "t1", Kind: "tool", Status: "completed", Text: "ok"},
+			{ID: "r1", Kind: "reasoning", Status: "completed", Text: "thought"},
+			{ID: "a1", Kind: "text", Status: "completed", Text: "All good"},
+		},
+	}
+	waiting := model.Run{
+		ID: "run-topic-wait", AgentID: chat.AgentID, ChatID: chat.ID, SessionID: topic.ID, Status: "waiting_user",
+		Input: "Need approval",
+	}
+	visibleReq := model.Request{ID: "req-visible", RunID: waiting.ID, ChatID: chat.ID, SessionID: topic.ID, Kind: "approval", Status: "pending", Title: "Approve visible"}
+	resolvedReq := model.Request{ID: "req-resolved", RunID: completed.ID, ChatID: chat.ID, SessionID: topic.ID, Kind: "approval", Status: "resolved", Title: "Already answered"}
+	hiddenReq := model.Request{ID: "req-hidden", RunID: "run-hidden", ChatID: hiddenChat.ID, SessionID: hiddenSess.ID, Kind: "approval", Status: "pending", Title: "Approve hidden"}
+	if err := host.App.Store.Write(t.Context(), func(tx *sql.Tx) error {
+		for _, c := range []model.Chat{chat, hiddenChat} {
+			if _, err := tx.Exec("INSERT INTO chats(id,agent_id,data) VALUES(?,?,?)", c.ID, c.AgentID, store.JSON(c)); err != nil {
+				return err
+			}
+		}
+		for _, s := range []model.Session{topic, hiddenSess} {
+			if _, err := tx.Exec("INSERT INTO sessions(id,chat_id,kind,data) VALUES(?,?,?,?)", s.ID, s.ChatID, s.Kind, store.JSON(s)); err != nil {
+				return err
+			}
+		}
+		if err := store.InsertRun(tx, &completed, completed.ID, completed.ID); err != nil {
+			return err
+		}
+		if err := store.InsertRun(tx, &waiting, waiting.ID, waiting.ID); err != nil {
+			return err
+		}
+		hiddenRun := model.Run{ID: "run-hidden", AgentID: hiddenChat.AgentID, ChatID: hiddenChat.ID, SessionID: hiddenSess.ID, Status: "waiting_user"}
+		if err := store.InsertRun(tx, &hiddenRun, hiddenRun.ID, hiddenRun.ID); err != nil {
+			return err
+		}
+		for _, req := range []model.Request{visibleReq, resolvedReq, hiddenReq} {
+			if _, err := tx.Exec("INSERT INTO requests(id,run_id,chat_id,status,data) VALUES(?,?,?,?,?)", req.ID, req.RunID, req.ChatID, req.Status, store.JSON(req)); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var topics model.AgentTopicsView
+	raw := callPeer(t, host, actor, http.MethodGet, "/peer/v1/agents/agent-a/topics?limit=12&toolOutput=lazy&steps=lazy", nil, 200)
+	if err := json.Unmarshal(raw, &topics); err != nil {
+		t.Fatal(err)
+	}
+	var foundRun *model.Run
+	for i := range topics.Runs {
+		if topics.Runs[i].ID == completed.ID {
+			foundRun = &topics.Runs[i]
+		}
+	}
+	if foundRun == nil || foundRun.StepCount != 2 || len(foundRun.Items) != 1 || foundRun.Items[0].Text != "All good" {
+		t.Fatalf("expected agentTopics lazy stepCount=2 preserved, got %+v", foundRun)
+	}
+	var foundPreview *model.Run
+	for i := range topics.TopicPreviews[topic.ID] {
+		if topics.TopicPreviews[topic.ID][i].ID == completed.ID {
+			foundPreview = &topics.TopicPreviews[topic.ID][i]
+		}
+	}
+	if foundPreview != nil && foundPreview.StepCount != 2 {
+		t.Fatalf("expected topicPreview lazy stepCount=2 preserved, got %+v", foundPreview)
+	}
+
+	var runReqs []model.Request
+	raw = callPeer(t, host, actor, http.MethodGet, "/peer/v1/runs/"+waiting.ID+"/requests", nil, 200)
+	if err := json.Unmarshal(raw, &runReqs); err != nil || len(runReqs) != 1 || runReqs[0].ID != visibleReq.ID {
+		t.Fatalf("expected 1 pending request on run, got %+v (%v)", runReqs, err)
+	}
+
+	var ov p.NodeOverview
+	raw = callPeer(t, host, actor, http.MethodGet, "/peer/v1/overview?progress=1", nil, 200)
+	if err := json.Unmarshal(raw, &ov); err != nil {
+		t.Fatal(err)
+	}
+	if len(ov.Requests) != 1 || ov.Requests[0].ID != visibleReq.ID {
+		t.Fatalf("expected only visible pending request in overview, got %+v", ov.Requests)
+	}
 }
 
 func TestPeerHistoryWindowRunIDsPrunesSupersededRuns(t *testing.T) {

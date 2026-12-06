@@ -973,37 +973,39 @@ struct CreateAgentSheetView: View {
         defer { isCreating = false }
 
         var body = PeerAgentEditBody()
+        var profile = PeerAgentProfileBody()
         body.name = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        body.description = descriptionText.trimmingCharacters(in: .whitespacesAndNewlines)
-        body.instructions = instructions
         body.avatar = avatarSpec ?? AvatarSpec(kind: "", value: nil, color: nil)
-        if !providerId.isEmpty { body.provider = providerId }
-        if !modelId.isEmpty { body.model = modelId }
-        body.effort = effort
-        body.speed = speed
-        body.fast = speed == "fast"
-        body.permission = permission
+        profile.description = descriptionText.trimmingCharacters(in: .whitespacesAndNewlines)
+        profile.instructions = instructions
+        if !providerId.isEmpty { profile.provider = providerId }
+        if !modelId.isEmpty { profile.model = modelId }
+        profile.effort = effort
+        profile.speed = speed
+        profile.fast = speed == "fast"
+        profile.permission = permission
 
         if let pid = selectedProjectId, !pid.isEmpty {
-            body.projectId = pid
+            profile.projectId = pid
         } else if !selectedRoots.isEmpty {
-            body.roots = selectedRoots
-            body.primaryRootId = primaryRootId
+            profile.roots = selectedRoots
+            profile.primaryRootId = primaryRootId
         }
 
         if hasModifiedSkills {
-            body.skillIds = Array(selectedSkillIds).sorted()
-            body.disabledSkills = Array(disabledSkillNames).sorted()
+            profile.skills = Array(selectedSkillIds).sorted()
+            profile.disabledSkills = Array(disabledSkillNames).sorted()
         }
 
-        body.delegationPolicy = delegationPolicy
-        body.delegations = delegationPolicy == "selected" ? delegationRules : []
-        body.acceptDelegations = acceptDelegations
-        body.allowRemoteDelegation = allowRemoteDelegation
+        profile.delegationPolicy = delegationPolicy
+        profile.delegations = delegationPolicy == "selected" ? delegationRules : []
+        profile.acceptDelegations = acceptDelegations
+        profile.allowRemoteDelegation = allowRemoteDelegation
         if maxDelegationDepth > 0 {
-            body.maxDelegationDepth = maxDelegationDepth
+            profile.maxDelegationDepth = maxDelegationDepth
         }
-        body.delegationWaitMode = delegationWaitMode
+        profile.delegationWaitMode = delegationWaitMode
+        body.profile = profile
 
         do {
             let created = try await store.saveAgent(deviceId: selectedDeviceId, agentId: nil, body: body)
@@ -2295,48 +2297,50 @@ struct AgentProfileSheetView: View {
         defer { isSaving = false }
 
         var body = PeerAgentEditBody()
+        var profile = PeerAgentProfileBody()
         body.updatedAt = baselineUpdatedAt
         body.name = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        body.description = descriptionText.trimmingCharacters(in: .whitespacesAndNewlines)
-        body.instructions = instructions
-        body.memoryEnabled = memoryEnabled
-        body.memoryIsolateExternal = memoryIsolateExternal
-        body.disableNativeMemory = disableNativeMemory
         body.avatar = avatarSpec ?? AvatarSpec(kind: "", value: nil, color: nil)
-        body.provider = providerId
-        body.model = modelId
-        body.effort = effort
-        body.speed = speed
-        body.fast = speed == "fast"
-        body.permission = permission
+        body.localOnly = localOnly
+        profile.description = descriptionText.trimmingCharacters(in: .whitespacesAndNewlines)
+        profile.instructions = instructions
+        profile.memoryEnabled = memoryEnabled
+        profile.memoryIsolateExternal = memoryIsolateExternal
+        profile.disableNativeMemory = disableNativeMemory
+        profile.provider = providerId
+        profile.model = modelId
+        profile.effort = effort
+        profile.speed = speed
+        profile.fast = speed == "fast"
+        profile.permission = permission
 
         if workspaceChanged {
             if let pid = selectedProjectId, !pid.isEmpty {
-                body.projectId = pid
+                profile.projectId = pid
             } else {
-                body.projectId = ""
+                profile.projectId = ""
                 if !selectedRoots.isEmpty {
-                    body.roots = selectedRoots
-                    body.primaryRootId = primaryRootId
+                    profile.roots = selectedRoots
+                    profile.primaryRootId = primaryRootId
                 }
             }
         }
 
         if hasModifiedSkills {
-            body.skillIds = Array(selectedSkillIds).sorted()
-            body.disabledSkills = Array(disabledSkillNames).sorted()
+            profile.skills = Array(selectedSkillIds).sorted()
+            profile.disabledSkills = Array(disabledSkillNames).sorted()
         }
 
-        body.delegationPolicy = delegationPolicy
-        body.delegations = delegationPolicy == "selected" ? delegationRules : []
-        body.acceptDelegations = acceptDelegations
-        body.allowRemoteDelegation = allowRemoteDelegation
-        body.maxDelegationDepth = maxDelegationDepth
-        body.delegationWaitMode = delegationWaitMode
-        body.taskConcurrency = taskConcurrency
-        body.taskStartIntervalMinutes = taskStartIntervalMinutes
-        body.taskQueuePaused = taskQueuePaused
-        body.localOnly = localOnly
+        profile.delegationPolicy = delegationPolicy
+        profile.delegations = delegationPolicy == "selected" ? delegationRules : []
+        profile.acceptDelegations = acceptDelegations
+        profile.allowRemoteDelegation = allowRemoteDelegation
+        profile.maxDelegationDepth = maxDelegationDepth
+        profile.delegationWaitMode = delegationWaitMode
+        profile.taskConcurrency = taskConcurrency
+        profile.taskStartIntervalMinutes = taskStartIntervalMinutes
+        profile.taskQueuePaused = taskQueuePaused
+        body.profile = profile
 
         do {
             _ = try await store.saveAgent(deviceId: deviceId, agentId: agentId, body: body)

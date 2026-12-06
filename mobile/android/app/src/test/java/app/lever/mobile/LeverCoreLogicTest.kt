@@ -105,17 +105,43 @@ class LeverCoreLogicTest {
     @Test
     fun serializesCommandIntentWirePayloadsAccurately() {
         val send = CommandIntent(
+            privateFlag = true,
             id = "cmd-1",
             kind = "send",
             deviceId = "d1",
             agentId = "a1",
+            workingCopyId = "wc-1",
             chatId = "c1",
+            sessionId = "s1",
+            runId = "run-extra",
+            requestId = "req-extra",
+            operation = "reply",
+            delivery = "queue",
+            steerRunId = "run-steer",
+            afterRunIds = listOf("run-prev"),
+            editRunId = "run-edit",
+            referenceSource = true,
+            allowApprovals = true,
+            permission = "auto",
             text = "hello",
-            delivery = "new_topic",
+            selection = ModelSelection(provider = "codex", model = "gpt-5.4", effort = "high", fast = false, speed = "fast", permission = "auto"),
+            attachmentIds = listOf("att-1"),
+            references = listOf(MessageReference(kind = "topic", name = "T1", refId = "s2", deviceId = "d2", deviceName = "Mac")),
+            answer = RequestAnswer(allow = true, optionId = "opt"),
         )
         val sendJson = send.toPeerCommandJson()
+        val expectedKeys = setOf(
+            "commandId", "agentId", "workingCopyId", "chatId", "sessionId",
+            "operation", "delivery", "steerRunId", "afterRunIds", "editRunId",
+            "referenceSource", "text", "selection", "attachmentIds", "references",
+        )
+        assertEquals(expectedKeys, sendJson.keys)
         assertEquals("cmd-1", sendJson["commandId"]?.jsonPrimitive?.content)
         assertEquals("hello", sendJson["text"]?.jsonPrimitive?.content)
+        assertEquals(null, sendJson["kind"])
+        assertEquals(null, sendJson["id"])
+        assertEquals(null, sendJson["deviceId"])
+        assertEquals(null, sendJson["private"])
 
         val answer = CommandIntent(
             id = "cmd-2",
@@ -125,6 +151,7 @@ class LeverCoreLogicTest {
             answer = RequestAnswer(allow = true, optionId = "approve"),
         )
         val answerJson = answer.toPeerCommandJson()
+        assertEquals(setOf("commandId", "allow", "optionId"), answerJson.keys)
         assertEquals("cmd-2", answerJson["commandId"]?.jsonPrimitive?.content)
         assertEquals("true", answerJson["allow"]?.jsonPrimitive?.content)
         assertEquals("approve", answerJson["optionId"]?.jsonPrimitive?.content)

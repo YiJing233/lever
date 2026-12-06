@@ -5,6 +5,7 @@ import {
   useQuery,
 } from "@tanstack/react-query";
 import { api, fetchLocalOverview, queryClient } from "@/api/client";
+import { MaxHistoryPageSize } from "@/api/hub.gen";
 import type {
   AgentTopicsView,
   ChatDelegations,
@@ -18,7 +19,7 @@ import type { WorkspaceTab } from "@/components/workbench/useWorkspaces";
 import { TOPIC_PREVIEW_RUN_LIMIT } from "./topicPreview";
 
 export const initialHistoryPageSize = 12;
-export const historyPageSize = 40;
+export const historyPageSize = MaxHistoryPageSize;
 type HistoryCursor =
   | { before: number }
   | { after: number }

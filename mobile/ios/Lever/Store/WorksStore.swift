@@ -2806,11 +2806,11 @@ final class WorksStore {
         guard !inFlightRunRequestKeys.contains(key) else { return }
         inFlightRunRequestKeys.insert(key)
         defer { inFlightRunRequestKeys.remove(key) }
-        let path = "/api/nodes/\(deviceId)/runs/\(store.urlEncode(runId))?toolOutput=lazy"
-        guard let envelope: PeerHistory.RunEnvelope = try? await bridge.request("GET", path: path) else {
+        let path = "/api/nodes/\(deviceId)/runs/\(store.urlEncode(runId))/requests"
+        guard let requests: [PeerHistory.Request] = try? await bridge.request("GET", path: path) else {
             return
         }
-        let pending = (envelope.requests ?? []).map(\.record).filter { $0.status == "pending" }
+        let pending = requests.map(\.record).filter { $0.status == "pending" }
         if pending.isEmpty {
             if runRequestsByKey[key] != nil {
                 runRequestsByKey.removeValue(forKey: key)

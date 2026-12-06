@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { connectEvents, queryClient } from "../src/api/client.ts";
-import { peerApi, type PeerNodeConfig } from "../src/api/peerTransport.ts";
+import {
+  api,
+  bindMobileNodeRequests,
+  connectEvents,
+  queryClient,
+  resolveHttpMethod,
+} from "../src/api/client.ts";
+import { peerApi, setPeerNode, type PeerNodeConfig } from "../src/api/peerTransport.ts";
 import {
   setRealtimeSubscribeOverride,
   type ChannelHandlers,
@@ -428,7 +434,7 @@ test("peerApi POST /sessions/cleared syncs to both node and hub when online and 
   );
   assert.deepEqual(
     calls.map((c) => c.path),
-    ["/nodes/node-1/cleared", "/spaces/space-1/cleared"],
+    ["/nodes/node-1/sessions/cleared", "/spaces/space-1/cleared"],
   );
   assert.deepEqual(calls[0].body, { items });
   assert.deepEqual(calls[1].body, { deviceId: "node-1", items });
@@ -482,5 +488,159 @@ test("reset and epoch rollover clear seenSeq so non-run events are not dropped",
     ]);
   } finally {
     stream.close();
+  }
+});
+
+test("api() and rawApi() preserve explicit DELETE/POST/PUT/PATCH methods when body is undefined", async () => {
+  assert.equal(resolveHttpMethod(undefined), "GET");
+  assert.equal(resolveHttpMethod({ ok: true }), "POST");
+  assert.equal(resolveHttpMethod(undefined, "DELETE"), "DELETE");
+  assert.equal(resolveHttpMethod(undefined, "POST"), "POST");
+  assert.equal(resolveHttpMethod(undefined, "PUT"), "PUT");
+  assert.equal(resolveHttpMethod(undefined, "PATCH"), "PATCH");
+
+  const originalFetch = globalThis.fetch;
+  const seen: { url: string; method?: string; body?: unknown; headers?: unknown }[] = [];
+  globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+    seen.push({
+      url: String(url),
+      method: init?.method,
+      body: init?.body,
+      headers: init?.headers,
+    });
+    return new Response(JSON.stringify({ ok: true }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  }) as typeof fetch;
+
+  const mobileSeen: { path: string; method: string; body: unknown }[] = [];
+  try {
+    setPeerNode(null);
+    await api("/overview");
+    await api("/pair", { token: "t" });
+    await api("/mcp-servers/srv-1", undefined, "DELETE");
+    await api("/runs/run-1/stop", undefined, "POST");
+    await api("/plugins/p1/storage?all=true", undefined, "DELETE");
+
+    assert.deepEqual(seen, [
+      { url: "/api/overview", method: "GET", body: undefined, headers: undefined },
+      {
+        url: "/api/pair",
+        method: "POST",
+        body: JSON.stringify({ token: "t" }),
+        headers: { "Content-Type": "application/json" },
+      },
+      { url: "/api/mcp-servers/srv-1", method: "DELETE", body: undefined, headers: undefined },
+      { url: "/api/runs/run-1/stop", method: "POST", body: undefined, headers: undefined },
+      {
+        url: "/api/plugins/p1/storage?all=true",
+        method: "DELETE",
+        body: undefined,
+        headers: undefined,
+      },
+    ]);
+
+    bindMobileNodeRequests(async <T,>(path: string, method: string, body?: unknown) => {
+      mobileSeen.push({ path, method, body });
+      return { ok: true } as T;
+    });
+    await api("/nodes/n1/browser-use/tabs/tab-1", undefined, "DELETE");
+    await api("/nodes/n1/overview");
+    assert.deepEqual(mobileSeen, [
+      { path: "/api/nodes/n1/browser-use/tabs/tab-1", method: "DELETE", body: undefined },
+      { path: "/api/nodes/n1/overview", method: "GET", body: undefined },
+    ]);
+  } finally {
+    bindMobileNodeRequests(undefined as unknown as Parameters<typeof bindMobileNodeRequests>[0]);
+    globalThis.fetch = originalFetch;
+    setPeerNode(null);
+  }
+});
+
+test("peerApi aligns explicit verbs, unified paths, bare Run, and overview pending requests", async () => {
+  queryClient.clear();
+  const calls: { path: string; body: unknown; method?: string }[] = [];
+  const rawRequest = async <T,>(
+    path: string,
+    body?: unknown,
+    method?: string,
+  ): Promise<T> => {
+    calls.push({ path, body, method });
+    if (path === "/nodes/node-1/overview?progress=1") {
+      return {
+        node: peer.node,
+        agents: [],
+        chats: [],
+        conversations: [],
+        runs: [],
+        requests: calls.length === 1
+          ? [
+              {
+                id: "req-1",
+                runId: "run-1",
+                chatId: "chat-1",
+                sessionId: "sess-1",
+                kind: "approval",
+                status: "pending",
+                title: "Approve",
+              },
+            ]
+          : [],
+        cursor: calls.length,
+      } as T;
+    }
+    if (path === "/nodes/node-1/runs/run-1?toolOutput=lazy") {
+      return { ...run, id: "run-1", items: [{ id: "m1", kind: "text", status: "completed", text: "hi" }] } as T;
+    }
+    return { ok: true } as T;
+  };
+  const peer: PeerNodeConfig = {
+    nodeId: "node-1",
+    spaceId: "space-1",
+    node: {
+      nodeId: "node-1",
+      name: "Mac",
+      platform: "darwin",
+      online: true,
+      accessLevel: "admin",
+      features: ["peer_v1", "agent_manage_v1"],
+      protocolVersion: 1,
+      minCompatibleProtocol: 1,
+    },
+  };
+  try {
+    const firstOv = await peerApi<Overview>(peer, "/overview", undefined, "GET", undefined, rawRequest, queryClient);
+    assert.deepEqual(firstOv.requests.map((r) => r.id), ["req-1"]);
+    queryClient.setQueryData(["overview"], firstOv);
+
+    // Subsequent overview with empty requests must clear resolved requests instead of preserving stale ones.
+    const secondOv = await peerApi<Overview>(peer, "/overview", undefined, "GET", undefined, rawRequest, queryClient);
+    assert.deepEqual(secondOv.requests, []);
+
+    const fetchedRun = await peerApi<Run>(peer, "/runs/run-1?toolOutput=lazy", undefined, "GET", undefined, rawRequest, queryClient);
+    assert.equal(fetchedRun.id, "run-1");
+    assert.equal(fetchedRun.items.length, 1);
+
+    calls.length = 0;
+    await peerApi(peer, "/sessions/s1/evidences?key=pr", undefined, "DELETE", undefined, rawRequest, queryClient);
+    await peerApi(peer, "/runs/run-1/stop", undefined, "POST", undefined, rawRequest, queryClient);
+    await peerApi(peer, "/sessions/read", { items: [] }, "POST", undefined, rawRequest, queryClient);
+    await peerApi(peer, "/sessions/pinned", { items: [] }, "POST", undefined, rawRequest, queryClient);
+    await peerApi(peer, "/settings/starred-models", { codex: ["gpt-5.4"] }, "PUT", undefined, rawRequest, queryClient);
+
+    assert.equal(calls[0].path, "/nodes/node-1/sessions/s1/evidences?key=pr");
+    assert.equal(calls[0].method, "DELETE");
+    assert.equal(calls[1].path, "/nodes/node-1/runs/run-1/stop");
+    assert.equal(calls[1].method, "POST");
+    assert.equal(typeof (calls[1].body as { commandId?: string }).commandId, "string");
+    assert.equal(calls[2].path, "/nodes/node-1/sessions/read");
+    assert.equal(calls[2].method, "POST");
+    assert.equal(calls[3].path, "/nodes/node-1/sessions/pinned");
+    assert.equal(calls[3].method, "POST");
+    assert.equal(calls[4].path, "/nodes/node-1/settings/starred-models");
+    assert.equal(calls[4].method, "PUT");
+  } finally {
+    queryClient.clear();
   }
 });

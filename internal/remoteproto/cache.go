@@ -36,16 +36,16 @@ func SliceCachedPage(data []byte, path string, params url.Values) ([]byte, error
 			return nil, &HTTPError{Status: 400, Message: "invalid page cursor"}
 		}
 	}
-	size := 40
+	size := MaxHistoryPageSize
 	if limit := params.Get("limit"); limit != "" {
 		var err error
 		size, err = strconv.Atoi(limit)
-		if err != nil || size < 1 || size > 40 {
+		if err != nil || size < 1 || size > MaxHistoryPageSize {
 			return nil, &HTTPError{Status: 400, Message: "invalid page size"}
 		}
 	}
 	var err error
-	if (size < 40 || before > 0) && path != "overview" {
+	if (size < MaxHistoryPageSize || before > 0) && path != "overview" {
 		if strings.HasPrefix(path, "chats/") {
 			var page model.ChatView
 			if err = json.Unmarshal(data, &page); err != nil {

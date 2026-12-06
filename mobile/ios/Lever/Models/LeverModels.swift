@@ -677,6 +677,7 @@ struct DelegationReceiptSpec: Codable, Sendable, Equatable, Hashable, Identifiab
 struct AdminBrowseRoot: Codable, Sendable, Equatable, Hashable, Identifiable {
     let id: String
     let name: String
+    var path: String? = nil
 }
 
 struct AdminFileEntry: Codable, Sendable, Equatable, Hashable, Identifiable {
@@ -701,10 +702,16 @@ struct AdminSkillChoice: Codable, Sendable, Equatable, Hashable, Identifiable {
     let name: String
     let title: String?
     let description: String
+    var path: String? = nil
     var selected: Bool? = nil
     var disabled: Bool? = nil
     var autoLoaded: Bool? = nil
     var source: String? = nil
+
+    var selectionKey: String {
+        if let path, !path.isEmpty { return path }
+        return id
+    }
 
     var displayTitle: String {
         if let title, !title.isEmpty { return title }
@@ -754,15 +761,11 @@ struct PeerRootInput: Encodable, Sendable, Equatable, Hashable, Identifiable {
     var displayLabel: String = ""
 
     enum CodingKeys: String, CodingKey {
-        case id, rootId, directory, path
+        case id, path
     }
 }
 
-struct PeerAgentEditBody: Encodable, Sendable {
-    var updatedAt: String? = nil
-    var avatar: AvatarSpec? = nil
-    var localOnly: Bool? = nil
-    var name: String? = nil
+struct PeerAgentProfileBody: Encodable, Sendable {
     var description: String? = nil
     var instructions: String? = nil
     var provider: String? = nil
@@ -772,11 +775,9 @@ struct PeerAgentEditBody: Encodable, Sendable {
     var speed: String? = nil
     var permission: String? = nil
     var projectId: String? = nil
-    var rootId: String? = nil
-    var directory: String? = nil
     var roots: [PeerRootInput]? = nil
     var primaryRootId: String? = nil
-    var skillIds: [String]? = nil
+    var skills: [String]? = nil
     var disabledSkills: [String]? = nil
     var delegationPolicy: String? = nil
     var delegations: [DelegationRuleSpec]? = nil
@@ -790,7 +791,6 @@ struct PeerAgentEditBody: Encodable, Sendable {
     var memoryEnabled: Bool? = nil
     var memoryIsolateExternal: Bool? = nil
     var disableNativeMemory: Bool? = nil
-    var archived: Bool? = nil
 }
 
 struct MemorySuggestionItem: Codable, Equatable, Identifiable, Sendable {
@@ -844,6 +844,15 @@ struct MemoryAutoUpdateActionBody: Encodable, Sendable {
     var action: String
     var line: String? = nil
     var ignore: Bool? = nil
+}
+
+struct PeerAgentEditBody: Encodable, Sendable {
+    var updatedAt: String? = nil
+    var avatar: AvatarSpec? = nil
+    var localOnly: Bool? = nil
+    var name: String? = nil
+    var archived: Bool? = nil
+    var profile: PeerAgentProfileBody? = nil
 }
 
 struct RequestOption: Codable, Sendable, Equatable, Identifiable {
@@ -1306,6 +1315,10 @@ struct PinMark: Codable, Sendable, Equatable {
 struct PinSyncRequest: Codable, Sendable, Equatable {
     let deviceId: String
     let items: [PinMark]
+}
+
+struct SessionItemsRequest<Item: Encodable & Sendable>: Encodable, Sendable {
+    let items: [Item]
 }
 
 struct LocalPinOverride: Codable, Sendable, Equatable {
@@ -2821,6 +2834,7 @@ struct PeerIndex: Decodable {
     let conversations: [Session]?
     let activeRuns: [ArchiveRecord]?
     let runs: [PeerHistory.Run]?
+    let requests: [PeerHistory.Request]?
     let cursor: Int64?
     let syncCursor: SyncCursor?
     var records: [ArchiveRecord] {
@@ -2939,10 +2953,6 @@ struct PeerHistory: Decodable {
             r.permission = selection?.permission
             return r
         }
-    }
-    struct RunEnvelope: Decodable {
-        let run: Run
-        let requests: [Request]?
     }
     struct Request: Codable, Sendable, Equatable {
         let id, sessionId, chatId, runId, kind, status, title: String
@@ -3078,11 +3088,29 @@ struct PeerChatStreamEnvelope: Decodable {
 
 struct PeerCommandBody: Encodable {
     var intent: CommandIntent
-    enum Keys: String, CodingKey { case commandId, action, steerRunId, allow, permission }
+    enum Keys: String, CodingKey {
+        case commandId, action, steerRunId, allow, permission
+        case agentId, workingCopyId, chatId, sessionId, operation, delivery
+        case afterRunIds, editRunId, referenceSource, text, selection, attachmentIds, references
+    }
     func encode(to encoder: Encoder) throws {
         switch intent.kind {
         case "send":
-            try intent.encode(to: encoder)
+            var c = encoder.container(keyedBy: Keys.self)
+            try c.encodeIfPresent(intent.agentId, forKey: .agentId)
+            try c.encodeIfPresent(intent.workingCopyId, forKey: .workingCopyId)
+            try c.encodeIfPresent(intent.chatId, forKey: .chatId)
+            try c.encodeIfPresent(intent.sessionId, forKey: .sessionId)
+            try c.encodeIfPresent(intent.operation, forKey: .operation)
+            try c.encodeIfPresent(intent.delivery, forKey: .delivery)
+            try c.encodeIfPresent(intent.steerRunId, forKey: .steerRunId)
+            try c.encodeIfPresent(intent.afterRunIds, forKey: .afterRunIds)
+            try c.encodeIfPresent(intent.editRunId, forKey: .editRunId)
+            try c.encodeIfPresent(intent.referenceSource, forKey: .referenceSource)
+            try c.encodeIfPresent(intent.text, forKey: .text)
+            try c.encodeIfPresent(intent.selection, forKey: .selection)
+            try c.encodeIfPresent(intent.attachmentIds, forKey: .attachmentIds)
+            try c.encodeIfPresent(intent.references, forKey: .references)
         case "answer":
             try intent.answer?.encode(to: encoder)
         case "queue_action":

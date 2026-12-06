@@ -513,14 +513,27 @@ struct RemoteDirectoryPickerView: View {
         selectedProjectName = nil
         let rel = currentRelativePath
         let display = rel.isEmpty ? root.name : "\(root.name)/\(rel)"
-        let exists = selectedRoots.contains { $0.rootId == root.id && ($0.directory ?? "") == rel }
+        let resolvedPath: String? = {
+            guard let base = root.path, !base.isEmpty else { return nil }
+            let cleanRel = rel.trimmingCharacters(in: CharacterSet(charactersIn: "/\\"))
+            if cleanRel.isEmpty { return base }
+            var trimmedBase = base
+            while trimmedBase.count > 1 && (trimmedBase.hasSuffix("/") || trimmedBase.hasSuffix("\\")) {
+                trimmedBase.removeLast()
+            }
+            return trimmedBase == "/" ? "/\(cleanRel)" : "\(trimmedBase)/\(cleanRel)"
+        }()
+        let exists = selectedRoots.contains {
+            ($0.rootId == root.id && ($0.directory ?? "") == rel) ||
+            (resolvedPath != nil && $0.path == resolvedPath)
+        }
         if !exists {
             let newId = selectedRoots.isEmpty ? "root" : UUID().uuidString.lowercased()
             let added = PeerRootInput(
                 id: newId,
                 rootId: root.id,
                 directory: rel,
-                path: nil,
+                path: resolvedPath,
                 displayLabel: display
             )
             selectedRoots.append(added)

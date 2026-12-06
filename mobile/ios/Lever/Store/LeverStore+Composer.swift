@@ -493,7 +493,7 @@ extension LeverStore {
             if native {
                 if let peerSaved: [String: [String]] = try? await bridge.request(
                     "PUT",
-                    path: "\(sPath)/nodes/\(deviceId)/starred-models",
+                    path: "\(sPath)/nodes/\(deviceId)/settings/starred-models",
                     body: payload
                 ) {
                     saved = peerSaved

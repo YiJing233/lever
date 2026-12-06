@@ -206,24 +206,6 @@ func (q *peerRequest) uploadAvatar(w http.ResponseWriter, r *http.Request) (any,
 	return q.host.App.SaveAvatarImage(raw)
 }
 
-func (q *peerRequest) resolveBrowseSubdir(ctx context.Context, rootID, relative, dataDir string) (string, error) {
-	var base string
-	if err := q.host.App.Store.DB.QueryRowContext(ctx, "SELECT path FROM remote_browse_roots WHERE id=?", rootID).Scan(&base); err != nil {
-		return "", err
-	}
-	if relative == "" {
-		relative = "."
-	}
-	if !filepath.IsLocal(relative) || strings.Contains(relative, "\\") {
-		return "", os.ErrPermission
-	}
-	target, err := workspace.Canonical(filepath.Join(base, relative))
-	if err != nil || !workspace.Contains(base, target) || !workspace.PeerAllowsRoot(target, dataDir) {
-		return "", os.ErrPermission
-	}
-	return target, nil
-}
-
 func (q *peerRequest) adminInfo(_ http.ResponseWriter, r *http.Request) (any, error) {
 	ctx := r.Context()
 	a := q.host.App
@@ -277,6 +259,7 @@ func (q *peerRequest) adminInfo(_ http.ResponseWriter, r *http.Request) (any, er
 			Name        string `json:"name"`
 			Title       string `json:"title,omitempty"`
 			Description string `json:"description"`
+			Path        string `json:"path,omitempty"`
 			Selected    bool   `json:"selected,omitempty"`
 			Disabled    bool   `json:"disabled,omitempty"`
 			AutoLoaded  bool   `json:"autoLoaded,omitempty"`
@@ -313,6 +296,7 @@ func (q *peerRequest) adminInfo(_ http.ResponseWriter, r *http.Request) (any, er
 				Name:        s.Name,
 				Title:       s.Title,
 				Description: s.Description,
+				Path:        s.Path,
 				Selected:    selected,
 				Disabled:    isDisabled(s.Name),
 				AutoLoaded:  auto,
@@ -333,6 +317,7 @@ func (q *peerRequest) adminInfo(_ http.ResponseWriter, r *http.Request) (any, er
 							Name:        s.Name,
 							Title:       s.Title,
 							Description: s.Description,
+							Path:        s.Path,
 							Selected:    false,
 							Disabled:    isDisabled(s.Name),
 							AutoLoaded:  true,
@@ -383,9 +368,6 @@ func (q *peerRequest) adminInfo(_ http.ResponseWriter, r *http.Request) (any, er
 			return nil, err
 		}
 		if r.URL.Query().Get("root") == "" {
-			for i := range roots {
-				roots[i].Path = ""
-			}
 			return roots, nil
 		}
 		dataDir, err := workspace.Canonical(a.Store.Dir)
@@ -401,53 +383,7 @@ func (q *peerRequest) adminInfo(_ http.ResponseWriter, r *http.Request) (any, er
 	}
 }
 
-type peerRootInput struct {
-	ID        string `json:"id"`
-	RootID    string `json:"rootId,omitempty"`
-	Directory string `json:"directory,omitempty"`
-	Path      string `json:"path,omitempty"`
-}
-
-type agentEdit struct {
-	SkillIDs                 *[]string                    `json:"skillIds"`
-	DisabledSkills           *[]string                    `json:"disabledSkills"`
-	UpdatedAt                string                       `json:"updatedAt"`
-	Avatar                   *model.Avatar                `json:"avatar"`
-	LocalOnly                *bool                        `json:"localOnly"`
-	Name                     *string                      `json:"name"`
-	Description              *string                      `json:"description"`
-	Instructions             *string                      `json:"instructions"`
-	Provider                 *string                      `json:"provider"`
-	Model                    *string                      `json:"model"`
-	Effort                   *string                      `json:"effort"`
-	Fast                     *bool                        `json:"fast"`
-	Speed                    *string                      `json:"speed"`
-	Permission               *model.AgentPermissionPolicy `json:"permission"`
-	ProjectID                *string                      `json:"projectId"`
-	RootID                   string                       `json:"rootId"`
-	Directory                string                       `json:"directory"`
-	Roots                    *[]peerRootInput             `json:"roots"`
-	PrimaryRootID            *string                      `json:"primaryRootId"`
-	DelegationPolicy         *model.DelegationPolicy      `json:"delegationPolicy"`
-	Delegations              *[]model.DelegationRule      `json:"delegations"`
-	AcceptDelegations        *bool                        `json:"acceptDelegations"`
-	AllowRemoteDelegation    *bool                        `json:"allowRemoteDelegation"`
-	MaxDelegationDepth       *int                         `json:"maxDelegationDepth"`
-	DelegationWaitMode       *model.DelegationWaitMode    `json:"delegationWaitMode"`
-	TaskConcurrency          *int                         `json:"taskConcurrency"`
-	TaskStartIntervalMinutes *int                         `json:"taskStartIntervalMinutes"`
-	TaskQueuePaused          *bool                        `json:"taskQueuePaused"`
-	MemoryEnabled            *bool                        `json:"memoryEnabled"`
-	MemoryIsolateExternal    *bool                        `json:"memoryIsolateExternal"`
-	DisableNativeMemory      *bool                        `json:"disableNativeMemory"`
-	Archived                 *bool                        `json:"archived"`
-}
-
 func (q *peerRequest) saveAgent(w http.ResponseWriter, r *http.Request) (any, error) {
-	var in agentEdit
-	if err := peerBody(w, r, &in); err != nil {
-		return nil, err
-	}
 	q.host.configMu.Lock()
 	defer q.host.configMu.Unlock()
 	ctx := r.Context()
@@ -456,57 +392,132 @@ func (q *peerRequest) saveAgent(w http.ResponseWriter, r *http.Request) (any, er
 	if err != nil || !policy.level.Allows(p.AccessAdmin) {
 		return nil, os.ErrPermission
 	}
-	var saved model.Agent
-	if id := r.PathValue("id"); id != "" {
-		saved, err = q.adminExposedAgent(ctx, id)
+	creating := r.Method == http.MethodPost
+	var saved, next model.Agent
+	if !creating {
+		saved, err = q.adminExposedAgent(ctx, r.PathValue("id"))
 		if err != nil {
 			return nil, err
 		}
-		if in.UpdatedAt == "" || in.UpdatedAt != saved.UpdatedAt {
+		if r.Method == http.MethodPatch {
+			next = saved
+			next.Profile.Roots = slices.Clone(saved.Profile.Roots)
+			next.Profile.Skills = slices.Clone(saved.Profile.Skills)
+			next.Profile.DisabledSkills = slices.Clone(saved.Profile.DisabledSkills)
+			next.Profile.MCPServers = slices.Clone(saved.Profile.MCPServers)
+			next.Profile.Delegations = slices.Clone(saved.Profile.Delegations)
+			next.Profile.ChangeActions = slices.Clone(saved.Profile.ChangeActions)
+			next.Profile.WorktreeSetup = nil
+			if saved.Avatar != nil {
+				av := *saved.Avatar
+				next.Avatar = &av
+			}
+			next.UpdatedAt = ""
+		}
+	}
+	if err := peerBody(w, r, &next); err != nil {
+		return nil, err
+	}
+	if !creating {
+		if next.UpdatedAt == "" || next.UpdatedAt != saved.UpdatedAt {
 			return nil, &app.Error{Status: 409, Message: "Agent configuration changed"}
 		}
+		next.ID = saved.ID
+		next.CreatedAt = saved.CreatedAt
+	} else {
+		next.ID = ""
+		next.CreatedAt = ""
+		next.UpdatedAt = ""
+	}
+	if next.Avatar != nil && next.Avatar.Kind == "" {
+		next.Avatar = nil
 	}
 	dataDir, err := workspace.Canonical(a.Store.Dir)
 	if err != nil {
 		return nil, err
 	}
-
-	existingPaths := map[string]bool{}
-	for _, existing := range saved.Profile.Roots {
-		if canon, cErr := workspace.Canonical(existing.Path); cErr == nil && workspace.PeerAllowsRoot(canon, dataDir) {
-			existingPaths[canon] = true
-		}
+	if err := q.validatePeerAgentScope(ctx, dataDir, creating, &saved, &next); err != nil {
+		return nil, err
 	}
+	if err := q.validatePeerAgentSkills(ctx, &saved, &next); err != nil {
+		return nil, err
+	}
+	if next.Profile.Speed != saved.Profile.Speed {
+		next.Profile.Fast = next.Profile.Speed == "fast"
+	}
+	saved, err = a.SavePeerAgent(ctx, next, q.actor.scope)
+	if err != nil {
+		return nil, err
+	}
+	sanitizePeerAgent(&saved, p.AccessAdmin)
+	saved.NodeID = a.Store.DeviceID
+	return saved, nil
+}
 
-	if in.ProjectID != nil && *in.ProjectID != "" {
-		project, err := store.Get[model.Project](ctx, a.Store.DB, "SELECT data FROM projects WHERE id=?", *in.ProjectID)
+func (q *peerRequest) validatePeerAgentScope(ctx context.Context, dataDir string, creating bool, saved, next *model.Agent) error {
+	a := q.host.App
+	if next.Profile.ProjectID != "" {
+		project, err := store.Get[model.Project](ctx, a.Store.DB, "SELECT data FROM projects WHERE id=?", next.Profile.ProjectID)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		for _, root := range project.Roots {
 			if !workspace.PeerAllowsRoot(root.Path, dataDir) {
-				return nil, os.ErrPermission
+				return os.ErrPermission
 			}
 		}
-		saved.Profile.ProjectID = project.ID
-		saved.Profile.Scope = project.Scope
-	} else if in.Roots != nil && len(*in.Roots) > 0 {
-		resolved := make([]model.Root, 0, len(*in.Roots))
-		for idx, item := range *in.Roots {
-			var target string
-			if item.RootID != "" {
-				target, err = q.resolveBrowseSubdir(ctx, item.RootID, item.Directory, dataDir)
-				if err != nil {
-					return nil, err
+		primary := project.PrimaryRootID
+		if next.Profile.PrimaryRootID != "" {
+			for _, rt := range project.Roots {
+				if rt.ID == next.Profile.PrimaryRootID {
+					primary = rt.ID
+					break
 				}
-			} else if item.Path != "" {
-				canon, cErr := workspace.Canonical(item.Path)
-				if cErr != nil || !existingPaths[canon] {
-					return nil, os.ErrPermission
+			}
+		}
+		next.Profile.Scope = model.Scope{Roots: project.Roots, PrimaryRootID: primary}
+	} else {
+		if len(next.Profile.Roots) == 0 {
+			return &app.Error{Status: 400, Message: "Select an existing project or an allowed directory"}
+		}
+		existingPaths := map[string]bool{}
+		for _, existing := range saved.Profile.Roots {
+			if canon, cErr := workspace.Canonical(existing.Path); cErr == nil && workspace.PeerAllowsRoot(canon, dataDir) {
+				existingPaths[canon] = true
+			}
+		}
+		browseRoots, err := q.host.browseRoots(ctx)
+		if err != nil {
+			return err
+		}
+		allowedBases := make([]string, 0, len(browseRoots))
+		for _, br := range browseRoots {
+			if canon, cErr := workspace.Canonical(br.Path); cErr == nil && workspace.PeerAllowsRoot(canon, dataDir) {
+				allowedBases = append(allowedBases, canon)
+			}
+		}
+		resolved := make([]model.Root, 0, len(next.Profile.Roots))
+		for idx, item := range next.Profile.Roots {
+			raw := strings.TrimSpace(item.Path)
+			nativePath := filepath.FromSlash(raw)
+			if raw == "" || !filepath.IsAbs(nativePath) {
+				return &app.Error{Status: 400, Message: "Invalid directory selection"}
+			}
+			canon, cErr := workspace.Canonical(nativePath)
+			if cErr != nil || !workspace.PeerAllowsRoot(canon, dataDir) {
+				return os.ErrPermission
+			}
+			allowed := existingPaths[canon]
+			if !allowed {
+				for _, base := range allowedBases {
+					if workspace.Contains(base, canon) {
+						allowed = true
+						break
+					}
 				}
-				target = canon
-			} else {
-				return nil, &app.Error{Status: 400, Message: "Invalid directory selection"}
+			}
+			if !allowed {
+				return os.ErrPermission
 			}
 			rid := strings.TrimSpace(item.ID)
 			if rid == "" {
@@ -516,158 +527,49 @@ func (q *peerRequest) saveAgent(w http.ResponseWriter, r *http.Request) (any, er
 					rid = p.NewID()
 				}
 			}
-			resolved = append(resolved, model.Root{ID: rid, Path: target})
+			resolved = append(resolved, model.Root{ID: rid, Path: canon})
 		}
 		primary := resolved[0].ID
-		if in.PrimaryRootID != nil {
+		if next.Profile.PrimaryRootID != "" {
 			for _, rt := range resolved {
-				if rt.ID == *in.PrimaryRootID {
+				if rt.ID == next.Profile.PrimaryRootID {
 					primary = rt.ID
 					break
 				}
 			}
 		}
-		if in.ProjectID != nil && *in.ProjectID == "" {
-			saved.Profile.ProjectID = ""
-		}
-		saved.Profile.Scope = model.Scope{Roots: resolved, PrimaryRootID: primary}
-		saved.Profile.WorktreeSetup = nil
-	} else if in.RootID != "" {
-		target, err := q.resolveBrowseSubdir(ctx, in.RootID, in.Directory, dataDir)
-		if err != nil {
-			return nil, err
-		}
-		saved.Profile.ProjectID = ""
-		saved.Profile.Scope = model.Scope{Roots: []model.Root{{ID: "root", Path: target}}, PrimaryRootID: "root"}
-		saved.Profile.WorktreeSetup = nil
+		next.Profile.Scope = model.Scope{Roots: resolved, PrimaryRootID: primary}
+	}
+	if !creating && slices.Equal(saved.Profile.Roots, next.Profile.Roots) {
+		next.Profile.WorktreeSetup = saved.Profile.WorktreeSetup
 	} else {
-		if in.ProjectID != nil && *in.ProjectID == "" {
-			saved.Profile.ProjectID = ""
-		}
-		if in.PrimaryRootID != nil && *in.PrimaryRootID != "" {
-			for _, rt := range saved.Profile.Roots {
-				if rt.ID == *in.PrimaryRootID {
-					saved.Profile.PrimaryRootID = rt.ID
-					break
-				}
-			}
-		}
-		if saved.ID == "" {
-			return nil, &app.Error{Status: 400, Message: "Select an existing project or an allowed directory"}
-		}
+		next.Profile.WorktreeSetup = nil
 	}
+	return nil
+}
 
-	if in.SkillIDs != nil {
-		skills, err := a.Skills(ctx)
-		if err != nil {
-			return nil, err
-		}
-		available := map[string]string{}
-		for _, s := range skills {
-			if s.Available {
-				available[s.ID] = s.Path
-			}
-		}
-		paths := make([]string, 0, len(*in.SkillIDs))
-		for _, id := range *in.SkillIDs {
-			path, ok := available[id]
-			if !ok {
-				return nil, &app.Error{Status: 400, Message: "Select an installed skill"}
-			}
-			paths = append(paths, path)
-		}
-		saved.Profile.Skills = paths
+func (q *peerRequest) validatePeerAgentSkills(ctx context.Context, saved, next *model.Agent) error {
+	if slices.Equal(saved.Profile.Skills, next.Profile.Skills) {
+		return nil
 	}
-	if in.DisabledSkills != nil {
-		saved.Profile.DisabledSkills = *in.DisabledSkills
+	existing := make(map[string]bool, len(saved.Profile.Skills))
+	for _, s := range saved.Profile.Skills {
+		existing[s] = true
 	}
-	if in.Avatar != nil {
-		if in.Avatar.Kind == "" {
-			saved.Avatar = nil
-		} else {
-			av := *in.Avatar
-			saved.Avatar = &av
-		}
-	}
-	if in.LocalOnly != nil {
-		saved.LocalOnly = *in.LocalOnly
-	}
-	if in.Name != nil {
-		saved.Name = *in.Name
-	}
-	if in.Description != nil {
-		saved.Profile.Description = *in.Description
-	}
-	if in.Instructions != nil {
-		saved.Profile.Instructions = *in.Instructions
-	}
-	if in.Provider != nil {
-		saved.Profile.Provider = *in.Provider
-	}
-	if in.Model != nil {
-		saved.Profile.Model = *in.Model
-	}
-	if in.Effort != nil {
-		saved.Profile.Effort = *in.Effort
-	}
-	if in.Fast != nil {
-		saved.Profile.Fast = *in.Fast
-	}
-	if in.Speed != nil {
-		saved.Profile.Speed = *in.Speed
-		saved.Profile.Fast = *in.Speed == "fast"
-	}
-	if in.Permission != nil {
-		saved.Profile.Permission = *in.Permission
-	}
-	if in.DelegationPolicy != nil {
-		saved.Profile.DelegationPolicy = *in.DelegationPolicy
-	}
-	if in.Delegations != nil {
-		saved.Profile.Delegations = *in.Delegations
-	}
-	if in.AcceptDelegations != nil {
-		val := *in.AcceptDelegations
-		saved.Profile.AcceptDelegations = &val
-	}
-	if in.AllowRemoteDelegation != nil {
-		val := *in.AllowRemoteDelegation
-		saved.Profile.AllowRemoteDelegation = &val
-	}
-	if in.MaxDelegationDepth != nil {
-		saved.Profile.MaxDelegationDepth = *in.MaxDelegationDepth
-	}
-	if in.DelegationWaitMode != nil {
-		saved.Profile.DelegationWaitMode = *in.DelegationWaitMode
-	}
-	if in.TaskConcurrency != nil {
-		saved.Profile.TaskConcurrency = *in.TaskConcurrency
-	}
-	if in.TaskStartIntervalMinutes != nil {
-		saved.Profile.TaskStartIntervalMinutes = *in.TaskStartIntervalMinutes
-	}
-	if in.TaskQueuePaused != nil {
-		saved.Profile.TaskQueuePaused = *in.TaskQueuePaused
-	}
-	if in.MemoryEnabled != nil {
-		val := *in.MemoryEnabled
-		saved.Profile.MemoryEnabled = &val
-	}
-	if in.MemoryIsolateExternal != nil {
-		val := *in.MemoryIsolateExternal
-		saved.Profile.MemoryIsolateExternal = &val
-	}
-	if in.DisableNativeMemory != nil {
-		saved.Profile.DisableNativeMemory = *in.DisableNativeMemory
-	}
-	if in.Archived != nil {
-		saved.Archived = *in.Archived
-	}
-	saved, err = a.SavePeerAgent(ctx, saved, q.actor.scope)
+	skills, err := q.host.App.Skills(ctx)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	sanitizePeerAgent(&saved, p.AccessAdmin)
-	saved.NodeID = a.Store.DeviceID
-	return saved, nil
+	available := make(map[string]bool, len(skills))
+	for _, s := range skills {
+		if s.Available {
+			available[s.Path] = true
+		}
+	}
+	for _, path := range next.Profile.Skills {
+		if !existing[path] && !available[path] {
+			return &app.Error{Status: 400, Message: "Select an installed skill"}
+		}
+	}
+	return nil
 }

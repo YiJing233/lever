@@ -996,10 +996,10 @@ SET status=?,output=?,summary=?,error=?,requests=?,pending_cancel=?,updated_at=?
 
 func remoteProgress(ctx context.Context, rc RemoteCollaborator, scope model.SharedScope, row remoteDelegationRow) (status, output, detail string, pending []model.Request, err error) {
 	if modern, ok := rc.(interface {
-		ReadRemoteRun(context.Context, model.SharedScope, string, string) (p.PeerRun, bool, error)
+		ReadRemoteRun(context.Context, model.SharedScope, string, string) (model.Run, []model.Request, bool, error)
 	}); ok {
-		if page, used, err := modern.ReadRemoteRun(ctx, scope, row.DeviceID, row.RunID); used || err != nil {
-			return page.Run.Status, runOutputText(page.Run), page.Run.Error, page.Requests, err
+		if run, requests, used, err := modern.ReadRemoteRun(ctx, scope, row.DeviceID, row.RunID); used || err != nil {
+			return run.Status, runOutputText(run), run.Error, requests, err
 		}
 	}
 	records, err := rc.ReadRemoteChat(ctx, scope, row.DeviceID, row.ChatID)

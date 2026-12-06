@@ -371,26 +371,31 @@ func TestPeerClearedStarredAndPersonalScopeMarks(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. POST /peer/v1/cleared updates and restores personal peer sessions and rejects hidden sessions.
-	callPeer(t, h, actor, http.MethodPost, "/peer/v1/cleared", map[string]any{
+	// 1. POST /peer/v1/sessions/cleared updates and restores personal peer sessions and rejects hidden sessions.
+	callPeer(t, h, actor, http.MethodPost, "/peer/v1/sessions/cleared", map[string]any{
 		"items": []model.ClearMark{{SessionID: "sess-clear", Sequence: 10}},
 	}, http.StatusOK)
 	var clearedSeq int64
 	if err := a.Store.DB.QueryRow("SELECT coalesce(json_extract(activity,'$.clearedSequence'),0) FROM sessions WHERE id='sess-clear'").Scan(&clearedSeq); err != nil || clearedSeq != 10 {
 		t.Fatalf("expected clearedSequence=10 after peer clear, got %d (%v)", clearedSeq, err)
 	}
-	callPeer(t, h, actor, http.MethodPost, "/peer/v1/cleared", map[string]any{
+	callPeer(t, h, actor, http.MethodPost, "/peer/v1/sessions/cleared", map[string]any{
 		"items": []model.ClearMark{{SessionID: "sess-clear", Sequence: 0}},
 	}, http.StatusOK)
 	if err := a.Store.DB.QueryRow("SELECT coalesce(json_extract(activity,'$.clearedSequence'),0) FROM sessions WHERE id='sess-clear'").Scan(&clearedSeq); err != nil || clearedSeq != 0 {
 		t.Fatalf("expected clearedSequence=0 after peer restore, got %d (%v)", clearedSeq, err)
 	}
-	callPeer(t, h, actor, http.MethodPost, "/peer/v1/cleared", map[string]any{
+	callPeer(t, h, actor, http.MethodPost, "/peer/v1/sessions/cleared", map[string]any{
 		"items": []model.ClearMark{{SessionID: "sess-hidden", Sequence: 10}},
 	}, http.StatusNotFound)
+	// Reject extra unknown field (e.g. legacy deviceId) via DisallowUnknownFields.
+	callPeer(t, h, actor, http.MethodPost, "/peer/v1/sessions/cleared", map[string]any{
+		"deviceId": "dev-1",
+		"items":    []model.ClearMark{{SessionID: "sess-clear", Sequence: 10}},
+	}, http.StatusBadRequest)
 
-	// 2. PUT /peer/v1/starred-models persists starred models over Peer API.
-	raw := callPeer(t, h, actor, http.MethodPut, "/peer/v1/starred-models", map[string][]string{
+	// 2. PUT /peer/v1/settings/starred-models persists starred models over Peer API.
+	raw := callPeer(t, h, actor, http.MethodPut, "/peer/v1/settings/starred-models", map[string][]string{
 		"codex": {"gpt-5.4", "gpt-5.4", "o3"},
 	}, http.StatusOK)
 	var saved map[string][]string

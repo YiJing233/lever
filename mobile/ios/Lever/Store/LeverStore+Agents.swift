@@ -107,7 +107,7 @@ extension LeverStore {
         let dto: PeerIndex.Agent
         if let agentId, !agentId.isEmpty {
             dto = try await bridge.request(
-                "PUT",
+                "PATCH",
                 path: "\(sPath)/nodes/\(deviceId)/agents/\(urlEncode(agentId))",
                 body: body
             )
@@ -542,14 +542,20 @@ extension LeverStore {
         }
 
         if !target.runId.isEmpty, isPairedTargetHost, hasNativeOwner(targetDevice) {
-            let env: PeerHistory.RunEnvelope = try await bridge.request(
+            let runDTO: PeerHistory.Run = try await bridge.request(
                 "GET",
                 path: "\(sPath)/nodes/\(targetDevice)/runs/\(urlEncode(target.runId))"
             )
-            let run = env.run.record
+            let run = runDTO.record
             var reqsByRun: [String: [ArchiveRecord]] = [:]
-            for req in (env.requests ?? []).map(\.record) {
-                reqsByRun[run.id, default: []].append(req)
+            if runDTO.status == "waiting_user" || runDTO.status == "running" || runDTO.status == "starting" {
+                let pending: [PeerHistory.Request] = (try? await bridge.request(
+                    "GET",
+                    path: "\(sPath)/nodes/\(targetDevice)/runs/\(urlEncode(target.runId))/requests"
+                )) ?? []
+                for req in pending.map(\.record) {
+                    reqsByRun[run.id, default: []].append(req)
+                }
             }
             return DelegationPeekPayload(
                 runs: [run],

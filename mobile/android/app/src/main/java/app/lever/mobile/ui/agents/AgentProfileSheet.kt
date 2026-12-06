@@ -93,13 +93,15 @@ fun AgentProfileSheet(
                                     PeerAgentEditBody(
                                         updatedAt = agent.updatedAt,
                                         name = name.trim(),
-                                        description = description.trim(),
-                                        instructions = instructions,
-                                        acceptDelegations = acceptDelegations,
-                                        allowRemoteDelegation = allowRemoteDelegation,
-                                        memoryEnabled = memoryEnabled,
-                                        memoryIsolateExternal = memoryIsolateExternal,
-                                        disableNativeMemory = disableNativeMemory,
+                                        profile = PeerAgentProfilePatch(
+                                            description = description.trim(),
+                                            instructions = instructions,
+                                            acceptDelegations = acceptDelegations,
+                                            allowRemoteDelegation = allowRemoteDelegation,
+                                            memoryEnabled = memoryEnabled,
+                                            memoryIsolateExternal = memoryIsolateExternal,
+                                            disableNativeMemory = disableNativeMemory,
+                                        ),
                                     ),
                                 )
                                 saving = false

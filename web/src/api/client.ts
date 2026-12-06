@@ -79,30 +79,37 @@ let requestOnDevice: NodeRequest | undefined;
 export function bindMobileNodeRequests(request: NodeRequest) {
   requestOnDevice = request;
 }
+export type HttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+
+export function resolveHttpMethod(
+  body: unknown,
+  method?: string,
+): string {
+  return method ?? (body === undefined ? "GET" : "POST");
+}
+
 async function rawApi<T>(
   path: string,
   body?: unknown,
-  method = "POST",
+  method?: string,
   signal?: AbortSignal,
 ): Promise<T> {
+  const resolvedMethod = resolveHttpMethod(body, method);
   if (requestOnDevice && path.startsWith("/nodes/")) {
-    return requestOnDevice<T>("/api" + path, body === undefined ? "GET" : method, body);
+    return requestOnDevice<T>("/api" + path, resolvedMethod, body);
   }
-  const response = await fetch(
-    `/api${path}`,
-    body === undefined
-      ? { credentials: "same-origin", signal }
-      : {
-          method,
-          signal,
-          credentials: "same-origin",
-          headers:
-            body instanceof FormData
-              ? undefined
-              : { "Content-Type": "application/json" },
-          body: body instanceof FormData ? body : JSON.stringify(body),
-        },
-  );
+  const init: RequestInit = {
+    method: resolvedMethod,
+    signal,
+    credentials: "same-origin",
+  };
+  if (body !== undefined) {
+    if (!(body instanceof FormData)) {
+      init.headers = { "Content-Type": "application/json" };
+    }
+    init.body = body instanceof FormData ? body : JSON.stringify(body);
+  }
+  const response = await fetch(`/api${path}`, init);
   if (!response.ok) {
     const text = await response.text();
     let message = text;
@@ -122,7 +129,7 @@ async function rawApi<T>(
 export async function api<T>(
   path: string,
   body?: unknown,
-  method = "POST",
+  method?: string,
   signal?: AbortSignal,
 ): Promise<T> {
   const peer = getPeerNode();

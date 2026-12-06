@@ -2,6 +2,8 @@ import type { InfiniteData, QueryClient } from "@tanstack/react-query";
 import type {
   ComposerMeta,
   NodeDescriptor,
+  NodeOverview as PeerNodeOverview,
+  PeerComparison,
   PermissionOption,
   ProviderCatalog,
   Receipt,
@@ -9,18 +11,12 @@ import type {
 import type {
   Agent,
   Catalog,
-  ChangeActionSettings,
-  Chat,
   ChatView,
-  ComparisonResult,
   AgentTopicsView,
-  Conversation,
-  DelegationSettings,
   FileSearch,
   ModelInfo,
   Overview,
   PermissionInfo,
-  PermissionSettings,
   ProviderCapabilities,
   ProviderInfo,
   Reference,
@@ -31,18 +27,6 @@ import type {
   SessionView,
   TopicSource,
 } from "./types.gen.ts";
-
-type PeerNodeOverview = {
-  node: NodeDescriptor;
-  agents?: Agent[];
-  chats?: Chat[];
-  conversations?: Conversation[];
-  runs?: Run[];
-  cursor?: number;
-  delegationSettings?: DelegationSettings;
-  permissionSettings?: PermissionSettings;
-  changeActionSettings?: ChangeActionSettings;
-};
 
 export type PeerNodeConfig = {
   nodeId: string;
@@ -56,10 +40,6 @@ export type RawApiCaller = <T>(
   method?: string,
   signal?: AbortSignal,
 ) => Promise<T>;
-
-type PeerComparisonResponse =
-  | ComparisonResult[]
-  | { results?: ComparisonResult[]; requests?: Request[] };
 
 type PeerSessionRunsResponse = SessionRuns & {
   session?: Session;
@@ -422,7 +402,7 @@ export async function peerApi<T>(
   peer: PeerNodeConfig,
   path: string,
   body: unknown,
-  method: string,
+  method: string | undefined,
   signal: AbortSignal | undefined,
   rawRequest: RawApiCaller,
   queryClient: QueryClient,
@@ -432,7 +412,7 @@ export async function peerApi<T>(
     return rawRequest<T>(path, body, method, signal);
   }
 
-  const httpMethod = body === undefined ? "GET" : method;
+  const httpMethod = method ?? (body === undefined ? "GET" : "POST");
   const parsed = new URL(path, "http://localhost");
   const pathname = parsed.pathname;
   const params = parsed.searchParams;
@@ -464,7 +444,7 @@ export async function peerApi<T>(
     knownChatAgents = new Map(chats.map((c) => [c.id, c.agentId]));
     rememberRunsAndSessions(runs);
 
-    const preservedRequests = (prevOverview?.requests ?? [])
+    const requests = (raw.requests ?? [])
       .filter((req) => req.status === "pending")
       .map(normalizeRequest);
 
@@ -475,7 +455,7 @@ export async function peerApi<T>(
       chats,
       conversations,
       runs,
-      requests: preservedRequests,
+      requests,
       delegationSettings: raw.delegationSettings ?? {
         defaultPolicy: "none",
       },
@@ -644,7 +624,7 @@ export async function peerApi<T>(
     if (session.sourceRunId) {
       let src = findCachedRootRun(queryClient, session.chatId, session.sourceRunId);
       if (!src) {
-        src = await rawRequest<Run>(
+        const fetched = await rawRequest<Run>(
           nodeSubPath(
             peer.nodeId,
             `/runs/${encodeURIComponent(session.sourceRunId)}?toolOutput=lazy`,
@@ -653,7 +633,10 @@ export async function peerApi<T>(
           "GET",
           signal,
         ).catch(() => undefined);
-        if (src) cachedRuns.set(src.id, src);
+        if (fetched) {
+          src = normalizeRun(fetched);
+          cachedRuns.set(src.id, src);
+        }
       }
       if (src) {
         source = {
@@ -677,20 +660,12 @@ export async function peerApi<T>(
   // 5. Comparisons view
   const comparisonMatch = pathname.match(/^\/comparisons\/([^/]+)$/);
   if (httpMethod === "GET" && comparisonMatch) {
-    const res = await rawRequest<PeerComparisonResponse>(
+    const res = await rawRequest<PeerComparison>(
       nodeSubPath(peer.nodeId, path),
       undefined,
       "GET",
       signal,
     );
-    if (Array.isArray(res)) {
-      return res.map((item) => ({
-        ...item,
-        session: normalizeSession(item.session),
-        run: normalizeRun(item.run),
-        requests: (item.requests ?? []).map(normalizeRequest),
-      })) as T;
-    }
     const reqs = (res.requests ?? []).map(normalizeRequest);
     mergeOverviewRequests(queryClient, reqs);
     const results = (res.results ?? []).map((item) => ({
@@ -797,13 +772,7 @@ export async function peerApi<T>(
     return res;
   }
 
-  // 8-11. Read / Pinned / Cleared / Typing
-  if (httpMethod === "POST" && pathname === "/sessions/read") {
-    return rawRequest<T>(nodeSubPath(peer.nodeId, "/read"), body, "POST", signal);
-  }
-  if (httpMethod === "POST" && pathname === "/sessions/pinned") {
-    return rawRequest<T>(nodeSubPath(peer.nodeId, "/pinned"), body, "POST", signal);
-  }
+  // 8-9. Cleared (also mirrored to Hub space) / Typing
   if (httpMethod === "POST" && pathname === "/sessions/cleared") {
     const items =
       body && typeof body === "object" && "items" in body
@@ -814,7 +783,7 @@ export async function peerApi<T>(
     if (peer.node.online) {
       tasks.push(
         rawRequest(
-          nodeSubPath(peer.nodeId, "/cleared"),
+          nodeSubPath(peer.nodeId, "/sessions/cleared"),
           { items },
           "POST",
           signal,
@@ -981,13 +950,10 @@ export async function peerApi<T>(
     }
   }
 
-  // 14. Starred models
-  if (pathname === "/settings/starred-models") {
-    if (httpMethod === "GET") {
-      const meta = await fetchComposerMeta(peer, rawRequest, queryClient);
-      return (meta?.starredModels ?? {}) as T;
-    }
-    return {} as T;
+  // 14. Starred models (GET derives from composer meta; PUT passes through to /peer/v1/settings/starred-models)
+  if (httpMethod === "GET" && pathname === "/settings/starred-models") {
+    const meta = await fetchComposerMeta(peer, rawRequest, queryClient);
+    return (meta?.starredModels ?? {}) as T;
   }
 
   // 15. Composer suggestions (slash skills + @file search)
@@ -1121,5 +1087,5 @@ export async function peerApi<T>(
   }
 
   // 18. Default pass-through to /api/nodes/{nodeId}{path}
-  return rawRequest<T>(nodeSubPath(peer.nodeId, path), body, method, signal);
+  return rawRequest<T>(nodeSubPath(peer.nodeId, path), body, httpMethod, signal);
 }

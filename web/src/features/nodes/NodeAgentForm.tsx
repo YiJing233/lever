@@ -22,7 +22,13 @@ import {
 } from "@/components/ui/select";
 import { nodeApi } from "./nodes";
 
-type Choice = { id: string; name: string; available?: boolean };
+type Choice = { id: string; name: string; available?: boolean; path?: string };
+
+function joinRemotePath(base: string, rel: string): string {
+  const cleanRel = rel.trim().replace(/^[/\\]+/, "");
+  if (!cleanRel) return base;
+  return `${base.replace(/[/\\]+$/, "")}/${cleanRel}`;
+}
 export const canManage = (node: NodeDescriptor) =>
   node.online &&
   !node.draining &&
@@ -154,28 +160,39 @@ export function NodeAgentForm({
   ];
   const save = useMutation({
     mutationFn: async (archive: boolean) => {
+      const profile: Record<string, unknown> = {
+        description,
+        instructions,
+        provider,
+        model,
+        memoryEnabled,
+        memoryIsolateExternal,
+        disableNativeMemory,
+      };
+      if (skillIDs !== undefined) {
+        const byId = new Map((skills.data ?? []).map((s) => [s.id, s.path ?? ""]));
+        profile.skills = skillIDs.map((sid) => byId.get(sid) ?? sid);
+      }
+      if (project.startsWith("project/")) {
+        profile.projectId = project.slice(8);
+      } else if (project.startsWith("root/")) {
+        const rootBase = roots.data?.find((r) => r.id === project.slice(5))?.path ?? "";
+        profile.projectId = "";
+        profile.roots = [
+          { id: "root", path: rootBase ? joinRemotePath(rootBase, directory) : "" },
+        ];
+        profile.primaryRootId = "root";
+      }
       const value = await nodeApi<Agent>(
         id,
         agent ? `/agents/${agent.id}` : "/agents",
         {
           name,
-          description,
-          instructions,
-          provider,
-          model,
-          memoryEnabled,
-          memoryIsolateExternal,
-          disableNativeMemory,
           updatedAt: agent?.updatedAt,
           archived: archive,
-          skillIds: skillIDs,
-          ...(project.startsWith("project/")
-            ? { projectId: project.slice(8) }
-            : project.startsWith("root/")
-              ? { rootId: project.slice(5), directory }
-              : {}),
+          profile,
         },
-        agent ? "PUT" : "POST",
+        agent ? "PATCH" : "POST",
       );
       await Promise.all([
         qc.invalidateQueries({ queryKey: ["node", id] }),
