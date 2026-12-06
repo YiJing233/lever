@@ -420,6 +420,8 @@ func runNotes(args []string, dataDir string, in io.Reader, out, errOut io.Writer
 		fmt.Fprintln(out, "Usage: lever notes list [flags]")
 		fmt.Fprintln(out, "       lever notes get --id <id> [flags]")
 		fmt.Fprintln(out, "       lever notes create --title <title> [--text <markdown|->] [--directory <dir>] [flags]")
+		fmt.Fprintln(out, "       lever notes update --id <id> [--title <title>] [--project <name>] [--text <text|->] [flags]")
+		fmt.Fprintln(out, "       lever notes append --id <id> --text <text|-> [flags]")
 		return nil
 	}
 	token := strings.TrimSpace(os.Getenv(executionTokenEnv))
@@ -500,6 +502,72 @@ func runNotes(args []string, dataDir string, in io.Reader, out, errOut io.Writer
 			note.Content = rawDoc
 		}
 		return request(dataDir, http.MethodPost, "/notes", token, note, out)
+	case "update":
+		flags := flag.NewFlagSet("lever notes update", flag.ContinueOnError)
+		flags.SetOutput(errOut)
+		flags.StringVar(&dataDir, "data-dir", dataDir, "Lever data directory (or LEVER_DATA_DIR)")
+		var id, title, project, text string
+		flags.StringVar(&id, "id", "", "Note ID (required)")
+		flags.StringVar(&title, "title", "", "Updated title")
+		flags.StringVar(&project, "project", "", "Updated project")
+		flags.StringVar(&text, "text", "", "Replace body text (or '-' to read stdin)")
+		if err := parseFlags(flags, args[1:]); err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				return nil
+			}
+			return err
+		}
+		id = strings.TrimSpace(id)
+		if id == "" {
+			return errors.New("--id is required")
+		}
+		setFlags := map[string]bool{}
+		flags.Visit(func(f *flag.Flag) { setFlags[f.Name] = true })
+		patch := map[string]any{}
+		if setFlags["title"] {
+			patch["title"] = title
+		}
+		if setFlags["project"] {
+			patch["project"] = project
+		}
+		if setFlags["text"] {
+			body, err := readTextArg(text, in, 1<<20)
+			if err != nil {
+				return err
+			}
+			patch["text"] = body
+		}
+		if len(patch) == 0 {
+			return errors.New("specify at least one of --title, --project, or --text")
+		}
+		return request(dataDir, http.MethodPatch, "/notes/"+url.PathEscape(id), token, patch, out)
+	case "append":
+		flags := flag.NewFlagSet("lever notes append", flag.ContinueOnError)
+		flags.SetOutput(errOut)
+		flags.StringVar(&dataDir, "data-dir", dataDir, "Lever data directory (or LEVER_DATA_DIR)")
+		var id, text string
+		flags.StringVar(&id, "id", "", "Note ID (required)")
+		flags.StringVar(&text, "text", "", "Text to append (or '-' to read stdin, required)")
+		if err := parseFlags(flags, args[1:]); err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				return nil
+			}
+			return err
+		}
+		id = strings.TrimSpace(id)
+		if id == "" {
+			return errors.New("--id is required")
+		}
+		setFlags := map[string]bool{}
+		flags.Visit(func(f *flag.Flag) { setFlags[f.Name] = true })
+		if !setFlags["text"] {
+			return errors.New("--text is required")
+		}
+		body, err := readTextArg(text, in, 1<<20)
+		if err != nil {
+			return err
+		}
+		return request(dataDir, http.MethodPatch, "/notes/"+url.PathEscape(id), token, map[string]any{"appendText": body}, out)
 	default:
 		return fmt.Errorf("unknown notes command %q", args[0])
 	}

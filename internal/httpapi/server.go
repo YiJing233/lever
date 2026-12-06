@@ -160,6 +160,7 @@ func New(a *app.App, address, devOrigin string, assets fs.FS) (*Server, error) {
 	}
 	s.routes(api)
 	s.channelRoutes(api)
+	s.resourceRoutes(api)
 	mux.Handle("/api/", s.auth(api))
 	mux.HandleFunc("POST "+automationHook+"{id}", s.receiveAutomationEvent)
 	mux.HandleFunc("/mcp", a.MCP)

@@ -214,6 +214,40 @@ func (s *Server) mountAgentCLIRoutes(mux *http.ServeMux) {
 		out, err := s.App.ReadChatContextCLI(r.Context(), auth, input)
 		respond(w, out, err)
 	})
+	mux.HandleFunc("GET /agent-cli/resources", func(w http.ResponseWriter, r *http.Request) {
+		auth, ok := requireExec(w, r)
+		if !ok {
+			return
+		}
+		out, err := s.App.ResourceSourcesCLI(r.Context(), auth)
+		respond(w, out, err)
+	})
+	mux.HandleFunc("POST /agent-cli/resources/query", func(w http.ResponseWriter, r *http.Request) {
+		auth, ok := requireExec(w, r)
+		if !ok {
+			return
+		}
+		var input model.ResourceQueryInput
+		if err := readLimit(w, r, &input, 32<<10); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		out, err := s.App.QueryResourceSourceCLI(r.Context(), auth, input)
+		respond(w, out, err)
+	})
+	mux.HandleFunc("POST /agent-cli/resources/read", func(w http.ResponseWriter, r *http.Request) {
+		auth, ok := requireExec(w, r)
+		if !ok {
+			return
+		}
+		var input model.ResourceReadInput
+		if err := readLimit(w, r, &input, 16<<10); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		out, err := s.App.ReadResourceDocumentCLI(r.Context(), auth, input)
+		respond(w, out, err)
+	})
 	mux.HandleFunc("/agent-cli/", func(w http.ResponseWriter, r *http.Request) {
 		respond(w, nil, &app.Error{Status: http.StatusForbidden, Message: "This command is not available with an execution capability"})
 	})
@@ -571,6 +605,56 @@ FROM agents WHERE json_extract(data,'$.archived') IS NOT 1 ORDER BY json_extract
 		}
 		note, err := a.CreateTaskNote(r.Context(), input)
 		respond(w, note, err)
+	})
+	mux.HandleFunc("PATCH /notes/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if !requireLocalOperator(w, r, "Notes commands require a local operator") {
+			return
+		}
+		var patch struct {
+			Title      *string `json:"title,omitempty"`
+			Project    *string `json:"project,omitempty"`
+			Text       *string `json:"text,omitempty"`
+			AppendText *string `json:"appendText,omitempty"`
+		}
+		if err := readLimit(w, r, &patch, 2<<20); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		id := r.PathValue("id")
+		existing, err := a.TaskNote(r.Context(), id)
+		if err != nil {
+			respond(w, nil, err)
+			return
+		}
+		next := existing
+		next.Base = &model.TaskNoteBase{
+			Title:   existing.Title,
+			Project: existing.Project,
+			Content: existing.Content,
+		}
+		if patch.Title != nil {
+			next.Title = strings.TrimSpace(*patch.Title)
+		}
+		if patch.Project != nil {
+			next.Project = strings.TrimSpace(*patch.Project)
+		}
+		if patch.Text != nil {
+			rawDoc, mErr := noteDocFromText(*patch.Text)
+			if mErr != nil {
+				respond(w, nil, mErr)
+				return
+			}
+			next.Content = rawDoc
+		} else if patch.AppendText != nil {
+			rawDoc, mErr := appendTextToNoteDoc(existing.Content, *patch.AppendText)
+			if mErr != nil {
+				respond(w, nil, mErr)
+				return
+			}
+			next.Content = rawDoc
+		}
+		saved, err := a.SaveTaskNote(r.Context(), id, next)
+		respond(w, saved, err)
 	})
 	mux.HandleFunc("GET /automations", func(w http.ResponseWriter, r *http.Request) {
 		if !requireLocalOperator(w, r, "Automation commands are not available inside an active Lever execution") {
@@ -976,6 +1060,40 @@ ORDER BY json_extract(c.data,'$.updatedAt') DESC, c.rowid DESC LIMIT ?`, agentID
 			return
 		}
 		out, err := a.FindChatContextCLI(r.Context(), auth, input)
+		respond(w, out, err)
+	})
+	mux.HandleFunc("GET /resources", func(w http.ResponseWriter, r *http.Request) {
+		auth := strings.TrimSpace(r.Header.Get("Authorization"))
+		if auth == "" && !requireLocalOperator(w, r, "Resource lookup requires a local operator or execution capability") {
+			return
+		}
+		out, err := a.ResourceSourcesCLI(r.Context(), auth)
+		respond(w, out, err)
+	})
+	mux.HandleFunc("POST /resources/query", func(w http.ResponseWriter, r *http.Request) {
+		auth := strings.TrimSpace(r.Header.Get("Authorization"))
+		if auth == "" && !requireLocalOperator(w, r, "Resource lookup requires a local operator or execution capability") {
+			return
+		}
+		var input model.ResourceQueryInput
+		if err := readLimit(w, r, &input, 32<<10); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		out, err := a.QueryResourceSourceCLI(r.Context(), auth, input)
+		respond(w, out, err)
+	})
+	mux.HandleFunc("POST /resources/read", func(w http.ResponseWriter, r *http.Request) {
+		auth := strings.TrimSpace(r.Header.Get("Authorization"))
+		if auth == "" && !requireLocalOperator(w, r, "Resource reading requires a local operator or execution capability") {
+			return
+		}
+		var input model.ResourceReadInput
+		if err := readLimit(w, r, &input, 16<<10); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		out, err := a.ReadResourceDocumentCLI(r.Context(), auth, input)
 		respond(w, out, err)
 	})
 	mux.HandleFunc("POST /context/read", func(w http.ResponseWriter, r *http.Request) {

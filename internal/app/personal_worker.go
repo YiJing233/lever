@@ -39,16 +39,17 @@ type personalCall struct {
 }
 
 type personalRequest struct {
-	ID                 string `json:"id"`
-	Method             string `json:"method"`
-	Message            string `json:"message,omitempty"`
-	Chat               string `json:"chat,omitempty"`
-	Thread             string `json:"thread,omitempty"`
-	Reaction           string `json:"reaction,omitempty"`
-	Text               string `json:"text,omitempty"`
-	Signature          string `json:"signature,omitempty"`
-	Limit              int    `json:"limit,omitempty"`
-	IncludeThreadMedia bool   `json:"includeThreadMedia,omitempty"`
+	ID                 string                                `json:"id"`
+	Method             string                                `json:"method"`
+	Message            string                                `json:"message,omitempty"`
+	Chat               string                                `json:"chat,omitempty"`
+	Thread             string                                `json:"thread,omitempty"`
+	Reaction           string                                `json:"reaction,omitempty"`
+	Text               string                                `json:"text,omitempty"`
+	Signature          string                                `json:"signature,omitempty"`
+	Limit              int                                   `json:"limit,omitempty"`
+	IncludeThreadMedia bool                                  `json:"includeThreadMedia,omitempty"`
+	Archive            *model.PersonalChannelArchiveSettings `json:"archive,omitempty"`
 }
 
 type personalAttachment struct {
@@ -130,6 +131,16 @@ func (a *App) launchPersonal(p model.Plugin, config personalConfig, directory, a
 	cmd := device.Command(path, action, config.Region)
 	cmd.Dir, cmd.Stderr = directory, io.Discard
 	cmd.Env = append(cmd.Env, "LEVER_CHANNEL_HOME="+home, "LEVER_CHANNEL_CACHE="+filepath.Join(filepath.Dir(home), "runtime"))
+	if isBuiltinLarkx(p) {
+		archiveDir, err := filepath.Abs(a.personalArchiveDir(p.ID, config.Session))
+		if err != nil {
+			return nil, err
+		}
+		if err := larkx.WriteArchiveConfig(archiveDir, config.effectiveArchiveSettings()); err != nil {
+			return nil, err
+		}
+		cmd.Env = append(cmd.Env, "LEVER_CHANNEL_ARCHIVE="+archiveDir)
+	}
 	return device.StartFrames(cmd, 512<<10)
 }
 

@@ -34,9 +34,10 @@ const UsageText = `Usage: lever [server flags]
        lever evidence list|set|remove [flags]
        lever run get|wait|stop|pause|resume|answer [flags]
        lever context find|read [flags]
+       lever resources list|query|read [flags]
        lever automations list|get|create|update|enable|disable|archive|run|history|emit|import-codex [flags]
        lever work-items list|get|create|update|dispatch [flags]
-       lever notes list|get|create [flags]
+       lever notes list|get|create|update|append [flags]
        lever events tail [flags]
        lever ask QUESTION [--options a,b,c] [--timeout 10m] [flags]
        lever notify TITLE [BODY] [--error] [--strict] [flags]
@@ -70,6 +71,8 @@ func RunWithInput(args []string, dataDir string, in io.Reader, out, errOut io.Wr
 		return true, runRun(args[1:], dataDir, out, errOut)
 	case "context":
 		return true, runContext(args[1:], dataDir, out, errOut)
+	case "resources":
+		return true, runPluginResources(args[1:], dataDir, in, out, errOut)
 	case "work-items":
 		return true, runWorkItems(args[1:], dataDir, out, errOut)
 	case "notes":

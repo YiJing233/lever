@@ -78,6 +78,69 @@ func (a *App) savePersonal(ctx context.Context, id string, config personalConfig
 	})
 }
 
+func (config personalConfig) effectiveArchiveSettings() model.PersonalChannelArchiveSettings {
+	defaults := model.DefaultPersonalChannelArchiveSettings()
+	if config.Archive == nil {
+		return defaults
+	}
+	out := *config.Archive
+	if out.RetentionDays <= 0 {
+		out.RetentionDays = defaults.RetentionDays
+	}
+	if out.WatchedChats == nil {
+		out.WatchedChats = []string{}
+	}
+	if out.ExcludedChats == nil {
+		out.ExcludedChats = []string{}
+	}
+	return out
+}
+
+func normalizeArchiveSettings(in *model.PersonalChannelArchiveSettings) (*model.PersonalChannelArchiveSettings, error) {
+	if in == nil {
+		return nil, nil
+	}
+	out := *in
+	if out.RetentionDays == 0 {
+		out.RetentionDays = model.DefaultPersonalChannelArchiveSettings().RetentionDays
+	}
+	if out.RetentionDays < 1 || out.RetentionDays > 365 {
+		return nil, invalid("Archive retention must be between 1 and 365 days")
+	}
+	if out.ContextBefore < 0 || out.ContextBefore > 50 || out.ContextAfter < 0 || out.ContextAfter > 50 {
+		return nil, invalid("Archive context window must be between 0 and 50 messages")
+	}
+	if len(out.WatchedChats) > 256 || len(out.ExcludedChats) > 256 {
+		return nil, invalid("Choose at most 256 watched or excluded conversation IDs")
+	}
+	cleanList := func(items []string) ([]string, error) {
+		seen := map[string]bool{}
+		clean := make([]string, 0, len(items))
+		for _, id := range items {
+			id = strings.TrimSpace(id)
+			if id == "" {
+				continue
+			}
+			if !personalID.MatchString(id) {
+				return nil, invalid("Use numeric conversation IDs")
+			}
+			if !seen[id] {
+				seen[id] = true
+				clean = append(clean, id)
+			}
+		}
+		return clean, nil
+	}
+	var err error
+	if out.WatchedChats, err = cleanList(out.WatchedChats); err != nil {
+		return nil, err
+	}
+	if out.ExcludedChats, err = cleanList(out.ExcludedChats); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 func (a *App) PersonalChannel(ctx context.Context, id string) (model.PersonalChannelView, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -86,6 +149,16 @@ func (a *App) PersonalChannel(ctx context.Context, id string) (model.PersonalCha
 		return model.PersonalChannelView{}, err
 	}
 	view := model.PersonalChannelView{Settings: config.PersonalChannelSettings, State: "signedOut", Region: config.Region, Account: config.Account}
+	if isBuiltinLarkx(p) {
+		archiveCfg := config.effectiveArchiveSettings()
+		view.Settings.Archive = &archiveCfg
+		archiveDir := ""
+		if config.Session != "" {
+			archiveDir = a.personalArchiveDir(id, config.Session)
+		}
+		stats := larkx.ReadArchiveStats(ctx, archiveDir, archiveCfg.Enabled)
+		view.ArchiveStats = &stats
+	}
 	if !p.Enabled {
 		view.State = "disabled"
 	} else if unsupportedPersonalChannel(p) {
@@ -180,8 +253,30 @@ func (a *App) ConfigurePersonal(ctx context.Context, id string, settings model.P
 			commands[key] = true
 		}
 	}
+	if settings.Archive != nil {
+		normalized, err := normalizeArchiveSettings(settings.Archive)
+		if err != nil {
+			return err
+		}
+		settings.Archive = normalized
+	} else {
+		settings.Archive = config.Archive
+	}
 	config.PersonalChannelSettings = settings
-	return a.savePersonal(ctx, id, config, "")
+	if err := a.savePersonal(ctx, id, config, ""); err != nil {
+		return err
+	}
+	if isBuiltinLarkx(p) && config.Session != "" {
+		archiveCfg := config.effectiveArchiveSettings()
+		archiveDir := a.personalArchiveDir(id, config.Session)
+		_ = larkx.WriteArchiveConfig(archiveDir, archiveCfg)
+		if worker := a.personal[id]; worker != nil {
+			go func(w *personalWorker, cfg model.PersonalChannelArchiveSettings) {
+				_ = w.call(personalRequest{Method: "configure_archive", Archive: &cfg})
+			}(worker, archiveCfg)
+		}
+	}
+	return nil
 }
 
 // Resolve every command from its route and current Agent, even in an existing thread.
@@ -201,6 +296,38 @@ func personalBinding(install string, config personalConfig) string {
 
 func (a *App) personalHome(install, session string) string {
 	return filepath.Join(a.Store.Dir, "personal-channels", install, session)
+}
+
+// personalArchiveDir stores collected messages separately from LEVER_CHANNEL_HOME
+// so archive readers never share a directory with login credentials.
+func (a *App) personalArchiveDir(install, session string) string {
+	return filepath.Join(a.Store.Dir, "channel-archives", install, session)
+}
+
+func (a *App) ClearPersonalArchive(ctx context.Context, id string) error {
+	a.mu.Lock()
+	p, config, err := a.personalConfig(ctx, id)
+	if err != nil {
+		a.mu.Unlock()
+		return err
+	}
+	worker := a.personal[id]
+	archiveDir := ""
+	if config.Session != "" {
+		archiveDir = a.personalArchiveDir(id, config.Session)
+	}
+	isLarkx := isBuiltinLarkx(p)
+	a.mu.Unlock()
+	if !isLarkx {
+		return invalid("This channel plugin does not manage a message archive")
+	}
+	if worker != nil {
+		res := worker.call(personalRequest{Method: "clear_archive"})
+		if res.Status == "ok" {
+			return nil
+		}
+	}
+	return larkx.ClearArchiveFiles(archiveDir)
 }
 
 func (a *App) PersonalAction(ctx context.Context, id, action, region string) error {
@@ -247,6 +374,9 @@ func (a *App) PersonalAction(ctx context.Context, id, action, region string) err
 	a.stopPersonalLocked(id)
 	if oldSession != "" && oldSession != config.Session {
 		if err := os.RemoveAll(a.personalHome(id, oldSession)); err != nil {
+			return err
+		}
+		if err := os.RemoveAll(a.personalArchiveDir(id, oldSession)); err != nil {
 			return err
 		}
 	}

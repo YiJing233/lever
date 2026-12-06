@@ -77,7 +77,7 @@ func (a *App) BoardReferences(ctx context.Context) ([]model.Reference, error) {
 func isNoteReference(ref model.Reference) bool { return ref.Kind == "note" || ref.Kind == "noteTask" }
 
 func isDocumentReference(ref model.Reference) bool {
-	return isNoteReference(ref) || ref.Kind == "workItem" || ref.Kind == "externalTask" || ref.Kind == "automationTask"
+	return isNoteReference(ref) || ref.Kind == "workItem" || ref.Kind == "externalTask" || ref.Kind == "automationTask" || ref.Kind == "externalContext"
 }
 
 func (catalog noteCatalog) referencedNote(ref model.Reference) (model.TaskNote, error) {
@@ -96,23 +96,24 @@ func (catalog noteCatalog) referencedNote(ref model.Reference) (model.TaskNote, 
 // saves take notesMu before writing SQLite. An accepted command can be replayed
 // even after its note has been deleted.
 func (a *App) validateNoteReferences(ctx context.Context, refs []model.Reference) error {
-	if !slices.ContainsFunc(refs, isNoteReference) {
-		return nil
-	}
-	a.notesMu.Lock()
-	defer a.notesMu.Unlock()
-	catalog, err := a.readNotes(ctx)
-	if err != nil {
-		return err
-	}
-	for _, ref := range refs {
-		if isNoteReference(ref) {
-			if _, err := catalog.referencedNote(ref); err != nil {
-				return err
+	if slices.ContainsFunc(refs, isNoteReference) {
+		a.notesMu.Lock()
+		catalog, err := a.readNotes(ctx)
+		if err != nil {
+			a.notesMu.Unlock()
+			return err
+		}
+		for _, ref := range refs {
+			if isNoteReference(ref) {
+				if _, err := catalog.referencedNote(ref); err != nil {
+					a.notesMu.Unlock()
+					return err
+				}
 			}
 		}
+		a.notesMu.Unlock()
 	}
-	return nil
+	return a.validateExternalReferences(ctx, refs)
 }
 
 type readReferenceInput struct {
@@ -169,6 +170,9 @@ func (a *App) referenceContent(ctx context.Context, ref model.Reference) (refere
 		var page referencePage
 		err := a.Store.DB.QueryRowContext(ctx, "SELECT ar.name,r.status,ar.done,r.agent_id"+automationRunJoin+" WHERE ar.id=? AND ar.work_item=1 AND r.id IS NOT NULL", ref.ID).Scan(&page.Title, &page.State, &page.Done, &page.AssigneeAgentID)
 		return page, err
+	case "externalContext":
+		doc, err := a.ReadResourceDocument(ctx, model.ResourceReadInput{ID: ref.ID, Limit: 128 << 10})
+		return referencePage{Title: doc.Title, Text: doc.Text}, err
 	}
 	a.notesMu.Lock()
 	defer a.notesMu.Unlock()

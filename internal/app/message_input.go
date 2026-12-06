@@ -13,6 +13,7 @@ import (
 
 	"lever/internal/model"
 	"lever/internal/notes"
+	"lever/internal/plugin"
 	"lever/internal/provider"
 	"lever/internal/store"
 	"lever/internal/workspace"
@@ -162,6 +163,11 @@ func (a *App) validateReferences(ctx context.Context, q store.Queryer, reference
 			}
 		case "skill":
 			continue
+		case "externalContext":
+			if _, _, _, ok := plugin.ParseResourceID(ref.ID); !ok {
+				return invalid("Invalid Lever reference")
+			}
+			continue // Checked against enabled plugin resource sources before entering this transaction.
 		default:
 			if !ref.RequiresMCP() || !notes.IDPattern.MatchString(ref.ID) {
 				return invalid("Invalid Lever reference")

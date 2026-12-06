@@ -30,6 +30,10 @@ func (s *Server) channelRoutes(mux *http.ServeMux) {
 		}
 		respond(w, map[string]bool{"updated": err == nil}, err)
 	})
+	mux.HandleFunc("DELETE /api/plugins/{id}/channel/archive", func(w http.ResponseWriter, r *http.Request) {
+		err := a.ClearPersonalArchive(r.Context(), r.PathValue("id"))
+		respond(w, map[string]bool{"cleared": err == nil}, err)
+	})
 	mux.HandleFunc("GET /api/channels/feishu", func(w http.ResponseWriter, r *http.Request) {
 		respond(w, a.FeishuChannel(), nil)
 	})

@@ -342,6 +342,11 @@ func (a *App) prepareSkillPlan(ctx context.Context, scope model.Scope, profile m
 				bundledSources = append(bundledSources, bundledSource{path: path, builtin: true})
 			}
 		}
+		if pluginPaths, pErr := a.ensurePluginSkillPaths(ctx); pErr == nil {
+			for _, path := range pluginPaths {
+				bundledSources = append(bundledSources, bundledSource{path: path, builtin: true})
+			}
+		}
 	}
 	bundledBase := map[string]bool{}
 	for _, src := range bundledSources {

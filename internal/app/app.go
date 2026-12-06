@@ -79,6 +79,7 @@ type App struct {
 	noteMutationOrder        []string
 	taskAdapters             map[[2]string]plugin.TaskSourceAdapter
 	eventAdapters            map[[2]string]plugin.EventSourceAdapter
+	resourceAdapters         map[[2]string]plugin.ResourceSourceAdapter
 	taskSyncWake             chan struct{}
 	taskQueueWake            chan struct{}
 	taskReminderWake         chan struct{}
@@ -125,7 +126,7 @@ func Open(dir string) (*App, error) {
 		Store: s, ctx: ctx, cancel: cancel, active: map[string]*execution{},
 		localStats:   localstats.NewService(s.DB, dir),
 		taskAdapters: builtin.TaskSourceAdapters(), taskSyncWake: make(chan struct{}, 1), taskQueueWake: make(chan struct{}, 1), taskReminderWake: make(chan struct{}, 1),
-		eventAdapters: builtin.EventSourceAdapters(), personal: make(map[string]*personalWorker), pluginPreviews: make(map[string]*packagePreview), viewActionSem: make(map[string]chan struct{}),
+		eventAdapters: builtin.EventSourceAdapters(), resourceAdapters: map[[2]string]plugin.ResourceSourceAdapter{}, personal: make(map[string]*personalWorker), pluginPreviews: make(map[string]*packagePreview), viewActionSem: make(map[string]chan struct{}),
 		remoteDelegationWake:     make(chan struct{}, 1),
 		typingUntil:              make(map[string]time.Time),
 		typingDeferSince:         make(map[string]time.Time),
@@ -138,6 +139,7 @@ func Open(dir string) (*App, error) {
 		textGenModelCache:        make(map[string]cachedTextGenModels),
 		textGenTitleSem:          make(chan struct{}, maxConcurrentTitleGens),
 	}
+	a.registerBuiltinChannelAdapters()
 	a.BrowserUse = browseruse.New(filepath.Join(dir, "browser", "profile"), a.InternalPorts, nil)
 	if err = migrateAgentPermissionPolicies(ctx, s); err != nil {
 		cancel()

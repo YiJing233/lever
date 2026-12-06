@@ -65,9 +65,12 @@ func TestBuiltinLarkxStartsSignedOut(t *testing.T) {
 	f.request("DELETE", url, nil, 409, nil)
 
 	// A copy of the old directory cannot add a second listener.
-	p.Manifest.ID = larkx.LegacyID
+	legacyManifest := p.Manifest
+	legacyManifest.ID = larkx.LegacyID
+	legacyManifest.Contributes.EventSources = nil
+	legacyManifest.Contributes.ResourceSources = nil
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "lever-plugin.json"), []byte(store.JSON(p.Manifest)), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "lever-plugin.json"), []byte(store.JSON(legacyManifest)), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "bridge"), nil, 0700); err != nil {

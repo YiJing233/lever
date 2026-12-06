@@ -128,6 +128,9 @@ func (a *App) InstallPlugin(ctx context.Context, manifest model.PluginManifest, 
 	if len(manifest.Contributes.EventSources) != 0 && directory == "" {
 		return model.Plugin{}, invalid("Install an event source plugin from its package directory")
 	}
+	if len(manifest.Contributes.ResourceSources) != 0 && directory == "" {
+		return model.Plugin{}, invalid("Install a resource source plugin from its package directory")
+	}
 	if len(manifest.Contributes.TaskSources) != 0 && directory == "" {
 		return model.Plugin{}, invalid("Install a task source plugin from its package directory")
 	}
@@ -306,7 +309,13 @@ func (a *App) UpdatePlugin(ctx context.Context, id string, enabled, uninstall bo
 		<-waitPoll
 	}
 	if removePersonal {
-		err = errors.Join(err, os.RemoveAll(filepath.Join(a.Store.Dir, "personal-channels", id)))
+		err = errors.Join(err,
+			os.RemoveAll(filepath.Join(a.Store.Dir, "personal-channels", id)),
+			os.RemoveAll(filepath.Join(a.Store.Dir, "channel-archives", id)),
+		)
+	}
+	if len(removed.Manifest.Contributes.ResourceSources) != 0 {
+		err = errors.Join(err, os.RemoveAll(a.resourceSourceCacheDir(id)))
 	}
 	if removeEventSources {
 		err = errors.Join(err, os.RemoveAll(a.eventSourceCacheDir(id)))

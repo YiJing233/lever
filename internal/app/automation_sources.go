@@ -36,7 +36,13 @@ func (a *App) eventSourceAdapter(p model.Plugin, contributionID, automationID st
 	if adapter := a.eventAdapters[[2]string{p.ID, contributionID}]; adapter != nil {
 		return adapter
 	}
-	if p.Builtin || p.Directory == "" {
+	if p.Builtin {
+		if adapter := a.eventAdapters[[2]string{p.Manifest.ID, contributionID}]; adapter != nil {
+			return adapter
+		}
+		return nil
+	}
+	if p.Directory == "" {
 		return nil
 	}
 	index := slices.IndexFunc(p.Manifest.Contributes.EventSources, func(item model.EventSourceContribution) bool {
