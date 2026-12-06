@@ -333,6 +333,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 	s.textGenerationRoutes(mux)
 	mux.HandleFunc("GET /api/agents/{id}/terminal", s.terminal)
 	mux.HandleFunc("DELETE /api/agents/{id}/terminal", s.closeTerminal)
+	mux.HandleFunc("GET /api/agents/{id}/launch-configs", s.launchConfigs)
 	mux.HandleFunc("GET /api/ports", s.listPorts)
 	mux.HandleFunc("POST /api/ports/{port}/probe", s.probePort)
 	mux.HandleFunc("GET /api/ports/{port}/connect", s.connectPort)

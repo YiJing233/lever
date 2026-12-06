@@ -2885,6 +2885,13 @@ export interface DiscoveredPort {
   exposed?: boolean;
   source: string;
 }
+export interface LaunchConfig {
+  name: string;
+  command: string;
+  cwd?: string;
+  port?: number /* int */;
+  source: string;
+}
 export interface ExposedPortsConfig {
   ports: number /* int */[];
 }

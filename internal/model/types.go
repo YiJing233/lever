@@ -1650,6 +1650,14 @@ type DiscoveredPort struct {
 	Source  string `json:"source"`
 }
 
+type LaunchConfig struct {
+	Name    string `json:"name"`
+	Command string `json:"command"`
+	Cwd     string `json:"cwd,omitempty"`
+	Port    int    `json:"port,omitempty"`
+	Source  string `json:"source"`
+}
+
 type ExposedPortsConfig struct {
 	Ports []int `json:"ports"`
 }

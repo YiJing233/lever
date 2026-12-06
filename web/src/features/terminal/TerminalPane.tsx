@@ -62,6 +62,8 @@ export default function TerminalPane({
   readOnly = false,
   onResult,
   onOpenLocalPreview,
+  initialCommand,
+  onInitialCommandConsumed,
 }: {
   path: string;
   terminalId: string;
@@ -77,6 +79,8 @@ export default function TerminalPane({
   readOnly?: boolean;
   onResult?: (result: TerminalResult) => void;
   onOpenLocalPreview?: (url: string) => void;
+  initialCommand?: string;
+  onInitialCommandConsumed?: () => void;
 }) {
   const { t } = useTranslation();
   const container = useRef<HTMLDivElement>(null);
@@ -86,6 +90,13 @@ export default function TerminalPane({
   notifyStarted.current = onStarted;
   const notifyResult = useRef(onResult);
   notifyResult.current = onResult;
+  const initialCommandRef = useRef(initialCommand);
+  const consumedInitialCommandRef = useRef(false);
+  if (!consumedInitialCommandRef.current && initialCommand !== undefined) {
+    initialCommandRef.current = initialCommand;
+  }
+  const consumeInitialCommandRef = useRef(onInitialCommandConsumed);
+  consumeInitialCommandRef.current = onInitialCommandConsumed;
   const localPreviewEnabled = Boolean(onOpenLocalPreview);
   const openLocalPreview = useEventCallback(
     (event: MouseEvent, link: string) => {
@@ -140,6 +151,8 @@ export default function TerminalPane({
     terminal.current = term;
     let socket: WebSocket | undefined;
     let timer: number | undefined;
+    let initialCommandTimer: number | undefined;
+    let sawOutput = false;
     let disposed = false;
     let writable = false;
     let finished = false;
@@ -166,6 +179,22 @@ export default function TerminalPane({
       }
     };
     const encoder = new TextEncoder();
+    const flushInitialCommand = () => {
+      if (initialCommandTimer !== undefined) {
+        window.clearTimeout(initialCommandTimer);
+        initialCommandTimer = undefined;
+      }
+      const pending = initialCommandRef.current;
+      if (!pending || disposed || finished || readOnly || !writable) return;
+      consumedInitialCommandRef.current = true;
+      initialCommandRef.current = undefined;
+      consumeInitialCommandRef.current?.();
+      input(encoder.encode(pending + "\r"));
+    };
+    const scheduleInitialCommand = (delayMs: number) => {
+      window.clearTimeout(initialCommandTimer);
+      initialCommandTimer = window.setTimeout(flushInitialCommand, delayMs);
+    };
     term.onData((data) => input(encoder.encode(data)));
     term.onBinary((data) =>
       input(Uint8Array.from(data, (char) => char.charCodeAt(0))),
@@ -217,8 +246,15 @@ export default function TerminalPane({
       connection.onmessage = ({ data }: MessageEvent<string | ArrayBuffer>) => {
         if (!active()) return;
         if (data instanceof ArrayBuffer) {
+          const firstOutput = !sawOutput && data.byteLength > 0;
+          if (firstOutput) sawOutput = true;
           term.write(new Uint8Array(data), () => {
-            if (active()) send({ type: "ack" });
+            if (active()) {
+              send({ type: "ack" });
+              if (firstOutput && writable && initialCommandRef.current) {
+                scheduleInitialCommand(50);
+              }
+            }
           });
           return;
         }
@@ -254,6 +290,9 @@ export default function TerminalPane({
               term.options.disableStdin = readOnly;
               send({ type: "resize", ...requestedSize });
               setStatus({ type: "ready" });
+              if (initialCommandRef.current) {
+                scheduleInitialCommand(sawOutput ? 50 : 1200);
+              }
             });
             break;
           case "busy":
@@ -295,6 +334,7 @@ export default function TerminalPane({
       disposed = true;
       cancelAnimationFrame(frame);
       window.clearTimeout(timer);
+      window.clearTimeout(initialCommandTimer);
       observer.disconnect();
       themeObserver?.disconnect();
       socket?.close();

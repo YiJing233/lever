@@ -2879,6 +2879,8 @@ export const enUS = {
   "script.dismiss": "Dismiss & withdraw",
   "conversationSearch.remoteMatch": "Remote device chat",
   "terminal.actions": "Terminal actions",
+  "terminal.runConfig": "Run configuration",
+  "terminal.launchConfigs": "Launch configs (launch.json)",
   "terminal.splitRight": "Split right",
   "terminal.splitDown": "Split down",
   "terminal.splitLimit": "Maximum {{count}} panes per tab",

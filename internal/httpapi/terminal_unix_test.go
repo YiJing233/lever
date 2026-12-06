@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -341,4 +343,30 @@ func TestTerminalAuthenticationAndScope(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestLaunchConfigsEndpoint(t *testing.T) {
+	f := newFixture(t)
+	agent := f.agent("codex")
+	var empty []model.LaunchConfig
+	f.request("GET", "/agents/"+agent.ID+"/launch-configs", nil, 200, &empty)
+	if len(empty) != 0 {
+		t.Fatalf("expected empty launch configs, got %+v", empty)
+	}
+
+	root := agent.Profile.Roots[0].Path
+	if err := os.MkdirAll(filepath.Join(root, ".claude"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	payload := `{"configurations":[{"name":"Dev","runtimeExecutable":"pnpm","runtimeArgs":["dev"],"port":5173}]}`
+	if err := os.WriteFile(filepath.Join(root, ".claude", "launch.json"), []byte(payload), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var got []model.LaunchConfig
+	f.request("GET", "/agents/"+agent.ID+"/launch-configs", nil, 200, &got)
+	if len(got) != 1 || got[0].Name != "Dev" || got[0].Command != "pnpm dev" || got[0].Port != 5173 {
+		t.Fatalf("unexpected launch configs: %+v", got)
+	}
+	f.request("GET", "/agents/missing/launch-configs", nil, 404, nil)
 }

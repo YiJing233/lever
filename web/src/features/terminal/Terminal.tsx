@@ -6,16 +6,29 @@ import {
   type ComponentProps,
   type CSSProperties,
 } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import {
+  Play,
   Plus,
+  RefreshCw,
   SquareSplitHorizontal,
   SquareSplitVertical,
   Trash2,
 } from "lucide-react";
 import { toast } from "sonner";
+import { api, isPeerMode } from "@/api/client";
+import type { LaunchConfig } from "@/api/types.gen";
 import { registerTerminalHandle } from "@/components/workbench/commandBridge";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import TerminalPane from "./TerminalPane";
 
 import {
@@ -102,6 +115,23 @@ export default function Terminal({
   const focusInput = useRef<() => void>(null);
   const [selection, setSelected] = useState<string>();
   const [closing, setClosing] = useState(false);
+  const pendingCommands = useRef(new Map<string, string>());
+  const peerMode = isPeerMode();
+  const launchQuery = useQuery({
+    queryKey: ["launch-configs", session.agentId, session.sessionId ?? ""],
+    queryFn: () => {
+      const base = `/agents/${encodeURIComponent(session.agentId)}/launch-configs`;
+      return api<LaunchConfig[]>(
+        session.sessionId
+          ? `${base}?sessionId=${encodeURIComponent(session.sessionId)}`
+          : base,
+      );
+    },
+    enabled: !peerMode && !!session.agentId,
+    staleTime: 15_000,
+    retry: false,
+  });
+  const launchConfigs = launchQuery.data ?? [];
   const panes = paneBounds(layout);
   const selected =
     panes.find((pane) => pane.id === selection)?.id ?? panes[0].id;
@@ -132,9 +162,12 @@ export default function Terminal({
     setSelected(id);
   }
 
-  function split(direction: SplitDirection) {
+  function split(direction: SplitDirection, initialCommand?: string) {
     if (atSplitLimit || closing || closingTab) return;
     const id = crypto.randomUUID();
+    if (initialCommand) {
+      pendingCommands.current.set(id, initialCommand);
+    }
     onLayoutChange(
       (current) =>
         replacePane(current, selected, (leaf) => ({
@@ -154,6 +187,7 @@ export default function Terminal({
     }
     setClosing(true);
     try {
+      pendingCommands.current.delete(selected);
       await closeTerminals(session.agentId, session.sessionId, [selected]);
       onLayoutChange(
         (current) => replacePane(current, selected, () => null) ?? current,
@@ -260,6 +294,10 @@ export default function Terminal({
             selected={panes.length > 1 && selected === id}
             onSelect={() => setSelected(id)}
             onOpenLocalPreview={onOpenLocalPreview}
+            initialCommand={pendingCommands.current.get(id)}
+            onInitialCommandConsumed={() => {
+              pendingCommands.current.delete(id);
+            }}
             path={terminalPath(session.agentId, session.sessionId)}
             dark={session.dark}
           />
@@ -270,6 +308,81 @@ export default function Terminal({
         role="group"
         aria-label={t("terminal.actions")}
       >
+        {launchConfigs.length > 0 && (
+          <DropdownMenu
+            onOpenChange={(open) => {
+              if (open) void launchQuery.refetch();
+            }}
+          >
+            <DropdownMenuTrigger asChild>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                aria-label={t("terminal.runConfig")}
+                title={t("terminal.runConfig")}
+                disabled={closing || closingTab}
+              >
+                <Play aria-hidden="true" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent side="left" align="start" className="w-72">
+              <DropdownMenuLabel className="flex items-center justify-between text-xs">
+                <span>{t("terminal.launchConfigs")}</span>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-label={t("browser.reload")}
+                  onClick={(event) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    void launchQuery.refetch();
+                  }}
+                >
+                  <RefreshCw
+                    size={12}
+                    className={
+                      launchQuery.isFetching
+                        ? "motion-safe:animate-spin"
+                        : undefined
+                    }
+                  />
+                </Button>
+              </DropdownMenuLabel>
+              <DropdownMenuSeparator />
+              {launchConfigs.map((cfg, index) => (
+                <DropdownMenuItem
+                  key={`${cfg.source}:${cfg.name}:${index}`}
+                  disabled={atSplitLimit || closing || closingTab}
+                  title={cfg.command}
+                  onSelect={() => split("right", cfg.command)}
+                  className="flex flex-col items-stretch gap-0.5 py-1.5"
+                >
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="truncate font-medium">{cfg.name}</span>
+                    {cfg.port ? (
+                      <span className="shrink-0 text-[11px] text-muted-foreground tabular-nums">
+                        :{cfg.port}
+                      </span>
+                    ) : null}
+                  </div>
+                  <span className="truncate font-mono text-[11px] text-muted-foreground">
+                    {cfg.command}
+                  </span>
+                </DropdownMenuItem>
+              ))}
+              {atSplitLimit && (
+                <>
+                  <DropdownMenuSeparator />
+                  <div className="px-2 py-1 text-[11px] text-muted-foreground">
+                    {t("terminal.splitLimit", { count: MAX_PANES })}
+                  </div>
+                </>
+              )}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
         {actions.map(({ icon: Icon, label, run, disabled }) => (
           <Button
             key={label}

@@ -6,7 +6,10 @@ import (
 	"os"
 
 	"lever/internal/app"
+	"lever/internal/device"
+	"lever/internal/model"
 	"lever/internal/terminal"
+	"lever/internal/workspace"
 )
 
 func terminalKey(r *http.Request, id string) terminal.Key {
@@ -57,6 +60,26 @@ func (s *Server) terminal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.terminalSocket(w, r, terminalKey(r, id), cwd, release, scopeErr, shellTerminal)
+}
+
+func (s *Server) launchConfigs(w http.ResponseWriter, r *http.Request) {
+	dirs, _, err := s.App.UseScope(r.Context(), r.PathValue("id"), r.URL.Query().Get("sessionId"), "", false)
+	if err != nil {
+		respond(w, nil, err)
+		return
+	}
+	primary, err := workspace.Root(dirs, dirs.PrimaryRootID)
+	if err != nil {
+		respond(w, []model.LaunchConfig{}, nil)
+		return
+	}
+	roots := make([]string, 0, len(dirs.Roots))
+	for _, root := range dirs.Roots {
+		if root.Path != "" {
+			roots = append(roots, root.Path)
+		}
+	}
+	respond(w, device.ReadLaunchConfigs(roots, primary), nil)
 }
 
 func providerTerminalKey(r *http.Request) terminal.Key {

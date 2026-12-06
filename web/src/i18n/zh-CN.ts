@@ -2774,6 +2774,8 @@ export const zhCN: Record<keyof typeof enUS, string> = {
   "script.dismiss": "关闭并撤回",
   "conversationSearch.remoteMatch": "远程设备对话",
   "terminal.actions": "终端操作",
+  "terminal.runConfig": "运行配置",
+  "terminal.launchConfigs": "启动配置（launch.json）",
   "terminal.splitRight": "左右分屏",
   "terminal.splitDown": "上下分屏",
   "terminal.splitLimit": "每个标签页最多 {{count}} 个窗格",
