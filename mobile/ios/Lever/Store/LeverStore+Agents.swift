@@ -145,6 +145,50 @@ extension LeverStore {
         return items.map(\.record)
     }
 
+    func fetchAgentMemory(deviceId: String, agentId: String) async throws -> AgentMemoryPayload {
+        guard let sPath = spacePath else { throw LeverCoreError.message("尚未连接工作区") }
+        return try await bridge.request(
+            "GET",
+            path: "\(sPath)/nodes/\(deviceId)/agents/\(urlEncode(agentId))/memory"
+        )
+    }
+
+    func saveAgentMemory(deviceId: String, agentId: String, content: String) async throws -> AgentMemoryPayload {
+        guard let sPath = spacePath else { throw LeverCoreError.message("尚未连接工作区") }
+        return try await bridge.request(
+            "PUT",
+            path: "\(sPath)/nodes/\(deviceId)/agents/\(urlEncode(agentId))/memory",
+            body: AgentMemoryUpdateBody(content: content)
+        )
+    }
+
+    func resolveAgentMemorySuggestion(deviceId: String, agentId: String, suggestionId: String, action: String, text: String? = nil) async throws -> AgentMemoryPayload {
+        guard let sPath = spacePath else { throw LeverCoreError.message("尚未连接工作区") }
+        return try await bridge.request(
+            "POST",
+            path: "\(sPath)/nodes/\(deviceId)/agents/\(urlEncode(agentId))/memory/suggestions/\(urlEncode(suggestionId))",
+            body: MemorySuggestionActionBody(action: action, text: text)
+        )
+    }
+
+    func removeAgentMemoryIgnored(deviceId: String, agentId: String, text: String) async throws -> AgentMemoryPayload {
+        guard let sPath = spacePath else { throw LeverCoreError.message("尚未连接工作区") }
+        return try await bridge.request(
+            "POST",
+            path: "\(sPath)/nodes/\(deviceId)/agents/\(urlEncode(agentId))/memory/ignored/remove",
+            body: MemoryIgnoredRemoveBody(text: text)
+        )
+    }
+
+    func actOnAgentMemoryAutoUpdate(deviceId: String, agentId: String, action: String, line: String? = nil, ignore: Bool? = nil) async throws -> AgentMemoryPayload {
+        guard let sPath = spacePath else { throw LeverCoreError.message("尚未连接工作区") }
+        return try await bridge.request(
+            "POST",
+            path: "\(sPath)/nodes/\(deviceId)/agents/\(urlEncode(agentId))/memory/auto-update",
+            body: MemoryAutoUpdateActionBody(action: action, line: line, ignore: ignore)
+        )
+    }
+
     @discardableResult
     func restoreArchivedAgent(deviceId: String, agent: ArchiveRecord) async throws -> ArchiveRecord {
         var body = PeerAgentEditBody()

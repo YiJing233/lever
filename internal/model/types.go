@@ -6,7 +6,66 @@ type Root struct {
 	Path string `json:"path"`
 }
 
-const SkillEntry = "SKILL.md"
+const (
+	SkillEntry           = "SKILL.md"
+	MaxAgentMemoryBytes  = 8192
+	MaxMemorySuggestions = 8
+	MaxMemoryIgnored     = 50
+)
+
+type MemorySuggestion struct {
+	ID           string `json:"id"`
+	Action       string `json:"action" tstype:"'add' | 'replace'"`
+	Text         string `json:"text"`
+	OldText      string `json:"oldText,omitempty"`
+	Reason       string `json:"reason,omitempty"`
+	ChatID       string `json:"chatId,omitempty"`
+	SessionID    string `json:"sessionId,omitempty"`
+	SessionTitle string `json:"sessionTitle,omitempty"`
+	RunID        string `json:"runId,omitempty"`
+	CreatedAt    string `json:"createdAt"`
+}
+
+type MemoryAutoUpdate struct {
+	RunID           string   `json:"runId,omitempty"`
+	ChatID          string   `json:"chatId,omitempty"`
+	SessionID       string   `json:"sessionId,omitempty"`
+	UpdatedAt       string   `json:"updatedAt"`
+	PreviousContent string   `json:"previousContent"`
+	AddedLines      []string `json:"addedLines,omitempty"`
+	RemovedLines    []string `json:"removedLines,omitempty"`
+}
+
+type AgentMemory struct {
+	Content        string             `json:"content"`
+	Bytes          int                `json:"bytes"`
+	MaxBytes       int                `json:"maxBytes"`
+	Path           string             `json:"path,omitempty"`
+	Truncated      bool               `json:"truncated,omitempty"`
+	LastReviewedAt string             `json:"lastReviewedAt,omitempty"`
+	Pending        []MemorySuggestion `json:"pending,omitempty"`
+	Ignored        []string           `json:"ignored,omitempty"`
+	LastAutoUpdate *MemoryAutoUpdate  `json:"lastAutoUpdate,omitempty"`
+}
+
+type AgentMemoryUpdate struct {
+	Content string `json:"content"`
+}
+
+type MemorySuggestionAction struct {
+	Action string  `json:"action" tstype:"'accept' | 'dismiss'"`
+	Text   *string `json:"text,omitempty"`
+}
+
+type MemoryIgnoredRemove struct {
+	Text string `json:"text"`
+}
+
+type MemoryAutoUpdateAction struct {
+	Action string `json:"action" tstype:"'undo' | 'dismiss' | 'remove_line'"`
+	Line   string `json:"line,omitempty"`
+	Ignore bool   `json:"ignore,omitempty"`
+}
 
 type Skill struct {
 	ID               string       `json:"id"`
@@ -284,6 +343,17 @@ type Profile struct {
 	TaskConcurrency          int                   `json:"taskConcurrency,omitempty"`
 	TaskStartIntervalMinutes int                   `json:"taskStartIntervalMinutes,omitempty"`
 	TaskQueuePaused          bool                  `json:"taskQueuePaused,omitempty"`
+	MemoryEnabled            *bool                 `json:"memoryEnabled,omitempty"`
+	MemoryIsolateExternal    *bool                 `json:"memoryIsolateExternal,omitempty"`
+	DisableNativeMemory      bool                  `json:"disableNativeMemory,omitempty"`
+}
+
+func (p Profile) EffectiveMemoryEnabled() bool {
+	return p.MemoryEnabled == nil || *p.MemoryEnabled
+}
+
+func (p Profile) EffectiveMemoryIsolateExternal() bool {
+	return p.MemoryIsolateExternal == nil || *p.MemoryIsolateExternal
 }
 
 func (p Profile) EffectiveDelegationPolicy(defaults DelegationSettings) DelegationPolicy {
@@ -497,6 +567,9 @@ type SessionRuntime struct {
 	// PromptedAt records the Agent.UpdatedAt whose instructions were delivered
 	// to an ACP native session. Cleared on compaction or session reset.
 	PromptedAt string `json:"promptedAt,omitempty"`
+	// MemoryInjected records whether this native session has already received
+	// its frozen <lever-memory> turn-1 snapshot. Cleared on compaction or reset.
+	MemoryInjected bool `json:"memoryInjected,omitempty"`
 }
 
 // Provider is a configured runtime. Its ID, rather than its Type, owns native sessions.
@@ -896,6 +969,8 @@ type Run struct {
 	AgentID                 string         `json:"agentId"`
 	ComparisonID            string         `json:"comparisonId,omitempty"`
 	AutomationID            string         `json:"automationId,omitempty"`
+	MemoryReview            string         `json:"memoryReview,omitempty" tstype:"'' | 'review' | 'auto'"`
+	MemoryReviewCeiling     int64          `json:"memoryReviewCeiling,omitempty"`
 	Quiet                   bool           `json:"quiet,omitempty"`
 	QuietFailure            bool           `json:"quietFailure,omitempty"`
 	LocalDelegation         bool           `json:"localDelegation,omitempty"`
@@ -1406,7 +1481,8 @@ type Event struct {
 	RunID        string              `json:"runId,omitempty"`
 	RequestID    string              `json:"requestId,omitempty"`
 	Sequence     int64               `json:"sequence"`
-	Type         string              `json:"type"`
+	Type            string              `json:"type"`
+	AgentID         string              `json:"agentId,omitempty"`
 	ChatID          string              `json:"chatId,omitempty"`
 	TaskNoteID      string              `json:"taskNoteId,omitempty"`
 	TaskNoteVersion string              `json:"taskNoteVersion,omitempty"`

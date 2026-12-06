@@ -624,7 +624,70 @@ data class PeerAgentEditBody(
     val delegationPolicy: String? = null,
     val acceptDelegations: Boolean? = null,
     val allowRemoteDelegation: Boolean? = null,
+    val memoryEnabled: Boolean? = null,
+    val memoryIsolateExternal: Boolean? = null,
+    val disableNativeMemory: Boolean? = null,
     val archived: Boolean? = null,
+)
+
+@Serializable
+data class MemorySuggestionItem(
+    val id: String,
+    val action: String = "add",
+    val text: String = "",
+    val oldText: String? = null,
+    val reason: String? = null,
+    val chatId: String? = null,
+    val sessionId: String? = null,
+    val sessionTitle: String? = null,
+    val runId: String? = null,
+    val createdAt: String = "",
+)
+
+@Serializable
+data class MemoryAutoUpdateItem(
+    val runId: String? = null,
+    val chatId: String? = null,
+    val sessionId: String? = null,
+    val updatedAt: String = "",
+    val previousContent: String = "",
+    val addedLines: List<String>? = null,
+    val removedLines: List<String>? = null,
+)
+
+@Serializable
+data class AgentMemoryPayload(
+    val content: String = "",
+    val bytes: Int = 0,
+    val maxBytes: Int = 8192,
+    val truncated: Boolean? = null,
+    val lastReviewedAt: String? = null,
+    val pending: List<MemorySuggestionItem>? = null,
+    val ignored: List<String>? = null,
+    val lastAutoUpdate: MemoryAutoUpdateItem? = null,
+)
+
+@Serializable
+data class AgentMemoryUpdateBody(
+    val content: String,
+)
+
+@Serializable
+data class MemorySuggestionActionBody(
+    val action: String,
+    val text: String? = null,
+)
+
+@Serializable
+data class MemoryIgnoredRemoveBody(
+    val text: String,
+)
+
+@Serializable
+data class MemoryAutoUpdateActionBody(
+    val action: String,
+    val line: String? = null,
+    val ignore: Boolean? = null,
 )
 
 @Immutable
@@ -811,6 +874,9 @@ data class ArchiveRecord(
     val taskConcurrency: Int? = null,
     val taskStartIntervalMinutes: Int? = null,
     val taskQueuePaused: Boolean? = null,
+    val memoryEnabled: Boolean? = null,
+    val memoryIsolateExternal: Boolean? = null,
+    val disableNativeMemory: Boolean? = null,
     val localOnly: Boolean? = null,
     val archived: Boolean? = null,
     val source: String? = null,
@@ -1156,6 +1222,9 @@ data class PeerIndex(
             val acceptDelegations: Boolean? = null,
             val allowRemoteDelegation: Boolean? = null,
             val maxDelegationDepth: Int? = null,
+            val memoryEnabled: Boolean? = null,
+            val memoryIsolateExternal: Boolean? = null,
+            val disableNativeMemory: Boolean? = null,
             val delegationWaitMode: String? = null,
             val taskConcurrency: Int? = null,
             val taskStartIntervalMinutes: Int? = null,
@@ -1189,6 +1258,9 @@ data class PeerIndex(
             acceptDelegations = profile.acceptDelegations,
             allowRemoteDelegation = profile.allowRemoteDelegation,
             maxDelegationDepth = profile.maxDelegationDepth,
+            memoryEnabled = profile.memoryEnabled,
+            memoryIsolateExternal = profile.memoryIsolateExternal,
+            disableNativeMemory = profile.disableNativeMemory,
             delegationWaitMode = profile.delegationWaitMode,
             taskConcurrency = profile.taskConcurrency,
             taskStartIntervalMinutes = profile.taskStartIntervalMinutes,

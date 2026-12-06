@@ -136,6 +136,10 @@ func (a *App) SaveAutomation(ctx context.Context, id string, input model.Automat
 	default:
 		return model.Automation{}, invalid("Choose a valid delivery mode")
 	}
+	input.MemoryReview = strings.ToLower(strings.TrimSpace(input.MemoryReview))
+	if !isValidMemoryReviewMode(input.MemoryReview) {
+		return model.Automation{}, invalid("Choose a valid memory review mode")
+	}
 	var calendar automationCalendar
 	switch input.Trigger.Kind {
 	case "schedule":

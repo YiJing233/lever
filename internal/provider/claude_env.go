@@ -38,6 +38,17 @@ func applyClaudeEnvironment(cmd *exec.Cmd, config model.Provider) {
 	cmd.Env = append(cmd.Env, "CLAUDE_CODE_ENTRYPOINT="+claudeProcessEntrypoint(config))
 }
 
+func applyClaudeMemoryEnv(cmd *exec.Cmd, disableNativeMemory bool) {
+	if !disableNativeMemory {
+		return
+	}
+	cmd.Env = slices.DeleteFunc(cmd.Env, func(entry string) bool {
+		key, _, _ := strings.Cut(entry, "=")
+		return strings.EqualFold(key, "CLAUDE_CODE_DISABLE_AUTO_MEMORY")
+	})
+	cmd.Env = append(cmd.Env, "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1")
+}
+
 // claudeProcessEntrypoint resolves the entrypoint for a Claude Code process.
 // Claude Code reads CLAUDE_CODE_ENTRYPOINT only from the process environment
 // (ignoring settings.json's env block), so Lever applies a user's explicit

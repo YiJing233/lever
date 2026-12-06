@@ -333,6 +333,7 @@ function AutomationRunReaderContent({
         targets: nextTargets,
         notifyPolicy: plan.notifyPolicy,
         deliveryMode: plan.deliveryMode,
+        memoryReview: plan.memoryReview,
         workItem: plan.workItem,
         quiet: plan.quiet,
       };

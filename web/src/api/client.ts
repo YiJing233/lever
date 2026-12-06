@@ -508,6 +508,13 @@ export function connectEvents(_after: number, onEvent?: (event: Event) => void) 
       });
       return;
     }
+    if (event.type === "agent-memory") {
+      void queryClient.invalidateQueries({
+        queryKey: ["agent-memory", event.nodeId ?? "", event.agentId],
+      });
+      void queryClient.invalidateQueries({ queryKey: ["agent-memory"] });
+      return;
+    }
     if (event.type === "work-items") {
       void queryClient.invalidateQueries({ queryKey: ["work-items"] });
       void queryClient.invalidateQueries({ queryKey: ["task-executions"] });

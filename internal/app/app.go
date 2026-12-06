@@ -74,6 +74,8 @@ type App struct {
 	sharedSending            sync.Map
 	notesMu                  sync.Mutex
 	notesDir                 string
+	memoryLocksMu            sync.Mutex
+	memoryLocks              map[string]*sync.Mutex
 	noteFiles                map[string]parsedNote
 	noteMutations            map[string]noteMutationRecord
 	noteMutationOrder        []string
@@ -965,6 +967,22 @@ func (a *App) sendLocked(ctx context.Context, input model.SendInput, origin send
 		digest = hash(origin.triage.commandKey)
 	}
 	var taskFiles []model.Attachment
+	var rememberRollback func()
+	var rememberAgentID string
+	rememberCmdName, rememberCmdArg := provider.Command(input.Text, len(input.AttachmentIDs) != 0, len(input.References) != 0)
+	isRemember := strings.EqualFold(rememberCmdName, "remember") &&
+		input.Quote == nil &&
+		input.EditRunID == "" &&
+		input.ReplaceRunID == "" &&
+		len(afterRunIDs) == 0 &&
+		origin.retry == nil &&
+		origin.automation == nil &&
+		origin.triage == nil &&
+		origin.task == nil &&
+		origin.delegationWake == nil &&
+		!origin.idleCompaction &&
+		origin.parentRunID == "" &&
+		origin.remoteDelegation == nil
 	noteErr := a.validateNoteReferences(ctx, input.References)
 	err = a.Store.Write(ctx, func(tx *sql.Tx) error {
 		existing, lookupErr := store.Get[model.Run](ctx, tx, `SELECT `+store.RunWithOverviewFields+` FROM runs r
@@ -1458,7 +1476,7 @@ ORDER BY position DESC LIMIT 1`, sourceSession.ID).Scan(&upToRunID, &upTo)
 			return err
 		}
 		disabledSkills := agent.Profile.DisabledSkills
-		steering := current != nil && input.Delivery == "steer" && input.EditRunID == ""
+		steering := !isRemember && current != nil && input.Delivery == "steer" && input.EditRunID == ""
 		if input.SteerRunID != "" && (!steering || input.SteerRunID != current.ID) {
 			return conflict("The target turn has ended. Queue this message or choose another turn.")
 		}
@@ -1528,6 +1546,66 @@ EXISTS(SELECT 1 FROM runs WHERE session_id=? AND status='queued')`, session.ID, 
 				return err
 			}
 		}
+		if isRemember {
+			if !agent.Profile.EffectiveMemoryEnabled() {
+				return conflict("Persistent memory is disabled for this Agent")
+			}
+			if agent.Profile.EffectiveMemoryIsolateExternal() && isMemoryIsolatedContext(ctx, tx, chat, session) {
+				return invalid("Persistent memory is isolated in external channels, remote delegations, and team shared chats")
+			}
+			if strings.TrimSpace(rememberCmdArg) == "" {
+				return invalid("Usage: /remember <one sentence to remember>")
+			}
+			mem, rollback, memErr := a.stageRememberWrite(agent.ID, rememberCmdArg)
+			if memErr != nil {
+				return memErr
+			}
+			rememberRollback = rollback
+			rememberAgentID = agent.ID
+			ts := now()
+			runID := ID()
+			reply := formatRememberReply(mem)
+			run = model.Run{
+				ID: runID, SessionID: session.ID, ChatID: chat.ID, AgentID: agent.ID,
+				Input: input.Text, Selection: selection, Attachments: []model.Attachment{}, References: []model.Reference{},
+				Status:    "completed",
+				Items:     []model.Item{{ID: "remember-" + runID, Kind: "text", Status: "completed", Text: reply}},
+				CreatedAt: ts, StartedAt: ts, FinishedAt: ts, Operation: input.Operation,
+			}
+			if err = store.InsertRun(tx, &run, input.CommandID, digest); err != nil {
+				return err
+			}
+			if origin.remote != nil {
+				if err := origin.remote.record(tx, run); err != nil {
+					return err
+				}
+			}
+			if origin.channel != nil {
+				if _, err = tx.ExecContext(ctx, "INSERT INTO channel_deliveries(run_id,binding_id,message_id,part) VALUES(?,?,?,?)", run.ID, origin.channel.BindingID, origin.channel.MessageID, "answer"); err != nil {
+					return err
+				}
+				if origin.personal != nil {
+					err = origin.personal.record(ctx, tx, run.ID)
+				} else if origin.feishu != nil {
+					err = origin.feishu.record(ctx, tx, run)
+				}
+				if err != nil {
+					return err
+				}
+			}
+			if err := store.SeedChatTitle(tx, &chat, run, model.Run{}); err != nil {
+				return err
+			}
+			chat.UpdatedAt = ts
+			if _, err = tx.Exec("UPDATE chats SET data=json_set(data,'$.title',?,'$.updatedAt',?) WHERE id=?", chat.Title, chat.UpdatedAt, chat.ID); err != nil {
+				return err
+			}
+			if err := store.Event(tx, model.Event{Type: "agent-memory", AgentID: agent.ID}); err != nil {
+				return err
+			}
+			fresh = true
+			return store.Event(tx, model.Event{Type: "chats", ChatID: chat.ID})
+		}
 		run = model.Run{ID: ID(), SessionID: session.ID, ChatID: chat.ID, AgentID: agent.ID, Input: input.Text, Selection: selection, Attachments: files, References: input.References, Quote: quote, Status: "queued", Items: []model.Item{}, CreatedAt: now(), Delivery: input.Delivery, Operation: input.Operation, AfterRunIDs: afterRunIDs}
 		run.Quiet = origin.idleCompaction || origin.delegationQuiet
 		run.QuietFailure = origin.delegationQuietFailure
@@ -1554,6 +1632,7 @@ EXISTS(SELECT 1 FROM runs WHERE session_id=? AND status='queued')`, session.ID, 
 		switch {
 		case sourceRun != nil && (editing.ID == "" || editing.SessionID == session.ID):
 			run.AutomationID, run.Quiet = sourceRun.AutomationID, sourceRun.Quiet
+			run.MemoryReview, run.MemoryReviewCeiling = sourceRun.MemoryReview, sourceRun.MemoryReviewCeiling
 			run.Task, err = taskForReplay(ctx, tx, sourceRun, chat.TaskID, session.Kind)
 			if err != nil {
 				return err
@@ -1561,6 +1640,7 @@ EXISTS(SELECT 1 FROM runs WHERE session_id=? AND status='queued')`, session.ID, 
 		case origin.automation != nil:
 			fire := origin.automation
 			run.AutomationID, run.Quiet = fire.plan.ID, fire.plan.Quiet
+			run.MemoryReview, run.MemoryReviewCeiling = fire.plan.MemoryReview, fire.memoryReviewCeiling
 			if fire.plan.CreatesWorkItem() {
 				run.Task = &model.RunTask{ID: fire.id, Record: model.TaskRecordAutomation}
 			}
@@ -1737,12 +1817,19 @@ WHERE id=? AND state='queued' AND error=''`, run.ID, time.Now().UnixMilli(), que
 		return store.Event(tx, model.Event{Type: "chats", ChatID: chat.ID})
 	})
 	if err != nil {
+		if rememberRollback != nil {
+			rememberRollback()
+		}
 		for _, file := range taskFiles {
 			if cleanupErr := a.removeAttachmentFile(file); cleanupErr != nil {
 				slog.Warn("remove rejected task image", "attachmentId", file.ID, "error", cleanupErr)
 			}
 		}
 		return model.Run{}, err
+	}
+	if rememberAgentID != "" {
+		a.unlockAgentMemory(rememberAgentID)
+		return run, nil
 	}
 	if !fresh {
 		return run, nil
@@ -1842,6 +1929,11 @@ func (a *App) completeExecutionLocked(e *execution, completeNote bool) {
 	if completeNote && run.Task != nil {
 		if err := a.completeNoteTask(context.Background(), *run.Task); err != nil {
 			slog.Warn("leave delivered note task for review", "task", run.Task.ID, "error", err)
+		}
+	}
+	if run.MemoryReview != "" && run.Status == "completed" {
+		if err := a.completeMemoryReviewRun(context.Background(), run); err != nil {
+			slog.Warn("advance memory review watermark", "agent", run.AgentID, "run", run.ID, "error", err)
 		}
 	}
 	a.wakeTaskQueue()

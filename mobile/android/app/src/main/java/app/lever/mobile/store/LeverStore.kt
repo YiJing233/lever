@@ -1272,6 +1272,83 @@ class LeverStore(context: Context) {
         }
     }
 
+    suspend fun fetchAgentMemory(deviceId: String, agentId: String): Result<AgentMemoryPayload> {
+        val space = _state.value.spacePath ?: return Result.failure(LeverCoreException.Message("尚未连接"))
+        return runCatching {
+            LeverBridge.requestWithSource<AgentMemoryPayload>(
+                "GET",
+                "$space/nodes/${enc(deviceId)}/agents/${enc(agentId)}/memory",
+            ).value
+        }
+    }
+
+    suspend fun saveAgentMemory(deviceId: String, agentId: String, content: String): Result<AgentMemoryPayload> {
+        val space = _state.value.spacePath ?: return Result.failure(LeverCoreException.Message("尚未连接"))
+        return runCatching {
+            val saved = LeverBridge.requestTyped<AgentMemoryUpdateBody, AgentMemoryPayload>(
+                "PUT",
+                "$space/nodes/${enc(deviceId)}/agents/${enc(agentId)}/memory",
+                AgentMemoryUpdateBody(content = content),
+            )
+            showBanner("已保存 MEMORY.md")
+            saved
+        }
+    }
+
+    suspend fun resolveAgentMemorySuggestion(
+        deviceId: String,
+        agentId: String,
+        suggestionId: String,
+        action: String,
+        text: String? = null,
+    ): Result<AgentMemoryPayload> {
+        val space = _state.value.spacePath ?: return Result.failure(LeverCoreException.Message("尚未连接"))
+        return runCatching {
+            val saved = LeverBridge.requestTyped<MemorySuggestionActionBody, AgentMemoryPayload>(
+                "POST",
+                "$space/nodes/${enc(deviceId)}/agents/${enc(agentId)}/memory/suggestions/${enc(suggestionId)}",
+                MemorySuggestionActionBody(action = action, text = text),
+            )
+            showBanner(if (action == "accept") "已更新 MEMORY.md" else "已忽略该建议")
+            saved
+        }
+    }
+
+    suspend fun removeAgentMemoryIgnored(deviceId: String, agentId: String, text: String): Result<AgentMemoryPayload> {
+        val space = _state.value.spacePath ?: return Result.failure(LeverCoreException.Message("尚未连接"))
+        return runCatching {
+            val saved = LeverBridge.requestTyped<MemoryIgnoredRemoveBody, AgentMemoryPayload>(
+                "POST",
+                "$space/nodes/${enc(deviceId)}/agents/${enc(agentId)}/memory/ignored/remove",
+                MemoryIgnoredRemoveBody(text = text),
+            )
+            showBanner("已解除屏蔽")
+            saved
+        }
+    }
+
+    suspend fun actOnAgentMemoryAutoUpdate(
+        deviceId: String,
+        agentId: String,
+        action: String,
+        line: String? = null,
+        ignore: Boolean? = null,
+    ): Result<AgentMemoryPayload> {
+        val space = _state.value.spacePath ?: return Result.failure(LeverCoreException.Message("尚未连接"))
+        return runCatching {
+            val saved = LeverBridge.requestTyped<MemoryAutoUpdateActionBody, AgentMemoryPayload>(
+                "POST",
+                "$space/nodes/${enc(deviceId)}/agents/${enc(agentId)}/memory/auto-update",
+                MemoryAutoUpdateActionBody(action = action, line = line, ignore = ignore),
+            )
+            when (action) {
+                "undo" -> showBanner("已撤回上次自动更新")
+                "remove_line" -> showBanner("已移除并屏蔽该条目")
+            }
+            saved
+        }
+    }
+
     fun agentRecord(deviceId: String, agentId: String): ArchiveRecord? =
         indexByDevice[deviceId].orEmpty().firstOrNull { it.kind == "agent" && it.id == agentId }
 

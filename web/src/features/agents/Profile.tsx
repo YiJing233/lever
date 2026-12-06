@@ -133,6 +133,7 @@ import {
 } from "./profileSheetModel";
 
 import { AgentAvatar } from "./AgentAvatar";
+import { AgentMemoryCard } from "./AgentMemoryCard";
 import { CreateAgentOptions } from "./CreateAgentOptions";
 import { defaultAvatar } from "./avatarPalette";
 import {
@@ -180,6 +181,9 @@ function profileContentSignature(agent: Agent, homeDir: string) {
       taskConcurrency: rest.profile.taskConcurrency || 0,
       taskStartIntervalMinutes: rest.profile.taskStartIntervalMinutes || 0,
       taskQueuePaused: !!rest.profile.taskQueuePaused,
+      memoryEnabled: rest.profile.memoryEnabled !== false,
+      memoryIsolateExternal: rest.profile.memoryIsolateExternal !== false,
+      disableNativeMemory: !!rest.profile.disableNativeMemory,
       worktreeSetup,
       changeActions: normalizeChangeActionList(rest.profile.changeActions),
     },
@@ -380,10 +384,19 @@ export function Profile({
   agents,
   projects = [],
   homeDir,
+  onOpenAutomation,
+  onOpenSession,
 }: {
   agents: Agent[];
   projects?: Project[];
   homeDir: string;
+  onOpenAutomation?: (automationId: string) => void;
+  onOpenSession?: (target: {
+    chatId: string;
+    sessionId: string;
+    runId?: string;
+    title?: string;
+  }) => void;
 } & (
   | { agent: Agent; creation?: never }
   | { agent?: never; creation: ProfileCreation }
@@ -2929,6 +2942,21 @@ export function Profile({
                     </ToggleGroup>
                   </div>
                 </div>
+                <AgentMemoryCard
+                  agentId={agent.id}
+                  agentName={agent.name}
+                  creating={creating}
+                  disabled={busy}
+                  readOnly={agent.archived}
+                  desktop={desktop}
+                  memoryEnabled={p.memoryEnabled !== false}
+                  memoryIsolateExternal={p.memoryIsolateExternal !== false}
+                  disableNativeMemory={!!p.disableNativeMemory}
+                  onChange={(patch) => change(patch, "immediate")}
+                  onOpenAutomation={onOpenAutomation}
+                  onOpenSession={onOpenSession}
+                  className="mt-3"
+                />
               </section>
 
               {/* 2. Work Scope & Project (Inline editable — no modal lock!) */}

@@ -84,6 +84,7 @@ export function AutomationMonitor({
         targets: plan.targets,
         notifyPolicy,
         deliveryMode: plan.deliveryMode,
+        memoryReview: plan.memoryReview,
         workItem: plan.workItem,
         quiet: notifyPolicy === "silent",
       };

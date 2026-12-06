@@ -593,6 +593,46 @@ func (s *Server) routes(mux *http.ServeMux) {
 		v, err := a.SaveAgentSelection(r.Context(), r.PathValue("id"), sel)
 		respond(w, v, err)
 	})
+	mux.HandleFunc("GET /api/agents/{id}/memory", func(w http.ResponseWriter, r *http.Request) {
+		v, err := a.AgentMemory(r.Context(), r.PathValue("id"))
+		respond(w, v, err)
+	})
+	mux.HandleFunc("PUT /api/agents/{id}/memory", func(w http.ResponseWriter, r *http.Request) {
+		var in model.AgentMemoryUpdate
+		if err := read(w, r, &in); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		v, err := a.SaveAgentMemory(r.Context(), r.PathValue("id"), in.Content)
+		respond(w, v, err)
+	})
+	mux.HandleFunc("POST /api/agents/{id}/memory/suggestions/{suggestionId}", func(w http.ResponseWriter, r *http.Request) {
+		var in model.MemorySuggestionAction
+		if err := read(w, r, &in); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		v, err := a.ResolveAgentMemorySuggestion(r.Context(), r.PathValue("id"), r.PathValue("suggestionId"), in)
+		respond(w, v, err)
+	})
+	mux.HandleFunc("POST /api/agents/{id}/memory/ignored/remove", func(w http.ResponseWriter, r *http.Request) {
+		var in model.MemoryIgnoredRemove
+		if err := read(w, r, &in); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		v, err := a.RemoveAgentMemoryIgnored(r.Context(), r.PathValue("id"), in.Text)
+		respond(w, v, err)
+	})
+	mux.HandleFunc("POST /api/agents/{id}/memory/auto-update", func(w http.ResponseWriter, r *http.Request) {
+		var in model.MemoryAutoUpdateAction
+		if err := read(w, r, &in); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		v, err := a.ActOnAgentMemoryAutoUpdate(r.Context(), r.PathValue("id"), in)
+		respond(w, v, err)
+	})
 	mux.HandleFunc("POST /api/chats", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
 			AgentID string `json:"agentId"`

@@ -22,6 +22,7 @@ import (
 	"lever/internal/app"
 	"lever/internal/eventstream"
 	"lever/internal/model"
+	"lever/internal/provider"
 	"lever/internal/realtime"
 	p "lever/internal/remoteproto"
 	"lever/internal/store"
@@ -232,6 +233,11 @@ func (h *Host) peerRoutes() http.Handler {
 		handle("GET /peer/v1/"+route, p.AccessAdmin, "", (*peerRequest).adminInfo)
 	}
 	handle("GET /peer/v1/agents/archived", p.AccessAdmin, "", (*peerRequest).archivedAgents)
+	handle("GET /peer/v1/agents/{id}/memory", p.AccessAdmin, "agent", (*peerRequest).getAgentMemory)
+	handle("PUT /peer/v1/agents/{id}/memory", p.AccessAdmin, "agent", (*peerRequest).saveAgentMemory)
+	handle("POST /peer/v1/agents/{id}/memory/suggestions/{suggestionId}", p.AccessAdmin, "agent", (*peerRequest).resolveAgentMemorySuggestion)
+	handle("POST /peer/v1/agents/{id}/memory/ignored/remove", p.AccessAdmin, "agent", (*peerRequest).removeAgentMemoryIgnored)
+	handle("POST /peer/v1/agents/{id}/memory/auto-update", p.AccessAdmin, "agent", (*peerRequest).actOnAgentMemoryAutoUpdate)
 	handle("GET /peer/v1/agents/{id}/terminal", p.AccessAdmin, "agent", (*peerRequest).terminal)
 	handle("GET /peer/v1/ports", p.AccessChat, "", (*peerRequest).listPorts)
 	handle("POST /peer/v1/ports/{port}/probe", p.AccessChat, "", (*peerRequest).probePort)
@@ -298,6 +304,9 @@ func sanitizePeerAgent(agent *model.Agent, level p.AccessLevel) {
 		agent.Profile.Instructions = ""
 		agent.Profile.Skills = nil
 		agent.Profile.DisabledSkills = nil
+		agent.Profile.MemoryEnabled = nil
+		agent.Profile.MemoryIsolateExternal = nil
+		agent.Profile.DisableNativeMemory = false
 	}
 	if !level.Allows(p.AccessWorkspace) {
 		agent.Profile.Scope = model.Scope{}
@@ -803,6 +812,9 @@ func (q *peerRequest) message(w http.ResponseWriter, r *http.Request) (any, erro
 	if err := peerBody(w, r, &in); err != nil {
 		return nil, err
 	}
+	if cmdName, _ := provider.Command(in.Text, len(in.AttachmentIDs) != 0, len(in.References) != 0); strings.EqualFold(cmdName, "remember") && !q.policy.level.Allows(p.AccessAdmin) {
+		return nil, os.ErrPermission
+	}
 	return q.apply(r, p.Intent{
 		ID:              in.CommandID,
 		Kind:            "send",
@@ -1164,12 +1176,27 @@ func (q *peerRequest) events(w http.ResponseWriter, r *http.Request) (any, error
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
 	// Works events are opt-in so older clients keep their chat-only stream.
 	allowWorkspace := q.policy.level.Allows(p.AccessWorkspace)
+	allowAdmin := q.policy.level.Allows(p.AccessAdmin)
 	works := r.URL.Query().Get("scope") == "all" && allowWorkspace
 	eventstream.Serve(w, r, q.host.App.Store, func() bool {
 		policy, err := q.host.peerPolicy(ctx, q.actor)
 		return err == nil && policy == q.policy
 	}, eventstream.View{
 		Visible: func(e *model.Event) (bool, error) {
+			if allowAdmin && chat == "" && e.Type == "agent-memory" && e.AgentID != "" {
+				var visible string
+				err := q.host.App.Store.ReadDB().QueryRowContext(ctx,
+					"SELECT agent_id FROM peer_agents WHERE hub=?1 AND space=?2 AND agent_id=?3",
+					q.actor.scope.HubID, q.actor.scope.SpaceID, e.AgentID).Scan(&visible)
+				if errors.Is(err, sql.ErrNoRows) {
+					return false, nil
+				}
+				if err != nil {
+					return false, err
+				}
+				e.NodeID = q.host.App.Store.DeviceID
+				return true, nil
+			}
 			return q.host.peerEventVisible(ctx, q.actor.scope, works, chat, e)
 		},
 		Project: func(e *model.Event) {

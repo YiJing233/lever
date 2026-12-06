@@ -394,6 +394,11 @@ func runPi(ctx context.Context, in Input, sink Sink) error {
 	if err != nil {
 		return err
 	}
+	if name == "compact" || turn.compacted {
+		_ = sink.UpdateRuntime(func(s *model.SessionRuntime) { s.MemoryInjected = false })
+	} else if name == "" && in.Recovery == nil {
+		_ = sink.UpdateRuntime(func(s *model.SessionRuntime) { s.MemoryInjected = true })
+	}
 	// A stats probe is optional and cannot mask a successfully settled turn.
 	statsCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()

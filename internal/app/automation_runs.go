@@ -24,15 +24,16 @@ type automationEvent struct {
 }
 
 type automationFire struct {
-	id, trigger   string
-	plan          model.Automation
-	target        model.AutomationTarget
-	plannedAt     int64
-	nextAt        int64
-	events        []automationEvent
-	eventPayload  string
-	advance       bool
-	consumeEvents bool
+	id, trigger         string
+	plan                model.Automation
+	target              model.AutomationTarget
+	plannedAt           int64
+	nextAt              int64
+	memoryReviewCeiling int64
+	events              []automationEvent
+	eventPayload        string
+	advance             bool
+	consumeEvents       bool
 }
 
 func (a *App) StartAutomations() {
@@ -172,6 +173,29 @@ WHERE automation_id=? AND target_id=? AND trigger='schedule' AND planned_at=?)`,
 			}
 			if busy {
 				continue
+			}
+			if plan.MemoryReview != "" {
+				targetAgentID := a.resolveAutomationAgentID(ctx, plan, target)
+				hasNew, checkErr := a.agentHasNewMemoryReviewUtterances(ctx, targetAgentID)
+				if checkErr != nil {
+					if firstErr == nil {
+						firstErr = checkErr
+					}
+					continue
+				}
+				if !hasNew {
+					if fire.advance {
+						if err := a.Store.Write(ctx, func(tx *sql.Tx) error {
+							if err := advanceAutomation(ctx, tx, fire); err != nil {
+								return err
+							}
+							return store.Event(tx, model.Event{Type: "automations"})
+						}); err != nil {
+							return err
+						}
+					}
+					continue
+				}
 			}
 		}
 		if err := a.sendAutomationLocked(ctx, fire); err != nil {
@@ -346,6 +370,12 @@ func (a *App) sendAutomationLocked(ctx context.Context, fire automationFire) err
 	if override == nil {
 		override = plan.Selection
 	}
+	if plan.MemoryReview != "" {
+		targetAgentID := a.resolveAutomationAgentID(ctx, plan, target)
+		if ceiling, cErr := agentMemoryReviewCeiling(ctx, a.Store.ReadDB(), targetAgentID); cErr == nil {
+			fire.memoryReviewCeiling = ceiling
+		}
+	}
 	if override != nil {
 		base, err := a.automationSelectionBase(ctx, input.ChatID, destination.AgentID, destination.Mode)
 		if err != nil {
@@ -355,6 +385,23 @@ func (a *App) sendAutomationLocked(ctx context.Context, fire automationFire) err
 	}
 	_, err := a.sendLocked(ctx, input, sendOrigin{automation: &fire})
 	return err
+}
+
+func (a *App) resolveAutomationAgentID(ctx context.Context, plan model.Automation, target model.AutomationTarget) string {
+	if target.AgentID != "" {
+		return target.AgentID
+	}
+	chatID := target.ChatID
+	if chatID == "" {
+		chatID = plan.Destination.ChatID
+	}
+	if chatID != "" {
+		var agentID string
+		if err := a.Store.ReadDB().QueryRowContext(ctx, "SELECT agent_id FROM chats WHERE id=?", chatID).Scan(&agentID); err == nil && agentID != "" {
+			return agentID
+		}
+	}
+	return plan.Destination.AgentID
 }
 
 func (a *App) automationSelectionBase(ctx context.Context, chatID, agentID, mode string) (model.Selection, error) {

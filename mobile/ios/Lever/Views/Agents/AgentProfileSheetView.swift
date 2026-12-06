@@ -1251,6 +1251,15 @@ struct AgentProfileSheetView: View {
     @State private var taskConcurrency: Int = 1
     @State private var taskStartIntervalMinutes: Int = 0
     @State private var taskQueuePaused: Bool = false
+    @State private var memoryEnabled: Bool = true
+    @State private var memoryIsolateExternal: Bool = true
+    @State private var disableNativeMemory: Bool = false
+    @State private var memoryPayload: AgentMemoryPayload? = nil
+    @State private var memoryLoadError: String? = nil
+    @State private var isLoadingMemory = false
+    @State private var isMutatingMemory = false
+    @State private var showingIgnoredMemory = false
+    @State private var showingMemoryEditor = false
     @State private var localOnly: Bool = false
 
     @State private var showingAvatarPicker = false
@@ -1292,6 +1301,9 @@ struct AgentProfileSheetView: View {
         var taskConcurrency: Int
         var taskStartIntervalMinutes: Int
         var taskQueuePaused: Bool
+        var memoryEnabled: Bool
+        var memoryIsolateExternal: Bool
+        var disableNativeMemory: Bool
         var localOnly: Bool
     }
 
@@ -1321,6 +1333,9 @@ struct AgentProfileSheetView: View {
             taskConcurrency: taskConcurrency,
             taskStartIntervalMinutes: taskStartIntervalMinutes,
             taskQueuePaused: taskQueuePaused,
+            memoryEnabled: memoryEnabled,
+            memoryIsolateExternal: memoryIsolateExternal,
+            disableNativeMemory: disableNativeMemory,
             localOnly: localOnly
         )
     }
@@ -1331,6 +1346,10 @@ struct AgentProfileSheetView: View {
 
     private var canEdit: Bool {
         store.canManageAgents(on: deviceId) && agentRecord != nil
+    }
+
+    private var canViewMemory: Bool {
+        store.hostDevices.first(where: { $0.id == deviceId })?.node?.accessLevel == "admin" && agentRecord != nil
     }
 
     private var readOnlyReason: String? {
@@ -1495,6 +1514,18 @@ struct AgentProfileSheetView: View {
                     agentName: name,
                     instructions: $instructions,
                     readOnly: !canEdit
+                )
+            }
+            .sheet(isPresented: $showingMemoryEditor) {
+                AgentMemoryEditorSheet(
+                    initialContent: memoryPayload?.content ?? "",
+                    maxBytes: memoryPayload?.maxBytes ?? 8192,
+                    readOnly: !canEdit,
+                    onSave: { newContent in
+                        let saved = try await store.saveAgentMemory(deviceId: deviceId, agentId: agentId, content: newContent)
+                        memoryPayload = saved
+                        memoryLoadError = nil
+                    }
                 )
             }
             .sheet(isPresented: $showingSkillsPicker) {
@@ -1700,6 +1731,10 @@ struct AgentProfileSheetView: View {
                 )
             }
             .buttonStyle(.plain)
+
+            if canViewMemory {
+                memorySectionCard
+            }
 
             // Permission, Skills & Delegation
             AgentPermissionAndDelegationSection(
@@ -1931,6 +1966,266 @@ struct AgentProfileSheetView: View {
 
     // MARK: - Load & Save
 
+    private var memorySectionCard: some View {
+        let used = memoryPayload?.bytes ?? 0
+        let limit = memoryPayload?.maxBytes ?? 8192
+        let ratio = min(1.0, limit > 0 ? Double(used) / Double(limit) : 0)
+        return VStack(alignment: .leading, spacing: 10) {
+            Toggle(isOn: $memoryEnabled) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("持久记忆")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(LeverTheme.inkPrimary)
+                    Text("跨话题与跨运行时共享 MEMORY.md，仅在首轮或 /compact 后冻结注入。")
+                        .font(.system(size: 12))
+                        .foregroundStyle(LeverTheme.inkTertiary)
+                }
+            }
+            .disabled(!canEdit)
+
+            Divider().overlay(LeverTheme.hairline)
+
+            HStack {
+                Text("MEMORY.md")
+                    .font(.system(size: 13, weight: .medium, design: .monospaced))
+                    .foregroundStyle(LeverTheme.inkPrimary)
+                Text(isLoadingMemory ? "…" : (used == 0 ? "空（0 注入）" : "\(formatMemoryBytes(used)) / \(formatMemoryBytes(limit))"))
+                    .font(.system(size: 12).monospacedDigit())
+                    .foregroundStyle(used > limit ? Color.red : LeverTheme.inkTertiary)
+                Spacer()
+                Button(canEdit ? "编辑" : "查看") {
+                    Haptics.light()
+                    showingMemoryEditor = true
+                }
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(LeverTheme.inkPrimary)
+                .disabled(isLoadingMemory)
+            }
+
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(LeverTheme.surfaceInset)
+                    Capsule()
+                        .fill(used > limit ? Color.red : (ratio >= 0.85 ? Color.orange : LeverTheme.inkSecondary.opacity(0.6)))
+                        .frame(width: max(0, geo.size.width * ratio))
+                }
+            }
+            .frame(height: 4)
+
+            if let memoryLoadError {
+                Text(canEdit ? "加载失败：\(memoryLoadError)" : "设备离线，暂无缓存的 MEMORY.md")
+                    .font(.system(size: 12))
+                    .foregroundStyle(LeverTheme.inkTertiary)
+            }
+
+            if let pending = memoryPayload?.pending, !pending.isEmpty {
+                Divider().overlay(LeverTheme.hairline)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("待审建议（\(pending.count)）")
+                        .font(.system(size: 12.5, weight: .medium).monospacedDigit())
+                        .foregroundStyle(LeverTheme.inkPrimary)
+                    ForEach(pending) { sug in
+                        let isRemoval = sug.action == "replace" && sug.text.isEmpty
+                        let sign = sug.action == "replace" ? (isRemoval ? "−" : "~") : "+"
+                        VStack(alignment: .leading, spacing: 4) {
+                            if sug.action == "replace", let oldText = sug.oldText, !oldText.isEmpty {
+                                Text(oldText)
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(LeverTheme.inkTertiary)
+                                    .strikethrough()
+                            }
+                            HStack(alignment: .top, spacing: 6) {
+                                Text(sign)
+                                    .font(.system(size: 12, design: .monospaced))
+                                    .foregroundStyle(LeverTheme.inkTertiary)
+                                Text(isRemoval ? "建议移除" : sug.text)
+                                    .font(.system(size: 12.5))
+                                    .foregroundStyle(LeverTheme.inkPrimary)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            if let reason = sug.reason, !reason.isEmpty {
+                                Text(reason)
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(LeverTheme.inkTertiary)
+                            }
+                            if canEdit {
+                                HStack(spacing: 12) {
+                                    Spacer()
+                                    Button("忽略") {
+                                        Haptics.light()
+                                        Task { await performMemoryMutation { try await store.resolveAgentMemorySuggestion(deviceId: deviceId, agentId: agentId, suggestionId: sug.id, action: "dismiss") } }
+                                    }
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(LeverTheme.inkSecondary)
+                                    .disabled(isMutatingMemory)
+                                    Button("应用") {
+                                        Haptics.light()
+                                        Task { await performMemoryMutation { try await store.resolveAgentMemorySuggestion(deviceId: deviceId, agentId: agentId, suggestionId: sug.id, action: "accept") } }
+                                    }
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundStyle(LeverTheme.inkPrimary)
+                                    .disabled(isMutatingMemory || !memoryEnabled)
+                                }
+                            }
+                        }
+                        .padding(8)
+                        .background(LeverTheme.surfaceInset.opacity(0.6), in: RoundedRectangle(cornerRadius: 8))
+                    }
+                }
+            }
+
+            if let autoUpdate = memoryPayload?.lastAutoUpdate {
+                let added = autoUpdate.addedLines ?? []
+                let removed = autoUpdate.removedLines ?? []
+                Divider().overlay(LeverTheme.hairline)
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("上次自动更新")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(LeverTheme.inkPrimary)
+                        Text("+\(added.count) / -\(removed.count)")
+                            .font(.system(size: 11.5, design: .monospaced).monospacedDigit())
+                            .foregroundStyle(LeverTheme.inkTertiary)
+                        Spacer()
+                        if canEdit {
+                            Button("撤回") {
+                                Haptics.light()
+                                Task { await performMemoryMutation { try await store.actOnAgentMemoryAutoUpdate(deviceId: deviceId, agentId: agentId, action: "undo") } }
+                            }
+                            .font(.system(size: 12))
+                            .foregroundStyle(LeverTheme.inkSecondary)
+                            .disabled(isMutatingMemory)
+                            Button("知道了") {
+                                Haptics.light()
+                                Task { await performMemoryMutation { try await store.actOnAgentMemoryAutoUpdate(deviceId: deviceId, agentId: agentId, action: "dismiss") } }
+                            }
+                            .font(.system(size: 12))
+                            .foregroundStyle(LeverTheme.inkTertiary)
+                            .disabled(isMutatingMemory)
+                        }
+                    }
+                    ForEach(added, id: \.self) { line in
+                        HStack(alignment: .top, spacing: 6) {
+                            Text("+ \(line)")
+                                .font(.system(size: 12))
+                                .foregroundStyle(LeverTheme.inkPrimary)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            if canEdit {
+                                Button("移除并屏蔽") {
+                                    Haptics.light()
+                                    Task { await performMemoryMutation { try await store.actOnAgentMemoryAutoUpdate(deviceId: deviceId, agentId: agentId, action: "remove_line", line: line, ignore: true) } }
+                                }
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(LeverTheme.inkSecondary)
+                                .disabled(isMutatingMemory)
+                            }
+                        }
+                    }
+                    ForEach(removed, id: \.self) { line in
+                        Text("− \(line)")
+                            .font(.system(size: 12))
+                            .foregroundStyle(LeverTheme.inkTertiary)
+                            .strikethrough()
+                    }
+                }
+            }
+
+            if let ignored = memoryPayload?.ignored, !ignored.isEmpty {
+                Divider().overlay(LeverTheme.hairline)
+                VStack(alignment: .leading, spacing: 6) {
+                    Button {
+                        showingIgnoredMemory.toggle()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: showingIgnoredMemory ? "chevron.down" : "chevron.right")
+                                .font(.system(size: 10, weight: .semibold))
+                            Text("已忽略建议（\(ignored.count)）")
+                                .font(.system(size: 12.5, weight: .medium).monospacedDigit())
+                            Spacer()
+                        }
+                        .foregroundStyle(LeverTheme.inkSecondary)
+                    }
+                    .buttonStyle(.plain)
+                    if showingIgnoredMemory {
+                        ForEach(ignored, id: \.self) { item in
+                            HStack(spacing: 8) {
+                                Text(item)
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(LeverTheme.inkTertiary)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                if canEdit {
+                                    Button("解除") {
+                                        Haptics.light()
+                                        Task { await performMemoryMutation { try await store.removeAgentMemoryIgnored(deviceId: deviceId, agentId: agentId, text: item) } }
+                                    }
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(LeverTheme.inkSecondary)
+                                    .disabled(isMutatingMemory)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Divider().overlay(LeverTheme.hairline)
+
+            Toggle(isOn: $memoryIsolateExternal) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("外部消息渠道隔离")
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(LeverTheme.inkPrimary)
+                    Text("外部渠道、远程委托与团队共享会话不读写记忆。")
+                        .font(.system(size: 12))
+                        .foregroundStyle(LeverTheme.inkTertiary)
+                }
+            }
+            .disabled(!canEdit || !memoryEnabled)
+
+            Divider().overlay(LeverTheme.hairline)
+
+            Toggle(isOn: $disableNativeMemory) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("关闭运行时自带自动记忆")
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(LeverTheme.inkPrimary)
+                    Text("在 Claude Code / Codex 中禁用原生自动记忆，避免双份冲突。")
+                        .font(.system(size: 12))
+                        .foregroundStyle(LeverTheme.inkTertiary)
+                }
+            }
+            .disabled(!canEdit)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(LeverTheme.surface)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(LeverTheme.hairline, lineWidth: 0.5)
+                )
+        )
+    }
+
+    @MainActor
+    private func performMemoryMutation(_ action: () async throws -> AgentMemoryPayload) async {
+        isMutatingMemory = true
+        defer { isMutatingMemory = false }
+        do {
+            memoryPayload = try await action()
+            memoryLoadError = nil
+        } catch {
+            memoryLoadError = error.localizedDescription
+        }
+    }
+
+    private func formatMemoryBytes(_ n: Int) -> String {
+        if n < 1024 { return "\(n) B" }
+        let kb = Double(n) / 1024.0
+        return n % 1024 == 0 ? String(format: "%.0f KB", kb) : String(format: "%.1f KB", kb)
+    }
+
     private func loadFromRecord() {
         guard let rec = agentRecord else { return }
         baselineUpdatedAt = rec.updatedAt ?? ""
@@ -1959,8 +2254,24 @@ struct AgentProfileSheetView: View {
         taskConcurrency = max(1, rec.taskConcurrency ?? 1)
         taskStartIntervalMinutes = max(0, rec.taskStartIntervalMinutes ?? 0)
         taskQueuePaused = rec.taskQueuePaused == true
+        memoryEnabled = rec.effectiveMemoryEnabled
+        memoryIsolateExternal = rec.effectiveMemoryIsolateExternal
+        disableNativeMemory = rec.disableNativeMemory == true
         localOnly = rec.localOnly == true
         baselineSnapshot = currentSnapshot
+
+        if canViewMemory {
+            isLoadingMemory = true
+            memoryLoadError = nil
+            Task {
+                defer { isLoadingMemory = false }
+                do {
+                    memoryPayload = try await store.fetchAgentMemory(deviceId: deviceId, agentId: agentId)
+                } catch {
+                    memoryLoadError = error.localizedDescription
+                }
+            }
+        }
 
         if canEdit {
             Task {
@@ -1988,6 +2299,9 @@ struct AgentProfileSheetView: View {
         body.name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         body.description = descriptionText.trimmingCharacters(in: .whitespacesAndNewlines)
         body.instructions = instructions
+        body.memoryEnabled = memoryEnabled
+        body.memoryIsolateExternal = memoryIsolateExternal
+        body.disableNativeMemory = disableNativeMemory
         body.avatar = avatarSpec ?? AvatarSpec(kind: "", value: nil, color: nil)
         body.provider = providerId
         body.model = modelId
@@ -2207,6 +2521,108 @@ struct ArchivedAgentsView: View {
             store.showBanner("已恢复「\(agent.title ?? "Agent")」")
         } catch {
             errorMessage = error.localizedDescription
+        }
+    }
+}
+
+private struct AgentMemoryEditorSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let initialContent: String
+    let maxBytes: Int
+    let readOnly: Bool
+    let onSave: (String) async throws -> Void
+
+    @State private var draft: String
+    @State private var saving = false
+    @State private var errorMessage: String?
+
+    init(
+        initialContent: String,
+        maxBytes: Int,
+        readOnly: Bool,
+        onSave: @escaping (String) async throws -> Void
+    ) {
+        self.initialContent = initialContent
+        self.maxBytes = maxBytes
+        self.readOnly = readOnly
+        self.onSave = onSave
+        _draft = State(initialValue: initialContent)
+    }
+
+    private var draftBytes: Int { draft.utf8.count }
+    private var overLimit: Bool { draftBytes > maxBytes }
+    private var dirty: Bool { draft != initialContent }
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("代码结构以仓库为准，仅记录偏好、决策与环境踩坑。")
+                        .font(.system(size: 12))
+                        .foregroundStyle(LeverTheme.inkTertiary)
+                    Spacer()
+                    Text("\(draftBytes) / \(maxBytes) B")
+                        .font(.system(size: 12).monospacedDigit())
+                        .foregroundStyle(overLimit ? Color.red : LeverTheme.inkTertiary)
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+
+                if readOnly {
+                    Text("设备离线或无管理权限，当前仅支持只读查看。")
+                        .font(.system(size: 12))
+                        .foregroundStyle(LeverTheme.inkTertiary)
+                        .padding(.horizontal, 16)
+                }
+                if let errorMessage {
+                    Text(errorMessage)
+                        .font(.system(size: 12))
+                        .foregroundStyle(Color.red)
+                        .padding(.horizontal, 16)
+                }
+
+                TextEditor(text: $draft)
+                    .font(.system(size: 13.5, design: .monospaced))
+                    .disabled(readOnly)
+                    .scrollContentBackground(.hidden)
+                    .padding(10)
+                    .background(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(LeverTheme.surface)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .strokeBorder(LeverTheme.hairline, lineWidth: 0.5)
+                            )
+                    )
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 16)
+            }
+            .background(LeverTheme.canvas.ignoresSafeArea())
+            .navigationTitle("MEMORY.md")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }
+                }
+                if !readOnly {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button(saving ? "保存中…" : "保存") {
+                            Task {
+                                saving = true
+                                errorMessage = nil
+                                defer { saving = false }
+                                do {
+                                    try await onSave(draft)
+                                    dismiss()
+                                } catch {
+                                    errorMessage = error.localizedDescription
+                                }
+                            }
+                        }
+                        .disabled(!dirty || overLimit || saving)
+                    }
+                }
+            }
         }
     }
 }

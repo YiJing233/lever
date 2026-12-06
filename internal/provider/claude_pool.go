@@ -31,8 +31,9 @@ type claudeLaunchSpec struct {
 	Model             string
 	Effort            string
 	Fast              bool
-	Instructions      string
-	SkillsAssets      string
+	Instructions        string
+	DisableNativeMemory bool
+	SkillsAssets        string
 	SkillsBundled     []string
 	SkillsClaudeDirs  []string
 	AddDirs           []string
@@ -49,8 +50,9 @@ func newClaudeLaunchSpec(in Input, executablePath, cwd, entrypoint string, addDi
 		Model:             in.Selection.Model,
 		Effort:            in.Selection.Effort,
 		Fast:              in.Selection.EffectiveSpeed() == model.SpeedFast,
-		Instructions:      in.Profile.Instructions,
-		SkillsAssets:      in.Skills.Assets,
+		Instructions:        in.Profile.Instructions,
+		DisableNativeMemory: in.Profile.DisableNativeMemory,
+		SkillsAssets:        in.Skills.Assets,
 		SkillsBundled:     normStrings(in.Skills.Bundled),
 		SkillsClaudeDirs:  normStrings(in.Skills.ClaudeDirectories),
 		AddDirs:           normStrings(addDirs),

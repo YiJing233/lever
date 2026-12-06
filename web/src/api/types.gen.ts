@@ -72,6 +72,7 @@ export interface AutomationInput {
   targets?: AutomationTarget[]; // Optional multi-Agent / multi-Scope execution targets.
   notifyPolicy?: '' | 'always' | 'actionable' | 'silent';
   deliveryMode?: '' | 'deliver' | 'audit' | 'propose' | 'curate';
+  memoryReview?: '' | 'review' | 'auto';
   workItem?: boolean; // Defaults to true for existing automations.
   quiet?: boolean; // Surface only activity that needs attention.
 }
@@ -1504,6 +1505,56 @@ export interface Root {
   path: string;
 }
 export const SkillEntry = "SKILL.md";
+export const MaxAgentMemoryBytes = 8192;
+export const MaxMemorySuggestions = 8;
+export const MaxMemoryIgnored = 50;
+export interface MemorySuggestion {
+  id: string;
+  action: 'add' | 'replace';
+  text: string;
+  oldText?: string;
+  reason?: string;
+  chatId?: string;
+  sessionId?: string;
+  sessionTitle?: string;
+  runId?: string;
+  createdAt: string;
+}
+export interface MemoryAutoUpdate {
+  runId?: string;
+  chatId?: string;
+  sessionId?: string;
+  updatedAt: string;
+  previousContent: string;
+  addedLines?: string[];
+  removedLines?: string[];
+}
+export interface AgentMemory {
+  content: string;
+  bytes: number /* int */;
+  maxBytes: number /* int */;
+  path?: string;
+  truncated?: boolean;
+  lastReviewedAt?: string;
+  pending?: MemorySuggestion[];
+  ignored?: string[];
+  lastAutoUpdate?: MemoryAutoUpdate;
+}
+export interface AgentMemoryUpdate {
+  content: string;
+}
+export interface MemorySuggestionAction {
+  action: 'accept' | 'dismiss';
+  text?: string;
+}
+export interface MemoryIgnoredRemove {
+  text: string;
+}
+export interface MemoryAutoUpdateAction {
+  action: 'undo' | 'dismiss' | 'remove_line';
+  line?: string;
+  ignore?: boolean;
+}
 export interface Skill {
   id: string;
   path: string;
@@ -1675,6 +1726,9 @@ export interface Profile extends Scope {
   taskConcurrency?: number /* int */;
   taskStartIntervalMinutes?: number /* int */;
   taskQueuePaused?: boolean;
+  memoryEnabled?: boolean;
+  memoryIsolateExternal?: boolean;
+  disableNativeMemory?: boolean;
 }
 export const DefaultAvatarColor = "gradient-prism";
 export const DefaultAvatarEmoji = "🤖";
@@ -1841,6 +1895,11 @@ export interface SessionRuntime {
    * to an ACP native session. Cleared on compaction or session reset.
    */
   promptedAt?: string;
+  /**
+   * MemoryInjected records whether this native session has already received
+   * its frozen <lever-memory> turn-1 snapshot. Cleared on compaction or reset.
+   */
+  memoryInjected?: boolean;
 }
 /**
  * Provider is a configured runtime. Its ID, rather than its Type, owns native sessions.
@@ -2205,6 +2264,8 @@ export interface Run {
   agentId: string;
   comparisonId?: string;
   automationId?: string;
+  memoryReview?: '' | 'review' | 'auto';
+  memoryReviewCeiling?: number /* int64 */;
   quiet?: boolean;
   quietFailure?: boolean;
   localDelegation?: boolean;
@@ -2674,6 +2735,7 @@ export interface Event {
   requestId?: string;
   sequence: number /* int64 */;
   type: string;
+  agentId?: string;
   chatId?: string;
   taskNoteId?: string;
   taskNoteVersion?: string;

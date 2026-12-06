@@ -77,6 +77,87 @@ func (q *peerRequest) archivedAgents(_ http.ResponseWriter, r *http.Request) (an
 	return items, nil
 }
 
+func (q *peerRequest) getAgentMemory(_ http.ResponseWriter, r *http.Request) (any, error) {
+	ctx := r.Context()
+	if _, err := q.adminExposedAgent(ctx, r.PathValue("id")); err != nil {
+		return nil, err
+	}
+	mem, err := q.host.App.AgentMemory(ctx, r.PathValue("id"))
+	if err != nil {
+		return nil, err
+	}
+	mem.Path = ""
+	return mem, nil
+}
+
+func (q *peerRequest) saveAgentMemory(w http.ResponseWriter, r *http.Request) (any, error) {
+	ctx := r.Context()
+	if _, err := q.adminExposedAgent(ctx, r.PathValue("id")); err != nil {
+		return nil, err
+	}
+	var in model.AgentMemoryUpdate
+	if err := peerBody(w, r, &in); err != nil {
+		return nil, err
+	}
+	mem, err := q.host.App.SaveAgentMemory(ctx, r.PathValue("id"), in.Content)
+	if err != nil {
+		return nil, err
+	}
+	mem.Path = ""
+	return mem, nil
+}
+
+func (q *peerRequest) resolveAgentMemorySuggestion(w http.ResponseWriter, r *http.Request) (any, error) {
+	ctx := r.Context()
+	if _, err := q.adminExposedAgent(ctx, r.PathValue("id")); err != nil {
+		return nil, err
+	}
+	var in model.MemorySuggestionAction
+	if err := peerBody(w, r, &in); err != nil {
+		return nil, err
+	}
+	mem, err := q.host.App.ResolveAgentMemorySuggestion(ctx, r.PathValue("id"), r.PathValue("suggestionId"), in)
+	if err != nil {
+		return nil, err
+	}
+	mem.Path = ""
+	return mem, nil
+}
+
+func (q *peerRequest) removeAgentMemoryIgnored(w http.ResponseWriter, r *http.Request) (any, error) {
+	ctx := r.Context()
+	if _, err := q.adminExposedAgent(ctx, r.PathValue("id")); err != nil {
+		return nil, err
+	}
+	var in model.MemoryIgnoredRemove
+	if err := peerBody(w, r, &in); err != nil {
+		return nil, err
+	}
+	mem, err := q.host.App.RemoveAgentMemoryIgnored(ctx, r.PathValue("id"), in.Text)
+	if err != nil {
+		return nil, err
+	}
+	mem.Path = ""
+	return mem, nil
+}
+
+func (q *peerRequest) actOnAgentMemoryAutoUpdate(w http.ResponseWriter, r *http.Request) (any, error) {
+	ctx := r.Context()
+	if _, err := q.adminExposedAgent(ctx, r.PathValue("id")); err != nil {
+		return nil, err
+	}
+	var in model.MemoryAutoUpdateAction
+	if err := peerBody(w, r, &in); err != nil {
+		return nil, err
+	}
+	mem, err := q.host.App.ActOnAgentMemoryAutoUpdate(ctx, r.PathValue("id"), in)
+	if err != nil {
+		return nil, err
+	}
+	mem.Path = ""
+	return mem, nil
+}
+
 func (q *peerRequest) openAvatar(w http.ResponseWriter, r *http.Request) (any, error) {
 	file, mediaType, err := q.host.App.OpenAvatarImage(r.PathValue("id"))
 	if err != nil {
@@ -356,6 +437,9 @@ type agentEdit struct {
 	TaskConcurrency          *int                         `json:"taskConcurrency"`
 	TaskStartIntervalMinutes *int                         `json:"taskStartIntervalMinutes"`
 	TaskQueuePaused          *bool                        `json:"taskQueuePaused"`
+	MemoryEnabled            *bool                        `json:"memoryEnabled"`
+	MemoryIsolateExternal    *bool                        `json:"memoryIsolateExternal"`
+	DisableNativeMemory      *bool                        `json:"disableNativeMemory"`
 	Archived                 *bool                        `json:"archived"`
 }
 
@@ -564,6 +648,17 @@ func (q *peerRequest) saveAgent(w http.ResponseWriter, r *http.Request) (any, er
 	}
 	if in.TaskQueuePaused != nil {
 		saved.Profile.TaskQueuePaused = *in.TaskQueuePaused
+	}
+	if in.MemoryEnabled != nil {
+		val := *in.MemoryEnabled
+		saved.Profile.MemoryEnabled = &val
+	}
+	if in.MemoryIsolateExternal != nil {
+		val := *in.MemoryIsolateExternal
+		saved.Profile.MemoryIsolateExternal = &val
+	}
+	if in.DisableNativeMemory != nil {
+		saved.Profile.DisableNativeMemory = *in.DisableNativeMemory
 	}
 	if in.Archived != nil {
 		saved.Archived = *in.Archived

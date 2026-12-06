@@ -697,6 +697,9 @@ func (e *execution) execute() error {
 		if len(input.Attachments) > 0 {
 			err = stageSessionAttachments(assets, input.Attachments)
 		}
+		if err == nil {
+			input.MemoryContext, err = e.turnMemoryContext(e.ctx)
+		}
 		if err == nil && run.Handoff && e.recovery == nil {
 			input.HistoryContext, err = e.handoff(assets)
 			input.History = filepath.Join(assets, "history-"+run.ID+".jsonl")

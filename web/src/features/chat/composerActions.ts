@@ -98,7 +98,7 @@ const reserved = new Set([
   "fast",
   "permissions",
 ]);
-const commonNative = new Set(["goal", "loop", "compact", "context"]);
+const commonNative = new Set(["remember", "goal", "loop", "compact", "context"]);
 
 export function runtimeOptions(
   commands: NativeCommand[],

@@ -114,12 +114,18 @@ func runExecutionContext[Out any](ctx context.Context, owner *execution, lookup 
 		return zero, "", err
 	}
 	body := store.JSON(out)
+	owner.mu.Lock()
+	runBudget := contextRunBytes
+	if owner.run.MemoryReview != "" {
+		runBudget = memoryReviewContextRunBytes
+	}
+	owner.mu.Unlock()
 	owner.historyMu.Lock()
 	defer owner.historyMu.Unlock()
 	if err := owner.ctx.Err(); err != nil {
 		return zero, "", err
 	}
-	if len(body) > contextPageBytes || owner.historyBytes+len(body) > contextRunBytes {
+	if len(body) > contextPageBytes || owner.historyBytes+len(body) > runBudget {
 		return zero, "", invalid("Chat context byte limit reached for this execution")
 	}
 	owner.historyBytes += len(body)
@@ -308,10 +314,18 @@ LIMIT 1`, targetID, targetID, run.SessionID, run.SessionID).Scan(&delegatedSessi
 			localDelegated = true
 		}
 	}
+	isMemoryReview := run.MemoryReview != "" && run.AgentID != ""
 	var sessionID, chatID, kind, sourceID string
 	err = tx.QueryRowContext(ctx, `SELECT id,chat_id,kind,COALESCE(json_extract(data,'$.sourceRunId'),'') FROM sessions
 WHERE (id=? AND (chat_id=? OR ? OR ?)) OR (chat_id=? AND ?='main' AND kind='main')`,
 		targetID, run.ChatID, mentioned, localDelegated, run.ChatID, targetID).Scan(&sessionID, &chatID, &kind, &sourceID)
+	if errors.Is(err, sql.ErrNoRows) && isMemoryReview && targetID != "" && targetID != "main" {
+		if allowed, sID, cID, k, srcID, aErr := allowMemoryReviewSessionRead(ctx, tx, run, targetID); aErr != nil {
+			return out, aErr
+		} else if allowed {
+			sessionID, chatID, kind, sourceID, err = sID, cID, k, srcID, nil
+		}
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		if in.Target == "main" && position == nil {
 			return out, nil
@@ -332,10 +346,16 @@ ORDER BY turn DESC LIMIT 1`, run.SessionID, in.Target, in.Target).Scan(&hubID, &
 	}
 	// A Topic created from a main turn displays that exact turn as its opening
 	// dialogue, even if the main conversation later replaces it.
-	const dialogue = `WITH dialogue AS (
+	dialogue := `WITH dialogue AS (
 SELECT r.id,r.data,r.position FROM runs r WHERE r.chat_id=? AND r.session_id=? AND r.id<>? AND ` + contextRunFilter + `
 UNION ALL SELECT id,data,0 FROM runs WHERE chat_id=? AND id=? AND id<>?
 ) `
+	if isMemoryReview {
+		dialogue = `WITH dialogue AS (
+SELECT r.id,r.data,r.sequence AS position FROM runs r WHERE r.chat_id=? AND r.session_id=? AND r.id<>? AND r.status NOT IN ('queued','steering')
+UNION ALL SELECT id,data,0 FROM runs WHERE chat_id=? AND id=? AND id<>?
+) `
+	}
 	args := []any{chatID, sessionID, run.ID, chatID, sourceID, run.ID}
 	sequence := int64(math.MaxInt64)
 	if position != nil {
@@ -351,9 +371,14 @@ UNION ALL SELECT id,data,0 FROM runs WHERE chat_id=? AND id=? AND id<>?
 	if newer {
 		order = "position>=? ORDER BY position ASC"
 	}
-	err = walkContextRuns(ctx, tx, dialogue+"SELECT data,? FROM dialogue WHERE "+order, append(args, kind, sequence), func(run model.Run, kind string) (bool, error) {
-		run.SessionID = sessionID
-		messages := contextMessages(run, kind)
+	err = walkContextRuns(ctx, tx, dialogue+"SELECT data,? FROM dialogue WHERE "+order, append(args, kind, sequence), func(entry model.Run, kind string) (bool, error) {
+		entry.SessionID = sessionID
+		var messages []ContextMessage
+		if isMemoryReview {
+			messages = memoryReviewContextMessages(entry, kind)
+		} else {
+			messages = contextMessages(entry, kind)
+		}
 		if !newer {
 			slices.Reverse(messages)
 		}
@@ -432,6 +457,65 @@ func contextMessages(run model.Run, kind string) []ContextMessage {
 		}
 	}
 	return messages
+}
+
+func memoryReviewContextMessages(run model.Run, kind string) []ContextMessage {
+	messages := []ContextMessage{}
+	add := func(itemID, role, createdAt, text string) {
+		if strings.TrimSpace(text) != "" {
+			messages = append(messages, ContextMessage{
+				SessionID: run.SessionID, Kind: kind, Anchor: ContextAnchor{RunID: run.ID, ItemID: itemID},
+				Role: role, Status: run.Status, CreatedAt: createdAt, Text: text,
+			})
+		}
+	}
+	add("", "user", run.CreatedAt, run.Input)
+	for _, item := range run.Items {
+		switch {
+		case item.Kind == "text":
+			add(item.ID, "assistant", run.CreatedAt, item.Text)
+		}
+	}
+	return messages
+}
+
+func allowMemoryReviewSessionRead(ctx context.Context, tx *sql.Tx, caller model.Run, targetID string) (bool, string, string, string, string, error) {
+	agent, err := store.Get[model.Agent](ctx, tx, "SELECT data FROM agents WHERE id=?", caller.AgentID)
+	if err != nil || !agent.Profile.EffectiveMemoryEnabled() {
+		return false, "", "", "", "", nil
+	}
+	isolate := agent.Profile.EffectiveMemoryIsolateExternal()
+	if isolate && caller.SessionID != "" && caller.ChatID != "" {
+		callerSession, sErr := store.Get[model.Session](ctx, tx, "SELECT data FROM sessions WHERE id=?", caller.SessionID)
+		callerChat, cErr := store.Get[model.Chat](ctx, tx, "SELECT data FROM chats WHERE id=?", caller.ChatID)
+		if sErr != nil || cErr != nil || isMemoryIsolatedContext(ctx, tx, callerChat, callerSession) {
+			return false, "", "", "", "", nil
+		}
+	}
+	targetSession, err := store.Get[model.Session](ctx, tx, "SELECT data FROM sessions WHERE id=?", targetID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, "", "", "", "", nil
+	}
+	if err != nil {
+		return false, "", "", "", "", err
+	}
+	if targetSession.AgentID != caller.AgentID || targetSession.ParentRunID != "" || targetSession.Comparison != nil {
+		return false, "", "", "", "", nil
+	}
+	targetChat, err := store.Get[model.Chat](ctx, tx, "SELECT data FROM chats WHERE id=?", targetSession.ChatID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, "", "", "", "", nil
+	}
+	if err != nil {
+		return false, "", "", "", "", err
+	}
+	if targetChat.AgentID != caller.AgentID || !isQualifyingMemoryReviewChat(targetChat) {
+		return false, "", "", "", "", nil
+	}
+	if isolate && isMemoryIsolatedContext(ctx, tx, targetChat, targetSession) {
+		return false, "", "", "", "", nil
+	}
+	return true, targetSession.ID, targetChat.ID, targetSession.Kind, targetSession.SourceRunID, nil
 }
 
 // PeerSessionContext pages the exact Owner session after transport authorization.

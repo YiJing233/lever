@@ -68,6 +68,7 @@ func (in *Input) prepareSlashPrompt() {
 		return
 	}
 	in.Text = strings.TrimSpace(in.Text)
+	in.MemoryContext = ""
 	in.DelegationContext = ""
 	in.ChannelPrompt = ""
 	in.TaskPrompt = ""

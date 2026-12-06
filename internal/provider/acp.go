@@ -998,14 +998,26 @@ func runACP(ctx context.Context, in Input, sink Sink) (err error) {
 	if c.syncSettings != nil {
 		c.syncSettings()
 	}
-	if err == nil && caps.Resume && in.ProfileUpdatedAt != "" {
+	if err == nil && caps.Resume {
 		c.mu.Lock()
 		compacted := c.compacted
 		c.mu.Unlock()
 		if (nativeCommand && name == "compact") || compacted {
-			_ = sink.UpdateRuntime(func(s *model.SessionRuntime) { s.PromptedAt = "" })
+			_ = sink.UpdateRuntime(func(s *model.SessionRuntime) {
+				if in.ProfileUpdatedAt != "" {
+					s.PromptedAt = ""
+				}
+				s.MemoryInjected = false
+			})
 		} else if !nativeCommand {
-			_ = sink.UpdateRuntime(func(s *model.SessionRuntime) { s.PromptedAt = in.ProfileUpdatedAt })
+			_ = sink.UpdateRuntime(func(s *model.SessionRuntime) {
+				if in.ProfileUpdatedAt != "" {
+					s.PromptedAt = in.ProfileUpdatedAt
+				}
+				if in.Recovery == nil {
+					s.MemoryInjected = true
+				}
+			})
 		}
 	}
 	var checkpoint *antigravityAuthCheckpoint
@@ -1100,6 +1112,9 @@ func acpPromptWithLeadingCommand(in Input, caps model.ProviderCapabilities, adve
 		if in.Profile.Instructions != "" && !acpAlreadyPrompted(in) {
 			trailing = append(trailing, "Agent instructions:\n"+in.Profile.Instructions)
 		}
+		if in.MemoryContext != "" {
+			trailing = append(trailing, in.MemoryContext)
+		}
 		if in.HistoryContext != "" {
 			trailing = append(trailing, in.HistoryContext)
 		}
@@ -1114,7 +1129,7 @@ func acpPromptWithLeadingCommand(in Input, caps model.ProviderCapabilities, adve
 		}
 		bare := in
 		bare.Text = strings.TrimSpace(in.Text)
-		bare.HistoryContext, bare.ChannelPrompt, bare.TaskPrompt, bare.DelegationContext = "", "", "", ""
+		bare.MemoryContext, bare.HistoryContext, bare.ChannelPrompt, bare.TaskPrompt, bare.DelegationContext = "", "", "", "", ""
 		text = bare.Message()
 		if len(trailing) > 0 {
 			text += "\n\n" + strings.Join(trailing, "\n\n")

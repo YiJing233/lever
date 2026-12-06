@@ -50,6 +50,7 @@ type AutomationInput struct {
 	Targets      []AutomationTarget    `json:"targets,omitempty"`   // Optional multi-Agent / multi-Scope execution targets.
 	NotifyPolicy string                `json:"notifyPolicy,omitempty" tstype:"'' | 'always' | 'actionable' | 'silent'"`
 	DeliveryMode string                `json:"deliveryMode,omitempty" tstype:"'' | 'deliver' | 'audit' | 'propose' | 'curate'"`
+	MemoryReview string                `json:"memoryReview,omitempty" tstype:"'' | 'review' | 'auto'"`
 	WorkItem     *bool                 `json:"workItem,omitempty"` // Defaults to true for existing automations.
 	Quiet        bool                  `json:"quiet,omitempty"`    // Surface only activity that needs attention.
 }

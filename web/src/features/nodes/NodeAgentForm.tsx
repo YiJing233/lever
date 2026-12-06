@@ -1,6 +1,12 @@
 import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import type { Agent, ModelInfo } from "@/api/types.gen";
+import type {
+  Agent,
+  AgentMemory,
+  AgentMemoryUpdate,
+  ModelInfo,
+} from "@/api/types.gen";
+import { AgentMemoryCard } from "@/features/agents/AgentMemoryCard";
 import type { NodeDescriptor } from "@/api/hub.gen";
 import { ErrorNotice } from "@/components/common";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -93,6 +99,15 @@ export function NodeAgentForm({
   const [instructions, setInstructions] = useState(
     agent?.profile.instructions ?? "",
   );
+  const [memoryEnabled, setMemoryEnabled] = useState(
+    agent?.profile.memoryEnabled !== false,
+  );
+  const [memoryIsolateExternal, setMemoryIsolateExternal] = useState(
+    agent?.profile.memoryIsolateExternal !== false,
+  );
+  const [disableNativeMemory, setDisableNativeMemory] = useState(
+    !!agent?.profile.disableNativeMemory,
+  );
   const [provider, setProvider] = useState(agent?.profile.provider ?? "");
   const [model, setModel] = useState(agent?.profile.model ?? "");
   const [project, setProject] = useState(
@@ -148,6 +163,9 @@ export function NodeAgentForm({
           instructions,
           provider,
           model,
+          memoryEnabled,
+          memoryIsolateExternal,
+          disableNativeMemory,
           updatedAt: agent?.updatedAt,
           archived: archive,
           skillIds: skillIDs,
@@ -252,6 +270,54 @@ export function NodeAgentForm({
             onChange={(e) => setInstructions(e.target.value)}
           />
         </label>
+        <AgentMemoryCard
+          agentId={agent?.id}
+          nodeId={id}
+          creating={!agent}
+          disabled={!canManage(node)}
+          readOnly={!canManage(node) || !!agent?.archived}
+          memoryEnabled={memoryEnabled}
+          memoryIsolateExternal={memoryIsolateExternal}
+          disableNativeMemory={disableNativeMemory}
+          onChange={(patch) => {
+            if (patch.memoryEnabled !== undefined) {
+              setMemoryEnabled(patch.memoryEnabled);
+            }
+            if (patch.memoryIsolateExternal !== undefined) {
+              setMemoryIsolateExternal(patch.memoryIsolateExternal);
+            }
+            if (patch.disableNativeMemory !== undefined) {
+              setDisableNativeMemory(patch.disableNativeMemory);
+            }
+          }}
+          fetchMemory={
+            agent
+              ? () => nodeApi<AgentMemory>(id, `/agents/${agent.id}/memory`)
+              : undefined
+          }
+          saveMemory={
+            agent
+              ? (body: AgentMemoryUpdate) =>
+                  nodeApi<AgentMemory>(
+                    id,
+                    `/agents/${agent.id}/memory`,
+                    body,
+                    "PUT",
+                  )
+              : undefined
+          }
+          postMemory={
+            agent
+              ? (subpath: string, body: unknown) =>
+                  nodeApi<AgentMemory>(
+                    id,
+                    `/agents/${agent.id}/memory${subpath}`,
+                    body,
+                    "POST",
+                  )
+              : undefined
+          }
+        />
         {!!skills.data?.length && (
           <fieldset className="flex flex-col gap-2">
             <legend className="mb-1 text-[13px] font-medium">技能</legend>

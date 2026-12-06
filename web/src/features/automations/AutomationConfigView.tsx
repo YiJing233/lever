@@ -310,6 +310,7 @@ export function AutomationConfigView({
       targets: normalizedTargets,
       notifyPolicy: nextNotify,
       deliveryMode: nextDelivery,
+      memoryReview: plan.memoryReview,
       workItem: nextWorkItem,
       quiet: nextNotify === "silent",
     };

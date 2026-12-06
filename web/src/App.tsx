@@ -4616,6 +4616,27 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
                                       agents={overview.data!.agents}
                                       projects={projects}
                                       homeDir={overview.data?.homeDir ?? ""}
+                                      onOpenAutomation={
+                                        hub ? undefined : showAutomations
+                                      }
+                                      onOpenSession={(target) => {
+                                        const isTopic =
+                                          overview.data?.conversations.some(
+                                            (c) =>
+                                              c.id === target.sessionId &&
+                                              c.kind === "topic",
+                                          ) ?? false;
+                                        openRun(
+                                          {
+                                            agentId: agent.id,
+                                            chatId: target.chatId,
+                                            sessionId: target.sessionId,
+                                            runId: target.runId ?? "",
+                                            topic: isTopic,
+                                          },
+                                          target.title || agent.name,
+                                        );
+                                      }}
                                     />
                                   </div>
                                 ) : t.kind === "files" || isSelected(t.id) ? (

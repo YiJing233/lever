@@ -53,6 +53,7 @@ func codex(ctx context.Context, in Input, sink Sink) (err error) {
 		name = ""
 	}
 	compacting := name == "compact"
+	compacted := false
 	if name == "loop" {
 		return errors.New("Codex does not provide /loop")
 	}
@@ -384,7 +385,11 @@ func codex(ctx context.Context, in Input, sink Sink) (err error) {
 			usage := obj(q["tokenUsage"])
 			return setContextUsage(sink, codexContextUsed(obj(usage["last"])), usage["modelContextWindow"])
 		case "thread/compacted":
-			return sink.UpdateRuntime(func(s *model.SessionRuntime) { s.Context = nil })
+			compacted = true
+			return sink.UpdateRuntime(func(s *model.SessionRuntime) {
+				s.Context = nil
+				s.MemoryInjected = false
+			})
 		case "turn/diff/updated":
 			id := str(q["turnId"])
 			patch, ok := q["diff"].(string)
@@ -720,6 +725,9 @@ func codex(ctx context.Context, in Input, sink Sink) (err error) {
 			sandbox = "danger-full-access"
 		}
 		config := object{"features.default_mode_request_user_input": true}
+		if in.Profile.DisableNativeMemory {
+			config["features.memories"] = false
+		}
 		config["sandbox_workspace_write.writable_roots"] = roots
 		if res.mcpRelay != nil {
 			relayURL, relayToken := res.mcpRelay.endpoint()
@@ -901,6 +909,13 @@ func codex(ctx context.Context, in Input, sink Sink) (err error) {
 			if err := handle(f); err != nil {
 				return err
 			}
+		}
+	}
+	if outcome == nil {
+		if compacting || compacted {
+			_ = sink.UpdateRuntime(func(s *model.SessionRuntime) { s.MemoryInjected = false })
+		} else if in.Recovery == nil {
+			_ = sink.UpdateRuntime(func(s *model.SessionRuntime) { s.MemoryInjected = true })
 		}
 	}
 	if compacting && outcome == nil {

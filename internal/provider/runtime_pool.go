@@ -447,9 +447,10 @@ func evictSessionResident(ctx context.Context, sessionID string) {
 
 type codexLaunchSpec struct {
 	commonLaunchSpec
-	ShadowHome     string
-	ManagedProfile bool
-	Roots          []string
+	ShadowHome          string
+	ManagedProfile      bool
+	DisableNativeMemory bool
+	Roots               []string
 	Permission     string
 	SkillArgs      []string
 	SkillAssets    string
@@ -460,9 +461,10 @@ type codexLaunchSpec struct {
 func newCodexLaunchSpec(in Input, executablePath, cwd string, roots []string) codexLaunchSpec {
 	return codexLaunchSpec{
 		commonLaunchSpec: newCommonLaunchSpec(in, executablePath, cwd),
-		ShadowHome:       in.Provider.ShadowHome,
-		ManagedProfile:   in.Provider.ManagedProfile,
-		Roots:            sortedStrings(roots),
+		ShadowHome:          in.Provider.ShadowHome,
+		ManagedProfile:      in.Provider.ManagedProfile,
+		DisableNativeMemory: in.Profile.DisableNativeMemory,
+		Roots:               sortedStrings(roots),
 		Permission:       in.Selection.Permission,
 		SkillArgs:        normStrings(codexSkillArguments(in.Skills)),
 		SkillAssets:      in.Skills.Assets,

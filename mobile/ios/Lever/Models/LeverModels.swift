@@ -787,7 +787,63 @@ struct PeerAgentEditBody: Encodable, Sendable {
     var taskConcurrency: Int? = nil
     var taskStartIntervalMinutes: Int? = nil
     var taskQueuePaused: Bool? = nil
+    var memoryEnabled: Bool? = nil
+    var memoryIsolateExternal: Bool? = nil
+    var disableNativeMemory: Bool? = nil
     var archived: Bool? = nil
+}
+
+struct MemorySuggestionItem: Codable, Equatable, Identifiable, Sendable {
+    var id: String
+    var action: String
+    var text: String
+    var oldText: String? = nil
+    var reason: String? = nil
+    var chatId: String? = nil
+    var sessionId: String? = nil
+    var sessionTitle: String? = nil
+    var runId: String? = nil
+    var createdAt: String
+}
+
+struct MemoryAutoUpdateItem: Codable, Equatable, Sendable {
+    var runId: String? = nil
+    var chatId: String? = nil
+    var sessionId: String? = nil
+    var updatedAt: String
+    var previousContent: String
+    var addedLines: [String]? = nil
+    var removedLines: [String]? = nil
+}
+
+struct AgentMemoryPayload: Codable, Equatable, Sendable {
+    var content: String
+    var bytes: Int
+    var maxBytes: Int
+    var truncated: Bool? = nil
+    var lastReviewedAt: String? = nil
+    var pending: [MemorySuggestionItem]? = nil
+    var ignored: [String]? = nil
+    var lastAutoUpdate: MemoryAutoUpdateItem? = nil
+}
+
+struct AgentMemoryUpdateBody: Encodable, Sendable {
+    var content: String
+}
+
+struct MemorySuggestionActionBody: Encodable, Sendable {
+    var action: String
+    var text: String? = nil
+}
+
+struct MemoryIgnoredRemoveBody: Encodable, Sendable {
+    var text: String
+}
+
+struct MemoryAutoUpdateActionBody: Encodable, Sendable {
+    var action: String
+    var line: String? = nil
+    var ignore: Bool? = nil
 }
 
 struct RequestOption: Codable, Sendable, Equatable, Identifiable {
@@ -1000,6 +1056,9 @@ struct ArchiveRecord: Codable, Sendable, Equatable, Identifiable {
     var taskConcurrency: Int?
     var taskStartIntervalMinutes: Int?
     var taskQueuePaused: Bool?
+    var memoryEnabled: Bool?
+    var memoryIsolateExternal: Bool?
+    var disableNativeMemory: Bool?
     var localOnly: Bool?
     var archived: Bool?
     var source: String?
@@ -1026,6 +1085,7 @@ struct ArchiveRecord: Codable, Sendable, Equatable, Identifiable {
         case instructions, projectId, skills, disabledSkills
         case delegationPolicy, delegations, acceptDelegations, allowRemoteDelegation, maxDelegationDepth, delegationWaitMode
         case taskConcurrency, taskStartIntervalMinutes, taskQueuePaused, localOnly, archived
+        case memoryEnabled, memoryIsolateExternal, disableNativeMemory
         case source, delegationSender, backgroundOnly, parentRunId
         case localDelegation, createdAgents, delegationReceipts, delegationAgentId, subagentId, evidences
         case privateFlag = "private"
@@ -1035,6 +1095,8 @@ struct ArchiveRecord: Codable, Sendable, Equatable, Identifiable {
 
     var canAcceptDelegations: Bool { acceptDelegations != false }
     var allowsRemoteDelegation: Bool { allowRemoteDelegation != false }
+    var effectiveMemoryEnabled: Bool { memoryEnabled != false }
+    var effectiveMemoryIsolateExternal: Bool { memoryIsolateExternal != false }
 
     func effectiveDelegationPolicy(defaults: DelegationSettingsSpec?) -> String {
         if let p = delegationPolicy, p == "none" || p == "all" || p == "selected" {
@@ -2674,6 +2736,7 @@ struct PeerIndex: Decodable {
             let acceptDelegations, allowRemoteDelegation: Bool?
             let maxDelegationDepth: Int?
             let delegationWaitMode: String?
+            let memoryEnabled, memoryIsolateExternal, disableNativeMemory: Bool?
             let taskConcurrency, taskStartIntervalMinutes: Int?
             let taskQueuePaused: Bool?
         }
@@ -2708,6 +2771,9 @@ struct PeerIndex: Decodable {
             r.acceptDelegations = profile.acceptDelegations
             r.allowRemoteDelegation = profile.allowRemoteDelegation
             r.maxDelegationDepth = profile.maxDelegationDepth
+            r.memoryEnabled = profile.memoryEnabled
+            r.memoryIsolateExternal = profile.memoryIsolateExternal
+            r.disableNativeMemory = profile.disableNativeMemory
             r.delegationWaitMode = profile.delegationWaitMode
             r.taskConcurrency = profile.taskConcurrency
             r.taskStartIntervalMinutes = profile.taskStartIntervalMinutes

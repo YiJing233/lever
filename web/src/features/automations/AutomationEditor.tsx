@@ -282,6 +282,7 @@ export function AutomationEditor({
               targets,
               notifyPolicy: quiet ? "silent" : notifyPolicy,
               deliveryMode,
+              memoryReview: plan?.memoryReview,
               workItem,
               quiet,
             });

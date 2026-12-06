@@ -293,9 +293,16 @@ export function ComposerInput({
     !useAgentProfiles &&
     (browser ? plainDraft : trigger?.start === 1)
       ? runtimeOptions(
-          nativeCommands?.session ?? [
-            ...(nativeCommands?.catalog ?? []),
-            ...explicitCommands,
+          [
+            {
+              name: "remember",
+              argumentHint: t("composer.rememberHint"),
+              description: t("composer.rememberDescription"),
+            },
+            ...(nativeCommands?.session ?? [
+              ...(nativeCommands?.catalog ?? []),
+              ...explicitCommands,
+            ]),
           ],
           {
             skills: skillNames,

@@ -201,6 +201,7 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 			}
 			return err
 		}
+		applyClaudeMemoryEnv(cmd, in.Profile.DisableNativeMemory)
 		applyAgentCLIEnv(cmd, cliSpec)
 		cmd.Dir = cwd
 		cleanupSandbox := wrapProviderCommand(cmd, in)
@@ -324,6 +325,7 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 	var lastUsage []model.UsageWindow
 	var requestedAt time.Time
 	refreshContext := command == "context" || command == "compact"
+	compacted := false
 	pendingSteers := map[string]bool{}
 	var receiptDeadline <-chan time.Time
 	var receiptTimer *time.Timer
@@ -528,17 +530,28 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 				}
 			case "conversation_reset":
 				lastModelMessage, streamUsage = nil, nil
-				if err := sink.UpdateRuntime(func(s *model.SessionRuntime) { s.Context = nil }); err != nil {
+				compacted = true
+				if err := sink.UpdateRuntime(func(s *model.SessionRuntime) {
+					s.Context = nil
+					s.MemoryInjected = false
+				}); err != nil {
 					return err
 				}
 			case "system":
 				if f["subtype"] == "compact_boundary" {
 					lastModelMessage, streamUsage = nil, nil
+					compacted = true
 					if post, ok := nonNegativeInt(obj(f["compact_metadata"])["post_tokens"]); ok && post > 0 {
 						if err := setClaudeContext(sink, in, time.Time{}, post, lastContextWindow, nil, &cacheTTL); err != nil {
 							return err
 						}
-					} else if err := sink.UpdateRuntime(func(s *model.SessionRuntime) { s.Context = nil }); err != nil {
+						if err := sink.UpdateRuntime(func(s *model.SessionRuntime) { s.MemoryInjected = false }); err != nil {
+							return err
+						}
+					} else if err := sink.UpdateRuntime(func(s *model.SessionRuntime) {
+						s.Context = nil
+						s.MemoryInjected = false
+					}); err != nil {
 						return err
 					}
 				}
@@ -864,6 +877,11 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 				finishReusable, err := finishClaude(ctx, r, sink, goalActive && goalSawModel, refreshContext, in.Provider.AutoCompactWindow)
 				if err != nil {
 					return err
+				}
+				if command == "compact" || compacted {
+					_ = sink.UpdateRuntime(func(s *model.SessionRuntime) { s.MemoryInjected = false })
+				} else if command == "" && in.Recovery == nil {
+					_ = sink.UpdateRuntime(func(s *model.SessionRuntime) { s.MemoryInjected = true })
 				}
 				canPark = finishReusable && !subagents.hasRunning() && !loop.waiting()
 				return nil

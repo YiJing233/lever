@@ -61,6 +61,7 @@ type Input struct {
 	ChannelPrompt                                  string `json:",omitempty"`
 	TaskPrompt                                     string `json:",omitempty"`
 	HistoryContext                                 string
+	MemoryContext                                  string `json:",omitempty"`
 	DelegationContext                              string `json:",omitempty"`
 	RequireMCP                                     bool
 	DelegationEnabled                              bool
@@ -114,6 +115,9 @@ type Attachment struct {
 func (in Input) Message() string {
 	text := in.Text
 	var prefix []string
+	if in.MemoryContext != "" {
+		prefix = append(prefix, in.MemoryContext)
+	}
 	if in.HistoryContext != "" {
 		prefix = append(prefix, in.HistoryContext)
 	}

@@ -260,6 +260,29 @@ func (h *Hub) refreshHot(ctx context.Context, k deviceKey, user string, generati
 			return err
 		}
 	}
+	if n.AccessLevel.Allows(p.AccessAdmin) {
+		for _, ag := range index.NodeOverview.Agents {
+			if ag.ID == "" {
+				continue
+			}
+			memPath := "agents/" + url.PathEscape(ag.ID) + "/memory"
+			wanted[memPath] = true
+			if known[memPath] == index.Node.CacheRevision {
+				continue
+			}
+			var mem model.AgentMemory
+			if memErr := fetchHot(ctx, client, user, memPath, &mem); memErr != nil {
+				var he *p.HTTPError
+				if errors.As(memErr, &he) && (he.Status == http.StatusForbidden || he.Status == http.StatusNotFound) {
+					continue
+				}
+				return memErr
+			}
+			if err = save(memPath, index.Node.CacheRevision, mem, nil); err != nil {
+				return err
+			}
+		}
+	}
 	for path := range known {
 		if !wanted[path] && !strings.HasPrefix(path, "tasks/") {
 			if _, err = h.db.ExecContext(ctx, "DELETE FROM node_hot_pages WHERE space_id=? AND device_id=? AND epoch=? AND path=? AND revision=?", k.space, k.device, n.CacheEpoch, path, known[path]); err != nil {
@@ -356,6 +379,15 @@ func worksCachePath(path string) bool {
 	return path == "tasks/snapshot" || path == "tasks/automation-snapshot" || isNote && note != "" && !strings.Contains(note, "/")
 }
 
+func isAgentMemoryCachePath(path string) bool {
+	rest, ok := strings.CutPrefix(path, "agents/")
+	if !ok {
+		return false
+	}
+	id, ok := strings.CutSuffix(rest, "/memory")
+	return ok && id != "" && !strings.Contains(id, "/")
+}
+
 func (h *Hub) overlayOverviewCursors(ctx context.Context, k deviceKey, user string, ov *p.NodeOverview) {
 	if user == "" || len(ov.Conversations) == 0 {
 		return
@@ -403,7 +435,11 @@ func (h *Hub) overlayOverviewCursors(ctx context.Context, k deviceKey, user stri
 
 func (h *Hub) cachedNode(w http.ResponseWriter, r *http.Request, k deviceKey, n p.NodeDescriptor, user string) error {
 	path := r.PathValue("route")
-	if path != "overview" && !strings.HasPrefix(path, "chats/") && !(strings.HasPrefix(path, "sessions/") && strings.HasSuffix(path, "/runs")) && !worksCachePath(path) {
+	memoryPath := isAgentMemoryCachePath(path)
+	if memoryPath && !n.AccessLevel.Allows(p.AccessAdmin) {
+		return problem{403, "forbidden"}
+	}
+	if path != "overview" && !strings.HasPrefix(path, "chats/") && !(strings.HasPrefix(path, "sessions/") && strings.HasSuffix(path, "/runs")) && !worksCachePath(path) && !memoryPath {
 		return problem{503, "target device is offline"}
 	}
 	var data []byte
@@ -414,7 +450,7 @@ func (h *Hub) cachedNode(w http.ResponseWriter, r *http.Request, k deviceKey, n 
 	if err != nil {
 		return err
 	}
-	if !worksCachePath(path) {
+	if !worksCachePath(path) && !memoryPath {
 		data, err = p.SliceCachedPage(data, path, r.URL.Query())
 	}
 	if err != nil {
